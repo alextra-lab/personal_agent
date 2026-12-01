@@ -11,7 +11,7 @@
  * activate handler evicts the previous version.
  */
 
-const CACHE_NAME = 'seshat-v75-fre-1784';
+const CACHE_NAME = 'seshat-v76-fre-1788';
 
 const PRECACHE_URLS = [
   '/',

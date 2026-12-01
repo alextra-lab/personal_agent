@@ -20,6 +20,9 @@
  * 5. Empty state: "No artifacts yet — ask the agent to make you one."
  *
  * 6. Network error: "Could not load artifacts." — no crash.
+ *
+ * 7. Tap Uploads (FRE-1788) → the list shows uploaded files (photos, PDFs) with
+ *    the same row actions. Tap Pages → the agent-made pages show again.
  */
 
 'use client';
@@ -49,6 +52,9 @@ function contentTypeLabel(ct: string): string {
   const map: Record<string, string> = {
     'text/html; charset=utf-8': 'HTML',
     'text/markdown; charset=utf-8': 'MD',
+    // Uploads store the media type with no charset (FRE-1788).
+    'text/markdown': 'MD',
+    'text/plain': 'TXT',
     'text/csv; charset=utf-8': 'CSV',
     'application/json': 'JSON',
     'image/png': 'PNG',
@@ -56,6 +62,24 @@ function contentTypeLabel(ct: string): string {
   };
   return map[ct] ?? ct.split('/')[1]?.toUpperCase() ?? 'FILE';
 }
+
+// The list shows one artifact type at a time (FRE-1788). Pages is the default.
+type ListKind = 'artifact' | 'upload';
+
+const KIND_TABS: ReadonlyArray<{ kind: ListKind; label: string }> = [
+  { kind: 'artifact', label: 'Pages' },
+  { kind: 'upload', label: 'Uploads' },
+];
+
+const EMPTY_TEXT: Record<ListKind, string> = {
+  artifact: 'No artifacts yet — ask the agent to make you one.',
+  upload: 'No uploads yet.',
+};
+
+const ERROR_TEXT: Record<ListKind, string> = {
+  artifact: 'Could not load artifacts.',
+  upload: 'Could not load uploads.',
+};
 
 // ---------------------------------------------------------------------------
 // Row skeleton
@@ -82,14 +106,15 @@ function ListSkeleton() {
 
 /** Compact list view for the /artifacts route. */
 export function ArtifactsIndex() {
+  const [kind, setKind] = useState<ListKind>('artifact');
   const [items, setItems] = useState<ArtifactSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [viewing, setViewing] = useState<ArtifactSummary | null>(null);
   const shareSheet = useShareSheet();
   // ADR-0153 L9: the view of links is for link creators. The list endpoint answers 403 for any
-  // other caller, so a successful read is the signal. This page lists HTML artifacts only, so a
-  // creator whose shareable items are uploads still finds the view.
+  // other caller, so a successful read is the signal. The page shows one list at a time, so a
+  // creator whose shareable items are in the other list still finds the view.
   const [isLinkCreator, setIsLinkCreator] = useState(false);
   const showSharedLinks = isLinkCreator || items.some((item) => item.can_share_link === true);
 
@@ -107,12 +132,31 @@ export function ArtifactsIndex() {
     };
   }, []);
 
+  // Clear the old list in the same render as the switch, so it does not show under the new filter.
+  const selectKind = (next: ListKind) => {
+    if (next === kind) return;
+    setItems([]);
+    setError(null);
+    setLoading(true);
+    setKind(next);
+  };
+
   useEffect(() => {
-    listArtifacts({ type: 'artifact', k: 50 })
-      .then(setItems)
-      .catch(() => setError('Could not load artifacts.'))
-      .finally(() => setLoading(false));
-  }, []);
+    let cancelled = false;
+    listArtifacts({ type: kind, k: 50 })
+      .then((next) => {
+        if (!cancelled) setItems(next);
+      })
+      .catch(() => {
+        if (!cancelled) setError(ERROR_TEXT[kind]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [kind]);
 
   return (
     <div className="min-h-full bg-bg text-ink flex flex-col">
@@ -149,6 +193,28 @@ export function ArtifactsIndex() {
         )}
       </header>
 
+      {/* List filter (FRE-1788): agent-made pages or uploaded files */}
+      <div
+        role="group"
+        aria-label="Show"
+        className="flex items-center gap-1 px-4 py-2 border-b border-line flex-shrink-0"
+      >
+        {KIND_TABS.map((tab) => (
+          <button
+            key={tab.kind}
+            type="button"
+            aria-pressed={kind === tab.kind}
+            onClick={() => selectKind(tab.kind)}
+            className={[
+              'text-xs px-2 py-1 rounded transition-colors',
+              kind === tab.kind ? 'bg-line text-ink font-semibold' : 'text-ink-muted hover:text-ink',
+            ].join(' ')}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       {/* List */}
       <main className="flex-1 overflow-y-auto">
         {loading && <ListSkeleton />}
@@ -159,7 +225,7 @@ export function ArtifactsIndex() {
 
         {!loading && !error && items.length === 0 && (
           <div className="flex flex-col items-center justify-center py-24 text-ink-muted">
-            <p className="text-sm">No artifacts yet — ask the agent to make you one.</p>
+            <p className="text-sm">{EMPTY_TEXT[kind]}</p>
           </div>
         )}
 

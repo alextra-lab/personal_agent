@@ -52,6 +52,9 @@ function contentTypeLabel(ct: string): string {
   const map: Record<string, string> = {
     'text/html; charset=utf-8': 'HTML',
     'text/markdown; charset=utf-8': 'MD',
+    // Uploads store the media type with no charset (FRE-1788).
+    'text/markdown': 'MD',
+    'text/plain': 'TXT',
     'text/csv; charset=utf-8': 'CSV',
     'application/json': 'JSON',
     'image/png': 'PNG',
@@ -129,11 +132,17 @@ export function ArtifactsIndex() {
     };
   }, []);
 
+  // Clear the old list in the same render as the switch, so it does not show under the new filter.
+  const selectKind = (next: ListKind) => {
+    if (next === kind) return;
+    setItems([]);
+    setError(null);
+    setLoading(true);
+    setKind(next);
+  };
+
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setItems([]);
     listArtifacts({ type: kind, k: 50 })
       .then((next) => {
         if (!cancelled) setItems(next);
@@ -195,7 +204,7 @@ export function ArtifactsIndex() {
             key={tab.kind}
             type="button"
             aria-pressed={kind === tab.kind}
-            onClick={() => setKind(tab.kind)}
+            onClick={() => selectKind(tab.kind)}
             className={[
               'text-xs px-2 py-1 rounded transition-colors',
               kind === tab.kind ? 'bg-line text-ink font-semibold' : 'text-ink-muted hover:text-ink',

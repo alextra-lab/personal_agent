@@ -1311,3 +1311,78 @@ class TestFre1718KeyedUrlhausExport:
         monkeypatch.setattr(settings, "url_guard_cache_ttl_seconds", 60)
 
         assert get_domain_guard()._ttl == 300.0
+
+
+# ---------------------------------------------------------------------------
+# FRE-1787: jsdelivr is a shared platform, blocked per listed URL, not per host
+# ---------------------------------------------------------------------------
+
+_KATEX_CSS = "https://cdn.jsdelivr.net/npm/katex@0.18.2/dist/katex.min.css"
+_JSDELIVR_MALWARE = "https://cdn.jsdelivr.net/gh/badactor/repo@main/dropper.js"
+_FASTLY_JSDELIVR_MALWARE = "https://fastly.jsdelivr.net/npm/evil-pkg@1.0.0/payload.js"
+_JSDELIVR_FEED = "\n".join(
+    [
+        "# url",
+        _JSDELIVR_MALWARE,
+        _FASTLY_JSDELIVR_MALWARE,
+        "http://dedicated-malware.example/a.exe",
+        "",
+    ]
+)
+
+
+class TestFre1787JsdelivrIsASharedPlatform:
+    """jsdelivr hosts are blocked per listed URL, never as a whole host."""
+
+    def test_ac1_text_export_gives_url_entries_not_the_jsdelivr_hosts(self) -> None:
+        """AC-1: a listed jsdelivr file becomes a URL entry; neither jsdelivr host is listed whole."""
+        entries = DomainGuard._parse_urlhaus_export(_JSDELIVR_FEED.encode())
+
+        assert "cdn.jsdelivr.net" not in entries
+        assert "fastly.jsdelivr.net" not in entries
+        assert DomainGuard._url_entry(_JSDELIVR_MALWARE) in entries
+        assert DomainGuard._url_entry(_FASTLY_JSDELIVR_MALWARE) in entries
+        assert "dedicated-malware.example" in entries
+
+    @pytest.mark.asyncio
+    async def test_ac1_listed_jsdelivr_url_blocked_and_katex_stylesheet_allowed(
+        self, tmp_path: Path
+    ) -> None:
+        """AC-1: the listed jsdelivr files are blocked; the KaTeX stylesheet is allowed."""
+        g = await _guard_loaded_from_feed(tmp_path, _JSDELIVR_FEED)
+
+        assert g.check_url(_JSDELIVR_MALWARE).allowed is False
+        assert g.check_url(_FASTLY_JSDELIVR_MALWARE).allowed is False
+        assert g.check_url(_KATEX_CSS).allowed is True
+        assert g.check_url("http://dedicated-malware.example/never/listed").allowed is False
+
+    @pytest.mark.asyncio
+    async def test_ac2_cache_with_bare_jsdelivr_hosts_allows_katex_stylesheet(
+        self, tmp_path: Path
+    ) -> None:
+        """AC-2: a cache written before FRE-1787 names jsdelivr by host; that entry is dropped.
+
+        Listed jsdelivr URL entries in the same cache stay blocked, as do dedicated hosts.
+        """
+        cache_path = tmp_path / "blocklist.json"
+        _write_cache(
+            cache_path,
+            [
+                "cdn.jsdelivr.net",
+                "fastly.jsdelivr.net",
+                DomainGuard._url_entry(_JSDELIVR_MALWARE),
+                "dedicated-malware.example",
+            ],
+            timedelta(minutes=5),
+        )
+        g = DomainGuard(cache_path=cache_path, ttl_seconds=3600.0)
+        fetch_mock = AsyncMock(side_effect=ConnectionError("feed down"))
+        with patch.object(g, "_fetch_urlhaus", new=fetch_mock):
+            await g._refresh()
+
+        fetch_mock.assert_not_awaited()
+        assert g.check_url(_KATEX_CSS).allowed is True
+        fastly_katex = "https://fastly.jsdelivr.net/npm/katex@0.18.2/dist/katex.min.css"
+        assert g.check_url(fastly_katex).allowed is True
+        assert g.check_url(_JSDELIVR_MALWARE).allowed is False
+        assert g.check_url("http://dedicated-malware.example/x").allowed is False

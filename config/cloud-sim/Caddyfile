@@ -34,9 +34,11 @@
 		}
 		format filter {
 			# Credential headers (FRE-1786). Caddy already redacts Cookie and Authorization.
+			# Cf-Access-Authenticated-User-Email is PII (a user's email address), not a credential.
 			request>headers>Cf-Access-Jwt-Assertion delete
 			request>headers>X-Cf-Access-Jwt-Assertion delete
 			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
 			wrap json
 		}
 	}
@@ -123,9 +125,11 @@ localhost {
 		}
 		format filter {
 			# Credential headers (FRE-1786). Caddy already redacts Cookie and Authorization.
+			# Cf-Access-Authenticated-User-Email is PII (a user's email address), not a credential.
 			request>headers>Cf-Access-Jwt-Assertion delete
 			request>headers>X-Cf-Access-Jwt-Assertion delete
 			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
 			wrap json
 		}
 	}
@@ -170,9 +174,11 @@ http://{$ES_HOST:es.example.com}:80 {
 		}
 		format filter {
 			# Credential headers (FRE-1786). Caddy already redacts Cookie and Authorization.
+			# Cf-Access-Authenticated-User-Email is PII (a user's email address), not a credential.
 			request>headers>Cf-Access-Jwt-Assertion delete
 			request>headers>X-Cf-Access-Jwt-Assertion delete
 			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
 			wrap json
 		}
 	}
@@ -188,7 +194,8 @@ http://{$ES_HOST:es.example.com}:80 {
 # request straight to the VPS IP with a forged Host header is refused even before the path
 # check. request_body caps a single request so an oversized POST can't exhaust the Collector.
 # The access log redacts the Cloudflare Access credential headers so this hop's evidence trail
-# (ADR-0132 D3) never carries a bearer credential into caddy-access-*.
+# (ADR-0132 D3) never carries a bearer credential into caddy-access-*. It also drops
+# Cf-Access-Authenticated-User-Email, which is PII (a user's email address), not a credential.
 http://{$OTLP_HOST:otlp.example.com}:80 {
 	@allowed {
 		method POST
@@ -215,6 +222,7 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 			request>headers>Cf-Access-Client-Secret delete
 			request>headers>X-Cf-Access-Jwt-Assertion delete
 			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
 			wrap json
 		}
 	}
@@ -242,9 +250,11 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 		}
 		format filter {
 			# Credential headers (FRE-1786). Caddy already redacts Cookie and Authorization.
+			# Cf-Access-Authenticated-User-Email is PII (a user's email address), not a credential.
 			request>headers>Cf-Access-Jwt-Assertion delete
 			request>headers>X-Cf-Access-Jwt-Assertion delete
 			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
 			wrap json
 		}
 	}

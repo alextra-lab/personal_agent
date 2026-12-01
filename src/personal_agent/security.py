@@ -74,6 +74,9 @@ _SHARED_PLATFORM_HOSTS: frozenset[str] = frozenset(
         "res.cloudinary.com",
         "img1.wsimg.com",
         "files.pythonhosted.org",
+        # FRE-1787: the npm/GitHub CDN that serves the artifact export's toolkit files.
+        "cdn.jsdelivr.net",
+        "fastly.jsdelivr.net",
     }
 )
 

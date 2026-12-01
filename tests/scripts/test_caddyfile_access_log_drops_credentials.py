@@ -1,8 +1,9 @@
 # ruff: noqa: D103
-"""FRE-1786 — no inbound access logger writes a credential header.
+"""FRE-1786 — no inbound access logger writes a credential header or the Access email header.
 
 Caddy logs every request header. It redacts `Cookie` and `Authorization` by itself, but not the
-Cloudflare Access JWT headers or the Worker's `X-Internal-Token`. Those values went to
+Cloudflare Access JWT headers, the Worker's `X-Internal-Token`, or `Cf-Access-Authenticated-User-Email`
+(a user's email address: PII, not a credential). Those values went to
 `/var/log/caddy/access.log` and, through Filebeat, to `caddy-access-*`. Every inbound logger must
 delete them. The egress loggers log the gateway's own outbound requests, which carry none of them.
 
@@ -22,10 +23,11 @@ from personal_agent.config.config_guard import repo_root
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="requires the docker CLI")
 
 CADDYFILE = repo_root() / "config" / "cloud-sim" / "Caddyfile"
-CREDENTIAL_HEADERS = (
+DELETED_HEADERS = (
     "Cf-Access-Jwt-Assertion",
     "X-Cf-Access-Jwt-Assertion",
     "X-Internal-Token",
+    "Cf-Access-Authenticated-User-Email",
 )
 EGRESS_LOGGERS = {"egress_slm", "egress_artifacts"}
 
@@ -63,8 +65,8 @@ def test_the_inbound_loggers_are_the_six_tunnel_and_local_blocks() -> None:
     assert len(_inbound()) == 6
 
 
-@pytest.mark.parametrize("header", CREDENTIAL_HEADERS)
-def test_every_inbound_logger_deletes_the_credential_header(header: str) -> None:
+@pytest.mark.parametrize("header", DELETED_HEADERS)
+def test_every_inbound_logger_deletes_the_header(header: str) -> None:
     missing = []
     for name, cfg in _inbound().items():
         encoder = cfg.get("encoder", {})

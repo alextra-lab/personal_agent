@@ -19,6 +19,14 @@ doc. Keep the pairs in sync when either changes:
 | Portability (3 lanes) | `PORTABILITY` bullet |
 | Never bake secrets | (carried as the standing secrets rule) |
 
+## Version change of a library
+
+The manifest holds only the current version, because the generation prompt, the library files and the
+dev-agent toolkit take their assets from it. The substitution map holds the current version and each
+old version that a stored artifact still loads. So replace the old entry in the manifest, and keep it
+in `config/artifact_lib_substitution_map.json` with a note. If it is removed there, a stored artifact
+that loads it cannot be shared or exported (FRE-1790). Keep the old files in R2 also.
+
 ## E2E verification
 
 The done-bar for the curated toolkit is **"it renders under the live policy, and the

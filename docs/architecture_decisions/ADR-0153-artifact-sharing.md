@@ -763,8 +763,10 @@ Done) is the only precondition, because the owner-only API (L9) needs a verified
   the artifact host, and it renders for a recipient. This check decides only whether a link works.
   It is not a security check, so ADR-0089 D1 still holds: the CSP is the boundary.
 - **Failure cleanup.** If the export fails, the create endpoint returns 502 and writes nothing. If
-  the INSERT or its commit fails after the R2 write, the endpoint deletes the snapshot object
-  before it returns the error. So a failed create leaves no row and no R2 object.
+  the page loads a `/lib/` file that the pinned set does not hold, the endpoint returns 422 with a
+  text that names the file, and writes nothing (FRE-1790). If the INSERT or its commit fails after
+  the R2 write, the endpoint deletes the snapshot object before it returns the error. So a failed
+  create leaves no row and no R2 object.
 - **Uploads: the original bytes.** The Worker serves the artifact's own `r2_key`. No snapshot is
   made.
 - **Nothing else in Seshat.** The share hostname serves only `GET /s/{token}` and `GET /lib/<path>`.
@@ -926,7 +928,7 @@ and revokes only the creator's own links. The owner has no access to another cre
 
 | Endpoint | Behaviour |
 |---|---|
-| `POST /api/v1/artifacts/{artifact_id}/share-links`, body `{"expires_in_days": 1 \| 7 \| 30}` (default 7) | Checks in this order: a link creator (403), then an artifact that the caller owns and that exists (404, the same as an unknown id), then a shareable item (400), then the setting (503). Then it makes the snapshot (502 on failure, 422 when the snapshot still loads files from the artifact host after the toolkit replace, L5), inserts the row, and returns 201 with `link_id`, `url`, and `expires_at`. Any other `expires_in_days` returns 422 |
+| `POST /api/v1/artifacts/{artifact_id}/share-links`, body `{"expires_in_days": 1 \| 7 \| 30}` (default 7) | Checks in this order: a link creator (403), then an artifact that the caller owns and that exists (404, the same as an unknown id), then a shareable item (400), then the setting (503). Then it makes the snapshot (502 on failure, 422 when the page loads an unpinned toolkit file, or the snapshot still loads files from the artifact host after the toolkit replace, L5), inserts the row, and returns 201 with `link_id`, `url`, and `expires_at`. Any other `expires_in_days` returns 422 |
 | `GET /api/v1/share-links` | The caller's active links, newest first: `link_id`, `artifact_id`, `artifact_title`, `created_at`, `expires_at`, `view_count`, `last_viewed_at`. No URL, token, or hash |
 | `DELETE /api/v1/share-links/{link_id}` | Sets `revoked_at = now()` on the caller's link and returns 204. A second revoke returns 204 and keeps the first time. An unknown id returns 404 |
 
@@ -1233,10 +1235,10 @@ Access session. Each check runs on the test stack (`tests/CLAUDE.md`, FRE-375) u
   result gives `artifact.<ext>`. · **Check:** a unit test that parses the header. · *Fails if* the
   parsed `filename` parameter holds a character outside `[A-Za-z0-9._-]`, has the wrong extension,
   or the header holds a carriage return or line feed.
-- **V-L13 — A failed create leaves nothing.** Four cases: a fixture whose `/lib/` asset fails its
-  SRI check (502), a fixture whose script assembles the artifact-host URL from parts at run time
-  (422), an injected INSERT failure, and an injected commit failure. In each case no row and no
-  `share/` R2 object exist afterwards. A fixture whose script holds a literal artifact-host `/lib/`
+- **V-L13 — A failed create leaves nothing.** Five cases: a fixture whose `/lib/` asset fails its
+  SRI check (502), a fixture whose `/lib/` asset is not in the pinned set (422), a fixture whose
+  script assembles the artifact-host URL from parts at run time (422), an injected INSERT failure,
+  and an injected commit failure. In each case no row and no `share/` R2 object exist afterwards. A fixture whose script holds a literal artifact-host `/lib/`
   URL succeeds (201), and its stored snapshot holds the share-host `/lib/` URL and not the
   artifact host. · **Check:** an integration test per case. · *Fails if* a row or an object exists
   after any failure case, or the literal-URL fixture fails or keeps the artifact host.

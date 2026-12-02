@@ -405,9 +405,10 @@ def verify_lib_asset(
 
 # ── Share hostname profile (ADR-0153 Amendment 1 L7 · FRE-1783) ───────────────
 
-#: ``inline; filename="<stem>.<ext>"`` with the gateway's stem rule (L7).
+#: ``inline; filename="<stem>.<ext>"`` with the gateway's stem rule (L7). The extension can come
+#: from an upload's title, which the gateway keeps as written (FRE-1791).
 _SHARE_DISPOSITION_RE = re.compile(
-    r'inline; filename="(?P<stem>[A-Za-z0-9._-]{1,80})\.(?P<ext>[a-z]+)"'
+    r'inline; filename="(?P<stem>[A-Za-z0-9._-]{1,80})\.(?P<ext>[A-Za-z]+)"'
 )
 
 
@@ -586,7 +587,8 @@ def verify_share_response(
     if expected_status == 200:
         match = _SHARE_DISPOSITION_RE.fullmatch(disposition or "")
         expected_ext = allowed.get(parsed[0]) if parsed is not None else None
-        if match is None or match.group("ext") != expected_ext:
+        ext = match.group("ext").lower().replace("jpeg", "jpg") if match is not None else None
+        if ext is None or ext != expected_ext:
             failures.append("bad_content_disposition")
     elif disposition is not None:
         failures.append("unexpected_content_disposition")

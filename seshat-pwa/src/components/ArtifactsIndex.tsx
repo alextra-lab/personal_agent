@@ -164,6 +164,7 @@ export function ArtifactsIndex() {
       {/* Viewer overlay */}
       {viewing?.public_url && (
         <ArtifactViewer
+          key={viewing.artifact_id}
           artifactId={viewing.artifact_id}
           publicUrl={viewing.public_url}
           title={viewing.title}

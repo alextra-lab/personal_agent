@@ -3,7 +3,7 @@
  * do not show a PDF inside the sandboxed viewer (ADR-0089). Images keep both.
  */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 
 import type { ArtifactSummary } from '@/lib/agui-client';
@@ -73,4 +73,21 @@ describe.each(CASES)('%s', (contentType, expand) => {
     render(<ArtifactsIndex />);
     await expectActions(expand);
   });
+});
+
+it('a photo that did not load does not block the next photo from the list', async () => {
+  listArtifacts.mockResolvedValue([
+    { ...upload('image/jpeg'), title: 'First' },
+    { ...upload('image/jpeg'), artifact_id: 'a-2', public_url: `${PUBLIC_URL}-2`, title: 'Second' },
+  ]);
+  render(<ArtifactsIndex />);
+  const [first, second] = await screen.findAllByRole('button', { name: 'Expand' });
+  fireEvent.click(first);
+  fireEvent.error(screen.getByRole('img', { name: 'First' }));
+  expect(screen.getByRole('alert')).toBeInTheDocument();
+
+  // The keyboard can reach the list behind the open viewer.
+  fireEvent.click(second);
+  expect(screen.getByRole('img', { name: 'Second' })).toHaveAttribute('src', `${PUBLIC_URL}-2`);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });

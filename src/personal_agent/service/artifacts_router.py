@@ -523,7 +523,8 @@ async def export_artifact(
             mode=mode,
             error=str(exc),
         )
-        # The edge replaces the body of a 502, so a cause that the owner must read is a 422.
+        # The cause of a 422 is the stored page, so a retry cannot help. Its text also reaches the
+        # client: the edge replaces the body of a 502.
         code = (
             status.HTTP_422_UNPROCESSABLE_ENTITY
             if isinstance(exc, UnmappedLibAssetError)

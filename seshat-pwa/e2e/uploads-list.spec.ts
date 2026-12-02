@@ -86,12 +86,12 @@ test.describe('Uploads list on the Artifacts page (FRE-1788)', () => {
     await expect(pdfRow.getByRole('link', { name: 'Open' })).toHaveAttribute('href', UPLOADS[0].public_url);
     await expect(pdfRow.getByRole('button', { name: 'Expand' })).toHaveCount(0);
 
-    // An image has both, and opens in the same viewer as a page: the iframe loads its public URL.
+    // An image has both. Expand opens it in the viewer (artifact-viewer.spec.ts checks the layout).
     const photoRow = row(page, 'Beach photo');
     await expect(photoRow.getByRole('link', { name: 'Open' })).toHaveAttribute('href', UPLOADS[1].public_url);
     await photoRow.getByRole('button', { name: 'Expand' }).click();
     const viewer = page.getByRole('dialog', { name: 'Beach photo' });
-    await expect(viewer.locator('iframe')).toHaveAttribute('src', UPLOADS[1].public_url);
+    await expect(viewer).toBeVisible();
   });
 
   test('AC-2: in the uploads list, Share follows can_share_link', async ({ page }) => {

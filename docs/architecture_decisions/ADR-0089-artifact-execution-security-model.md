@@ -134,7 +134,7 @@ Every other value keeps `text/html` and the D2 CSP. This includes SVG, every scr
 
 **Why there is no `sandbox` directive:** the browser shows a photo without page script, and Chromium does not show a PDF in a sandboxed document. This is the media CSP of the share hostname (ADR-0153 Amendment 1, L7), with the PWA as the only allowed embedder. A PDF can hold links and its own script, so here the isolation of the browser's PDF viewer is the boundary, not this CSP.
 
-**PWA:** the viewer keeps `sandbox="allow-scripts"`. A PDF does not show there, so a PDF has only **Open**. Never remove the iframe sandbox to show one.
+**PWA:** the viewer shows the four photo types in an `<img>`, not in the iframe, because a browser does not scale an image document inside an iframe. An `<img>` decodes pixels and runs no script, so it needs no sandbox. The PWA origin cannot read the pixels, because the Worker sends no CORS header. Every other type, SVG and HTML included, stays in the iframe with `sandbox="allow-scripts"`. A PDF does not show there, so a PDF has only **Open**. Never remove the iframe sandbox to show one.
 
 ### D3 — The CSP header is the single primary boundary on both delivery paths (tier-1 complete, tier-2 bounded)
 

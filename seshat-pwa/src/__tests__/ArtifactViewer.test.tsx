@@ -65,6 +65,43 @@ describe('ArtifactViewer — iframe sandbox posture (ADR-0089)', () => {
   });
 });
 
+describe('ArtifactViewer — photos (FRE-1794)', () => {
+  it.each(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'IMAGE/JPEG; charset=utf-8'])(
+    '%s shows an image and no iframe',
+    (contentType) => {
+      const { container } = renderViewer(contentType);
+      const img = screen.getByRole('img', { name: 'Test Artifact' });
+      expect(img).toHaveAttribute('src', PUBLIC_URL);
+      expect(img).toHaveAttribute('referrerpolicy', 'no-referrer');
+      expect(container.querySelector('iframe')).toBeNull();
+    },
+  );
+
+  it.each([
+    'image/svg+xml',
+    'text/html; charset=utf-8',
+    'text/plain',
+    'image/avif',
+    'image/png, text/html',
+    '',
+  ])('%j stays in the sandboxed iframe', (contentType) => {
+    const { container } = renderViewer(contentType);
+    expect(container.querySelector('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
+    expect(container.querySelector('iframe')).toHaveAttribute('src', PUBLIC_URL);
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('a photo that does not load gives a text that points to Open, and no image', () => {
+    const { container } = renderViewer('image/jpeg');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.error(screen.getByRole('img', { name: 'Test Artifact' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Use Open');
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(screen.getByRole('link', { name: /open standalone/i })).toHaveAttribute('href', PUBLIC_URL);
+  });
+});
+
 describe('ArtifactViewer — export control (FRE-549)', () => {
   it('shows the Export control for HTML and keeps the Open link working', () => {
     renderViewer();

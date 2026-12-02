@@ -893,9 +893,10 @@ A bad `/lib/` path gets the 404 page with the error-page CSP below.
 `text/html; charset=utf-8`.
 
 **Content-Disposition** is `inline; filename="<name>"` for every kind. The gateway builds `<name>`
-from the slug, else the title. It keeps only `[A-Za-z0-9._-]`, cuts the result to 80 characters,
-and adds the extension of the content type. An empty result becomes `artifact.<ext>`. No raw user
-text reaches a header.
+from the slug, else the title. It keeps only `[A-Za-z0-9._-]`, cuts the stem to 80 characters,
+and adds the extension of the content type. A name that already ends with that extension keeps it
+and gets no second one (FRE-1791). An empty stem becomes `artifact.<ext>`. No raw user text reaches
+a header.
 
 #### L8 — What a recipient sees: 404 or 410
 

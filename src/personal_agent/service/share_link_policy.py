@@ -217,7 +217,8 @@ def safe_filename(*, slug: str | None, title: str | None, content_type: str) -> 
     """Build the ``Content-Disposition`` filename of a link (L7).
 
     The stem is the slug, else the title, with only ``[A-Za-z0-9._-]`` kept and cut to 80
-    characters. An empty stem becomes ``artifact``. No raw user text reaches a header.
+    characters. An empty stem becomes ``artifact``. An extension of the served type that the name
+    already has is kept as written, not added again. No raw user text reaches a header.
 
     Args:
         slug: The artifact slug, if any.
@@ -228,5 +229,9 @@ def safe_filename(*, slug: str | None, title: str | None, content_type: str) -> 
         A filename such as ``my-report.html``.
     """
     extension = _EXTENSION_BY_TYPE.get(media_type(content_type), "bin")
-    stem = _UNSAFE_FILENAME_CHARS.sub("", slug or title or "")[:_MAX_FILENAME_STEM]
-    return f"{stem or 'artifact'}.{extension}"
+    stem = _UNSAFE_FILENAME_CHARS.sub("", slug or title or "")
+    head, _, tail = stem.rpartition(".")
+    # "jpeg" names the same type as "jpg". No other served type has a second spelling here.
+    if "." in stem and tail.lower().replace("jpeg", "jpg") == extension:
+        stem, extension = head, tail
+    return f"{stem[:_MAX_FILENAME_STEM] or 'artifact'}.{extension}"

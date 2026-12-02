@@ -126,12 +126,12 @@ async function openChatWithCards(page: Page) {
   await page.goto(`/c/${TEST_SESSION}`);
 }
 
-/** The inline card for one title: the smallest div holding the title and its Expand button. */
+/** The inline card for one title: the smallest div holding the title and its Open link. */
 function card(page: Page, title: string) {
   return page
     .locator('div')
     .filter({ hasText: title })
-    .filter({ has: page.getByRole('button', { name: 'Expand' }) })
+    .filter({ has: page.getByRole('link', { name: 'Open' }) })
     .last();
 }
 
@@ -159,9 +159,12 @@ test.describe('Share links (FRE-1784)', () => {
     await stubArtifacts(page);
     await openChatWithCards(page);
 
-    for (const title of ['HTML report', 'Uploaded PDF', 'A note', 'Not shareable']) {
+    for (const title of ['HTML report', 'A note', 'Not shareable']) {
       await expect(card(page, title).getByRole('button', { name: 'Expand' })).toBeVisible();
     }
+    // FRE-1794 AC-4: a PDF card has Open and no Expand.
+    await expect(card(page, 'Uploaded PDF').getByRole('link', { name: 'Open' })).toBeVisible();
+    await expect(card(page, 'Uploaded PDF').getByRole('button', { name: 'Expand' })).toHaveCount(0);
     await expect(card(page, 'HTML report').getByRole('button', { name: 'Share' })).toBeVisible();
     await expect(card(page, 'Uploaded PDF').getByRole('button', { name: 'Share' })).toBeVisible();
     await expect(card(page, 'A note').getByRole('button', { name: 'Share' })).toHaveCount(0);

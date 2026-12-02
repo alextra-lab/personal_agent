@@ -39,7 +39,9 @@
  *    Expected: each card fetches its own metadata; one 404 doesn't affect
  *    the others.
  *
- * 7. Unmount before fetch completes (navigate away quickly after send).
+ * 7. A PDF card shows "Open" and no "Expand" (FRE-1794).
+ *
+ * 8. Unmount before fetch completes (navigate away quickly after send).
  *    Expected: no "Can't perform state update on unmounted component" warning
  *    in the console (AbortController cancels the in-flight request).
  */
@@ -50,7 +52,7 @@ import { useEffect, useState } from 'react';
 
 import { getArtifactMetadata, postCardClick } from '@/lib/agui-client';
 import type { ArtifactSummary } from '@/lib/agui-client';
-import { ArtifactViewer } from './ArtifactViewer';
+import { ArtifactViewer, canExpand } from './ArtifactViewer';
 import { useShareSheet } from './ShareSheetProvider';
 
 // ---------------------------------------------------------------------------
@@ -180,12 +182,14 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
 
         {/* Actions */}
         <div className="flex items-center gap-2 mt-0.5">
-          <button
-            onClick={handleExpand}
-            className="flex items-center gap-1 text-xs px-1.5 py-0.5 rounded hover:text-accent hover:bg-line/40 text-ink-muted transition-colors"
-          >
-            Expand
-          </button>
+          {canExpand(meta.content_type) && (
+            <button
+              onClick={handleExpand}
+              className="flex items-center gap-1 text-xs px-1.5 py-0.5 rounded hover:text-accent hover:bg-line/40 text-ink-muted transition-colors"
+            >
+              Expand
+            </button>
+          )}
           <a
             href={meta.public_url}
             target="_blank"

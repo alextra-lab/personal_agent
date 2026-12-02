@@ -77,6 +77,14 @@ function contentTypeLabel(ct: string): string {
   return map[ct] ?? ct.split('/')[1]?.toUpperCase() ?? 'FILE';
 }
 
+/**
+ * Whether the viewer can show this content type (FRE-1794). Browsers do not show a PDF inside
+ * the sandboxed iframe, and the sandbox must stay (ADR-0089), so a PDF has only Open.
+ */
+export function canExpand(contentType: string): boolean {
+  return contentType.split(';')[0].trim().toLowerCase() !== 'application/pdf';
+}
+
 // ---------------------------------------------------------------------------
 // Props
 // ---------------------------------------------------------------------------

@@ -62,6 +62,10 @@ class ArtifactStoreError(RuntimeError):
     """Wraps ``botocore`` / network errors raised by R2 operations."""
 
 
+class ArtifactSourceChangedError(ArtifactStoreError):
+    """The source object of a conditional copy no longer has the expected ETag."""
+
+
 def build_r2_key(
     *,
     type: str,
@@ -296,7 +300,8 @@ class R2ArtifactStore:
             trace_id: Originating request trace_id for failure logs.
 
         Returns:
-            Dict with at least ``content_length: int`` and ``content_type: str``.
+            Dict with at least ``content_length: int``, ``content_type: str`` and
+            ``etag: str`` (with its quotes, as :meth:`copy` needs it).
 
         Raises:
             ArtifactStoreError: When the object does not exist or on network error.
@@ -307,6 +312,7 @@ class R2ArtifactStore:
             return {
                 "content_length": response.get("ContentLength", 0),
                 "content_type": response.get("ContentType", ""),
+                "etag": response["ETag"],
             }
         except (ClientError, BotoCoreError) as exc:
             log.info(
@@ -317,6 +323,53 @@ class R2ArtifactStore:
                 trace_id=trace_id,
             )
             raise ArtifactStoreError(f"R2 head failed for {r2_key}: {exc}") from exc
+
+    async def copy(
+        self,
+        *,
+        source_key: str,
+        dest_key: str,
+        source_etag: str,
+        trace_id: str | None = None,
+    ) -> None:
+        """Copy an object in the bucket, only if the source still has ``source_etag``.
+
+        R2 does the copy and keeps the content type. No bytes go through the gateway.
+
+        Args:
+            source_key: Object key to copy from.
+            dest_key: Object key to write.
+            source_etag: ETag that :meth:`head` returned for the source.
+            trace_id: Originating request trace_id for failure logs.
+
+        Raises:
+            ArtifactSourceChangedError: When the source has a different ETag.
+            ArtifactStoreError: On any other ``ClientError`` / ``BotoCoreError``.
+        """
+        client = await self._get_client()
+        try:
+            await client.copy_object(
+                Bucket=self._bucket,
+                Key=dest_key,
+                CopySource={"Bucket": self._bucket, "Key": source_key},
+                CopySourceIfMatch=source_etag,
+            )
+        except (ClientError, BotoCoreError) as exc:
+            log.error(
+                "artifact_store_copy_failed",
+                bucket=self._bucket,
+                r2_key=source_key,
+                dest_r2_key=dest_key,
+                error=str(exc),
+                trace_id=trace_id,
+            )
+            message = f"R2 copy failed for {source_key}: {exc}"
+            if (
+                isinstance(exc, ClientError)
+                and exc.response.get("Error", {}).get("Code") == "PreconditionFailed"
+            ):
+                raise ArtifactSourceChangedError(message) from exc
+            raise ArtifactStoreError(message) from exc
 
     async def generate_presigned_put_url(
         self,

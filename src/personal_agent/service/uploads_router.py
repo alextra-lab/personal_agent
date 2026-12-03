@@ -2,7 +2,11 @@
 
 Two endpoints:
   POST /api/uploads/presign          — validate, insert pending row, return presigned PUT URL
-  POST /api/uploads/{artifact_id}/complete — verify R2 HEAD, clear upload_pending
+  POST /api/uploads/{artifact_id}/complete — verify R2 HEAD, copy to the final key,
+                                             clear upload_pending
+
+The presigned URL stays valid after /complete, so it points to a temporary key (FRE-1796).
+/complete copies the checked bytes to a final key that has no presigned URL.
 
 No DELETE endpoint: clients cancel by removing the chip locally; pending rows
 expire after 30 minutes via ``expire_pending_uploads`` (called by the lifespan
@@ -25,7 +29,11 @@ from personal_agent.config import settings
 from personal_agent.service.auth import RequestUser, get_request_user
 from personal_agent.service.database import get_db_session
 from personal_agent.storage import get_artifact_store
-from personal_agent.storage.artifact_store import ArtifactStoreError, build_r2_key
+from personal_agent.storage.artifact_store import (
+    ArtifactSourceChangedError,
+    ArtifactStoreError,
+    build_r2_key,
+)
 from personal_agent.telemetry import get_logger
 
 log = get_logger(__name__)
@@ -76,6 +84,18 @@ _MIME_TO_EXT: dict[str, str] = {
 def _get_store() -> Any:
     """Return the process-level R2ArtifactStore (injectable for tests)."""
     return get_artifact_store()
+
+
+def _upload_key(*, user_id: UUID, artifact_id: UUID, content_type: str, slug: str) -> str:
+    """Build the R2 key of an upload. The slug separates the temporary and final objects."""
+    return build_r2_key(
+        type="upload",
+        user_id=user_id,
+        session_id=None,
+        artifact_id=artifact_id,
+        slug=slug,
+        ext=_MIME_TO_EXT.get(content_type, "bin"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -161,14 +181,11 @@ async def presign_upload(
         )
 
     artifact_id = uuid4()
-    ext = _MIME_TO_EXT.get(body.content_type, "bin")
-    r2_key = build_r2_key(
-        type="upload",
+    r2_key = _upload_key(
         user_id=request_user.user_id,
-        session_id=None,
         artifact_id=artifact_id,
-        slug=None,
-        ext=ext,
+        content_type=body.content_type,
+        slug="pending",
     )
 
     try:
@@ -226,7 +243,7 @@ async def complete_upload(
     request_user: RequestUser = Depends(get_request_user),  # noqa: B008
     db: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> CompleteResponse:
-    """Verify the R2 object exists, validate size, and clear upload_pending.
+    """Verify the R2 object, validate its size, copy it to its final key, clear upload_pending.
 
     Args:
         artifact_id: The UUID returned by the presign endpoint.
@@ -238,8 +255,10 @@ async def complete_upload(
 
     Raises:
         HTTPException 404: Row not found, not owned by caller, or already completed.
+        HTTPException 409: The object changed after the size check. A retry can succeed, and the
+            edge keeps the body of a 409 but replaces the body of a 502.
         HTTPException 413: Actual object size exceeds ``upload_max_size_bytes``.
-        HTTPException 502: R2 HEAD failed after retries.
+        HTTPException 502: R2 HEAD failed after retries, or the R2 copy failed.
     """
     result = await db.execute(
         text(
@@ -311,7 +330,9 @@ async def complete_upload(
         except ArtifactStoreError:
             pass  # best-effort
         await db.execute(
-            text("DELETE FROM artifacts WHERE id = :id AND user_id = :uid"),
+            text(
+                "DELETE FROM artifacts WHERE id = :id AND user_id = :uid AND upload_pending = TRUE"
+            ),
             {"id": str(artifact_id), "uid": str(request_user.user_id)},
         )
         await db.commit()
@@ -320,19 +341,69 @@ async def complete_upload(
             detail=f"Uploaded file size {actual_size} exceeds maximum {max_size}",
         )
 
-    await db.execute(
+    # Each call copies to its own key. Thus a concurrent call cannot overwrite or delete the
+    # object of the call that completes the row.
+    final_key = _upload_key(
+        user_id=request_user.user_id,
+        artifact_id=artifact_id,
+        content_type=row.content_type,
+        slug=uuid4().hex,
+    )
+    try:
+        await store.copy(source_key=row.r2_key, dest_key=final_key, source_etag=head["etag"])
+    except ArtifactSourceChangedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Uploaded object changed during completion",
+        ) from exc
+    except ArtifactStoreError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to store the uploaded object",
+        ) from exc
+
+    updated = await db.execute(
         text(
             """
             UPDATE artifacts
                SET upload_pending = FALSE,
-                   size_bytes = :size
+                   size_bytes = :size,
+                   r2_key = :r2_key
              WHERE id = :id
                AND user_id = :user_id
+               AND upload_pending = TRUE
+            RETURNING id
             """
         ),
-        {"id": str(artifact_id), "user_id": str(request_user.user_id), "size": actual_size},
+        {
+            "id": str(artifact_id),
+            "user_id": str(request_user.user_id),
+            "size": actual_size,
+            "r2_key": final_key,
+        },
     )
+    if updated.first() is None:
+        # Another call completed the row, or the row expired. No row names this copy.
+        try:
+            await store.delete(r2_key=final_key)
+        except ArtifactStoreError:
+            pass  # best-effort; log is emitted inside delete()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Upload not found or already completed",
+        )
+    # If the commit fails, its outcome is unknown. Keep both objects: the row names one of them.
     await db.commit()
+
+    try:
+        await store.delete(r2_key=row.r2_key)
+    except ArtifactStoreError as exc:
+        log.warning(
+            "upload_temporary_object_delete_failed",
+            artifact_id=str(artifact_id),
+            error=str(exc),
+            user_id=str(request_user.user_id),
+        )
 
     log.info(
         "upload_completed",

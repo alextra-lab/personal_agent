@@ -6,17 +6,24 @@ are intercepted via a stub async session; R2 interactions via AsyncMock patches.
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Awaitable, Callable
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import FastAPI
+import pytest_asyncio
+from botocore.exceptions import ClientError
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from personal_agent.service.auth import RequestUser, get_request_user
 from personal_agent.service.database import get_db_session
+from personal_agent.storage.artifact_store import R2ArtifactStore
+from tests._helpers.log_capture import capture_log_records
 
 # We import the router lazily in each test so monkeypatching works before the
 # module-level singleton (artifact store) is resolved.
@@ -277,14 +284,16 @@ async def test_complete_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
 
     artifact_id = uuid4()
     store = AsyncMock()
-    store.head = AsyncMock(return_value={"content_length": 2048, "content_type": "image/png"})
+    store.head = AsyncMock(
+        return_value={"content_length": 2048, "content_type": "image/png", "etag": '"e1"'}
+    )
     monkeypatch.setattr(mod, "_get_store", lambda: store)
 
     session = _StubSession()
     # First execute: SELECT the pending row
     session.enqueue(_pending_row(artifact_id, pending=True))
-    # Second execute: UPDATE to clear pending (no result needed)
-    session.enqueue(None)
+    # Second execute: UPDATE ... RETURNING id
+    session.enqueue(SimpleNamespace(id=artifact_id))
 
     app = _build_app(session, store_mock=store)
     with TestClient(app) as client:
@@ -449,6 +458,308 @@ async def test_expire_pending_uploads_deletes_old_rows(monkeypatch: pytest.Monke
     assert n == deleted_count
     # R2 delete was called for the orphaned object
     store.delete.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Tests — the presigned key is not the final key (FRE-1796)
+# ---------------------------------------------------------------------------
+
+_Hook = Callable[[], Awaitable[None]]
+
+
+class _FakeS3:
+    """S3 client that holds bytes and enforces ``CopySourceIfMatch``.
+
+    Each hook runs one time, at its point of a ``/complete`` call, so a test can put another
+    request there.
+    """
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.presigned_key = ""
+        self.fail_delete = False
+        self.hooks: dict[str, _Hook] = {}
+
+    def browser_put(self, content: bytes) -> None:
+        """Do what a PUT to the presigned URL does."""
+        self.objects[self.presigned_key] = content
+
+    def _etag(self, key: str) -> str:
+        return f'"{hashlib.sha256(self.objects[key]).hexdigest()}"'
+
+    async def _run_hook(self, point: str) -> None:
+        hook = self.hooks.pop(point, None)
+        if hook is not None:
+            await hook()
+
+    @staticmethod
+    def _error(code: str, operation: str) -> ClientError:
+        return ClientError({"Error": {"Code": code, "Message": code}}, operation)
+
+    async def generate_presigned_url(self, _op: str, **kwargs: Any) -> str:
+        self.presigned_key = kwargs["Params"]["Key"]
+        return f"https://r2.example.com/{self.presigned_key}"
+
+    async def head_object(self, **kwargs: Any) -> dict[str, Any]:
+        await self._run_hook("before_head")
+        key = kwargs["Key"]
+        if key not in self.objects:
+            raise self._error("404", "HeadObject")
+        response = {"ContentLength": len(self.objects[key]), "ETag": self._etag(key)}
+        await self._run_hook("after_head")
+        return response
+
+    async def copy_object(self, **kwargs: Any) -> None:
+        source = kwargs["CopySource"]["Key"]
+        if source not in self.objects:
+            raise self._error("NoSuchKey", "CopyObject")
+        if kwargs["CopySourceIfMatch"] != self._etag(source):
+            raise self._error("PreconditionFailed", "CopyObject")
+        self.objects[kwargs["Key"]] = self.objects[source]
+        await self._run_hook("after_copy")
+
+    async def delete_object(self, **kwargs: Any) -> None:
+        if self.fail_delete:
+            raise self._error("InternalError", "DeleteObject")
+        self.objects.pop(kwargs["Key"], None)
+
+
+class _RowSession:
+    """Session over a shared ``{id: row}`` table. A write is visible only after ``commit``."""
+
+    def __init__(self, table: dict[str, dict[str, Any]], *, fail_commit: bool = False) -> None:
+        self._table = table
+        self._fail_commit = fail_commit
+        self._staged: list[Callable[[], object]] = []
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
+        sql, p = str(statement), dict(params or {})
+        if "INSERT" in sql:
+            new_row = {**p, "upload_pending": True}
+            self._staged.append(lambda: self._table.update({p["id"]: new_row}))
+            return None
+        hits = [
+            row
+            for row in self._table.values()
+            if p.get("id", row["id"]) == row["id"]
+            and (row["upload_pending"] or "upload_pending = TRUE" not in sql)
+        ]
+        for row in hits:
+            if "UPDATE" in sql:
+                change = {"upload_pending": False, "size_bytes": p["size"]}
+                if "r2_key" in p:
+                    change["r2_key"] = p["r2_key"]
+                self._staged.append(partial(row.update, change))
+            elif "DELETE" in sql:
+                self._staged.append(partial(self._table.pop, row["id"]))
+        rows = [SimpleNamespace(**row) for row in hits]
+        return SimpleNamespace(
+            first=lambda: rows[0] if rows else None, fetchall=lambda: rows, rowcount=len(rows)
+        )
+
+    async def commit(self) -> None:
+        if self._fail_commit:
+            raise ConnectionError("commit failed")
+        for write in self._staged:
+            write()
+        self._staged.clear()
+
+    async def __aenter__(self) -> _RowSession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        pass
+
+
+class _Uploads:
+    """One pending upload on a fake bucket and a fake table."""
+
+    def __init__(self) -> None:
+        self.s3 = _FakeS3()
+        self.table: dict[str, dict[str, Any]] = {}
+        self.artifact_id = UUID(int=0)
+
+    @property
+    def row(self) -> dict[str, Any]:
+        return self.table[str(self.artifact_id)]
+
+    @property
+    def artifact_bytes(self) -> bytes:
+        """The bytes that a reader of the row gets."""
+        return self.s3.objects[self.row["r2_key"]]
+
+    async def complete(self, *, fail_commit: bool = False) -> int:
+        """Call ``/complete`` on its own session. Returns the HTTP status."""
+        from personal_agent.service.uploads_router import complete_upload
+
+        session: Any = _RowSession(self.table, fail_commit=fail_commit)
+        user = RequestUser(user_id=_USER_ID, email="test@test.com", display_name=None)
+        try:
+            await complete_upload(self.artifact_id, request_user=user, db=session)
+        except HTTPException as exc:
+            return exc.status_code
+        return 200
+
+
+@pytest_asyncio.fixture
+async def uploads(monkeypatch: pytest.MonkeyPatch) -> _Uploads:
+    """A presigned upload whose browser PUT stored ``b"good"``."""
+    import personal_agent.service.uploads_router as mod
+    from personal_agent.config import settings
+
+    monkeypatch.setattr(settings, "upload_max_size_bytes", 100)
+    u = _Uploads()
+    store = R2ArtifactStore(
+        endpoint_url="https://r2.test.local",
+        bucket="artifacts-test",
+        access_key_id="ak",
+        secret_access_key="sk",
+    )
+    store._client = u.s3
+    monkeypatch.setattr(mod, "_get_store", lambda: store)
+    session: Any = _RowSession(u.table)
+    presigned = await mod.presign_upload(
+        mod.PresignRequest(filename="photo.png", content_type="image/png", size_hint=4),
+        request_user=RequestUser(user_id=_USER_ID, email="test@test.com", display_name=None),
+        db=session,
+    )
+    u.artifact_id = UUID(presigned.artifact_id)
+    u.s3.browser_put(b"good")
+    return u
+
+
+@pytest.mark.asyncio
+async def test_put_after_complete_does_not_change_the_artifact(uploads: _Uploads) -> None:
+    """AC-1: the upload URL stays valid, but it no longer reaches the artifact's bytes."""
+    assert await uploads.complete() == 200
+    assert uploads.row["upload_pending"] is False
+    assert uploads.row["size_bytes"] == 4
+    assert uploads.artifact_bytes == b"good"
+
+    uploads.s3.browser_put(b"replaced")
+
+    assert uploads.artifact_bytes == b"good"
+
+
+@pytest.mark.asyncio
+async def test_complete_deletes_the_temporary_object(uploads: _Uploads) -> None:
+    """After a normal upload, the bucket holds only the object that the row names."""
+    assert uploads.row["r2_key"] == uploads.s3.presigned_key
+    assert await uploads.complete() == 200
+    assert uploads.row["r2_key"] != uploads.s3.presigned_key
+    assert list(uploads.s3.objects) == [uploads.row["r2_key"]]
+
+
+@pytest.mark.asyncio
+async def test_complete_409_when_object_changes_after_head(uploads: _Uploads) -> None:
+    """AC-2: bytes that missed the size check do not become the artifact."""
+
+    async def _replace() -> None:
+        uploads.s3.browser_put(b"replaced")
+
+    uploads.s3.hooks["after_head"] = _replace
+
+    assert await uploads.complete() == 409
+    assert uploads.row["upload_pending"] is True
+    assert uploads.row["r2_key"] == uploads.s3.presigned_key
+    assert list(uploads.s3.objects) == [uploads.s3.presigned_key]
+
+    # The row is still pending, so a new call checks the new bytes and completes.
+    assert await uploads.complete() == 200
+    assert uploads.row["size_bytes"] == len(b"replaced")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_complete_keeps_the_object_of_the_winner(uploads: _Uploads) -> None:
+    """The call that loses removes only its own copy, not the object of the completed row."""
+
+    async def _other_call_wins() -> None:
+        assert await uploads.complete() == 200
+
+    uploads.s3.hooks["after_copy"] = _other_call_wins
+
+    assert await uploads.complete() == 404
+    assert uploads.row["upload_pending"] is False
+    assert uploads.artifact_bytes == b"good"
+    assert list(uploads.s3.objects) == [uploads.row["r2_key"]]
+
+
+@pytest.mark.asyncio
+async def test_late_concurrent_complete_cannot_replace_the_bytes(uploads: _Uploads) -> None:
+    """A call that read the pending row early cannot put later bytes in the artifact."""
+
+    async def _other_call_wins_then_put() -> None:
+        assert await uploads.complete() == 200
+        uploads.s3.browser_put(b"replaced")
+
+    uploads.s3.hooks["before_head"] = _other_call_wins_then_put
+
+    assert await uploads.complete() == 404
+    assert uploads.artifact_bytes == b"good"
+    assert uploads.row["size_bytes"] == 4
+
+
+@pytest.mark.asyncio
+async def test_complete_retry_after_failed_commit(uploads: _Uploads) -> None:
+    """A failed commit keeps the temporary object, so a retry completes the upload."""
+    with pytest.raises(ConnectionError):
+        await uploads.complete(fail_commit=True)
+    assert uploads.row["upload_pending"] is True
+    assert uploads.artifact_bytes == b"good"
+
+    assert await uploads.complete() == 200
+    assert uploads.row["upload_pending"] is False
+    assert uploads.artifact_bytes == b"good"
+
+
+@pytest.mark.asyncio
+async def test_complete_succeeds_when_temporary_delete_fails(uploads: _Uploads) -> None:
+    """The delete after the commit is best effort, and a failure leaves a log line."""
+    uploads.s3.fail_delete = True
+    with capture_log_records() as records:
+        assert await uploads.complete() == 200
+    assert uploads.artifact_bytes == b"good"
+    assert "upload_temporary_object_delete_failed" in [r.get("event") for r in records]
+
+
+@pytest.mark.asyncio
+async def test_oversize_call_does_not_delete_a_completed_row(uploads: _Uploads) -> None:
+    """A call that saw an oversize object does not remove a row that another call completed."""
+
+    async def _other_call_wins() -> None:
+        uploads.s3.browser_put(b"good")
+        assert await uploads.complete() == 200
+
+    uploads.s3.browser_put(b"x" * 101)
+    uploads.s3.hooks["after_head"] = _other_call_wins
+
+    assert await uploads.complete() == 413
+    assert uploads.artifact_bytes == b"good"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "expected_status", "row_left"), [(b"", 422, True), (b"x" * 101, 413, False)]
+)
+async def test_rejected_upload_deletes_the_temporary_object(
+    uploads: _Uploads, content: bytes, expected_status: int, row_left: bool
+) -> None:
+    """AC-3: an empty file keeps its pending row, and an oversize file loses its row."""
+    uploads.s3.browser_put(content)
+
+    assert await uploads.complete() == expected_status
+    assert uploads.s3.objects == {}
+    assert bool(uploads.table) is row_left
+
+
+@pytest.mark.asyncio
+async def test_expiry_deletes_the_temporary_object(uploads: _Uploads) -> None:
+    """AC-3: the expiry task removes the object and the row of an abandoned upload."""
+    from personal_agent.service.uploads_router import expire_pending_uploads
+
+    assert await expire_pending_uploads(lambda: _RowSession(uploads.table)) == 1
+    assert uploads.s3.objects == {}
+    assert uploads.table == {}
 
 
 # ---------------------------------------------------------------------------

@@ -310,6 +310,58 @@ async def test_delete_is_idempotent_via_client() -> None:
 
 
 @pytest.mark.asyncio
+async def test_head_returns_the_etag_unchanged() -> None:
+    """The quotes are part of the ETag that a conditional copy needs (FRE-1796)."""
+    fake = _FakeS3Client()
+    fake.head_object = AsyncMock(  # type: ignore[attr-defined]
+        return_value={"ContentLength": 5, "ContentType": "image/png", "ETag": '"abc"'}
+    )
+
+    head = await _store_with(fake).head("k")
+
+    assert head == {"content_length": 5, "content_type": "image/png", "etag": '"abc"'}
+
+
+@pytest.mark.asyncio
+async def test_copy_sends_the_etag_condition() -> None:
+    """Without the condition, R2 would copy bytes that nobody checked."""
+    fake = _FakeS3Client()
+    fake.copy_object = AsyncMock()  # type: ignore[attr-defined]
+
+    await _store_with(fake).copy(source_key="tmp", dest_key="final", source_etag='"abc"')
+
+    fake.copy_object.assert_awaited_once_with(  # type: ignore[attr-defined]
+        Bucket="artifacts-test",
+        Key="final",
+        CopySource={"Bucket": "artifacts-test", "Key": "tmp"},
+        CopySourceIfMatch='"abc"',
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "source_changed"), [("PreconditionFailed", True), ("InternalError", False)]
+)
+async def test_copy_separates_a_changed_source_from_other_failures(
+    code: str, source_changed: bool
+) -> None:
+    """Only a failed ETag condition means that the source changed."""
+    from botocore.exceptions import ClientError
+
+    from personal_agent.storage.artifact_store import ArtifactSourceChangedError
+
+    fake = _FakeS3Client()
+    fake.copy_object = AsyncMock(  # type: ignore[attr-defined]
+        side_effect=ClientError({"Error": {"Code": code, "Message": code}}, "CopyObject")
+    )
+
+    with pytest.raises(ArtifactStoreError) as excinfo:
+        await _store_with(fake).copy(source_key="tmp", dest_key="final", source_etag='"abc"')
+
+    assert isinstance(excinfo.value, ArtifactSourceChangedError) is source_changed
+
+
+@pytest.mark.asyncio
 async def test_presigned_put_url_does_not_sign_content_length() -> None:
     """ContentLength must NOT appear in the SigV4-signed Params.
 

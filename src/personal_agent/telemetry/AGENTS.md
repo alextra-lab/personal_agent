@@ -178,6 +178,17 @@ corpus is how that drift is measured rather than assumed.
 `index_document()` is **not** routed through the chokepoint: it writes the Captain's Log named
 indices, a different family under a different template and retention policy.
 
+**The turn and helper records have their own seam (FRE-1799).** `agent-captains-captures-*`
+(turns) and `agent-captains-captures-subagents-*` (helpers) hold the arguments and full output
+of tool calls, and the turn record also goes to a file on disk. Each writer stores the result of
+`captains_log.capture.stored_capture_doc(record, mode=...)`: `write_capture` (file and
+Elasticsearch), `write_sub_agent_capture`, and the replay in `captains_log/backfill.py`.
+`test_no_capture_write_bypasses_the_filter` fails when a new writer goes around it. The filter is
+the same as for the logs, with one option: `keep_email=True`. **The records keep email addresses**
+because the consolidation reads them and a fact such as "the address of X is ..." must reach the
+memory; the logs do not keep them. A record without a secret is stored byte for byte as before.
+The filter cannot sit in `index_document()`, which also serves reflections, topology and ratings.
+
 ## Elasticsearch Analytics (Phase 2.3)
 
 `TelemetryQueries` provides async ES queries for adaptive threshold tuning:

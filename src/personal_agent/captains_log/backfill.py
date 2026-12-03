@@ -11,7 +11,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from personal_agent.captains_log.capture import CAPTURES_INDEX_PREFIX, TaskCapture
+from personal_agent.captains_log.capture import (
+    CAPTURES_INDEX_PREFIX,
+    TaskCapture,
+    stored_capture_doc,
+)
 from personal_agent.captains_log.es_indexer import normalize_capture_doc_for_es
 from personal_agent.captains_log.manager import REFLECTIONS_INDEX_PREFIX, _trace_id_from_entry
 from personal_agent.captains_log.models import CaptainLogEntry, CaptainLogEntryType
@@ -232,7 +236,9 @@ async def run_backfill(
             capture = TaskCapture(**raw)
             month_str = capture.timestamp.strftime("%Y-%m")
             index_name = f"{CAPTURES_INDEX_PREFIX}-{month_str}"
-            doc = normalize_capture_doc_for_es(capture.model_dump(mode="json"))
+            # An old file can hold a secret that was written before FRE-1799. The file stays
+            # as it is; the copy in Elasticsearch is filtered.
+            doc = normalize_capture_doc_for_es(stored_capture_doc(capture, mode="json"))
             doc_id = capture.trace_id
             rid = await es_logger.index_document(index_name, doc, id=doc_id)
             if rid is not None:

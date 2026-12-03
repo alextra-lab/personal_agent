@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 import orjson
@@ -27,6 +27,7 @@ from personal_agent.captains_log.turn_evidence import (
 from personal_agent.config import get_settings as _get_settings
 from personal_agent.config.settings import Thoroughness
 from personal_agent.telemetry import get_logger
+from personal_agent.telemetry.redaction import redact_mapping
 
 log = get_logger(__name__)
 
@@ -222,6 +223,76 @@ class SubAgentCapture(BaseModel):
     eval_mode: bool = False
 
 
+def _failed_field(value: object) -> object:
+    """Return what is stored for a top-level field whose filter raised.
+
+    Args:
+        value: The unfiltered field value. It is never returned.
+
+    Returns:
+        An empty dict or list for a container, so the record still loads, else a marker.
+    """
+    if isinstance(value, Mapping):
+        return {}
+    if isinstance(value, (list, tuple)):
+        return []
+    return "[REDACTED:error]"
+
+
+def stored_capture_doc(
+    capture: "TaskCapture | SubAgentCapture",
+    *,
+    mode: Literal["python", "json"],
+) -> dict[str, Any]:
+    """Build the form in which a turn record or a helper record is stored (FRE-1799).
+
+    **Every writer of these records stores the result of this function and nothing else**:
+    the file on disk and the Elasticsearch document of ``write_capture``, the document of
+    ``write_sub_agent_capture``, and the replay of an old file in ``run_backfill``.
+    ``test_no_capture_write_bypasses_the_filter`` fails when a new writer goes around it.
+
+    The text of the record goes through the secret filter of ``agent-logs-*``
+    (``redact_mapping``), with one difference: **email addresses stay**. These records are
+    the source of Seshat's memory, and the consolidation reads them, so a fact such as "the
+    address of X is ..." must reach the memory. The object in memory is not changed; the
+    main model and the chat keep the original text.
+
+    A record without a secret is stored as before: same keys in the same order, same types,
+    same bytes. ``mode`` is the mode of ``model_dump`` that the writer used before: the file
+    uses ``"python"`` (``orjson`` writes the datetime and the UUID), Elasticsearch uses
+    ``"json"``. The filter changes strings only.
+
+    **Fails closed.** The filter works one top-level field at a time. A field whose filter
+    raises is stored as a marker (an empty list or dict for a container, so the record still
+    loads), and a warning names the field. The record is not lost, and the raw text is not
+    stored.
+
+    The ``*_chars``, ``*_original_bytes`` and ``truncation_ratio`` fields count the original
+    text. They do not change, so after a replacement they can differ from the length of the
+    stored text. No field of these records holds an offset into a text.
+
+    Args:
+        capture: The record to store.
+        mode: ``"python"`` for the file on disk, ``"json"`` for Elasticsearch.
+
+    Returns:
+        A new dict that is safe to write. ``TaskCapture(**doc)`` loads it again.
+    """
+    stored: dict[str, Any] = {}
+    for key, value in capture.model_dump(mode=mode).items():
+        try:
+            stored[key] = redact_mapping({key: value}, keep_email=True)[key]
+        except Exception as exc:  # noqa: BLE001 - any filter fault must fail closed
+            log.warning(
+                "capture_redaction_failed",
+                trace_id=capture.trace_id,
+                field=key,
+                error_type=type(exc).__name__,
+            )
+            stored[key] = _failed_field(value)
+    return stored
+
+
 def write_sub_agent_capture(
     capture: SubAgentCapture,
     es_handler: "ElasticsearchHandler | None" = None,
@@ -243,7 +314,7 @@ def write_sub_agent_capture(
         handler = es_handler or _default_es_handler
         schedule_es_index(
             index_name,
-            capture.model_dump(mode="json"),
+            stored_capture_doc(capture, mode="json"),
             es_handler=handler,
             doc_id=f"{capture.trace_id}:{capture.task_id}",
         )
@@ -294,7 +365,7 @@ def write_capture(
 
     # Write JSON (pretty-printed with orjson for speed)
     json_content = orjson.dumps(
-        capture.model_dump(),
+        stored_capture_doc(capture, mode="python"),
         option=orjson.OPT_INDENT_2 | orjson.OPT_APPEND_NEWLINE,
     ).decode()
     file_path.write_text(json_content, encoding="utf-8")
@@ -310,7 +381,7 @@ def write_capture(
     # Monthly ES index (FRE-1036) — deliberately a separate variable from the disk
     # date_str above: read_captures() parses the disk directory strictly as
     # %Y-%m-%d, so reusing a monthly value there would silently break disk reads.
-    doc = capture.model_dump(mode="json")
+    doc = stored_capture_doc(capture, mode="json")
     es_month_str = capture.timestamp.strftime("%Y-%m")
     index_name = f"{CAPTURES_INDEX_PREFIX}-{es_month_str}"
     handler = es_handler or _default_es_handler

@@ -1,7 +1,12 @@
 ---
+disable-model-invocation: true
 name: explore
 description: Use in the explore session (cc-explore) to run a commissioned study end to end — measure against the live system, carry per-finding evidence under the admissibility rule, write the research document, file Backlog tickets, and open the document's own PR for master's disposition. Never merges, never deploys, never promotes its own tickets.
 ---
+
+> **Retired on 2026-12-03 (FRE-1798).** The `cc-explore` session does not exist any more. This file stays
+> for its evidence rules until the owner decides where they go. Do not follow its session and dispatch
+> steps.
 
 # Explore session — run the study, carry the evidence, propose within the cap
 

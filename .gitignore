@@ -272,9 +272,6 @@ telemetry/evaluation/fre1615-harness-spike/
 # deploy-approval-gate runtime sentinel (never committed)
 .claude/.deploy-approved
 
-# /build role skill — exempt from the generic build/ ignore above
-!.claude/skills/build/
-
 # master deploy snapshots (never commit — large Neo4j dumps)
 .backups/
 telemetry/gating_watcher_state.json

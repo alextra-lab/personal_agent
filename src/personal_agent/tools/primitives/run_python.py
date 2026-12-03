@@ -216,7 +216,10 @@ async def run_python_executor(
             "sandbox_unavailable",
             f"The sandbox could not start the script. Detail: {result.stderr[-_OUTPUT_TAIL_CHARS:]}",
             retryable=False,
-            next_action="run_python cannot run here. Do the work another way or tell the user.",
+            next_action=(
+                "run_python could not start the sandbox. If the call used network=true, try it "
+                "once without network. Otherwise do the work another way or tell the user."
+            ),
         )
 
     if result.timed_out:

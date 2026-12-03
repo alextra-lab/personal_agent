@@ -29,6 +29,13 @@ Known limits of the redaction:
   output. ``run_python`` takes that tail before this module sees the text, so a secret that
   straddles the start of the tail can pass the filter.
 * The detectors are high-precision by design. A secret shape that they do not know passes.
+
+Known limits of the outcome:
+
+* A timeout while docker itself hangs reads as ``stopped``: the tool cannot tell it from a
+  script that ran too long.
+* A script that exits with 125, 126 or 127 and prints docker's own ``docker run --help``
+  pointer reads as ``not_run`` (the sandbox takes it for a failure to start).
 """
 
 from __future__ import annotations
@@ -118,10 +125,13 @@ class RunPythonAudit:
         output: stdout, then stderr after an ``[stderr]`` line, or the error text of a
             failed call. Redacted, then cut at the field cap. ``None`` for an
             interrupted call.
-        output_truncated: True when the tool or this module cut ``output``.
+        output_truncated: True when the tool or this module cut ``output``. Always true for
+            a ``stopped`` call: the text is an error message, not the script's output.
         output_original_bytes: The size of the output before any cut. For a call that ran,
             the tool's combined stdout and stderr bytes. For a failed call, the UTF-8
-            size of the error text.
+            size of the error text. ``None`` for a ``stopped`` call: the true size of the
+            script's output is not known (an out-of-memory text keeps the last 800
+            characters, and a timeout keeps none).
         output_cut_for_helper: True when the result that went back to the helper was cut
             again after the tool returned (the per-tool result bound). The stored output
             can then be longer than what the helper read.
@@ -320,6 +330,12 @@ def _failure(code: str | None, text: str | None, script: _Code) -> RunPythonAudi
     if text is not None:
         output, truncated = _bound(text, OUTPUT_CAP_BYTES)
         original = _utf8_len(text)
+    if outcome == "stopped":
+        # The script's own output is not here: an out-of-memory text holds the last 800
+        # characters of it, and a timeout discards all of it. So the output is cut, and
+        # its true size is not known.
+        truncated = True
+        original = None
     return RunPythonAudit(
         outcome=outcome,
         error_code=code,

@@ -171,7 +171,10 @@ class TestBuildAudit:
     def test_a_failure_text_keeps_the_tool_error_size_not_the_bounded_message(self) -> None:
         text = "e" * 3_000
         audit = build_run_python_audit(
-            _args("x"), _failure_content("timeout", text[:1_988] + " [truncated]"), None, text
+            _args("x"),
+            _failure_content("sandbox_unavailable", text[:1_988] + " [truncated]"),
+            None,
+            text,
         )
         assert audit.output_original_bytes == 3_000
 
@@ -291,16 +294,6 @@ class TestWorkerRecordsRunPython:
         assert "[REDACTED:" in row["output"]
         assert _CODE_MARKER in row["code"]  # the rest of the text is kept
         assert _OUT_MARKER in row["output"]
-
-    @pytest.mark.asyncio
-    async def test_a_timeout_records_the_code_and_the_error_text(self) -> None:
-        with _real_tool(_sandbox(timed_out=True, exit_code=-1, stdout="partial out")) as captured:
-            await run_worker(_spec(), [("run_python", {"script": "while True: pass"})])
-        row = _round(captured[0])
-        assert row["outcome"] == "stopped"
-        assert row["error_code"] == "timeout"
-        assert row["code"] == "while True: pass"
-        assert "partial out" in row["output"]
 
     @pytest.mark.asyncio
     async def test_an_unavailable_sandbox_is_a_call_that_did_not_run(self) -> None:
@@ -609,3 +602,51 @@ class TestReviewRound1:
         )
         assert audit.code_truncated is False
         assert audit.output_truncated is False
+
+
+class TestStoppedScriptsDoNotClaimAFullOutput:
+    @pytest.mark.parametrize("code", ["timeout", "out_of_memory"])
+    def test_a_stopped_call_is_cut_and_its_true_size_is_unknown(self, code: str) -> None:
+        audit = build_run_python_audit(
+            _args("x"), _failure_content(code), None, "Output tail: ...800 characters"
+        )
+        assert audit.outcome == "stopped"
+        assert audit.output_truncated is True
+        assert audit.output_original_bytes is None
+
+    def test_a_failure_that_is_not_a_stop_keeps_the_size_of_its_text(self) -> None:
+        audit = build_run_python_audit(
+            _args("x"), _failure_content("sandbox_unavailable"), None, "no docker"
+        )
+        assert audit.output_truncated is False
+        assert audit.output_original_bytes == len(b"no docker")
+
+    @pytest.mark.asyncio
+    async def test_a_timeout_from_the_real_sandbox_shape(self) -> None:
+        """The sandbox discards all output on a timeout and returns one message."""
+        timed_out = _sandbox(
+            timed_out=True,
+            exit_code=1,
+            stderr="Execution exceeded the 5s limit and was terminated.",
+        )
+        with _real_tool(timed_out) as captured:
+            await run_worker(_spec(), [("run_python", {"script": "while True: pass"})])
+        row = _round(captured[0])
+        assert row["outcome"] == "stopped"
+        assert row["error_code"] == "timeout"
+        assert row["code"] == "while True: pass"
+        assert "did not finish within" in row["output"]
+        assert row["output_truncated"] is True
+        assert row["output_original_bytes"] is None
+
+    @pytest.mark.asyncio
+    async def test_an_out_of_memory_call_holds_only_the_tail_and_says_cut(self) -> None:
+        oom = _sandbox(oom=True, exit_code=137, stdout="line\n" * 2_000)
+        with _real_tool(oom) as captured:
+            await run_worker(_spec(), [("run_python", {"script": "x = [0] * 10**10"})])
+        row = _round(captured[0])
+        assert row["outcome"] == "stopped"
+        assert row["error_code"] == "out_of_memory"
+        assert row["output_truncated"] is True
+        assert row["output_original_bytes"] is None
+        assert len(row["output"]) < 2_000

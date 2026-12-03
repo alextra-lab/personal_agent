@@ -201,8 +201,11 @@ _DETECTORS: Final = (
     (
         "credential_assignment",
         re.compile(
-            # `{0,40}`, not `*`: see the note on `connection_string`. 8,000 letters took 3.8 s.
-            r"(?i)[a-z_]{0,40}(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)"
+            # No name prefix: only group 2 is replaced, so the match can start at the key
+            # word, and `db_password=x` still keeps `db_`. A `[a-z_]*` prefix rescanned a run
+            # of letters from every position (8,000 letters took 3.8 s; a bound of 40 still
+            # cost 0.27 s for 50 KiB). FRE-1419.
+            r"(?i)(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)"
             r"\s*[:=]\s*(['\"]?)([^\s'\",;)}\]]{4,})\1"
         ),
         _replace_group("credential_assignment", 2),

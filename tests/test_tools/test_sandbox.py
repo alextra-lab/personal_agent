@@ -871,3 +871,24 @@ async def test_a_timeout_did_start(tmp_path: Path) -> None:
         )
     assert result.timed_out is True
     assert result.started is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [126, 127])
+async def test_docker_exit_126_and_127_with_its_own_pointer_are_not_started(
+    tmp_path: Path, code: int
+) -> None:
+    stderr = (
+        b"docker: Error response from daemon: exec failed.\nRun 'docker run --help' for more.\n"
+    )
+    result = await _run_with(tmp_path, returncode=code, stderr=stderr)
+    assert result.started is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [126, 127])
+async def test_a_script_that_exits_126_or_127_without_the_pointer_did_start(
+    tmp_path: Path, code: int
+) -> None:
+    result = await _run_with(tmp_path, returncode=code, stderr=b"command failed\n")
+    assert result.started is True

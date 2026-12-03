@@ -427,3 +427,26 @@ async def test_run_python_a_script_exit_1_is_still_a_normal_result() -> None:
     ):
         result = await run_python_executor(script="raise SystemExit(1)", ctx=_CTX)
     assert result["exit_code"] == 1
+@pytest.mark.asyncio
+async def test_run_python_not_started_says_a_network_call_can_be_tried_without_it() -> None:
+    """FRE-1419: with network=true the cause can be the network alone."""
+    not_started = SandboxResult(
+        exit_code=125,
+        stdout="",
+        stderr="docker: network x not found. Run 'docker run --help'",
+        oom=False,
+        timed_out=False,
+        started=False,
+    )
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch(
+            "personal_agent.tools.primitives.run_python.run_in_sandbox",
+            new=AsyncMock(return_value=not_started),
+        ),
+        pytest.raises(RunPythonError) as caught,
+    ):
+        await run_python_executor(script="print(1)", network=True, ctx=_CTX)
+
+    assert "network=true" in caught.value.next_action
+    assert "without" in caught.value.next_action

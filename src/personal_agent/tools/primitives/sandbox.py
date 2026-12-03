@@ -101,7 +101,7 @@ class SandboxResult:
             files in the scratch directory after the run (files written by the script).
         started: False when the container never started: docker is missing, the scratch
             mount or directory failed, the process could not be spawned, or docker itself
-            failed (exit 125 with its own error text). The exit code and ``stderr`` then
+            failed (exit 125, 126 or 127 with its own error text). The exit code and ``stderr`` then
             describe that failure, not a script. A script can exit with 1 or 125 itself, so
             the number alone does not tell (FRE-1419).
     """
@@ -119,8 +119,9 @@ class SandboxResult:
 # Sentinel result — docker binary not available
 # ---------------------------------------------------------------------------
 
-#: Exit code of ``docker run`` when the daemon could not run the container.
-_DOCKER_RUN_FAILED_EXIT = 125
+#: Exit codes of ``docker run`` itself: 125 the daemon could not run the container, 126 the
+#: command could not be invoked, 127 the command was not found.
+_DOCKER_RUN_FAILED_EXITS = frozenset({125, 126, 127})
 
 _DOCKER_UNAVAILABLE = SandboxResult(
     exit_code=1,
@@ -139,11 +140,12 @@ _DOCKER_UNAVAILABLE = SandboxResult(
 
 
 def _docker_failed_to_run(exit_code: int, stderr: str) -> bool:
-    """Tell a failure of ``docker run`` itself from a script that exited with 125.
+    """Tell a failure of ``docker run`` itself from a script that exited with 125 to 127.
 
-    Docker exits with 125 when the daemon could not run the container, and prints its own
-    error followed by a pointer to ``docker run --help``. A script can exit with 125 too, but
-    it does not print that pointer.
+    Docker exits with 125, 126 or 127 when it could not run the container or its command, and
+    prints its own error followed by a pointer to ``docker run --help``. A script can exit
+    with one of these codes too, but it does not print that pointer. A script that prints the
+    pointer itself reads as a failure to start.
 
     Args:
         exit_code: The exit code of the ``docker run`` process.
@@ -152,7 +154,7 @@ def _docker_failed_to_run(exit_code: int, stderr: str) -> bool:
     Returns:
         True when the container did not start.
     """
-    return exit_code == _DOCKER_RUN_FAILED_EXIT and "docker run --help" in stderr
+    return exit_code in _DOCKER_RUN_FAILED_EXITS and "docker run --help" in stderr
 
 
 async def run_in_sandbox(

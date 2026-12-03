@@ -42,6 +42,9 @@ router = APIRouter(prefix="/observations/sub-agents", tags=["observations"])
 _INDEX = f"{SUBAGENT_CAPTURES_INDEX_PREFIX}-*"
 # Server-side cap on result-set size — callers cannot drive an unbounded ES scan.
 _MAX_LIMIT = 200
+# FRE-1419: the code and output of a helper's run_python call stay in Elasticsearch. The flags,
+# sizes and outcomes of each round are served; the texts are not, to any token.
+_NOT_SERVED = ["rounds.code", "rounds.output"]
 
 
 # ---------------------------------------------------------------------------
@@ -120,7 +123,7 @@ async def _search(es: Any, body: dict[str, Any], trace_id: str) -> list[dict[str
         HTTPException(503): When the ES query fails.
     """
     try:
-        resp = await es.search(index=_INDEX, body=body)
+        resp = await es.search(index=_INDEX, body={**body, "_source": {"excludes": _NOT_SERVED}})
         hits = resp.get("hits", {}).get("hits", [])
         return [_flatten_hit(h) for h in hits]
     except Exception as exc:

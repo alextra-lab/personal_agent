@@ -351,3 +351,38 @@ def test_a_local_part_over_64_characters_is_still_cut_at_the_at_sign() -> None:
 
     assert "@contoso.com" not in result
     assert "[REDACTED:email]" in result
+
+
+@pytest.mark.parametrize(
+    ("raw", "kept", "gone"),
+    [
+        ("db_password=hunter2hunter2 x", "db_password=", "hunter2hunter2"),
+        ("MY_API_KEY: abcd1234efgh", "MY_API_KEY: ", "abcd1234efgh"),
+        (
+            "export AWS_SECRET_ACCESS_SECRET='s3cr3tvalue99'",
+            "AWS_SECRET_ACCESS_SECRET=",
+            "s3cr3tvalue99",
+        ),
+        ("x-auth-token = qwertyuiop12", "x-auth-token = ", "qwertyuiop12"),
+        ("password_token=abcdefgh1234", "password_token=", "abcdefgh1234"),
+        ("token_password=abcdefgh1234", "token_password=", "abcdefgh1234"),
+    ],
+)
+def test_a_prefixed_credential_name_keeps_its_prefix_and_loses_its_value(
+    raw: str, kept: str, gone: str
+) -> None:
+    """FRE-1419: the match starts at the key word, and the prefix is not part of it."""
+    result = redact_text(raw)
+
+    assert kept in result
+    assert gone not in result
+    assert "[REDACTED:credential_assignment]" in result
+
+
+def test_200_kib_of_letters_is_scanned_fast() -> None:
+    """The scan from every position of a run is constant once the name prefix is gone."""
+    import time
+
+    started = time.monotonic()
+    redact_text("x" * 200_000)
+    assert time.monotonic() - started < 0.5

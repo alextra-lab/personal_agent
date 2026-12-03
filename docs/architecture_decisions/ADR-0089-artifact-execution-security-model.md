@@ -117,6 +117,25 @@ Version-pinned libraries (e.g. mermaid, a charting lib, three.js) are hosted on 
 
 **Classic scripts, not ES modules.** Because the `sandbox` directive makes the document origin serialize as `null`, ES-module and some font/`fetch`-style subresource loads are subject to CORS and would require the Worker to emit `Access-Control-Allow-Origin` for a null origin. To avoid that fragility, the toolkit is delivered as **classic `<script src>`** (host-source matching, no CORS preflight); module delivery, if ever needed, must carry the appropriate CORS headers and is a curation-ticket decision.
 
+#### Note (2026-12-02, FRE-1794) — photo and PDF uploads are served as their own type
+
+This ADR was written for agent-made pages. It had no rule for uploads, so `/{id}` sent a photo or a PDF as `text/html`, and the browser showed its bytes as text. From this note, `/{id}` serves exactly five types as themselves: `image/png`, `image/jpeg`, `image/gif`, `image/webp` and `application/pdf`. The Worker sends its own fixed `Content-Type` value, never the stored text, with `nosniff` and this CSP:
+
+```
+default-src 'none';
+frame-ancestors https://agent.example.com;
+form-action 'none';
+base-uri 'none';
+```
+
+Every other value keeps `text/html` and the D2 CSP. This includes SVG, every script or stylesheet type, and a malformed, unknown or missing type.
+
+**Why the D2a script boundary still holds:** none of the five types is a script type or a stylesheet type, and `nosniff` makes the browser refuse each one as a `<script>` or a stylesheet. `nosniff` also stops a browser from treating HTML bytes under one of these types as a page. Executable JavaScript still comes only from `/lib/`.
+
+**Why there is no `sandbox` directive:** the browser shows a photo without page script, and Chromium does not show a PDF in a sandboxed document. This is the media CSP of the share hostname (ADR-0153 Amendment 1, L7), with the PWA as the only allowed embedder. A PDF can hold links and its own script, so here the isolation of the browser's PDF viewer is the boundary, not this CSP.
+
+**PWA:** the viewer shows the four photo types in an `<img>`, not in the iframe, because a browser does not scale an image document inside an iframe. An `<img>` decodes pixels and runs no script, so it needs no sandbox. The PWA origin cannot read the pixels, because the Worker sends no CORS header. Every other type, SVG and HTML included, stays in the iframe with `sandbox="allow-scripts"`. A PDF does not show there, so a PDF has only **Open**. Never remove the iframe sandbox to show one.
+
 ### D3 — The CSP header is the single primary boundary on both delivery paths (tier-1 complete, tier-2 bounded)
 
 There are two delivery paths, and the security model must hold identically on both:

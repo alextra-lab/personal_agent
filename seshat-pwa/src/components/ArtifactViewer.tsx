@@ -1,5 +1,5 @@
 /**
- * ArtifactViewer — sandboxed iframe overlay for HTML/text artifacts (FRE-368).
+ * ArtifactViewer — overlay for artifacts: a sandboxed iframe, or an image for a photo (FRE-368).
  *
  * Implements ADR-0070 D5/D6: single-surface progressive disclosure with a
  * right-side drawer on desktop and a bottom sheet on mobile. The iframe uses
@@ -10,6 +10,10 @@
  * defense-in-depth on the embedded path. NEVER add allow-same-origin —
  * it would lift the opaque origin and defeat the isolation model.
  *
+ * PNG, JPEG, GIF and WebP show in an <img>, not in the iframe (FRE-1794): a
+ * browser does not scale an image document inside an iframe, and an <img> runs
+ * no script. Every other type, SVG included, stays in the sandboxed iframe.
+ *
  * MANUAL TEST PLAN
  * ================
  * Prerequisites: at least one artifact written via artifact_write with
@@ -17,7 +21,7 @@
  *
  * 1. Expand an ArtifactCard inline.
  *    Expected: viewer slides in from the right on laptop (width ≤ max-w-3xl),
- *    slides up from the bottom on iPhone (max-h-[90vh], rounded top corners).
+ *    slides up from the bottom on iPhone (90% of the screen height, rounded top corners).
  *
  * 2. Verify sandbox posture (ADR-0089 D2/D3):
  *    Write an artifact containing
@@ -52,11 +56,20 @@
  * 8. Replay cost: open a session with 3 artifact cards expanded then closed.
  *    DevTools Performance → DOM Nodes should stay well under 1 MB (no inline
  *    HTML payload in the transcript, only the iframe URL).
+ *
+ * 9. Expand a portrait photo and a landscape photo on iPhone (FRE-1794).
+ *    Expected: the whole photo is visible, with no scroll and no crop. A small
+ *    GIF or PNG keeps its own size. An SVG and an HTML artifact still show.
+ *
+ * 10. Delete the cookies of the artifact host, then expand a photo that the
+ *    browser did not load in the last minute.
+ *    Expected: "This photo did not load. Use Open ↗ to see it." After Open and
+ *    sign-in, close the viewer and expand again: the photo shows.
  */
 
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { postCardClick } from '@/lib/agui-client';
 import { ArtifactExportMenu } from './ArtifactExportMenu';
@@ -77,6 +90,28 @@ function contentTypeLabel(ct: string): string {
   return map[ct] ?? ct.split('/')[1]?.toUpperCase() ?? 'FILE';
 }
 
+/** The media type in lower case, with no parameters. */
+function mediaType(contentType: string): string {
+  return contentType.split(';')[0].trim().toLowerCase();
+}
+
+/**
+ * Whether the viewer can show this content type (FRE-1794). Browsers do not show a PDF inside
+ * the sandboxed iframe, and the sandbox must stay (ADR-0089), so a PDF has only Open.
+ */
+export function canExpand(contentType: string): boolean {
+  return mediaType(contentType) !== 'application/pdf';
+}
+
+// The photo types that the artifact Worker serves as themselves (ADR-0089). Not SVG: it can run
+// script when it is opened as a document, so it keeps the sandboxed iframe.
+const PHOTO_TYPES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+]);
+
 // ---------------------------------------------------------------------------
 // Props
 // ---------------------------------------------------------------------------
@@ -95,7 +130,7 @@ interface ArtifactViewerProps {
 // ---------------------------------------------------------------------------
 
 /**
- * Sandboxed artifact viewer rendered as a right-side drawer (desktop) or
+ * Artifact viewer rendered as a right-side drawer (desktop) or
  * bottom sheet (mobile). Closes on ESC or backdrop tap.
  */
 export function ArtifactViewer({
@@ -107,6 +142,7 @@ export function ArtifactViewer({
   onClose,
 }: ArtifactViewerProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const [photoFailed, setPhotoFailed] = useState(false);
 
   // Focus the close button on mount for keyboard accessibility.
   useEffect(() => {
@@ -128,6 +164,8 @@ export function ArtifactViewer({
 
   const label = contentTypeLabel(contentType);
   const displayTitle = title ?? 'Artifact';
+
+  const isPhoto = PHOTO_TYPES.has(mediaType(contentType));
 
   // Export-to-standalone (FRE-549) is HTML-only — the endpoint 400s otherwise.
   const isHtml = contentType.toLowerCase().startsWith('text/html');
@@ -151,10 +189,11 @@ export function ArtifactViewer({
         aria-label={displayTitle}
         className={[
           'fixed z-50 bg-surface border-line shadow-2xl flex flex-col',
-          // Mobile: bottom sheet
-          'inset-x-0 bottom-0 max-h-[90vh] rounded-t-2xl border-t',
+          // Mobile: bottom sheet. It needs a height, or its content is only 150px high.
+          // dvh, so that the header stays on the screen under Safari's toolbars.
+          'inset-x-0 bottom-0 h-[90dvh] max-h-[90vh] rounded-t-2xl border-t',
           // Desktop: right-side drawer
-          'md:inset-x-auto md:inset-y-0 md:right-0 md:w-full md:max-w-3xl',
+          'md:inset-x-auto md:inset-y-0 md:right-0 md:h-auto md:w-full md:max-w-3xl',
           'md:rounded-none md:border-t-0 md:border-l',
         ].join(' ')}
       >
@@ -202,15 +241,37 @@ export function ArtifactViewer({
           </button>
         </div>
 
+        {isPhoto && !photoFailed && (
+          // object-scale-down: the whole photo fits the panel, and a small one keeps its size.
+          // A plain img: next/image would fetch the private photo on the server, with no session.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={publicUrl}
+            alt={displayTitle}
+            referrerPolicy="no-referrer"
+            onError={() => setPhotoFailed(true)}
+            className="flex-1 min-h-0 w-full bg-white object-scale-down"
+          />
+        )}
+
+        {/* For example, the sign-in on the artifact host expired: Open can sign in again. */}
+        {isPhoto && photoFailed && (
+          <p role="alert" className="flex-1 px-4 py-6 text-sm text-ink">
+            This photo did not load. Use Open ↗ to see it.
+          </p>
+        )}
+
         {/* Sandboxed iframe — opaque origin, scripts only (ADR-0089 D2/D3).
             NEVER add allow-same-origin. */}
-        <iframe
-          src={publicUrl}
-          sandbox="allow-scripts"
-          referrerPolicy="no-referrer"
-          className="flex-1 w-full bg-white"
-          title={displayTitle}
-        />
+        {!isPhoto && (
+          <iframe
+            src={publicUrl}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+            className="flex-1 w-full bg-white"
+            title={displayTitle}
+          />
+        )}
       </div>
     </>
   );

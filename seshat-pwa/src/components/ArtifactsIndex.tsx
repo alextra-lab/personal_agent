@@ -23,6 +23,7 @@
  *
  * 7. Tap Uploads (FRE-1788) → the list shows uploaded files (photos, PDFs) with
  *    the same row actions. Tap Pages → the agent-made pages show again.
+ *    A PDF row has Open ↗ and no Expand (FRE-1794).
  */
 
 'use client';
@@ -32,7 +33,7 @@ import Link from 'next/link';
 
 import { listArtifacts, listShareLinks } from '@/lib/agui-client';
 import type { ArtifactSummary } from '@/lib/agui-client';
-import { ArtifactViewer } from './ArtifactViewer';
+import { ArtifactViewer, canExpand } from './ArtifactViewer';
 import { useShareSheet } from './ShareSheetProvider';
 
 // ---------------------------------------------------------------------------
@@ -163,6 +164,7 @@ export function ArtifactsIndex() {
       {/* Viewer overlay */}
       {viewing?.public_url && (
         <ArtifactViewer
+          key={viewing.artifact_id}
           artifactId={viewing.artifact_id}
           publicUrl={viewing.public_url}
           title={viewing.title}
@@ -259,12 +261,14 @@ export function ArtifactsIndex() {
                 {/* Actions */}
                 {item.public_url && (
                   <div className="flex items-center gap-2 flex-shrink-0">
-                    <button
-                      onClick={() => setViewing(item)}
-                      className="text-xs text-ink-muted hover:text-accent transition-colors"
-                    >
-                      Expand
-                    </button>
+                    {canExpand(item.content_type) && (
+                      <button
+                        onClick={() => setViewing(item)}
+                        className="text-xs text-ink-muted hover:text-accent transition-colors"
+                      >
+                        Expand
+                      </button>
+                    )}
                     <a
                       href={item.public_url}
                       target="_blank"

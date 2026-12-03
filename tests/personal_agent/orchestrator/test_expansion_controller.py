@@ -3664,11 +3664,9 @@ class TestCloudParallelDispatch:
         """AC-1 — three 0.2 s helpers take about one helper's time, measured from the intervals."""
         from personal_agent.llm_client.models import Placement
 
-        started = time.monotonic()
         results, expansion_result, observed, _caps = await self._dispatch(
             Placement.CLOUD, [0.2, 0.2, 0.2]
         )
-        elapsed = time.monotonic() - started
 
         assert len(results) == 3
         intervals = expansion_result.dispatch_intervals
@@ -3679,7 +3677,12 @@ class TestCloudParallelDispatch:
         )
         # The stub's own call windows agree with the controller's recording.
         assert max(start for _i, start, _e in observed) < min(end for _i, _s, end in observed)
-        assert elapsed < 0.4
+        # From the intervals, not around the call: the governance lookup before the first task
+        # took about 0.85 s on a slow CI runner.
+        span = max(iv.end_monotonic for iv in intervals) - min(
+            iv.start_monotonic for iv in intervals
+        )
+        assert span < 0.4
 
     @pytest.mark.asyncio
     async def test_local_helpers_run_one_after_another(self) -> None:

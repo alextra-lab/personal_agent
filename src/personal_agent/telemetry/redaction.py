@@ -178,8 +178,9 @@ _DETECTORS: Final[Detectors] = (
         "jwt",
         # Each part is bounded. `{8,}` made every `eyJ` rescan the rest of a run that has no
         # dot, so 50 KiB of `eyJ-` took 1.2 s (FRE-1799). A real token is far below these
-        # bounds: a header is about 40 characters, an RS512 signature 683.
-        re.compile(r"\beyJ[A-Za-z0-9_-]{8,512}\.[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,1024}"),
+        # bounds: a header is about 40 characters, an RS512 signature 683. The payload is
+        # larger, because a token with many group claims can reach several KiB.
+        re.compile(r"\beyJ[A-Za-z0-9_-]{8,512}\.[A-Za-z0-9_-]{8,16384}\.[A-Za-z0-9_-]{8,2048}"),
         _replace_all("jwt"),
     ),
     (

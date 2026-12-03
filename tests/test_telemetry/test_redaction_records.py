@@ -129,6 +129,8 @@ async def test_a_log_event_still_redacts_the_email_address() -> None:
 UNLUCKY: dict[str, Callable[[int], str]] = {
     "jwt_head_repeated": lambda n: "eyJ-" * (n // 4),
     "jwt_head_with_dots": lambda n: "eyJaaaaaaaa." * (n // 12),
+    "jwt_dot_then_long_payload": lambda n: "eyJaaaaaaaa." + "b" * n,
+    "jwt_dot_payload_repeated": lambda n: ("eyJaaaaaaaa." + "b" * 9000) * (n // 9012),
     "jwt_head_then_long_run": lambda n: "eyJ" + "a" * n,
     "begin_markers": lambda n: "-----BEGIN PRIVATE KEY-----" * (n // 27),
     "begin_rsa_markers": lambda n: "-----BEGIN RSA PRIVATE KEY-----\n" * (n // 32),
@@ -189,7 +191,13 @@ def test_a_private_key_after_an_unfinished_marker_is_still_redacted() -> None:
 
 
 def test_a_real_jwt_still_goes_after_the_bound() -> None:
-    """A real jwt still goes after the bound."""
-    jwt = "eyJ" + "0FAKEHEADER0" + "." + "eyJ" + "0FAKEPAYLOAD0" * 40 + "." + "0FAKESIGNATURE0" * 40
+    """A token with an 8 KiB payload (many group claims) is still redacted."""
+    for payload_chars in (520, 8_000):
+        jwt = (
+            "eyJ" + "0FAKEHEADER0" + "." + "eyJ" + "a1" * (payload_chars // 2) + "." + "S1gn" * 100
+        )
 
-    assert jwt[:20] not in redact_text(f"token {jwt} end")
+        result = redact_text(f"token {jwt} end")
+
+        assert jwt[:20] not in result
+        assert "[REDACTED:jwt]" in result

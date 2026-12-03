@@ -435,9 +435,18 @@ def test_no_capture_write_bypasses_the_filter() -> None:
     when it dumps a ``capture`` object itself. Read-only code (the readers, the API of the
     helper records) names the prefix and does not write, so it passes.
     """
+    package = pathlib.Path(capture_mod.__file__).resolve().parents[1]  # not the cwd
+    files = sorted(package.rglob("*.py"))
+    # The scan cannot pass by finding nothing: the writers must be in it, and must call the filter.
+    for writer in ("captains_log/capture.py", "captains_log/backfill.py"):
+        text = (package / writer).read_text()
+        assert "stored_capture_doc(" in text, f"{writer} no longer calls the filter"
+        assert (package / writer) in files
+    assert len(files) > 100
+
     offenders: list[str] = []
-    for path in sorted(pathlib.Path("src/personal_agent").rglob("*.py")):
-        offenders += [f"{path}:{o}" for o in _bypassing_functions(path.read_text())]
+    for path in files:
+        offenders += [f"{path.name}:{o}" for o in _bypassing_functions(path.read_text())]
 
     assert not offenders, "writes of capture records that go around the filter: " + ", ".join(
         offenders

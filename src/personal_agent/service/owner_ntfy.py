@@ -1,8 +1,6 @@
 """One-line push from the gateway to the owner's phone through ntfy (FRE-1758).
 
-The dispatch daemons already push to the owner (``scripts/dispatch/owner_notify.py``, FRE-1550).
 The gateway image holds only ``src/`` and ``config/``, so this module carries its own small sender.
-The transport rules are the same.
 
 **Setting.** ``settings.owner_ntfy_url`` (``AGENT_OWNER_NTFY_URL``) holds the full URL, topic
 included. On ntfy.sh the topic name is the secret, so no log line holds the URL. A failure logs the

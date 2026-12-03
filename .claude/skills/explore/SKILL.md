@@ -14,16 +14,11 @@ Read `.claude/skills/lifecycle-rules.md` first (§ Explore session, § Coordinat
 **working** skill: `prime-explore` rebuilds situational awareness, this one runs a commissioned study.
 Implements ADR-0135 D3–D6.
 
-**Argument: none → resolve NEXT via the external dispatch resolver**
-(`uv run python -m scripts.dispatch.next_resolver --stream explore --json`). A nonzero exit, invalid JSON, or a
-printed error → STOP and surface stderr; never reconstruct the busy-guard/priority/blocked-by logic
-inline (ADR-0113 §1). A `null` result (the stream is occupied, or no eligible `Approved` candidate — the
-resolver conflates both) → STOP. An explicit `FRE-…` id skips the queue.
+**Argument: an explicit `FRE-…` id.** The dispatch resolver is removed (FRE-1798), so there is no queue
+to resolve.
 
 **At pickup, move your own ticket → `In Progress`** (`save_issue state="In Progress"`). This is
-lifecycle-rules D4's existing named delegation, not a new grant — and it is what makes the busy guard
-real: a stream whose ticket never leaves `Approved` can be re-dispatched under itself, resetting a live
-context mid-study.
+lifecycle-rules D4's existing named delegation, not a new grant.
 
 **You are an extension of the owner, not of master** (ADR-0135 D1). Master supplies project clarity and
 exigence at the **exit**, aimed at one target: whether your *proposals* are possible. Nobody briefs you

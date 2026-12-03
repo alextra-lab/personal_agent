@@ -1,9 +1,11 @@
 # ADR-0116: Event-Driven Dispatch Actuation (capability-gateway + MCP Channels)
 
-**Status:** Accepted
+**Status:** Superseded (2026-12-03, FRE-1798 — the dispatch system is removed)
 **Date:** 2026-07-13
 **Deciders:** Owner (dispatch/autonomy posture, delivery-contract design), adr session (Opus, design + de-risk spike)
 **Tags:** dev-process, orchestration, claude-code, mcp-channels, dispatch, remote-control, FRE-852
+
+**Update (2026-12-03, FRE-1798):** The owner removed the dispatch system. The gating watcher, the `seshat-dispatch` channel plugin and the send-keys path in this ADR are deleted, and the seats they fed no longer exist. The text below stays as history.
 
 ---
 

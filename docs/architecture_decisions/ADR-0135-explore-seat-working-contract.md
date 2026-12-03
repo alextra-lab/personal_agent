@@ -1,9 +1,11 @@
 # ADR-0135: The Explore Seat's Working Contract — Findings Carry Evidence, Proposals Carry Feasibility, and the Gate Sits at the Exit
 
-**Status:** Accepted
+**Status:** Partially superseded (2026-12-03, FRE-1798 — the `cc-explore` seat is retired; D3–D6 evidence rules stay in `.claude/skills/explore/SKILL.md` until the owner decides where they go)
 **Date:** 2026-08-07
 **Deciders:** Owner (design intent + adjudication), adr session (authoring)
 **Tags:** process, delivery-loop, seats, evidence, dispatch, model-routing
+
+**Update (2026-12-03, FRE-1798):** The `cc-explore` seat and the `stream:explore` dispatch are retired. The evidence rules (D3–D6) stay in `.claude/skills/explore/SKILL.md` until the owner decides where they go.
 
 ---
 

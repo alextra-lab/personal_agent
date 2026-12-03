@@ -5,6 +5,8 @@
 **Deciders:** Owner (autonomy posture — merge/deploy gates, send-keys boundary, staged rollout), adr session (Opus, design), Codex (adversarial design review)
 **Tags:** dev-process, orchestration, autonomy, claude-code, dispatch, review-gates, remote-control, FRE-828
 
+**Update (2026-12-03, FRE-1798):** The orchestrator, the gating watcher and the send-keys whitelist that this ADR describes are deleted with the dispatch system. The text below stays as history.
+
 ---
 
 ## Context

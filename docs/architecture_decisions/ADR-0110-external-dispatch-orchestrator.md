@@ -1,9 +1,11 @@
 # ADR-0110: External Dispatch Orchestrator for build/adr Worker Sessions
 
-**Status:** Proposed (dispatch/transport half superseded by ADR-0116 event-driven actuation — poll + send-keys + idle-scrape → capability-gateway + MCP-channel push; the Remote Control execution substrate and the Linear-native dispatch contract are retained)
+**Status:** Superseded (2026-12-03, FRE-1798 — the dispatch system is removed)
 **Date:** 2026-07-04
 **Deciders:** Owner (dispatch/autonomy posture), adr session (Opus, design)
 **Tags:** dev-process, orchestration, claude-code, remote-control, dispatch, FRE-783
+
+**Update (2026-12-03, FRE-1798):** The owner removed the dispatch system and the permanent seats. Master now starts short-lived `builder` workers in their own worktrees (`.claude/skills/master/SKILL.md`). The orchestrator, the resolver and the Remote Control launcher in this ADR are deleted. The text below stays as history.
 
 ---
 

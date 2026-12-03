@@ -58,6 +58,8 @@ os.environ.setdefault("AGENT_CAPTAINS_LOG_INDEX_PREFIX", "agent-captains-test")
 # applied to the inference path, which FRE-375 itself did not cover).
 os.environ.setdefault("AGENT_SLM_BASE_URL", "http://localhost:9099")
 
+from collections.abc import Iterator
+
 import httpx
 import pytest
 
@@ -183,6 +185,23 @@ def _no_production_inference(
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", guarded_sync)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", guarded_async)
+
+
+@pytest.fixture(autouse=True)
+def _no_role_failure_alerts() -> Iterator[None]:
+    """Reset the role-failure counters and never push to the owner (FRE-1292).
+
+    A test that fails a background role three times would otherwise reach `push_to_owner`,
+    which sends to the real ntfy topic wherever `AGENT_OWNER_NTFY_URL` is set.
+    """
+    from unittest.mock import AsyncMock, patch  # noqa: PLC0415
+
+    from personal_agent.llm_client import role_failure_alerts  # noqa: PLC0415
+
+    role_failure_alerts.reset_alert_state()
+    with patch.object(role_failure_alerts, "push_to_owner", AsyncMock(return_value=False)):
+        yield
+    role_failure_alerts.reset_alert_state()
 
 
 @pytest.fixture(scope="session", autouse=True)

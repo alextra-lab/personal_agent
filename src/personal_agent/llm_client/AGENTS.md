@@ -197,6 +197,14 @@ would then hold configuration. Check this before a new provider joins
 - `pydantic`: Response validation
 - `dspy`: Structured outputs via signatures and modules (ADR-0010)
 
+## Background role failure alert (FRE-1292)
+
+`LiteLLMClient.respond` carries `@counts_role_outcome` (`role_failure_alerts.py`). It counts one outcome
+per call, on the local and the cloud path. After 3 failures in a row of one background role
+(`WATCHED_ROLES`) the owner gets one ntfy message. A success re-arms it. A cancel, a cost-gate refusal
+and an inference slot timeout do not count. The message holds the role, the model, the error class
+chain and the HTTP status, never an error text. A call that bypasses `respond` (DSPy) does not count.
+
 ## Search
 
 ```bash

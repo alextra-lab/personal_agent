@@ -225,18 +225,30 @@ BROKEN_TOOL_CALL_FORCED_NOTE = (
 _TOOL_CALL_OPEN = "<tool_call>"
 _TOOL_CALL_CLOSE = "</tool_call>"
 
+# What follows an unclosed ``<tool_call>`` when the call was cut or left open: a start of JSON, a
+# start of the Qwen form, or one tool name, alone or with a start of JSON behind it.
+_CUT_CALL_BODY = re.compile(r"\{|<function=|[\w.\-]+\s*(?:\{|$)")
+
 
 def is_only_tool_call_markup(content: str) -> bool:
     """Tell whether a reply is nothing but ``<tool_call>`` blocks (FRE-1801).
 
-    Callers use it on a reply that carries no tool call, after the parsers have run. A block that
-    the parsers read is a tool call and never reaches this check. What is left is a block they
-    could not read, for example ``<tool_call>name</tool_call>`` with no arguments object. The
-    reply is then a failed call, not an answer.
+    Callers use it on a reply that carries no structured tool call. On the local path the text
+    parser of the adapter has run first: a JSON or Qwen-form block that it reads is a tool call
+    and never reaches this check. The cloud path reads only structured calls, so a readable text
+    call there reaches this check too, and it counts as broken. What is left is a block that
+    cannot run, for example ``<tool_call>name</tool_call>`` with no arguments object. The reply
+    is then a failed call, not an answer.
 
-    The last block may lack its end tag. Any text before the first block, between blocks or
-    after the last block makes the reply an answer that mentions the tag, and the result is
-    ``False``.
+    Any text before the first block, between blocks or after a closed last block makes the reply
+    an answer that mentions the tag, and the result is ``False``.
+
+    The last block may lack its end tag. Then it counts only when what follows the tag looks like
+    a call that was cut or left open: nothing, one tool name, or the start of JSON or of
+    ``<function=``. Any other text behind the open tag is an answer, for example
+    ``<tool_call>web_search`` followed by a blank line and a sentence. The rule errs toward the
+    broken call when one word stands alone behind the tag, and when JSON follows it. It errs
+    toward the answer for every other text.
 
     Args:
         content: The reply text.
@@ -252,7 +264,8 @@ def is_only_tool_call_markup(content: str) -> bool:
             return False
         end = rest.find(_TOOL_CALL_CLOSE, len(_TOOL_CALL_OPEN))
         if end == -1:
-            return True
+            body = rest[len(_TOOL_CALL_OPEN) :].strip()
+            return not body or _CUT_CALL_BODY.match(body) is not None
         rest = rest[end + len(_TOOL_CALL_CLOSE) :].lstrip()
     return True
 

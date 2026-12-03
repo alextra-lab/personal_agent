@@ -1,6 +1,6 @@
 # ADR-0110: External Dispatch Orchestrator for build/adr Worker Sessions
 
-**Status:** Superseded (2026-12-03, FRE-1798 — the dispatch system is removed)
+**Status:** Superseded (2026-12-03, FRE-1798 — the dispatch system is removed; its transport half was superseded earlier by ADR-0116)
 **Date:** 2026-07-04
 **Deciders:** Owner (dispatch/autonomy posture), adr session (Opus, design)
 **Tags:** dev-process, orchestration, claude-code, remote-control, dispatch, FRE-783

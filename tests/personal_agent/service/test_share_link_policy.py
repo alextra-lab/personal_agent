@@ -158,6 +158,31 @@ def test_an_empty_result_becomes_artifact(slug: str | None, title: str | None) -
     assert safe_filename(slug=slug, title=title, content_type="application/pdf") == "artifact.pdf"
 
 
+@pytest.mark.parametrize(
+    ("slug", "title", "content_type", "expected"),
+    [
+        (None, "report.pdf", "application/pdf", "report.pdf"),
+        (None, "Photo.JPG", "image/jpeg", "Photo.JPG"),
+        (None, "photo.jpeg", "image/jpeg", "photo.jpeg"),
+        (None, "notes.v2", "application/pdf", "notes.v2.pdf"),
+        ("my-page", None, "text/html; charset=utf-8", "my-page.html"),
+        # An extension of another type, or one with no dot, is part of the stem.
+        (None, "scan.jpg", "application/pdf", "scan.jpg.pdf"),
+        (None, "mypdf", "application/pdf", "mypdf.pdf"),
+        # The cut to 80 applies to the stem, so it does not break the extension.
+        (None, "a" * 78 + ".pdf", "application/pdf", "a" * 78 + ".pdf"),
+        # A title with no safe character before its extension still gets a stem.
+        (None, "\u5831\u544a.pdf", "application/pdf", "artifact.pdf"),
+    ],
+)
+def test_an_extension_that_the_title_already_has_is_not_added_again(
+    slug: str | None, title: str | None, content_type: str, expected: str
+) -> None:
+    name = safe_filename(slug=slug, title=title, content_type=content_type)
+    assert name == expected
+    assert set(name) <= _SAFE
+
+
 def test_a_snapshot_is_served_as_utf8_html_and_an_upload_keeps_its_type() -> None:
     assert served_content_type(content_type="text/html", is_snapshot=True) == (
         "text/html; charset=utf-8"

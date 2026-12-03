@@ -283,6 +283,14 @@ class TestSeededNegatives:
         report = _verify("png_200", _replace(headers, "Content-Disposition", disposition))
         assert "bad_content_disposition" in report.failures
 
+    @pytest.mark.parametrize("filename", ["Photo.JPG", "photo.jpeg"])
+    def test_an_extension_kept_from_the_title_passes(self, filename: str) -> None:
+        """The gateway keeps the extension of an upload's title as written (FRE-1791)."""
+        _, _, headers = _fixture("jpeg_200")
+        disposition = f'inline; filename="{filename}"'
+        report = _verify("jpeg_200", _replace(headers, "Content-Disposition", disposition))
+        assert report.failures == ()
+
     def test_missing_content_disposition_on_200_fails(self) -> None:
         _, _, headers = _fixture("svg_200")
         report = _verify("svg_200", _drop(headers, "Content-Disposition"))

@@ -1203,7 +1203,7 @@ export function postCardClick(
 export type ArtifactExportMode = 'inline' | 'substitute';
 
 /**
- * Raised by {@link fetchArtifactExport} on a non-2xx response.
+ * Raised by {@link fetchArtifactExport} on a non-2xx response, with the text to show.
  *
  * Carries the exact HTTP status so the UI can branch — notably `502` (inline
  * asset fetch / SRI failure, e.g. before the CF service token is authorized)
@@ -1229,7 +1229,7 @@ export class ArtifactExportError extends Error {
  * @param artifactId - The artifact to export.
  * @param mode - `inline` (offline-portable) or `substitute` (CDN + SRI).
  * @returns The exported HTML as a Blob.
- * @throws ArtifactExportError carrying the HTTP status on any non-2xx response.
+ * @throws ArtifactExportError with the HTTP status and the API's text on any non-2xx response.
  */
 export async function fetchArtifactExport(
   artifactId: string,
@@ -1242,7 +1242,7 @@ export async function fetchArtifactExport(
   if (!resp.ok) {
     throw new ArtifactExportError(
       resp.status,
-      `artifact export failed: ${resp.status} ${resp.statusText}`,
+      (await apiErrorText(resp)) || `Export failed (${resp.status}).`,
     );
   }
   return resp.blob();
@@ -1293,20 +1293,22 @@ function validationMessage(entry: unknown): string {
 }
 
 /**
- * Build a {@link ShareLinkError} from a failed response.
+ * Read the API's error text from a failed response.
  *
- * The message is the API's `detail` when it is a string, the joined `msg` fields of a
- * validation error list, or else a text that names the status.
+ * The text is `detail` when it is a string, or the joined `msg` fields of a validation error
+ * list. It is an empty string when the body has no such text, for example an HTML page.
  */
-async function shareLinkError(resp: Response): Promise<ShareLinkError> {
+async function apiErrorText(resp: Response): Promise<string> {
   const body = (await resp.json().catch(() => null)) as { detail?: unknown } | null;
   const detail = body?.detail;
-  let text = '';
-  if (typeof detail === 'string') {
-    text = detail;
-  } else if (Array.isArray(detail)) {
-    text = detail.map(validationMessage).filter(Boolean).join('; ');
-  }
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) return detail.map(validationMessage).filter(Boolean).join('; ');
+  return '';
+}
+
+/** Build a {@link ShareLinkError} with the API's text, or else a text that names the status. */
+async function shareLinkError(resp: Response): Promise<ShareLinkError> {
+  const text = await apiErrorText(resp);
   return new ShareLinkError(resp.status, text || `share link request failed: ${resp.status}`);
 }
 

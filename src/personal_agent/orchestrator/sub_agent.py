@@ -153,6 +153,17 @@ _SUMMARY_CAP_CHARS = 25_000
 # owner's 2026-09-11 absence requirement on FRE-1493: stated neutrally, tied to
 # what was tried, never encouraged. The old "respond with the requested output
 # format only" and "no preamble" sentences are gone with the output format.
+# Line 6 is FRE-1774 (owner decision 2026-12-03): the claim-evidence rule, not from
+# ADR-0150. Its source is the false "confirmed" and "does not exist" claims of two
+# owner turns that began in helper reports. It is static, so the shared prefix holds.
+_CLAIM_EVIDENCE_RULE = (
+    "Say that something is verified, confirmed or healthy only if a tool result in this "
+    "task shows it for that exact thing. An earlier answer, also your own, is a claim to "
+    "check, not evidence. Say that something does not exist, stopped or did not happen only "
+    "if your query could have found it. An empty result is not proof: first check that the "
+    "same query finds a known case, or read the field that holds the value. Otherwise write "
+    '"not checked" or "my queries did not find it".'
+)
 _SUB_AGENT_SYSTEM_PROMPT = (
     "You are a focused sub-agent executing a specific sub-task. Do not ask follow-up "
     "questions.\n"
@@ -164,6 +175,7 @@ _SUB_AGENT_SYSTEM_PROMPT = (
     "When you tried and could not determine something, saying so and naming what you "
     "tried and where is a complete answer for that part. It needs no apology and no "
     "guess in its place.\n"
+    f"{_CLAIM_EVIDENCE_RULE}\n"
     "You cannot request additional tools mid-task. If you cannot complete this "
     "task because you lack a specific tool, do the best you can with what you "
     "have, then end your response with a final line reading exactly "

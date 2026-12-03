@@ -2087,18 +2087,21 @@ class TestTypedPrefix:
 # D9.1) appends the worker's skill catalog after the type block; the pin covers what precedes it.
 # FRE-1619 appends one sentence (145 characters with its space) to the budget mechanism, so
 # both pins moved by that sentence only (was 2116 / 1180).
+# FRE-1774 adds the claim-evidence rule line (474 characters with its newline) to the base
+# prompt, so both pins moved by that line only (was 2261 / 1325; the old hashes come back
+# when the line is removed).
 def _before_skill_catalog(system: str) -> str:
     return system.split("\n\n## Skills", 1)[0]
 
 
 _MAIN_SYSTEM_PROMPT_FINGERPRINT = {
     WorkerType.RESEARCHER: (
-        2261,
-        "99e8da2e093ed53d0cbf5d3d2ecfa44dfe6d67ff415491f69c7df6eb60acbd05",
+        2735,
+        "ef7a846536bfbb80b0a2998b30182cbf7b64a796e9f9e765188176aa1d65cd91",
     ),
     WorkerType.GENERAL: (
-        1325,
-        "946b50b4fcf0db180b621a0c1c64a62bfa5308dfea4f70773642abf334801b70",
+        1799,
+        "4a2f723058fac51b47f4221ff3125838656f359f935647a411ead31a0484eb6a",
     ),
 }
 

@@ -134,12 +134,27 @@ def render_current_datetime_block(instant: datetime) -> str:
 #   PROMPT_INJECTED → TOOL_USE_PROMPT_INJECTED  (tools rendered in prompt text)
 # ============================================================================
 
+# FRE-1774: when to call a claim verified, and when to call something absent. Static
+# text (no date, name or number), so the cached prefix stays shared. The helper's base
+# prompt (sub_agent._CLAIM_EVIDENCE_RULE) states the same rule for the helper's task;
+# this one adds the sentence on a helper's report, which only the main model reads.
+_CLAIM_EVIDENCE_RULE = (
+    "Say that something is verified, confirmed or healthy only if a tool result from this "
+    "turn shows it for that exact thing. An earlier answer, also your own, is a claim to "
+    "check, not evidence. A helper's report is a source, but make no claim stronger than the "
+    "report. Say that something does not exist, stopped or did not happen only if your query "
+    "could have found it. An empty result is not proof: first check that the same query finds "
+    'a known case, or read the field that holds the value. Otherwise write "not checked" or '
+    '"my queries did not find it".'
+)
+
 # Shared behavioural rules (DRY – referenced by both variants).
-_TOOL_RULES = """\
+_TOOL_RULES = f"""\
 Rules:
 - If no tool is needed to answer accurately, respond directly without calling any tool.
 - Do not invent tools or parameters. If no tool fits, say so directly.
 - Never describe the outcome of a system action (database write, file edit, API call, graph upsert) unless an actual tool call in this turn performed it and returned a result. If you have no tool for a requested action, say so plainly — do not narrate success, invent counts, or fabricate payloads you did not produce.
+- {_CLAIM_EVIDENCE_RULE}
 - Provide ALL required parameters as specified by each tool's schema.
 - PARALLEL CALLS: When a task needs multiple independent tool calls (e.g. checking errors AND checking memory AND checking infra health), issue ALL of them in a SINGLE response as multiple tool_calls entries. Never call them one at a time when they are independent — batching saves iterations.
 - Step budget: Complete most requests in ≤ 6 tool calls. Prefer synthesizing with gathered data over additional lookups. If you have enough information to answer, synthesize immediately.

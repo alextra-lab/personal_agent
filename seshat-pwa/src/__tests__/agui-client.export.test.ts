@@ -21,7 +21,7 @@ function mockFetchOnce(init: { ok: boolean; status: number; blob?: Blob }) {
   const fn = vi.fn().mockResolvedValue({
     ok: init.ok,
     status: init.status,
-    statusText: `status ${init.status}`,
+    json: vi.fn().mockRejectedValue(new SyntaxError('no body')),
     blob: vi.fn().mockResolvedValue(init.blob ?? new Blob(['x'], { type: 'text/html' })),
   });
   global.fetch = fn as unknown as typeof fetch;

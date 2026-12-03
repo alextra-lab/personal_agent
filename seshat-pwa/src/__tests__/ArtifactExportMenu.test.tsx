@@ -28,6 +28,10 @@ import { ArtifactExportMenu } from '@/components/ArtifactExportMenu';
 
 const mockFetchExport = vi.mocked(fetchArtifactExport);
 
+const BLOCKED_FILE_TEXT =
+  "this artifact loads 'lib/katex@0.15.0/katex.min.js', which is not in the pinned toolkit, " +
+  'so it cannot be shared or exported';
+
 let createObjectURL: ReturnType<typeof vi.fn>;
 let revokeObjectURL: ReturnType<typeof vi.fn>;
 let anchorClick: ReturnType<typeof vi.fn>;
@@ -114,12 +118,59 @@ describe('ArtifactExportMenu', () => {
     expect(anchorClick).not.toHaveBeenCalled();
   });
 
-  it('shows a generic message on other failures (503)', async () => {
-    mockFetchExport.mockRejectedValue(new ArtifactExportError(503, 'no substrate'));
+  // These run the real client, so they cover the path from the response body to the menu (FRE-1797).
+  it.each([
+    [
+      'the API text of a 422',
+      new Response(JSON.stringify({ detail: BLOCKED_FILE_TEXT }), { status: 422 }),
+      BLOCKED_FILE_TEXT,
+    ],
+    [
+      'the status for a 422 with no detail',
+      new Response('{}', { status: 422 }),
+      'Export failed (422).',
+    ],
+    [
+      'the status for a 500 with an HTML body',
+      new Response('<html><body>Error</body></html>', { status: 500 }),
+      'Export failed (500).',
+    ],
+    [
+      'the 502 text, also when the body has a detail',
+      new Response(JSON.stringify({ detail: 'asset fetch failed' }), { status: 502 }),
+      'Offline export unavailable — try Online (lean).',
+    ],
+  ])('shows %s', async (_name, response, text) => {
+    const actual = await vi.importActual<typeof import('@/lib/agui-client')>('@/lib/agui-client');
+    mockFetchExport.mockImplementation(actual.fetchArtifactExport);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(response);
     renderMenu();
     openMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: /online/i }));
 
-    await waitFor(() => expect(screen.getByText(/export failed/i)).toBeInTheDocument());
+    expect((await screen.findByRole('alert')).textContent).toBe(text);
+    expect(anchorClick).not.toHaveBeenCalled();
+  });
+
+  it('replaces the menu with the message, and the next tap replaces the message with the menu', async () => {
+    mockFetchExport.mockRejectedValue(new ArtifactExportError(422, BLOCKED_FILE_TEXT));
+    renderMenu();
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /offline/i }));
+
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('menu')).toBeNull();
+    openMenu();
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows a message with no status when the request itself fails', async () => {
+    mockFetchExport.mockRejectedValue(new TypeError('Failed to fetch'));
+    renderMenu();
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /online/i }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Export failed.');
   });
 });

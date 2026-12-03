@@ -73,16 +73,16 @@ export function ArtifactExportMenu({ artifactId, filename }: ArtifactExportMenuP
     try {
       const blob = await fetchArtifactExport(artifactId, mode);
       downloadBlob(blob, filename);
-      setOpen(false);
     } catch (e) {
       if (e instanceof ArtifactExportError && e.status === 502) {
         setError('Offline export unavailable — try Online (lean).');
       } else {
-        const status = e instanceof ArtifactExportError ? ` (${e.status})` : '';
-        setError(`Export failed${status}.`);
+        setError(e instanceof ArtifactExportError ? e.message : 'Export failed.');
       }
     } finally {
       setBusy(false);
+      // Also after a failure: the message has the place of the menu, and would cover its options.
+      setOpen(false);
     }
   };
 
@@ -90,7 +90,10 @@ export function ArtifactExportMenu({ artifactId, filename }: ArtifactExportMenuP
     <div ref={rootRef} className="relative flex-shrink-0">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setError(null);
+          setOpen((v) => !v);
+        }}
         disabled={busy}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -131,7 +134,7 @@ export function ArtifactExportMenu({ artifactId, filename }: ArtifactExportMenuP
       {error && (
         <p
           role="alert"
-          className="absolute right-0 top-full mt-1 z-50 w-56 rounded-md border border-amber-700/60 bg-amber-950/80 px-3 py-2 text-[11px] text-amber-200"
+          className="absolute right-0 top-full mt-1 z-50 w-56 rounded-md border border-amber-700/60 bg-amber-950/80 px-3 py-2 text-[11px] text-amber-200 break-words"
         >
           {error}
         </p>

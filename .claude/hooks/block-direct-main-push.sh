@@ -1,76 +1,90 @@
 #!/usr/bin/env bash
-# PreToolUse hook: block a direct push to origin main from a build/worktree session (FRE-680).
-#   - build / build2 / adr worktrees: block any git push whose destination is main,
-#     and fail closed on a bare/unresolvable push (you must push your feature branch
-#     explicitly; master merges via PR).
-#   - master (primary tree): allow — this is the docs direct-to-main path.
-# Role is determined by the worktree root of the hook's CWD; push-target analysis is
-# done in embedded python3 (argv tokenization, not substring matching).
+# PreToolUse hook: no direct push to origin main by a worker or from a worktree (FRE-680, FRE-1798).
+#   - A worker (the hook input has an agent_id), or a command that runs in a worktree: block a push
+#     whose destination is main, and fail closed on a push that names no branch.
+#   - Master in the primary tree: allow.
+# The push target comes from argv tokens, not from a substring match.
 # Exit 2 = block and surface the message (matches repo hook contract).
 set -uo pipefail
 
 input=$(cat)
 
-# Classify the command: NONPUSH | TARGETS_MAIN | FEATURE | BARE
-verdict=$(printf '%s' "$input" | python3 -c '
-import sys, json, shlex
+# Classify the command: NONPUSH | FEATURE | BARE | TARGETS_MAIN. The worst push in it wins.
+# Line 1 is the class, line 2 is the agent id.
+result=$(printf '%s' "$input" | python3 -c '
+import json, shlex, sys
 
 try:
-    cmd = json.load(sys.stdin).get("tool_input", {}).get("command", "") or ""
+    data = json.load(sys.stdin)
+    cmd = data.get("tool_input", {}).get("command") or ""
+    agent = data.get("agent_id") or ""
 except Exception:
     print("NONPUSH"); sys.exit()
 
 try:
-    argv = shlex.split(cmd)
+    lexer = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    argv = list(lexer)
 except ValueError:
     argv = cmd.split()
 
-push_idx = None
-for i in range(len(argv) - 1):
-    if argv[i] == "git" and argv[i + 1] == "push":
-        push_idx = i + 1
-        break
-if push_idx is None:
-    print("NONPUSH"); sys.exit()
+GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 
-separators = {"&&", "||", ";", "|"}
-rest = []
-for tok in argv[push_idx + 1:]:
-    if tok in separators:
-        break
-    rest.append(tok)
 
-positional = [t for t in rest if not t.startswith("-")]
+def is_operator(token):
+    return bool(token) and set(token) <= set("();<>|&")
+
 
 def hits_main(spec):
-    dst = spec.split(":")[-1] if ":" in spec else spec
-    if dst.startswith("refs/"):
-        dst = dst.rsplit("/", 1)[-1]
-    return dst == "main"
+    target = spec.split(":")[-1].lstrip("+")
+    if target.startswith("refs/"):
+        target = target.rsplit("/", 1)[-1]
+    return target == "main"
 
-refspecs = positional[1:] if len(positional) >= 2 else []
-if any(hits_main(s) for s in refspecs):
-    print("TARGETS_MAIN")
-elif refspecs:
-    print("FEATURE")
-else:
-    print("BARE")
+
+found = {"NONPUSH"}
+for i, token in enumerate(argv):
+    if token.rsplit("/", 1)[-1] != "git":
+        continue
+    j = i + 1
+    while j < len(argv) and argv[j].startswith("-"):
+        j += 2 if argv[j] in GIT_OPTIONS_WITH_VALUE else 1
+    if j >= len(argv) or argv[j] != "push":
+        continue
+    args = []
+    for arg in argv[j + 1:]:
+        if is_operator(arg):
+            # In "2>&1", the 2 is a file descriptor and not a branch.
+            if arg[0] in "<>" and args and args[-1].isdigit():
+                args.pop()
+            break
+        args.append(arg)
+    refspecs = [a for a in args if not a.startswith("-")][1:]
+    if {"--all", "--mirror"} & set(args) or any(hits_main(s) for s in refspecs):
+        found.add("TARGETS_MAIN")
+    elif refspecs:
+        found.add("FEATURE")
+    else:
+        found.add("BARE")
+
+print(next(c for c in ("TARGETS_MAIN", "BARE", "FEATURE", "NONPUSH") if c in found))
+print(agent)
 ' 2>/dev/null)
 
-[ "$verdict" = "NONPUSH" ] && exit 0
+class=$(printf '%s\n' "$result" | sed -n 1p)
+agent=$(printf '%s\n' "$result" | sed -n 2p)
+
+[ "$class" = "TARGETS_MAIN" ] || [ "$class" = "BARE" ] || exit 0
 
 root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+in_worktree=no
+case "$root" in */.claude/worktrees/*) in_worktree=yes ;; esac
 
-case "$root" in
-    */.claude/worktrees/build|*/.claude/worktrees/build2|*/.claude/worktrees/adrs)
-        case "$verdict" in
-            TARGETS_MAIN|BARE)
-                printf 'BLOCKED: direct push to main is forbidden from the build/worktree session (role boundary). Open a PR; master merges. (FRE-680 guard)\n' >&2
-                exit 2
-                ;;
-        esac
-        ;;
-esac
+if [ -n "$agent" ] || [ "$in_worktree" = yes ]; then
+    printf 'BLOCKED: no direct push to main from a worker or a worktree. Push your branch by name (git push -u origin <branch>) and open a PR. Master merges.\n' >&2
+    exit 2
+fi
 
-# primary tree (master's domain) or a feature-branch push from a worktree: allow.
+# Master in the primary tree: allow.
 exit 0

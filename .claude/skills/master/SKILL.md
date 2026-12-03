@@ -19,8 +19,8 @@ nothing (then look at the open PRs and the running workers).
 
 ## 2 — Start the worker
 
-- Use the Agent tool with `subagent_type: builder`, one worker for each ticket. Do not set `model`,
-  because the definition sets it.
+- Use the Agent tool with `subagent_type: builder` and `isolation: "worktree"`, one worker for each
+  ticket. Do not set `model`, because the definition sets it.
 - Start at most three at the same time, and only for tickets that change different files. The server
   also runs production.
 - The prompt holds the ticket ID, what you already measured or ruled out, the points that are easy to
@@ -34,8 +34,9 @@ nothing (then look at the open PRs and the running workers).
   diff follows the ADR, and that nothing is there that the ticket does not need.
 - Check in the live system what a test cannot show, for example a database right or a header.
 - **Risky PR** (production writes, deletion, schema, security, cost or governance): also run
-  `/code-review high <PR>` or the `second-opinion` agent. Put the findings and what you did with each
-  on the ticket. Hold the merge until this is complete.
+  `/code-review high <PR>`. For a security boundary or a design risk, add the `second-opinion` agent.
+  Give it the worktree path, the diff in a file and the ticket text, because it cannot run commands.
+  Put the findings and what you did with each on the ticket. Hold the merge until this is complete.
 - For a correction, resume the same worker with `SendMessage`. It still has its context. Fix a small
   thing yourself.
 
@@ -54,9 +55,9 @@ reviewed. Then `git pull --ff-only` on `main`, and move the ticket to `Awaiting 
 
 - Look up the class in the trust ladder and act at its level.
 - Check that no chat turn runs, and that no owner test or other session needs the service.
-- Build first: `docker compose -f docker-compose.cloud.yml build <service>`, with `BUILD_FINGERPRINT`
-  from `scripts.eval.gateway_freshness`. Then `up -d --no-deps <service>`. Bump `CACHE_NAME` in a PWA
-  change.
+- In `/opt/seshat`, on an up-to-date `main`, run `ENV=cloud make rebuild SERVICE=<service>`. It asks
+  the owner for permission, and the owner chose to keep that prompt. Do not use another form of the
+  command to avoid it. Bump `CACHE_NAME` in a PWA change.
 - Put changes that need the same service in one deploy.
 
 ## 7 — Verify
@@ -71,12 +72,9 @@ reviewed. Then `git pull --ff-only` on `main`, and move the ticket to `Awaiting 
 
 - Write the close comment and set the ticket to `Done`. If the live check failed, set `Verify Failed`
   and tell the owner.
-- Remove the worker's worktree and branch, if `main` holds its commits.
+- Remove the worker's worktree and branch with `git worktree remove` and `git branch -d`, if `main`
+  holds its commits.
 - When the batch is complete and no worker runs, tell the owner that this is a good moment for
   `/prepare-reset` and `/clear`. A long session costs more at each step and works less well.
 
-## With the owner
-
-Give the answer first. Put decisions in a numbered list with a recommendation. Never state a result
-that you did not check. Use the owner's test email for gateway calls, never the address that Claude
-Code injects.
+Use the owner's test email for gateway calls, never the address that Claude Code injects.

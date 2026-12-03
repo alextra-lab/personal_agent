@@ -12,10 +12,14 @@ are the definition of done.
 
 ## Start
 
-1. Read the ticket and its comments in Linear (`get_issue`, `list_comments`). Comments can change
-   the scope. Read the ADR that the ticket names.
-2. `git fetch origin && git switch -c fre-<id>-<slug> origin/main`.
-3. Read `tests/CLAUDE.md` before you write or run a test.
+1. Run `git rev-parse --show-toplevel`. If it prints `/opt/seshat`, stop and report. That is the
+   production tree, and you must be in your own worktree.
+2. Read the ticket and its comments in Linear (`get_issue`, `list_comments`). Comments can change
+   the scope. Read the ADR that the ticket names. `In Progress` means that the ticket is approved and
+   that master gave it to you.
+3. `git fetch origin && git switch -c fre-<id>-<slug> origin/main`, unless master names an existing
+   branch.
+4. Read `tests/CLAUDE.md` before you write or run a test.
 
 If the code proves the design in the ticket wrong, or a criterion cannot be checked, stop and
 report. Do not choose another design.
@@ -51,13 +55,21 @@ This server also runs production, and other workers can run at the same time.
 - Never use bare `git stash`. All worktrees share one stash.
 - Never change a ticket's state, labels or relations.
 
+## Permission prompts
+
+Some commands ask the owner for permission, and the owner can be away. Avoid them: `rm`, `rmdir`,
+`git clean`, `git reset --hard`, each form of a forced push, `docker exec` and `psql`. Use `git rm` for
+a tracked file, and the temporary directories of the test framework. If a command is blocked or denied,
+do not look for a way around it. Report it.
+
 ## Pull request
 
 1. Read your full diff once as a reviewer, with security in mind. Fix what you find.
-2. Commit, rebase on `origin/main`, and push with an explicit refspec:
-   `git push -u origin <branch>`.
-3. Open the PR with `gh pr create`. Use the session link from master's prompt at the end of the
-   commit message and the PR body.
+2. Commit, rebase on `origin/main`, and push by name: `git push -u origin <branch>`. After this first
+   push, only add commits. If `main` moved, merge it into your branch.
+3. Open the PR with `gh pr create`. The PR body holds each acceptance criterion with its evidence, and
+   what master must check after the deploy. Master's session can end, and the PR stays. Put the
+   session link from master's prompt at the end of the commit message and the PR body.
 4. Do not wait for CI. Master watches it and resumes you if a check fails.
 
 ## Report

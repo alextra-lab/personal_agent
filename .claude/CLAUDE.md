@@ -23,7 +23,7 @@ Project-specific rules, policies, and non-obvious patterns. Architecture and com
 **Policy: New == Needs Approval. Implement == Approved.**
 
 - **Creating Issues**: state `"Needs Approval"` + label `"PersonalAgent"` (no "Needs Approval" label — use state only)
-- **Before Implementation**: call `get_issue` to confirm `Approved` state
+- **Before Implementation**: call `get_issue`. The state must be `Approved`, or `In Progress` when master gave you the ticket
 - **Never implement unapproved work**
 - **List implementable work**: `list_issues` with `state: "Approved"`
 
@@ -93,13 +93,6 @@ Invoke the `ast-grep` skill for worked patterns, the node-kind pitfalls, codemod
 - Mirror `src/` structure: `tests/personal_agent/<module>/test_<file>.py`
 - Shared fixtures in `conftest.py`
 - See root CLAUDE.md for test substrate isolation policy (FRE-375) — tests redirect to :7688/:9201/:5433.
-
-### 5. Session Orientation
-
-Before starting implementation:
-1. Read `docs/plans/OWNER_CONSOLE.md` (standing directives + trust ladder)
-2. Check `docs/plans/completed/` for recent context
-3. Review relevant ADRs in `docs/architecture_decisions/`
 
 ---
 

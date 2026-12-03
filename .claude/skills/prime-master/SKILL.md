@@ -18,8 +18,9 @@ in parallel.
 6. **Owner console:** `docs/plans/OWNER_CONSOLE.md`, for the directives and the trust ladder.
 
 A worktree with commits that `main` does not hold is a worker that stopped before its PR. Check its
-ticket. Resume a worker from an earlier session only in that session (`claude --resume`). Otherwise,
-start a new worker on the same branch.
+ticket. Resume a worker from an earlier session only in that session (`claude --resume`). Otherwise, push
+the branch, remove the old worktree, and start a new worker that continues on that branch. Two
+worktrees cannot hold the same branch.
 
 ## Output
 

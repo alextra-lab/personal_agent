@@ -14,6 +14,10 @@ that state overall. Narrowing the pattern would therefore have closed
 nothing. Redaction before the write is the only point that governs what is
 actually stored.
 
+**Two callers, one pattern list.** The logs run every detector. The stored records of the turns
+and the helpers (``captains_log.capture.stored_capture_doc``, FRE-1799) pass ``keep_email=True``:
+the memory reads them, and an address is not a credential.
+
 **Fail-closed.** A value whose redaction raises becomes ``[REDACTED:error]``
 rather than being forwarded intact. "Secrets are always redacted" and "degrade
 to the original record on failure" cannot both hold; content loses.
@@ -45,11 +49,39 @@ _ERROR_MARKER: Final = "[REDACTED:error]"
 
 #: Credential-bearing key names. Matched on the whole key, optionally with a
 #: leading ``<word>_`` qualifier, so ``db_password`` matches while
-#: ``api_key_name`` and ``token_count`` do not.
+#: ``api_key_name`` and ``token_count`` do not. The key is first put in snake_case
+#: (see :func:`_is_credential_key`), so ``X-API-Key`` and ``accessToken`` match too.
 _CREDENTIAL_KEY: Final = re.compile(
     r"(?i)^(?:[a-z0-9]+_)*"
-    r"(?:password|passwd|pwd|secret|api_?key|apikey|token|access_key|private_key|credential|credentials)$"
+    r"(?:password|passwd|pwd|secret|secret_?key|api_?key|apikey|token|access_key|private_key"
+    r"|credential|credentials)$"
 )
+
+#: The breaks of a camelCase name: a lower-case letter or digit before a capital
+#: (`accessToken`), and the end of an acronym before a word (`APIToken`).
+_CAMEL_BREAK: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _is_credential_key(key: str) -> bool:
+    """Return True when a field name says its value is a credential.
+
+    The name matches when it does as written (``PassWord``, ``Pwd``: the match ignores case) or
+    when its snake_case form does: a hyphen becomes ``_`` and a camelCase break gets a ``_``.
+    So ``X-API-Key``, ``accessToken``, ``clientSecret``, ``APIToken`` and ``api-key`` match,
+    while ``tokenCount``, ``max_tokens`` and ``api_key_name`` do not (the keyword must end the
+    name). The written form is tried first, because a break can split a word (``PassWord`` gets
+    ``Pass_Word``).
+
+    Args:
+        key: The field name.
+
+    Returns:
+        True when the value under this name must be replaced.
+    """
+    if _CREDENTIAL_KEY.match(key):
+        return True
+    return _CREDENTIAL_KEY.match(_CAMEL_BREAK.sub("_", key.replace("-", "_"))) is not None
+
 
 #: Value prefixes that denote an indirection or a placeholder rather than a
 #: literal secret. Measured against live telemetry (FRE-1068 audit).
@@ -80,6 +112,11 @@ _SAFE_VALUE_WORDS: Final = frozenset(
         "token",
         "your_password",
         "your-password",
+        # An authorization scheme is not a secret; the token after it is, and `bearer_token`
+        # and `basic_auth` take it. Before FRE-1799 the word was replaced and the token stayed
+        # (`X-Api-Token: Bearer <value>`).
+        "bearer",
+        "basic",
     }
 )
 
@@ -107,12 +144,13 @@ def _is_safe_value(value: str) -> bool:
     return lowered.startswith(_SAFE_VALUE_EXAMPLE_PREFIXES)
 
 
-def _replace_group(name: str, group: int) -> Replacer:
+def _replace_group(name: str, group: int, accept: Callable[[str], bool] | None = None) -> Replacer:
     """Build a substitution callback that redacts one capture group.
 
     Args:
         name: Detector name, embedded in the emitted marker.
         group: Index of the capture group holding the secret.
+        accept: Optional extra test on the captured value; the value stays when it is False.
 
     Returns:
         A callable suitable for :func:`re.sub`.
@@ -120,7 +158,7 @@ def _replace_group(name: str, group: int) -> Replacer:
 
     def _sub(match: re.Match[str]) -> str:
         secret = match.group(group)
-        if _is_safe_value(secret):
+        if _is_safe_value(secret) or (accept is not None and not accept(secret)):
             return match.group(0)
         start, end = match.span(group)
         offset = match.start()
@@ -146,14 +184,184 @@ def _replace_all(name: str) -> Replacer:
     return _sub
 
 
+#: A run of the characters that a JWT is made of (parts and dots). Only a run that holds
+#: `eyJ` is matched, and only from its first character, so each run is read once.
+_JWT_RUN: Final = re.compile(r"(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?eyJ)[A-Za-z0-9_.-]++")
+_WORD_CHAR: Final = re.compile(r"\w")
+
+
+def _jwt_start(part: str, after_word_char: bool) -> int:
+    """Return the offset of the first token start in one part of a run, or -1.
+
+    A token starts at ``eyJ`` when no word character is before it (the word boundary of the earlier pattern
+    that this replaces) and at least 8 characters follow in the same part.
+
+    Args:
+        part: One dot-free piece of a run.
+        after_word_char: True when a word character stands before the first character.
+
+    Returns:
+        The offset, or -1 when the part holds no start.
+    """
+    position = part.find("eyJ")
+    while position != -1:
+        if len(part) - position - 3 < 8:
+            return -1
+        if (position == 0 and not after_word_char) or (position > 0 and part[position - 1] == "-"):
+            return position
+        position = part.find("eyJ", position + 1)
+    return -1
+
+
+def _redact_jwt_run(match: re.Match[str]) -> str:
+    """Redact each JWT in one run of token characters.
+
+    The run is read once and cut at its dots, so the time is linear in the length of the
+    run whatever its shape. The earlier pattern had a bound on each part, and a bound drops
+    the tail of a token with a long header (an ``x5c`` chain) or a long signature. This has
+    no bound. A token is three parts of 8 or more characters, the first one starting at
+    ``eyJ``; the match ends at the end of the third part.
+
+    Args:
+        match: A run that holds ``eyJ``.
+
+    Returns:
+        The run with each token replaced by a marker.
+    """
+    run = match.group(0)
+    before = match.string[match.start() - 1] if match.start() else ""
+    parts = run.split(".")
+    out: list[str] = []
+    index = 0
+    changed = False
+    while index < len(parts):
+        if index + 2 < len(parts) and len(parts[index + 1]) >= 8 and len(parts[index + 2]) >= 8:
+            after_word = index == 0 and bool(before) and _WORD_CHAR.match(before) is not None
+            start = _jwt_start(parts[index], after_word)
+            if start >= 0:
+                out.append(parts[index][:start] + _MARKER.format(name="jwt"))
+                index += 3
+                changed = True
+                continue
+        out.append(parts[index])
+        index += 1
+    return ".".join(out) if changed else run
+
+
+#: Values under a password word that are the name of a type or a schema, not a password.
+_SCHEMA_WORDS: Final = frozenset(
+    {
+        "string",
+        "text",
+        "str",
+        "int",
+        "integer",
+        "float",
+        "number",
+        "boolean",
+        "bool",
+        "object",
+        "array",
+        "any",
+        "type",
+        "value",
+        "input",
+        "hidden",
+        "required",
+        "optional",
+    }
+)
+
+
+def _pair_value_is_secret(keyword: str, value: str) -> bool:
+    """Decide by the key word whether a quoted value is a secret.
+
+    A rule by key word, because a value in quotes under ``"token"`` is often a normal word
+    (``"hello"``, a count, a type name). A token needs 16 characters and a digit, a secret or
+    a key 8 characters, a password 4 characters that are not a schema word.
+
+    Args:
+        keyword: The key word that stands before the value, any case.
+        value: The text between the quotes.
+
+    Returns:
+        True when the value is replaced.
+    """
+    word = keyword.lower().replace("-", "_")
+    if word == "token":
+        return len(value) >= 16 and any(char.isdigit() for char in value)
+    if word.startswith(("secret", "api", "access")):
+        return len(value) >= 8
+    return len(value) >= 4 and value.strip().lower() not in _SCHEMA_WORDS
+
+
+def _replace_pair(match: re.Match[str]) -> str:
+    """Redact the quoted value of a ``credential_pair`` match when the key word allows it.
+
+    Args:
+        match: A match of the ``credential_pair`` pattern (plain or escaped form).
+
+    Returns:
+        The match with its value replaced, or the match as it is.
+    """
+    group = 3 if match.group(3) is not None else 5
+    value = match.group(group)
+    if _is_safe_value(value) or not _pair_value_is_secret(match.group(1), value):
+        return match.group(0)
+    start, end = match.span(group)
+    offset = match.start()
+    whole = match.group(0)
+    return whole[: start - offset] + _MARKER.format(name="credential_pair") + whole[end - offset :]
+
+
+def _looks_like_base64_credential(value: str) -> bool:
+    """Return True when a run of base64 characters has a digit, ``+``, ``/`` or ``=``.
+
+    A long English word after ``basic`` has none of them.
+
+    Args:
+        value: The captured run.
+
+    Returns:
+        True when the run can be an encoded credential.
+    """
+    return any(char.isdigit() or char in "+/=" for char in value)
+
+
+#: Shape of a detector list: (name, pattern, replacement callback).
+Detectors = tuple[tuple[str, re.Pattern[str], Replacer], ...]
+
 #: Ordered detectors. Specific token shapes run before the generic assignment
 #: forms so the emitted marker names the most informative rule; the broad email
 #: detector runs last.
-_DETECTORS: Final = (
+_DETECTORS: Final[Detectors] = (
     (
         "private_key",
+        # Three forms, tried in this order (FRE-1799). The marker of the next key is
+        # `-----BEGIN ... PRIVATE KEY-----`: another kind of block does not end a key.
+        # (1) BEGIN, a body without another key marker (at most 64 KiB; a 4096-bit RSA key is
+        # about 3.3 KiB), END. A lazy `[\s\S]*?` ran to the end of the text from each marker, so
+        # 1,900 markers in 50 KiB took 0.74 s. (2) A key cut before a second one
+        # (`BEGIN ... BODY [cut] BEGIN ... END`): up to the next key marker, as the filter before
+        # FRE-1799 removed it with the second key. (3) A key without END and without a later
+        # marker (a text cut by a preview limit, or only a header and a body in a text about
+        # keys): the body only. It is 24 base64 characters at least, then lines of base64
+        # characters (16 or more; an escaped `\n` or `\r` or white space between them), and
+        # a short last line that ends with `=`. The PEM header lines
+        # (`Proc-Type`, `DEK-Info`) may stand before the body. Text after the body stays. All
+        # the loops are possessive, so each position is read once.
         re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
+            r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----"
+            r"(?:"
+            r"(?:(?!-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)[\s\S]){0,65536}?"
+            r"-----END [A-Z ]{0,30}PRIVATE KEY-----"
+            r"|(?:(?!-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)[\s\S]){0,65536}+"
+            r"(?=-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)"
+            r"|(?:\s|\\[nr]|(?:Proc-Type|DEK-Info):[^\r\n\\]{0,200}+)*+"
+            r"[A-Za-z0-9+/]{24,}+={0,2}+"
+            r"(?:(?:\s|\\[nr])++[A-Za-z0-9+/]{16,}+={0,2}+)*+"
+            r"(?:(?:\s|\\[nr])++[A-Za-z0-9+/]{0,62}+={1,2}+(?=\s|\\[nr]|\Z))?"
+            r")",
         ),
         _replace_all("private_key"),
     ),
@@ -164,8 +372,11 @@ _DETECTORS: Final = (
     ),
     (
         "jwt",
-        re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
-        _replace_all("jwt"),
+        # One read of each run of token characters, cut at its dots (see `_redact_jwt_run`).
+        # Bounded parts took 1.2 s for 50 KiB of `eyJ-` with `{8,}` and dropped the tail of a
+        # token with a long header or signature with a bound. FRE-1799.
+        _JWT_RUN,
+        _redact_jwt_run,
     ),
     (
         "github_pat",
@@ -211,6 +422,43 @@ _DETECTORS: Final = (
         _replace_group("credential_assignment", 2),
     ),
     (
+        "bearer_token",
+        # `Authorization: Bearer <token>`. At least 16 characters and a digit, so prose
+        # (`bearer authentication`) and a placeholder (`Bearer <token>`) stay readable. A JWT
+        # has gone to `jwt` before this runs. It runs after the detectors of the filter before
+        # FRE-1799, so none of those loses a match to a new one. FRE-1799.
+        re.compile(r"(?i)\bbearer\s+(?=[^\s'\",;)}\[\]]*\d)([^\s'\",;)}\[\]]{16,})"),
+        _replace_group("bearer_token", 1),
+    ),
+    (
+        "basic_auth",
+        # `Authorization: Basic <base64 of user:password>`. 16 to 4096 base64 characters with a
+        # digit, `+`, `/` or `=` (a long English word has none). Not before an `@`: that is an email,
+        # and the email detector takes the whole address. FRE-1799.
+        re.compile(r"(?i)\bbasic\s+([A-Za-z0-9+/]{16,4096}+={0,2}+)(?!@)"),
+        _replace_group("basic_auth", 1, _looks_like_base64_credential),
+    ),
+    (
+        "credential_pair",
+        # A key and its quoted value in Python or JSON form: `"password": "x"`, `'token': 'x'`,
+        # `os.environ["API_KEY"] = "x"`, and the escaped form inside a JSON string. A quote or a
+        # bracket may stand between the key word and the `:` or `=`, so `credential_assignment`
+        # cannot see it; the bare form (`password = "correct horse 42"`) has a value with a
+        # space, which it cannot see either. The value must be quoted, so a number
+        # (`"max_token": 4096`), a variable (`'password': password_var`) and an environment
+        # lookup stay readable. It runs to the same closing quote and may hold spaces, escaped
+        # characters and the other quote. There is no length bound: a value of 8,000
+        # characters goes whole. The loop is possessive and stops at a line end, so each
+        # position is read once. Whether the value is a secret depends on the key word (see
+        # `_pair_value_is_secret`). FRE-1799.
+        re.compile(
+            r"(?i)(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)"
+            r"(?:(?:['\"]\]?)?\s*[:=]\s*(['\"])((?:\\.|(?!\2)[^\\\n]){4,}+)\2"
+            r"|\\['\"]\]?\s*[:=]\s*\\(['\"])((?:(?!\\\4)[^\n]){4,}+)\\\4)"
+        ),
+        _replace_pair,
+    ),
+    (
         "email",
         # A local part is at most 64 characters (RFC 5321), so the scan from any position is
         # bounded: an unbounded run was rescanned from every position (FRE-1419). There is
@@ -223,21 +471,43 @@ _DETECTORS: Final = (
 )
 
 
-def _apply_detectors(value: str) -> str:
+#: The detectors that a stored record of a turn or a helper runs (FRE-1799). Derived from
+#: `_DETECTORS`, so the two cannot drift: it is the same list without `email`. These records
+#: are the source of Seshat's memory (the consolidation reads them), and a fact such as "the
+#: address of X is ..." is lost to the memory when the address is replaced. An address is not
+#: a credential, and only the owner reads the records. The logs of `agent-logs-*` are not a
+#: source of memory, and they keep the email pattern.
+_DETECTORS_KEEPING_EMAIL: Final[Detectors] = tuple(d for d in _DETECTORS if d[0] != "email")
+
+
+def _detectors_for(keep_email: bool) -> Detectors:
+    """Pick the detector list.
+
+    Args:
+        keep_email: True to leave email addresses in the text.
+
+    Returns:
+        `_DETECTORS`, or the same list without the email detector.
+    """
+    return _DETECTORS_KEEPING_EMAIL if keep_email else _DETECTORS
+
+
+def _apply_detectors(value: str, detectors: Detectors = _DETECTORS) -> str:
     """Run every detector over a string, redacting what fires.
 
     Args:
         value: Raw string to scan.
+        detectors: The detector list to run.
 
     Returns:
         The string with each detected secret replaced by an attributable marker.
     """
-    for _name, pattern, replacer in _DETECTORS:
+    for _name, pattern, replacer in detectors:
         value = pattern.sub(replacer, value)
     return value
 
 
-def detect_secrets(value: str) -> tuple[str, ...]:
+def detect_secrets(value: str, *, keep_email: bool = False) -> tuple[str, ...]:
     """Return the names of every detector that fires on a string.
 
     Reports without redacting, so an audit can measure the detector surface
@@ -252,6 +522,7 @@ def detect_secrets(value: str) -> tuple[str, ...]:
 
     Args:
         value: Raw string to scan.
+        keep_email: True to report what ``redact_text(..., keep_email=True)`` would redact.
 
     Returns:
         Detector names that would redact, in declaration order.
@@ -259,13 +530,13 @@ def detect_secrets(value: str) -> tuple[str, ...]:
     if len(value) < _MIN_SCAN_LENGTH:
         return ()
     fired: list[str] = []
-    for name, pattern, replacer in _DETECTORS:
+    for name, pattern, replacer in _detectors_for(keep_email):
         if pattern.sub(replacer, value) != value:
             fired.append(name)
     return tuple(fired)
 
 
-def redact_text(value: str) -> str:
+def redact_text(value: str, *, keep_email: bool = False) -> str:
     """Redact secret-shaped substrings from a single string.
 
     Idempotent: redacting an already-redacted value is a no-op. Never raises —
@@ -273,6 +544,8 @@ def redact_text(value: str) -> str:
 
     Args:
         value: Raw string, typically one telemetry field value.
+        keep_email: True to leave email addresses in the text. Only the stored records of the
+            turns and the helpers set it (see ``_DETECTORS_KEEPING_EMAIL``).
 
     Returns:
         The redacted string.
@@ -280,35 +553,36 @@ def redact_text(value: str) -> str:
     if len(value) < _MIN_SCAN_LENGTH:
         return value
     try:
-        return _apply_detectors(value)
+        return _apply_detectors(value, _detectors_for(keep_email))
     except Exception:
         return _ERROR_MARKER
 
 
-def _redact_value(key: str | None, value: object) -> object:
+def _redact_value(key: str | None, value: object, keep_email: bool) -> object:
     """Redact one value, recursing into nested containers.
 
     Args:
         key: Owning field name, or None when the value came from a list.
         value: The value to redact.
+        keep_email: True to leave email addresses in the text.
 
     Returns:
         The redacted value; non-string scalars are returned unchanged.
     """
     if isinstance(value, Mapping):
-        return {k: _redact_value(k, v) for k, v in value.items()}
+        return {k: _redact_value(k, v, keep_email) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_redact_value(None, item) for item in value]
+        return [_redact_value(None, item, keep_email) for item in value]
     if not isinstance(value, str):
         return value
-    if key is not None and _CREDENTIAL_KEY.match(key) and not _is_safe_value(value):
+    if key is not None and _is_credential_key(key) and not _is_safe_value(value):
         # The field name alone establishes the value is a credential, so the
         # value's own shape does not need to match a detector.
         return _MARKER.format(name="credential_field")
-    return redact_text(value)
+    return redact_text(value, keep_email=keep_email)
 
 
-def redact_mapping(data: Mapping[str, object]) -> dict[str, object]:
+def redact_mapping(data: Mapping[str, object], *, keep_email: bool = False) -> dict[str, object]:
     """Redact every string value in a telemetry document, recursively.
 
     Field names are preserved — a field named ``password`` stays queryable, only
@@ -317,8 +591,9 @@ def redact_mapping(data: Mapping[str, object]) -> dict[str, object]:
 
     Args:
         data: The telemetry document about to be indexed.
+        keep_email: True to leave email addresses in the text (see ``redact_text``).
 
     Returns:
         A new dict with secret-shaped content replaced by attributable markers.
     """
-    return {key: _redact_value(key, value) for key, value in data.items()}
+    return {key: _redact_value(key, value, keep_email) for key, value in data.items()}

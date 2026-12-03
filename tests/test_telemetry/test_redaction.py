@@ -281,7 +281,7 @@ def test_redaction_fails_closed_on_internal_error(monkeypatch: pytest.MonkeyPatc
     """
     import personal_agent.telemetry.redaction as redaction
 
-    def boom(_value: str) -> str:
+    def boom(*_args: object) -> str:
         raise RuntimeError("detector exploded")
 
     monkeypatch.setattr(redaction, "_apply_detectors", boom)

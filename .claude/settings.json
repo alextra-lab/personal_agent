@@ -14,6 +14,7 @@
   "effortLevel": "high",
   "permissions": {
     "allow": [
+      "Bash(make rebuild-pwa)",
       "Bash",
       "Read",
       "Grep",

@@ -616,7 +616,8 @@ async def _process_chat_stream_background(
                 response_content = result.get("reply", "No response generated")
                 # FRE-1697: the orchestrator returns normally when a call spends its whole output
                 # cap, so no exception stamps the ending. The owner got no answer: record it.
-                if result.get("error_category") == "output_cap":
+                # FRE-1801: a model that wrote a broken tool call twice is the same case.
+                if result.get("error_category") in ("output_cap", "broken_tool_call"):
                     request_record.stamp_failed()
 
             except Exception as e:

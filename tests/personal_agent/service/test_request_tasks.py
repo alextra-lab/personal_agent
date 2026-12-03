@@ -594,8 +594,18 @@ async def test_an_exception_that_escapes_a_stamped_task_is_still_logged(registry
 @pytest.mark.parametrize(
     ("result", "outcome"),
     [
-        ({"reply": "The model used its whole output limit.", "error_category": "output_cap"}, "failed"),
-        ({"reply": "The model server returned an error.", "error_category": "model_server"}, "completed"),
+        (
+            {"reply": "The model used its whole output limit.", "error_category": "output_cap"},
+            "failed",
+        ),
+        (
+            {"reply": "The model wrote a broken tool call.", "error_category": "broken_tool_call"},
+            "failed",
+        ),
+        (
+            {"reply": "The model server returned an error.", "error_category": "model_server"},
+            "completed",
+        ),
         ({"reply": "hi"}, "completed"),
     ],
 )

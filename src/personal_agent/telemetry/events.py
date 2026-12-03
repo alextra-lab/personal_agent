@@ -56,6 +56,11 @@ PRIMARY_TOOL_CALL_CUT_AT_BOUND = "primary_tool_call_cut_at_bound"
 # Carries sizes and the deployment, never the reasoning or argument text. One event per stop.
 PRIMARY_OUTPUT_CAP_REACHED = "primary_output_cap_reached"
 
+# FRE-1801: a model reply held only ``<tool_call>`` markup that no parser could read, so it was
+# neither a tool call nor an answer. One event per such reply, from the primary loop and from the
+# helper loop. Carries the deployment, the provider, the attempt and the length, never the text.
+BROKEN_TOOL_CALL_REPLY = "broken_tool_call_reply"
+
 # ADR-0074 / FRE-376 Phase 3: orchestrator step-planning boundary.
 # Distinct from MODEL_CALL_* (which the model clients emit with the full
 # canonical shape). Before Phase 3, the orchestrator also emitted

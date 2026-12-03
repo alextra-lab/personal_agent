@@ -78,7 +78,13 @@ from personal_agent.llm_client.models import (
     Placement,
     synthesis_retains_tools,
 )
+from personal_agent.llm_client.tool_call_parser import (
+    BROKEN_TOOL_CALL_FORCED_NOTE,
+    BROKEN_TOOL_CALL_NOTE,
+    is_only_tool_call_markup,
+)
 from personal_agent.llm_client.types import (
+    LLMBrokenToolCall,
     LLMOutputCapReached,
     ToolCall,
     is_context_window_error,
@@ -135,6 +141,7 @@ from personal_agent.request_gateway.memory_status import (
     classify_recall_admission,
 )
 from personal_agent.telemetry import (
+    BROKEN_TOOL_CALL_REPLY,
     LLM_STEP_COMPLETED,
     MODEL_CALL_ERROR,
     ORCHESTRATOR_FATAL_ERROR,
@@ -3570,6 +3577,19 @@ _CUT_TOOL_CALL_NOTE = (
 )
 
 
+def _client_provider(llm_client: object) -> str | None:
+    """Return the provider name that a client declares, or ``None`` (FRE-1801).
+
+    Args:
+        llm_client: The client that served the call.
+
+    Returns:
+        The client's ``provider`` when it is a string, else ``None``.
+    """
+    provider = getattr(llm_client, "provider", None)
+    return provider if isinstance(provider, str) else None
+
+
 def _log_tool_calls_cut_at_bound(
     ctx: ExecutionContext,
     tool_calls: Sequence[ToolCall],
@@ -3764,17 +3784,52 @@ def _fail_turn_on_output_cap(
     Returns:
         ``TaskState.FAILED``.
     """
-    from personal_agent.error_classification import classify_error
-
     error = LLMOutputCapReached(
         f"the call stopped at its output cap ({cause})", cap=cap, tokens=tokens_generated
     )
-    ctx.error = error
-    classified = _salvage_partial_reply(
+    return _fail_turn_with_error(
         ctx,
-        classify_error(error),
+        error,
         lead="The model reached its output limit before it could finish, but here's what I gathered:",
+        cause=cause,
+        model_role=model_role,
+        trace_ctx=trace_ctx,
+        span_id=span_id,
     )
+
+
+def _fail_turn_with_error(
+    ctx: ExecutionContext,
+    error: Exception,
+    *,
+    lead: str,
+    cause: str,
+    model_role: ModelRole,
+    trace_ctx: TraceContext,
+    span_id: str,
+) -> TaskState:
+    """End the turn as failed after a model call that succeeded but gave no usable result.
+
+    The failed-turn path of FRE-1697, shared with FRE-1801: the error is classified, gathered
+    tool results and helper reports are kept in the reply, and the capture is written with
+    ``outcome="failed"``. The unusable response never enters history.
+
+    Args:
+        ctx: Execution context.
+        error: The turn's error.
+        lead: Opening line of the salvaged reply.
+        cause: Short name of the cause, recorded on the step.
+        model_role: The role the call used.
+        trace_ctx: Trace context, for the planning event's parent span id.
+        span_id: This step's span id.
+
+    Returns:
+        ``TaskState.FAILED``.
+    """
+    from personal_agent.error_classification import classify_error
+
+    ctx.error = error
+    classified = _salvage_partial_reply(ctx, classify_error(error), lead=lead)
     ctx.classified_error = classified
     ctx.steps.append(
         {
@@ -3802,6 +3857,141 @@ def _fail_turn_on_output_cap(
         error_category=classified.category,
     )
     return TaskState.FAILED
+
+
+def _log_planning_completed(
+    ctx: ExecutionContext,
+    model_role: ModelRole,
+    trace_ctx: TraceContext,
+    span_id: str,
+    status: str,
+    next_state: str,
+) -> None:
+    """Log the ``step_planning_completed`` event of a broken-tool-call exit (ADR-0074 §I3).
+
+    Args:
+        ctx: Execution context.
+        model_role: The role the call used.
+        trace_ctx: Trace context, for the parent span id.
+        span_id: This step's span id.
+        status: The branch taken.
+        next_state: The state the turn moves to.
+    """
+    log.info(
+        STEP_PLANNING_COMPLETED,
+        trace_id=ctx.trace_id,
+        session_id=ctx.session_id,
+        span_id=span_id,
+        parent_span_id=trace_ctx.parent_span_id,
+        model_role=model_role.value,
+        channel=ctx.channel.value,
+        status=status,
+        next_state=next_state,
+    )
+
+
+def _earlier_answer(ctx: ExecutionContext) -> str | None:
+    """Return the text of the last answer in history, or ``None`` (FRE-1801).
+
+    A grounding cite-only retry (ADR-0151 D3) clears ``ctx.final_reply`` and leaves the first
+    answer in history as an assistant message with no tool call.
+
+    Args:
+        ctx: Execution context.
+
+    Returns:
+        The last assistant text that is not a tool-call message, or ``None``.
+    """
+    for message in reversed(ctx.messages):
+        if message.get("role") != "assistant" or message.get("tool_calls"):
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content
+    return None
+
+
+def _handle_broken_tool_call_reply(
+    ctx: ExecutionContext,
+    *,
+    content_length: int,
+    provider: str | None,
+    cite_only_retry: bool,
+    forced_answer: bool,
+    model_role: ModelRole,
+    trace_ctx: TraceContext,
+    span_id: str,
+) -> TaskState:
+    """Decide what a primary reply that holds only unreadable tool-call text becomes (FRE-1801).
+
+    The reply is neither a tool call nor an answer, so it never enters history. The first one in
+    a turn returns to the model once, with a note. A second one fails the turn on the path of
+    :func:`_fail_turn_on_output_cap`, and the reply keeps the helper reports and tool results.
+    A grounding cite-only retry cannot call a tool, so it gets no note: the answer that the
+    retry was to repair stays the answer.
+
+    Args:
+        ctx: Execution context.
+        content_length: Length of the broken reply, in characters.
+        provider: The provider of the deployment that answered, when known.
+        cite_only_retry: Whether the call was a grounding cite-only retry.
+        forced_answer: Whether the call was a forced last answer with the tools withdrawn. The
+            one return to the model is then forced too, with a note that offers no tool.
+        model_role: The role the call used.
+        trace_ctx: Trace context, for the planning event's parent span id.
+        span_id: This step's span id.
+
+    Returns:
+        ``LLM_CALL`` for the one return to the model, ``SYNTHESIS`` when a cite-only retry keeps
+        its earlier answer, else ``FAILED``.
+    """
+    attempt = ctx.broken_tool_call_retries + 1
+    log.warning(
+        BROKEN_TOOL_CALL_REPLY,
+        trace_id=ctx.trace_id,
+        session_id=ctx.session_id,
+        span_id=span_id,
+        deployment=ctx.answering_model_key,
+        provider=provider,
+        model_role=model_role.value,
+        attempt=attempt,
+        content_length=content_length,
+        cite_only_retry=cite_only_retry,
+    )
+    if cite_only_retry:
+        earlier = _earlier_answer(ctx)
+        if earlier is not None:
+            ctx.final_reply = earlier
+            _log_planning_completed(
+                ctx, model_role, trace_ctx, span_id, "broken_tool_call_kept_answer", "synthesis"
+            )
+            return TaskState.SYNTHESIS
+    elif ctx.broken_tool_call_retries == 0:
+        ctx.broken_tool_call_retries += 1
+        if forced_answer:
+            ctx.force_synthesis_retry = True
+            note = BROKEN_TOOL_CALL_FORCED_NOTE
+        else:
+            note = BROKEN_TOOL_CALL_NOTE
+        ctx.messages.append({"role": "user", "content": note})
+        _log_planning_completed(
+            ctx, model_role, trace_ctx, span_id, "broken_tool_call_retry", "llm_call"
+        )
+        return TaskState.LLM_CALL
+    lead = "The model wrote a broken tool call instead of an answer, but here's what I gathered:"
+    if ctx.tool_results and (ctx.sub_agent_results or ctx.expansion_skipped_tasks):
+        # The tool-result fallback drops helper reports when the primary also ran tools. This
+        # reply must keep them: they are the work that the broken reply would have summed up.
+        lead = _fallback_reply_from_sub_agent_results(ctx, lead=lead)
+    return _fail_turn_with_error(
+        ctx,
+        LLMBrokenToolCall("the model wrote a tool call as text and no answer"),
+        lead=lead,
+        cause="broken_tool_call",
+        model_role=model_role,
+        trace_ctx=trace_ctx,
+        span_id=span_id,
+    )
 
 
 def _answer_cut_tool_calls(
@@ -7017,6 +7207,8 @@ async def _finalize_llm_call_success(
     step_start_time: float,
     generation_bound: int | None = None,
     output_cap: int | None = None,
+    provider: str | None = None,
+    forced_answer: bool = False,
 ) -> TaskState:
     """Apply a successful primary ``respond()`` result to ``ctx`` and pick the next state.
 
@@ -7044,6 +7236,11 @@ async def _finalize_llm_call_success(
             stopped with ``finish_reason == "length"`` (FRE-1697): a reply with no text and no
             tool call fails the turn; a cut tool call is answered with an ``output_cut`` result
             once, and a second one fails the turn. A reply with answer text keeps its old path.
+        provider: The provider of the answering deployment, for the event that records a broken
+            tool-call reply (FRE-1801).
+        forced_answer: Whether the call was a forced last answer with the tools withdrawn
+            (``is_synthesizing`` in :func:`step_llm_call`). A broken reply then gets a forced
+            retry that offers no tool (FRE-1801).
 
     Returns:
         TOOL_EXECUTION when the response carries tool calls, else SYNTHESIS. LLM_CALL after a
@@ -7189,6 +7386,21 @@ async def _finalize_llm_call_success(
                     trace_ctx=trace_ctx,
                     span_id=span_id,
                 )
+
+    # FRE-1801: a reply with no tool call whose whole content is <tool_call> markup that no parser
+    # read is a failed call, not an answer. Decided on the raw calls, before the cite-only filter,
+    # and before the reply enters history.
+    if not raw_tool_calls and is_only_tool_call_markup(response_content):
+        return _handle_broken_tool_call_reply(
+            ctx,
+            content_length=len(response_content),
+            provider=provider,
+            cite_only_retry=cite_only_retry,
+            forced_answer=forced_answer,
+            model_role=model_role,
+            trace_ctx=trace_ctx,
+            span_id=span_id,
+        )
 
     # Some reasoning models may emit router-style JSON with a `response` field.
     # Unwrap it to avoid returning JSON to the user.
@@ -7570,25 +7782,32 @@ async def step_llm_call(
 
         # Forced synthesis: iteration limit fired — disable tools and inject a synthesis prompt
         # so the LLM produces a real answer from gathered results instead of a useless fallback.
-        if ctx.force_synthesis_from_limit:
+        # FRE-1801: a forced last answer that came back as a broken tool call is forced again
+        # (force_synthesis_retry). It takes the same tool withdrawal, and the limit message that
+        # is already in history is not added a second time.
+        forced_retry = ctx.force_synthesis_retry
+        ctx.force_synthesis_retry = False
+        limit_forced = ctx.force_synthesis_from_limit
+        if limit_forced or forced_retry:
             ctx.force_synthesis_from_limit = False
             is_synthesizing = True
-            ctx.messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "You have reached the tool call limit. "
-                        "Do NOT call any more tools. "
-                        "Using only the tool results already in this conversation, "
-                        "synthesize a complete, helpful answer to the user's original request."
-                    ),
-                }
-            )
-            log.info(
-                "force_synthesis_injected",
-                trace_id=ctx.trace_id,
-                iteration=ctx.tool_iteration_count,
-            )
+            if limit_forced:
+                ctx.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "You have reached the tool call limit. "
+                            "Do NOT call any more tools. "
+                            "Using only the tool results already in this conversation, "
+                            "synthesize a complete, helpful answer to the user's original request."
+                        ),
+                    }
+                )
+                log.info(
+                    "force_synthesis_injected",
+                    trace_id=ctx.trace_id,
+                    iteration=ctx.tool_iteration_count,
+                )
 
         # Budget warning: when 2 calls from the turn's ceiling, ask the LLM to wrap up
         elif (
@@ -8069,6 +8288,8 @@ async def step_llm_call(
             step_start_time=step_start_time,
             generation_bound=_local_generation_bound(llm_client),
             output_cap=_cloud_output_cap(llm_client),
+            provider=_client_provider(llm_client),
+            forced_answer=is_synthesizing,
         )
 
     except Exception as e:
@@ -8189,6 +8410,8 @@ async def step_llm_call(
                         step_start_time=step_start_time,
                         generation_bound=_local_generation_bound(llm_client),
                         output_cap=_cloud_output_cap(llm_client),
+                        provider=_client_provider(llm_client),
+                        forced_answer=is_synthesizing,
                     )
 
         log.error(

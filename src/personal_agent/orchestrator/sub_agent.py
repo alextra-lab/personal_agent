@@ -76,6 +76,10 @@ from personal_agent.llm_client.models import (
     landing_schema_breaks_prefix_cache,
     synthesis_retains_tools,
 )
+from personal_agent.llm_client.tool_call_parser import (
+    BROKEN_TOOL_CALL_NOTE,
+    is_only_tool_call_markup,
+)
 from personal_agent.llm_client.types import (
     GenerationProgress,
     LLMServerError,
@@ -111,6 +115,7 @@ from personal_agent.orchestrator.worker_types import (
     render_report_instruction,
     render_worker_report_summary,
 )
+from personal_agent.telemetry import BROKEN_TOOL_CALL_REPLY
 from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools.contract import dispatch_error
 from personal_agent.tools.read_skill import ReadSkillError
@@ -506,6 +511,59 @@ def _resolve_deployment_context_length(llm_client: Any) -> int | None:
     model_def = getattr(llm_client, "model_def", None)
     context_length = getattr(model_def, "context_length", None)
     return context_length if isinstance(context_length, int) else None
+
+
+def _client_text_attribute(llm_client: Any, name: str) -> str | None:
+    """Read a text attribute that a client declares, or ``None`` (FRE-1801).
+
+    ``llm_client`` is typed ``Any`` (see :func:`_resolve_deployment_context_length`): a test
+    double answers any name with a mock, so only a real string counts.
+
+    Args:
+        llm_client: The client this sub-agent dispatches through.
+        name: The attribute name, for example ``provider``.
+
+    Returns:
+        The attribute when it is a string, else ``None``.
+    """
+    value = getattr(llm_client, name, None)
+    return value if isinstance(value, str) else None
+
+
+def _log_broken_tool_call_reply(
+    llm_client: Any,
+    spec: SubAgentSpec,
+    state: _ToolLoopState,
+    trace_id: str,
+    session_id: str | None,
+    *,
+    content_length: int,
+) -> None:
+    """Count one helper reply that held only unreadable tool-call text, and log it (FRE-1801).
+
+    The content never reaches the log.
+
+    Args:
+        llm_client: The client this sub-agent dispatches through.
+        spec: The sub-agent specification.
+        state: The loop accumulator. ``broken_tool_call_replies`` goes up by one.
+        trace_id: Parent request trace identifier.
+        session_id: Originating session id.
+        content_length: Length of the broken reply, in characters.
+    """
+    state.broken_tool_call_replies += 1
+    logger.warning(
+        BROKEN_TOOL_CALL_REPLY,
+        deployment=_client_text_attribute(llm_client, "model_key"),
+        provider=_client_text_attribute(llm_client, "provider"),
+        model_role=spec.model_role.value,
+        attempt=state.broken_tool_call_replies,
+        content_length=content_length,
+        worker="sub_agent",
+        tool_iterations=state.tool_iterations,
+        trace_id=trace_id,
+        session_id=session_id,
+    )
 
 
 def _landing_max_tokens(llm_client: Any) -> int:
@@ -1187,6 +1245,9 @@ class _ToolLoopState:
     # stays out of `tool_calls` so the ledger does not list a call that has no result;
     # `capture_rounds` writes it, so a worker killed mid-call still records its code.
     in_flight: _ToolCallRecord | None = None
+    # FRE-1801: replies that held only a tool call as unreadable text. The first one returns to
+    # the worker once, with a note. A second one ends the worker as a failed landing.
+    broken_tool_call_replies: int = 0
 
     def mean_round_s(self, fallback: float) -> float:
         """Mean wall-clock of the rounds completed so far in this worker.
@@ -1775,7 +1836,24 @@ async def _write_landing_report(
             session_id=session_id,
         )
 
-    content, stated_tool_gap = _extract_stated_tool_gap(_parse_llm_response(raw_response))
+    landing_text = _parse_llm_response(raw_response)
+    if not _extract_tool_calls(raw_response) and is_only_tool_call_markup(landing_text):
+        # FRE-1801: the one tools-off call wrote a tool call as text. That is not a report. There
+        # is no second attempt here (see the Returns above), so no call can give the tools back.
+        _log_broken_tool_call_reply(
+            llm_client, spec, state, trace_id, session_id, content_length=len(landing_text)
+        )
+        return _ToolLoopOutcome(
+            content=_build_ledger(
+                state, stop_reason, "the synthesis call wrote only a broken tool call"
+            ),
+            stated_tool_gap=carried_tool_gap,
+            stop_reason=stop_reason,
+            report_kind="ledger",
+            finish_reason=finish_reason,
+        )
+
+    content, stated_tool_gap = _extract_stated_tool_gap(landing_text)
     stated_tool_gap = stated_tool_gap or carried_tool_gap
     if content.strip():
         return _ToolLoopOutcome(
@@ -2301,6 +2379,34 @@ async def _run_tool_loop(
             )
 
         response_content = _parse_llm_response(raw_response)
+
+        if not raw_tool_calls and is_only_tool_call_markup(response_content):
+            # FRE-1801: the worker wrote a tool call that no parser read, so no tool ran and
+            # the reply is not a report. It never enters the history or the round notes. The
+            # first one costs one granted round and returns the worker to the model with a
+            # note. A second one, or one from a worker that has no tools, ends the worker as a
+            # failed landing.
+            _log_broken_tool_call_reply(
+                llm_client, spec, state, trace_id, session_id, content_length=len(response_content)
+            )
+            if state.broken_tool_call_replies == 1 and tool_defs:
+                state.tool_iterations += 1
+                state.messages.append({"role": "user", "content": BROKEN_TOOL_CALL_NOTE})
+                continue
+            return _ToolLoopOutcome(
+                content=_build_ledger(
+                    state,
+                    "completed",
+                    "the model wrote a broken tool call two times"
+                    if tool_defs
+                    else "the model wrote a tool call, and this worker has no tools",
+                ),
+                stated_tool_gap=None,
+                stop_reason="completed",
+                report_kind="ledger",
+                finish_reason=round_finish_reason,
+            )
+
         # FRE-1399: keep every round's own text, not just the round that ends up
         # tripping the cap below — whitespace-only content (" \n") counts as no
         # narrative, same as "".

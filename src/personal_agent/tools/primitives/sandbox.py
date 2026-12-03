@@ -25,8 +25,9 @@ pattern. Each argument is a separate list element, preventing shell injection.
 Graceful fallback
 -----------------
 If the ``docker`` binary is not found on ``PATH`` the function returns a
-``SandboxResult`` with ``exit_code=1`` and an explanatory ``stderr`` message
-rather than raising an exception.
+``SandboxResult`` with ``exit_code=1``, ``started=False`` and an explanatory ``stderr``
+message rather than raising an exception. Every failure that keeps the container from
+starting sets ``started=False``; the caller must not read its exit code as a script's.
 
 Container lifecycle (FRE-1462)
 -------------------------------
@@ -98,6 +99,11 @@ class SandboxResult:
             container finished.
         scratch_files: List of absolute paths, as the calling process sees them, of the
             files in the scratch directory after the run (files written by the script).
+        started: False when the container never started: docker is missing, the scratch
+            mount or directory failed, the process could not be spawned, or docker itself
+            failed (exit 125, 126 or 127 with its own error text). The exit code and ``stderr`` then
+            describe that failure, not a script. A script can exit with 1 or 125 itself, so
+            the number alone does not tell (FRE-1419).
     """
 
     exit_code: int
@@ -106,11 +112,16 @@ class SandboxResult:
     oom: bool
     timed_out: bool
     scratch_files: list[str] = field(default_factory=list)
+    started: bool = True
 
 
 # ---------------------------------------------------------------------------
 # Sentinel result — docker binary not available
 # ---------------------------------------------------------------------------
+
+#: Exit codes of ``docker run`` itself: 125 the daemon could not run the container, 126 the
+#: command could not be invoked, 127 the command was not found.
+_DOCKER_RUN_FAILED_EXITS = frozenset({125, 126, 127})
 
 _DOCKER_UNAVAILABLE = SandboxResult(
     exit_code=1,
@@ -119,12 +130,31 @@ _DOCKER_UNAVAILABLE = SandboxResult(
     oom=False,
     timed_out=False,
     scratch_files=[],
+    started=False,
 )
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+
+def _docker_failed_to_run(exit_code: int, stderr: str) -> bool:
+    """Tell a failure of ``docker run`` itself from a script that exited with 125 to 127.
+
+    Docker exits with 125, 126 or 127 when it could not run the container or its command, and
+    prints its own error followed by a pointer to ``docker run --help``. A script can exit
+    with one of these codes too, but it does not print that pointer. A script that prints the
+    pointer itself reads as a failure to start.
+
+    Args:
+        exit_code: The exit code of the ``docker run`` process.
+        stderr: What the process wrote to stderr.
+
+    Returns:
+        True when the container did not start.
+    """
+    return exit_code in _DOCKER_RUN_FAILED_EXITS and "docker run --help" in stderr
 
 
 async def run_in_sandbox(
@@ -194,6 +224,7 @@ async def run_in_sandbox(
             oom=False,
             timed_out=False,
             scratch_files=[],
+            started=False,
         )
 
     # Ensure scratch directory exists before Docker tries to mount it.
@@ -219,6 +250,7 @@ async def run_in_sandbox(
             oom=False,
             timed_out=False,
             scratch_files=[],
+            started=False,
         )
 
     network_arg = settings.sandbox_network if network else "none"
@@ -319,6 +351,7 @@ async def run_in_sandbox(
                 oom=False,
                 timed_out=False,
                 scratch_files=[],
+                started=False,
             )
 
         exit_code: int = proc.returncode if proc.returncode is not None else -1
@@ -366,6 +399,7 @@ async def run_in_sandbox(
             oom=oom,
             timed_out=False,
             scratch_files=scratch_files,
+            started=not _docker_failed_to_run(exit_code, stderr_str),
         )
     finally:
         # Runs on every exit path — success, timeout, OSError, and an

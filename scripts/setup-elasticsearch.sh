@@ -337,6 +337,15 @@ put_and_apply_template "Index template: agent-captains-subagents-template" \
   "/_index_template/agent-captains-subagents-template" \
   "$PROJECT_ROOT/docker/elasticsearch/captains-subagents-index-template.json"
 
+# FRE-1419: the template holds the new `rounds` fields (run_python code and output), and a
+#           monthly family has no write alias, so patch the month index that already exists.
+#           Run this BEFORE the gateway that writes the fields: a document that lands first
+#           maps `code` and `output` as keyword, and the later `text` PUT fails.
+#           `|| true`: the function counts its own failure and returns 1, and under `set -e`
+#           a bare failing call would skip every later template.
+apply_month_index_mapping "agent-captains-captures-subagents" \
+  "$PROJECT_ROOT/docker/elasticsearch/captains-subagents-index-template.json" || true
+
 # 3a-ii. Self-improvement funnel events (ADR-0105 D6, FRE-719). Monthly index
 #        (FRE-1036), no write alias — apply_live_index_mapping skips cleanly
 #        via its 404 path. ILM (FRE-1036): delete at 90d (min_age).
@@ -349,7 +358,7 @@ put_and_apply_template "Index template: agent-captains-funnel-events-template" \
 # FRE-1612: the template is dynamic:false, so the new promotion_run fields need an explicit
 #           mapping on the month index that already exists.
 apply_month_index_mapping "agent-captains-funnel-events" \
-  "$PROJECT_ROOT/docker/elasticsearch/captains-funnel-events-index-template.json"
+  "$PROJECT_ROOT/docker/elasticsearch/captains-funnel-events-index-template.json" || true
 
 # 3b. Insights engine template (FRE-534/A2 — family previously untemplated).
 #     ILM (FRE-543): monthly agent-insights-YYYY-MM, delete at 365d (min_age).
@@ -478,7 +487,7 @@ put_and_apply_template "Index template: agent-topology-template" \
 # FRE-1622: the template is dynamic:false, so the new seshat_effort and primary_mode fields
 #           need an explicit mapping on the month index that already exists.
 apply_month_index_mapping "agent-topology" \
-  "$PROJECT_ROOT/docker/elasticsearch/topology-index-template.json"
+  "$PROJECT_ROOT/docker/elasticsearch/topology-index-template.json" || true
 
 # 8. Caddy access-log evidence, shipped by the Filebeat sidecar (FRE-1146 / ADR-0132 D3).
 #    caddy.logger distinguishes egress-block traffic (http.log.access.egress_slm/.egress_artifacts)

@@ -55,7 +55,7 @@ import inspect
 import json
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, cast
@@ -84,6 +84,12 @@ from personal_agent.llm_client.types import (
 )
 from personal_agent.orchestrator.context_window import estimate_messages_tokens
 from personal_agent.orchestrator.prompts import render_current_datetime_block
+from personal_agent.orchestrator.run_python_audit import (
+    RUN_PYTHON,
+    RunPythonAudit,
+    build_run_python_audit,
+    in_flight_run_python_audit,
+)
 from personal_agent.orchestrator.skills import assemble_skill_catalog, skills_for_tools
 from personal_agent.orchestrator.sub_agent_types import (
     SubAgentReportKind,
@@ -147,6 +153,17 @@ _SUMMARY_CAP_CHARS = 25_000
 # owner's 2026-09-11 absence requirement on FRE-1493: stated neutrally, tied to
 # what was tried, never encouraged. The old "respond with the requested output
 # format only" and "no preamble" sentences are gone with the output format.
+# Line 6 is FRE-1774 (owner decision 2026-12-03): the claim-evidence rule, not from
+# ADR-0150. Its source is the false "confirmed" and "does not exist" claims of two
+# owner turns that began in helper reports. It is static, so the shared prefix holds.
+_CLAIM_EVIDENCE_RULE = (
+    "Say that something is verified, confirmed or healthy only if a tool result in this "
+    "task shows it for that exact thing. An earlier answer, also your own, is a claim to "
+    "check, not evidence. Say that something does not exist, stopped or did not happen only "
+    "if your query could have found it. An empty result is not proof: first check that the "
+    "same query finds a known case, or read the field that holds the value. Otherwise write "
+    '"not checked" or "my queries did not find it".'
+)
 _SUB_AGENT_SYSTEM_PROMPT = (
     "You are a focused sub-agent executing a specific sub-task. Do not ask follow-up "
     "questions.\n"
@@ -158,6 +175,7 @@ _SUB_AGENT_SYSTEM_PROMPT = (
     "When you tried and could not determine something, saying so and naming what you "
     "tried and where is a complete answer for that part. It needs no apology and no "
     "guess in its place.\n"
+    f"{_CLAIM_EVIDENCE_RULE}\n"
     "You cannot request additional tools mid-task. If you cannot complete this "
     "task because you lack a specific tool, do the best you can with what you "
     "have, then end your response with a final line reading exactly "
@@ -1092,6 +1110,9 @@ class _ToolCallRecord:
     That asymmetry is the point: the queries are what make a ledger actionable —
     the primary can re-run one — while the raw results are exactly what context
     isolation exists to keep out of the parent's synthesis context (FRE-1389 AC-4).
+    The one exception is ``audit``, a ``run_python`` call's code and output (FRE-1419).
+    It goes into the audit record only, through :meth:`_ToolLoopState.capture_rounds`.
+    The ledger and every log line read the fields above and never ``audit``.
 
     Attributes:
         round_num: The 1-based round this call belonged to.
@@ -1106,6 +1127,8 @@ class _ToolCallRecord:
             stamped onto every tool call dispatched, refused or malformed in that
             round — one inference call may carry several tool calls, and all of
             them share its provider-declared stop.
+        audit: For a ``run_python`` call, its code and output (FRE-1419). ``None`` for
+            every other tool.
     """
 
     round_num: int
@@ -1114,6 +1137,7 @@ class _ToolCallRecord:
     result_chars: int
     wall_s: float | None = None
     finish_reason: str | None = None
+    audit: RunPythonAudit | None = None
 
 
 @dataclass
@@ -1159,6 +1183,10 @@ class _ToolLoopState:
     last_round_message_count: int = 0
     # FRE-1607 B3: the skills whose body read_skill returned to this worker, in load order.
     skills_loaded: list[str] = field(default_factory=list)
+    # FRE-1419: the run_python call that is in flight (dispatched, not yet absorbed). It
+    # stays out of `tool_calls` so the ledger does not list a call that has no result;
+    # `capture_rounds` writes it, so a worker killed mid-call still records its code.
+    in_flight: _ToolCallRecord | None = None
 
     def mean_round_s(self, fallback: float) -> float:
         """Mean wall-clock of the rounds completed so far in this worker.
@@ -1196,11 +1224,15 @@ class _ToolLoopState:
         Returns:
             One mapping per tool call: round number, tool name, argument size,
             result size and the round's wall-clock. Argument *sizes*, not the
-            arguments themselves — the capture is a metrics surface, and a raise
-            proposal reads it in aggregate.
+            arguments themselves — a raise proposal reads it in aggregate. A
+            ``run_python`` call also carries its code and output (FRE-1419), so the
+            record shows what the helper ran. A call that was in flight when the
+            worker was killed comes last, with ``outcome`` ``interrupted``.
         """
-        return [
-            {
+        records = [*self.tool_calls, *([self.in_flight] if self.in_flight else [])]
+        rounds: list[dict[str, Any]] = []
+        for record in records:
+            entry: dict[str, Any] = {
                 "round": record.round_num,
                 "tool": record.tool,
                 "args_chars": len(record.arguments),
@@ -1208,8 +1240,10 @@ class _ToolLoopState:
                 "wall_s": record.wall_s,
                 "finish_reason": record.finish_reason,
             }
-            for record in self.tool_calls
-        ]
+            if record.audit is not None:
+                entry.update(record.audit.as_round_fields())
+            rounds.append(entry)
+        return rounds
 
 
 @dataclass(frozen=True)
@@ -1255,6 +1289,39 @@ class _ToolLoopOutcome:
     report_schema: str | None = None
     findings_dropped_invalid_source: int = 0
     summary: str | None = None
+
+
+def _audit_or_none(
+    build: Callable[..., RunPythonAudit],
+    *args: object,
+    trace_id: str,
+    session_id: str | None,
+) -> RunPythonAudit | None:
+    """Run an audit builder so that its failure never reaches the tool loop (FRE-1419).
+
+    The audit is evidence for the record. A fault in building it must not end the worker.
+
+    Args:
+        build: The function that builds the audit of one ``run_python`` call.
+        *args: Its arguments.
+        trace_id: Request trace identifier, for the warning.
+        session_id: Originating session id, for the warning.
+
+    Returns:
+        The audit, or ``None`` when the builder raised. The round is then written without
+        the audit fields. The warning names the error type only: the message of an error
+        can hold the payload.
+    """
+    try:
+        return build(*args)
+    except Exception as exc:  # noqa: BLE001 — a fault in the evidence must not kill the worker
+        logger.warning(
+            "sub_agent_run_python_audit_failed",
+            error_type=type(exc).__name__,
+            trace_id=trace_id,
+            session_id=session_id,
+        )
+        return None
 
 
 def _clip(text: str, cap: int) -> str:
@@ -2298,6 +2365,8 @@ async def _run_tool_loop(
             raw_arguments: str,
             content: str,
             *,
+            tool_output: object = None,
+            tool_error: str | None = None,
             _round_finish_reason: str | None = round_finish_reason,
         ) -> None:
             """Feed one tool result back to the model and record it for the ledger.
@@ -2312,6 +2381,10 @@ async def _run_tool_loop(
                 tool_name: The tool the model asked for.
                 raw_arguments: The model's raw argument string.
                 content: The tool-role content fed back.
+                tool_output: The tool's own result payload before the result bound cut
+                    it, for a call that reached the tool (FRE-1419).
+                tool_error: The tool's own error text, for a call that reached the tool
+                    and failed (FRE-1419).
                 _round_finish_reason: This round's ``finish_reason``, bound as a
                     default at definition time (not read from the enclosing
                     scope) so it stays this round's value rather than late-binding
@@ -2319,6 +2392,7 @@ async def _run_tool_loop(
                     invokes it (ruff B023).
             """
             state.tool_result_chars_absorbed += len(content)
+            state.in_flight = None
             state.tool_calls.append(
                 _ToolCallRecord(
                     round_num=state.tool_iterations,
@@ -2326,6 +2400,20 @@ async def _run_tool_loop(
                     arguments=_clip(raw_arguments, _LEDGER_ARGS_CAP_CHARS),
                     result_chars=len(content),
                     finish_reason=_round_finish_reason,
+                    # The code comes from the raw arguments, not from the clipped copy.
+                    audit=(
+                        _audit_or_none(
+                            build_run_python_audit,
+                            raw_arguments,
+                            content,
+                            tool_output,
+                            tool_error,
+                            trace_id=trace_id,
+                            session_id=session_id,
+                        )
+                        if tool_name == RUN_PYTHON
+                        else None
+                    ),
                 )
             )
             state.messages.append(
@@ -2413,6 +2501,20 @@ async def _run_tool_loop(
                     continue
 
             loaded_before = frozenset(loaded_skills)
+            if tool_name == RUN_PYTHON:
+                state.in_flight = _ToolCallRecord(
+                    round_num=state.tool_iterations,
+                    tool=tool_name,
+                    arguments=_clip(raw_arguments, _LEDGER_ARGS_CAP_CHARS),
+                    result_chars=0,
+                    finish_reason=round_finish_reason,
+                    audit=_audit_or_none(
+                        in_flight_run_python_audit,
+                        raw_arguments,
+                        trace_id=trace_id,
+                        session_id=session_id,
+                    ),
+                )
             dispatch_result = await dispatch_tool_call(
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
@@ -2434,7 +2536,14 @@ async def _run_tool_loop(
             # B3: dispatch_tool_call adds a name to `loaded_skills` only when a body was
             # returned, and one call adds at most one name.
             state.skills_loaded.extend(sorted(loaded_skills - loaded_before))
-            _absorb(tool_call_id, tool_name, raw_arguments, str(dispatch_result["content"]))
+            _absorb(
+                tool_call_id,
+                tool_name,
+                raw_arguments,
+                str(dispatch_result["content"]),
+                tool_output=dispatch_result.get("tool_layer_output"),
+                tool_error=dispatch_result.get("tool_layer_error"),
+            )
             if dispatch_result.get("success") and isinstance(arguments, dict):
                 state.retrieved.append(
                     RetrievedToolResult(

@@ -64,6 +64,7 @@ from personal_agent.llm_client.responses_route import (
     routes_to_responses,
     to_responses_request,
 )
+from personal_agent.llm_client.role_failure_alerts import counts_role_outcome
 from personal_agent.llm_client.telemetry import (
     emit_model_call_completed,
     emit_model_call_started,
@@ -1244,6 +1245,7 @@ class LiteLLMClient:
         """
         return self.model_def.default_mode if self.model_def is not None else None
 
+    @counts_role_outcome
     async def respond(
         self,
         role: ModelRole,

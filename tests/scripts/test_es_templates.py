@@ -429,6 +429,34 @@ def test_subagents_pins_finish_reason() -> None:
     assert props["rounds"]["properties"]["finish_reason"]["type"] == "keyword"
 
 
+def test_subagents_pins_the_run_python_round_fields_unindexed() -> None:
+    """FRE-1419: the code and the output of a helper's run_python call are stored, not indexed.
+
+    ``index: false`` keeps a 50 KiB text out of the inverted index. An unmapped text would
+    fall to the dynamic ``keyword`` mapping instead, and a later ``text`` PUT would fail.
+    """
+    rounds = _props(_load("captains-subagents-index-template.json"))["rounds"]["properties"]
+    for field in ("code", "output"):
+        assert rounds[field] == {"type": "text", "index": False}, field
+    assert rounds["outcome"]["type"] == "keyword"
+    assert rounds["error_code"]["type"] == "keyword"
+    assert rounds["exit_code"]["type"] == "integer"
+    for field in ("code_original_bytes", "output_original_bytes"):
+        assert rounds[field]["type"] == "long", field
+    for field in ("code_truncated", "output_truncated", "output_cut_for_helper"):
+        assert rounds[field]["type"] == "boolean", field
+
+
+def test_setup_script_patches_the_subagents_month_index() -> None:
+    """FRE-1419: the monthly sub-agent index that exists already gets the new `rounds` fields."""
+    script = SETUP_SCRIPT.read_text()
+    assert re.search(
+        r'apply_month_index_mapping "agent-captains-captures-subagents" \\\n\s+'
+        r'"\$PROJECT_ROOT/docker/elasticsearch/captains-subagents-index-template\.json"',
+        script,
+    )
+
+
 def test_subagents_pins_report_schema() -> None:
     """ADR-0150 D1 (FRE-1494): report_schema and the dropped-finding count are explicit.
 
@@ -762,3 +790,16 @@ def test_logs_three_colliding_fields_are_explicit_keyword() -> None:
         assert props[field].get("type") == "keyword", (
             f"{field} must be keyword to accept both numeric and string values"
         )
+
+
+def test_setup_script_continues_after_a_failed_month_index_patch() -> None:
+    """FRE-1419: the function counts its own failure and returns 1; a bare call stops the script.
+
+    Under ``set -e`` a bare ``apply_month_index_mapping`` call that fails skips every later
+    template. Each call must carry ``|| true``; the function has counted the failure already.
+    """
+    script = SETUP_SCRIPT.read_text()
+    calls = re.findall(r'^apply_month_index_mapping "[^"]+" \\\n\s+"[^"]+"(.*)$', script, re.M)
+    assert len(calls) >= 3
+    for tail in calls:
+        assert tail.strip() == "|| true"

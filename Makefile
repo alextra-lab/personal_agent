@@ -49,7 +49,7 @@ else
     CLOUD_EXEC = ssh $(SSH_HOST) "cd $(VPS_DEPLOY_PATH) && docker compose -f docker-compose.cloud.yml"
 endif
 
-.PHONY: help services up down stop restart ps logs rebuild shell health tool-failure-coverage \
+.PHONY: help services up down stop restart ps logs rebuild rebuild-pwa shell health tool-failure-coverage \
         infra-up infra-down dev \
         deploy build build-full vps-bootstrap \
         tunnel-up tunnel-down tunnel-status _tunnel-guard \
@@ -75,6 +75,7 @@ help:
 	@echo "  make ps [SERVICE=x]       Show container status"
 	@echo "  make logs [SERVICE=x]     Tail service logs"
 	@echo "  make rebuild SERVICE=x    Local: build + restart one service"
+	@echo "  make rebuild-pwa          VPS: build + restart the production PWA only"
 	@echo "  make shell SERVICE=x      Exec shell into a service (bash, sh fallback)"
 	@echo "  make health               Ping /health (port 9000 local, 9001 cloud)"
 	@echo ""
@@ -141,6 +142,12 @@ rebuild:
 	@[ -n "$(SERVICE)" ] || { echo "Usage: make rebuild SERVICE=<name>  (run 'make services' to list)"; exit 1; }
 	@BUILD_FINGERPRINT=$$(uv run python -m scripts.eval.gateway_freshness --print-fingerprint) $(COMPOSE) build $(SERVICE)
 	@BUILD_FINGERPRINT=$$(uv run python -m scripts.eval.gateway_freshness --print-fingerprint) $(COMPOSE) up -d --no-deps $(SERVICE)
+
+# The trust ladder approves a PWA rebuild, so this target runs without a permission prompt (FRE-1798).
+# Keep the compose file and the service fixed. A variable here would open the other services too.
+rebuild-pwa:
+	@docker compose -f docker-compose.cloud.yml build seshat-pwa
+	@docker compose -f docker-compose.cloud.yml up -d --no-deps seshat-pwa
 
 shell:
 	@[ -n "$(SERVICE)" ] || { echo "Usage: make shell SERVICE=<name>  (run 'make services' to list)"; exit 1; }

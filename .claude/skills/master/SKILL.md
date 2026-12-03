@@ -55,9 +55,12 @@ reviewed. Then `git pull --ff-only` on `main`, and move the ticket to `Awaiting 
 
 - Look up the class in the trust ladder and act at its level.
 - Check that no chat turn runs, and that no owner test or other session needs the service.
-- In `/opt/seshat`, on an up-to-date `main`, run `ENV=cloud make rebuild SERVICE=<service>`. It asks
-  the owner for permission, and the owner chose to keep that prompt. Do not use another form of the
-  command to avoid it. Bump `CACHE_NAME` in a PWA change.
+- Work in `/opt/seshat`, on an up-to-date `main`.
+- For the PWA, run `make rebuild-pwa`. It has no prompt, because the trust ladder approves it. Bump
+  `CACHE_NAME` in a PWA change.
+- For each other service, run `ENV=cloud make rebuild SERVICE=<service>`. It asks the owner for
+  permission, and the owner chose to keep that prompt. Do not use another form of the command to
+  avoid it.
 - Put changes that need the same service in one deploy.
 
 ## 7 — Verify

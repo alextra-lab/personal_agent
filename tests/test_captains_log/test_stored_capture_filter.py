@@ -246,6 +246,38 @@ async def test_the_helper_document_in_elasticsearch_holds_no_secret() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_helper_rounds_and_the_context_preview_hold_no_secret() -> None:
+    """AC-1 for the fields that hold the code, its output and the context of a helper."""
+    handler, index_document = _handler()
+    record = _helper(
+        context_messages=[
+            {"role": "user", "chars": 60, "content_preview": f"use PGPASSWORD={PASSWORD} here"}
+        ],
+        rounds=[
+            {
+                "round": 1,
+                "tool": "run_python",
+                "code": f"os.environ['API_KEY'] = '{BEARER}'",
+                "output": f'{{"password": "{DB_PASSWORD}", "Authorization": "Bearer {BEARER}"}}',
+            }
+        ],
+    )
+
+    write_sub_agent_capture(record, es_handler=handler)
+    await _drain()
+
+    index_document.assert_awaited_once()
+    assert index_document.await_args is not None
+    doc = index_document.await_args.args[1]
+    assert "[REDACTED:" in doc["rounds"][0]["code"]
+    assert "[REDACTED:" in doc["rounds"][0]["output"]
+    assert "[REDACTED:" in doc["context_messages"][0]["content_preview"]
+    _no_secret_in(json.dumps(doc))
+    # The object in memory keeps its text.
+    assert BEARER in record.rounds[0]["code"]
+
+
+@pytest.mark.asyncio
 async def test_the_backfill_of_an_old_file_with_a_secret_stores_it_filtered(
     tmp_path: pathlib.Path,
 ) -> None:

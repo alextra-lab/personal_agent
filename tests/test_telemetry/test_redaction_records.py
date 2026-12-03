@@ -171,6 +171,18 @@ UNLUCKY: dict[str, Callable[[int], str]] = {
     "basic_repeated": lambda n: "Basic " * (n // 6),
     "basic_then_run": lambda n: "Basic " + "a" * n,
     "basic_then_base64": lambda n: "Basic " + "aB1+" * (n // 4),
+    "double_hyphen_words": lambda n: "--a" * (n // 3),
+    "dotted_letters": lambda n: "a." * (n // 2),
+    "bare_pair_repeated": lambda n: 'password = "' * (n // 12),
+    "bare_pair_then_run": lambda n: 'password = "' + "a b " * (n // 4),
+    "bare_pair_other_quote": lambda n: "password = '" + 'a"' * (n // 2),
+    "pem_body_then_prose": lambda n: (
+        "-----BEGIN PRIVATE KEY-----\n" + ("A" * 64 + "\n") * (n // 65)
+    ),
+    "pem_many_cut_keys": lambda n: (
+        ("-----BEGIN PRIVATE KEY-----\n" + "A" * 64 + "\nprose. ") * (n // 100)
+    ),
+    "pem_header_lines": lambda n: "-----BEGIN RSA PRIVATE KEY-----\n" + "DEK-Info: x\n" * (n // 13),
 }
 
 
@@ -447,3 +459,196 @@ def test_an_email_after_the_word_basic_is_removed_whole_not_split_by_the_basic_d
 
     assert "example.test" not in out
     assert "gejzfcenv" not in out
+
+
+# --------------------------------------------------------------------------
+# Second review of PR #1498
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "PassWord",
+        "passWord",
+        "PassWd",
+        "PASSWORD",
+        "Pwd",
+        "APIToken",
+        "apiToken",
+        "X-API-Key",
+        "accessToken",
+        "clientSecret",
+        "api-key",
+        "DB_PASSWORD",
+    ],
+)
+def test_a_credential_key_in_any_case_style_loses_its_value(key: str) -> None:
+    """The raw name or the snake_case form of the name decides: ``PassWord`` stays a password."""
+    result = redact_mapping({key: "plainvalue1234"})
+
+    assert result[key] == "[REDACTED:credential_field]"
+
+
+@pytest.mark.parametrize("key", ["tokenCount", "max_tokens", "api_key_name", "passwordHint"])
+def test_a_key_that_only_looks_like_a_credential_keeps_its_value(key: str) -> None:
+    """The key word must end the name."""
+    assert redact_mapping({key: "plainvalue1234"})[key] == "plainvalue1234"
+
+
+_PROSE = "Then the text goes on with normal words and a full stop. "
+
+
+def test_a_cut_private_key_removes_only_its_body_not_the_text_after_it() -> None:
+    """No END and no later BEGIN: the body goes, the text after it stays."""
+    body = "\n".join(_b64(64, f"MIIEvQ{i}kqhkiG9w0BAQEFAASC") for i in range(5))
+    text = f"Key:\n-----BEGIN PRIVATE KEY-----\n{body}\n\n{_PROSE * 50}"
+
+    result = redact_text(text)
+
+    assert body[:64] not in result
+    assert body[-64:] not in result
+    assert result.startswith("Key:\n[REDACTED:private_key]")
+    assert result.count(_PROSE) == 50
+
+
+def test_a_description_of_the_pem_format_keeps_its_text() -> None:
+    """A text about a key file (no key body) is not cut: 52,076 characters became 41."""
+    text = (
+        "A file starts with -----BEGIN PRIVATE KEY----- followed by the Base64 body. "
+        + _PROSE * 900
+    )
+
+    assert redact_text(text) == text
+
+
+def test_a_cut_encrypted_key_with_header_lines_is_removed_and_the_text_after_it_stays() -> None:
+    """``Proc-Type`` and ``DEK-Info`` lines stand before the body of an old encrypted key."""
+    body = "\n".join(_b64(64, f"AbCdEf{i}GhIjKl0123") for i in range(3))
+    headers = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n"
+    text = f"-----BEGIN RSA PRIVATE KEY-----\n{headers}{body}\n{_PROSE}"
+
+    result = redact_text(text)
+
+    assert body[:64] not in result
+    assert "DEK-Info" not in result
+    assert result.endswith(_PROSE)
+
+
+def test_a_cut_key_in_json_text_with_escaped_newlines_loses_only_the_body() -> None:
+    """The body in a JSON string has a backslash and an n as two characters."""
+    lines = [_b64(64, f"zYxWvU{i}tSrQpOnMlK") for i in range(3)]
+    escaped = "\\n".join(lines)
+    text = f'"content": "-----BEGIN PRIVATE KEY-----\\n{escaped}\\n", "next": "{_PROSE}"'
+
+    result = redact_text(text)
+
+    assert lines[0] not in result
+    assert lines[2] not in result
+    assert result.endswith(f'", "next": "{_PROSE}"')
+
+
+def test_a_cut_key_that_ends_with_a_short_padded_line_loses_that_line_too() -> None:
+    """The last line of a body is short and may end with ``=``."""
+    text = f"-----BEGIN PRIVATE KEY-----\n{_b64(64, 'QwErTy0123456789')}\nAbCdEf0123456789ZyXw==\nafter"
+
+    result = redact_text(text)
+
+    assert "ZyXw==" not in result
+    assert result.endswith("\nafter")
+
+
+def test_a_private_key_body_over_the_bound_is_removed_to_its_end_marker_line() -> None:
+    """The bound of the END-marker form is 64 KiB; the body form takes what is left."""
+    body = "\n".join(_b64(64, f"MIIEvQ{i % 10}kqhkiG9w0") for i in range(1_200))
+    text = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\nafter"
+
+    result = redact_text(text)
+
+    assert body[:64] not in result
+    assert body[-64:] not in result
+    assert result.endswith("\nafter")
+
+
+@pytest.mark.parametrize("length", [1_100, 8_000, 60_000])
+def test_a_long_quoted_value_under_a_key_word_is_removed_whole(length: int) -> None:
+    """The closing quote used to have to be inside 1,024 characters."""
+    value = ("ab1 " * (length // 4 + 1))[:length].strip()
+    text = f'{{"password": "{value}", "next": "kept"}}'
+
+    result = redact_text(text)
+
+    assert value[:40] not in result
+    assert value[-40:] not in result
+    assert '"next": "kept"' in result
+
+
+def test_a_long_escaped_value_under_a_key_word_is_removed_whole() -> None:
+    """The escaped form (JSON inside a JSON string) has the same bound."""
+    value = ("ab1 " * 2_000).strip()
+    text = '{\\"password\\": \\"' + value + '\\", \\"next\\": \\"kept\\"}'
+
+    result = redact_text(text)
+
+    assert value[:40] not in result
+    assert value[-40:] not in result
+    assert "kept" in result
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        'password = "correct horse 42"',
+        "password: 'correct horse 42'",
+        'config.pwd = "pass phrase with spaces"',
+        'secret = "abc def ghi jkl"',
+        'api_key = "abc def ghi jkl"',
+        'token = "abc def ghi 123456789"',
+        'PGPASSWORD = "correct horse 42"',
+    ],
+)
+def test_a_bare_key_with_a_quoted_value_that_holds_a_space_is_redacted(raw: str) -> None:
+    """A normal line in code: no quote stands between the key word and the ``=``."""
+    result = redact_text(raw)
+
+    assert "horse" not in result
+    assert "def ghi" not in result
+    assert "with spaces" not in result
+    assert "[REDACTED:" in result
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        'token = "hello world"',
+        "the password = os.environ.get('X Y')",
+    ],
+)
+def test_a_bare_key_with_a_normal_quoted_value_is_kept(raw: str) -> None:
+    """The rule by key word applies to the bare form too."""
+    assert redact_text(raw) == raw
+
+
+def test_the_assignment_detector_keeps_its_own_matches_for_a_bare_key() -> None:
+    """``password=value`` goes to ``credential_assignment`` as before, not to the pair form."""
+    assert redact_text("password=Zq8rT5vX2mK9") == "password=[REDACTED:credential_assignment]"
+    assert redact_text('token="Zq8rT5vX2mK9pL4w"') == 'token="[REDACTED:credential_assignment]"'
+
+
+@pytest.mark.parametrize("word", ["token", "secret", "pwd", "password", "api_key"])
+@pytest.mark.parametrize(
+    "value",
+    ["Zq8rT5vX2mK9pL4wN7", "CxT83-O4ahdXPg7epO4kE0", "`CxT83-O4ahdXPg7epO4kE0`", '"Zq8rT5vX2mK9"'],
+)
+def test_a_cut_key_followed_by_an_assignment_keeps_the_assignment_redacted(
+    word: str, value: str
+) -> None:
+    """A line of the body has ``=`` only at its end, and the last line ends with it alone."""
+    body = _b64(64, "MIIEvQkqhkiG9w0BAQEFAASC")
+    text = f"-----BEGIN PRIVATE KEY-----\n{body}\n{word}={value}\nafter"
+
+    result = redact_text(text)
+
+    assert value not in result
+    assert result.endswith("\nafter")
+    assert body not in result

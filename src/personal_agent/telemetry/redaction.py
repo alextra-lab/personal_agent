@@ -57,16 +57,20 @@ _CREDENTIAL_KEY: Final = re.compile(
     r"|credential|credentials)$"
 )
 
-#: A lower-case letter or digit followed by a capital: the break of a camelCase name.
-_CAMEL_BREAK: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+#: The breaks of a camelCase name: a lower-case letter or digit before a capital
+#: (`accessToken`), and the end of an acronym before a word (`APIToken`).
+_CAMEL_BREAK: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
 def _is_credential_key(key: str) -> bool:
     """Return True when a field name says its value is a credential.
 
-    The name is put in snake_case first: a hyphen becomes ``_`` and a camelCase break gets a
-    ``_``. So ``X-API-Key``, ``accessToken``, ``clientSecret`` and ``api-key`` match, while
-    ``tokenCount``, ``max_tokens`` and ``api_key_name`` do not (the keyword must end the name).
+    The name matches when it does as written (``PassWord``, ``Pwd``: the match ignores case) or
+    when its snake_case form does: a hyphen becomes ``_`` and a camelCase break gets a ``_``.
+    So ``X-API-Key``, ``accessToken``, ``clientSecret``, ``APIToken`` and ``api-key`` match,
+    while ``tokenCount``, ``max_tokens`` and ``api_key_name`` do not (the keyword must end the
+    name). The written form is tried first, because a break can split a word (``PassWord`` gets
+    ``Pass_Word``).
 
     Args:
         key: The field name.
@@ -74,6 +78,8 @@ def _is_credential_key(key: str) -> bool:
     Returns:
         True when the value under this name must be replaced.
     """
+    if _CREDENTIAL_KEY.match(key):
+        return True
     return _CREDENTIAL_KEY.match(_CAMEL_BREAK.sub("_", key.replace("-", "_"))) is not None
 
 
@@ -331,21 +337,30 @@ Detectors = tuple[tuple[str, re.Pattern[str], Replacer], ...]
 _DETECTORS: Final[Detectors] = (
     (
         "private_key",
-        # Two forms (FRE-1799). (1) BEGIN, a body that holds no other BEGIN marker (at most
-        # 64 KiB; a 4096-bit RSA key is about 3.3 KiB), END. A lazy `[\s\S]*?` ran to the end of
-        # the text from each marker, so 1,900 markers in 50 KiB took 0.74 s. (2) A key without
-        # its END marker (a text cut by a preview limit, or a key cut before a second one:
-        # `BEGIN ... BODY [cut] BEGIN ... END`): from the header to the next BEGIN marker, the
-        # end of the text or the bound, and then to the end of the word that the bound cut, so a
-        # token that straddles the bound is not left half. It needs 8 base64 characters (or a
-        # BEGIN marker, or the end of the text) after the header, so a string literal in code
-        # (`"-----BEGIN PRIVATE KEY-----" in text`) is not a key.
+        # Three forms, tried in this order (FRE-1799). The marker of the next key is
+        # `-----BEGIN ... PRIVATE KEY-----`: another kind of block does not end a key.
+        # (1) BEGIN, a body without another key marker (at most 64 KiB; a 4096-bit RSA key is
+        # about 3.3 KiB), END. A lazy `[\s\S]*?` ran to the end of the text from each marker, so
+        # 1,900 markers in 50 KiB took 0.74 s. (2) A key cut before a second one
+        # (`BEGIN ... BODY [cut] BEGIN ... END`): up to the next key marker, as the filter before
+        # FRE-1799 removed it with the second key. (3) A key without END and without a later
+        # marker (a text cut by a preview limit, or only a header and a body in a text about
+        # keys): the body only. It is 24 base64 characters at least, then lines of base64
+        # characters (16 or more; an escaped `\n` or `\r` or white space between them), and
+        # a short last line that ends with `=`. The PEM header lines
+        # (`Proc-Type`, `DEK-Info`) may stand before the body. Text after the body stays. All
+        # the loops are possessive, so each position is read once.
         re.compile(
             r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----"
             r"(?:"
-            r"(?:(?!-----BEGIN )[\s\S]){0,65536}?-----END [A-Z ]{0,30}PRIVATE KEY-----"
-            r"|(?=(?:\s|\\[nr]){0,64}(?:[A-Za-z0-9+/=]{8}|-----BEGIN |\Z))"
-            r"(?:(?!-----BEGIN )[\s\S]){0,65536}(?:(?!-----BEGIN )\S)*"
+            r"(?:(?!-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)[\s\S]){0,65536}?"
+            r"-----END [A-Z ]{0,30}PRIVATE KEY-----"
+            r"|(?:(?!-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)[\s\S]){0,65536}+"
+            r"(?=-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)"
+            r"|(?:\s|\\[nr]|(?:Proc-Type|DEK-Info):[^\r\n\\]{0,200}+)*+"
+            r"[A-Za-z0-9+/]{24,}+={0,2}+"
+            r"(?:(?:\s|\\[nr])++[A-Za-z0-9+/]{16,}+={0,2}+)*+"
+            r"(?:(?:\s|\\[nr])++[A-Za-z0-9+/]{0,62}+={1,2}+(?=\s|\\[nr]|\Z))?"
             r")",
         ),
         _replace_all("private_key"),
@@ -427,16 +442,19 @@ _DETECTORS: Final[Detectors] = (
         "credential_pair",
         # A key and its quoted value in Python or JSON form: `"password": "x"`, `'token': 'x'`,
         # `os.environ["API_KEY"] = "x"`, and the escaped form inside a JSON string. A quote or a
-        # bracket stands between the key word and the `:` or `=`, so `credential_assignment`
-        # cannot see it. The value must be quoted, so a number (`"max_token": 4096`), a
-        # variable (`'password': password_var`) and an environment lookup stay readable. It runs
-        # to the same closing quote and may hold spaces, escaped characters and the other quote
-        # (at most 1,024 characters). Whether the value is a secret depends on the key word (see
+        # bracket may stand between the key word and the `:` or `=`, so `credential_assignment`
+        # cannot see it; the bare form (`password = "correct horse 42"`) has a value with a
+        # space, which it cannot see either. The value must be quoted, so a number
+        # (`"max_token": 4096`), a variable (`'password': password_var`) and an environment
+        # lookup stay readable. It runs to the same closing quote and may hold spaces, escaped
+        # characters and the other quote. There is no length bound: a value of 8,000
+        # characters goes whole. The loop is possessive and stops at a line end, so each
+        # position is read once. Whether the value is a secret depends on the key word (see
         # `_pair_value_is_secret`). FRE-1799.
         re.compile(
             r"(?i)(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)"
-            r"(?:['\"]\]?\s*[:=]\s*(['\"])((?:\\.|(?!\2)[^\\\n]){4,1024})\2"
-            r"|\\['\"]\]?\s*[:=]\s*\\(['\"])((?:(?!\\\4)[^\n]){4,1024}?)\\\4)"
+            r"(?:(?:['\"]\]?)?\s*[:=]\s*(['\"])((?:\\.|(?!\2)[^\\\n]){4,}+)\2"
+            r"|\\['\"]\]?\s*[:=]\s*\\(['\"])((?:(?!\\\4)[^\n]){4,}+)\\\4)"
         ),
         _replace_pair,
     ),

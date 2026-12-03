@@ -186,23 +186,32 @@ Elasticsearch), `write_sub_agent_capture`, and the replay in `captains_log/backf
 `test_no_capture_write_bypasses_the_filter` fails when a new writer goes around it. The filter is
 the same as for the logs, with one option: `keep_email=True`. **The records keep email addresses**
 because the consolidation reads them and a fact such as "the address of X is ..." must reach the
-memory; the logs do not keep them. A record without a secret is stored byte for byte as before.
+memory; the logs do not keep them. **Exception:** `rounds[].code` and `rounds[].output` of a
+helper record do not keep them either (FRE-1419 filters these two fields earlier, with the log
+filter). A record without a secret is stored byte for byte as before.
 The filter cannot sit in `index_document()`, which also serves reflections, topology and ratings.
 
 Rules of the wider patterns, and their known limits (FRE-1799):
 
-- A key name counts as a credential when its words do, in any style: `api_key`, `api-key`,
-  `X-API-Key`, `accessToken`, `clientSecret`. `tokenCount`, `max_tokens` and `api_key_name` do not.
-- A quoted value after a key word goes whole (spaces, escapes, the other quote), with a bound of
-  1,024 characters. The key word sets the bar: a `token` value needs 16 characters and a digit;
-  `secret`, `api_key` and `access_key` need 8; a password word needs 4 and may not be a schema word
-  such as `string`. So `{"max_token": "4096"}` and `{"password": "string"}` stay.
+- A key name counts as a credential when its words do, as written (`PassWord`, `Pwd`) or in
+  snake_case form: `api_key`, `api-key`, `X-API-Key`, `accessToken`, `APIToken`, `clientSecret`.
+  `tokenCount`, `max_tokens` and `api_key_name` do not.
+- A quoted value after a key word goes whole (spaces, escapes, the other quote), with or without a
+  quote between the key word and the `=` or `:` (`"password": "x y"`, `password = "x y"`). There
+  is no length bound, and a value of 8,000 characters goes whole. The key word sets the bar: a
+  `token` value needs 16 characters and a digit; `secret`, `api_key` and `access_key` need 8; a
+  password word needs 4 and may not be a schema word such as `string`. So `{"max_token": "4096"}`
+  and `{"password": "string"}` stay.
 - `Bearer <value>` and `Basic <base64>` lose the value, also after a key word (`X-Api-Token: Bearer
   <value>`). The word `Bearer` alone is kept.
-- A private key goes up to its END marker, or, when there is none (a text cut by a preview limit,
-  or a key cut before a second one), up to the next BEGIN marker or the end of the text. The bound
-  is 64 KiB. **Limits:** a key body over 64 KiB keeps its tail; a bare `BEGIN` header with fewer
-  than 8 base64 characters after it is not taken for a key (string literals in code).
+- A private key goes up to its END marker (64 KiB at most). A key cut before a second key goes up
+  to the second key marker. A key with neither (a text cut by a preview limit) loses its body only:
+  at least 24 base64 characters after the header, then lines of 16 base64 characters or more, and
+  a short last line that ends with `=`. The text after the body stays. **Limits:** a header that
+  no body follows (a string literal in code, a text about key files) is not a key; the last line of
+  a cut key may stay when it is short and has no `=`; text glued to the last line of the body,
+  without a space, is part of the body, and so is a word of 16 base64 characters or more that
+  follows the body after white space (it reads as one more line).
 - A JWT is found in one pass over a run of token characters and dots, so a long header or
   signature does not lose its tail.
 - **False positive that stays:** a normal sentence such as "The secret: patience" can lose the

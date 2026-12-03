@@ -88,7 +88,11 @@ def _pem(rng: random.Random) -> str:
     if shape == "full":
         return f"{head}\n{body}\n{end}"
     if shape == "cut":
-        return f"{head}\n{body[: rng.randint(10, len(body))]}"
+        # Text after a cut key must start with a character that is not base64 (`!`): the body
+        # takes the last line, and any word of 16 characters or more after white space (a line
+        # of the body for the filter), so a key word or a scheme glued to such a word is part
+        # of the body. This is a documented limit, and the generator does not test it.
+        return f"{head}\n{body[: rng.randint(10, len(body))]}\n! "
     if shape == "cut_then_second":
         return f"{head}\n{body[:80]}\n[cut]\n{head}\n{body}\n{end}"
     if shape == "two":
@@ -212,6 +216,9 @@ def weaker_than_old(text: str, keep_email: bool) -> list[str]:
     for fragment in _MARKER.split(new_out):
         # The words `Bearer` and `Basic` are not secrets. The old filter replaced them after a
         # key word and kept the token; the live filter keeps the word and removes the token.
+        # A value that follows a marker and runs up to its closing bracket (`[REDACTED:x`) leaves
+        # that `]` behind. It is not a secret.
+        fragment = fragment.removeprefix("]")
         kept.extend(piece for piece in _SCHEME_WORD.split(fragment) if piece)
     return [piece for piece in kept if piece not in old_out]
 
@@ -250,5 +257,85 @@ def test_the_differential_check_sees_a_weaker_filter(monkeypatch: pytest.MonkeyP
     )
 
     _changed, _total, failures = run_differential(600, SEED)
+
+    assert failures
+
+
+# --------------------------------------------------------------------------
+# The same check for the field names that `redact_mapping` replaces by name
+# --------------------------------------------------------------------------
+
+_KEY_WORDS = [
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "api_key",
+    "apikey",
+    "token",
+    "access_key",
+    "private_key",
+    "credential",
+    "credentials",
+]
+
+
+def _random_key(rng: random.Random) -> str:
+    """Build a field name from a key word, with a qualifier and a random case in each letter."""
+    word = rng.choice(_KEY_WORDS)
+    if rng.random() < 0.4:
+        word = rng.choice(["db", "my", "x1", "client", "API", "Aws_Secret"]) + "_" + word
+    name = "".join(rng.choice([c.lower(), c.upper()]) for c in word)
+    roll = rng.random()
+    if roll < 0.15:
+        name = name.replace("_", "-")
+    elif roll < 0.30:
+        name = name.replace("_", "")
+    elif roll < 0.35:
+        name = rng.choice(["max_", "n", "", "x"]) + name + rng.choice(["_name", "_count", "s", ""])
+    return name
+
+
+def weaker_mapping(rng: random.Random) -> list[str]:
+    """Return the field names that the old filter replaced and the live filter did not."""
+    data: dict[str, object] = {}
+    for _ in range(rng.randint(1, 5)):
+        key = _random_key(rng)
+        value: object = "plain" + _pick(rng, _ALNUM, 6, 20)
+        if rng.random() < 0.3:
+            value = {_random_key(rng): value}
+        elif rng.random() < 0.2:
+            value = [value, value]
+        data[key] = value
+    before = old.redact_mapping(data)
+    after = live.redact_mapping(data)
+    return [key for key in data if before[key] != data[key] and after[key] != before[key]]
+
+
+def run_mapping_differential(cases: int, seed: int) -> tuple[int, list[int]]:
+    """Return (cases run, the cases that got weaker)."""
+    rng = random.Random(seed)
+    failures = [index for index in range(cases) if weaker_mapping(rng)]
+    return cases, failures
+
+
+def test_the_live_filter_replaces_every_field_name_that_the_old_filter_replaced() -> None:
+    """A name in any letter case, with a hyphen or a qualifier, is replaced as before."""
+    cases, failures = run_mapping_differential(CASES, SEED)
+
+    assert cases == CASES
+    assert not failures, f"{len(failures)} cases kept a value under a credential name"
+
+
+def test_the_mapping_check_sees_a_weaker_name_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rule of the first review round (the snake_case form only) must fail the check."""
+
+    def only_snake_case(key: str) -> bool:
+        snake = live._CAMEL_BREAK.sub("_", key.replace("-", "_"))
+        return live._CREDENTIAL_KEY.match(snake) is not None
+
+    monkeypatch.setattr(live, "_is_credential_key", only_snake_case)
+
+    _changed, failures = run_mapping_differential(600, SEED)
 
     assert failures

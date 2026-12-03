@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import importlib
 import json
 from collections.abc import Iterator
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -36,6 +37,43 @@ _REPO = Path(__file__).resolve().parents[3]
 _SECRET = "sk-test-SECRET-123 and the private prompt text"
 
 Outcome = BaseException | str  # an exception to raise, or "ok"
+
+
+# Every name that `_cloud_call` and `_local_call` patch, with the object that is there at import.
+# A patch that does not end in the reverse order of its start restores the wrong object and leaks
+# into the rest of the session, so `_no_patch_leaks` checks identity after each test.
+_PATCHED_NAMES: tuple[tuple[str, str], ...] = (
+    ("litellm", "acompletion"),
+    ("litellm", "completion_cost"),
+    ("personal_agent.cost_gate", "get_default_gate"),
+    ("personal_agent.cost_gate", "load_budget_config"),
+    ("personal_agent.llm_client.cost_estimator", "estimate_reservation_for_call"),
+    ("personal_agent.llm_client.history_sanitiser", "sanitise_messages"),
+    ("personal_agent.llm_client.cost_tracker", "get_cost_tracker_service"),
+    ("personal_agent.config.settings", "get_settings"),
+    ("personal_agent.llm_client.litellm_client", "get_inference_concurrency_controller"),
+    ("personal_agent.llm_client.factory", "load_model_config"),
+    ("personal_agent.config", "load_model_config"),
+    ("personal_agent.telemetry.spans", "get_tracer"),
+)
+
+
+def _resolve(module: str, dotted: str) -> object:
+    obj: object = importlib.import_module(module)
+    for part in dotted.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+_ORIGINALS = {(m, n): _resolve(m, n) for m, n in _PATCHED_NAMES}
+
+
+@pytest.fixture(autouse=True)
+def _no_patch_leaks() -> Iterator[None]:
+    """Fail a test that leaves one of this file's patches in place (the CI leak of PR 1496)."""
+    yield
+    leaked = [f"{m}.{n}" for (m, n), orig in _ORIGINALS.items() if _resolve(m, n) is not orig]
+    assert not leaked, f"patches leaked past the test: {leaked}"
 
 
 @pytest.fixture
@@ -72,32 +110,39 @@ def _bad_request() -> litellm.exceptions.BadRequestError:
     )
 
 
-async def _cloud_call(
-    outcome: Outcome,
-    *,
-    role: ModelRole = ModelRole.CAPTAINS_LOG,
-    gate_error: BaseException | None = None,
-    slot_error: BaseException | None = None,
-    client: Any = None,
-) -> Any:
-    """Run one ``respond()`` on the cloud path where the provider call ends in ``outcome``."""
+def _cloud_client() -> Any:
     from personal_agent.llm_client.litellm_client import LiteLLMClient
 
+    return LiteLLMClient(
+        model_id="claude-sonnet-4-6",
+        provider="anthropic",
+        max_tokens=256,
+        budget_role="captains_log",
+    )
+
+
+@contextmanager
+def _cloud_patches(
+    outcome: Outcome,
+    *,
+    gate_error: BaseException | None = None,
+    slot_error: BaseException | None = None,
+    provider_call: AsyncMock | None = None,
+) -> Iterator[None]:
+    """Patch the cloud path once, so the provider call ends in ``outcome``.
+
+    Enter it once per test. Calls that run at the same time must share one entry: patches that
+    overlap and end out of order restore the wrong object and leak.
+    """
     gate = MagicMock()
     gate.reserve = AsyncMock(return_value="res-1", side_effect=gate_error)
     gate.commit = AsyncMock()
     gate.refund = AsyncMock()
     tracker = AsyncMock()
-    acompletion = (
+    acompletion = provider_call or (
         AsyncMock(return_value=_ok_response())
         if outcome == "ok"
         else AsyncMock(side_effect=outcome)
-    )
-    client = client or LiteLLMClient(
-        model_id="claude-sonnet-4-6",
-        provider="anthropic",
-        max_tokens=256,
-        budget_role="captains_log",
     )
     controller = MagicMock()
     controller.request_slot = MagicMock(side_effect=slot_error)
@@ -131,11 +176,28 @@ async def _cloud_call(
             return_value=MagicMock(anthropic_api_key="test-key", openai_api_key=None),
         ),
     ):
-        return await client.respond(
-            role=role,
-            messages=[{"role": "user", "content": "hello"}],
-            trace_ctx=make_test_ctx("fre1292"),
-        )
+        yield
+
+
+async def _respond(role: ModelRole = ModelRole.CAPTAINS_LOG) -> Any:
+    """One ``respond()`` on a new cloud client. Run it inside ``_cloud_patches``."""
+    return await _cloud_client().respond(
+        role=role,
+        messages=[{"role": "user", "content": "hello"}],
+        trace_ctx=make_test_ctx("fre1292"),
+    )
+
+
+async def _cloud_call(
+    outcome: Outcome,
+    *,
+    role: ModelRole = ModelRole.CAPTAINS_LOG,
+    gate_error: BaseException | None = None,
+    slot_error: BaseException | None = None,
+) -> Any:
+    """Run one ``respond()`` on the cloud path where the provider call ends in ``outcome``."""
+    with _cloud_patches(outcome, gate_error=gate_error, slot_error=slot_error):
+        return await _respond(role)
 
 
 async def _swallow(coro: Any) -> None:
@@ -425,9 +487,20 @@ class TestRearm:
 
     @pytest.mark.asyncio
     async def test_two_calls_that_fail_at_once_send_one_message(self, push: AsyncMock) -> None:
-        results = await asyncio.gather(
-            *(_cloud_call(_bad_request()) for _ in range(6)), return_exceptions=True
-        )
+        in_flight = 0
+        peak = 0
+
+        async def slow_failure(*args: Any, **kwargs: Any) -> Any:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            raise _bad_request()
+
+        with _cloud_patches("ok", provider_call=AsyncMock(side_effect=slow_failure)):
+            results = await asyncio.gather(*(_respond() for _ in range(6)), return_exceptions=True)
+        assert peak > 1, "the calls did not overlap"
         assert all(isinstance(r, Exception) for r in results)
         await _settle()
         push.assert_awaited_once()

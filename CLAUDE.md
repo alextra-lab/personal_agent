@@ -115,7 +115,8 @@ weeks, costs context on every session, and disagrees with the real source. Inste
 
 | Question | Authoritative source |
 |----------|----------------------|
-| What are we doing next, in order? | The dispatch resolver (`python -m scripts.dispatch.next_resolver --stream <s> --eligible --json`), overlaid by `docs/plans/OWNER_CONSOLE.md` (the owner's standing directives) |
+| What are we doing next, in order? | The owner, with master. `Approved` tickets in Linear, overlaid by `docs/plans/OWNER_CONSOLE.md` (the owner's standing directives) |
+| How does work get built and shipped? | `.claude/skills/master/SKILL.md`: master starts one `builder` worker per ticket (FRE-1798) |
 | What may a session do without asking? | The trust ladder in `docs/plans/OWNER_CONSOLE.md` — a grant exists only if it is recorded there (ADR-0131 D3) |
 | What did the last session decide? | `docs/plans/LAST_SESSION.md` |
 | What shipped, and when? | `git log` |

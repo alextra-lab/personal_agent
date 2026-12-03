@@ -1,5 +1,8 @@
 # Seshat delivery pipeline — roles, controls, and topology
 
+> **Out of date since 2026-12-03 (FRE-1798).** This page describes the permanent build sessions and the
+> dispatch system, which are retired. The current process is in `.claude/skills/master/SKILL.md`.
+
 > Audience: the owner + DevSecOps / CI-CD reviewers. Describes how change flows from
 > idea → approved ticket → PR → reviewed merge → gated deploy → verified live, and the
 > separation-of-duties model that governs it.

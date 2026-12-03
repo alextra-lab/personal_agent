@@ -1,34 +1,33 @@
 #!/usr/bin/env bash
-# PreToolUse hook: gate deploy commands by session role.
-#   - build / build2 / adr worktrees: hard-deny any deploy command (those sessions never deploy).
-#   - master (primary tree): allow. Master is the deploy authority; deploys are gated
-#     by the owner's explicit approval + master's judgment, not a sentinel file.
-# Role is determined by the worktree root of the hook's CWD.
-# Exit 2 = block and surface the message (matches repo hook contract).
+# PreToolUse hook: only master deploys and merges, and only from the primary tree (FRE-984, FRE-1798).
+#   - A worker (the hook input has an agent_id): block a deploy, a merge, and a command inside a
+#     production container.
+#   - A command that runs in a worktree: block a deploy. Compose resolves paths from the current
+#     directory, so a deploy from a worktree can start production with the wrong files.
+#   - Master in the primary tree: allow. The ask rules in settings.json and the trust ladder apply.
+# role_commands.py classifies the command. Exit 2 = block and surface the message.
 set -uo pipefail
 
-input=$(cat)
-cmd=$(printf '%s' "$input" | python3 -c "
-import sys, json
-try:
-    print(json.load(sys.stdin).get('tool_input', {}).get('command', ''))
-except Exception:
-    pass
-" 2>/dev/null)
+result=$(python3 "$(dirname "${BASH_SOURCE[0]}")/role_commands.py" deploy 2>/dev/null)
+class=$(printf '%s\n' "$result" | sed -n 1p)
+agent=$(printf '%s\n' "$result" | sed -n 2p)
 
-# Only inspect deploy-class commands.
-if ! printf '%s' "$cmd" | grep -qE '(ENV=cloud[[:space:]]+make|make[[:space:]]+(rebuild|deploy|build|build-full|tunnel-up))'; then
-    exit 0
+case "$class" in DEPLOY|MERGE|EXEC) ;; *) exit 0 ;; esac
+
+if [ -n "$agent" ]; then
+    printf 'BLOCKED: a worker does not merge, deploy, or use a production container. Put the step in your report, and master does it.\n' >&2
+    exit 2
 fi
 
-root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+if [ "$class" = "DEPLOY" ]; then
+    root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+    case "$root" in
+        */.claude/worktrees/*)
+            printf 'BLOCKED: do not deploy from a worktree. Change to the primary tree first.\n' >&2
+            exit 2
+            ;;
+    esac
+fi
 
-case "$root" in
-    */.claude/worktrees/build|*/.claude/worktrees/build2|*/.claude/worktrees/adrs)
-        printf 'BLOCKED: deploy commands are forbidden in the build/adr session (role boundary). master deploys.\n' >&2
-        exit 2
-        ;;
-esac
-
-# master / primary tree: allow — master is the deploy authority.
+# Master: allow.
 exit 0

@@ -1,5 +1,8 @@
 # Agent Workflow Methodology
 
+> **Out of date since 2026-12-03 (FRE-1798).** This page describes the permanent build sessions and the
+> dispatch system, which are retired. The current process is in `.claude/skills/master/SKILL.md`.
+
 **Version**: 1.0
 **Date**: 2026-03-09
 **Scope**: Project management, documentation, and autonomous agent workflow for Cursor IDE projects

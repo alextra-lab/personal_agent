@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 from uuid import UUID
 
 import orjson
@@ -223,15 +223,28 @@ class SubAgentCapture(BaseModel):
     eval_mode: bool = False
 
 
-def _failed_field(value: object) -> object:
+def _failed_field(capture: BaseModel, key: str, value: object) -> object:
     """Return what is stored for a top-level field whose filter raised.
 
+    The stored record must still load, so the stand-in has the type that the field allows:
+    ``None`` for a field that may be ``None`` (the evidence records ``grounding``,
+    ``recall_admission`` and ``assembled_context`` have required fields, so an empty dict would
+    make the whole record unreadable), an empty dict or list for a container, else a marker.
+
     Args:
+        capture: The record that is stored.
+        key: The name of the field.
         value: The unfiltered field value. It is never returned.
 
     Returns:
-        An empty dict or list for a container, so the record still loads, else a marker.
+        The stand-in value.
     """
+    field = type(capture).model_fields.get(key)
+    allows_none = field is not None and (
+        field.annotation is type(None) or type(None) in get_args(field.annotation)
+    )
+    if allows_none and not isinstance(value, str):
+        return None
     if isinstance(value, Mapping):
         return {}
     if isinstance(value, (list, tuple)):
@@ -263,9 +276,9 @@ def stored_capture_doc(
     ``"json"``. The filter changes strings only.
 
     **Fails closed.** The filter works one top-level field at a time. A field whose filter
-    raises is stored as a marker (an empty list or dict for a container, so the record still
-    loads), and a warning names the field. The record is not lost, and the raw text is not
-    stored.
+    raises is stored as a stand-in that still loads (``None`` where the field allows it, else
+    a marker, or an empty dict or list for a container), and a warning names the field. The
+    record is not lost, and the raw text is not stored.
 
     The ``*_chars``, ``*_original_bytes`` and ``truncation_ratio`` fields count the original
     text. They do not change, so after a replacement they can differ from the length of the
@@ -289,7 +302,7 @@ def stored_capture_doc(
                 field=key,
                 error_type=type(exc).__name__,
             )
-            stored[key] = _failed_field(value)
+            stored[key] = _failed_field(capture, key, value)
     return stored
 
 

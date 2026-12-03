@@ -37,9 +37,11 @@ from personal_agent.captains_log.capture import (
     write_sub_agent_capture,
 )
 from personal_agent.captains_log.turn_evidence import (
+    AssembledContextRecord,
     EvidenceState,
     GroundedSpanRecord,
     GroundingRecord,
+    RecallAdmissionRecord,
 )
 from personal_agent.telemetry.redaction import redact_mapping
 
@@ -88,6 +90,12 @@ def _turn(**overrides: Any) -> TaskCapture:
                     text="a claim", identifier="mem-1", outcome="passed", detail="ok"
                 )
             ],
+        ),
+        "recall_admission": RecallAdmissionRecord(
+            state=EvidenceState.PRESENT, candidate_count=2, admitted_count=1
+        ),
+        "assembled_context": AssembledContextRecord(
+            state=EvidenceState.PRESENT, message_count=3, system_prompt_chars=100
         ),
         "evidence_presence": {"grounding": EvidenceState.PRESENT},
     }
@@ -350,6 +358,28 @@ def test_the_helper_object_in_memory_keeps_its_text() -> None:
 # --------------------------------------------------------------------------
 # Fail closed
 # --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["grounding", "recall_admission", "assembled_context"])
+def test_a_failed_evidence_field_is_stored_as_none_so_the_record_still_loads(
+    captures_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """These models have required fields: ``{}`` would make the whole record unreadable."""
+    real = redact_mapping
+
+    def failing(data: Any, **kwargs: Any) -> Any:
+        if field in data:
+            raise RuntimeError("filter exploded")
+        return real(data, **kwargs)
+
+    monkeypatch.setattr(capture_mod, "redact_mapping", failing)
+    path = write_capture(_turn())
+
+    stored = orjson.loads(path.read_text(encoding="utf-8"))
+    assert stored[field] is None
+    loaded = _parse_capture_file(path)
+    assert loaded is not None, "the record must still load"
+    assert getattr(loaded, field) is None
 
 
 def test_a_filter_error_keeps_the_record_and_never_stores_the_raw_text(

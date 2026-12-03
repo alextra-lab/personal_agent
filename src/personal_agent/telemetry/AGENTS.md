@@ -189,6 +189,25 @@ because the consolidation reads them and a fact such as "the address of X is ...
 memory; the logs do not keep them. A record without a secret is stored byte for byte as before.
 The filter cannot sit in `index_document()`, which also serves reflections, topology and ratings.
 
+Rules of the wider patterns, and their known limits (FRE-1799):
+
+- A key name counts as a credential when its words do, in any style: `api_key`, `api-key`,
+  `X-API-Key`, `accessToken`, `clientSecret`. `tokenCount`, `max_tokens` and `api_key_name` do not.
+- A quoted value after a key word goes whole (spaces, escapes, the other quote), with a bound of
+  1,024 characters. The key word sets the bar: a `token` value needs 16 characters and a digit;
+  `secret`, `api_key` and `access_key` need 8; a password word needs 4 and may not be a schema word
+  such as `string`. So `{"max_token": "4096"}` and `{"password": "string"}` stay.
+- `Bearer <value>` and `Basic <base64>` lose the value, also after a key word (`X-Api-Token: Bearer
+  <value>`). The word `Bearer` alone is kept.
+- A private key goes up to its END marker, or, when there is none (a text cut by a preview limit,
+  or a key cut before a second one), up to the next BEGIN marker or the end of the text. The bound
+  is 64 KiB. **Limits:** a key body over 64 KiB keeps its tail; a bare `BEGIN` header with fewer
+  than 8 base64 characters after it is not taken for a key (string literals in code).
+- A JWT is found in one pass over a run of token characters and dots, so a long header or
+  signature does not lose its tail.
+- **False positive that stays:** a normal sentence such as "The secret: patience" can lose the
+  word after the colon. The master's count over 2,270 turns found none.
+
 ## Elasticsearch Analytics (Phase 2.3)
 
 `TelemetryQueries` provides async ES queries for adaptive threshold tuning:

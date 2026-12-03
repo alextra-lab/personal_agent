@@ -101,7 +101,7 @@ def classify_error(error: Exception) -> ClassifiedError:
     if isinstance(error, LLMBrokenToolCall):
         return ClassifiedError(
             category="broken_tool_call",
-            reason="The model wrote a broken tool call two times and gave no answer.",
+            reason="The model wrote a broken tool call and gave no answer.",
             next_step="Retry, or ask a narrower question.",
             actions=retry_actions,
         )

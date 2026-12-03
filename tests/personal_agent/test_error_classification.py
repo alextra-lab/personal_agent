@@ -303,5 +303,6 @@ class TestBrokenToolCall:
         result = classify_error(LLMBrokenToolCall("broken"))
 
         assert result.category == "broken_tool_call"
-        assert "broken tool call two times" in result.reason
+        assert "broken tool call" in result.reason
+        assert "two times" not in result.reason
         assert "retry" in result.actions

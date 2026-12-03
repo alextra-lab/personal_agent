@@ -79,7 +79,6 @@ from personal_agent.llm_client.models import (
     synthesis_retains_tools,
 )
 from personal_agent.llm_client.tool_call_parser import (
-    BROKEN_TOOL_CALL_FORCED_NOTE,
     BROKEN_TOOL_CALL_NOTE,
     is_only_tool_call_markup,
 )
@@ -3890,27 +3889,6 @@ def _log_planning_completed(
     )
 
 
-def _earlier_answer(ctx: ExecutionContext) -> str | None:
-    """Return the text of the last answer in history, or ``None`` (FRE-1801).
-
-    A grounding cite-only retry (ADR-0151 D3) clears ``ctx.final_reply`` and leaves the first
-    answer in history as an assistant message with no tool call.
-
-    Args:
-        ctx: Execution context.
-
-    Returns:
-        The last assistant text that is not a tool-call message, or ``None``.
-    """
-    for message in reversed(ctx.messages):
-        if message.get("role") != "assistant" or message.get("tool_calls"):
-            continue
-        content = message.get("content")
-        if isinstance(content, str) and content.strip():
-            return content
-    return None
-
-
 def _handle_broken_tool_call_reply(
     ctx: ExecutionContext,
     *,
@@ -3936,7 +3914,7 @@ def _handle_broken_tool_call_reply(
         provider: The provider of the deployment that answered, when known.
         cite_only_retry: Whether the call was a grounding cite-only retry.
         forced_answer: Whether the call was a forced last answer with the tools withdrawn. The
-            one return to the model is then forced too, with a note that offers no tool.
+            one return to the model is then forced too, with the tools withdrawn again.
         model_role: The role the call used.
         trace_ctx: Trace context, for the planning event's parent span id.
         span_id: This step's span id.
@@ -3959,9 +3937,10 @@ def _handle_broken_tool_call_reply(
         cite_only_retry=cite_only_retry,
     )
     if cite_only_retry:
-        earlier = _earlier_answer(ctx)
+        earlier = ctx.reply_before_cite_retry
         if earlier is not None:
             ctx.final_reply = earlier
+            ctx.reply_before_cite_retry = None
             _log_planning_completed(
                 ctx, model_role, trace_ctx, span_id, "broken_tool_call_kept_answer", "synthesis"
             )
@@ -3970,10 +3949,7 @@ def _handle_broken_tool_call_reply(
         ctx.broken_tool_call_retries += 1
         if forced_answer:
             ctx.force_synthesis_retry = True
-            note = BROKEN_TOOL_CALL_FORCED_NOTE
-        else:
-            note = BROKEN_TOOL_CALL_NOTE
-        ctx.messages.append({"role": "user", "content": note})
+        ctx.messages.append({"role": "user", "content": BROKEN_TOOL_CALL_NOTE})
         _log_planning_completed(
             ctx, model_role, trace_ctx, span_id, "broken_tool_call_retry", "llm_call"
         )
@@ -7240,7 +7216,7 @@ async def _finalize_llm_call_success(
             tool-call reply (FRE-1801).
         forced_answer: Whether the call was a forced last answer with the tools withdrawn
             (``is_synthesizing`` in :func:`step_llm_call`). A broken reply then gets a forced
-            retry that offers no tool (FRE-1801).
+            retry with the tools withdrawn (FRE-1801).
 
     Returns:
         TOOL_EXECUTION when the response carries tool calls, else SYNTHESIS. LLM_CALL after a
@@ -7387,9 +7363,11 @@ async def _finalize_llm_call_success(
                     span_id=span_id,
                 )
 
-    # FRE-1801: a reply with no tool call whose whole content is <tool_call> markup that no parser
-    # read is a failed call, not an answer. Decided on the raw calls, before the cite-only filter,
-    # and before the reply enters history.
+    # FRE-1801: a reply with no structured tool call whose whole content is <tool_call> markup is a
+    # failed call, not an answer. On the local path the adapter's text parser has already read a
+    # JSON or Qwen-form block into a call. The cloud path reads only structured calls, so a
+    # readable text call there also lands here, and the model gets one more chance. Decided on the
+    # raw calls, before the cite-only filter, and before the reply enters history.
     if not raw_tool_calls and is_only_tool_call_markup(response_content):
         return _handle_broken_tool_call_reply(
             ctx,
@@ -7487,7 +7465,14 @@ async def step_llm_call(
     # else a larger-window cloud primary hits this gate and its consent popup
     # far below its real window.
     _effective_max_tokens = _resolve_context_max()
-    if ctx.session_id and needs_hard_compression(ctx.messages, _effective_max_tokens):
+    # FRE-1801: not on the one forced retry of a broken last answer. The owner already chose
+    # "Stop here" (or the limit already forced the answer), and asking again would add the limit
+    # message a second time.
+    if (
+        ctx.session_id
+        and not ctx.force_synthesis_retry
+        and needs_hard_compression(ctx.messages, _effective_max_tokens)
+    ):
         # ADR-0076: ask before silently summarising history. "Stop here"
         # produces a final answer from current context; "Compress and continue"
         # (the default) runs the existing within-session compression.
@@ -7791,7 +7776,7 @@ async def step_llm_call(
         if limit_forced or forced_retry:
             ctx.force_synthesis_from_limit = False
             is_synthesizing = True
-            if limit_forced:
+            if limit_forced and not forced_retry:
                 ctx.messages.append(
                     {
                         "role": "user",
@@ -9234,6 +9219,7 @@ async def step_synthesis(
                     {"role": "user", "content": build_retry_directive(verification)}
                 )
                 ctx.grounding_retry_pending = True
+                ctx.reply_before_cite_retry = ctx.final_reply
                 ctx.final_reply = None
                 return TaskState.LLM_CALL
             # ADR-0151 D4: no refusal. The turn delivers this generation, and the note

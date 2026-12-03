@@ -432,6 +432,11 @@ class ExecutionContext:
     # answer again, because the broken reply was one. step_llm_call reads it once. It withdraws the
     # tools as force_synthesis_from_limit does, but it adds no limit message: that one stands once.
     force_synthesis_retry: bool = False
+    # FRE-1801: the reply of this turn that step_synthesis held back when it ordered a grounding
+    # cite-only retry (it sets final_reply to None for the retry). A broken retry restores exactly
+    # this reply. History cannot say which message it was: a reply from the reasoning channel
+    # has empty content there, and earlier turns of the session sit in the same list.
+    reply_before_cite_retry: str | None = None
     # ADR-0076: extra iterations granted when the user picks "Continue" at a
     # tool_iteration_limit constraint pause. Added on top of the resolved max.
     tool_iteration_bonus: int = 0

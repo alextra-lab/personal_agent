@@ -11,6 +11,8 @@ way the driver loop does. The helper tests drive the real ``run_sub_agent``.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -20,6 +22,7 @@ import structlog.testing
 
 import personal_agent.orchestrator.executor as ex
 from personal_agent.governance.models import Mode
+from personal_agent.grounding.enforcement import TurnDecision
 from personal_agent.llm_client.adapters import adapt_chat_completions_response
 from personal_agent.llm_client.models import Dialect
 from personal_agent.llm_client.tool_call_parser import (
@@ -37,6 +40,10 @@ _BROKEN = "<tool_call>service_health_skill_load</tool_call>"
 _ANSWER = "The services are healthy. Both helpers found no fault."
 _DEPLOYMENT = "glm-5.3-scaleway"
 _PROVIDER = "scaleway"
+_GLM_CUT_CALL = "<tool_call>web_search\n<arg_key>query</arg_key>\n<arg_value>x"
+_CITE_DIRECTIVE = "Cite each statement."
+_EARLIER_TURN_ANSWER = "An answer of an earlier turn."
+_REASONING_ANSWER = "The reasoning channel holds this turn answer."
 _EVENT = "broken_tool_call_reply"
 _TOOL_DEF = {
     "type": "function",
@@ -151,8 +158,19 @@ class TestIsOnlyToolCallMarkup:
             f"  \n{_BROKEN}\n ",
             f"{_BROKEN}\n{_BROKEN}",
             "<tool_call>service_health_skill_load",
-            f"{_BROKEN}<tool_call>no end tag",
+            f"{_BROKEN}<tool_call>name",
             "<tool_call></tool_call>",
+            "<tool_call>",
+            # A call that was cut or left open: a start of JSON, of the Qwen form, or a name.
+            '<tool_call>{"name": "web_search", "arguments": {"query": "x',
+            '<tool_call>web_search\n{"query": "x"',
+            "<tool_call><function=web_search>\n<parameter=query>",
+            _GLM_CUT_CALL,
+            "<tool_call>web_search</tool_cal",
+            "<tool_call><function",
+            "<tool_call></tool_c",
+            '<tool_call>web_search(query="x"',
+            "<tool_call>web_search <arg_key>query",
         ],
     )
     def test_markup_alone_is_a_broken_call(self, content: str) -> None:
@@ -169,6 +187,11 @@ class TestIsOnlyToolCallMarkup:
             f"{_BROKEN}\nand then some words\n{_BROKEN}",
             "Models may write `<tool_call>name</tool_call>` as text. That is not a call.",
             "```\n<tool_call>name</tool_call>\n```",
+            # An unclosed tag with an answer behind it is an answer.
+            "<tool_call>web_search\n\nBoth services are healthy. Nothing failed.",
+            "<tool_call>web_search: both services are healthy.",
+            "<tool_call>Services (all of them) are healthy.",
+            f"{_BROKEN}<tool_call>no end tag",
         ],
     )
     def test_text_around_a_block_is_an_answer(self, content: str) -> None:
@@ -220,6 +243,19 @@ class TestPrimaryReturnsToTheModelOnce:
         assert ctx.broken_tool_call_retries == 1
 
     @pytest.mark.asyncio
+    async def test_a_cut_call_in_the_native_form_of_the_model_returns_to_the_model(self) -> None:
+        """An unclosed call in the GLM form is a broken call, not an answer."""
+        ctx = _ctx()
+        client = _client(_response(_GLM_CUT_CALL), _response(_ANSWER))
+
+        state = await _run_turn(ctx, client)
+
+        assert state is TaskState.SYNTHESIS
+        assert client.respond.await_count == 2
+        assert ctx.final_reply == _ANSWER
+        assert all("arg_key" not in str(m.get("content")) for m in ctx.messages)
+
+    @pytest.mark.asyncio
     async def test_a_second_tool_call_form_after_the_note_still_runs_as_a_tool_call(self) -> None:
         """The retry path does not block a real tool call."""
         ctx = _ctx()
@@ -247,7 +283,8 @@ class TestPrimaryFailsOnTheSecondBrokenReply:
         assert client.respond.await_count == 2
         assert ctx.classified_error is not None
         assert ctx.classified_error.category == "broken_tool_call"
-        assert "broken tool call two times" in ctx.classified_error.reason
+        assert "broken tool call" in ctx.classified_error.reason
+        assert "two times" not in ctx.classified_error.reason
         assert ctx.final_reply is not None
         assert "GATEWAY-REPORT" in ctx.final_reply
         assert "STORES-REPORT" in ctx.final_reply
@@ -325,6 +362,7 @@ class TestAnAnswerThatQuotesTheTagIsUnchanged:
             "A model that writes `<tool_call>name</tool_call>` as text has a parser fault.",
             f"I tried a call and got this back: {_BROKEN}. I will answer without it.",
             f"{_BROKEN} is the form that the model wrote.",
+            "<tool_call>web_search\n\nBoth services are healthy. The helpers found no fault.",
         ],
     )
     async def test_ac3_no_second_call_and_the_text_is_the_answer(self, content: str) -> None:
@@ -405,12 +443,7 @@ def _forced_client(dialect: Dialect, *responses: dict[str, Any]) -> MagicMock:
     return client
 
 
-def _offers_a_tool(messages: Sequence[Mapping[str, Any]]) -> bool:
-    return any(
-        "tool list" in str(m.get("content")) or "call a tool" in str(m.get("content"))
-        for m in messages
-        if m.get("role") == "user"
-    )
+_NOTE_MESSAGE = {"role": "user", "content": BROKEN_TOOL_CALL_NOTE}
 
 
 @pytest.mark.parametrize("dialect", [Dialect.LLAMACPP_QWEN, Dialect.SCALEWAY])
@@ -434,7 +467,7 @@ class TestForcedLastAnswer:
         assert first["tool_choice"] == ("none" if first["tools"] else None)
 
     @pytest.mark.asyncio
-    async def test_no_message_of_the_retry_offers_a_tool_and_the_limit_stands_once(
+    async def test_the_retry_carries_the_one_note_and_the_limit_stands_once(
         self, dialect: Dialect
     ) -> None:
         ctx = _forced_ctx()
@@ -445,10 +478,9 @@ class TestForcedLastAnswer:
         first_messages, second_messages = (
             call.kwargs["messages"] for call in client.respond.await_args_list
         )
-        assert not _offers_a_tool(second_messages)
         assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in first_messages) == 1
         assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in second_messages) == 1
-        assert second_messages[-1]["role"] == "user"
+        assert second_messages[-1] == _NOTE_MESSAGE
         assert all(_BROKEN not in str(m.get("content")) for m in second_messages)
 
     @pytest.mark.asyncio
@@ -471,10 +503,9 @@ class TestForcedLastAnswer:
         assert second["tool_choice"] == first["tool_choice"]
 
     @pytest.mark.asyncio
-    async def test_a_normal_pass_after_the_forced_retry_offers_the_tools_again(
+    async def test_a_plain_broken_reply_keeps_the_tools_in_its_retry(
         self, dialect: Dialect
     ) -> None:
-        """The seeded negative: the forcing lasts one call, and a plain broken reply keeps tools."""
         ctx = _ctx()
         client = _forced_client(dialect, _response(_BROKEN), _response(_ANSWER))
 
@@ -484,26 +515,126 @@ class TestForcedLastAnswer:
         assert first["tool_choice"] is None
         assert second["tool_choice"] is None
         assert second["tools"] == [_TOOL_DEF]
-        assert _offers_a_tool(second["messages"])
+        assert second["messages"][-1] == _NOTE_MESSAGE
+
+    @pytest.mark.asyncio
+    async def test_a_normal_pass_after_the_forced_retry_offers_the_tools_again(
+        self, dialect: Dialect
+    ) -> None:
+        """The seeded negative: the forcing lasts one call.
+
+        It starts from the forced context, runs the broken forced answer and its forced retry,
+        then one more normal step on the same context. Without the reset of
+        ``ctx.force_synthesis_retry`` the third call would withdraw the tools too.
+        """
+        ctx = _forced_ctx()
+        client = _forced_client(dialect, _response(_BROKEN), _response(_ANSWER), _response(_ANSWER))
+
+        assert await _step(ctx, client) is TaskState.LLM_CALL
+        assert ctx.force_synthesis_retry is True
+        assert await _step(ctx, client) is TaskState.SYNTHESIS
+        await _step(ctx, client)
+
+        first, second, third = (call.kwargs for call in client.respond.await_args_list)
+        assert second["tools"] == first["tools"]
+        assert second["tool_choice"] == first["tool_choice"]
+        assert third["tools"] == [_TOOL_DEF]
+        assert third["tool_choice"] is None
+
+
+class TestDeclinedCompressionAsksOnce:
+    """After "Stop here" at the compression question, the forced retry does not ask again."""
+
+    @staticmethod
+    @contextmanager
+    def _pause(answer: str) -> Iterator[AsyncMock]:
+        pause = AsyncMock(return_value=answer)
+        with patch.object(ex, "_maybe_pause_for_constraint", new=pause):
+            yield pause
+
+    @pytest.mark.asyncio
+    async def test_the_forced_retry_skips_the_question_and_the_limit_stands_once(self) -> None:
+        ctx = _forced_ctx()
+        ctx.force_synthesis_from_limit = False
+        client = _forced_client(Dialect.LLAMACPP_QWEN, _response(_BROKEN), _response(_ANSWER))
+
+        with (
+            patch(
+                "personal_agent.orchestrator.within_session_compression.needs_hard_compression",
+                return_value=True,
+            ),
+            self._pause("stop_here") as pause,
+        ):
+            state = await _run_turn(ctx, client)
+
+        assert state is TaskState.SYNTHESIS
+        assert ctx.final_reply == _ANSWER
+        assert pause.await_count == 1
+        messages = client.respond.await_args_list[1].kwargs["messages"]
+        assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in messages) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_normal_call_keeps_its_compression_question(self) -> None:
+        ctx = _ctx()
+        client = _forced_client(Dialect.LLAMACPP_QWEN, _response(_BROKEN), _response(_ANSWER))
+
+        with (
+            patch(
+                "personal_agent.orchestrator.within_session_compression.needs_hard_compression",
+                return_value=True,
+            ),
+            patch(
+                "personal_agent.orchestrator.within_session_compression.compress_in_place",
+                new=AsyncMock(side_effect=lambda messages, **_: (messages, None)),
+            ),
+            self._pause("compress") as pause,
+        ):
+            await _run_turn(ctx, client)
+
+        assert pause.await_count == 2
 
 
 # ── The grounding cite-only retry (ADR-0151 D3) ───────────────────────────────────────────
 
 
+async def _order_cite_retry(ctx: ExecutionContext) -> TaskState:
+    """Run the real ``step_synthesis`` with a verdict that orders the cite-only retry."""
+    decision = SimpleNamespace(
+        decision=TurnDecision.RETRY_CITE_ONLY, attempt=1, max_attempts=2, blocking_outcomes=[]
+    )
+    session_manager = AsyncMock()
+    session_manager.update_session = lambda *a, **k: None
+    with (
+        patch.object(
+            ex,
+            "settings",
+            new=MagicMock(
+                grounding_verification_mode="enforce", grounding_max_generation_attempts=2
+            ),
+        ),
+        patch.object(ex, "_verify_grounding", new=AsyncMock(return_value=MagicMock())),
+        patch.object(ex, "_record_grounding", new=MagicMock()),
+        patch.object(ex, "_unsourced_assertion_disclosure", new=MagicMock(return_value=None)),
+        patch.object(ex, "decide", new=MagicMock(return_value=decision)),
+        patch.object(ex, "build_retry_directive", new=MagicMock(return_value=_CITE_DIRECTIVE)),
+    ):
+        return await ex.step_synthesis(ctx, session_manager, AsyncMock())
+
+
 class TestCiteOnlyRetry:
-    def _after_the_first_answer(self) -> ExecutionContext:
-        """What ``step_synthesis`` leaves when it orders a cite-only retry."""
+    async def _after_the_first_answer(self) -> ExecutionContext:
+        """What the real ``step_synthesis`` leaves when it orders a cite-only retry."""
         ctx = _ctx()
         ctx.messages.append({"role": "assistant", "content": _ANSWER})
-        ctx.messages.append({"role": "user", "content": "Cite each statement."})
-        ctx.grounding_attempts = 1
-        ctx.grounding_retry_pending = True
-        ctx.final_reply = None
+        ctx.final_reply = _ANSWER
+        assert await _order_cite_retry(ctx) is TaskState.LLM_CALL
+        assert ctx.final_reply is None
+        assert ctx.grounding_retry_pending is True
         return ctx
 
     @pytest.mark.asyncio
     async def test_a_broken_retry_keeps_the_answer_that_already_exists(self) -> None:
-        ctx = self._after_the_first_answer()
+        ctx = await self._after_the_first_answer()
         client = _client(_response(_BROKEN))
 
         state = await _step(ctx, client)
@@ -516,8 +647,32 @@ class TestCiteOnlyRetry:
         assert all(_BROKEN not in str(m.get("content")) for m in ctx.messages)
 
     @pytest.mark.asyncio
+    async def test_a_broken_retry_keeps_the_reasoning_answer_of_this_turn_not_an_earlier_turn(
+        self,
+    ) -> None:
+        """The first answer came from the reasoning channel, so its history content is empty."""
+        ctx = _ctx()
+        ctx.messages = [
+            {"role": "user", "content": "an earlier question"},
+            {"role": "assistant", "content": _EARLIER_TURN_ANSWER},
+            *ctx.messages,
+        ]
+        first = {**_response(""), "reasoning_trace": _REASONING_ANSWER}
+        assert await _step(ctx, _client(first)) is TaskState.SYNTHESIS
+        assert ctx.final_reply == _REASONING_ANSWER
+        assert ctx.messages[-1]["content"] == ""
+        assert await _order_cite_retry(ctx) is TaskState.LLM_CALL
+        client = _client(_response(_BROKEN))
+
+        state = await _step(ctx, client)
+
+        assert state is TaskState.SYNTHESIS
+        assert ctx.final_reply == _REASONING_ANSWER
+        assert _EARLIER_TURN_ANSWER not in (ctx.final_reply or "")
+
+    @pytest.mark.asyncio
     async def test_a_broken_retry_still_logs_its_event(self) -> None:
-        ctx = self._after_the_first_answer()
+        ctx = await self._after_the_first_answer()
 
         with structlog.testing.capture_logs() as captured:
             await _step(ctx, _client(_response(_BROKEN)))
@@ -528,8 +683,9 @@ class TestCiteOnlyRetry:
 
     @pytest.mark.asyncio
     async def test_a_broken_retry_with_no_earlier_answer_fails_the_turn(self) -> None:
-        ctx = self._after_the_first_answer()
-        ctx.messages = [{"role": "user", "content": "Cite each statement."}]
+        ctx = _ctx()
+        ctx.messages.append({"role": "user", "content": _CITE_DIRECTIVE})
+        ctx.grounding_retry_pending = True
         _with_helper_reports(ctx)
 
         state = await _step(ctx, _client(_response(_BROKEN)))
@@ -659,3 +815,24 @@ class TestHelperLanding:
 
         assert result.report_kind == "synthesized"
         assert result.summary == text
+
+
+class TestHelperNoteBeforeALanding:
+    """One note for every case: it is true with tools and without. A landing keeps its own say."""
+
+    @pytest.mark.asyncio
+    async def test_a_landing_after_the_note_ends_on_its_own_no_tools_instruction(self) -> None:
+        client = _helper_client(_response(_BROKEN), _response("GATEWAY-REPORT: all routes answer."))
+
+        with patch("personal_agent.orchestrator.sub_agent.rounds_for_turn", return_value=1):
+            result = await run_sub_agent(
+                spec=_helper_spec(tools=["web_search"]), llm_client=client, trace_id="t"
+            )
+
+        assert result.report_kind == "synthesized"
+        assert client.respond.await_count == 2
+        landing_messages = client.respond.await_args_list[1].kwargs["messages"]
+        assert landing_messages.count(_NOTE_MESSAGE) == 1
+        assert all(_BROKEN not in str(m.get("content")) for m in landing_messages)
+        assert landing_messages[-1]["role"] == "user"
+        assert "Do NOT call any more tools" in landing_messages[-1]["content"]

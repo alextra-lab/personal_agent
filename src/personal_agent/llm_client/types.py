@@ -246,11 +246,12 @@ class LLMOutputCapReached(LLMClientError):
 
 
 class LLMBrokenToolCall(LLMClientError):
-    """Raised for a turn whose model twice wrote only a tool call that could not be read (FRE-1801).
+    """Raised for a turn whose model wrote only a tool call that could not be read (FRE-1801).
 
     Not a provider failure: each call succeeded and returned ``<tool_call>`` markup as the whole
     content, with no tool call. The first one is sent back to the model with a note. The executor
-    raises this as the turn's error for the second, so the failed-turn path reports it.
+    raises this as the turn's error for the second, or for the first when no note can follow it,
+    so the failed-turn path reports it.
     """
 
 

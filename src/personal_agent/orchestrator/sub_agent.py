@@ -513,11 +513,10 @@ def _resolve_deployment_context_length(llm_client: Any) -> int | None:
     return context_length if isinstance(context_length, int) else None
 
 
-def _client_text_attribute(llm_client: Any, name: str) -> str | None:
+def _client_text_attribute(llm_client: object, name: str) -> str | None:
     """Read a text attribute that a client declares, or ``None`` (FRE-1801).
 
-    ``llm_client`` is typed ``Any`` (see :func:`_resolve_deployment_context_length`): a test
-    double answers any name with a mock, so only a real string counts.
+    A test double answers any name with a mock, so only a real string counts.
 
     Args:
         llm_client: The client this sub-agent dispatches through.
@@ -531,7 +530,7 @@ def _client_text_attribute(llm_client: Any, name: str) -> str | None:
 
 
 def _log_broken_tool_call_reply(
-    llm_client: Any,
+    llm_client: object,
     spec: SubAgentSpec,
     state: _ToolLoopState,
     trace_id: str,
@@ -2381,11 +2380,12 @@ async def _run_tool_loop(
         response_content = _parse_llm_response(raw_response)
 
         if not raw_tool_calls and is_only_tool_call_markup(response_content):
-            # FRE-1801: the worker wrote a tool call that no parser read, so no tool ran and
-            # the reply is not a report. It never enters the history or the round notes. The
-            # first one costs one granted round and returns the worker to the model with a
-            # note. A second one, or one from a worker that has no tools, ends the worker as a
-            # failed landing.
+            # FRE-1801: the worker wrote a tool call as text, so no tool ran and the reply is
+            # not a report. It never enters the history or the round notes. The first one costs
+            # one granted round and returns the worker to the model with a note. The note is
+            # true with tools and without, because the next call can also be a landing call.
+            # A second one, or one from a worker that has no tools, ends the worker as a failed
+            # landing.
             _log_broken_tool_call_reply(
                 llm_client, spec, state, trace_id, session_id, content_length=len(response_content)
             )

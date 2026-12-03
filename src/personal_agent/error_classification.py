@@ -32,6 +32,7 @@ class ClassifiedError:
         "attachment_unsupported",
         "context_window",
         "output_cap",
+        "broken_tool_call",
         "generic",
     ]
     reason: str
@@ -62,6 +63,7 @@ def classify_error(error: Exception) -> ClassifiedError:
     """
     # Import locally to avoid circular-import risk (these are leaf modules).
     from personal_agent.llm_client.types import (
+        LLMBrokenToolCall,
         LLMConnectionError,
         LLMOutputCapReached,
         LLMRateLimit,
@@ -92,6 +94,14 @@ def classify_error(error: Exception) -> ClassifiedError:
         return ClassifiedError(
             category="output_cap",
             reason=f"The model used {limit} before it gave an answer.",
+            next_step="Retry, or ask a narrower question.",
+            actions=retry_actions,
+        )
+
+    if isinstance(error, LLMBrokenToolCall):
+        return ClassifiedError(
+            category="broken_tool_call",
+            reason="The model wrote a broken tool call two times and gave no answer.",
             next_step="Retry, or ask a narrower question.",
             actions=retry_actions,
         )

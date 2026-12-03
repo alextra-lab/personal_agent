@@ -345,6 +345,7 @@ class ClassifiedErrorEvent:
         "attachment_unsupported",
         "context_window",
         "output_cap",
+        "broken_tool_call",
         "generic",
     ]
     reason: str

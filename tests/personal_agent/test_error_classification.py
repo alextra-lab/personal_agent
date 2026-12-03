@@ -14,6 +14,7 @@ import pytest
 from personal_agent.cost_gate.types import BudgetDenied
 from personal_agent.error_classification import ClassifiedError, classify_error
 from personal_agent.llm_client.types import (
+    LLMBrokenToolCall,
     LLMConnectionError,
     LLMInvalidResponse,
     LLMOutputCapReached,
@@ -293,3 +294,14 @@ class TestOutputCapReached:
         result = classify_error(LLMOutputCapReached("cut", cap=16384, tokens=16384))
 
         assert "returned an error" not in result.reason
+
+
+class TestBrokenToolCall:
+    """FRE-1801: a model that twice wrote only a broken tool call gets its own category."""
+
+    def test_category_reason_and_actions(self) -> None:
+        result = classify_error(LLMBrokenToolCall("broken"))
+
+        assert result.category == "broken_tool_call"
+        assert "broken tool call two times" in result.reason
+        assert "retry" in result.actions

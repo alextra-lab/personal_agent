@@ -424,6 +424,10 @@ class ExecutionContext:
     # (_finalize_llm_call_success). The first such stop returns to the model once. A second one
     # ends the turn as FRE-1562 does.
     length_stop_retries: int = 0
+    # FRE-1801: replies that held only a tool call as unreadable text and that this turn has
+    # already answered with a note. A separate counter from length_stop_retries: the two faults
+    # are independent. The first such reply returns to the model once. A second one fails the turn.
+    broken_tool_call_retries: int = 0
     # ADR-0076: extra iterations granted when the user picks "Continue" at a
     # tool_iteration_limit constraint pause. Added on top of the resolved max.
     tool_iteration_bonus: int = 0

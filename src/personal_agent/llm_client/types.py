@@ -245,6 +245,15 @@ class LLMOutputCapReached(LLMClientError):
         self.tokens = tokens
 
 
+class LLMBrokenToolCall(LLMClientError):
+    """Raised for a turn whose model twice wrote only a tool call that could not be read (FRE-1801).
+
+    Not a provider failure: each call succeeded and returned ``<tool_call>`` markup as the whole
+    content, with no tool call. The first one is sent back to the model with a note. The executor
+    raises this as the turn's error for the second, so the failed-turn path reports it.
+    """
+
+
 class DialectParameterRejected(LLMClientError):
     """Raised before dispatch when a call site passes a parameter the dialect rejects.
 

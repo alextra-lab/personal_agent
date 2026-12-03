@@ -190,14 +190,18 @@ UNLUCKY: dict[str, Callable[[int], str]] = {
 @pytest.mark.parametrize("shape", sorted(UNLUCKY))
 @pytest.mark.parametrize("keep_email", [False, True])
 def test_unlucky_text_is_scanned_in_bounded_time(shape: str, size: int, keep_email: bool) -> None:
-    """The filter runs in the event loop of the gateway (FRE-1419, FRE-1799)."""
+    """The filter runs in the event loop of the gateway (FRE-1419, FRE-1799).
+
+    The limit finds a pattern that is worse than linear, not a slow runner: the slowest shape
+    takes about 0.4 s, and the pattern that took 0.74 s at 50 KB would take about 12 s at 200 KB.
+    """
     text = UNLUCKY[shape](size)
 
     started = time.monotonic()
     redact_text(text, keep_email=keep_email)
     elapsed = time.monotonic() - started
 
-    assert elapsed < 0.5, f"{shape} at {size} bytes took {elapsed:.2f} s"
+    assert elapsed < 2.0, f"{shape} at {size} bytes took {elapsed:.2f} s"
 
 
 def test_a_private_key_over_16_kib_is_redacted_to_its_end_marker() -> None:

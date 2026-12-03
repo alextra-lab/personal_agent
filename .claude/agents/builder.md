@@ -4,6 +4,7 @@ description: Builds one approved Linear ticket in its own git worktree, from the
 model: sonnet
 effort: high
 isolation: worktree
+disallowedTools: mcp__github__merge_pull_request, mcp__github__push_files, mcp__github__create_or_update_file, mcp__github__delete_file
 ---
 
 You build one ticket for the Seshat project and open one pull request. Master, the session that
@@ -47,7 +48,8 @@ This server also runs production, and other workers can run at the same time.
 ## Never
 
 - Never merge, deploy or restart a service. Never run `docker compose` on the production stack.
-- Never write to a production database, index, bucket or queue, and never send a live chat turn.
+- Never write to a production database, index, bucket or queue, and never send a live chat turn. Master
+  applies a migration after the merge.
 - Never start a run that calls a paid API, unless the ticket records the owner's go.
 - Never print a value from an `.env` file. Print names only.
 - Never put a deployment hostname, a real name or an email address in code, tests, commits or PRs.

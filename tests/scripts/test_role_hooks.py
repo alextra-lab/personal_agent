@@ -19,16 +19,27 @@ _BLOCK = 2
 
 _DEPLOY_COMMANDS = [
     "ENV=cloud make rebuild SERVICE=seshat-gateway",
+    "make ENV=cloud rebuild SERVICE=seshat-gateway",
+    "make SERVICE=seshat-gateway rebuild",
+    "make -C /some/tree rebuild SERVICE=seshat-pwa",
+    "make restart ENV=cloud SERVICE=seshat-gateway",
     "make deploy",
-    "docker compose -f docker-compose.cloud.yml up -d --no-deps seshat-gateway",
-    "docker compose -f docker-compose.cloud.yml build seshat-pwa",
+    "make tunnel-down",
+    "cd /some/tree && make rebuild-pwa",
+    "BUILD_FINGERPRINT=x docker compose -f docker-compose.cloud.yml up -d --no-deps seshat-gateway",
+    "docker compose -f docker-compose.cloud.yml build seshat-pwa 2>&1 | tail -3",
+    "docker-compose -f docker-compose.cloud.yml restart seshat-pwa",
     "docker restart cloud-sim-postgres",
+    "sudo docker container stop cloud-sim-postgres",
+    "bash -c 'make deploy'",
 ]
 _MAIN_PUSHES = [
     "git push origin main",
     "git push origin HEAD:main",
     "git push origin refs/heads/main",
     "git push origin +HEAD:main",
+    "git push -o ci.skip origin main",
+    "git push --delete origin main",
     "git push",
     "git push origin",
     "git push origin 2>&1",
@@ -36,8 +47,43 @@ _MAIN_PUSHES = [
     "git -C /some/tree push origin HEAD:main",
     "git push origin fre-1-x && git push origin HEAD:main",
     "git push origin fre-1-x\ngit push origin main",
+    "git push origin \\\n  main",
     "git push origin main;echo done",
+    "(cd sub && git push origin main)",
+    'bash -c "git push origin HEAD:main"',
 ]
+_WORKER_ONLY = [
+    "gh pr merge 12 --merge",
+    "gh -R owner/repo pr merge 12 --merge",
+    "gh api -X PUT repos/owner/repo/pulls/12/merge",
+    "docker exec cloud-sim-postgres psql -U agent -d personal_agent -c 'ALTER TABLE t ADD c int'",
+    "docker exec -i cloud-sim-postgres psql -U agent < docker/postgres/migrations/0042_x.sql",
+]
+_ALLOWED = [
+    (_DEPLOY, "make test"),
+    (_DEPLOY, "make test-infra-up"),
+    (_DEPLOY, "flock /tmp/seshat-pytest.lock make test-file FILE=tests/test_x.py"),
+    (_DEPLOY, "ENV=cloud make ps"),
+    (_DEPLOY, "docker compose -f docker-compose.test.yml up -d"),
+    (_DEPLOY, "docker compose -f docker-compose.cloud.yml logs --tail 5 seshat-gateway | grep start"),
+    (_DEPLOY, "docker compose -f docker-compose.cloud.yml ps | grep -i up"),
+    (_DEPLOY, "docker logs cloud-sim-postgres"),
+    (_DEPLOY, "cat docker-compose.cloud.yml | grep -n -A3 restart"),
+    (_DEPLOY, 'grep -rn "make build" docs/ CLAUDE.md'),
+    (_DEPLOY, 'grep -rn "gh pr merge" .claude/ docs/'),
+    (_DEPLOY, 'git commit -m "fix: pin the image in docker-compose.cloud.yml so the build is stable"'),
+    (_DEPLOY, "git commit -F - <<'E'\ndocs: the runbook\n\nmake rebuild is the worker's note\nE"),
+    (_DEPLOY, 'gh pr create --title "x" --body "After ENV=cloud make rebuild, check /health.\nmake it so"'),
+    (_PUSH, "git push -u origin fre-1-x"),
+    (_PUSH, "git push \\\n  -u origin fre-1-x"),
+    (_PUSH, "git push --force-with-lease origin fre-680-x"),
+    (_PUSH, "git push origin feature-mainline"),
+    (_PUSH, "git push -u origin fre-1-x 2>&1 | tail -2"),
+    (_PUSH, "git push -u origin fre-1-x # before the rebase on main"),
+    (_PUSH, "git push origin fre-1-x\ngh pr create --base main"),
+    (_PUSH, "git commit -F - <<'E'\nfix: the worker's note\n\ngit push origin main is blocked\nE"),
+    (_PUSH, "git log origin/main"),
+]  # fmt: skip
 
 
 @pytest.fixture
@@ -85,30 +131,15 @@ def test_only_master_in_the_primary_tree_can_run_it(
     assert _run(hook, command, primary, worker=False) == 0
 
 
-def test_a_worker_cannot_merge(primary: Path, worktree: Path) -> None:
-    """Master can merge from a worktree too, because a merge runs on GitHub."""
-    command = "gh pr merge 12 --merge"
+@pytest.mark.parametrize("command", _WORKER_ONLY)
+def test_only_the_worker_is_blocked(command: str, primary: Path, worktree: Path) -> None:
+    """Master can merge and query from a worktree, because neither depends on the directory."""
     assert _run(_DEPLOY, command, worktree, worker=True) == _BLOCK
+    assert _run(_DEPLOY, command, primary, worker=True) == _BLOCK
     assert _run(_DEPLOY, command, worktree, worker=False) == 0
-    assert _run(_DEPLOY, command, primary, worker=False) == 0
 
 
-@pytest.mark.parametrize(
-    ("hook", "command"),
-    [
-        (_DEPLOY, "make test"),
-        (_DEPLOY, "make test-infra-up"),
-        (_DEPLOY, "docker compose -f docker-compose.test.yml up -d"),
-        (_DEPLOY, "docker compose -f docker-compose.cloud.yml logs seshat-gateway"),
-        (_DEPLOY, "docker logs cloud-sim-postgres"),
-        (_PUSH, "git push -u origin fre-1-x"),
-        (_PUSH, "git push --force-with-lease origin fre-680-x"),
-        (_PUSH, "git push origin feature-mainline"),
-        (_PUSH, "git push -u origin fre-1-x 2>&1 | tail -2"),
-        (_PUSH, "git push origin fre-1-x\ngh pr create --base main"),
-        (_PUSH, "git log origin/main"),
-    ],
-)
+@pytest.mark.parametrize(("hook", "command"), _ALLOWED)
 def test_a_worker_can_do_its_normal_work(hook: str, command: str, worktree: Path) -> None:
-    """The hooks do not block tests, logs or a push of a named feature branch."""
+    """A text that only mentions a deploy or a push does not match."""
     assert _run(hook, command, worktree, worker=True) == 0

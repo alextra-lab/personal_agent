@@ -275,6 +275,24 @@ async def test_run_python_output_truncation() -> None:
     assert result["truncated"] is True
     # stdout should be capped at ~25 KiB
     assert len(result["stdout"].encode("utf-8")) <= 25_601
+    # FRE-1419: a cut output carries the true size, so the audit record can state it.
+    assert result["original_bytes"] == 60_000
+
+
+@pytest.mark.asyncio
+async def test_run_python_uncut_output_carries_no_size_field() -> None:
+    """The model sees one extra field only on a cut output."""
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch(
+            "personal_agent.tools.primitives.run_python.run_in_sandbox",
+            new=AsyncMock(return_value=_success_result(stdout="ok")),
+        ),
+    ):
+        result = await run_python_executor(script="print('ok')", ctx=_CTX)
+
+    assert "original_bytes" not in result
+    assert set(result) == {"exit_code", "stdout", "stderr", "scratch_files", "truncated"}
 
 
 # ---------------------------------------------------------------------------

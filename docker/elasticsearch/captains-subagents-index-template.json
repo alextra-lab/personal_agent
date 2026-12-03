@@ -85,7 +85,17 @@
             "args_chars": { "type": "integer" },
             "result_chars": { "type": "long" },
             "wall_s": { "type": "float" },
-            "finish_reason": { "type": "keyword" }
+            "finish_reason": { "type": "keyword" },
+            "outcome": { "type": "keyword" },
+            "error_code": { "type": "keyword" },
+            "exit_code": { "type": "integer" },
+            "code": { "type": "text", "index": false },
+            "code_truncated": { "type": "boolean" },
+            "code_original_bytes": { "type": "long" },
+            "output": { "type": "text", "index": false },
+            "output_truncated": { "type": "boolean" },
+            "output_original_bytes": { "type": "long" },
+            "output_cut_for_helper": { "type": "boolean" }
           }
         },
         "duration_ms": { "type": "float" },

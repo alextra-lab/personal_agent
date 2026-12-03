@@ -154,6 +154,8 @@ async def run_python_executor(
         - ``stderr`` (str): Captured stderr (possibly truncated to 25 KiB).
         - ``scratch_files`` (list[str]): Paths of files in scratch dir, as the gateway sees them.
         - ``truncated`` (bool): True when output was truncated.
+        - ``original_bytes`` (int): Only when ``truncated``. The UTF-8 size of stdout and
+          stderr together before the cut (FRE-1419).
 
     Raises:
         RunPythonError: ``sandbox_unavailable`` (no docker), ``timeout``, or
@@ -266,10 +268,14 @@ async def run_python_executor(
             next_action="Process the data in smaller pieces, then call run_python again.",
         )
 
-    return {
+    output: dict[str, Any] = {
         "exit_code": result.exit_code,
         "stdout": stdout_str,
         "stderr": stderr_str,
         "scratch_files": result.scratch_files,
         "truncated": truncated,
     }
+    if truncated:
+        # FRE-1419: the helper's audit record keeps the true size of a cut output.
+        output["original_bytes"] = combined_len
+    return output

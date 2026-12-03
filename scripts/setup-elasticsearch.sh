@@ -337,6 +337,13 @@ put_and_apply_template "Index template: agent-captains-subagents-template" \
   "/_index_template/agent-captains-subagents-template" \
   "$PROJECT_ROOT/docker/elasticsearch/captains-subagents-index-template.json"
 
+# FRE-1419: the template holds the new `rounds` fields (run_python code and output), and a
+#           monthly family has no write alias, so patch the month index that already exists.
+#           Run this BEFORE the gateway that writes the fields: a document that lands first
+#           maps `code` and `output` as keyword, and the later `text` PUT fails.
+apply_month_index_mapping "agent-captains-captures-subagents" \
+  "$PROJECT_ROOT/docker/elasticsearch/captains-subagents-index-template.json"
+
 # 3a-ii. Self-improvement funnel events (ADR-0105 D6, FRE-719). Monthly index
 #        (FRE-1036), no write alias — apply_live_index_mapping skips cleanly
 #        via its 404 path. ILM (FRE-1036): delete at 90d (min_age).

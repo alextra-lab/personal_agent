@@ -184,13 +184,16 @@ _DETECTORS: Final = (
     ),
     (
         "connection_string",
-        re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]+:([^\s@/]+)@"),
+        # `{0,31}`, not `*`: an unbounded run was rescanned from every position, which took
+        # seconds on a 50 KiB run of name characters (FRE-1419). A scheme is shorter.
+        re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}://[^\s:/@]+:([^\s@/]+)@"),
         _replace_group("connection_string", 1),
     ),
     (
         "credential_flag",
         re.compile(
-            r"(?i)--[a-z-]*(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+"
+            # `{0,40}`, not `*`: see the note on `connection_string`.
+            r"(?i)--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+"
             r"(['\"]?)([^\s'\"]{4,})\1"
         ),
         _replace_group("credential_flag", 2),
@@ -198,14 +201,17 @@ _DETECTORS: Final = (
     (
         "credential_assignment",
         re.compile(
-            r"(?i)[a-z_]*(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)"
+            # `{0,40}`, not `*`: see the note on `connection_string`. 8,000 letters took 3.8 s.
+            r"(?i)[a-z_]{0,40}(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)"
             r"\s*[:=]\s*(['\"]?)([^\s'\",;)}\]]{4,})\1"
         ),
         _replace_group("credential_assignment", 2),
     ),
     (
         "email",
-        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        # The lookbehind starts a scan at the head of a run only; `\b` let every position of
+        # a long dotted run start one (FRE-1419).
+        re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
         _replace_all("email"),
     ),
 )

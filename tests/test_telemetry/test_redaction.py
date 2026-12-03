@@ -297,3 +297,37 @@ def test_non_string_keys_and_empty_values_are_safe() -> None:
     assert redact_mapping({"a": ""}) == {"a": ""}
     assert redact_mapping({"a": []}) == {"a": []}
     assert redact_text("") == ""
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "x" * 50_000,
+        "a." * 25_000,
+        "ab-" * 17_000,
+        "--a" * 17_000,
+        "-" * 50_000,
+        "." * 50_000,
+        "_" * 50_000,
+    ],
+)
+def test_a_long_run_without_spaces_is_scanned_in_linear_time(run: str) -> None:
+    """FRE-1419: a 50 KiB `run_python` output must not hold the event loop for seconds.
+
+    Four detectors started a scan at every position of a long run of name characters,
+    and rescanned the run to its end each time: 8,000 letters took 3.8 s, 50,000 dotted
+    characters 7 s, 25,000 dashes 26 s. Each scan is now bounded or starts at the head of a run.
+    """
+    import time
+
+    started = time.monotonic()
+    redact_text(run)
+    assert time.monotonic() - started < 1.0
+
+
+def test_the_head_of_a_run_still_matches_after_the_linear_time_change() -> None:
+    """The lookbehinds keep each detector's reach: a secret that follows a run is found."""
+    mail = "write to " + "a" * 5_000 + " or susan.example@contoso.com now"
+    assert "susan.example@contoso.com" not in redact_text(mail)
+    assert "hunter2hunter2" not in redact_text("x" * 5_000 + " db_password=hunter2hunter2")
+    assert "hunter2hunter2" not in redact_text("see ...postgres://u:hunter2hunter2@db/x")

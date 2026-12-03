@@ -5,7 +5,7 @@ WHO WRITES IT: /prepare-reset (Step 2), on the way out, before /clear.
 WHO READS IT: /prime-master (step #2), first thing, after /clear.
 
 WHY IT EXISTS: prime-master rebuilds from DURABLE sources (memory, git, Linear,
-the dispatch resolver, the owner console) and deliberately ignores prior
+the owner console) and deliberately ignores prior
 conversation — so the CONVERSATIONAL layer (the why, the was-doing, the
 drift-and-why) is lost on /clear unless it is written down here. This file is
 exactly that layer, and ONLY that layer: the overlay the live sources cannot
@@ -45,8 +45,8 @@ Test each line: if it could be derived from `git log`, Linear or a health probe,
 DELETE IT. Do not list commit subjects here.>
 
 ## Worktrees — anything special
-<One line per seat, ONLY if notable: priority build · preserved WIP · blocked ·
-mid-something. Skip a seat that's just idle-and-clean.>
+<One line per worktree, ONLY if notable: priority build · preserved WIP · blocked ·
+mid-something. Skip a worktree that's just idle-and-clean.>
 
 ## Answers for the fresh start
 <The questions the next session will actually ask, answered now, with facts no
@@ -54,6 +54,5 @@ durable source holds: a deviation from the owner console's directives and WHY, a
 owner decision still pending, a physical fact (a detached drive, a deliberate
 `.env` setting). Drift-with-a-reason is the point, not a confession.
 
-NEVER copy ticket, stream or seat state here. Write a pointer instead: the
-resolver (`next_resolver`), Linear, `telemetry/dispatch_state.json`. A copy goes
-stale as soon as work continues; it misled master on 2026-09-13 and 2026-10-01.>
+NEVER copy ticket or worker state here. Write a pointer instead: Linear,
+GitHub, `git log`. A copy goes stale as soon as work continues; it misled master on 2026-09-13 and 2026-10-01.>

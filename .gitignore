@@ -150,12 +150,6 @@ current_session
 telemetry/security/
 telemetry/graph_quality/
 telemetry/within_session_compression/
-telemetry/dispatch_state.json
-telemetry/dispatch_wedge_state.json
-telemetry/dispatch_head_stall_state.json
-telemetry/dispatch.disabled
-telemetry/trigger_ledger.json
-telemetry/dispatch_notify_ledger.json
 
 # Claude Code
 .claude/worktrees/
@@ -274,7 +268,6 @@ telemetry/evaluation/fre1615-harness-spike/
 
 # master deploy snapshots (never commit — large Neo4j dumps)
 .backups/
-telemetry/gating_watcher_state.json
 
 # ADR-0114 study substrate snapshot manifests (FRE-838) — local artifacts
 scripts/study/snapshots/

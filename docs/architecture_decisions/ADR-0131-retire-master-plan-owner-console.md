@@ -5,6 +5,8 @@
 **Deciders:** project owner (FRE-1082)
 **Tags:** process, delivery, coordination, trust, documentation
 
+**Update (2026-12-03, FRE-1798):** The dispatch resolver (`scripts/dispatch/next_resolver.py`), which this ADR names as the computed queue, and the `stream:*` labels are deleted with the dispatch system. The owner console and the trust ladder stay. Master and the owner now agree the order of work from `Approved` tickets in Linear.
+
 ---
 
 ## Context

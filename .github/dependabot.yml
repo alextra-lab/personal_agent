@@ -27,16 +27,6 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
-  - package-ecosystem: "npm"
-    directory: "/scripts/dispatch/channel/plugins/seshat-dispatch"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 0
-    groups:
-      plugin-security:
-        applies-to: security-updates
-        patterns: ["*"]
-
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

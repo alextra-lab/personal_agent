@@ -1,9 +1,11 @@
 # ADR-0155: Seat-Side Mods — the Daemons Keep Deciding, a Per-Seat Mod Reports State and Accepts Triggers, and Three Rules Protect the Owner's Remote Control
 
-**Status:** Proposed
+**Status:** Superseded (2026-12-03, FRE-1798 — the permanent seats are removed)
 **Date:** 2026-10-09
 **Deciders:** Owner (the question, the Remote Control constraint, the direction, the draft policy, the pilot seat, 2026-10-09), `master` (the commission and the verified API starting facts), `adr` seat at Opus 5.5 (author)
 **Tags:** dispatch, sessions, claude-code, mods, remote-control, governance
+
+**Update (2026-12-03, FRE-1798):** The owner removed the permanent seats and the dispatch system, so no seat-side mod has a seat to run in. The text below stays as history.
 
 **Umbrella:** FRE-1553.
 

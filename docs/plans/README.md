@@ -28,7 +28,7 @@ Name them `YYYY-MM-DD-fre-XXX-<slug>.md`. Do not write implementation plans into
 |---------|----------|
 | Implementation plans (`YYYY-MM-DD-fre-XXX-*.md`) | `docs/superpowers/plans/` |
 | The owner's standing directives | `docs/plans/OWNER_CONSOLE.md` |
-| What we do next, in order | The dispatch resolver (`scripts/dispatch/next_resolver.py`) + Linear |
+| What we do next, in order | The owner and master, from `Approved` tickets in Linear |
 | Per-ticket state and status | [Linear](https://linear.app/frenchforest) — never a file |
 | Architecture decisions | `docs/architecture_decisions/ADR-*.md` |
 | Technical specifications | `docs/specs/` |
@@ -36,7 +36,7 @@ Name them `YYYY-MM-DD-fre-XXX-<slug>.md`. Do not write implementation plans into
 
 ## Workflow
 
-1. **Check standing directives**: Read `OWNER_CONSOLE.md`; the computed queue comes from the dispatch resolver
+1. **Check standing directives**: Read `OWNER_CONSOLE.md`; the order of work comes from the owner and master
 2. **Get tasks**: Query Linear via MCP for approved issues
 3. **Find the spec**: Issue description links to `docs/specs/` or `docs/architecture_decisions/`
 4. **Implement**: Follow the spec and acceptance criteria

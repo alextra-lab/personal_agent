@@ -49,6 +49,7 @@ from personal_agent.service.share_link_policy import (
 from personal_agent.storage import ArtifactStoreError, get_artifact_store
 from personal_agent.storage.artifact_export import (
     ArtifactExportError,
+    UnmappedLibAssetError,
     export_artifact_html,
     load_substitution_map,
 )
@@ -196,7 +197,8 @@ async def _html_snapshot(*, r2_key: str, share_base_url: str, trace_id: str) -> 
 
     Raises:
         HTTPException: 503 when R2 is not configured, 502 when the read or the export fails, 422
-            when the snapshot still names the artifact host.
+            when the page loads an unpinned toolkit file or the snapshot still names the artifact
+            host.
     """
     store = get_artifact_store()
     if store is None:
@@ -216,6 +218,11 @@ async def _html_snapshot(*, r2_key: str, share_base_url: str, trace_id: str) -> 
             error_class=type(exc).__name__,
             trace_id=trace_id,
         )
+        if isinstance(exc, UnmappedLibAssetError):
+            # Not a 502: the edge replaces the body of a 502, so the PWA would not get the text.
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY) from exc
     snapshot = snapshot.replace(
         f"{sub_map.origin.rstrip('/')}/lib/", f"{share_base_url.rstrip('/')}/lib/"
@@ -292,7 +299,10 @@ async def _remove_orphan_snapshot(
         401: {"description": "Not authenticated via CF Access."},
         403: {"description": "The caller is not a link creator."},
         404: {"description": "Artifact not found or not owned by the caller."},
-        422: {"description": "Invalid expiry, or a snapshot that still needs the artifact host."},
+        422: {
+            "description": "Invalid expiry, an unpinned toolkit file, or a snapshot that still needs"
+            " the artifact host."
+        },
         502: {"description": "The snapshot could not be made."},
         503: {"description": "Share links are not configured on this deployment."},
     },

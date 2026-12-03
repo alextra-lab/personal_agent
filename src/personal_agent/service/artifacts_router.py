@@ -56,6 +56,7 @@ from personal_agent.storage.artifact_export import (
     AssetFetcher,
     ExportMode,
     SubstitutionMap,
+    UnmappedLibAssetError,
     export_artifact_html,
     load_substitution_map,
 )
@@ -451,6 +452,7 @@ def _build_asset_fetcher(sub_map: SubstitutionMap) -> AssetFetcher:
         400: {"description": "Artifact is not HTML — only HTML artifacts export."},
         401: {"description": "Not authenticated via CF Access."},
         404: {"description": "Artifact not found or not owned by this user."},
+        422: {"description": "Unknown mode, or the artifact loads an unpinned toolkit file."},
         502: {"description": "An asset could not be fetched / failed SRI verification."},
         503: {"description": "Artifact substrate not configured on this deployment."},
     },
@@ -472,8 +474,9 @@ async def export_artifact(
     an artifact" rule (D4) bounds the payload.
 
     Cross-user access returns 404 (existence-hiding per ADR-0064 D3). Only
-    ``text/html`` artifacts export; anything else is 400. A fetch failure or SRI
-    mismatch is 502 (the export never ships un-pinned bytes).
+    ``text/html`` artifacts export; anything else is 400. A ``/lib/`` file that the
+    substitution map does not hold is 422, and the text names it (FRE-1790). A fetch
+    failure or SRI mismatch is 502 (the export never ships un-pinned bytes).
     """
     user_id = request_user.user_id
     ctx = SystemTraceContext.new("artifact_export")
@@ -520,7 +523,14 @@ async def export_artifact(
             mode=mode,
             error=str(exc),
         )
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        # The cause of a 422 is the stored page, so a retry cannot help. Its text also reaches the
+        # client: the edge replaces the body of a 502.
+        code = (
+            status.HTTP_422_UNPROCESSABLE_ENTITY
+            if isinstance(exc, UnmappedLibAssetError)
+            else status.HTTP_502_BAD_GATEWAY
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
 
     filename = f"{row.slug or artifact_id}.html"
     log.info(

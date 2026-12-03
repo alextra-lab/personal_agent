@@ -163,3 +163,15 @@ def test_export_fetch_failure_502(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch, row=_row(), payload=html, fetcher=_RaisingFetcher())
     resp = client.get(f"/api/v1/artifacts/{uuid4()}/export?mode=inline")
     assert resp.status_code == 502
+
+
+@pytest.mark.parametrize("mode", ["inline", "substitute"])
+def test_export_unmapped_lib_file_422_names_the_file(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    # The cause is the page, not an upstream, and the edge replaces the body of a 502 (FRE-1790).
+    html = f'<script src="{_ORIGIN}/lib/katex@0.15.0/katex.min.js"></script>'.encode()
+    client = _client(monkeypatch, row=_row(), payload=html, fetcher=_RaisingFetcher())
+    resp = client.get(f"/api/v1/artifacts/{uuid4()}/export?mode={mode}")
+    assert resp.status_code == 422
+    assert "'lib/katex@0.15.0/katex.min.js'" in resp.json()["detail"]

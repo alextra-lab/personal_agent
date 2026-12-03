@@ -159,6 +159,7 @@ _HTML_OTHER_PATH = (
     f'<html><body><img src="{_ORIGIN}/00000000-0000-0000-0000-000000000000"></body></html>'
 )
 _HTML_SRI = f'<html><head><script src="{_ORIGIN}/{_CHART}"></script></head></html>'
+_HTML_UNMAPPED = f'<html><script src="{_ORIGIN}/lib/katex@0.15.0/katex.min.js"></script></html>'
 
 # letter -> (owner, type, content_type, pending, title, body)
 _ITEMS: dict[str, tuple[str, str, str, bool, str | None, bytes]] = {
@@ -173,6 +174,7 @@ _ITEMS: dict[str, tuple[str, str, str, bool, str | None, bytes]] = {
     "M": ("A", "artifact", "text/markdown; charset=utf-8", False, "md", b"# m"),
     "R": ("A", "artifact", "text/html; charset=utf-8", False, "runtime", _HTML_R.encode()),
     "Q": ("A", "artifact", "text/html; charset=utf-8", False, "sri", _HTML_SRI.encode()),
+    "V": ("A", "artifact", "text/html; charset=utf-8", False, "old", _HTML_UNMAPPED.encode()),
     "L": ("A", "artifact", "text/html; charset=utf-8", False, "literal", _HTML_L.encode()),
     "O": ("A", "artifact", "text/html; charset=utf-8", False, "other", _HTML_OTHER_PATH.encode()),
     "H": ("A", "artifact", "text/html", False, 'Q3 "x"; y\r\nZ', b"<html>plain</html>"),
@@ -848,6 +850,18 @@ async def test_a_snapshot_that_still_needs_the_artifact_host_returns_422(
         "this artifact loads files from the artifact host that a link cannot reach"
     )
     assert await _count_for(world, letter) == 0
+    assert world.store.share_objects() == []
+
+
+async def test_an_unmapped_toolkit_file_returns_422_names_it_and_leaves_nothing(
+    world: World,
+) -> None:
+    """FRE-1790: the create fails closed, and the text says which file the page needs."""
+    async with _client(world) as c:
+        resp = await _create(c, world, "V")
+    assert resp.status_code == 422
+    assert "'lib/katex@0.15.0/katex.min.js'" in resp.json()["detail"]
+    assert await _count_for(world, "V") == 0
     assert world.store.share_objects() == []
 
 

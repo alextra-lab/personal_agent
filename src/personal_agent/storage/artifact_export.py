@@ -70,6 +70,24 @@ class ArtifactExportError(RuntimeError):
     """
 
 
+class UnmappedLibAssetError(ArtifactExportError):
+    """The artifact loads a ``/lib/`` file that the substitution map does not hold (FRE-1790).
+
+    The cause is the stored page, so a retry cannot help. The message is for the owner.
+    """
+
+    def __init__(self, lib_path: str) -> None:
+        """Build the message.
+
+        Args:
+            lib_path: The path that the page loads, such as ``lib/katex@0.15.0/katex.min.js``.
+        """
+        super().__init__(
+            f"this artifact loads {lib_path!r}, which is not in the pinned toolkit, "
+            "so it cannot be shared or exported"
+        )
+
+
 @dataclass(frozen=True)
 class LibAsset:
     """One entry of the export substitution map (ADR-0089 A5 / FRE-527)."""
@@ -249,10 +267,7 @@ def _find_refs(html: str, sub_map: SubstitutionMap) -> list[_Ref]:
             lib_path = _lib_path_of(url)
             asset = sub_map.by_lib_path.get(lib_path)
             if asset is None:
-                raise ArtifactExportError(
-                    f"artifact references an unmapped /lib/ asset: {lib_path!r} "
-                    "(not in the export substitution map)"
-                )
+                raise UnmappedLibAssetError(lib_path)
             refs.append(
                 _Ref(start=m.start(), end=m.end(), kind=kind, tag=m.group(0), url=url, asset=asset)
             )
@@ -399,8 +414,8 @@ async def export_artifact_html(
         The rewritten HTML (no remaining references to the ``/lib/`` origin).
 
     Raises:
-        ArtifactExportError: On an unmapped ``/lib/`` reference, an SRI mismatch,
-            or a fetch failure.
+        UnmappedLibAssetError: On an unmapped ``/lib/`` reference.
+        ArtifactExportError: On an SRI mismatch or a fetch failure.
     """
     refs = _find_refs(html, sub_map)
     if not refs:

@@ -11,6 +11,7 @@ way the driver loop does. The helper tests drive the real ``run_sub_agent``.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -39,6 +40,7 @@ _BROKEN = "<tool_call>service_health_skill_load</tool_call>"
 _ANSWER = "The services are healthy. Both helpers found no fault."
 _DEPLOYMENT = "glm-5.3-scaleway"
 _PROVIDER = "scaleway"
+_GLM_CUT_CALL = "<tool_call>web_search\n<arg_key>query</arg_key>\n<arg_value>x"
 _CITE_DIRECTIVE = "Cite each statement."
 _EARLIER_TURN_ANSWER = "An answer of an earlier turn."
 _REASONING_ANSWER = "The reasoning channel holds this turn answer."
@@ -163,6 +165,12 @@ class TestIsOnlyToolCallMarkup:
             '<tool_call>{"name": "web_search", "arguments": {"query": "x',
             '<tool_call>web_search\n{"query": "x"',
             "<tool_call><function=web_search>\n<parameter=query>",
+            _GLM_CUT_CALL,
+            "<tool_call>web_search</tool_cal",
+            "<tool_call><function",
+            "<tool_call></tool_c",
+            '<tool_call>web_search(query="x"',
+            "<tool_call>web_search <arg_key>query",
         ],
     )
     def test_markup_alone_is_a_broken_call(self, content: str) -> None:
@@ -182,6 +190,7 @@ class TestIsOnlyToolCallMarkup:
             # An unclosed tag with an answer behind it is an answer.
             "<tool_call>web_search\n\nBoth services are healthy. Nothing failed.",
             "<tool_call>web_search: both services are healthy.",
+            "<tool_call>Services (all of them) are healthy.",
             f"{_BROKEN}<tool_call>no end tag",
         ],
     )
@@ -232,6 +241,19 @@ class TestPrimaryReturnsToTheModelOnce:
         assert all(_BROKEN not in str(m.get("content")) for m in second_messages)
         assert all(_BROKEN not in str(m.get("content")) for m in ctx.messages)
         assert ctx.broken_tool_call_retries == 1
+
+    @pytest.mark.asyncio
+    async def test_a_cut_call_in_the_native_form_of_the_model_returns_to_the_model(self) -> None:
+        """An unclosed call in the GLM form is a broken call, not an answer."""
+        ctx = _ctx()
+        client = _client(_response(_GLM_CUT_CALL), _response(_ANSWER))
+
+        state = await _run_turn(ctx, client)
+
+        assert state is TaskState.SYNTHESIS
+        assert client.respond.await_count == 2
+        assert ctx.final_reply == _ANSWER
+        assert all("arg_key" not in str(m.get("content")) for m in ctx.messages)
 
     @pytest.mark.asyncio
     async def test_a_second_tool_call_form_after_the_note_still_runs_as_a_tool_call(self) -> None:
@@ -421,12 +443,7 @@ def _forced_client(dialect: Dialect, *responses: dict[str, Any]) -> MagicMock:
     return client
 
 
-def _offers_a_tool(messages: Sequence[Mapping[str, Any]]) -> bool:
-    return any(
-        "tool list" in str(m.get("content")) or "call a tool" in str(m.get("content"))
-        for m in messages
-        if m.get("role") == "user"
-    )
+_NOTE_MESSAGE = {"role": "user", "content": BROKEN_TOOL_CALL_NOTE}
 
 
 @pytest.mark.parametrize("dialect", [Dialect.LLAMACPP_QWEN, Dialect.SCALEWAY])
@@ -450,7 +467,7 @@ class TestForcedLastAnswer:
         assert first["tool_choice"] == ("none" if first["tools"] else None)
 
     @pytest.mark.asyncio
-    async def test_no_message_of_the_retry_offers_a_tool_and_the_limit_stands_once(
+    async def test_the_retry_carries_the_one_note_and_the_limit_stands_once(
         self, dialect: Dialect
     ) -> None:
         ctx = _forced_ctx()
@@ -461,10 +478,9 @@ class TestForcedLastAnswer:
         first_messages, second_messages = (
             call.kwargs["messages"] for call in client.respond.await_args_list
         )
-        assert not _offers_a_tool(second_messages)
         assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in first_messages) == 1
         assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in second_messages) == 1
-        assert second_messages[-1]["role"] == "user"
+        assert second_messages[-1] == _NOTE_MESSAGE
         assert all(_BROKEN not in str(m.get("content")) for m in second_messages)
 
     @pytest.mark.asyncio
@@ -499,7 +515,7 @@ class TestForcedLastAnswer:
         assert first["tool_choice"] is None
         assert second["tool_choice"] is None
         assert second["tools"] == [_TOOL_DEF]
-        assert _offers_a_tool(second["messages"])
+        assert second["messages"][-1] == _NOTE_MESSAGE
 
     @pytest.mark.asyncio
     async def test_a_normal_pass_after_the_forced_retry_offers_the_tools_again(
@@ -530,8 +546,11 @@ class TestDeclinedCompressionAsksOnce:
     """After "Stop here" at the compression question, the forced retry does not ask again."""
 
     @staticmethod
-    def _pause(answer: str) -> Any:
-        return patch.object(ex, "_maybe_pause_for_constraint", new=AsyncMock(return_value=answer))
+    @contextmanager
+    def _pause(answer: str) -> Iterator[AsyncMock]:
+        pause = AsyncMock(return_value=answer)
+        with patch.object(ex, "_maybe_pause_for_constraint", new=pause):
+            yield pause
 
     @pytest.mark.asyncio
     async def test_the_forced_retry_skips_the_question_and_the_limit_stands_once(self) -> None:
@@ -799,12 +818,10 @@ class TestHelperLanding:
 
 
 class TestHelperNoteBeforeALanding:
-    """The note offers a tool only when the next call has tools. A landing call has none."""
+    """One note for every case: it is true with tools and without. A landing keeps its own say."""
 
     @pytest.mark.asyncio
-    async def test_a_broken_reply_before_the_round_cap_gets_no_note_that_offers_a_tool(
-        self,
-    ) -> None:
+    async def test_a_landing_after_the_note_ends_on_its_own_no_tools_instruction(self) -> None:
         client = _helper_client(_response(_BROKEN), _response("GATEWAY-REPORT: all routes answer."))
 
         with patch("personal_agent.orchestrator.sub_agent.rounds_for_turn", return_value=1):
@@ -815,19 +832,7 @@ class TestHelperNoteBeforeALanding:
         assert result.report_kind == "synthesized"
         assert client.respond.await_count == 2
         landing_messages = client.respond.await_args_list[1].kwargs["messages"]
-        assert not _offers_a_tool(landing_messages)
+        assert landing_messages.count(_NOTE_MESSAGE) == 1
         assert all(_BROKEN not in str(m.get("content")) for m in landing_messages)
         assert landing_messages[-1]["role"] == "user"
         assert "Do NOT call any more tools" in landing_messages[-1]["content"]
-
-    @pytest.mark.asyncio
-    async def test_a_broken_reply_before_a_normal_round_still_gets_the_note(self) -> None:
-        client = _helper_client(_response(_BROKEN), _response("GATEWAY-REPORT: all routes answer."))
-
-        with patch("personal_agent.orchestrator.sub_agent.rounds_for_turn", return_value=5):
-            await run_sub_agent(
-                spec=_helper_spec(tools=["web_search"]), llm_client=client, trace_id="t"
-            )
-
-        second_messages = client.respond.await_args_list[1].kwargs["messages"]
-        assert second_messages[-1] == {"role": "user", "content": BROKEN_TOOL_CALL_NOTE}

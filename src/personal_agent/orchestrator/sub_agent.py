@@ -1247,10 +1247,6 @@ class _ToolLoopState:
     # FRE-1801: replies that held only a tool call as unreadable text. The first one returns to
     # the worker once, with a note. A second one ends the worker as a failed landing.
     broken_tool_call_replies: int = 0
-    # FRE-1801: the note for that first reply waits here until a round call is certain. The cap and
-    # the two reserves can send the next pass to the landing call instead, and a note that offers
-    # a tool must never stand directly before a call that has none.
-    broken_tool_call_note_pending: bool = False
 
     def mean_round_s(self, fallback: float) -> float:
         """Mean wall-clock of the rounds completed so far in this worker.
@@ -2243,10 +2239,6 @@ async def _run_tool_loop(
                     stop_reason="time_reserve",
                 )
 
-        if state.broken_tool_call_note_pending:
-            state.broken_tool_call_note_pending = False
-            state.messages.append({"role": "user", "content": BROKEN_TOOL_CALL_NOTE})
-
         round_started = time.monotonic()
         round_progress = GenerationProgress()
         state.progress = round_progress
@@ -2391,8 +2383,7 @@ async def _run_tool_loop(
             # FRE-1801: the worker wrote a tool call as text, so no tool ran and the reply is
             # not a report. It never enters the history or the round notes. The first one costs
             # one granted round and returns the worker to the model with a note. The note is
-            # added only when the next pass makes a round call: when the cap or a reserve sends
-            # it to the landing call, that call has no tools and its own instruction says so.
+            # true with tools and without, because the next call can also be a landing call.
             # A second one, or one from a worker that has no tools, ends the worker as a failed
             # landing.
             _log_broken_tool_call_reply(
@@ -2400,7 +2391,7 @@ async def _run_tool_loop(
             )
             if state.broken_tool_call_replies == 1 and tool_defs:
                 state.tool_iterations += 1
-                state.broken_tool_call_note_pending = True
+                state.messages.append({"role": "user", "content": BROKEN_TOOL_CALL_NOTE})
                 continue
             return _ToolLoopOutcome(
                 content=_build_ledger(

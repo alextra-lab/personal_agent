@@ -79,7 +79,6 @@ from personal_agent.llm_client.models import (
     synthesis_retains_tools,
 )
 from personal_agent.llm_client.tool_call_parser import (
-    BROKEN_TOOL_CALL_FORCED_NOTE,
     BROKEN_TOOL_CALL_NOTE,
     is_only_tool_call_markup,
 )
@@ -3915,7 +3914,7 @@ def _handle_broken_tool_call_reply(
         provider: The provider of the deployment that answered, when known.
         cite_only_retry: Whether the call was a grounding cite-only retry.
         forced_answer: Whether the call was a forced last answer with the tools withdrawn. The
-            one return to the model is then forced too, with a note that offers no tool.
+            one return to the model is then forced too, with the tools withdrawn again.
         model_role: The role the call used.
         trace_ctx: Trace context, for the planning event's parent span id.
         span_id: This step's span id.
@@ -3950,10 +3949,7 @@ def _handle_broken_tool_call_reply(
         ctx.broken_tool_call_retries += 1
         if forced_answer:
             ctx.force_synthesis_retry = True
-            note = BROKEN_TOOL_CALL_FORCED_NOTE
-        else:
-            note = BROKEN_TOOL_CALL_NOTE
-        ctx.messages.append({"role": "user", "content": note})
+        ctx.messages.append({"role": "user", "content": BROKEN_TOOL_CALL_NOTE})
         _log_planning_completed(
             ctx, model_role, trace_ctx, span_id, "broken_tool_call_retry", "llm_call"
         )
@@ -7220,7 +7216,7 @@ async def _finalize_llm_call_success(
             tool-call reply (FRE-1801).
         forced_answer: Whether the call was a forced last answer with the tools withdrawn
             (``is_synthesizing`` in :func:`step_llm_call`). A broken reply then gets a forced
-            retry that offers no tool (FRE-1801).
+            retry with the tools withdrawn (FRE-1801).
 
     Returns:
         TOOL_EXECUTION when the response carries tool calls, else SYNTHESIS. LLM_CALL after a

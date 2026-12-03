@@ -208,26 +208,22 @@ def _parse_qwen_xml_tool_call(block: str) -> dict[str, Any] | None:
     return {"name": func_name, "arguments": arguments}
 
 
-#: Sent once to a model whose reply held only a tool call as unreadable text (FRE-1801).
+#: Sent once to a model whose reply held only a tool call as unreadable text (FRE-1801). One text
+#: for every case: it is true when the next call has tools and when it has none.
 BROKEN_TOOL_CALL_NOTE = (
     "Your last reply held only a tool call written as text, so no tool ran. "
-    "Answer now from the results you already have, "
-    "or call a tool from your tool list."
-)
-
-#: The same note for a last answer that is forced with no tools (FRE-1801). It offers no tool.
-BROKEN_TOOL_CALL_FORCED_NOTE = (
-    "Your last reply held only a tool call written as text, so no tool ran. "
-    "No tool is available now. "
-    "Answer now in plain text from the results you already have."
+    "Do not write a tool call as text. "
+    "Continue with the task: answer in plain text, "
+    "or make a real tool call if you still have tools."
 )
 
 _TOOL_CALL_OPEN = "<tool_call>"
 _TOOL_CALL_CLOSE = "</tool_call>"
 
 # What follows an unclosed ``<tool_call>`` when the call was cut or left open: a start of JSON, a
-# start of the Qwen form, or one tool name, alone or with a start of JSON behind it.
-_CUT_CALL_BODY = re.compile(r"\{|<function=|[\w.\-]+\s*(?:\{|$)")
+# start of the Qwen form, a tag that is only partly written, or one tool name that stands alone,
+# or has a ``{`` or ``<`` behind it (spaces allowed), or a ``(`` directly behind it.
+_CUT_CALL_BODY = re.compile(r"\{|<function=|<[^\s>]*$|[\w.\-]+(?:\s*[{<]|\(|\s*$)")
 
 
 def is_only_tool_call_markup(content: str) -> bool:
@@ -244,11 +240,13 @@ def is_only_tool_call_markup(content: str) -> bool:
     an answer that mentions the tag, and the result is ``False``.
 
     The last block may lack its end tag. Then it counts only when what follows the tag looks like
-    a call that was cut or left open: nothing, one tool name, or the start of JSON or of
-    ``<function=``. Any other text behind the open tag is an answer, for example
-    ``<tool_call>web_search`` followed by a blank line and a sentence. The rule errs toward the
-    broken call when one word stands alone behind the tag, and when JSON follows it. It errs
-    toward the answer for every other text.
+    a call that was cut or left open: nothing, a tag that is only partly written, the start of
+    JSON or of ``<function=``, or one tool name that stands alone or has ``{`` or ``<`` behind it
+    (the GLM form ``name<arg_key>``) or ``(`` directly behind it. Any other text behind the open
+    tag is an answer, for example ``<tool_call>web_search`` followed by a blank line and a
+    sentence. The rule errs toward the broken call when one word stands alone behind the tag, and
+    when ``{``, ``<`` or a word and ``(`` follow it. It errs toward the answer for every other
+    text.
 
     Args:
         content: The reply text.

@@ -790,3 +790,16 @@ def test_logs_three_colliding_fields_are_explicit_keyword() -> None:
         assert props[field].get("type") == "keyword", (
             f"{field} must be keyword to accept both numeric and string values"
         )
+
+
+def test_setup_script_continues_after_a_failed_month_index_patch() -> None:
+    """FRE-1419: the function counts its own failure and returns 1; a bare call stops the script.
+
+    Under ``set -e`` a bare ``apply_month_index_mapping`` call that fails skips every later
+    template. Each call must carry ``|| true``; the function has counted the failure already.
+    """
+    script = SETUP_SCRIPT.read_text()
+    calls = re.findall(r'^apply_month_index_mapping "[^"]+" \\\n\s+"[^"]+"(.*)$', script, re.M)
+    assert len(calls) >= 3
+    for tail in calls:
+        assert tail.strip() == "|| true"

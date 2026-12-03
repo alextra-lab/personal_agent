@@ -209,9 +209,12 @@ _DETECTORS: Final = (
     ),
     (
         "email",
-        # The lookbehind starts a scan at the head of a run only; `\b` let every position of
-        # a long dotted run start one (FRE-1419).
-        re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        # A local part is at most 64 characters (RFC 5321), so the scan from any position is
+        # bounded: an unbounded run was rescanned from every position (FRE-1419). There is
+        # no `\b` or lookbehind at the start, so a run before `@` that is longer than 64
+        # characters still matches its last 64, and an address that follows another one
+        # after `%2C`, `+` or `-` is found.
+        re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
         _replace_all("email"),
     ),
 )

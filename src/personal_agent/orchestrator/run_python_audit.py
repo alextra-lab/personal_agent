@@ -19,6 +19,16 @@ Rules of the payload:
 * **A call that did not run is not a call that ran.** ``outcome`` separates the two.
   An error code that this module does not list counts as ``error`` (unknown), never as
   ``not_run``.
+* **Never raises into the loop.** Text is cleaned of lone surrogates first, and the caller
+  catches any other failure and writes the round without the audit fields.
+
+Known limits of the redaction:
+
+* The tool's own cut happens before the filter (see above).
+* The error text of an out-of-memory or timeout call holds the last 800 characters of the
+  output. ``run_python`` takes that tail before this module sees the text, so a secret that
+  straddles the start of the tail can pass the filter.
+* The detectors are high-precision by design. A secret shape that they do not know passes.
 """
 
 from __future__ import annotations
@@ -80,6 +90,15 @@ _NOT_RUN_CODES: Final = frozenset(
 
 _STDERR_SEPARATOR: Final = "\n[stderr]\n"
 
+#: The output field has room for the separator, so two streams that the tool did not cut
+#: (up to 51,200 bytes together) are not cut by the record.
+OUTPUT_CAP_BYTES: Final = FIELD_CAP_BYTES + len(_STDERR_SEPARATOR)
+
+#: Error codes that the tool raises itself. Only for these does ``tool_error`` hold the tool's
+#: own text. For every other code the call did not reach the tool, and the text is the
+#: message that the helper saw.
+_TOOL_OWNED_CODES: Final = frozenset({"timeout", "out_of_memory", "sandbox_unavailable"})
+
 #: Keys that only ``contract._bound_content`` writes when it cuts a success result.
 _RENDER_CUT_KEYS: Final = ("partial", "result_tokens")
 
@@ -139,6 +158,30 @@ class RunPythonAudit:
         }
 
 
+def _utf8_len(text: str) -> int:
+    """Return the UTF-8 size of a text. A lone surrogate counts as its three bytes.
+
+    Args:
+        text: The text. It can hold a lone surrogate (valid in a JSON string).
+
+    Returns:
+        The size in bytes. Never raises.
+    """
+    return len(text.encode("utf-8", errors="surrogatepass"))
+
+
+def _clean(text: str) -> str:
+    """Replace each lone surrogate with U+FFFD, so the text encodes as UTF-8.
+
+    Args:
+        text: The text. It can hold a lone surrogate.
+
+    Returns:
+        A text that encodes as UTF-8 and so can be written as UTF-8 JSON.
+    """
+    return text.encode("utf-8", errors="surrogatepass").decode("utf-8", errors="replace")
+
+
 def _cut_bytes(text: str, cap: int) -> str:
     """Cut a text to at most ``cap`` UTF-8 bytes, dropping a split character.
 
@@ -155,17 +198,23 @@ def _cut_bytes(text: str, cap: int) -> str:
     return encoded[:cap].decode("utf-8", errors="ignore")
 
 
-def _bound(text: str) -> tuple[str, bool]:
-    """Redact a text, then cut it at the field cap.
+def _bound(text: str, cap: int = FIELD_CAP_BYTES) -> tuple[str, bool]:
+    """Clean a text, redact it, then cut it at a cap.
+
+    The flag is true only when text is missing from the stored copy: it compares the cut
+    with the redacted text, not with the raw text. A secret that the filter shortens can
+    bring a text under the cap, and then nothing is missing. A marker that is longer than
+    its secret can push a text over the cap, and then the end of the redacted text is cut.
 
     Args:
         text: The raw text.
+        cap: The most bytes to keep.
 
     Returns:
         The stored text, and whether the cut removed anything.
     """
-    redacted = redact_text(text)
-    bounded = _cut_bytes(redacted, FIELD_CAP_BYTES)
+    redacted = redact_text(_clean(text))
+    bounded = _cut_bytes(redacted, cap)
     return bounded, len(bounded) < len(redacted)
 
 
@@ -210,7 +259,7 @@ def _code_of(raw_arguments: str) -> _Code:
     if script is None:
         return _Code(None, False, None)
     text, truncated = _bound(script)
-    return _Code(text, truncated, len(script.encode("utf-8")))
+    return _Code(text, truncated, _utf8_len(script))
 
 
 def in_flight_run_python_audit(raw_arguments: str) -> RunPythonAudit:
@@ -269,8 +318,8 @@ def _failure(code: str | None, text: str | None, script: _Code) -> RunPythonAudi
     truncated = False
     original: int | None = None
     if text is not None:
-        output, truncated = _bound(text)
-        original = len(text.encode("utf-8"))
+        output, truncated = _bound(text, OUTPUT_CAP_BYTES)
+        original = _utf8_len(text)
     return RunPythonAudit(
         outcome=outcome,
         error_code=code,
@@ -309,9 +358,11 @@ def build_run_python_audit(
     if isinstance(tool_output, Mapping) and isinstance(tool_output.get("exit_code"), int):
         stdout = str(tool_output.get("stdout") or "")
         stderr = str(tool_output.get("stderr") or "")
-        output, cut_here = _bound(stdout + (_STDERR_SEPARATOR + stderr if stderr else ""))
+        output, cut_here = _bound(
+            stdout + (_STDERR_SEPARATOR + stderr if stderr else ""), OUTPUT_CAP_BYTES
+        )
         tool_original = tool_output.get("original_bytes")
-        combined = len(stdout.encode("utf-8")) + len(stderr.encode("utf-8"))
+        combined = _utf8_len(stdout) + _utf8_len(stderr)
         return RunPythonAudit(
             outcome="ran",
             exit_code=int(tool_output["exit_code"]),
@@ -330,9 +381,9 @@ def build_run_python_audit(
         detail = error if isinstance(error, Mapping) else {}
         raw_code = detail.get("code")
         raw_message = detail.get("message")
-        text = tool_error
-        if text is None and isinstance(raw_message, str):
-            text = raw_message
+        text = raw_message if isinstance(raw_message, str) else None
+        if tool_error is not None and raw_code in _TOOL_OWNED_CODES:
+            text = tool_error
         return _failure(raw_code if isinstance(raw_code, str) else None, text, script)
 
     # A success that carried no payload, or content that is not the contract shape. The

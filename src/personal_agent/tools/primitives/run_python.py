@@ -208,6 +208,17 @@ async def run_python_executor(
         tool="run_python",
     )
 
+    if not result.started:
+        # FRE-1419: the exit code of a container that never started is docker's or ours, not
+        # the script's. The tool contract says that a failure raises.
+        log.warning("run_python_sandbox_not_started", trace_id=trace_id)
+        raise RunPythonError(
+            "sandbox_unavailable",
+            f"The sandbox could not start the script. Detail: {result.stderr[-_OUTPUT_TAIL_CHARS:]}",
+            retryable=False,
+            next_action="run_python cannot run here. Do the work another way or tell the user.",
+        )
+
     if result.timed_out:
         # Durable, tool-named, turn-named, limit-named record (FRE-1462 AC-4)
         # distinct from the generic per-call info log below.

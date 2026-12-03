@@ -783,3 +783,91 @@ async def test_a_gateway_without_root_gives_nothing(tmp_path: Path) -> None:
         await _docker_run_args(tmp_path)
 
     fchown.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# FRE-1419 — the result says whether the container started
+# ---------------------------------------------------------------------------
+
+
+async def _run_with(tmp_path: Path, **proc_fields: object) -> sandbox.SandboxResult:
+    run_proc, rm_proc = _run_and_rm_mocks(**proc_fields)  # type: ignore[arg-type]
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=[run_proc, rm_proc])),
+    ):
+        return await run_in_sandbox(
+            image="seshat-sandbox-python:0.1",
+            script="print(1)",
+            timeout_seconds=10,
+            scratch_host_path=tmp_path / "scratch",
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_missing_docker_binary_is_not_started(tmp_path: Path) -> None:
+    with patch("shutil.which", return_value=None):
+        result = await run_in_sandbox(
+            image="i", script="x", timeout_seconds=10, scratch_host_path=tmp_path / "s"
+        )
+    assert result.started is False
+
+
+@pytest.mark.asyncio
+async def test_a_failed_scratch_mkdir_is_not_started(tmp_path: Path) -> None:
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch.object(sandbox, "make_directory_no_symlinks", side_effect=OSError("denied")),
+    ):
+        result = await run_in_sandbox(
+            image="i", script="x", timeout_seconds=10, scratch_host_path=tmp_path / "s"
+        )
+    assert result.exit_code == 1
+    assert result.started is False
+
+
+@pytest.mark.asyncio
+async def test_an_oserror_at_spawn_is_not_started(tmp_path: Path) -> None:
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=OSError("no exec"))),
+    ):
+        result = await run_in_sandbox(
+            image="i", script="x", timeout_seconds=10, scratch_host_path=tmp_path / "s"
+        )
+    assert result.started is False
+
+
+@pytest.mark.asyncio
+async def test_docker_exit_125_with_its_own_error_text_is_not_started(tmp_path: Path) -> None:
+    stderr = (
+        b"docker: Error response from daemon: pull access denied for x.\n"
+        b"Run 'docker run --help' for more information\n"
+    )
+    result = await _run_with(tmp_path, returncode=125, stderr=stderr)
+    assert result.exit_code == 125
+    assert result.started is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [1, 125])
+async def test_a_script_that_exits_with_that_code_itself_did_start(
+    tmp_path: Path, code: int
+) -> None:
+    result = await _run_with(tmp_path, returncode=code, stderr=b"my own message\n")
+    assert result.started is True
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_did_start(tmp_path: Path) -> None:
+    run_proc, rm_proc = _run_and_rm_mocks()
+    run_proc.communicate = AsyncMock(side_effect=asyncio.TimeoutError())
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=[run_proc, rm_proc])),
+    ):
+        result = await run_in_sandbox(
+            image="i", script="x", timeout_seconds=1, scratch_host_path=tmp_path / "s"
+        )
+    assert result.timed_out is True
+    assert result.started is True

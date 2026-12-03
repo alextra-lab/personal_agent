@@ -307,6 +307,8 @@ def test_non_string_keys_and_empty_values_are_safe() -> None:
         "ab-" * 17_000,
         "--a" * 17_000,
         "-" * 50_000,
+        "a@" * 25_000,
+        "a%" * 25_000,
         "." * 50_000,
         "_" * 50_000,
     ],
@@ -331,3 +333,21 @@ def test_the_head_of_a_run_still_matches_after_the_linear_time_change() -> None:
     assert "susan.example@contoso.com" not in redact_text(mail)
     assert "hunter2hunter2" not in redact_text("x" * 5_000 + " db_password=hunter2hunter2")
     assert "hunter2hunter2" not in redact_text("see ...postgres://u:hunter2hunter2@db/x")
+
+
+@pytest.mark.parametrize("separator", ["%2C", ",", "+", "-", " ", ";", "/"])
+def test_adjacent_addresses_are_both_redacted(separator: str) -> None:
+    """FRE-1419: a lookbehind on the local part left the second address of a pair."""
+    result = redact_text(f"to=ann@contoso.com{separator}bob@contoso.com")
+
+    assert "ann@" not in result
+    assert "bob@" not in result
+    assert "@contoso.com" not in result
+
+
+def test_a_local_part_over_64_characters_is_still_cut_at_the_at_sign() -> None:
+    """The bound is a partial match at worst: the domain and the tail of the name go."""
+    result = redact_text("mail " + "a" * 100 + "@contoso.com now")
+
+    assert "@contoso.com" not in result
+    assert "[REDACTED:email]" in result

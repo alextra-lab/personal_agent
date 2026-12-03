@@ -55,7 +55,7 @@ import inspect
 import json
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, cast
@@ -1279,6 +1279,39 @@ class _ToolLoopOutcome:
     summary: str | None = None
 
 
+def _audit_or_none(
+    build: Callable[..., RunPythonAudit],
+    *args: object,
+    trace_id: str,
+    session_id: str | None,
+) -> RunPythonAudit | None:
+    """Run an audit builder so that its failure never reaches the tool loop (FRE-1419).
+
+    The audit is evidence for the record. A fault in building it must not end the worker.
+
+    Args:
+        build: The function that builds the audit of one ``run_python`` call.
+        *args: Its arguments.
+        trace_id: Request trace identifier, for the warning.
+        session_id: Originating session id, for the warning.
+
+    Returns:
+        The audit, or ``None`` when the builder raised. The round is then written without
+        the audit fields. The warning names the error type only: the message of an error
+        can hold the payload.
+    """
+    try:
+        return build(*args)
+    except Exception as exc:  # noqa: BLE001 — a fault in the evidence must not kill the worker
+        logger.warning(
+            "sub_agent_run_python_audit_failed",
+            error_type=type(exc).__name__,
+            trace_id=trace_id,
+            session_id=session_id,
+        )
+        return None
+
+
 def _clip(text: str, cap: int) -> str:
     """Clip text to a cap, marking the clip so it never reads as complete.
 
@@ -2357,7 +2390,15 @@ async def _run_tool_loop(
                     finish_reason=_round_finish_reason,
                     # The code comes from the raw arguments, not from the clipped copy.
                     audit=(
-                        build_run_python_audit(raw_arguments, content, tool_output, tool_error)
+                        _audit_or_none(
+                            build_run_python_audit,
+                            raw_arguments,
+                            content,
+                            tool_output,
+                            tool_error,
+                            trace_id=trace_id,
+                            session_id=session_id,
+                        )
                         if tool_name == RUN_PYTHON
                         else None
                     ),
@@ -2455,7 +2496,12 @@ async def _run_tool_loop(
                     arguments=_clip(raw_arguments, _LEDGER_ARGS_CAP_CHARS),
                     result_chars=0,
                     finish_reason=round_finish_reason,
-                    audit=in_flight_run_python_audit(raw_arguments),
+                    audit=_audit_or_none(
+                        in_flight_run_python_audit,
+                        raw_arguments,
+                        trace_id=trace_id,
+                        session_id=session_id,
+                    ),
                 )
             dispatch_result = await dispatch_tool_call(
                 tool_call_id=tool_call_id,

@@ -162,8 +162,11 @@ class TestBuildAudit:
         audit = build_run_python_audit(_args("x"), _failure_content(code), None, "the error text")
         assert audit.outcome == outcome
         assert audit.error_code == code
-        assert audit.output == "the error text"
         assert audit.code == "x"
+        # The tool's own text only for a failure that the tool raised. A refusal or a
+        # dispatch failure never reached the tool: the helper's message is the record.
+        tool_owned = code in {"timeout", "out_of_memory", "sandbox_unavailable"}
+        assert audit.output == ("the error text" if tool_owned else "m")
 
     def test_a_failure_text_keeps_the_tool_error_size_not_the_bounded_message(self) -> None:
         text = "e" * 3_000
@@ -457,3 +460,152 @@ class TestTheTwoHelpersAreSeparable:
         (row,) = self._ran_python(measured_capture)
         assert row["code"] == "import time\nprint(3.55)"
         assert row["output"] == "3.55\n"
+
+
+# --------------------------------------------------------------------------- #
+# Review round 1 (FRE-1419)
+# --------------------------------------------------------------------------- #
+
+_LONE = "\ud83d"  # a lone surrogate: valid in a JSON string, not encodable as UTF-8
+
+
+def _storable(capture: SubAgentCapture) -> None:
+    """The record must serialise to UTF-8 JSON, as the index write does."""
+    json.dumps(capture.model_dump(mode="json"), ensure_ascii=False).encode("utf-8")
+
+
+class TestInvalidUnicode:
+    @pytest.mark.asyncio
+    async def test_a_lone_surrogate_in_the_script_does_not_kill_the_helper(self) -> None:
+        with _real_tool(_sandbox(stdout="ok\n")) as captured:
+            run = await run_worker(_spec(), [("run_python", {"script": f"print('{_LONE}')"})])
+        assert run.result.stop_reason == "completed"
+        row = _round(captured[0])
+        assert row["outcome"] == "ran"
+        assert row["code"].encode("utf-8")  # cannot raise
+        _storable(captured[0])
+
+    def test_a_lone_surrogate_in_the_output_is_cleaned_and_sized(self) -> None:
+        audit = build_run_python_audit(
+            _args("x"), "{}", _ran_output(f"a{_LONE}b", f"c{_LONE}"), None
+        )
+        assert audit.output is not None
+        audit.output.encode("utf-8")
+        assert audit.output_original_bytes == 1 + 3 + 1 + 1 + 3  # a, lone, b, c, lone
+        assert audit.outcome == "ran"
+
+    def test_a_lone_surrogate_in_the_error_text_is_cleaned(self) -> None:
+        audit = build_run_python_audit(
+            _args(f"{_LONE}"), _failure_content("timeout"), None, f"tail {_LONE}"
+        )
+        assert audit.output is not None
+        audit.output.encode("utf-8")
+        assert audit.code is not None
+        audit.code.encode("utf-8")
+
+    def test_the_in_flight_builder_does_not_raise_on_a_surrogate(self) -> None:
+        assert in_flight_run_python_audit(_args(_LONE)).outcome == "interrupted"
+
+    @pytest.mark.asyncio
+    async def test_a_surrogate_in_the_tool_output_reaches_a_storable_record(self) -> None:
+        dispatched = {
+            "tool_call_id": "c",
+            "tool_name": "run_python",
+            "content": json.dumps({"ok": True}),
+            "success": True,
+            "tool_layer_output": _ran_output(f"x{_LONE}"),
+            "tool_layer_error": None,
+        }
+        captured: list[SubAgentCapture] = []
+        with (
+            shared_layer(worker_layer()),
+            patch.object(sub_agent_module, "write_sub_agent_capture", captured.append),
+            patch.object(
+                sub_agent_module, "dispatch_tool_call", AsyncMock(return_value=dispatched)
+            ),
+        ):
+            run = await run_worker(_spec(), [("run_python", {"script": "x"})])
+        assert run.result.stop_reason == "completed"
+        _storable(captured[0])
+
+
+class TestBuilderFailureNeverReachesTheLoop:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["build_run_python_audit", "in_flight_run_python_audit"])
+    async def test_a_raising_builder_is_logged_without_payload_and_the_round_is_kept(
+        self, name: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def _boom(*_: Any, **__: Any) -> Any:
+            raise RuntimeError(f"boom {_CODE_MARKER}")
+
+        monkeypatch.setattr(sub_agent_module, name, _boom)
+        caplog.set_level("DEBUG")
+        with _real_tool(_sandbox(stdout="ok\n")) as captured:
+            run = await run_worker(_spec(), [("run_python", {"script": "print(1)"})])
+        assert run.result.stop_reason == "completed"
+        row = _round(captured[0])
+        assert row["tool"] == "run_python"
+        assert row["result_chars"] > 0
+        # The completed call builds its own audit, so only that builder's failure drops it.
+        assert ("code" in row) == (name == "in_flight_run_python_audit")
+        assert "sub_agent_run_python_audit_failed" in caplog.text
+        assert "t-1580" in caplog.text
+        assert _CODE_MARKER not in caplog.text
+
+
+class TestReviewRound1:
+    @pytest.mark.asyncio
+    async def test_a_missing_script_records_the_message_that_the_helper_saw(self) -> None:
+        with _real_tool(_sandbox()) as captured:
+            run = await run_worker(_spec(), [("run_python", {})])
+        row = _round(captured[0])
+        assert row["output"] == run.payload("c0")["error"]["message"]
+        assert "script" in row["output"]
+
+    @pytest.mark.asyncio
+    async def test_a_script_that_never_started_is_not_recorded_as_ran(self) -> None:
+        not_started = _sandbox(
+            exit_code=1, stderr="Failed to create sandbox scratch dir: x", started=False
+        )
+        with _real_tool(not_started) as captured:
+            await run_worker(_spec(), [("run_python", {"script": "print(1)"})])
+        row = _round(captured[0])
+        assert row["outcome"] == "not_run"
+        assert row["error_code"] == "sandbox_unavailable"
+        assert row["code"] == "print(1)"
+        assert "scratch dir" in row["output"]
+
+    @pytest.mark.asyncio
+    async def test_two_streams_that_the_tool_did_not_cut_are_not_cut_by_the_record(self) -> None:
+        result = _sandbox(stdout="o" * 25_600, stderr="e" * 25_600)
+        with _real_tool(result) as captured:
+            await run_worker(_spec(), [("run_python", {"script": "pass"})])
+        row = _round(captured[0])
+        assert row["output"] == "o" * 25_600 + "\n[stderr]\n" + "e" * 25_600
+        assert row["output_truncated"] is False
+        assert row["output_original_bytes"] == 51_200
+
+    def test_a_marker_longer_than_the_secret_that_pushes_text_past_the_cap_says_cut(self) -> None:
+        stdout = "a" * (51_200 - len(_SECRET)) + _SECRET
+        audit = build_run_python_audit(_args("x"), "{}", _ran_output(stdout), None)
+        assert audit.output is not None
+        assert "[REDACTED:" in audit.output
+        assert audit.output_truncated is True  # the end of the redacted text is missing
+        assert audit.output_original_bytes == 51_200
+
+    def test_a_marker_shorter_than_the_secret_does_not_say_cut_when_nothing_is_missing(
+        self,
+    ) -> None:
+        script = "a" * (FIELD_CAP_BYTES - 100) + "PGPASSWORD=" + "q" * 200
+        audit = build_run_python_audit(_args(script), "{}", _ran_output(), None)
+        assert audit.code is not None
+        assert audit.code.endswith("[REDACTED:credential_assignment]")
+        assert audit.code_truncated is False
+        assert audit.code_original_bytes == len(script)
+
+    def test_text_at_the_cap_with_nothing_redacted_is_not_flagged(self) -> None:
+        audit = build_run_python_audit(
+            _args("a" * FIELD_CAP_BYTES), "{}", _ran_output("b" * 51_200), None
+        )
+        assert audit.code_truncated is False
+        assert audit.output_truncated is False

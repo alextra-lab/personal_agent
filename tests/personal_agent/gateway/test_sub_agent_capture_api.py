@@ -154,3 +154,26 @@ def test_503_on_es_error() -> None:
     with _client(es) as client:
         resp = client.get(f"/api/v1/observations/sub-agents/{uuid4()}")
     assert resp.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# FRE-1419 — the code and output of a helper's run_python call are not served
+# ---------------------------------------------------------------------------
+
+_EXCLUDED = ["rounds.code", "rounds.output"]
+
+
+def test_every_endpoint_excludes_the_run_python_texts_from_the_source() -> None:
+    sid = str(uuid4())
+    tid = str(uuid4())
+    for path in (
+        f"/api/v1/observations/sub-agents/{tid}",
+        f"/api/v1/observations/sub-agents/session/{sid}",
+        "/api/v1/observations/sub-agents/recent",
+        "/api/v1/observations/sub-agents/recent?failed_only=true",
+    ):
+        es = _es_returning([_hit(trace_id=tid, task_id="sub-a")])
+        with _client(es) as client:
+            assert client.get(path).status_code == 200
+        body = es.search.call_args.kwargs["body"]
+        assert body["_source"] == {"excludes": _EXCLUDED}, path

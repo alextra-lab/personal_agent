@@ -275,6 +275,24 @@ async def test_run_python_output_truncation() -> None:
     assert result["truncated"] is True
     # stdout should be capped at ~25 KiB
     assert len(result["stdout"].encode("utf-8")) <= 25_601
+    # FRE-1419: a cut output carries the true size, so the audit record can state it.
+    assert result["original_bytes"] == 60_000
+
+
+@pytest.mark.asyncio
+async def test_run_python_uncut_output_carries_no_size_field() -> None:
+    """The model sees one extra field only on a cut output."""
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch(
+            "personal_agent.tools.primitives.run_python.run_in_sandbox",
+            new=AsyncMock(return_value=_success_result(stdout="ok")),
+        ),
+    ):
+        result = await run_python_executor(script="print('ok')", ctx=_CTX)
+
+    assert "original_bytes" not in result
+    assert set(result) == {"exit_code", "stdout", "stderr", "scratch_files", "truncated"}
 
 
 # ---------------------------------------------------------------------------
@@ -370,3 +388,65 @@ async def test_run_python_integration() -> None:
 
     assert result["exit_code"] == 0
     assert "42" in result["stdout"]
+
+
+@pytest.mark.asyncio
+async def test_run_python_raises_sandbox_unavailable_when_the_container_did_not_start() -> None:
+    """FRE-1419: exit 1 from a failed mount is not the script's own exit 1."""
+    not_started = SandboxResult(
+        exit_code=1,
+        stdout="",
+        stderr="Cannot mount the sandbox scratch dir: bad path",
+        oom=False,
+        timed_out=False,
+        started=False,
+    )
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch(
+            "personal_agent.tools.primitives.run_python.run_in_sandbox",
+            new=AsyncMock(return_value=not_started),
+        ),
+        pytest.raises(RunPythonError) as caught,
+    ):
+        await run_python_executor(script="print(1)", ctx=_CTX)
+
+    assert caught.value.code == "sandbox_unavailable"
+    assert "Cannot mount the sandbox scratch dir" in caught.value.message
+
+
+@pytest.mark.asyncio
+async def test_run_python_a_script_exit_1_is_still_a_normal_result() -> None:
+    started = _failure_result(exit_code=1, stderr="Traceback")
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch(
+            "personal_agent.tools.primitives.run_python.run_in_sandbox",
+            new=AsyncMock(return_value=started),
+        ),
+    ):
+        result = await run_python_executor(script="raise SystemExit(1)", ctx=_CTX)
+    assert result["exit_code"] == 1
+@pytest.mark.asyncio
+async def test_run_python_not_started_says_a_network_call_can_be_tried_without_it() -> None:
+    """FRE-1419: with network=true the cause can be the network alone."""
+    not_started = SandboxResult(
+        exit_code=125,
+        stdout="",
+        stderr="docker: network x not found. Run 'docker run --help'",
+        oom=False,
+        timed_out=False,
+        started=False,
+    )
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch(
+            "personal_agent.tools.primitives.run_python.run_in_sandbox",
+            new=AsyncMock(return_value=not_started),
+        ),
+        pytest.raises(RunPythonError) as caught,
+    ):
+        await run_python_executor(script="print(1)", network=True, ctx=_CTX)
+
+    assert "network=true" in caught.value.next_action
+    assert "without" in caught.value.next_action

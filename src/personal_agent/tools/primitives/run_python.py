@@ -154,6 +154,8 @@ async def run_python_executor(
         - ``stderr`` (str): Captured stderr (possibly truncated to 25 KiB).
         - ``scratch_files`` (list[str]): Paths of files in scratch dir, as the gateway sees them.
         - ``truncated`` (bool): True when output was truncated.
+        - ``original_bytes`` (int): Only when ``truncated``. The UTF-8 size of stdout and
+          stderr together before the cut (FRE-1419).
 
     Raises:
         RunPythonError: ``sandbox_unavailable`` (no docker), ``timeout``, or
@@ -205,6 +207,20 @@ async def run_python_executor(
         trace_id=trace_id,
         tool="run_python",
     )
+
+    if not result.started:
+        # FRE-1419: the exit code of a container that never started is docker's or ours, not
+        # the script's. The tool contract says that a failure raises.
+        log.warning("run_python_sandbox_not_started", trace_id=trace_id)
+        raise RunPythonError(
+            "sandbox_unavailable",
+            f"The sandbox could not start the script. Detail: {result.stderr[-_OUTPUT_TAIL_CHARS:]}",
+            retryable=False,
+            next_action=(
+                "run_python could not start the sandbox. If the call used network=true, try it "
+                "once without network. Otherwise do the work another way or tell the user."
+            ),
+        )
 
     if result.timed_out:
         # Durable, tool-named, turn-named, limit-named record (FRE-1462 AC-4)
@@ -266,10 +282,14 @@ async def run_python_executor(
             next_action="Process the data in smaller pieces, then call run_python again.",
         )
 
-    return {
+    output: dict[str, Any] = {
         "exit_code": result.exit_code,
         "stdout": stdout_str,
         "stderr": stderr_str,
         "scratch_files": result.scratch_files,
         "truncated": truncated,
     }
+    if truncated:
+        # FRE-1419: the helper's audit record keeps the true size of a cut output.
+        output["original_bytes"] = combined_len
+    return output

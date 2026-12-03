@@ -182,6 +182,10 @@ class SubAgentCapture(BaseModel):
     # round, tool, argument size, result size, the round's wall-clock — and it is
     # the evidence D5 requires of any proposal to raise the round cap, the
     # per-call timeout or the turn budget. None of those three changed here.
+    # FRE-1419: a `run_python` round also holds the submitted code and its output
+    # (`outcome`, `error_code`, `exit_code`, `code`, `output`, each text with a
+    # `*_truncated` flag and a `*_original_bytes` size). Redacted before the cut.
+    # Other tools keep the sizes only.
     stop_reason: str = "completed"
     report_kind: str = "synthesized"
     rounds: list[dict[str, Any]] = Field(default_factory=list)

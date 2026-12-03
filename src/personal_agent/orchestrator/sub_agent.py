@@ -530,6 +530,42 @@ def _client_text_attribute(llm_client: Any, name: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _log_broken_tool_call_reply(
+    llm_client: Any,
+    spec: SubAgentSpec,
+    state: _ToolLoopState,
+    trace_id: str,
+    session_id: str | None,
+    *,
+    content_length: int,
+) -> None:
+    """Count one helper reply that held only unreadable tool-call text, and log it (FRE-1801).
+
+    The content never reaches the log.
+
+    Args:
+        llm_client: The client this sub-agent dispatches through.
+        spec: The sub-agent specification.
+        state: The loop accumulator. ``broken_tool_call_replies`` goes up by one.
+        trace_id: Parent request trace identifier.
+        session_id: Originating session id.
+        content_length: Length of the broken reply, in characters.
+    """
+    state.broken_tool_call_replies += 1
+    logger.warning(
+        BROKEN_TOOL_CALL_REPLY,
+        deployment=_client_text_attribute(llm_client, "model_key"),
+        provider=_client_text_attribute(llm_client, "provider"),
+        model_role=spec.model_role.value,
+        attempt=state.broken_tool_call_replies,
+        content_length=content_length,
+        worker="sub_agent",
+        tool_iterations=state.tool_iterations,
+        trace_id=trace_id,
+        session_id=session_id,
+    )
+
+
 def _landing_max_tokens(llm_client: Any) -> int:
     """The token ceiling for a landing call (FRE-1522, ADR-0149/0150's own incident).
 
@@ -1800,7 +1836,24 @@ async def _write_landing_report(
             session_id=session_id,
         )
 
-    content, stated_tool_gap = _extract_stated_tool_gap(_parse_llm_response(raw_response))
+    landing_text = _parse_llm_response(raw_response)
+    if not _extract_tool_calls(raw_response) and is_only_tool_call_markup(landing_text):
+        # FRE-1801: the one tools-off call wrote a tool call as text. That is not a report. There
+        # is no second attempt here (see the Returns above), so no call can give the tools back.
+        _log_broken_tool_call_reply(
+            llm_client, spec, state, trace_id, session_id, content_length=len(landing_text)
+        )
+        return _ToolLoopOutcome(
+            content=_build_ledger(
+                state, stop_reason, "the synthesis call wrote only a broken tool call"
+            ),
+            stated_tool_gap=carried_tool_gap,
+            stop_reason=stop_reason,
+            report_kind="ledger",
+            finish_reason=finish_reason,
+        )
+
+    content, stated_tool_gap = _extract_stated_tool_gap(landing_text)
     stated_tool_gap = stated_tool_gap or carried_tool_gap
     if content.strip():
         return _ToolLoopOutcome(
@@ -2333,18 +2386,8 @@ async def _run_tool_loop(
             # first one costs one granted round and returns the worker to the model with a
             # note. A second one, or one from a worker that has no tools, ends the worker as a
             # failed landing.
-            state.broken_tool_call_replies += 1
-            logger.warning(
-                BROKEN_TOOL_CALL_REPLY,
-                deployment=_client_text_attribute(llm_client, "model_key"),
-                provider=_client_text_attribute(llm_client, "provider"),
-                model_role=spec.model_role.value,
-                attempt=state.broken_tool_call_replies,
-                content_length=len(response_content),
-                worker="sub_agent",
-                tool_iterations=state.tool_iterations,
-                trace_id=trace_id,
-                session_id=session_id,
+            _log_broken_tool_call_reply(
+                llm_client, spec, state, trace_id, session_id, content_length=len(response_content)
             )
             if state.broken_tool_call_replies == 1 and tool_defs:
                 state.tool_iterations += 1

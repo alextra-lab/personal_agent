@@ -79,6 +79,7 @@ from personal_agent.llm_client.models import (
     synthesis_retains_tools,
 )
 from personal_agent.llm_client.tool_call_parser import (
+    BROKEN_TOOL_CALL_FORCED_NOTE,
     BROKEN_TOOL_CALL_NOTE,
     is_only_tool_call_markup,
 )
@@ -3916,6 +3917,7 @@ def _handle_broken_tool_call_reply(
     content_length: int,
     provider: str | None,
     cite_only_retry: bool,
+    forced_answer: bool,
     model_role: ModelRole,
     trace_ctx: TraceContext,
     span_id: str,
@@ -3933,6 +3935,8 @@ def _handle_broken_tool_call_reply(
         content_length: Length of the broken reply, in characters.
         provider: The provider of the deployment that answered, when known.
         cite_only_retry: Whether the call was a grounding cite-only retry.
+        forced_answer: Whether the call was a forced last answer with the tools withdrawn. The
+            one return to the model is then forced too, with a note that offers no tool.
         model_role: The role the call used.
         trace_ctx: Trace context, for the planning event's parent span id.
         span_id: This step's span id.
@@ -3964,7 +3968,12 @@ def _handle_broken_tool_call_reply(
             return TaskState.SYNTHESIS
     elif ctx.broken_tool_call_retries == 0:
         ctx.broken_tool_call_retries += 1
-        ctx.messages.append({"role": "user", "content": BROKEN_TOOL_CALL_NOTE})
+        if forced_answer:
+            ctx.force_synthesis_retry = True
+            note = BROKEN_TOOL_CALL_FORCED_NOTE
+        else:
+            note = BROKEN_TOOL_CALL_NOTE
+        ctx.messages.append({"role": "user", "content": note})
         _log_planning_completed(
             ctx, model_role, trace_ctx, span_id, "broken_tool_call_retry", "llm_call"
         )
@@ -7199,6 +7208,7 @@ async def _finalize_llm_call_success(
     generation_bound: int | None = None,
     output_cap: int | None = None,
     provider: str | None = None,
+    forced_answer: bool = False,
 ) -> TaskState:
     """Apply a successful primary ``respond()`` result to ``ctx`` and pick the next state.
 
@@ -7228,6 +7238,9 @@ async def _finalize_llm_call_success(
             once, and a second one fails the turn. A reply with answer text keeps its old path.
         provider: The provider of the answering deployment, for the event that records a broken
             tool-call reply (FRE-1801).
+        forced_answer: Whether the call was a forced last answer with the tools withdrawn
+            (``is_synthesizing`` in :func:`step_llm_call`). A broken reply then gets a forced
+            retry that offers no tool (FRE-1801).
 
     Returns:
         TOOL_EXECUTION when the response carries tool calls, else SYNTHESIS. LLM_CALL after a
@@ -7383,6 +7396,7 @@ async def _finalize_llm_call_success(
             content_length=len(response_content),
             provider=provider,
             cite_only_retry=cite_only_retry,
+            forced_answer=forced_answer,
             model_role=model_role,
             trace_ctx=trace_ctx,
             span_id=span_id,
@@ -7768,25 +7782,32 @@ async def step_llm_call(
 
         # Forced synthesis: iteration limit fired — disable tools and inject a synthesis prompt
         # so the LLM produces a real answer from gathered results instead of a useless fallback.
-        if ctx.force_synthesis_from_limit:
+        # FRE-1801: a forced last answer that came back as a broken tool call is forced again
+        # (force_synthesis_retry). It takes the same tool withdrawal, and the limit message that
+        # is already in history is not added a second time.
+        forced_retry = ctx.force_synthesis_retry
+        ctx.force_synthesis_retry = False
+        limit_forced = ctx.force_synthesis_from_limit
+        if limit_forced or forced_retry:
             ctx.force_synthesis_from_limit = False
             is_synthesizing = True
-            ctx.messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "You have reached the tool call limit. "
-                        "Do NOT call any more tools. "
-                        "Using only the tool results already in this conversation, "
-                        "synthesize a complete, helpful answer to the user's original request."
-                    ),
-                }
-            )
-            log.info(
-                "force_synthesis_injected",
-                trace_id=ctx.trace_id,
-                iteration=ctx.tool_iteration_count,
-            )
+            if limit_forced:
+                ctx.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "You have reached the tool call limit. "
+                            "Do NOT call any more tools. "
+                            "Using only the tool results already in this conversation, "
+                            "synthesize a complete, helpful answer to the user's original request."
+                        ),
+                    }
+                )
+                log.info(
+                    "force_synthesis_injected",
+                    trace_id=ctx.trace_id,
+                    iteration=ctx.tool_iteration_count,
+                )
 
         # Budget warning: when 2 calls from the turn's ceiling, ask the LLM to wrap up
         elif (
@@ -8268,6 +8289,7 @@ async def step_llm_call(
             generation_bound=_local_generation_bound(llm_client),
             output_cap=_cloud_output_cap(llm_client),
             provider=_client_provider(llm_client),
+            forced_answer=is_synthesizing,
         )
 
     except Exception as e:
@@ -8389,6 +8411,7 @@ async def step_llm_call(
                         generation_bound=_local_generation_bound(llm_client),
                         output_cap=_cloud_output_cap(llm_client),
                         provider=_client_provider(llm_client),
+                        forced_answer=is_synthesizing,
                     )
 
         log.error(

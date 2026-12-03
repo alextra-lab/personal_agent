@@ -21,10 +21,12 @@ import structlog.testing
 import personal_agent.orchestrator.executor as ex
 from personal_agent.governance.models import Mode
 from personal_agent.llm_client.adapters import adapt_chat_completions_response
+from personal_agent.llm_client.models import Dialect
 from personal_agent.llm_client.tool_call_parser import (
     BROKEN_TOOL_CALL_NOTE,
     is_only_tool_call_markup,
 )
+from personal_agent.llm_client.types import LLMTimeout
 from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.sub_agent import run_sub_agent
 from personal_agent.orchestrator.sub_agent_types import SubAgentResult, SubAgentSpec
@@ -368,6 +370,123 @@ class TestOneEventPerBrokenReply:
         assert _events(captured) == []
 
 
+# ── A forced last answer (tool limit, spend stop, declined compression) ───────────────────
+
+_LIMIT_MESSAGE = "You have reached the tool call limit"
+
+
+def _forced_ctx() -> ExecutionContext:
+    """A turn over its tool limit: one tool round is in history and the last answer is forced."""
+    ctx = _ctx()
+    ctx.messages.extend(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "web_search", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "name": "web_search", "content": "result"},
+        ]
+    )
+    _with_helper_reports(ctx)
+    ctx.force_synthesis_from_limit = True
+    return ctx
+
+
+def _forced_client(dialect: Dialect, *responses: dict[str, Any]) -> MagicMock:
+    client = _client(*responses)
+    client.dialect_for_role.return_value = dialect
+    return client
+
+
+def _offers_a_tool(messages: Sequence[Mapping[str, Any]]) -> bool:
+    return any(
+        "tool list" in str(m.get("content")) or "call a tool" in str(m.get("content"))
+        for m in messages
+        if m.get("role") == "user"
+    )
+
+
+@pytest.mark.parametrize("dialect", [Dialect.LLAMACPP_QWEN, Dialect.SCALEWAY])
+class TestForcedLastAnswer:
+    """A broken forced answer gets one more forced answer, never the tools back."""
+
+    @pytest.mark.asyncio
+    async def test_the_retry_withdraws_the_tools_as_the_first_call_did(
+        self, dialect: Dialect
+    ) -> None:
+        ctx = _forced_ctx()
+        client = _forced_client(dialect, _response(_BROKEN), _response(_ANSWER))
+
+        state = await _run_turn(ctx, client)
+
+        assert state is TaskState.SYNTHESIS
+        assert ctx.final_reply == _ANSWER
+        first, second = (call.kwargs for call in client.respond.await_args_list)
+        assert second["tools"] == first["tools"]
+        assert second["tool_choice"] == first["tool_choice"]
+        assert first["tool_choice"] == ("none" if first["tools"] else None)
+
+    @pytest.mark.asyncio
+    async def test_no_message_of_the_retry_offers_a_tool_and_the_limit_stands_once(
+        self, dialect: Dialect
+    ) -> None:
+        ctx = _forced_ctx()
+        client = _forced_client(dialect, _response(_BROKEN), _response(_ANSWER))
+
+        await _run_turn(ctx, client)
+
+        first_messages, second_messages = (
+            call.kwargs["messages"] for call in client.respond.await_args_list
+        )
+        assert not _offers_a_tool(second_messages)
+        assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in first_messages) == 1
+        assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in second_messages) == 1
+        assert second_messages[-1]["role"] == "user"
+        assert all(_BROKEN not in str(m.get("content")) for m in second_messages)
+
+    @pytest.mark.asyncio
+    async def test_two_broken_forced_answers_fail_the_turn_with_the_helper_reports(
+        self, dialect: Dialect
+    ) -> None:
+        ctx = _forced_ctx()
+        client = _forced_client(dialect, _response(_BROKEN), _response(_BROKEN))
+
+        state = await _run_turn(ctx, client)
+
+        assert state is TaskState.FAILED
+        assert client.respond.await_count == 2
+        assert ctx.classified_error is not None
+        assert ctx.classified_error.category == "broken_tool_call"
+        assert ctx.final_reply is not None
+        assert "GATEWAY-REPORT" in ctx.final_reply
+        first, second = (call.kwargs for call in client.respond.await_args_list)
+        assert second["tools"] == first["tools"]
+        assert second["tool_choice"] == first["tool_choice"]
+
+    @pytest.mark.asyncio
+    async def test_a_normal_pass_after_the_forced_retry_offers_the_tools_again(
+        self, dialect: Dialect
+    ) -> None:
+        """The seeded negative: the forcing lasts one call, and a plain broken reply keeps tools."""
+        ctx = _ctx()
+        client = _forced_client(dialect, _response(_BROKEN), _response(_ANSWER))
+
+        await _run_turn(ctx, client)
+
+        first, second = (call.kwargs for call in client.respond.await_args_list)
+        assert first["tool_choice"] is None
+        assert second["tool_choice"] is None
+        assert second["tools"] == [_TOOL_DEF]
+        assert _offers_a_tool(second["messages"])
+
+
 # ── The grounding cite-only retry (ADR-0151 D3) ───────────────────────────────────────────
 
 
@@ -433,7 +552,7 @@ def _helper_spec(*, tools: list[str] | None) -> SubAgentSpec:
     )
 
 
-def _helper_client(*responses: dict[str, Any]) -> AsyncMock:
+def _helper_client(*responses: dict[str, Any] | Exception) -> AsyncMock:
     client = AsyncMock()
     client.provider = _PROVIDER
     client.model_key = _DEPLOYMENT
@@ -506,3 +625,37 @@ class TestHelperLoop:
         assert result.success is True
         assert result.summary == text
         assert client.respond.await_count == 1
+
+
+class TestHelperLanding:
+    """The helper's last call has no tools and no second attempt. Its broken reply is no report."""
+
+    @pytest.mark.asyncio
+    async def test_a_broken_landing_is_a_failed_landing_and_makes_no_second_call(self) -> None:
+        client = _helper_client(LLMTimeout("round timed out"), _response(_BROKEN), _response("x"))
+
+        with structlog.testing.capture_logs() as captured:
+            result = await run_sub_agent(
+                spec=_helper_spec(tools=["web_search"]), llm_client=client, trace_id="t"
+            )
+
+        assert result.success is False
+        assert result.report_kind == "ledger"
+        assert _BROKEN not in result.summary
+        assert "broken tool call" in result.summary
+        assert client.respond.await_count == 2
+        (event,) = _events(captured)
+        assert event["worker"] == "sub_agent"
+        assert event["provider"] == _PROVIDER
+
+    @pytest.mark.asyncio
+    async def test_a_landing_that_quotes_the_tag_is_a_report(self) -> None:
+        text = f"The model wrote {_BROKEN} and that call did not run."
+        client = _helper_client(LLMTimeout("round timed out"), _response(text))
+
+        result = await run_sub_agent(
+            spec=_helper_spec(tools=["web_search"]), llm_client=client, trace_id="t"
+        )
+
+        assert result.report_kind == "synthesized"
+        assert result.summary == text

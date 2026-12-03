@@ -215,6 +215,13 @@ BROKEN_TOOL_CALL_NOTE = (
     "or call a tool from your tool list."
 )
 
+#: The same note for a last answer that is forced with no tools (FRE-1801). It offers no tool.
+BROKEN_TOOL_CALL_FORCED_NOTE = (
+    "Your last reply held only a tool call written as text, so no tool ran. "
+    "No tool is available now. "
+    "Answer now in plain text from the results you already have."
+)
+
 _TOOL_CALL_OPEN = "<tool_call>"
 _TOOL_CALL_CLOSE = "</tool_call>"
 

@@ -13,6 +13,7 @@ import ast
 import inspect
 import json
 import re
+import sys
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from types import ModuleType
@@ -548,6 +549,64 @@ async def test_a_skill_provided_tool_refuses_an_argument_it_does_not_declare(
     assert [(c["success"], c["error_code"]) for c in _completions(records)] == [
         (False, "invalid_arguments")
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "timeout", "ok", "code"),
+    [
+        (
+            "import sys\nfor n in ('postgres', 'elasticsearch', 'neo4j'):\n"
+            "    print(n + ': ok fine')\nprint('redis: FAIL cannot connect')\nsys.exit(1)\n",
+            45.0,
+            True,
+            None,
+        ),
+        ("import time\ntime.sleep(30)\n", 0.5, False, "timeout"),
+    ],
+)
+async def test_probe_services_dispatches_with_the_one_shape(
+    full_registry: ToolRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    body: str,
+    timeout: float,
+    ok: bool,
+    code: str | None,
+) -> None:
+    """FRE-1803: a failed service is a normal result, and a hanging script is a typed error."""
+    from personal_agent.tools import service_probe
+
+    script = tmp_path / "fake_probe.py"
+    script.write_text(body)
+    plan = service_probe._SpawnPlan(
+        argv=(sys.executable, "-I", str(script), "all"), env={}, cwd=str(tmp_path)
+    )
+    monkeypatch.setattr(service_probe, "_spawn_plan", lambda: plan)
+    monkeypatch.setattr(service_probe, "_TOTAL_TIMEOUT_S", timeout)
+    governance = load_governance_config()
+    layer = ToolExecutionLayer(
+        registry=full_registry,
+        governance_config=governance,
+        mode_manager=ModeManager(governance_config=governance),
+    )
+
+    result, records = await _dispatch(
+        layer, "probe_services", {}, revealed_tools=frozenset({"probe_services"})
+    )
+
+    payload = assert_conforms(result["content"])
+    assert payload["ok"] is ok
+    if ok:
+        assert [(s["name"], s["ok"]) for s in payload["services"]] == [
+            ("postgres", True),
+            ("elasticsearch", True),
+            ("neo4j", True),
+            ("redis", False),
+        ]
+    else:
+        assert payload["error"]["code"] == code
+        assert [(c["success"], c["error_code"]) for c in _completions(records)] == [(False, code)]
 
 
 # ---------------------------------------------------------------------------

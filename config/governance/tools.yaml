@@ -184,6 +184,19 @@ sub_agent_tools:
       tool. FRE-1596 (ADR-0156 A5.2): the `latency` action of the former single tool. The
       grant carries over unchanged, because the capability is the same.
 
+  probe_services:
+    granted: true
+    reason: >-
+      FRE-1803, owner approval 2026-12-04. A helper has no bash, so it could not run the probe
+      script of the service-health skill, and a deep health check searched logs for a service
+      name instead (the log field `message` holds only the event name). The tool runs that one
+      script with a fixed argument list and no shell, as the same unprivileged account as bash
+      uses for it, with only the four variables that the script reads (FRE-1732). It takes no
+      parameter, writes nothing and returns one ok/failed entry with a short detail for each of
+      Postgres, Elasticsearch, Neo4j and Redis. The detail can name an internal host, so it is
+      private data: it goes only to the `general` type, which holds no outbound tool. The
+      planner prompt does not list it (owner decision on FRE-1780, 2026-11-21).
+
   recall_personal_history:
     granted: true
     param_ceilings:
@@ -1184,6 +1197,14 @@ tools:
     allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED", "RECOVERY"]
     risk_level: "low"
     timeout_seconds: 20
+
+  # FRE-1803: test the four backends through the reviewed probe script. Read-only.
+  # The modes are the ones in which the script itself runs without asking (service-health skill).
+  # The limit is above the tool's own total limit of 45 s, which is above the script's worst case.
+  probe_services:
+    allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
+    risk_level: "low"
+    timeout_seconds: 60
 
   # FRE-227: pgvector NN search over the calling user's notes. Read-only.
   notes_search:

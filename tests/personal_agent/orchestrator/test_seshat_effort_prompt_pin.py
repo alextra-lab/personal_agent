@@ -40,6 +40,10 @@ QUALIFIED_SURFACE = [
     "web_search",
 ]
 
+#: The granted surface now also holds ``probe_services`` (FRE-1803). The planner prompt does not
+#: list it, so the prompt below is the qualified one: the owner stopped a change of it (FRE-1780).
+GRANTED_SURFACE = sorted([*QUALIFIED_SURFACE, "probe_services"])
+
 #: ``prompt_hash`` of the planner prompt that ADR-0154 Amendment 3 admits (FRE-1678, 2026-10-25).
 #: The passing D7 run of FRE-1622 qualified ``74d78c3a…``, the prompt without ``artifact_read``.
 STANDARD_D2_PROMPT_SHA256 = "d13f0dca737d388dbfb2acae3ce9b3d83028e543e0129403e70d34f95ddff5f2"
@@ -49,14 +53,23 @@ def test_standard_is_the_default_level() -> None:
     assert get_seshat_effort().default_level == "standard"
 
 
-def test_the_granted_surface_is_the_qualified_surface() -> None:
-    assert sorted(_current_sub_agent_tool_surface("pin")) == QUALIFIED_SURFACE
+def test_the_granted_surface_is_the_qualified_surface_and_probe_services() -> None:
+    assert sorted(_current_sub_agent_tool_surface("pin")) == GRANTED_SURFACE
+
+
+def test_the_planner_prompt_does_not_name_probe_services() -> None:
+    token = set_current_effort(effort_spec("standard"))
+    try:
+        prompt = _build_planner_system_prompt(GRANTED_SURFACE, admit_single=True)
+    finally:
+        reset_current_effort(token)
+    assert "probe_services" not in prompt
 
 
 def test_standards_d2_prompt_is_the_qualified_prompt() -> None:
     token = set_current_effort(effort_spec("standard"))
     try:
-        prompt = _build_planner_system_prompt(QUALIFIED_SURFACE, admit_single=True)
+        prompt = _build_planner_system_prompt(GRANTED_SURFACE, admit_single=True)
     finally:
         reset_current_effort(token)
     assert hashlib.sha256(prompt.encode()).hexdigest() == STANDARD_D2_PROMPT_SHA256

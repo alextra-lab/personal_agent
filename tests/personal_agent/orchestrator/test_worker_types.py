@@ -43,6 +43,7 @@ class TestRegistryShape:
             "recall_personal_history",
             "search_logs",
             "measure_model_latency",
+            "probe_services",  # FRE-1803
             "notes_search",
             "read_skill",
             "read",  # ADR-0156 D9.4 (FRE-1580): only the files its task names
@@ -166,6 +167,7 @@ class TestTypesDeclaring:
         assert worker_types_declaring("fetch_url") == (WorkerType.RESEARCHER,)
         assert worker_types_declaring("search_logs") == (WorkerType.GENERAL,)
         assert worker_types_declaring("measure_model_latency") == (WorkerType.GENERAL,)
+        assert worker_types_declaring("probe_services") == (WorkerType.GENERAL,)
 
     def test_an_undeclared_tool_has_none(self) -> None:
         assert worker_types_declaring("bash") == ()

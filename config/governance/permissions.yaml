@@ -82,6 +82,7 @@ allow:
   - rule: "weather"  # FRE-1769: read-only Open-Meteo forecast
   - rule: "search_logs"
   - rule: "measure_model_latency"
+  - rule: "probe_services"  # FRE-1803: read-only; runs the reviewed probe script
   - rule: "find_linear_issues"
   - rule: "list_linear_projects"
   - rule: "notes_write"

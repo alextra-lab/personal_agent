@@ -168,6 +168,14 @@ _PLANNER_DECLINE_RULE = (
 )
 
 
+# The granted tools that the planner prompt does not list. The owner stopped a change of this
+# prompt on FRE-1780 (2026-11-21), and the prompt of the D7 run that qualified it is pinned by
+# hash (tests/personal_agent/orchestrator/test_seshat_effort_prompt_pin.py). A tool named here is
+# still granted to its worker type; only this prompt does not name it. A helper holds
+# `probe_services` (FRE-1803) and reads about it from the `service-health` skill, not from the plan.
+_PLANNER_UNLISTED_TOOLS: frozenset[str] = frozenset({"probe_services"})
+
+
 def _current_sub_agent_tool_surface(trace_id: str) -> list[str]:
     """The sub-agent tool names currently grantable in the active mode (FRE-1389).
 
@@ -237,7 +245,7 @@ def _build_planner_system_prompt(
     surface = set(available_sub_agent_tools)
     type_lines = "\n".join(
         f"  - {worker_type.value}: {spec.description}. Tools granted now: "
-        f"{', '.join(t for t in spec.tools if t in surface) or 'none'}"
+        f"{', '.join(t for t in spec.tools if t in surface - _PLANNER_UNLISTED_TOOLS) or 'none'}"
         for worker_type, spec in WORKER_TYPES.items()
     )
     # ADR-0149 D2 / ADR-0150 D3: the planner is told what each level buys, rendered

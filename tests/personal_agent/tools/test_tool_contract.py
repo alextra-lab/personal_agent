@@ -54,6 +54,7 @@ EXPECTED_TOOLS = frozenset(
         "weather",  # FRE-1769
         "search_logs",
         "measure_model_latency",
+        "probe_services",  # FRE-1803
         "create_linear_issue",
         "find_linear_issues",
         "list_linear_projects",

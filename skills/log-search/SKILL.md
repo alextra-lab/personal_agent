@@ -97,6 +97,7 @@ Past the tool's limits, and only with the `bash` tool: read `references/index-gr
 
 - `level`, `event_type`, `trace_id`, `session_id`, `tool_name`, `model` and `provider` are plain `keyword`: use `term`, with no `.keyword` suffix.
 - `message` is `text`. Use `match` on it. Do not aggregate on it.
+- `message` holds only the event name (the same text as `event_type`; the `es_delivery_counters` events have none). A service name such as `redis` finds nothing there, so a count of 0 from such a search proves nothing about that service. Use `level`, `event_type`, `component` (the logging module, e.g. `redis_backend`) or `error`. To test whether a database answers, use the `service-health` skill.
 - `error` is `text` with a `.keyword` subfield. Aggregate on `error.keyword`.
 - Today is ambiguous at midnight UTC. Use a rolling window (`since="24h"`).
 

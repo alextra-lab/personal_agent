@@ -222,6 +222,7 @@ the live list. Some tools register only when a setting enables them (see the las
 | `search_memory` | `memory_search.py` | — | ADR-0026 | always |
 | `recall_personal_history` | `personal_history.py` | — | FRE-343 | always |
 | `search_logs`, `measure_model_latency` | `telemetry_query.py` | `query_elasticsearch`, `self_telemetry_query` (deleted, FRE-265) | ADR-0156 A5.1, FRE-1564, FRE-1596 | always (skill-provided) |
+| `probe_services` | `service_probe.py` | — | FRE-1803 (runs `skills/service-health/scripts/probe_services.py` through the FRE-1732 credential path) | always (skill-provided; `general` helpers only, not in the planner prompt) |
 | `create_linear_issue`, `find_linear_issues`, `list_linear_projects`, `create_linear_project` | `linear.py` | — | FRE-224 | always |
 | `read_skill` | `read_skill.py` | — | ADR-0156 D3.3, FRE-1577 | always |
 | `notes_write`, `notes_search` | `notes_tools.py` | — | FRE-227 | when the three `r2_*` credentials are set |

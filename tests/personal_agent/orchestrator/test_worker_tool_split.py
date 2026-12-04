@@ -45,6 +45,7 @@ PRIVATE = frozenset(
         "notes_search",
         "search_logs",
         "measure_model_latency",
+        "probe_services",  # FRE-1803: its detail can name an internal host
         "read",
         "artifact_read",
     }
@@ -104,11 +105,14 @@ class TestTheRule:
         }
         assert types_holding_outbound_and_private(broken) == [WorkerType.GENERAL]
 
-    def test_seeded_negative_a_private_read_added_to_researcher_is_caught(self) -> None:
+    @pytest.mark.parametrize("private_tool", ["search_logs", "probe_services"])
+    def test_seeded_negative_a_private_read_added_to_researcher_is_caught(
+        self, private_tool: str
+    ) -> None:
         researcher = WORKER_TYPES[WorkerType.RESEARCHER]
         broken = {
             **WORKER_TYPES,
-            WorkerType.RESEARCHER: replace(researcher, tools=(*researcher.tools, "search_logs")),
+            WorkerType.RESEARCHER: replace(researcher, tools=(*researcher.tools, private_tool)),
         }
         assert types_holding_outbound_and_private(broken) == [WorkerType.RESEARCHER]
 
@@ -156,6 +160,7 @@ class TestToolsReachTheWorkers:
         WorkerType.GENERAL: (
             "search_logs",
             "measure_model_latency",
+            "probe_services",
             "notes_search",
             "read_skill",
             "read",
@@ -287,6 +292,7 @@ class TestPlannerPrompt:
         assert "the system's own logs, metrics, errors and health" in line
         assert "search_logs" in line
         assert "measure_model_latency" in line
+        assert "probe_services" not in line  # FRE-1803: granted, never listed in the prompt
 
     def test_researcher_is_described_as_reading_a_known_page_or_library_docs(self) -> None:
         line = self._line(self._prompt(), "researcher")

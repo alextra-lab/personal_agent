@@ -291,6 +291,7 @@ class TestPlannerPromptToolSurface:
         assert "fetch_url" in surface
         assert "search_logs" in surface
         assert "measure_model_latency" in surface
+        assert "probe_services" in surface  # FRE-1803: granted, but the planner prompt omits it
         # FRE-1467 granted this one: FRE-1463 refused it only because it could
         # not work without an identity, and FRE-1467 threads the identity.
         assert "recall_personal_history" in surface
@@ -1529,6 +1530,7 @@ class TestSubAgentToolGrant:
             "recall_personal_history",
             "search_logs",
             "measure_model_latency",
+            "probe_services",
             "notes_search",
             "read_skill",
             "read",

@@ -123,6 +123,7 @@ def test_every_rule_names_a_known_tool() -> None:
         "search_memory",
         "search_logs",
         "measure_model_latency",
+        "probe_services",
         "create_linear_issue",
         "find_linear_issues",
         "list_linear_projects",

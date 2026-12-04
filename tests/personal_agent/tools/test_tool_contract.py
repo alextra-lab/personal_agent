@@ -13,6 +13,7 @@ import ast
 import inspect
 import json
 import re
+import sys
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from types import ModuleType
@@ -54,6 +55,7 @@ EXPECTED_TOOLS = frozenset(
         "weather",  # FRE-1769
         "search_logs",
         "measure_model_latency",
+        "probe_services",  # FRE-1803
         "create_linear_issue",
         "find_linear_issues",
         "list_linear_projects",
@@ -547,6 +549,71 @@ async def test_a_skill_provided_tool_refuses_an_argument_it_does_not_declare(
     assert [(c["success"], c["error_code"]) for c in _completions(records)] == [
         (False, "invalid_arguments")
     ]
+
+
+_PROBE_OK = "import sys\nprint(sys.argv[1] + ': ok fine')\n"
+_PROBE_ONE_DOWN = (
+    "import sys\nsvc = sys.argv[1]\n"
+    "if svc == 'redis':\n    print('redis: FAIL cannot connect')\n    sys.exit(1)\n"
+    "print(svc + ': ok fine')\n"
+)
+_PROBE_ALL_CRASH = "raise RuntimeError('probe broke')\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "ok", "code"),
+    [
+        (_PROBE_OK, True, None),
+        (_PROBE_ONE_DOWN, True, None),
+        (_PROBE_ALL_CRASH, False, "bad_output"),
+    ],
+)
+async def test_probe_services_dispatches_with_the_one_shape(
+    full_registry: ToolRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    body: str,
+    ok: bool,
+    code: str | None,
+) -> None:
+    """FRE-1803: a failed service is a normal result, and a probe that broke is a typed error."""
+    from personal_agent.tools import service_probe
+
+    script = tmp_path / "fake_probe.py"
+    script.write_text(body)
+
+    def plan(service: str, *, trace_id: str) -> service_probe._SpawnPlan:
+        return service_probe._SpawnPlan(
+            argv=(sys.executable, "-I", str(script), service), env={}, cwd=str(tmp_path)
+        )
+
+    monkeypatch.setattr(service_probe, "_spawn_plan", plan)
+    governance = load_governance_config()
+    layer = ToolExecutionLayer(
+        registry=full_registry,
+        governance_config=governance,
+        mode_manager=ModeManager(governance_config=governance),
+    )
+
+    result, records = await _dispatch(
+        layer, "probe_services", {}, revealed_tools=frozenset({"probe_services"})
+    )
+
+    payload = assert_conforms(result["content"])
+    assert payload["ok"] is ok
+    if ok:
+        expected = ["ok", "ok", "ok", "ok"] if body == _PROBE_OK else ["ok", "ok", "ok", "failed"]
+        assert [s["status"] for s in payload["services"]] == expected
+        assert [s["name"] for s in payload["services"]] == [
+            "postgres",
+            "elasticsearch",
+            "neo4j",
+            "redis",
+        ]
+    else:
+        assert payload["error"]["code"] == code
+        assert [(c["success"], c["error_code"]) for c in _completions(records)] == [(False, code)]
 
 
 # ---------------------------------------------------------------------------

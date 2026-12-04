@@ -940,3 +940,27 @@ async def test_a_reply_that_is_not_json_is_bad_reply() -> None:
         await _run(rec, action="search", index="agent-logs")
     assert err.value.code == "bad_reply"
     assert "not JSON" in str(err.value)
+
+
+# --- FRE-1803: `message` holds only the event name -----------------------------------------------
+
+
+def test_the_description_says_that_message_is_the_event_name_and_names_fields_to_use() -> None:
+    """Two helpers searched ``message`` for a service name, got 0 and reported "0 failures"."""
+    text = search_logs_tool.description
+    assert "message holds only the event name" in text
+    assert "finds nothing there" in text
+    assert "no proof" in text
+    assert "Use level, event_type, component or error instead" in text
+    # The fields that the rule sends the model to are in the allowlist, so a call with them works.
+    for field in ("level", "event_type", "component", "error"):
+        assert field in ALLOWED_FIELDS["agent-logs"]
+
+
+def test_the_log_search_skill_carries_the_same_rule() -> None:
+    from pathlib import Path
+
+    skill = Path(__file__).resolve().parents[3] / "skills" / "log-search" / "SKILL.md"
+    body = skill.read_text(encoding="utf-8")
+    assert "`message` holds only the event name" in body
+    assert "proves nothing about that service" in body

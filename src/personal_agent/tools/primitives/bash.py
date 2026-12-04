@@ -315,6 +315,22 @@ def _credential_script_call(command: str) -> tuple[list[str], dict[str, str]] | 
     if _SPACES.sub(" ", subcommand.text) != _SPACES.sub(" ", command.strip()):
         return None  # a trailing ``&`` or ``;``, or a comment: not one plain call
     script = words[1].removeprefix(f"{_APP_DIR}/")
+    return credential_script_spawn(script, words[2:])
+
+
+def credential_script_env(script: str) -> dict[str, str] | None:
+    """Return the environment of a reviewed credential script, or ``None`` for any other script.
+
+    Only the names that the script reads, the locale names and a fixed ``PATH`` are taken from
+    this process. Nothing else of the gateway's environment reaches the child.
+
+    Args:
+        script: The script path relative to the app directory, as a key of
+            ``_SCRIPT_CREDENTIAL_NAMES``.
+
+    Returns:
+        The child environment, or ``None`` when the script is not a reviewed one.
+    """
     names = _SCRIPT_CREDENTIAL_NAMES.get(script)
     if names is None:
         return None
@@ -324,8 +340,27 @@ def _credential_script_call(command: str) -> tuple[list[str], dict[str, str]] | 
         if name in names or name in _SCRIPT_CHILD_ENV_NAMES
     }
     env["PATH"] = _SCRIPT_CHILD_PATH
+    return env
+
+
+def credential_script_spawn(
+    script: str, args: Sequence[str]
+) -> tuple[list[str], dict[str, str]] | None:
+    """Return the argv and environment that run a reviewed credential script as its own account.
+
+    Args:
+        script: The script path relative to the app directory.
+        args: The arguments for the script. The caller has checked them.
+
+    Returns:
+        The argv (``setpriv`` to the script account, the interpreter, the script) and the
+        environment, or ``None`` when the script is not a reviewed one.
+    """
+    env = credential_script_env(script)
+    if env is None:
+        return None
     # -I: no PYTHON* variable, and neither the script's directory nor the user's is on sys.path.
-    return [*SCRIPT_SETPRIV_ARGV, sys.executable, "-I", f"{_APP_DIR}/{script}", *words[2:]], env
+    return [*SCRIPT_SETPRIV_ARGV, sys.executable, "-I", f"{_APP_DIR}/{script}", *args], env
 
 
 def _truncate_to_bytes(s: str, max_bytes: int) -> str:

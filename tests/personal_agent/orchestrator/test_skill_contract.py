@@ -74,7 +74,8 @@ def test_the_parser_reads_requires_tools_and_provides_tools() -> None:
     The skills that are the bash procedure keep it.
     """
     skills = get_all_skills()
-    assert skills["service-health"].requires_tools == ("bash",)
+    assert skills["service-health"].requires_tools == ()  # FRE-1803: a helper reads it too
+    assert skills["service-health"].provides_tools == ("search_logs", "probe_services")
     for name in ("log-search", "model-latency", "spend-and-tokens", "turn-explanation"):
         assert skills[name].requires_tools == (), name
     assert skills["log-search"].provides_tools == ("search_logs",)

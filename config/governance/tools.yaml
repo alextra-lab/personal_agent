@@ -184,6 +184,25 @@ sub_agent_tools:
       tool. FRE-1596 (ADR-0156 A5.2): the `latency` action of the former single tool. The
       grant carries over unchanged, because the capability is the same.
 
+  probe_services:
+    granted: true
+    reason: >-
+      FRE-1803, owner approval 2026-12-04. A helper has no bash, so it could not run the probe
+      script of the service-health skill, and a deep health check searched logs for a service
+      name instead (the log field `message` holds only the event name). The tool runs that one
+      script, once for each service, with a fixed argument list and no shell, each child in its
+      own session, with only the four variables that the script reads (FRE-1732). On `cloud` the
+      child runs as the unprivileged `seshat-scripts` account, as bash does for this script. On
+      `eval` the tool also drops to that account, and it gives the script the four values of the
+      eval environment on purpose: without them the script falls back to default host names that
+      can be the production services. On `local` the child has no account change. The tool takes
+      no parameter, writes nothing and returns one entry (ok, failed or not_tested) with a short
+      detail for each of Postgres, Elasticsearch, Neo4j and Redis. The detail can name an
+      internal host, so it is private data. The main model gets the tool after it loads the
+      `service-health` skill. Among the helper types it goes only to `general`, which holds no
+      outbound tool. The planner prompt does not list it (owner decision on FRE-1780,
+      2026-11-21).
+
   recall_personal_history:
     granted: true
     param_ceilings:
@@ -1184,6 +1203,17 @@ tools:
     allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED", "RECOVERY"]
     risk_level: "low"
     timeout_seconds: 20
+
+  # FRE-1803: test the four backends through the reviewed probe script. Read-only.
+  # The modes are the ones in which the script itself runs without asking (service-health skill).
+  # The four children run at the same time, each with 15 s (the script's worst case for one
+  # service is 10 s). This limit is above that.
+  probe_services:
+    allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
+    risk_level: "low"
+    timeout_seconds: 30
+    # The tool takes no argument, so every call has one signature. Its errors ask for one retry.
+    loop_max_per_signature: 2
 
   # FRE-227: pgvector NN search over the calling user's notes. Read-only.
   notes_search:

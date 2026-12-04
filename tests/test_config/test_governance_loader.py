@@ -195,6 +195,7 @@ def test_governance_config_sub_agent_tools_is_a_distinct_grant_set() -> None:
         "notes_search",
         "search_logs",
         "measure_model_latency",
+        "probe_services",
         "read",
         "artifact_read",
     }

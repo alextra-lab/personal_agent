@@ -189,6 +189,7 @@ _REAL_VISIBLE = {
         "log-search",
         "model-latency",
         "sequential-thinking",
+        "service-health",  # FRE-1803: it names no bash, and the tools it provides are held
         "spend-and-tokens",
         "turn-explanation",
     },
@@ -210,9 +211,9 @@ class TestTheRealSkills:
         assert set(_read_skill_def(first)["parameters"]["properties"]["name"]["enum"]) == expected
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("hidden", ["service-health", "system-diagnostics", "mermaid-diagrams"])
+    @pytest.mark.parametrize("hidden", ["system-diagnostics", "mermaid-diagrams"])
     async def test_general_is_refused_a_hidden_real_skill(self, hidden: str) -> None:
-        """``service-health`` provides ``search_logs`` but needs ``bash``: hidden, and refused."""
+        """A skill that needs ``bash`` is hidden from ``general``, and a read of it is refused."""
         with shared_layer(worker_layer()):
             run = await run_worker(_spec(WorkerType.GENERAL), [("read_skill", {"name": hidden})])
         payload = run.payload("c0")

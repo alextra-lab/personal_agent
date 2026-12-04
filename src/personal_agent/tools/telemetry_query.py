@@ -365,6 +365,10 @@ def _render_search_description() -> str:
             "terms, date_histogram, avg, sum, min, max, value_count, cardinality, stats, "
             "percentiles.",
             "A name outside these lists is refused.",
+            "In agent-logs, message holds only the event name (as event_type does), so a service "
+            "name such as redis finds nothing there, and a count of 0 from that search is no proof "
+            "that the service is healthy. Use level, event_type, component or error instead, and "
+            "probe_services to test the databases.",
             'Examples: search_logs(action="count", index="agent-logs", '
             'query={"term": {"level": "ERROR"}}, since="24h"), '
             'search_logs(action="search", index="agent-logs", size=5, '

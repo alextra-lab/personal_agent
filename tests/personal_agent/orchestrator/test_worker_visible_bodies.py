@@ -167,6 +167,7 @@ _EXPECTED_POINTERS = {
     "spend-and-tokens": ["references/budget-snapshot.md"],
     "turn-explanation": ["references/other-substrates.md"],
     "model-latency": ["references/latency-recipe.md"],
+    "service-health": ["references/bash-probes.md"],
 }
 
 

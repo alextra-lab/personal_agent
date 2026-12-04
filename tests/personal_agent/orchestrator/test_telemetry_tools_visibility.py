@@ -43,7 +43,7 @@ from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools import get_default_registry
 from tests._helpers.worker_run import run_worker, shared_layer, worker_layer
 
-_TOOLS = ("search_logs", "measure_model_latency")
+_TOOLS = ("search_logs", "measure_model_latency", "probe_services")
 
 
 def _registered() -> dict[str, bool]:
@@ -99,6 +99,7 @@ def test_each_tool_has_a_provider_and_no_third_name_is_provided() -> None:
 def test_the_providers_are_the_skills_that_the_adr_names() -> None:
     """ADR-0156 A4: the column "Tool that it reveals"."""
     assert providers_of("measure_model_latency") == ("model-latency",)
+    assert providers_of("probe_services") == ("service-health",)  # FRE-1803
     assert providers_of("search_logs") == (
         "log-search",
         "service-health",

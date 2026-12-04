@@ -38,8 +38,7 @@ curl -fsS http://tempo:3200/status
 
 `status` in the first reply is `green`, `yellow` or `red`. A single-node cluster is often
 `yellow`: that is up. Only `red` is unhealthy. The Tempo reply holds its version and build.
-`/ready` answers `ready` when Tempo takes requests. A task without `bash` has no read of Tempo:
-say that Tempo was not probed.
+`/ready` answers `ready` when Tempo takes requests.
 
 ## Success
 

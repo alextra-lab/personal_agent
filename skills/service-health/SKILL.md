@@ -14,6 +14,7 @@ metadata:
 - Use a real connection for Postgres, not a TCP probe. Port 5432 is the wire protocol, not HTTP, so an HTTP request to it always gives a meaningless reply.
 - The health monitor of the local model server records what its last probe saw. Read its newest document before you say that the model server is healthy.
 - Any other monitor index is in the `log-search` skill. Load it with `read_skill`.
+- A task without the `bash` tool has no read of Tempo: say that Tempo was not probed.
 
 ## Step 1 — All four backends
 
@@ -29,8 +30,8 @@ The result has `services`, with one entry for each of the four: `name`, `status`
 It also has `all_ok`, which is true only when all four are `ok`. The status is one of three:
 
 - `ok`: the service answered.
-- `failed`: the service did not answer, or no answer came in 15 seconds. The `detail` says why.
-- `not_tested`: the probe itself broke. The `detail` is its last error line. It says nothing about the service.
+- `failed`: the service did not answer, or no answer came in time. The `detail` says why.
+- `not_tested`: the probe could not run (a missing setting, a missing client, a bad value, or a crash). The `detail` says why. It says nothing about the service.
 
 A tool error means that no service could be tested: `unavailable` (no probe could start) or
 `bad_output` (all four probes broke). Say so, and do not call a service healthy.
@@ -61,13 +62,13 @@ Check the result before you answer:
 
 | Failure | Cause | Next step |
 |---|---|---|
-| `postgres` is `failed` with `AGENT_DATABASE_URL is not set in this environment` | The probe runs where the variable is not set | Say that Postgres cannot be probed from here. Do not guess |
-| `postgres` is `failed` and the detail says that the Postgres client is not installed | The environment of the probe has no Postgres client | Say that Postgres cannot be probed from here. Another call does not change this |
+| `postgres` is `not_tested` with `AGENT_DATABASE_URL is not set in this environment` | The probe runs where the variable is not set | Say that Postgres cannot be probed from here. Do not guess. Another call does not change this |
+| `postgres` is `not_tested` and the detail says that the Postgres client is not installed | The environment of the probe has no Postgres client | Say that Postgres cannot be probed from here. Another call does not change this |
 | `failed` with `cannot connect to ...` | The service is down, or the name does not resolve from the gateway | The service is down: say so |
-| `failed` with `no answer within 15 seconds` | The service hangs and does not refuse the connection | Report it as not answering. Do not call it healthy |
+| `failed` with `no answer within ... seconds` | The service hangs and does not refuse the connection | Report it as not answering. Do not call it healthy |
 | `redis` is `ok` with `asks for a password` | Redis needs authentication | The server is up. Say that PING was not tried with a password |
 | `elasticsearch` is `failed` with `cluster status red` | Shards are missing | Report `red`. Use the `log-search` skill for `_cat/indices` if asked for the cause |
-| One or more entries are `not_tested` | The probe broke before it gave a result | Report the entry as not tested, with its error line. Call the tool once more. If it is `not_tested` again, stop |
+| One or more entries are `not_tested` with an error line | The probe crashed before it gave a result | Report the entry as not tested, with its error line. Call the tool once more. If it is `not_tested` again, stop |
 | Tool error `unavailable` | No probe could start | Call once more. If it fails again, say that the services could not be probed |
 | Tool error `bad_output` | All four probes broke | Do not retry. Give the last error line and say that nothing was tested |
 | The monitor query returns no document | The window is too short, or the date field is wrong | Check that the date field is `probed_at`. Widen `since` once |

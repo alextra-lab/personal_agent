@@ -14,7 +14,9 @@ reads it.
 
 Each entry has a ``status``:
 
-* ``ok`` or ``failed``: the line of the script says so (exit code 0 or 1);
+* ``ok`` or ``failed``: the line of the script says so (exit code 0 or 1), except for its three
+  setup failures (a missing database URL, a missing ``psql``, a bad value), which are
+  ``not_tested`` because the script never contacted the service;
 * ``failed`` also when the child passes its time limit (it is killed with its process group);
 * ``not_tested``: the child crashed, ended with another exit code, printed no line for its
   service, or could not start. The detail is the last line of its error stream.
@@ -60,12 +62,22 @@ _LINE = re.compile(r"^(postgres|elasticsearch|neo4j|redis): (ok|FAIL)(?: (.*))?$
 # Up to the last ``@`` before the host: a password can hold a raw ``@``.
 _USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
 _DETAIL_LIMIT = 200
-_SECRET_NAMES = (
-    "AGENT_DATABASE_URL",
-    "AGENT_ELASTICSEARCH_URL",
-    "AGENT_NEO4J_URI",
-    "AGENT_EVENT_BUS_REDIS_URL",
+# The four names that the script reads, and the setting that holds each one on ``local``.
+_SETTING_FOR_NAME = {
+    "AGENT_DATABASE_URL": "database_url",
+    "AGENT_ELASTICSEARCH_URL": "elasticsearch_url",
+    "AGENT_NEO4J_URI": "neo4j_uri",
+    "AGENT_EVENT_BUS_REDIS_URL": "event_bus_redis_url",
+}
+# The script prints ``FAIL`` also when it never contacted the service. These three texts (the start
+# of the detail) are such setup failures: the entry is ``not_tested``, not ``failed``. A test runs
+# the real script into each of them, so that a changed text fails there.
+_SETUP_FAILURES = re.compile(
+    r"^(?:AGENT_DATABASE_URL is not set|psql is not installed|unexpected \w+: check the environment)"
 )
+# The script adds advice for a shell ("no pipe or &&"). A helper has no shell, so the tool keeps
+# the first sentence only.
+_FIRST_SENTENCE = re.compile(r"^(AGENT_DATABASE_URL is not set in this environment)\..*$")
 
 
 @dataclass(frozen=True)
@@ -132,6 +144,11 @@ def _spawn_plan(service: str, *, trace_id: str) -> _SpawnPlan:
         raise _not_reviewed()
     # The fixed container PATH would hide a psql that is installed elsewhere on a local machine.
     script_env["PATH"] = os.environ.get("PATH", script_env["PATH"])
+    # A dev run with default settings tests the services that the app uses: a name that the
+    # process lacks comes from the app settings. Deployed profiles never do this.
+    for name in _SETTING_FOR_NAME:
+        if not script_env.get(name) and (value := _configured(name)):
+            script_env[name] = value
     return _SpawnPlan(
         argv=(sys.executable, "-I", str(_ROOT / _SCRIPT), service),
         env=script_env,
@@ -139,12 +156,28 @@ def _spawn_plan(service: str, *, trace_id: str) -> _SpawnPlan:
     )
 
 
+def _configured(name: str) -> str:
+    """Return the value that the child of this process gets for one of the four names.
+
+    Args:
+        name: One of the keys of ``_SETTING_FOR_NAME``.
+
+    Returns:
+        The process environment value. On ``local`` only, a missing name takes the value of the
+        app setting. Elsewhere a missing name stays empty.
+    """
+    value = os.environ.get(name, "")
+    if not value and settings.deployment_profile == "local":
+        return str(getattr(settings, _SETTING_FOR_NAME[name], "") or "")
+    return value
+
+
 def _secrets() -> list[str]:
-    """Return the passwords inside the four URLs that this process holds."""
+    """Return the passwords inside the four URLs that the child of this process gets."""
     found: list[str] = []
-    for name in _SECRET_NAMES:
+    for name in _SETTING_FOR_NAME:
         try:
-            password = urlsplit(os.environ.get(name, "")).password
+            password = urlsplit(_configured(name)).password
         except ValueError:
             continue
         if password:
@@ -235,8 +268,13 @@ async def _probe_one(service: str, plan: _SpawnPlan, trace_id: str) -> tuple[dic
         for raw in stdout.splitlines():
             match = _LINE.match(raw.strip())
             if match is not None and match.group(1) == service:
-                status = "ok" if match.group(2) == "ok" else "failed"
-                return _entry(service, status, _clean(match.group(3) or "")), True
+                detail = _clean(match.group(3) or "")
+                if match.group(2) == "ok":
+                    return _entry(service, "ok", detail), True
+                if _SETUP_FAILURES.match(detail):
+                    detail = _FIRST_SENTENCE.sub(r"\1", detail)
+                    return _entry(service, "not_tested", detail), True
+                return _entry(service, "failed", detail), True
     stderr = _clean(stderr_bytes.decode("utf-8", errors="replace"), last=True)
     log.error(
         "probe_services_child_failed", trace_id=trace_id, service=service, exit_code=exit_code
@@ -305,8 +343,8 @@ probe_services_tool = ToolDefinition(
         "It returns one entry for each of the four services, with name, status and detail, and "
         "all_ok. "
         "The status is ok, failed (the service does not answer, or no answer came in time) or "
-        "not_tested (the probe itself broke: the detail is its last error line, and it says "
-        "nothing about the service). "
+        "not_tested (the probe could not run: the detail says why, and it says nothing about the "
+        "service). "
         "Use it before you say that a database is healthy or down: a log search for a service "
         "name finds nothing, and a count of 0 from it proves nothing. "
         "It takes no parameter and changes nothing. "

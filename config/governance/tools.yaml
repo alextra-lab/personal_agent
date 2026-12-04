@@ -198,7 +198,8 @@ sub_agent_tools:
       can be the production services. On `local` the child has no account change. The tool takes
       no parameter, writes nothing and returns one entry (ok, failed or not_tested) with a short
       detail for each of Postgres, Elasticsearch, Neo4j and Redis. The detail can name an
-      internal host, so it is private data: it goes only to the `general` type, which holds no
+      internal host, so it is private data. The main model gets the tool after it loads the
+      `service-health` skill. Among the helper types it goes only to `general`, which holds no
       outbound tool. The planner prompt does not list it (owner decision on FRE-1780,
       2026-11-21).
 

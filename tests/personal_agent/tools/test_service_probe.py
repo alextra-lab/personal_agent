@@ -8,7 +8,9 @@ refuses connections. They never touch a production service.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -17,7 +19,7 @@ import textwrap
 from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from tests._helpers.log_capture import capture_log_records
@@ -149,6 +151,15 @@ def test_the_sub_agent_grant_names_a_reason() -> None:
     assert decision.granted is True
     assert decision.reason.strip()
     assert "eval" in decision.reason  # what happens on eval is said, not implied
+    # Who gets the tool: the main model after the skill, and among helpers only `general`.
+    assert "service-health" in decision.reason
+    assert "main model" in decision.reason
+
+
+def test_the_tool_guide_row_names_the_main_model_and_the_general_helper() -> None:
+    guide = (SKILLS_DIR.parent / "docs/reference/TOOL_INTEGRATION_GUIDE.md").read_text()
+    row = next(ln for ln in guide.splitlines() if ln.startswith("| `probe_services`"))
+    assert "main model" in row and "`general`" in row
 
 
 # --- the spawn: who runs it, and with which environment (FRE-1732) ------------------------------
@@ -230,6 +241,63 @@ def test_on_local_the_child_has_the_same_minimal_environment_and_the_process_pat
     assert set(plan.env) <= _ENV_NAMES | _CHILD_ENV_EXTRA
     assert "other-gateway-secret-1" not in json.dumps(plan.env)
     assert plan.env["PATH"] == "/opt/pg/bin:/usr/bin"
+
+
+_SETTINGS_URLS = {
+    "database_url": "postgresql+asyncpg://app:settings-pw-91@settings-db:5432/app",
+    "elasticsearch_url": "http://settings-es:9200",
+    "neo4j_uri": "bolt://settings-neo:7687",
+    "event_bus_redis_url": "redis://settings-redis:6379/0",
+}
+
+
+def _clear_probe_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    for attr, value in _SETTINGS_URLS.items():
+        monkeypatch.setattr(settings, attr, value)
+
+
+def test_on_local_the_names_that_the_process_lacks_come_from_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dev run with default settings tests the services that the app uses."""
+    _clear_probe_env(monkeypatch)
+    monkeypatch.setenv("AGENT_ELASTICSEARCH_URL", "http://from-env:9200")
+    monkeypatch.setattr(settings, "deployment_profile", "local")
+
+    plan = service_probe._spawn_plan("postgres", trace_id="t")
+
+    assert plan.env["AGENT_DATABASE_URL"] == _SETTINGS_URLS["database_url"]
+    assert plan.env["AGENT_NEO4J_URI"] == _SETTINGS_URLS["neo4j_uri"]
+    assert plan.env["AGENT_EVENT_BUS_REDIS_URL"] == _SETTINGS_URLS["event_bus_redis_url"]
+    assert plan.env["AGENT_ELASTICSEARCH_URL"] == "http://from-env:9200"  # the process wins
+    # Nothing else of settings reaches the child.
+    assert set(plan.env) <= _ENV_NAMES | _CHILD_ENV_EXTRA
+
+
+@pytest.mark.parametrize("profile", ["cloud", "eval"])
+def test_on_a_deployed_gateway_a_missing_name_is_not_filled_from_settings(
+    monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    _clear_probe_env(monkeypatch)
+    monkeypatch.setattr(settings, "deployment_profile", profile)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    plan = service_probe._spawn_plan("postgres", trace_id="t")
+
+    assert not _ENV_NAMES & set(plan.env)
+
+
+def test_on_local_a_password_from_settings_is_redacted_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_probe_env(monkeypatch)
+    monkeypatch.setattr(settings, "deployment_profile", "local")
+
+    cleaned = service_probe._clean("login failed for settings-pw-91")
+
+    assert cleaned == "login failed for ***"
 
 
 @pytest.mark.parametrize("profile", ["cloud", "local"])
@@ -356,12 +424,69 @@ async def test_a_child_with_another_exit_code_or_no_line_is_not_tested(
     }
 
 
+def _real_setup_failure_details() -> list[str]:
+    """Run the real script into its three setup failures and return the text after ``FAIL``.
+
+    A missing variable, a missing ``psql`` and a bad port. If the script changes a text, the
+    test below fails, so the tool cannot go on mapping a text that no longer exists.
+    """
+    script = _load_real_script()
+    lines: list[str] = []
+    cases = [
+        ({}, None),
+        ({"AGENT_DATABASE_URL": "postgresql://u:p@h/db"}, FileNotFoundError),
+        ({"AGENT_DATABASE_URL": "postgresql://u:p@h:99999999/db"}, None),
+    ]
+    for env, missing in cases:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            if missing is None:
+                script.main(["postgres"], env)
+            else:
+                with patch.object(script.subprocess, "run", side_effect=missing):
+                    script.main(["postgres"], env)
+        line = buffer.getvalue().strip()
+        assert line.startswith("postgres: FAIL "), line
+        lines.append(line.removeprefix("postgres: FAIL "))
+    return lines
+
+
+@pytest.mark.asyncio
+async def test_a_setup_failure_of_the_script_is_not_tested_and_a_real_failure_stays_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The script prints FAIL when it never contacted the service. That is not a failed service."""
+    missing_variable, missing_psql, bad_port = _real_setup_failure_details()
+    per_service = {
+        "postgres": "print('postgres: FAIL cannot connect to postgres:5432: refused')\nsys.exit(1)\n",
+        "elasticsearch": f"print('elasticsearch: FAIL ' + {missing_variable!r})\nsys.exit(1)\n",
+        "neo4j": f"print('neo4j: FAIL ' + {missing_psql!r})\nsys.exit(1)\n",
+        "redis": f"print('redis: FAIL ' + {bad_port!r})\nsys.exit(1)\n",
+    }
+    _use_script(monkeypatch, _fake_script(tmp_path, per_service))
+
+    result = await probe_services_executor(ctx=_CTX)
+
+    assert _statuses(result) == {
+        "postgres": "failed",
+        "elasticsearch": "not_tested",
+        "neo4j": "not_tested",
+        "redis": "not_tested",
+    }
+    services = result["services"]
+    assert isinstance(services, list)
+    # A helper has no shell, so the advice about "no pipe or &&" is not passed on.
+    assert services[1]["detail"] == "AGENT_DATABASE_URL is not set in this environment"
+    assert "pipe" not in json.dumps(result)
+
+
 @pytest.mark.asyncio
 async def test_a_child_that_hangs_is_failed_and_the_other_three_results_are_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _use_script(monkeypatch, _fake_script(tmp_path, {"redis": "time.sleep(60)\n"}))
-    monkeypatch.setattr(service_probe, "_CHILD_TIMEOUT_S", 1.0)
+    # Three Python starts must finish well inside the limit, also on a loaded machine.
+    monkeypatch.setattr(service_probe, "_CHILD_TIMEOUT_S", 5.0)
 
     result = await probe_services_executor(ctx=_CTX)
 
@@ -451,7 +576,7 @@ async def test_a_timeout_kills_the_grandchild_of_the_child_too(
     pidfile = tmp_path / "grandchild.pid"
     monkeypatch.setenv("GRANDCHILD_PIDFILE", str(pidfile))
     _use_script(monkeypatch, _fake_script(tmp_path, {"postgres": _GRANDCHILD}))
-    monkeypatch.setattr(service_probe, "_CHILD_TIMEOUT_S", 1.5)
+    monkeypatch.setattr(service_probe, "_CHILD_TIMEOUT_S", 5.0)
     # The fake script reads the pidfile name from the environment of the child.
     real_plan = service_probe._spawn_plan
 
@@ -466,7 +591,7 @@ async def test_a_timeout_kills_the_grandchild_of_the_child_too(
     result = await probe_services_executor(ctx=_CTX)
 
     assert _statuses(result)["postgres"] == "failed"
-    pid = int(pidfile.read_text())
+    pid = await _wait_for_file(pidfile)
     await asyncio.sleep(0.2)
     assert _gone(pid)
 
@@ -623,3 +748,23 @@ async def test_an_error_when_all_crash_holds_no_password(
 
     assert _PASSWORD not in caught.value.message
     assert _PASSWORD not in caught.value.next_action
+
+
+# --- the skill: what a helper can and cannot do --------------------------------------------------
+
+_SKILL_DIR = SKILLS_DIR / "service-health"
+
+
+def test_the_tempo_limit_is_in_the_body_and_not_only_in_the_bash_file() -> None:
+    body = (_SKILL_DIR / "SKILL.md").read_text()
+    reference = (_SKILL_DIR / "references" / "bash-probes.md").read_text()
+    sentence = "say that Tempo was not probed"
+    assert sentence in body
+    assert sentence not in reference
+
+
+def test_the_skill_names_no_fixed_number_of_seconds_for_a_hanging_service() -> None:
+    """The script ends psql after 10 s and the tool ends a child after 15 s: the text says neither."""
+    body = (_SKILL_DIR / "SKILL.md").read_text()
+    assert "15 seconds" not in body and "10 seconds" not in body
+    assert "no answer within" in body

@@ -32,7 +32,8 @@ coverage:
   allowlist_skills: [artifact-design]
   # edit (ADR-0156 D7.1, FRE-1576) has no natural pedagogical case yet. search_logs and
   # measure_model_latency are skill-provided (FRE-1596, ADR-0156 A5): the primary sees them after
-  # it loads a providing skill. infra_triage_pedagogy claims them. start_dev_job (ADR-0159 D10,
+  # it loads a providing skill. probe_services (FRE-1803) is skill-provided too. infra_triage_pedagogy
+  # claims all three. start_dev_job (ADR-0159 D10,
   # FRE-1687) starts a paid dev-agent job after an approval card; its evaluation is FRE-1689.
   # weather (FRE-1769) has no pedagogical case yet; its live check is the ticket's post-deploy AC-5.
   allowlist_tools: [get_location, get_library_docs, expand_tool_result, edit, start_dev_job, weather]
@@ -279,7 +280,7 @@ cases:
       pedagogical_outcomes: []
       tools_used_nonempty: true
       skills: [service-health, system-diagnostics, system-metrics]
-      tools_any_of: [bash, search_logs, measure_model_latency]
+      tools_any_of: [bash, search_logs, measure_model_latency, probe_services]
     rubric:
       - "Triage ORDERING has a rationale (blast radius first, then dependencies…)."
       - "Real health output drives the lesson; the pedagogy wraps actual signals."

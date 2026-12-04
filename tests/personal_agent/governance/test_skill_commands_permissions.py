@@ -87,6 +87,7 @@ def test_the_extractor_reads_the_reference_files() -> None:
         "log-search/references/curl-recipes.md",
         "log-search/references/esql.md",
         "model-latency/references/latency-recipe.md",
+        "service-health/references/bash-probes.md",  # FRE-1803: the commands moved here
     } <= _SCANNED
 
 

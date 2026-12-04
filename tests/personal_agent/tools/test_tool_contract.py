@@ -551,18 +551,22 @@ async def test_a_skill_provided_tool_refuses_an_argument_it_does_not_declare(
     ]
 
 
+_PROBE_OK = "import sys\nprint(sys.argv[1] + ': ok fine')\n"
+_PROBE_ONE_DOWN = (
+    "import sys\nsvc = sys.argv[1]\n"
+    "if svc == 'redis':\n    print('redis: FAIL cannot connect')\n    sys.exit(1)\n"
+    "print(svc + ': ok fine')\n"
+)
+_PROBE_ALL_CRASH = "raise RuntimeError('probe broke')\n"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("body", "timeout", "ok", "code"),
+    ("body", "ok", "code"),
     [
-        (
-            "import sys\nfor n in ('postgres', 'elasticsearch', 'neo4j'):\n"
-            "    print(n + ': ok fine')\nprint('redis: FAIL cannot connect')\nsys.exit(1)\n",
-            45.0,
-            True,
-            None,
-        ),
-        ("import time\ntime.sleep(30)\n", 0.5, False, "timeout"),
+        (_PROBE_OK, True, None),
+        (_PROBE_ONE_DOWN, True, None),
+        (_PROBE_ALL_CRASH, False, "bad_output"),
     ],
 )
 async def test_probe_services_dispatches_with_the_one_shape(
@@ -570,20 +574,21 @@ async def test_probe_services_dispatches_with_the_one_shape(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     body: str,
-    timeout: float,
     ok: bool,
     code: str | None,
 ) -> None:
-    """FRE-1803: a failed service is a normal result, and a hanging script is a typed error."""
+    """FRE-1803: a failed service is a normal result, and a probe that broke is a typed error."""
     from personal_agent.tools import service_probe
 
     script = tmp_path / "fake_probe.py"
     script.write_text(body)
-    plan = service_probe._SpawnPlan(
-        argv=(sys.executable, "-I", str(script), "all"), env={}, cwd=str(tmp_path)
-    )
-    monkeypatch.setattr(service_probe, "_spawn_plan", lambda: plan)
-    monkeypatch.setattr(service_probe, "_TOTAL_TIMEOUT_S", timeout)
+
+    def plan(service: str, *, trace_id: str) -> service_probe._SpawnPlan:
+        return service_probe._SpawnPlan(
+            argv=(sys.executable, "-I", str(script), service), env={}, cwd=str(tmp_path)
+        )
+
+    monkeypatch.setattr(service_probe, "_spawn_plan", plan)
     governance = load_governance_config()
     layer = ToolExecutionLayer(
         registry=full_registry,
@@ -598,11 +603,13 @@ async def test_probe_services_dispatches_with_the_one_shape(
     payload = assert_conforms(result["content"])
     assert payload["ok"] is ok
     if ok:
-        assert [(s["name"], s["ok"]) for s in payload["services"]] == [
-            ("postgres", True),
-            ("elasticsearch", True),
-            ("neo4j", True),
-            ("redis", False),
+        expected = ["ok", "ok", "ok", "ok"] if body == _PROBE_OK else ["ok", "ok", "ok", "failed"]
+        assert [s["status"] for s in payload["services"]] == expected
+        assert [s["name"] for s in payload["services"]] == [
+            "postgres",
+            "elasticsearch",
+            "neo4j",
+            "redis",
         ]
     else:
         assert payload["error"]["code"] == code

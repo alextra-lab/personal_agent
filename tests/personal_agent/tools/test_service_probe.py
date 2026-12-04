@@ -132,12 +132,13 @@ _GATEWAY_ENV = {
 }
 
 
-def test_on_cloud_the_child_runs_as_the_script_account_with_only_the_four_names(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("profile", ["cloud", "eval"])
+def test_on_a_deployed_gateway_the_child_runs_as_the_script_account_with_only_the_four_names(
+    monkeypatch: pytest.MonkeyPatch, profile: str
 ) -> None:
     for name, value in _GATEWAY_ENV.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(settings, "deployment_profile", "cloud")
+    monkeypatch.setattr(settings, "deployment_profile", profile)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
 
     plan = service_probe._spawn_plan()
@@ -159,10 +160,11 @@ def test_on_cloud_the_child_runs_as_the_script_account_with_only_the_four_names(
     assert "PYTHONPATH" not in plan.env and "LD_PRELOAD" not in plan.env
 
 
-def test_on_cloud_a_gateway_that_is_not_root_spawns_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("profile", ["cloud", "eval"])
+def test_on_a_deployed_gateway_that_is_not_root_nothing_is_spawned(
+    monkeypatch: pytest.MonkeyPatch, profile: str
 ) -> None:
-    monkeypatch.setattr(settings, "deployment_profile", "cloud")
+    monkeypatch.setattr(settings, "deployment_profile", profile)
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     with pytest.raises(ProbeServicesError) as caught:
         service_probe._spawn_plan()
@@ -170,7 +172,7 @@ def test_on_cloud_a_gateway_that_is_not_root_spawns_nothing(
     assert caught.value.retryable is False
 
 
-def test_off_cloud_the_child_has_the_same_minimal_environment(
+def test_on_local_the_child_has_the_same_minimal_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for name, value in _GATEWAY_ENV.items():
@@ -210,6 +212,21 @@ async def test_the_executor_spawns_without_a_shell_and_with_the_planned_environm
     assert kwargs["cwd"] == "/app"
     assert set(kwargs["env"]) <= _ENV_NAMES | {"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
     assert "AGENT_NEO4J_PASSWORD" not in kwargs["env"]
+
+
+@pytest.mark.parametrize("profile", ["cloud", "local"])
+def test_a_script_that_bash_does_not_list_is_not_started(
+    monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    from personal_agent.tools.primitives import bash as bash_module
+
+    monkeypatch.setattr(settings, "deployment_profile", profile)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(bash_module, "_SCRIPT_CREDENTIAL_NAMES", {})
+    with pytest.raises(ProbeServicesError) as caught:
+        service_probe._spawn_plan()
+    assert caught.value.code == "unavailable"
+    assert caught.value.retryable is False
 
 
 # --- the result ---------------------------------------------------------------------------------
@@ -308,6 +325,29 @@ async def test_a_script_that_hangs_is_killed_and_is_a_clear_tool_error(
         os.kill(pid, 0)
 
 
+@pytest.mark.asyncio
+async def test_a_cancelled_call_kills_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = tmp_path / "pid"
+    body = f"import os, time\nopen({str(marker)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
+    _use_script(monkeypatch, _fake_script(tmp_path, body))
+
+    task = asyncio.create_task(probe_services_executor(ctx=_CTX))
+    for _ in range(100):
+        if marker.exists() and marker.read_text():
+            break
+        await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    pid = int(marker.read_text())
+    await asyncio.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
 # --- AC-3: no password and no URL with user information -----------------------------------------
 
 
@@ -355,6 +395,28 @@ async def test_a_script_line_with_user_information_is_redacted(
 
     assert _PASSWORD not in json.dumps(result)
     assert "postgresql://***@postgres/db" in json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_a_percent_encoded_password_is_redacted_in_both_forms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The URL holds ``p%40ss%2Fw0rd``. A line can echo it raw or decoded."""
+    monkeypatch.setenv("AGENT_DATABASE_URL", "postgresql://agent:p%40ss%2Fw0rd@postgres/db")
+    body = (
+        "import sys\n"
+        "print('postgres: FAIL bad login p%40ss%2Fw0rd')\n"
+        "print('elasticsearch: FAIL bad login p@ss/w0rd')\n"
+        "print('neo4j: ok fine')\n"
+        "print('redis: ok fine')\n"
+        "sys.exit(1)\n"
+    )
+    _use_script(monkeypatch, _fake_script(tmp_path, body))
+
+    result = await probe_services_executor(ctx=_CTX)
+
+    text = json.dumps(result)
+    assert "p%40ss%2Fw0rd" not in text and "p@ss/w0rd" not in text
 
 
 @pytest.mark.asyncio

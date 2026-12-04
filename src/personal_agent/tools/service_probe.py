@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from personal_agent.config import settings
 from personal_agent.telemetry import TraceContext, get_logger
@@ -43,7 +43,7 @@ class ProbeServicesError(ToolError[ProbeServicesCode]):
 
 _SERVICES = ("postgres", "elasticsearch", "neo4j", "redis")
 _SCRIPT = "skills/service-health/scripts/probe_services.py"
-# The checkout root, where ``skills/`` is (``/app`` in the image). Used off ``cloud`` only.
+# The checkout root, where ``skills/`` is (``/app`` in the image). Used on ``local`` only.
 _ROOT = Path(__file__).resolve().parents[3]
 # The worst case of the script is 8 waits of its own 5 s limit: psql runs for twice the limit, and
 # each of the other three connects and then reads. The tool limit in tools.yaml is 60 s.
@@ -82,10 +82,11 @@ def _spawn_plan() -> _SpawnPlan:
     """Build the argv, environment and working directory of the probe child.
 
     Returns:
-        On ``cloud``: the same argv as ``bash`` builds for the script (``setpriv`` to the script
-        account, the interpreter, the script, ``all``) and its four-name environment. Elsewhere:
-        the interpreter and the script of this checkout, with the same environment, and no
-        account change, because no such account exists there.
+        On a deployed gateway (``cloud`` or ``eval``, the profiles where ``bash`` drops
+        privileges): the same argv as ``bash`` builds for the script (``setpriv`` to the script
+        account, the interpreter, the script, ``all``) and its four-name environment. On
+        ``local``: the interpreter and the script of this checkout, with the same environment, and
+        no account change, because no such account exists there.
 
     Raises:
         ProbeServicesError: ``unavailable`` when ``cloud`` needs the account change and the
@@ -98,7 +99,7 @@ def _spawn_plan() -> _SpawnPlan:
         credential_script_spawn,
     )
 
-    if settings.deployment_profile == "cloud":
+    if settings.deployment_profile != "local":
         if os.geteuid() != 0:
             log.error("probe_services_isolation_unavailable", euid=os.geteuid())
             raise ProbeServicesError(
@@ -131,7 +132,8 @@ def _secrets() -> list[str]:
         except ValueError:
             continue
         if password:
-            found.append(password)
+            # The raw form is what a line can echo back. The decoded one is what the script cuts.
+            found.extend({password, unquote(password)})
     return found
 
 
@@ -198,7 +200,7 @@ async def probe_services_executor(*, ctx: TraceContext) -> dict[str, object]:
     log.info(
         "probe_services_started",
         trace_id=ctx.trace_id,
-        credential_isolation=settings.deployment_profile == "cloud",
+        credential_isolation=settings.deployment_profile != "local",
     )
     try:
         proc = await asyncio.create_subprocess_exec(

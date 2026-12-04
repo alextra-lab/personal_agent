@@ -1205,6 +1205,8 @@ tools:
     allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
     risk_level: "low"
     timeout_seconds: 60
+    # The tool takes no argument, so every call has one signature. Its errors ask for one retry.
+    loop_max_per_signature: 2
 
   # FRE-227: pgvector NN search over the calling user's notes. Read-only.
   notes_search:

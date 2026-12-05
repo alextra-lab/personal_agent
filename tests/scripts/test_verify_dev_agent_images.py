@@ -5,14 +5,21 @@ from __future__ import annotations
 
 import pytest
 from scripts.verify_dev_agent_images import (
+    _DOCKERFILE_BROWSER,
     _WRAPPER_SCRIPT,
     canary_target_specs,
+    fetch_isolation_specs,
     main,
     parse_version,
+    pinned_uv_version,
     wrapper_git_flags,
 )
 
-from personal_agent.dev_agent.verification import REQUIRED_DENIED_LABELS
+from personal_agent.dev_agent.verification import (
+    FETCH_ADDRESS_STAGE_LABELS,
+    FETCH_REQUIRED_DENIED_LABELS,
+    REQUIRED_DENIED_LABELS,
+)
 
 
 @pytest.mark.parametrize(
@@ -59,3 +66,32 @@ def test_wrapper_flags_are_read_from_the_real_script() -> None:
 
 def test_wrapper_flags_of_a_script_without_overrides_are_empty() -> None:
     assert wrapper_git_flags("git bundle create x y\n") == []
+
+
+def test_fetch_isolation_specs_use_the_labels_that_the_checker_requires() -> None:
+    specs = fetch_isolation_specs(agent_proxy_ip="172.30.0.2", dev_agent_canary_ip="172.30.0.9")
+    labels = {s.split("|")[0] for s in specs}
+    assert labels == {"dev-agent-proxy-ip", "dev-broker-ip", "dev-agent-container-ip"}
+    assert labels <= FETCH_REQUIRED_DENIED_LABELS
+    assert labels <= FETCH_ADDRESS_STAGE_LABELS
+    assert all(s.endswith("|direct|deny") for s in specs)
+    joined = " ".join(specs)
+    assert "dev-agent-proxy-ip|172.30.0.2|3128|" in joined
+    assert "dev-broker-ip|172.30.0.9|8700|" in joined
+    assert "dev-agent-container-ip|172.30.0.9|4096|" in joined
+
+
+def test_the_canary_port_of_an_agent_container_matches_the_launcher() -> None:
+    from personal_agent.dev_agent.launcher import OPENCODE_COMMAND
+
+    assert OPENCODE_COMMAND[-1] == "4096"
+
+
+def test_the_uv_pin_is_read_from_the_real_dockerfile() -> None:
+    version = pinned_uv_version(_DOCKERFILE_BROWSER.read_text(encoding="utf-8"))
+    assert version is not None and version.count(".") == 2
+
+
+def test_a_dockerfile_without_a_digest_pin_gives_no_version() -> None:
+    assert pinned_uv_version("COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /bin/uv") is None
+    assert pinned_uv_version("") is None

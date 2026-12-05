@@ -333,13 +333,17 @@ sandbox-build:  ## Build the Python sandbox image for run_python
 
 # ─── Development agent images (ADR-0159, FRE-1682) ────────────────────────────
 
-dev-agent-build:  ## Build the four dev-agent images (check, agent, handoff, proxy)
+dev-agent-build:  ## Build the six dev-agent images (check, agent, fetch, handoff, agent proxy, fetch proxy)
 	docker build -t seshat-dev-check:0.1 --target check --build-context csp=e2e/artifact-lib \
 		-f docker/dev-agent/Dockerfile.browser docker/dev-agent/
 	docker build -t seshat-dev-agent:0.1 --target agent --build-context csp=e2e/artifact-lib \
 		-f docker/dev-agent/Dockerfile.browser docker/dev-agent/
+	docker build -t seshat-dev-fetch:0.1 --target fetch --build-context csp=e2e/artifact-lib \
+		-f docker/dev-agent/Dockerfile.browser docker/dev-agent/
 	docker build -t seshat-dev-handoff:0.1 -f docker/dev-agent/Dockerfile.handoff docker/dev-agent/
 	docker build -t seshat-dev-proxy:0.1 -f docker/dev-agent/Dockerfile.proxy docker/dev-agent/
+	docker build -t seshat-dev-fetch-proxy:0.1 --build-arg SQUID_CONF=squid-fetch.conf \
+		-f docker/dev-agent/Dockerfile.proxy docker/dev-agent/
 
 dev-agent-toolkit:  ## Fill the dev-agent toolkit volume from the pinned /lib/ bytes in R2, with a SHA-384 check (FRE-1751)
 	uv run python -m scripts.fill_dev_agent_toolkit

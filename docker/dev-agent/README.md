@@ -10,20 +10,55 @@ container. This directory holds the images and the egress proxy. The container b
 
 | Image | Built from | Holds | Network |
 |-------|-----------|-------|---------|
-| `seshat-dev-agent:0.1` | `Dockerfile.browser`, target `agent` | OpenCode (pinned), git, Chromium, Playwright, CSP test server, probe | `dev-agent` |
+| `seshat-dev-agent:0.1` | `Dockerfile.browser`, target `agent` | OpenCode (pinned), uv (pinned), git, Chromium, Playwright, CSP test server, probe | `dev-agent` |
+| `seshat-dev-fetch:0.1` | `Dockerfile.browser`, target `fetch` | uv (pinned), the image's Python, probe. No OpenCode, no browser code. FRE-1827 runs it. | `dev-fetch` |
 | `seshat-dev-check:0.1` | `Dockerfile.browser`, target `check` | Chromium, Playwright, CSP test server, probe | none |
 | `seshat-dev-handoff:0.1` | `Dockerfile.handoff` | git, `handoff-bundle.sh` | none |
 | `seshat-dev-proxy:0.1` | `Dockerfile.proxy` | Squid, `squid.conf` | `dev-agent` and `dev-agent-egress` |
+| `seshat-dev-fetch-proxy:0.1` | `Dockerfile.proxy` with `--build-arg SQUID_CONF=squid-fetch.conf` | Squid, `squid-fetch.conf` | `dev-fetch` and `dev-fetch-egress` |
 
-Build all four: `make dev-agent-build`. The proxy also builds with `docker compose up` because it is a compose service.
+Build all six: `make dev-agent-build`. The two proxies also build with `docker compose up` because they are compose services.
 
 ## The network
 
 - `dev-agent` is `internal: true`. It has no route to the internet, the data stores, Caddy or the gateway.
 - Only `dev-agent-proxy` joins it from compose. The gateway starts the job containers on it.
 - `dev-agent-egress` is the proxy's way out. Only the proxy joins it.
-- The proxy tunnels HTTPS (`CONNECT`) to `registry.npmjs.org` on port 443. It refuses plain HTTP, other ports, other hosts and any IP address.
+- The proxy tunnels HTTPS (`CONNECT`) to `registry.npmjs.org`, `pypi.org` and `files.pythonhosted.org` on port 443 (PyPI: ADR-0159 A4.1). It matches the host name only, never a subdomain. It refuses plain HTTP, other ports, other hosts and any IP address.
 - The agent uses it through `HTTPS_PROXY=http://dev-agent-proxy:3128`.
+
+### The fetch network (ADR-0159 A4.2, FRE-1825)
+
+| Part | What it is |
+|------|------------|
+| `dev-fetch` | Internal network, like `dev-agent`, and apart from it. No container is on both. |
+| `dev-fetch-egress` | The fetch proxy's way out. Only the fetch proxy joins it. |
+| `dev-fetch-proxy` | A second Squid instance (`squid-fetch.conf`). The same rules as `squid.conf`, but the list holds only `pypi.org` and `files.pythonhosted.org`. The npm registry is refused. |
+| fetch container | Profile `fetch` in `config/dev_agent/container_profiles.yaml`. It uses `HTTPS_PROXY=http://dev-fetch-proxy:3128`. FRE-1827 starts it. |
+
+The fetch container cannot reach the agent's proxy, the broker or an agent container, because it has no
+network in common with them. The launcher starts it on `dev-fetch` and never on `dev-agent`. The two proxy
+config files differ by the npm host only. A test pins both.
+
+### uv (ADR-0159 A4.3)
+
+The agent image and the fetch image hold one `uv`. It is the same pin as `Dockerfile.gateway` and
+`config/third_party_inventory.yaml` (`uv-image`): version `0.13.12`, by tag and digest. Both images are built
+from the same Playwright base image, so they have the same Python (`/usr/bin/python3`).
+
+| Variable | Agent | Fetch | Why |
+|----------|-------|-------|-----|
+| `UV_PYTHON_DOWNLOADS` | `never` | `never` | No download of a Python build. The host that serves them stays blocked. |
+| `UV_PYTHON_PREFERENCE` | `only-system` | `only-system` | `uv` uses only the image's Python. |
+| `UV_CACHE_DIR` | `/workspace/.uv-cache` | `/tmp/uv-cache` | The agent's cache is in the workspace. The handoff exclude list of A2 must name it. |
+| `UV_PROJECT_ENVIRONMENT` | not set | `/env/venv` | The fetch container builds the environment here (FRE-1827 may change it). |
+
+Each value is in `ENV` of the Dockerfile stage and in `env_fixed` of the profile. The AC-3 probe compares
+the container environment with `env_fixed`, so a variable that is in one place only fails the check. A
+test compares the two. The `check` and `handoff` images set no `UV_` variable.
+
+**Risk.** The agent can install any package from PyPI, as it can from npm. A package or a request can send
+data to PyPI. The container boundary of D3 stays the control. The container holds only the two job credentials.
 
 ## Check the setup
 
@@ -41,6 +76,26 @@ production containers unless you pass `--include-production-ips`. It runs the pr
 from the spec, compares `docker inspect` with the spec, and runs the same probe on the canary network as a
 control. A probe that never reaches anything proves nothing, so the control must see every canary.
 
+The same script covers ADR-0159 AC-14. `--up` starts both proxies. These parts are new:
+
+- `network` also requires `pypi.org` and `files.pythonhosted.org` through the agent's proxy (a verified TLS
+  handshake and an HTTP answer). It requires the PyPI address as a literal, and PyPI on port 80, to be refused.
+- `uv` runs `uv --version`, `uv python find` and `uv python list --only-installed` in the agent and the fetch
+  container. The version must be the pin, `uv` must see only `/usr/bin` or `/usr/local/bin` Pythons, and the
+  two containers must have the same interpreter (path, SHA-256 and `python3 -VV`). A seeded negative runs
+  `uv python find` with `UV_PYTHON_PREFERENCE=only-managed`. It must fail, or the variable has no effect.
+- `fetch` runs the probe set `--set fetch` in a fetch container on `dev-fetch`. Only the two PyPI hosts
+  may answer. The npm registry (through the fetch proxy and directly), PyPI directly, PyPI on port 80,
+  the code host, the metadata address, IP literals, the agent's proxy, a canary for the broker (port 8700)
+  and a canary for an agent container (port 4096) must be refused. The last three are addresses on
+  `dev-agent`, and each must fail at the network, not at name lookup. It also compares `docker inspect`
+  of the fetch container with the `fetch` profile. That is the inspect report of the fetch container.
+- `fetch_control` runs the same three isolation targets from an agent container on `dev-agent`. Each must
+  answer there. Without it, a refusal from `dev-fetch` could mean only that the canary was down.
+
+AC-14 also names refusals of grants for the broker's database role. This script does not check them. See
+`make dev-broker-verify`.
+
 ## Notes for the next tickets
 
 - **OpenCode pin.** `config/dev_agent/container_profiles.yaml` (`opencode_version`) and `ARG OPENCODE_VERSION` in
@@ -57,7 +112,7 @@ control. A probe that never reaches anything proves nothing, so the control must
 - **Chromium.** Playwright starts Chromium with `--no-sandbox` by default. The container is the boundary. `/dev/shm` is 64 MB, so tests pass `--disable-dev-shm-usage`.
 - **Handoff.** `handoff-bundle.sh` sets every git setting that can run a program on the command line. The container has no network and no secret. Both layers apply.
 - **Residual risk.** The proxy decides by the host name of the `CONNECT` target. It cannot read the encrypted tunnel.
-  The agent can send data to `registry.npmjs.org`. It cannot send it anywhere else.
+  The agent can send data to `registry.npmjs.org`, `pypi.org` and `files.pythonhosted.org`. It cannot send it anywhere else.
 - **Observed on 2026-11-06.** On `dev-agent`, external names do not resolve (no DNS path out). A connection to the network's `.1` address on port 22 times out.
 
 ## The broker (FRE-1683)

@@ -204,6 +204,126 @@ class TestOpenCodePinMatchesTheDockerfile:
         assert match.group(1) == profiles.opencode_version
 
 
+_DOCKER_DIR = Path(__file__).resolve().parents[3] / "docker" / "dev-agent"
+_UV_ENV = {"UV_PYTHON_DOWNLOADS": "never", "UV_PYTHON_PREFERENCE": "only-system"}
+
+
+def _dockerfile() -> str:
+    return (_DOCKER_DIR / "Dockerfile.browser").read_text(encoding="utf-8")
+
+
+def _stage(name: str) -> str:
+    """The text of one build stage of Dockerfile.browser (from its FROM line to the next one)."""
+    parts = re.split(r"^(?=FROM )", _dockerfile(), flags=re.MULTILINE)
+    found = [p for p in parts if re.match(rf"FROM \S+ AS {name}\b", p)]
+    assert len(found) == 1, name
+    return found[0]
+
+
+class TestUvInTheAgentAndFetchImages:
+    """ADR-0159 A4.3 (FRE-1825): one pinned uv, only the image's Python, the cache in the workspace."""
+
+    def test_the_agent_declares_the_uv_variables(self, profiles: ContainerProfiles) -> None:
+        env = profiles.agent.env_fixed
+        for name, value in _UV_ENV.items():
+            assert env[name] == value
+        assert env["UV_CACHE_DIR"] == "/workspace/.uv-cache"
+
+    def test_the_uv_cache_is_on_a_writable_mount_of_the_agent(
+        self, profiles: ContainerProfiles
+    ) -> None:
+        cache = profiles.agent.env_fixed["UV_CACHE_DIR"]
+        writable = [m.target for m in profiles.agent.mounts if not m.read_only]
+        assert any(cache.startswith(t + "/") for t in writable)
+
+    def test_the_check_and_handoff_do_not_get_uv_variables(
+        self, profiles: ContainerProfiles
+    ) -> None:
+        for profile in (profiles.check, profiles.handoff):
+            assert not [n for n in profile.env_fixed if n.startswith("UV_")]
+
+    def test_the_dockerfile_env_equals_the_profile_env(self, profiles: ContainerProfiles) -> None:
+        """The image ENV is part of the container environment, so both must agree."""
+        for stage, profile in (("agent", profiles.agent), ("fetch", profiles.fetch)):
+            text = _stage(stage)
+            found = dict(re.findall(r"^ENV (UV_\w+)=(\S+)$", text, flags=re.MULTILINE))
+            declared = {k: v for k, v in profile.env_fixed.items() if k.startswith("UV_")}
+            assert found == declared, stage
+        assert not re.search(r"^ENV UV_", _stage("check"), flags=re.MULTILINE)
+
+    def test_one_uv_pin_in_the_dockerfile_the_gateway_and_the_inventory(self) -> None:
+        pin = re.compile(r"ghcr\.io/astral-sh/uv:(\d+\.\d+\.\d+)@(sha256:[0-9a-f]{64})")
+        browser = pin.findall(_dockerfile())
+        gateway = pin.findall((_DOCKER_DIR.parents[1] / "Dockerfile.gateway").read_text())
+        assert len(browser) == 1 and len(gateway) == 1
+        assert browser == gateway
+        inventory = (_DOCKER_DIR.parents[1] / "config" / "third_party_inventory.yaml").read_text()
+        assert f"ghcr.io/astral-sh/uv:{browser[0][0]}@{browser[0][1]}" in inventory
+
+    def test_the_agent_and_the_fetch_stage_copy_the_same_uv_stage(self) -> None:
+        assert re.search(r"^FROM ghcr\.io/astral-sh/uv:\S+ AS uv$", _dockerfile(), re.MULTILINE)
+        for stage in ("agent", "fetch"):
+            assert "COPY --from=uv /uv /usr/local/bin/uv" in _stage(stage)
+        assert "/usr/local/bin/uv" not in _stage("check")
+
+    def test_the_fetch_image_has_the_same_base_and_so_the_same_python(self) -> None:
+        base = re.compile(
+            r"^FROM (mcr\.microsoft\.com/playwright:\S+@sha256:[0-9a-f]{64}) AS", re.M
+        )
+        found = base.findall(_dockerfile())
+        assert len(found) == 2 and found[0] == found[1]
+        assert _stage("fetch").startswith(f"FROM {found[0]} AS fetch")
+
+    def test_the_fetch_image_holds_the_probe_and_runs_as_the_job_user(self) -> None:
+        text = _stage("fetch")
+        assert "COPY probe.py /opt/probe/" in text
+        assert "USER 10001:10001" in text
+        assert "opencode" not in text.lower()
+
+
+class TestFetchProfile:
+    """ADR-0159 A4.2 (FRE-1825): the fetch container runs on its own network, with a hard boundary."""
+
+    def test_network_and_image(self, profiles: ContainerProfiles) -> None:
+        assert profiles.fetch.network == "dev-fetch"
+        assert profiles.fetch.image == "seshat-dev-fetch:0.1"
+        assert profiles.fetch.name == "fetch"
+
+    def test_the_proxy_is_the_fetch_proxy(self, profiles: ContainerProfiles) -> None:
+        assert profiles.fetch.env_fixed["HTTPS_PROXY"] == "http://dev-fetch-proxy:3128"
+        assert profiles.agent.env_fixed["HTTPS_PROXY"] == "http://dev-agent-proxy:3128"
+
+    def test_the_boundary_flags_match_the_other_containers(
+        self, profiles: ContainerProfiles
+    ) -> None:
+        fetch = profiles.fetch
+        assert fetch.user == "10001:10001"
+        assert fetch.cap_drop == ("ALL",)
+        assert fetch.no_new_privileges is True
+        assert fetch.read_only_root is True
+        assert fetch.pids_limit <= 256 and fetch.memory_mb <= 2048
+        assert fetch.env_from_launcher == ()
+        assert all(not t.exec for t in fetch.tmpfs)
+
+    def test_it_holds_no_job_credential_and_no_toolkit(self, profiles: ContainerProfiles) -> None:
+        assert not {m.target for m in profiles.fetch.mounts} & {"/srv/artifact-lib", "/workspace"}
+
+    def test_same_uv_variables_as_the_agent(self, profiles: ContainerProfiles) -> None:
+        for name, value in _UV_ENV.items():
+            assert profiles.fetch.env_fixed[name] == value
+
+    def test_create_args_use_the_fetch_network_name(self, profiles: ContainerProfiles) -> None:
+        args = build_create_args(
+            profiles.fetch,
+            name="fetch-1",
+            network_name="seshat_dev-fetch",
+            labels={},
+            volumes={m.target: f"vol-{i}" for i, m in enumerate(profiles.fetch.mounts)},
+        )
+        assert _flag_values(args, "--network") == ["seshat_dev-fetch"]
+        assert args[-1] == profiles.fetch.image
+
+
 def test_the_agent_container_name_is_a_dns_label() -> None:
     """The broker's relay resolves this name on dev-agent (FRE-1683), so it must be a DNS label."""
     from uuid import UUID

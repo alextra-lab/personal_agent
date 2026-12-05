@@ -98,7 +98,9 @@ components:
     status: "pinned"
     pinned_in:
       - Dockerfile.gateway
+      - docker/dev-agent/Dockerfile.browser
     upstream: {github: "astral-sh/uv", track: "0.13."}
+    note: "The gateway, the agent image and the fetch image hold the same pin (ADR-0159 A4.3). Move all three together."
     last_checked: "2026-12-05"
   - id: grafana
     kind: "image"
@@ -392,7 +394,7 @@ components:
       - .github/workflows/ci.yml
       - .github/workflows/dependency-report.yml
     upstream: {github: "astral-sh/uv", track: "0.13."}
-    note: "The uv that CI uses. The same version as the gateway image (uv-image). Move both together."
+    note: "The uv that CI uses. The same version as the gateway, agent and fetch images (uv-image). Move them together."
     last_checked: "2026-12-05"
   - id: sandbox-apt-packages
     kind: "os_packages"

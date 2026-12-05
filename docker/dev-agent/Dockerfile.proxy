@@ -1,4 +1,6 @@
 # Egress proxy for the dev-agent network (ADR-0159 D4.5; FRE-1682). Squid with squid.conf.
+# The same file builds the proxy of the fetch network (A4.2; FRE-1825) with
+# --build-arg SQUID_CONF=squid-fetch.conf.
 # Build: make dev-agent-build
 FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
@@ -6,7 +8,8 @@ RUN apt-get update -qq \
     && apt-get install -y --no-install-recommends squid bash \
     && rm -rf /var/lib/apt/lists/*
 
-COPY squid.conf /etc/squid/squid.conf
+ARG SQUID_CONF=squid.conf
+COPY ${SQUID_CONF} /etc/squid/squid.conf
 
 # The Debian "proxy" user (uid 13). The container runs with a read-only root and no capabilities.
 USER proxy

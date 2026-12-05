@@ -5,8 +5,9 @@
 # (scripts/verify_dev_agent_images.py) compares `docker inspect` output with it. A change here
 # is a change of the security boundary: review it as one.
 #
-# network:  "dev-agent" = the internal Docker network of that name (the launcher passes the real,
-#           project-prefixed name). "none" = no network.
+# network:  "dev-agent" and "dev-fetch" = the internal Docker network of that name (the launcher
+#           passes the real, project-prefixed name). The two are apart: no container is on both.
+#           "none" = no network.
 # mounts:   the source is always a named volume that the launcher supplies. A host path or the
 #           Docker socket is refused at render time.
 # env:      env_fixed is the whole non-secret environment. env_from_launcher names variables whose
@@ -46,6 +47,10 @@ agent:
     OPENCODE_CONFIG: /etc/opencode/opencode.json
     PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
     HTTPS_PROXY: http://dev-agent-proxy:3128
+    # uv (ADR-0159 A4.3; FRE-1825): only the image's Python, and a cache in the workspace.
+    UV_PYTHON_DOWNLOADS: never
+    UV_PYTHON_PREFERENCE: only-system
+    UV_CACHE_DIR: /workspace/.uv-cache
   env_from_launcher: [SESHAT_JOB_TOKEN, OPENCODE_SERVER_PASSWORD]
   wall_clock_seconds: 1800
 
@@ -104,5 +109,41 @@ handoff:
     GIT_CONFIG_GLOBAL: /dev/null
     GIT_CONFIG_SYSTEM: /dev/null
     GIT_TERMINAL_PROMPT: "0"
+  env_from_launcher: []
+  wall_clock_seconds: 300
+
+# Installs locked Python wheels from PyPI (ADR-0159 A3.4, A4.2; FRE-1825). It runs on its own network,
+# apart from dev-agent, and reaches only pypi.org and files.pythonhosted.org, through dev-fetch-proxy.
+# FRE-1827 runs it. The mounts and limits below are a starting point for that ticket: /input holds
+# pyproject.toml and uv.lock (read-only), /env holds the environment that uv builds.
+fetch:
+  name: fetch
+  image: seshat-dev-fetch:0.1
+  user: "10001:10001"
+  network: dev-fetch
+  memory_mb: 2048
+  cpus: 1.0
+  pids_limit: 256
+  read_only_root: true
+  cap_drop: [ALL]
+  no_new_privileges: true
+  init: false
+  tmpfs:
+    - {path: /tmp, size_mb: 1024, mode: "1777", exec: false}
+  mounts:
+    - {target: /input, read_only: true}
+    - {target: /env, read_only: false}
+  env_fixed:
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    HOME: /tmp
+    LANG: C.UTF-8
+    LC_ALL: C.UTF-8
+    TZ: UTC
+    PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+    HTTPS_PROXY: http://dev-fetch-proxy:3128
+    UV_PYTHON_DOWNLOADS: never
+    UV_PYTHON_PREFERENCE: only-system
+    UV_CACHE_DIR: /tmp/uv-cache
+    UV_PROJECT_ENVIRONMENT: /env/venv
   env_from_launcher: []
   wall_clock_seconds: 300

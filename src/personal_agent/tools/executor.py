@@ -45,13 +45,14 @@ from personal_agent.tools.contract import (
 from personal_agent.tools.contract import (
     ToolExecutionError as ToolExecutionError,
 )
-from personal_agent.tools.registry import PreCardCheck, ToolRegistry
+from personal_agent.tools.registry import ModelChoiceProvider, PreCardCheck, ToolRegistry
 from personal_agent.tools.types import ToolDefinition, ToolErrorDetail, ToolResult
 
 if TYPE_CHECKING:
     from personal_agent.governance.worker_read_grant import ReadGrant
     from personal_agent.transport.agui.transport import AGUITransport, ApprovalOutcome
     from personal_agent.transport.agui.ws_endpoint import ApprovalDecision
+    from personal_agent.transport.events import ApprovalModelChoice
 
 log = get_logger(__name__)
 
@@ -89,12 +90,16 @@ class ApprovalGrant:
         tool_call_id: The model's tool call id, or ``None``.
         args_hash: :func:`approval_args_hash` of ``args``.
         args: The arguments that the card showed.
+        model: The model that the owner chose on a card that offered a choice (ADR-0159
+            Amendment 1, Q2), or ``None`` for a card with no choice. The decision row holds the
+            same value. It is never an argument.
     """
 
     request_id: str
     tool_call_id: str | None
     args_hash: str
     args: Mapping[str, object]
+    model: str | None = None
 
 
 def approval_args_hash(args: Mapping[str, object]) -> str:
@@ -356,6 +361,7 @@ async def _record_decision(
     args_hash: str,
     decision: "ApprovalOutcome",
     durable: bool,
+    model_id: str | None = None,
 ) -> None:
     """Persist a card's decision (ADR-0159 D10.3). A failure is logged and changes nothing.
 
@@ -374,6 +380,7 @@ async def _record_decision(
         args_hash: :func:`approval_args_hash` of the card's arguments.
         decision: The decision that took effect.
         durable: Wait for the write. Set for an executor that declares ``approval``.
+        model_id: The model that the owner chose on a card that offered a choice, or ``None``.
     """
 
     async def write() -> None:
@@ -386,6 +393,7 @@ async def _record_decision(
                 tool=tool_name,
                 args_hash=args_hash,
                 decision=decision,
+                model_id=model_id,
             )
         except Exception as exc:  # noqa: BLE001 — a failed record never changes the call's outcome
             log.warning(
@@ -457,6 +465,7 @@ async def _request_approval(
     trace_ctx: TraceContext,
     worker: str | None = None,
     session_option: bool = False,
+    model_choice: "ApprovalModelChoice | None" = None,
 ) -> "ApprovalDecision":
     """Send one approval request through the AG-UI transport and wait for the decision.
 
@@ -474,6 +483,7 @@ async def _request_approval(
         worker: The worker type that asks, or ``None`` for the primary (ADR-0156 D8.3).
         session_option: Whether the card offers "allow for this session". Only a call that
             matched no rule offers it (D8.3).
+        model_choice: The models that the card lets the owner choose from, or ``None``.
 
     Returns:
         The owner's decision, or a timeout or connection-lost decision.
@@ -500,6 +510,7 @@ async def _request_approval(
             timeout_seconds=settings.approval_timeout_seconds,
             worker=worker,
             session_option=session_option,
+            model_choice=model_choice,
         )
 
 
@@ -562,6 +573,7 @@ async def _check_permissions(
     tool_call_id: str | None = None,
     durable: bool = False,
     pre_card_check: PreCardCheck | None = None,
+    model_choice: ModelChoiceProvider | None = None,
 ) -> PermissionResult:
     """Check whether a call may run: mode, arguments, then the permission rules.
 
@@ -588,6 +600,10 @@ async def _check_permissions(
             ``approval``). Otherwise the write runs in the background.
         pre_card_check: The tool's check that runs just before the card, or ``None``. A
             ``ToolError`` from it refuses the call with no card (FRE-1687).
+        model_choice: The tool's source of the models that its card offers, or ``None``. The
+            card shows them, and the owner's answer names one (ADR-0159 Amendment 1, Q2). A
+            name that the card did not offer refuses the call. An answer with no name means the
+            card's default.
 
     Returns:
         PermissionResult indicating if execution is allowed. A call that ran because the user
@@ -718,6 +734,24 @@ async def _check_permissions(
                 session_id=session_id,
             )
 
+    choice: "ApprovalModelChoice | None" = None
+    if model_choice is not None:
+        try:
+            choice = await model_choice()
+        except Exception as exc:  # noqa: BLE001 — a card that cannot offer its models is not shown
+            log.warning(
+                "approval_model_choice_unavailable",
+                tool_name=tool_name,
+                error=type(exc).__name__,
+                trace_id=trace_ctx.trace_id,
+                session_id=session_id,
+            )
+            return unanswered(
+                "the models that its card offers could not be read",
+                "approval_model_choice_unavailable",
+                "approval_model_choice_unavailable",
+            )
+
     request_id = str(uuid4())
     answer = await _request_approval(
         transport=transport,
@@ -729,8 +763,28 @@ async def _check_permissions(
         trace_ctx=trace_ctx,
         worker=worker,
         session_option=not decision.explicit,
+        model_choice=choice,
     )
     args_hash = approval_args_hash(arguments)
+    outcome_now = _outcome(answer, explicit=decision.explicit)
+    # The owner's model. An approval with no name takes the card's default. A name that the card
+    # did not offer is not an approval: it is recorded as a denial and refuses the call.
+    chosen: str | None = None
+    model_refused = False
+    if choice is not None and outcome_now in ("approve", "approve_session"):
+        chosen = choice.default if answer.model is None else answer.model
+        if chosen not in choice.ids:
+            log.warning(
+                "approval_model_not_offered",
+                tool_name=tool_name,
+                request_id=request_id,
+                offered=sorted(choice.ids),
+                trace_id=trace_ctx.trace_id,
+                session_id=session_id,
+            )
+            chosen = None
+            outcome_now = "deny"
+            model_refused = True
     await _record_decision(
         transport=transport,
         request_id=request_id,
@@ -739,14 +793,25 @@ async def _check_permissions(
         trace_ctx=trace_ctx,
         tool_name=tool_name,
         args_hash=args_hash,
-        decision=_outcome(answer, explicit=decision.explicit),
+        decision=outcome_now,
         durable=durable,
+        model_id=chosen,
     )
+    if model_refused:
+        return _permission_refusal(
+            tool_name=tool_name,
+            reason="approval_model_not_offered",
+            code="denied_by_user",
+            message=f"{asked}, and the answer named a model that the card did not offer. "
+            "It did not run.",
+            next_action=unanswered_next,
+        )
     grant = ApprovalGrant(
         request_id=request_id,
         tool_call_id=tool_call_id,
         args_hash=args_hash,
         args=dict(arguments),
+        model=chosen,
     )
     if answer.decision == "approve":
         log.info(
@@ -1046,6 +1111,7 @@ class ToolExecutionLayer:
             tool_call_id=tool_call_id,
             durable=_APPROVAL_PARAM in sig.parameters,
             pre_card_check=self.registry.get_pre_card_check(tool_name),
+            model_choice=self.registry.get_model_choice(tool_name),
         )
 
         if isinstance(permission, PermissionRefused):

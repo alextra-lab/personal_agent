@@ -138,7 +138,7 @@ Every message is a JSON text frame with a `type` field.
 |--------|--------|---------|
 | `CONNECT` | `last_seq` (integer, default 0), `attach` (boolean) | The first message. `last_seq` is the replay watermark. `attach: true` is for a page that holds nothing in memory. |
 | `PING` | none | Heartbeat. The server answers with `PONG`. |
-| `APPROVAL_DECISION` or `INTERRUPT_RESPONSE` | `request_id`, `decision` | The answer to a tool approval request. |
+| `APPROVAL_DECISION` or `INTERRUPT_RESPONSE` | `request_id`, `decision` | The answer to a tool approval request. An approval of a card that offers a model choice also carries `model`, the `id` that the owner chose. A message with no `model` means the card's default. A `model` that the card did not offer refuses the call. |
 | `CONSTRAINT_DECISION` | `request_id`, `decision`, `remember` (boolean) | The answer to a `CONSTRAINT_PAUSE`. An unknown `decision` is replaced by the default option. |
 | `USER_CANCEL` | none | Stops the running turn. |
 
@@ -161,7 +161,7 @@ Event messages have this shape: `{"type": "<TYPE>", "data": {...}, "session_id":
 | `PHASE_END` | `{"phase", "phase_id", "parent_id", "ok", "ended_at"}` | A phase ends |
 | `STATE_DELTA` | `{"key", "value"}` | A state update, such as `turn_status` or `session_effort` |
 | `INTERRUPT` | `{"context", "options"}` | A human choice is needed |
-| `tool_approval_request` | none. The fields `request_id`, `trace_id`, `tool`, `args`, `risk_level`, `reason`, `expires_at`, `worker` and `session_option` are at the top level. | A tool needs approval. The type is lower case. |
+| `tool_approval_request` | none. The fields `request_id`, `trace_id`, `tool`, `args`, `risk_level`, `reason`, `expires_at`, `worker` and `session_option` are at the top level. `model_choice` is there too, only on a card that offers a choice (`start_dev_job`, ADR-0159 Amendment 1): `{"default": <id>, "options": [{"id", "label", "input_usd_per_mtok", "output_usd_per_mtok"}]}`. The prices are catalog prices in USD. | A tool needs approval. The type is lower case. |
 | `CONSTRAINT_PAUSE` | `{"constraint", "context", "options", "default_option", "expires_at"}`. The fields `request_id` and `trace_id` are at the top level. | The turn waits for a choice |
 | `CONSTRAINT_RESOLVED` | `{"constraint", "action_id", "resolution"}`. The field `request_id` is at the top level. | The choice was made |
 | `CANCELLED` | `{"reason"}` | The turn was cancelled |

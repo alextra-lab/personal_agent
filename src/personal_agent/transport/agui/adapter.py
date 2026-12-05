@@ -134,6 +134,7 @@ def to_agui_event(event: InternalEvent, *, seq: int | None = None) -> dict[str, 
             expires_at=expires_at,
             worker=worker,
             session_option=session_option,
+            model_choice=model_choice,
         ):
             envelope = {
                 "type": "tool_approval_request",
@@ -147,6 +148,21 @@ def to_agui_event(event: InternalEvent, *, seq: int | None = None) -> dict[str, 
                 "worker": worker,
                 "session_option": session_option,
             }
+            if model_choice is not None:
+                # Only a card that offers a choice carries the field, so every other card has
+                # the same wire format as before (ADR-0159 Amendment 1, Q2).
+                envelope["model_choice"] = {
+                    "default": model_choice.default,
+                    "options": [
+                        {
+                            "id": option.id,
+                            "label": option.label,
+                            "input_usd_per_mtok": option.input_usd_per_mtok,
+                            "output_usd_per_mtok": option.output_usd_per_mtok,
+                        }
+                        for option in model_choice.options
+                    ],
+                }
         case ConstraintPauseEvent(
             request_id=request_id,
             session_id=sid,

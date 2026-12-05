@@ -166,12 +166,16 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
     if settings.dev_agent_supervisor_enabled:
         from personal_agent.tools.dev_job import (  # noqa: PLC0415
             start_dev_job_executor,
+            start_dev_job_model_choice,
             start_dev_job_pre_card_check,
             start_dev_job_tool,
         )
 
         registry.register(
-            start_dev_job_tool, start_dev_job_executor, pre_card_check=start_dev_job_pre_card_check
+            start_dev_job_tool,
+            start_dev_job_executor,
+            pre_card_check=start_dev_job_pre_card_check,
+            model_choice=start_dev_job_model_choice,
         )
         log.info("start_dev_job_registered")
 

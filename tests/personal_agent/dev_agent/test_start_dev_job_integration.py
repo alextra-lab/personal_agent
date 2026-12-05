@@ -8,6 +8,8 @@ migration 0041 to the test stack first (as ``agent``)::
     docker exec -i build-postgres-test-1 psql -U agent -d personal_agent \
         < docker/postgres/migrations/0041_tool_approval_decisions.sql
 
+Also apply migration 0043 (the owner's model on the decision row, FRE-1824) the same way.
+
 The ticket's criteria, one class each:
 
 - AC-1: an approved call creates exactly one row, and its approval request id matches one
@@ -47,6 +49,7 @@ from personal_agent.service.database import engine
 from personal_agent.telemetry import TraceContext
 from personal_agent.tools.dev_job import (
     start_dev_job_executor,
+    start_dev_job_model_choice,
     start_dev_job_pre_card_check,
     start_dev_job_tool,
 )
@@ -72,17 +75,29 @@ class _Turn:
         return TraceContext.new_trace(user_id=self.user_id, session_id=str(self.session_id))
 
     async def call(
-        self, answer: str, args: dict[str, Any] | None = None, *, call_id: str = "call-1"
+        self,
+        answer: str,
+        args: dict[str, Any] | None = None,
+        *,
+        call_id: str = "call-1",
+        model: str | None = None,
     ) -> tuple[Any, AsyncMock]:
-        """Call ``start_dev_job`` through the execution layer, with the card answered ``answer``."""
+        """Call ``start_dev_job`` through the execution layer, with the card answered ``answer``.
+
+        ``model`` is the model that the owner picks on the card. ``None`` is an answer with no
+        choice, as an old PWA sends it.
+        """
         registry = ToolRegistry()
         registry.register(
-            start_dev_job_tool, start_dev_job_executor, pre_card_check=start_dev_job_pre_card_check
+            start_dev_job_tool,
+            start_dev_job_executor,
+            pre_card_check=start_dev_job_pre_card_check,
+            model_choice=start_dev_job_model_choice,
         )
         mode_manager = AsyncMock()
         mode_manager.get_current_mode = lambda: Mode.NORMAL
         transport = AGUITransport()
-        card = AsyncMock(return_value=ApprovalDecision(decision=answer))  # type: ignore[arg-type]
+        card = AsyncMock(return_value=ApprovalDecision(decision=answer, model=model))  # type: ignore[arg-type]
         layer = ToolExecutionLayer(
             registry=registry,
             governance_config=load_governance_config(),
@@ -135,6 +150,11 @@ class _Turn:
 async def turn(admin_pool: asyncpg.Pool) -> AsyncIterator[_Turn]:
     if await admin_pool.fetchval("SELECT to_regclass('public.tool_approval_decisions')") is None:
         pytest.skip("tool_approval_decisions is missing: apply migration 0041 to the test stack")
+    if not await admin_pool.fetchval(
+        "SELECT 1 FROM information_schema.columns "
+        "WHERE table_name = 'tool_approval_decisions' AND column_name = 'model_id'"
+    ):
+        pytest.skip("tool_approval_decisions.model_id is missing: apply migration 0043")
     created = _Turn(admin_pool)
 
     @asynccontextmanager
@@ -290,6 +310,7 @@ class TestRefusedCardsCreateNothing:
             tool_call_id=decision["tool_call_id"],
             tool="start_dev_job",
             args_hash=decision["args_hash"],
+            model_id=decision["model_id"],
         )
 
         again = await _create(store, turn, evidence)
@@ -352,6 +373,127 @@ class TestRefusedCardsCreateNothing:
         result, _ = await turn.call("deny", {"task": _TASK, "mode": "build", "approval": forged})
         assert result.success is False
         assert await turn.jobs() == []
+
+
+_THREE_MODELS = ["glm-5.3-scaleway", "claude_sonnet", "gpt-6.1-sol"]
+
+
+class TestTheOwnerChoosesTheModel:
+    """FRE-1824, AC-16 of ADR-0159 (AC-1 to AC-4 of the ticket).
+
+    The route half of AC-1 is in ``tests/personal_agent/dev_broker/test_route_integration.py``.
+    """
+
+    @pytest.mark.parametrize("model", _THREE_MODELS)
+    async def test_ac1_the_job_row_and_the_decision_row_name_the_chosen_model(
+        self, turn: _Turn, model: str
+    ) -> None:
+        result, card = await turn.call("approve", model=model)
+
+        assert result.success is True, result.error
+        (job,), (decision,) = await turn.jobs(), await turn.decisions()
+        assert job["model_id"] == model
+        assert decision["model_id"] == model
+        # The card offered all three, with the default first.
+        offered = card.await_args.kwargs["model_choice"]
+        assert [o.id for o in offered.options] == _THREE_MODELS
+        assert offered.default == "glm-5.3-scaleway"
+
+    async def test_ac2_an_approval_with_no_choice_runs_on_glm(self, turn: _Turn) -> None:
+        result, _ = await turn.call("approve", model=None)
+
+        assert result.success is True, result.error
+        (job,), (decision,) = await turn.jobs(), await turn.decisions()
+        assert job["model_id"] == "glm-5.3-scaleway"
+        # The row names the model that the job uses, so the audit join needs no default.
+        assert decision["model_id"] == "glm-5.3-scaleway"
+
+    @pytest.mark.parametrize("name", ["model", "model_id"])
+    async def test_ac3_a_call_with_a_model_argument_gets_no_card_and_no_row(
+        self, turn: _Turn, name: str
+    ) -> None:
+        result, card = await turn.call(
+            "approve", {"task": _TASK, "mode": "build", name: "claude_sonnet"}
+        )
+
+        assert _error(result)["code"] == "invalid_arguments"
+        card.assert_not_awaited()
+        assert await turn.jobs() == []
+        assert await turn.decisions() == []
+
+    async def test_ac3_a_model_that_the_card_did_not_offer_creates_no_job(
+        self, turn: _Turn
+    ) -> None:
+        result, _ = await turn.call("approve", model="deepseek-v4.1-flash-scaleway")
+
+        assert result.success is False
+        assert await turn.jobs() == []
+        (decision,) = await turn.decisions()
+        assert (decision["decision"], decision["model_id"]) == ("deny", None)
+
+    @pytest.mark.parametrize(
+        ("row_model", "request_model"),
+        [
+            ("claude_sonnet", "gpt-6.1-sol"),
+            ("claude_sonnet", None),
+            (None, "claude_sonnet"),
+            ("glm-5.3-scaleway", "claude_sonnet"),
+        ],
+    )
+    async def test_ac4_a_forged_decision_whose_model_differs_creates_no_job(
+        self, turn: _Turn, store: JobStore, row_model: str | None, request_model: str | None
+    ) -> None:
+        request_id = f"fre1824-test-{uuid4()}"
+        await turn.pool.execute(
+            """
+            INSERT INTO tool_approval_decisions
+                (request_id, session_id, tool_call_id, tool, args_hash, decision, trace_id,
+                 model_id)
+            VALUES ($1, $2, 'call-1', 'start_dev_job', 'h', 'approve', 't', $3)
+            """,
+            request_id,
+            turn.session_id,
+            row_model,
+        )
+        evidence = ApprovalEvidence(
+            request_id=request_id,
+            tool_call_id="call-1",
+            tool="start_dev_job",
+            args_hash="h",
+            model_id=request_model,
+        )
+
+        refused = await _create(store, turn, evidence, model_id=request_model or "glm-5.3-scaleway")
+
+        assert refused == JobRefused("approval_missing")
+        assert await turn.jobs() == []
+
+    async def test_ac4_the_same_model_in_the_row_and_the_request_creates_the_job(
+        self, turn: _Turn, store: JobStore
+    ) -> None:
+        request_id = f"fre1824-test-{uuid4()}"
+        await turn.pool.execute(
+            """
+            INSERT INTO tool_approval_decisions
+                (request_id, session_id, tool_call_id, tool, args_hash, decision, trace_id,
+                 model_id)
+            VALUES ($1, $2, 'call-1', 'start_dev_job', 'h', 'approve', 't', 'gpt-6.1-sol')
+            """,
+            request_id,
+            turn.session_id,
+        )
+        evidence = ApprovalEvidence(
+            request_id=request_id,
+            tool_call_id="call-1",
+            tool="start_dev_job",
+            args_hash="h",
+            model_id="gpt-6.1-sol",
+        )
+
+        created = await _create(store, turn, evidence, model_id="gpt-6.1-sol")
+
+        assert isinstance(created, JobCreated)
+        assert created.job.model_id == "gpt-6.1-sol"
 
 
 class TestTheTurnDoesNotWait:
@@ -451,6 +593,7 @@ async def _create(
     evidence: ApprovalEvidence,
     *,
     session_id: UUID | None = None,
+    model_id: str = "deepseek-v4.1-flash-scaleway",
 ) -> JobCreated | JobRefused:
     return await store.create_approved_job(
         job_id=uuid4(),
@@ -460,7 +603,7 @@ async def _create(
         approval=evidence,
         mode="build",
         task_text=_TASK,
-        model_id="deepseek-v4.1-flash-scaleway",
+        model_id=model_id,
         month=month_start(datetime.now(UTC)),
         month_cap_usd=Decimal("1000000"),
     )

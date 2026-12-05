@@ -9,6 +9,11 @@ from the row, so the turn does not wait for the job (D10.5). The row is created 
 ``tool_approval_decisions`` holds the ``approve`` decision of this call's card, under the unique
 approval request id (D10.3). A denied card, a card that timed out and a reused approval create no
 row, and so no container.
+
+The owner chooses the job's model on the card (ADR-0159 Amendment 1, Q2). The card offers the
+models of ``card_models`` in ``config/dev_agent/broker.yaml``, with their catalog prices. The
+choice is part of the decision row, and the job runs on that model only when it matches the row.
+The model is never a tool argument: a call whose arguments name one is refused before the card.
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -28,6 +34,7 @@ from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.contract import ToolError, error_codes
 from personal_agent.tools.executor import ApprovalGrant
 from personal_agent.tools.types import ToolDefinition, ToolParameter
+from personal_agent.transport.events import ApprovalModelChoice, ApprovalModelOption
 
 log = get_logger(__name__)
 
@@ -35,6 +42,11 @@ TOOL_NAME = "start_dev_job"
 
 #: The longest task text that a job takes.
 MAX_TASK_CHARS = 8000
+
+#: The only arguments of the tool. The model is not one of them (ADR-0159 Amendment 1, Q2).
+_ARGUMENT_NAMES = frozenset({"task", "mode", "artifact_id"})
+
+_ONE_MILLION = Decimal(1_000_000)
 
 DevJobCode = Literal[
     "approval_required",
@@ -237,9 +249,19 @@ async def start_dev_job_pre_card_check(arguments: Mapping[str, object], ctx: Tra
         ctx: The call's trace context.
 
     Raises:
-        DevJobError: ``not_available``, ``invalid_arguments``, ``job_active`` or
-            ``month_cap_reached``.
+        DevJobError: ``not_available``, ``invalid_arguments`` (also for an argument that is not
+            one of the tool's three), ``job_active`` or ``month_cap_reached``.
     """
+    extra = sorted(str(name) for name in arguments if name not in _ARGUMENT_NAMES)
+    if extra:
+        # A model argument would show on the card and enter its hash, but the owner chooses the
+        # model on the card, so no argument may name one (ADR-0159 Amendment 1, Q2, AC-16).
+        raise _refuse(
+            "invalid_arguments",
+            f"the tool takes only task, mode and artifact_id, not {', '.join(extra)[:120]}. "
+            "The user chooses the model on the approval card.",
+            "Call again with only those arguments. Do not name a model.",
+        )
     checked = await _check(
         arguments.get("task"), arguments.get("mode"), arguments.get("artifact_id"), ctx
     )
@@ -259,6 +281,52 @@ async def start_dev_job_pre_card_check(arguments: Mapping[str, object], ctx: Tra
         raise _refuse(reason, message, next_action)
 
 
+def _per_mtok(price_per_token: float | None) -> str:
+    """Return a catalog price per token as USD per million tokens, for the card.
+
+    Args:
+        price_per_token: USD per token, or ``None`` for an unpriced entry.
+
+    Returns:
+        The price with two decimals, or ``"unpriced"``.
+    """
+    if price_per_token is None:
+        return "unpriced"
+    return f"{(Decimal(str(price_per_token)) * _ONE_MILLION):.2f}"
+
+
+async def start_dev_job_model_choice() -> ApprovalModelChoice:
+    """Return the models that the card of ``start_dev_job`` offers (ADR-0159 Amendment 1, Q2).
+
+    The list is ``card_models`` of ``config/dev_agent/broker.yaml``. The prices are the catalog's
+    (``config/models.yaml``), so the owner can compare. The default is the broker's
+    ``default_model``.
+
+    Returns:
+        The models in display order, and the default.
+
+    Raises:
+        Exception: When the broker config or the catalog does not load, or a model has no catalog
+            entry. The call is then refused with no card.
+    """
+    from personal_agent.config import load_model_config  # noqa: PLC0415
+
+    broker = await _broker_config()
+    catalog = (await asyncio.to_thread(load_model_config)).models
+    return ApprovalModelChoice(
+        options=tuple(
+            ApprovalModelOption(
+                id=card.model,
+                label=card.label,
+                input_usd_per_mtok=_per_mtok(catalog[card.model].input_cost_per_token),
+                output_usd_per_mtok=_per_mtok(catalog[card.model].output_cost_per_token),
+            )
+            for card in broker.card_models
+        ),
+        default=broker.default_model,
+    )
+
+
 async def start_dev_job_executor(
     task: str,
     mode: str,
@@ -274,7 +342,7 @@ async def start_dev_job_executor(
         artifact_id: The artifact to fix, for ``fix``.
         ctx: The turn's trace context, with the user and the session.
         approval: The approved card, set by the execution layer. ``None`` when no card was
-            approved.
+            approved. It carries the model that the owner chose on the card.
 
     Returns:
         The job id, its state and a "build started" message.
@@ -292,6 +360,15 @@ async def start_dev_job_executor(
             "Do not retry. Tell the user that the job needs their approval on the card.",
         )
     checked = await _check(task, mode, artifact_id, ctx)
+    # The owner's model, or the default for a card with no choice. The store creates the job only
+    # when the decision row holds this same model (AC-16).
+    model_id = approval.model if approval.model is not None else checked.broker.default_model
+    if model_id not in {card.model for card in checked.broker.card_models}:
+        raise _refuse(
+            "invalid_arguments",
+            "the approved model is not one that the card offers.",
+            "Do not retry. Tell the user that the approval named an unknown model.",
+        )
     result = await checked.store.create_approved_job(
         job_id=uuid4(),
         user_id=checked.user_id,
@@ -302,10 +379,11 @@ async def start_dev_job_executor(
             tool_call_id=approval.tool_call_id,
             tool=TOOL_NAME,
             args_hash=approval.args_hash,
+            model_id=approval.model,
         ),
         mode="fix" if checked.source is not None else "build",
         task_text=checked.task,
-        model_id=checked.broker.default_model,
+        model_id=model_id,
         month=month_start(datetime.now(UTC)),
         month_cap_usd=checked.broker.month_cap_usd,
         source_artifact_id=checked.source,

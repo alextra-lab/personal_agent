@@ -78,12 +78,15 @@ class ApprovalEvidence:
         tool_call_id: The model's tool call id, or ``None``.
         tool: The tool that asked.
         args_hash: The hash of the arguments that the card showed.
+        model_id: The model that the owner chose on the card, or ``None`` for a card with no
+            choice. The decision row must hold the same value (ADR-0159 Amendment 1, Q2).
     """
 
     request_id: str
     tool_call_id: str | None
     tool: str
     args_hash: str
+    model_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -360,8 +363,8 @@ class JobStore:
         2. lock the month's spend row, as the broker does, and refuse
            ``month_cap_reached`` if committed plus reserved spend is at the cap (D5.5);
         3. insert the job only if ``tool_approval_decisions`` holds an ``approve`` row with the same
-           request id, session, tool call id, tool and argument hash. Else refuse
-           ``approval_missing``;
+           request id, session, tool call id, tool, argument hash and chosen model (``NULL`` for a
+           card with no choice). Else refuse ``approval_missing``;
         4. a second use of the request id refuses ``approval_used``.
 
         Args:
@@ -400,6 +403,7 @@ class JobStore:
                            AND d.tool_call_id IS NOT DISTINCT FROM $10
                            AND d.tool = $11
                            AND d.args_hash = $12
+                           AND d.model_id IS NOT DISTINCT FROM $13
                            AND d.decision = 'approve'
                         RETURNING {_JOB_COLUMNS}
                         """,
@@ -415,6 +419,7 @@ class JobStore:
                         approval.tool_call_id,
                         approval.tool,
                         approval.args_hash,
+                        approval.model_id,
                     )
         except asyncpg.UniqueViolationError as exc:
             if exc.constraint_name == "dev_jobs_one_active":

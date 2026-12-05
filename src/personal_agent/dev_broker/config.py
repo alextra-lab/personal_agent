@@ -23,6 +23,20 @@ DEFAULT_BROKER_CONFIG_PATH = (
 _SETTLE_MARGIN_SECONDS = 10
 
 
+class CardModel(BaseModel):
+    """One model that the approval card of ``start_dev_job`` offers (ADR-0159 Amendment 1, Q2).
+
+    Attributes:
+        model: The catalog key.
+        label: The name that the card shows.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    model: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+
+
 class BrokerConfig(BaseModel):
     """The broker's limits, models and listeners.
 
@@ -36,7 +50,9 @@ class BrokerConfig(BaseModel):
         prompt_overhead_tokens: Added to the byte length of a request to bound its prompt tokens.
         max_request_bytes: The largest request body that the model route reads.
         models: The catalog keys that a job token can name.
-        default_model: The model of a job that names none.
+        default_model: The model of a job whose card named none.
+        card_models: The models that the approval card offers, in display order. The owner
+            chooses one on the card. The model never chooses it (ADR-0159 Amendment 1, Q2).
         model_port: Port of the model route.
         control_port: Port of the control API.
         control_subnet: The ``cloud-sim`` subnet. The control API binds the broker's address in it.
@@ -55,6 +71,7 @@ class BrokerConfig(BaseModel):
     max_request_bytes: int = Field(gt=0)
     models: tuple[str, ...] = Field(min_length=1)
     default_model: str
+    card_models: tuple[CardModel, ...] = Field(min_length=1)
     model_port: int = Field(gt=0, lt=65536)
     control_port: int = Field(gt=0, lt=65536)
     control_subnet: IPv4Network
@@ -77,6 +94,13 @@ class BrokerConfig(BaseModel):
             )
         if self.default_model not in self.models:
             raise ValueError(f"default_model {self.default_model!r} is not in models")
+        offered = [card.model for card in self.card_models]
+        if len(set(offered)) != len(offered):
+            raise ValueError("card_models lists a model twice")
+        if not set(offered) <= set(self.models):
+            raise ValueError(f"card_models {offered} is not inside models")
+        if self.default_model not in offered:
+            raise ValueError(f"default_model {self.default_model!r} is not in card_models")
         if self.model_port == self.control_port:
             raise ValueError("model_port and control_port must differ")
         return self

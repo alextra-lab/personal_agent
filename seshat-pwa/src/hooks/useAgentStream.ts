@@ -36,6 +36,7 @@ import type {
 } from '@/lib/types';
 import { mergeDevJob, parseDevJobCard } from '@/lib/dev-job';
 import { EFFORT_LEVELS } from '@/lib/effort';
+import { parseModelChoice } from '@/lib/model-choice';
 import { reconcilePhaseSnapshot } from '@/lib/phase-state';
 import { buildTurnSummary, parseTurnSummary } from '@/lib/phase-summary';
 import { clearStoredTools, mergeTurnStatus, persistTurnStatus } from '@/lib/turn-status-store';
@@ -130,7 +131,10 @@ export interface UseAgentStreamReturn {
   ) => Promise<void>;
   resolveInterrupt: (choice: string) => void;
   /** Post an approve/deny decision for the current pendingApproval. */
-  handleApprovalDecision: (decision: 'approve' | 'approve_session' | 'deny') => void;
+  handleApprovalDecision: (
+    decision: 'approve' | 'approve_session' | 'deny',
+    model?: string,
+  ) => void;
   /** Send a constraint decision (ADR-0076) and optimistically clear the card. */
   sendConstraintDecision: (requestId: string, actionId: string, remember: boolean) => void;
   /** Send a USER_CANCEL (Stop button) to halt the current turn. */
@@ -659,6 +663,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
           worker: e.worker == null ? null : String(e.worker),
           session_option: e.session_option === true,
         };
+        const modelChoice = parseModelChoice(e.model_choice);
+        if (modelChoice !== undefined) approvalData.model_choice = modelChoice;
         setPendingApproval(approvalData);
         break;
       }
@@ -990,9 +996,12 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
    * ``approve`` allows the call once; ``approve_session`` also allows the same
    * call for the rest of the session (ADR-0156 D8.3). Clears pendingApproval
    * immediately (optimistic). The backend denies when the request expires.
+   *
+   * ``model`` is the model that the owner chose on a card that offers a choice (ADR-0159
+   * Amendment 1, Q2). It goes in an approval only. A card with no choice sends none.
    */
   const handleApprovalDecision = useCallback(
-    (decision: 'approve' | 'approve_session' | 'deny'): void => {
+    (decision: 'approve' | 'approve_session' | 'deny', model?: string): void => {
       if (pendingApproval === null) return;
 
       const { request_id } = pendingApproval;
@@ -1006,6 +1015,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
           type: 'APPROVAL_DECISION',
           request_id,
           decision,
+          ...(model !== undefined && decision !== 'deny' ? { model } : {}),
         });
       }
     },

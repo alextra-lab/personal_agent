@@ -24,6 +24,7 @@ from personal_agent.events import (
     get_event_bus,
 )
 from personal_agent.exceptions import RecallArmFailedError
+from personal_agent.geo.places import Place
 from personal_agent.grounding.source_registry import USER_STATED_EXTRACTOR_SENTINEL
 from personal_agent.llm_client import InferencePriority, ModelRole
 from personal_agent.llm_client.cost_tracker import SYSTEM_SESSION_ID
@@ -120,6 +121,28 @@ _SELF_REFERENTIAL_DESCRIPTION_PATTERN = (
     r"was mentioned|mentioned as|mentioned here|reportedly|"
     r"in the memory search context)\b.*"
 )
+
+
+def _place_props(place: Place | None) -> dict[str, object]:
+    """Return the :Location properties for a resolved town (FRE-1813).
+
+    A null ``place_distance_km`` removes an older distance, so a commune from the API never
+    keeps the distance of an earlier cities500 name.
+
+    Args:
+        place: The resolved place, or None.
+
+    Returns:
+        The properties to merge into the node, or an empty dict when there is no place.
+    """
+    if place is None:
+        return {}
+    return {
+        "city": place.city,
+        "country": place.country,
+        "place_source": place.source,
+        "place_distance_km": place.distance_km,
+    }
 
 
 def _is_self_referential_description(description: str | None) -> bool:
@@ -3915,6 +3938,7 @@ class MemoryService:
         timezone: str | None,
         source: str,
         trace_id: str,
+        place: Place | None = None,
     ) -> None:
         """Update a person's current client-provided location.
 
@@ -3925,6 +3949,9 @@ class MemoryService:
             timezone: Browser-provided IANA timezone string.
             source: Location source label.
             trace_id: Request trace identifier for log correlation.
+            place: The town for the position, resolved once by the caller (FRE-1813). It is
+                saved on the node as ``city``, ``country``, ``place_source`` and
+                ``place_distance_km``. ``None`` leaves any name on the node as it is.
         """
         if not self.connected or not self.driver:
             log.warning(
@@ -3948,6 +3975,7 @@ class MemoryService:
                                     l.resolved_at = datetime()
                       ON MATCH SET l.timezone = $timezone,
                                    l.resolved_at = datetime()
+                    SET l += $place_props
                     WITH p, l
                     OPTIONAL MATCH (p)-[old:CURRENTLY_AT]->(:Location)
                     DELETE old
@@ -3962,6 +3990,7 @@ class MemoryService:
                     timezone=timezone,
                     source=source,
                     trace_id=trace_id,
+                    place_props=_place_props(place),
                 )
             log.info(
                 "person_location_updated",
@@ -3969,6 +3998,7 @@ class MemoryService:
                 user_id=user_id,
                 source=source,
                 timezone_set=timezone is not None,
+                place_source=place.source if place else None,
             )
         except Exception as e:
             log.warning(
@@ -3987,7 +4017,9 @@ class MemoryService:
             trace_id: Request trace identifier for log correlation.
 
         Returns:
-            Location properties from the CURRENTLY_AT edge, or None.
+            Location properties of the node at the CURRENTLY_AT edge (position, timezone,
+            source, the stored town and its source and distance, and ``resolved_at`` as ISO
+            text), or None.
         """
         if not self.connected or not self.driver:
             log.warning(
@@ -4006,7 +4038,12 @@ class MemoryService:
                     RETURN l.latitude AS latitude,
                            l.longitude AS longitude,
                            l.timezone AS timezone,
-                           l.source AS source
+                           l.source AS source,
+                           l.city AS city,
+                           l.country AS country,
+                           l.place_source AS place_source,
+                           l.place_distance_km AS place_distance_km,
+                           toString(l.resolved_at) AS resolved_at
                     """,
                     user_id=user_id,
                 )
@@ -4028,6 +4065,11 @@ class MemoryService:
                     "longitude": record["longitude"],
                     "timezone": timezone_value,
                     "source": source,
+                    "city": record["city"],
+                    "country": record["country"],
+                    "place_source": record["place_source"],
+                    "place_distance_km": record["place_distance_km"],
+                    "resolved_at": record["resolved_at"],
                 }
         except Exception as e:
             log.warning(

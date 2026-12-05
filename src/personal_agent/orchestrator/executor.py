@@ -159,6 +159,7 @@ from personal_agent.telemetry import (
     UNKNOWN_STATE,
     get_logger,
 )
+from personal_agent.telemetry.redaction import round_coordinates
 from personal_agent.telemetry.spans import close_step_span, open_step_span
 from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools import ToolExecutionLayer, get_default_registry
@@ -8071,12 +8072,14 @@ async def step_llm_call(
             # FRE-1566: no preview of a harness tool result. The memory result opens with
             # the user's :Person profile (location, pronouns, role, languages), and this
             # event ships to the text-indexed log store on every primary call.
+            # FRE-1813: a get_location result opens with exact coordinates. The preview rounds
+            # them to two decimals before the cut, so the log index never holds a precise position.
             messages_preview=[
                 {
                     "role": msg.get("role"),
                     "content_preview": None
                     if is_harness_tool_result(msg)
-                    else get_text_content(msg.get("content", ""))[:100] or None,
+                    else round_coordinates(get_text_content(msg.get("content", "")))[:100] or None,
                     "has_tool_calls": bool(msg.get("tool_calls")),
                 }
                 for msg in request_messages

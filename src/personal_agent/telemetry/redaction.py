@@ -39,7 +39,7 @@ from typing import Final
 #: Signature of a :func:`re.sub` replacement callback.
 Replacer = Callable[[re.Match[str]], str]
 
-__all__ = ["detect_secrets", "redact_mapping", "redact_text"]
+__all__ = ["detect_secrets", "redact_mapping", "redact_text", "round_coordinates"]
 
 #: Strings shorter than this cannot match any detector, so they skip the scan.
 _MIN_SCAN_LENGTH: Final = 6
@@ -597,3 +597,40 @@ def redact_mapping(data: Mapping[str, object], *, keep_email: bool = False) -> d
         A new dict with secret-shaped content replaced by attributable markers.
     """
     return {key: _redact_value(key, value, keep_email) for key, value in data.items()}
+
+
+#: A coordinate that follows a key such as ``"latitude":`` or ``'lon':`` (JSON or Python repr).
+_KEYED_COORDINATE: Final = re.compile(
+    r"""(?P<key>["']?\b(?:latitude|longitude|lat|lon|lng)["']?\s*[:=]\s*)(?P<num>-?\d{1,3}\.\d+)""",
+    re.IGNORECASE,
+)
+
+#: Two long decimals side by side, such as ``43.12345, 5.12345``.
+_COORDINATE_PAIR: Final = re.compile(
+    r"(?<![\d.])(?P<lat>-?\d{1,2}\.\d{3,})\s*,\s*(?P<lon>-?\d{1,3}\.\d{3,})(?![\d.])"
+)
+
+
+def _two_decimals(number: str) -> str:
+    return f"{float(number):.2f}"
+
+
+def round_coordinates(text: str) -> str:
+    """Round every coordinate in a text to two decimals (about 1 km).
+
+    FRE-1813: the debug event of an LLM call carries the start of each message, and the
+    ``get_location`` tool result opens with exact coordinates. The log index keeps them for
+    months. Rounding happens at the logging seam, so the model still sees the exact result.
+    Call it before any cut to a preview length, so a cut cannot split a number.
+
+    Args:
+        text: Message text, possibly JSON or a Python repr.
+
+    Returns:
+        The text with keyed coordinates (``latitude``, ``longitude``, ``lat``, ``lon``,
+        ``lng``) and bare coordinate pairs rounded.
+    """
+    text = _KEYED_COORDINATE.sub(lambda m: f"{m.group('key')}{_two_decimals(m.group('num'))}", text)
+    return _COORDINATE_PAIR.sub(
+        lambda m: f"{_two_decimals(m.group('lat'))}, {_two_decimals(m.group('lon'))}", text
+    )

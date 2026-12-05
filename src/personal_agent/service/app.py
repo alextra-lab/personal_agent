@@ -2464,6 +2464,13 @@ async def update_location_preference(
             settings.location_precision,
         ).resolve(ctx)
         if resolution.latitude is not None and resolution.longitude is not None:
+            # FRE-1813: name the town once, here, and store it on the node. resolve_place never
+            # raises: with no name the position is stored as before.
+            from personal_agent.geo.places import resolve_place
+
+            place = await resolve_place(
+                resolution.latitude, resolution.longitude, trace_id=ctx.trace_id
+            )
             await svc.update_person_location(
                 user_id,
                 resolution.latitude,
@@ -2471,6 +2478,7 @@ async def update_location_preference(
                 resolution.timezone,
                 "client",
                 ctx.trace_id,
+                place=place,
             )
             log.info(
                 "location_preference_coordinates_stored",

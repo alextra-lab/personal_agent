@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from typing import Literal, Protocol, cast
 
 from personal_agent.config import settings
+from personal_agent.geo.places import nearest_local_place
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.contract import ToolError, error_codes
 from personal_agent.tools.types import ToolDefinition, ToolParameter
@@ -43,6 +44,11 @@ class LocationResolution:
         timezone: Browser-provided IANA timezone name when available.
         source: Source used to resolve the location.
         precise: Whether the result contains full device-fidelity coordinates.
+        distance_km: Distance from the position to ``city`` for a GeoNames cities500 name.
+            ``None`` for a commune from the official API (the position is inside it) and for
+            a place the user named.
+        place_source: Where ``city`` came from (``geo.api.gouv.fr`` or ``geonames_cities500``).
+        resolved_at: ISO time of the stored position. ``None`` for a place the user named.
     """
 
     city: str | None
@@ -52,6 +58,9 @@ class LocationResolution:
     timezone: str | None
     source: Literal["explicit", "client"]
     precise: bool
+    distance_km: float | None = None
+    place_source: str | None = None
+    resolved_at: str | None = None
 
 
 class LocationProvider(Protocol):
@@ -179,13 +188,20 @@ class ClientCoordinatesProvider:
 get_location_tool = ToolDefinition(
     name="get_location",
     description=(
-        "Return the user's current location: coordinates, IANA timezone and source. "
+        "Return the user's last stored location: town (city) and country, the coordinates, the "
+        "IANA timezone, the source of the town name, and resolved_at, the date of the stored "
+        "position. A town from cities500 comes with distance_km (near that town). "
+        "The position is the last stored position of the PWA, not a live reading: the app sends a "
+        "position only when the user turns location on or taps refresh. Give resolved_at when "
+        "you say where the user is, and do not call the position live or current. "
+        "Do not name a place that this tool did not return: use city and country as returned, "
+        "and never guess a town from the coordinates. If city is null, say only that no town "
+        "name is available and use the coordinates with a search tool. "
         "Call it first for anything location-dependent (near me, nearby places, local "
         "weather, local time or timezone, commute, events) and never ask the user where they "
         "are. "
         "It reads a place the user named in session_notes ('I'm in Lisbon today') before the "
-        "stored device location; city and country are null for a device location, so use "
-        "the coordinates with a search tool. "
+        "stored device location. "
         "resolved=false with reason consent_not_given means location sharing is off: tell "
         "the user they can turn it on in the PWA settings drawer. no_location_stored and "
         "no_user are answers too, not errors. "
@@ -273,14 +289,30 @@ async def get_location_executor(
         log.info("get_location_no_location_stored", trace_id=trace_id)
         return {"resolved": False, "reason": "no_location_stored"}
 
+    latitude = _float_or_none(stored.get("latitude"))
+    longitude = _float_or_none(stored.get("longitude"))
+    city = _string_or_none(stored.get("city"))
+    country = _string_or_none(stored.get("country"))
+    place_source = _string_or_none(stored.get("place_source"))
+    distance_km = _float_or_none(stored.get("place_distance_km"))
+    if city is None and latitude is not None and longitude is not None:
+        # FRE-1813: a position stored before the town was saved. Name it from the local table
+        # only. This read never calls a service.
+        local = await nearest_local_place(latitude, longitude)
+        if local is not None:
+            city, country = local.city, local.country
+            place_source, distance_km = local.source, local.distance_km
     resolution = LocationResolution(
-        city=None,
-        country=None,
-        latitude=_float_or_none(stored.get("latitude")),
-        longitude=_float_or_none(stored.get("longitude")),
+        city=city,
+        country=country,
+        latitude=latitude,
+        longitude=longitude,
         timezone=_string_or_none(stored.get("timezone")),
         source="client",
         precise=stored.get("source") == "client" and settings.location_precision != "coarse",
+        distance_km=distance_km,
+        place_source=place_source,
+        resolved_at=_string_or_none(stored.get("resolved_at")),
     )
     log.info(
         "get_location_completed",
@@ -341,11 +373,16 @@ def _executor_output(resolution: LocationResolution, start_time: float) -> dict[
     Returns:
         Tool output dictionary.
     """
-    return {
+    output: dict[str, object] = {
         "resolved": True,
         "location": asdict(resolution),
         "latency_ms": _latency_ms(start_time),
     }
+    if resolution.source == "client":
+        output["note"] = (
+            "Last stored position of the PWA, dated by resolved_at. It is not a live reading."
+        )
+    return output
 
 
 def _latency_ms(start_time: float) -> float:

@@ -41,7 +41,7 @@ def fake_client(monkeypatch: pytest.MonkeyPatch) -> _FakeClient:
     client = _FakeClient(
         response={
             "content": '{"task_type": "conversational", "reason": "it is a greeting"}',
-            "raw": {"model": "unsloth/qwen3.6-35-A3B"},
+            "raw": {"model": "unsloth/qwen4-35b-a3b"},
         }
     )
     monkeypatch.setattr(probe, "get_llm_client_for_key", lambda *a, **k: client)
@@ -49,14 +49,14 @@ def fake_client(monkeypatch: pytest.MonkeyPatch) -> _FakeClient:
 
 
 async def test_probe_passes_no_tools(fake_client: _FakeClient) -> None:
-    await probe.classify_with_model("qwen3.6-35b-thinking", "How is your day going?")
+    await probe.classify_with_model("qwen4-35b-a3b", "How is your day going?")
     call = fake_client.calls[0]
     assert call.get("tools") is None
     assert "tool_choice" not in call or call["tool_choice"] is None
 
 
 async def test_probe_passes_no_history_only_one_user_message(fake_client: _FakeClient) -> None:
-    await probe.classify_with_model("qwen3.6-35b-thinking", "How is your day going?")
+    await probe.classify_with_model("qwen4-35b-a3b", "How is your day going?")
     call = fake_client.calls[0]
     assert call["messages"] == [
         {"role": "user", "content": build_probe_prompt("How is your day going?")}
@@ -76,7 +76,7 @@ async def test_probe_selection_is_reset_after_the_call(fake_client: _FakeClient)
 
 
 async def test_probe_records_prompt_verbatim(fake_client: _FakeClient) -> None:
-    result = await probe.classify_with_model("qwen3.6-35b-thinking", "How is your day going?")
+    result = await probe.classify_with_model("qwen4-35b-a3b", "How is your day going?")
     assert (
         result.prompt == f"{PROBE_SYSTEM_PROMPT}\n\n{build_probe_prompt('How is your day going?')}"
     )
@@ -85,9 +85,9 @@ async def test_probe_records_prompt_verbatim(fake_client: _FakeClient) -> None:
 async def test_probe_captures_resolved_model_id_for_identity_check(
     fake_client: _FakeClient,
 ) -> None:
-    result = await probe.classify_with_model("qwen3.6-35b-thinking", "How is your day going?")
-    assert result.resolved_model_id == "unsloth/qwen3.6-35-A3B"
-    assert result.requested_model_id == "unsloth/qwen3.6-35-A3B"
+    result = await probe.classify_with_model("qwen4-35b-a3b", "How is your day going?")
+    assert result.resolved_model_id == "unsloth/qwen4-35b-a3b"
+    assert result.requested_model_id == "unsloth/qwen4-35b-a3b"
 
 
 async def test_invalid_json_response_yields_invalid_response_type(
@@ -95,7 +95,7 @@ async def test_invalid_json_response_yields_invalid_response_type(
 ) -> None:
     client = _FakeClient(response={"content": "not json", "raw": {}})
     monkeypatch.setattr(probe, "get_llm_client_for_key", lambda *a, **k: client)
-    result = await probe.classify_with_model("qwen3.6-35b-thinking", "anything")
+    result = await probe.classify_with_model("qwen4-35b-a3b", "anything")
     assert result.task_type == "invalid_response"
 
 
@@ -106,5 +106,5 @@ async def test_task_type_outside_taxonomy_yields_invalid_response(
         response={"content": '{"task_type": "research", "reason": "x"}', "raw": {}}
     )
     monkeypatch.setattr(probe, "get_llm_client_for_key", lambda *a, **k: client)
-    result = await probe.classify_with_model("qwen3.6-35b-thinking", "anything")
+    result = await probe.classify_with_model("qwen4-35b-a3b", "anything")
     assert result.task_type == "invalid_response"

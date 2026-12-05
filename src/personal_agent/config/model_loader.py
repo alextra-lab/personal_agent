@@ -403,8 +403,8 @@ def load_model_config(
     Example:
         >>> from personal_agent.config import load_model_config
         >>> config = load_model_config()
-        >>> print(config.models["qwen3.6-35b-thinking"].id)
-        qwen/qwen3-35b-a22b
+        >>> print(config.models["qwen4-35b-a3b"].id)
+        unsloth/qwen4-35b-a3b
     """
     if settings is None:
         from personal_agent.config import settings as _live_settings  # noqa: PLC0415

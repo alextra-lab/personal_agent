@@ -56,7 +56,7 @@ class TestPrimarySelectionDispatch:
         """AC-4c — a non-catalog key for primary → the local default, not empty/arbitrary."""
         client = get_llm_client("primary", selection_key="no_such_model_xyz")
 
-        # primary's default (qwen3.6-35b-thinking) is local. Since ADR-0141 D1
+        # primary's default (qwen4-35b-a3b) is local. Since ADR-0141 D1
         # the class is the same for both placements, so what identifies the
         # fallback is the client's placement, not its type.
         assert isinstance(client, LiteLLMClient)

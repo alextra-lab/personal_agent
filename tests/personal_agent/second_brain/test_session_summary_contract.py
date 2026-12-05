@@ -316,7 +316,7 @@ async def test_local_path_passes_session_summary_role(monkeypatch: pytest.Monkey
         lambda model_key, *, budget_role: fake_client,
     )
 
-    await ss._call_model("prompt", role_name="qwen3.6-35b-thinking", provider=None, session_id="s")
+    await ss._call_model("prompt", role_name="qwen4-35b-a3b", provider=None, session_id="s")
 
     assert fake_client.kwargs["role"] is ModelRole.SESSION_SUMMARY
 

@@ -33,7 +33,7 @@ from personal_agent.llm_client.models import (
 #: picker logic, not dialect vocabulary, so the mode body stays empty.
 _TRIVIAL_MODES = {"default": ModeSpec()}
 
-_QWEN_THINKING = "qwen3.6-35b-thinking"  # slm_local, llm
+_QWEN_THINKING = "local-thinking-fixture"  # slm_local, llm
 _QWEN_INSTRUCT = "qwen3.6-35b-instruct"  # slm_local, llm
 _FLASH = "qwen3.8-flash-next"  # slm_local, llm — shares an id with _FLASH_INSTRUCT
 _FLASH_INSTRUCT = "qwen3.8-flash-next-instruct"  # slm_local, llm — same id as _FLASH

@@ -7,7 +7,7 @@ providers:
   ovhcloud:  { auth_env: managed_embedding_token, placement: cloud, max_concurrency: 50 }
   slm_local: { auth: none, placement: local, max_concurrency: 2 }
 models:
-  qwen3.6-35b-thinking:
+  local-thinking-fixture:
     id: "unsloth/qwen3.6-35-A3B"
     provider: slm_local
     context_length: 131072

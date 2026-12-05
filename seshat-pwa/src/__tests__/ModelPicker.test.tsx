@@ -9,7 +9,7 @@ import { ModelPicker } from '@/components/ModelPicker';
 import type { DeploymentView } from '@/lib/types';
 
 const LOCAL_MODEL: DeploymentView = {
-  key: 'qwen3.6-35b-thinking',
+  key: 'qwen4-35b-a3b',
   id: 'unsloth/qwen3.6-35-A3B',
   provider: 'slm_local',
   placement: 'local',
@@ -88,7 +88,7 @@ describe('ModelPicker — open state', () => {
     fireEvent.click(screen.getByLabelText('Choose model'));
     const listbox = screen.getByRole('listbox');
     expect(listbox).toBeDefined();
-    expect(screen.getByText('qwen3.6-35b-thinking')).toBeDefined();
+    expect(screen.getByText('qwen4-35b-a3b')).toBeDefined();
     // "claude_sonnet" also appears in the closed-button label — scope to the list.
     expect(screen.getAllByText('claude_sonnet')).toHaveLength(2);
   });
@@ -114,9 +114,9 @@ describe('ModelPicker — open state', () => {
       <ModelPicker candidates={CANDIDATES} selectedKey="claude_sonnet" hydrated={true} onSelect={onSelect} />,
     );
     fireEvent.click(screen.getByLabelText('Choose model'));
-    fireEvent.click(screen.getByText('qwen3.6-35b-thinking'));
+    fireEvent.click(screen.getByText('qwen4-35b-a3b'));
 
-    expect(onSelect).toHaveBeenCalledWith('qwen3.6-35b-thinking');
+    expect(onSelect).toHaveBeenCalledWith('qwen4-35b-a3b');
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 

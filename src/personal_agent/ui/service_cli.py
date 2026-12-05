@@ -163,7 +163,7 @@ def chat(
         "--model",
         help=(
             "Primary model deployment key to run this turn on (e.g. "
-            "'qwen3.6-35b-thinking', 'claude_sonnet'). Omit to use the "
+            "'qwen4-35b-a3b', 'claude_sonnet'). Omit to use the "
             "session's existing selection, or the binding default for a new one."
         ),
     ),

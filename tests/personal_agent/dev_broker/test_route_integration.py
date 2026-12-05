@@ -374,7 +374,7 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
             transport=httpx.ASGITransport(app=build_model_app(route)), base_url="http://broker"
         ) as client:
             got = []
-            codes = []
+            bodies = []
             for bound in bounds:
                 body = {
                     "model": model_key,
@@ -384,7 +384,7 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
                     "/v1/chat/completions", content=json.dumps(body).encode(), headers=headers
                 )
                 got.append(response.status_code)
-                codes.append(response.text[:200])
+                bodies.append(response.text[:200])
                 if statuses is None and response.status_code != 200:
                     break
         rows = await broker_pool.fetch(
@@ -398,8 +398,8 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
             "SELECT status, stop_reason FROM dev_job_tokens WHERE job_id = $1", job_id
         )
         if statuses is None:
-            assert got[-1] == 403, f"the job must reach its cap inside the sequence {codes}"
-            assert len(rows) >= 2, codes
+            assert got[-1] == 403, f"the job must reach its cap inside the sequence {bodies}"
+            assert len(rows) >= 2, bodies
         else:
             assert got == statuses
         # The sizes are the ones that the test names: the boundary cases sit on the boundary.

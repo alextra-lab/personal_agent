@@ -582,7 +582,7 @@ class TestCachedPrice:
 
 
 class TestBrokerRulesOnTheNewRoutes:
-    async def test_the_reservation_is_priced_at_the_models_highest_rates(
+    async def test_the_reservation_is_priced_at_the_highest_rate_that_its_bound_reaches(
         self, world: _World
     ) -> None:
         world.provider.answers = [_anthropic_answer(tool=False), _responses_answer(tool=False)]
@@ -758,6 +758,101 @@ class TestWhatTheAgentCannotAskFor:
         await world.post(_SONNET, {"messages": messages, "tools": _TOOLS})
 
         assert json.dumps(world.provider.body()).count('"cache_control"') <= 4
+
+
+def _schema_with_refs(copies: int, *, where: str) -> dict[str, object]:
+    """A tool schema of one 2 KB definition that ``copies`` properties point at."""
+    big: dict[str, object] = {"type": "string", "description": "d" * 2000}
+    schema: dict[str, object] = {
+        "type": "object",
+        "properties": {f"p{i}": {"$ref": f"#/{where}/Big"} for i in range(copies)},
+    }
+    if where == "components/schemas":
+        schema["components"] = {"schemas": {"Big": big}}
+    else:
+        schema[where] = {"Big": big}
+    return schema
+
+
+def _answer_for(model_key: str) -> dict[str, object]:
+    if model_key == _SONNET:
+        return _anthropic_answer(tool=False)
+    if model_key == _SOL:
+        return _responses_answer(tool=False)
+    return _glm_answer()
+
+
+class TestToolSchemasDoNotGrowAfterTheBound:
+    """FRE-1810 review: the bound counts what leaves, so a schema cannot expand after it.
+
+    litellm 1.106.0 inlines each ``$ref`` of a schema that has ``definitions`` or
+    ``components.schemas`` (``sanitize_input_schema_for_anthropic``, then ``unpack_legacy_defs``
+    in ``litellm_core_utils/prompt_templates/common_utils.py``). The route refuses a ``$ref``.
+    """
+
+    def test_litellm_does_inline_a_ref_so_the_refusal_is_needed(self) -> None:
+        """The hazard, on litellm itself: 35 refs to one definition become 35 copies of it."""
+        from litellm.litellm_core_utils.prompt_templates.common_utils import (
+            sanitize_input_schema_for_anthropic,
+        )
+
+        schema = _schema_with_refs(35, where="definitions")
+
+        sent = sanitize_input_schema_for_anthropic(schema)
+
+        assert len(json.dumps(sent)) > 35 * 2000
+
+    @pytest.mark.parametrize("model_key", _ROUTES)
+    @pytest.mark.parametrize("where", ["definitions", "components/schemas", "$defs"])
+    async def test_a_tool_schema_with_refs_is_a_400_with_no_provider_request(
+        self, world: _World, model_key: str, where: str
+    ) -> None:
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "big",
+                "description": "x",
+                "parameters": _schema_with_refs(35, where=where),
+            },
+        }
+
+        world.provider.answers = [_answer_for(model_key)]
+
+        response, ledger = await world.post(model_key, {"messages": _TURN_ONE, "tools": [tool]})
+
+        assert response.status_code == 400, response.text
+        assert ledger.reserved == []
+        assert world.provider.requests == []
+
+    @pytest.mark.parametrize("model_key", _ROUTES)
+    async def test_the_body_that_leaves_is_not_larger_than_the_bound(
+        self, world: _World, model_key: str
+    ) -> None:
+        big_tool = {
+            "type": "function",
+            "function": {
+                "name": "big",
+                "description": "x",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        f"p{i}": {"type": "string", "description": "d" * 500} for i in range(30)
+                    },
+                    # A definition that no property points at is sent as it is.
+                    "$defs": {"Unused": {"type": "string", "description": "u" * 5000}},
+                },
+            },
+        }
+        world.provider.answers = [_answer_for(model_key)]
+
+        response, ledger = await world.post(
+            model_key, {"messages": _TURN_ONE, "tools": [*_TOOLS, big_tool]}
+        )
+
+        assert response.status_code == 200, response.text
+        [(_, bound, _, _)] = ledger.reserved
+        [request] = world.provider.requests
+        assert len(request.content) <= bound
 
 
 class TestNullToolCallsOnTheWire:

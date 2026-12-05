@@ -835,7 +835,7 @@ class TestTheReservationIsTheWorstCase:
             ("deepseek-v4.1-flash-scaleway", "0.000000708", "0.000002124"),
         ],
     )
-    async def test_the_reservation_is_priced_at_the_highest_rates(
+    async def test_the_reservation_is_priced_at_the_highest_rate_that_its_bound_reaches(
         self, model_key: str, input_rate: str, output_rate: str
     ) -> None:
         setup = _Setup(model_key=model_key)

@@ -95,7 +95,9 @@ as output, inside `max_output_tokens`.
 What the route lets through (`request_filter.py`): function tools only, rebuilt from name, description,
 parameters and `strict`; `tool_choice` as `auto`, `none`, `required` or a function of the request; messages with
 the known keys only. Anything else is a 400 before a reserve (no hosted tool, no remote MCP server, no
-message-level cache marker). The reservation uses the highest price that a call of its size can bill
+message-level cache marker, no `$ref` in a tool schema: litellm would copy the target into each place that
+points at it, after the prompt bound was counted). The broker also refuses to start if the price map has a
+`tiered_pricing` table for one of its models (FRE-1810). The reservation uses the highest price that a call of its size can bill
 (`worst_case.py`, FRE-1810): for Sonnet the five-minute cache write (1.25x input); for Sol a cache write of $2.50
 and output of $10 per million tokens when the call's prompt bound is 272,000 tokens or less, and $5 and $15 above that.
 For `claude_sonnet` the broker keeps the signed thinking blocks of each tool turn in memory (`thinking.py`,

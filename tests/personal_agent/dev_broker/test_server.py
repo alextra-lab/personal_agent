@@ -9,11 +9,14 @@ from __future__ import annotations
 
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 
+import litellm
 import pytest
 from fastapi.routing import APIRoute
 
+from personal_agent.config import load_model_config
 from personal_agent.dev_broker.addresses import ListenAddresses, select_listen_addresses
-from personal_agent.dev_broker.server import check_egress_guard
+from personal_agent.dev_broker.config import load_broker_config
+from personal_agent.dev_broker.server import check_egress_guard, check_price_map
 from personal_agent.exceptions import BrokerStartupError
 from personal_agent.security import DomainGuard, GuardMode
 
@@ -317,3 +320,43 @@ class TestSignals:
         server = _Server(uvicorn.Config(app=lambda *_: None, host="127.0.0.1", port=1))
         with server.capture_signals():
             assert signal.getsignal(signal.SIGTERM) is before
+
+
+class TestPriceMapCheck:
+    """FRE-1810 review: a model with a ``tiered_pricing`` table would be under-reserved.
+
+    litellm 1.106.0 reads that table before the ``_above_<N>k_tokens`` keys
+    (``_get_tiered_base_costs``), and the reservation reads only the keys.
+    """
+
+    def test_the_committed_models_have_no_tiered_pricing(self) -> None:
+        check_price_map(load_broker_config(), load_model_config())
+
+    @pytest.mark.parametrize("key", ["claude_sonnet", "gpt-6.1-sol"])
+    @pytest.mark.parametrize("map_key_of", ["id", "provider/id"])
+    def test_a_tiered_pricing_entry_refuses_to_start(
+        self, monkeypatch: pytest.MonkeyPatch, key: str, map_key_of: str
+    ) -> None:
+        model_config = load_model_config()
+        entry = model_config.models[key]
+        map_key = entry.id if map_key_of == "id" else f"{entry.provider}/{entry.id}"
+        monkeypatch.setitem(
+            litellm.model_cost,
+            map_key,
+            {
+                **litellm.model_cost.get(map_key, {}),
+                "tiered_pricing": [{"range": [0, 32000], "input_cost_per_token": 1e-06}],
+            },
+        )
+
+        with pytest.raises(BrokerStartupError, match=key):
+            check_price_map(load_broker_config(), model_config)
+
+    def test_an_empty_table_is_not_a_tier(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        model_config = load_model_config()
+        entry = model_config.models["claude_sonnet"]
+        monkeypatch.setitem(
+            litellm.model_cost, entry.id, {**litellm.model_cost[entry.id], "tiered_pricing": []}
+        )
+
+        check_price_map(load_broker_config(), model_config)

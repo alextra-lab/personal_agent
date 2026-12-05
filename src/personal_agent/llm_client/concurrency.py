@@ -224,7 +224,7 @@ class InferenceConcurrencyController:
         """Register a deployment with its provider and its own sub-limit.
 
         Args:
-            role: Deployment key (e.g. ``"qwen3.6-35b-thinking"``).
+            role: Deployment key (e.g. ``"qwen4-35b-a3b"``).
             max_concurrency: This deployment's own in-flight cap, applied beneath
                 its provider's ceiling.
             endpoint: Deployment-specific endpoint URL, kept for log context only.

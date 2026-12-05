@@ -9,7 +9,7 @@ client cannot overwrite it); a new session adopts a valid supplied key, else
 the primary binding default.
 
 Fixtures use two mutually distinct catalog keys so no branch can pass by
-coincidence (AC-6): A=claude_sonnet (non-default), D=qwen3.6-35b-thinking (the
+coincidence (AC-6): A=claude_sonnet (non-default), D=qwen4-35b-a3b (the
 configured ``primary`` binding default).
 """
 

@@ -26,7 +26,7 @@ from personal_agent.orchestrator.executor import (
 def test_no_think_disabled_by_default() -> None:
     """Default (FRE-434): /no_think is not injected even on the Qwen primary."""
     assert settings.llm_append_no_think_to_tool_prompts is False
-    token = set_current_selection({"primary": "qwen3.6-35b-thinking"})
+    token = set_current_selection({"primary": "qwen4-35b-a3b"})
     try:
         out = _append_no_think_to_last_user_message([{"role": "user", "content": "hello"}])
         assert out[-1]["content"] == "hello"
@@ -53,7 +53,7 @@ def test_no_think_injected_when_explicitly_enabled_on_qwen(
 ) -> None:
     """Gating logic still works when re-enabled on the Qwen primary."""
     monkeypatch.setattr(settings, "llm_append_no_think_to_tool_prompts", True)
-    token = set_current_selection({"primary": "qwen3.6-35b-thinking"})
+    token = set_current_selection({"primary": "qwen4-35b-a3b"})
     try:
         assert _no_think_applies() is True
         out = _append_no_think_to_last_user_message([{"role": "user", "content": "hello"}])

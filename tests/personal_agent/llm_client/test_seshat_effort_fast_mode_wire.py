@@ -1,6 +1,6 @@
 """FRE-1622 (ADR-0157 D5): each ``fast`` mode puts its dialect's reasoning field on the wire (AC-4).
 
-* ``chat_template_kwargs.enable_thinking: false`` on the five ``llamacpp_qwen`` entries;
+* ``chat_template_kwargs.enable_thinking: false`` on the ``llamacpp_qwen`` entry (``qwen3.8-flash-next``; FRE-1818 removed the four others);
 * ``reasoning_effort: "none"`` on ``qwen3.8-27b-ovh``;
 * ``effort: "low"`` on ``claude_sonnet`` (litellm's input name is ``reasoning_effort``, which it
   maps to Anthropic's adaptive ``effort``, as the ``worker`` mode test asserts).
@@ -33,13 +33,7 @@ from tests.personal_agent.llm_client.test_worker_mode_dispatch_per_dialect impor
     _reset_selection,  # noqa: F401 - autouse fixture
 )
 
-_LOCAL = (
-    "qwen3.6-35b-thinking",
-    "qwen3.8-flash-next",
-    "qwen3.8-27b-mtplx",
-    "qwen3.8-flash-next-mtplx",
-    "gemma-4-26b-a4b",
-)
+_LOCAL = ("qwen3.8-flash-next",)
 
 
 @pytest.fixture(autouse=True)

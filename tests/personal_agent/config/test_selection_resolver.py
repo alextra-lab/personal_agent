@@ -25,7 +25,7 @@ from personal_agent.llm_client.models import (
 )
 
 # ── A minimal catalog covering the three model kinds + open/pinned roles ──────
-_PRIMARY_DEFAULT = "qwen3.6-35b-thinking"
+_PRIMARY_DEFAULT = "qwen4-35b-a3b"
 _OPEN_ALT = "claude_sonnet"  # a non-default, kind=llm, valid primary candidate
 _EMBED_DEFAULT = "embedding"
 _RERANK_DEFAULT = "reranker"

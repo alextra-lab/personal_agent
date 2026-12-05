@@ -447,7 +447,7 @@ class TestProviderKeyedConcurrency:
         for provider in dict.fromkeys(providers):
             ctrl.register_provider(provider, max_concurrency=provider_ceiling)
         for key, provider, endpoint in zip(
-            ("qwen3.6-35b-thinking", "qwen3.6-35b-instruct"), providers, endpoints, strict=True
+            ("qwen4-35b-a3b", "qwen3.6-35b-instruct"), providers, endpoints, strict=True
         ):
             ctrl.register_model(
                 key, provider=provider, max_concurrency=deployment_limit, endpoint=endpoint
@@ -503,7 +503,7 @@ class TestProviderKeyedConcurrency:
     async def test_provider_ceiling_caps_across_two_deployments(self) -> None:
         """Six calls over two deployments of one provider never exceed the provider ceiling."""
         ctrl = self._controller(provider_ceiling=self._CEILING, deployment_limit=self._CEILING)
-        roles = ["qwen3.6-35b-thinking"] * 3 + ["qwen3.6-35b-instruct"] * 3
+        roles = ["qwen4-35b-a3b"] * 3 + ["qwen3.6-35b-instruct"] * 3
 
         peak = await self._drive(ctrl, roles, expect_in_flight=self._CEILING)
 
@@ -516,7 +516,7 @@ class TestProviderKeyedConcurrency:
     async def test_deployment_sub_limit_below_provider_ceiling_is_respected(self) -> None:
         """A deployment's own limit still bounds it under a roomier provider ceiling."""
         ctrl = self._controller(provider_ceiling=10, deployment_limit=2)
-        roles = ["qwen3.6-35b-thinking"] * 5
+        roles = ["qwen4-35b-a3b"] * 5
 
         peak = await self._drive(ctrl, roles, expect_in_flight=2)
 
@@ -530,7 +530,7 @@ class TestProviderKeyedConcurrency:
             deployment_limit=2,
             endpoints=("https://slm.example.com/v1", "https://other.example.com/v1"),
         )
-        roles = ["qwen3.6-35b-thinking"] * 2 + ["qwen3.6-35b-instruct"] * 2
+        roles = ["qwen4-35b-a3b"] * 2 + ["qwen3.6-35b-instruct"] * 2
 
         peak = await self._drive(ctrl, roles, expect_in_flight=2)
 
@@ -545,7 +545,7 @@ class TestProviderKeyedConcurrency:
             endpoints=("https://shared.example.com/v1", "https://shared.example.com/v1"),
             providers=("slm_local", "other_provider"),
         )
-        roles = ["qwen3.6-35b-thinking", "qwen3.6-35b-instruct"]
+        roles = ["qwen4-35b-a3b", "qwen3.6-35b-instruct"]
 
         peak = await self._drive(ctrl, roles, expect_in_flight=2)
 

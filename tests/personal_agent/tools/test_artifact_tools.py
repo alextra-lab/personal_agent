@@ -1400,7 +1400,7 @@ async def test_artifact_draft_preference_applied_uses_key_path(
 ) -> None:
     """A standing preference (pre-resolved silently, no card) also runs on its own key."""
     _store, client = _install_draft_fakes(monkeypatch)
-    _install_builder_decision(resolution="preference_applied", action_id="qwen3.6-35b-thinking")
+    _install_builder_decision(resolution="preference_applied", action_id="qwen4-35b-a3b")
     monkeypatch.setattr(
         "personal_agent.orchestrator.constraint_options.resolve_artifact_builder_key",
         lambda selected_key, config, **_kw: selected_key,
@@ -1412,7 +1412,7 @@ async def test_artifact_draft_preference_applied_uses_key_path(
         slug="x", title="T", summary="S", plan="A plan.", ctx=_ctx()
     )
 
-    assert key_spy.calls == [("qwen3.6-35b-thinking", "artifact_builder")]
+    assert key_spy.calls == [("qwen4-35b-a3b", "artifact_builder")]
 
 
 @pytest.mark.parametrize("resolution", ["timeout_default", "connection_lost", "user_cancel"])

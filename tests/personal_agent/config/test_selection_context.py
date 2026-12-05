@@ -37,7 +37,7 @@ async def test_selection_is_isolated_per_task() -> None:
 
     held, other = await asyncio.gather(
         _turn("claude_sonnet", hold=True),
-        _turn("qwen3.6-35b-thinking", hold=False),
+        _turn("qwen4-35b-a3b", hold=False),
     )
 
     # The holding turn keeps the selection it launched with, unaffected by the

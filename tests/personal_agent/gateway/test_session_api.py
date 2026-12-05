@@ -907,7 +907,7 @@ def test_get_session_config_ac5_candidates_exclude_down_provider_both_directions
     # the deployment: it stays selectable exactly when the local model cannot serve.
     assert candidates == _CLOUD_PRIMARY_CANDIDATES
     assert "qwen3.8-flash-next" not in candidates
-    assert "qwen3.6-35b-thinking" not in candidates
+    assert "qwen4-35b-a3b" not in candidates
     assert "embedding" not in candidates
     assert "reranker" not in candidates
 
@@ -917,7 +917,7 @@ def test_get_session_config_fre1415_single_model_host_hides_unloaded_local_deplo
 
     slm_local reachable, but the host serves only ``unsloth/qwen3.8-flash-next``.
     That deployment stays a candidate; the other local deployment
-    (``qwen3.6-35b-thinking``), whose id is not served (AC-1), does not; cloud
+    (``qwen4-35b-a3b``), whose id is not served (AC-1), does not; cloud
     candidates are untouched (AC-3).
 
     ADR-0145 D1 (FRE-1445) deleted ``qwen3.8-flash-next-instruct`` — the second
@@ -944,10 +944,10 @@ def test_get_session_config_fre1415_single_model_host_hides_unloaded_local_deplo
             resp = client.get(f"/api/v1/sessions/{sid}/config", headers=_AUTH_HEADERS)
 
     candidates = {c["key"] for c in resp.json()["roles"]["primary"]["candidates"]}
-    # AC-1: the served flash-next stays a candidate; the un-served 35b does not,
+    # AC-1: the served flash-next stays a candidate; the un-served Qwen4 does not,
     # despite slm_local being reachable.
     assert "qwen3.8-flash-next" in candidates
-    assert "qwen3.6-35b-thinking" not in candidates
+    assert "qwen4-35b-a3b" not in candidates
     # AC-3: cloud candidates are unaffected by the local served-id filter.
     assert {"claude_sonnet", "claude_haiku", "gpt-5.4-mini"} <= candidates
 

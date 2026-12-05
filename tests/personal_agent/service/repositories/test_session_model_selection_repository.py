@@ -102,10 +102,8 @@ async def test_upsert_inserts_then_updates_in_place():
         user_id, session_id = await _seed_session(db)
         try:
             repo = SessionModelSelectionRepository(db)
-            await repo.upsert(
-                session_id=session_id, role="primary", deployment_key="qwen3.6-35b-thinking"
-            )
-            assert await repo.get(session_id, "primary") == "qwen3.6-35b-thinking"
+            await repo.upsert(session_id=session_id, role="primary", deployment_key="qwen4-35b-a3b")
+            assert await repo.get(session_id, "primary") == "qwen4-35b-a3b"
 
             await repo.upsert(session_id=session_id, role="primary", deployment_key="claude_sonnet")
             assert await repo.get(session_id, "primary") == "claude_sonnet"

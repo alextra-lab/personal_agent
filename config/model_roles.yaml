@@ -47,7 +47,7 @@ required_secrets:
 # so a role added later is never selectable by omission (ADR-0121 §6). Nothing
 # consumes it yet; the guardrail is declared before the mechanism that reads it.
 bindings:
-  # Owner-directed 2026-08-30: reverted to qwen3.6-35b-thinking. Flash-Next was
+  # Owner-directed 2026-08-30: reverted to the Qwen3.6-35B entry (removed by FRE-1818). Flash-Next was
   # adjudicated on measured turn wall-clock, not benchmark tok/s: on an ordinary
   # multi-search research turn its context grew 12k -> 83k over six iterations
   # and, at its measured 285 t/s prefill against this model's 923, an 83k call

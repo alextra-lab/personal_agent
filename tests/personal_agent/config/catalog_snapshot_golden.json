@@ -26,10 +26,6 @@
           "active": 0,
           "limit": 50
         },
-        "gemma-4-26b-a4b": {
-          "active": 0,
-          "limit": 3
-        },
         "glm-5.3-scaleway": {
           "active": 0,
           "limit": 10
@@ -46,14 +42,6 @@
           "active": 0,
           "limit": 10
         },
-        "qwen3.6-35b-thinking": {
-          "active": 0,
-          "limit": 3
-        },
-        "qwen3.8-27b-mtplx": {
-          "active": 0,
-          "limit": 1
-        },
         "qwen3.8-27b-ovh": {
           "active": 0,
           "limit": 25
@@ -61,10 +49,6 @@
         "qwen3.8-flash-next": {
           "active": 0,
           "limit": 3
-        },
-        "qwen3.8-flash-next-mtplx": {
-          "active": 0,
-          "limit": 1
         },
         "qwen4-35b-a3b": {
           "active": 0,

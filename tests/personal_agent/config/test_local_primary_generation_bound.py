@@ -1,7 +1,7 @@
 """FRE-1562 — every local deployment bounds its generation, from a measurement.
 
 ADR-0141 D5 keeps omit-means-unbounded as the local default and says any future cap is a
-deliberate catalog edit. This module pins that edit: the five local ``kind: llm`` entries in
+deliberate catalog edit. This module pins that edit: the two local ``kind: llm`` entries (FRE-1818 removed four old ones) in
 ``config/models.yaml`` declare a ``max_tokens`` that clears every normal call ever recorded,
 and the cloud entries keep the values they had.
 
@@ -36,11 +36,7 @@ OBSERVED_NORMAL_MAX_30D = 8654
 OBSERVED_NORMAL_MAX_ALL_TIME = 10263
 
 _LOCAL_LLM_KEYS = (
-    "qwen3.6-35b-thinking",
     "qwen3.8-flash-next",
-    "qwen3.8-27b-mtplx",
-    "qwen3.8-flash-next-mtplx",
-    "gemma-4-26b-a4b",
     "qwen4-35b-a3b",  # FRE-1804
 )
 
@@ -58,7 +54,7 @@ def catalog():  # type: ignore[no-untyped-def]
     return load_model_config(_CATALOG)
 
 
-def test_the_five_local_llm_entries_are_the_whole_local_llm_set(catalog) -> None:  # type: ignore[no-untyped-def]
+def test_the_two_local_llm_entries_are_the_whole_local_llm_set(catalog) -> None:  # type: ignore[no-untyped-def]
     """Guard the guard: a new local ``kind: llm`` entry must be added to this module's list."""
     local_llm = {
         key

@@ -303,6 +303,13 @@ Hand-edited, not regenerated, for the same reasons as the fourteenth. Two explic
 length and timeout are equal. **No other cell changed.** ``test_qwen4_thinking_controls.py``
 asserts the binding.
 
+**Rebaselined a twenty-first time, deliberately, for FRE-1818 (owner decision, 2026-12-05).**
+Hand-edited, not regenerated, for the same reasons as the fourteenth. One explicit delta: **four
+model concurrency cells are removed, the ones of the deleted catalog entries** ``qwen3.6-35b-thinking``
+(limit 3), ``qwen3.8-27b-mtplx`` (1), ``qwen3.8-flash-next-mtplx`` (1) and ``gemma-4-26b-a4b`` (3).
+**No resolution cell, role binding, existing concurrency cell or price changed:** no role bound the
+four entries, and they had no pricing cell.
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

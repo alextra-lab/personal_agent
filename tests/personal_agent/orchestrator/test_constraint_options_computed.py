@@ -291,7 +291,7 @@ def test_resolve_options_and_default_artifact_builder_against_real_catalog() -> 
     """The computed path dispatches to the real catalog; local llm keys always present."""
     opts, default = co.resolve_options_and_default("artifact_builder")
     # slm_local has no auth_env → always available regardless of cloud credentials
-    assert "qwen3.6-35b-thinking" in opts
+    assert "qwen4-35b-a3b" in opts
     assert "qwen3.8-flash-next" in opts
     # non-llm deployments are never options
     assert "embedding" not in opts
@@ -304,7 +304,7 @@ def test_resolve_options_and_default_artifact_builder_against_real_catalog() -> 
 def test_valid_preference_actions_artifact_builder_against_real_catalog() -> None:
     actions = co.valid_preference_actions("artifact_builder")
     assert "always_pause" in actions
-    assert {"qwen3.6-35b-thinking", "qwen3.8-flash-next"} <= actions
+    assert {"qwen4-35b-a3b", "qwen3.8-flash-next"} <= actions
     assert "claude_sonnet" in actions  # llm, unfiltered by availability
     assert "embedding" not in actions
     assert "reranker" not in actions
@@ -384,3 +384,25 @@ def test_effective_max_tokens_model_above_ceiling_ceiling_wins() -> None:
 def test_effective_max_tokens_no_declared_cap_uses_ceiling_alone() -> None:
     """No declared cap (provider default) → the ceiling alone applies."""
     assert co.effective_artifact_builder_max_tokens(None, 12345) == 12345
+
+
+#: The four old local catalog keys that FRE-1818 removed.
+_REMOVED_LOCAL_KEYS = frozenset(
+    {
+        "qwen3.6-35b-thinking",
+        "qwen3.8-27b-mtplx",
+        "qwen3.8-flash-next-mtplx",
+        "gemma-4-26b-a4b",
+    }
+)
+
+
+def test_artifact_builder_card_options_list_no_removed_local_key() -> None:
+    """FRE-1818 AC-3: the options computed from the real catalog name no removed key.
+
+    The two kept local entries stay on the card.
+    """
+    opts, _default = co.resolve_options_and_default("artifact_builder")
+    assert not _REMOVED_LOCAL_KEYS & set(opts)
+    assert not _REMOVED_LOCAL_KEYS & co.valid_preference_actions("artifact_builder")
+    assert {"qwen4-35b-a3b", "qwen3.8-flash-next"} <= set(opts)

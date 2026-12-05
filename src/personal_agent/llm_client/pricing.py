@@ -17,6 +17,8 @@ never by asserting a specific registry key.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import structlog
 
 from personal_agent.llm_client.models import ModelConfig, ModelKind
@@ -66,3 +68,22 @@ def register_model_pricing(config: ModelConfig) -> int:
 
     log.info("model_pricing_registered", count=len(entries), models=sorted(entries))
     return len(entries)
+
+
+def price_map_entry(key: str) -> Mapping[str, object] | None:
+    """Return litellm's price record for a model key, or ``None`` when the map has none.
+
+    The provider SDK stays inside ``llm_client`` (ADR-0141 D2); a caller outside it reads the
+    price map through this function. The map is read at call time, so a registration made by
+    :func:`register_model_pricing` is seen.
+
+    Args:
+        key: A key of litellm's price map, for example ``claude-sonnet-5``.
+
+    Returns:
+        The record (rate name to value), or ``None``.
+    """
+    import litellm  # noqa: PLC0415 — keep litellm import off module load
+
+    entry = litellm.model_cost.get(key)
+    return entry if isinstance(entry, dict) else None

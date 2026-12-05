@@ -22,9 +22,8 @@ import re
 from collections.abc import Mapping
 from decimal import Decimal
 
-import litellm
-
 from personal_agent.llm_client.models import ModelDefinition
+from personal_agent.llm_client.pricing import price_map_entry
 
 #: A prompt-size tier is the one suffix that the model's own price list can reach: the same request
 #: bills more when its prompt is longer. ``_above_1hr`` and ``_above_12hr`` (cache lifetime) and
@@ -56,8 +55,8 @@ def worst_case_rates(model: ModelDefinition) -> tuple[Decimal, Decimal]:
     keys = [model.id, f"{model.provider}/{model.id}"]
     input_rate, output_rate = input_floor, output_floor
     for key in keys:
-        entry = litellm.model_cost.get(key)
-        if isinstance(entry, dict):
+        entry = price_map_entry(key)
+        if entry is not None:
             input_rate = _highest(entry, _INPUT, input_rate)
             output_rate = _highest(entry, _OUTPUT, output_rate)
     return input_rate, output_rate

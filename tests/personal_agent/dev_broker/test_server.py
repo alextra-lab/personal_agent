@@ -75,10 +75,19 @@ class TestListenAddresses:
         assert not chosen.control.is_unspecified
 
 
+_ANTHROPIC = "https://api.anthropic.com"
+_OPENAI = "https://api.openai.com"
+_ALL_THREE = [_SCALEWAY, _ANTHROPIC, _OPENAI]
+
+
 class TestEgressGuard:
-    def test_an_allowlist_of_scaleway_only_passes(self) -> None:
+    def test_an_allowlist_of_scaleway_only_passes_when_only_scaleway_models_run(self) -> None:
         guard = DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=frozenset({"api.scaleway.ai"}))
-        check_egress_guard(guard, _SCALEWAY)
+        check_egress_guard(guard, [_SCALEWAY])
+
+    def test_an_allowlist_of_the_three_provider_hosts_passes(self) -> None:
+        hosts = frozenset({"api.scaleway.ai", "api.anthropic.com", "api.openai.com"})
+        check_egress_guard(DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=hosts), _ALL_THREE)
 
     @pytest.mark.parametrize(
         "guard",
@@ -86,16 +95,143 @@ class TestEgressGuard:
             DomainGuard(mode=GuardMode.BLOCKLIST),
             DomainGuard(mode=GuardMode.OFF),
             DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=frozenset()),
+            # a host that no model of the broker needs
             DomainGuard(
                 mode=GuardMode.ALLOWLIST,
                 allowlist=frozenset({"api.scaleway.ai", "api.anthropic.com"}),
             ),
+            # a parent domain allows its siblings
             DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=frozenset({"scaleway.ai", "ai"})),
         ],
     )
-    def test_any_other_guard_refuses_to_start(self, guard: DomainGuard) -> None:
+    def test_any_other_guard_refuses_to_start_with_scaleway_models_only(
+        self, guard: DomainGuard
+    ) -> None:
         with pytest.raises(BrokerStartupError):
-            check_egress_guard(guard, _SCALEWAY)
+            check_egress_guard(guard, [_SCALEWAY])
+
+    @pytest.mark.parametrize(
+        "allowlist",
+        [
+            # a provider host is missing
+            {"api.scaleway.ai", "api.anthropic.com"},
+            {"api.scaleway.ai", "api.openai.com"},
+            # a parent domain of a provider host
+            {"api.scaleway.ai", "api.openai.com", "anthropic.com"},
+            {"api.scaleway.ai", "api.anthropic.com", "openai.com"},
+            {"scaleway.ai", "api.anthropic.com", "api.openai.com"},
+            # a TLD
+            {"api.scaleway.ai", "api.anthropic.com", "api.openai.com", "com"},
+            # an extra host
+            {"api.scaleway.ai", "api.anthropic.com", "api.openai.com", "github.com"},
+            {"api.scaleway.ai", "api.anthropic.com", "api.openai.com", "registry.npmjs.org"},
+        ],
+    )
+    def test_with_three_providers_the_guard_allows_exactly_their_hosts(
+        self, allowlist: set[str]
+    ) -> None:
+        guard = DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=frozenset(allowlist))
+        with pytest.raises(BrokerStartupError):
+            check_egress_guard(guard, _ALL_THREE)
+
+
+class TestProviders:
+    def test_the_committed_broker_names_the_three_providers(self) -> None:
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import provider_urls
+
+        urls = provider_urls(load_broker_config(), load_model_config())
+
+        assert sorted(urls) == sorted(_ALL_THREE)
+
+    def test_the_urls_follow_the_models_of_the_config(self) -> None:
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import provider_urls
+
+        config = load_broker_config().model_copy(
+            update={"models": ("glm-5.3-scaleway",), "default_model": "glm-5.3-scaleway"}
+        )
+
+        assert provider_urls(config, load_model_config()) == [_SCALEWAY]
+
+    def test_a_missing_key_refuses_to_start_and_names_the_setting_not_the_value(self) -> None:
+        from types import SimpleNamespace
+
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import check_provider_credentials
+
+        secrets = SimpleNamespace(
+            scaleway_secret_key="sk-scaleway-value",
+            anthropic_api_key=None,
+            openai_api_key="",
+        )
+
+        with pytest.raises(BrokerStartupError) as raised:
+            check_provider_credentials(load_broker_config(), load_model_config(), secrets)
+
+        message = str(raised.value)
+        assert "AGENT_ANTHROPIC_API_KEY" in message
+        assert "AGENT_OPENAI_API_KEY" in message
+        assert "AGENT_SCALEWAY_SECRET_KEY" not in message
+        assert "sk-scaleway-value" not in message
+
+    def test_all_keys_set_passes(self) -> None:
+        from types import SimpleNamespace
+
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import check_provider_credentials
+
+        secrets = SimpleNamespace(
+            scaleway_secret_key="a", anthropic_api_key="b", openai_api_key="c"
+        )
+
+        check_provider_credentials(load_broker_config(), load_model_config(), secrets)
+
+    @pytest.mark.parametrize("check", ["urls", "credentials"])
+    def test_a_model_that_is_not_in_the_catalog_is_a_startup_error_not_a_key_error(
+        self, check: str
+    ) -> None:
+        from types import SimpleNamespace
+
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import check_provider_credentials, provider_urls
+
+        config = load_broker_config().model_copy(update={"models": ("glm-5.3-scalewya",)})
+        secrets = SimpleNamespace(scaleway_secret_key="a")
+
+        with pytest.raises(BrokerStartupError, match="glm-5.3-scalewya") as raised:
+            if check == "urls":
+                provider_urls(config, load_model_config())
+            else:
+                check_provider_credentials(config, load_model_config(), secrets)
+
+        assert "not in the model catalog" in str(raised.value)
+
+    @pytest.mark.parametrize("check", ["urls", "credentials"])
+    def test_a_catalog_entry_without_a_provider_has_its_own_message(self, check: str) -> None:
+        from types import SimpleNamespace
+
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import check_provider_credentials, provider_urls
+
+        config = load_broker_config().model_copy(update={"models": ("local-model",)})
+        catalog = SimpleNamespace(
+            models={"local-model": SimpleNamespace(provider=None)}, providers={}
+        )
+
+        with pytest.raises(BrokerStartupError, match="local-model") as raised:
+            if check == "urls":
+                provider_urls(config, catalog)  # type: ignore[arg-type]
+            else:
+                check_provider_credentials(config, catalog, SimpleNamespace())  # type: ignore[arg-type]
+
+        assert "no provider" in str(raised.value)
+        assert "not in the model catalog" not in str(raised.value)
 
 
 class TestApps:

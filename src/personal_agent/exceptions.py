@@ -176,6 +176,14 @@ class BrokerStartupError(RuntimeError):
     """
 
 
+class InvalidRequest(ValueError):
+    """Raised when the dev-agent broker refuses a part of the agent's request (FRE-1808).
+
+    The message is fixed text that is safe to return to the agent in a 400. Nothing is reserved
+    and no provider request is sent.
+    """
+
+
 class LeaseLostError(RuntimeError):
     """Raised when a dev-agent job supervisor no longer holds the job's lease (ADR-0159 D9.4, D9.5).
 

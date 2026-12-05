@@ -26,11 +26,19 @@ prompt_overhead_tokens: 1024
 max_request_bytes: 2097152
 
 # D5.13: the models that a job token can name. Catalog keys in config/models.yaml.
-# qwen3.8-27b on Scaleway is not here yet: no record holds its Scaleway price (FRE-1683 handoff).
+# FRE-1808 (owner, 2026-12-05): the owner's three build models are GLM-5.3, Sonnet 5 and GPT-6.1 Sol.
+# Their providers are Scaleway, Anthropic and OpenAI. The broker holds the key of each provider that
+# a model here names, and its egress guard allows exactly those hosts (server.py).
+# DeepSeek stays a route. qwen3.8-27b on Scaleway is not here: no record holds its Scaleway price.
 models:
-  - deepseek-v4.1-flash-scaleway
   - glm-5.3-scaleway
-default_model: deepseek-v4.1-flash-scaleway
+  - claude_sonnet
+  - gpt-6.1-sol
+  - deepseek-v4.1-flash-scaleway
+# The cheapest of the three owner models for output tokens, on the provider that the broker already
+# uses, with the limits that FRE-1692 and FRE-1699 measured in its catalog entry. A job runs on this
+# model: the dev_job tool has no model argument. To run another model, change this value.
+default_model: glm-5.3-scaleway
 
 # D4.3: the model route listens on the broker's dev-agent address, the control API on its
 # cloud-sim address. control_subnet is the fixed subnet of cloud-sim (docker-compose.cloud.yml).

@@ -736,6 +736,7 @@ def _strip_cache_control(
         tools: OpenAI-format tool definitions list, or None (modified in-place).
     """
     for msg in messages:
+        msg.pop("cache_control", None)  # a message-level marker: litellm moves it onto the block
         content = msg.get("content")
         if isinstance(content, list):
             for block in content:
@@ -766,6 +767,8 @@ def _enforce_cache_control_cap(
     """
     static = 0
     if messages:
+        # A marker on the message itself counts too: litellm moves it onto a block (FRE-1808).
+        static += 1 if "cache_control" in messages[0] else 0
         sys_content = messages[0].get("content")
         if isinstance(sys_content, list):
             static += sum(1 for b in sys_content if isinstance(b, dict) and "cache_control" in b)
@@ -773,10 +776,13 @@ def _enforce_cache_control_cap(
         if isinstance(tool, dict) and "cache_control" in tool:
             static += 1
 
+    # Each holder is a content block or a message that carries a marker, oldest first.
     history_blocks: list[dict[str, Any]] = []
     for idx, msg in enumerate(messages):
         if idx == 0:  # system anchor — never dropped
             continue
+        if "cache_control" in msg:
+            history_blocks.append(msg)
         content = msg.get("content")
         if isinstance(content, list):
             history_blocks.extend(
@@ -804,6 +810,7 @@ def _decorated_anthropic_copy(
     tools: list[dict[str, Any]] | None,
     *,
     frozen_layout: bool = False,
+    cache_tail: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
     """Return cache-decorated **deep copies** of ``messages``/``tools``; inputs untouched.
 
@@ -819,6 +826,8 @@ def _decorated_anthropic_copy(
         messages: Caller-owned message list (not modified).
         tools: Caller-owned OpenAI-format tool list, or None (not modified).
         frozen_layout: When True, also place the ADR-0081 §D2 history-end breakpoint.
+        cache_tail: When True, also mark the last message (see
+            :func:`_apply_anthropic_cache_control`).
 
     Returns:
         ``(wire_messages, wire_tools)`` — decorated deep copies safe to send to
@@ -826,7 +835,9 @@ def _decorated_anthropic_copy(
     """
     wire_messages = copy.deepcopy(messages)
     wire_tools = copy.deepcopy(tools) if tools is not None else None
-    _apply_anthropic_cache_control(wire_messages, wire_tools, frozen_layout=frozen_layout)
+    _apply_anthropic_cache_control(
+        wire_messages, wire_tools, frozen_layout=frozen_layout, cache_tail=cache_tail
+    )
     return wire_messages, wire_tools
 
 
@@ -835,6 +846,7 @@ def _apply_anthropic_cache_control(
     tools: list[dict[str, Any]] | None,
     *,
     frozen_layout: bool = False,
+    cache_tail: bool = False,
 ) -> None:
     """Attach Anthropic cache_control markers in-place for prompt caching.
 
@@ -858,6 +870,13 @@ def _apply_anthropic_cache_control(
         tools: OpenAI-format tool definitions list, or None.
         frozen_layout: When True, also mark the history-end breakpoint
             (ADR-0081 §D2 point 4).
+        cache_tail: When True, also mark the **last** message (FRE-1808). The
+            frozen layout banks only what precedes the last user message, which suits
+            a chat turn. An agent's tool loop keeps one user message (the task) and
+            appends an assistant turn and a tool result on every call, so the growing
+            tail would be re-read at the full input price on every call. A marker on
+            the last message makes the prefix of the next call a cache read. The four
+            breakpoints (system, history end, tools, tail) are Anthropic's limit.
     """
     # FRE-468: clear markers left by a prior pass over these (shared) dicts so
     # re-marking across the in-turn tool loop is idempotent and never accumulates
@@ -892,6 +911,15 @@ def _apply_anthropic_cache_control(
                     break
                 if _mark_message_cache_control(messages[j]):
                     break
+
+    if cache_tail and messages and messages[-1].get("role") != "system":
+        last_message = messages[-1]
+        if last_message.get("role") in ("tool", "function"):
+            # litellm moves a tool message's own `cache_control` onto its `tool_result` block.
+            # A marker inside the message's content would sit on a block nested in the result.
+            last_message.setdefault("cache_control", {"type": "ephemeral"})
+        else:
+            _mark_message_cache_control(last_message)
 
     # Mark last tool definition (caches the whole tool list prefix)
     if tools:
@@ -1266,6 +1294,8 @@ class LiteLLMClient:
         priority_timeout: float | None = None,
         prompt_identity: PromptIdentity | None = None,
         progress_sink: GenerationProgress | None = None,
+        cache_tail: bool = False,
+        disable_thinking: bool = False,
         **kwargs: Any,
     ) -> LLMResponse:
         """Make an LLM call via LiteLLM to any cloud provider.
@@ -1306,6 +1336,13 @@ class LiteLLMClient:
                 Populated only on the local-placement streaming path; ignored
                 for cloud placement, which makes one blocking call with no
                 partial state to report.
+            cache_tail: Mark the last message as an Anthropic prompt-cache
+                breakpoint, for an agent's tool loop (FRE-1808, see
+                :func:`_apply_anthropic_cache_control`). Ignored by every other
+                provider and by local placement.
+            disable_thinking: Send the call with thinking off (FRE-1808). Only the
+                ``anthropic_adaptive`` dialect has a lever: the catalog's ``effort`` is
+                replaced by ``thinking: {"type": "disabled"}``. Any other dialect ignores it.
             **kwargs: Additional provider-specific parameters passed to litellm.
 
         Returns:
@@ -1504,6 +1541,11 @@ class LiteLLMClient:
             # text documents, and F9 measured the provider honouring the value
             # once it is forwarded.
             litellm_kwargs["allowed_openai_params"] = ["reasoning_effort"]
+        if disable_thinking and dialect is Dialect.ANTHROPIC_ADAPTIVE:
+            # litellm maps `reasoning_effort` onto `thinking: adaptive` + `output_config`. Both go,
+            # and the explicit off value takes their place.
+            litellm_kwargs.pop("reasoning_effort", None)
+            litellm_kwargs["thinking"] = {"type": "disabled"}
         if (
             self.provider in _CATALOG_DECLARED_TOOL_PROVIDERS
             and self.model_def is not None
@@ -1548,6 +1590,7 @@ class LiteLLMClient:
                 api_messages,
                 litellm_kwargs.get("tools"),
                 frozen_layout=True,  # sole layout since FRE-941 retired the A/B flag (ADR-0081 §D2)
+                cache_tail=cache_tail,
             )
             litellm_kwargs["messages"] = wire_messages
             if wire_tools is not None:

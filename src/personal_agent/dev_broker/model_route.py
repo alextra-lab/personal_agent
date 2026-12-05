@@ -41,9 +41,17 @@ from personal_agent.dev_broker.ledger import (
     TimedOut,
     TokenGrant,
 )
+from personal_agent.dev_broker.request_filter import (
+    clean_messages,
+    clean_tool_choice,
+    clean_tools,
+)
+from personal_agent.dev_broker.thinking import ThinkingStore
 from personal_agent.dev_broker.tokens import hash_token
+from personal_agent.dev_broker.worst_case import worst_case_rates
+from personal_agent.exceptions import InvalidRequest
 from personal_agent.llm_client.concurrency import InferenceSlotTimeout
-from personal_agent.llm_client.models import ModelDefinition
+from personal_agent.llm_client.models import Dialect, ModelDefinition, ProviderDefinition
 from personal_agent.llm_client.types import LLMClientError, LLMResponse
 from personal_agent.security import EgressBlockedError
 from personal_agent.telemetry.trace import TraceContext
@@ -179,6 +187,8 @@ class ModelRoute:
         dispatcher: Dispatcher,
         catalog: Mapping[str, ModelDefinition],
         clock: Clock,
+        thinking: ThinkingStore | None = None,
+        providers: Mapping[str, ProviderDefinition] | None = None,
     ) -> None:
         """Initialise the route.
 
@@ -188,12 +198,17 @@ class ModelRoute:
             dispatcher: The dispatch path.
             catalog: The model catalog (``load_model_config().models``).
             clock: The time source.
+            thinking: The store of Sonnet's thinking blocks. A new one when not given.
+            providers: The catalog's providers (``load_model_config().providers``). A model with
+                no dialect of its own takes its provider's, as in the client.
         """
         self.config = config
         self._ledger = ledger
         self._dispatcher = dispatcher
         self._catalog = catalog
         self._clock = clock
+        self._thinking = thinking if thinking is not None else ThinkingStore()
+        self._providers = providers or {}
 
     async def complete(self, *, authorization: str | None, body: object) -> RouteResult:
         """Answer one chat-completion request.
@@ -226,10 +241,14 @@ class ModelRoute:
             # The byte bound holds for text only. An image part costs far more tokens than its
             # bytes, and the job's models have no vision (config/models.yaml).
             return _error(400, "invalid_request", "only text content is accepted")
-        if tools is not None and (
-            not isinstance(tools, list) or not all(isinstance(t, Mapping) for t in tools)
-        ):
-            return _error(400, "invalid_request", "tools must be a list of objects")
+        # The agent controls the body. Rebuild messages, tools and the tool choice from known
+        # keys, before the ledger is touched (FRE-1808 review, A and B).
+        try:
+            clean = clean_messages(messages)
+            clean_tool_list = clean_tools(tools)
+            tool_choice = clean_tool_choice(body.get("tool_choice"), clean_tool_list)
+        except InvalidRequest as exc:
+            return _error(400, "invalid_request", str(exc))
 
         grant = await self._ledger.check_token(
             token_hash=token_hash, model_key=model_key, now=self._clock.now()
@@ -251,19 +270,29 @@ class ModelRoute:
         if requested is not None:
             limits.append(requested)
         max_tokens = min(limits)
-        bound = prompt_token_bound(messages, tools, self.config.prompt_overhead_tokens)
-        worst_case = (
-            Decimal(bound) * Decimal(str(entry.input_cost_per_token))
-            + Decimal(max_tokens) * Decimal(str(entry.output_cost_per_token))
-        ).quantize(_MICRO_USD, rounding=ROUND_UP)
+        # Sonnet's thinking blocks go back before the matching assistant turn. They are part of
+        # the request, so the byte bound counts them.
+        adaptive = (
+            entry.resolve_dialect(self._providers.get(entry.provider or ""))
+            is Dialect.ANTHROPIC_ADAPTIVE
+        )
+        prepared: Sequence[JsonObject] = clean
+        thinking_off = False
+        if adaptive:
+            prepared, thinking_off = self._thinking.prepare(token_hash, clean)
+        bound = prompt_token_bound(prepared, clean_tool_list, self.config.prompt_overhead_tokens)
+        input_rate, output_rate = worst_case_rates(entry)
+        worst_case = (Decimal(bound) * input_rate + Decimal(max_tokens) * output_rate).quantize(
+            _MICRO_USD, rounding=ROUND_UP
+        )
         # The smallest call the job can make: an empty prompt and a full answer. The ledger
         # stops the job only when not even this fits.
         full_answer = min(
             self.config.max_output_tokens, entry.max_tokens or self.config.max_output_tokens
         )
         smallest_call = (
-            Decimal(self.config.prompt_overhead_tokens) * Decimal(str(entry.input_cost_per_token))
-            + Decimal(full_answer) * Decimal(str(entry.output_cost_per_token))
+            Decimal(self.config.prompt_overhead_tokens) * input_rate
+            + Decimal(full_answer) * output_rate
         ).quantize(_MICRO_USD, rounding=ROUND_UP)
 
         # Everything that can fail on the request is built here, before the reserve: from the
@@ -271,14 +300,14 @@ class ModelRoute:
         temperature = _temperature(body.get("temperature"))
         if temperature is False:
             return _error(400, "invalid_request", "temperature must be a finite number")
-        tool_choice = body.get("tool_choice")
         request = ModelRequest(
             model_key=model_key,
-            messages=tuple(messages),
-            tools=None if tools is None else tuple(tools),
-            tool_choice=tool_choice if isinstance(tool_choice, (str, Mapping)) else None,
+            messages=tuple(prepared),
+            tools=None if clean_tool_list is None else tuple(clean_tool_list),
+            tool_choice=tool_choice,
             temperature=temperature,
             max_tokens=max_tokens,
+            thinking_off=thinking_off,
         )
         stream = body.get("stream") is True
         stream_options = body.get("stream_options")
@@ -301,7 +330,11 @@ class ModelRoute:
             return self._refused(admitted)
 
         return await self._dispatch_and_settle(
-            admitted, request, stream=stream, include_usage=include_usage
+            admitted,
+            request,
+            stream=stream,
+            include_usage=include_usage,
+            thinking_key=token_hash if adaptive else None,
         )
 
     async def _hold_before_boundary(self, grant: TokenGrant) -> None:
@@ -318,7 +351,13 @@ class ModelRoute:
             await self._clock.sleep(wait)
 
     async def _dispatch_and_settle(
-        self, admitted: Admitted, request: ModelRequest, *, stream: bool, include_usage: bool
+        self,
+        admitted: Admitted,
+        request: ModelRequest,
+        *,
+        stream: bool,
+        include_usage: bool,
+        thinking_key: str | None,
     ) -> RouteResult:
         """Dispatch under the time limit and settle exactly once, on every path."""
         trace_ctx = TraceContext(
@@ -348,6 +387,10 @@ class ModelRoute:
             result = _error(502, "provider_error", "the model call failed")
         else:
             outcome = outcome_of(response)
+            if thinking_key is not None:
+                self._thinking.remember(
+                    thinking_key, response, thinking_was_off=request.thinking_off
+                )
             result = RouteResult(
                 200,
                 completion_body(response, admitted, request.model_key, created=int(time.time())),

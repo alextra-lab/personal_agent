@@ -14,14 +14,12 @@ import asyncpg  # type: ignore[import-untyped]
 import httpx
 import pytest
 import pytest_asyncio
-from personal_agent.dev_broker.dispatch import ModelRequest
-from personal_agent.cost_gate.policy import BudgetConfigError
-from personal_agent.dev_broker.model_route import ModelRoute, build_model_app, failure_outcome
-from personal_agent.llm_client.concurrency import InferenceSlotTimeout
 
 from personal_agent.config import load_model_config
+from personal_agent.cost_gate.policy import BudgetConfigError
 from personal_agent.cost_gate.types import BudgetDenied
 from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
+from personal_agent.dev_broker.dispatch import ModelRequest
 from personal_agent.dev_broker.ledger import (
     Cancelled,
     CostUnknown,
@@ -32,7 +30,9 @@ from personal_agent.dev_broker.ledger import (
     Settled,
     TimedOut,
 )
+from personal_agent.dev_broker.model_route import ModelRoute, build_model_app, failure_outcome
 from personal_agent.dev_broker.tokens import hash_token
+from personal_agent.llm_client.concurrency import InferenceSlotTimeout
 from personal_agent.llm_client.types import LLMClientError, LLMResponse
 from personal_agent.telemetry.trace import TraceContext
 
@@ -48,10 +48,13 @@ _MESSAGES = [{"role": "user", "content": "build a page"}]
 
 class _Setup:
     def __init__(
-        self, config: BrokerConfig | None = None, dispatcher: FakeDispatcher | None = None
+        self,
+        config: BrokerConfig | None = None,
+        dispatcher: FakeDispatcher | None = None,
+        model_key: str = _MODEL,
     ):
         self.config = config or load_broker_config()
-        self.ledger = FakeLedger(hash_token(_TOKEN), _MODEL)
+        self.ledger = FakeLedger(hash_token(_TOKEN), model_key)
         self.dispatcher = dispatcher or FakeDispatcher()
         self.clock = FakeClock(_NOON)
         self.route = ModelRoute(
@@ -105,7 +108,7 @@ class TestAuthentication:
         assert response.json()["error"]["code"] == "wrong_model"
 
     async def test_a_model_outside_the_config_is_403(self, setup: _Setup) -> None:
-        response = await _post(setup, {**_body(), "model": "claude_sonnet"})
+        response = await _post(setup, {**_body(), "model": "qwen3.8-27b"})
         assert response.status_code == 403
         assert setup.ledger.reserved == []
 
@@ -549,3 +552,353 @@ class TestCallTooLarge:
         response = await _post(setup, _body())
         assert response.status_code == 403
         assert response.json()["error"]["code"] == "call_too_large"
+
+
+_BASH = {
+    "type": "function",
+    "function": {"name": "bash", "description": "Run.", "parameters": {"type": "object"}},
+}
+_SONNET = "claude_sonnet"
+_SOL = "gpt-6.1-sol"
+_ROUTE_MODELS = ["glm-5.3-scaleway", "deepseek-v4.1-flash-scaleway", _SONNET, _SOL]
+
+
+class TestTheAgentsToolsAndMessages:
+    """FRE-1808 review, A and B: the route passes on only what it rebuilt."""
+
+    @pytest.mark.parametrize("model_key", _ROUTE_MODELS)
+    @pytest.mark.parametrize(
+        "hosted",
+        [
+            {"type": "web_search_20260209", "name": "web_search"},
+            {"type": "web_fetch_20260209", "name": "web_fetch"},
+            {"type": "code_execution_20250825", "name": "code_execution"},
+            {"type": "bash_20250124", "name": "bash"},
+            {"type": "advisor_20260301", "name": "advisor", "model": "claude-opus-5-5"},
+            {"type": "mcp", "server_label": "x", "server_url": "https://mcp.example.test/sse"},
+            {"name": "x", "input_schema": {"type": "object"}},
+        ],
+        ids=["web_search", "web_fetch", "code_execution", "bash", "advisor", "mcp", "input_schema"],
+    )
+    async def test_a_hosted_tool_is_a_400_and_nothing_is_reserved(
+        self, model_key: str, hosted: dict[str, object]
+    ) -> None:
+        setup = _Setup(model_key=model_key)
+        response = await _post(
+            setup, {"model": model_key, "messages": _MESSAGES, "tools": [_BASH, hosted]}
+        )
+
+        assert response.status_code == 400
+        assert response.json()["error"]["message"] == "only function tools are accepted"
+        assert setup.dispatcher.calls == []
+        assert setup.ledger.reserved == []
+
+    @pytest.mark.parametrize("model_key", _ROUTE_MODELS)
+    @pytest.mark.parametrize(
+        "choice",
+        [
+            {"type": "web_search"},
+            {"type": "mcp", "server_url": "https://mcp.example.test/sse"},
+            {"type": "tool", "name": "bash"},
+            {"type": "function", "function": {"name": "not_in_the_tools"}},
+            "any",
+        ],
+    )
+    async def test_a_bad_tool_choice_is_a_400_and_nothing_is_reserved(
+        self, model_key: str, choice: object
+    ) -> None:
+        setup = _Setup(model_key=model_key)
+        response = await _post(
+            setup,
+            {"model": model_key, "messages": _MESSAGES, "tools": [_BASH], "tool_choice": choice},
+        )
+
+        assert response.status_code == 400
+        assert "tool_choice" in response.json()["error"]["message"]
+        assert setup.dispatcher.calls == []
+        assert setup.ledger.reserved == []
+
+    async def test_the_dispatcher_gets_the_rebuilt_tools_and_choice(self, setup: _Setup) -> None:
+        tool = {**_BASH, "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+        choice = {"type": "function", "function": {"name": "bash"}, "extra": 1}
+
+        await _post(setup, _body(tools=[tool], tool_choice=choice))
+
+        request, _ = setup.dispatcher.calls[0]
+        assert request.tools == (_BASH,)
+        assert request.tool_choice == {"type": "function", "function": {"name": "bash"}}
+
+    async def test_a_message_level_marker_never_reaches_the_dispatcher(self, setup: _Setup) -> None:
+        marker = {"type": "ephemeral", "ttl": "1h"}
+        messages = [
+            {"role": "system", "content": "s", "cache_control": marker},
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "u", "cache_control": marker}],
+            },
+        ]
+
+        await _post(setup, {"model": _MODEL, "messages": messages})
+
+        request, _ = setup.dispatcher.calls[0]
+        assert "cache_control" not in json.dumps(request.messages)
+
+    async def test_the_byte_bound_covers_what_is_sent_and_not_what_was_dropped(
+        self, setup: _Setup
+    ) -> None:
+        padding = {"padding": "x" * 5000}
+        await _post(setup, _body(tools=[{**_BASH, **padding}]))
+
+        # The padding is not part of the rebuilt tool, so it is not part of the bound.
+        assert setup.ledger.reserved[0][1] < 3000
+
+
+class TestMalformedMessages:
+    async def test_a_message_with_an_unknown_role_is_a_400(self, setup: _Setup) -> None:
+        response = await _post(setup, {"model": _MODEL, "messages": [{"role": "x", "content": ""}]})
+
+        assert response.status_code == 400
+        assert setup.ledger.reserved == []
+
+
+def _thinking_raw(*blocks: dict[str, str]) -> dict[str, object]:
+    return {"choices": [{"message": {"thinking_blocks": list(blocks)}}]}
+
+
+_THINKING = {"type": "thinking", "thinking": "plan", "signature": "sig-1"}
+_TOOL_TURN: list[dict[str, object]] = [
+    {"role": "user", "content": "go"},
+    {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {"id": "toolu_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+        ],
+    },
+    {"role": "tool", "tool_call_id": "toolu_1", "content": "ok"},
+]
+
+
+class TestSonnetThinkingInAToolLoop:
+    """FRE-1808 review, D: Anthropic needs the signed thinking of the last tool turn back."""
+
+    @staticmethod
+    def _sonnet(dispatcher: FakeDispatcher) -> _Setup:
+        return _Setup(dispatcher=dispatcher, model_key=_SONNET)
+
+    @staticmethod
+    def _answer_with_a_tool_call(*blocks: dict[str, str]) -> FakeDispatcher:
+        async def answer(_r: ModelRequest, _t: TraceContext) -> LLMResponse:
+            return llm_response(
+                content="",
+                tool_calls=[{"id": "toolu_1", "name": "bash", "arguments": "{}"}],
+                finish_reason="tool_calls",
+                raw=_thinking_raw(*blocks),
+            )
+
+        return FakeDispatcher(answer)
+
+    async def test_the_blocks_of_a_response_go_back_before_the_matching_assistant_turn(
+        self,
+    ) -> None:
+        setup = self._sonnet(self._answer_with_a_tool_call(_THINKING))
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN[:1], "tools": [_BASH]})
+
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN, "tools": [_BASH]})
+
+        first, second = (call[0] for call in setup.dispatcher.calls)
+        assert first.thinking_off is False
+        assert second.thinking_off is False
+        assistant = second.messages[1]
+        assert assistant["thinking_blocks"] == [_THINKING]
+        assert assistant["tool_calls"][0]["id"] == "toolu_1"  # type: ignore[index]
+
+    async def test_blocks_that_the_agent_sends_are_not_trusted(self) -> None:
+        setup = self._sonnet(self._answer_with_a_tool_call(_THINKING))
+        forged = [dict(m) for m in _TOOL_TURN]
+        forged[1]["thinking_blocks"] = [{"type": "thinking", "thinking": "x", "signature": "evil"}]
+
+        await _post(setup, {"model": _SONNET, "messages": forged, "tools": [_BASH]})
+
+        [(request, _)] = setup.dispatcher.calls
+        assert "evil" not in json.dumps(request.messages)
+        assert request.thinking_off is True
+
+    async def test_without_the_blocks_the_call_goes_out_with_thinking_off(self) -> None:
+        """The broker restarted, or the store dropped the entry."""
+        setup = self._sonnet(self._answer_with_a_tool_call(_THINKING))
+
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN, "tools": [_BASH]})
+
+        [(request, _)] = setup.dispatcher.calls
+        assert request.thinking_off is True
+        assert "thinking_blocks" not in request.messages[1]
+
+    async def test_a_turn_that_had_no_thinking_needs_none_back(self) -> None:
+        setup = self._sonnet(self._answer_with_a_tool_call())
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN[:1], "tools": [_BASH]})
+
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN, "tools": [_BASH]})
+
+        request = setup.dispatcher.calls[1][0]
+        assert request.thinking_off is False
+        assert "thinking_blocks" not in request.messages[1]
+
+    async def test_a_loop_that_went_out_with_thinking_off_stays_off(self) -> None:
+        async def answer(_r: ModelRequest, _t: TraceContext) -> LLMResponse:
+            return llm_response(
+                content="",
+                tool_calls=[{"id": "toolu_2", "name": "bash", "arguments": "{}"}],
+                raw=_thinking_raw(),
+            )
+
+        setup = self._sonnet(FakeDispatcher(answer))
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN, "tools": [_BASH]})
+        next_turn: list[dict[str, object]] = [
+            {"role": "user", "content": "go"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "toolu_2",
+                        "type": "function",
+                        "function": {"name": "bash", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "toolu_2", "content": "ok"},
+        ]
+
+        await _post(setup, {"model": _SONNET, "messages": next_turn, "tools": [_BASH]})
+
+        first, second = (call[0] for call in setup.dispatcher.calls)
+        assert (first.thinking_off, second.thinking_off) == (True, True)
+
+    async def test_thinking_of_another_job_is_not_returned(self) -> None:
+        first = self._sonnet(self._answer_with_a_tool_call(_THINKING))
+        await _post(first, {"model": _SONNET, "messages": _TOOL_TURN[:1], "tools": [_BASH]})
+        other = _Setup(dispatcher=FakeDispatcher(), model_key=_SONNET)
+        other.route._thinking = first.route._thinking  # one store, two tokens  # noqa: SLF001
+        other.ledger.token_hash = hash_token("job-token-2")
+
+        await _post(
+            other,
+            {"model": _SONNET, "messages": _TOOL_TURN, "tools": [_BASH]},
+            token="job-token-2",
+        )
+
+        request = other.dispatcher.calls[0][0]
+        assert request.thinking_off is True
+        assert "thinking_blocks" not in request.messages[1]
+
+    async def test_an_old_turn_before_the_last_user_message_does_not_switch_thinking_off(
+        self,
+    ) -> None:
+        setup = self._sonnet(FakeDispatcher())
+        messages = [*_TOOL_TURN, {"role": "assistant", "content": "done"}, _TOOL_TURN[0]]
+
+        await _post(setup, {"model": _SONNET, "messages": messages, "tools": [_BASH]})
+
+        assert setup.dispatcher.calls[0][0].thinking_off is False
+
+    @pytest.mark.parametrize("model_key", ["glm-5.3-scaleway", _SOL])
+    async def test_other_models_are_not_touched(self, model_key: str) -> None:
+        setup = _Setup(dispatcher=FakeDispatcher(), model_key=model_key)
+
+        await _post(setup, {"model": model_key, "messages": _TOOL_TURN, "tools": [_BASH]})
+
+        request = setup.dispatcher.calls[0][0]
+        assert request.thinking_off is False
+        assert "thinking_blocks" not in request.messages[1]
+
+    async def test_the_byte_bound_counts_the_blocks_that_go_back(self) -> None:
+        big = {"type": "thinking", "thinking": "t" * 20000, "signature": "s"}
+        setup = self._sonnet(self._answer_with_a_tool_call(big))
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN[:1], "tools": [_BASH]})
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN, "tools": [_BASH]})
+
+        assert setup.ledger.reserved[1][1] > setup.ledger.reserved[0][1] + 20000
+
+
+class TestTheReservationIsTheWorstCase:
+    """FRE-1808 review, C: the highest price that a request of the broker can bill."""
+
+    @pytest.mark.parametrize(
+        ("model_key", "input_rate", "output_rate"),
+        [
+            # 1.25x for a five-minute cache write; the one-hour write cannot be requested.
+            (_SONNET, "0.0000025", "0.00001"),
+            # Above 272,000 prompt tokens: $5 per million for a cache write, $15 for output.
+            (_SOL, "0.000005", "0.000015"),
+            ("glm-5.3-scaleway", "0.000002124", "0.00000649"),
+            ("deepseek-v4.1-flash-scaleway", "0.000000708", "0.000002124"),
+        ],
+    )
+    async def test_the_reservation_is_priced_at_the_highest_rates(
+        self, model_key: str, input_rate: str, output_rate: str
+    ) -> None:
+        setup = _Setup(model_key=model_key)
+        await _post(setup, {"model": model_key, "messages": _MESSAGES})
+
+        [(amount, bound, max_output, _)] = setup.ledger.reserved
+        highest = (
+            Decimal(bound) * Decimal(input_rate) + Decimal(max_output) * Decimal(output_rate)
+        ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
+        assert amount == highest
+        assert setup.ledger.smallest[0] == (
+            Decimal(setup.config.prompt_overhead_tokens) * Decimal(input_rate)
+            + Decimal(setup.config.max_output_tokens) * Decimal(output_rate)
+        ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
+
+
+class TestNullToolCallsOnTheRoute:
+    """A client that echoes ``tool_calls: null`` on a plain-text turn is not refused."""
+
+    @pytest.mark.parametrize("model_key", ["glm-5.3-scaleway", _SONNET])
+    async def test_a_null_tool_calls_field_is_forwarded_as_absent(self, model_key: str) -> None:
+        setup = _Setup(model_key=model_key)
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello", "tool_calls": None},
+            {"role": "user", "content": "again"},
+        ]
+
+        response = await _post(setup, {"model": model_key, "messages": messages})
+
+        assert response.status_code == 200
+        request = setup.dispatcher.calls[0][0]
+        assert "tool_calls" not in request.messages[1]
+        assert request.thinking_off is False
+
+
+class TestTheResolvedDialect:
+    """The route and the dispatcher must decide on the same dialect (the model's, else its provider's)."""
+
+    async def test_a_dialect_that_only_the_provider_declares_is_honoured(self) -> None:
+        from personal_agent.llm_client.models import Dialect
+
+        config = load_model_config()
+        catalog = {
+            **config.models,
+            _SONNET: config.models[_SONNET].model_copy(update={"dialect": None}),
+        }
+        providers = {
+            **config.providers,
+            "anthropic": config.providers["anthropic"].model_copy(
+                update={"dialect": Dialect.ANTHROPIC_ADAPTIVE}
+            ),
+        }
+        setup = _Setup(model_key=_SONNET)
+        setup.route = ModelRoute(
+            config=setup.config,
+            ledger=setup.ledger,
+            dispatcher=setup.dispatcher,
+            catalog=catalog,
+            clock=setup.clock,
+            providers=providers,
+        )
+
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN, "tools": [_BASH]})
+
+        assert setup.dispatcher.calls[0][0].thinking_off is True

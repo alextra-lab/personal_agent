@@ -421,6 +421,25 @@ These criteria are adjudicated on the umbrella ticket FRE-1679, after the implem
 **Changed By:** build seat (Opus), FRE-1687, at master's gate request on PR #1439
 **Reason:** The decision record moves from a `session_events` row to the table `tool_approval_decisions`. The 24-hour TTL sweep deletes session events, and a retained decision row would hide a replay gap from a reconnecting client. The intent of D10.3 does not change.
 
+### 2026-12-05 - D5.13 amended: the vendors and models are the owner's three build models
+**Changed By:** build worker, FRE-1808, after the owner's decision on FRE-1689 ("glm-5.3, sonnet, gpt. I want cost effective and high quality.")
+**Reason:** D5.13 named Scaleway as the one vendor and `deepseek-v4.1-flash` as the default. The owner builds with GLM-5.3, Sonnet and GPT. The broker now routes to `glm-5.3-scaleway` (Scaleway), `claude_sonnet` (Sonnet 5, Anthropic) and `gpt-6.1-sol` (GPT-6.1 Sol, OpenAI). DeepSeek stays a route and is no longer the default. The default is `glm-5.3-scaleway`: it has the lowest output price of the three, its provider is the one that the broker already uses, and its catalog entry carries the measured limits of FRE-1692 and FRE-1699.
+
+What this changes in the text above:
+
+- **D5.2.** The broker's egress guard allows the hosts of the providers that its models name (three hosts), not the Scaleway host alone. It refuses to start if the guard allows any other probe host, or if the key of one of those providers is empty. The broker holds the Anthropic and OpenAI keys. The agent container still holds no key.
+- **D5.8.** Each route keeps every broker rule: the job token names one model, the call limit is 150 seconds, the broker reserves the worst case before the call and settles with the cost that the reported usage gives. Prompt caching is used where the route can use it. A cached token settles at the cached price where litellm's price map has one (Sonnet 5 and Sol). Scaleway has none in the catalog, so cached input there settles at the full price.
+- **Models.** The catalog prices per million tokens are about $2.12 in and $6.49 out for GLM-5.3, $2 and $10 for Sonnet 5, and $2 and $10 for Sol up to 272,000 prompt tokens. The caps do not change: EUR 2 for each job and EUR 30 for each month. A job that reaches the cap is a result of the paid run (FRE-1689), not a fault of the broker.
+- **Unchanged.** D5.13 says the model is a configuration value and not a tool argument. The `dev_job` tool still runs a job on `default_model`.
+
+What the review of the same change added (FRE-1808, 2026-12-05):
+
+- **The request is rebuilt.** The agent controls the request body, and litellm forwards hosted tools (web search and fetch, code execution, an advisor tool with a model of the caller's choice, a remote MCP server) that the reservation does not price. The route accepts a tool only as `type: function` and rebuilds it from its name, description, parameters and `strict`. It accepts `tool_choice` only as `auto`, `none`, `required`, or a function that is in the request. It rebuilds each message from the known message and block keys, so a message-level `cache_control` (for example `ttl: 1h`, which bills a write at twice the input price) cannot pass. Anything else is a 400 before a reserve. The client also counts a message-level marker in its limit of four breakpoints.
+- **The reservation is the worst case.** It uses the highest input and output price that a request of the broker can bill, from litellm's price map (never below the catalog price): a five-minute cache write for Sonnet (1.25x input), and the tier above 272,000 prompt tokens for Sol (a $5 cache write, $15 output). The broker sends no service tier, no batch and no extended cache lifetime, so the keys for those are not prices of this route.
+- **Sonnet thinking in a tool loop.** Anthropic needs the signed thinking blocks of the last assistant turn back on the next call. The broker keeps them in a bounded store in memory, under the job token and the tool call ids, and puts them back before the matching turn. If a block is missing (the broker restarted, or the store dropped it), that call and the rest of the loop go out with thinking off. A forced tool choice (`required`, or a named function) becomes `auto` on this dialect, because Anthropic refuses a forced choice while thinking is on.
+
+Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. The thinking round trip is proven on the wire with a fake provider, and no request has gone to Anthropic.
+
 ---
 
 **Template Version:** 1.1

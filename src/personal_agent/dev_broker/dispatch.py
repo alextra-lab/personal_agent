@@ -2,17 +2,26 @@
 
 Every model call goes through ``LiteLLMClient`` under the budget role ``dev_agent``. The client
 reserves the call on the cost gate and applies the egress guard. The broker process sets that guard
-to allow the Scaleway host only (see :func:`personal_agent.dev_broker.server.check_egress_guard`).
+to allow the hosts of the providers that its models name, and no other host (see
+:func:`personal_agent.dev_broker.server.check_egress_guard`).
+
+The route speaks the OpenAI chat format to the agent. For each provider, litellm and the client
+translate it: Anthropic Messages (tool_use and tool_result blocks, with prompt-cache markers),
+the OpenAI Responses API for Sol with tools, and chat completions for Scaleway (FRE-1808).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
+from personal_agent.llm_client.models import Dialect
 from personal_agent.llm_client.types import LLMResponse, ModelRole
 from personal_agent.telemetry.trace import TraceContext
+
+if TYPE_CHECKING:
+    from personal_agent.llm_client.litellm_client import LiteLLMClient
 
 #: The JSON values that a chat request carries.
 JsonObject = Mapping[str, object]
@@ -29,6 +38,8 @@ class ModelRequest:
         tool_choice: The tool choice, or ``None``.
         temperature: The temperature, or ``None``.
         max_tokens: The clamped output-token limit.
+        thinking_off: Send the call with thinking off (Sonnet, when the thinking blocks of the
+            last tool turn are not available, see :mod:`personal_agent.dev_broker.thinking`).
     """
 
     model_key: str
@@ -37,6 +48,7 @@ class ModelRequest:
     tool_choice: str | JsonObject | None
     temperature: float | None
     max_tokens: int
+    thinking_off: bool = False
 
 
 class Dispatcher(Protocol):
@@ -60,6 +72,48 @@ class Dispatcher(Protocol):
 SLOT_TIMEOUT_SECONDS = 10.0
 
 
+def refuses_temperature(client: LiteLLMClient) -> bool:
+    """Whether the model's dialect rejects a call-site ``temperature``.
+
+    ``LiteLLMClient`` raises ``DialectParameterRejected`` for a sampler that the dialect refuses
+    (ADR-0145 D2). An OpenAI-compatible agent can send a temperature on every call, so the broker
+    drops it for these models: a refusal would fail every call. The catalog mode owns the sampler.
+
+    - ``anthropic_adaptive`` (Sonnet 5) has no sampler at all.
+    - ``openai_gpt5`` accepts one only at reasoning effort ``none``. The decision follows the
+      effort that the mode resolves to: any other value, or none declared, drops the temperature.
+
+    Args:
+        client: A ``LiteLLMClient`` built by the factory.
+
+    Returns:
+        True when the broker must not forward the agent's temperature.
+    """
+    dialect = client.dialect_for_role(ModelRole.DEV_AGENT)
+    if dialect is Dialect.ANTHROPIC_ADAPTIVE:
+        return True
+    if dialect is not Dialect.OPENAI_GPT5:
+        return False
+    effort = client.model_def.resolve_mode().reasoning_effort if client.model_def else None
+    return effort != "none"
+
+
+def forces_no_tool_choice(client: LiteLLMClient) -> bool:
+    """Whether the model's dialect refuses a forced tool choice.
+
+    Anthropic refuses ``tool_choice`` of ``any`` or a named tool while thinking is on. The adaptive
+    dialect thinks unless the call is sent with ``thinking_off``, so a forced choice is mapped to
+    ``auto`` while thinking is on: the model still sees the tools.
+
+    Args:
+        client: A ``LiteLLMClient`` built by the factory.
+
+    Returns:
+        True when ``required`` and a named function must become ``auto``.
+    """
+    return client.dialect_for_role(ModelRole.DEV_AGENT) is Dialect.ANTHROPIC_ADAPTIVE
+
+
 class LiteLLMDispatcher:
     """Dispatch through ``LiteLLMClient`` with the ``dev_agent`` budget role."""
 
@@ -77,6 +131,12 @@ class LiteLLMDispatcher:
         self._clients = {
             key: get_llm_client_for_key(key, budget_role="dev_agent") for key in model_keys
         }
+        self._no_temperature = frozenset(
+            key for key, client in self._clients.items() if refuses_temperature(client)
+        )
+        self._no_forced_choice = frozenset(
+            key for key, client in self._clients.items() if forces_no_tool_choice(client)
+        )
 
     async def dispatch(self, request: ModelRequest, trace_ctx: TraceContext) -> LLMResponse:
         """Send ``request`` through its model's client.
@@ -93,13 +153,24 @@ class LiteLLMDispatcher:
             messages=[dict(message) for message in request.messages],
             trace_ctx=trace_ctx,
             tools=None if request.tools is None else [dict(tool) for tool in request.tools],
-            tool_choice=(
-                dict(request.tool_choice)
-                if isinstance(request.tool_choice, Mapping)
-                else request.tool_choice
-            ),
-            temperature=request.temperature,
+            tool_choice=self._tool_choice(request),
+            temperature=None if request.model_key in self._no_temperature else request.temperature,
             max_tokens=request.max_tokens,
             priority_timeout=SLOT_TIMEOUT_SECONDS,
+            # An agent's tool loop grows by two messages on every call. Mark the tail, so that
+            # Anthropic reads the earlier part from its cache (other providers ignore it).
+            cache_tail=True,
+            disable_thinking=request.thinking_off,
         )
         return response
+
+    def _tool_choice(self, request: ModelRequest) -> str | dict[str, object] | None:
+        choice = request.tool_choice
+        if (
+            choice is not None
+            and choice != "none"
+            and request.model_key in self._no_forced_choice
+            and not request.thinking_off  # Anthropic accepts a forced choice with thinking off.
+        ):
+            return "auto" if choice == "required" or isinstance(choice, Mapping) else choice
+        return dict(choice) if isinstance(choice, Mapping) else choice

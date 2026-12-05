@@ -53,9 +53,9 @@ def test_a_socket_mount_is_reported() -> None:
 
 def test_an_undeclared_variable_is_reported_by_name_only() -> None:
     inspect = _good_inspect()
-    inspect["Config"]["Env"].append("AGENT_ANTHROPIC_API_KEY=sk-secret-value")
+    inspect["Config"]["Env"].append("AGENT_COHERE_API_KEY=sk-secret-value")
     [violation] = inspect_violations(inspect)
-    assert "AGENT_ANTHROPIC_API_KEY" in violation
+    assert "AGENT_COHERE_API_KEY" in violation
     assert "sk-secret-value" not in violation
 
 

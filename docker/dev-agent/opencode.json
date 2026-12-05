@@ -9,12 +9,14 @@
         "apiKey": "{env:SESHAT_JOB_TOKEN}"
       },
       "models": {
-        "deepseek-v4.1-flash-scaleway": {"name": "DeepSeek V4.1 Flash (Scaleway)"},
-        "glm-5.3-scaleway": {"name": "GLM 5.3 (Scaleway)"}
+        "glm-5.3-scaleway": {"name": "GLM 5.3 (Scaleway)"},
+        "claude_sonnet": {"name": "Claude Sonnet 5 (Anthropic)"},
+        "gpt-6.1-sol": {"name": "GPT-6.1 Sol (OpenAI)"},
+        "deepseek-v4.1-flash-scaleway": {"name": "DeepSeek V4.1 Flash (Scaleway)"}
       }
     }
   },
-  "model": "seshat/deepseek-v4.1-flash-scaleway",
+  "model": "seshat/glm-5.3-scaleway",
   "permissions": [
     {"action": "*", "resource": "*", "effect": "deny"},
     {"action": "read", "resource": "*", "effect": "allow"},

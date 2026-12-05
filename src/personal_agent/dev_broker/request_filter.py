@@ -25,12 +25,31 @@ def _name(value: object) -> str | None:
     return None
 
 
+def _has_ref(schema: object) -> bool:
+    """Return whether any object in a JSON schema has a ``$ref`` key (a walk with no recursion)."""
+    pending: list[object] = [schema]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Mapping):
+            if "$ref" in node:
+                return True
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return False
+
+
 def clean_tools(tools: object) -> list[dict[str, object]] | None:
     """Rebuild the request's tools as plain function tools.
 
     A tool passes only when its ``type`` is ``function``. The result holds ``function.name``,
     ``function.description``, ``function.parameters`` and ``function.strict`` and nothing else, so
     a marker, a hosted-tool field or an Anthropic-native ``input_schema`` cannot ride along.
+
+    A schema with a ``$ref`` is refused (FRE-1810 review). litellm 1.106.0 replaces each ``$ref``
+    of an Anthropic tool schema that has ``definitions`` or ``components.schemas`` by a full copy
+    of its target (``sanitize_input_schema_for_anthropic``). The prompt bound counts the request
+    before that, so the schema would leave larger than the bound. OpenCode 2.2.5 sends no ``$ref``.
 
     Args:
         tools: The ``tools`` value of the request body.
@@ -39,7 +58,8 @@ def clean_tools(tools: object) -> list[dict[str, object]] | None:
         The rebuilt tools, or ``None`` when the request has none.
 
     Raises:
-        InvalidRequest: ``tools`` is not a list of objects, or a tool is not a plain function tool.
+        InvalidRequest: ``tools`` is not a list of objects, a tool is not a plain function tool,
+            or a schema has a ``$ref``.
     """
     if tools is None:
         return None
@@ -61,6 +81,8 @@ def clean_tools(tools: object) -> list[dict[str, object]] | None:
             or (strict is not None and not isinstance(strict, bool))
         ):
             raise InvalidRequest("only function tools are accepted")
+        if _has_ref(parameters):
+            raise InvalidRequest("a tool schema may not use $ref")
         clean: dict[str, object] = {"name": name}
         if description is not None:
             clean["description"] = description

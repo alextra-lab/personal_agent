@@ -33,6 +33,7 @@ from personal_agent.dev_broker.model_route import ModelRoute, build_model_app
 from personal_agent.dev_broker.relay import build_control_app, resolve_ipv4
 from personal_agent.exceptions import BrokerStartupError
 from personal_agent.llm_client.models import ModelConfig
+from personal_agent.llm_client.pricing import price_map_entry
 from personal_agent.security import DomainGuard, GuardMode
 
 log = structlog.get_logger(__name__)
@@ -159,6 +160,38 @@ def check_egress_guard(guard: DomainGuard, provider_urls: Sequence[str]) -> None
         raise BrokerStartupError(f"the egress guard allows more than the providers: {allowed}")
 
 
+def check_price_map(config: BrokerConfig, model_config: ModelConfig) -> None:
+    """Refuse to start if a model of the broker has a ``tiered_pricing`` table in the price map.
+
+    litellm 1.106.0 reads that table before the ``_above_<N>k_tokens`` keys
+    (``_get_tiered_base_costs``) and picks a tier of its own. The reservation reads only the
+    keys (:mod:`personal_agent.dev_broker.worst_case`), so a model with such a table could be
+    under-reserved without any sign.
+
+    Args:
+        config: The broker config.
+        model_config: The model catalog.
+
+    Raises:
+        BrokerStartupError: If a model is not in the catalog, or the price map holds a
+            ``tiered_pricing`` table for it. The message names the model key.
+    """
+    tiered: list[str] = []
+    for key in config.models:
+        model = model_config.models.get(key)
+        if model is None:
+            raise BrokerStartupError(f"the broker's model {key!r} is not in the model catalog")
+        for map_key in (model.id, f"{model.provider}/{model.id}"):
+            entry = price_map_entry(map_key)
+            if entry is not None and entry.get("tiered_pricing") and key not in tiered:
+                tiered.append(key)
+    if tiered:
+        raise BrokerStartupError(
+            f"the price map has a tiered_pricing table for {', '.join(tiered)}; "
+            "the reservation does not read it"
+        )
+
+
 class _Server(uvicorn.Server):
     """A uvicorn server that leaves signals to the broker.
 
@@ -240,6 +273,7 @@ async def run(config: BrokerConfig) -> None:
     check_provider_credentials(config, model_config, settings)
     check_egress_guard(get_domain_guard(), provider_urls(config, model_config))
     register_model_pricing(model_config)
+    check_price_map(config, model_config)
 
     budget_config = load_budget_config()
     validate_role_totality(budget_config)

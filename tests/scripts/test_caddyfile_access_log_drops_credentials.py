@@ -19,6 +19,7 @@ import subprocess
 import pytest
 
 from personal_agent.config.config_guard import repo_root
+from tests._helpers.images import caddy_image
 
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="requires the docker CLI")
 
@@ -40,7 +41,7 @@ def _loggers() -> dict[str, dict]:
             "--rm",
             "-v",
             f"{CADDYFILE}:/etc/caddy/Caddyfile:ro",
-            "caddy:2-alpine",
+            caddy_image(),
             "caddy",
             "adapt",
             "--config",

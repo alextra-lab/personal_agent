@@ -1,0 +1,10 @@
+# Advisories that the lock-file audit in CI does not count (FRE-1809, scripts/check_lock_advisories.py).
+#
+# An entry needs: id, package, reason, added, decision. The weekly report shows every entry, so
+# that an entry does not stay here without a decision. Remove an entry when the lock file moves to
+# the fixed version.
+#
+# The list is empty: GHSA-hrxw-jjj6-2g2j (dompurify, high) was fixed by moving the dompurify
+# override of seshat-pwa to 3.5.1, and no other high or critical advisory has a fix.
+
+ignored: []

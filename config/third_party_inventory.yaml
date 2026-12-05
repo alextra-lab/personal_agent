@@ -1,0 +1,442 @@
+# Inventory of the third-party components that no lock file covers (FRE-1809, Stage A).
+#
+# Lock files cover the Python and npm libraries: uv.lock, seshat-pwa/package-lock.json and
+# e2e/artifact-lib/package-lock.json. This file lists the rest: container images, Dockerfile
+# version arguments, packages that a Dockerfile installs, GitHub Actions, tools that CI installs,
+# the artifact toolkit, and components outside the repository.
+#
+# tests/scripts/test_third_party_inventory.py compares this file with the compose files, the
+# Dockerfiles and the workflows, in both directions. An image, a version argument or an action
+# that a file names and this file does not list fails the test. An entry that no file names fails it too.
+#
+# Fields:
+#   id           short name, unique
+#   kind         image | dockerfile_arg | npm_package | pip_package | github_action   (the test scans these)
+#                ci_tool | npm_manifest | os_packages | artifact_toolkit | external    (the test checks the text in pinned_in)
+#   reference    the text as the file writes it, with the digest
+#   version      the version that runs (plain text, for people and for the weekly report)
+#   status       pinned | unpinned | not_in_repo | manifest
+#   pinned_in    the files that name it
+#   upstream     where scripts/dependency_report.py looks for releases and advisories
+#                  github: owner/repo   source: releases (default) | tags   track: a tag prefix
+#                  npm: package   pypi: package
+#   last_checked date of the last check by a person or by Stage B (YYYY-MM-DD)
+#
+# To move a version: read the release notes between the old and the new version, change the tag
+# and the digest together, change `version` here, and record breaking changes and security fixes
+# on the ticket.
+
+schema: 1
+last_reviewed: "2026-12-05"
+
+components:
+
+  # ── Container images (compose files, Dockerfiles, CI) ─────────────────────
+  - id: caddy
+    kind: "image"
+    reference: "caddy:2.11.2-alpine@sha256:fce4f15aad23222c0ac78a1220adf63bae7b94355d5ea28eee53910624acedfa"
+    version: "2.11.2"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+      - docker-compose.cloud.yml
+    upstream: {github: "caddyserver/caddy", track: "v2."}
+    last_checked: "2026-12-05"
+  - id: cloudflared
+    kind: "image"
+    reference: "cloudflare/cloudflared:2026.3.0@sha256:6b599ca3e974349ead3286d178da61d291961182ec3fe9c505e1dd02c8ac31b0"
+    version: "2026.3.0"
+    status: "pinned"
+    pinned_in:
+      - docker-compose.cloud.yml
+    upstream: {github: "cloudflare/cloudflared", track: "2026."}
+    last_checked: "2026-12-05"
+  - id: debian-base
+    kind: "image"
+    reference: "debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
+    version: "trixie 20261123"
+    status: "pinned"
+    pinned_in:
+      - docker/dev-agent/Dockerfile.handoff
+      - docker/dev-agent/Dockerfile.proxy
+    note: "No release feed. Compare the tag by hand."
+    last_checked: "2026-12-05"
+  - id: filebeat
+    kind: "image"
+    reference: "docker.elastic.co/beats/filebeat:8.19.0@sha256:9721358afb3b20c9d04f06b7929b5e84f12deb15b9bd46ea1c33131c02a495f3"
+    version: "8.19.0"
+    status: "pinned"
+    pinned_in:
+      - Dockerfile.filebeat
+    upstream: {github: "elastic/beats", source: "tags", track: "v8.19."}
+    last_checked: "2026-12-05"
+  - id: elasticsearch
+    kind: "image"
+    reference: "docker.elastic.co/elasticsearch/elasticsearch:8.19.25@sha256:5bfdf4313b9bc05c0d46fe219d6e67710eb0c7654ed6c275167bdf9beefc56f0"
+    version: "8.19.25"
+    status: "pinned"
+    pinned_in:
+      - docker-compose.cloud.yml
+      - docker-compose.eval.yml
+      - docker-compose.test.yml
+      - docker-compose.yml
+    upstream: {github: "elastic/elasticsearch", track: "v8.19."}
+    last_checked: "2026-12-05"
+  - id: docker-cli
+    kind: "image"
+    reference: "docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25"
+    version: "29.10.1"
+    status: "pinned"
+    pinned_in:
+      - Dockerfile.gateway
+    upstream: {github: "docker/cli", source: "tags", track: "v29."}
+    last_checked: "2026-12-05"
+  - id: uv-image
+    kind: "image"
+    reference: "ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb"
+    version: "0.13.12"
+    status: "pinned"
+    pinned_in:
+      - Dockerfile.gateway
+    upstream: {github: "astral-sh/uv", track: "0.13."}
+    last_checked: "2026-12-05"
+  - id: grafana
+    kind: "image"
+    reference: "grafana/grafana:13.1.10@sha256:467fa061e60b09f4011c6f84620b9ec8805b077f85dfb2b76c5bdbc35b1b1a8f"
+    version: "13.1.10"
+    status: "pinned"
+    pinned_in:
+      - docker-compose.cloud.yml
+      - docker-compose.yml
+    upstream: {github: "grafana/grafana", track: "v13.1."}
+    last_checked: "2026-12-05"
+  - id: tempo
+    kind: "image"
+    reference: "grafana/tempo:2.10.10@sha256:12b0820f13ffa10ce956b6e9acc3b03f3cffded99109be6cc09d106fe56e5d38"
+    version: "2.10.10"
+    status: "pinned"
+    pinned_in:
+      - docker-compose.cloud.yml
+      - docker-compose.yml
+    upstream: {github: "grafana/tempo", track: "v2.10."}
+    last_checked: "2026-12-05"
+  - id: playwright-image
+    kind: "image"
+    reference: "mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948"
+    version: "1.60.0"
+    status: "pinned"
+    pinned_in:
+      - docker/dev-agent/Dockerfile.browser
+    upstream: {github: "microsoft/playwright", track: "v1.60."}
+    last_checked: "2026-12-05"
+  - id: neo4j
+    kind: "image"
+    reference: "neo4j:5.26.33-community@sha256:ec10d705830a340c7438e125cb5c4f90522b85369d877c9a581c3de5974ab3d6"
+    version: "5.26.33 community"
+    status: "pinned"
+    pinned_in:
+      - docker-compose.cloud.yml
+      - docker-compose.eval.yml
+      - docker-compose.study.yml
+      - docker-compose.test.yml
+      - docker-compose.yml
+    upstream: {github: "neo4j/neo4j", source: "tags", track: "5.26."}
+    last_checked: "2026-12-05"
+  - id: node-base
+    kind: "image"
+    reference: "node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb"
+    version: "26.14.0"
+    status: "pinned"
+    pinned_in:
+      - Dockerfile.pwa
+    upstream: {github: "nodejs/node", track: "v26."}
+    last_checked: "2026-12-05"
+  - id: otel-collector
+    kind: "image"
+    reference: "otel/opentelemetry-collector:0.165.0@sha256:34b24b740c3c88d3467740e8642a397c13898ef76d7295c5425164c482ed1b73"
+    version: "0.165.0"
+    status: "pinned"
+    pinned_in:
+      - docker-compose.cloud.yml
+      - docker-compose.yml
+    upstream: {github: "open-telemetry/opentelemetry-collector-releases", track: "v0."}
+    last_checked: "2026-12-05"
+  - id: pgvector
+    kind: "image"
+    reference: "pgvector/pgvector:0.8.2-pg17@sha256:494dff7e67e7bc2c826b94c331364978d145ebb86fd338154138b084223b7f67"
+    version: "pgvector 0.8.2 on PostgreSQL 17.9"
+    status: "pinned"
+    pinned_in:
+      - docker-compose.cloud.yml
+      - docker-compose.eval.yml
+      - docker-compose.test.yml
+      - docker-compose.yml
+    upstream: {github: "pgvector/pgvector", source: "tags", track: "v0."}
+    last_checked: "2026-12-05"
+  - id: python-base
+    kind: "image"
+    reference: "python:3.14.10-slim@sha256:af8a5aa14780025dbfbcfbc81bd8a91ebd87711dd5b0f48ed71090949dd7cb1d"
+    version: "3.14.10"
+    status: "pinned"
+    pinned_in:
+      - Dockerfile.gateway
+      - docker/sandbox/Dockerfile.python
+    upstream: {github: "python/cpython", source: "tags", track: "v3.14."}
+    last_checked: "2026-12-05"
+  - id: redis
+    kind: "image"
+    reference: "redis:7.4.12-alpine@sha256:7b1753b4c5ad8458906c272a8132b8c15f5557b000379eb115fb239706a384b7"
+    version: "7.4.12"
+    status: "pinned"
+    pinned_in:
+      - docker-compose.cloud.yml
+      - docker-compose.eval.yml
+      - docker-compose.yml
+    upstream: {github: "redis/redis", source: "tags", track: "7.4."}
+    last_checked: "2026-12-05"
+
+  # ── Dockerfile version arguments ──────────────────────────────────────────
+  - id: opencode
+    kind: "dockerfile_arg"
+    reference: "OPENCODE_VERSION=2.2.5"
+    version: "2.2.5"
+    status: "pinned"
+    pinned_in:
+      - docker/dev-agent/Dockerfile.browser
+    upstream: {npm: "@opencode/cli"}
+    note: "config/dev_agent/container_profiles.yaml (opencode_version) must match."
+    last_checked: "2026-12-05"
+
+  # ── npm packages that a Dockerfile installs outside a lock file ───────────
+  - id: mermaid-cli
+    kind: "npm_package"
+    reference: "@mermaid-js/mermaid-cli@11.17.1"
+    version: "11.17.1"
+    status: "pinned"
+    pinned_in:
+      - Dockerfile.gateway
+    upstream: {npm: "@mermaid-js/mermaid-cli"}
+    last_checked: "2026-12-05"
+  - id: opencode-npm
+    kind: "npm_package"
+    reference: "@opencode/cli@${OPENCODE_VERSION}"
+    version: "2.2.5"
+    status: "pinned"
+    pinned_in:
+      - docker/dev-agent/Dockerfile.browser
+    upstream: {npm: "@opencode/cli"}
+    note: "Installed with the OPENCODE_VERSION argument."
+    last_checked: "2026-12-05"
+  - id: playwright-test-npm
+    kind: "npm_package"
+    reference: "@playwright/test@1.60.0"
+    version: "1.60.0"
+    status: "pinned"
+    pinned_in:
+      - docker/dev-agent/Dockerfile.browser
+    upstream: {npm: "@playwright/test"}
+    last_checked: "2026-12-05"
+  - id: playwright-npm
+    kind: "npm_package"
+    reference: "playwright@1.60.0"
+    version: "1.60.0"
+    status: "pinned"
+    pinned_in:
+      - docker/dev-agent/Dockerfile.browser
+    upstream: {npm: "playwright"}
+    last_checked: "2026-12-05"
+
+  # ── Python packages that a Dockerfile installs outside a lock file (unpinned) 
+  - id: sandbox-httpx
+    kind: "pip_package"
+    reference: "httpx"
+    status: "unpinned"
+    pinned_in:
+      - docker/sandbox/Dockerfile.python
+    upstream: {pypi: "httpx"}
+    last_checked: "2026-12-05"
+  - id: sandbox-numpy
+    kind: "pip_package"
+    reference: "numpy"
+    status: "unpinned"
+    pinned_in:
+      - docker/sandbox/Dockerfile.python
+    upstream: {pypi: "numpy"}
+    last_checked: "2026-12-05"
+  - id: sandbox-pandas
+    kind: "pip_package"
+    reference: "pandas"
+    status: "unpinned"
+    pinned_in:
+      - docker/sandbox/Dockerfile.python
+    upstream: {pypi: "pandas"}
+    last_checked: "2026-12-05"
+  - id: sandbox-psutil
+    kind: "pip_package"
+    reference: "psutil"
+    status: "unpinned"
+    pinned_in:
+      - docker/sandbox/Dockerfile.python
+    upstream: {pypi: "psutil"}
+    last_checked: "2026-12-05"
+  - id: sandbox-pyyaml
+    kind: "pip_package"
+    reference: "pyyaml"
+    status: "unpinned"
+    pinned_in:
+      - docker/sandbox/Dockerfile.python
+    upstream: {pypi: "pyyaml"}
+    last_checked: "2026-12-05"
+  - id: sandbox-requests
+    kind: "pip_package"
+    reference: "requests"
+    status: "unpinned"
+    pinned_in:
+      - docker/sandbox/Dockerfile.python
+    upstream: {pypi: "requests"}
+    last_checked: "2026-12-05"
+
+  # ── GitHub Actions (pinned to a commit SHA; the tag is in the workflow comment) 
+  - id: action-checkout
+    kind: "github_action"
+    reference: "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+    version: "v4.4.0"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+      - .github/workflows/dependency-report.yml
+    upstream: {github: "actions/checkout", track: "v4."}
+    last_checked: "2026-12-05"
+  - id: action-setup-node
+    kind: "github_action"
+    reference: "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+    version: "v4.4.0"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+    upstream: {github: "actions/setup-node", track: "v4."}
+    last_checked: "2026-12-05"
+  - id: action-setup-uv
+    kind: "github_action"
+    reference: "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86"
+    version: "v5.4.2"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+      - .github/workflows/dependency-report.yml
+    upstream: {github: "astral-sh/setup-uv", track: "v5."}
+    last_checked: "2026-12-05"
+  - id: action-paths-filter
+    kind: "github_action"
+    reference: "dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad"
+    version: "v3.0.4"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+    upstream: {github: "dorny/paths-filter", track: "v3."}
+    last_checked: "2026-12-05"
+
+  # ── Other components (a person lists them; the test checks the text in pinned_in) 
+  - id: ruff
+    kind: "pip_package"
+    reference: "ruff@0.17.3"
+    version: "0.17.3"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+    upstream: {pypi: "ruff"}
+    last_checked: "2026-12-05"
+  - id: ast-grep-cli
+    kind: "pip_package"
+    reference: "ast-grep-cli@0.45.0"
+    version: "0.45.0"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+    upstream: {pypi: "ast-grep-cli"}
+    last_checked: "2026-12-05"
+  - id: ci-pytest-cov
+    kind: "pip_package"
+    reference: "pytest-cov==7.1.0"
+    version: "7.1.0"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+    upstream: {pypi: "pytest-cov"}
+    last_checked: "2026-12-05"
+  - id: ci-pyyaml
+    kind: "pip_package"
+    reference: "pyyaml==6.0.3"
+    version: "6.0.3"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+      - .github/workflows/dependency-report.yml
+    upstream: {pypi: "pyyaml"}
+    last_checked: "2026-12-05"
+  - id: pip-audit
+    kind: "ci_tool"
+    reference: "pip-audit@2.10.1"
+    version: "2.10.1"
+    status: "pinned"
+    pinned_in:
+      - scripts/check_lock_advisories.py
+    upstream: {pypi: "pip-audit"}
+    last_checked: "2026-12-05"
+  - id: setup-uv-version
+    kind: "ci_tool"
+    reference: "version: \"0.13.12\""
+    version: "0.13.12"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+      - .github/workflows/dependency-report.yml
+    upstream: {github: "astral-sh/uv", track: "0.13."}
+    note: "The uv that CI uses. The same version as the gateway image (uv-image). Move both together."
+    last_checked: "2026-12-05"
+  - id: sandbox-apt-packages
+    kind: "os_packages"
+    reference: "apt-get install"
+    version: "Debian trixie packages"
+    status: "unpinned"
+    pinned_in:
+      - Dockerfile.gateway
+      - docker/sandbox/Dockerfile.python
+      - docker/dev-agent/Dockerfile.handoff
+      - docker/dev-agent/Dockerfile.proxy
+    note: "Debian packages float by design. The base image digest sets the Debian release, and each build takes the packages of that day. The gateway installs Debian's nodejs and npm."
+    last_checked: "2026-12-05"
+  - id: dev-agent-page-template
+    kind: "npm_manifest"
+    reference: "\"@playwright/test\": \"1.60.0\""
+    version: "1.60.0"
+    status: "pinned"
+    pinned_in:
+      - config/dev_agent/page_template/package.json
+    upstream: {npm: "@playwright/test"}
+    note: "No lock file. The version is exact."
+    last_checked: "2026-12-05"
+  - id: artifact-toolkit
+    kind: "artifact_toolkit"
+    reference: "config/artifact_lib_manifest.json"
+    status: "manifest"
+    pinned_in: []
+    note: "The JavaScript libraries and fonts that published pages load from /lib/. The manifest pins each path with its version; config/artifact_lib_substitution_map.json holds the integrity hashes. Read them there. Do not copy them here."
+    last_checked: "2026-12-05"
+  - id: searxng
+    kind: "external"
+    reference: "searxng/searxng"
+    version: "2026.11.11-248b8ffc0 (last recorded on a host image, not verified as running)"
+    status: "not_in_repo"
+    pinned_in: []
+    note: "Not in the repository. Upstream has no release and no tag (rolling images), so the report has no signal to read. FRE-1767 removed it from the compose files (ADR-0160). An old image may remain on a host."
+    last_checked: "2026-12-05"
+  - id: llama-cpp
+    kind: "external"
+    reference: "llama.cpp build on the model server"
+    version: "b12810 (last recorded, owner, 2026-11-27; not verified)"
+    status: "not_in_repo"
+    pinned_in: []
+    upstream: {github: "ggml-org/llama.cpp"}
+    note: "Not in the repository. It runs on the model server host. The owner changes the build."
+    last_checked: "2026-12-05"

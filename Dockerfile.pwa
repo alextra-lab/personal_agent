@@ -8,16 +8,17 @@
 # value comes from a docker-compose build arg, sourced from .env.
 #
 # Build time: ~2-3 minutes (npm install + next build)
-# Image size:  ~200MB (node:20-alpine + standalone output)
+# Image size:  ~200MB (node:26-alpine + standalone output)
 
-FROM node:20-alpine AS deps
+# FRE-1809: Node 26 is the current LTS (Node 20 is past end of life). Tag and digest move together.
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS deps
 WORKDIR /app
 COPY seshat-pwa/package.json seshat-pwa/package-lock.json ./
 RUN npm ci
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 
-FROM node:20-alpine AS builder
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY seshat-pwa/ .
@@ -30,7 +31,7 @@ RUN npm run build
 
 # ── Runtime ───────────────────────────────────────────────────────────────────
 
-FROM node:20-alpine AS runner
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production

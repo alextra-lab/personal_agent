@@ -42,6 +42,8 @@ from pathlib import Path
 import pytest
 import requests
 
+from tests._helpers.images import caddy_image
+
 pytestmark = pytest.mark.integration
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -107,7 +109,7 @@ def _start_caddy(network: str, name: str, caddyfile: Path) -> str:
         "127.0.0.1::80",
         "-v",
         f"{caddyfile}:/etc/caddy/Caddyfile:ro",
-        "caddy:2-alpine",
+        caddy_image(),
     )
     return f"http://127.0.0.1:{_run('docker', 'port', name, '80').rsplit(':', 1)[-1]}"
 

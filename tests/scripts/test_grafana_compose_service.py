@@ -58,7 +58,9 @@ class TestGrafanaComposeServiceSource:
         live by inspecting the actual pinned image's plugin.json. The pin was 13.1.3 until
         FRE-1761 moved it to 13.1.10, a later patch of the same line.
         """
-        assert self._grafana_service(compose_file)["image"] == "grafana/grafana:13.1.10"
+        assert (
+            self._grafana_service(compose_file)["image"].split("@")[0] == "grafana/grafana:13.1.10"
+        )
 
     def test_dev_anonymous_viewer_access_configured(self) -> None:
         """The local dev stack is not tunnel-exposed, so it stays anonymous Viewer."""

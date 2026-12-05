@@ -160,7 +160,8 @@ class TestAC2RunningImageIsVanillaUpstreamCore:
             check=True,
         ).stdout.strip()
 
-        assert image == "otel/opentelemetry-collector:0.165.0", (
+        # The compose file adds a digest after the tag (FRE-1809). The name and the tag stay exact.
+        assert image.split("@")[0] == "otel/opentelemetry-collector:0.165.0", (
             f"expected the exact vanilla upstream core image, got {image!r} — not a prefix "
             "match, since a lookalike or contrib/vendor image must fail this check"
         )

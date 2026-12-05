@@ -23,7 +23,7 @@
 
 services:
   neo4j-study:
-    image: neo4j:5.26.33-community
+    image: neo4j:5.26.33-community@sha256:ec10d705830a340c7438e125cb5c4f90522b85369d877c9a581c3de5974ab3d6
     container_name: seshat-neo4j-study
     environment:
       NEO4J_AUTH: neo4j/${STUDY_NEO4J_PASSWORD:?STUDY_NEO4J_PASSWORD required}

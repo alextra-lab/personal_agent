@@ -1,7 +1,7 @@
 # ruff: noqa: D103
 """FRE-1243 — every Caddy access-log writer targets the fixed shared-volume path.
 
-Adapts `config/cloud-sim/Caddyfile` with the real `caddy` binary (the same `caddy:2-alpine` image
+Adapts `config/cloud-sim/Caddyfile` with the real `caddy` binary (the same Caddy image
 `.github/workflows/ci.yml`'s `caddy-validate` job already uses for syntax-only validation) and
 asserts semantically on the resulting JSON, rather than regexing the Caddyfile text — a regex over
 8 loggers (one with a nested `format filter {...} wrap json`) is exactly the kind of structural
@@ -23,6 +23,7 @@ import subprocess
 import pytest
 
 from personal_agent.config.config_guard import repo_root
+from tests._helpers.images import caddy_image
 
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="requires the docker CLI")
 
@@ -38,7 +39,7 @@ def _adapt() -> dict:
             "--rm",
             "-v",
             f"{CADDYFILE}:/etc/caddy/Caddyfile:ro",
-            "caddy:2-alpine",
+            caddy_image(),
             "caddy",
             "adapt",
             "--config",

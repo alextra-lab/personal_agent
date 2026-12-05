@@ -47,6 +47,8 @@ from pathlib import Path
 import pytest
 import requests
 
+from tests._helpers.images import caddy_image
+
 pytestmark = pytest.mark.integration
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -187,7 +189,7 @@ def otlp_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Stack]:
             f"OTLP_HOST={_OTLP_HOST}",
             "-v",
             f"{under_test_caddyfile}:/etc/caddy/Caddyfile:ro",
-            "caddy:2-alpine",
+            caddy_image(),
         )
 
         port_mapping = _run("docker", "port", caddy_name, "80")

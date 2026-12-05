@@ -6,7 +6,7 @@
 # Build (the CSP server source lives in e2e/artifact-lib, a named build context): make dev-agent-build
 # The Playwright base image has node, python3 and git. Its environment holds PATH, LANG, LC_ALL
 # and PLAYWRIGHT_BROWSERS_PATH. config/dev_agent/container_profiles.yaml declares all four.
-FROM mcr.microsoft.com/playwright:v1.60.0-noble AS check
+FROM mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948 AS check
 
 RUN groupadd -g 10001 devagent \
     && useradd -u 10001 -g 10001 -m -d /devagent-home -s /bin/bash devagent

@@ -21,7 +21,7 @@
 
 services:
   postgres-test:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:0.8.2-pg17@sha256:494dff7e67e7bc2c826b94c331364978d145ebb86fd338154138b084223b7f67
     environment:
       POSTGRES_USER: agent
       POSTGRES_PASSWORD: agent_dev_password
@@ -38,7 +38,7 @@ services:
       retries: 5
 
   elasticsearch-test:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.25
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.25@sha256:5bfdf4313b9bc05c0d46fe219d6e67710eb0c7654ed6c275167bdf9beefc56f0
     environment:
       - discovery.type=single-node
       - xpack.security.enabled=false
@@ -54,7 +54,7 @@ services:
       retries: 5
 
   neo4j-test:
-    image: neo4j:5.26.33-community
+    image: neo4j:5.26.33-community@sha256:ec10d705830a340c7438e125cb5c4f90522b85369d877c9a581c3de5974ab3d6
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-neo4j_dev_password}
       NEO4J_PLUGINS: '["apoc"]'

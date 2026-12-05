@@ -1,7 +1,7 @@
 # Handoff image (ADR-0159 D8.8; FRE-1682). Git only. It writes a git bundle of the agent's
 # branch out of an untrusted workspace, with hooks and repo-local config disabled.
 # Build: make dev-agent-build
-FROM debian:trixie-slim
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 RUN apt-get update -qq \
     && apt-get install -y --no-install-recommends git \

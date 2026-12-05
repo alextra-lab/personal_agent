@@ -1,0 +1,165 @@
+"""The start of the primary's request: its tool definitions and its static system prompt.
+
+llama.cpp reuses its prompt cache only up to the first byte that differs. The start of the
+primary's request therefore has one builder, and two callers use it: the turn
+(``executor.step_llm_call``) and the prefix warm-up (``orchestrator.prefix_warmup``, FRE-1815).
+If the warm-up built its own copy, the two copies could drift, and the warm-up would read a
+prefix that no turn ever sends.
+
+Nothing in this part may belong to one session, or to one request. The memory, the date and the
+recalled items ride the user turn (ADR-0081). The tool definitions follow one rule (FRE-1815):
+the base tools come first, in registry order, and a skill-provided tool that the session revealed
+comes after them. Before this rule, a revealed tool sat in the middle of the array, so it moved
+every tool after it, and a session that had revealed one shared almost nothing with a new session.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from personal_agent.config import settings
+from personal_agent.config.env_loader import Environment
+from personal_agent.telemetry import get_logger
+
+if TYPE_CHECKING:
+    from personal_agent.governance.models import Mode
+    from personal_agent.llm_client.models import ToolCallingStrategy
+    from personal_agent.tools import ToolRegistry
+
+log = get_logger(__name__)
+
+
+def primary_tool_definitions(
+    registry: ToolRegistry, mode: Mode | None, revealed: Collection[str]
+) -> list[dict[str, Any]]:
+    """Return the primary's tool definitions: the base tools, then the revealed ones.
+
+    Args:
+        registry: The tool registry.
+        mode: The operational mode that filters the tools.
+        revealed: The skill-provided tools that the session revealed (ADR-0156 A5.8).
+
+    Returns:
+        The tool definitions in OpenAI function-calling format. The array of a session with no
+        revealed tool is a prefix of the array of any other session in the same mode.
+    """
+    base = registry.get_tool_definitions_for_llm(mode=mode, revealed=())
+    if not revealed:
+        return base
+    base_names = {tool["function"]["name"] for tool in base}
+    with_revealed = registry.get_tool_definitions_for_llm(mode=mode, revealed=revealed)
+    return [*base, *(tool for tool in with_revealed if tool["function"]["name"] not in base_names)]
+
+
+@dataclass(frozen=True)
+class BaseSystemPrompt:
+    """The static system prompt before the tool blocks.
+
+    Attributes:
+        text: The prompt: grounding contract, reasoning discipline, deployment context, operator
+            stanza and skill catalog, in that order.
+        skill_catalog: The skill catalog block alone. Empty when no skill is listed.
+    """
+
+    text: str
+    skill_catalog: str
+
+
+def assemble_base_system_prompt(operator_stanza: str) -> BaseSystemPrompt:
+    """Assemble the static system prompt, before the tool blocks (ADR-0138, ADR-0156 D2).
+
+    Args:
+        operator_stanza: The connected user's operator stanza. Empty when none was resolved.
+
+    Returns:
+        The prompt and its skill catalog.
+    """
+    from personal_agent.orchestrator.prompts import (  # noqa: PLC0415
+        GROUNDING_CONTRACT_PROMPT,
+        REASONING_DISCIPLINE_PROMPT,
+    )
+    from personal_agent.orchestrator.skills import assemble_skill_catalog  # noqa: PLC0415
+
+    # FRE-1549: the reasoning discipline rides the same static seed, so it sits in the
+    # cached prefix on every primary turn. Not behind a skill keyword.
+    system_prompt = f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}"
+
+    # Inject deployment context so the model doesn't try to access host-only paths.
+    # Tool-name hints are appended later, only when tools are actually being passed
+    # — otherwise the model sees named tools it can't call and hallucinates pseudo-code.
+    if settings.environment == Environment.PRODUCTION:
+        deployment_context = (
+            "## Deployment Context\n"
+            "You are running inside a Docker container on a cloud VPS.\n"
+            "- App code is at `/app` — the host's repo mount point is NOT accessible from here\n"
+            # FRE-1778: the owner's decision is that Seshat reads its own code to self-diagnose.
+            "- Your own deployed code is at `/app/src`. Before you state how Seshat works or why "
+            'something failed, read that code with `read` or `rg`; if you did not, say "not checked".\n'
+            "- Configuration is injected as environment variables at startup; there is no `.env` file inside the container\n"
+            "- Do NOT search for files at host filesystem paths (the host's repo checkout or home directory) — they do not exist inside the container\n"
+            # FRE-1165: embeddings/reranker deliberately absent — that substrate is the
+            # managed profile now (an external endpoint, not a Docker DNS name), and the
+            # local containers they'd have named are stopped. Naming either wrongly gave
+            # the model a dialable-looking address for something it can't reach.
+            "- All backend services are reachable via Docker internal DNS:\n"
+            "    postgres:5432  |  neo4j:7687 (bolt) / neo4j:7474 (HTTP)  |  elasticsearch:9200\n"
+            "    redis:6379"
+        )
+        system_prompt = f"{system_prompt}\n\n{deployment_context}"
+
+    # Operator identity stanza (FRE-213 / ADR-0052) — populated in step_init.
+    # Placed before the skill catalog and memory sections to sit inside the cached prompt prefix.
+    if operator_stanza:
+        system_prompt = f"{system_prompt}\n\n{operator_stanza}"
+
+    # ADR-0156 D2 (FRE-1577): the skill catalog, one line per skill (name and description), in
+    # the cached prefix. It depends only on the skill files, never on the request.
+    skill_catalog = assemble_skill_catalog()
+    if skill_catalog:
+        system_prompt = f"{system_prompt}\n\n{skill_catalog}"
+    return BaseSystemPrompt(text=system_prompt, skill_catalog=skill_catalog)
+
+
+def prepend_tool_prompts(
+    system_prompt: str,
+    *,
+    tool_strategy: ToolCallingStrategy,
+    prompt_injected_tool_text: str | None,
+) -> tuple[str, str]:
+    """Put the tool-use rules and the tool awareness before the base prompt (ADR-0032).
+
+    STATIC tool rules go FIRST (primacy + cached), then SEMI-STATIC tool awareness and the base
+    system body. Memory (VOLATILE) never enters the system prompt.
+
+    Args:
+        system_prompt: The base prompt from :func:`assemble_base_system_prompt`.
+        tool_strategy: How the model gets its tools.
+        prompt_injected_tool_text: The rendered tool definitions, for the prompt-injected
+            strategy only.
+
+    Returns:
+        ``(prompt, tool_awareness)``.
+    """
+    from personal_agent.llm_client.models import ToolCallingStrategy  # noqa: PLC0415
+    from personal_agent.orchestrator.prompts import (  # noqa: PLC0415
+        TOOL_USE_NATIVE_PROMPT,
+        TOOL_USE_PROMPT_INJECTED,
+        get_tool_awareness_prompt,
+    )
+
+    # Select the prompt variant that matches the strategy
+    if tool_strategy == ToolCallingStrategy.PROMPT_INJECTED:
+        # Append the rendered tool definitions after the behavioural prompt
+        tool_prompt = f"{TOOL_USE_PROMPT_INJECTED}\n{prompt_injected_tool_text}"
+    else:
+        tool_prompt = TOOL_USE_NATIVE_PROMPT
+
+    # Add tool awareness so agent can answer questions about its capabilities
+    tool_awareness = get_tool_awareness_prompt()
+
+    # tool_prompt (STATIC) first, tool_awareness (SEMI-STATIC) next, base last
+    if system_prompt:
+        return f"{tool_prompt}\n\n{tool_awareness}\n\n{system_prompt}", tool_awareness
+    return f"{tool_prompt}\n\n{tool_awareness}", tool_awareness

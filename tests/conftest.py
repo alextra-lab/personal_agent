@@ -26,6 +26,9 @@ os.environ.setdefault("AGENT_SUBSTRATE_PROFILE", "test")
 # never make the suite write prompt captures into the real telemetry/ tree. A test
 # that exercises capture turns it on itself and points the root at tmp_path.
 os.environ["AGENT_PROMPT_DEBUG_CAPTURE_ENABLED"] = "false"
+# FRE-1815: forced, not setdefault. The prefix warm-up (default on in production) starts a background
+# task when a socket attaches or a level changes. A test that exercises it turns it on itself.
+os.environ["AGENT_PREFIX_WARMUP_ENABLED"] = "false"
 # FRE-1625: forced, not setdefault. litellm reads its cost map once, at import: unset, it
 # fetches the remote map (a failed fetch plus a background retry offline, a map that changes
 # under the tests online). The bundled map of the pinned release is the deterministic one.

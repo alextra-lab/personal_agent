@@ -1008,6 +1008,24 @@ async def update_session_effort(
         raise not_found("session")
 
     await emit_session_effort(session_id=session_id, seshat_effort=body.seshat_effort)
+    # FRE-1815: the new level has its own prompt start. Read it before the next question.
+    try:
+        from personal_agent.orchestrator.prefix_warmup import schedule_prefix_warmup
+
+        schedule_prefix_warmup(
+            session_id=session_id,
+            user_id=user_id,
+            effort_level=body.seshat_effort,
+            trigger="effort_change",
+        )
+    except Exception as exc:  # a warm-up fault must never fail the level change
+        log.warning(
+            "prefix_warmup_trigger_failed",
+            session_id=session_id,
+            trigger="effort_change",
+            error_type=type(exc).__name__,
+            trace_id=ctx.trace_id,
+        )
     log.info(
         "gateway_sessions_set_effort",
         session_id=session_id,

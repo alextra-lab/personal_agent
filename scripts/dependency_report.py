@@ -17,6 +17,7 @@ The workflow ``.github/workflows/dependency-report.yml`` runs it each week.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -40,6 +41,12 @@ PYPI = "https://pypi.org/pypi"
 USER_AGENT = "seshat-dependency-report"
 STALE_AFTER_DAYS = 60
 ISSUE_MARKER = "<!-- dependency-report -->"
+IDS_COMMENT = re.compile(r"<!-- findings: ([^>]*?) -->")
+MAX_PAGES = 5
+# The schedule is weekly, so an advisory older than a week was in an earlier report.
+DEFAULT_WINDOW_DAYS = 7
+# One failed read must become a row error and not stop the report.
+FETCH_ERRORS = (OSError, http.client.HTTPException, KeyError, ValueError, TypeError)
 
 Fetch = Callable[[str], object]
 
@@ -110,8 +117,24 @@ def newest_tag(names: Sequence[str], track: str) -> str | None:
     return max(candidates, key=_numbers, default=None)
 
 
+def _pages(fetch: Fetch, url: str, per_page: int = 100, max_pages: int = MAX_PAGES) -> list[object]:
+    """Read the pages of a GitHub list until a short page (at most ``max_pages``)."""
+    items: list[object] = []
+    separator = "&" if "?" in url else "?"
+    for page in range(1, max_pages + 1):
+        data = fetch(f"{url}{separator}per_page={per_page}&page={page}")
+        batch = data if isinstance(data, list) else []
+        items.extend(batch)
+        if len(batch) < per_page:
+            break
+    return items
+
+
 def latest_from_github(fetch: Fetch, upstream: Mapping[str, str]) -> str | None:
     """Find the newest release or tag of a GitHub repository.
+
+    With a ``track``, tags come from the matching-refs API (all tags that start with the track,
+    paged). The plain tags API returns reverse lexical order, so 100 tags can cut a track off.
 
     Args:
         fetch: The JSON fetcher.
@@ -123,21 +146,27 @@ def latest_from_github(fetch: Fetch, upstream: Mapping[str, str]) -> str | None:
     repo = upstream["github"]
     track = upstream.get("track", "")
     if upstream.get("source", "releases") == "tags":
-        data = fetch(f"{GITHUB_API}/repos/{repo}/tags?per_page=100")
-        names = (
-            [str(t["name"]) for t in data if isinstance(t, dict)] if isinstance(data, list) else []
-        )
-    else:
-        data = fetch(f"{GITHUB_API}/repos/{repo}/releases?per_page=50")
-        names = (
-            [
-                str(r["tag_name"])
-                for r in data
-                if isinstance(r, dict) and not r.get("prerelease") and not r.get("draft")
+        if track:
+            refs = _pages(fetch, f"{GITHUB_API}/repos/{repo}/git/matching-refs/tags/{track}")
+            names = [
+                str(r["ref"]).removeprefix("refs/tags/")
+                for r in refs
+                if isinstance(r, dict) and "ref" in r
             ]
-            if isinstance(data, list)
-            else []
-        )
+        else:
+            tags = _pages(fetch, f"{GITHUB_API}/repos/{repo}/tags")
+            names = [str(t["name"]) for t in tags if isinstance(t, dict) and "name" in t]
+    else:
+        # Releases come newest first, so one page holds the newest stable release.
+        releases = _pages(fetch, f"{GITHUB_API}/repos/{repo}/releases", per_page=50, max_pages=1)
+        names = [
+            str(r["tag_name"])
+            for r in releases
+            if isinstance(r, dict)
+            and "tag_name" in r
+            and not r.get("prerelease")
+            and not r.get("draft")
+        ]
     return newest_tag(names, track)
 
 
@@ -157,6 +186,8 @@ def recent_advisories(fetch: Fetch, repo: str, since: datetime) -> list[tuple[st
     if not isinstance(data, list):
         return found
     for adv in data:
+        if not isinstance(adv, dict):
+            continue
         published = str(adv.get("published_at") or "")
         if not published:
             continue
@@ -188,25 +219,77 @@ def check_component(entry: Mapping[str, object], fetch: Fetch, since: datetime) 
     row = Row(ident=str(entry["id"]), pinned=str(entry.get("version", "")))
     if not isinstance(upstream, dict):
         return row
-    try:
-        if "github" in upstream:
+    errors: list[str] = []
+
+    def fail(exc: Exception) -> None:
+        errors.append(f"{type(exc).__name__}: {exc}"[:120])
+
+    # Each upstream call has its own try, so that one failure keeps the other finding.
+    if "github" in upstream:
+        try:
             row.latest = latest_from_github(fetch, upstream)
+            if row.latest is None:
+                errors.append("no release on the track")
+        except FETCH_ERRORS as exc:
+            fail(exc)
+        try:
             row.advisories = recent_advisories(fetch, str(upstream["github"]), since)
-        elif "npm" in upstream:
+        except FETCH_ERRORS as exc:
+            fail(exc)
+    elif "npm" in upstream:
+        try:
             package = urllib.parse.quote(str(upstream["npm"]), safe="@").replace("/", "%2F")
             data = fetch(f"{NPM_REGISTRY}/{package}/latest")
             row.latest = str(data["version"]) if isinstance(data, dict) else None
-        elif "pypi" in upstream:
+        except FETCH_ERRORS as exc:
+            fail(exc)
+    elif "pypi" in upstream:
+        try:
             data = fetch(f"{PYPI}/{upstream['pypi']}/json")
             info = data.get("info") if isinstance(data, dict) else None
             row.latest = str(info["version"]) if isinstance(info, dict) else None
-    except (urllib.error.URLError, TimeoutError, KeyError, ValueError, TypeError) as exc:
-        row.error = f"{type(exc).__name__}: {exc}"[:120]
-        return row
+        except FETCH_ERRORS as exc:
+            fail(exc)
     pinned = _numbers(row.pinned)
     latest = _numbers(row.latest or "")
     row.update = bool(pinned and latest and latest > pinned)
+    row.error = "; ".join(errors)[:160] or None
     return row
+
+
+def new_finding_ids(rows: Sequence[Row], previous: set[str]) -> list[str]:
+    """List the findings of the rows that the last report did not list.
+
+    A finding is a newer release (``update:<component>:<tag>``) or an upstream advisory
+    (``advisory:<component>:<id>``). A component that stays behind keeps the same id.
+
+    Args:
+        rows: The checks.
+        previous: The ids of the last report.
+
+    Returns:
+        The ids that are not in ``previous``, sorted.
+    """
+    return sorted(set(_finding_ids(rows)) - previous)
+
+
+def _finding_ids(rows: Sequence[Row]) -> list[str]:
+    ids = [f"update:{r.ident}:{r.latest}" for r in rows if r.update]
+    ids += [f"advisory:{r.ident}:{a[0]}" for r in rows for a in r.advisories]
+    return sorted(ids)
+
+
+def parse_previous_ids(body: str) -> set[str]:
+    """Read the finding ids that a report body stores in a hidden comment.
+
+    Args:
+        body: The text of the last report (the issue body). May be empty.
+
+    Returns:
+        The ids. Empty when the body has none.
+    """
+    match = IDS_COMMENT.search(body)
+    return set(match.group(1).split()) if match else set()
 
 
 def _as_list(value: object) -> list[object]:
@@ -234,6 +317,7 @@ def render(
     ignore_entries: Sequence[Mapping[str, str]],
     now: datetime,
     window_days: int,
+    previous_ids: set[str] | None = None,
 ) -> tuple[str, int]:
     """Write the report.
 
@@ -243,28 +327,35 @@ def render(
         ignore_entries: The lock-audit ignore list.
         now: The time of the report.
         window_days: The advisory window.
+        previous_ids: The finding ids of the last report, to count the new ones.
 
     Returns:
-        The Markdown text and the number of findings (updates plus advisories).
+        The Markdown text and the number of findings (updates plus advisories). The text
+        stores the finding ids in a hidden comment.
     """
     updates = [r for r in rows if r.update]
     advisories = [(r, a) for r in rows for a in r.advisories]
     errors = [r for r in rows if r.error]
     by_id = {str(c["id"]): c for c in components}
     findings = len(updates) + len(advisories)
+    ids = _finding_ids(rows)
+    new_ids = new_finding_ids(rows, previous_ids or set())
 
     lines = [
         ISSUE_MARKER,
+        f"<!-- findings: {' '.join(ids)} -->",
         f"# Library watch, {now.date().isoformat()}",
         "",
         f"{len(components)} components in the inventory. {len(updates)} with a newer release on "
         f"the tracked line. {len(advisories)} new upstream advisories in the last {window_days} days. "
-        f"{len(errors)} checks failed.",
+        f"{len(errors)} checks failed. {len(new_ids)} new since the last report.",
         "",
         "This report changes no file. To move a version, read the release notes between the old "
         "and the new version, and record breaking changes and security fixes on the ticket.",
         "",
     ]
+    if new_ids:
+        lines += ["New since the last report: " + ", ".join(new_ids), ""]
     if updates:
         lines += [
             "## Newer releases",
@@ -339,11 +430,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Weekly report on the third-party inventory.")
     parser.add_argument("--inventory", type=Path, default=INVENTORY_PATH)
     parser.add_argument("--out", type=Path, help="write the report to this file")
-    parser.add_argument("--findings-file", type=Path, help="write the number of findings here")
+    parser.add_argument("--findings-file", type=Path, help="write the number of NEW findings here")
+    parser.add_argument(
+        "--previous-body-file",
+        type=Path,
+        help="the last report (the issue body); only findings that it does not list are new",
+    )
     parser.add_argument(
         "--token-env", default="GITHUB_TOKEN", help="name of the env var with a GitHub token"
     )
-    parser.add_argument("--window-days", type=int, default=14)
+    parser.add_argument("--window-days", type=int, default=DEFAULT_WINDOW_DAYS)
     args = parser.parse_args(argv)
 
     components = load_inventory(args.inventory)
@@ -352,13 +448,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     now = datetime.now(UTC)
     since = now - timedelta(days=args.window_days)
     rows = [check_component(c, fetch, since) for c in components]
-    report, findings = render(components, rows, load_ignore_entries(), now, args.window_days)
+    previous = set()
+    if args.previous_body_file and args.previous_body_file.is_file():
+        previous = parse_previous_ids(args.previous_body_file.read_text(encoding="utf-8"))
+    report, _total = render(
+        components, rows, load_ignore_entries(), now, args.window_days, previous
+    )
+    new_count = len(new_finding_ids(rows, previous))
 
     print(report)
     if args.out:
         args.out.write_text(report, encoding="utf-8")
     if args.findings_file:
-        args.findings_file.write_text(str(findings), encoding="utf-8")
+        args.findings_file.write_text(str(new_count), encoding="utf-8")
     return 0
 
 

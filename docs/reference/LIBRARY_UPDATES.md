@@ -48,7 +48,12 @@ that has a fixed version. An advisory that the owner decides to carry goes in
 `.github/workflows/dependency-report.yml` runs each Monday and by hand. It reads the inventory,
 asks the upstreams for newer releases and new advisories, and writes the job summary and one issue
 ("Library watch: weekly report"). It changes no file. It uses the default `GITHUB_TOKEN` with
-`contents: read` and `issues: write`. Local dry run:
+`contents: read` and `issues: write`. The issue body is the full list of what is behind. The issue
+body keeps the ids of the findings in a hidden comment. The job comments on the issue, and reopens
+it if you closed it, only for a finding that the last report did not list. A pin that stays behind
+stays in the body and notifies nobody again. A check that finds no release on the track is a failed
+check in the report, and not "up to date". Local dry run (add `--previous-body-file <last report>`
+to count only the new findings):
 
 ```bash
 GITHUB_TOKEN=<token> uv run python -m scripts.dependency_report

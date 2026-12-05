@@ -171,7 +171,7 @@ components:
       - docker-compose.eval.yml
       - docker-compose.test.yml
       - docker-compose.yml
-    upstream: {github: "pgvector/pgvector", track: "v0."}
+    upstream: {github: "pgvector/pgvector", source: "tags", track: "v0."}
     last_checked: "2026-12-05"
   - id: python-base
     kind: "image"
@@ -338,7 +338,7 @@ components:
 
   # ── Other components (a person lists them; the test checks the text in pinned_in) 
   - id: ruff
-    kind: "ci_tool"
+    kind: "pip_package"
     reference: "ruff@0.17.3"
     version: "0.17.3"
     status: "pinned"
@@ -347,13 +347,32 @@ components:
     upstream: {pypi: "ruff"}
     last_checked: "2026-12-05"
   - id: ast-grep-cli
-    kind: "ci_tool"
+    kind: "pip_package"
     reference: "ast-grep-cli@0.45.0"
     version: "0.45.0"
     status: "pinned"
     pinned_in:
       - .github/workflows/ci.yml
     upstream: {pypi: "ast-grep-cli"}
+    last_checked: "2026-12-05"
+  - id: ci-pytest-cov
+    kind: "pip_package"
+    reference: "pytest-cov==7.1.0"
+    version: "7.1.0"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+    upstream: {pypi: "pytest-cov"}
+    last_checked: "2026-12-05"
+  - id: ci-pyyaml
+    kind: "pip_package"
+    reference: "pyyaml==6.0.3"
+    version: "6.0.3"
+    status: "pinned"
+    pinned_in:
+      - .github/workflows/ci.yml
+      - .github/workflows/dependency-report.yml
+    upstream: {pypi: "pyyaml"}
     last_checked: "2026-12-05"
   - id: pip-audit
     kind: "ci_tool"
@@ -410,8 +429,7 @@ components:
     version: "2026.11.11-248b8ffc0 (last recorded on a host image, not verified as running)"
     status: "not_in_repo"
     pinned_in: []
-    upstream: {github: "searxng/searxng", source: "tags"}
-    note: "Not in the repository. FRE-1767 removed it from the compose files (ADR-0160). An old image may remain on a host."
+    note: "Not in the repository. Upstream has no release and no tag (rolling images), so the report has no signal to read. FRE-1767 removed it from the compose files (ADR-0160). An old image may remain on a host."
     last_checked: "2026-12-05"
   - id: llama-cpp
     kind: "external"

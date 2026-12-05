@@ -10,8 +10,9 @@
 # hand: Actions, "Dependency report", "Run workflow". The run must leave exactly one open issue
 # with the title below.
 #
-# A closed issue reopens only when the new report has a finding. The owner can close the issue to
-# say "seen" without a reopen on a quiet week.
+# Notifications ask for an action. The report keeps the ids of its findings in a hidden comment.
+# The job comments on the issue, and reopens it if the owner closed it, only for a finding that
+# the last report did not list. A pin that stays behind stays in the body and notifies nobody again.
 
 name: Dependency report
 
@@ -33,6 +34,8 @@ jobs:
     name: Weekly library watch
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      ISSUE_TITLE: "Library watch: weekly report"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -43,32 +46,52 @@ jobs:
         with:
           version: "0.13.12"
 
-      - name: Build the report
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          uv run --no-project --with pyyaml python -m scripts.dependency_report \
-            --out "$RUNNER_TEMP/report.md" --findings-file "$RUNNER_TEMP/findings.txt" > /dev/null
-          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Create or update the one issue
+      - name: Find the issue and its last report
+        id: issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          title="Library watch: weekly report"
-          findings="$(cat "$RUNNER_TEMP/findings.txt")"
-          # GitHub limits a body to 65536 characters.
-          head -c 60000 "$RUNNER_TEMP/report.md" > "$RUNNER_TEMP/body.md"
-          number="$(gh issue list --state all --limit 200 --search "\"$title\" in:title" \
+          number="$(gh issue list --state all --limit 200 --search "\"$ISSUE_TITLE\" in:title" \
             --json number,title \
-            --jq "[.[] | select(.title == \"$title\")] | sort_by(.number) | .[0].number // empty")"
-          if [ -z "$number" ]; then
-            gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md"
+            --jq "[.[] | select(.title == \"$ISSUE_TITLE\")] | sort_by(.number) | .[0].number // empty")"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          : > "$RUNNER_TEMP/previous.md"
+          if [ -n "$number" ]; then
+            gh issue view "$number" --json body --jq .body > "$RUNNER_TEMP/previous.md"
+          fi
+
+      # The report stores the ids of its findings in a hidden comment. A finding whose id the last
+      # report lists is not new. The count of NEW findings goes to findings.txt.
+      - name: Build the report
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          uv run --no-project --with pyyaml==6.0.3 python -m scripts.dependency_report \
+            --previous-body-file "$RUNNER_TEMP/previous.md" \
+            --out "$RUNNER_TEMP/report.md" --findings-file "$RUNNER_TEMP/findings.txt" > /dev/null
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # Edits of an issue do not notify. A comment and a reopen do, so they happen only when the
+      # report has a NEW finding. A pin that stays behind stays in the body and asks nothing again.
+      - name: Create or update the one issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          set -euo pipefail
+          new="$(cat "$RUNNER_TEMP/findings.txt")"
+          # GitHub limits a body to 65536 characters. The finding ids are at the top of the report.
+          head -c 60000 "$RUNNER_TEMP/report.md" > "$RUNNER_TEMP/body.md"
+          if [ -z "$NUMBER" ]; then
+            gh issue create --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/body.md"
           else
-            gh issue edit "$number" --body-file "$RUNNER_TEMP/body.md"
-            state="$(gh issue view "$number" --json state --jq .state)"
-            if [ "$state" = "CLOSED" ] && [ "$findings" -gt 0 ]; then
-              gh issue reopen "$number"
+            gh issue edit "$NUMBER" --body-file "$RUNNER_TEMP/body.md"
+            if [ "$new" -gt 0 ]; then
+              gh issue comment "$NUMBER" --body "$(grep -m1 '^New since the last report:' "$RUNNER_TEMP/report.md")"
+              state="$(gh issue view "$NUMBER" --json state --jq .state)"
+              if [ "$state" = "CLOSED" ]; then
+                gh issue reopen "$NUMBER"
+              fi
             fi
           fi

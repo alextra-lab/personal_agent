@@ -9,7 +9,6 @@ runs outside the repository (see the pull request).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]
@@ -18,6 +17,7 @@ from scripts.check_lock_advisories import (
     Finding,
     apply_policy,
     load_ignore,
+    main,
     npm_audit_findings,
     pip_audit_findings,
 )
@@ -25,7 +25,7 @@ from scripts.check_lock_advisories import (
 
 def _npm(
     severity: str, fix: object, url: str = "https://github.com/advisories/GHSA-aaaa-bbbb-cccc"
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
         "vulnerabilities": {
             "left-pad": {
@@ -38,7 +38,7 @@ def _npm(
     }
 
 
-def _pip(fix_versions: list[str]) -> dict[str, Any]:
+def _pip(fix_versions: list[str]) -> dict[str, object]:
     return {
         "dependencies": [
             {
@@ -136,3 +136,21 @@ def test_an_ignore_entry_without_a_decision_is_refused(tmp_path: Path) -> None:
     path.write_text("ignored:\n  - id: GHSA-x\n    package: p\n    reason: r\n    added: d\n")
     with pytest.raises(ValueError, match="decision"):
         load_ignore(path)
+
+
+def test_an_ignore_file_with_an_empty_ignored_key_is_an_empty_list(tmp_path: Path) -> None:
+    path = tmp_path / "ignore.yaml"
+    path.write_text("ignored:\n")  # YAML reads a bare key as None
+    assert load_ignore(path) == {}
+
+
+@pytest.mark.parametrize(
+    "text", ["ignored:\n  - id: GHSA-x\n    package: p\n", "ignored: [: bad", "- a\n- b\n"]
+)
+def test_a_bad_ignore_file_exits_2_with_a_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    path = tmp_path / "ignore.yaml"
+    path.write_text(text)
+    assert main(["--skip-python", "--npm-dir", str(tmp_path), "--ignore-file", str(path)]) == 2
+    assert "ignore" in capsys.readouterr().err.lower()

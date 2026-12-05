@@ -48,22 +48,55 @@ _FIRST_PARTY_PREFIX = "seshat-"
 # Flags of `docker run` that take a value. The next word is not the image.
 _DOCKER_RUN_VALUE_FLAGS = frozenset(
     {
-        "-v",
-        "--volume",
-        "-e",
-        "--env",
-        "-p",
-        "--publish",
-        "--name",
-        "-w",
-        "--workdir",
-        "--network",
-        "--entrypoint",
-        "-u",
-        "--user",
-        "--mount",
+        "-v", "--volume", "-e", "--env", "--env-file", "-p", "--publish", "--name", "-w",
+        "--workdir", "--network", "--net", "--entrypoint", "-u", "--user", "--mount",
+        "--platform", "-m", "--memory", "--cpus", "--cpu-shares", "--cpuset-cpus", "-l",
+        "--label", "--label-file", "--add-host", "--tmpfs", "--cap-add", "--cap-drop",
+        "--log-driver", "--log-opt", "-h", "--hostname", "--pid", "--ipc", "--device",
+        "--group-add", "--ulimit", "--restart", "--security-opt", "--shm-size", "--dns",
+        "--link", "--volumes-from", "--stop-signal", "--pull", "--runtime", "--sysctl",
+        "--health-cmd", "--annotation", "-a", "--attach", "--cgroupns", "--gpus",
+    }
+)  # fmt: skip
+
+# Words that start an install command of a package manager that the scanner knows.
+_PREFIX_WORDS = frozenset({"sudo", "env", "nohup", "time", "command", "exec"})
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_MANAGERS = frozenset(
+    {
+        "npm",
+        "pnpm",
+        "yarn",
+        "pip",
+        "pip3",
+        "pipx",
+        "uv",
+        "uvx",
+        "cargo",
+        "gem",
+        "go",
+        "poetry",
+        "conda",
+        "brew",
     }
 )
+_NPM_INSTALL = frozenset({"install", "i", "add"})
+_NPM_OTHER = frozenset(
+    {"ci", "run", "test", "cache", "root", "config", "audit", "exec", "ls", "prune", "start",
+     "build", "version", "clean-install", "cit"}
+)  # fmt: skip
+_NPM_VALUE_FLAGS = frozenset(
+    {"--prefix", "--registry", "-C", "--workspace", "-w", "--tag", "--cache"}
+)
+_PIP_VALUE_FLAGS = frozenset(
+    {"-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url",
+     "--extra-index-url", "-t", "--target", "--prefix", "--root", "-f", "--find-links", "--python"}
+)  # fmt: skip
+# `uv` subcommands that install no package from an index.
+_UV_OTHER = frozenset(
+    {"sync", "export", "lock", "venv", "build", "python", "cache", "tree", "version", "self",
+     "init", "publish", "remove", "format", "help"}
+)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -88,10 +121,13 @@ class ScanResult:
     Attributes:
         found: The third-party components.
         first_party: ``(file, image)`` pairs of images that the repository builds itself.
+        unrecognised: ``(file, command)`` pairs of install commands that no rule of the scanner
+            reads. A new form of install command must not pass without a rule.
     """
 
     found: tuple[Found, ...]
     first_party: tuple[tuple[str, str], ...]
+    unrecognised: tuple[tuple[str, str], ...] = ()
 
 
 def discover_files(root: Path = REPO_ROOT) -> list[Path]:
@@ -133,18 +169,19 @@ def scan_files(files: Iterable[Path], root: Path = REPO_ROOT) -> ScanResult:
     """
     found: list[Found] = []
     first_party: list[tuple[str, str]] = []
+    unknown: list[tuple[str, str]] = []
     for path in files:
         rel = path.relative_to(root).as_posix()
         name = path.name
         if _DOCKERFILE_NAME.match(name):
-            found.extend(_scan_dockerfile(path.read_text(encoding="utf-8"), rel))
+            found.extend(_scan_dockerfile(path.read_text(encoding="utf-8"), rel, unknown))
         elif rel.startswith(".github/workflows/"):
-            found.extend(_scan_workflow(path.read_text(encoding="utf-8"), rel))
+            found.extend(_scan_workflow(path.read_text(encoding="utf-8"), rel, unknown))
         else:
             third, own = _scan_compose(path.read_text(encoding="utf-8"), rel)
             found.extend(third)
             first_party.extend(own)
-    return ScanResult(tuple(found), tuple(first_party))
+    return ScanResult(tuple(found), tuple(first_party), tuple(unknown))
 
 
 def scan_repo(root: Path = REPO_ROOT) -> ScanResult:
@@ -196,7 +233,7 @@ def _logical_lines(text: str) -> list[str]:
     buffer = ""
     for raw in text.splitlines():
         stripped = raw.strip()
-        if not buffer and stripped.startswith("#"):
+        if stripped.startswith("#"):  # Docker drops a comment line inside a continuation too
             continue
         if stripped.endswith("\\"):
             buffer += stripped[:-1].strip() + " "
@@ -208,7 +245,7 @@ def _logical_lines(text: str) -> list[str]:
     return lines
 
 
-def _scan_dockerfile(text: str, rel: str) -> list[Found]:
+def _scan_dockerfile(text: str, rel: str, unknown: list[tuple[str, str]]) -> list[Found]:
     found: list[Found] = []
     stages: set[str] = set()
     for line in _logical_lines(text):
@@ -236,46 +273,117 @@ def _scan_dockerfile(text: str, rel: str) -> list[Found]:
             if match:
                 found.append(Found("dockerfile_arg", f"{match.group(1)}={match.group(2)}", rel))
         elif keyword == "RUN":
-            found.extend(_scan_run(rest, rel))
+            found.extend(_scan_run(rest, rel, unknown))
     return found
 
 
-def _scan_run(command: str, rel: str) -> list[Found]:
+def _strip_prefix(tokens: list[str]) -> list[str]:
+    """Drop ``sudo``, ``env``, ``VAR=value`` and their flags. Read ``python -m pip`` as ``pip``."""
+    index = 0
+    in_prefix = False
+    while index < len(tokens):
+        token = tokens[index]
+        if token in _PREFIX_WORDS:
+            in_prefix = True
+        elif _ASSIGNMENT.match(token) or (in_prefix and token.startswith("-")):
+            pass
+        else:
+            break
+        index += 1
+    tokens = tokens[index:]
+    if len(tokens) >= 3 and tokens[0] in ("python", "python3") and tokens[1:3] == ["-m", "pip"]:
+        tokens = ["pip", *tokens[3:]]
+    if tokens[:2] == ["uv", "pip"]:
+        tokens = ["pip", *tokens[2:]]
+    if tokens[:1] == ["uvx"]:
+        tokens = ["uv", "tool", "run", *tokens[1:]]
+    return tokens
+
+
+def _plain_arguments(tokens: Sequence[str], value_flags: frozenset[str]) -> list[str]:
+    """Return the words that are not flags and not the value of a flag."""
+    words: list[str] = []
+    skip = False
+    for token in tokens:
+        if skip:
+            skip = False
+        elif token in value_flags:
+            skip = True
+        elif not token.startswith("-"):
+            words.append(token)
+    return words
+
+
+def _read_install(tokens: list[str], rel: str) -> tuple[list[Found], bool]:
+    """Read one command. Return the packages that it installs, and whether it is an unknown form."""
+    if not tokens or tokens[0] not in _MANAGERS:
+        return [], False
+    head = tokens[0]
+    sub = tokens[1] if len(tokens) > 1 else ""
+    install_words = {"install", "add", "i"} & set(tokens[1:])
+    if head in ("npm", "pnpm", "yarn"):
+        if sub in _NPM_INSTALL:
+            packages = _plain_arguments(tokens[2:], _NPM_VALUE_FLAGS)
+            return [Found("npm_package", t, rel) for t in packages], False
+        return [], sub not in _NPM_OTHER and bool(install_words)
+    if head in ("pip", "pip3"):
+        if sub == "install":
+            packages = _plain_arguments(tokens[2:], _PIP_VALUE_FLAGS)
+            return [Found("pip_package", t, rel) for t in packages], False
+        return [], "install" in tokens[1:] and sub not in ("uninstall", "download", "freeze")
+    if head == "uv":
+        if tokens[1:3] == ["tool", "install"]:
+            return [
+                Found("pip_package", t, rel)
+                for t in _plain_arguments(tokens[3:], frozenset({"--from"}))
+            ], False
+        if tokens[1:3] == ["tool", "run"]:
+            packages = _plain_arguments(tokens[3:], frozenset({"--from"}))[:1]
+            return [Found("pip_package", t, rel) for t in packages], False
+        if sub == "run":
+            withs = [tokens[i + 1] for i, t in enumerate(tokens[:-1]) if t == "--with"] + [
+                t.split("=", 1)[1] for t in tokens if t.startswith("--with=")
+            ]
+            return [Found("pip_package", t, rel) for t in withs], False
+        return [], sub not in _UV_OTHER and bool(install_words)
+    return [], bool(install_words)
+
+
+def _scan_run(command: str, rel: str, unknown: list[tuple[str, str]]) -> list[Found]:
     found: list[Found] = []
     for segment in re.split(r"&&|\|\||;|\|", command):
         try:
             tokens = shlex.split(segment)
         except ValueError:
             tokens = segment.split()
-        if len(tokens) >= 2 and tokens[0] == "npm" and tokens[1] in ("install", "i"):
-            for token in tokens[2:]:
-                if not token.startswith("-"):
-                    found.append(Found("npm_package", token, rel))
-        elif len(tokens) >= 2 and tokens[0] == "pip" and tokens[1] == "install":
-            skip_next = False
-            for token in tokens[2:]:
-                if skip_next:
-                    skip_next = False
-                elif token in ("-r", "--requirement", "-c", "--constraint", "-e", "--editable"):
-                    skip_next = True
-                elif not token.startswith("-"):
-                    found.append(Found("pip_package", token, rel))
+        packages, is_unknown = _read_install(_strip_prefix(tokens), rel)
+        found.extend(packages)
+        if is_unknown:
+            unknown.append((rel, segment.strip()))
     return found
 
 
-def _scan_workflow(text: str, rel: str) -> list[Found]:
+def _scan_workflow(text: str, rel: str, unknown: list[tuple[str, str]]) -> list[Found]:
     found: list[Found] = []
     doc = yaml.safe_load(text)
     for block in _walk_dicts(doc):
         uses = block.get("uses")
         if isinstance(uses, str) and not uses.startswith("./"):
             found.append(Found("github_action", uses, rel))
+        # `container:` (a string or a map with `image`) and `services.<name>.image`.
+        container = block.get("container")
+        if isinstance(container, str):
+            found.append(Found("image", container, rel))
+        image = block.get("image")
+        if isinstance(image, str):
+            found.append(Found("image", image, rel))
         run = block.get("run")
         if isinstance(run, str):
             for line in _logical_lines(run):
-                image = _docker_run_image(line)
-                if image:
-                    found.append(Found("image", image, rel))
+                docker_image = _docker_run_image(line)
+                if docker_image:
+                    found.append(Found("image", docker_image, rel))
+                found.extend(_scan_run(line, rel, unknown))
     return found
 
 

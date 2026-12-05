@@ -106,7 +106,7 @@ jobs:
       # pytest-cov is a dev extra, which `uv sync` does not install, hence `--with`.
       - name: Run unit tests
         run: >-
-          uv run --with "pytest-cov>=5.0.0" python -m pytest -m "not integration" -q --tb=short
+          uv run --with "pytest-cov==7.1.0" python -m pytest -m "not integration" -q --tb=short
           --cov=src/personal_agent/tools --cov=src/personal_agent/mcp
           --cov=src/personal_agent/orchestrator --cov-report=json:coverage-tools.json
         env:
@@ -272,7 +272,7 @@ jobs:
 
       # The script needs PyYAML only. `uv run --no-project` avoids a full `uv sync`.
       - name: Audit the lock files
-        run: uv run --no-project --with pyyaml python scripts/check_lock_advisories.py
+        run: uv run --no-project --with pyyaml==6.0.3 python scripts/check_lock_advisories.py
 
   # ── Telemetry surface reconciliation (ADR-0090 D5, GATE) ─────────────────────
   # Hermetic static check: ES index templates ↔ Grafana dashboard JSON + trap-class

@@ -93,11 +93,16 @@ def load_ignore(path: Path = IGNORE_PATH) -> dict[str, str]:
         A map from advisory id to the reason.
 
     Raises:
-        ValueError: If an entry has no id, no reason, no date or no decision.
+        ValueError: If the file is not a map, or an entry has no id, no reason, no date or no
+            decision.
     """
     doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path}: the top level must be a map with an 'ignored' list")
     ignored: dict[str, str] = {}
-    for entry in doc.get("ignored", []):
+    for entry in doc.get("ignored") or []:  # a bare `ignored:` key reads as None
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path}: an ignore entry must be a map: {entry}")
         for key in ("id", "package", "reason", "added", "decision"):
             if not entry.get(key):
                 raise ValueError(f"{path}: an ignore entry has no '{key}': {entry}")
@@ -287,7 +292,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--ignore-file", type=Path, default=IGNORE_PATH)
     args = parser.parse_args(argv)
 
-    ignored = load_ignore(args.ignore_file)
+    try:
+        ignored = load_ignore(args.ignore_file)
+    except (ValueError, OSError, yaml.YAMLError) as exc:
+        print(f"bad ignore file: {exc}", file=sys.stderr)
+        return 2
     findings: list[Finding] = []
     try:
         if not args.skip_python:

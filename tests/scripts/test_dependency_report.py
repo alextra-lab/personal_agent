@@ -3,16 +3,21 @@
 
 from __future__ import annotations
 
+import http.client
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 from scripts.dependency_report import (
+    DEFAULT_WINDOW_DAYS,
     ISSUE_MARKER,
     check_component,
+    latest_from_github,
     make_fetch,
+    new_finding_ids,
     newest_tag,
+    parse_previous_ids,
+    recent_advisories,
     render,
 )
 from scripts.third_party_inventory import REPO_ROOT, load_inventory
@@ -143,17 +148,20 @@ def test_every_component_with_an_upstream_names_a_known_source() -> None:
 # ── The workflow: least permission, one issue, no file change ──────────────────
 
 
-def _workflow() -> dict[Any, Any]:
-    doc: dict[Any, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+def _workflow() -> dict[str, object]:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(doc, dict)
     doc["on"] = doc.pop(True, doc.get("on"))  # YAML reads the key `on` as True
-    return doc
+    return {str(k): v for k, v in doc.items()}
 
 
 def test_workflow_has_least_permissions_and_a_schedule() -> None:
     doc = _workflow()
     assert doc["permissions"] == {"contents": "read", "issues": "write"}
-    assert "schedule" in doc["on"] and "workflow_dispatch" in doc["on"]
-    assert "pull_request" not in doc["on"]
+    triggers = doc["on"]
+    assert isinstance(triggers, dict)
+    assert "schedule" in triggers and "workflow_dispatch" in triggers
+    assert "pull_request" not in triggers
 
 
 def test_workflow_uses_only_the_default_token_and_pinned_actions() -> None:
@@ -170,3 +178,143 @@ def test_workflow_creates_or_updates_one_issue_and_changes_no_file() -> None:
     assert "gh issue create" in text and "gh issue edit" in text
     for forbidden in ("git commit", "git push", "gh pr create", "gh label"):
         assert forbidden not in text
+
+
+# ── Review fixes (FRE-1809, /code-review high) ─────────────────────────────────
+
+
+def _advisory(ghsa: str, published: str = "2026-12-05T00:00:00Z") -> dict[str, str]:
+    return {
+        "ghsa_id": ghsa,
+        "severity": "high",
+        "summary": "seeded",
+        "html_url": "https://example.test/" + ghsa,
+        "published_at": published,
+    }
+
+
+def test_a_failed_advisory_lookup_keeps_the_newer_release_finding() -> None:
+    def fetch(url: str) -> object:
+        if "/releases" in url:
+            return [{"tag_name": "v1.3.0"}]
+        raise TimeoutError("advisories are slow")
+
+    row = check_component(_entry(github="o/r", track="v1."), fetch, SINCE)
+    assert row.latest == "v1.3.0"
+    assert row.update is True
+    assert row.error and "TimeoutError" in row.error
+
+
+def test_a_failed_release_lookup_still_reads_the_advisories() -> None:
+    def fetch(url: str) -> object:
+        if "/releases" in url:
+            raise OSError("down")
+        return [_advisory("GHSA-x")]
+
+    row = check_component(_entry(github="o/r", track="v1."), fetch, SINCE)
+    assert [a[0] for a in row.advisories] == ["GHSA-x"]
+    assert row.error and "OSError" in row.error
+
+
+@pytest.mark.parametrize("exc", [OSError("x"), http.client.IncompleteRead(b"ab"), ValueError("j")])
+def test_any_transport_error_becomes_a_row_error(exc: Exception) -> None:
+    def boom(url: str) -> object:
+        raise exc
+
+    row = check_component(_entry(npm="demo"), boom, SINCE)
+    assert row.error
+    assert render([_entry(npm="demo")], [row], [], NOW, 14)[0]
+
+
+def test_a_non_dict_advisory_is_skipped() -> None:
+    found = recent_advisories(lambda u: ["junk", None, _advisory("GHSA-ok")], "o/r", SINCE)
+    assert [f[0] for f in found] == ["GHSA-ok"]
+
+
+def test_a_track_uses_the_matching_refs_api_and_reads_every_page() -> None:
+    # cpython has 100+ tags on each old line, and the plain /tags API lists them in reverse lexical
+    # order ("v3.9.x" before "v3.14.x"), so the first 100 never reach "v3.14.". The matching-refs
+    # API returns only the tags of the track, in pages. The newest tag sits on page 2 here.
+    names = [f"v3.14.{n}" for n in range(0, 105)]
+    urls: list[str] = []
+
+    def fetch(url: str) -> object:
+        urls.append(url)
+        assert "/git/matching-refs/tags/v3.14." in url
+        page = int(url.rsplit("page=", 1)[1])
+        return [{"ref": f"refs/tags/{n}"} for n in names[(page - 1) * 100 : page * 100]]
+
+    assert names.index("v3.14.104") >= 100
+    assert latest_from_github(fetch, {"github": "o/r", "source": "tags", "track": "v3.14."}) == (
+        "v3.14.104"
+    )
+    assert len(urls) == 2  # it pages until a short page
+
+
+def test_no_release_on_the_track_is_an_error_not_up_to_date() -> None:
+    row = check_component(_entry(github="o/r", source="tags", track="v9."), lambda u: [], SINCE)
+    assert row.error and "no release on the track" in row.error
+    assert row.update is False
+
+
+def test_ids_of_findings_and_new_ones_since_the_last_report() -> None:
+    entry = _entry(github="o/r", track="v1.")
+
+    def fetch(url: str) -> object:
+        return [{"tag_name": "v1.3.0"}] if "/releases" in url else [_advisory("GHSA-a")]
+
+    row = check_component(entry, fetch, SINCE)
+    report, total = render([entry], [row], [], NOW, 14)
+    ids = new_finding_ids([row], set())
+    assert ids == ["advisory:demo:GHSA-a", "update:demo:v1.3.0"]
+    assert total == 2
+    # The ids are stored in the body, and read back.
+    assert parse_previous_ids(report) == set(ids)
+    # The same findings on the next report: nothing is new.
+    assert new_finding_ids([row], parse_previous_ids(report)) == []
+    # A newer release is a new finding. A pin that stays behind is not.
+
+    def fetch2(url: str) -> object:
+        return [{"tag_name": "v1.4.0"}] if "/releases" in url else [_advisory("GHSA-a")]
+
+    row2 = check_component(entry, fetch2, SINCE)
+    assert new_finding_ids([row2], parse_previous_ids(report)) == ["update:demo:v1.4.0"]
+    # The component that stays behind stays listed in the body.
+    assert "| demo | 1.2.3 | v1.3.0 |" in render([entry], [row], [], NOW, 14, set(ids))[0]
+
+
+def test_the_report_says_how_many_findings_are_new() -> None:
+    entry = _entry(npm="demo")
+    row = check_component(entry, lambda u: {"version": "2.0.0"}, SINCE)
+    first = render([entry], [row], [], NOW, 14, set())[0]
+    assert "1 new since the last report" in first
+    second = render([entry], [row], [], NOW, 14, parse_previous_ids(first))[0]
+    assert "0 new since the last report" in second
+
+
+def test_workflow_notifies_on_new_findings_only() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "--previous-body-file" in text
+    # Reopen and comment depend on the number of NEW findings, not on the total.
+    assert '"$new" -gt 0' in text
+    assert "gh issue comment" in text
+    assert '"$findings" -gt 0' not in text
+
+
+def test_the_advisory_window_matches_the_weekly_schedule() -> None:
+    triggers = _workflow()["on"]
+    assert isinstance(triggers, dict)
+    cron = triggers["schedule"][0]["cron"]
+    assert cron.split()[2:] == ["*", "*", "1"]  # once a week
+    assert DEFAULT_WINDOW_DAYS == 7
+
+
+def test_releases_are_read_from_one_page_of_fifty() -> None:
+    urls: list[str] = []
+
+    def fetch(url: str) -> object:
+        urls.append(url)
+        return [{"tag_name": "v1.3.0"}]
+
+    assert latest_from_github(fetch, {"github": "o/r", "track": "v1."}) == "v1.3.0"
+    assert len(urls) == 1 and "per_page=50" in urls[0]

@@ -287,3 +287,100 @@ def test_dependabot_watches_every_npm_lock_file() -> None:
     for lock in tracked:
         parent = lock.rpartition("/")[0]
         assert ("npm", "/" + parent if parent else "/") in entries, lock
+
+
+# ── Review fixes (FRE-1809, /code-review high) ─────────────────────────────────
+
+
+def _dockerfile_refs(tmp_path: Path, body: str) -> set[tuple[str, str]]:
+    dockerfile = _write(tmp_path, "Dockerfile", f"FROM x:1@{DIGEST}\n{body}")
+    return {(f.kind, f.reference) for f in scan_files([dockerfile], tmp_path).found}
+
+
+def test_a_comment_inside_a_backslash_continuation_is_dropped(tmp_path: Path) -> None:
+    refs = _dockerfile_refs(
+        tmp_path, "RUN apt-get update && \\\n# mermaid\n    npm install -g foo@1\n"
+    )
+    assert ("npm_package", "foo@1") in refs
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("pip3 install --no-cache-dir alpha", ("pip_package", "alpha")),
+        ("python -m pip install beta==1", ("pip_package", "beta==1")),
+        ("python3 -m pip install -r req.txt gamma", ("pip_package", "gamma")),
+        ("uv pip install delta", ("pip_package", "delta")),
+        ("uv tool install eps@2.0", ("pip_package", "eps@2.0")),
+        ("uv tool run zeta@3 check .", ("pip_package", "zeta@3")),
+        ('uv run --no-project --with "eta>=5" python x.py', ("pip_package", "eta>=5")),
+        ("npm add -g theta@4", ("npm_package", "theta@4")),
+        ("env X=1 npm install iota", ("npm_package", "iota")),
+        ("sudo -E npm install kappa@1", ("npm_package", "kappa@1")),
+        ("yarn add lambda@1", ("npm_package", "lambda@1")),
+    ],
+)
+def test_every_install_form_is_recognised(
+    tmp_path: Path, command: str, expected: tuple[str, str]
+) -> None:
+    dockerfile = _write(tmp_path, "Dockerfile", f"FROM x:1@{DIGEST}\nRUN {command}\n")
+    scan = scan_files([dockerfile], tmp_path)
+    assert expected in {(f.kind, f.reference) for f in scan.found}
+    assert scan.unrecognised == ()
+
+
+def test_an_install_command_that_the_scanner_does_not_know_is_reported(tmp_path: Path) -> None:
+    body = f"FROM x:1@{DIGEST}\nRUN cargo install ripgrep && gem install rake\n"
+    scan = scan_files([_write(tmp_path, "Dockerfile", body)], tmp_path)
+    assert len(scan.unrecognised) == 2
+    assert "cargo install ripgrep" in scan.unrecognised[0][1]
+
+
+def test_non_package_installs_are_not_reported(tmp_path: Path) -> None:
+    body = (
+        "RUN npm ci && uv sync --frozen && uv python install 3.14 && "
+        "apt-get install -y curl && apk add git && npx playwright install chromium\n"
+    )
+    scan = scan_files([_write(tmp_path, "Dockerfile", f"FROM x:1@{DIGEST}\n{body}")], tmp_path)
+    assert scan.unrecognised == ()
+    assert [f.kind for f in scan.found] == ["image"]
+
+
+def test_no_install_command_of_the_repository_is_unrecognised() -> None:
+    assert scan_repo().unrecognised == ()
+
+
+def test_workflow_service_and_container_images_are_found(tmp_path: Path) -> None:
+    wf = _write(
+        tmp_path,
+        ".github/workflows/x.yml",
+        "jobs:\n  a:\n    container: example/runner:1.0\n    services:\n      db:\n"
+        "        image: example/db:2.0\n  b:\n    container:\n      image: example/other:3.0\n"
+        "    steps: []\n",
+    )
+    refs = {(f.kind, f.reference) for f in scan_files([wf], tmp_path).found}
+    assert {
+        ("image", "example/runner:1.0"),
+        ("image", "example/db:2.0"),
+        ("image", "example/other:3.0"),
+    } <= refs
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "docker run --platform linux/amd64 example/a:1 cmd",
+        "docker run --env-file .env example/a:1 cmd",
+        "docker run --memory 1g --cpus 2 example/a:1 cmd",
+        "docker run -l k=v --label x=y example/a:1 cmd",
+        "docker run --add-host h:1.2.3.4 --tmpfs /tmp example/a:1 cmd",
+        "docker run --cap-add NET_ADMIN --log-driver none example/a:1 cmd",
+        "docker run --memory=1g --name=x example/a:1 cmd",
+    ],
+)
+def test_docker_run_value_flags_do_not_hide_the_image(tmp_path: Path, line: str) -> None:
+    wf = _write(
+        tmp_path, ".github/workflows/x.yml", f"jobs:\n  a:\n    steps:\n      - run: {line}\n"
+    )
+    refs = {f.reference for f in scan_files([wf], tmp_path).found}
+    assert "example/a:1" in refs

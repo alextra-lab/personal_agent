@@ -45,7 +45,7 @@ services:
   #     (100) could demand up to 800MB in the worst case, 1.5x this container's memory limit —
   #     an OOM-kill risk on a live shared database not worth the modest recursive-CTE-sort gain.
   postgres:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:0.8.2-pg17@sha256:494dff7e67e7bc2c826b94c331364978d145ebb86fd338154138b084223b7f67
     container_name: cloud-sim-postgres
     environment:
       POSTGRES_USER: agent
@@ -90,7 +90,7 @@ services:
   # Resource limit: 1536MB RAM, 1.0 CPU
   # Heap: 1GB max, pagecache: 256MB
   neo4j:
-    image: neo4j:5.26.33-community
+    image: neo4j:5.26.33-community@sha256:ec10d705830a340c7438e125cb5c4f90522b85369d877c9a581c3de5974ab3d6
     container_name: cloud-sim-neo4j
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?NEO4J_PASSWORD required — set in .env}
@@ -128,7 +128,7 @@ services:
   # Resource limit: 2048MB RAM, 1.0 CPU
   # JVM heap: 512MB min, 1GB max
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.25
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.25@sha256:5bfdf4313b9bc05c0d46fe219d6e67710eb0c7654ed6c275167bdf9beefc56f0
     container_name: cloud-sim-elasticsearch
     environment:
       - discovery.type=single-node
@@ -159,7 +159,7 @@ services:
   # health condition.
   # Resource limit: 512MB RAM, 0.5 CPU
   tempo:
-    image: grafana/tempo:2.10.10
+    image: grafana/tempo:2.10.10@sha256:12b0820f13ffa10ce956b6e9acc3b03f3cffded99109be6cc09d106fe56e5d38
     container_name: cloud-sim-tempo
     volumes:
       - ./docker/tempo/tempo.yaml:/etc/tempo.yaml:ro
@@ -176,7 +176,7 @@ services:
   # compose network needs to reach it; seshat-gateway addresses it by service name below.
   # Resource limit: 512MB RAM, 0.5 CPU
   otel-collector:
-    image: otel/opentelemetry-collector:0.165.0
+    image: otel/opentelemetry-collector:0.165.0@sha256:34b24b740c3c88d3467740e8642a397c13898ef76d7295c5425164c482ed1b73
     container_name: cloud-sim-otel-collector
     volumes:
       - ./config/otel/collector-config.yaml:/etc/otel-collector-config.yaml:ro
@@ -202,7 +202,7 @@ services:
   # works beside a bad JWT. The tunnel route reaches it only after Access.
   # Resource limit: 512MB RAM, 0.5 CPU
   grafana:
-    image: grafana/grafana:13.1.10
+    image: grafana/grafana:13.1.10@sha256:467fa061e60b09f4011c6f84620b9ec8805b077f85dfb2b76c5bdbc35b1b1a8f
     container_name: cloud-sim-grafana
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=false
@@ -254,7 +254,7 @@ services:
   # Purpose: Event bus (Redis Streams), session cache, rate limiting
   # Resource limit: 128MB RAM, 0.25 CPU
   redis:
-    image: redis:7.4.12-alpine
+    image: redis:7.4.12-alpine@sha256:7b1753b4c5ad8458906c272a8132b8c15f5557b000379eb115fb239706a384b7
     container_name: cloud-sim-redis
     ports:
       # Localhost only — use SSH tunnel: ssh -L 6379:localhost:6379 <your-vps-ssh-alias>
@@ -448,7 +448,7 @@ services:
   # Purpose: TLS termination (localhost SSH access) + HTTP entry point
   # Resource limit: 64MB RAM, 0.25 CPU
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.2-alpine@sha256:fce4f15aad23222c0ac78a1220adf63bae7b94355d5ea28eee53910624acedfa
     container_name: cloud-sim-caddy
     # ADR-0132 D1: the Cloudflare Access service-token pair lives HERE and only
     # here. A separate file from /opt/seshat/.env precisely because the gateway
@@ -548,7 +548,7 @@ services:
   # Purpose: Connects VPS Docker network to Cloudflare's edge
   # Token stored in .env as CLOUDFLARE_TUNNEL_TOKEN (never committed)
   cloudflared:
-    image: cloudflare/cloudflared:latest
+    image: cloudflare/cloudflared:2026.3.0@sha256:6b599ca3e974349ead3286d178da61d291961182ec3fe9c505e1dd02c8ac31b0
     container_name: cloud-sim-cloudflared
     # Force HTTP/2 over TCP — QUIC (UDP) is blocked by some datacentre firewalls
     command: tunnel --no-autoupdate --protocol http2 run

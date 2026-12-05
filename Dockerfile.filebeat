@@ -2,7 +2,7 @@
 # (FRE-1146 / ADR-0132 D3, fixed-path mechanism FRE-1243). Config is baked in
 # at build time (root-owned, 0644) rather than bind-mounted, so Filebeat's
 # --strict.perms check (the default) passes without weakening it.
-FROM docker.elastic.co/beats/filebeat:8.19.0
+FROM docker.elastic.co/beats/filebeat:8.19.0@sha256:9721358afb3b20c9d04f06b7929b5e84f12deb15b9bd46ea1c33131c02a495f3
 
 USER root
 

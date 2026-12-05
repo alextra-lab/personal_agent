@@ -1,4 +1,4 @@
-FROM python:3.14-slim
+FROM python:3.14.10-slim@sha256:af8a5aa14780025dbfbcfbc81bd8a91ebd87711dd5b0f48ed71090949dd7cb1d
 
 # FRE-278: install diagnostic tools so run_python scripts can call ps, vmstat, etc.
 # procps (ps, top, free, vmstat, uptime), curl, jq, iproute2 (ss).

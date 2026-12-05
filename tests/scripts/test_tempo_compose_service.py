@@ -60,7 +60,7 @@ class TestTempoComposeServiceSource:
         Viewer role can trigger arbitrary Tempo queries (ADR-0129 D6's accepted residual).
         The pin was 2.10.7 until FRE-1761 moved it to 2.10.10, a later patch of the same line.
         """
-        assert self._tempo_service(compose_file)["image"] == "grafana/tempo:2.10.10"
+        assert self._tempo_service(compose_file)["image"].split("@")[0] == "grafana/tempo:2.10.10"
 
     @pytest.mark.parametrize("compose_file", ["docker-compose.yml", "docker-compose.cloud.yml"])
     def test_no_healthcheck_declared(self, compose_file: str) -> None:

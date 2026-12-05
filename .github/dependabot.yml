@@ -36,3 +36,51 @@ updates:
       actions-security:
         applies-to: security-updates
         patterns: ["*"]
+
+  # FRE-1809: container images. Dependabot reads one directory at a time and detects each file
+  # whose name contains "Dockerfile", so each directory with a Dockerfile has its own entry.
+  # Limit, as in the entries above: no version-update PRs.
+  #
+  # NOTE: GitHub documents "security updates" as not supported for the docker and
+  # docker-compose ecosystems. These entries are in place for when that changes, or when master
+  # raises the limit. Today they open no PR. The weekly report
+  # (.github/workflows/dependency-report.yml) is what watches the images.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      docker-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "docker"
+    directory: "/docker/dev-agent"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      docker-dev-agent-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "docker"
+    directory: "/docker/sandbox"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      docker-sandbox-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      compose-security:
+        applies-to: security-updates
+        patterns: ["*"]

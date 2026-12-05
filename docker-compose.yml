@@ -1,7 +1,7 @@
 services:
   # PostgreSQL 17 with pgvector for sessions, metrics, and future embeddings
   postgres:
-    image: pgvector/pgvector:pg17  # PostgreSQL 17 with pgvector pre-installed
+    image: pgvector/pgvector:0.8.2-pg17@sha256:494dff7e67e7bc2c826b94c331364978d145ebb86fd338154138b084223b7f67  # PostgreSQL 17 with pgvector pre-installed
     environment:
       POSTGRES_USER: agent
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agent_dev_password}
@@ -19,7 +19,7 @@ services:
 
   # Elasticsearch 8.19 for logs and events
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.25
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.25@sha256:5bfdf4313b9bc05c0d46fe219d6e67710eb0c7654ed6c275167bdf9beefc56f0
     environment:
       - discovery.type=single-node
       - xpack.security.enabled=false
@@ -37,7 +37,7 @@ services:
 
   # Neo4j 5.26 LTS for memory graph
   neo4j:
-    image: neo4j:5.26.33-community
+    image: neo4j:5.26.33-community@sha256:ec10d705830a340c7438e125cb5c4f90522b85369d877c9a581c3de5974ab3d6
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-neo4j_dev_password}
       NEO4J_PLUGINS: '["apoc"]'  # APOC procedures for advanced queries
@@ -63,7 +63,7 @@ services:
   # depends on the container having started, and real readiness is proven by the test suite's
   # own live polling against Tempo's HTTP API.
   tempo:
-    image: grafana/tempo:2.10.10
+    image: grafana/tempo:2.10.10@sha256:12b0820f13ffa10ce956b6e9acc3b03f3cffded99109be6cc09d106fe56e5d38
     command: ["-config.file=/etc/tempo.yaml"]
     volumes:
       - ./docker/tempo/tempo.yaml:/etc/tempo.yaml:ro
@@ -83,7 +83,7 @@ services:
   # key before forwarding to Tempo; see config/otel/collector-config.yaml for the rule.
   # No healthcheck: same distroless constraint as Tempo above.
   otel-collector:
-    image: otel/opentelemetry-collector:0.165.0
+    image: otel/opentelemetry-collector:0.165.0@sha256:34b24b740c3c88d3467740e8642a397c13898ef76d7295c5425164c482ed1b73
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./config/otel/collector-config.yaml:/etc/otel-collector-config.yaml:ro
@@ -100,7 +100,7 @@ services:
 
   # Grafana 13.1.10 — trace/log visualization UI (ADR-0129 D6). Kibana is retained, not replaced.
   grafana:
-    image: grafana/grafana:13.1.10
+    image: grafana/grafana:13.1.10@sha256:467fa061e60b09f4011c6f84620b9ec8805b077f85dfb2b76c5bdbc35b1b1a8f
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
@@ -130,7 +130,7 @@ services:
 
   # Redis 7 for event bus (ADR-0041)
   redis:
-    image: redis:7.4.12-alpine
+    image: redis:7.4.12-alpine@sha256:7b1753b4c5ad8458906c272a8132b8c15f5557b000379eb115fb239706a384b7
     ports:
       - "6379:6379"
     volumes:

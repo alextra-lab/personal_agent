@@ -45,7 +45,7 @@ class TestSubAgentResolution:
         sub_key, sub_def = resolve_role_target("sub_agent")
         primary_key, _ = resolve_role_target("primary")
 
-        assert sub_key == primary_key == "qwen3.8-flash-next"
+        assert sub_key == primary_key == "qwen4-35b-a3b"
         assert sub_def is not None
         assert sub_def.default_mode == "worker"
 
@@ -116,7 +116,7 @@ class TestSubAgentWorkerPresetReachesTheWire:
     the model's default (thinking on, billed)". Reading ``resolve_mode()`` back
     (as ``TestSubAgentResolution`` above does) cannot rule that out on its own —
     the client still has to actually build the request from it. This asserts
-    the real ``qwen3.8-flash-next`` deployment's ``worker`` mode against the
+    the real primary deployment's ``worker`` mode (``qwen4-35b-a3b`` since FRE-1804) against the
     kwargs ``litellm.acompletion`` receives when a real ``sub_agent`` client
     dispatches, mirroring the deleted ``qwen3.8-flash-next-instruct`` entry's
     preset exactly.
@@ -131,7 +131,7 @@ class TestSubAgentWorkerPresetReachesTheWire:
 
         client = LiteLLMClient(
             model_id=model_def.id,
-            model_key="qwen3.8-flash-next",
+            model_key="qwen4-35b-a3b",
             provider=model_def.provider,
             max_tokens=model_def.max_tokens,
             budget_role="sub_agent",
@@ -151,7 +151,10 @@ class TestSubAgentWorkerPresetReachesTheWire:
             )
         kwargs = dict(acompletion.call_args.kwargs)
 
-        assert kwargs["extra_body"]["chat_template_kwargs"] == {"enable_thinking": False}
+        assert kwargs["extra_body"]["chat_template_kwargs"] == {
+            "preserve_thinking": False,
+            "enable_thinking": False,
+        }
         assert kwargs["temperature"] == 0.7
         assert kwargs["top_p"] == 0.8
         assert kwargs["presence_penalty"] == 1.5

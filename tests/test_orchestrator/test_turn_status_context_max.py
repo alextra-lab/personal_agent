@@ -66,5 +66,5 @@ def test_context_max_resolves_current_default_primary_binding() -> None:
     assert _resolve_context_max() == expected
     # Today's bound primary (2026-08-28 swap) — pin the key so this test fails loudly,
     # not silently, the next time the primary binding changes.
-    assert default_key == "qwen3.8-flash-next"
+    assert default_key == "qwen4-35b-a3b"
     assert expected == 131072

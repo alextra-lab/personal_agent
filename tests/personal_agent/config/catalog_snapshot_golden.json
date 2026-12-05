@@ -470,7 +470,7 @@
             "top_k": null,
             "top_p": null
           },
-          "worker": {
+          "fast": {
             "budget_tokens": null,
             "effort": "low",
             "enable_thinking": null,
@@ -484,7 +484,7 @@
             "top_k": null,
             "top_p": null
           },
-          "fast": {
+          "worker": {
             "budget_tokens": null,
             "effort": "low",
             "enable_thinking": null,
@@ -515,15 +515,29 @@
       "definition": {
         "context_length": 131072,
         "default_timeout": 600,
-        "dialect": null,
+        "dialect": "llamacpp_qwen4",
         "endpoint": "http://localhost:9099/v1",
-        "id": "unsloth/qwen3.8-flash-next",
+        "id": "unsloth/qwen4-35b-a3b",
         "input_cost_per_token": null,
         "input_cost_per_token_eur": null,
         "max_concurrency": 3,
         "max_tokens": 12288,
         "min_concurrency": 1,
         "modes": {
+          "deep": {
+            "budget_tokens": null,
+            "effort": null,
+            "enable_thinking": true,
+            "frequency_penalty": null,
+            "min_p": 0.0,
+            "presence_penalty": 0.0,
+            "reasoning_effort": "xhigh",
+            "repeat_penalty": 1.0,
+            "seed": null,
+            "temperature": 1.0,
+            "top_k": 20,
+            "top_p": 0.95
+          },
           "default": {
             "budget_tokens": null,
             "effort": null,
@@ -531,21 +545,21 @@
             "frequency_penalty": null,
             "min_p": 0.0,
             "presence_penalty": 0.0,
-            "reasoning_effort": null,
+            "reasoning_effort": "high",
             "repeat_penalty": 1.0,
             "seed": null,
             "temperature": 1.0,
             "top_k": 20,
             "top_p": 0.95
           },
-          "planner": {
+          "fast": {
             "budget_tokens": null,
             "effort": null,
-            "enable_thinking": false,
+            "enable_thinking": true,
             "frequency_penalty": null,
             "min_p": 0.0,
             "presence_penalty": 0.0,
-            "reasoning_effort": null,
+            "reasoning_effort": "low",
             "repeat_penalty": 1.0,
             "seed": null,
             "temperature": 1.0,
@@ -565,27 +579,13 @@
             "temperature": 0.7,
             "top_k": 20,
             "top_p": 0.8
-          },
-          "fast": {
-            "budget_tokens": null,
-            "effort": null,
-            "enable_thinking": false,
-            "frequency_penalty": null,
-            "min_p": 0.0,
-            "presence_penalty": 1.5,
-            "reasoning_effort": null,
-            "repeat_penalty": 1.0,
-            "seed": null,
-            "temperature": 0.7,
-            "top_k": 20,
-            "top_p": 0.8
           }
         },
         "output_cost_per_token": null,
         "parallel_tool_calls": true,
         "placement": "local",
         "provider": "slm_local",
-        "quantization": "UD-IQ4_XS",
+        "quantization": "UD-Q8_K_XL",
         "supports_function_calling": true,
         "supports_pdf_document": false,
         "supports_vision": true,
@@ -647,15 +647,29 @@
       "definition": {
         "context_length": 131072,
         "default_timeout": 600,
-        "dialect": null,
+        "dialect": "llamacpp_qwen4",
         "endpoint": "http://localhost:9099/v1",
-        "id": "unsloth/qwen3.8-flash-next",
+        "id": "unsloth/qwen4-35b-a3b",
         "input_cost_per_token": null,
         "input_cost_per_token_eur": null,
         "max_concurrency": 3,
         "max_tokens": 8192,
         "min_concurrency": 1,
         "modes": {
+          "deep": {
+            "budget_tokens": null,
+            "effort": null,
+            "enable_thinking": true,
+            "frequency_penalty": null,
+            "min_p": 0.0,
+            "presence_penalty": 0.0,
+            "reasoning_effort": "xhigh",
+            "repeat_penalty": 1.0,
+            "seed": null,
+            "temperature": 1.0,
+            "top_k": 20,
+            "top_p": 0.95
+          },
           "default": {
             "budget_tokens": null,
             "effort": null,
@@ -663,21 +677,21 @@
             "frequency_penalty": null,
             "min_p": 0.0,
             "presence_penalty": 0.0,
-            "reasoning_effort": null,
+            "reasoning_effort": "high",
             "repeat_penalty": 1.0,
             "seed": null,
             "temperature": 1.0,
             "top_k": 20,
             "top_p": 0.95
           },
-          "planner": {
+          "fast": {
             "budget_tokens": null,
             "effort": null,
-            "enable_thinking": false,
+            "enable_thinking": true,
             "frequency_penalty": null,
             "min_p": 0.0,
             "presence_penalty": 0.0,
-            "reasoning_effort": null,
+            "reasoning_effort": "low",
             "repeat_penalty": 1.0,
             "seed": null,
             "temperature": 1.0,
@@ -697,27 +711,13 @@
             "temperature": 0.7,
             "top_k": 20,
             "top_p": 0.8
-          },
-          "fast": {
-            "budget_tokens": null,
-            "effort": null,
-            "enable_thinking": false,
-            "frequency_penalty": null,
-            "min_p": 0.0,
-            "presence_penalty": 1.5,
-            "reasoning_effort": null,
-            "repeat_penalty": 1.0,
-            "seed": null,
-            "temperature": 0.7,
-            "top_k": 20,
-            "top_p": 0.8
           }
         },
         "output_cost_per_token": null,
         "parallel_tool_calls": true,
         "placement": "local",
         "provider": "slm_local",
-        "quantization": "UD-IQ4_XS",
+        "quantization": "UD-Q8_K_XL",
         "supports_function_calling": true,
         "supports_pdf_document": false,
         "supports_vision": true,
@@ -752,7 +752,7 @@
             "top_k": null,
             "top_p": null
           },
-          "worker": {
+          "fast": {
             "budget_tokens": null,
             "effort": "low",
             "enable_thinking": null,
@@ -766,7 +766,7 @@
             "top_k": null,
             "top_p": null
           },
-          "fast": {
+          "worker": {
             "budget_tokens": null,
             "effort": "low",
             "enable_thinking": null,

@@ -272,8 +272,9 @@ class TestEntry:
         """ADR-0154 D7 admits a planner mode per deployment by a passing probe. None ran here."""
         assert "planner" not in real_catalog.models[QWEN4].modes
 
-    def test_the_binding_is_not_moved(self, real_catalog: ModelConfig) -> None:
-        assert real_catalog.roles["primary"].deployment == FLASH_NEXT
+    def test_the_primary_is_qwen4(self, real_catalog: ModelConfig) -> None:
+        """FRE-1804: the owner moved the primary to Qwen4 on 2026-12-05."""
+        assert real_catalog.roles["primary"].deployment == QWEN4
 
 
 # ── AC-2: the request of each mode, and of each effort level, on the wire ────────────────
@@ -452,7 +453,7 @@ class TestLoadRefusesBadModes:
 
 
 _BINDING_LINE = re.compile(
-    r"^(  primary:\s+\{ deployment: )qwen3\.8-flash-next(, open: true \})$", re.M
+    r"^(  primary:\s+\{ deployment: )(?:qwen3\.8-flash-next|qwen4-35b-a3b)(, open: true \})$", re.M
 )
 
 
@@ -488,7 +489,8 @@ class TestOneLineSwap:
             for line in _ROLES_PATH.read_text().splitlines()
             if line.startswith("  primary:")
         )
-        assert quoted == [real_line.replace(FLASH_NEXT, QWEN4), real_line]
+        # FRE-1804: the primary is bound to Qwen4 since 2026-12-05, so the real line is START.
+        assert quoted == [real_line, real_line.replace(QWEN4, FLASH_NEXT)]
 
     def test_the_swapped_files_load_and_pass_the_startup_checks(self, tmp_path: Path) -> None:
         root = _swapped_root(tmp_path)

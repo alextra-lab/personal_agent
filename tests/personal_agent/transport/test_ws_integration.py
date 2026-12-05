@@ -943,6 +943,20 @@ class TestAttach:
         assert kwargs["trigger"] == "attach"
         assert kwargs["effort_level"] == "standard"  # the harness session stores no level
 
+    def test_a_failing_prefix_warmup_trigger_does_not_break_the_socket(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer]
+    ) -> None:
+        """FRE-1815: a fault in the warm-up trigger never fails the connect."""
+        from unittest.mock import patch
+
+        client, _ = harness
+        with patch(
+            "personal_agent.orchestrator.prefix_warmup.schedule_prefix_warmup",
+            side_effect=RuntimeError("boom"),
+        ):
+            with ws_connect(client, str(uuid4()), attach=True) as ws:
+                assert ws.receive_json()["type"] == "STATE_DELTA"
+
     def test_ac3_attach_after_a_restart_sends_the_last_reading(
         self, harness: tuple[TestClient, FakeSessionEventBuffer]
     ) -> None:

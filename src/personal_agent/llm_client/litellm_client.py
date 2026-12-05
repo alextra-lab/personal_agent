@@ -2361,7 +2361,6 @@ class LiteLLMClient:
         system_prompt: str | None,
         tools: list[dict[str, Any]] | None,
         trace_id: str,
-        session_id: str | None,
         timeout_s: float,
     ) -> PrefillResult:
         """Read a prompt on the local model server and generate one token (FRE-1815).
@@ -2377,7 +2376,6 @@ class LiteLLMClient:
             system_prompt: The static system prompt.
             tools: The tool definitions.
             trace_id: The warm-up's own trace id, for the propagation header.
-            session_id: The session being warmed, for the session header.
             timeout_s: The wall-clock bound in seconds.
 
         Returns:
@@ -2405,10 +2403,9 @@ class LiteLLMClient:
             max_retries=0,
         )
         kwargs = dict(request.litellm_kwargs)
-        headers = {"X-Trace-Id": trace_id}
-        if session_id:
-            headers["X-Session-Id"] = session_id
-        kwargs["extra_headers"] = headers
+        # No session header: the span of the warm-up must not join a session's turn table.
+        # The trace id joins it to the ``prefix_warmup_*`` events.
+        kwargs["extra_headers"] = {"X-Trace-Id": trace_id}
         prompt_tokens = 0
         cached_tokens = 0
         async with asyncio.timeout(request.timeout_s):

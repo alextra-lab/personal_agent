@@ -118,7 +118,6 @@ async def test_prefill_only_sends_the_prefix_of_a_real_call_with_one_output_toke
             system_prompt=_SYSTEM,
             tools=_TOOLS,
             trace_id="a" * 32,
-            session_id=_SESSION,
             timeout_s=30.0,
         )
     real, warm = wire.bodies
@@ -130,7 +129,10 @@ async def test_prefill_only_sends_the_prefix_of_a_real_call_with_one_output_toke
     assert differing <= {"messages", "max_tokens"}
     assert warm["cache_prompt"] is True
     assert warm["tools"] == real["tools"]
-    assert wire.headers[1]["x-session-id"] == _SESSION
+    # The warm-up carries its own trace id and no session id: its span stays out of turn tables.
+    assert wire.headers[1]["x-trace-id"] == "a" * 32
+    assert "x-session-id" not in wire.headers[1]
+    assert wire.headers[0]["x-session-id"] == _SESSION
     assert result.prompt_tokens == 1120
     assert result.cached_tokens == 900
 
@@ -156,7 +158,6 @@ async def test_prefill_only_is_not_a_turn() -> None:
             system_prompt=_SYSTEM,
             tools=_TOOLS,
             trace_id="b" * 32,
-            session_id=None,
             timeout_s=30.0,
         )
     assert seen_active == [0]

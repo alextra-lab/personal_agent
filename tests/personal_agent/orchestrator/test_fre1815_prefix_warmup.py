@@ -99,7 +99,7 @@ async def test_warmup_sends_one_prefill_with_the_levels_mode(recorder: _Recorder
     assert len(recorder.calls) == 1
     call = recorder.calls[0]
     assert call["client"].mode_name == "fast"
-    assert call["session_id"] == "session-a"
+    assert "session_id" not in call  # the request carries no session id (FRE-1815)
     assert call["messages"] == [{"role": "user", "content": "ready"}]
     assert call["tools"]
     assert _STANZA in call["system_prompt"]
@@ -289,3 +289,25 @@ async def test_a_failed_request_leaves_the_prefix_cold_and_never_raises_to_the_c
             session_id="s9", user_id=uuid4(), effort_level="fast", trigger="attach"
         )
         await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_two_simultaneous_attaches_send_one_warmup(recorder: _Recorder) -> None:
+    """Every open page reconnects at once after a deploy. Only one may read the prompt start.
+
+    The checks run before several awaits (the user read, the identity read). The test makes
+    the first await really suspend, so a second session passes the same checks.
+    """
+
+    async def _slow_user(user_id: Any) -> tuple[str | None, str | None]:
+        await asyncio.sleep(0)
+        return ("owner@example.invalid", "Test User")
+
+    with patch("personal_agent.orchestrator.prefix_warmup._load_user", new=_slow_user):
+        outcomes = await asyncio.gather(
+            _warm("fast", session="s1", trace="t1"),
+            _warm("fast", session="s2", trace="t2"),
+            _warm("fast", session="s3", trace="t3"),
+        )
+    assert sorted(outcomes) == ["sent", "skipped_prefix_warm", "skipped_prefix_warm"]
+    assert len(recorder.calls) == 1

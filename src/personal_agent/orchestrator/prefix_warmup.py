@@ -180,14 +180,23 @@ async def warm_primary_prefix(
     key = client.model_key
     mode_name = client.mode_name
 
-    if state.warmed_recently(key, mode_name, session_id, window_s):
-        return "skipped_rate_limited"
-    if get_inference_concurrency_controller().get_status()["models"].get(key, {}).get("active", 0):
-        return "skipped_call_in_flight"
-    if state.prefix_recently_used(key, mode_name, window_s):
-        return "skipped_prefix_warm"
-    if state.slots_held(key, window_s, excluding=session_id) >= client.model_def.max_concurrency:
-        return "skipped_slots_held"
+    max_slots = client.model_def.max_concurrency
+
+    def _skip_reason() -> str | None:
+        """Run the four safety checks. Synchronous, so nothing can run between it and a start."""
+        if state.warmed_recently(key, mode_name, session_id, window_s):
+            return "skipped_rate_limited"
+        active = get_inference_concurrency_controller().get_status()["models"].get(key, {})
+        if active.get("active", 0):
+            return "skipped_call_in_flight"
+        if state.prefix_recently_used(key, mode_name, window_s):
+            return "skipped_prefix_warm"
+        if state.slots_held(key, window_s, excluding=session_id) >= max_slots:
+            return "skipped_slots_held"
+        return None
+
+    if (reason := _skip_reason()) is not None:
+        return reason
 
     # The prefix, built as a turn builds it. The operator stanza comes from the same function.
     from personal_agent.orchestrator.channels import Channel  # noqa: PLC0415
@@ -213,10 +222,10 @@ async def warm_primary_prefix(
         prompt_injected_tool_text=None,
     )
 
-    # Re-check: the awaits above let a call start.
-    if get_inference_concurrency_controller().get_status()["models"].get(key, {}).get("active", 0):
-        return "skipped_call_in_flight"
-
+    # Re-check all four: the awaits above let a call or another warm-up start. No await sits
+    # between this check and ``start_warmup``, so two attaches cannot both pass it.
+    if (reason := _skip_reason()) is not None:
+        return reason
     task = asyncio.current_task()
     if task is not None:
         state.start_warmup(key, mode_name, session_id, task)
@@ -236,7 +245,6 @@ async def warm_primary_prefix(
             system_prompt=system_prompt,
             tools=tools,
             trace_id=trace_id,
-            session_id=session_id,
             timeout_s=float(settings.prefix_warmup_timeout_seconds),
         )
     except BaseException:

@@ -55,6 +55,7 @@ Total skill docs: 11 · Total tokens (all skills): 15,743
 
 **Callsite:** `orchestrator.primary`  
 **Source:** `src/personal_agent/orchestrator/executor.py:1835–2244`  
+**Note (FRE-1815):** The static part (deployment context, operator stanza, skill catalog, tool rules, tool awareness) and the tool-definition array are now built by `src/personal_agent/orchestrator/prompt_prefix.py`. The line numbers below predate that move. A revealed skill tool follows the base tools in the array.  
 **Note:** This prompt is assembled imperatively — it is not a string constant. The skeleton below shows the ordered components and their cache tiers. Components must be in STATIC/SEMI_STATIC order before DYNAMIC for KV-cache prefix stability (ADR-0038).  
 
 ```

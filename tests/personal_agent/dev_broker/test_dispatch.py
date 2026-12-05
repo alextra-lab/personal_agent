@@ -397,8 +397,8 @@ class TestSonnetRoute:
         assert at(result, "role") == "user"
         [tool_result] = [b for b in blocks(at(result, "content")) if b["type"] == "tool_result"]
         assert tool_result["tool_use_id"] == "call_1"
-        # No thinking block is sent back: the broker does not carry Anthropic's thinking blocks.
-        # Adaptive thinking lets a turn lack one, so the request stays valid (FRE-1808 report).
+        # The broker holds no stored block for this turn, so the call goes out with thinking off
+        # and no thinking block (the thinking tests below cover the stored case).
         assert not [b for b in blocks(assistant["content"]) if b["type"] == "thinking"]
         assert _settled(ledger).cost_usd > 0
 
@@ -760,6 +760,29 @@ class TestWhatTheAgentCannotAskFor:
         assert json.dumps(world.provider.body()).count('"cache_control"') <= 4
 
 
+class TestNullToolCallsOnTheWire:
+    """A client that echoes ``tool_calls: null`` on a plain-text turn can still call."""
+
+    @pytest.mark.parametrize(
+        ("model_key", "answer"),
+        [("glm-5.3-scaleway", _glm_answer()), (_SONNET, _anthropic_answer(tool=False))],
+    )
+    async def test_the_call_goes_out(
+        self, world: _World, model_key: str, answer: dict[str, object]
+    ) -> None:
+        world.provider.answers = [answer]
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello", "tool_calls": None},
+            {"role": "user", "content": "again"},
+        ]
+
+        response, _ = await world.post(model_key, {"messages": messages, "tools": _TOOLS})
+
+        assert response.status_code == 200, response.text
+        assert len(world.provider.requests) == 1
+
+
 class TestSonnetThinkingOnTheWire:
     """FRE-1808 review, D: the signed thinking of a tool turn goes back, or thinking goes off."""
 
@@ -810,6 +833,17 @@ class TestSonnetThinkingOnTheWire:
         assistant = next(m for m in blocks(at(body, "messages")) if m["role"] == "assistant")
         assert not [b for b in blocks(assistant["content"]) if "thinking" in str(b["type"])]
 
+    async def test_a_user_note_after_the_tool_results_still_needs_the_blocks(
+        self, world: _World
+    ) -> None:
+        """A broker that restarted, and a user message that follows the tool message."""
+        world.provider.answers = [_anthropic_answer(tool=False)]
+        messages = [*_TURN_TWO, {"role": "user", "content": "note"}]
+
+        await world.post(_SONNET, {"messages": messages, "tools": _TOOLS})
+
+        assert at(world.provider.body(), "thinking") == {"type": "disabled"}
+
     async def test_the_first_call_of_a_job_keeps_thinking_on(self, world: _World) -> None:
         world.provider.answers = [_anthropic_answer(tool=False)]
 
@@ -847,6 +881,29 @@ class TestForcedToolChoice:
         await world.post(_SONNET, {"messages": _TURN_ONE, "tools": _TOOLS, "tool_choice": "none"})
 
         assert at(world.provider.body(), "tool_choice", "type") == "none"
+
+    @pytest.mark.parametrize(
+        ("choice", "wire"),
+        [
+            ("required", {"type": "any"}),
+            ({"type": "function", "function": {"name": "bash"}}, {"type": "tool", "name": "bash"}),
+        ],
+        ids=["required", "named"],
+    )
+    async def test_sonnet_keeps_a_forced_choice_when_thinking_is_off(
+        self, world: _World, choice: object, wire: dict[str, object]
+    ) -> None:
+        """No stored thinking block: the call goes out with thinking off, and Anthropic allows it."""
+        world.provider.answers = [_anthropic_answer(tool=True)]
+
+        response, _ = await world.post(
+            _SONNET, {"messages": _TURN_TWO, "tools": _TOOLS, "tool_choice": choice}
+        )
+
+        assert response.status_code == 200, response.text
+        body = world.provider.body()
+        assert at(body, "thinking") == {"type": "disabled"}
+        assert body["tool_choice"] == wire
 
     async def test_sol_keeps_a_forced_choice(self, world: _World) -> None:
         world.provider.answers = [_responses_answer(tool=True)]

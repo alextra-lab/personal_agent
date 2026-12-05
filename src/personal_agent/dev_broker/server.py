@@ -259,6 +259,7 @@ async def run(config: BrokerConfig) -> None:
         dispatcher=LiteLLMDispatcher(config.models),
         catalog=model_config.models,
         clock=clock,
+        providers=model_config.providers,
     )
     control_app = build_control_app(
         secret=secret,

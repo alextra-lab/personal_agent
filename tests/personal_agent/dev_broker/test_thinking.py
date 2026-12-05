@@ -102,3 +102,50 @@ def test_a_loop_that_started_with_thinking_off_stays_off() -> None:
 
     assert off is True
     assert "thinking_blocks" not in messages[1]
+
+
+def test_a_user_note_after_the_tool_results_does_not_end_the_loop() -> None:
+    """litellm merges a user text that follows tool messages into the tool_result turn.
+
+    Anthropic then still counts the assistant tool turn before it as part of the current loop.
+    """
+    store = ThinkingStore(max_entries=8)  # a broker that restarted: nothing is stored
+    messages: list[dict[str, object]] = [*_turn("a"), {"role": "user", "content": "note"}]
+
+    prepared, off = store.prepare("job", messages)
+
+    assert off is True
+    assert all("thinking_blocks" not in m for m in prepared)
+
+
+def test_a_user_message_after_an_assistant_answer_ends_the_loop() -> None:
+    store = ThinkingStore(max_entries=8)
+    messages: list[dict[str, object]] = [
+        *_turn("a"),
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "next"},
+    ]
+
+    assert store.prepare("job", messages)[1] is False
+
+
+def test_the_note_case_still_gets_its_blocks_when_they_are_stored() -> None:
+    store = ThinkingStore(max_entries=8)
+    store.remember("job", _answer(["a"], _BLOCK))  # type: ignore[arg-type]
+    messages: list[dict[str, object]] = [*_turn("a"), {"role": "user", "content": "note"}]
+
+    prepared, off = store.prepare("job", messages)
+
+    assert off is False
+    assert prepared[1]["thinking_blocks"] == [_BLOCK]
+
+
+def test_a_null_or_empty_tool_calls_field_is_not_a_tool_turn() -> None:
+    store = ThinkingStore(max_entries=8)
+    messages: list[dict[str, object]] = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "a", "tool_calls": None},
+        {"role": "assistant", "content": "b", "tool_calls": []},
+    ]
+
+    assert store.prepare("job", messages)[1] is False

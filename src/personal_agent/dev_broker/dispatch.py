@@ -102,7 +102,8 @@ def forces_no_tool_choice(client: LiteLLMClient) -> bool:
     """Whether the model's dialect refuses a forced tool choice.
 
     Anthropic refuses ``tool_choice`` of ``any`` or a named tool while thinking is on. The adaptive
-    dialect always thinks, so a forced choice is mapped to ``auto``: the model still sees the tools.
+    dialect thinks unless the call is sent with ``thinking_off``, so a forced choice is mapped to
+    ``auto`` while thinking is on: the model still sees the tools.
 
     Args:
         client: A ``LiteLLMClient`` built by the factory.
@@ -165,6 +166,11 @@ class LiteLLMDispatcher:
 
     def _tool_choice(self, request: ModelRequest) -> str | dict[str, object] | None:
         choice = request.tool_choice
-        if choice is not None and choice != "none" and request.model_key in self._no_forced_choice:
+        if (
+            choice is not None
+            and choice != "none"
+            and request.model_key in self._no_forced_choice
+            and not request.thinking_off  # Anthropic accepts a forced choice with thinking off.
+        ):
             return "auto" if choice == "required" or isinstance(choice, Mapping) else choice
         return dict(choice) if isinstance(choice, Mapping) else choice

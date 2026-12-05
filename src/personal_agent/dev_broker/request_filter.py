@@ -12,13 +12,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from personal_agent.exceptions import InvalidRequest
+
 _ROLES = frozenset({"system", "developer", "user", "assistant", "tool"})
 _PLAIN_CHOICES = frozenset({"auto", "none", "required"})
 _MAX_NAME = 128
-
-
-class InvalidRequest(ValueError):
-    """A request part that the broker refuses. The message is fixed text, safe to return."""
 
 
 def _name(value: object) -> str | None:
@@ -122,7 +120,7 @@ def _clean_tool_calls(calls: object) -> list[dict[str, object]]:
         function = call.get("function") if isinstance(call, Mapping) else None
         if (
             not isinstance(function, Mapping)
-            or call.get("type", "function") != "function"
+            or call.get("type") not in (None, "function")
             or not isinstance(call.get("id"), str)
             or _name(function.get("name")) is None
             or not isinstance(function.get("arguments"), str)
@@ -170,7 +168,8 @@ def clean_messages(messages: Sequence[Mapping[str, object]]) -> list[dict[str, o
             clean["content"] = _clean_content(message["content"])
         if name is not None:
             clean["name"] = name
-        if "tool_calls" in message:
+        # A client may echo `tool_calls: null` (or []) on a plain-text turn: that is no tool call.
+        if message.get("tool_calls") not in (None, []):
             clean["tool_calls"] = _clean_tool_calls(message["tool_calls"])
         if call_id is not None:
             clean["tool_call_id"] = call_id

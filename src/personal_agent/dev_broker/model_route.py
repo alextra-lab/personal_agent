@@ -42,7 +42,6 @@ from personal_agent.dev_broker.ledger import (
     TokenGrant,
 )
 from personal_agent.dev_broker.request_filter import (
-    InvalidRequest,
     clean_messages,
     clean_tool_choice,
     clean_tools,
@@ -50,8 +49,9 @@ from personal_agent.dev_broker.request_filter import (
 from personal_agent.dev_broker.thinking import ThinkingStore
 from personal_agent.dev_broker.tokens import hash_token
 from personal_agent.dev_broker.worst_case import worst_case_rates
+from personal_agent.exceptions import InvalidRequest
 from personal_agent.llm_client.concurrency import InferenceSlotTimeout
-from personal_agent.llm_client.models import Dialect, ModelDefinition
+from personal_agent.llm_client.models import Dialect, ModelDefinition, ProviderDefinition
 from personal_agent.llm_client.types import LLMClientError, LLMResponse
 from personal_agent.security import EgressBlockedError
 from personal_agent.telemetry.trace import TraceContext
@@ -188,6 +188,7 @@ class ModelRoute:
         catalog: Mapping[str, ModelDefinition],
         clock: Clock,
         thinking: ThinkingStore | None = None,
+        providers: Mapping[str, ProviderDefinition] | None = None,
     ) -> None:
         """Initialise the route.
 
@@ -198,6 +199,8 @@ class ModelRoute:
             catalog: The model catalog (``load_model_config().models``).
             clock: The time source.
             thinking: The store of Sonnet's thinking blocks. A new one when not given.
+            providers: The catalog's providers (``load_model_config().providers``). A model with
+                no dialect of its own takes its provider's, as in the client.
         """
         self.config = config
         self._ledger = ledger
@@ -205,6 +208,7 @@ class ModelRoute:
         self._catalog = catalog
         self._clock = clock
         self._thinking = thinking if thinking is not None else ThinkingStore()
+        self._providers = providers or {}
 
     async def complete(self, *, authorization: str | None, body: object) -> RouteResult:
         """Answer one chat-completion request.
@@ -268,7 +272,10 @@ class ModelRoute:
         max_tokens = min(limits)
         # Sonnet's thinking blocks go back before the matching assistant turn. They are part of
         # the request, so the byte bound counts them.
-        adaptive = entry.dialect is Dialect.ANTHROPIC_ADAPTIVE
+        adaptive = (
+            entry.resolve_dialect(self._providers.get(entry.provider or ""))
+            is Dialect.ANTHROPIC_ADAPTIVE
+        )
         prepared: Sequence[JsonObject] = clean
         thinking_off = False
         if adaptive:

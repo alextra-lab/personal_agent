@@ -12,11 +12,11 @@ import copy
 import pytest
 
 from personal_agent.dev_broker.request_filter import (
-    InvalidRequest,
     clean_messages,
     clean_tool_choice,
     clean_tools,
 )
+from personal_agent.exceptions import InvalidRequest
 
 _FUNCTION = {
     "type": "function",
@@ -229,3 +229,28 @@ class TestMessages:
     def test_a_malformed_message_is_refused(self, message: dict[str, object]) -> None:
         with pytest.raises(InvalidRequest, match="message"):
             clean_messages([message])
+
+
+class TestNullFieldsOfAClient:
+    """A client that echoes a null field on a plain-text turn must still be able to call."""
+
+    @pytest.mark.parametrize("empty", [None, []])
+    def test_tool_calls_that_are_null_or_empty_are_absent(self, empty: object) -> None:
+        message = {"role": "assistant", "content": "done", "tool_calls": empty}
+
+        assert clean_messages([message]) == [{"role": "assistant", "content": "done"}]
+
+    def test_a_call_whose_type_is_null_is_a_function_call(self) -> None:
+        call = {"id": "c1", "type": None, "function": {"name": "bash", "arguments": "{}"}}
+
+        [message] = clean_messages([{"role": "assistant", "content": None, "tool_calls": [call]}])
+
+        assert message["tool_calls"] == [
+            {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+        ]
+
+    def test_a_call_with_another_type_is_still_refused(self) -> None:
+        call = {"id": "c1", "type": "web_search", "function": {"name": "bash", "arguments": "{}"}}
+
+        with pytest.raises(InvalidRequest, match="message"):
+            clean_messages([{"role": "assistant", "tool_calls": [call]}])

@@ -20,7 +20,8 @@ from collections.abc import Mapping, Sequence
 
 from personal_agent.llm_client.types import LLMResponse
 
-#: The most tool calls that the store keeps. A block is about 4 KB at 1,000 tokens of thinking.
+#: The most tool calls that the store keeps. A response holds at most 8192 output tokens, so its
+#: thinking is about 32 KB at most: the store stays under about 32 MB.
 DEFAULT_MAX_ENTRIES = 1024
 
 _Blocks = tuple[dict[str, object], ...]
@@ -102,7 +103,17 @@ class ThinkingStore:
         Returns:
             ``(messages, thinking_off)``. The messages are copies.
         """
-        last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+        # A user text that directly follows tool messages is merged by litellm into the same
+        # Anthropic user turn as their tool_results, so the assistant tool turn before it is still
+        # part of the current loop. Only another kind of user message starts a new one.
+        last_user = max(
+            (
+                i
+                for i, m in enumerate(messages)
+                if m.get("role") == "user" and (i == 0 or messages[i - 1].get("role") != "tool")
+            ),
+            default=-1,
+        )
         prepared: list[dict[str, object]] = []
         thinking_off = False
         for index, message in enumerate(messages):

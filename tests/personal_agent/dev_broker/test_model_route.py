@@ -850,3 +850,55 @@ class TestTheReservationIsTheWorstCase:
             Decimal(setup.config.prompt_overhead_tokens) * Decimal(input_rate)
             + Decimal(setup.config.max_output_tokens) * Decimal(output_rate)
         ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
+
+
+class TestNullToolCallsOnTheRoute:
+    """A client that echoes ``tool_calls: null`` on a plain-text turn is not refused."""
+
+    @pytest.mark.parametrize("model_key", ["glm-5.3-scaleway", _SONNET])
+    async def test_a_null_tool_calls_field_is_forwarded_as_absent(self, model_key: str) -> None:
+        setup = _Setup(model_key=model_key)
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello", "tool_calls": None},
+            {"role": "user", "content": "again"},
+        ]
+
+        response = await _post(setup, {"model": model_key, "messages": messages})
+
+        assert response.status_code == 200
+        request = setup.dispatcher.calls[0][0]
+        assert "tool_calls" not in request.messages[1]
+        assert request.thinking_off is False
+
+
+class TestTheResolvedDialect:
+    """The route and the dispatcher must decide on the same dialect (the model's, else its provider's)."""
+
+    async def test_a_dialect_that_only_the_provider_declares_is_honoured(self) -> None:
+        from personal_agent.llm_client.models import Dialect
+
+        config = load_model_config()
+        catalog = {
+            **config.models,
+            _SONNET: config.models[_SONNET].model_copy(update={"dialect": None}),
+        }
+        providers = {
+            **config.providers,
+            "anthropic": config.providers["anthropic"].model_copy(
+                update={"dialect": Dialect.ANTHROPIC_ADAPTIVE}
+            ),
+        }
+        setup = _Setup(model_key=_SONNET)
+        setup.route = ModelRoute(
+            config=setup.config,
+            ledger=setup.ledger,
+            dispatcher=setup.dispatcher,
+            catalog=catalog,
+            clock=setup.clock,
+            providers=providers,
+        )
+
+        await _post(setup, {"model": _SONNET, "messages": _TOOL_TURN, "tools": [_BASH]})
+
+        assert setup.dispatcher.calls[0][0].thinking_off is True

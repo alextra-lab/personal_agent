@@ -196,11 +196,18 @@ async def test_generation_probe_sends_a_template_safe_body_and_reads_up(
 
 
 @pytest.mark.asyncio
-async def test_generation_probe_body_for_flash_next_is_unchanged() -> None:
-    """The plain llama.cpp dialect adds no chat_template_kwargs to the probe (default thinks)."""
-    from personal_agent.config.model_loader import load_model_config
+async def test_generation_probe_body_for_flash_next_is_unchanged(tmp_path: Path) -> None:
+    """The plain llama.cpp dialect adds no chat_template_kwargs to the probe (default thinks).
 
-    catalog = load_model_config(Path(__file__).resolve().parents[2] / "config" / "models.yaml")
+    FRE-1804: the real primary is Qwen4 since 2026-12-05, so this test reverts the one binding
+    line in a copy, which is the documented revert.
+    """
+    root = _swapped_root(tmp_path)
+    roles = root / "config" / "model_roles.yaml"
+    roles.write_text(
+        roles.read_text().replace(f"deployment: {QWEN4},", "deployment: qwen3.8-flash-next,")
+    )
+    catalog = _catalog_at(root)
     assert catalog.roles["primary"].deployment == "qwen3.8-flash-next"
     bodies: list[dict[str, Any]] = []
 

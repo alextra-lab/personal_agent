@@ -321,8 +321,8 @@ models:
     endpoint: "https://slm.example.com/v1"
 
   # ── Qwen4-35B-A3B (FRE-1804) ────────────────────────────────────
-  # Candidate to replace qwen3.8-flash-next as the primary. Not bound: no role points here.
-  # The owner decides the swap (2026-12-05). The trial, from the repo root:
+  # Bound as the primary since 2026-12-05 (owner decision), in place of qwen3.8-flash-next.
+  # The swap and its revert, from the repo root:
   #
   #   START: in config/model_roles.yaml, change the `primary:` line to
   #            primary:            { deployment: qwen4-35b-a3b, open: true }

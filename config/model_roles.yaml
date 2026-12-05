@@ -55,7 +55,9 @@ bindings:
   # orchestrator_task_timeout_seconds deadline (FRE-973) and delivered the
   # degraded stub instead of an answer. The FRE-1317 note that "wall clock is
   # not the only factor" stands — this is that measurement, on real work.
-  primary:            { deployment: qwen3.8-flash-next, open: true }
+  # FRE-1804 (owner, 2026-12-05): primary moved to Qwen4-35B-A3B. Revert: set this line back
+  # to `{ deployment: qwen3.8-flash-next, open: true }`, with Flash-Next served again.
+  primary:            { deployment: qwen4-35b-a3b, open: true }
   # No default_timeout override: with a profile active — which is every
   # production request — this role already resolved to the sub_agent
   # deployment's 90s. The 120s only ever appeared on the no-profile path, which

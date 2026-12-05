@@ -49,7 +49,7 @@ _CAPPED = "capped_deployment"
 _UNCAPPED = "uncapped_deployment"
 
 _SCALEWAY_KEYS = ("glm-5.3-scaleway", "deepseek-v4.1-flash-scaleway")
-_DEFAULT_PRIMARY = "qwen3.8-flash-next"
+_DEFAULT_PRIMARY = "qwen4-35b-a3b"
 
 
 def _definition(default_timeout: int, max_timeout: int | None) -> ModelDefinition:

@@ -40,7 +40,7 @@ from tests._helpers.litellm_capability import pinned_litellm_capabilities
 from tests._helpers.trace import make_test_ctx
 
 _CATALOG_PATH = Path(__file__).resolve().parents[3] / "config" / "models.yaml"
-_LOCAL_KEY = "qwen3.8-flash-next"
+_LOCAL_KEY = "qwen4-35b-a3b"
 _BOUND = 12288
 #: Largest completed local primary call in the last 30 days (see the module docstring).
 _OBSERVED_NORMAL_MAX = 8654

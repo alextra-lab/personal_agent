@@ -296,6 +296,13 @@ same reasons as the fourteenth. One explicit delta: **the model concurrency cell
 ``qwen4-35b-a3b`` is added (limit 3).** **No resolution cell moved: no role binds the new entry.**
 ``test_qwen4_thinking_controls.py`` asserts that the binding is unchanged.
 
+**Rebaselined a twentieth time, deliberately, for the FRE-1804 swap (owner decision, 2026-12-05).**
+Hand-edited, not regenerated, for the same reasons as the fourteenth. Two explicit deltas: **the
+``binding|primary`` and ``binding|sub_agent`` cells move from ``qwen3.8-flash-next`` to
+``qwen4-35b-a3b``** (``sub_agent`` binds ``inherit`` with mode ``worker``). Endpoint, context
+length and timeout are equal. **No other cell changed.** ``test_qwen4_thinking_controls.py``
+asserts the binding.
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

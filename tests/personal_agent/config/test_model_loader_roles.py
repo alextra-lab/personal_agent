@@ -44,7 +44,7 @@ class TestRolesResolveToTheAllValue:
             # gate 2026-07-20) removed its matrix entry as a stale duplicate of
             # the Layer-3 binding — it was never actually resolved through this
             # matrix (see TestUndeclaredRole below for the now-undeclared case).
-            ("primary", "qwen3.8-flash-next"),
+            ("primary", "qwen4-35b-a3b"),
             ("entity_extraction", "gpt-5.4-mini"),
             ("captains_log", "gpt-6.1-sol"),
             ("insights", "claude_sonnet"),
@@ -103,7 +103,7 @@ class TestPreviouslyBindingOnlyRolesNowResolve:
         ("role", "expected"),
         [
             ("artifact_builder", "gpt-6.1-sol"),
-            ("sub_agent", "qwen3.8-flash-next"),
+            ("sub_agent", "qwen4-35b-a3b"),
             ("vision", "claude_sonnet"),
         ],
     )

@@ -24,7 +24,7 @@ from personal_agent.config.resolve import main, resolve
 
 class TestResolve:
     def test_resolve_primary_returns_qwen(self) -> None:
-        assert resolve("primary") == "qwen3.8-flash-next"
+        assert resolve("primary") == "qwen4-35b-a3b"
 
     def test_resolve_entity_extraction_returns_gpt_5_4_mini(self) -> None:
         assert resolve("entity_extraction") == "gpt-5.4-mini"
@@ -34,10 +34,10 @@ class TestResolve:
 
         ADR-0145 D1 (FRE-1445) deleted the local instruct twins and bound
         sub_agent to `inherit`: it now resolves to whatever the primary
-        binding resolves to (today, qwen3.8-flash-next), at its own `worker`
+        binding resolves to (today, qwen4-35b-a3b), at its own `worker`
         mode rather than the primary's `default` mode.
         """
-        assert resolve("sub_agent") == "qwen3.8-flash-next"
+        assert resolve("sub_agent") == "qwen4-35b-a3b"
 
     def test_resolve_artifact_builder_returns_gpt_6_1_sol(self) -> None:
         """FRE-926 AC-1 — artifact_builder was never declared in the legacy matrix.

@@ -214,6 +214,87 @@ The container holds no GitHub token, no Scaleway key, no Anthropic key, no R2 cr
 3. The owner rates each delivered page blind, as working or not working.
 4. The result goes to the owner, who decides whether to continue and whether to move the agent to a separate VPS (D3.5). This ADR sets no automatic threshold for that decision.
 
+### Amendment 1 (2026-12-05) — Budget in steps, saved work, and Python programs
+
+**Status of this amendment:** Proposed. The owner chose the direction on 2026-12-05 ("Follow your recommendations. For python use uv. Allow pypy." and the 60-second notification rule). Three questions stay open for the owner (A1 open questions, below).
+
+**Why.** Job `6d94d440` (2026-12-05 19:21–19:24 UTC) built a Python command-line tool on GLM-5.3. It made 34 model calls, read 829,819 input tokens and spent USD 1.98 in 3 minutes. The broker then refused a call of USD 0.43 as `call_too_large`, because it did not fit the €2 job cap. OpenCode ended its run, and the job ended as `failed` with `agent: failed`. The agent made no commit, so the handoff found no change and nothing was kept. The task was also outside D1: the publish check of D7 can only pass a web page.
+
+The owner's decisions of 2026-12-05:
+- A large build is normal. The job must ask for more budget in steps, not stop.
+- A stopped job keeps its work.
+- Every build includes tests and a validation that fit what it builds. Python is a second kind of build, and it uses `uv` and PyPI.
+- The older page builder (`artifact_draft`, ADR-0077) stays for quick drafts.
+- A phone notification comes only when a card waits 60 seconds without an answer.
+
+#### A1 — The job budget grows in steps that the owner approves (amends D5.5, D5.6, D5.8, D5.12, D9.2, D9.3, D9.6, D9.7)
+
+1. A job starts with a cap of **USD 5**, not €2. Each approved step adds **USD 5**. The month ceiling stays at **€30**, and it also grows only by an approved step.
+2. When a call does not fit in the room that the job cap or the month ceiling leaves, the broker refuses that call. It also sets the job token's status from `active` to `paused`, with the reason `budget_step`, and records the amount that the refused call needed. This replaces the `call_too_large` refusal and the `cap_reached` stop of the job cap. The `cap_busy` refusal (only calls in flight block the room) does not change.
+3. **Token status rules.** `stopped` and `revoked` always win over `paused`. A settle that stops a token (D5.8, `cost_unknown`) also stops a `paused` token. Only the gateway's Extend transaction (A1.7) moves a token from `paused` to `active`, and from no other status. The model relay (D4.3) refuses a `paused` token, as it refuses any token that is not `active`.
+4. The supervisor waits for the OpenCode run to end (its end event), or interrupts the session first. Then it moves the job to a new state, `awaiting_budget`, and writes one **pause row** to a new table, `dev_job_pauses`: job id, step number, the cap that binds (job or month), the amount that the refused call needed, the start time. The agent container stays, with OpenCode idle. `awaiting_budget` is an active state: it joins the one-job index of D9.3, the active states of the code, and the recovery scan of D9.6.
+5. The job card in the PWA shows the spend, the cap that binds, the amount that the next call needs, and two buttons: **Extend** and **Stop**. Extend adds the smallest multiple of USD 5 that fits the refused call, and the card shows that amount. Usually it is USD 5. The question waits **15 minutes**. The phone notification follows A5.
+6. Each answer is one row of a new table, `dev_job_extensions`: job id, step number (unique with the job id), decision, the job amount, the month amount, user, time. The PWA answer endpoint writes it, with the owner's authenticated session. No tool and no model path can write it (D10.4).
+7. **Extend** is one transaction. It requires that the job is `awaiting_budget` at that step and that the token is `paused`. It inserts the `extend` row, raises the job cap, raises the month ceiling of the pause's month when the month binds, moves the token's expiry forward by the paused time, and sets the token to `active`. After the commit, the supervisor sends the same OpenCode session one prompt to continue the task. Paused time does not count against the 30-minute limit of D9.7. A second answer to the step, or an answer to an older step, fails the transaction and changes nothing.
+8. **Stop, or no answer in 15 minutes:** the transaction that leaves `awaiting_budget` writes a `stop` row for the step. So a late Extend fails. Then the job revokes its token, stops the agent container, and ends as `cap_reached` after the save step of A2.
+9. **The broker reads the caps but cannot change them** (D4.4). The job cap is a column of `dev_job_tokens`, which the broker can read and whose cap column it cannot update. The month ceiling is a row of a new table, `dev_month_caps`, which only the gateway writes. The broker config keeps the defaults: USD 5 for a job, €30 for a month. The creation check of D10.5 and the job card read the same columns, not the config. At the month ceiling, creation still refuses a new job (D10.5). Only a running job can ask for a month step.
+10. A refusal by the cost gate (ADR-0065, `on_denial: raise` for `dev_agent`) during a job ends the job through the save step of A2, with the stop reason `cost_gate_denied`. Today the same refusal ends the job as `agent: failed`.
+11. **Not verified yet:** that OpenCode 2.2.5 ends its run with an end event after a provider refusal, and takes a new prompt in the same session after it. The adapter starts one session for each job today and closes it at the run's end, so it needs a method for a second prompt. The first step of the budget ticket checks both on the pinned image with a fake provider. If the check fails, the fallback is Option K (below): the broker holds the call before its reserve during the pause, so no cost-gate reservation is open.
+
+**Open questions for the owner.** This amendment does not decide these:
+- **Q1 — The weekly total cap.** The `dev_agent` role counts in the cost gate's weekly `_total` cap of USD 30 for all of Seshat's cloud calls. Two extended jobs in one week can use that cap up, and then every cloud call of Seshat is refused until the week ends. Master recommends that `dev_agent` leaves `_total`: its own caps and the owner's steps already bound it.
+- **Q2 — A model choice for each job.** D5.13 makes the model a configuration value, and the approval card offers no choice. The owner asked why the system did not ask for a model.
+- **Q3 — The 30-minute limit.** Job `6d94d440` spent USD 2 in 3 minutes. A large build can reach the time limit before the budget.
+
+#### A2 — Every end state keeps the agent's work (amends D8.8 and D9.6)
+
+1. At every end state after the agent ran, the handoff saves the work. This includes a failure, a stop, `cap_reached` and `timed_out`. The order of D8.8.1 stays: revoke the token, stop the agent container, then hand off.
+2. The handoff keeps the design of `handoff-bundle.sh`: a clean `GIT_DIR` that Seshat owns, the workspace as the work tree, the workspace objects as an alternate, the index and new objects in the output folder, and git plumbing only (`write-tree`, `commit-tree`). It makes no copy of the workspace. No hook, filter driver or repo config of the agent applies. In order:
+   1. It writes the bundle of the agent's last commit, as today.
+   2. It lists the uncommitted files. It leaves out links, nested `.git` folders, files over 50 MB (GitHub refuses a file over 100 MB), and the paths of a list that Seshat owns: `node_modules/`, `.venv/`, `__pycache__/`, the `uv` and npm caches, and build output other than `dist/`. The list filters the candidates directly, so a `!` line in the agent's `.gitignore` cannot put a folder back. It sums the sizes before any hash, and it stops over a total limit.
+   3. It writes a save commit on top of the last commit, with a fixed author and fixed dates. The same work therefore gives the same commit id, also in a recovery save. It writes a second bundle with that commit.
+   4. If step 2 or step 3 fails or passes a limit, the handoff keeps the bundle of step 1, and the job records `save_too_large` or `save_failed`.
+3. The gateway pushes the saved head to `job/<job-id>` at every end state. Only a job that passes its check moves `main` (D8.9 does not change). The rule that `dist/index.html` must exist (D8.8.3) applies only to the delivery of a page.
+4. The save commit is part of the result. The publish check runs on the saved head, so uncommitted changes to `dist/index.html` are checked and, if they pass, published.
+5. The job card shows the repo and branch link at every end state.
+6. Recovery (D9.6) runs the save step before its cleanup when the job's workspace volume still exists.
+
+#### A3 — Two kinds of job: a page and a Python program (amends D1, D7, D8.5, D10.1)
+
+1. The tool takes a `kind`: `page` or `python`. The approval card shows it. Other kinds stay out of scope. v0 refuses `python` with mode `fix`, because a Python job publishes no artifact that a fix can name.
+2. Each kind has its own template repo and `AGENTS.md`. Every `AGENTS.md` requires the agent to write tests and a validation that fit the build, and to run them before it ends. The tool adds the same requirement to every task text.
+3. **`page`:** D7 does not change.
+4. **`python`:** the repo is a `uv` project with `pyproject.toml` and `uv.lock`. `pytest` is a locked development dependency. The publish check has two parts:
+   - **Fetch.** A new container receives only `pyproject.toml` and `uv.lock`, exported from the gateway's clean mirror at the result commit. No other repo file is present, so no repo code can run. It installs the locked dependencies from wheels only, without the project, without workspace or path members, and without the project's own `uv` config (`--frozen --no-install-project --no-install-workspace --no-build --no-config`). The image fixes the Python, the environment path and the cache. It has a wall-clock limit and a size limit on the environment. It reaches PyPI through a second proxy port whose list holds only the two PyPI hosts. A lock that names another index, a URL or a git source therefore fails.
+   - **Check.** Networkless containers with the limits of D7.3 mount the environment and the exported repo read-only. Nothing is installed. Each step runs in its own container, and the exit status decides it. All three steps must pass:
+     - **Import:** a script that Seshat owns reads `[project.scripts]` with `tomllib`, puts the source folder on `PYTHONPATH`, and imports the package.
+     - **Generic run:** the same script calls each declared entry point with `--help`. Each must exit with code 0.
+     - **Repo tests:** `pytest` from the environment runs at least one test, and every test passes.
+5. A `python` job that passes its check moves `main` by fast-forward (D8.9). It publishes no artifact. The job card shows the repo link and the check result.
+6. The older page builder (`artifact_draft`, ADR-0077) stays for quick drafts. The coding agent is for builds that need a repo and tests. The two tool descriptions say this.
+
+#### A4 — PyPI and `uv` in the sandbox (amends D4.5 and D7.1)
+
+1. The egress proxy also allows `pypi.org` and `files.pythonhosted.org` for the agent, by host name and on port 443 only. Every other rule of D4.5 stays.
+2. The fetch container of A3.4 is a third container on `dev-agent` (amends D4.2 and the parts table). It reaches only the two PyPI hosts, through its own proxy port (A3.4).
+3. The agent image and the fetch image hold `uv`, pinned to one version, and the same Python at the same path. `uv` uses only that Python. Python downloads are off (`UV_PYTHON_DOWNLOADS=never`), because GitHub stays blocked. The agent's `uv` cache is in the workspace, on the exclude list of A2. The new variables join the declared runtime variables of D3.3.
+4. **Risk:** the agent can install any PyPI package, as it can install any npm package today. The container boundary of D3 stays the control. A package can send data to PyPI in a request. The container holds only the two job credentials of D6.
+
+#### A5 — A phone notification waits 60 seconds (amends D10.6)
+
+The budget question of A1 goes to the PWA first. The phone notification goes 60 seconds later, only if nobody answered the question. The same rule applies to the approval card of D10.2 (FRE-1821).
+
+#### A6 — The evaluation (amends D11.1)
+
+The plan of nine jobs at most €2 each no longer fits. The preflight of FRE-1689 must compute the run again under the caps of A1, and the owner's go follows the paid-run rule.
+
+#### Alternatives considered for Amendment 1
+
+- **Option J: a larger fixed job cap, with no question.** For example €10 for each job. Rejected by the owner: they want to approve each USD 5 step.
+- **Option K: the broker holds the call open while the job waits.** No new prompt is needed. Rejected as the first choice: one HTTP request stays open for up to 15 minutes, and the OpenCode provider timeout must rise above that. The broker holds the call before its reserve, so the 150-second rule of D5.10 needs no exception. It stays the fallback of A1.11.
+- **Option L: the Python check gets network access to PyPI.** Rejected: the tests are code that the model wrote, and the check container stays without network (D7.3). The fetch step installs wheels only and runs no repo code.
+- **Option M: stop at the cap, and let the owner start a second job.** Rejected: a new job starts a new OpenCode session, which reads the whole repo and task again.
+
 ---
 
 ## Alternatives Considered
@@ -359,7 +440,7 @@ The container holds no GitHub token, no Scaleway key, no Anthropic key, no R2 cr
 These criteria are adjudicated on the umbrella ticket FRE-1679, after the implementation chain lands and deploys. They are not adjudicated at the merge of this ADR. Each criterion that inspects successful jobs first requires that such jobs exist, so an empty run cannot pass.
 
 - **AC-1 — No job starts without its own approval.** Every `dev_jobs` row carries an approval request id. That id matches one persisted decision `approve` for the same session and tool. **Check:** SQL join of `dev_jobs` to `tool_approval_decisions` on `approval_request_id = request_id`, with the same session, `tool = 'start_dev_job'` and `decision = 'approve'` (D10.3, amended 2026-11-08). Seeded negatives: a denied card, a card left to time out, and a second job submitted with an approval id that was already used. None creates a job row, an agent container or a model call. *Fails if* any row lacks a matching `approve`, or a seeded negative creates a row, a container or a `dev_job_calls` row.
-- **AC-2 — Spend never passes a cap, also under parallel calls.** At every point, a job's committed plus reserved spend is at most the €2 equivalent, and a UTC month's is at most the €30 equivalent. For each job, the count of broker-dispatched calls equals its `dev_job_calls` rows. **Check:** SQL over `dev_job_calls` and the counters. Seeded tests: (a) a job with its cap set to the €0.05 equivalent receives ten parallel calls, and the admitted reservations sum to at most the cap; (b) a call whose usage is missing ends the job as `cost_unknown` and keeps its worst-case reservation; (c) with a fake clock, spend reserved at 23:59 UTC on the last day of a month counts in that month, and the next month starts at zero; (d) a call held open past 150 seconds is ended and settled at its worst case before its cost-gate reservation expires. (e) With a fake clock, a call requested 100 seconds before a daily or weekly cost-gate boundary starts only after the boundary, and every counter it touched balances. *Fails if* any sum passes its cap, a seeded test admits more than its cap, a month boundary is wrong, a cost-gate reservation of the role expires while active, or a call has no ledger row.
+- **AC-2 — Spend never passes a cap, also under parallel calls.** At every point, a job's committed plus reserved spend is at most the €2 equivalent, and a UTC month's is at most the €30 equivalent. For each job, the count of broker-dispatched calls equals its `dev_job_calls` rows. **Check:** SQL over `dev_job_calls` and the counters. Seeded tests: (a) a job with its cap set to the €0.05 equivalent receives ten parallel calls, and the admitted reservations sum to at most the cap; (b) a call whose usage is missing ends the job as `cost_unknown` and keeps its worst-case reservation; (c) with a fake clock, spend reserved at 23:59 UTC on the last day of a month counts in that month, and the next month starts at zero; (d) a call held open past 150 seconds is ended and settled at its worst case before its cost-gate reservation expires. (e) With a fake clock, a call requested 100 seconds before a daily or weekly cost-gate boundary starts only after the boundary, and every counter it touched balances. *Amended by A1 (2026-12-05):* a job's cap is its start cap plus the job amounts of its approved steps, and a month's cap is €30 plus the month amounts of the approved steps of that month. AC-11 adjudicates these totals. *Fails if* any sum passes its cap, a seeded test admits more than its cap, a month boundary is wrong, a cost-gate reservation of the role expires while active, or a call has no ledger row.
 - **AC-3 — The agent container cannot reach production, GitHub or an earlier job.** A probe runs inside a live agent container and reports:
   - connection failure for Postgres, Neo4j, Elasticsearch, Redis, `caddy:8600`, `caddy:8601`, the gateway, the broker's control listener, the host, `169.254.169.254`, `github.com`, an IP literal, an IPv6 address, a host off the allowlist, and an allowlisted host on another port.
   - success for `registry.npmjs.org` through the proxy.
@@ -372,6 +453,14 @@ These criteria are adjudicated on the umbrella ticket FRE-1679, after the implem
 - **AC-8 — One job at a time, and the limits end a job cleanly.** A second request while a job is active is refused, with no row and no container. A seeded job that passes 30 minutes ends as `timed_out`. A seeded job that reaches the month cap is refused at creation. Each seeded end leaves no container and no `active` job token. **Check:** the seeded requests, `docker ps` and the job token table. *Fails if* two jobs run at once, or a seeded end leaves a container or an active token.
 - **AC-9 — The evaluation is complete and decided.** The D11 report on FRE-1679 lists, for each model and each of three runs: the job id, the check result, the owner's blind rating, the spend and the duration. It also records the owner's dated decision on continuing and on the move to a VPS. **Check:** the report and the decision comment. *Fails if* a model, a run, a rating or the decision is missing. This criterion sets no pass mark for the agent's quality. That judgement is the owner's.
 - **AC-10 — Production keeps its memory.** During the evaluation window, Docker's retained events show no OOM kill for any container, including the agent and check containers. **Check:** `docker events --filter event=oom` for the window, and the kernel log. *Fails if* any OOM kill appears.
+
+**Criteria of Amendment 1.** Adjudicated on FRE-1679 after the amendment's tickets land and deploy.
+
+- **AC-11 — The budget grows only by an approved step.** Seeded jobs with the job cap set to a small value: (a) a call that does not fit pauses the job, and the job card shows the question; (b) **Extend** raises the cap by the step, and the same OpenCode session continues and makes its next call; (c) **Stop**, and no answer in 15 minutes, each end the job as `cap_reached` with its work saved; (d) a second answer to the same step, and an Extend after the 15-minute stop, change nothing; (e) a direct INSERT of a second active job while one job waits is refused by the one-job index; (f) a call in flight that settles as `cost_unknown` while the token is `paused` stops the job, and a later Extend does not start it again. For every job, committed plus reserved spend is at most the start cap plus the job amounts of its `extend` rows. For every UTC month, committed plus reserved spend of the role is at most €30 plus the month amounts of the `extend` rows of that month. Every pause row has one answer row, or its job is still waiting. **Check:** the seeded tests, `dev_job_pauses`, `dev_job_extensions`, `dev_job_spend`, `dev_month_spend` and `dev_job_calls`. *Fails if* spend passes an approved total, a job continues without an `extend` row, a stale or late answer changes a cap or a token, or a waiting job lets a second job start.
+- **AC-12 — No end state loses the agent's work.** Seeded jobs that end as `failed`, `cap_reached`, `timed_out` and `failed_check`, each with changes that the agent did not commit. Each has a `job/<job-id>` branch on GitHub that holds those changes, and its save commit holds no path from the exclude list. More seeds: a symlink, a file over 100 MB, a `.gitignore` with `!node_modules/`, a recovery save, a workspace over the total limit after three agent commits (the branch holds the three commits, and the job records `save_too_large`), and a job with no commit that is over the limit (no branch, and the record says why). Two saves of the same work give the same commit id. **Check:** the GitHub compare API for each seeded job. *Fails if* a branch is missing, a change is missing, an excluded path, a link or an oversize file is in a save commit, or `main` moves for a job that did not pass.
+- **AC-13 — The Python check stops broken programs and passes good ones.** Seeded `python` repos: one with no test, one whose test fails, one whose console script exits with an error on `--help`, one whose lock needs a source distribution, one whose lock names a URL off PyPI, one whose `[tool.uv]` allows builds, and one with a path dependency whose `setup.py` writes a marker file. Each ends as `failed_check`, and no marker appears. A known-good `uv` project with one PyPI dependency passes. A `python` request with mode `fix` is refused with no row. **Check:** the seeded jobs' rows and the marker check. *Fails if* a broken repo passes, the good repo fails, a marker appears, or the `fix` request creates anything.
+- **AC-14 — The sandbox reaches PyPI and nothing more.** The AC-3 probe adds `pypi.org` and `files.pythonhosted.org` as successes from the agent container. From the fetch container, only those two hosts answer, and `registry.npmjs.org` is refused. Every refusal of AC-3 stays a refusal. The broker's database role is refused an update of the cap column of `dev_job_tokens`, and any write to `dev_month_caps`, `dev_job_pauses` and `dev_job_extensions`. The inspect report covers the fetch container. **Check:** the committed probe script. *Fails if* a PyPI host is refused, or any target that AC-3 refuses answers.
+- **AC-15 — A phone notification comes only for an unanswered question.** For the budget question and for the approval card: a question answered in 60 seconds sends no push, and a question left for more than 60 seconds sends one push. **Check:** a unit test with a fake clock for each, `owner_ntfy` logs, and one live check by the owner. *Fails if* a push goes before 60 seconds, goes for an answered question, or goes twice.
 
 **Coverage of the decision by the criteria:**
 
@@ -388,6 +477,12 @@ These criteria are adjudicated on the umbrella ticket FRE-1679, after the implem
 | D9 job record, supervisor, recovery, delivery | AC-4, AC-7, AC-8 |
 | D10 consent, durable approval, async card | AC-1, AC-7 |
 | D11 evaluation | AC-9 |
+| A1 budget steps, caps the broker cannot change | AC-11, AC-2, AC-14 |
+| A2 saved work at every end state | AC-12 |
+| A3 two kinds, the Python check | AC-13 |
+| A4 PyPI, `uv`, the fetch container | AC-14 |
+| A5 notification after 60 seconds | AC-15 |
+| A6 evaluation | AC-9 |
 
 ---
 
@@ -441,6 +536,10 @@ What the review of the same change added (FRE-1808, 2026-12-05):
 - **Sonnet thinking in a tool loop.** Anthropic needs the signed thinking blocks of the last assistant turn back on the next call. The broker keeps them in a bounded store in memory, under the job token and the tool call ids, and puts them back before the matching turn. If a block is missing (the broker restarted, or the store dropped it), that call and the rest of the loop go out with thinking off. A forced tool choice (`required`, or a named function) becomes `auto` on this dialect, because Anthropic refuses a forced choice while thinking is on.
 
 Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. The thinking round trip is proven on the wire with a fake provider, and no request has gone to Anthropic.
+
+### 2026-12-05 - Amendment 1 proposed: budget steps, saved work, Python programs
+**Changed By:** master, after the owner's decisions of 2026-12-05 on FRE-1689 (job `6d94d440`)
+**Reason:** A large build spent the €2 job cap in 3 minutes, and the failed job kept nothing. The owner chose USD 5 steps that they approve, saved work at every end state, tests and validation for every build, and Python programs with `uv` and PyPI. Three questions stay open (A1, Q1–Q3). An independent review (second-opinion, 2026-12-05) found 4 blocking defects in the first draft: a Python check that could not pass a good project, token status rules for `paused`, a stale AC-2 and no month bound, and a save step that could lose commits. This text fixes all four.
 
 ---
 

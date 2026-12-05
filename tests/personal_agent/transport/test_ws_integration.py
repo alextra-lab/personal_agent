@@ -926,6 +926,23 @@ class TestAttach:
             _assert_effort_frame(ws.receive_json(), "deep")
             assert ws.receive_json()["type"] == "REPLAY_COMPLETE"
 
+    def test_a_connect_starts_a_prefix_warmup_for_the_sessions_level(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer]
+    ) -> None:
+        """FRE-1815: an open page asks for the prompt start of its level, once per connect."""
+        from unittest.mock import patch
+
+        client, _ = harness
+        session_id = str(uuid4())
+        with patch("personal_agent.orchestrator.prefix_warmup.schedule_prefix_warmup") as warm:
+            with ws_connect(client, session_id, attach=True) as ws:
+                assert ws.receive_json()["type"] == "STATE_DELTA"
+        warm.assert_called_once()
+        kwargs = warm.call_args.kwargs
+        assert kwargs["session_id"] == session_id
+        assert kwargs["trigger"] == "attach"
+        assert kwargs["effort_level"] == "standard"  # the harness session stores no level
+
     def test_ac3_attach_after_a_restart_sends_the_last_reading(
         self, harness: tuple[TestClient, FakeSessionEventBuffer]
     ) -> None:

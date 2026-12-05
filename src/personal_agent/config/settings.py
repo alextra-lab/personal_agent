@@ -201,6 +201,28 @@ class AppConfig(BaseSettings):
     )
     llm_timeout_seconds: int = Field(default=120, ge=1, description="Request timeout")
     llm_max_retries: int = Field(default=3, ge=0, description="Maximum retry attempts")
+    prefix_warmup_enabled: bool = Field(
+        default=True,
+        description=(
+            "FRE-1815: when a session opens or its Seshat effort level changes, send one "
+            "prefill-only request (max_tokens 1) to the local primary, so that the model "
+            "server holds the stable prompt start before the first question. Only a local "
+            "primary is warmed. Set AGENT_PREFIX_WARMUP_ENABLED=false to turn it off."
+        ),
+    )
+    prefix_warmup_window_minutes: int = Field(
+        default=10,
+        ge=1,
+        description=(
+            "FRE-1815: a prompt start that a turn or a warm-up used in this window counts as "
+            "warm. No warm-up is sent for it, and one session and level get one warm-up per window."
+        ),
+    )
+    prefix_warmup_timeout_seconds: int = Field(
+        default=90,
+        ge=5,
+        description="FRE-1815: wall-clock bound of one warm-up request. A cold read takes about 15 s.",
+    )
     llm_no_think_suffix: str = Field(
         default="/no_think",
         description=(

@@ -71,6 +71,55 @@ class TestPatchEffort:
         db.commit.assert_awaited()
         emit.assert_awaited_once_with(session_id=str(model.session_id), seshat_effort="fast")
 
+    def test_a_patch_starts_a_prefix_warmup_for_the_new_level(self) -> None:
+        """FRE-1815: the new level has its own prompt start, so the patch asks for its read."""
+        db = AsyncMock()
+        model = _session("standard")
+
+        async def _refresh(row: MagicMock) -> None:
+            row.seshat_effort = db.execute.await_args.args[0].compile().params["seshat_effort"]
+
+        db.refresh = AsyncMock(side_effect=_refresh)
+        with ExitStack() as stack:
+            stack.enter_context(_patched_user_resolver())
+            stack.enter_context(patch(_SESSION_GET, AsyncMock(return_value=model)))
+            stack.enter_context(patch(_EMIT_EFFORT, new_callable=AsyncMock))
+            warm = stack.enter_context(
+                patch("personal_agent.orchestrator.prefix_warmup.schedule_prefix_warmup")
+            )
+            app = _build_app_with_db_factory(db)
+            with TestClient(app, raise_server_exceptions=True) as client:
+                resp = client.patch(
+                    f"/api/v1/sessions/{model.session_id}/effort",
+                    json={"seshat_effort": "deep"},
+                    headers=_AUTH_HEADERS,
+                )
+        assert resp.status_code == 200
+        warm.assert_called_once_with(
+            session_id=str(model.session_id),
+            user_id=_TEST_USER_ID,
+            effort_level="deep",
+            trigger="effort_change",
+        )
+
+    def test_a_refused_patch_starts_no_warmup(self) -> None:
+        db = AsyncMock()
+        with ExitStack() as stack:
+            stack.enter_context(_patched_user_resolver())
+            stack.enter_context(patch(_SESSION_GET, new_callable=AsyncMock, return_value=None))
+            stack.enter_context(patch(_EMIT_EFFORT, new_callable=AsyncMock))
+            warm = stack.enter_context(
+                patch("personal_agent.orchestrator.prefix_warmup.schedule_prefix_warmup")
+            )
+            app = _build_app_with_db_factory(db)
+            with TestClient(app, raise_server_exceptions=False) as client:
+                client.patch(
+                    f"/api/v1/sessions/{uuid4()}/effort",
+                    json={"seshat_effort": "deep"},
+                    headers=_AUTH_HEADERS,
+                )
+        warm.assert_not_called()
+
     def test_a_patch_from_another_user_returns_404_and_writes_nothing(self) -> None:
         db = AsyncMock()
         with ExitStack() as stack:

@@ -861,7 +861,9 @@ def _primary_tool_definitions(ctx: ExecutionContext) -> list[dict[str, Any]]:
     """Return the primary's tool definitions: the mode's tools plus the revealed ones.
 
     Per ADR-0063 §D1 (FRE-260), governance is mode-only. A skill-provided tool is listed only
-    after this session revealed it (ADR-0156 A5.8, the simple form chosen by FRE-1594).
+    after this session revealed it (ADR-0156 A5.8, the simple form chosen by FRE-1594). It comes
+    after the base tools, so a session that revealed one keeps the base array that every other
+    session sends, and the prompt cache holds across them (FRE-1815).
 
     Args:
         ctx: The turn's execution context.
@@ -872,7 +874,9 @@ def _primary_tool_definitions(ctx: ExecutionContext) -> list[dict[str, Any]]:
     global _tool_registry
     if _tool_registry is None:
         _tool_registry = get_default_registry()
-    return _tool_registry.get_tool_definitions_for_llm(mode=ctx.mode, revealed=ctx.revealed_tools)
+    from personal_agent.orchestrator.prompt_prefix import primary_tool_definitions
+
+    return primary_tool_definitions(_tool_registry, ctx.mode, ctx.revealed_tools)
 
 
 def _skill_provided_refusal(ctx: ExecutionContext, tool_name: str) -> ToolErrorDetail | None:
@@ -7560,56 +7564,19 @@ async def step_llm_call(
         # Continuation — use previously selected role
         model_role = ctx.selected_model_role
 
-    # ADR-0138 D1/D2/D6 (FRE-1283): the grounding contract applies to any world-fact
-    # claim, not only to tool-using turns, so it seeds system_prompt unconditionally
-    # rather than living behind the "if tools" branch below with the tool-use rules.
-    from personal_agent.orchestrator.prompts import (
-        GROUNDING_CONTRACT_PROMPT,
-        REASONING_DISCIPLINE_PROMPT,
-        render_current_datetime_block,
-    )
+    # ADR-0138 D1/D2/D6 (FRE-1283), FRE-1549, ADR-0156 D2 (FRE-1577): the static system prompt
+    # (grounding contract, reasoning discipline, deployment context, operator stanza and skill
+    # catalog) has one builder, shared with the prefix warm-up (FRE-1815).
+    from personal_agent.orchestrator.prompt_prefix import assemble_base_system_prompt
 
-    # FRE-1549: the reasoning discipline rides the same static seed, so it sits in the
-    # cached prefix on every primary turn. Not behind a skill keyword.
-    system_prompt: str | None = f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}"
-
-    # Inject deployment context so the model doesn't try to access host-only paths.
-    # Tool-name hints are appended later, only when tools are actually being passed
-    # — otherwise the model sees named tools it can't call and hallucinates pseudo-code.
-    if settings.environment == Environment.PRODUCTION:
-        _deployment_context = (
-            "## Deployment Context\n"
-            "You are running inside a Docker container on a cloud VPS.\n"
-            "- App code is at `/app` — the host's repo mount point is NOT accessible from here\n"
-            # FRE-1778: the owner's decision is that Seshat reads its own code to self-diagnose.
-            "- Your own deployed code is at `/app/src`. Before you state how Seshat works or why "
-            'something failed, read that code with `read` or `rg`; if you did not, say "not checked".\n'
-            "- Configuration is injected as environment variables at startup; there is no `.env` file inside the container\n"
-            "- Do NOT search for files at host filesystem paths (the host's repo checkout or home directory) — they do not exist inside the container\n"
-            # FRE-1165: embeddings/reranker deliberately absent — that substrate is the
-            # managed profile now (an external endpoint, not a Docker DNS name), and the
-            # local containers they'd have named are stopped. Naming either wrongly gave
-            # the model a dialable-looking address for something it can't reach.
-            "- All backend services are reachable via Docker internal DNS:\n"
-            "    postgres:5432  |  neo4j:7687 (bolt) / neo4j:7474 (HTTP)  |  elasticsearch:9200\n"
-            "    redis:6379"
-        )
-        system_prompt = (
-            f"{system_prompt}\n\n{_deployment_context}" if system_prompt else _deployment_context
-        )
-
-    # Operator identity stanza (FRE-213 / ADR-0052) — populated in step_init.
-    # Placed before the skill catalog and memory sections to sit inside the cached prompt prefix.
-    if ctx.operator_stanza:
-        if system_prompt:
-            system_prompt = f"{system_prompt}\n\n{ctx.operator_stanza}"
-        else:
-            system_prompt = ctx.operator_stanza
+    _base_prompt = assemble_base_system_prompt(ctx.operator_stanza)
+    system_prompt: str | None = _base_prompt.text
 
     # Prompt-identity component presence flags (ADR-0078 D1, FRE-405). Set as the
     # corresponding fragments are spliced in; consumed at the respond() call to
     # build the orchestrator.primary PromptIdentity.
-    _skill_index_present = False
+    _skill_catalog = _base_prompt.skill_catalog
+    _skill_index_present = bool(_skill_catalog)
     tool_awareness = ""
 
     # FRE-1004: the turn evidence record names the skill bodies inlined into the prompt. Since
@@ -7617,15 +7584,6 @@ async def step_llm_call(
     # result, which the route trace records from ctx.loaded_skills.
     _skill_body_names: tuple[str, ...] = ()
 
-    # ADR-0156 D2 (FRE-1577): the skill catalog, one line per skill (name and description), in
-    # the cached prefix. It depends only on the skill files, never on the request: the model
-    # loads a body with read_skill, and nothing in the user's message selects a skill.
-    from personal_agent.orchestrator.skills import assemble_skill_catalog  # noqa: PLC0415
-
-    _skill_catalog = assemble_skill_catalog()
-    if _skill_catalog:
-        _skill_index_present = True
-        system_prompt = f"{system_prompt}\n\n{_skill_catalog}" if system_prompt else _skill_catalog
     log.info(
         "skill_index_assembled",
         index_chars=len(_skill_catalog),
@@ -7943,28 +7901,13 @@ async def step_llm_call(
         # STATIC tool rules go FIRST (primacy + cached), then SEMI-STATIC tool awareness
         # and the base system body. Memory (VOLATILE) is appended last — see below.
         if tools or _prompt_injected_tool_text:
-            from personal_agent.orchestrator.prompts import (
-                TOOL_USE_NATIVE_PROMPT,
-                TOOL_USE_PROMPT_INJECTED,
-                get_tool_awareness_prompt,
+            from personal_agent.orchestrator.prompt_prefix import prepend_tool_prompts
+
+            system_prompt, tool_awareness = prepend_tool_prompts(
+                system_prompt or "",
+                tool_strategy=tool_strategy,
+                prompt_injected_tool_text=_prompt_injected_tool_text,
             )
-
-            # Select the prompt variant that matches the strategy
-            if tool_strategy == ToolCallingStrategy.PROMPT_INJECTED:
-                tool_prompt = TOOL_USE_PROMPT_INJECTED
-                # Append the rendered tool definitions after the behavioural prompt
-                tool_prompt = f"{tool_prompt}\n{_prompt_injected_tool_text}"
-            else:
-                tool_prompt = TOOL_USE_NATIVE_PROMPT
-
-            # Add tool awareness so agent can answer questions about its capabilities
-            tool_awareness = get_tool_awareness_prompt()
-
-            # tool_prompt (STATIC) first, tool_awareness (SEMI-STATIC) next, base last
-            if system_prompt:
-                system_prompt = f"{tool_prompt}\n\n{tool_awareness}\n\n{system_prompt}"
-            else:
-                system_prompt = f"{tool_prompt}\n\n{tool_awareness}"
 
         # Capture the cacheable prefix AFTER all STATIC/SEMI-STATIC assembly
         # (incl. the stable skill index) and BEFORE the VOLATILE tail — this is
@@ -7975,6 +7918,8 @@ async def step_llm_call(
         # request ingress (ctx.turn_started_at) so every model call in this turn
         # — this assembly reruns per tool-loop iteration — renders the identical
         # value. VOLATILE tail only; never spliced above this capture point.
+        from personal_agent.orchestrator.prompts import render_current_datetime_block
+
         _current_datetime_block = render_current_datetime_block(ctx.turn_started_at)
 
         # ADR-0081 §D2 (FRE-434): frozen append-only layout — the sole layout since

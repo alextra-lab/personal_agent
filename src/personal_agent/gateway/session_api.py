@@ -1008,6 +1008,15 @@ async def update_session_effort(
         raise not_found("session")
 
     await emit_session_effort(session_id=session_id, seshat_effort=body.seshat_effort)
+    # FRE-1815: the new level has its own prompt start. Read it before the next question.
+    from personal_agent.orchestrator.prefix_warmup import schedule_prefix_warmup
+
+    schedule_prefix_warmup(
+        session_id=session_id,
+        user_id=user_id,
+        effort_level=body.seshat_effort,
+        trigger="effort_change",
+    )
     log.info(
         "gateway_sessions_set_effort",
         session_id=session_id,

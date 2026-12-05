@@ -131,7 +131,6 @@ def test_squid_keeps_no_cache_and_no_second_listener() -> None:
     assert not [ln for ln in lines if ln.startswith(("https_port", "tcp_outgoing", "cache_peer"))]
 
 
-
 # ── The broker (ADR-0159 D4.3, D4.4; FRE-1683) ────────────────────────────────────────────────
 
 
@@ -153,6 +152,8 @@ def test_the_broker_environment_is_an_explicit_allowlist(broker: dict[str, objec
         "APP_ENV",
         "AGENT_DATABASE_URL",
         "AGENT_SCALEWAY_SECRET_KEY",
+        "AGENT_ANTHROPIC_API_KEY",
+        "AGENT_OPENAI_API_KEY",
         "AGENT_DEV_BROKER_CONTROL_SECRET",
         "AGENT_URL_GUARD_MODE",
         "AGENT_URL_GUARD_ALLOWLIST",
@@ -162,7 +163,19 @@ def test_the_broker_environment_is_an_explicit_allowlist(broker: dict[str, objec
         "postgresql+asyncpg://seshat_dev_broker:"
     )
     assert environment["AGENT_URL_GUARD_MODE"] == "allowlist"
-    assert yaml.safe_load(str(environment["AGENT_URL_GUARD_ALLOWLIST"])) == ["api.scaleway.ai"]
+    # FRE-1808: the hosts of the three providers of the owner's build models, and no other host.
+    assert sorted(yaml.safe_load(str(environment["AGENT_URL_GUARD_ALLOWLIST"]))) == [
+        "api.anthropic.com",
+        "api.openai.com",
+        "api.scaleway.ai",
+    ]
+    # A missing credential must not break a compose command for another service (the `:-` form).
+    for name in (
+        "AGENT_SCALEWAY_SECRET_KEY",
+        "AGENT_ANTHROPIC_API_KEY",
+        "AGENT_OPENAI_API_KEY",
+    ):
+        assert str(environment[name]) == f"${{{name}:-}}", name
 
 
 def test_the_broker_has_no_socket_volume_or_port(broker: dict[str, object]) -> None:

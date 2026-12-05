@@ -233,3 +233,49 @@ async def test_a_call_held_past_the_limit_settles_before_the_gate_ttl(
             "DELETE FROM budget_reservations WHERE trace_id = $1", job.trace_id
         )
         await admin_pool.execute("DELETE FROM budget_counters WHERE role = 'dev_agent'")
+
+
+_OWNER_MODELS = ("glm-5.3-scaleway", "claude_sonnet", "gpt-6.1-sol")
+
+
+@pytest.mark.parametrize("token_model", _OWNER_MODELS)
+async def test_a_job_token_is_valid_for_its_own_model_and_for_no_other_route(
+    broker_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, token_model: str
+) -> None:
+    """FRE-1808 AC-2: the real ledger refuses a token on the route of another model."""
+    job_id = uuid4()
+    token = await issue_job_token(
+        admin_pool,
+        job_id=job_id,
+        model_key=token_model,
+        trace_id=uuid4(),
+        session_id=uuid4(),
+        expires_at=_NOW + timedelta(days=1),
+    )
+    dispatcher = FakeDispatcher()
+    route = ModelRoute(
+        config=load_broker_config(),
+        ledger=SpendLedger(broker_pool, job_cap_usd=Decimal("2.36"), month_cap_usd=Decimal("35.4")),
+        dispatcher=dispatcher,
+        catalog=load_model_config().models,
+        clock=FakeClock(_NOW),
+    )
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=build_model_app(route)), base_url="http://broker"
+        ) as client:
+            statuses = {}
+            for asked in _OWNER_MODELS:
+                body = {"model": asked, "messages": [{"role": "user", "content": "hi"}]}
+                response = await client.post(
+                    "/v1/chat/completions", content=json.dumps(body).encode(), headers=headers
+                )
+                statuses[asked] = response.status_code
+        assert statuses == {m: 200 if m == token_model else 403 for m in _OWNER_MODELS}
+        assert [call[0].model_key for call in dispatcher.calls] == [token_model]
+    finally:
+        await delete_job_rows(admin_pool, job_id)
+        await admin_pool.execute(
+            "DELETE FROM dev_month_spend WHERE month_start = $1", _NOW.date().replace(day=1)
+        )

@@ -421,6 +421,19 @@ These criteria are adjudicated on the umbrella ticket FRE-1679, after the implem
 **Changed By:** build seat (Opus), FRE-1687, at master's gate request on PR #1439
 **Reason:** The decision record moves from a `session_events` row to the table `tool_approval_decisions`. The 24-hour TTL sweep deletes session events, and a retained decision row would hide a replay gap from a reconnecting client. The intent of D10.3 does not change.
 
+### 2026-12-05 - D5.13 amended: the vendors and models are the owner's three build models
+**Changed By:** build worker, FRE-1808, after the owner's decision on FRE-1689 ("glm-5.3, sonnet, gpt. I want cost effective and high quality.")
+**Reason:** D5.13 named Scaleway as the one vendor and `deepseek-v4.1-flash` as the default. The owner builds with GLM-5.3, Sonnet and GPT. The broker now routes to `glm-5.3-scaleway` (Scaleway), `claude_sonnet` (Sonnet 5, Anthropic) and `gpt-6.1-sol` (GPT-6.1 Sol, OpenAI). DeepSeek stays a route and is no longer the default. The default is `glm-5.3-scaleway`: it has the lowest output price of the three, its provider is the one that the broker already uses, and its catalog entry carries the measured limits of FRE-1692 and FRE-1699.
+
+What this changes in the text above:
+
+- **D5.2.** The broker's egress guard allows the hosts of the providers that its models name (three hosts), not the Scaleway host alone. It refuses to start if the guard allows any other probe host, or if the key of one of those providers is empty. The broker holds the Anthropic and OpenAI keys. The agent container still holds no key.
+- **D5.8.** Each route keeps every broker rule: the job token names one model, the call limit is 150 seconds, the broker reserves the worst case before the call and settles with the cost that the reported usage gives. Prompt caching is used where the route can use it. A cached token settles at the cached price where litellm's price map has one (Sonnet 5 and Sol). Scaleway has none in the catalog, so cached input there settles at the full price.
+- **Models.** The catalog prices per million tokens are about $2.12 in and $6.49 out for GLM-5.3, $2 and $10 for Sonnet 5, and $2 and $10 for Sol up to 272,000 prompt tokens. The caps do not change: EUR 2 for each job and EUR 30 for each month. A job that reaches the cap is a result of the paid run (FRE-1689), not a fault of the broker.
+- **Unchanged.** D5.13 says the model is a configuration value and not a tool argument. The `dev_job` tool still runs a job on `default_model`.
+
+Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. Sonnet's thinking blocks are not sent back on the second call of a tool loop, because the OpenAI-compatible route does not carry them. Adaptive thinking allows a turn without one, so the request is valid by the API's rules, but no test has sent one to Anthropic.
+
 ---
 
 **Template Version:** 1.1

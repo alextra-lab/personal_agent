@@ -71,6 +71,26 @@ image. It has two listeners, each on the broker's own address on one network:
 
 Limits and models are in `config/dev_agent/broker.yaml`. The ledger is migration `0038_dev_broker.sql`.
 
+### Models and providers (FRE-1808)
+
+The routes are the owner's three build models and DeepSeek. The job's model is `default_model`: the `dev_job`
+tool has no model argument, so a job runs on another route only after that value changes.
+
+| Catalog key | Provider | Prompt cache | Cached price in the settled cost |
+|---|---|---|---|
+| `glm-5.3-scaleway` (default) | Scaleway | None that the broker controls. The catalog records no cache for it. | None. Cached input bills at the full price, so a cached call is over-counted. |
+| `claude_sonnet` | Anthropic | The client marks the system prompt, the last tool, and the last message of each call (four breakpoints at most). The tail marker is `cache_tail`, which only the broker asks for. | Read at 0.1x, write at 1.25x of the input price, from litellm's price map. |
+| `gpt-6.1-sol` | OpenAI | Automatic for a stable prefix of 1,024 tokens or more. No marker. | Cached input at 0.05x, from litellm's price map. The tier above 272,000 tokens is in the map too. |
+| `deepseek-v4.1-flash-scaleway` | Scaleway | Not used. | None. |
+
+The broker holds one key for each provider that a model names: `AGENT_SCALEWAY_SECRET_KEY`,
+`AGENT_ANTHROPIC_API_KEY` and `AGENT_OPENAI_API_KEY`. It refuses to start if one is empty (it prints the names).
+Its egress guard allows the three provider hosts and nothing else. The agent container never holds a key.
+The broker does not forward the agent's `temperature` to `claude_sonnet` and `gpt-6.1-sol`: their dialects
+refuse a sampler, and the catalog mode owns it. `claude_sonnet` runs with adaptive thinking at effort `high`
+and `gpt-6.1-sol` with reasoning effort `medium` (their `default` modes). Thinking and reasoning tokens count
+as output, inside `max_output_tokens`.
+
 ### First deploy (master)
 
 1. Add the role `dev_agent` to the real `config/governance/budget.yaml`, as in `budget.yaml.example` (the role
@@ -82,6 +102,8 @@ Limits and models are in `config/dev_agent/broker.yaml`. The ledger is migration
    `AGENT_DEV_BROKER_CONTROL_SECRET`, and in `pass`. Then run
    `ALTER ROLE seshat_dev_broker PASSWORD '<DEV_BROKER_DB_PASSWORD>'`. The compose file defaults both to empty,
    so other services deploy without them, and the broker refuses to start (or to log in) until they are set.
+   Since FRE-1808 the broker also needs `AGENT_ANTHROPIC_API_KEY` and `AGENT_OPENAI_API_KEY` in `.env` before
+   its rebuild, and it refuses to start without them. The gateway holds both already.
 4. Rebuild `seshat-gateway` (new `ModelRole`, the settings field, the `respond()` settle fix).
 5. `docker compose -f docker-compose.cloud.yml up -d --build seshat-dev-broker`.
 6. `make dev-broker-verify`. Every section of the report must be empty and `result` must be `PASS`.
@@ -94,7 +116,7 @@ Limits and models are in `config/dev_agent/broker.yaml`. The ledger is migration
 - **Container name.** Name the agent container `agent_container_name(job_id)`
   (`personal_agent.dev_agent.container_spec`). The relay resolves that name and nothing else.
 - **OpenCode provider.** Point OpenCode's OpenAI-compatible provider at `http://dev-broker:8700/v1`, with
-  `SESHAT_JOB_TOKEN` as the API key and the job's catalog key (for example `deepseek-v4.1-flash-scaleway`) as the
+  `SESHAT_JOB_TOKEN` as the API key and the job's catalog key (for example `glm-5.3-scaleway`) as the
   model id. Any other model id is refused.
 - **Relay.** Send the OpenCode server password as `Authorization` through the relay. The relay forwards it and
   strips the control secret.

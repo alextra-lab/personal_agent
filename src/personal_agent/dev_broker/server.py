@@ -5,8 +5,10 @@ The broker refuses to start unless:
 - it has exactly one address in the ``cloud-sim`` subnet and exactly one other address (its
   ``dev-agent`` address). The control API binds the first, the model route the second, and neither
   binds ``0.0.0.0``;
-- the control secret and the Scaleway key are set;
-- the process egress guard allows the Scaleway host and refuses every other probe host;
+- the control secret and the key of each provider that one of its models names are set
+  (Scaleway, Anthropic and OpenAI for the committed config, FRE-1808);
+- the process egress guard allows the host of each of those providers and refuses every other probe
+  host;
 - the budget role declarations agree (``validate_role_totality``).
 """
 
@@ -16,6 +18,7 @@ import asyncio
 import contextlib
 import signal
 from collections.abc import Iterator, Sequence
+from urllib.parse import urlsplit
 
 import asyncpg  # type: ignore[import-untyped]
 import structlog
@@ -29,44 +32,121 @@ from personal_agent.dev_broker.ledger import SpendLedger
 from personal_agent.dev_broker.model_route import ModelRoute, build_model_app
 from personal_agent.dev_broker.relay import build_control_app, resolve_ipv4
 from personal_agent.exceptions import BrokerStartupError
+from personal_agent.llm_client.models import ModelConfig
 from personal_agent.security import DomainGuard, GuardMode
 
 log = structlog.get_logger(__name__)
 
-#: Hosts that the broker's egress guard must refuse. A sibling and an unrelated ``.ai`` host catch
-#: an allowlist entry for a parent domain, because the guard also matches parent domains.
-_MUST_REFUSE = (
-    "https://other.scaleway.ai",
+#: Hosts that the broker's egress guard must refuse, whatever its models. A sibling and an unrelated
+#: ``.ai`` host catch an allowlist entry for a parent domain, because the guard also matches parent
+#: domains.
+_ALWAYS_REFUSED = (
     "https://example.ai",
-    "https://api.anthropic.com",
-    "https://api.openai.com",
     "https://registry.npmjs.org",
     "https://github.com",
     "http://caddy:8601",
     "http://169.254.169.254",
 )
+#: The provider hosts. One that no model of the broker needs must be refused too.
+_VENDOR_HOSTS = (
+    "https://api.scaleway.ai",
+    "https://api.anthropic.com",
+    "https://api.openai.com",
+)
 
 
-def check_egress_guard(guard: DomainGuard, provider_url: str) -> None:
-    """Refuse to start unless the guard allows the provider and nothing else that it probes.
+def _host(url: str) -> str:
+    return urlsplit(url).hostname or url
+
+
+def provider_urls(config: BrokerConfig, model_config: ModelConfig) -> list[str]:
+    """Return the base URL of each provider that a model of the broker names.
+
+    A provider with no declared base URL takes the host that the client's egress check uses.
+
+    Args:
+        config: The broker config.
+        model_config: The model catalog.
+
+    Returns:
+        The URLs, one for each provider, in the order of the models.
+
+    Raises:
+        BrokerStartupError: If a model is not in the catalog, or a provider has no known URL.
+    """
+    from personal_agent.llm_client.litellm_client import _KNOWN_DEFAULT_HOSTS  # noqa: PLC0415
+
+    urls: list[str] = []
+    for key in config.models:
+        entry = model_config.models.get(key)
+        if entry is None or entry.provider is None:
+            raise BrokerStartupError(f"the broker's model {key!r} is not in the model catalog")
+        provider = model_config.providers.get(entry.provider)
+        url = (
+            None
+            if provider is None
+            else provider.base_url or _KNOWN_DEFAULT_HOSTS.get(entry.provider)
+        )
+        if url is None:
+            raise BrokerStartupError(f"the provider {entry.provider!r} has no known URL")
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+def check_provider_credentials(
+    config: BrokerConfig, model_config: ModelConfig, settings: object
+) -> None:
+    """Refuse to start unless each provider of the broker's models has its key.
+
+    Args:
+        config: The broker config.
+        model_config: The model catalog.
+        settings: The application settings. The check reads the field that each provider names
+            in its ``auth_env``.
+
+    Raises:
+        BrokerStartupError: If a key is missing. The message names the variable, never a value.
+    """
+    missing: list[str] = []
+    for key in config.models:
+        provider = model_config.providers.get(model_config.models[key].provider or "")
+        if provider is None or not provider.auth_env:
+            continue
+        variable = f"AGENT_{provider.auth_env.upper()}"
+        if not getattr(settings, provider.auth_env, None) and variable not in missing:
+            missing.append(variable)
+    if missing:
+        raise BrokerStartupError(f"the provider keys are not set: {', '.join(missing)}")
+
+
+def check_egress_guard(guard: DomainGuard, provider_urls: Sequence[str]) -> None:
+    """Refuse to start unless the guard allows the providers and nothing else that it probes.
 
     Args:
         guard: The process egress guard that ``LiteLLMClient`` uses.
-        provider_url: The provider's base URL.
+        provider_urls: The base URL of each provider that a model of the broker names.
 
     Raises:
-        BrokerStartupError: If the guard is not an allowlist, refuses the provider, or allows any
+        BrokerStartupError: If the guard is not an allowlist, refuses a provider, or allows any
             probe host.
     """
     if guard.mode is not GuardMode.ALLOWLIST:
         raise BrokerStartupError(
             f"the broker's egress guard must be an allowlist, not {guard.mode}"
         )
-    if not guard.check_url(provider_url).allowed:
-        raise BrokerStartupError(f"the egress guard refuses the provider {provider_url}")
-    allowed = [url for url in _MUST_REFUSE if guard.check_url(url).allowed]
+    refused = [url for url in provider_urls if not guard.check_url(url).allowed]
+    if refused:
+        raise BrokerStartupError(f"the egress guard refuses the provider {', '.join(refused)}")
+    hosts = {_host(url) for url in provider_urls}
+    # A sibling of each provider host catches an allowlist entry for a parent domain.
+    siblings = [f"https://other.{host.split('.', 1)[1]}" for host in sorted(hosts) if "." in host]
+    probes = [
+        url for url in (*_ALWAYS_REFUSED, *_VENDOR_HOSTS, *siblings) if _host(url) not in hosts
+    ]
+    allowed = [url for url in probes if guard.check_url(url).allowed]
     if allowed:
-        raise BrokerStartupError(f"the egress guard allows more than the provider: {allowed}")
+        raise BrokerStartupError(f"the egress guard allows more than the providers: {allowed}")
 
 
 class _Server(uvicorn.Server):
@@ -144,14 +224,11 @@ async def run(config: BrokerConfig) -> None:
     secret = settings.dev_broker_control_secret
     if not secret:
         raise BrokerStartupError("AGENT_DEV_BROKER_CONTROL_SECRET is not set")
-    if not settings.scaleway_secret_key:
-        raise BrokerStartupError("AGENT_SCALEWAY_SECRET_KEY is not set")
 
     addresses = select_listen_addresses(interface_addresses(), control_subnet=config.control_subnet)
     model_config = load_model_config()
-    provider = model_config.providers["scaleway"]
-    assert provider.base_url is not None
-    check_egress_guard(get_domain_guard(), provider.base_url)
+    check_provider_credentials(config, model_config, settings)
+    check_egress_guard(get_domain_guard(), provider_urls(config, model_config))
     register_model_pricing(model_config)
 
     budget_config = load_budget_config()

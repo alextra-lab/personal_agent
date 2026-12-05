@@ -804,6 +804,7 @@ def _decorated_anthropic_copy(
     tools: list[dict[str, Any]] | None,
     *,
     frozen_layout: bool = False,
+    cache_tail: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
     """Return cache-decorated **deep copies** of ``messages``/``tools``; inputs untouched.
 
@@ -819,6 +820,8 @@ def _decorated_anthropic_copy(
         messages: Caller-owned message list (not modified).
         tools: Caller-owned OpenAI-format tool list, or None (not modified).
         frozen_layout: When True, also place the ADR-0081 §D2 history-end breakpoint.
+        cache_tail: When True, also mark the last message (see
+            :func:`_apply_anthropic_cache_control`).
 
     Returns:
         ``(wire_messages, wire_tools)`` — decorated deep copies safe to send to
@@ -826,7 +829,9 @@ def _decorated_anthropic_copy(
     """
     wire_messages = copy.deepcopy(messages)
     wire_tools = copy.deepcopy(tools) if tools is not None else None
-    _apply_anthropic_cache_control(wire_messages, wire_tools, frozen_layout=frozen_layout)
+    _apply_anthropic_cache_control(
+        wire_messages, wire_tools, frozen_layout=frozen_layout, cache_tail=cache_tail
+    )
     return wire_messages, wire_tools
 
 
@@ -835,6 +840,7 @@ def _apply_anthropic_cache_control(
     tools: list[dict[str, Any]] | None,
     *,
     frozen_layout: bool = False,
+    cache_tail: bool = False,
 ) -> None:
     """Attach Anthropic cache_control markers in-place for prompt caching.
 
@@ -858,6 +864,13 @@ def _apply_anthropic_cache_control(
         tools: OpenAI-format tool definitions list, or None.
         frozen_layout: When True, also mark the history-end breakpoint
             (ADR-0081 §D2 point 4).
+        cache_tail: When True, also mark the **last** message (FRE-1808). The
+            frozen layout banks only what precedes the last user message, which suits
+            a chat turn. An agent's tool loop keeps one user message (the task) and
+            appends an assistant turn and a tool result on every call, so the growing
+            tail would be re-read at the full input price on every call. A marker on
+            the last message makes the prefix of the next call a cache read. The four
+            breakpoints (system, history end, tools, tail) are Anthropic's limit.
     """
     # FRE-468: clear markers left by a prior pass over these (shared) dicts so
     # re-marking across the in-turn tool loop is idempotent and never accumulates
@@ -892,6 +905,15 @@ def _apply_anthropic_cache_control(
                     break
                 if _mark_message_cache_control(messages[j]):
                     break
+
+    if cache_tail and messages and messages[-1].get("role") != "system":
+        last_message = messages[-1]
+        if last_message.get("role") in ("tool", "function"):
+            # litellm moves a tool message's own `cache_control` onto its `tool_result` block.
+            # A marker inside the message's content would sit on a block nested in the result.
+            last_message.setdefault("cache_control", {"type": "ephemeral"})
+        else:
+            _mark_message_cache_control(last_message)
 
     # Mark last tool definition (caches the whole tool list prefix)
     if tools:
@@ -1266,6 +1288,7 @@ class LiteLLMClient:
         priority_timeout: float | None = None,
         prompt_identity: PromptIdentity | None = None,
         progress_sink: GenerationProgress | None = None,
+        cache_tail: bool = False,
         **kwargs: Any,
     ) -> LLMResponse:
         """Make an LLM call via LiteLLM to any cloud provider.
@@ -1306,6 +1329,10 @@ class LiteLLMClient:
                 Populated only on the local-placement streaming path; ignored
                 for cloud placement, which makes one blocking call with no
                 partial state to report.
+            cache_tail: Mark the last message as an Anthropic prompt-cache
+                breakpoint, for an agent's tool loop (FRE-1808, see
+                :func:`_apply_anthropic_cache_control`). Ignored by every other
+                provider and by local placement.
             **kwargs: Additional provider-specific parameters passed to litellm.
 
         Returns:
@@ -1548,6 +1575,7 @@ class LiteLLMClient:
                 api_messages,
                 litellm_kwargs.get("tools"),
                 frozen_layout=True,  # sole layout since FRE-941 retired the A/B flag (ADR-0081 §D2)
+                cache_tail=cache_tail,
             )
             litellm_kwargs["messages"] = wire_messages
             if wire_tools is not None:

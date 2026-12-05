@@ -6,11 +6,11 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
-from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
 from pydantic import ValidationError
 
 from personal_agent.config import load_model_config
 from personal_agent.cost_gate.gate import RESERVATION_TTL_SECONDS
+from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
 
 
 @pytest.fixture(scope="module")
@@ -37,17 +37,47 @@ class TestCommittedConfig:
     def test_boundary_guard_covers_a_whole_call_and_its_settle(self, config: BrokerConfig) -> None:
         assert config.boundary_guard_seconds >= config.call_timeout_seconds + 10
 
-    def test_default_model_is_deepseek(self, config: BrokerConfig) -> None:
-        assert config.default_model == "deepseek-v4.1-flash-scaleway"
+    def test_default_model_is_glm(self, config: BrokerConfig) -> None:
+        # FRE-1808: the cheapest of the owner's three models for output tokens. DeepSeek stays a
+        # route and is not the default.
+        assert config.default_model == "glm-5.3-scaleway"
         assert config.default_model in config.models
 
-    def test_every_model_is_a_priced_scaleway_catalog_entry(self, config: BrokerConfig) -> None:
+    def test_the_owners_three_models_and_deepseek_are_routes(self, config: BrokerConfig) -> None:
+        assert set(config.models) == {
+            "glm-5.3-scaleway",
+            "claude_sonnet",
+            "gpt-6.1-sol",
+            "deepseek-v4.1-flash-scaleway",
+        }
+
+    def test_every_model_is_a_priced_catalog_entry_of_a_known_provider(
+        self, config: BrokerConfig
+    ) -> None:
+        catalog = load_model_config().models
+        providers = {key: catalog[key].provider for key in config.models}
+        assert providers == {
+            "glm-5.3-scaleway": "scaleway",
+            "deepseek-v4.1-flash-scaleway": "scaleway",
+            "claude_sonnet": "anthropic",
+            "gpt-6.1-sol": "openai",
+        }
+        for key in config.models:
+            entry = catalog[key]
+            assert entry.input_cost_per_token and entry.input_cost_per_token > 0, key
+            assert entry.output_cost_per_token and entry.output_cost_per_token > 0, key
+
+    def test_the_smallest_call_of_each_route_is_a_small_part_of_the_job_cap(
+        self, config: BrokerConfig
+    ) -> None:
+        """A route whose smallest call nearly fills the cap would stop a job at its first call."""
         catalog = load_model_config().models
         for key in config.models:
             entry = catalog[key]
-            assert entry.provider == "scaleway", key
-            assert entry.input_cost_per_token and entry.input_cost_per_token > 0, key
-            assert entry.output_cost_per_token and entry.output_cost_per_token > 0, key
+            smallest = Decimal(config.prompt_overhead_tokens) * Decimal(
+                str(entry.input_cost_per_token)
+            ) + Decimal(config.max_output_tokens) * Decimal(str(entry.output_cost_per_token))
+            assert smallest < config.job_cap_usd / 10, key
 
     def test_listeners_use_two_ports(self, config: BrokerConfig) -> None:
         assert config.model_port != config.control_port
@@ -71,7 +101,7 @@ class TestValidation:
 
     def test_a_default_model_outside_the_list_is_refused(self) -> None:
         data = self._base()
-        data["default_model"] = "claude_sonnet"
+        data["default_model"] = "qwen3.8-27b"
         with pytest.raises(ValidationError, match="default_model"):
             BrokerConfig.model_validate(data)
 

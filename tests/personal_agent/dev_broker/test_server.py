@@ -179,6 +179,10 @@ class TestProviders:
         assert "AGENT_ANTHROPIC_API_KEY" in message
         assert "AGENT_OPENAI_API_KEY" in message
         assert "AGENT_SCALEWAY_SECRET_KEY" not in message
+        # FRE-1811: the message also names the `.env` variable that feeds each container name.
+        assert "DEV_BROKER_ANTHROPIC_API_KEY" in message
+        assert "DEV_BROKER_OPENAI_API_KEY" in message
+        assert "DEV_BROKER_SCALEWAY_SECRET_KEY" not in message
         assert "sk-scaleway-value" not in message
 
     def test_all_keys_set_passes(self) -> None:

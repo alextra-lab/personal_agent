@@ -380,3 +380,5 @@ MIT License - See [LICENSE](LICENSE) file for details.
 - **PostgreSQL + pgvector**: vector database capabilities
 - **Elasticsearch**: scalable logging and search
 - **Neo4j**: graph database for knowledge representation
+- **GeoNames** (https://www.geonames.org, CC BY 4.0): the `cities500` place table that names a stored position (`src/personal_agent/geo/data/README.md`)
+- **API Découpage Administratif** (geo.api.gouv.fr): the French commune for a stored position

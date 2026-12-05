@@ -440,3 +440,12 @@ components:
     upstream: {github: "ggml-org/llama.cpp"}
     note: "Not in the repository. It runs on the model server host. The owner changes the build."
     last_checked: "2026-12-05"
+  - id: geonames-cities500
+    kind: "external"
+    reference: "fd421aa0d2697eb431be773e1818e60267075b2b33b297af131e67abbb9a3586"
+    version: "GeoNames cities500, fetched 2026-12-05"
+    status: "pinned"
+    pinned_in:
+      - src/personal_agent/geo/places.py
+    note: "Not a download at build time: GeoNames republishes the file every day, so a checksum of the upstream file would fail on the next build. The repository holds a trimmed copy, src/personal_agent/geo/data/cities500.tsv.gz (name, latitude, longitude, country code), built by scripts/build_geonames_cities500.py. The reference is the SHA-256 of that copy. Upstream cities500.zip had SHA-256 fd3ba9a56760a44244eac00a8be42a833e595a654894880e62b77064a82a6e3d on 2026-12-05. countries.tsv (from countryInfo.txt, upstream SHA-256 79f8f59ea01cbb40438bf1856dd6c2ff201f03f8fc72d0530b2646aaf603ef04) has its own pin in places.py. Licence CC BY 4.0, credit in src/personal_agent/geo/data/README.md. To refresh: run the script, then change both pins, here and in places.py."
+    last_checked: "2026-12-05"

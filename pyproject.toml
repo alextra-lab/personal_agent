@@ -228,6 +228,10 @@ package-dir = {"" = "src"}
 where = ["src"]
 include = ["personal_agent*"]
 
+# FRE-1813: the GeoNames place table that names a stored position.
+[tool.setuptools.package-data]
+"personal_agent.geo" = ["data/*"]
+
 # -----------------------------
 # Bandit (security linting)
 # -----------------------------

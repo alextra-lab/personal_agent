@@ -176,7 +176,7 @@ def test_a_scored_sample_is_adjudicable_not_just_countable() -> None:
             verification.spans,
             registry,
             judge,
-            answering_model="qwen3.6-35b-thinking",
+            answering_model="qwen4-35b-a3b",
             judge_model="claude_sonnet",
             max_excerpt_chars=6000,
             emit=lambda event, **fields: emitted.append({"event": event, **fields}),
@@ -188,7 +188,7 @@ def test_a_scored_sample_is_adjudicable_not_just_countable() -> None:
     assert row["event"] == SAMPLE_EVENT
     assert row["verdict"] == EntailmentVerdict.CONTRADICTED.value
     assert row["miss"] is True
-    assert row["answering_model"] == "qwen3.6-35b-thinking"
+    assert row["answering_model"] == "qwen4-35b-a3b"
     assert row["judge_model"] == "claude_sonnet"
     assert row["claim"] == "Zurich is not sold in France"
     assert row["excerpt"] == "Zurich is sold in France and in Belgium."

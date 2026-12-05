@@ -417,7 +417,7 @@ class TestSupportsVisionDeployedConfig:
     """
 
     _VISION_ROLES = (
-        "qwen3.6-35b-thinking",
+        "qwen4-35b-a3b",
         "qwen3.8-flash-next",
         "claude_sonnet",
         "claude_haiku",
@@ -451,7 +451,7 @@ class TestSupportsPdfDocumentDeployedConfig:
     """
 
     _PDF_CAPABLE_ROLES = ("claude_sonnet", "claude_haiku")
-    _PDF_INCAPABLE_ROLES = ("qwen3.6-35b-thinking", "qwen3.8-flash-next")
+    _PDF_INCAPABLE_ROLES = ("qwen4-35b-a3b", "qwen3.8-flash-next")
 
     @pytest.mark.parametrize(
         "config_path",
@@ -674,7 +674,7 @@ class TestResolveActiveContextLength:
     """
 
     _CLOUD_KEY = "claude_sonnet"  # context_length 200000 (config/models.yaml)
-    _LOCAL_KEY = "qwen3.6-35b-thinking"
+    _LOCAL_KEY = "qwen4-35b-a3b"
 
     def test_resolves_active_primary_selection(self) -> None:
         """Returns the selected model's real context_length, not the fallback."""

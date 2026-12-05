@@ -1,8 +1,8 @@
 """FRE-1622 (ADR-0157 D5): the answering model runs the level's mode, else ``default`` (AC-4).
 
 Both client paths: the session's primary through ``get_llm_client``, and the vision escalation
-through ``get_llm_client_for_key``. The sixteen pickable deployments (nine, plus the three that FRE-1625 added, plus the one that
-FRE-1631 added, plus the two that FRE-1680 added, plus the one that FRE-1804 added) are every ``kind: llm`` entry of the shipped catalog (``is_selectable_binding`` for the open ``primary`` role).
+through ``get_llm_client_for_key``. The twelve pickable deployments (sixteen, minus the four old local entries that FRE-1818 removed)
+are every ``kind: llm`` entry of the shipped catalog (``is_selectable_binding`` for the open ``primary`` role).
 """
 
 from __future__ import annotations
@@ -31,11 +31,7 @@ from tests.personal_agent.orchestrator.test_content_widening import (
 _CONFIG = load_model_config()
 _PICKABLE = sorted(k for k, m in _CONFIG.models.items() if m.kind is ModelKind.LLM)
 _FAST = {
-    "qwen3.6-35b-thinking",
     "qwen3.8-flash-next",
-    "qwen3.8-27b-mtplx",
-    "qwen3.8-flash-next-mtplx",
-    "gemma-4-26b-a4b",
     "qwen3.8-27b-ovh",
     "claude_sonnet",
     # FRE-1625: the three entries it added declare a fast mode (ADR-0157 D5).
@@ -72,8 +68,8 @@ def _expected(level: str, key: str) -> str:
     return _declared_mode(level, key) or "default"
 
 
-def test_there_are_sixteen_pickable_deployments() -> None:
-    assert len(_PICKABLE) == 16
+def test_there_are_twelve_pickable_deployments() -> None:
+    assert len(_PICKABLE) == 12
     assert _FAST <= set(_PICKABLE)
 
 

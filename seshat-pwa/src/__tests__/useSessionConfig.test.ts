@@ -86,7 +86,7 @@ describe('useSessionConfig — refetch', () => {
     const updated = {
       ...SESSION_CONFIG,
       roles: {
-        primary: { open: true, resolved: 'qwen3.6-35b-thinking', provenance: 'stored', candidates: [] },
+        primary: { open: true, resolved: 'qwen4-35b-a3b', provenance: 'stored', candidates: [] },
       },
     };
     mockGetSessionConfig.mockResolvedValue(updated);
@@ -94,7 +94,7 @@ describe('useSessionConfig — refetch', () => {
     result.current.refetch();
 
     await waitFor(() =>
-      expect(result.current.roles.primary?.resolved).toBe('qwen3.6-35b-thinking'),
+      expect(result.current.roles.primary?.resolved).toBe('qwen4-35b-a3b'),
     );
   });
 });

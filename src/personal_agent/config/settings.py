@@ -667,7 +667,7 @@ class AppConfig(BaseSettings):
             "own deadline independently of the client's internal call timeout — so "
             "the old value kept truncating a long think via TimeoutError even after "
             "FRE-1413 removed the separate max_tokens cap. Matches "
-            "qwen3.6-35b-thinking's own catalog default_timeout (config/models.yaml), "
+            "the local primary entries' catalog default_timeout (config/models.yaml), "
             "sized there for '128K prefill + up to 32K thinking output'."
         ),
     )

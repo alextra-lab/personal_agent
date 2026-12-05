@@ -16,7 +16,7 @@ from personal_agent.config.selection import reset_current_selection, set_current
 from personal_agent.orchestrator.executor import _resolve_context_max
 
 _CLOUD_KEY = "claude_sonnet"
-_LOCAL_KEY = "qwen3.6-35b-thinking"
+_LOCAL_KEY = "qwen4-35b-a3b"
 
 
 @pytest.mark.parametrize("primary_key", [_CLOUD_KEY, _LOCAL_KEY])
@@ -54,7 +54,7 @@ def test_context_max_resolves_current_default_primary_binding() -> None:
     the meter resolves *today's actual bound primary* (``config/model_roles.yaml``'s
     ``primary`` binding), not a value that merely happens to match by coincidence.
     The two prior tests above prove the mechanism generalizes across an old pair
-    (Sonnet 200K vs. the retired ``qwen3.6-35b-thinking`` 131K); this one anchors it
+    (Sonnet 200K vs. a local entry at 131K); this one anchors it
     to the deployment actually bound today.
     """
     from personal_agent.config.model_loader import resolve_role_target

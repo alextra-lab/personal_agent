@@ -185,7 +185,7 @@ async def test_no_finding_when_selection_is_local():
         try:
             await _seed_route_trace(db, session_id, when=DAY_MID)
             await _seed_selection(
-                db, session_id, deployment_key="qwen3.6-35b-thinking", updated_at=DAY_START
+                db, session_id, deployment_key="qwen4-35b-a3b", updated_at=DAY_START
             )
             finding = await find_silent_main_inference_day(db, model_config, day=TEST_DAY)
             assert finding is None

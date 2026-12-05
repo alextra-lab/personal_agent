@@ -265,17 +265,6 @@ class TestAC4RealCatalogEntriesAreBehaviourPreserving:
     `worker` mode on each entry's surviving local primary instead.
     """
 
-    def test_qwen36_35b_thinking(self) -> None:
-        """qwen3.6-35b-thinking's thinking-mode preset carries over unchanged."""
-        mode = load_model_config(_CATALOG).models["qwen3.6-35b-thinking"].resolve_mode()
-        assert mode.enable_thinking is True
-        assert mode.temperature == 0.6
-        assert mode.top_p == 0.95
-        assert mode.top_k == 20
-        assert mode.min_p == 0.0
-        assert mode.presence_penalty == 0.0
-        assert mode.repeat_penalty == 1.0
-
     def test_qwen38_flash_next(self) -> None:
         """qwen3.8-flash-next's thinking-mode preset carries over unchanged."""
         mode = load_model_config(_CATALOG).models["qwen3.8-flash-next"].resolve_mode()
@@ -295,19 +284,6 @@ class TestAC4RealCatalogEntriesAreBehaviourPreserving:
         assert mode.enable_thinking is False
         assert mode.temperature == 0.7
         assert mode.top_p == 0.8
-        assert mode.top_k == 20
-        assert mode.min_p == 0.0
-        assert mode.presence_penalty == 1.5
-        assert mode.repeat_penalty == 1.0
-
-    def test_qwen36_35b_thinking_worker_mode(self) -> None:
-        """ADR-0145 D1 (FRE-1445) — qwen3.6-35b-thinking's `worker` mode carries the
-        non-thinking preset the deleted qwen3.6-35b-instruct entry declared.
-        """
-        mode = load_model_config(_CATALOG).models["qwen3.6-35b-thinking"].resolve_mode("worker")
-        assert mode.enable_thinking is False
-        assert mode.temperature == 0.7
-        assert mode.top_p == 0.80
         assert mode.top_k == 20
         assert mode.min_p == 0.0
         assert mode.presence_penalty == 1.5

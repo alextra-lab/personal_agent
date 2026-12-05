@@ -49,7 +49,7 @@ const SESSION_CONFIG = {
 // for every role instead of omitting resolved/provenance.
 const SESSIONLESS_CONFIG_WITH_DEFAULTS = {
   roles: {
-    primary: { open: true, resolved: 'qwen3.6-35b-thinking', provenance: 'default', candidates: [] },
+    primary: { open: true, resolved: 'qwen4-35b-a3b', provenance: 'default', candidates: [] },
     entity_extraction: { open: false, resolved: 'claude_sonnet', provenance: 'default' },
   },
   providers: [],
@@ -111,7 +111,7 @@ describe('ObserveView — no query param, no localStorage key (FRE-938 fallback)
 
     render(<ObserveView />);
 
-    expect(await screen.findByText('qwen3.6-35b-thinking')).toBeDefined();
+    expect(await screen.findByText('qwen4-35b-a3b')).toBeDefined();
     expect(screen.queryByText('—')).toBeNull();
     expect(
       screen.getByText(/No active conversation — showing catalog defaults/),

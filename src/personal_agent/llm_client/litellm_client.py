@@ -1061,7 +1061,7 @@ class LiteLLMClient:
                 from it, but :attr:`default_timeout_seconds` reports its
                 ``default_timeout`` on either placement.
             model_key: The catalog deployment key (e.g. ``"claude_sonnet"``,
-                ``"qwen3.6-35b-thinking"``) this client was built for (ADR-0141
+                ``"qwen4-35b-a3b"``) this client was built for (ADR-0141
                 D3). Used to acquire the re-homed ``InferenceConcurrencyController``'s
                 per-deployment sub-limit and priority-tier slot, the same key
                 ``config/models.yaml`` declares it under — **not** ``model_id``,

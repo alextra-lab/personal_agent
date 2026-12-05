@@ -301,18 +301,15 @@ class TestOpenSelectionWalksEverySelectableEntry:
         gpt-6.1-sol and claude_haiku_5_5, raising it to twelve. FRE-1631 added
         claude_sonnet_5_5, raising it to thirteen. FRE-1680 added glm-5.3-scaleway
         and deepseek-v4.1-flash-scaleway, raising it to fifteen. FRE-1804 added
-        qwen4-35b-a3b, raising it to sixteen.
+        qwen4-35b-a3b, raising it to sixteen. FRE-1818 removed the four old local entries
+        (qwen3.6, the two MTPLX deployments and Gemma), lowering it to twelve.
         """
         catalog = _load_yaml(_REPO_ROOT / "config" / "models.yaml")
         bindings = load_matrix(_REPO_ROOT).get("bindings")
         assert isinstance(bindings, dict)
         reachable = _reachable_llm_deployment_keys(catalog["models"], bindings)
         assert reachable == {
-            "qwen3.6-35b-thinking",
             "qwen3.8-flash-next",
-            "qwen3.8-27b-mtplx",
-            "qwen3.8-flash-next-mtplx",
-            "gemma-4-26b-a4b",
             "qwen4-35b-a3b",
             "qwen3.8-27b-ovh",
             "claude_sonnet",

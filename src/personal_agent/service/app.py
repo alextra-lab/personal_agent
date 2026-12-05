@@ -941,6 +941,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         asyncio.create_task(log_served_catalog_drift(), context=contextvars.Context())
 
+        # FRE-1816: record the served-model list at once, not at the first scheduler tick (which
+        # can come minutes after start). Fire-and-forget like the drift guard above: the owner's
+        # Mac may be asleep, and an unread list simply leaves local models unoffered.
+        from personal_agent.config import load_model_config as _load_catalog
+        from personal_agent.llm_client.offered_models import refresh_local_served
+
+        asyncio.create_task(refresh_local_served(_load_catalog()), context=contextvars.Context())
+
         # FRE-1816: read each cloud provider's own model list at start and every few hours,
         # so the pickers drop an entry that a provider no longer lists. Background only: a
         # slow or failing list never touches the card path, which reads the cache.

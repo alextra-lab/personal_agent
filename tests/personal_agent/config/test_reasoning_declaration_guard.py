@@ -300,7 +300,8 @@ class TestOpenSelectionWalksEverySelectableEntry:
         study deployment, raising it to nine. FRE-1625 added gpt-6-luna,
         gpt-6.1-sol and claude_haiku_5_5, raising it to twelve. FRE-1631 added
         claude_sonnet_5_5, raising it to thirteen. FRE-1680 added glm-5.3-scaleway
-        and deepseek-v4.1-flash-scaleway, raising it to fifteen.
+        and deepseek-v4.1-flash-scaleway, raising it to fifteen. FRE-1804 added
+        qwen4-35b-a3b, raising it to sixteen.
         """
         catalog = _load_yaml(_REPO_ROOT / "config" / "models.yaml")
         bindings = load_matrix(_REPO_ROOT).get("bindings")
@@ -312,6 +313,7 @@ class TestOpenSelectionWalksEverySelectableEntry:
             "qwen3.8-27b-mtplx",
             "qwen3.8-flash-next-mtplx",
             "gemma-4-26b-a4b",
+            "qwen4-35b-a3b",
             "qwen3.8-27b-ovh",
             "claude_sonnet",
             "claude_haiku",

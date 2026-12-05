@@ -66,6 +66,10 @@
           "active": 0,
           "limit": 1
         },
+        "qwen4-35b-a3b": {
+          "active": 0,
+          "limit": 3
+        },
         "reranker": {
           "active": 0,
           "limit": 5

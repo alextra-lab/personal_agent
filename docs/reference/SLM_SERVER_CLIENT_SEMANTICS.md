@@ -201,6 +201,17 @@ with `reasoning_effort=None`. Since ADR-0145 D3a (FRE-1440) the client cannot se
 either: `llamacpp_qwen`'s accepted field set has no `reasoning_effort`, so a call site that
 passes one raises `DialectParameterRejected` before dispatch.
 
+**The one exception is `llamacpp_qwen4` (FRE-1804).** The Qwen4 template reads its effort from
+`chat_template_kwargs.reasoning_effort` and answers HTTP 500 for any combination it does not
+accept: an effort outside `xhigh`, `high`, `low`, `off`; thinking off with an effort; thinking on
+with `off`. That dialect sends the whole control set on every request, in the two forms measured
+on llama.cpp b13000: `{preserve_thinking: false, enable_thinking: true, reasoning_effort:
+<xhigh|high|low>}` and `{preserve_thinking: false, enable_thinking: false}` with no effort key.
+`declared_chat_template_kwargs` in `llm_client/litellm_client.py` builds the block, for the client
+and for the generation probe. The catalog refuses a mode outside the two forms at load, and the
+builder raises on one that skipped validation. A call-site `reasoning_effort` on the local branch
+is never read. The server must start with no default effort for Qwen4.
+
 **The client builds this block from the dialect, not from placement (ADR-0145 D3a,
 FRE-1440).** `_dialect_params` in `llm_client/litellm_client.py` is the single builder for
 both dispatch branches. The two branches keep their transport differences — streaming, the

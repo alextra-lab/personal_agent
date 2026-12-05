@@ -41,6 +41,7 @@ _LOCAL_LLM_KEYS = (
     "qwen3.8-27b-mtplx",
     "qwen3.8-flash-next-mtplx",
     "gemma-4-26b-a4b",
+    "qwen4-35b-a3b",  # FRE-1804
 )
 
 #: ``max_tokens`` of the cloud ``kind: llm`` entries before FRE-1562 (AC-4: they do not change).

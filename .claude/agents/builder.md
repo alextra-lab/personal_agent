@@ -32,6 +32,12 @@ report. Do not choose another design.
 - Keep the diff small. Add a supporting change only if the ticket needs it. Report other faults, and
   do not fix them.
 - Update the docs that the change makes wrong.
+- If you use a library feature, find the pinned version first (`uv.lock`, a `package-lock.json`, or
+  `config/third_party_inventory.yaml`). Read the docs and the changelog of that version, not of the
+  newest one. If the brief names no version, take the pinned one and say so in the report.
+- For a version bump, read the release notes between the old and the new version. Look for breaking
+  changes and security fixes. Record them on the ticket, change the tag and the digest together, and
+  update `config/third_party_inventory.yaml` (`docs/reference/LIBRARY_UPDATES.md`).
 - If the same error comes back after three attempts, stop and report what you tried.
 
 ## Test

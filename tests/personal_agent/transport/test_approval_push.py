@@ -179,7 +179,7 @@ class TestThePushWaitsForTheDelay:
         assert push.await_args is not None
         message = push.await_args.args[0]
         assert "start_dev_job" in message
-        assert "3 minutes" in message
+        assert "2 minutes" in message  # a 180 s card, pushed at 60 s: 120 s are left
         assert f"{ORIGIN}/c/{SESSION}" in message
         assert not task.done()  # the approval still waits for the owner
         _answer("approve")

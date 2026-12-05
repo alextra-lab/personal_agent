@@ -210,7 +210,12 @@ def _notify_owner_of_approval(
                 return
             await push_to_owner(
                 _approval_push_message(
-                    tool=tool, session_id=session_id, timeout_seconds=timeout_seconds
+                    tool=tool,
+                    session_id=session_id,
+                    # The push arrives after the delay, so it states the window that is left.
+                    timeout_seconds=max(
+                        0.0, timeout_seconds - settings.approval_push_delay_seconds
+                    ),
                 ),
                 trace_id=trace_id,
             )

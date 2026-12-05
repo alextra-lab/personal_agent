@@ -3139,11 +3139,12 @@ class AppConfig(BaseSettings):
         ),
     )
     approval_timeout_seconds: float = Field(
-        default=60.0,
+        default=180.0,
         gt=0,
         description=(
             "Seconds to wait for a tool-approval decision from the PWA before "
-            "auto-denying with decision='timeout' (FRE-261). "
+            "auto-denying with decision='timeout' (FRE-261). Default 180, the same as the "
+            "constraint pause: a phone that locks mid-turn needs the time to return (FRE-1817). "
             "Env var: AGENT_APPROVAL_TIMEOUT_SECONDS"
         ),
     )

@@ -84,8 +84,8 @@ class TestApprovalTimeoutDefault:
     """approval_timeout_seconds has the correct default."""
 
     def test_approval_timeout_default(self) -> None:
-        """approval_timeout_seconds defaults to 60.0."""
-        assert settings.approval_timeout_seconds == 60.0
+        """approval_timeout_seconds defaults to 180.0 (FRE-1817), as the model card."""
+        assert settings.approval_timeout_seconds == 180.0
 
     def test_approval_timeout_reads_from_env(
         self, monkeypatch: pytest.MonkeyPatch

@@ -31,6 +31,7 @@ from sqlalchemy import text
 
 from personal_agent.config import settings
 from personal_agent.service.database import AsyncSessionLocal
+from personal_agent.service.owner_ntfy import push_to_owner
 from personal_agent.service.request_tasks import RequestTaskRegistry, get_request_task_registry
 from personal_agent.telemetry import get_logger
 from personal_agent.transport.agui.adapter import to_agui_event
@@ -43,6 +44,7 @@ from personal_agent.transport.agui.ws_endpoint import (
     close_connection_if_current,
     get_active_connection,
     get_event_queue,
+    has_pending_approval_waiter,
     register_constraint_waiter,
     register_waiter,
 )
@@ -162,6 +164,49 @@ async def _persist_and_enqueue(session_id: str, make_event: Callable[[], Interna
                 event_type=event_type,
             )
         return True
+
+
+#: Strong references to the push tasks, so the loop does not drop one before it ends.
+_approval_push_tasks: set[asyncio.Task[None]] = set()
+
+
+def _approval_push_message(*, tool: str, session_id: str, timeout_seconds: float) -> str:
+    """Build the one-line push for a pending approval (FRE-1817).
+
+    The line holds the tool name, the window and the session link. It never holds the arguments,
+    the reason or any task text.
+    """
+    seconds = max(1, round(timeout_seconds))
+    window = f"{seconds // 60} minutes" if seconds >= 120 and seconds % 60 == 0 else f"{seconds} s"
+    link = f"{settings.pwa_public_origin.rstrip('/')}/c/{session_id}"
+    return f"Seshat needs your approval for {tool}. The card stays open for {window}. {link}"
+
+
+def _notify_owner_of_approval(
+    *, tool: str, session_id: str, trace_id: str, timeout_seconds: float
+) -> None:
+    """Send one owner push for a pending approval, without waiting for it (FRE-1817).
+
+    Fire and forget: the send runs in its own task. A failure, a slow ntfy or an unset URL never
+    blocks, delays or fails the approval.
+    """
+
+    async def _send() -> None:
+        try:
+            await push_to_owner(
+                _approval_push_message(
+                    tool=tool, session_id=session_id, timeout_seconds=timeout_seconds
+                ),
+                trace_id=trace_id,
+            )
+        except Exception as exc:
+            log.warning(
+                "transport.approval_push_failed", failure=type(exc).__name__, trace_id=trace_id
+            )
+
+    task = asyncio.create_task(_send())
+    _approval_push_tasks.add(task)
+    task.add_done_callback(_approval_push_tasks.discard)
 
 
 async def _push_event(event: InternalEvent, session_id: str) -> bool:
@@ -949,7 +994,7 @@ class AGUITransport:
         args: Mapping[str, Any],
         risk_level: Literal["low", "medium", "high"],
         reason: str,
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float = 180.0,
         worker: str | None = None,
         session_option: bool = False,
     ) -> ApprovalDecision:
@@ -1003,6 +1048,15 @@ class AGUITransport:
                 timeout_seconds=timeout_seconds,
                 client_connected=get_active_connection(session_id) is not None,
             )
+            # A request that no one waits on (no PWA client ever connected: eval, /chat) sends
+            # no push. The check also keeps the push off the refused path.
+            if has_pending_approval_waiter(session_id, request_id):
+                _notify_owner_of_approval(
+                    tool=tool,
+                    session_id=session_id,
+                    trace_id=trace_id,
+                    timeout_seconds=timeout_seconds,
+                )
 
         # Register the waiter BEFORE pushing the event so a fast client reply
         # can never arrive before the waiter exists (ADR-0076 race fix).

@@ -8,6 +8,7 @@ second exit. The live proof is `make dev-agent-verify`. Static, no Docker needed
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -170,12 +171,46 @@ def test_the_broker_environment_is_an_explicit_allowlist(broker: dict[str, objec
         "api.scaleway.ai",
     ]
     # A missing credential must not break a compose command for another service (the `:-` form).
-    for name in (
-        "AGENT_SCALEWAY_SECRET_KEY",
-        "AGENT_ANTHROPIC_API_KEY",
-        "AGENT_OPENAI_API_KEY",
-    ):
-        assert str(environment[name]) == f"${{{name}:-}}", name
+    for container_name, broker_name in _BROKER_KEYS.items():
+        assert str(environment[container_name]) == f"${{{broker_name}:-}}", container_name
+
+
+# FRE-1811: the broker's keys are its own, apart from the gateway's. Container name -> `.env` name.
+_BROKER_KEYS = {
+    "AGENT_ANTHROPIC_API_KEY": "DEV_BROKER_ANTHROPIC_API_KEY",
+    "AGENT_OPENAI_API_KEY": "DEV_BROKER_OPENAI_API_KEY",
+    "AGENT_SCALEWAY_SECRET_KEY": "DEV_BROKER_SCALEWAY_SECRET_KEY",
+}
+_INTERPOLATION = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
+
+
+def _render(value: object, env: dict[str, str]) -> str:
+    """Interpolate `${NAME:-default}` the way compose does, from `env` only."""
+    return _INTERPOLATION.sub(lambda m: env.get(m[1]) or m[2] or "", str(value))
+
+
+def test_the_broker_keys_come_only_from_its_own_variables(broker: dict[str, object]) -> None:
+    """AC-1: the gateway's `AGENT_*` keys in `.env` never reach the broker."""
+    environment = broker["environment"]
+    assert isinstance(environment, dict)
+    gateway_keys = {name: f"gateway-{name}" for name in _BROKER_KEYS}
+    broker_keys = {broker_name: f"broker-{broker_name}" for broker_name in _BROKER_KEYS.values()}
+
+    # Only the gateway's keys are set: the broker holds empty keys (it then refuses to start).
+    for name in _BROKER_KEYS:
+        assert _render(environment[name], gateway_keys) == "", name
+    # Only the broker's keys are set: each container name holds the value of its own variable.
+    for name, broker_name in _BROKER_KEYS.items():
+        assert _render(environment[name], broker_keys) == f"broker-{broker_name}", name
+    # Both sets are present: the broker still takes its own.
+    both = {**gateway_keys, **broker_keys}
+    for name, broker_name in _BROKER_KEYS.items():
+        assert _render(environment[name], both) == f"broker-{broker_name}", name
+
+    # No value in the block refers to a gateway key, in any form.
+    for name, value in environment.items():
+        referred = {m[1] for m in _INTERPOLATION.finditer(str(value))}
+        assert not referred & set(_BROKER_KEYS), name
 
 
 def test_the_broker_has_no_socket_volume_or_port(broker: dict[str, object]) -> None:

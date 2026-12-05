@@ -85,7 +85,10 @@ tool has no model argument, so a job runs on another route only after that value
 | `deepseek-v4.1-flash-scaleway` | Scaleway | Not used. | None. |
 
 The broker holds one key for each provider that a model names: `AGENT_SCALEWAY_SECRET_KEY`,
-`AGENT_ANTHROPIC_API_KEY` and `AGENT_OPENAI_API_KEY`. It refuses to start if one is empty (it prints the names).
+`AGENT_ANTHROPIC_API_KEY` and `AGENT_OPENAI_API_KEY` (the names inside the container). Since FRE-1811 the keys are
+the broker's own. Compose maps them from `DEV_BROKER_SCALEWAY_SECRET_KEY`, `DEV_BROKER_ANTHROPIC_API_KEY` and
+`DEV_BROKER_OPENAI_API_KEY` in `.env`, and never from the gateway's `AGENT_*` keys. The broker refuses to start
+if one is empty (it prints the container name and the `.env` name).
 Its egress guard allows the three provider hosts and nothing else. The agent container never holds a key.
 The broker does not forward the agent's `temperature` to `claude_sonnet` and `gpt-6.1-sol`: their dialects
 refuse a sampler, and the catalog mode owns it. `claude_sonnet` runs with adaptive thinking at effort `high`
@@ -113,8 +116,11 @@ thinking is on).
    `AGENT_DEV_BROKER_CONTROL_SECRET`, and in `pass`. Then run
    `ALTER ROLE seshat_dev_broker PASSWORD '<DEV_BROKER_DB_PASSWORD>'`. The compose file defaults both to empty,
    so other services deploy without them, and the broker refuses to start (or to log in) until they are set.
-   Since FRE-1808 the broker also needs `AGENT_ANTHROPIC_API_KEY` and `AGENT_OPENAI_API_KEY` in `.env` before
-   its rebuild, and it refuses to start without them. The gateway holds both already.
+   Since FRE-1811 the broker also needs three provider keys of its own in `.env` before its rebuild:
+   `DEV_BROKER_ANTHROPIC_API_KEY`, `DEV_BROKER_OPENAI_API_KEY` and `DEV_BROKER_SCALEWAY_SECRET_KEY`. Each key
+   comes from a workspace (Anthropic), a project (OpenAI) or an API key (Scaleway) that the owner made for the
+   coding agent, with a spending limit at the provider. Do not copy the gateway's keys: the broker does not fall
+   back to them, and it refuses to start if one is empty. Print names only, never the values.
 4. Rebuild `seshat-gateway` (new `ModelRole`, the settings field, the `respond()` settle fix).
 5. `docker compose -f docker-compose.cloud.yml up -d --build seshat-dev-broker`.
 6. `make dev-broker-verify`. Every section of the report must be empty and `result` must be `PASS`.

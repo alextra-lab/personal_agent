@@ -598,8 +598,9 @@ services:
   # 0.0.0.0. It reads no env_file: its environment is the credentials of D4.4 (one for each
   # provider of its models, FRE-1808) and the non-secret values below. It has no Docker socket, no
   # volume and no published port.
-  # Before the first start: apply migration 0038 and set DEV_BROKER_DB_PASSWORD and
-  # AGENT_DEV_BROKER_CONTROL_SECRET in .env (docker/dev-agent/README.md).
+  # Before the first start: apply migration 0038 and set DEV_BROKER_DB_PASSWORD,
+  # AGENT_DEV_BROKER_CONTROL_SECRET and the three DEV_BROKER_*_KEY provider keys in .env
+  # (docker/dev-agent/README.md).
   seshat-dev-broker:
     build:
       context: .
@@ -634,9 +635,12 @@ services:
       # profile asks for none.
       APP_ENV: production
       AGENT_DATABASE_URL: postgresql+asyncpg://seshat_dev_broker:${DEV_BROKER_DB_PASSWORD:-}@postgres:5432/personal_agent
-      AGENT_SCALEWAY_SECRET_KEY: ${AGENT_SCALEWAY_SECRET_KEY:-}
-      AGENT_ANTHROPIC_API_KEY: ${AGENT_ANTHROPIC_API_KEY:-}
-      AGENT_OPENAI_API_KEY: ${AGENT_OPENAI_API_KEY:-}
+      # FRE-1811 (owner, 2026-12-05): the keys are the broker's own, apart from the gateway's
+      # AGENT_*_API_KEY. The container names are what the code reads. There is no fallback to the
+      # gateway's variables: an empty DEV_BROKER_* value is an empty key, and the broker refuses to start.
+      AGENT_SCALEWAY_SECRET_KEY: ${DEV_BROKER_SCALEWAY_SECRET_KEY:-}
+      AGENT_ANTHROPIC_API_KEY: ${DEV_BROKER_ANTHROPIC_API_KEY:-}
+      AGENT_OPENAI_API_KEY: ${DEV_BROKER_OPENAI_API_KEY:-}
       AGENT_DEV_BROKER_CONTROL_SECRET: ${AGENT_DEV_BROKER_CONTROL_SECRET:-}
       # ADR-0141 D2: the egress guard of this process allows the hosts of the providers of the
       # broker's models, and no other host. The broker refuses to start if the guard allows any

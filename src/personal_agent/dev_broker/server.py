@@ -116,7 +116,8 @@ def check_provider_credentials(
 
     Raises:
         BrokerStartupError: If a model is not in the catalog or has no provider, or a key is
-            missing. The message names the variable, never a value.
+            missing. The message names the container variable and the `.env` variable that
+            feeds it, never a value.
     """
     missing: list[str] = []
     for key in config.models:
@@ -127,7 +128,9 @@ def check_provider_credentials(
         if not getattr(settings, provider.auth_env, None) and variable not in missing:
             missing.append(variable)
     if missing:
-        raise BrokerStartupError(f"the provider keys are not set: {', '.join(missing)}")
+        # In compose, `DEV_BROKER_<name>` in `.env` feeds `AGENT_<name>` in the container (FRE-1811).
+        named = [f"{v} (.env: DEV_BROKER_{v.removeprefix('AGENT_')})" for v in missing]
+        raise BrokerStartupError(f"the provider keys are not set: {', '.join(named)}")
 
 
 def check_egress_guard(guard: DomainGuard, provider_urls: Sequence[str]) -> None:

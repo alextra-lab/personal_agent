@@ -25,6 +25,7 @@
     {"action": "grep", "resource": "*", "effect": "allow"},
     {"action": "glob", "resource": "*", "effect": "allow"},
     {"action": "external_directory", "resource": "*", "effect": "deny"},
+    {"action": "external_directory", "resource": "/srv/artifact-lib/*", "effect": "allow"},
     {"action": "webfetch", "resource": "*", "effect": "deny"},
     {"action": "websearch", "resource": "*", "effect": "deny"},
     {"action": "question", "resource": "*", "effect": "deny"},

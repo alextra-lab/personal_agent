@@ -47,6 +47,7 @@ control. A probe that never reaches anything proves nothing, so the control must
   `Dockerfile.browser` hold the same value. A test fails if they differ. OpenCode 2.x is the npm package
   `@opencode/cli`. The command prints `opencode v<version>`.
 - **Permission file.** `/etc/opencode/opencode.json` is `opencode.json` of this directory (FRE-1684). See "The job supervisor" below.
+  `external_directory` is denied, except `/srv/artifact-lib/*` (FRE-1805): the page template sends the agent there for the toolkit, and OpenCode checks `external_directory` for `read` and for the paths of a `shell` command. `tests/personal_agent/dev_agent/test_opencode_permissions_live.py` asks a real server (no model) and checks that every other directory stays denied.
 - **Toolkit mount.** The read-only toolkit volume mounts at `/srv/artifact-lib`. Do not mount at `/lib`: on the base image `/lib` is a symlink to `usr/lib`, and a volume there replaces the system libraries. The CSP server serves one root. To serve the toolkit under `/lib/`, link it into the root: `ln -s /srv/artifact-lib <root>/lib`.
 - **Console message `webrtc`.** The production CSP has a `webrtc` directive. Chromium does not know it. It logs
   `Unrecognized Content-Security-Policy directive 'webrtc'` as a console error on every page. The publish check

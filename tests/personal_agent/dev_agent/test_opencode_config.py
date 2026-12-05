@@ -49,6 +49,15 @@ class TestPermissions:
         for action in ("external_directory", "webfetch", "websearch", "question", "subagent"):
             assert _effect(rules, action) == "deny", action
 
+    def test_the_toolkit_is_the_only_external_directory_that_is_allowed(self) -> None:
+        """FRE-1805: the allow rule follows the deny, so it is the later match for the toolkit."""
+        rules = _config()["permissions"]
+        external = [(i, r) for i, r in enumerate(rules) if r["action"] == "external_directory"]
+        assert [r["resource"] for _, r in external] == ["*", "/srv/artifact-lib/*"]
+        assert [r["effect"] for _, r in external] == ["deny", "allow"]
+        assert external[1][0] > external[0][0]
+        assert not any(r["action"] == "*" and r["effect"] == "allow" for r in rules)
+
     def test_an_unknown_action_is_denied_not_asked(self) -> None:
         assert _effect(_config()["permissions"], "doom_loop") == "deny"
 

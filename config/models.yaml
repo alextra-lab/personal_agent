@@ -515,7 +515,7 @@ models:
 
   deepseek-v4.1-flash-scaleway:
     provider: scaleway
-    id: "deepseek-v4.1-flash"
+    id: "deepseek-v4.1-flash-1017"
     context_length: 262144
     max_tokens: 32768
     max_concurrency: 10

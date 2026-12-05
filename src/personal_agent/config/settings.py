@@ -3149,6 +3149,16 @@ class AppConfig(BaseSettings):
         ),
     )
 
+    approval_push_delay_seconds: float = Field(
+        default=60.0,
+        ge=0,
+        description=(
+            "Seconds the owner phone push for a pending tool approval waits after the card "
+            "(FRE-1821). The push goes only if the card is still unanswered then. 0 sends it "
+            "at once. Env var: AGENT_APPROVAL_PUSH_DELAY_SECONDS"
+        ),
+    )
+
     # ADR-0059 — Context Quality Stream (Wave 3 — FRE-249)
     context_quality_stream_enabled: bool = Field(
         default=True,

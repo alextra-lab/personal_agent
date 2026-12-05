@@ -365,6 +365,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "session_write_wait_timeout_seconds",
     ),
     "tools and governance": (
+        "approval_push_delay_seconds",
         "approval_timeout_seconds",
         "approval_ui_enabled",
         "artifact_draft_max_tokens",

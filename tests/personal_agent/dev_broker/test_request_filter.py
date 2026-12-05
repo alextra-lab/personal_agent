@@ -97,6 +97,60 @@ class TestTools:
             clean_tools(tools)
 
 
+def _tool_with(parameters: dict[str, object]) -> dict[str, object]:
+    return {"type": "function", "function": {"name": "t", "parameters": parameters}}
+
+
+class TestToolSchemaRefs:
+    """FRE-1810 review: a ``$ref`` is refused, so no tool schema can grow after the bound.
+
+    litellm (1.106.0, ``sanitize_input_schema_for_anthropic``) replaces each ``$ref`` of a
+    schema with ``definitions`` or ``components.schemas`` by a full copy of its target. The
+    bound counts the bytes of the request before that. OpenCode 2.2.5 sends no ``$ref``, so the
+    route refuses it instead of resolving it.
+    """
+
+    @pytest.mark.parametrize(
+        "parameters",
+        [
+            {"type": "object", "properties": {"a": {"$ref": "#/definitions/A"}}},
+            {"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}}, "$defs": {"A": {}}},
+            {"type": "object", "properties": {"a": {"$ref": "#/components/schemas/A"}}},
+            {"type": "object", "properties": {"a": {"$ref": "https://example.test/a.json"}}},
+            {"type": "object", "properties": {"a": {"type": "array", "items": {"$ref": "#"}}}},
+            {"type": "object", "properties": {"a": {"anyOf": [{"type": "null"}, {"$ref": "#/x"}]}}},
+            {"$ref": "#/definitions/A", "definitions": {"A": {"type": "object"}}},
+            # A property named ``$ref`` is still a key that litellm would try to resolve.
+            {"type": "object", "properties": {"$ref": {"type": "string"}}},
+        ],
+    )
+    def test_a_schema_with_a_ref_is_refused(self, parameters: dict[str, object]) -> None:
+        with pytest.raises(InvalidRequest, match=r"\$ref"):
+            clean_tools([_FUNCTION, _tool_with(parameters)])
+
+    def test_a_ref_nested_deeply_is_refused(self) -> None:
+        node: dict[str, object] = {"$ref": "#/definitions/A"}
+        for _ in range(400):
+            node = {"type": "object", "properties": {"x": node}}
+
+        with pytest.raises(InvalidRequest, match=r"\$ref"):
+            clean_tools([_tool_with(node)])
+
+    @pytest.mark.parametrize(
+        "parameters",
+        [
+            {"type": "object", "properties": {"cmd": {"type": "string"}}},
+            # Definitions that nothing points at are sent as they are and counted as bytes.
+            {"type": "object", "properties": {}, "$defs": {"A": {"type": "string"}}},
+            {"type": "object", "properties": {"definitions": {"type": "array"}}},
+        ],
+    )
+    def test_a_schema_without_a_ref_passes_unchanged(self, parameters: dict[str, object]) -> None:
+        [tool] = clean_tools([_tool_with(parameters)]) or []
+
+        assert tool["function"] == {"name": "t", "parameters": parameters}
+
+
 class TestToolChoice:
     _TOOLS = [_FUNCTION]
 

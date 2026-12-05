@@ -281,18 +281,23 @@ class ModelRoute:
         if adaptive:
             prepared, thinking_off = self._thinking.prepare(token_hash, clean)
         bound = prompt_token_bound(prepared, clean_tool_list, self.config.prompt_overhead_tokens)
-        input_rate, output_rate = worst_case_rates(entry)
+        # The call's worst case: the highest rates of the price tiers that its prompt bound can
+        # reach (FRE-1810), not the highest tier of the model.
+        input_rate, output_rate = worst_case_rates(entry, bound)
         worst_case = (Decimal(bound) * input_rate + Decimal(max_tokens) * output_rate).quantize(
             _MICRO_USD, rounding=ROUND_UP
         )
-        # The smallest call the job can make: an empty prompt and a full answer. The ledger
-        # stops the job only when not even this fits.
+        # The smallest call the job can make: an empty prompt and a full answer. Its prompt is
+        # in the lowest tier. The ledger stops the job only when not even this fits.
         full_answer = min(
             self.config.max_output_tokens, entry.max_tokens or self.config.max_output_tokens
         )
+        smallest_input_rate, smallest_output_rate = worst_case_rates(
+            entry, self.config.prompt_overhead_tokens
+        )
         smallest_call = (
-            Decimal(self.config.prompt_overhead_tokens) * input_rate
-            + Decimal(full_answer) * output_rate
+            Decimal(self.config.prompt_overhead_tokens) * smallest_input_rate
+            + Decimal(full_answer) * smallest_output_rate
         ).quantize(_MICRO_USD, rounding=ROUND_UP)
 
         # Everything that can fail on the request is built here, before the reserve: from the

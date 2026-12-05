@@ -75,7 +75,7 @@ class TestCommittedConfig:
         catalog = load_model_config().models
         for key in config.models:
             entry = catalog[key]
-            input_rate, output_rate = worst_case_rates(entry)
+            input_rate, output_rate = worst_case_rates(entry, config.prompt_overhead_tokens)
             smallest = (
                 Decimal(config.prompt_overhead_tokens) * input_rate
                 + Decimal(config.max_output_tokens) * output_rate

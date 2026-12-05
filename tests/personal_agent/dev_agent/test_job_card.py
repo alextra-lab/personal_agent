@@ -33,6 +33,8 @@ def _row(**overrides: object) -> dict[str, object]:
         "repo": "page-abc",
         "result_artifact_id": None,
         "main_moved": None,
+        "result_commit": None,
+        "save_problem": None,
         "spend_usd": Decimal("0.123456"),
     }
     row.update(overrides)
@@ -314,3 +316,38 @@ class TestCardContext:
             lambda: (_ for _ in ()).throw(yaml.YAMLError("seeded: bad syntax")),
         )
         assert job_card.card_context().cap_usd is None
+
+
+class TestBranchLink:
+    """The card shows the repo and the branch link at every end state (A2.5; FRE-1822)."""
+
+    @pytest.mark.parametrize(
+        "state", ["succeeded", "failed", "failed_check", "cap_reached", "cost_unknown", "timed_out"]
+    )
+    async def test_every_end_state_with_a_pushed_head_links_its_branch(self, state: str) -> None:
+        job = uuid4()
+        row = _row(id=job, state=state, result_commit="a" * 40)
+        payload = card_payload(row, event="end", step=None, context=CONTEXT)
+        assert payload["repo_url"] == "https://github.com/example-org/page-abc"
+        assert payload["branch_url"] == f"https://github.com/example-org/page-abc/tree/job/{job}"
+
+    async def test_no_pushed_head_means_no_branch_link_and_the_repo_link_stays(self) -> None:
+        payload = card_payload(
+            _row(state="failed", result_commit=None), event="end", step=None, context=CONTEXT
+        )
+        assert payload["branch_url"] is None
+        assert payload["repo_url"] == "https://github.com/example-org/page-abc"
+
+    async def test_no_organization_means_no_links(self) -> None:
+        context = CardContext(cap_usd=None, repo_base_url=None)
+        payload = card_payload(
+            _row(state="failed", result_commit="a" * 40), event="end", step=None, context=context
+        )
+        assert payload["branch_url"] is None
+
+    @pytest.mark.parametrize("problem", ["save_too_large", "save_failed", None])
+    async def test_the_save_problem_is_on_the_card(self, problem: str | None) -> None:
+        payload = card_payload(
+            _row(state="failed", save_problem=problem), event="end", step=None, context=CONTEXT
+        )
+        assert payload["save_problem"] == problem

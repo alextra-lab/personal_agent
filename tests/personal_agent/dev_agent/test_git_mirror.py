@@ -129,7 +129,8 @@ class TestHandoffChecks:
             head = await mirror.fetch_bundle(bundle_of(ws), _BRANCH)
             assert head == git(ws, "rev-parse", "HEAD").strip()
             assert await mirror.is_ancestor(base, head) is True
-            assert await mirror.result_problem(head) is None
+            assert await mirror.link_problem(head) is None
+            assert await mirror.page_problem(head) is None
 
     async def test_orphan_head_does_not_descend(
         self, template: Path, remote: GitRemote, tmp_path: Path
@@ -190,7 +191,8 @@ class TestHandoffChecks:
         git(ws, "commit", "-qm", setup)
         async with GitMirror.open() as mirror:
             head = await mirror.fetch_bundle(bundle_of(ws), _BRANCH)
-            assert await mirror.result_problem(head) == problem
+            found = await mirror.link_problem(head) or await mirror.page_problem(head)
+            assert found == problem
 
     async def test_bundle_without_the_branch_is_refused(
         self, template: Path, remote: GitRemote, tmp_path: Path
@@ -357,3 +359,69 @@ class TestFastForwardMain:
         mirror = _FakeMirror([self.OLD, self.OLD], push_fails=True, ancestors={self.OLD})
         with pytest.raises(DevAgentRepoError):
             await self._ff(mirror)
+
+
+class TestSaveCommitChecks:
+    """The gateway checks a save commit again (ADR-0159 A2.2; FRE-1822)."""
+
+    async def _two(
+        self, template: Path, remote: GitRemote, tmp_path: Path, change: str
+    ) -> tuple[Path, str, str]:
+        base = await base_on_remote(template, remote)
+        ws = workspace_from(remote, tmp_path, base)
+        (ws / "keep.py").write_text("k\n")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "agent")
+        first = git(ws, "rev-parse", "HEAD").strip()
+        if change == "plain":
+            (ws / "more.py").write_text("m\n")
+        elif change == "excluded":
+            (ws / "node_modules").mkdir()
+            (ws / "node_modules" / "x.js").write_text("x\n")
+            git(ws, "add", "-f", "node_modules/x.js")
+        elif change == "excluded-root":
+            (ws / "build").mkdir()
+            (ws / "build" / "x.js").write_text("x\n")
+        elif change == "link":
+            (ws / "ln").symlink_to("keep.py")
+        elif change == "big":
+            with (ws / "big.bin").open("wb") as handle:
+                handle.truncate(50 * 1024 * 1024 + 1)
+        elif change == "deleted":
+            (ws / "keep.py").unlink()
+        git(ws, "add", "-A", "-f")
+        git(ws, "commit", "-qm", "save", "--allow-empty")
+        return ws, first, git(ws, "rev-parse", "HEAD").strip()
+
+    @pytest.mark.parametrize(
+        ("change", "problem"),
+        [
+            ("plain", None),
+            ("deleted", None),
+            ("excluded", "excluded path"),
+            ("excluded-root", "excluded path"),
+            ("link", "link"),
+            ("big", "file limit"),
+        ],
+    )
+    async def test_the_diff_of_the_save_commit(
+        self, template: Path, remote: GitRemote, tmp_path: Path, change: str, problem: str | None
+    ) -> None:
+        ws, first, save = await self._two(template, remote, tmp_path, change)
+        async with GitMirror.open() as mirror:
+            await mirror.fetch_bundle(bundle_of(ws), _BRANCH)
+            found = await mirror.save_problem(first, save)
+        if problem is None:
+            assert found is None
+        else:
+            assert found is not None and problem in found
+
+    async def test_a_save_commit_that_is_not_on_the_last_commit_is_refused(
+        self, template: Path, remote: GitRemote, tmp_path: Path
+    ) -> None:
+        ws, first, save = await self._two(template, remote, tmp_path, "plain")
+        base = git(ws, "rev-parse", f"{first}^").strip()
+        async with GitMirror.open() as mirror:
+            await mirror.fetch_bundle(bundle_of(ws), _BRANCH)
+            found = await mirror.save_problem(base, save)
+        assert found is not None and "directly" in found

@@ -10,8 +10,10 @@
 
   The lookup runs before any GitHub call, so a refused source creates no repo.
 
-* :meth:`GitHubRepoPipeline.handoff` takes the bundle that the handoff container wrote, checks it
-  in a clean mirror, and pushes ``job/<job id>`` with the gateway's token (D8.8.3, D8.8.4).
+* :meth:`GitHubRepoPipeline.handoff` takes the bundles that the handoff container wrote (the
+  agent's last commit, then a save commit with its uncommitted files), checks them in a clean
+  mirror, and pushes ``job/<job id>`` with the gateway's token at every end state (D8.8.3, D8.8.4,
+  Amendment 1 A2).
 
 * :meth:`GitHubRepoPipeline.advance_main` fast-forwards ``main`` to the result after the publish,
   only when the result descends from it (D8.9).
@@ -46,7 +48,7 @@ import structlog
 from personal_agent.dev_agent.git_mirror import MAX_PAGE_BYTES, GitMirror
 from personal_agent.dev_agent.github_app import GitRemote, RepoHost, repo_name
 from personal_agent.dev_agent.jobs import SOURCE_BUILT_SQL, SOURCE_PAGE_SQL, DevJob, JobStore
-from personal_agent.dev_agent.launcher import AgentLauncher
+from personal_agent.dev_agent.launcher import AgentLauncher, SaveResult
 from personal_agent.dev_agent.publish_check import (
     MAX_TEST_BYTES,
     MAX_TEST_FILES,
@@ -61,6 +63,7 @@ from personal_agent.dev_agent.publish_check import (
     page_problem_of,
     parse_check_output,
 )
+from personal_agent.dev_agent.save_policy import SAVE_FAILED
 from personal_agent.dev_agent.supervisor import Fence, PreparedJob
 from personal_agent.exceptions import (
     DevAgentLaunchError,
@@ -309,19 +312,28 @@ class GitHubRepoPipeline:
         return PreparedJob(job=replace(job, repo=repo, base_commit=base), workspace=workspace)
 
     async def handoff(self, job: DevJob, fence: Fence) -> str | None:
-        """Bundle, check and push the agent's branch (D8.8.2–D8.8.4).
+        """Bundle, save, check and push the agent's branch at every end state (D8.8, A2).
+
+        1. The bundle of the agent's last commit is copied out first (A2.2.1).
+        2. The save step bundles a save commit with the files that the agent did not commit
+           (A2.2.2, A2.2.3). A failure, a limit or a timeout there keeps step 1's head, and the job
+           records ``save_too_large`` or ``save_failed`` (A2.2.4).
+        3. The head is the save commit when there is one, else the last commit. A head that holds a
+           link is refused. Any other head is pushed to ``job/<job id>`` (A2.3).
+        4. Only then the page rules apply: a head without a valid ``dist/index.html`` is kept on
+           its branch, and the handoff refuses it as a result.
 
         Args:
             job: The job, with ``repo`` and ``base_commit``.
             fence: The fence of the job's lease.
 
         Returns:
-            The result commit, or ``None`` when the agent committed nothing.
+            The result commit, or ``None`` when the agent changed nothing.
 
         Raises:
             DevJobRefusedError: ``handoff_failed`` (no bundle), ``bundle_invalid``,
-                ``head_not_descendant``, ``tree_has_link``, ``page_missing``, ``page_too_large`` or
-                ``result_push_failed``.
+                ``head_not_descendant``, ``tree_has_link``, ``result_push_failed``, or, after the
+                push, ``page_missing`` or ``page_too_large``.
         """
         if job.repo is None or job.base_commit is None:
             raise DevJobRefusedError("no_base")
@@ -342,19 +354,38 @@ class GitHubRepoPipeline:
                 trace_id=job.trace_id.hex,
             )
             raise DevJobRefusedError("handoff_failed") from exc
+        save = await self._save_step(job, fence, branch)
         async with self._mirror() as mirror:
             try:
                 head = await mirror.fetch_bundle(bundle, branch)
             except DevAgentRepoError as exc:
                 raise DevJobRefusedError("bundle_invalid") from exc
+            problem = save.problem
+            if save.bundle is not None:
+                try:
+                    saved = await mirror.fetch_bundle(save.bundle, branch)
+                    invalid = await mirror.save_problem(head, saved)
+                except DevAgentRepoError as exc:
+                    saved, invalid = None, str(exc)[:300]
+                if invalid is None and saved is not None:
+                    head = saved
+                else:
+                    log.warning(
+                        "dev_job_save_refused",
+                        job_id=str(job.id),
+                        error=(invalid or "")[:300],
+                        trace_id=job.trace_id.hex,
+                    )
+                    problem = SAVE_FAILED
+            if problem is not None:
+                await self._record_save_problem(job, fence, problem)
             if head == base:
                 return None
             if not await mirror.is_ancestor(base, head):
                 raise DevJobRefusedError("head_not_descendant")
             try:
-                problem = await mirror.result_problem(head)
-                if problem is not None:
-                    raise DevJobRefusedError(problem)
+                if await mirror.link_problem(head) is not None:
+                    raise DevJobRefusedError("tree_has_link")
                 remote = await self._host.remote(repo)
 
                 async def push_result(conn: asyncpg.Connection) -> None:
@@ -362,6 +393,7 @@ class GitHubRepoPipeline:
                     await JobStore.record(conn, fence.lease, result_commit=head)
 
                 await fence.run("push_result", push_result)
+                page_problem = await mirror.page_problem(head)
             except (DevAgentRepoError, TimeoutError) as exc:
                 # A git or GitHub failure keeps a stable reason, so the supervisor can still end
                 # the job as timed_out when the limit passed (code review finding 4).
@@ -371,9 +403,40 @@ class GitHubRepoPipeline:
             job_id=str(job.id),
             repo=repo,
             result_commit=head,
+            save_problem=problem,
             trace_id=job.trace_id.hex,
         )
+        if page_problem is not None:
+            # The work is on its branch. It cannot be delivered as a page (A2.3).
+            raise DevJobRefusedError(page_problem)
         return head
+
+    async def _save_step(self, job: DevJob, fence: Fence, branch: str) -> SaveResult:
+        """Run the save step. A failure or a time limit is a result, never a raise (A2.2.4)."""
+
+        async def save_it(conn: asyncpg.Connection) -> SaveResult:
+            del conn
+            return await self._launcher.save_workspace(job.id, branch)
+
+        try:
+            return await fence.run("handoff_save", save_it)
+        except (DevAgentLaunchError, TimeoutError) as exc:
+            log.warning(
+                "dev_job_save_failed",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                error=str(exc)[:300],
+                trace_id=job.trace_id.hex,
+            )
+            return SaveResult(None, SAVE_FAILED)
+
+    async def _record_save_problem(self, job: DevJob, fence: Fence, problem: str) -> None:
+        """Store why the save step gave no save commit. It is stored with or without a push."""
+
+        async def record(conn: asyncpg.Connection) -> None:
+            await JobStore.record(conn, fence.lease, save_problem=problem)
+
+        await fence.run("record_save_problem", record)
 
     async def _result_files(
         self, job: DevJob, commit: str, *, with_tests: bool

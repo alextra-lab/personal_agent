@@ -43,7 +43,8 @@ class TestLatest:
             """
             UPDATE dev_jobs SET state = 'failed_check', failure_reason = 'check_failed',
                    spend_usd = 0.250000, ended_at = now(), repo = 'page-abc',
-                   result_artifact_id = $2, main_moved = false, check_result = $3::jsonb
+                   result_artifact_id = $2, main_moved = false, check_result = $3::jsonb,
+                   result_commit = repeat('a', 40), save_problem = 'save_failed'
              WHERE id = $1
             """,
             job.id,
@@ -66,6 +67,8 @@ class TestLatest:
         assert card["repo_url"] == "https://github.com/example-org/page-abc"
         assert card["result_artifact_id"] == str(artifact)
         assert card["main_moved"] is False
+        assert card["branch_url"] == f"https://github.com/example-org/page-abc/tree/job/{job.id}"
+        assert card["save_problem"] == "save_failed"
         assert card["step"] is None
 
     async def test_a_running_job_gives_the_committed_spend_so_far(

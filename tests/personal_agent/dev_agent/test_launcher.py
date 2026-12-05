@@ -492,3 +492,80 @@ class TestPublishCheck:
 
         result = await _check_launcher(fake, Capped()).run_check(uuid4(), _SETUP, "tests", 200.0)
         assert result.returncode == 125
+
+
+class TestSaveWorkspace:
+    """The second handoff run (ADR-0159 A2.2; FRE-1822)."""
+
+    async def test_the_save_run_has_the_same_profile_and_the_save_command(self) -> None:
+        job = uuid4()
+        fake, raw = FakeDocker(), FakeBytes(tar=_tar_of("save.bundle", b"SAVE"))
+        result = await _full_launcher(fake, raw).save_workspace(job, f"job/{job}")
+        assert (result.bundle, result.problem) == (b"SAVE", None)
+        create = next(argv for argv, _ in fake.calls if argv[1] == "create")
+        assert create[create.index("--network") + 1] == "none"
+        assert f"{workspace_volume_name(job)}:/workspace:ro" in create
+        assert create[-3:] == ["seshat-dev-handoff:0.1", "--save", f"job/{job}"]
+        copy = next(c for c in raw.calls if c[0][1] == "cp")
+        assert copy[0][2] == f"{handoff_container_name(job)}:/out/save.bundle"
+        assert [argv[1:3] for argv, _ in fake.calls[-2:]] == [["rm", "-f"], ["volume", "rm"]]
+
+    async def test_the_first_bundle_is_out_before_the_save_run_creates_its_volume(self) -> None:
+        job = uuid4()
+        fake = FakeDocker()
+        raw = FakeBytes(tar=_tar_of("job.bundle", b"B"))
+        launcher = _full_launcher(fake, raw)
+        assert await launcher.bundle_workspace(job, f"job/{job}") == b"B"
+        raw.tar = _tar_of("save.bundle", b"S")
+        await launcher.save_workspace(job, f"job/{job}")
+        volume_ops = [argv[2:4] for argv in fake.argvs() if argv[1] == "volume"]
+        # create, rm (first run), create, rm (second run): the first output volume is gone
+        # before the second run starts.
+        assert [op[0] for op in volume_ops] == ["create", "rm", "create", "rm"]
+
+    @pytest.mark.parametrize(("status", "problem"), [(10, None), (12, "save_too_large"), (3, "save_failed")])
+    async def test_an_exit_status_is_a_result_not_a_raise(
+        self, status: int, problem: str | None
+    ) -> None:
+        job = uuid4()
+        fake, raw = FakeDocker(), FakeBytes(start_status=status)
+        result = await _full_launcher(fake, raw).save_workspace(job, f"job/{job}")
+        assert (result.bundle, result.problem) == (None, problem)
+        assert [argv[1:3] for argv, _ in fake.calls[-2:]] == [["rm", "-f"], ["volume", "rm"]]
+
+    async def test_a_save_that_passes_the_wall_clock_limit_is_save_failed(self) -> None:
+        job = uuid4()
+        fake, raw = FakeDocker(), FakeBytes(start_status=124)
+        result = await _full_launcher(fake, raw).save_workspace(job, f"job/{job}")
+        assert (result.bundle, result.problem) == (None, "save_failed")
+
+    async def test_an_oversized_save_bundle_is_save_too_large(self) -> None:
+        job = uuid4()
+        tar = _tar_of("save.bundle", b"x" * 11)
+        launcher = _full_launcher(FakeDocker(), FakeBytes(tar=tar))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("personal_agent.dev_agent.launcher.MAX_BUNDLE_BYTES", 10)
+            result = await launcher.save_workspace(job, f"job/{job}")
+        assert (result.bundle, result.problem) == (None, "save_too_large")
+
+    async def test_a_save_without_a_file_is_save_failed(self) -> None:
+        job = uuid4()
+        launcher = _full_launcher(FakeDocker(), FakeBytes(tar=_tar_of("other", b"x")))
+        result = await launcher.save_workspace(job, f"job/{job}")
+        assert (result.bundle, result.problem) == (None, "save_failed")
+
+
+class TestWorkspaceExists:
+    async def test_the_volume_decides(self) -> None:
+        job = uuid4()
+        fake = FakeDocker()
+        launcher = _full_launcher(fake, FakeBytes())
+        assert await launcher.workspace_exists(job) is False
+        fake.volumes[workspace_volume_name(job)] = {}
+        assert await launcher.workspace_exists(job) is True
+
+    async def test_another_docker_error_is_raised(self) -> None:
+        fake = FakeDocker()
+        fake.fail.add("volume inspect")
+        with pytest.raises(DevAgentLaunchError, match="inspect"):
+            await _full_launcher(fake, FakeBytes()).workspace_exists(uuid4())

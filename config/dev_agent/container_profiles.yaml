@@ -79,7 +79,9 @@ check:
   env_from_launcher: []
   wall_clock_seconds: 300
 
-# Bundles the agent's commits out of an untrusted workspace (D8.8.2). Same limits as the check.
+# Bundles the agent's commits out of an untrusted workspace (D8.8.2), and saves its uncommitted
+# files as one commit (Amendment 1 A2). The gateway runs this profile twice for one job, once for
+# each step, with the same flags and limits. Same limits as the check.
 handoff:
   name: handoff
   image: seshat-dev-handoff:0.1

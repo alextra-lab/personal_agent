@@ -78,6 +78,9 @@ export function parseDevJobCard(value: unknown): DevJobCardData | null {
     failure_reason: v.failure_reason as string | null,
     check_result: parseCheckResult(v.check_result),
     repo_url: v.repo_url as string | null,
+    // Cards stored before FRE-1822 have neither field. They stay valid.
+    branch_url: typeof v.branch_url === 'string' ? v.branch_url : null,
+    save_problem: typeof v.save_problem === 'string' ? v.save_problem : null,
     result_artifact_id: v.result_artifact_id as string | null,
     main_moved: v.main_moved as boolean | null,
   };

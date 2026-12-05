@@ -26,14 +26,14 @@ from sqlalchemy.pool import NullPool
 
 from personal_agent.config import settings
 from personal_agent.dev_agent.jobs import DevJob, JobStore
-from personal_agent.dev_agent.launcher import BytesResult
+from personal_agent.dev_agent.launcher import BytesResult, SaveResult
 from personal_agent.dev_agent.publish_check import CheckLauncher, CheckMode, CheckSetup
 from personal_agent.dev_agent.repo_pipeline import GitHubRepoPipeline, job_branch
 from personal_agent.dev_agent.supervisor import JobSupervisor
 from personal_agent.tools import artifact_tools
 
 from .supervisor_fakes import FakeLauncher, ManualClock, adapter_factory, succeed
-from .test_repo_pipeline_integration import LocalHost, bundle, git, unpack
+from .test_repo_pipeline_integration import LocalHost, bundle, git, run_save_script, unpack
 
 CrashPoint = Literal["before_upload", "after_upload", "after_row_insert", "before_end_state"]
 
@@ -51,8 +51,16 @@ test('add counts up', async ({ page }) => {
 class Seed:
     """What the played agent commits: the page, and the files of ``tests/`` (``None`` = none)."""
 
-    page: str
+    page: str | None
     tests: Mapping[str, str] | None = field(default_factory=lambda: {"page.spec.mjs": GOOD_TEST})
+    #: ``False``: the page is written but the agent makes no commit (FRE-1822).
+    commit: bool = True
+    #: Files that the agent writes and does not commit, by path. A ``bytes`` value is written as is.
+    uncommitted: Mapping[str, str | bytes] = field(default_factory=dict)
+    #: More small commits after the first one.
+    extra_commits: int = 0
+    #: Uncommitted sparse files of this many MiB each (the save step's total limit).
+    bulk_mib: tuple[int, ...] = ()
 
 
 class Hang:
@@ -78,6 +86,7 @@ class CommittingLauncher(FakeLauncher):
         self.hang = hang
         self.seeds: dict[UUID, Seed] = {}
         self.bundles: dict[UUID, bytes] = {}
+        self.workspace_dirs: dict[UUID, Path] = {}
 
     async def start(
         self,
@@ -92,7 +101,9 @@ class CommittingLauncher(FakeLauncher):
         )
         seed = self.seeds[job_id]
         ws = unpack(workspace or b"", self.tmp / f"ws-{job_id}")
-        (ws / "dist" / "index.html").write_text(seed.page)
+        self.workspace_dirs[job_id] = ws
+        if seed.page is not None:
+            (ws / "dist" / "index.html").write_text(seed.page)
         tests = ws / "tests"
         for old in tests.iterdir():
             old.unlink()
@@ -100,13 +111,30 @@ class CommittingLauncher(FakeLauncher):
             (tests / name).write_text(body)
         if seed.tests is None:
             tests.rmdir()
-        git(ws, "add", "-A")
-        git(ws, "commit", "-qm", "the page")
+        if seed.commit:
+            git(ws, "add", "-A")
+            git(ws, "commit", "-qm", "the page")
+        for n in range(seed.extra_commits):
+            (ws / f"more-{n}.txt").write_text(f"{n}\n")
+            git(ws, "add", "-A")
+            git(ws, "commit", "-qm", f"more {n}")
+        for rel, content in seed.uncommitted.items():
+            target = ws / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content if isinstance(content, bytes) else content.encode())
+        for n, size in enumerate(seed.bulk_mib):
+            with (ws / f"bulk-{n}.bin").open("wb") as handle:
+                handle.truncate(size * 1024 * 1024)
         self.bundles[job_id] = bundle(ws, job_branch(job_id))
 
     async def bundle_workspace(self, job_id: UUID, branch: str) -> bytes:
         self.calls.append(("bundle", job_id, self.who))
         return self.bundles[job_id]
+
+    async def save_workspace(self, job_id: UUID, branch: str) -> SaveResult:
+        """Run the real ``handoff-bundle.sh --save`` on the played agent's workspace (FRE-1822)."""
+        self.calls.append(("save", job_id, self.who))
+        return run_save_script(self.workspace_dirs[job_id], job_id, self.tmp)
 
     async def remove(self, job_id: UUID) -> None:
         await self.hang.point("before_end_state")

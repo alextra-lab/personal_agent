@@ -35,6 +35,7 @@ from personal_agent.dev_agent.launcher import (
     BytesRunner,
     run_bytes,
 )
+from personal_agent.dev_agent.save_policy import MAX_SAVE_FILE_BYTES, is_excluded_path
 from personal_agent.exceptions import DevAgentRepoError
 
 log = structlog.get_logger(__name__)
@@ -382,31 +383,88 @@ class GitMirror:
         )  # fmt: skip
         return result.returncode == 0
 
-    async def result_problem(self, head: str) -> str | None:
-        """Return why the tree of ``head`` cannot be a result, or ``None`` when it can (D8.8.3).
+    async def link_problem(self, head: str) -> str | None:
+        """Return ``tree_has_link`` when ``head`` holds a link or a submodule anywhere (D8.8.3).
+
+        A head with a link is never pushed, at any end state (A2.2.5).
 
         Args:
-            head: The result commit.
+            head: The head commit.
 
         Returns:
-            ``tree_has_link`` (a symlink or a submodule anywhere), ``page_missing`` (no regular
-            ``dist/index.html``), ``page_too_large`` (over 5 MB), or ``None``.
+            ``tree_has_link`` or ``None``.
         """
-        listing = await self._git("ls-tree", "-r", "-t", "-l", "-z", _check_sha(head))
-        page: tuple[str, str] | None = None
+        listing = await self._git("ls-tree", "-r", "-t", "-z", _check_sha(head))
         for entry in listing.stdout.split(b"\0"):
-            if not entry:
-                continue
-            meta, _, raw_path = entry.partition(b"\t")
-            mode, _kind, _sha, size = meta.decode().split()
-            if mode not in _PLAIN_MODES:
+            if entry and entry.partition(b"\t")[0].decode().split()[0] not in _PLAIN_MODES:
                 return "tree_has_link"
-            if raw_path == PAGE_PATH.encode():
-                page = (mode, size)
-        if page is None or page[0] not in _PAGE_MODES:
+        return None
+
+    async def page_problem(self, head: str) -> str | None:
+        """Return why ``head`` cannot deliver a page, or ``None`` when it can (D8.8.3).
+
+        This applies to the delivery of a page only. A head with a page problem is still pushed to
+        its job branch (A2.3).
+
+        Args:
+            head: The head commit.
+
+        Returns:
+            ``page_missing`` (no regular ``dist/index.html``), ``page_too_large`` (over 5 MB), or
+            ``None``.
+        """
+        listing = await self._git(
+            "ls-tree", "-l", "-z", _check_sha(head), "--", PAGE_PATH, max_stdout=65536
+        )
+        entry = listing.stdout.split(b"\0")[0]
+        if not entry:
             return "page_missing"
-        if int(page[1]) > MAX_PAGE_BYTES:
+        meta = entry.partition(b"\t")[0].decode().split()
+        if meta[0] not in _PAGE_MODES:
+            return "page_missing"
+        if int(meta[3]) > MAX_PAGE_BYTES:
             return "page_too_large"
+        return None
+
+    async def save_problem(self, parent: str, save: str) -> str | None:
+        """Return why ``save`` is not a valid save commit on ``parent``, or ``None`` (A2.2).
+
+        The save commit comes from a script that ran on the agent's files, so the gateway checks
+        it again: one parent, which is the head of the first bundle, and no entry that the save
+        step must leave out (a link, an excluded path, a file over the file limit).
+
+        Args:
+            parent: The head of the first bundle.
+            save: The head of the save bundle.
+
+        Returns:
+            A short reason, or ``None``.
+        """
+        parents = (await self._out("rev-list", "--parents", "-n1", _check_sha(save))).split()[1:]
+        if parents != [_check_sha(parent)]:
+            return "the save commit does not sit directly on the last commit"
+        changed = await self._git(
+            "diff-tree", "-r", "-z", "--no-renames", "--raw", "--no-commit-id", parent, save
+        )
+        fields = changed.stdout.split(b"\0")
+        blobs: list[str] = []
+        for meta, raw_path in zip(fields[0::2], fields[1::2], strict=False):
+            _, new_mode, _, new_sha, status = meta.decode().lstrip(":").split()
+            if status.startswith("D"):
+                continue
+            if new_mode not in _PAGE_MODES:
+                return "the save commit holds a link or a submodule"
+            if is_excluded_path(raw_path.decode("utf-8", "replace")):
+                return "the save commit holds an excluded path"
+            blobs.append(new_sha)
+        if blobs:
+            sizes = await self._git(
+                "cat-file",
+                "--batch-check=%(objectsize)",
+                stdin="".join(f"{b}\n" for b in blobs).encode(),
+            )
+            if any(int(size) > MAX_SAVE_FILE_BYTES for size in sizes.stdout.split()):
+                return "the save commit holds a file over the file limit"
         return None
 
     async def push(self, remote: GitRemote, commit: str, ref: str) -> None:

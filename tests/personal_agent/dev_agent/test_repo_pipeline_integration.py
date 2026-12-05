@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import subprocess
 import tarfile
 from collections.abc import AsyncIterator
@@ -25,6 +26,7 @@ import pytest_asyncio
 
 from personal_agent.dev_agent.github_app import GitRemote
 from personal_agent.dev_agent.jobs import DevJob, JobStore
+from personal_agent.dev_agent.launcher import SaveResult
 from personal_agent.dev_agent.repo_pipeline import GitHubRepoPipeline, job_branch
 from personal_agent.dev_agent.supervisor import Fence, SupervisorPolicy
 from personal_agent.exceptions import DevJobRefusedError
@@ -91,6 +93,17 @@ class BundleLauncher:
 
     def __init__(self) -> None:
         self.bundles: dict[UUID, bytes] = {}
+        self.saves: dict[UUID, SaveResult] = {}
+        self.save_calls: list[UUID] = []
+        self.save_timeout: set[UUID] = set()
+
+    async def save_workspace(self, job_id: UUID, branch: str) -> SaveResult:
+        assert branch == job_branch(job_id)
+        assert job_id in self.bundles, "the first bundle is out before the save step starts"
+        self.save_calls.append(job_id)
+        if job_id in self.save_timeout:
+            raise TimeoutError("seeded: the save passed the fence's action limit")
+        return self.saves.get(job_id, SaveResult(None, None))
 
     async def bundle_workspace(self, job_id: UUID, branch: str) -> bytes:
         assert branch == job_branch(job_id)
@@ -432,3 +445,226 @@ class TestReviewFindings:
         env.host.fail_remote = True
         with pytest.raises(DevJobRefusedError, match="result_push_failed"):
             await env.pipeline.handoff(prepared.job, fence)
+
+
+_SCRIPT = Path(__file__).resolve().parents[3] / "docker" / "dev-agent" / "handoff-bundle.sh"
+
+
+def run_save_script(ws: Path, job_id: UUID, scratch: Path) -> SaveResult:
+    """Run the real ``handoff-bundle.sh --save`` on ``ws`` and map its exit status as the launcher does."""
+    out = scratch / f"out-{uuid4().hex[:6]}"
+    out.mkdir(parents=True)
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(scratch),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "HANDOFF_WORKSPACE": str(ws),
+        "HANDOFF_OUT": str(out),
+        "HANDOFF_CLEAN": str(out / "clean.git"),
+    }
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), "--save", job_branch(job_id)], env=env, capture_output=True
+    )
+    if done.returncode == 10:
+        return SaveResult(None, None)
+    if done.returncode == 12:
+        return SaveResult(None, "save_too_large")
+    assert done.returncode == 0, done.stderr.decode()
+    return SaveResult((out / "save.bundle").read_bytes(), None)
+
+
+class TestSavedWork:
+    """The handoff keeps the agent's work at every end state (ADR-0159 A2; FRE-1822)."""
+
+    async def _prepared(self, env: Env, make_job: MakeJob) -> tuple[DevJob, Fence, Path]:
+        job = await make_job()
+        fence = await env.fence_for(job)
+        prepared = await env.pipeline.prepare(job, fence)
+        ws = unpack(prepared.workspace or b"", env.tmp / f"ws-{job.id}")
+        env.launcher.bundles[job.id] = bundle(ws, job_branch(job.id))
+        return prepared.job, fence, ws
+
+    async def test_a_job_with_no_commit_keeps_its_uncommitted_files_on_its_branch(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        """Job 6d94d440: the agent wrote files and made no commit. Nothing was kept before."""
+        job, fence, ws = await self._prepared(env, make_job)
+        (ws / "cli.py").write_text("print('hi')\n")
+        (ws / "node_modules").mkdir()
+        (ws / "node_modules" / "x.js").write_text("x\n")
+        env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
+        with pytest.raises(DevJobRefusedError, match="page_missing"):
+            await env.pipeline.handoff(job, fence)
+        repo = job.repo or ""
+        head = env.host.ref(repo, f"refs/heads/{job_branch(job.id)}")
+        assert head is not None, "the work is on the job branch although the page rule failed"
+        assert env.host.blob(repo, f"{head}:cli.py") == b"print('hi')\n"
+        files = (
+            subprocess.run(
+                [
+                    "git",
+                    "--git-dir",
+                    str(env.host.root / f"{repo}.git"),
+                    "ls-tree",
+                    "-r",
+                    "--name-only",
+                    head,
+                ],
+                capture_output=True,
+                check=True,
+            )
+            .stdout.decode()
+            .split()
+        )
+        assert not [f for f in files if f.startswith("node_modules")]
+        assert env.host.ref(repo, "refs/heads/main") == job.base_commit
+        row = await env.row(job.id)
+        assert row["result_commit"] == head
+
+    async def test_an_uncommitted_page_is_the_result_and_is_checked(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        """A4: the save commit is part of the checked result."""
+        job, fence, ws = await self._prepared(env, make_job)
+        (ws / "dist" / "index.html").write_text("<p>uncommitted</p>")
+        env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
+        result = await env.pipeline.handoff(job, fence)
+        assert result is not None and result != job.base_commit
+        repo = job.repo or ""
+        assert env.host.blob(repo, f"{result}:dist/index.html") == b"<p>uncommitted</p>"
+        assert env.host.ref(repo, f"refs/heads/{job_branch(job.id)}") == result
+        assert env.host.ref(repo, "refs/heads/main") == job.base_commit
+
+    async def test_commits_and_uncommitted_files_both_arrive(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        job, fence, ws = await self._prepared(env, make_job)
+        (ws / "dist" / "index.html").write_text("<p>committed</p>")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "page")
+        committed = git(ws, "rev-parse", "HEAD").strip()
+        env.launcher.bundles[job.id] = bundle(ws, job_branch(job.id))
+        (ws / "notes.md").write_text("notes\n")
+        env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
+        result = await env.pipeline.handoff(job, fence)
+        repo = job.repo or ""
+        parent = (
+            subprocess.run(
+                ["git", "--git-dir", str(env.host.root / f"{repo}.git"), "rev-parse", f"{result}^"],
+                capture_output=True,
+                check=True,
+            )
+            .stdout.decode()
+            .strip()
+        )
+        assert parent == committed
+        assert env.host.blob(repo, f"{result}:notes.md") == b"notes\n"
+
+    @pytest.mark.parametrize("problem", ["save_too_large", "save_failed"])
+    async def test_a_failed_save_keeps_the_commits_and_records_why(
+        self, env: Env, make_job: MakeJob, problem: str
+    ) -> None:
+        job, fence, ws = await self._prepared(env, make_job)
+        (ws / "dist" / "index.html").write_text("<p>committed</p>")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "page")
+        committed = git(ws, "rev-parse", "HEAD").strip()
+        env.launcher.bundles[job.id] = bundle(ws, job_branch(job.id))
+        env.launcher.saves[job.id] = SaveResult(None, problem)
+        result = await env.pipeline.handoff(job, fence)
+        assert result == committed
+        assert env.host.ref(job.repo or "", f"refs/heads/{job_branch(job.id)}") == committed
+        assert (
+            await env.pool.fetchval("SELECT save_problem FROM dev_jobs WHERE id = $1", job.id)
+            == problem
+        )
+
+    async def test_a_save_that_passes_the_action_limit_is_save_failed_and_keeps_the_commits(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        """A save that reaches the wall-clock limit: the branch holds the agent's commits."""
+        job, fence, ws = await self._prepared(env, make_job)
+        (ws / "dist" / "index.html").write_text("<p>committed</p>")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "page")
+        committed = git(ws, "rev-parse", "HEAD").strip()
+        env.launcher.bundles[job.id] = bundle(ws, job_branch(job.id))
+        env.launcher.save_timeout.add(job.id)
+        assert await env.pipeline.handoff(job, fence) == committed
+        assert env.host.ref(job.repo or "", f"refs/heads/{job_branch(job.id)}") == committed
+        assert (
+            await env.pool.fetchval("SELECT save_problem FROM dev_jobs WHERE id = $1", job.id)
+        ) == "save_failed"
+
+    async def test_a_job_with_no_commit_over_the_limit_has_no_branch_and_the_reason_is_recorded(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        job, fence, _ws = await self._prepared(env, make_job)
+        env.launcher.saves[job.id] = SaveResult(None, "save_too_large")
+        assert await env.pipeline.handoff(job, fence) is None
+        assert env.host.ref(job.repo or "", f"refs/heads/{job_branch(job.id)}") is None
+        assert (
+            await env.pool.fetchval("SELECT save_problem FROM dev_jobs WHERE id = $1", job.id)
+        ) == "save_too_large"
+        assert (await env.row(job.id))["result_commit"] is None
+
+    async def test_a_garbage_save_bundle_is_save_failed(self, env: Env, make_job: MakeJob) -> None:
+        job, fence, ws = await self._prepared(env, make_job)
+        (ws / "dist" / "index.html").write_text("<p>committed</p>")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "page")
+        committed = git(ws, "rev-parse", "HEAD").strip()
+        env.launcher.bundles[job.id] = bundle(ws, job_branch(job.id))
+        env.launcher.saves[job.id] = SaveResult(b"not a bundle", None)
+        assert await env.pipeline.handoff(job, fence) == committed
+        assert (
+            await env.pool.fetchval("SELECT save_problem FROM dev_jobs WHERE id = $1", job.id)
+        ) == "save_failed"
+
+    async def test_a_save_commit_with_a_link_is_not_taken(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        """The gateway checks the save commit again: a link in it is refused, not pushed."""
+        job, fence, ws = await self._prepared(env, make_job)
+        (ws / "dist" / "index.html").write_text("<p>committed</p>")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "page")
+        committed = git(ws, "rev-parse", "HEAD").strip()
+        env.launcher.bundles[job.id] = bundle(ws, job_branch(job.id))
+        (ws / "evil").symlink_to("/etc/passwd")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "save with a link")
+        env.launcher.saves[job.id] = SaveResult(bundle(ws, job_branch(job.id)), None)
+        assert await env.pipeline.handoff(job, fence) == committed
+        assert (
+            await env.pool.fetchval("SELECT save_problem FROM dev_jobs WHERE id = $1", job.id)
+        ) == "save_failed"
+        assert env.host.ref(job.repo or "", f"refs/heads/{job_branch(job.id)}") == committed
+
+    async def test_a_committed_link_still_refuses_the_whole_head(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        job, fence, ws = await self._prepared(env, make_job)
+        (ws / "dist" / "index.html").write_text("<p>committed</p>")
+        (ws / "tests" / "link").symlink_to("/etc/passwd")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "link")
+        env.launcher.bundles[job.id] = bundle(ws, job_branch(job.id))
+        (ws / "more.py").write_text("m\n")
+        env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
+        with pytest.raises(DevJobRefusedError, match="tree_has_link"):
+            await env.pipeline.handoff(job, fence)
+        assert env.host.ref(job.repo or "", f"refs/heads/{job_branch(job.id)}") is None
+
+    async def test_two_saves_of_the_same_work_give_the_same_commit_id(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        job, fence, ws = await self._prepared(env, make_job)
+        (ws / "dist" / "index.html").write_text("<p>x</p>")
+        (ws / "cli.py").write_text("print(1)\n")
+        env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
+        first = await env.pipeline.handoff(job, fence)
+        env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
+        second = await env.pipeline.handoff(job, fence)
+        assert first is not None and first == second

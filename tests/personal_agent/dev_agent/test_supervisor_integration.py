@@ -296,7 +296,7 @@ class TestLimits:
         assert a.keeper is not None and a.keeper.renewals == 0
         row = await h.row(job.id)
         assert (row["state"], row["failure_reason"]) == ("cost_unknown", "cost_unknown")
-        assert pipeline.calls == ["prepare"], "a stopped job never reaches the handoff"
+        assert pipeline.calls == ["prepare", "handoff"], "a stopped job saves its work, no check"
         assert await h.token(job.id) == "revoked"
 
     async def test_sixty_seconds_without_a_renewal_stops_all_work(
@@ -738,3 +738,162 @@ class TestEvents:
             ("state", "delivering"),
             ("end", "succeeded"),
         ]
+class TestSavedWorkAtEveryEnd:
+    """Every end state after the agent ran keeps its work (ADR-0159 A2; FRE-1822)."""
+
+    @pytest.mark.parametrize("reason", ["cap_reached", "cost_unknown"])
+    async def test_a_token_stop_revokes_stops_the_container_and_hands_off_before_it_ends(
+        self, h: Harness, make_job: MakeJob, reason: str
+    ) -> None:
+        job = await make_job()
+        clock = ManualClock()
+        pipeline = RecordingPipeline(result="abc123")
+        a = h.supervisor("sup-a", clock=clock, pipeline=pipeline)
+        await a.scan_once()
+        await until(lambda: len(h.timeouts) == 1)
+        await h.pool.execute(
+            "UPDATE dev_job_tokens SET status = 'stopped', stop_reason = $2 WHERE job_id = $1",
+            job.id,
+            reason,
+        )
+        await clock.advance(30)
+        await _wait_end(a)
+        row = await h.row(job.id)
+        assert (row["state"], row["failure_reason"]) == (reason, reason)
+        # No check, no delivery, no main: only a passing job moves main (A2.3).
+        assert pipeline.calls == ["prepare", "handoff"]
+        assert h.docker.ops(job.id) == ["start", "stop", "remove"]
+        assert [r[0] for r in await h.actions(job.id)] == [
+            "issue_token",
+            "start_container",
+            "revoke_token",
+            "stop_agent",
+            "cleanup",
+        ]
+        assert await h.token(job.id) == "revoked"
+
+    async def test_a_refused_or_crashed_handoff_after_a_stop_keeps_the_stop_state(
+        self, h: Harness, make_job: MakeJob
+    ) -> None:
+        for failing in (
+            RecordingPipeline(refuse_handoff="tree_has_link"),
+            RecordingPipeline(crash_handoff=True),
+        ):
+            job = await make_job()
+            clock = ManualClock()
+            a = h.supervisor(f"sup-{id(failing)}", clock=clock, pipeline=failing)
+            await a.scan_once()
+            await until(lambda: len(h.timeouts) >= 1)
+            await h.pool.execute(
+                "UPDATE dev_job_tokens SET status = 'stopped', stop_reason = 'cap_reached' "
+                "WHERE job_id = $1",
+                job.id,
+            )
+            await clock.advance(30)
+            await _wait_end(a)
+            row = await h.row(job.id)
+            assert (row["state"], row["failure_reason"]) == ("cap_reached", "cap_reached")
+            assert failing.calls == ["prepare", "handoff"]
+            h.timeouts.clear()
+
+    async def test_a_failed_agent_with_saved_work_that_is_no_page_ends_failed_with_the_agent_reason(
+        self, h: Harness, make_job: MakeJob
+    ) -> None:
+        """The work is on its branch. The reason names the agent, not the page rule."""
+        job = await make_job()
+
+        async def fails(package: DelegationPackage, timeout: float) -> DelegationOutcome:
+            del timeout
+            return DelegationOutcome(package.task_id, False, 2, "", "the model refused a call")
+
+        pipeline = RecordingPipeline(refuse_handoff="page_missing")
+        a = h.supervisor("sup-a", behaviour=fails, pipeline=pipeline)
+        await a.scan_once()
+        await _wait_end(a)
+        row = await h.row(job.id)
+        assert row["state"] == "failed"
+        assert row["failure_reason"] == "agent: the model refused a call"
+
+    async def test_a_failed_agent_with_a_saved_result_still_goes_to_the_check(
+        self, h: Harness, make_job: MakeJob
+    ) -> None:
+        job = await make_job()
+
+        async def fails(package: DelegationPackage, timeout: float) -> DelegationOutcome:
+            del timeout
+            return DelegationOutcome(package.task_id, False, 2, "", "stopped early")
+
+        pipeline = RecordingPipeline(result="savehead", passes=False)
+        a = h.supervisor("sup-a", behaviour=fails, pipeline=pipeline)
+        await a.scan_once()
+        await _wait_end(a)
+        assert pipeline.calls == ["prepare", "handoff", "check savehead"]
+        assert (await h.row(job.id))["state"] == "failed_check"
+        assert "advance_main" not in pipeline.calls
+
+
+class TestRecoverySave:
+    """Recovery saves the work before its cleanup, when the workspace volume exists (A2.6)."""
+
+    async def _crash_and_recover(
+        self, h: Harness, make_job: MakeJob, pipeline: RecordingPipeline, *, workspace: bool
+    ) -> UUID:
+        job = await make_job()
+        a = h.supervisor("sup-a")
+        await a.scan_once()
+        await until(lambda: len(h.timeouts) == 1)
+        await a.stop()
+        await h.pool.execute(
+            "UPDATE dev_jobs SET repo = 'page-abc', base_commit = repeat('b', 40) WHERE id = $1",
+            job.id,
+        )
+        if not workspace:
+            h.docker.containers.discard(job.id)
+        await expire_lease(h.pool, job.id)
+        b = h.supervisor("sup-b", pipeline=pipeline)
+        await b.scan_once()
+        return job.id
+
+    async def test_the_save_runs_before_the_cleanup(self, h: Harness, make_job: MakeJob) -> None:
+        pipeline = RecordingPipeline(result="abc123")
+        job_id = await self._crash_and_recover(h, make_job, pipeline, workspace=True)
+        assert pipeline.calls == ["handoff"]
+        row = await h.row(job_id)
+        assert (row["state"], row["failure_reason"]) == ("failed", "supervisor_restart")
+        assert h.docker.ops(job_id) == ["start", "stop", "remove"]
+        actions = [a[0] for a in await h.actions(job_id)]
+        assert actions.index("stop_agent") < actions.index("cleanup")
+        assert await h.token(job_id) == "revoked"
+
+    async def test_no_workspace_means_no_save(self, h: Harness, make_job: MakeJob) -> None:
+        pipeline = RecordingPipeline(result="abc123")
+        job_id = await self._crash_and_recover(h, make_job, pipeline, workspace=False)
+        assert pipeline.calls == []
+        assert (await h.row(job_id))["state"] == "failed"
+
+    async def test_a_job_without_a_repo_has_nothing_to_save(
+        self, h: Harness, make_job: MakeJob
+    ) -> None:
+        job = await make_job()
+        a = h.supervisor("sup-a")
+        await a.scan_once()
+        await until(lambda: len(h.timeouts) == 1)
+        await a.stop()
+        await expire_lease(h.pool, job.id)
+        pipeline = RecordingPipeline(result="abc123")
+        b = h.supervisor("sup-b", pipeline=pipeline)
+        await b.scan_once()
+        assert pipeline.calls == []
+        assert (await h.row(job.id))["failure_reason"] == "supervisor_restart"
+
+    @pytest.mark.parametrize(
+        "pipeline",
+        [RecordingPipeline(crash_handoff=True), RecordingPipeline(refuse_handoff="handoff_failed")],
+    )
+    async def test_a_save_that_fails_never_blocks_the_cleanup(
+        self, h: Harness, make_job: MakeJob, pipeline: RecordingPipeline
+    ) -> None:
+        job_id = await self._crash_and_recover(h, make_job, pipeline, workspace=True)
+        row = await h.row(job_id)
+        assert (row["state"], row["failure_reason"]) == ("failed", "supervisor_restart")
+        assert job_id not in h.docker.containers

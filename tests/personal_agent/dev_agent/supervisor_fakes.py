@@ -15,6 +15,7 @@ from personal_agent.delegation.protocols import (
     DelegationPackage,
 )
 from personal_agent.dev_agent.jobs import DevJob, JobStore, Lease, TokenSignal
+from personal_agent.dev_agent.launcher import SaveResult
 from personal_agent.dev_agent.supervisor import Fence, PreparedJob
 from personal_agent.exceptions import DevAgentLaunchError, DevJobRefusedError
 from personal_agent.telemetry.trace import TraceContext
@@ -93,6 +94,14 @@ class FakeLauncher:
         self.calls.append(("bundle", job_id, self.who))
         return b""
 
+    async def save_workspace(self, job_id: UUID, branch: str) -> SaveResult:
+        self.calls.append(("save", job_id, self.who))
+        return SaveResult(None, None)
+
+    async def workspace_exists(self, job_id: UUID) -> bool:
+        """The workspace volume lives as long as the job's containers do (the fake keeps one set)."""
+        return job_id in self.containers
+
     def ops(self, job_id: UUID) -> list[str]:
         return [op for op, jid, _ in self.calls if jid == job_id]
 
@@ -153,6 +162,7 @@ class RecordingPipeline:
         refuse_handoff: str | None = None,
         advance_failures: int = 0,
         refuse_check: str | None = None,
+        crash_handoff: bool = False,
     ) -> None:
         self.result = result
         self.passes = passes
@@ -161,6 +171,7 @@ class RecordingPipeline:
         self.refuse_handoff = refuse_handoff
         self.advance_failures = advance_failures
         self.refuse_check = refuse_check
+        self.crash_handoff = crash_handoff
         self.in_delivery = asyncio.Event()
         self.calls: list[str] = []
         self.seen_results: list[str | None] = []
@@ -175,6 +186,8 @@ class RecordingPipeline:
     async def handoff(self, job: DevJob, fence: Fence) -> str | None:
         del job, fence
         self.calls.append("handoff")
+        if self.crash_handoff:
+            raise RuntimeError("seeded: the handoff crashed")
         if self.refuse_handoff is not None:
             raise DevJobRefusedError(self.refuse_handoff)
         return self.result

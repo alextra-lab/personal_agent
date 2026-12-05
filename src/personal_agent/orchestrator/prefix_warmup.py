@@ -4,7 +4,8 @@ Measured on 2026-12-05 (Qwen4-35B-A3B, llama.cpp b13000): a Fast turn that finds
 about 18 s, and 78% of it is the prompt read. The same turn with a warm cache takes about 2.8 s.
 The cache is cold for the first turn at an effort level, because the effort sits early in the Qwen4
 chat template, so each level has its own prompt start. It is also cold after a deploy that changes
-the prompt, and after a long idle time.
+the prompt. (A slot does not expire with time, so the cache of a session that has turns is not cold
+because it was idle. It can be lost when another request takes the slot.)
 
 This module reads the prompt start before the owner asks. When a session opens (the PWA attaches)
 or its effort level changes, it sends one prefill-only request (``max_tokens`` 1) with the tools and
@@ -17,6 +18,10 @@ Safety rules. The warm-up is fire-and-forget, and it never delays or harms a rea
 * it is off when ``prefix_warmup_enabled`` is false;
 * it warms only a local primary;
 * it is skipped when a call is in flight on the deployment;
+* an attach of a session that already has turns sends nothing. That session holds its own slot,
+  with the stable start and its history, and a warm-up would match that slot and cut the history
+  from it. A level change is still warmed: the new level changes the start early, so it does not
+  match the slot of the session;
 * it is skipped when a turn or a warm-up used the same prompt start (deployment and mode) in the
   window. The server then holds that prompt start in a slot, and a new request with the same start
   would land in that slot and cut its tail (llama.cpp reuses the slot with the longest common
@@ -32,7 +37,8 @@ Safety rules. The warm-up is fire-and-forget, and it never delays or harms a rea
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from enum import StrEnum
+from typing import Literal
 from uuid import UUID, uuid4
 
 from personal_agent.config import settings
@@ -42,16 +48,43 @@ from personal_agent.telemetry import get_logger
 
 log = get_logger(__name__)
 
+WarmupTrigger = Literal["attach", "effort_change"]
+
+
+class WarmupOutcome(StrEnum):
+    """What one warm-up attempt did. A ``skipped_*`` member means no request left the process."""
+
+    SENT = "sent"
+    SKIPPED_DISABLED = "skipped_disabled"
+    SKIPPED_SESSION_HAS_HISTORY = "skipped_session_has_history"
+    SKIPPED_NOT_LOCAL = "skipped_not_local"
+    SKIPPED_TOOL_STRATEGY = "skipped_tool_strategy"
+    SKIPPED_RATE_LIMITED = "skipped_rate_limited"
+    SKIPPED_CALL_IN_FLIGHT = "skipped_call_in_flight"
+    SKIPPED_PREFIX_WARM = "skipped_prefix_warm"
+    SKIPPED_SLOTS_HELD = "skipped_slots_held"
+
+    @property
+    def skip_reason(self) -> str | None:
+        """Return the reason of a skip, or ``None`` for a sent request."""
+        return None if self is WarmupOutcome.SENT else self.value.removeprefix("skipped_")
+
+
 #: The user message of a warm-up. It is short, so that the end of the warm-up prompt sits at the
 #: end of the stable start. The server then keeps its checkpoint there.
 _WARMUP_USER_MESSAGE = "ready"
 
 #: References to the running tasks. Without them the event loop may drop a task.
-_tasks: set[asyncio.Task[Any]] = set()
+_tasks: set[asyncio.Task[None]] = set()
 
 
 def schedule_prefix_warmup(
-    *, session_id: str, user_id: UUID, effort_level: EffortLevel, trigger: str
+    *,
+    session_id: str,
+    user_id: UUID,
+    effort_level: EffortLevel,
+    trigger: WarmupTrigger,
+    has_history: bool = False,
 ) -> None:
     """Start a warm-up in the background and return at once.
 
@@ -62,12 +95,19 @@ def schedule_prefix_warmup(
         user_id: The session's owner.
         effort_level: The level that applies from the next turn.
         trigger: Why: ``attach`` or ``effort_change``.
+        has_history: True when the session already has turns. An attach then sends nothing.
     """
     if not settings.prefix_warmup_enabled:
         return
     try:
         task = asyncio.create_task(
-            _run(session_id=session_id, user_id=user_id, effort_level=effort_level, trigger=trigger)
+            _run(
+                session_id=session_id,
+                user_id=user_id,
+                effort_level=effort_level,
+                trigger=trigger,
+                has_history=has_history,
+            )
         )
     except RuntimeError:  # no running loop
         return
@@ -75,7 +115,14 @@ def schedule_prefix_warmup(
     task.add_done_callback(_tasks.discard)
 
 
-async def _run(*, session_id: str, user_id: UUID, effort_level: EffortLevel, trigger: str) -> None:
+async def _run(
+    *,
+    session_id: str,
+    user_id: UUID,
+    effort_level: EffortLevel,
+    trigger: WarmupTrigger,
+    has_history: bool,
+) -> None:
     """Run one warm-up and log its outcome. Every failure is caught and logged."""
     trace_id = uuid4().hex
     try:
@@ -85,6 +132,7 @@ async def _run(*, session_id: str, user_id: UUID, effort_level: EffortLevel, tri
             effort_level=effort_level,
             trigger=trigger,
             trace_id=trace_id,
+            has_history=has_history,
         )
     except asyncio.CancelledError:
         log.info(
@@ -106,10 +154,10 @@ async def _run(*, session_id: str, user_id: UUID, effort_level: EffortLevel, tri
             trace_id=trace_id,
         )
         return
-    if outcome.startswith("skipped_"):
+    if (reason := outcome.skip_reason) is not None:
         log.info(
             "prefix_warmup_skipped",
-            reason=outcome.removeprefix("skipped_"),
+            reason=reason,
             session_id=session_id,
             seshat_effort=effort_level,
             trigger=trigger,
@@ -122,9 +170,10 @@ async def warm_primary_prefix(
     session_id: str,
     user_id: UUID,
     effort_level: EffortLevel,
-    trigger: str,
+    trigger: WarmupTrigger,
     trace_id: str,
-) -> str:
+    has_history: bool = False,
+) -> WarmupOutcome:
     """Send one prefill-only request for a session's primary and effort level, when it is safe.
 
     Args:
@@ -133,15 +182,21 @@ async def warm_primary_prefix(
         effort_level: The level whose prompt start to read.
         trigger: Why: ``attach`` or ``effort_change``.
         trace_id: The warm-up's own trace id.
+        has_history: True when the session already has turns. An attach is then skipped: the
+            session holds its own slot (the stable start plus its history), and a warm-up would
+            match that slot and cut the history from it. A level change is still warmed, because
+            the new level changes the start early, so it does not match that slot.
 
     Returns:
-        ``"sent"``, or ``"skipped_<reason>"``.
+        The outcome: ``SENT`` or one ``SKIPPED_*`` member.
 
     Raises:
         Exception: Any failure of the request. :func:`_run` logs it.
     """
     if not settings.prefix_warmup_enabled:
-        return "skipped_disabled"
+        return WarmupOutcome.SKIPPED_DISABLED
+    if has_history and trigger == "attach":
+        return WarmupOutcome.SKIPPED_SESSION_HAS_HISTORY
 
     from personal_agent.brainstem import get_current_mode  # noqa: PLC0415
     from personal_agent.config.model_loader import resolve_role_target  # noqa: PLC0415
@@ -171,9 +226,9 @@ async def warm_primary_prefix(
         or client.placement is not Placement.LOCAL
         or client.model_def is None
     ):
-        return "skipped_not_local"
+        return WarmupOutcome.SKIPPED_NOT_LOCAL
     if client.model_def.effective_tool_strategy is not ToolCallingStrategy.NATIVE:
-        return "skipped_tool_strategy"
+        return WarmupOutcome.SKIPPED_TOOL_STRATEGY
 
     state = get_prefix_warm_state()
     window_s = settings.prefix_warmup_window_minutes * 60.0
@@ -182,17 +237,17 @@ async def warm_primary_prefix(
 
     max_slots = client.model_def.max_concurrency
 
-    def _skip_reason() -> str | None:
+    def _skip_reason() -> WarmupOutcome | None:
         """Run the four safety checks. Synchronous, so nothing can run between it and a start."""
         if state.warmed_recently(key, mode_name, session_id, window_s):
-            return "skipped_rate_limited"
+            return WarmupOutcome.SKIPPED_RATE_LIMITED
         active = get_inference_concurrency_controller().get_status()["models"].get(key, {})
         if active.get("active", 0):
-            return "skipped_call_in_flight"
+            return WarmupOutcome.SKIPPED_CALL_IN_FLIGHT
         if state.prefix_recently_used(key, mode_name, window_s):
-            return "skipped_prefix_warm"
+            return WarmupOutcome.SKIPPED_PREFIX_WARM
         if state.slots_held(key, window_s, excluding=session_id) >= max_slots:
-            return "skipped_slots_held"
+            return WarmupOutcome.SKIPPED_SLOTS_HELD
         return None
 
     if (reason := _skip_reason()) is not None:
@@ -247,6 +302,10 @@ async def warm_primary_prefix(
             trace_id=trace_id,
             timeout_s=float(settings.prefix_warmup_timeout_seconds),
         )
+    except asyncio.CancelledError:
+        # A real call cancelled this task. ``cancel_warmups`` already dropped the mark, and the
+        # real call has set its own mark since: do not erase it.
+        raise
     except BaseException:
         state.forget_prefix(key, mode_name)
         raise
@@ -261,7 +320,7 @@ async def warm_primary_prefix(
         cache_read_tokens=result.cached_tokens,
         trace_id=trace_id,
     )
-    return "sent"
+    return WarmupOutcome.SENT
 
 
 async def _load_user(user_id: UUID) -> tuple[str | None, str | None]:

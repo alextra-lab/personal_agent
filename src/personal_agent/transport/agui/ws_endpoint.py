@@ -834,6 +834,7 @@ async def ws_session(websocket: WebSocket, session_id: str) -> None:
             user_id=user.user_id,
             effort_level=hydrate_effort(getattr(session, "seshat_effort", None))[0],
             trigger="attach",
+            has_history=bool(getattr(session, "messages", None)),
         )
     except Exception as exc:  # a warm-up fault must never fail the connect
         log.warning(

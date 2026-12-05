@@ -246,7 +246,8 @@ Measured on 2026-12-05 on Qwen4-35B-A3B (build b13000, read from `system_fingerp
 about 1 ms per token, and a cold Fast turn of about 12,400 tokens spends 12 s on it. A warm turn
 reads only its new tail and takes about 2 s. The cache is cold for the first turn at an effort level,
 because the Qwen4 template writes the effort early, so each level has its own prompt start. It is
-also cold after a deploy that changes the prompt or the tools, and after idle time.
+also cold after a deploy that changes the prompt or the tools. A slot of the server does not expire
+with time, so a session that has turns keeps its cache while the server keeps its slot.
 
 What the gateway sends first is the tool definitions and then the static system prompt. Nothing in
 that part belongs to one session. Memory, the date and the recalled items ride the user turn. The one
@@ -256,7 +257,9 @@ tool after it. It now follows the base tools (`orchestrator/prompt_prefix.py`). 
 
 When a page attaches to a session, or a session changes its effort level, the gateway sends one
 prefill-only request (`max_tokens` 1) with the prompt start of that level
-(`orchestrator/prefix_warmup.py`). The request is built by the same builders as a turn. It is skipped
+(`orchestrator/prefix_warmup.py`). The request is built by the same builders as a turn. An attach of
+a session that already has turns sends nothing: that session holds its own slot with its history, and
+a warm-up would match the slot and cut the history. A level change is still warmed. It is skipped
 for a cloud primary, while any call runs on the deployment, when a turn or a warm-up used the same
 deployment and mode within `AGENT_PREFIX_WARMUP_WINDOW_MINUTES`, and when as many other sessions are
 active as the deployment has slots. A real user-facing call cancels a running warm-up. It takes no

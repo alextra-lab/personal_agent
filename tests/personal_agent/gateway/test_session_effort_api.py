@@ -102,6 +102,33 @@ class TestPatchEffort:
             trigger="effort_change",
         )
 
+    def test_a_failing_warmup_trigger_does_not_fail_the_patch(self) -> None:
+        db = AsyncMock()
+        model = _session("standard")
+
+        async def _refresh(row: MagicMock) -> None:
+            row.seshat_effort = db.execute.await_args.args[0].compile().params["seshat_effort"]
+
+        db.refresh = AsyncMock(side_effect=_refresh)
+        with ExitStack() as stack:
+            stack.enter_context(_patched_user_resolver())
+            stack.enter_context(patch(_SESSION_GET, AsyncMock(return_value=model)))
+            stack.enter_context(patch(_EMIT_EFFORT, new_callable=AsyncMock))
+            stack.enter_context(
+                patch(
+                    "personal_agent.orchestrator.prefix_warmup.schedule_prefix_warmup",
+                    side_effect=RuntimeError("boom"),
+                )
+            )
+            app = _build_app_with_db_factory(db)
+            with TestClient(app, raise_server_exceptions=True) as client:
+                resp = client.patch(
+                    f"/api/v1/sessions/{model.session_id}/effort",
+                    json={"seshat_effort": "deep"},
+                    headers=_AUTH_HEADERS,
+                )
+        assert resp.status_code == 200
+
     def test_a_refused_patch_starts_no_warmup(self) -> None:
         db = AsyncMock()
         with ExitStack() as stack:

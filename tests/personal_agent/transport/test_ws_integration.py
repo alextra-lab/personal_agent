@@ -943,6 +943,31 @@ class TestAttach:
         assert kwargs["trigger"] == "attach"
         assert kwargs["effort_level"] == "standard"  # the harness session stores no level
 
+    def test_an_attach_tells_the_warmup_whether_the_session_has_turns(
+        self,
+        harness: tuple[TestClient, FakeSessionEventBuffer],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """FRE-1815: a session with turns holds its own slot, so its attach must not warm."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from tests.personal_agent.transport import ws_harness
+
+        client, _ = harness
+        flags: list[bool] = []
+        for messages in ([{"role": "user", "content": "hi"}], []):
+
+            async def _get(self: object, *_a: object, _m: list = messages, **_k: object) -> object:
+                return SimpleNamespace(messages=_m, seshat_effort=None)
+
+            monkeypatch.setattr(ws_harness._FakeSessionRepository, "get", _get)
+            with patch("personal_agent.orchestrator.prefix_warmup.schedule_prefix_warmup") as warm:
+                with ws_connect(client, str(uuid4()), attach=True) as ws:
+                    assert ws.receive_json()["type"] == "STATE_DELTA"
+            flags.append(warm.call_args.kwargs["has_history"])
+        assert flags == [True, False]
+
     def test_a_failing_prefix_warmup_trigger_does_not_break_the_socket(
         self, harness: tuple[TestClient, FakeSessionEventBuffer]
     ) -> None:

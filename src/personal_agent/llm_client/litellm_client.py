@@ -2170,7 +2170,7 @@ class LiteLLMClient:
         """Assemble the litellm request of a local-placement call (ADR-0141 T2).
 
         The one builder of the local wire request. The real call (``_respond_local``) and the
-        prefix warm-up (``warm_prefix``, FRE-1815) both use it, so the warm-up cannot send a
+        prefix warm-up (``prefill_only``, FRE-1815) both use it, so the warm-up cannot send a
         different prompt start from the one that a turn sends.
 
         Args:

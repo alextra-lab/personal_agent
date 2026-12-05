@@ -311,3 +311,68 @@ async def test_two_simultaneous_attaches_send_one_warmup(recorder: _Recorder) ->
         )
     assert sorted(outcomes) == ["sent", "skipped_prefix_warm", "skipped_prefix_warm"]
     assert len(recorder.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_real_call_that_cancels_a_warmup_keeps_its_own_mark(recorder: _Recorder) -> None:
+    """The real call marks the prompt start after it cancels the warm-up. The cancelled task's
+    cleanup runs after that mark, so it must not erase it (the next attach would then warm into
+    the slot of the real call)."""
+    state = get_prefix_warm_state()
+    started = asyncio.Event()
+
+    async def _blocked(self: LiteLLMClient, **kwargs: Any) -> PrefillResult:
+        started.set()
+        await asyncio.sleep(60)
+        return PrefillResult(prompt_tokens=1, cached_tokens=0)
+
+    with patch.object(LiteLLMClient, "prefill_only", _blocked):
+        task = asyncio.create_task(_warm("fast", session="warm-session"))
+        await started.wait()
+        # The order of ``LiteLLMClient._respond_local``: cancel, then mark.
+        state.cancel_warmups(_DEPLOYMENT)
+        state.note_real_primary_call(_DEPLOYMENT, "fast", "real-session")
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert state.prefix_recently_used(_DEPLOYMENT, "fast", 600)
+    assert state.slots_held(_DEPLOYMENT, 600, excluding=None) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_warmup_still_forgets_its_prefix(recorder: _Recorder) -> None:
+    async def _boom(self: LiteLLMClient, **kwargs: Any) -> PrefillResult:
+        raise TimeoutError
+
+    with patch.object(LiteLLMClient, "prefill_only", _boom), pytest.raises(TimeoutError):
+        await _warm("fast")
+    assert not get_prefix_warm_state().prefix_recently_used(_DEPLOYMENT, "fast", 600)
+
+
+@pytest.mark.asyncio
+async def test_an_attach_of_a_session_with_history_sends_no_warmup(recorder: _Recorder) -> None:
+    """A session with turns holds its own slot: the stable start plus its history. A warm-up
+    would match that slot and cut the history from it."""
+    outcome = await warm_primary_prefix(
+        session_id="old-session",
+        user_id=uuid4(),
+        effort_level="fast",
+        trigger="attach",
+        trace_id="t",
+        has_history=True,
+    )
+    assert outcome == "skipped_session_has_history"
+    assert recorder.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_effort_change_of_a_session_with_history_is_warmed(recorder: _Recorder) -> None:
+    """The new level changes the start early, so it does not match the session's own slot."""
+    outcome = await warm_primary_prefix(
+        session_id="old-session",
+        user_id=uuid4(),
+        effort_level="deep",
+        trigger="effort_change",
+        trace_id="t",
+        has_history=True,
+    )
+    assert outcome == "sent"

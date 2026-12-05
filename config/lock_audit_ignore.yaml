@@ -3,16 +3,8 @@
 # An entry needs: id, package, reason, added, decision. The weekly report shows every entry, so
 # that an entry does not stay here without a decision. Remove an entry when the lock file moves to
 # the fixed version.
+#
+# The list is empty: GHSA-hrxw-jjj6-2g2j (dompurify, high) was fixed by moving the dompurify
+# override of seshat-pwa to 3.5.1, and no other high or critical advisory has a fix.
 
-ignored:
-  # Found by the first run of the audit on 2026-12-05. The lock file has dompurify 3.4.17. It
-  # comes in through mermaid. The fixed version is 3.5.0. No other part of this repository has a
-  # high or critical advisory with a fix. This entry keeps CI green until master decides how to
-  # raise the version: an npm "overrides" entry in seshat-pwa/package.json, or a newer mermaid.
-  - id: GHSA-hrxw-jjj6-2g2j
-    package: dompurify
-    reason: >-
-      DOMPurify SAFE_FOR_TEMPLATES bypass through a nested form (range <3.5.0, fixed in 3.5.0).
-      Transitive through mermaid. Needs a version bump, which FRE-1809 does not make.
-    added: "2026-12-05"
-    decision: "pending: master (FRE-1809)"
+ignored: []

@@ -8,7 +8,7 @@ the project uses.
 | Component | Pinned in | Watched by |
 |---|---|---|
 | Python libraries | `uv.lock` | Dependabot security updates; `lock-audit` job in CI |
-| npm libraries | `seshat-pwa/package-lock.json`, `e2e/artifact-lib/package-lock.json` | Dependabot (PWA only); `lock-audit` job in CI |
+| npm libraries | `seshat-pwa/package-lock.json`, `e2e/artifact-lib/package-lock.json` | Dependabot security updates; `lock-audit` job in CI |
 | Container images, Dockerfile version arguments, packages that a Dockerfile installs, GitHub Actions, CI tools | the compose files, Dockerfiles and workflows | `config/third_party_inventory.yaml` and the weekly report |
 | Artifact toolkit libraries (`/lib/`) | `config/artifact_lib_manifest.json` | the inventory points at the manifest |
 | SearXNG image, llama.cpp build | outside the repository | the inventory lists them as "not in the repo" |

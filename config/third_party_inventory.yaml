@@ -366,13 +366,14 @@ components:
     last_checked: "2026-12-05"
   - id: setup-uv-version
     kind: "ci_tool"
-    reference: "version: \"latest\""
-    version: "latest"
-    status: "unpinned"
+    reference: "version: \"0.13.12\""
+    version: "0.13.12"
+    status: "pinned"
     pinned_in:
       - .github/workflows/ci.yml
-    upstream: {github: "astral-sh/uv", track: "0."}
-    note: "The uv that CI uses floats. The action is pinned; the uv it installs is not."
+      - .github/workflows/dependency-report.yml
+    upstream: {github: "astral-sh/uv", track: "0.13."}
+    note: "The uv that CI uses. The same version as the gateway image (uv-image). Move both together."
     last_checked: "2026-12-05"
   - id: sandbox-apt-packages
     kind: "os_packages"

@@ -8,6 +8,7 @@ AC-3: no third-party image uses ``latest`` or a tag without a version, and each 
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -252,3 +253,37 @@ def test_dependabot_has_a_docker_entry_for_each_dockerfile_directory() -> None:
         assert ("docker", directory) in entries, directory
     assert ("docker-compose", "/") in entries
     assert ("github-actions", "/") in entries
+
+
+def test_tests_start_caddy_from_the_pinned_compose_image() -> None:
+    from tests._helpers.images import caddy_image
+
+    image = caddy_image()
+    assert image_problems(image) == []
+    fixture = (
+        REPO_ROOT / "tests/scripts/fixtures/fre1243_harness/docker-compose.harness.yml"
+    ).read_text(encoding="utf-8")
+    assert f"image: {image}" in fixture
+
+
+def test_no_workflow_installs_a_floating_uv() -> None:
+    for path in (REPO_ROOT / ".github/workflows").glob("*.yml"):
+        text = path.read_text(encoding="utf-8")
+        assert 'version: "latest"' not in text, path.name
+        if "astral-sh/setup-uv@" in text:
+            assert 'version: "0.13.12"' in text, path.name
+
+
+def test_dependabot_watches_every_npm_lock_file() -> None:
+    doc = yaml.safe_load((REPO_ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
+    entries = {(u["package-ecosystem"], u["directory"]) for u in doc["updates"]}
+    tracked = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "*package-lock.json"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    assert tracked
+    for lock in tracked:
+        parent = lock.rpartition("/")[0]
+        assert ("npm", "/" + parent if parent else "/") in entries, lock

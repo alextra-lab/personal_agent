@@ -27,6 +27,17 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
+  # FRE-1809: the lock file of the artifact toolkit tests (e2e/artifact-lib).
+  - package-ecosystem: "npm"
+    directory: "/e2e/artifact-lib"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      artifact-lib-e2e-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

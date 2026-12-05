@@ -113,10 +113,22 @@ def test_finding_without_severity_and_with_a_fix_fails() -> None:
 
 
 def test_the_committed_ignore_list_is_explicit() -> None:
-    ignored = load_ignore()
-    assert "GHSA-hrxw-jjj6-2g2j" in ignored
+    load_ignore()  # raises when an entry lacks a field
     for entry in yaml.safe_load(IGNORE_PATH.read_text(encoding="utf-8"))["ignored"]:
         assert {"id", "package", "reason", "added", "decision"} <= set(entry)
+
+
+def test_the_pwa_lock_has_the_fixed_dompurify() -> None:
+    """GHSA-hrxw-jjj6-2g2j (high): dompurify before 3.5.0 (FRE-1809)."""
+    import json
+
+    from scripts.third_party_inventory import REPO_ROOT
+
+    lock = json.loads((REPO_ROOT / "seshat-pwa/package-lock.json").read_text(encoding="utf-8"))
+    version = tuple(
+        int(p) for p in lock["packages"]["node_modules/dompurify"]["version"].split(".")
+    )
+    assert version >= (3, 5, 0)
 
 
 def test_an_ignore_entry_without_a_decision_is_refused(tmp_path: Path) -> None:

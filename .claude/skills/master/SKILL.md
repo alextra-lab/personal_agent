@@ -15,6 +15,9 @@ nothing (then look at the open PRs and the running workers).
 - The ticket states the problem, the design with the rejected alternative, the criteria and the files
   to start from. The worker gets nothing from this conversation.
 - For an architecture choice or a risky design, ask the `second-opinion` agent before the build.
+- If the work uses a library feature, name the pinned version in the ticket and in the brief. Read it in
+  `uv.lock`, a `package-lock.json`, or `config/third_party_inventory.yaml`. Docs of another version
+  can describe a feature that the pinned version does not have (FRE-1809).
 - Set the ticket to `In Progress`.
 
 ## 2 — Start the worker
@@ -25,6 +28,8 @@ nothing (then look at the open PRs and the running workers).
   also runs production.
 - The prompt holds the ticket ID, what you already measured or ruled out, the points that are easy to
   get wrong, and the session link for the commit and the PR. Do not repeat the rules of `builder.md`.
+- For a version bump, the brief says that the worker reads the release notes between the two versions
+  and records breaking changes and security fixes on the ticket.
 - Do a change of a few lines yourself in a worktree, if a worker costs more than the change. A change
   to `src/` or to a security boundary always has a reviewer who did not write it.
 
@@ -32,6 +37,8 @@ nothing (then look at the open PRs and the running workers).
 
 - Read the full diff, the ticket and its comments. Check that each criterion has evidence, that the
   diff follows the ADR, and that nothing is there that the ticket does not need.
+- For a version bump, check that the ticket records the release notes that the worker read. Use
+  `docs/reference/LIBRARY_UPDATES.md` for the steps.
 - Check in the live system what a test cannot show, for example a database right or a header.
 - **Risky PR** (production writes, deletion, schema, security, cost or governance): also run
   `/code-review high <PR>`. For a security boundary or a design risk, add the `second-opinion` agent.

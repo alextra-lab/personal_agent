@@ -291,6 +291,11 @@ concurrency and price are equal on both (Voyage lists the same endpoint, context
 token). **No other role binding, concurrency cell or price changed.**
 ``test_fre696_prod_reranker.py`` asserts the binding.
 
+**Rebaselined a nineteenth time, deliberately, for FRE-1804.** Hand-edited, not regenerated, for the
+same reasons as the fourteenth. One explicit delta: **the model concurrency cell for
+``qwen4-35b-a3b`` is added (limit 3).** **No resolution cell moved: no role binds the new entry.**
+``test_qwen4_thinking_controls.py`` asserts that the binding is unchanged.
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

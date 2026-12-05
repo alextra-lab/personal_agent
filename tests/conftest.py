@@ -204,6 +204,20 @@ def _no_role_failure_alerts() -> Iterator[None]:
     role_failure_alerts.reset_alert_state()
 
 
+@pytest.fixture(autouse=True)
+def _no_offered_model_reads() -> Iterator[None]:
+    """Start and end each test with no recorded served or listed models (FRE-1816).
+
+    The pickers read a process-global cache. A read that one test records must not decide
+    what the next test offers.
+    """
+    from personal_agent.llm_client import offered_models  # noqa: PLC0415
+
+    offered_models.clear_offered_models()
+    yield
+    offered_models.clear_offered_models()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _substrate_test_env_guard() -> None:
     """Log which substrate URIs the test session will use.

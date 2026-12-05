@@ -952,6 +952,42 @@ def test_get_session_config_fre1415_single_model_host_hides_unloaded_local_deplo
     assert {"claude_sonnet", "claude_haiku", "gpt-5.4-mini"} <= candidates
 
 
+def test_get_session_config_fre1816_unlisted_cloud_entry_is_not_a_candidate() -> None:
+    """FRE-1816 AC-2 — a cloud entry that its provider's read list lacks is not offered.
+
+    The provider's list was read and holds ``gpt-6.1-sol`` only, so the other openai
+    entries drop. A provider whose list was never read (anthropic) keeps all its entries.
+    """
+    from personal_agent.llm_client import offered_models
+
+    db_session = AsyncMock()
+    sid = str(uuid4())
+    session_model = _make_session_model(session_id=sid, execution_profile="local")
+    offered_models.clear_offered_models()
+    offered_models.record_cloud_list("openai", {"gpt-6.1-sol"})
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(_patched_user_resolver())
+            stack.enter_context(
+                patch(_SESSION_GET, new_callable=AsyncMock, return_value=session_model)
+            )
+            stack.enter_context(patch(_SELECTION_GET_ALL, new_callable=AsyncMock, return_value={}))
+            stack.enter_context(
+                patch(_CHECK_ALL_PROVIDERS, new_callable=AsyncMock, return_value=_ALL_PROVIDERS_UP)
+            )
+            stack.enter_context(_served_ids_patch())
+            app = _build_app_with_db_factory(db_session)
+            with TestClient(app, raise_server_exceptions=True) as client:
+                resp = client.get(f"/api/v1/sessions/{sid}/config", headers=_AUTH_HEADERS)
+    finally:
+        offered_models.clear_offered_models()
+
+    candidates = {c["key"] for c in resp.json()["roles"]["primary"]["candidates"]}
+    assert "gpt-6.1-sol" in candidates
+    assert not {"gpt-5.4-mini", "gpt-6-luna"} & candidates
+    assert {"claude_sonnet", "claude_haiku"} <= candidates
+
+
 def test_get_session_config_fre1415_served_ids_probe_failure_excludes_all_local() -> None:
     """FRE-1415 AC-5 — a served-ids probe failure (empty frozenset) excludes every local candidate.
 

@@ -5750,6 +5750,7 @@ async def _maybe_resolve_artifact_builder(ctx: ExecutionContext) -> None:
     """
     from personal_agent.config.model_loader import load_model_config  # noqa: PLC0415
     from personal_agent.orchestrator.constraint_options import (  # noqa: PLC0415
+        build_model_offered,
         build_provider_availability,
         effective_artifact_builder_max_tokens,
         resolve_effective_artifact_builder_deployment,
@@ -5792,7 +5793,10 @@ async def _maybe_resolve_artifact_builder(ctx: ExecutionContext) -> None:
     # mid-generation instead of being scoped to it in advance.
     catalog = load_model_config()
     resolved_key = resolve_effective_artifact_builder_deployment(
-        decision, catalog, is_provider_available=build_provider_availability(catalog, settings)
+        decision,
+        catalog,
+        is_provider_available=build_provider_availability(catalog, settings),
+        is_model_offered=build_model_offered(catalog),
     )
     resolved_definition = catalog.models[resolved_key]
     effective_budget = effective_artifact_builder_max_tokens(

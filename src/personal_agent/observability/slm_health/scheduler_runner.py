@@ -13,6 +13,9 @@ cost, rather than adding a new schedule. The per-request provider-availability
 check (:func:`personal_agent.llm_client.provider_health.is_provider_available`)
 does not probe: it reads the verdict this tick publishes (FRE-1435).
 
+The tick also records the served-model list for the pickers (FRE-1816,
+:func:`personal_agent.llm_client.offered_models.refresh_local_served`).
+
 While the published verdict is ``down``, the scheduler probes at the shorter
 ``slm_health_probe_down_interval_seconds`` (ADR-0144 D4 rule 4), see
 :func:`slm_health_probe_interval_s`.
@@ -155,6 +158,22 @@ async def run_scheduled_slm_health_probe(
         # Update process-global cache regardless of ES availability. A probe that
         # started before a newer observation is rejected (ADR-0144 D4 rule 2).
         accepted = set_cached_snapshot(snapshot)
+
+        # FRE-1816: the same tick records which models the server reports as served, so the
+        # pickers can read it without a call of their own. It never raises.
+        from personal_agent.config import load_model_config  # noqa: PLC0415
+        from personal_agent.llm_client.offered_models import refresh_local_served  # noqa: PLC0415
+
+        try:
+            await refresh_local_served(load_model_config(), trace_id=ctx.trace_id)
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "served_models_refresh_failed",
+                error=str(exc),
+                error_type=type(exc).__name__,
+                trace_id=ctx.trace_id,
+                component="slm_health",
+            )
 
         log.info(
             "slm_health_probe_scheduled_completed",

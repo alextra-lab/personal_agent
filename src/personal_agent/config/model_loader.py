@@ -352,7 +352,11 @@ def file_role_deployments() -> Mapping[str, str]:
 
 
 def role_binding_options(
-    role: str, config: ModelConfig, *, is_provider_available: Callable[[str], bool]
+    role: str,
+    config: ModelConfig,
+    *,
+    is_provider_available: Callable[[str], bool],
+    is_model_offered: Callable[[str], bool] | None = None,
 ) -> list[str]:
     """Return the values that the settings menu offers for a role binding (FRE-1722).
 
@@ -360,16 +364,21 @@ def role_binding_options(
         role: The role being edited.
         config: The catalog to read.
         is_provider_available: The predicate of ``build_provider_availability``.
+        is_model_offered: The per-deployment predicate of ``build_model_offered`` (FRE-1816).
+            ``None`` applies no per-model check.
 
     Returns:
-        The kind-compatible deployment keys whose provider has its credential, in catalog
-        order. A non-primary llm role can also inherit the primary.
+        The kind-compatible deployment keys whose provider has its credential and that the
+        per-model check offers, in catalog order. A non-primary llm role can also inherit the primary.
     """
     required = required_kind_for_role(role)
     options = [
         key
         for key, model in config.models.items()
-        if model.kind is required and model.provider and is_provider_available(model.provider)
+        if model.kind is required
+        and model.provider
+        and is_provider_available(model.provider)
+        and (is_model_offered is None or is_model_offered(key))
     ]
     if required is ModelKind.LLM and role != "primary":
         return [INHERIT_DEPLOYMENT, *options]
@@ -833,6 +842,7 @@ def role_candidates(
     provider_availability: Mapping[str, bool],
     *,
     served_model_ids: Mapping[str, Collection[str]],
+    is_listed: Callable[[str], bool] | None = None,
 ) -> list[str]:
     """Return the selectable, available candidate deployment keys for a role (ADR-0121 §3/§6, AC-5).
 
@@ -851,8 +861,8 @@ def role_candidates(
     deployment's provider's served-id set, so two catalog keys that share one
     served id (``disable_thinking`` variants) both stay available together
     (AC-2) while an unloaded sibling does not (AC-1). CLOUD deployments are
-    unaffected (AC-3): a reachable cloud provider still offers its whole
-    declared catalog.
+    unaffected by the served set (AC-3): a reachable cloud provider offers its
+    declared catalog, less any entry that its own model list lacks (FRE-1816).
 
     Args:
         role: The role to compute candidates for.
@@ -868,6 +878,10 @@ def role_candidates(
             probe failure, or simply never checked — fails every one of its
             deployments closed (AC-4/AC-5): never a silent fall-through to
             "everything available". Ignored entirely for CLOUD deployments.
+        is_listed: Per-deployment predicate on the catalog key (FRE-1816): a CLOUD
+            deployment is dropped when its provider's own model list was read and lacks
+            its id (:func:`personal_agent.llm_client.offered_models.is_cloud_model_listed`).
+            ``None`` applies no list check.
 
     Returns:
         Deployment keys whose ``kind`` matches the role's requirement, whose
@@ -890,6 +904,8 @@ def role_candidates(
             served = served_model_ids.get(provider_key)
             if served is None or model.id not in served:
                 continue
+        elif is_listed is not None and not is_listed(key):
+            continue
         candidates.append(key)
     return candidates
 

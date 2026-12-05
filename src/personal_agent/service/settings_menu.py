@@ -265,6 +265,9 @@ class MenuInputs:
         location_consent: The user's stored consent, or ``None`` when it could not be read.
         grounding: ``(model_key, level)`` rows of ``grounding_enforcement_state``.
         provider_available: The turn's provider-availability predicate.
+        model_offered: The per-deployment predicate of the pickers (FRE-1816): a local model
+            is offered when served, a cloud model unless its provider's list lacks it.
+            ``None`` applies no per-model check.
         file_bindings: Role to deployment as the config file states it, with no override.
             ``None`` means ``models`` holds the file values.
         overrides: The stored overrides that this process holds.
@@ -298,6 +301,7 @@ class MenuInputs:
     file_governance: GovernanceConfig | None = None
     file_models: ModelConfig | None = None
     applied_settings: Mapping[str, object] = field(default_factory=dict)
+    model_offered: Callable[[str], bool] | None = None
 
 
 class SessionNotFoundError(LookupError):
@@ -681,7 +685,12 @@ def _with_session_primary_edit(row: SettingRow, inp: MenuInputs) -> SettingRow:
     binding = models.roles.get("primary")
     if binding is None or not binding.open:
         return row.model_copy(update={"applies": "read_only", "read_only_reason": PINNED_REASON})
-    options = role_binding_options("primary", models, is_provider_available=inp.provider_available)
+    options = role_binding_options(
+        "primary",
+        models,
+        is_provider_available=inp.provider_available,
+        is_model_offered=inp.model_offered,
+    )
     current = str(row.value)
     return row.model_copy(
         update={
@@ -875,7 +884,12 @@ def _with_role_edit(row: SettingRow, inp: MenuInputs, models: ModelConfig) -> Se
         "file_default": Overridden(value=file_binding, source="config file"),
         "note": "; ".join(notes) if notes else None,
     }
-    options = role_binding_options(role, models, is_provider_available=inp.provider_available)
+    options = role_binding_options(
+        role,
+        models,
+        is_provider_available=inp.provider_available,
+        is_model_offered=inp.model_offered,
+    )
     choices = options if binding in options else [binding, *options]
     if len(choices) <= 1:
         update["applies"] = "read_only"
@@ -908,7 +922,10 @@ def _artifact_builder_role_row(
             note=note,
         )
     effective = resolve_artifact_builder_key(
-        saved, models, is_provider_available=inp.provider_available
+        saved,
+        models,
+        is_provider_available=inp.provider_available,
+        is_model_offered=inp.model_offered,
     )
     if effective == saved:
         return SettingRow(
@@ -1238,7 +1255,10 @@ async def collect_inputs(
     from personal_agent.config.seshat_effort import file_seshat_effort, get_seshat_effort
     from personal_agent.config.setting_overrides import applied_settings, current_overrides
     from personal_agent.cost_gate import get_default_gate_or_none
-    from personal_agent.orchestrator.constraint_options import build_provider_availability
+    from personal_agent.orchestrator.constraint_options import (
+        build_model_offered,
+        build_provider_availability,
+    )
     from personal_agent.service.models import GroundingEnforcementStateModel
     from personal_agent.service.repositories.constraint_preferences_repository import (
         ConstraintPreferencesRepository,
@@ -1304,4 +1324,5 @@ async def collect_inputs(
         file_governance=_load_or_none("file_governance", file_governance_config, trace_id),
         file_models=_load_or_none("file_models", file_model_config, trace_id),
         applied_settings=applied_settings(),
+        model_offered=build_model_offered(models) if models is not None else None,
     )

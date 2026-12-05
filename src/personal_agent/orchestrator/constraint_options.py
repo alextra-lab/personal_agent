@@ -182,6 +182,11 @@ def build_provider_availability(
     the two never disagree on a cloud provider; only the local live-probe refinement
     is deferred to that seam.
 
+    This predicate decides per **provider**. The per-**model** check (FRE-1816: is this
+    local model served, does the provider still list this cloud model) is
+    :func:`build_model_offered`. It reads a cache that background tasks fill, so the card
+    path stays free of network calls.
+
     Args:
         config: The catalog whose ``providers`` mapping is consulted.
         settings: The ``AppConfig`` holding provider credentials, read by the
@@ -203,8 +208,28 @@ def build_provider_availability(
     return _available
 
 
+def build_model_offered(config: "ModelConfig") -> "Callable[[str], bool]":
+    """Return the live per-deployment predicate over the catalog (FRE-1816).
+
+    It reads the caches that the background refreshers fill, so it is synchronous and makes
+    no network call. See :mod:`personal_agent.llm_client.offered_models`.
+
+    Args:
+        config: The catalog whose deployments are checked.
+
+    Returns:
+        A predicate ``deployment_key -> bool``.
+    """
+    from personal_agent.llm_client.offered_models import is_model_offered
+
+    return lambda key: is_model_offered(key, config)
+
+
 def compute_artifact_builder_options(
-    config: "ModelConfig", *, is_provider_available: "Callable[[str], bool]"
+    config: "ModelConfig",
+    *,
+    is_provider_available: "Callable[[str], bool]",
+    is_model_offered: "Callable[[str], bool] | None" = None,
 ) -> list[ComputedConstraintOption]:
     """Compute the artifact builder's options from the catalog (ADR-0122 §3, AC-6).
 
@@ -224,6 +249,11 @@ def compute_artifact_builder_options(
             is currently usable — injected so callers (and tests) control the
             availability source. Build the live one with
             :func:`build_provider_availability`.
+        is_model_offered: Per-deployment predicate on the catalog key (FRE-1816): a
+            deployment whose provider is available is still dropped when this is false (a
+            local model the server does not serve, a cloud model its provider no longer
+            lists). ``None`` applies no per-model check. The live one is
+            :func:`personal_agent.llm_client.offered_models.is_model_offered`.
 
     Returns:
         The available llm deployments as :class:`ComputedConstraintOption` values,
@@ -241,6 +271,8 @@ def compute_artifact_builder_options(
             continue
         provider = definition.provider
         if provider is None or not is_provider_available(provider):
+            continue
+        if is_model_offered is not None and not is_model_offered(key):
             continue
         options.append(
             ComputedConstraintOption(
@@ -308,6 +340,7 @@ def resolve_artifact_builder_key(
     config: "ModelConfig",
     *,
     is_provider_available: "Callable[[str], bool]",
+    is_model_offered: "Callable[[str], bool] | None" = None,
 ) -> str:
     """Fail-closed catalog check for a resolved artifact-builder key (ADR-0122 §4, AC-4).
 
@@ -324,6 +357,8 @@ def resolve_artifact_builder_key(
         config: The catalog to validate against.
         is_provider_available: Provider-availability predicate — build the live one
             with :func:`build_provider_availability`.
+        is_model_offered: Per-deployment predicate (FRE-1816), the same one the card's option
+            set is filtered by. ``None`` applies no per-model check.
 
     Returns:
         ``selected_key`` when every check passes; otherwise
@@ -333,7 +368,11 @@ def resolve_artifact_builder_key(
 
     if is_selectable_binding(ARTIFACT_BUILDER_CONSTRAINT, selected_key, config):
         provider = config.models[selected_key].provider
-        if provider is not None and is_provider_available(provider):
+        if (
+            provider is not None
+            and is_provider_available(provider)
+            and (is_model_offered is None or is_model_offered(selected_key))
+        ):
             return selected_key
     return artifact_builder_default_key(config)
 
@@ -442,6 +481,7 @@ def resolve_effective_artifact_builder_deployment(
     config: "ModelConfig",
     *,
     is_provider_available: "Callable[[str], bool]",
+    is_model_offered: "Callable[[str], bool] | None" = None,
 ) -> str:
     """Return the deployment key that will actually build this turn's artifact (ADR-0122 §5/T6).
 
@@ -464,13 +504,18 @@ def resolve_effective_artifact_builder_deployment(
         config: The catalog to resolve against.
         is_provider_available: Provider-availability predicate — build the live one
             with :func:`build_provider_availability`.
+        is_model_offered: Per-deployment predicate (FRE-1816); see
+            :func:`resolve_artifact_builder_key`.
 
     Returns:
         A deployment key guaranteed to exist in ``config.models``.
     """
     if decision is not None and decision.resolution in ("user_choice", "preference_applied"):
         return resolve_artifact_builder_key(
-            decision, config, is_provider_available=is_provider_available
+            decision,
+            config,
+            is_provider_available=is_provider_available,
+            is_model_offered=is_model_offered,
         )
     return artifact_builder_default_key(config)
 
@@ -564,7 +609,9 @@ def resolve_options_and_default(constraint: str) -> tuple[list[str], str]:
 
     Returns:
         The valid action-id list and the safe-default action id. For the computed
-        path the ids are the availability-filtered catalog llm deployment keys and
+        path the ids are the availability-filtered catalog llm deployment keys (a local
+        model only when the model server reported it served, a cloud model unless its
+        provider's list lacks it — FRE-1816; both read a cache, no network call) and
         the default is the configured builder default; note the default is kept
         independent of the option set (it is the fail-closed fallback, and appending
         an unavailable default would break AC-6's "provider down → absent").
@@ -574,8 +621,11 @@ def resolve_options_and_default(constraint: str) -> tuple[list[str], str]:
         from personal_agent.config.model_loader import load_model_config
 
         config = load_model_config()
-        is_available = build_provider_availability(config, live_settings)
-        options = compute_artifact_builder_options(config, is_provider_available=is_available)
+        options = compute_artifact_builder_options(
+            config,
+            is_provider_available=build_provider_availability(config, live_settings),
+            is_model_offered=build_model_offered(config),
+        )
         return [opt.action_id for opt in options], artifact_builder_default_key(config)
     return option_ids(constraint), default_action_id(constraint)
 

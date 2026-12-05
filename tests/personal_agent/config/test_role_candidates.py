@@ -283,3 +283,48 @@ def test_ac4_and_ac5_local_provider_absent_from_served_map_fails_every_local_dep
     assert _FLASH not in candidates
     assert _FLASH_INSTRUCT not in candidates
     assert candidates == {_CLAUDE_SONNET, _CLAUDE_HAIKU, _GPT_MINI}
+
+
+# ── FRE-1816: the per-model list check ──
+
+
+def test_is_listed_drops_a_cloud_entry_but_never_a_local_one() -> None:
+    """A CLOUD deployment that ``is_listed`` rejects is dropped; the served-id rule governs LOCAL."""
+    keys = role_candidates(
+        "primary",
+        _config(),
+        _ALL_PROVIDERS_UP,
+        served_model_ids=_ALL_LOCAL_SERVED,
+        is_listed=lambda key: key != _CLAUDE_HAIKU,
+    )
+    assert _CLAUDE_HAIKU not in keys
+    assert _CLAUDE_SONNET in keys
+    assert _FLASH in keys  # a local entry is not asked
+
+
+def test_is_listed_default_changes_nothing() -> None:
+    config = _config()
+    assert role_candidates(
+        "primary", config, _ALL_PROVIDERS_UP, served_model_ids=_ALL_LOCAL_SERVED
+    ) == role_candidates(
+        "primary",
+        config,
+        _ALL_PROVIDERS_UP,
+        served_model_ids=_ALL_LOCAL_SERVED,
+        is_listed=lambda _k: True,
+    )
+
+
+def test_role_binding_options_drops_what_the_per_model_check_rejects() -> None:
+    from personal_agent.config.model_loader import role_binding_options
+
+    config = _config()
+    options = role_binding_options(
+        "primary",
+        config,
+        is_provider_available=lambda _p: True,
+        is_model_offered=lambda key: key not in {_FLASH, _CLAUDE_HAIKU},
+    )
+    assert _FLASH not in options
+    assert _CLAUDE_HAIKU not in options
+    assert _CLAUDE_SONNET in options

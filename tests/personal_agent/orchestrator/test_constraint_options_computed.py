@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from personal_agent.llm_client import offered_models as om
 from personal_agent.llm_client.models import (
     ModelConfig,
     ModelDefinition,
@@ -288,9 +289,11 @@ def test_static_constraints_unchanged() -> None:
 
 
 def test_resolve_options_and_default_artifact_builder_against_real_catalog() -> None:
-    """The computed path dispatches to the real catalog; local llm keys always present."""
+    """The computed path dispatches to the real catalog; served local llm keys are present."""
+    om.clear_offered_models()
+    om.record_local_served("slm_local", {"unsloth/qwen4-35b-a3b", "unsloth/qwen3.8-flash-next"})
     opts, default = co.resolve_options_and_default("artifact_builder")
-    # slm_local has no auth_env → always available regardless of cloud credentials
+    # slm_local has no auth_env, and both ids are recorded as served above
     assert "qwen4-35b-a3b" in opts
     assert "qwen3.8-flash-next" in opts
     # non-llm deployments are never options
@@ -402,7 +405,120 @@ def test_artifact_builder_card_options_list_no_removed_local_key() -> None:
 
     The two kept local entries stay on the card.
     """
+    om.clear_offered_models()
+    om.record_local_served("slm_local", {"unsloth/qwen4-35b-a3b", "unsloth/qwen3.8-flash-next"})
     opts, _default = co.resolve_options_and_default("artifact_builder")
     assert not _REMOVED_LOCAL_KEYS & set(opts)
     assert not _REMOVED_LOCAL_KEYS & co.valid_preference_actions("artifact_builder")
     assert {"qwen4-35b-a3b", "qwen3.8-flash-next"} <= set(opts)
+
+
+# ── FRE-1816: the card offers only served and listed models ──
+
+
+@pytest.fixture
+def _clean_offered_cache():
+    om.clear_offered_models()
+    yield
+    om.clear_offered_models()
+
+
+def _two_local_catalog() -> ModelConfig:
+    """A catalog with two local models (distinct ids), one scaleway-style cloud pair."""
+    config = _catalog()
+    config.models["m_local_old"] = _model(provider="local_p").model_copy(
+        update={"id": "vendor/old"}
+    )
+    config.models["m_local"] = config.models["m_local"].model_copy(update={"id": "vendor/new"})
+    config.models["m_cloud_gone"] = _model(provider="cloud_up").model_copy(
+        update={"id": "vendor/gone"}
+    )
+    return config
+
+
+def _keys(config: ModelConfig, *, up: set[str]) -> set[str]:
+    return {
+        o.action_id
+        for o in co.compute_artifact_builder_options(
+            config,
+            is_provider_available=lambda p: p in up,
+            is_model_offered=lambda k: om.is_model_offered(k, config),
+        )
+    }
+
+
+@pytest.mark.usefixtures("_clean_offered_cache")
+def test_ac1_only_the_served_local_model_is_offered() -> None:
+    """AC-1: with only the new model served, the card offers no other local model."""
+    config = _two_local_catalog()
+    om.record_local_served("local_p", {"vendor/new"})
+    keys = _keys(config, up={"local_p"})
+    assert keys == {"m_local"}
+    assert "m_local_old" not in keys
+
+
+@pytest.mark.usefixtures("_clean_offered_cache")
+def test_ac2_a_cloud_entry_missing_from_its_provider_list_is_not_offered() -> None:
+    """AC-2: a cloud entry that its provider no longer lists does not appear."""
+    config = _two_local_catalog()
+    om.record_local_served("local_p", {"vendor/new"})
+    om.record_cloud_list("cloud_up", {"vendor/cloud_up"})
+    keys = _keys(config, up={"local_p", "cloud_up"})
+    assert "m_cloud_up" in keys
+    assert "m_cloud_gone" not in keys
+
+
+@pytest.mark.usefixtures("_clean_offered_cache")
+def test_seeded_unreadable_provider_list_keeps_the_cloud_entries() -> None:
+    """A provider whose list was never read (the fetch failed) keeps all its entries."""
+    config = _two_local_catalog()
+    om.record_local_served("local_p", {"vendor/new"})
+    keys = _keys(config, up={"local_p", "cloud_up"})
+    assert {"m_cloud_up", "m_cloud_gone"} <= keys
+
+
+@pytest.mark.usefixtures("_clean_offered_cache")
+def test_ac3_unreadable_served_list_offers_no_local_model_and_keeps_the_default() -> None:
+    """AC-3: no served list → no local option; a local pick falls back to the default."""
+    config = _two_local_catalog()
+    keys = _keys(config, up={"local_p", "cloud_up"})
+    assert keys == {"m_cloud_up", "m_cloud_gone"}
+    assert co.artifact_builder_default_key(config) == "m_local"  # the default is unchanged
+    resolved = co.resolve_artifact_builder_key(
+        "m_local_old",
+        config,
+        is_provider_available=lambda _p: True,
+        is_model_offered=lambda k: om.is_model_offered(k, config),
+    )
+    assert resolved == "m_local"
+
+
+@pytest.mark.usefixtures("_clean_offered_cache")
+def test_a_pick_that_the_provider_no_longer_lists_resolves_to_the_default() -> None:
+    config = _two_local_catalog()
+    om.record_local_served("local_p", {"vendor/new"})
+    om.record_cloud_list("cloud_up", {"vendor/cloud_up"})
+    resolved = co.resolve_effective_artifact_builder_deployment(
+        co.ConstraintDecision("m_cloud_gone", "user_choice"),
+        config,
+        is_provider_available=lambda _p: True,
+        is_model_offered=lambda k: om.is_model_offered(k, config),
+    )
+    assert resolved == "m_local"
+
+
+@pytest.mark.usefixtures("_clean_offered_cache")
+def test_resolve_options_and_default_reads_the_cache_not_the_network() -> None:
+    """The live card path uses the recorded served list: only Qwen4 served → no flash."""
+    om.record_local_served("slm_local", {"unsloth/qwen4-35b-a3b"})
+    opts, default = co.resolve_options_and_default("artifact_builder")
+    assert "qwen4-35b-a3b" in opts
+    assert "qwen3.8-flash-next" not in opts
+    assert default == "gpt-6.1-sol"
+
+
+@pytest.mark.usefixtures("_clean_offered_cache")
+def test_resolve_options_and_default_with_no_served_list_offers_no_local_model() -> None:
+    opts, default = co.resolve_options_and_default("artifact_builder")
+    assert not {"qwen4-35b-a3b", "qwen3.8-flash-next"} & set(opts)
+    assert default == "gpt-6.1-sol"

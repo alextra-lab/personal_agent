@@ -391,6 +391,16 @@ async def register_waiter(
     )
 
 
+def has_pending_approval_waiter(session_id: str, request_id: str) -> bool:
+    """Return whether an approval waiter is registered and still unresolved (FRE-1817).
+
+    A refused request (no client ever connected, or an earlier gap timeout) registers no
+    waiter, so nobody waits on it.
+    """
+    waiter = _session_approval_waiters.get(session_id, {}).get(request_id)
+    return waiter is not None and not waiter.event.is_set()
+
+
 def _discard_approval_waiter(session_id: str, request_id: str) -> None:
     """Remove an approval waiter, dropping the session bucket once it empties."""
     bucket = _session_approval_waiters.get(session_id)

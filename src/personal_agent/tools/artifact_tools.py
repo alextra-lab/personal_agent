@@ -1695,6 +1695,7 @@ async def artifact_draft_executor(
     from personal_agent.config.model_loader import load_model_config  # noqa: PLC0415
     from personal_agent.llm_client.factory import get_llm_client_for_key  # noqa: PLC0415
     from personal_agent.orchestrator.constraint_options import (  # noqa: PLC0415
+        build_model_offered,
         build_provider_availability,
         get_artifact_builder_resolution,
         resolve_effective_artifact_builder_deployment,
@@ -1709,6 +1710,7 @@ async def artifact_draft_executor(
         builder_decision,
         builder_catalog,
         is_provider_available=build_provider_availability(builder_catalog, settings),
+        is_model_offered=build_model_offered(builder_catalog),
     )
 
     if builder_decision is None:

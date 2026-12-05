@@ -274,6 +274,42 @@ def test_artifact_builder_role_uses_the_default_when_the_saved_provider_is_unava
     assert row.note is not None and saved_key in row.note
 
 
+def test_artifact_builder_role_uses_the_default_when_the_saved_model_is_not_offered() -> None:
+    """FRE-1816: the row agrees with the turn's resolver, which also checks the model."""
+    models = load_model_config()
+    default_key = artifact_builder_default_key(models)
+    saved_key = next(
+        k for k in models.models if k != default_key and models.models[k].kind.value == "llm"
+    )
+    row = _row(
+        build_menu(
+            _inputs(
+                saved_choices={"artifact_builder": saved_key},
+                model_offered=lambda key: key != saved_key,
+            )
+        ),
+        "models_per_role",
+        "role.artifact_builder",
+    )
+    assert row.value == default_key
+    assert row.note is not None and saved_key in row.note
+
+
+def test_role_binding_choices_leave_out_a_model_that_is_not_offered() -> None:
+    """FRE-1816: the owner's picker for a role offers only what the per-model check offers."""
+    models = load_model_config()
+    binding = models.roles["sub_agent"].deployment
+    hidden = next(
+        k
+        for k in models.models
+        if k != binding and models.models[k].kind.value == "llm" and models.models[k].provider
+    )
+    menu = build_menu(_inputs(is_owner=True, model_offered=lambda key: key != hidden))
+    edit = _row(menu, "models_per_role", "role.sub_agent").edit
+    assert edit is not None
+    assert hidden not in edit.options
+
+
 def test_primary_model_follows_the_session_selection() -> None:
     models = load_model_config()
     primary_default = models.roles["primary"].deployment

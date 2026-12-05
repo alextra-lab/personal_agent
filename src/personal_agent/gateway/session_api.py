@@ -686,6 +686,7 @@ async def get_session_config(
     from personal_agent.config import load_model_config  # noqa: PLC0415
     from personal_agent.config import settings as _settings  # noqa: PLC0415
     from personal_agent.config.model_loader import role_candidates  # noqa: PLC0415
+    from personal_agent.llm_client.offered_models import is_cloud_model_listed  # noqa: PLC0415
     from personal_agent.llm_client.provider_health import (  # noqa: PLC0415
         check_all_providers,
         check_local_served_ids,
@@ -735,7 +736,11 @@ async def get_session_config(
             entry["candidates"] = [
                 _deployment_view(key, config.models[key], config)
                 for key in role_candidates(
-                    role, config, availability, served_model_ids=served_model_ids
+                    role,
+                    config,
+                    availability,
+                    served_model_ids=served_model_ids,
+                    is_listed=lambda k: is_cloud_model_listed(k, config),
                 )
             ]
         roles[role] = entry
@@ -793,6 +798,7 @@ async def get_config(
     from personal_agent.config import load_model_config  # noqa: PLC0415
     from personal_agent.config import settings as _settings  # noqa: PLC0415
     from personal_agent.config.model_loader import role_candidates  # noqa: PLC0415
+    from personal_agent.llm_client.offered_models import is_cloud_model_listed  # noqa: PLC0415
     from personal_agent.llm_client.provider_health import (  # noqa: PLC0415
         check_all_providers,
         check_local_served_ids,
@@ -817,7 +823,11 @@ async def get_config(
             entry["candidates"] = [
                 _deployment_view(key, config.models[key], config)
                 for key in role_candidates(
-                    role, config, availability, served_model_ids=served_model_ids
+                    role,
+                    config,
+                    availability,
+                    served_model_ids=served_model_ids,
+                    is_listed=lambda k: is_cloud_model_listed(k, config),
                 )
             ]
         roles[role] = entry

@@ -94,6 +94,7 @@ cost_gate_reaper_task: asyncio.Task[None] | None = None
 cost_gate_snapshotter_task: asyncio.Task[None] | None = None
 cost_gate_silence_monitor_task: asyncio.Task[None] | None = None
 sandbox_reaper_task: asyncio.Task[None] | None = None
+model_list_refresh_task: asyncio.Task[None] | None = None
 dev_job_supervisor: "RunningSupervisor | None" = None  # type: ignore  # noqa: F821
 
 # Fire-and-forget assistant message appends: session_id -> task (FRE-51).
@@ -872,6 +873,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         cost_gate_snapshotter_task, \
         cost_gate_silence_monitor_task, \
         sandbox_reaper_task, \
+        model_list_refresh_task, \
         dev_job_supervisor
 
     # Startup
@@ -938,6 +940,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from personal_agent.llm_client.provider_health import log_served_catalog_drift
 
         asyncio.create_task(log_served_catalog_drift(), context=contextvars.Context())
+
+        # FRE-1816: read each cloud provider's own model list at start and every few hours,
+        # so the pickers drop an entry that a provider no longer lists. Background only: a
+        # slow or failing list never touches the card path, which reads the cache.
+        from personal_agent.llm_client.offered_models import run_cloud_list_refresh_loop
+
+        model_list_refresh_task = asyncio.create_task(
+            run_cloud_list_refresh_loop(), context=contextvars.Context()
+        )
 
         # Route-trace ledger (FRE-452 / ADR-0088 D6): direct durable observability sink.
         # Connect early so every turn's terminal write has a pool; non-fatal on failure.
@@ -1818,6 +1829,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             except asyncio.CancelledError:
                 pass
             cost_gate_silence_monitor_task = None
+        if model_list_refresh_task is not None:
+            model_list_refresh_task.cancel()
+            try:
+                await model_list_refresh_task
+            except asyncio.CancelledError:
+                pass
+            model_list_refresh_task = None
         if sandbox_reaper_task is not None:
             sandbox_reaper_task.cancel()
             try:

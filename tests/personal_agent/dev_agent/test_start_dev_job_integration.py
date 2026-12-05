@@ -313,7 +313,7 @@ class TestRefusedCardsCreateNothing:
             model_id=decision["model_id"],
         )
 
-        again = await _create(store, turn, evidence)
+        again = await _create(store, turn, evidence, model_id=decision["model_id"])
 
         assert again == JobRefused("approval_used")
         assert len(await turn.jobs()) == 1
@@ -464,6 +464,34 @@ class TestTheOwnerChoosesTheModel:
         )
 
         refused = await _create(store, turn, evidence, model_id=request_model or "glm-5.3-scaleway")
+
+        assert refused == JobRefused("approval_missing")
+        assert await turn.jobs() == []
+
+    async def test_ac4_a_job_model_that_differs_from_the_approved_model_creates_no_job(
+        self, turn: _Turn, store: JobStore
+    ) -> None:
+        """Row and evidence both name Sonnet, but the job asks for Sol. The store refuses."""
+        request_id = f"fre1824-test-{uuid4()}"
+        await turn.pool.execute(
+            """
+            INSERT INTO tool_approval_decisions
+                (request_id, session_id, tool_call_id, tool, args_hash, decision, trace_id,
+                 model_id)
+            VALUES ($1, $2, 'call-1', 'start_dev_job', 'h', 'approve', 't', 'claude_sonnet')
+            """,
+            request_id,
+            turn.session_id,
+        )
+        evidence = ApprovalEvidence(
+            request_id=request_id,
+            tool_call_id="call-1",
+            tool="start_dev_job",
+            args_hash="h",
+            model_id="claude_sonnet",
+        )
+
+        refused = await _create(store, turn, evidence, model_id="gpt-6.1-sol")
 
         assert refused == JobRefused("approval_missing")
         assert await turn.jobs() == []

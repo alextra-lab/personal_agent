@@ -364,7 +364,8 @@ class JobStore:
            ``month_cap_reached`` if committed plus reserved spend is at the cap (D5.5);
         3. insert the job only if ``tool_approval_decisions`` holds an ``approve`` row with the same
            request id, session, tool call id, tool, argument hash and chosen model (``NULL`` for a
-           card with no choice). Else refuse ``approval_missing``;
+           card with no choice). Else refuse ``approval_missing``. A request whose ``model_id``
+           differs from the model of the approval evidence refuses the same way;
         4. a second use of the request id refuses ``approval_used``.
 
         Args:
@@ -383,6 +384,9 @@ class JobStore:
         Returns:
             The new job, or the refusal and its reason. A refusal writes no row.
         """
+        if approval.model_id is not None and approval.model_id != model_id:
+            # The store, not the caller, keeps the job on the card's model (ADR-0159 AC-16).
+            return JobRefused("approval_missing")
         try:
             async with self._pool.acquire() as conn:
                 async with conn.transaction():

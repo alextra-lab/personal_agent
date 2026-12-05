@@ -1,6 +1,6 @@
 # ADR-0159: A Development Agent for Seshat — OpenCode in a Sandbox, Private Git Projects, Delivery Through the Artifact Path
 
-**Status:** Proposed
+**Status:** Accepted — 2026-12-05 (owner: "Accepted an approuved"), with Amendment 1. Proposed 2026-10-24. The design was built and run in production before this status line changed.
 **Date:** 2026-10-24
 **Deciders:** Project owner (design decisions recorded on FRE-1679, 2026-10-24), adr seat (Opus)
 **Tags:** delegation, coding-agent, sandbox, artifacts, cost, governance
@@ -216,7 +216,7 @@ The container holds no GitHub token, no Scaleway key, no Anthropic key, no R2 cr
 
 ### Amendment 1 (2026-12-05) — Budget in steps, saved work, and Python programs
 
-**Status of this amendment:** Proposed. The owner chose the direction on 2026-12-05 ("Follow your recommendations. For python use uv. Allow pypy." and the 60-second notification rule), and answered the four open questions the same day (end of A1).
+**Status of this amendment:** Accepted 2026-12-05 (owner). The owner chose the direction on 2026-12-05 ("Follow your recommendations. For python use uv. Allow pypy." and the 60-second notification rule), and answered the four open questions the same day (end of A1).
 
 **Why.** Job `6d94d440` (2026-12-05 19:21–19:24 UTC) built a Python command-line tool on GLM-5.3. It made 34 model calls, read 829,819 input tokens and spent USD 1.98 in 3 minutes. The broker then refused a call of USD 0.43 as `call_too_large`, because it did not fit the €2 job cap. OpenCode ended its run, and the job ended as `failed` with `agent: failed`. The agent made no commit, so the handoff found no change and nothing was kept. The task was also outside D1: the publish check of D7 can only pass a web page.
 
@@ -548,6 +548,10 @@ Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. T
 ### 2026-12-05 - Amendment 1 proposed: budget steps, saved work, Python programs
 **Changed By:** master, after the owner's decisions of 2026-12-05 on FRE-1689 (job `6d94d440`)
 **Reason:** A large build spent the €2 job cap in 3 minutes, and the failed job kept nothing. The owner chose USD 5 steps that they approve, saved work at every end state, tests and validation for every build, and Python programs with `uv` and PyPI. The owner answered the four open questions (A1, Q1–Q4) the same day. An independent review (second-opinion, 2026-12-05) found 4 blocking defects in the first draft: a Python check that could not pass a good project, token status rules for `paused`, a stale AC-2 and no month bound, and a save step that could lose commits. This text fixes all four. A second pass found one more (the control relay must stay open for a `paused` token), also fixed.
+
+### 2026-12-05 - Accepted, with Amendment 1
+**Changed By:** master, on the owner's acceptance ("Accepted an approuved", 2026-12-05)
+**Reason:** The owner accepted Amendment 1 and approved its six tickets: FRE-1822 (saved work), FRE-1823 (limits), FRE-1824 (model on the card), FRE-1825 (PyPI and `uv`), FRE-1826 (budget steps), FRE-1827 (Python jobs). The ADR status moves from Proposed to Accepted. Until then it had stayed Proposed, although the design was live.
 
 ---
 

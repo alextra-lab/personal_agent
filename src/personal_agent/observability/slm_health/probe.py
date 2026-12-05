@@ -367,6 +367,42 @@ async def _resolve_probe_target(
     return (provider_key, primary_model_id), None
 
 
+def _primary_chat_template_kwargs() -> dict[str, bool | str] | None:
+    """Return the template kwargs that the catalog's local primary needs on every request.
+
+    The generation check posts its own body, outside the client. A deployment whose template
+    needs an explicit thinking control (``llamacpp_qwen4``, FRE-1804) refuses a body with none,
+    so the check takes the block from the one builder that the client uses. A plain
+    ``llamacpp_qwen`` primary in its thinking default mode needs none, and the body stays as it
+    was before FRE-1804.
+
+    Returns:
+        The block, or ``None`` when the primary's default mode sends none or the catalog cannot
+        resolve it (the caller then sends the body without one, as before).
+    """
+    from personal_agent.config.model_loader import (  # noqa: PLC0415
+        load_model_config,
+    )
+    from personal_agent.llm_client.litellm_client import (  # noqa: PLC0415
+        declared_chat_template_kwargs,
+    )
+
+    try:
+        config = load_model_config()
+        model_def = config.models[config.roles["primary"].deployment]
+        dialect = model_def.resolve_dialect(config.providers.get(model_def.provider or ""))
+        if dialect is None:
+            return None
+        return declared_chat_template_kwargs(dialect, model_def.resolve_mode())
+    except Exception as exc:  # noqa: BLE001 — the check reports a failure, it does not raise one
+        log.warning(
+            "slm_health_generation_template_kwargs_unresolved",
+            error=f"{type(exc).__name__}: {exc}"[:_ERROR_MAX_LEN],
+            component="slm_health",
+        )
+        return None
+
+
 async def _probe_generation(
     *, base_url: str, timeout_s: float, trace_id: str
 ) -> tuple[bool | None, str | None]:
@@ -413,16 +449,21 @@ async def _probe_generation(
         return None, f"generation check skipped: {skip_reason}"
     _, primary_model_id = target
 
+    request_body: dict[str, Any] = {
+        "model": primary_model_id,
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": _GENERATION_MAX_TOKENS,
+        "stream": False,
+    }
+    template_kwargs = _primary_chat_template_kwargs()
+    if template_kwargs is not None:
+        request_body["chat_template_kwargs"] = template_kwargs
+
     try:
         async with create_guarded_http_client(timeout=timeout_s) as client:
             resp = await client.post(
                 f"{base_url.rstrip('/')}/chat/completions",
-                json={
-                    "model": primary_model_id,
-                    "messages": [{"role": "user", "content": "ping"}],
-                    "max_tokens": _GENERATION_MAX_TOKENS,
-                    "stream": False,
-                },
+                json=request_body,
             )
     except Exception as exc:  # noqa: BLE001
         reason = f"{type(exc).__name__}: {exc}"[:_ERROR_MAX_LEN]

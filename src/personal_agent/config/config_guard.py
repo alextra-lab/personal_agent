@@ -1491,7 +1491,15 @@ def _check_one_reasoning_declaration(
     )
 
     if placement == "local":
-        if effort is not None:
+        # FRE-1804: llamacpp_qwen4 is the one local dialect that sends an effort, inside
+        # chat_template_kwargs. Its value domain is checked at catalog load.
+        from personal_agent.llm_client.models import DIALECT_FIELDS  # noqa: PLC0415
+
+        local_dialect = _resolved_dialect(effective, provider_def)
+        sends_effort = local_dialect is not None and "reasoning_effort" in DIALECT_FIELDS.get(
+            local_dialect, frozenset()
+        )
+        if effort is not None and not sends_effort:
             findings.append(
                 Finding(
                     "reasoning_vocabulary_mismatch",

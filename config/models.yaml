@@ -320,6 +320,100 @@ models:
     tool_calling_strategy: "native"
     endpoint: "https://slm.example.com/v1"
 
+  # ── Qwen4-35B-A3B (FRE-1804) ────────────────────────────────────
+  # Candidate to replace qwen3.8-flash-next as the primary. Not bound: no role points here.
+  # The owner decides the swap (2026-12-05). The trial, from the repo root:
+  #
+  #   START: in config/model_roles.yaml, change the `primary:` line to
+  #            primary:            { deployment: qwen4-35b-a3b, open: true }
+  #   REVERT: change the same line back to
+  #            primary:            { deployment: qwen3.8-flash-next, open: true }
+  #
+  # `sub_agent` binds `inherit` with mode `worker`, so it follows the primary. The server side
+  # is the slm_server session's: it must serve this entry's `id` (llama.cpp b13000 or later;
+  # the production b12810 cannot load Qwen4), and it must start with NO default effort. Its
+  # default chat-template kwargs hold only `preserve_thinking: false`.
+  #
+  # Why this entry has its own dialect. The Qwen4 chat template accepts the effort values
+  # xhigh, high, low and off only, and answers HTTP 500 for: effort medium or minimal;
+  # enable_thinking true with effort off; enable_thinking false with xhigh, high or low. So
+  # `llamacpp_qwen4` sends the whole control set on every request (the two forms measured on
+  # b13000, UD-Q8_K_XL) and refuses at load any mode outside them:
+  #   thinking on : {"preserve_thinking": false, "enable_thinking": true,
+  #                  "reasoning_effort": "<xhigh|high|low>"}
+  #   thinking off: {"preserve_thinking": false, "enable_thinking": false}   (no effort key)
+  # `medium` cannot be declared here. The plain `llamacpp_qwen` dialect (qwen3.8-flash-next) is
+  # unchanged and still refuses a reasoning_effort.
+  #
+  # Modes (owner, 2026-12-05). The Seshat effort levels (config/seshat_effort.yaml) request
+  # `fast` and `deep`; `standard` requests none and gets `default`:
+  #   default (standard): thinking on, effort high    (xhigh gave no gain, low lost code tasks)
+  #   fast:               thinking on, effort low
+  #   deep:               thinking on, effort xhigh
+  #   worker (helpers):   thinking off
+  # Every thinking-on mode carries the Qwen card's thinking sampler (the `default` values of
+  # qwen3.8-flash-next); `worker` carries its non-thinking sampler. No `planner` mode: the
+  # planner gate (ADR-0154 D2) opens per deployment on a passing probe (D7), and none ran here.
+  #
+  # Measured by slm_server on 2026-12-04/05, same build and prompts as Flash-Next (effort
+  # medium): prefill about 2x, generation about 1.4x, peak memory 72 GB against 97 GB. Tools,
+  # JSON, vision and agent tasks scored equal within noise. It solved fewer hard code tasks
+  # (11 against 16 of 24), mostly at the 30,000-token cap.
+  qwen4-35b-a3b:
+    provider: slm_local
+    dialect: llamacpp_qwen4
+    id: "unsloth/qwen4-35b-a3b"
+    context_length: 131072       # served --ctx-size 131072, as qwen3.8-flash-next (pooled KV: see its note)
+    quantization: "UD-Q8_K_XL"
+    min_concurrency: 1
+    max_concurrency: 3           # served --parallel 3
+    default_timeout: 600
+    # FRE-1562: the Flash-Next bound, kept unchanged. It was measured on Flash-Next, not on
+    # Qwen4, which thinks longer at high and xhigh. Watch finish_reason=length after the swap.
+    max_tokens: 12288
+    default_mode: default
+    modes:
+      default:
+        enable_thinking: true
+        reasoning_effort: high
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repeat_penalty: 1.0
+      worker:
+        enable_thinking: false
+        temperature: 0.7
+        top_p: 0.8
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 1.5
+        repeat_penalty: 1.0
+      fast:
+        enable_thinking: true
+        reasoning_effort: low
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repeat_penalty: 1.0
+      deep:
+        enable_thinking: true
+        reasoning_effort: xhigh
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repeat_penalty: 1.0
+    supports_function_calling: true
+    supports_vision: true         # vision tasks scored equal to Flash-Next (slm_server, 2026-12-05)
+    supports_pdf_document: false  # No native PDF document block on the local SLM (ADR-0102 §3)
+    tool_calling_strategy: "native"
+    endpoint: "https://slm.example.com/v1"
+
   # ── MTPLX study deployments (FRE-1517) ──────────────────────────
   # Owner-commissioned primary-model study, 2026-09-14. slm_server serves these
   # packs by MANUAL swap: its stack stops and `mtplx serve` answers on the same

@@ -67,10 +67,13 @@ class Dialect(str, Enum):
     where Sonnet 5 and Haiku 4.5 share a provider entry but speak different
     dialects (FRE-1430 F6). Five dialects cover every declared chat model measured
     by FRE-1430: no two of the five agree on what they accept. ``scaleway`` (FRE-1680)
-    is a sixth, added for Scaleway Generative APIs.
+    is a sixth, added for Scaleway Generative APIs. ``llamacpp_qwen4`` (FRE-1804) is a
+    seventh: llama.cpp serving the Qwen4 chat template, which takes its effort inside
+    ``chat_template_kwargs`` and answers HTTP 500 for a combination that it does not accept.
     """
 
     LLAMACPP_QWEN = "llamacpp_qwen"
+    LLAMACPP_QWEN4 = "llamacpp_qwen4"
     OVH_QWEN = "ovh_qwen"
     OPENAI_GPT5 = "openai_gpt5"
     ANTHROPIC_ADAPTIVE = "anthropic_adaptive"
@@ -161,6 +164,23 @@ DIALECT_FIELDS: dict[Dialect, frozenset[str]] = {
             "seed",
         }
     ),
+    # FRE-1804: llamacpp_qwen's set plus the effort, which the Qwen4 template reads from
+    # chat_template_kwargs.reasoning_effort. The value domain below and the enable_thinking /
+    # effort pairing rule in ModelConfig keep every declared mode inside what it accepts.
+    Dialect.LLAMACPP_QWEN4: frozenset(
+        {
+            "enable_thinking",
+            "reasoning_effort",
+            "temperature",
+            "top_p",
+            "top_k",
+            "min_p",
+            "presence_penalty",
+            "frequency_penalty",
+            "repeat_penalty",
+            "seed",
+        }
+    ),
     Dialect.OVH_QWEN: frozenset(
         {
             "reasoning_effort",
@@ -191,6 +211,9 @@ DIALECT_FIELDS: dict[Dialect, frozenset[str]] = {
 #: accepts all five (FRE-1430 F3): OVH's gateway 400s on ``high`` and 422s on
 #: ``xhigh``, and only the 3-rung intersection reaches the model at all.
 DIALECT_VALUE_DOMAINS: dict[Dialect, dict[str, frozenset[str]]] = {
+    # FRE-1804: the Qwen4 template accepts xhigh, high, low and off. `off` is never a declared
+    # value: a thinking-off mode declares no effort and sends none (the form that was measured).
+    Dialect.LLAMACPP_QWEN4: {"reasoning_effort": frozenset({"low", "high", "xhigh"})},
     Dialect.OVH_QWEN: {"reasoning_effort": frozenset({"none", "low", "medium"})},
     Dialect.OPENAI_GPT5: {
         "reasoning_effort": frozenset({"none", "low", "medium", "high", "xhigh"})
@@ -200,6 +223,15 @@ DIALECT_VALUE_DOMAINS: dict[Dialect, dict[str, frozenset[str]]] = {
     # the OpenAI-standard values and are checked on the deployed path (AC-3).
     Dialect.SCALEWAY: {"reasoning_effort": frozenset({"low", "medium", "high"})},
 }
+
+
+#: The efforts the Qwen4 template accepts with thinking on (FRE-1804). ``off`` is also valid for
+#: the template, but only as the absence of thinking, which a thinking-off mode sends as no
+#: effort key at all. Any other value answers HTTP 500. One source for the catalog validator and
+#: the wire builder.
+QWEN4_TEMPLATE_EFFORTS: frozenset[str] = DIALECT_VALUE_DOMAINS[Dialect.LLAMACPP_QWEN4][
+    "reasoning_effort"
+]
 
 
 #: Whether a dialect's forced-synthesis call keeps its ``tools`` array and pins
@@ -230,6 +262,7 @@ DIALECT_VALUE_DOMAINS: dict[Dialect, dict[str, frozenset[str]]] = {
 #: declaration is a configuration defect, not a reason to retry without tools.
 SYNTHESIS_RETAINS_TOOLS: Mapping[Dialect, bool] = {
     Dialect.LLAMACPP_QWEN: True,
+    Dialect.LLAMACPP_QWEN4: True,  # FRE-1804: inherited from llamacpp_qwen, not re-measured
     Dialect.OVH_QWEN: True,
     Dialect.OPENAI_GPT5: True,
     Dialect.ANTHROPIC_ADAPTIVE: True,
@@ -289,6 +322,7 @@ def synthesis_retains_tools(dialect: Dialect | None) -> bool:
 #: ``report_schema = None``) with a WARNING naming the provider.
 LANDING_ACCEPTS_JSON_SCHEMA: Mapping[Dialect, bool] = {
     Dialect.LLAMACPP_QWEN: True,
+    Dialect.LLAMACPP_QWEN4: True,  # FRE-1804: inherited from llamacpp_qwen, not re-measured
     Dialect.OVH_QWEN: True,
     Dialect.OPENAI_GPT5: True,
     Dialect.ANTHROPIC_ADAPTIVE: False,
@@ -342,6 +376,7 @@ def landing_accepts_json_schema(dialect: Dialect | None) -> bool:
 #: the landing's reply is scored by the same parse and validate backstop.
 LANDING_SCHEMA_BREAKS_PREFIX_CACHE: Mapping[Dialect, bool] = {
     Dialect.LLAMACPP_QWEN: False,
+    Dialect.LLAMACPP_QWEN4: False,  # FRE-1804: inherited from llamacpp_qwen, not re-measured
     Dialect.OVH_QWEN: False,
     Dialect.OPENAI_GPT5: True,
     Dialect.ANTHROPIC_ADAPTIVE: False,
@@ -1057,6 +1092,25 @@ class ModelConfig(BaseModel):
                             f"{where} sets {field_name}={value!r}, outside "
                             f"{dialect.value!r}'s domain {sorted(domain)} (ADR-0145 D3a, "
                             "FRE-1430 F3)"
+                        )
+                if dialect is Dialect.LLAMACPP_QWEN4:
+                    # FRE-1804: the template answers HTTP 500 for thinking on without an
+                    # effort, and for thinking off with one. Both are unrepresentable here.
+                    if spec.enable_thinking is None:
+                        raise ValueError(
+                            f"{where} must set enable_thinking: the Qwen4 template was "
+                            "measured only with an explicit value (FRE-1804)"
+                        )
+                    if spec.enable_thinking and spec.reasoning_effort is None:
+                        raise ValueError(
+                            f"{where} turns thinking on without a reasoning_effort; the Qwen4 "
+                            f"template needs one of {sorted(QWEN4_TEMPLATE_EFFORTS)} (FRE-1804)"
+                        )
+                    if not spec.enable_thinking and spec.reasoning_effort is not None:
+                        raise ValueError(
+                            f"{where} turns thinking off and sets reasoning_effort="
+                            f"{spec.reasoning_effort!r}; the Qwen4 template answers HTTP 500. "
+                            "A thinking-off mode sends no effort (FRE-1804)"
                         )
                 if (
                     dialect is Dialect.OPENAI_GPT5

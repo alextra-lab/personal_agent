@@ -49,6 +49,7 @@ from personal_agent.llm_client.concurrency import (
 )
 from personal_agent.llm_client.inflight import get_inflight_registry
 from personal_agent.llm_client.models import (
+    QWEN4_TEMPLATE_EFFORTS,
     Dialect,
     ModelDefinition,
     ModeSpec,
@@ -256,6 +257,46 @@ def _set_if_declared(params: dict[str, Any], key: str, value: Any) -> None:
         params[key] = value
 
 
+def declared_chat_template_kwargs(dialect: Dialect, mode: ModeSpec) -> dict[str, bool | str] | None:
+    """Return the ``chat_template_kwargs`` that a local dialect's mode puts on the wire.
+
+    The one builder for these keys. The client uses it, and so does the generation probe,
+    so a raw request cannot drift from the form that the client sends.
+
+    ``llamacpp_qwen`` sends the block only to turn thinking off. ``llamacpp_qwen4`` sends the
+    whole control set on every request, in the two forms that were measured on the Qwen4
+    template (llama.cpp b13000): thinking on with an effort, thinking off with no effort key
+    (FRE-1804). The template answers HTTP 500 for any other combination, so a mode that is
+    outside these two forms raises here, as a second line behind the catalog validator.
+
+    Args:
+        dialect: The model's resolved wire vocabulary.
+        mode: The resolved mode.
+
+    Returns:
+        The block, or ``None`` when the dialect sends none for this mode.
+
+    Raises:
+        DialectParameterRejected: A ``llamacpp_qwen4`` mode that the template would refuse.
+    """
+    from personal_agent.llm_client.types import DialectParameterRejected  # noqa: PLC0415
+
+    if dialect is Dialect.LLAMACPP_QWEN:
+        return {"enable_thinking": False} if mode.enable_thinking is False else None
+    if dialect is not Dialect.LLAMACPP_QWEN4:
+        return None
+    effort = mode.reasoning_effort
+    if mode.enable_thinking is True and effort in QWEN4_TEMPLATE_EFFORTS:
+        return {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": effort}
+    if mode.enable_thinking is False and effort is None:
+        return {"preserve_thinking": False, "enable_thinking": False}
+    raise DialectParameterRejected(
+        f"enable_thinking={mode.enable_thinking!r} with reasoning_effort={effort!r} is a "
+        "combination that the Qwen4 template refuses with HTTP 500; refusing to dispatch it "
+        "(FRE-1804)."
+    )
+
+
 def _dialect_params(dialect: Dialect, mode: ModeSpec) -> dict[str, Any]:
     """Build the litellm parameter block a dialect's mode declares (ADR-0145 D3a).
 
@@ -281,7 +322,9 @@ def _dialect_params(dialect: Dialect, mode: ModeSpec) -> dict[str, Any]:
       ``enable_thinking: true`` modes record thinking that was already on by
       omission, so sending the flag explicitly would be the change, not the
       preservation. ``cache_prompt`` is a transport constant (FRE-433), not a
-      mode-declared sampler, and stays unconditional.
+      mode-declared sampler, and stays unconditional. ``llamacpp_qwen4`` is the exception
+      (FRE-1804): its template needs the whole control set on every request, so it sends
+      the block for both thinking states (see :func:`declared_chat_template_kwargs`).
 
     ``openai_gpt5``'s accepted set includes ``frequency_penalty`` because the
     provider accepts it (ADR-0145 D3a), while litellm **raises** on it for that
@@ -299,7 +342,7 @@ def _dialect_params(dialect: Dialect, mode: ModeSpec) -> dict[str, Any]:
     """
     params: dict[str, Any] = {}
     match dialect:
-        case Dialect.LLAMACPP_QWEN:
+        case Dialect.LLAMACPP_QWEN | Dialect.LLAMACPP_QWEN4:
             extra_body: dict[str, Any] = {
                 # Within-turn KV-cache prefix reuse. Current llama.cpp defaults
                 # this on, but older builds defaulted it off; sending it keeps
@@ -310,8 +353,9 @@ def _dialect_params(dialect: Dialect, mode: ModeSpec) -> dict[str, Any]:
             _set_if_declared(extra_body, "top_k", mode.top_k)
             _set_if_declared(extra_body, "min_p", mode.min_p)
             _set_if_declared(extra_body, "repetition_penalty", mode.repeat_penalty)
-            if mode.enable_thinking is False:
-                extra_body["chat_template_kwargs"] = {"enable_thinking": False}
+            template_kwargs = declared_chat_template_kwargs(dialect, mode)
+            if template_kwargs is not None:
+                extra_body["chat_template_kwargs"] = template_kwargs
             # `return_progress` (FRE-1488) is deliberately NOT here. This builder
             # also serves the non-streaming cloud branch, and llama-server
             # documents the field as stream-only, so sending it from here would
@@ -2237,7 +2281,7 @@ class LiteLLMClient:
         declared_params.update(
             _gate_call_site_params(dialect, {"temperature": temperature}, model_id=self.model_id)
         )
-        if dialect is Dialect.LLAMACPP_QWEN:
+        if dialect in (Dialect.LLAMACPP_QWEN, Dialect.LLAMACPP_QWEN4):
             # FRE-1488. Until generation starts, the only byte this call receives
             # is llama-server's 30 s SSE ping, and a request field
             # (`sse_ping_interval: -1`) can remove it. `return_progress` makes

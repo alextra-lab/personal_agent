@@ -234,6 +234,12 @@ def role_totality_findings(
             f"as a role — remove the stale entry."
         )
 
+    for name in sorted(set(config.outside_total_roles) - declared):
+        findings.append(
+            f"outside_total_roles names {name!r}, which budget.yaml no longer declares "
+            f"as a role — remove the stale entry."
+        )
+
     for name in sorted(set(effective_non_gated) & set(effective_map)):
         findings.append(
             f"role {name!r} is declared both non-gated and mapped to a budget lane "

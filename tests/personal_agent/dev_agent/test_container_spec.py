@@ -55,6 +55,10 @@ class TestAgentProfileIsD33:
         assert profiles.agent.cap_drop == ("ALL",)
         assert profiles.agent.no_new_privileges is True
 
+    def test_the_agent_may_run_60_minutes(self, profiles: ContainerProfiles) -> None:
+        """FRE-1823 (ADR-0159 A1 Q3): the job time limit is 60 minutes."""
+        assert profiles.agent.wall_clock_seconds == 3600
+
     def test_read_only_root_with_declared_writable_paths(self, profiles: ContainerProfiles) -> None:
         agent = profiles.agent
         assert agent.read_only_root is True

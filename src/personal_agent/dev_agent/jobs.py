@@ -12,7 +12,7 @@ take a job while one of its actions runs. A stale supervisor therefore either fi
 cleanup after the takeover removes what it did.
 
 **Time.** Postgres time (``clock_timestamp()``) is the authority for lease expiry, the container
-start and the 30-minute limit. SQL takes durations, never instants from the caller.
+start and the 60-minute limit. SQL takes durations, never instants from the caller.
 """
 
 from __future__ import annotations
@@ -576,7 +576,7 @@ class JobStore:
             operation: The action. It receives the connection, so a database write can join the
                 transaction.
             lease_seconds: The new lease length from now.
-            mark_started: Set ``started_at`` to now, the start of the 30-minute limit (D9.7).
+            mark_started: Set ``started_at`` to now, the start of the 60-minute limit (D9.7).
 
         Returns:
             What ``operation`` returned.

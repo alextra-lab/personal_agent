@@ -182,7 +182,18 @@ class BudgetConfig(BaseModel):
             "previously indistinguishable, with no signal either way. "
             "validate_role_totality rejects a declared role that is neither "
             "capped nor listed here. 'Uncapped' means no per-role ceiling; every "
-            "role remains bounded by the synthetic weekly `_total` cap."
+            "role remains bounded by the synthetic weekly `_total` cap, except a "
+            "role listed in outside_total_roles."
+        ),
+    )
+    outside_total_roles: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Roles that the synthetic weekly `_total` cap does not count (ADR-0159 "
+            "Amendment 1, Q1). caps_for() leaves `_total` out for these roles, so a "
+            "reservation of such a role neither adds to `_total` nor is refused by it. "
+            "Use it only for a role that another counter bounds. An empty list keeps "
+            "every role inside `_total`."
         ),
     )
 
@@ -211,7 +222,8 @@ class BudgetConfig(BaseModel):
 
         Includes both same-role caps and the synthetic ``_total`` caps for
         each window — the gate locks every returned row inside a single
-        transaction so one role can't starve another.
+        transaction so one role can't starve another. A role in
+        ``outside_total_roles`` gets no ``_total`` cap (ADR-0159 Amendment 1, Q1).
 
         Args:
             role: Role being reserved against.
@@ -225,6 +237,6 @@ class BudgetConfig(BaseModel):
         for cap in self.caps:
             if cap.time_window not in time_windows:
                 continue
-            if cap.role == role or cap.role == "_total":
+            if cap.role == role or (cap.role == "_total" and role not in self.outside_total_roles):
                 out.append(cap)
         return out

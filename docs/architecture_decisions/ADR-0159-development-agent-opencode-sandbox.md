@@ -216,7 +216,7 @@ The container holds no GitHub token, no Scaleway key, no Anthropic key, no R2 cr
 
 ### Amendment 1 (2026-12-05) — Budget in steps, saved work, and Python programs
 
-**Status of this amendment:** Proposed. The owner chose the direction on 2026-12-05 ("Follow your recommendations. For python use uv. Allow pypy." and the 60-second notification rule). Four questions stay open for the owner (A1 open questions, below).
+**Status of this amendment:** Proposed. The owner chose the direction on 2026-12-05 ("Follow your recommendations. For python use uv. Allow pypy." and the 60-second notification rule), and answered the four open questions the same day (end of A1).
 
 **Why.** Job `6d94d440` (2026-12-05 19:21–19:24 UTC) built a Python command-line tool on GLM-5.3. It made 34 model calls, read 829,819 input tokens and spent USD 1.98 in 3 minutes. The broker then refused a call of USD 0.43 as `call_too_large`, because it did not fit the €2 job cap. OpenCode ended its run, and the job ended as `failed` with `agent: failed`. The agent made no commit, so the handoff found no change and nothing was kept. The task was also outside D1: the publish check of D7 can only pass a web page.
 
@@ -233,7 +233,7 @@ The owner's decisions of 2026-12-05:
 2. When a call does not fit in the room that the job cap or the month ceiling leaves, the broker refuses that call. It also sets the job token's status from `active` to `paused`, with the reason `budget_step`, and records the amount that the refused call needed. This replaces the `call_too_large` refusal and the `cap_reached` stop of the job cap. The `cap_busy` refusal (only calls in flight block the room) does not change.
 3. **Token status rules.** `stopped` and `revoked` always win over `paused`. A settle that stops a token (D5.8, `cost_unknown`) also stops a `paused` token. Only the gateway's Extend transaction (A1.7) moves a token from `paused` to `active`, and from no other status. The model route (D4.3) refuses a `paused` token. The control relay stays open for a `paused` token, as it does for `stopped`, so the supervisor can read the end event and interrupt the session.
 4. The supervisor waits for the OpenCode run to end (its end event), or interrupts the session first. Then it moves the job to a new state, `awaiting_budget`, and writes one **pause row** to a new table, `dev_job_pauses`: job id, step number, the cap that binds (job or month), the amount that the refused call needed, the start time. The agent container stays, with OpenCode idle. `awaiting_budget` is an active state: it joins the one-job index of D9.3, the active states of the code, and the recovery scan of D9.6.
-5. The job card in the PWA shows the spend, the cap that binds, the amount that the next call needs, and two buttons: **Extend** and **Stop**. Extend adds the smallest multiple of USD 5 that fits the refused call, and the card shows that amount. Usually it is USD 5. A larger amount is open for the owner's confirmation (Q4). The question waits **15 minutes**. The phone notification follows A5.
+5. The job card in the PWA shows the spend, the cap that binds, the amount that the next call needs, and two buttons: **Extend** and **Stop**. Extend adds the smallest multiple of USD 5 that fits the refused call, and the card shows that amount. Usually it is USD 5 (Q4). The question waits **15 minutes**. The phone notification follows A5.
 6. Each answer is one row of a new table, `dev_job_extensions`: job id, step number (unique with the job id), decision, the job amount, the month amount, user, time. The PWA answer endpoint writes it, with the owner's authenticated session. No tool and no model path can write it (D10.4).
 7. **Extend** is one transaction. It requires that the job is `awaiting_budget` at that step and that the token is `paused`. It inserts the `extend` row, raises the job cap, raises the month ceiling of the pause's month when the month binds, moves the token's expiry forward by the paused time, and sets the token to `active`. After the commit, the supervisor sends the same OpenCode session one prompt to continue the task. Paused time does not count against the 30-minute limit of D9.7. A second answer to the step, or an answer to an older step, fails the transaction and changes nothing.
 8. **Stop, or no answer in 15 minutes:** the transaction that leaves `awaiting_budget` writes a `stop` row for the step. Every other path out of `awaiting_budget` writes the same row: a `cost_unknown` stop, a cost-gate refusal and recovery. So a late Extend fails. Then the job revokes its token, stops the agent container, and ends as `cap_reached` after the save step of A2.
@@ -241,11 +241,12 @@ The owner's decisions of 2026-12-05:
 10. A refusal by the cost gate (ADR-0065, `on_denial: raise` for `dev_agent`) during a job ends the job through the save step of A2, with the stop reason `cost_gate_denied`. Today the same refusal ends the job as `agent: failed`.
 11. **Not verified yet:** that OpenCode 2.2.5 ends its run with an end event after a provider refusal, and takes a new prompt in the same session after it. The adapter starts one session for each job today and closes it at the run's end, so it needs a method for a second prompt. The first step of the budget ticket checks both on the pinned image with a fake provider. If the check fails, the fallback is Option K (below): the broker holds the call before its reserve during the pause, so no cost-gate reservation is open.
 
-**Open questions for the owner.** This amendment does not decide these:
-- **Q1 — The weekly total cap.** The `dev_agent` role counts in the cost gate's weekly `_total` cap of USD 30 for all of Seshat's cloud calls. Two extended jobs in one week can use that cap up, and then every cloud call of Seshat is refused until the week ends. Master recommends that `dev_agent` leaves `_total`: its own caps and the owner's steps already bound it.
-- **Q2 — A model choice for each job.** D5.13 makes the model a configuration value, and the approval card offers no choice. The owner asked why the system did not ask for a model.
-- **Q3 — The 30-minute limit.** Job `6d94d440` spent USD 2 in 3 minutes. A large build can reach the time limit before the budget.
-- **Q4 — One call larger than USD 5.** A single call can need up to about USD 10.5 (Sol, upper price tier). A1.5 lets one Extend approve the smallest multiple of USD 5 that fits that call. The owner confirms this, or chooses that such a call stops the job.
+**The owner's answers of 2026-12-05 ("Follow your recomendations"):**
+- **Q1 — The weekly total cap.** The `dev_agent` role leaves the cost gate's weekly `_total` cap (USD 30). Its own job and month counters and the owner's steps bound it. Before this change, two extended jobs in one week could use the `_total` cap up and stop every cloud call of Seshat.
+- **Q2 — A model for each job (amends D5.13).** The approval card offers the broker's three build models: GLM-5.3, Sonnet 5 and GPT-6.1 Sol. GLM-5.3 is selected by default. The owner's choice is part of the durable decision of D10.3, and the job row stores it. The model still is not a tool argument: the model never chooses it.
+- **Q3 — The time limit (amends D9.7).** A job may run 60 minutes, not 30. Paused time does not count (A1.7). The token expiry follows the new limit.
+- **Q4 — One call larger than USD 5.** One Extend approves the smallest multiple of USD 5 that fits the refused call, and the card shows that amount (A1.5).
+- "pypy" in the owner's message means PyPI, the Python package registry (A4). The PyPy interpreter is not in scope.
 
 #### A2 — Every end state keeps the agent's work (amends D8.8 and D9.6)
 
@@ -464,6 +465,9 @@ These criteria are adjudicated on the umbrella ticket FRE-1679, after the implem
 - **AC-14 — The sandbox reaches PyPI and nothing more.** The AC-3 probe adds `pypi.org` and `files.pythonhosted.org` as successes from the agent container. From the fetch container, only those two hosts answer, and `registry.npmjs.org`, the agent's proxy, the broker and an agent container are refused. Every refusal of AC-3 stays a refusal. The broker's database role is refused an update of the cap column of `dev_job_tokens`, and any write to `dev_month_caps`, `dev_job_pauses` and `dev_job_extensions`. The inspect report covers the fetch container. **Check:** the committed probe script. *Fails if* a PyPI host is refused, any target that AC-3 refuses answers, the fetch container reaches a refused target, a refused grant succeeds, or the inspect report lacks the fetch container.
 - **AC-15 — A phone notification comes only for an unanswered question.** For the budget question and for the approval card: a question answered in 60 seconds sends no push, and a question left for more than 60 seconds sends one push. **Check:** a unit test with a fake clock for each, `owner_ntfy` logs, and one live check by the owner. *Fails if* a push goes before 60 seconds, goes for an answered question, or goes twice.
 
+- **AC-16 — The owner chooses the model, and the model does not.** The approval card offers the three build models, with GLM-5.3 selected. A job approved with Sonnet 5 runs every call on Sonnet 5: its token, its `dev_job_calls` rows and its job row name that model. A tool call whose arguments name a model is refused before the card. **Check:** a seeded approval for each model, and `dev_job_calls`. *Fails if* a job runs on another model than the card's choice, or a model-written argument chooses the model.
+- **AC-17 — The new limits bind.** A seeded job runs past 30 minutes and ends as `timed_out` after 60 minutes of running time, with paused time not counted. With the `_total` weekly counter full, a `dev_agent` call is still admitted by the cost gate, and the job and month counters still bind. **Check:** fake-clock tests, and the cost-gate configuration that the broker loads. *Fails if* a job ends at 30 minutes, runs past 60 minutes of running time, or a `dev_agent` call is refused by `_total`.
+
 **Coverage of the decision by the criteria:**
 
 | Decision | Criteria |
@@ -485,6 +489,8 @@ These criteria are adjudicated on the umbrella ticket FRE-1679, after the implem
 | A4 PyPI, `uv`, the fetch container | AC-14 |
 | A5 notification after 60 seconds | AC-15 |
 | A6 evaluation | AC-9 |
+| A1 Q1 weekly total, Q3 time limit | AC-17 |
+| A1 Q2 model chosen on the card | AC-16 |
 
 ---
 
@@ -541,7 +547,7 @@ Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. T
 
 ### 2026-12-05 - Amendment 1 proposed: budget steps, saved work, Python programs
 **Changed By:** master, after the owner's decisions of 2026-12-05 on FRE-1689 (job `6d94d440`)
-**Reason:** A large build spent the €2 job cap in 3 minutes, and the failed job kept nothing. The owner chose USD 5 steps that they approve, saved work at every end state, tests and validation for every build, and Python programs with `uv` and PyPI. Four questions stay open (A1, Q1–Q4). An independent review (second-opinion, 2026-12-05) found 4 blocking defects in the first draft: a Python check that could not pass a good project, token status rules for `paused`, a stale AC-2 and no month bound, and a save step that could lose commits. This text fixes all four. A second pass found one more (the control relay must stay open for a `paused` token), also fixed.
+**Reason:** A large build spent the €2 job cap in 3 minutes, and the failed job kept nothing. The owner chose USD 5 steps that they approve, saved work at every end state, tests and validation for every build, and Python programs with `uv` and PyPI. The owner answered the four open questions (A1, Q1–Q4) the same day. An independent review (second-opinion, 2026-12-05) found 4 blocking defects in the first draft: a Python check that could not pass a good project, token status rules for `paused`, a stale AC-2 and no month bound, and a save step that could lose commits. This text fixes all four. A second pass found one more (the control relay must stay open for a `paused` token), also fixed.
 
 ---
 

@@ -59,6 +59,20 @@ def _host(url: str) -> str:
     return urlsplit(url).hostname or url
 
 
+def _provider_of(model_config: ModelConfig, key: str) -> str:
+    """Return the provider name of a catalog entry.
+
+    Raises:
+        BrokerStartupError: The key is not in the catalog, or its entry names no provider.
+    """
+    entry = model_config.models.get(key)
+    if entry is None:
+        raise BrokerStartupError(f"the broker's model {key!r} is not in the model catalog")
+    if entry.provider is None:
+        raise BrokerStartupError(f"the broker's model {key!r} has no provider in the catalog")
+    return entry.provider
+
+
 def provider_urls(config: BrokerConfig, model_config: ModelConfig) -> list[str]:
     """Return the base URL of each provider that a model of the broker names.
 
@@ -72,23 +86,18 @@ def provider_urls(config: BrokerConfig, model_config: ModelConfig) -> list[str]:
         The URLs, one for each provider, in the order of the models.
 
     Raises:
-        BrokerStartupError: If a model is not in the catalog, or a provider has no known URL.
+        BrokerStartupError: If a model is not in the catalog, has no provider, or its provider has
+            no known URL.
     """
     from personal_agent.llm_client.litellm_client import _KNOWN_DEFAULT_HOSTS  # noqa: PLC0415
 
     urls: list[str] = []
     for key in config.models:
-        entry = model_config.models.get(key)
-        if entry is None or entry.provider is None:
-            raise BrokerStartupError(f"the broker's model {key!r} is not in the model catalog")
-        provider = model_config.providers.get(entry.provider)
-        url = (
-            None
-            if provider is None
-            else provider.base_url or _KNOWN_DEFAULT_HOSTS.get(entry.provider)
-        )
+        name = _provider_of(model_config, key)
+        provider = model_config.providers.get(name)
+        url = None if provider is None else provider.base_url or _KNOWN_DEFAULT_HOSTS.get(name)
         if url is None:
-            raise BrokerStartupError(f"the provider {entry.provider!r} has no known URL")
+            raise BrokerStartupError(f"the provider {name!r} has no known URL")
         if url not in urls:
             urls.append(url)
     return urls
@@ -106,11 +115,12 @@ def check_provider_credentials(
             in its ``auth_env``.
 
     Raises:
-        BrokerStartupError: If a key is missing. The message names the variable, never a value.
+        BrokerStartupError: If a model is not in the catalog or has no provider, or a key is
+            missing. The message names the variable, never a value.
     """
     missing: list[str] = []
     for key in config.models:
-        provider = model_config.providers.get(model_config.models[key].provider or "")
+        provider = model_config.providers.get(_provider_of(model_config, key))
         if provider is None or not provider.auth_env:
             continue
         variable = f"AGENT_{provider.auth_env.upper()}"

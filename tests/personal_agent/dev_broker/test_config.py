@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from personal_agent.config import load_model_config
 from personal_agent.cost_gate.gate import RESERVATION_TTL_SECONDS
 from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
+from personal_agent.dev_broker.worst_case import worst_case_rates
 
 
 @pytest.fixture(scope="module")
@@ -74,9 +75,11 @@ class TestCommittedConfig:
         catalog = load_model_config().models
         for key in config.models:
             entry = catalog[key]
-            smallest = Decimal(config.prompt_overhead_tokens) * Decimal(
-                str(entry.input_cost_per_token)
-            ) + Decimal(config.max_output_tokens) * Decimal(str(entry.output_cost_per_token))
+            input_rate, output_rate = worst_case_rates(entry)
+            smallest = (
+                Decimal(config.prompt_overhead_tokens) * input_rate
+                + Decimal(config.max_output_tokens) * output_rate
+            )
             assert smallest < config.job_cap_usd / 10, key
 
     def test_listeners_use_two_ports(self, config: BrokerConfig) -> None:

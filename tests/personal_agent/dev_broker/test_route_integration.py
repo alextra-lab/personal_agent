@@ -279,3 +279,88 @@ async def test_a_job_token_is_valid_for_its_own_model_and_for_no_other_route(
         await admin_pool.execute(
             "DELETE FROM dev_month_spend WHERE month_start = $1", _NOW.date().replace(day=1)
         )
+
+
+@pytest.mark.parametrize(
+    ("model_key", "input_rate", "output_rate"),
+    [
+        # Sonnet: every prompt token is a five-minute cache write at 1.25x the input price.
+        ("claude_sonnet", "0.0000025", "0.00001"),
+        # Sol: the prompt is above 272,000 tokens, and every token is a cache write.
+        ("gpt-6.1-sol", "0.000005", "0.000015"),
+    ],
+)
+async def test_calls_at_the_highest_price_never_pass_the_job_cap(
+    broker_pool: asyncpg.Pool,
+    admin_pool: asyncpg.Pool,
+    model_key: str,
+    input_rate: str,
+    output_rate: str,
+) -> None:
+    """FRE-1808 review, C: a call at the highest tier is covered by its reservation.
+
+    Each call settles at the highest price that a request of its size can bill. If the reservation
+    were at the base price, a call would settle above it (``cost_unknown``) and the job could pass
+    the cap by the difference.
+    """
+    from personal_agent.dev_broker.model_route import prompt_token_bound
+
+    config = load_broker_config()
+    cap = config.job_cap_usd
+    job_id = uuid4()
+    token = await issue_job_token(
+        admin_pool,
+        job_id=job_id,
+        model_key=model_key,
+        trace_id=uuid4(),
+        session_id=uuid4(),
+        expires_at=_NOW + timedelta(days=1),
+    )
+
+    async def highest_tier(request: ModelRequest, _t: TraceContext) -> LLMResponse:
+        bound = prompt_token_bound(request.messages, request.tools, config.prompt_overhead_tokens)
+        cost = Decimal(bound) * Decimal(input_rate) + request.max_tokens * Decimal(output_rate)
+        return llm_response(cost_usd=float(cost))
+
+    route = ModelRoute(
+        config=config,
+        ledger=SpendLedger(broker_pool, job_cap_usd=cap, month_cap_usd=Decimal("35.4")),
+        dispatcher=FakeDispatcher(highest_tier),
+        catalog=load_model_config().models,
+        clock=FakeClock(_NOW),
+    )
+    body = {"model": model_key, "messages": [{"role": "user", "content": "x" * 60_000}]}
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=build_model_app(route)), base_url="http://broker"
+        ) as client:
+            statuses = []
+            for _ in range(40):
+                response = await client.post(
+                    "/v1/chat/completions", content=json.dumps(body).encode(), headers=headers
+                )
+                statuses.append(response.status_code)
+                if response.status_code != 200:
+                    break
+        rows = await broker_pool.fetch(
+            "SELECT reserved_usd, settled_usd, status FROM dev_job_calls WHERE job_id = $1",
+            job_id,
+        )
+        spend = await broker_pool.fetchrow(
+            "SELECT committed_usd, reserved_usd FROM dev_job_spend WHERE job_id = $1", job_id
+        )
+        token_row = await broker_pool.fetchrow(
+            "SELECT status, stop_reason FROM dev_job_tokens WHERE job_id = $1", job_id
+        )
+        assert statuses[-1] == 403, "the job must reach its cap inside 40 calls"
+        assert len(rows) >= 2
+        assert {row["status"] for row in rows} == {"settled"}  # none above its reservation
+        assert all(row["settled_usd"] <= row["reserved_usd"] for row in rows)
+        assert spend["committed_usd"] <= cap
+        assert (token_row["status"], token_row["stop_reason"]) != ("stopped", "cost_unknown")
+    finally:
+        await delete_job_rows(admin_pool, job_id)
+        await admin_pool.execute(
+            "DELETE FROM dev_month_spend WHERE month_start = $1", _NOW.date().replace(day=1)
+        )

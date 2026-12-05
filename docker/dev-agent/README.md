@@ -91,6 +91,16 @@ refuse a sampler, and the catalog mode owns it. `claude_sonnet` runs with adapti
 and `gpt-6.1-sol` with reasoning effort `medium` (their `default` modes). Thinking and reasoning tokens count
 as output, inside `max_output_tokens`.
 
+What the route lets through (`request_filter.py`): function tools only, rebuilt from name, description,
+parameters and `strict`; `tool_choice` as `auto`, `none`, `required` or a function of the request; messages with
+the known keys only. Anything else is a 400 before a reserve (no hosted tool, no remote MCP server, no
+message-level cache marker). The reservation uses the highest price that a request can bill (`worst_case.py`):
+for Sonnet the five-minute cache write (1.25x input), for Sol the tier above 272,000 prompt tokens.
+For `claude_sonnet` the broker keeps the signed thinking blocks of each tool turn in memory (`thinking.py`,
+bounded, lost on restart) and sends them back on the next call. If they are missing, that call and the rest of
+the loop run with thinking off. A forced tool choice becomes `auto` on this model (Anthropic refuses it while
+thinking is on).
+
 ### First deploy (master)
 
 1. Add the role `dev_agent` to the real `config/governance/budget.yaml`, as in `budget.yaml.example` (the role

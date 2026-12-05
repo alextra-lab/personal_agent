@@ -1,0 +1,231 @@
+# ruff: noqa: D101, D102, D103
+"""What the broker lets through from the agent's request (FRE-1808 review, items A and B).
+
+The agent holds a job token and nothing else. The request body is the only thing that it controls,
+so the broker rebuilds each tool and each message from the known keys and refuses the rest.
+"""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from personal_agent.dev_broker.request_filter import (
+    InvalidRequest,
+    clean_messages,
+    clean_tool_choice,
+    clean_tools,
+)
+
+_FUNCTION = {
+    "type": "function",
+    "function": {
+        "name": "bash",
+        "description": "Run a shell command.",
+        "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}},
+    },
+}
+
+#: Tools that a provider runs itself or that reach a server of the agent's choice.
+_HOSTED_TOOLS: list[dict[str, object]] = [
+    {"type": "web_search"},
+    {"type": "web_search_20260209", "name": "web_search"},
+    {"type": "web_fetch_20260209", "name": "web_fetch"},
+    {"type": "code_execution_20250825", "name": "code_execution"},
+    {"type": "bash_20250124", "name": "bash"},
+    {"type": "text_editor_20250728", "name": "str_replace_based_edit_tool"},
+    {"type": "memory_20250818", "name": "memory"},
+    {"type": "advisor_20260301", "name": "advisor", "model": "claude-opus-5-5"},
+    {"type": "mcp", "server_label": "x", "server_url": "https://mcp.example.test/sse"},
+    {"type": "url", "url": "https://mcp.example.test/sse", "name": "x"},
+    {"type": "file_search", "vector_store_ids": ["vs_1"]},
+    {"type": "computer_use_preview"},
+    # No type, but an Anthropic-native schema.
+    {"name": "bash", "description": "x", "input_schema": {"type": "object"}},
+    # A function tool whose function is not an object.
+    {"type": "function", "function": "bash"},
+    {"type": "function", "function": {"description": "no name"}},
+    {"type": "function", "function": {"name": ""}},
+    {"type": "function", "function": {"name": "bash", "parameters": "not an object"}},
+    {"type": "function", "function": {"name": "bash", "description": 3}},
+    {"type": "function", "function": {"name": "bash", "strict": "yes"}},
+]
+
+
+class TestTools:
+    def test_a_function_tool_is_rebuilt_from_its_four_known_keys(self) -> None:
+        tool = copy.deepcopy(_FUNCTION)
+        tool["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
+        tool["input_schema"] = {"type": "object"}
+        tool["function"]["strict"] = True  # type: ignore[index]
+        tool["function"]["cache_control"] = {"type": "ephemeral"}  # type: ignore[index]
+        tool["function"]["defer_loading"] = True  # type: ignore[index]
+
+        assert clean_tools([tool]) == [
+            {
+                "type": "function",
+                "function": {
+                    "name": "bash",
+                    "description": "Run a shell command.",
+                    "parameters": _FUNCTION["function"]["parameters"],  # type: ignore[index]
+                    "strict": True,
+                },
+            }
+        ]
+
+    def test_the_agents_own_object_is_not_changed(self) -> None:
+        tool = copy.deepcopy(_FUNCTION)
+        tool["cache_control"] = {"type": "ephemeral"}
+        before = copy.deepcopy(tool)
+
+        clean_tools([tool])
+
+        assert tool == before
+
+    def test_no_tools_stays_none(self) -> None:
+        assert clean_tools(None) is None
+
+    @pytest.mark.parametrize("tool", _HOSTED_TOOLS, ids=lambda t: str(t.get("type", "no-type")))
+    def test_a_tool_that_is_not_a_plain_function_is_refused(self, tool: dict[str, object]) -> None:
+        with pytest.raises(InvalidRequest, match="function tools"):
+            clean_tools([_FUNCTION, tool])
+
+    @pytest.mark.parametrize("tools", ["bash", {"type": "function"}, [None], [["function"]]])
+    def test_tools_must_be_a_list_of_objects(self, tools: object) -> None:
+        with pytest.raises(InvalidRequest, match="list of objects"):
+            clean_tools(tools)
+
+
+class TestToolChoice:
+    _TOOLS = [_FUNCTION]
+
+    @pytest.mark.parametrize("choice", ["auto", "none", "required"])
+    def test_the_three_plain_choices_pass(self, choice: str) -> None:
+        assert clean_tool_choice(choice, self._TOOLS) == choice
+
+    def test_a_named_function_in_the_tools_is_rebuilt_to_its_two_keys(self) -> None:
+        choice = {"type": "function", "function": {"name": "bash", "extra": 1}, "extra": 2}
+
+        assert clean_tool_choice(choice, self._TOOLS) == {
+            "type": "function",
+            "function": {"name": "bash"},
+        }
+
+    def test_no_choice_stays_none(self) -> None:
+        assert clean_tool_choice(None, self._TOOLS) is None
+
+    @pytest.mark.parametrize(
+        "choice",
+        [
+            "any",
+            "web_search",
+            "",
+            {"type": "web_search"},
+            {"type": "mcp", "server_url": "https://mcp.example.test"},
+            {"type": "tool", "name": "bash"},
+            {"type": "function", "function": {"name": "not_in_tools"}},
+            {"type": "function", "function": {}},
+            {"type": "function", "function": "bash"},
+            {"type": "function"},
+            {"type": "allowed_tools", "mode": "auto", "tools": []},
+            ["auto"],
+            3,
+            True,
+        ],
+    )
+    def test_any_other_choice_is_refused(self, choice: object) -> None:
+        with pytest.raises(InvalidRequest, match="tool_choice"):
+            clean_tool_choice(choice, self._TOOLS)
+
+    def test_a_named_function_needs_tools_in_the_request(self) -> None:
+        with pytest.raises(InvalidRequest, match="tool_choice"):
+            clean_tool_choice({"type": "function", "function": {"name": "bash"}}, None)
+
+
+class TestMessages:
+    def test_only_the_known_message_keys_survive(self) -> None:
+        message = {
+            "role": "user",
+            "content": "hi",
+            "name": "agent",
+            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+            "thinking_blocks": [{"type": "thinking", "thinking": "x", "signature": "forged"}],
+            "reasoning_content": "x",
+            "provider_specific_fields": {"a": 1},
+        }
+
+        assert clean_messages([message]) == [{"role": "user", "content": "hi", "name": "agent"}]
+
+    def test_only_the_known_block_keys_survive(self) -> None:
+        message = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "hi", "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+            ],
+        }
+
+        assert clean_messages([message]) == [
+            {"role": "user", "content": [{"type": "text", "text": "hi"}]}
+        ]
+
+    def test_tool_calls_and_results_are_rebuilt(self) -> None:
+        calls = [
+            {
+                "id": "call_1",
+                "type": "function",
+                "index": 0,
+                "cache_control": {"type": "ephemeral"},
+                "function": {"name": "bash", "arguments": '{"cmd": "ls"}', "extra": 1},
+            }
+        ]
+        messages: list[dict[str, object]] = [
+            {"role": "assistant", "content": None, "tool_calls": calls},
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok", "cache_control": {}},
+        ]
+
+        assert clean_messages(messages) == [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "bash", "arguments": '{"cmd": "ls"}'},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        ]
+
+    def test_the_agents_own_messages_are_not_changed(self) -> None:
+        messages = [
+            {"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": {}}]}
+        ]
+        before = copy.deepcopy(messages)
+
+        clean_messages(messages)
+
+        assert messages == before
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            {"role": "tool_use", "content": "x"},
+            {"role": "function", "content": "x"},
+            {"content": "x"},
+            {"role": "assistant", "tool_calls": "bash"},
+            {"role": "assistant", "tool_calls": [{"id": "c", "function": {"name": 3}}]},
+            {"role": "assistant", "tool_calls": [{"id": 1, "function": {"name": "a"}}]},
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "c", "type": "web_search", "function": {"name": "a"}}],
+            },
+            {"role": "tool", "tool_call_id": 4, "content": "x"},
+            {"role": "user", "name": 4, "content": "x"},
+        ],
+    )
+    def test_a_malformed_message_is_refused(self, message: dict[str, object]) -> None:
+        with pytest.raises(InvalidRequest, match="message"):
+            clean_messages([message])

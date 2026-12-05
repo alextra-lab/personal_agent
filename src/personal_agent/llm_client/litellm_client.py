@@ -736,6 +736,7 @@ def _strip_cache_control(
         tools: OpenAI-format tool definitions list, or None (modified in-place).
     """
     for msg in messages:
+        msg.pop("cache_control", None)  # a message-level marker: litellm moves it onto the block
         content = msg.get("content")
         if isinstance(content, list):
             for block in content:
@@ -766,6 +767,8 @@ def _enforce_cache_control_cap(
     """
     static = 0
     if messages:
+        # A marker on the message itself counts too: litellm moves it onto a block (FRE-1808).
+        static += 1 if "cache_control" in messages[0] else 0
         sys_content = messages[0].get("content")
         if isinstance(sys_content, list):
             static += sum(1 for b in sys_content if isinstance(b, dict) and "cache_control" in b)
@@ -773,10 +776,13 @@ def _enforce_cache_control_cap(
         if isinstance(tool, dict) and "cache_control" in tool:
             static += 1
 
+    # Each holder is a content block or a message that carries a marker, oldest first.
     history_blocks: list[dict[str, Any]] = []
     for idx, msg in enumerate(messages):
         if idx == 0:  # system anchor — never dropped
             continue
+        if "cache_control" in msg:
+            history_blocks.append(msg)
         content = msg.get("content")
         if isinstance(content, list):
             history_blocks.extend(
@@ -1289,6 +1295,7 @@ class LiteLLMClient:
         prompt_identity: PromptIdentity | None = None,
         progress_sink: GenerationProgress | None = None,
         cache_tail: bool = False,
+        disable_thinking: bool = False,
         **kwargs: Any,
     ) -> LLMResponse:
         """Make an LLM call via LiteLLM to any cloud provider.
@@ -1333,6 +1340,9 @@ class LiteLLMClient:
                 breakpoint, for an agent's tool loop (FRE-1808, see
                 :func:`_apply_anthropic_cache_control`). Ignored by every other
                 provider and by local placement.
+            disable_thinking: Send the call with thinking off (FRE-1808). Only the
+                ``anthropic_adaptive`` dialect has a lever: the catalog's ``effort`` is
+                replaced by ``thinking: {"type": "disabled"}``. Any other dialect ignores it.
             **kwargs: Additional provider-specific parameters passed to litellm.
 
         Returns:
@@ -1531,6 +1541,11 @@ class LiteLLMClient:
             # text documents, and F9 measured the provider honouring the value
             # once it is forwarded.
             litellm_kwargs["allowed_openai_params"] = ["reasoning_effort"]
+        if disable_thinking and dialect is Dialect.ANTHROPIC_ADAPTIVE:
+            # litellm maps `reasoning_effort` onto `thinking: adaptive` + `output_config`. Both go,
+            # and the explicit off value takes their place.
+            litellm_kwargs.pop("reasoning_effort", None)
+            litellm_kwargs["thinking"] = {"type": "disabled"}
         if (
             self.provider in _CATALOG_DECLARED_TOOL_PROVIDERS
             and self.model_def is not None

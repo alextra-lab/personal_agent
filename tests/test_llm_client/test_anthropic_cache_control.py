@@ -382,3 +382,88 @@ def test_cache_tail_does_not_mutate_the_callers_messages() -> None:
     before = copy.deepcopy(_TOOL_LOOP)
     _decorated_anthropic_copy(_TOOL_LOOP, _ONE_TOOL, frozen_layout=True, cache_tail=True)
     assert _TOOL_LOOP == before
+
+
+def _all_markers(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> list[Any]:
+    """Every ``cache_control`` value that litellm would carry: on a message, a block, or a tool."""
+    found: list[Any] = [m["cache_control"] for m in messages if "cache_control" in m]
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list):
+            found += [b["cache_control"] for b in content if "cache_control" in b]
+    found += [t["cache_control"] for t in tools or [] if "cache_control" in t]
+    return found
+
+
+_LONG_LIVED = {"type": "ephemeral", "ttl": "1h"}
+
+
+def _messages_with_markers_everywhere() -> list[dict[str, Any]]:
+    return [
+        {"role": "system", "content": "sys", "cache_control": dict(_LONG_LIVED)},
+        {"role": "user", "content": "q1", "cache_control": dict(_LONG_LIVED)},
+        {"role": "assistant", "content": "a1", "cache_control": dict(_LONG_LIVED)},
+        {"role": "user", "content": "q2", "cache_control": dict(_LONG_LIVED)},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash"}}],
+            "cache_control": dict(_LONG_LIVED),
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": "out",
+            "cache_control": dict(_LONG_LIVED),
+        },
+    ]
+
+
+def test_a_message_level_marker_of_the_caller_does_not_survive_the_decoration() -> None:
+    """A marker with a one-hour lifetime would bill a write at twice the input price."""
+    messages, tools = _decorated_anthropic_copy(
+        _messages_with_markers_everywhere(), _ONE_TOOL, frozen_layout=True, cache_tail=True
+    )
+
+    markers = _all_markers(messages, tools)
+    assert {"type": "ephemeral", "ttl": "1h"} not in markers
+    assert all(marker == {"type": "ephemeral"} for marker in markers)
+
+
+def test_no_request_carries_more_than_four_breakpoints() -> None:
+    messages, tools = _decorated_anthropic_copy(
+        _messages_with_markers_everywhere(), _ONE_TOOL, frozen_layout=True, cache_tail=True
+    )
+
+    assert len(_all_markers(messages, tools)) <= 4
+
+
+def test_the_cap_counts_and_drops_message_level_markers() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "sys"},
+        *[
+            {"role": "user", "content": f"q{i}", "cache_control": {"type": "ephemeral"}}
+            for i in range(6)
+        ],
+    ]
+
+    _enforce_cache_control_cap(messages, None, cap=4)
+
+    assert len(_all_markers(messages, None)) == 4
+    # The newest markers stay: the earliest history markers are dropped first.
+    assert [i for i, m in enumerate(messages) if "cache_control" in m] == [3, 4, 5, 6]
+
+
+def test_the_cap_counts_a_message_level_marker_on_the_system_message() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "sys", "cache_control": {"type": "ephemeral"}},
+        *[
+            {"role": "user", "content": f"q{i}", "cache_control": {"type": "ephemeral"}}
+            for i in range(5)
+        ],
+    ]
+
+    _enforce_cache_control_cap(messages, None, cap=4)
+
+    assert len(_all_markers(messages, None)) == 4
+    assert "cache_control" in messages[0]

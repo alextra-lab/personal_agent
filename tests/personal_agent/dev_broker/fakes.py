@@ -82,6 +82,7 @@ def llm_response(
     usage: dict[str, int] | None = None,
     cost_usd: float = 0.0004,
     finish_reason: str = "stop",
+    raw: dict[str, object] | None = None,
 ) -> LLMResponse:
     """A response in the shape that ``LiteLLMClient.respond`` returns."""
     return LLMResponse(  # type: ignore[typeddict-item]
@@ -95,7 +96,7 @@ def llm_response(
         response_id="r-1",
         cost_usd=cost_usd,
         finish_reason=finish_reason,
-        raw={},
+        raw={} if raw is None else raw,
     )
 
 

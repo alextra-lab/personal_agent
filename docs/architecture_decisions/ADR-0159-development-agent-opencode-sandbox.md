@@ -432,7 +432,13 @@ What this changes in the text above:
 - **Models.** The catalog prices per million tokens are about $2.12 in and $6.49 out for GLM-5.3, $2 and $10 for Sonnet 5, and $2 and $10 for Sol up to 272,000 prompt tokens. The caps do not change: EUR 2 for each job and EUR 30 for each month. A job that reaches the cap is a result of the paid run (FRE-1689), not a fault of the broker.
 - **Unchanged.** D5.13 says the model is a configuration value and not a tool argument. The `dev_job` tool still runs a job on `default_model`.
 
-Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. Sonnet's thinking blocks are not sent back on the second call of a tool loop, because the OpenAI-compatible route does not carry them. Adaptive thinking allows a turn without one, so the request is valid by the API's rules, but no test has sent one to Anthropic.
+What the review of the same change added (FRE-1808, 2026-12-05):
+
+- **The request is rebuilt.** The agent controls the request body, and litellm forwards hosted tools (web search and fetch, code execution, an advisor tool with a model of the caller's choice, a remote MCP server) that the reservation does not price. The route accepts a tool only as `type: function` and rebuilds it from its name, description, parameters and `strict`. It accepts `tool_choice` only as `auto`, `none`, `required`, or a function that is in the request. It rebuilds each message from the known message and block keys, so a message-level `cache_control` (for example `ttl: 1h`, which bills a write at twice the input price) cannot pass. Anything else is a 400 before a reserve. The client also counts a message-level marker in its limit of four breakpoints.
+- **The reservation is the worst case.** It uses the highest input and output price that a request of the broker can bill, from litellm's price map (never below the catalog price): a five-minute cache write for Sonnet (1.25x input), and the tier above 272,000 prompt tokens for Sol (a $5 cache write, $15 output). The broker sends no service tier, no batch and no extended cache lifetime, so the keys for those are not prices of this route.
+- **Sonnet thinking in a tool loop.** Anthropic needs the signed thinking blocks of the last assistant turn back on the next call. The broker keeps them in a bounded store in memory, under the job token and the tool call ids, and puts them back before the matching turn. If a block is missing (the broker restarted, or the store dropped it), that call and the rest of the loop go out with thinking off. A forced tool choice (`required`, or a named function) becomes `auto` on this dialect, because Anthropic refuses a forced choice while thinking is on.
+
+Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. The thinking round trip is proven on the wire with a fake provider, and no request has gone to Anthropic.
 
 ---
 

@@ -191,6 +191,48 @@ class TestProviders:
 
         check_provider_credentials(load_broker_config(), load_model_config(), secrets)
 
+    @pytest.mark.parametrize("check", ["urls", "credentials"])
+    def test_a_model_that_is_not_in_the_catalog_is_a_startup_error_not_a_key_error(
+        self, check: str
+    ) -> None:
+        from types import SimpleNamespace
+
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import check_provider_credentials, provider_urls
+
+        config = load_broker_config().model_copy(update={"models": ("glm-5.3-scalewya",)})
+        secrets = SimpleNamespace(scaleway_secret_key="a")
+
+        with pytest.raises(BrokerStartupError, match="glm-5.3-scalewya") as raised:
+            if check == "urls":
+                provider_urls(config, load_model_config())
+            else:
+                check_provider_credentials(config, load_model_config(), secrets)
+
+        assert "not in the model catalog" in str(raised.value)
+
+    @pytest.mark.parametrize("check", ["urls", "credentials"])
+    def test_a_catalog_entry_without_a_provider_has_its_own_message(self, check: str) -> None:
+        from types import SimpleNamespace
+
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import check_provider_credentials, provider_urls
+
+        config = load_broker_config().model_copy(update={"models": ("local-model",)})
+        catalog = SimpleNamespace(
+            models={"local-model": SimpleNamespace(provider=None)}, providers={}
+        )
+
+        with pytest.raises(BrokerStartupError, match="local-model") as raised:
+            if check == "urls":
+                provider_urls(config, catalog)  # type: ignore[arg-type]
+            else:
+                check_provider_credentials(config, catalog, SimpleNamespace())  # type: ignore[arg-type]
+
+        assert "no provider" in str(raised.value)
+        assert "not in the model catalog" not in str(raised.value)
+
 
 class TestApps:
     def test_the_model_app_has_only_the_chat_route(self) -> None:

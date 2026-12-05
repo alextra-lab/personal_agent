@@ -1,5 +1,5 @@
 # ruff: noqa: D101, D102
-"""The Sonnet 5 and GPT-6.1-sol routes of the broker (ADR-0159 D5.13; FRE-1808).
+"""The broker's dispatch path, route to provider wire (ADR-0159 D5.13; FRE-1808).
 
 The real route, the real ``LiteLLMDispatcher`` and the real ``LiteLLMClient`` run. Only two things
 are fake: the ledger (a ledger test needs the database, and :class:`FakeLedger` records the settle)
@@ -14,8 +14,8 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from decimal import Decimal
-from typing import Any
+from decimal import ROUND_UP, Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -27,11 +27,12 @@ from personal_agent.config import load_model_config, settings
 from personal_agent.config.config_guard import repo_root
 from personal_agent.cost_gate import load_budget_config
 from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
-from personal_agent.dev_broker.dispatch import LiteLLMDispatcher
+from personal_agent.dev_broker.dispatch import LiteLLMDispatcher, refuses_temperature
 from personal_agent.dev_broker.ledger import Settled
 from personal_agent.dev_broker.model_route import ModelRoute, build_model_app
 from personal_agent.dev_broker.tokens import hash_token
 from personal_agent.llm_client import litellm_client as litellm_client_module
+from personal_agent.llm_client.models import Dialect
 from personal_agent.llm_client.pricing import register_model_pricing
 from personal_agent.security import DomainGuard, GuardMode
 
@@ -43,6 +44,7 @@ _TOKEN = "job-token-1"
 _NOON = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 _SONNET = "claude_sonnet"
 _SOL = "gpt-6.1-sol"
+_ROUTES = ["glm-5.3-scaleway", "deepseek-v4.1-flash-scaleway", _SONNET, _SOL]
 
 _TOOLS = [
     {
@@ -58,11 +60,11 @@ _TOOLS = [
         },
     }
 ]
-_TURN_ONE = [
+_TURN_ONE: list[dict[str, object]] = [
     {"role": "system", "content": "You build web pages."},
     {"role": "user", "content": "make index.html"},
 ]
-_TURN_TWO = [
+_TURN_TWO: list[dict[str, object]] = [
     *_TURN_ONE,
     {
         "role": "assistant",
@@ -80,14 +82,21 @@ _TURN_TWO = [
 
 
 def _anthropic_answer(
-    *, tool: bool, cache_read: int = 0, cache_write: int = 0, fresh: int = 100
-) -> dict[str, Any]:
-    content: list[dict[str, Any]] = [{"type": "text", "text": "Done."}]
+    *,
+    tool: bool,
+    cache_read: int = 0,
+    cache_write: int = 0,
+    fresh: int = 100,
+    thinking: str | None = None,
+) -> dict[str, object]:
+    content: list[dict[str, object]] = [{"type": "text", "text": "Done."}]
     if tool:
         content = [
             {"type": "text", "text": "Listing the files."},
             {"type": "tool_use", "id": "toolu_9", "name": "bash", "input": {"cmd": "ls"}},
         ]
+    if thinking is not None:
+        content.insert(0, {"type": "thinking", "thinking": thinking, "signature": "sig-abc"})
     return {
         "id": "msg_1",
         "type": "message",
@@ -104,8 +113,26 @@ def _anthropic_answer(
     }
 
 
-def _responses_answer(*, tool: bool, cached: int = 0, total_in: int = 1000) -> dict[str, Any]:
-    output: list[dict[str, Any]] = [
+def _glm_answer() -> dict[str, object]:
+    """A chat completion, as Scaleway answers."""
+    return {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1760900000,
+        "model": "glm-5.3",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "Done."},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100},
+    }
+
+
+def _responses_answer(*, tool: bool, cached: int = 0, total_in: int = 1000) -> dict[str, object]:
+    output: list[dict[str, object]] = [
         {
             "type": "message",
             "id": "msg_1",
@@ -146,7 +173,7 @@ def _responses_answer(*, tool: bool, cached: int = 0, total_in: int = 1000) -> d
 class _Provider:
     """The fake provider: records each request, answers from ``answers``."""
 
-    answers: list[dict[str, Any]] = field(default_factory=list)
+    answers: list[dict[str, object]] = field(default_factory=list)
     requests: list[httpx.Request] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -155,8 +182,8 @@ class _Provider:
             raise AssertionError(f"a request to an unexpected host: {request.url.host}")
         return httpx.Response(200, json=self.answers.pop(0))
 
-    def body(self, index: int = -1) -> dict[str, Any]:
-        body: dict[str, Any] = json.loads(self.requests[index].content)
+    def body(self, index: int = -1) -> dict[str, object]:
+        body: dict[str, object] = json.loads(self.requests[index].content)
         return body
 
 
@@ -179,9 +206,15 @@ class _World:
         return route, ledger
 
     async def post(
-        self, model_key: str, body: dict[str, Any], *, token: str = _TOKEN
+        self,
+        model_key: str,
+        body: dict[str, object],
+        *,
+        token: str = _TOKEN,
+        via: tuple[ModelRoute, FakeLedger] | None = None,
     ) -> tuple[httpx.Response, FakeLedger]:
-        route, ledger = self.route(model_key)
+        """Post one request. ``via`` keeps one route (and its thinking store) across calls."""
+        route, ledger = via or self.route(model_key)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=build_model_app(route)), base_url="http://broker"
         ) as client:
@@ -247,8 +280,49 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_World]:
         litellm_client_module._guarded_httpx_clients.clear()
 
 
-def _sse_events(text: str) -> list[dict[str, Any] | str]:
-    events: list[dict[str, Any] | str] = []
+def at(value: object, *path: str | int) -> object:
+    """Follow keys and indexes into parsed JSON."""
+    for step in path:
+        if isinstance(step, int):
+            assert isinstance(value, list), (step, value)
+            value = value[step]
+        else:
+            assert isinstance(value, dict), (step, value)
+            value = value[step]
+    return value
+
+
+def blocks(value: object) -> list[dict[str, object]]:
+    """Return a parsed JSON list of objects."""
+    assert isinstance(value, list)
+    assert all(isinstance(b, dict) for b in value)
+    return value
+
+
+@dataclass(frozen=True)
+class _Stream:
+    tool_calls: list[dict[str, object]]
+    finish_reason: object
+    usage: object
+
+
+def _stream(text: str) -> _Stream:
+    events = _sse_events(text)
+    assert events[-1] == "[DONE]"
+    chunks = [e for e in events if isinstance(e, dict)]
+    with_choice = [c for c in chunks if at(c, "choices")]
+    calls: list[dict[str, object]] = []
+    for chunk in with_choice:
+        delta = at(chunk, "choices", 0, "delta")
+        assert isinstance(delta, dict)
+        calls += blocks(delta.get("tool_calls", []))
+    return _Stream(
+        calls, at(with_choice[-1], "choices", 0, "finish_reason"), at(chunks[-1], "usage")
+    )
+
+
+def _sse_events(text: str) -> list[dict[str, object] | str]:
+    events: list[dict[str, object] | str] = []
     for block in text.split("\n\n"):
         if not block.startswith("data: "):
             continue
@@ -281,17 +355,12 @@ class TestSonnetRoute:
         )
 
         assert response.status_code == 200, response.text
-        events = _sse_events(response.text)
-        assert events[-1] == "[DONE]"
-        chunks = [e for e in events if isinstance(e, dict)]
-        deltas = [c["choices"][0]["delta"] for c in chunks if c["choices"]]
-        [call] = [t for d in deltas for t in d.get("tool_calls", [])]
+        stream = _stream(response.text)
+        [call] = stream.tool_calls
         assert call["id"] == "toolu_9"
         assert call["function"] == {"name": "bash", "arguments": '{"cmd": "ls"}'}
-        assert [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]][-1] == (
-            "tool_calls"
-        )
-        assert chunks[-1]["usage"]["prompt_tokens"] == 500
+        assert stream.finish_reason == "tool_calls"
+        assert at(stream.usage, "prompt_tokens") == 500
         # 100 fresh input, 400 cached input, 50 output.
         assert _settled(ledger).cost_usd == Decimal("0.00078")
 
@@ -305,11 +374,11 @@ class TestSonnetRoute:
         body = world.provider.body()
         assert body["model"] == "claude-sonnet-5"
         assert body["max_tokens"] == 8192
-        assert body["tools"][0]["name"] == "bash"
-        assert body["tools"][0]["input_schema"]["required"] == ["cmd"]
+        assert at(body, "tools", 0, "name") == "bash"
+        assert at(body, "tools", 0, "input_schema", "required") == ["cmd"]
         # The catalog's default mode of claude_sonnet: adaptive thinking at effort high.
-        assert body["thinking"]["type"] == "adaptive"
-        assert body["output_config"]["effort"] == "high"
+        assert at(body, "thinking", "type") == "adaptive"
+        assert at(body, "output_config", "effort") == "high"
 
     async def test_the_tool_result_turn_translates_to_tool_use_and_tool_result(
         self, world: _World
@@ -318,19 +387,19 @@ class TestSonnetRoute:
         response, ledger = await world.post(_SONNET, {"messages": _TURN_TWO, "tools": _TOOLS})
 
         assert response.status_code == 200, response.text
-        assert response.json()["choices"][0]["message"]["content"] == "Done."
+        assert at(response.json(), "choices", 0, "message", "content") == "Done."
         body = world.provider.body()
-        assistant = next(m for m in body["messages"] if m["role"] == "assistant")
-        [tool_use] = [b for b in assistant["content"] if b["type"] == "tool_use"]
+        assistant = next(m for m in blocks(at(body, "messages")) if m["role"] == "assistant")
+        [tool_use] = [b for b in blocks(assistant["content"]) if b["type"] == "tool_use"]
         assert tool_use["id"] == "call_1"
         assert tool_use["input"] == {"cmd": "ls"}
-        result = body["messages"][-1]
-        assert result["role"] == "user"
-        [tool_result] = [b for b in result["content"] if b["type"] == "tool_result"]
+        result = at(body, "messages", -1)
+        assert at(result, "role") == "user"
+        [tool_result] = [b for b in blocks(at(result, "content")) if b["type"] == "tool_result"]
         assert tool_result["tool_use_id"] == "call_1"
         # No thinking block is sent back: the broker does not carry Anthropic's thinking blocks.
         # Adaptive thinking lets a turn lack one, so the request stays valid (FRE-1808 report).
-        assert not [b for b in assistant["content"] if b["type"] == "thinking"]
+        assert not [b for b in blocks(assistant["content"]) if b["type"] == "thinking"]
         assert _settled(ledger).cost_usd > 0
 
     async def test_the_agents_temperature_is_not_forwarded(self, world: _World) -> None:
@@ -350,12 +419,12 @@ class TestSonnetRoute:
         await world.post(_SONNET, {"messages": _TURN_TWO, "tools": _TOOLS})
 
         body = world.provider.body()
-        assert body["tools"][-1]["cache_control"] == {"type": "ephemeral"}
-        system = body["system"]
-        assert system[-1]["cache_control"] == {"type": "ephemeral"}
+        assert at(body, "tools", -1, "cache_control") == {"type": "ephemeral"}
+        assert at(body, "system", -1, "cache_control") == {"type": "ephemeral"}
         # The tail: the last message of the request is the tool result, and it carries the marker.
         # Without it, the growing conversation of a tool loop is re-read at the full price.
-        [tool_result] = [b for b in body["messages"][-1]["content"] if b["type"] == "tool_result"]
+        content = blocks(at(body, "messages", -1, "content"))
+        [tool_result] = [b for b in content if b["type"] == "tool_result"]
         assert tool_result["cache_control"] == {"type": "ephemeral"}
         markers = json.dumps(body).count('"cache_control"')
         assert markers <= 4, "Anthropic refuses a request with more than four cache breakpoints"
@@ -399,14 +468,11 @@ class TestSolRoute:
         )
 
         assert response.status_code == 200, response.text
-        events = _sse_events(response.text)
-        assert events[-1] == "[DONE]"
-        chunks = [e for e in events if isinstance(e, dict)]
-        deltas = [c["choices"][0]["delta"] for c in chunks if c["choices"]]
-        [call] = [t for d in deltas for t in d.get("tool_calls", [])]
+        stream = _stream(response.text)
+        [call] = stream.tool_calls
         assert call["id"] == "call_9"
         assert call["function"] == {"name": "bash", "arguments": '{"cmd": "ls"}'}
-        assert chunks[-1]["usage"]["prompt_tokens"] == 1000
+        assert at(stream.usage, "prompt_tokens") == 1000
         # 200 fresh input at $2, 800 cached at $0.10, 50 output at $10 per million.
         assert _settled(ledger).cost_usd == Decimal("0.00098")
 
@@ -424,9 +490,9 @@ class TestSolRoute:
         assert body["model"] == "gpt-6.1-sol"
         assert body["max_output_tokens"] == 8192
         assert body["store"] is False
-        assert body["tools"][0]["name"] == "bash"
+        assert at(body, "tools", 0, "name") == "bash"
         # The catalog's default mode of gpt-6.1-sol: reasoning effort medium.
-        assert body["reasoning"]["effort"] == "medium"
+        assert at(body, "reasoning", "effort") == "medium"
         # Sol's reasoning cannot be off, so the dialect refuses a sampler.
         assert "temperature" not in body
 
@@ -437,8 +503,8 @@ class TestSolRoute:
         response, ledger = await world.post(_SOL, {"messages": _TURN_TWO, "tools": _TOOLS})
 
         assert response.status_code == 200, response.text
-        assert response.json()["choices"][0]["message"]["content"] == "Done."
-        items = world.provider.body()["input"]
+        assert at(response.json(), "choices", 0, "message", "content") == "Done."
+        items = blocks(world.provider.body()["input"])
         [call] = [i for i in items if i.get("type") == "function_call"]
         assert call["call_id"] == "call_1"
         [output] = [i for i in items if i.get("type") == "function_call_output"]
@@ -516,17 +582,24 @@ class TestCachedPrice:
 
 
 class TestBrokerRulesOnTheNewRoutes:
-    async def test_the_reservation_is_priced_at_the_models_own_rates(self, world: _World) -> None:
+    async def test_the_reservation_is_priced_at_the_models_highest_rates(
+        self, world: _World
+    ) -> None:
         world.provider.answers = [_anthropic_answer(tool=False), _responses_answer(tool=False)]
         _, sonnet = await world.post(_SONNET, {"messages": _TURN_ONE})
         _, sol = await world.post(_SOL, {"messages": _TURN_ONE, "tools": _TOOLS})
 
-        for ledger in (sonnet, sol):
+        # Sonnet: a cache write at 1.25x the $2 input price. Sol: the tier above 272,000 tokens
+        # ($5 for a cache write, $15 for output). See worst_case.py.
+        for ledger, input_rate, output_rate in (
+            (sonnet, "0.0000025", "0.00001"),
+            (sol, "0.000005", "0.000015"),
+        ):
             [(amount, bound, max_output, _)] = ledger.reserved
-            # An empty-ish prompt bound times $2 per million, plus 8192 output tokens at $10.
-            assert amount == (
-                Decimal(bound) * Decimal("0.000002") + Decimal(max_output) * Decimal("0.00001")
+            highest = Decimal(bound) * Decimal(input_rate) + Decimal(max_output) * Decimal(
+                output_rate
             )
+            assert amount == highest.quantize(Decimal("0.000001"), rounding=ROUND_UP)
             assert max_output == 8192
 
     async def test_a_token_for_another_model_is_refused_on_each_route(self, world: _World) -> None:
@@ -560,9 +633,224 @@ def test_only_the_dialects_that_refuse_a_sampler_lose_the_agents_temperature(
     model_key: str, refuses: bool
 ) -> None:
     """The broker drops the temperature for the Anthropic adaptive and OpenAI GPT-5 dialects."""
-    from personal_agent.dev_broker.dispatch import refuses_temperature
     from personal_agent.llm_client.factory import get_llm_client_for_key
 
     client = get_llm_client_for_key(model_key, budget_role="dev_agent")
 
     assert refuses_temperature(client) is refuses
+
+
+class _StubClient:
+    """What ``refuses_temperature`` reads of a client: its dialect and its resolved mode."""
+
+    def __init__(self, dialect: Dialect, effort: str | None) -> None:
+        self._dialect = dialect
+        self.model_def = SimpleNamespace(
+            resolve_mode=lambda: SimpleNamespace(reasoning_effort=effort)
+        )
+
+    def dialect_for_role(self, _role: object) -> Dialect:
+        return self._dialect
+
+
+@pytest.mark.parametrize(
+    ("effort", "refuses"),
+    [
+        ("none", False),
+        ("minimal", True),
+        ("low", True),
+        ("medium", True),
+        ("high", True),
+        (None, True),
+    ],
+)
+def test_a_gpt5_model_keeps_the_temperature_only_at_effort_none(
+    effort: str | None, refuses: bool
+) -> None:
+    """The mode's resolved effort decides, not whether the domain happens to contain none."""
+    client = _StubClient(Dialect.OPENAI_GPT5, effort)
+
+    assert refuses_temperature(client) is refuses  # type: ignore[arg-type]
+
+
+class TestWhatTheAgentCannotAskFor:
+    """FRE-1808 review, A and B, on each route's wire: no provider request leaves."""
+
+    _HOSTED: list[dict[str, object]] = [
+        {"type": "web_search_20260209", "name": "web_search"},
+        {"type": "web_fetch_20260209", "name": "web_fetch"},
+        {"type": "code_execution_20250825", "name": "code_execution"},
+        {"type": "bash_20250124", "name": "bash"},
+        {"type": "text_editor_20250728", "name": "str_replace_based_edit_tool"},
+        {"type": "memory_20250818", "name": "memory"},
+        {"type": "advisor_20260301", "name": "advisor", "model": "claude-opus-5-5"},
+        {"type": "mcp", "server_label": "x", "server_url": "https://mcp.example.test/sse"},
+        {"type": "web_search"},
+        {"name": "x", "input_schema": {"type": "object"}},
+    ]
+
+    @pytest.mark.parametrize("model_key", _ROUTES)
+    async def test_no_hosted_tool_reaches_the_provider(self, world: _World, model_key: str) -> None:
+        for hosted in self._HOSTED:
+            response, ledger = await world.post(
+                model_key, {"messages": _TURN_ONE, "tools": [*_TOOLS, hosted]}
+            )
+
+            assert response.status_code == 400, hosted
+            assert ledger.reserved == []
+        assert world.provider.requests == []
+
+    @pytest.mark.parametrize("model_key", _ROUTES)
+    async def test_no_bad_tool_choice_reaches_the_provider(
+        self, world: _World, model_key: str
+    ) -> None:
+        choices: list[object] = [
+            {"type": "web_search"},
+            {"type": "mcp", "server_url": "https://mcp.example.test/sse"},
+            {"type": "tool", "name": "bash"},
+            {"type": "function", "function": {"name": "advisor"}},
+            "any",
+        ]
+        for choice in choices:
+            response, _ = await world.post(
+                model_key, {"messages": _TURN_ONE, "tools": _TOOLS, "tool_choice": choice}
+            )
+
+            assert response.status_code == 400, choice
+        assert world.provider.requests == []
+
+    @pytest.mark.parametrize(
+        ("model_key", "answer"),
+        [
+            (_SONNET, _anthropic_answer(tool=False)),
+            (_SOL, _responses_answer(tool=False)),
+            ("glm-5.3-scaleway", _glm_answer()),
+        ],
+    )
+    async def test_a_long_lived_cache_marker_never_reaches_the_provider(
+        self, world: _World, model_key: str, answer: dict[str, object]
+    ) -> None:
+        marker = {"type": "ephemeral", "ttl": "1h"}
+        world.provider.answers = [answer]
+        messages = [
+            {"role": "system", "content": "You build web pages.", "cache_control": marker},
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "go", "cache_control": marker}],
+                "cache_control": marker,
+            },
+        ]
+        tools = [{**_TOOLS[0], "cache_control": marker}]
+
+        response, _ = await world.post(model_key, {"messages": messages, "tools": tools})
+
+        assert response.status_code == 200, response.text
+        assert '"ttl"' not in world.provider.requests[0].content.decode()
+        assert '"1h"' not in world.provider.requests[0].content.decode()
+
+    async def test_the_markers_of_a_sonnet_request_stay_at_the_four_of_the_client(
+        self, world: _World
+    ) -> None:
+        marker = {"type": "ephemeral", "ttl": "1h"}
+        world.provider.answers = [_anthropic_answer(tool=False)]
+        messages = [{**m, "cache_control": marker} for m in _TURN_TWO]
+
+        await world.post(_SONNET, {"messages": messages, "tools": _TOOLS})
+
+        assert json.dumps(world.provider.body()).count('"cache_control"') <= 4
+
+
+class TestSonnetThinkingOnTheWire:
+    """FRE-1808 review, D: the signed thinking of a tool turn goes back, or thinking goes off."""
+
+    async def test_the_second_request_carries_the_thinking_block_before_the_tool_use(
+        self, world: _World
+    ) -> None:
+        world.provider.answers = [
+            _anthropic_answer(tool=True, thinking="I will list the files."),
+            _anthropic_answer(tool=False),
+        ]
+        via = world.route(_SONNET)
+        first, _ = await world.post(_SONNET, {"messages": _TURN_ONE, "tools": _TOOLS}, via=via)
+        [call] = _stream_free_tool_calls(first)
+        turn_two = [
+            *_TURN_ONE,
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [call],
+            },
+            {"role": "tool", "tool_call_id": call["id"], "content": "index.html"},
+        ]
+
+        second, _ = await world.post(_SONNET, {"messages": turn_two, "tools": _TOOLS}, via=via)
+
+        assert second.status_code == 200, second.text
+        body = world.provider.body()
+        assert at(body, "thinking", "type") == "adaptive"
+        assistant = next(m for m in blocks(at(body, "messages")) if m["role"] == "assistant")
+        kinds = [b["type"] for b in blocks(assistant["content"])]
+        assert kinds.index("thinking") < kinds.index("tool_use")
+        thinking = next(b for b in blocks(assistant["content"]) if b["type"] == "thinking")
+        assert thinking["signature"] == "sig-abc"
+        assert thinking["thinking"] == "I will list the files."
+
+    async def test_without_the_blocks_the_request_has_thinking_off_and_no_thinking_block(
+        self, world: _World
+    ) -> None:
+        """A broker that restarted between two calls of a tool loop."""
+        world.provider.answers = [_anthropic_answer(tool=False)]
+
+        response, _ = await world.post(_SONNET, {"messages": _TURN_TWO, "tools": _TOOLS})
+
+        assert response.status_code == 200, response.text
+        body = world.provider.body()
+        assert at(body, "thinking") == {"type": "disabled"}
+        assert "output_config" not in body
+        assistant = next(m for m in blocks(at(body, "messages")) if m["role"] == "assistant")
+        assert not [b for b in blocks(assistant["content"]) if "thinking" in str(b["type"])]
+
+    async def test_the_first_call_of_a_job_keeps_thinking_on(self, world: _World) -> None:
+        world.provider.answers = [_anthropic_answer(tool=False)]
+
+        await world.post(_SONNET, {"messages": _TURN_ONE, "tools": _TOOLS})
+
+        assert at(world.provider.body(), "thinking", "type") == "adaptive"
+
+
+def _stream_free_tool_calls(response: httpx.Response) -> list[dict[str, object]]:
+    """The tool calls of a non-streamed completion."""
+    return blocks(at(response.json(), "choices", 0, "message", "tool_calls"))
+
+
+class TestForcedToolChoice:
+    """FRE-1808 review, E: Anthropic refuses a forced tool choice while thinking is on."""
+
+    @pytest.mark.parametrize(
+        "choice",
+        ["required", {"type": "function", "function": {"name": "bash"}}],
+        ids=["required", "named"],
+    )
+    async def test_sonnet_gets_auto(self, world: _World, choice: object) -> None:
+        world.provider.answers = [_anthropic_answer(tool=True)]
+
+        response, _ = await world.post(
+            _SONNET, {"messages": _TURN_ONE, "tools": _TOOLS, "tool_choice": choice}
+        )
+
+        assert response.status_code == 200, response.text
+        assert at(world.provider.body(), "tool_choice", "type") == "auto"
+
+    async def test_sonnet_keeps_none(self, world: _World) -> None:
+        world.provider.answers = [_anthropic_answer(tool=False)]
+
+        await world.post(_SONNET, {"messages": _TURN_ONE, "tools": _TOOLS, "tool_choice": "none"})
+
+        assert at(world.provider.body(), "tool_choice", "type") == "none"
+
+    async def test_sol_keeps_a_forced_choice(self, world: _World) -> None:
+        world.provider.answers = [_responses_answer(tool=True)]
+
+        await world.post(_SOL, {"messages": _TURN_ONE, "tools": _TOOLS, "tool_choice": "required"})
+
+        assert world.provider.body()["tool_choice"] == "required"

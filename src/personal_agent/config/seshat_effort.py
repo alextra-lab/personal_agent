@@ -406,6 +406,27 @@ def rounds_for_turn(level: Thoroughness) -> int:
     return spec_rounds(get_current_effort(), level)
 
 
+def mode_for_spec(spec: EffortSpec | None, deployment_key: str) -> str | None:
+    """Return the mode that a level requests from one deployment (ADR-0157 D5).
+
+    Args:
+        spec: The level's spec, or ``None`` outside a chat turn.
+        deployment_key: The catalog key of the answering deployment.
+
+    Returns:
+        The level's mode when the deployment declares it. ``None`` for no spec, for a level
+        without a mode, or for a mode the deployment does not declare.
+    """
+    if spec is None or spec.primary_mode is None:
+        return None
+    from personal_agent.config.model_loader import load_model_config  # noqa: PLC0415
+
+    model_def = load_model_config().models.get(deployment_key)
+    if model_def is None or spec.primary_mode not in model_def.modes:
+        return None
+    return spec.primary_mode
+
+
 def primary_mode_for(deployment_key: str) -> str | None:
     """Return the mode to request for the deployment that answers this turn (ADR-0157 D5).
 
@@ -418,12 +439,4 @@ def primary_mode_for(deployment_key: str) -> str | None:
         level without a mode, or for a mode the deployment does not declare: the client then
         keeps its own resolution, so a binding's mode is not overridden.
     """
-    spec = get_current_effort()
-    if spec is None or spec.primary_mode is None:
-        return None
-    from personal_agent.config.model_loader import load_model_config  # noqa: PLC0415
-
-    model_def = load_model_config().models.get(deployment_key)
-    if model_def is None or spec.primary_mode not in model_def.modes:
-        return None
-    return spec.primary_mode
+    return mode_for_spec(get_current_effort(), deployment_key)

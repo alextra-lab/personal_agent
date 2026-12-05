@@ -240,6 +240,40 @@ citing "4000" against the current model is quoting the retired one.
 both flash-next entries (FRE-1427, down from 262144) and not `262144 / 3`. The model's native window is 262144. The binding constraint is aggregate KV across
 concurrent requests, which a per-deployment integer cannot express.
 
+## The prompt start and the warm-up (FRE-1815)
+
+Measured on 2026-12-05 on Qwen4-35B-A3B (build b13000, read from `system_fingerprint`): prefill takes
+about 1 ms per token, and a cold Fast turn of about 12,400 tokens spends 12 s on it. A warm turn
+reads only its new tail and takes about 2 s. The cache is cold for the first turn at an effort level,
+because the Qwen4 template writes the effort early, so each level has its own prompt start. It is
+also cold after a deploy that changes the prompt or the tools. A slot of the server does not expire
+with time, so a session that has turns keeps its cache while the server keeps its slot.
+
+What the gateway sends first is the tool definitions and then the static system prompt. Nothing in
+that part belongs to one session. Memory, the date and the recalled items ride the user turn. The one
+per-session element was a revealed skill tool: it sat in the middle of the tool array and moved every
+tool after it. It now follows the base tools (`orchestrator/prompt_prefix.py`). The
+`prompt_static_prefix_hash` covers the system prompt only, not the tools, so it cannot show this.
+
+When a page attaches to a session, or a session changes its effort level, the gateway sends one
+prefill-only request (`max_tokens` 1) with the prompt start of that level
+(`orchestrator/prefix_warmup.py`). The request is built by the same builders as a turn. An attach of
+a session that already has turns sends nothing: that session holds its own slot with its history, and
+a warm-up would match the slot and cut the history. A level change is still warmed. It is skipped
+for a cloud primary, while any call runs on the deployment, when a turn or a warm-up used the same
+deployment and mode within `AGENT_PREFIX_WARMUP_WINDOW_MINUTES`, and when as many other sessions are
+active as the deployment has slots. A real user-facing call cancels a running warm-up. It takes no
+concurrency slot and emits no `model_call_completed`; its events are `prefix_warmup_started`,
+`prefix_warmup_completed` (with `input_tokens` and `cache_read_tokens`), `prefix_warmup_skipped` and
+`prefix_warmup_failed`. Turn it off with `AGENT_PREFIX_WARMUP_ENABLED=false`.
+
+Why the slot rule: llama.cpp gives a request to the idle slot with the longest common prefix (above
+`--slot-prompt-similarity`), else to the least recently used idle slot. This is from memory of the
+server source and was not checked on b13000. A warm-up with the start that an active session holds would land in
+that slot, and a hybrid model cannot keep its state past the cut. So a prompt start that was used in
+the window is never warmed again. This is the gateway's estimate of the server's cache, not a reading
+of it, and the server's `--parallel`, `--cache-ram` and `--cache-idle-slots` settings are the owner's.
+
 ## References
 
 slm_server session measurements, 2026-09-03/04 · ADR-0141 (one dispatch path) ·

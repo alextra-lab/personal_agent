@@ -312,6 +312,9 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
     "modes and effort": (
         "llm_append_no_think_to_tool_prompts",
         "llm_no_think_suffix",
+        "prefix_warmup_enabled",
+        "prefix_warmup_timeout_seconds",
+        "prefix_warmup_window_minutes",
     ),
     "routing and planner": (
         "delegation_enabled",

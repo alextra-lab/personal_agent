@@ -30,6 +30,7 @@ import contextlib
 import copy
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -56,6 +57,7 @@ from personal_agent.llm_client.models import (
     Placement,
     dialect_accepts,
 )
+from personal_agent.llm_client.prefix_warm_state import get_prefix_warm_state
 from personal_agent.llm_client.prompt_identity import (
     PromptIdentity,
     derive_fallback_prompt_identity,
@@ -975,6 +977,42 @@ def _apply_anthropic_cache_control(
     _enforce_cache_control_cap(messages, tools, cap=4)
 
 
+@dataclass(frozen=True)
+class _LocalRequest:
+    """A built local-placement request (FRE-1815).
+
+    Attributes:
+        litellm_kwargs: The keyword arguments of ``litellm.acompletion``.
+        api_base: The endpoint that the request goes to.
+        request_messages: The messages after the sanitiser, with the system prompt first.
+        tools: The tools after the strategy filter.
+        timeout_s: The generation budget in seconds.
+        max_retries: The retry budget.
+        max_tokens: The output cap, or ``None`` when none is declared.
+    """
+
+    litellm_kwargs: dict[str, Any]
+    api_base: str
+    request_messages: list[dict[str, Any]]
+    tools: list[dict[str, Any]] | None
+    timeout_s: float
+    max_retries: int
+    max_tokens: int | None
+
+
+@dataclass(frozen=True)
+class PrefillResult:
+    """What the model server reported for a prefill-only request (FRE-1815).
+
+    Attributes:
+        prompt_tokens: The size of the prompt in tokens.
+        cached_tokens: The tokens of the prompt that the server reused from its cache.
+    """
+
+    prompt_tokens: int
+    cached_tokens: int
+
+
 class LiteLLMClient:
     """Cloud LLM client backed by LiteLLM.
 
@@ -1305,6 +1343,15 @@ class LiteLLMClient:
             )
             return
         litellm_kwargs["reasoning_effort"] = effort
+
+    @property
+    def mode_name(self) -> str | None:
+        """The catalog mode this client requests (FRE-1815).
+
+        Returns:
+            The mode name, or ``None`` for a client built without a catalog definition.
+        """
+        return self._mode_name()
 
     def _mode_name(self) -> str | None:
         """Return the catalog mode this client requests (ADR-0157 D8).
@@ -2105,12 +2152,12 @@ class LiteLLMClient:
             raw=response.model_dump() if hasattr(response, "model_dump") else {},
         )
 
-    async def _respond_local(
+    def _build_local_request(
         self,
         *,
         role: ModelRole,
         messages: list[dict[str, Any]],
-        trace_ctx: TraceContext,
+        trace_id: str,
         tools: list[dict[str, Any]] | None,
         tool_choice: str | dict[str, Any] | None,
         response_format: dict[str, Any] | None,
@@ -2119,89 +2166,42 @@ class LiteLLMClient:
         temperature: float | None,
         timeout_s: float | None,
         max_retries: int | None,
-        prompt_identity: PromptIdentity | None,
-        priority: InferencePriority,
-        priority_timeout: float | None,
-        progress_sink: GenerationProgress | None,
-    ) -> LLMResponse:
-        """Dispatch a local-placement call through litellm (ADR-0141 T2).
+    ) -> _LocalRequest:
+        """Assemble the litellm request of a local-placement call (ADR-0141 T2).
 
-        Kept separate from the cloud body rather than branching through it.
-        The two paths agree on almost nothing below the transport — the cost
-        gate, the parameter vocabulary, the response shape and the error
-        taxonomy all differ — so interleaving them would produce a method
-        where every second line is a placement test, and would put the cloud
-        path (which this ticket does not change) at risk on every edit.
-
-        What this path preserves from the deleted raw-httpx client, per
-        ADR-0141 D7: the egress guard, the catalog sampler parameters, the
-        `cache_prompt` flag, two-shape reasoning extraction, the unconditional
-        text tool-call fallback, streaming, the four propagation headers, the
-        role timeout, the history sanitiser, and the error taxonomy. What it
-        deliberately does not do is touch the cost gate: local inference is
-        self-hosted and free, and a Postgres round-trip has no business on the
-        hot turn path.
+        The one builder of the local wire request. The real call (``_respond_local``) and the
+        prefix warm-up (``prefill_only``, FRE-1815) both use it, so the warm-up cannot send a
+        different prompt start from the one that a turn sends.
 
         Args:
-            role: Model role, for telemetry.
+            role: Model role, for logging.
             messages: OpenAI-format messages.
-            trace_ctx: Trace context for telemetry and header propagation.
+            trace_id: Trace id for logging and the egress guard.
             tools: OpenAI-format tool definitions, or None.
             tool_choice: Tool selection strategy, or None.
             response_format: Structured-output constraint, or None.
             system_prompt: Prepended as a system message when given.
-            max_tokens: Output cap override. ``None`` falls back to the
-                deployment's declared cap, which may itself be absent.
-            temperature: Override; ``None`` uses the deployment's declared value.
-            timeout_s: Generation-budget override; ``None`` uses the deployment's
-                ``default_timeout``. Enforced two ways (FRE-1379): as the httpx
-                read timeout (gap between bytes) and, separately, as a wall-clock
-                bound on the whole post-slot-acquisition call — a steadily
-                streaming response trips the read timeout only on a stall, so the
-                wall-clock bound is what actually terminates it at this value.
-            max_retries: Retry budget; ``None`` uses ``settings.llm_max_retries``.
-                ``0`` means exactly one request: it also turns off the one
-                retry after a transport reset while the stream is read (FRE-1602).
-            prompt_identity: Identity of the prompt (ADR-0078 D1/D4).
-            priority: Inference priority tier for the re-homed concurrency
-                controller (ADR-0141 D3). Controls scheduling order when
-                multiple requests compete for the GPU deployment's slot.
-            priority_timeout: Max seconds to wait for a concurrency slot.
-                ``None`` waits forever.
-            progress_sink: Mutable sink updated per streamed chunk so a caller
-                that cancels this call from the outside can still recover
-                partial content, token count, and generation-only elapsed time
-                (FRE-1379). ``None`` skips the bookkeeping.
+            max_tokens: Output cap override; None uses the deployment's declared cap.
+            temperature: Override; None uses the deployment's declared value.
+            timeout_s: Generation-budget override; None uses the deployment's default.
+            max_retries: Retry budget; None uses ``settings.llm_max_retries``.
 
         Returns:
-            Normalized LLMResponse.
+            The request and the values that the caller needs to send it.
 
         Raises:
-            LLMTimeout: On a read timeout, or when the wall-clock generation
-                budget (``timeout_s``) is exceeded.
-            LLMRateLimit: On HTTP 429.
-            LLMServerError: On HTTP 5xx.
-            LLMConnectionError: When the local server cannot be reached.
-            LLMInvalidResponse: When the aggregated response cannot be adapted.
-            LLMClientError: On any other dispatch failure.
+            LLMClientError: The provider or the endpoint is not declared.
             EgressBlockedError: When the endpoint is blocklisted (ADR-0132).
-            InferenceSlotTimeout: If ``priority_timeout`` expires before a
-                concurrency slot is available.
         """
         from personal_agent.config import load_model_config  # noqa: PLC0415
         from personal_agent.config.settings import get_settings  # noqa: PLC0415
-        from personal_agent.llm_client.adapters import (  # noqa: PLC0415
-            _aggregate_streaming_chunks,
-            adapt_chat_completions_response,
-            normalise_tool_call_indices,
-        )
+        from personal_agent.llm_client.adapters import normalise_tool_call_indices  # noqa: PLC0415
         from personal_agent.llm_client.history_sanitiser import sanitise_messages  # noqa: PLC0415
         from personal_agent.llm_client.models import ToolCallingStrategy  # noqa: PLC0415
-        from personal_agent.llm_client.types import LLMClientError, LLMTimeout  # noqa: PLC0415
+        from personal_agent.llm_client.types import LLMClientError  # noqa: PLC0415
 
         assert self.model_def is not None  # guaranteed by __init__ for local placement
         model_def = self.model_def
-        trace_id = str(trace_ctx.trace_id)
 
         provider_def = load_model_config().providers.get(self.provider)
         if provider_def is None:
@@ -2344,6 +2344,204 @@ class LiteLLMClient:
         # route this call to the bridge that drops the guarded client.
         _gate_model_effort_domain(self.model_def, dialect, litellm_kwargs)
         _refuse_unguarded_responses_bridge(litellm_kwargs, trace_id=trace_id)
+        return _LocalRequest(
+            litellm_kwargs=litellm_kwargs,
+            api_base=api_base,
+            request_messages=request_messages,
+            tools=tools,
+            timeout_s=effective_timeout_s,
+            max_retries=effective_max_retries,
+            max_tokens=effective_max_tokens,
+        )
+
+    async def prefill_only(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        system_prompt: str | None,
+        tools: list[dict[str, Any]] | None,
+        trace_id: str,
+        timeout_s: float,
+    ) -> PrefillResult:
+        """Read a prompt on the local model server and generate one token (FRE-1815).
+
+        The request is the one that a real call sends, built by the same
+        :meth:`_build_local_request`, with ``max_tokens`` 1. The server reads the whole prompt
+        and keeps it in its cache. This call emits no ``model_call_completed`` event, takes no
+        concurrency slot, and registers no in-flight record: it is not a turn. The caller logs
+        it as a warm-up and bounds it.
+
+        Args:
+            messages: OpenAI-format messages. One short user message is enough.
+            system_prompt: The static system prompt.
+            tools: The tool definitions.
+            trace_id: The warm-up's own trace id, for the propagation header.
+            timeout_s: The wall-clock bound in seconds.
+
+        Returns:
+            What the server reported: the prompt size and the tokens that it reused.
+
+        Raises:
+            LLMClientError: This client is not a local-placement client.
+            TimeoutError: The server did not answer within ``timeout_s``.
+        """
+        from personal_agent.llm_client.types import LLMClientError, ModelRole  # noqa: PLC0415
+
+        if not self._is_local:
+            raise LLMClientError("prefill_only is for a local-placement deployment")
+        request = self._build_local_request(
+            role=ModelRole.PRIMARY,
+            messages=messages,
+            trace_id=trace_id,
+            tools=tools,
+            tool_choice=None,
+            response_format=None,
+            system_prompt=system_prompt,
+            max_tokens=1,
+            temperature=None,
+            timeout_s=timeout_s,
+            max_retries=0,
+        )
+        kwargs = dict(request.litellm_kwargs)
+        # No session header: the span of the warm-up must not join a session's turn table.
+        # The trace id joins it to the ``prefix_warmup_*`` events.
+        kwargs["extra_headers"] = {"X-Trace-Id": trace_id}
+        prompt_tokens = 0
+        cached_tokens = 0
+        async with asyncio.timeout(request.timeout_s):
+            stream: Any = await litellm.acompletion(**kwargs)
+            try:
+                async for chunk in stream:
+                    usage = chunk.model_dump().get("usage") or {}
+                    if usage:
+                        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+                        details = usage.get("prompt_tokens_details") or {}
+                        cached_tokens = int(details.get("cached_tokens") or 0)
+            finally:
+                await _safe_aclose_stream(stream)
+        return PrefillResult(prompt_tokens=prompt_tokens, cached_tokens=cached_tokens)
+
+    async def _respond_local(
+        self,
+        *,
+        role: ModelRole,
+        messages: list[dict[str, Any]],
+        trace_ctx: TraceContext,
+        tools: list[dict[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None,
+        response_format: dict[str, Any] | None,
+        system_prompt: str | None,
+        max_tokens: int | None,
+        temperature: float | None,
+        timeout_s: float | None,
+        max_retries: int | None,
+        prompt_identity: PromptIdentity | None,
+        priority: InferencePriority,
+        priority_timeout: float | None,
+        progress_sink: GenerationProgress | None,
+    ) -> LLMResponse:
+        """Dispatch a local-placement call through litellm (ADR-0141 T2).
+
+        Kept separate from the cloud body rather than branching through it.
+        The two paths agree on almost nothing below the transport — the cost
+        gate, the parameter vocabulary, the response shape and the error
+        taxonomy all differ — so interleaving them would produce a method
+        where every second line is a placement test, and would put the cloud
+        path (which this ticket does not change) at risk on every edit.
+
+        What this path preserves from the deleted raw-httpx client, per
+        ADR-0141 D7: the egress guard, the catalog sampler parameters, the
+        `cache_prompt` flag, two-shape reasoning extraction, the unconditional
+        text tool-call fallback, streaming, the four propagation headers, the
+        role timeout, the history sanitiser, and the error taxonomy. What it
+        deliberately does not do is touch the cost gate: local inference is
+        self-hosted and free, and a Postgres round-trip has no business on the
+        hot turn path.
+
+        Args:
+            role: Model role, for telemetry.
+            messages: OpenAI-format messages.
+            trace_ctx: Trace context for telemetry and header propagation.
+            tools: OpenAI-format tool definitions, or None.
+            tool_choice: Tool selection strategy, or None.
+            response_format: Structured-output constraint, or None.
+            system_prompt: Prepended as a system message when given.
+            max_tokens: Output cap override. ``None`` falls back to the
+                deployment's declared cap, which may itself be absent.
+            temperature: Override; ``None`` uses the deployment's declared value.
+            timeout_s: Generation-budget override; ``None`` uses the deployment's
+                ``default_timeout``. Enforced two ways (FRE-1379): as the httpx
+                read timeout (gap between bytes) and, separately, as a wall-clock
+                bound on the whole post-slot-acquisition call — a steadily
+                streaming response trips the read timeout only on a stall, so the
+                wall-clock bound is what actually terminates it at this value.
+            max_retries: Retry budget; ``None`` uses ``settings.llm_max_retries``.
+                ``0`` means exactly one request: it also turns off the one
+                retry after a transport reset while the stream is read (FRE-1602).
+            prompt_identity: Identity of the prompt (ADR-0078 D1/D4).
+            priority: Inference priority tier for the re-homed concurrency
+                controller (ADR-0141 D3). Controls scheduling order when
+                multiple requests compete for the GPU deployment's slot.
+            priority_timeout: Max seconds to wait for a concurrency slot.
+                ``None`` waits forever.
+            progress_sink: Mutable sink updated per streamed chunk so a caller
+                that cancels this call from the outside can still recover
+                partial content, token count, and generation-only elapsed time
+                (FRE-1379). ``None`` skips the bookkeeping.
+
+        Returns:
+            Normalized LLMResponse.
+
+        Raises:
+            LLMTimeout: On a read timeout, or when the wall-clock generation
+                budget (``timeout_s``) is exceeded.
+            LLMRateLimit: On HTTP 429.
+            LLMServerError: On HTTP 5xx.
+            LLMConnectionError: When the local server cannot be reached.
+            LLMInvalidResponse: When the aggregated response cannot be adapted.
+            LLMClientError: On any other dispatch failure.
+            EgressBlockedError: When the endpoint is blocklisted (ADR-0132).
+            InferenceSlotTimeout: If ``priority_timeout`` expires before a
+                concurrency slot is available.
+        """
+        from personal_agent.llm_client.adapters import (  # noqa: PLC0415
+            _aggregate_streaming_chunks,
+            adapt_chat_completions_response,
+        )
+        from personal_agent.llm_client.types import LLMTimeout  # noqa: PLC0415
+
+        trace_id = str(trace_ctx.trace_id)
+        request = self._build_local_request(
+            role=role,
+            messages=messages,
+            trace_id=trace_id,
+            tools=tools,
+            tool_choice=tool_choice,
+            response_format=response_format,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            timeout_s=timeout_s,
+            max_retries=max_retries,
+        )
+        litellm_kwargs = request.litellm_kwargs
+        api_base = request.api_base
+        request_messages = request.request_messages
+        tools = request.tools
+        effective_timeout_s = request.timeout_s
+        effective_max_retries = request.max_retries
+        effective_max_tokens = request.max_tokens
+
+        # FRE-1815: a real user-facing call is never delayed by a prefix warm-up. The warm-up
+        # holds no concurrency slot, but it holds one slot of the model server, so it is
+        # cancelled here. A primary call also records that it uses this prompt start.
+        warm_state = get_prefix_warm_state()
+        if priority <= InferencePriority.USER_FACING:
+            warm_state.cancel_warmups(self.model_key)
+        if prompt_identity is not None and prompt_identity.callsite == "orchestrator.primary":
+            warm_state.note_real_primary_call(
+                self.model_key, self._mode_name(), trace_ctx.session_id
+            )
 
         async with get_inference_concurrency_controller().request_slot(
             role=self.model_key,

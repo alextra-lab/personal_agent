@@ -824,6 +824,26 @@ async def ws_session(websocket: WebSocket, session_id: str) -> None:
     # landing mid-call — exactly the incident this ticket reports).
     _get_or_create_cancel_event(session_id)
 
+    # FRE-1815: the page is open, so read the stored level's prompt start into the model
+    # server's cache before the first question. Fire-and-forget; it never raises or waits.
+    try:
+        from personal_agent.orchestrator.prefix_warmup import schedule_prefix_warmup
+
+        schedule_prefix_warmup(
+            session_id=session_id,
+            user_id=user.user_id,
+            effort_level=hydrate_effort(getattr(session, "seshat_effort", None))[0],
+            trigger="attach",
+            has_history=bool(getattr(session, "messages", None)),
+        )
+    except Exception as exc:  # a warm-up fault must never fail the connect
+        log.warning(
+            "prefix_warmup_trigger_failed",
+            session_id=session_id,
+            trigger="attach",
+            error_type=type(exc).__name__,
+        )
+
     sender_task: asyncio.Task[None] | None = None
     receiver_task: asyncio.Task[None] | None = None
     try:

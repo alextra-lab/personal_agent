@@ -182,17 +182,32 @@ def _approval_push_message(*, tool: str, session_id: str, timeout_seconds: float
     return f"Seshat needs your approval for {tool}. The card stays open for {window}. {link}"
 
 
-def _notify_owner_of_approval(
-    *, tool: str, session_id: str, trace_id: str, timeout_seconds: float
-) -> None:
-    """Send one owner push for a pending approval, without waiting for it (FRE-1817).
+# The wait before the owner push. A module attribute so that a test can drive the clock.
+_approval_push_sleep = asyncio.sleep
 
-    Fire and forget: the send runs in its own task. A failure, a slow ntfy or an unset URL never
-    blocks, delays or fails the approval.
+
+def _notify_owner_of_approval(
+    *, tool: str, session_id: str, request_id: str, trace_id: str, timeout_seconds: float
+) -> asyncio.Task[None]:
+    """Schedule one owner push for a pending approval, without waiting for it (FRE-1817, FRE-1821).
+
+    The push waits ``settings.approval_push_delay_seconds`` after the card. It goes only if the
+    approval waiter is still pending then: the owner has seen the card first. The waiter registry
+    is the single source of truth, so an answer, a timeout, a lost connection and a cancelled
+    turn all end the wait with no push.
+
+    The wait runs in its own task. A failure, a slow ntfy or an unset URL never blocks, delays or
+    fails the approval.
+
+    Returns:
+        The task. The caller cancels it when the approval resolves.
     """
 
     async def _send() -> None:
         try:
+            await _approval_push_sleep(settings.approval_push_delay_seconds)
+            if not has_pending_approval_waiter(session_id, request_id):
+                return
             await push_to_owner(
                 _approval_push_message(
                     tool=tool, session_id=session_id, timeout_seconds=timeout_seconds
@@ -207,6 +222,7 @@ def _notify_owner_of_approval(
     task = asyncio.create_task(_send())
     _approval_push_tasks.add(task)
     task.add_done_callback(_approval_push_tasks.discard)
+    return task
 
 
 async def _push_event(event: InternalEvent, session_id: str) -> bool:
@@ -1021,8 +1037,10 @@ class AGUITransport:
             ApprovalDecision with the human's verdict or a timeout/disconnect.
         """
         expires_at = (datetime.now(UTC) + timedelta(seconds=timeout_seconds)).isoformat()
+        push_task: asyncio.Task[None] | None = None
 
         async def _push() -> None:
+            nonlocal push_task
             await _push_event(
                 ToolApprovalRequestEvent(
                     request_id=request_id,
@@ -1051,21 +1069,28 @@ class AGUITransport:
             # A request that no one waits on (no PWA client ever connected: eval, /chat) sends
             # no push. The check also keeps the push off the refused path.
             if has_pending_approval_waiter(session_id, request_id):
-                _notify_owner_of_approval(
+                push_task = _notify_owner_of_approval(
                     tool=tool,
                     session_id=session_id,
+                    request_id=request_id,
                     trace_id=trace_id,
                     timeout_seconds=timeout_seconds,
                 )
 
         # Register the waiter BEFORE pushing the event so a fast client reply
         # can never arrive before the waiter exists (ADR-0076 race fix).
-        decision = await register_waiter(
-            session_id=session_id,
-            request_id=request_id,
-            timeout_seconds=timeout_seconds,
-            on_registered=_push,
-        )
+        try:
+            decision = await register_waiter(
+                session_id=session_id,
+                request_id=request_id,
+                timeout_seconds=timeout_seconds,
+                on_registered=_push,
+            )
+        finally:
+            # The approval ended (answer, timeout, lost connection or a cancelled turn): the wait
+            # for the owner push ends with it (FRE-1821).
+            if push_task is not None:
+                push_task.cancel()
         log.info(
             "transport.approval_decision_received",
             request_id=request_id,

@@ -1,7 +1,11 @@
-"""One owner push per pending tool approval (FRE-1817).
+"""One owner push per pending tool approval (FRE-1817), after a delay (FRE-1821).
 
 The phone can be asleep when the card is sent. The push tells the owner that a card waits. It
 holds the tool name, the window and the session link. It never holds the arguments.
+
+The push waits ``approval_push_delay_seconds`` after the card, and goes only if the approval is
+still pending then. The tests drive the clock: the patched sleep records the delay and waits for
+``clock.release()``, which stands for the delay having passed.
 """
 
 from __future__ import annotations
@@ -9,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -23,11 +27,30 @@ MARKER = "ARG-MARKER-7f3a91c4"
 ORIGIN = "https://pwa.test.invalid"
 
 
+class _Clock:
+    """A fake clock for the push delay: the wait ends when the test calls ``release``."""
+
+    def __init__(self) -> None:
+        self.requested: list[float] = []
+        self._gate = asyncio.Event()
+
+    async def sleep(self, seconds: float) -> None:
+        self.requested.append(seconds)
+        await self._gate.wait()
+
+    def release(self) -> None:
+        """The delay has passed."""
+        self._gate.set()
+
+
 @pytest.fixture(autouse=True)
-def _wire(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Clock]:
+    """Drive the push delay with a fake clock and keep the card event off the wire."""
+    fake = _Clock()
+    monkeypatch.setattr(transport_mod, "_approval_push_sleep", fake.sleep, raising=False)
     monkeypatch.setattr(transport_mod, "_push_event", AsyncMock(return_value=True))
     monkeypatch.setattr(settings, "pwa_public_origin", ORIGIN)
-    yield
+    yield fake
     ws_endpoint._session_cancel_events.pop(SESSION, None)
     ws_endpoint._approval_gap_expired.discard(SESSION)
     ws_endpoint._session_approval_waiters.pop(SESSION, None)
@@ -56,48 +79,128 @@ async def _let_tasks_run() -> None:
         await asyncio.sleep(0)
 
 
-async def _ask_and_approve(window: float) -> Any:
-    """Ask with ``window`` seconds, then answer approve as the owner would."""
-    task = asyncio.create_task(_ask(timeout_seconds=window))
-    await _let_tasks_run()
+def _start(window: float) -> asyncio.Task[Any]:
+    """Send the card and wait for it to be pending. The caller owns the task."""
+    return asyncio.create_task(_ask(timeout_seconds=window))
+
+
+def _answer(decision: str) -> None:
+    """Answer the pending card as the owner would."""
     waiter = ws_endpoint._session_approval_waiters[SESSION]["req-1"]
-    waiter.payload = {"decision": "approve"}
+    waiter.payload = {"decision": decision}
     waiter.event.set()
-    return await asyncio.wait_for(task, timeout=2.0)
 
 
-class TestOnePushPerPendingApproval:
-    """A waiting card sends one push, and only a card that someone waits on."""
+def _mock_push(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> AsyncMock:
+    push = AsyncMock(**kwargs) if kwargs else AsyncMock(return_value=True)
+    monkeypatch.setattr(transport_mod, "push_to_owner", push, raising=False)
+    return push
 
-    @pytest.mark.asyncio
-    async def test_a_pending_approval_sends_exactly_one_push(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """One push names the tool, the window and the session link."""
-        push = AsyncMock(return_value=True)
-        monkeypatch.setattr(transport_mod, "push_to_owner", push, raising=False)
-        _connected_before()
 
-        decision = await _ask_and_approve(window=180.0)
+async def _drain() -> None:
+    """Let the push task, and any task it starts, run to its end."""
+    for _ in range(3):
+        await asyncio.gather(*list(transport_mod._approval_push_tasks), return_exceptions=True)
         await _let_tasks_run()
 
+
+class TestThePushWaitsForTheDelay:
+    """The push goes only for a card that is still unanswered when the delay ends."""
+
+    @pytest.mark.asyncio
+    async def test_the_delay_is_the_setting_and_defaults_to_60(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
+        """The wait is ``approval_push_delay_seconds``, 60 by default."""
+        assert type(settings).model_fields["approval_push_delay_seconds"].default == 60.0
+        push = _mock_push(monkeypatch)
+        _connected_before()
+
+        task = _start(window=180.0)
+        await _let_tasks_run()
+        _answer("approve")
+        await task
+        await _drain()
+
+        assert clock.requested == [settings.approval_push_delay_seconds]
+        push.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_card_answered_before_the_delay_sends_no_push(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
+        """AC-1: answered at 30 s, then the 60 s pass: no push."""
+        push = _mock_push(monkeypatch)
+        _connected_before()
+
+        task = _start(window=180.0)
+        await _let_tasks_run()
+        push.assert_not_awaited()  # the card is out, the push has not gone
+        _answer("approve")
+        decision = await asyncio.wait_for(task, timeout=2.0)
+        clock.release()  # the 60 s pass
+        await _drain()
+
         assert decision.decision == "approve"
+        push.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_denied_card_sends_no_push(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
+        """A deny is an answer too."""
+        push = _mock_push(monkeypatch)
+        _connected_before()
+
+        task = _start(window=180.0)
+        await _let_tasks_run()
+        _answer("deny")
+        await task
+        clock.release()
+        await _drain()
+
+        push.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unanswered_card_sends_exactly_one_push_at_the_delay(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
+        """AC-1: not answered at 60 s: one push with the tool, the window and the link."""
+        push = _mock_push(monkeypatch)
+        _connected_before()
+
+        task = _start(window=180.0)
+        await _let_tasks_run()
+        push.assert_not_awaited()  # nothing at the moment of the card
+        clock.release()  # the 60 s pass, the card is still pending
+        await _drain()
+
         assert push.await_count == 1
         assert push.await_args is not None
         message = push.await_args.args[0]
         assert "start_dev_job" in message
         assert "3 minutes" in message
         assert f"{ORIGIN}/c/{SESSION}" in message
+        assert not task.done()  # the approval still waits for the owner
+        _answer("approve")
+        decision = await asyncio.wait_for(task, timeout=2.0)
+        assert decision.decision == "approve"
+        assert push.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_the_push_holds_no_argument_value(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_the_push_holds_no_argument_value(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
         """A seeded argument value never reaches the push."""
-        push = AsyncMock(return_value=True)
-        monkeypatch.setattr(transport_mod, "push_to_owner", push, raising=False)
+        push = _mock_push(monkeypatch)
         _connected_before()
 
-        await _ask()
+        task = _start(window=180.0)
         await _let_tasks_run()
+        clock.release()
+        await _drain()
+        _answer("deny")
+        await task
 
         assert push.await_count == 1
         assert push.await_args is not None
@@ -105,17 +208,88 @@ class TestOnePushPerPendingApproval:
         assert MARKER not in sent
 
     @pytest.mark.asyncio
-    async def test_no_push_when_no_client_ever_connected(
-        self, monkeypatch: pytest.MonkeyPatch
+    async def test_a_card_that_times_out_sends_no_push(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
     ) -> None:
-        """Eval and /chat callers have no PWA: the call is refused at once, nobody waits."""
-        push = AsyncMock(return_value=True)
-        monkeypatch.setattr(transport_mod, "push_to_owner", push, raising=False)
+        """AC-2: the card times out before the delay: no push."""
+        push = _mock_push(monkeypatch)
+        _connected_before()
 
-        decision = await _ask()
+        decision = await asyncio.wait_for(_ask(timeout_seconds=0.05), timeout=2.0)
+        clock.release()
+        await _drain()
+
+        assert decision.decision == "timeout"
+        push.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_card_that_loses_its_connection_sends_no_push(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
+        """AC-2: the approval ends with connection_lost before the delay: no push."""
+        push = _mock_push(monkeypatch)
+        _connected_before()
+
+        task = _start(window=180.0)
         await _let_tasks_run()
+        _answer("connection_lost")
+        decision = await asyncio.wait_for(task, timeout=2.0)
+        clock.release()
+        await _drain()
 
         assert decision.decision == "connection_lost"
+        push.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_turn_sends_no_push(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
+        """The turn is cancelled while the card waits: the wait ends, no push."""
+        push = _mock_push(monkeypatch)
+        _connected_before()
+
+        task = _start(window=180.0)
+        await _let_tasks_run()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await _drain()
+        clock.release()
+        await _drain()
+
+        push.assert_not_awaited()
+        assert not transport_mod._approval_push_tasks
+
+    @pytest.mark.asyncio
+    async def test_the_wait_ends_with_the_approval(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
+        """The wait task does not outlive the approval, even if the clock never runs."""
+        _mock_push(monkeypatch)
+        _connected_before()
+
+        task = _start(window=180.0)
+        await _let_tasks_run()
+        assert len(transport_mod._approval_push_tasks) == 1
+        _answer("approve")
+        await task
+        await _drain()
+
+        assert not transport_mod._approval_push_tasks
+
+    @pytest.mark.asyncio
+    async def test_no_push_when_no_client_ever_connected(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
+        """Eval and /chat callers have no PWA: the call is refused at once, nobody waits."""
+        push = _mock_push(monkeypatch)
+
+        decision = await _ask()
+        clock.release()
+        await _drain()
+
+        assert decision.decision == "connection_lost"
+        assert clock.requested == []
         push.assert_not_awaited()
 
 
@@ -123,23 +297,31 @@ class TestAPushFailureNeverTouchesTheApproval:
     """The push is fire and forget."""
 
     @pytest.mark.asyncio
-    async def test_a_raising_push_leaves_the_decision_unchanged(
-        self, monkeypatch: pytest.MonkeyPatch
+    async def test_a_raising_push_is_logged_and_leaves_the_decision_unchanged(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
     ) -> None:
-        """A push that raises changes nothing in the decision."""
-        push = AsyncMock(side_effect=RuntimeError("ntfy down"))
-        monkeypatch.setattr(transport_mod, "push_to_owner", push, raising=False)
+        """A push that raises is logged. The approval still resolves on its own terms."""
+        push = _mock_push(monkeypatch, side_effect=RuntimeError("ntfy down"))
+        warn = MagicMock()
+        monkeypatch.setattr(transport_mod.log, "warning", warn)
         _connected_before()
 
-        decision = await _ask()
+        task = _start(window=180.0)
         await _let_tasks_run()
+        clock.release()
+        await _drain()
+        assert not task.done()
+        _answer("approve")
+        decision = await asyncio.wait_for(task, timeout=2.0)
 
-        assert decision.decision == "timeout"
+        assert decision.decision == "approve"
         assert push.await_count == 1
+        warn.assert_called_once()
+        assert warn.call_args.args[0] == "transport.approval_push_failed"
 
     @pytest.mark.asyncio
     async def test_a_hanging_push_does_not_delay_the_approval(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
     ) -> None:
         """A push that never ends does not delay the decision."""
 
@@ -150,23 +332,24 @@ class TestAPushFailureNeverTouchesTheApproval:
         monkeypatch.setattr(transport_mod, "push_to_owner", _hang, raising=False)
         _connected_before()
 
+        task = _start(window=180.0)
+        await _let_tasks_run()
+        clock.release()
+        await _let_tasks_run()  # the push is now hanging
+        _answer("approve")
+        decision = await asyncio.wait_for(task, timeout=2.0)
+        await _drain()
+
+        assert decision.decision == "approve"
+
+    @pytest.mark.asyncio
+    async def test_the_wait_never_delays_the_decision(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    ) -> None:
+        """The clock never runs, and a timeout still resolves the card at its own time."""
+        _mock_push(monkeypatch)
+        _connected_before()
+
         decision = await asyncio.wait_for(_ask(), timeout=2.0)
 
         assert decision.decision == "timeout"
-
-    @pytest.mark.asyncio
-    async def test_a_user_answer_still_resolves_the_card(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The owner answer resolves the card while the push fails."""
-        monkeypatch.setattr(
-            transport_mod,
-            "push_to_owner",
-            AsyncMock(side_effect=RuntimeError("ntfy down")),
-            raising=False,
-        )
-        _connected_before()
-
-        decision = await _ask_and_approve(window=5.0)
-
-        assert decision.decision == "approve"

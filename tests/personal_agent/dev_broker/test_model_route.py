@@ -822,15 +822,15 @@ class TestSonnetThinkingInAToolLoop:
 
 
 class TestTheReservationIsTheWorstCase:
-    """FRE-1808 review, C: the highest price that a request of the broker can bill."""
+    """FRE-1808 review C, FRE-1810: the highest price that a call of this size can bill."""
 
     @pytest.mark.parametrize(
         ("model_key", "input_rate", "output_rate"),
         [
             # 1.25x for a five-minute cache write; the one-hour write cannot be requested.
             (_SONNET, "0.0000025", "0.00001"),
-            # Above 272,000 prompt tokens: $5 per million for a cache write, $15 for output.
-            (_SOL, "0.000005", "0.000015"),
+            # A small prompt cannot reach the tier above 272,000 tokens: $2.50 and $10.
+            (_SOL, "0.0000025", "0.00001"),
             ("glm-5.3-scaleway", "0.000002124", "0.00000649"),
             ("deepseek-v4.1-flash-scaleway", "0.000000708", "0.000002124"),
         ],
@@ -849,6 +849,51 @@ class TestTheReservationIsTheWorstCase:
         assert setup.ledger.smallest[0] == (
             Decimal(setup.config.prompt_overhead_tokens) * Decimal(input_rate)
             + Decimal(setup.config.max_output_tokens) * Decimal(output_rate)
+        ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
+
+    @staticmethod
+    async def _sol_call_with_bound(setup: _Setup, target: int) -> tuple[Decimal, int]:
+        """Post one Sol call whose prompt bound is exactly ``target``; return its reservation."""
+        probe = await _post(setup, {"model": _SOL, "messages": [{"role": "user", "content": ""}]})
+        assert probe.status_code == 200
+        base = setup.ledger.reserved[-1][1]
+        content = "x" * (target - base)
+        await _post(setup, {"model": _SOL, "messages": [{"role": "user", "content": content}]})
+        amount, bound, _, _ = setup.ledger.reserved[-1]
+        return amount, bound
+
+    @pytest.mark.parametrize(
+        ("target", "input_rate", "output_rate"),
+        [
+            # AC-1: at 272,000 the lower tier, one token more the upper tier.
+            (271_999, "0.0000025", "0.00001"),
+            (272_000, "0.0000025", "0.00001"),
+            (272_001, "0.000005", "0.000015"),
+            (400_000, "0.000005", "0.000015"),
+        ],
+    )
+    async def test_a_sol_call_is_priced_at_the_tier_that_its_bound_reaches(
+        self, target: int, input_rate: str, output_rate: str
+    ) -> None:
+        setup = _Setup(model_key=_SOL)
+
+        amount, bound = await self._sol_call_with_bound(setup, target)
+
+        assert bound == target
+        assert amount == (
+            Decimal(bound) * Decimal(input_rate)
+            + Decimal(setup.config.max_output_tokens) * Decimal(output_rate)
+        ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
+
+    async def test_the_smallest_call_of_a_sol_job_is_priced_at_the_lower_tier(self) -> None:
+        """A large call must not make the job look finished: the smallest call has no tier."""
+        setup = _Setup(model_key=_SOL)
+
+        await self._sol_call_with_bound(setup, 400_000)
+
+        assert setup.ledger.smallest[-1] == (
+            Decimal(setup.config.prompt_overhead_tokens) * Decimal("0.0000025")
+            + Decimal(setup.config.max_output_tokens) * Decimal("0.00001")
         ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
 
 

@@ -18,8 +18,11 @@ from uuid import UUID, uuid4
 
 import asyncpg  # type: ignore[import-untyped]
 import httpx
+import litellm
 import pytest
 import pytest_asyncio
+from litellm import ModelResponse
+from litellm.types.utils import PromptTokensDetailsWrapper, Usage
 
 from personal_agent.config import load_model_config, settings
 from personal_agent.config.config_guard import repo_root
@@ -281,27 +284,58 @@ async def test_a_job_token_is_valid_for_its_own_model_and_for_no_other_route(
         )
 
 
+def _litellm_highest_cost(model_key: str, prompt_tokens: int, completion_tokens: int) -> Decimal:
+    """What litellm bills a call at the highest cost that its size allows.
+
+    Every prompt token is a five-minute cache write and the answer fills ``max_tokens``. litellm
+    picks the tier from ``prompt_tokens`` itself, so this does not share a line with the broker.
+    """
+    entry = load_model_config().models[model_key]
+    usage = Usage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+    )
+    usage.prompt_tokens_details = PromptTokensDetailsWrapper(cache_creation_tokens=prompt_tokens)
+    cost = litellm.completion_cost(
+        completion_response=ModelResponse(model=entry.id, usage=usage),
+        model=f"{entry.provider}/{entry.id}",
+    )
+    assert cost > 0
+    # The cost of a settled call is rounded to the micro-dollar, as actual_cost_for_response does.
+    return Decimal(str(cost)).quantize(Decimal("0.000001"))
+
+
 @pytest.mark.parametrize(
-    ("model_key", "input_rate", "output_rate"),
+    ("model_key", "bounds", "statuses"),
     [
-        # Sonnet: every prompt token is a five-minute cache write at 1.25x the input price.
-        ("claude_sonnet", "0.0000025", "0.00001"),
-        # Sol: the prompt is above 272,000 tokens, and every token is a cache write.
-        ("gpt-6.1-sol", "0.000005", "0.000015"),
+        # Sonnet has no tier. Small Sol calls reserve at the lower tier, so the job makes many
+        # of them before it reaches the cap (None: the cap ends the run).
+        ("claude_sonnet", [61_000] * 40, None),
+        ("gpt-6.1-sol", [61_000] * 40, None),
+        # Both sides of the 272,000 boundary. The lower call reserves $0.762, the upper $1.483.
+        # The job cap is $2.36: one of each fits (in either order), a third call of the lower
+        # size does not, and two upper calls do not.
+        ("gpt-6.1-sol", [272_000, 272_001, 272_000], [200, 200, 403]),
+        ("gpt-6.1-sol", [272_001, 272_000, 272_000], [200, 200, 403]),
+        ("gpt-6.1-sol", [272_001, 272_001], [200, 403]),
+        # One call above the tier first, then small calls until the cap ends the job.
+        ("gpt-6.1-sol", [300_000] + [61_000] * 10, None),
     ],
 )
 async def test_calls_at_the_highest_price_never_pass_the_job_cap(
     broker_pool: asyncpg.Pool,
     admin_pool: asyncpg.Pool,
     model_key: str,
-    input_rate: str,
-    output_rate: str,
+    bounds: list[int],
+    statuses: list[int] | None,
 ) -> None:
-    """FRE-1808 review, C: a call at the highest tier is covered by its reservation.
+    """FRE-1808 review C, FRE-1810 AC-2 and AC-3: the job cap holds at each tier.
 
-    Each call settles at the highest price that a request of its size can bill. If the reservation
-    were at the base price, a call would settle above it (``cost_unknown``) and the job could pass
-    the cap by the difference.
+    Each call settles at the highest price that litellm bills for a prompt of its size (all
+    input as cache writes, the full output). If the reservation were below that, a call would
+    settle above it (``cost_unknown``) and the job could pass the cap by the difference. The real
+    ledger decides each call.
     """
     from personal_agent.dev_broker.model_route import prompt_token_bound
 
@@ -316,10 +350,12 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
         session_id=uuid4(),
         expires_at=_NOW + timedelta(days=1),
     )
+    seen_bounds: list[int] = []
 
     async def highest_tier(request: ModelRequest, _t: TraceContext) -> LLMResponse:
         bound = prompt_token_bound(request.messages, request.tools, config.prompt_overhead_tokens)
-        cost = Decimal(bound) * Decimal(input_rate) + request.max_tokens * Decimal(output_rate)
+        seen_bounds.append(bound)
+        cost = _litellm_highest_cost(model_key, bound, request.max_tokens)
         return llm_response(cost_usd=float(cost))
 
     route = ModelRoute(
@@ -329,19 +365,27 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
         catalog=load_model_config().models,
         clock=FakeClock(_NOW),
     )
-    body = {"model": model_key, "messages": [{"role": "user", "content": "x" * 60_000}]}
+    empty = prompt_token_bound(
+        [{"role": "user", "content": ""}], None, config.prompt_overhead_tokens
+    )
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=build_model_app(route)), base_url="http://broker"
         ) as client:
-            statuses = []
-            for _ in range(40):
+            got = []
+            codes = []
+            for bound in bounds:
+                body = {
+                    "model": model_key,
+                    "messages": [{"role": "user", "content": "x" * (bound - empty)}],
+                }
                 response = await client.post(
                     "/v1/chat/completions", content=json.dumps(body).encode(), headers=headers
                 )
-                statuses.append(response.status_code)
-                if response.status_code != 200:
+                got.append(response.status_code)
+                codes.append(response.text[:200])
+                if statuses is None and response.status_code != 200:
                     break
         rows = await broker_pool.fetch(
             "SELECT reserved_usd, settled_usd, status FROM dev_job_calls WHERE job_id = $1",
@@ -353,8 +397,13 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
         token_row = await broker_pool.fetchrow(
             "SELECT status, stop_reason FROM dev_job_tokens WHERE job_id = $1", job_id
         )
-        assert statuses[-1] == 403, "the job must reach its cap inside 40 calls"
-        assert len(rows) >= 2
+        if statuses is None:
+            assert got[-1] == 403, f"the job must reach its cap inside the sequence {codes}"
+            assert len(rows) >= 2, codes
+        else:
+            assert got == statuses
+        # The sizes are the ones that the test names: the boundary cases sit on the boundary.
+        assert seen_bounds == [b for b, s in zip(bounds, got, strict=False) if s == 200]
         assert {row["status"] for row in rows} == {"settled"}  # none above its reservation
         assert all(row["settled_usd"] <= row["reserved_usd"] for row in rows)
         assert spend["committed_usd"] <= cap

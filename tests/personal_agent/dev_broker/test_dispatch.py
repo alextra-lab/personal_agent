@@ -589,11 +589,11 @@ class TestBrokerRulesOnTheNewRoutes:
         _, sonnet = await world.post(_SONNET, {"messages": _TURN_ONE})
         _, sol = await world.post(_SOL, {"messages": _TURN_ONE, "tools": _TOOLS})
 
-        # Sonnet: a cache write at 1.25x the $2 input price. Sol: the tier above 272,000 tokens
-        # ($5 for a cache write, $15 for output). See worst_case.py.
+        # Sonnet: a cache write at 1.25x the $2 input price. Sol: a small call stays below the tier of
+        # 272,000 prompt tokens ($2.50 for a cache write, $10 for output). See worst_case.py.
         for ledger, input_rate, output_rate in (
             (sonnet, "0.0000025", "0.00001"),
-            (sol, "0.000005", "0.000015"),
+            (sol, "0.0000025", "0.00001"),
         ):
             [(amount, bound, max_output, _)] = ledger.reserved
             highest = Decimal(bound) * Decimal(input_rate) + Decimal(max_output) * Decimal(

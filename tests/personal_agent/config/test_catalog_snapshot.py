@@ -310,6 +310,11 @@ model concurrency cells are removed, the ones of the deleted catalog entries** `
 **No resolution cell, role binding, existing concurrency cell or price changed:** no role bound the
 four entries, and they had no pricing cell.
 
+**Rebaselined a twenty-second time, deliberately, for FRE-1819 (owner decision, 2026-12-05).**
+Hand-edited. One explicit delta: the pricing cell key ``scaleway/deepseek-v4.1-flash`` becomes
+``scaleway/deepseek-v4.1-flash-1017``, because Scaleway renamed the model and the catalog id
+follows. The prices, the catalog key and every other cell are unchanged.
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

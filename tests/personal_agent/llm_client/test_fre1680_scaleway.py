@@ -52,7 +52,7 @@ _PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
     _GLM: (1.80 * 1.18, 5.50 * 1.18),
     _DEEPSEEK: (0.60 * 1.18, 1.80 * 1.18),
 }
-_LITELLM_MODEL = {_GLM: "scaleway/glm-5.3", _DEEPSEEK: "scaleway/deepseek-v4.1-flash"}
+_LITELLM_MODEL = {_GLM: "scaleway/glm-5.3", _DEEPSEEK: "scaleway/deepseek-v4.1-flash-1017"}
 
 _PROMPT_TOKENS = 1_000
 _COMPLETION_TOKENS = 200
@@ -75,7 +75,7 @@ class TestCatalogEntries:
         assert provider.dialect is Dialect.SCALEWAY
 
     @pytest.mark.parametrize(
-        ("key", "model_id"), [(_GLM, "glm-5.3"), (_DEEPSEEK, "deepseek-v4.1-flash")]
+        ("key", "model_id"), [(_GLM, "glm-5.3"), (_DEEPSEEK, "deepseek-v4.1-flash-1017")]
     )
     def test_each_model_is_declared_on_the_scaleway_provider(self, key: str, model_id: str) -> None:
         definition = load_model_config().models[key]

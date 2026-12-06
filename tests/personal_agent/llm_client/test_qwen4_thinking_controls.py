@@ -252,7 +252,8 @@ class TestEntry:
     def test_limits_equal_flash_next(self, real_catalog: ModelConfig) -> None:
         qwen4, flash = real_catalog.models[QWEN4], real_catalog.models[FLASH_NEXT]
         assert qwen4.context_length == flash.context_length == 131072
-        assert qwen4.max_tokens == flash.max_tokens
+        # FRE-1834: Qwen4 has its own generation bound, from its own largest call.
+        assert (qwen4.max_tokens, flash.max_tokens) == (16384, 12288)
         assert qwen4.max_concurrency == flash.max_concurrency == 3
         assert qwen4.default_timeout == flash.default_timeout
 

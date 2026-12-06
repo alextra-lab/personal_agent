@@ -41,7 +41,7 @@ from tests._helpers.trace import make_test_ctx
 
 _CATALOG_PATH = Path(__file__).resolve().parents[3] / "config" / "models.yaml"
 _LOCAL_KEY = "qwen4-35b-a3b"
-_BOUND = 12288
+_BOUND = 16384  # FRE-1834: the Qwen4 bound
 #: Largest completed local primary call in the last 30 days (see the module docstring).
 _OBSERVED_NORMAL_MAX = 8654
 #: The stub server's hard cap: a request with no bound streams this far, then the stub raises.
@@ -266,7 +266,7 @@ class TestARunawayStopsAtTheBound:
         assert state is TaskState.SYNTHESIS
         reply = ctx.final_reply or ""
         assert "ran too long" in reply
-        assert "12,288" in reply
+        assert "16,384" in reply
         assert "timed out" not in reply
         assert "request was large" not in reply
         assert ctx.turn_stopped_early is True
@@ -592,4 +592,4 @@ class TestTheReplyNamesOnlyALimitThatApplied:
         reply = ctx.final_reply or ""
         assert state is TaskState.SYNTHESIS
         assert "ran too long" in reply
-        assert "12,288" not in reply
+        assert "16,384" not in reply

@@ -83,7 +83,7 @@ class ContainerProfile(_Frozen):
         wall_clock_seconds: Time limit that the supervisor enforces. Docker does not.
     """
 
-    name: Literal["agent", "check", "handoff", "fetch"]
+    name: Literal["agent", "check", "python_check", "handoff", "fetch"]
     image: str
     user: str
     network: Literal["dev-agent", "dev-fetch", "none"]
@@ -107,7 +107,8 @@ class ContainerProfiles(_Frozen):
     Attributes:
         opencode_version: The one pinned OpenCode version of the agent image.
         agent: The agent container.
-        check: The publish-check container.
+        check: The publish-check container of a page.
+        python_check: One step of the publish check of a Python job (ADR-0159 A3.4).
         handoff: The handoff container.
         fetch: The Python fetch container, on its own network (ADR-0159 A4.2).
     """
@@ -115,6 +116,7 @@ class ContainerProfiles(_Frozen):
     opencode_version: str
     agent: ContainerProfile
     check: ContainerProfile
+    python_check: ContainerProfile
     handoff: ContainerProfile
     fetch: ContainerProfile
 

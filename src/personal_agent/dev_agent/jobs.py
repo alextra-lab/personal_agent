@@ -64,6 +64,8 @@ _END_STATE_VALUES: list[str] = sorted(s.value for s in END_STATES)
 _NOT_ENDED = f"state <> ALL('{{{','.join(_END_STATE_VALUES)}}}'::text[])"
 
 JobMode = Literal["build", "fix"]
+#: What a job builds (ADR-0159 Amendment 1 A3): an interactive page, or a Python program.
+JobKind = Literal["page", "python"]
 
 #: Why :meth:`JobStore.create_approved_job` wrote no row.
 RefusalReason = Literal["job_active", "month_cap_reached", "approval_missing", "approval_used"]
@@ -121,6 +123,7 @@ class DevJob:
         result_artifact_id: The preallocated result artifact id (D9.8).
         repo: The repo name in the GitHub organization, once ``prepare`` stored it (D8.3).
         base_commit: The commit that the agent started from, once ``prepare`` stored it (D8.4).
+        kind: ``page`` or ``python`` (ADR-0159 A3.1).
     """
 
     id: UUID
@@ -139,6 +142,7 @@ class DevJob:
     result_artifact_id: UUID | None
     repo: str | None = None
     base_commit: str | None = None
+    kind: JobKind = "page"
 
 
 @dataclass(frozen=True)
@@ -182,7 +186,8 @@ class TokenSignal:
 
 _JOB_COLUMNS = """
     id, user_id, session_id, trace_id, approval_request_id, mode, task_text, source_artifact_id,
-    model_id, state, lease_epoch, started_at, result_commit, result_artifact_id, repo, base_commit
+    model_id, state, lease_epoch, started_at, result_commit, result_artifact_id, repo, base_commit,
+    kind
 """
 
 #: The row predicate of the lease's own row, without the expiry. Valid only inside a fence: the
@@ -262,6 +267,7 @@ def _job(row: asyncpg.Record) -> DevJob:
         result_artifact_id=row["result_artifact_id"],
         repo=row["repo"],
         base_commit=row["base_commit"],
+        kind=row["kind"],
     )
 
 
@@ -288,6 +294,7 @@ class JobStore:
         task_text: str,
         model_id: str,
         source_artifact_id: UUID | None = None,
+        kind: JobKind = "page",
     ) -> DevJob:
         """Insert a ``queued`` job with no approval check. Tests and recovery fixtures only.
 
@@ -304,6 +311,7 @@ class JobStore:
             task_text: The task.
             model_id: The catalog key of the model.
             source_artifact_id: The artifact to fix, required for ``fix``.
+            kind: ``page`` or ``python``.
 
         Returns:
             The new job.
@@ -315,8 +323,9 @@ class JobStore:
         row = await self._pool.fetchrow(
             f"""
             INSERT INTO dev_jobs (id, user_id, session_id, trace_id, approval_request_id, mode,
-                                  task_text, source_artifact_id, model_id, state, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued', clock_timestamp())
+                                  task_text, source_artifact_id, model_id, state, created_at,
+                                  kind)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued', clock_timestamp(), $10)
             RETURNING {_JOB_COLUMNS}
             """,
             job_id,
@@ -328,6 +337,7 @@ class JobStore:
             task_text,
             source_artifact_id,
             model_id,
+            kind,
         )
         job = _job(row)
         log.info(
@@ -354,6 +364,7 @@ class JobStore:
         month: date,
         month_cap_usd: Decimal,
         source_artifact_id: UUID | None = None,
+        kind: JobKind = "page",
     ) -> JobCreated | JobRefused:
         """Insert a ``queued`` job only for an approved card that no job used (ADR-0159 D10.3, D10.5).
 
@@ -380,6 +391,7 @@ class JobStore:
             month: The first day of the current UTC month, from the broker's ``month_start``.
             month_cap_usd: The broker's per-month cap in USD.
             source_artifact_id: The artifact to fix, required for ``fix``.
+            kind: ``page`` or ``python``. The table refuses ``python`` with ``fix``.
 
         Returns:
             The new job, or the refusal and its reason. A refusal writes no row.
@@ -398,9 +410,9 @@ class JobStore:
                         f"""
                         INSERT INTO dev_jobs (id, user_id, session_id, trace_id, approval_request_id,
                                               mode, task_text, source_artifact_id, model_id, state,
-                                              created_at)
+                                              created_at, kind)
                         SELECT $1, $2, $3, $4, d.request_id, $5, $6, $7, $8, 'queued',
-                               clock_timestamp()
+                               clock_timestamp(), $14
                           FROM tool_approval_decisions d
                          WHERE d.request_id = $9
                            AND d.session_id = $3
@@ -424,6 +436,7 @@ class JobStore:
                         approval.tool,
                         approval.args_hash,
                         approval.model_id,
+                        kind,
                     )
         except asyncpg.UniqueViolationError as exc:
             if exc.constraint_name == "dev_jobs_one_active":
@@ -441,6 +454,7 @@ class JobStore:
             approval_request_id=approval.request_id,
             trace_id=trace_id.hex,
             mode=mode,
+            kind=kind,
             model_id=model_id,
         )
         return JobCreated(job)

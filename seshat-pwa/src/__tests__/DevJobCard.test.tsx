@@ -210,3 +210,79 @@ describe('DevJobCard — the saved work (ADR-0159 A2, FRE-1822)', () => {
     expect(screen.getByText(/too large to save/i)).toBeDefined();
   });
 });
+
+describe('DevJobCard — a Python job (ADR-0159 A3.5, FRE-1827)', () => {
+  const steps = [
+    { name: 'fetch', passed: true, messages: [] },
+    { name: 'import', passed: true, messages: [] },
+    { name: 'entry_points', passed: true, messages: [] },
+    { name: 'repo_tests', passed: true, messages: ['3 passed'] },
+  ];
+
+  it('says "program", not "page", while it checks', () => {
+    render(<DevJobCard card={card({ kind: 'python', state: 'checking' })} />);
+    expect(screen.getByText('Checking the program')).toBeDefined();
+    expect(screen.queryByText('Checking the page')).toBeNull();
+  });
+
+  it('shows the repo link and the passed check, and no artifact card', () => {
+    render(
+      <DevJobCard
+        card={card({
+          kind: 'python',
+          event: 'end',
+          state: 'succeeded',
+          ended: true,
+          repo_url: 'https://github.com/example-org/prog',
+          check_result: { passed: true, steps },
+          main_moved: true,
+        })}
+      />,
+    );
+    expect(screen.getByRole('link', { name: 'Repo' }).getAttribute('href')).toBe(
+      'https://github.com/example-org/prog',
+    );
+    expect(screen.getByText(/check passed/i)).toBeDefined();
+    expect(screen.queryByTestId('artifact-card')).toBeNull();
+  });
+
+  it('names the failed step of a failed check', () => {
+    render(
+      <DevJobCard
+        card={card({
+          kind: 'python',
+          event: 'end',
+          state: 'failed_check',
+          ended: true,
+          failure_reason: 'check_failed',
+          repo_url: 'https://github.com/example-org/prog',
+          check_result: {
+            passed: false,
+            steps: [
+              ...steps.slice(0, 3),
+              { name: 'repo_tests', passed: false, messages: ['no tests ran'] },
+            ],
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText(/did not pass the check/i).textContent).toMatch(/program/);
+    expect(screen.getByText(/repo_tests: no tests ran/)).toBeDefined();
+  });
+
+  it('shows no passed-check line on a page job', () => {
+    render(
+      <DevJobCard
+        card={card({
+          event: 'end',
+          state: 'succeeded',
+          ended: true,
+          check_result: { passed: true, steps },
+          result_artifact_id: 'a1',
+        })}
+      />,
+    );
+    expect(screen.queryByText(/check passed/i)).toBeNull();
+    expect(screen.getByTestId('artifact-card')).toBeDefined();
+  });
+});

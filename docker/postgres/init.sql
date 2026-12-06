@@ -634,6 +634,10 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     -- A2.2.4 (FRE-1822, migration 0044): why the save step of the handoff gave no save commit,
     -- 'save_too_large' or 'save_failed'. NULL when the save worked or had nothing to save.
     save_problem        TEXT,
+    -- A3.1 (FRE-1827, migration 0046): what the job builds. A Python job takes mode 'build' only.
+    kind                TEXT NOT NULL DEFAULT 'page',
+    CONSTRAINT dev_jobs_kind_check CHECK (kind IN ('page', 'python')),
+    CONSTRAINT dev_jobs_python_is_build CHECK (kind <> 'python' OR mode = 'build'),
     CHECK (mode <> 'fix' OR source_artifact_id IS NOT NULL)
 );
 

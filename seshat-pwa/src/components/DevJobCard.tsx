@@ -6,7 +6,8 @@
  * Shows the state, the latest step of the OpenCode event stream and the spend against the cap.
  * At the end it shows the artifact card (success) or the failure with the repo link and the
  * check result, and the branch link when the gateway pushed a head (A2.5). When main did not move
- * to the result (D8.9), it says so.
+ * to the result (D8.9), it says so. A Python job (A3.5, FRE-1827) shows the repo link and the
+ * result of its check, and no artifact card.
  */
 
 import type { DevJobCardData, DevJobState } from '@/lib/types';
@@ -31,6 +32,11 @@ const STATE_LABELS: Record<DevJobState, string> = {
   cancelled: 'Cancelled',
 };
 
+/** A3.5: a Python job builds a program, not a page. */
+const PYTHON_STATE_LABELS: Partial<Record<DevJobState, string>> = {
+  checking: 'Checking the program',
+};
+
 const REASON_TEXT: Record<string, string> = {
   supervisor_restart: 'The gateway restarted during the job.',
   check_failed: 'The page did not pass the check.',
@@ -44,6 +50,8 @@ const SAVE_PROBLEM_TEXT: Record<string, string> = {
 };
 
 export function DevJobCard({ card }: DevJobCardProps) {
+  const python = card.kind === 'python';
+  const stateLabel = (python && PYTHON_STATE_LABELS[card.state]) || STATE_LABELS[card.state];
   const failed = card.ended && card.state !== 'succeeded';
   const spend =
     card.cap_usd === null
@@ -59,7 +67,7 @@ export function DevJobCard({ card }: DevJobCardProps) {
       className="rounded-lg border border-line bg-surface px-4 py-3 text-sm text-ink"
     >
       <div className="flex items-baseline justify-between gap-3">
-        <span className="font-medium">{STATE_LABELS[card.state]}</span>
+        <span className="font-medium">{stateLabel}</span>
         <span data-testid="dev-job-spend" className="text-xs text-ink-muted tabular-nums">
           {spend}
         </span>
@@ -72,7 +80,11 @@ export function DevJobCard({ card }: DevJobCardProps) {
       {failed && (
         <div className="mt-2 space-y-1 text-xs">
           {card.failure_reason !== null && (
-            <p>{REASON_TEXT[card.failure_reason] ?? card.failure_reason}</p>
+            <p>
+              {python && card.failure_reason === 'check_failed'
+                ? 'The program did not pass the check.'
+                : (REASON_TEXT[card.failure_reason] ?? card.failure_reason)}
+            </p>
           )}
           {failedSteps.map((step) => (
             <p key={step.name} className="text-ink-muted">
@@ -80,6 +92,12 @@ export function DevJobCard({ card }: DevJobCardProps) {
             </p>
           ))}
         </div>
+      )}
+
+      {python && card.state === 'succeeded' && card.check_result?.passed === true && (
+        <p className="mt-2 text-xs text-ink-muted">
+          Check passed: {(card.check_result.steps ?? []).map((s) => s.name).join(', ')}.
+        </p>
       )}
 
       {card.ended && card.repo_url !== null && (

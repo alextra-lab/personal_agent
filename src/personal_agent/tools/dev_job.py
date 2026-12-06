@@ -1,6 +1,7 @@
 """The tool that starts a dev-agent job (ADR-0159 D10.1–D10.5; FRE-1687).
 
-``start_dev_job`` hands a build or a fix of an interactive page to the development agent. Every
+``start_dev_job`` hands a build or a fix of an interactive page, or a build of a Python program, to
+the development agent (``kind`` ``page`` or ``python``, ADR-0159 Amendment 1 A3). Every
 call asks: ``config/governance/permissions.yaml`` holds an explicit ``ask`` rule for it in every
 mode, so the card offers "allow once" only (D10.2).
 
@@ -27,7 +28,13 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from personal_agent.config import settings
-from personal_agent.dev_agent.jobs import ApprovalEvidence, JobCreated, JobStore, RefusalReason
+from personal_agent.dev_agent.jobs import (
+    ApprovalEvidence,
+    JobCreated,
+    JobKind,
+    JobStore,
+    RefusalReason,
+)
 from personal_agent.dev_broker.clock import month_start
 from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
 from personal_agent.telemetry import TraceContext, get_logger
@@ -44,7 +51,25 @@ TOOL_NAME = "start_dev_job"
 MAX_TASK_CHARS = 8000
 
 #: The only arguments of the tool. The model is not one of them (ADR-0159 Amendment 1, Q2).
-_ARGUMENT_NAMES = frozenset({"task", "mode", "artifact_id"})
+_ARGUMENT_NAMES = frozenset({"task", "mode", "kind", "artifact_id"})
+
+#: The kinds of job (ADR-0159 A3.1).
+_KINDS: tuple[JobKind, ...] = ("page", "python")
+
+#: Added to every task text, after the model's own text (ADR-0159 A3.2). It states the rule that
+#: each ``AGENTS.md`` states too, so the agent reads it in the task and in the repo.
+_REQUIREMENTS: dict[JobKind, str] = {
+    "page": (
+        "Requirements that apply to this job: write tests and a validation that fit this page, "
+        "and run them before you end. The repo's AGENTS.md says how."
+    ),
+    "python": (
+        "Requirements that apply to this job: this is a uv project. Write tests and a validation "
+        "that fit this program, and run them before you end. Run the tests with no install, "
+        "through PYTHONPATH, with no test that starts a console script by name or reads "
+        "installed package metadata. The repo's AGENTS.md says how."
+    ),
+}
 
 _ONE_MILLION = Decimal(1_000_000)
 
@@ -67,12 +92,15 @@ class DevJobError(ToolError[DevJobCode]):
 start_dev_job_tool = ToolDefinition(
     name=TOOL_NAME,
     description=(
-        "Start a development agent job that builds or fixes one interactive HTML page in its own "
-        "git repo, tests it in a browser, and publishes it as an artifact. The user approves "
-        "every job on a card. The call returns at once with the job id; the job runs for "
-        "minutes, and its result arrives on the job card. mode 'build' makes a new page from "
-        "the task. mode 'fix' changes an existing artifact and needs its artifact_id. Only one "
-        "job runs at a time."
+        "Start a development agent job for a build that needs its own git repo and its own "
+        "tests. kind 'page' builds or fixes one interactive HTML page, tests it in a browser, and "
+        "publishes it as an artifact. kind 'python' builds a Python program (a uv project) with "
+        "pytest tests, and publishes no artifact: the result is the repo. For a quick draft of a "
+        "page with no repo and no tests, use artifact_draft. The user approves every job on a "
+        "card that shows its kind. The call returns at once with the job id; the job runs for "
+        "minutes, and its result arrives on the job card. mode 'build' makes something new from "
+        "the task. mode 'fix' changes an existing artifact, needs its artifact_id, and works only "
+        "for kind 'page'. Only one job runs at a time."
     ),
     category="dev_agent",
     parameters=[
@@ -88,9 +116,16 @@ start_dev_job_tool = ToolDefinition(
         ToolParameter(
             name="mode",
             type="string",
-            description="'build' for a new page, or 'fix' for an existing artifact.",
+            description="'build' for something new, or 'fix' for an existing page artifact.",
             required=True,
             json_schema={"type": "string", "enum": ["build", "fix"]},
+        ),
+        ToolParameter(
+            name="kind",
+            type="string",
+            description="'page' for an interactive HTML page, or 'python' for a Python program.",
+            required=True,
+            json_schema={"type": "string", "enum": ["page", "python"]},
         ),
         ToolParameter(
             name="artifact_id",
@@ -169,6 +204,36 @@ def _artifact_uuid(mode: str, artifact_id: str | None) -> UUID | None:
         ) from None
 
 
+def _job_kind(kind: object, mode: str) -> JobKind:
+    """Validate the kind, and refuse a Python job with mode ``fix`` (ADR-0159 A3.1).
+
+    Args:
+        kind: The kind argument.
+        mode: The mode, already checked.
+
+    Returns:
+        The kind.
+
+    Raises:
+        DevJobError: ``invalid_arguments`` for a missing or unknown kind, or ``python`` with
+            ``fix``.
+    """
+    if kind == "python" and mode == "fix":
+        raise _refuse(
+            "invalid_arguments",
+            "kind 'python' takes mode 'build' only: a Python job publishes no artifact that a "
+            "fix could name.",
+            "Call again with mode 'build', or with kind 'page' to fix a page.",
+        )
+    if kind == "page" or kind == "python":
+        return kind
+    raise _refuse(
+        "invalid_arguments",
+        "kind must be 'page' or 'python'.",
+        "Call again with kind 'page' for an interactive page, or 'python' for a program.",
+    )
+
+
 @dataclass(frozen=True)
 class _Checked:
     """A call that passed the checks that need no approval."""
@@ -178,17 +243,19 @@ class _Checked:
     user_id: UUID
     session_id: UUID
     task: str
+    kind: JobKind
     source: UUID | None
 
 
 async def _check(
-    task: object, mode: object, artifact_id: object, ctx: TraceContext | None
+    task: object, mode: object, kind: object, artifact_id: object, ctx: TraceContext | None
 ) -> _Checked:
     """Run every check that needs no approval. Used before the card and again after it.
 
     Args:
         task: The task argument.
         mode: The mode argument.
+        kind: The kind argument.
         artifact_id: The artifact id argument, or ``None``.
         ctx: The call's trace context.
 
@@ -225,6 +292,7 @@ async def _check(
     if not isinstance(mode, str) or not (artifact_id is None or isinstance(artifact_id, str)):
         raise _refuse("invalid_arguments", "mode and artifact_id must be strings.", "Call again.")
     source = _artifact_uuid(mode, artifact_id)
+    job_kind = _job_kind(kind, mode)
     try:
         broker = await _broker_config()
     except Exception as exc:  # noqa: BLE001 — a broken broker config means no job can run
@@ -238,7 +306,7 @@ async def _check(
             "the development agent's configuration did not load.",
             "Tell the user that the development agent is not available.",
         ) from None
-    return _Checked(store, broker, user_id, session_id, task.strip(), source)
+    return _Checked(store, broker, user_id, session_id, task.strip(), job_kind, source)
 
 
 async def start_dev_job_pre_card_check(arguments: Mapping[str, object], ctx: TraceContext) -> None:
@@ -250,7 +318,8 @@ async def start_dev_job_pre_card_check(arguments: Mapping[str, object], ctx: Tra
 
     Raises:
         DevJobError: ``not_available``, ``invalid_arguments`` (also for an argument that is not
-            one of the tool's three), ``job_active`` or ``month_cap_reached``.
+            one of the tool's four, and for ``python`` with ``fix``), ``job_active`` or
+            ``month_cap_reached``.
     """
     extra = sorted(str(name) for name in arguments if name not in _ARGUMENT_NAMES)
     if extra:
@@ -258,12 +327,16 @@ async def start_dev_job_pre_card_check(arguments: Mapping[str, object], ctx: Tra
         # model on the card, so no argument may name one (ADR-0159 Amendment 1, Q2, AC-16).
         raise _refuse(
             "invalid_arguments",
-            f"the tool takes only task, mode and artifact_id, not {', '.join(extra)[:120]}. "
+            f"the tool takes only task, mode, kind and artifact_id, not {', '.join(extra)[:120]}. "
             "The user chooses the model on the approval card.",
             "Call again with only those arguments. Do not name a model.",
         )
     checked = await _check(
-        arguments.get("task"), arguments.get("mode"), arguments.get("artifact_id"), ctx
+        arguments.get("task"),
+        arguments.get("mode"),
+        arguments.get("kind"),
+        arguments.get("artifact_id"),
+        ctx,
     )
     if checked.source is not None and not await checked.store.fix_source_exists(
         checked.source, checked.user_id
@@ -330,6 +403,7 @@ async def start_dev_job_model_choice() -> ApprovalModelChoice:
 async def start_dev_job_executor(
     task: str,
     mode: str,
+    kind: str | None = None,
     artifact_id: str | None = None,
     ctx: TraceContext | None = None,
     approval: ApprovalGrant | None = None,
@@ -339,6 +413,7 @@ async def start_dev_job_executor(
     Args:
         task: The task for the agent.
         mode: ``build`` or ``fix``.
+        kind: ``page`` or ``python``. ``python`` takes mode ``build`` only.
         artifact_id: The artifact to fix, for ``fix``.
         ctx: The turn's trace context, with the user and the session.
         approval: The approved card, set by the execution layer. ``None`` when no card was
@@ -359,7 +434,7 @@ async def start_dev_job_executor(
             "a job starts only after the user approves its card, and this call had no approval.",
             "Do not retry. Tell the user that the job needs their approval on the card.",
         )
-    checked = await _check(task, mode, artifact_id, ctx)
+    checked = await _check(task, mode, kind, artifact_id, ctx)
     # The owner's model, or the default for a card with no choice. The store creates the job only
     # when the decision row holds this same model (AC-16).
     model_id = approval.model if approval.model is not None else checked.broker.default_model
@@ -382,7 +457,8 @@ async def start_dev_job_executor(
             model_id=approval.model,
         ),
         mode="fix" if checked.source is not None else "build",
-        task_text=checked.task,
+        kind=checked.kind,
+        task_text=f"{checked.task}\n\n{_REQUIREMENTS[checked.kind]}",
         model_id=model_id,
         month=month_start(datetime.now(UTC)),
         month_cap_usd=checked.broker.month_cap_usd,

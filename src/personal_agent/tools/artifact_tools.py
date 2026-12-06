@@ -1304,6 +1304,8 @@ artifact_draft_tool = ToolDefinition(
         "style guidance in plan, not HTML. "
         "Do not use it for CSV, JSON, markdown or images, or for HTML you already have (use "
         "artifact_write). "
+        "It is for quick drafts. For a build that needs its own repo and tests (a page that must "
+        "be tested in a browser, or a Python program), use start_dev_job. "
         "A build can take minutes; a plan over about 16,000 characters is truncated, and the "
         "page runs sealed (no network, no storage). "
         'Example: artifact_draft(slug="q3-spend-report", title="Q3 spend", '

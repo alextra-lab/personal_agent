@@ -26,7 +26,7 @@ from personal_agent.tools.dev_job import (
 )
 from personal_agent.tools.executor import ApprovalGrant, approval_args_hash
 
-_ARGS: dict[str, Any] = {"task": "Build a counter page.", "mode": "build"}
+_ARGS: dict[str, Any] = {"task": "Build a counter page.", "mode": "build", "kind": "page"}
 
 
 def _grant(args: dict[str, Any]) -> ApprovalGrant:
@@ -80,12 +80,12 @@ class TestRefusedBeforeTheDatabase:
     @pytest.mark.parametrize(
         "args",
         [
-            {"task": "x", "mode": "deploy"},
-            {"task": "x", "mode": "fix"},
-            {"task": "x", "mode": "fix", "artifact_id": "not-a-uuid"},
-            {"task": "x", "mode": "build", "artifact_id": str(uuid4())},
-            {"task": "   ", "mode": "build"},
-            {"task": "x" * 8001, "mode": "build"},
+            {"task": "x", "mode": "deploy", "kind": "page"},
+            {"task": "x", "mode": "fix", "kind": "page"},
+            {"task": "x", "mode": "fix", "kind": "page", "artifact_id": "not-a-uuid"},
+            {"task": "x", "mode": "build", "kind": "page", "artifact_id": str(uuid4())},
+            {"task": "   ", "mode": "build", "kind": "page"},
+            {"task": "x" * 8001, "mode": "build", "kind": "page"},
         ],
     )
     async def test_invalid_arguments(self, available: MagicMock, args: dict[str, Any]) -> None:
@@ -113,7 +113,7 @@ class TestPreCardCheck:
 
     async def test_it_refuses_invalid_arguments(self, available: MagicMock) -> None:
         with pytest.raises(DevJobError) as refused:
-            await start_dev_job_pre_card_check({"task": "x", "mode": "fix"}, _ctx())
+            await start_dev_job_pre_card_check({"task": "x", "mode": "fix", "kind": "page"}, _ctx())
         assert refused.value.code == "invalid_arguments"
 
     async def test_a_non_uuid_identity_is_not_available(self, available: MagicMock) -> None:
@@ -126,7 +126,7 @@ class TestPreCardCheck:
         store = MagicMock()
         store.fix_source_exists = AsyncMock(return_value=False)
         store.refusal_before_card = AsyncMock(return_value=None)
-        args = {"task": "Fix it.", "mode": "fix", "artifact_id": str(uuid4())}
+        args = {"task": "Fix it.", "mode": "fix", "kind": "page", "artifact_id": str(uuid4())}
         with (
             patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
             pytest.raises(DevJobError) as refused,
@@ -171,16 +171,89 @@ class TestTheModelIsNotAnArgument:
         assert "approval card" in refused.value.detail.message
         available.assert_not_called()
 
-    async def test_the_three_real_arguments_still_pass(self, available: MagicMock) -> None:
+    async def test_the_four_real_arguments_still_pass(self, available: MagicMock) -> None:
         await start_dev_job_pre_card_check(
-            {"task": "Fix it.", "mode": "fix", "artifact_id": str(uuid4())}, _ctx()
+            {"task": "Fix it.", "mode": "fix", "kind": "page", "artifact_id": str(uuid4())},
+            _ctx(),
         )
+
+
+@pytest.mark.asyncio
+class TestTheKindOfJob:
+    """FRE-1827 (ADR-0159 A3.1): the tool takes a ``kind``; ``python`` is never a ``fix``."""
+
+    async def test_a_python_build_passes_before_the_card(self, available: MagicMock) -> None:
+        await start_dev_job_pre_card_check({**_ARGS, "kind": "python"}, _ctx())
+
+    @pytest.mark.parametrize("kind", [None, "", "rust", "Page", 3])
+    async def test_a_missing_or_unknown_kind_is_refused_before_the_card(
+        self, available: MagicMock, kind: object
+    ) -> None:
+        args = {k: v for k, v in _ARGS.items() if k != "kind"}
+        if kind is not None:
+            args["kind"] = kind
+        with pytest.raises(DevJobError) as refused:
+            await start_dev_job_pre_card_check(args, _ctx())
+        assert refused.value.code == "invalid_arguments"
+        assert "kind" in refused.value.detail.message
+
+    async def test_python_with_fix_is_refused_before_the_card(self, available: MagicMock) -> None:
+        args = {"task": "Fix it.", "mode": "fix", "kind": "python", "artifact_id": str(uuid4())}
+        with pytest.raises(DevJobError) as refused:
+            await start_dev_job_pre_card_check(args, _ctx())
+        assert refused.value.code == "invalid_arguments"
+        assert "python" in refused.value.detail.message
+        available.assert_not_called()
+
+    async def test_python_with_fix_is_refused_by_the_executor_with_no_row(
+        self, available: MagicMock
+    ) -> None:
+        args = {"task": "Fix it.", "mode": "fix", "kind": "python", "artifact_id": str(uuid4())}
+        assert await _code(**args, ctx=_ctx(), approval=_grant(args)) == "invalid_arguments"
+        available.assert_not_called()
+
+    @pytest.mark.parametrize("kind", ["page", "python"])
+    async def test_the_job_is_created_with_its_kind(self, available: MagicMock, kind: str) -> None:
+        args = {**_ARGS, "kind": kind}
+        available.return_value = JobRefused("approval_missing")  # stop after the call is built
+        await _code(**args, ctx=_ctx(), approval=_grant(args))
+        assert available.await_args.kwargs["kind"] == kind
+
+    async def test_every_task_text_requires_tests_and_a_validation(
+        self, available: MagicMock
+    ) -> None:
+        stored = {}
+        for kind in ("page", "python"):
+            args = {**_ARGS, "kind": kind}
+            available.return_value = JobRefused("approval_missing")
+            await _code(**args, ctx=_ctx(), approval=_grant(args))
+            stored[kind] = available.await_args.kwargs["task_text"]
+        for kind, text in stored.items():
+            assert text.startswith(_ARGS["task"]), kind
+            assert "tests" in text and "validation" in text, kind
+        assert "uv" in stored["python"] and "PYTHONPATH" in stored["python"]
+        assert "uv" not in stored["page"]
+
+    def test_the_tool_descriptions_name_each_others_use(self) -> None:
+        from personal_agent.tools.artifact_tools import artifact_draft_tool
+        from personal_agent.tools.dev_job import start_dev_job_tool
+
+        assert "artifact_draft" in start_dev_job_tool.description
+        assert "repo" in start_dev_job_tool.description
+        assert "tests" in start_dev_job_tool.description
+        assert "start_dev_job" in artifact_draft_tool.description
+        assert "quick" in artifact_draft_tool.description.lower()
 
 
 def test_the_tool_schema_has_no_model_parameter() -> None:
     from personal_agent.tools.dev_job import start_dev_job_tool
 
-    assert [p.name for p in start_dev_job_tool.parameters] == ["task", "mode", "artifact_id"]
+    assert [p.name for p in start_dev_job_tool.parameters] == [
+        "task",
+        "mode",
+        "kind",
+        "artifact_id",
+    ]
 
 
 def test_the_registry_holds_the_model_choice_provider() -> None:

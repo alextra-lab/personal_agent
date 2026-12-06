@@ -336,3 +336,62 @@ def test_the_agent_container_name_is_a_dns_label() -> None:
     assert name == "seshat-dev-agent-00000000-0000-0000-0000-000000000000"
     assert len(name) <= 63
     assert re.fullmatch(r"[a-z0-9-]+", name)
+
+
+class TestPythonCheckProfile:
+    """ADR-0159 A3.4 (FRE-1827): the check containers of a Python job have the D7.3 boundary."""
+
+    def test_the_boundary_equals_the_page_check(self, profiles: ContainerProfiles) -> None:
+        page, py = profiles.check, profiles.python_check
+        assert py.name == "python_check"
+        assert py.network == "none"
+        assert py.image == page.image  # one check image: the script is in it
+        for field in (
+            "user",
+            "memory_mb",
+            "cpus",
+            "pids_limit",
+            "read_only_root",
+            "cap_drop",
+            "no_new_privileges",
+            "init",
+            "wall_clock_seconds",
+        ):
+            assert getattr(py, field) == getattr(page, field), field
+
+    def test_the_environment_and_the_repo_are_read_only_and_at_the_fetch_path(
+        self, profiles: ContainerProfiles
+    ) -> None:
+        mounts = {m.target: m.read_only for m in profiles.python_check.mounts}
+        assert mounts == {"/env": True, "/repo": True}
+        # The environment keeps its path: the venv's own files name it.
+        assert any(m.target == "/env" for m in profiles.fetch.mounts)
+
+    def test_one_bounded_tmpfs_and_no_uv_variables(self, profiles: ContainerProfiles) -> None:
+        py = profiles.python_check
+        assert [t.path for t in py.tmpfs] == ["/tmp"]
+        assert all(not t.exec for t in py.tmpfs)
+        assert not [n for n in py.env_fixed if n.startswith("UV_")]
+        assert py.env_from_launcher == ()
+        assert py.env_fixed["PYTHONDONTWRITEBYTECODE"] == "1"
+
+    def test_the_fetch_container_has_no_repo_and_a_writable_environment_only(
+        self, profiles: ContainerProfiles
+    ) -> None:
+        writable = {m.target for m in profiles.fetch.mounts if not m.read_only}
+        assert writable == {"/env"}
+        assert {m.target for m in profiles.fetch.mounts if m.read_only} == {"/input"}
+
+
+class TestPythonCheckImages:
+    """The scripts of A3.4 are in the images that run them."""
+
+    def test_the_check_image_holds_the_step_script_and_the_mount_points(self) -> None:
+        text = _stage("check")
+        assert "COPY publish-check.mjs repo-tests.config.mjs py-check.py /opt/check/" in text
+        assert "/env" in text and "/repo" in text
+
+    def test_the_fetch_image_holds_the_fetch_script_and_the_input_mount_point(self) -> None:
+        text = _stage("fetch")
+        assert "COPY fetch-env.py /opt/fetch/fetch-env.py" in text
+        assert "/input" in text and "/env" in text

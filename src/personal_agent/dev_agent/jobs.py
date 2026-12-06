@@ -41,6 +41,7 @@ class JobState(StrEnum):
 
     QUEUED = "queued"
     RUNNING = "running"
+    AWAITING_BUDGET = "awaiting_budget"
     CHECKING = "checking"
     DELIVERING = "delivering"
     SUCCEEDED = "succeeded"
@@ -54,7 +55,13 @@ class JobState(StrEnum):
 
 #: The states that hold the one-job slot (D9.3). Mirrors the index ``dev_jobs_one_active``.
 ACTIVE_STATES: frozenset[JobState] = frozenset(
-    {JobState.QUEUED, JobState.RUNNING, JobState.CHECKING, JobState.DELIVERING}
+    {
+        JobState.QUEUED,
+        JobState.RUNNING,
+        JobState.AWAITING_BUDGET,
+        JobState.CHECKING,
+        JobState.DELIVERING,
+    }
 )
 #: The end states. A job in one of them never changes again.
 END_STATES: frozenset[JobState] = frozenset(set(JobState) - ACTIVE_STATES)

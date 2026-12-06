@@ -671,7 +671,7 @@ stated separately:
 |---|---:|---:|---|
 | Prompt target (what the model is asked for) | 180 | **120** | The lever is weak, so aiming below the ceiling lands closer to it: asking for 120 delivers 79% within 250, asking for 250 delivers 53% |
 | Enforced rendered ceiling (what the producer rejects above) | 250 | **400** | Where ≥90% of content-bearing digests pass **on every arm given a length instruction** (t120 1.00, t180 0.90, t250 0.95, t250_bounded 0.95). Independently corroborated by FRE-996's all-pass thresholds of 413/419 |
-| Call output ceiling (what the cost gate reserves against) | 2,048 | **2,048 — unchanged** | Never binding: zero truncations in 100 calls, largest billed output 1,568. A 400-token bound implies ~1,220 from the measured structural p95 of 617 |
+| Call output ceiling (what the cost gate reserves against) | 2,048 | **2,048 — unchanged** (superseded by Amendment F: 4,096) | Never binding: zero truncations in 100 calls, largest billed output 1,568. A 400-token bound implies ~1,220 from the measured structural p95 of 617 |
 
 **One qualification on the 400, stated because it is the number this amendment adopts.** It holds for
 arms that were *given* a length instruction. The `unbounded` arm — no LENGTH rule at all — reaches
@@ -978,6 +978,29 @@ it failed twice on one optional field, reached the attempt ceiling, and was perm
   `schema_invalid` (FRE-956), so `corrections_dropped` means exactly one thing to a reader: the
   citation did not resolve.
 
+## Amendment F — 2026-12-06: the call output ceiling becomes 4,096
+
+**Status of this amendment:** Accepted — implemented by FRE-1835. It supersedes the call output
+ceiling of Amendment C1 (2,048, "never binding"). The 120 target and the 400 rendered ceiling stand.
+
+**What was wrong.** C1 measured 100 calls on short sessions: no truncation, largest billed output 1,568.
+On 2026-12-06 two calls for one 17-turn session (21,250 and 26,669 input tokens) each billed exactly
+2,048 output tokens and failed with `output_truncated`. Two calls on 2026-11-12 did the same. Four
+failures in all since 2026-11-01. A session that fails twice for this reason is retired from the sweep
+(`OUTPUT_TRUNCATED` is terminal-eligible), so the session keeps no digest.
+
+**Measured cause.** Both failed calls report `reasoning_tokens=0`, `tool_calls=1` and no thinking
+block, so the digest tool call itself ran past the ceiling. Thinking did not use it. Across the 16
+completed calls since 2026-11-01, billed output is about 2.1 times the pre-trim rendered digest plus
+about 190 tokens. The model writes about twice what the trim keeps (720 pre-trim tokens against 356
+kept, on the call that preceded the failures). The 400-token bound is applied after the call, so a
+long session can spend the whole ceiling before the trim runs. The two failed calls were cut at the
+ceiling, so their true length is not known.
+
+**Decision.** `_MAX_OUTPUT_TOKENS` is 4,096: 2.25 times the largest completed call. The cost gate
+reserves against it, so the reservation rises by about USD 0.025 per call. Sizing the digest itself
+(a count the model can obey) remains FRE-993's and FRE-994's question; a longer session can still
+exceed 4,096.
 
 ## Alternatives Considered
 

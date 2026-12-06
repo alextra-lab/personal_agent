@@ -3,7 +3,7 @@
 
 The supervisor and the pipeline are real, on the test stack (:5433). GitHub is local bare repos, R2
 is in memory, and the containers are fakes. The real containers are in
-``test_python_check_live.py``. Apply migrations 0039 to 0046 to the test stack first.
+``test_python_check_live.py``. Apply migrations 0039 to 0045 to the test stack first.
 """
 
 from __future__ import annotations

@@ -72,16 +72,22 @@ def test_every_local_llm_entry_declares_a_bound_above_every_normal_call(catalog,
     assert bound > OBSERVED_NORMAL_MAX_ALL_TIME > OBSERVED_NORMAL_MAX_30D
 
 
-def test_the_bound_is_the_same_on_every_local_entry(catalog) -> None:  # type: ignore[no-untyped-def]
-    """One number, one rationale: a session that swaps deployments keeps the same ceiling."""
-    assert {catalog.models[key].max_tokens for key in _LOCAL_LLM_KEYS} == {12288}
+def test_each_local_entry_has_its_measured_bound(catalog) -> None:  # type: ignore[no-untyped-def]
+    """FRE-1834: Qwen4 has its own bound, from its own largest call (11,497 tokens x 1.42).
+
+    Flash-Next keeps 12,288: at its ~26 tok/s, 16,384 tokens would pass the 600 s timeout.
+    """
+    assert {key: catalog.models[key].max_tokens for key in _LOCAL_LLM_KEYS} == {
+        "qwen3.8-flash-next": 12288,
+        "qwen4-35b-a3b": 16384,
+    }
 
 
 def test_the_primary_role_resolves_to_a_bounded_definition() -> None:
     """The PRIMARY role's effective definition carries the bound (what the client is built from)."""
     definition = resolve_role_definition("primary")
     assert definition is not None
-    assert definition.max_tokens == 12288
+    assert definition.max_tokens == 16384
 
 
 def test_cloud_entries_keep_their_max_tokens(catalog) -> None:  # type: ignore[no-untyped-def]

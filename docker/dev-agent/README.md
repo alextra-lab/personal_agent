@@ -276,7 +276,7 @@ Only a job that passes its check moves `main`.
 
 1. Rebuild the handoff image: `make dev-agent-build` (the new `handoff-bundle.sh`).
 2. Apply `docker/postgres/migrations/0040_dev_jobs_main_moved.sql` with `AGENT_DATABASE_ADMIN_URL`.
-   FRE-1822 adds `0043_dev_jobs_save_problem.sql`. Apply it BEFORE the gateway image of FRE-1822 runs.
+   FRE-1822 adds `0044_dev_jobs_save_problem.sql`. Apply it BEFORE the gateway image of FRE-1822 runs.
 3. Put the four GitHub values in the gateway's `.env`: `AGENT_DEV_AGENT_GITHUB_APP_ID`,
    `AGENT_DEV_AGENT_GITHUB_INSTALLATION_ID`, `AGENT_DEV_AGENT_GITHUB_ORG` (the values are on the
    ticket, FRE-1685), and `AGENT_DEV_AGENT_GITHUB_APP_PRIVATE_KEY_B64`, the output of

@@ -1,5 +1,5 @@
 -- ===========================================================================
--- Migration: 0043 — why the save step of a dev-agent job gave no save commit (ADR-0159
+-- Migration: 0044 — why the save step of a dev-agent job gave no save commit (ADR-0159
 --                   Amendment 1 A2 / FRE-1822)
 --
 -- dev_jobs.save_problem   At every end state after the agent ran, the handoff saves the agent's
@@ -18,7 +18,7 @@
 -- ADMIN CREDENTIAL: run this migration as the `agent` SUPERUSER, through AGENT_DATABASE_ADMIN_URL,
 -- not the app's AGENT_DATABASE_URL (seshat_app cannot run DDL -- FRE-808):
 --   psql "$(echo $AGENT_DATABASE_ADMIN_URL | sed 's|postgresql+asyncpg|postgresql|')" \
---     -f docker/postgres/migrations/0043_dev_jobs_save_problem.sql
+--     -f docker/postgres/migrations/0044_dev_jobs_save_problem.sql
 --
 -- Idempotent. Additive: one nullable column, no rewrite of existing rows. Fresh installs receive
 -- this via docker/postgres/init.sql (empty volume only).

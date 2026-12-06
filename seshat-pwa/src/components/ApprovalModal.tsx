@@ -46,6 +46,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 
+import { formatModelPrice } from '@/lib/model-choice';
 import type { ToolApprovalRequestData } from '@/lib/types';
 
 // --------------------------------------------------------------------------
@@ -54,8 +55,9 @@ import type { ToolApprovalRequestData } from '@/lib/types';
 
 interface ApprovalModalProps {
   data: ToolApprovalRequestData;
-  onApprove: () => void;
-  onApproveSession: () => void;
+  /** The model is set only on a card that offers a choice (ADR-0159 Amendment 1, Q2). */
+  onApprove: (model?: string) => void;
+  onApproveSession: (model?: string) => void;
   onDeny: () => void;
 }
 
@@ -105,6 +107,11 @@ export function ApprovalModal({
   onDeny,
 }: ApprovalModalProps): React.JSX.Element {
   const denyRef = useRef<HTMLButtonElement>(null);
+
+  // The model the owner picks (FRE-1824). Set only for a card that offers a choice; the
+  // gateway's default is selected at first. The owner chooses, the model never does.
+  const choice = data.model_choice;
+  const [model, setModel] = useState<string | undefined>(choice?.default);
 
   // Countdown seconds — ticks once per second, auto-denies at 0.
   const [countdown, setCountdown] = useState<number>(() => secondsRemaining(data.expires_at));
@@ -185,6 +192,33 @@ export function ApprovalModal({
           </pre>
         </div>
 
+        {/* The owner's model, with its catalog price (ADR-0159 Amendment 1, Q2). The list comes
+            from the gateway; the PWA holds none. */}
+        {choice !== undefined && (
+          <fieldset aria-label="Model" className="flex flex-col gap-2">
+            <legend className="text-xs font-medium text-ink-muted">Model for this job</legend>
+            {choice.options.map((option) => (
+              <label
+                key={option.id}
+                className="flex items-start gap-2 text-sm text-ink cursor-pointer"
+              >
+                <input
+                  type="radio"
+                  name="approval-model"
+                  value={option.id}
+                  checked={model === option.id}
+                  onChange={() => setModel(option.id)}
+                  className="mt-1"
+                />
+                <span>
+                  <span className="font-semibold">{option.label}</span>
+                  <span className="block text-xs text-ink-muted">{formatModelPrice(option)}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+
         {/* Countdown */}
         <p className="text-xs text-ink-muted text-right">
           Auto-denies in{' '}
@@ -204,14 +238,14 @@ export function ApprovalModal({
           </button>
           {data.session_option && (
             <button
-              onClick={onApproveSession}
+              onClick={() => onApproveSession(model)}
               className="px-4 py-2 rounded-lg text-sm font-semibold border border-green-700 text-green-800 dark:text-green-300 hover:bg-green-50 dark:hover:bg-green-900/30 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-surface transition-colors"
             >
               Allow for this session
             </button>
           )}
           <button
-            onClick={onApprove}
+            onClick={() => onApprove(model)}
             className="px-4 py-2 rounded-lg text-sm font-semibold bg-green-700 text-white hover:bg-green-600 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-surface transition-colors"
           >
             Allow once

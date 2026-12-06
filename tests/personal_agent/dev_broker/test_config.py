@@ -85,6 +85,17 @@ class TestCommittedConfig:
     def test_listeners_use_two_ports(self, config: BrokerConfig) -> None:
         assert config.model_port != config.control_port
 
+    def test_the_card_offers_the_owners_three_models_with_glm_first(
+        self, config: BrokerConfig
+    ) -> None:
+        """FRE-1824: the approval card lists the three build models. DeepSeek is a route only."""
+        assert [(c.model, c.label) for c in config.card_models] == [
+            ("glm-5.3-scaleway", "GLM-5.3"),
+            ("claude_sonnet", "Sonnet 5"),
+            ("gpt-6.1-sol", "GPT-6.1 Sol"),
+        ]
+        assert config.card_models[0].model == config.default_model
+
 
 class TestValidation:
     def _base(self) -> dict[str, object]:
@@ -106,6 +117,28 @@ class TestValidation:
         data = self._base()
         data["default_model"] = "qwen3.8-27b"
         with pytest.raises(ValidationError, match="default_model"):
+            BrokerConfig.model_validate(data)
+
+    def test_a_card_model_outside_the_routes_is_refused(self) -> None:
+        data = self._base()
+        data["card_models"] = [{"model": "qwen3.8-27b", "label": "Qwen"}, *data["card_models"]]  # type: ignore[misc]
+        with pytest.raises(ValidationError, match="card_models"):
+            BrokerConfig.model_validate(data)
+
+    def test_a_default_model_that_the_card_does_not_offer_is_refused(self) -> None:
+        data = self._base()
+        data["card_models"] = [
+            c
+            for c in data["card_models"]
+            if c["model"] != data["default_model"]  # type: ignore[index, union-attr]
+        ]
+        with pytest.raises(ValidationError, match="default_model"):
+            BrokerConfig.model_validate(data)
+
+    def test_a_model_listed_twice_on_the_card_is_refused(self) -> None:
+        data = self._base()
+        data["card_models"] = [*data["card_models"], data["card_models"][0]]  # type: ignore[index, list-item]
+        with pytest.raises(ValidationError, match="twice"):
             BrokerConfig.model_validate(data)
 
     def test_the_config_is_frozen(self) -> None:

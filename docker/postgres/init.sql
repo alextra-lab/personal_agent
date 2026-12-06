@@ -664,7 +664,10 @@ CREATE TABLE IF NOT EXISTS tool_approval_decisions (
         'approve', 'approve_session', 'deny', 'timeout', 'connection_lost'
     )),
     trace_id     TEXT NOT NULL,
-    decided_at   TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    decided_at   TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    -- The owner's model on a card that offered a choice (ADR-0159 Amendment 1, Q2 / FRE-1824).
+    -- Mirrors docker/postgres/migrations/0043_tool_approval_decisions_model.sql.
+    model_id     TEXT
 );
 
 -- Share links for anyone (ADR-0153 Amendment 1 L4 / FRE-1782). Mirrors

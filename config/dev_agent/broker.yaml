@@ -36,9 +36,18 @@ models:
   - gpt-6.1-sol
   - deepseek-v4.1-flash-scaleway
 # The cheapest of the three owner models for output tokens, on the provider that the broker already
-# uses, with the limits that FRE-1692 and FRE-1699 measured in its catalog entry. A job runs on this
-# model: the dev_job tool has no model argument. To run another model, change this value.
+# uses, with the limits that FRE-1692 and FRE-1699 measured in its catalog entry. The card selects
+# this model at first, and a card that comes back with no choice runs on it. The tool has no model
+# argument (ADR-0159 Amendment 1, Q2).
 default_model: glm-5.3-scaleway
+# ADR-0159 Amendment 1, Q2 (FRE-1824): the models that the approval card of start_dev_job offers, in
+# the order that the card shows them. The owner chooses one. The label is the card's name for the
+# model. The prices on the card come from the catalog (config/models.yaml). Each entry is in
+# `models`, and default_model is one of them.
+card_models:
+  - {model: glm-5.3-scaleway, label: "GLM-5.3"}
+  - {model: claude_sonnet, label: "Sonnet 5"}
+  - {model: gpt-6.1-sol, label: "GPT-6.1 Sol"}
 
 # D4.3: the model route listens on the broker's dev-agent address, the control API on its
 # cloud-sim address. control_subnet is the fixed subnet of cloud-sim (docker-compose.cloud.yml).

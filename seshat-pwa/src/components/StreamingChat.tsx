@@ -292,9 +292,10 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
       {/* Tool-approval modal — rendered above everything else (z-50) */}
       {pendingApproval !== null && (
         <ApprovalModal
+          key={pendingApproval.request_id}
           data={pendingApproval}
-          onApprove={() => handleApprovalDecision('approve')}
-          onApproveSession={() => handleApprovalDecision('approve_session')}
+          onApprove={(model) => handleApprovalDecision('approve', model)}
+          onApproveSession={(model) => handleApprovalDecision('approve_session', model)}
           onDeny={() => handleApprovalDecision('deny')}
         />
       )}

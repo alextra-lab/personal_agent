@@ -49,6 +49,7 @@ from personal_agent.transport.agui.ws_endpoint import (
     register_waiter,
 )
 from personal_agent.transport.events import (
+    ApprovalModelChoice,
     CancelledEvent,
     ClassifiedErrorEvent,
     ConstraintPauseEvent,
@@ -1018,6 +1019,7 @@ class AGUITransport:
         timeout_seconds: float = 180.0,
         worker: str | None = None,
         session_option: bool = False,
+        model_choice: ApprovalModelChoice | None = None,
     ) -> ApprovalDecision:
         """Push an approval request event and await the human's decision.
 
@@ -1037,6 +1039,8 @@ class AGUITransport:
             timeout_seconds: Seconds before auto-returning a timeout decision.
             worker: The worker type that asks, or ``None`` for the primary.
             session_option: Whether the card offers "allow for this session".
+            model_choice: The models that the card lets the owner choose from, or ``None``
+                for a card with no choice (ADR-0159 Amendment 1, Q2).
 
         Returns:
             ApprovalDecision with the human's verdict or a timeout/disconnect.
@@ -1058,6 +1062,7 @@ class AGUITransport:
                     expires_at=expires_at,
                     worker=worker,
                     session_option=session_option,
+                    model_choice=model_choice,
                 ),
                 session_id,
             )
@@ -1116,6 +1121,7 @@ class AGUITransport:
         tool: str,
         args_hash: str,
         decision: ApprovalOutcome,
+        model_id: str | None = None,
     ) -> None:
         """Persist one card's decision in ``tool_approval_decisions`` (ADR-0159 D10.3).
 
@@ -1127,25 +1133,35 @@ class AGUITransport:
             tool: The tool that asked.
             args_hash: The hash of the arguments that the card showed.
             decision: The decision that took effect.
+            model_id: The model that the owner chose on a card that offered a choice
+                (ADR-0159 Amendment 1, Q2), or ``None`` for a card with no choice. The column is
+                written only for a choice, so a card of any other tool needs no migration 0043.
 
         Raises:
             Exception: Whatever the database raised. The caller logs it.
         """
-        async with AsyncSessionLocal() as db:
-            await db.execute(
-                text(
-                    "INSERT INTO tool_approval_decisions "
-                    "(request_id, session_id, tool_call_id, tool, args_hash, decision, trace_id) "
-                    "VALUES (:rid, :sid, :cid, :tool, :hash, :decision, :trace)"
-                ),
-                {
-                    "rid": request_id,
-                    "sid": UUID(session_id),
-                    "cid": tool_call_id,
-                    "tool": tool,
-                    "hash": args_hash,
-                    "decision": decision,
-                    "trace": trace_id,
-                },
+        params: dict[str, object] = {
+            "rid": request_id,
+            "sid": UUID(session_id),
+            "cid": tool_call_id,
+            "tool": tool,
+            "hash": args_hash,
+            "decision": decision,
+            "trace": trace_id,
+        }
+        statement = (
+            "INSERT INTO tool_approval_decisions "
+            "(request_id, session_id, tool_call_id, tool, args_hash, decision, trace_id) "
+            "VALUES (:rid, :sid, :cid, :tool, :hash, :decision, :trace)"
+        )
+        if model_id is not None:
+            statement = (
+                "INSERT INTO tool_approval_decisions "
+                "(request_id, session_id, tool_call_id, tool, args_hash, decision, trace_id, "
+                "model_id) "
+                "VALUES (:rid, :sid, :cid, :tool, :hash, :decision, :trace, :model)"
             )
+            params["model"] = model_id
+        async with AsyncSessionLocal() as db:
+            await db.execute(text(statement), params)
             await db.commit()

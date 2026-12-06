@@ -280,10 +280,14 @@ class ApprovalDecision:
             ``approve_session`` also adds a session allow rule (ADR-0156 D8.3). Any value
             other than these two denies.
         reason: Optional human-supplied explanation for the decision.
+        model: The model that the owner chose on a card that offered a choice (ADR-0159
+            Amendment 1, Q2), or ``None`` when the answer names none. A value that is not text
+            arrives as its text form, so it matches no offered model.
     """
 
     decision: Literal["approve", "approve_session", "deny", "timeout", "connection_lost"]
     reason: str | None = None
+    model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -385,9 +389,11 @@ async def register_waiter(
             waiter.timeout_task.cancel()
         _discard_approval_waiter(session_id, request_id)
 
+    chosen = waiter.payload.get("model")
     return ApprovalDecision(
         decision=waiter.payload.get("decision", default_decision),
         reason=waiter.payload.get("reason"),
+        model=None if chosen is None else str(chosen)[:200],
     )
 
 

@@ -74,6 +74,8 @@ export interface ClientMessage {
   reason?: string;
   /** "Remember this choice" flag (CONSTRAINT_DECISION). */
   remember?: boolean;
+  /** The model chosen on a card that offers a choice (APPROVAL_DECISION, FRE-1824). */
+  model?: string;
 }
 
 // --------------------------------------------------------------------------
@@ -237,6 +239,23 @@ export interface InterruptData {
   options: string[];
 }
 
+/** One model that an approval card offers (ADR-0159 Amendment 1, Q2). */
+export interface ModelChoiceOption {
+  /** The catalog key. Sent back in the decision. */
+  id: string;
+  label: string;
+  /** Catalog price per million input tokens, in USD. */
+  input_usd_per_mtok: string;
+  /** Catalog price per million output tokens, in USD. */
+  output_usd_per_mtok: string;
+}
+
+/** The models that an approval card offers, and the one that is selected at first. */
+export interface ModelChoice {
+  options: ModelChoiceOption[];
+  default: string;
+}
+
 /**
  * tool_approval_request payload — primitive tool awaiting human approval.
  *
@@ -260,6 +279,11 @@ export interface ToolApprovalRequestData {
    * permission rule offers it; an explicit ask rule never does (ADR-0156 D8.3).
    */
   session_option: boolean;
+  /**
+   * The models that the card lets the owner choose from (ADR-0159 Amendment 1, Q2). Absent on
+   * a card with no choice; the decision then names no model.
+   */
+  model_choice?: ModelChoice;
 }
 
 // --------------------------------------------------------------------------

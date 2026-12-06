@@ -87,14 +87,15 @@ class TestCommittedConfig:
     def test_listeners_use_two_ports(self, config: BrokerConfig) -> None:
         assert config.model_port != config.control_port
 
-    def test_the_card_offers_the_owners_three_models_with_glm_first(
+    def test_the_card_offers_the_owners_four_models_with_glm_first(
         self, config: BrokerConfig
     ) -> None:
-        """FRE-1824: the approval card lists the three build models. DeepSeek is a route only."""
+        """FRE-1824, FRE-1833: the approval card lists the four build models, DeepSeek last."""
         assert [(c.model, c.label) for c in config.card_models] == [
             ("glm-5.3-scaleway", "GLM-5.3"),
             ("claude_sonnet", "Sonnet 5"),
             ("gpt-6.1-sol", "GPT-6.1 Sol"),
+            ("deepseek-v4.1-flash-scaleway", "DeepSeek V4.1 Flash"),
         ]
         assert config.card_models[0].model == config.default_model
 

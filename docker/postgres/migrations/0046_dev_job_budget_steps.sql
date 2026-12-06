@@ -110,9 +110,7 @@ CREATE UNIQUE INDEX dev_jobs_one_active ON dev_jobs ((true))
     WHERE state IN ('queued', 'running', 'awaiting_budget', 'checking', 'delivering');
 
 -- ---- the broker's grants ----------------------------------------------------------------------
-GRANT UPDATE (
-    pause_reason, pause_job_overflow_usd, pause_month_overflow_usd, pause_month, paused_at
-) ON dev_job_tokens TO seshat_dev_broker;
+GRANT UPDATE (pause_reason, pause_job_overflow_usd, pause_month_overflow_usd, pause_month, paused_at) ON dev_job_tokens TO seshat_dev_broker;
 GRANT SELECT ON dev_month_caps TO seshat_dev_broker;
 
 COMMIT;

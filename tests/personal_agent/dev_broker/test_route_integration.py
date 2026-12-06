@@ -71,6 +71,7 @@ async def job(admin_pool: asyncpg.Pool) -> AsyncIterator[_Job]:
         trace_id=trace_id,
         session_id=uuid4(),
         expires_at=_NOW + timedelta(days=1),
+        job_cap_usd=Decimal("2.36"),
     )
     try:
         yield _Job(job_id, trace_id, token)
@@ -90,10 +91,13 @@ def _request(token: str) -> tuple[bytes, dict[str, str]]:
 
 
 async def test_ten_parallel_calls_never_pass_the_job_cap(
-    broker_pool: asyncpg.Pool, job: _Job
+    broker_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, job: _Job
 ) -> None:
     """AC-1 and AC-6: the cap is the EUR 0.05 equivalent, and each call has one ledger row."""
     cap = Decimal("0.05") * Decimal("1.18")
+    await admin_pool.execute(
+        "UPDATE dev_job_tokens SET job_cap_usd = $2 WHERE job_id = $1", job.job_id, cap
+    )
 
     async def provider(_r: ModelRequest, _t: TraceContext) -> LLMResponse:
         await asyncio.sleep(0.05)  # keep the calls in flight together
@@ -102,7 +106,7 @@ async def test_ten_parallel_calls_never_pass_the_job_cap(
     dispatcher = FakeDispatcher(provider)
     route = ModelRoute(
         config=load_broker_config(),
-        ledger=SpendLedger(broker_pool, job_cap_usd=cap, month_cap_usd=Decimal("35.40")),
+        ledger=SpendLedger(broker_pool, month_cap_usd=Decimal("35.40")),
         dispatcher=dispatcher,
         catalog=load_model_config().models,
         clock=FakeClock(_NOW),
@@ -198,7 +202,7 @@ async def test_a_call_held_past_the_limit_settles_before_the_gate_ttl(
     config = load_broker_config().model_copy(update={"call_timeout_seconds": 0.5})
     route = ModelRoute(
         config=config,
-        ledger=SpendLedger(broker_pool, job_cap_usd=Decimal("2.36"), month_cap_usd=Decimal("35.4")),
+        ledger=SpendLedger(broker_pool, month_cap_usd=Decimal("35.4")),
         dispatcher=LiteLLMDispatcher([_MODEL]),
         catalog=load_model_config().models,
         clock=FakeClock(_NOW),
@@ -254,11 +258,12 @@ async def test_a_job_token_is_valid_for_its_own_model_and_for_no_other_route(
         trace_id=uuid4(),
         session_id=uuid4(),
         expires_at=_NOW + timedelta(days=1),
+        job_cap_usd=Decimal("2.36"),
     )
     dispatcher = FakeDispatcher()
     route = ModelRoute(
         config=load_broker_config(),
-        ledger=SpendLedger(broker_pool, job_cap_usd=Decimal("2.36"), month_cap_usd=Decimal("35.4")),
+        ledger=SpendLedger(broker_pool, month_cap_usd=Decimal("35.4")),
         dispatcher=dispatcher,
         catalog=load_model_config().models,
         clock=FakeClock(_NOW),
@@ -340,7 +345,7 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
     from personal_agent.dev_broker.model_route import prompt_token_bound
 
     config = load_broker_config()
-    cap = config.job_cap_usd
+    cap = Decimal("2.36")  # the old start cap: the bounds below were chosen for it
     job_id = uuid4()
     token = await issue_job_token(
         admin_pool,
@@ -349,6 +354,7 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
         trace_id=uuid4(),
         session_id=uuid4(),
         expires_at=_NOW + timedelta(days=1),
+        job_cap_usd=cap,
     )
     seen_bounds: list[int] = []
 
@@ -360,7 +366,7 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
 
     route = ModelRoute(
         config=config,
-        ledger=SpendLedger(broker_pool, job_cap_usd=cap, month_cap_usd=Decimal("35.4")),
+        ledger=SpendLedger(broker_pool, month_cap_usd=Decimal("35.4")),
         dispatcher=FakeDispatcher(highest_tier),
         catalog=load_model_config().models,
         clock=FakeClock(_NOW),
@@ -473,6 +479,7 @@ async def test_a_job_approved_with_a_model_runs_every_call_on_that_model(
             trace_id=job_row.trace_id,
             session_id=session_id,
             expires_at=_NOW + timedelta(days=1),
+            job_cap_usd=Decimal("2.36"),
         )
 
         async def provider(_r: ModelRequest, _t: TraceContext) -> LLMResponse:
@@ -481,7 +488,7 @@ async def test_a_job_approved_with_a_model_runs_every_call_on_that_model(
         route = ModelRoute(
             config=load_broker_config(),
             ledger=SpendLedger(
-                broker_pool, job_cap_usd=Decimal("2.36"), month_cap_usd=Decimal("35.40")
+                broker_pool, month_cap_usd=Decimal("35.40")
             ),
             dispatcher=FakeDispatcher(provider),
             catalog=load_model_config().models,

@@ -991,9 +991,7 @@ GRANT USAGE ON SCHEMA public TO seshat_dev_broker;
 GRANT SELECT ON dev_job_tokens TO seshat_dev_broker;
 GRANT UPDATE (status, stop_reason, updated_at) ON dev_job_tokens TO seshat_dev_broker;
 -- A1.2, A1.9 (FRE-1826): the pause record, but no cap column. dev_month_caps is read-only.
-GRANT UPDATE (
-    pause_reason, pause_job_overflow_usd, pause_month_overflow_usd, pause_month, paused_at
-) ON dev_job_tokens TO seshat_dev_broker;
+GRANT UPDATE (pause_reason, pause_job_overflow_usd, pause_month_overflow_usd, pause_month, paused_at) ON dev_job_tokens TO seshat_dev_broker;
 GRANT SELECT ON dev_month_caps TO seshat_dev_broker;
 GRANT SELECT, INSERT, UPDATE ON dev_job_spend, dev_month_spend, dev_job_calls TO seshat_dev_broker;
 GRANT SELECT, INSERT, UPDATE ON budget_counters, budget_reservations TO seshat_dev_broker;

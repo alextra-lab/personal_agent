@@ -81,8 +81,12 @@ class TestMigration:
 
 
 class TestInitSqlMirror:
-    def test_the_grants_match_the_migration(self) -> None:
-        assert _broker_grants(_init_sql()) == _broker_grants(_migration())
+    def test_the_grants_match_the_migrations(self) -> None:
+        """init.sql holds the grants of 0038 and of 0046 (the pause columns, the month ceiling)."""
+        later = (repo_root() / "docker/postgres/migrations/0046_dev_job_budget_steps.sql").read_text()
+        assert sorted(_broker_grants(_init_sql())) == sorted(
+            [*_broker_grants(_migration()), *_broker_grants(later)]
+        )
 
     def test_the_tables_match_the_migration(self) -> None:
         migration, init_sql = _migration(), _init_sql()
@@ -91,6 +95,12 @@ class TestInitSqlMirror:
             from_migration = re.search(pattern, migration, re.DOTALL)
             from_init = re.search(pattern, init_sql, re.DOTALL)
             assert from_migration and from_init, table
+            if table == "dev_job_tokens":
+                # 0046 adds the caps and the pause record, and widens two CHECKs (A1). Every
+                # column of 0038 stays in init.sql, by name.
+                for column in re.findall(r"^    ([a-z_]+)\s", from_migration.group(0), re.M):
+                    assert re.search(rf"^    {column}\s", from_init.group(0), re.M), column
+                continue
             assert from_init.group(0) == from_migration.group(0), table
 
     def test_the_grants_follow_every_table_they_name(self) -> None:

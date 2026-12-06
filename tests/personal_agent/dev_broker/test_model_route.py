@@ -257,11 +257,23 @@ class TestDispatch:
         assert (await _post(setup, _body())).status_code == 200
         assert [outcome for _, outcome in setup.ledger.settled] == [CostUnknown()]
 
-    async def test_a_refusal_at_the_cap_is_403_and_never_dispatches(self, setup: _Setup) -> None:
-        setup.ledger.refuse_reserve = Refusal("cap_reached")
+    async def test_a_refusal_at_a_cap_is_403_budget_step_and_never_dispatches(
+        self, setup: _Setup
+    ) -> None:
+        """A1.2: OpenCode 2.2.5 ends its run on a 403 and retries a 429, a 5xx and a network
+        error (FRE-1826 spike). The pause must be a 403, or the supervisor never sees the end."""
+        setup.ledger.refuse_reserve = Refusal("budget_step")
         response = await _post(setup, _body())
         assert response.status_code == 403
-        assert response.json()["error"]["code"] == "cap_reached"
+        assert response.json()["error"]["code"] == "budget_step"
+        assert setup.dispatcher.calls == []
+
+    async def test_a_refusal_caused_by_calls_in_flight_stays_429(self, setup: _Setup) -> None:
+        """`cap_busy` is no pause: OpenCode retries a 429, which is the intended wait."""
+        setup.ledger.refuse_reserve = Refusal("cap_busy")
+        response = await _post(setup, _body())
+        assert response.status_code == 429
+        assert response.json()["error"]["code"] == "cap_busy"
         assert setup.dispatcher.calls == []
 
 
@@ -532,26 +544,6 @@ class TestDeadlines:
         response = await _post(setup, _body())
         assert response.status_code == 200
         assert response.json()["choices"][0]["message"]["content"] == "hello"
-
-
-class TestCallTooLarge:
-    async def test_the_smallest_worst_case_is_passed_to_the_reserve(self, setup: _Setup) -> None:
-        """The ledger stops the job only when not even the smallest call could fit."""
-        await _post(setup, _body(max_tokens=100))
-        entry = load_model_config().models[_MODEL]
-        smallest = (
-            Decimal(setup.config.prompt_overhead_tokens) * Decimal(str(entry.input_cost_per_token))
-            + Decimal(setup.config.max_output_tokens) * Decimal(str(entry.output_cost_per_token))
-        ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
-        assert setup.ledger.smallest == [smallest]
-
-    async def test_a_call_too_large_for_the_room_left_is_403_without_a_stop(
-        self, setup: _Setup
-    ) -> None:
-        setup.ledger.refuse_reserve = Refusal("call_too_large")
-        response = await _post(setup, _body())
-        assert response.status_code == 403
-        assert response.json()["error"]["code"] == "call_too_large"
 
 
 _BASH = {
@@ -846,10 +838,6 @@ class TestTheReservationIsTheWorstCase:
             Decimal(bound) * Decimal(input_rate) + Decimal(max_output) * Decimal(output_rate)
         ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
         assert amount == highest
-        assert setup.ledger.smallest[0] == (
-            Decimal(setup.config.prompt_overhead_tokens) * Decimal(input_rate)
-            + Decimal(setup.config.max_output_tokens) * Decimal(output_rate)
-        ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
 
     @staticmethod
     async def _sol_call_with_bound(setup: _Setup, target: int) -> tuple[Decimal, int]:
@@ -883,17 +871,6 @@ class TestTheReservationIsTheWorstCase:
         assert amount == (
             Decimal(bound) * Decimal(input_rate)
             + Decimal(setup.config.max_output_tokens) * Decimal(output_rate)
-        ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
-
-    async def test_the_smallest_call_of_a_sol_job_is_priced_at_the_lower_tier(self) -> None:
-        """A large call must not make the job look finished: the smallest call has no tier."""
-        setup = _Setup(model_key=_SOL)
-
-        await self._sol_call_with_bound(setup, 400_000)
-
-        assert setup.ledger.smallest[-1] == (
-            Decimal(setup.config.prompt_overhead_tokens) * Decimal("0.0000025")
-            + Decimal(setup.config.max_output_tokens) * Decimal("0.00001")
         ).quantize(Decimal("0.000001"), rounding=ROUND_UP)
 
 

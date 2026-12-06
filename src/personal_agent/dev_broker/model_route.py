@@ -66,11 +66,12 @@ _REFUSAL_STATUS: dict[str, int] = {
     "inactive_token": 403,
     "expired_token": 403,
     "wrong_model": 403,
-    "cap_reached": 403,
-    # Calls in flight hold the headroom; retry once they settle.
+    # The call does not fit a cap, and the token is paused until the owner answers (A1.2). It must
+    # be a 4xx that OpenCode 2.2.5 does not retry: it ends its run on a 403 and retries a 429, a
+    # 5xx and a network error (FRE-1826 spike), and the supervisor needs the end event.
+    "budget_step": 403,
+    # Calls in flight hold the headroom; retry once they settle. OpenCode retries a 429.
     "cap_busy": 429,
-    # This call does not fit the room left; a smaller one can.
-    "call_too_large": 403,
 }
 
 
@@ -91,7 +92,6 @@ class Ledger(Protocol):
         amount_usd: Decimal,
         prompt_token_bound: int,
         max_output_tokens: int,
-        smallest_call_usd: Decimal,
         now: datetime,
     ) -> Admitted | Refusal:
         """Reserve a call's worst case, or refuse it."""
@@ -287,19 +287,6 @@ class ModelRoute:
         worst_case = (Decimal(bound) * input_rate + Decimal(max_tokens) * output_rate).quantize(
             _MICRO_USD, rounding=ROUND_UP
         )
-        # The smallest call the job can make: an empty prompt and a full answer. Its prompt is
-        # in the lowest tier. The ledger stops the job only when not even this fits.
-        full_answer = min(
-            self.config.max_output_tokens, entry.max_tokens or self.config.max_output_tokens
-        )
-        smallest_input_rate, smallest_output_rate = worst_case_rates(
-            entry, self.config.prompt_overhead_tokens
-        )
-        smallest_call = (
-            Decimal(self.config.prompt_overhead_tokens) * smallest_input_rate
-            + Decimal(full_answer) * smallest_output_rate
-        ).quantize(_MICRO_USD, rounding=ROUND_UP)
-
         # Everything that can fail on the request is built here, before the reserve: from the
         # reserve on, every path settles (D5.7 reservations have no time limit).
         temperature = _temperature(body.get("temperature"))
@@ -328,7 +315,6 @@ class ModelRoute:
             amount_usd=worst_case,
             prompt_token_bound=bound,
             max_output_tokens=max_tokens,
-            smallest_call_usd=smallest_call,
             now=self._clock.now(),
         )
         if isinstance(admitted, Refusal):

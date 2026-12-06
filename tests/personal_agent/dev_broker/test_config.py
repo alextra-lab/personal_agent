@@ -21,10 +21,12 @@ def config() -> BrokerConfig:
 
 
 class TestCommittedConfig:
-    def test_caps_are_the_owners_numbers_in_usd(self, config: BrokerConfig) -> None:
-        assert config.job_cap_eur == Decimal("2.00")
+    def test_caps_are_the_owners_numbers(self, config: BrokerConfig) -> None:
+        """A1.1 (owner, 2026-12-05): a job starts at USD 5 and grows in steps of USD 5. The month
+        ceiling stays EUR 30."""
+        assert config.job_cap_usd == Decimal("5.00")
+        assert config.budget_step_usd == Decimal("5.00")
         assert config.month_cap_eur == Decimal("30.00")
-        assert config.job_cap_usd == Decimal("2.00") * config.eur_to_usd
         assert config.month_cap_usd == Decimal("30.00") * config.eur_to_usd
 
     def test_conversion_matches_the_rate_of_the_catalog_prices(self, config: BrokerConfig) -> None:
@@ -144,4 +146,4 @@ class TestValidation:
     def test_the_config_is_frozen(self) -> None:
         config = load_broker_config()
         with pytest.raises(ValidationError):
-            config.job_cap_eur = Decimal("100")  # type: ignore[misc]
+            config.job_cap_usd = Decimal("100")  # type: ignore[misc]

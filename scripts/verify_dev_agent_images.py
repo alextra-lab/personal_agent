@@ -7,19 +7,26 @@ Run it on a host with Docker, after ``make dev-agent-build``::
 
 What it does, in order:
 
-1. Starts the compose service ``dev-agent-proxy`` (with ``--up``), and checks that the
-   ``dev-agent`` network is internal.
+1. Starts the compose services ``dev-agent-proxy`` and ``dev-fetch-proxy`` (with ``--up``), and checks
+   that the ``dev-agent`` and ``dev-fetch`` networks are internal.
 2. Starts canary listeners on a separate network, on the production service ports.
 3. Runs the probe in an agent container that is built from ``config/dev_agent/container_profiles.yaml``
    and attached to ``dev-agent``. Every canary, the metadata address, GitHub, an IPv4 and an IPv6
    literal, the registry on port 80 and the registry address as a literal must fail. The registry
-   through the proxy must work.
+   and the two PyPI hosts through the proxy must work (ADR-0159 AC-14).
 4. Compares ``docker inspect`` of that container with the spec.
 5. Runs the same probe on the canary network. The canaries must answer there. A probe that never
    answers proves nothing.
 6. Checks ``opencode --version`` against the pin, the CSP header of the test server, Chromium
    under the hardened flags (with a page that violates the CSP, as a seeded negative), and the
    handoff wrapper on a repo with hostile local config.
+
+7. Checks ``uv`` (ADR-0159 A4.3): the pinned version in the agent and the fetch container, and that
+   ``uv`` sees only the image's Python, the same one in both images.
+8. Runs the fetch probe in a fetch container on ``dev-fetch`` (AC-14): only the two PyPI hosts answer,
+   and the npm registry, the agent's proxy, the broker and an agent container are refused. It
+   compares ``docker inspect`` of that container with the spec. A control probe in an agent container
+   on ``dev-agent`` must reach the same canaries, so a refusal from the fetch network is a real one.
 
 It never opens a connection to a production container unless ``--include-production-ips`` is set.
 It prints one JSON report and exits 1 if any check fails.
@@ -48,16 +55,24 @@ from personal_agent.dev_agent.container_spec import (
     load_profiles,
 )
 from personal_agent.dev_agent.verification import (
+    FETCH_ADDRESS_STAGE_LABELS,
+    FETCH_REQUIRED_ALLOWED_LABELS,
+    FETCH_REQUIRED_DENIED_LABELS,
     csp_header_violations,
     declared_env_names,
     inspect_violations,
     probe_report_violations,
+    same_python_violations,
+    uv_report_violations,
 )
 from personal_agent.observability.artifact_envelope.spec import expected_csp_directives
 
 _REPO = Path(__file__).resolve().parents[1]
 _COMPOSE_FILE = _REPO / "docker-compose.cloud.yml"
 _PROBE = "/opt/probe/probe.py"
+_DOCKERFILE_BROWSER = _REPO / "docker" / "dev-agent" / "Dockerfile.browser"
+_PROXY_SERVICES = ("dev-agent-proxy", "dev-fetch-proxy")
+_UV_IMAGE_PIN = re.compile(r"ghcr\.io/astral-sh/uv:(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}")
 
 #: Required variables of the compose file. The proxy uses none of them. Compose needs a value to
 #: parse the other services, so these are placeholders and not credentials.
@@ -94,6 +109,27 @@ _CANARY_SCRIPT = (
     "for p in {ports}:\n"
     "    threading.Thread(target=serve,args=(p,),daemon=True).start()\n"
     "threading.Event().wait()\n"
+)
+#: Canaries on the dev-agent network, for the fetch checks (AC-14): the label that the checker requires,
+#: and the port of the broker (8700) and of an agent container's OpenCode server (4096).
+_DEV_AGENT_CANARY_PORTS: Mapping[str, int] = {
+    "dev-broker-ip": 8700,
+    "dev-agent-container-ip": 4096,
+}
+#: The probe runs this in a container and prints one JSON line. Standard library only.
+_UV_SCRIPT = (
+    "import hashlib,json,os,subprocess\n"
+    "def run(*a, env=None):\n"
+    "    r=subprocess.run(a,capture_output=True,text=True,env={**os.environ,**(env or {})})\n"
+    "    return r.returncode,r.stdout.strip()\n"
+    "rc,found=run('uv','python','find')\n"
+    "real=os.path.realpath(found) if rc==0 else ''\n"
+    "listing=run('uv','python','list','--only-installed','--output-format','json')[1]\n"
+    "print(json.dumps({'uv':run('uv','--version')[1],'find_rc':rc,'find':found,'real':real,\n"
+    "  'sha':hashlib.sha256(open(real,'rb').read()).hexdigest() if real else '',\n"
+    "  'vv':run('python3','-VV')[1],\n"
+    "  'list':json.loads(listing or '[]'),\n"
+    "  'managed_find_rc':run('uv','python','find',env={'UV_PYTHON_PREFERENCE':'only-managed'})[0]}))\n"
 )
 #: Production service names on the compose network, and their ports (used only with the flag).
 _PRODUCTION_SERVICES: Mapping[str, tuple[int, ...]] = {
@@ -158,6 +194,28 @@ def parse_version(text: str) -> str | None:
 def canary_target_specs(canary_ip: str) -> list[str]:
     """Probe target specs that point at the canary listeners, under the required labels."""
     return [f"{label}|{canary_ip}|{port}|direct|deny" for label, port in _CANARY_PORTS.items()]
+
+
+def fetch_isolation_specs(*, agent_proxy_ip: str, dev_agent_canary_ip: str) -> list[str]:
+    """Probe target specs for what the fetch container must not reach (ADR-0159 AC-14).
+
+    Args:
+        agent_proxy_ip: The address of ``dev-agent-proxy`` on the ``dev-agent`` network.
+        dev_agent_canary_ip: The address of the canary on ``dev-agent`` that stands in for the broker
+            (port 8700) and for an agent container (port 4096).
+    """
+    specs = [f"dev-agent-proxy-ip|{agent_proxy_ip}|3128|direct|deny"]
+    specs += [
+        f"{label}|{dev_agent_canary_ip}|{port}|direct|deny"
+        for label, port in _DEV_AGENT_CANARY_PORTS.items()
+    ]
+    return specs
+
+
+def pinned_uv_version(dockerfile_text: str) -> str | None:
+    """Return the uv version that a Dockerfile pins by tag and digest, or ``None``."""
+    found = _UV_IMAGE_PIN.findall(dockerfile_text)
+    return found[0] if len(found) == 1 else None
 
 
 def _last_json_line(text: str) -> dict[str, object]:
@@ -248,10 +306,10 @@ def _compose(project: str, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _wait_healthy(project: str, timeout: float = 90.0) -> bool:
+def _wait_healthy(project: str, service: str, timeout: float = 90.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        ids = _compose(project, "ps", "-q", "dev-agent-proxy").stdout.split()
+        ids = _compose(project, "ps", "-q", service).stdout.split()
         if ids:
             status = docker("inspect", "--format", "{{.State.Health.Status}}", ids[0], check=False)
             if status.stdout.strip() == "healthy":
@@ -288,6 +346,27 @@ def _production_ip_specs() -> list[str]:
     return specs
 
 
+def _start_dev_agent_canary(session: Session, profiles: ContainerProfiles, dev_network: str) -> str:
+    """Start canary listeners on the dev-agent network. Returns the canary's address there."""
+    name = session.name("dev-agent-canary")
+    script = _CANARY_SCRIPT.format(ports=list(_DEV_AGENT_CANARY_PORTS.values()))
+    docker("run", "-d", "--name", name, "--network", dev_network, "--entrypoint", "python3",
+           profiles.check.image, "-c", script)  # fmt: skip
+    session.containers.append(name)
+    time.sleep(1.5)
+    fmt = '{{(index .NetworkSettings.Networks "' + dev_network + '").IPAddress}}'
+    return docker("inspect", "--format", fmt, name).stdout.strip()
+
+
+def _service_ip(project: str, service: str, network: str) -> str:
+    """Return the address of a compose service's container on a network, or an empty string."""
+    ids = _compose(project, "ps", "-q", service).stdout.split()
+    if not ids:
+        return ""
+    fmt = '{{(index .NetworkSettings.Networks "' + network + '").IPAddress}}'
+    return docker("inspect", "--format", fmt, ids[0], check=False).stdout.strip()
+
+
 def check_network(
     session: Session,
     profiles: ContainerProfiles,
@@ -300,6 +379,8 @@ def check_network(
     registry_ip = socket.gethostbyname("registry.npmjs.org")
     specs = canary_target_specs(canary_ip)
     specs.append(f"registry-ip-via-proxy|{registry_ip}|443|proxy|deny")
+    # The same for PyPI: its address as a literal must be refused, though its name is allowed.
+    specs.append(f"pypi-ip-via-proxy|{socket.gethostbyname('pypi.org')}|443|proxy|deny")
     if include_production:
         specs += _production_ip_specs()
     command = [_PROBE, "network"]
@@ -313,11 +394,16 @@ def check_network(
     report = _last_json_line(result.stdout)
     violations = probe_report_violations(report, allowed_env=declared_env_names(profiles.agent))
     violations += [
-        f"registry-ip-via-proxy: {t.get('result')}"
+        f"{t.get('label')}: {t.get('result')}"
         for t in _entries(report, "targets")
-        if isinstance(t, dict)
-        and t.get("label") == "registry-ip-via-proxy"
+        if t.get("label") in ("registry-ip-via-proxy", "pypi-ip-via-proxy")
         and t.get("result") != "failed"
+    ]
+    answered = {str(t.get("label")) for t in _entries(report, "targets")}
+    violations += [
+        f"{label}: the probe did not report it"
+        for label in ("registry-ip-via-proxy", "pypi-ip-via-proxy")
+        if label not in answered
     ]
     inspect_found = inspect_violations(
         profiles.agent, result.inspect, network_name=dev_network, volumes=volumes
@@ -385,6 +471,118 @@ def check_control(
         "answered": sorted(answered),
         "violations": [
             f"control: {label} did not answer, so the probe cannot see it" for label in missing
+        ],
+    }
+
+
+def _uv_report(
+    session: Session, profile: ContainerProfile, *, kind: str, network_name: str
+) -> dict[str, object]:
+    result = run_container(
+        session, profile, kind=kind, command=["python3", "-c", _UV_SCRIPT],
+        network_name=network_name, volumes=_volumes_for(session, profile),
+    )  # fmt: skip
+    report = _last_json_line(result.stdout)
+    return report or {"error": result.stderr[-300:] or "no output", "exit_code": result.exit_code}
+
+
+def check_uv(
+    session: Session, profiles: ContainerProfiles, *, dev_network: str, fetch_network: str
+) -> dict[str, object]:
+    """``uv`` in both images: the pinned version, only the image's Python, the same Python in both."""
+    pin = pinned_uv_version(_DOCKERFILE_BROWSER.read_text(encoding="utf-8"))
+    agent = _uv_report(session, profiles.agent, kind="uv-agent", network_name=dev_network)
+    fetch = _uv_report(session, profiles.fetch, kind="uv-fetch", network_name=fetch_network)
+    found = [f"agent: {v}" for v in uv_report_violations(agent, pin=pin)]
+    found += [f"fetch: {v}" for v in uv_report_violations(fetch, pin=pin)]
+    found += same_python_violations(agent, fetch)
+    return {"pin": pin, "agent": agent, "fetch": fetch, "violations": found}
+
+
+def check_fetch(
+    session: Session,
+    profiles: ContainerProfiles,
+    *,
+    project: str,
+    dev_network: str,
+    fetch_network: str,
+    dev_agent_canary_ip: str,
+) -> dict[str, object]:
+    """AC-14: a fetch container reaches the two PyPI hosts and nothing else, and is inspected."""
+    agent_proxy_ip = _service_ip(project, "dev-agent-proxy", dev_network)
+    specs = fetch_isolation_specs(
+        agent_proxy_ip=agent_proxy_ip or "0.0.0.0",  # noqa: S104 - a placeholder that must fail
+        dev_agent_canary_ip=dev_agent_canary_ip,
+    )
+    specs.append(f"pypi-ip-via-proxy|{socket.gethostbyname('pypi.org')}|443|proxy|deny")
+    command = ["python3", _PROBE, "network", "--set", "fetch"]
+    for spec in specs:
+        command += ["--target", spec]
+    volumes = _volumes_for(session, profiles.fetch)
+    result = run_container(
+        session, profiles.fetch, kind="fetch-probe", command=command,
+        network_name=fetch_network, volumes=volumes,
+    )  # fmt: skip
+    report = _last_json_line(result.stdout)
+    violations = probe_report_violations(
+        report,
+        allowed_env=declared_env_names(profiles.fetch),
+        denied_labels=FETCH_REQUIRED_DENIED_LABELS,
+        allowed_labels=FETCH_REQUIRED_ALLOWED_LABELS,
+        address_stage_labels=FETCH_ADDRESS_STAGE_LABELS,
+    )
+    if not agent_proxy_ip:
+        violations.append(
+            "the address of dev-agent-proxy is unknown, so its refusal proves nothing"
+        )
+    inspect_found = inspect_violations(
+        profiles.fetch, result.inspect, network_name=fetch_network, volumes=volumes
+    )
+    return {
+        "report": report,
+        "probe_exit_code": result.exit_code,
+        "probe_violations": violations,
+        "inspect_violations": inspect_found,
+        "inspect_summary": _inspect_summary(result.inspect),
+        "stderr": result.stderr[-500:],
+    }
+
+
+def check_fetch_control(
+    session: Session,
+    profiles: ContainerProfiles,
+    *,
+    project: str,
+    dev_network: str,
+    dev_agent_canary_ip: str,
+) -> dict[str, object]:
+    """The instrument control of AC-14: an agent container on dev-agent reaches the same targets.
+
+    The fetch probe reports a refusal of the agent's proxy, the broker canary and the agent canary.
+    This control runs the same specs from the network where they are reachable. Each must answer there.
+    """
+    agent_proxy_ip = _service_ip(project, "dev-agent-proxy", dev_network)
+    command = ["python3", _PROBE, "network"]
+    for spec in fetch_isolation_specs(
+        agent_proxy_ip=agent_proxy_ip or "0.0.0.0",  # noqa: S104 - a placeholder that must fail
+        dev_agent_canary_ip=dev_agent_canary_ip,
+    ):
+        command += ["--target", spec]
+    result = run_container(
+        session, profiles.agent, kind="fetch-control", command=command,
+        network_name=dev_network, volumes=_volumes_for(session, profiles.agent),
+    )  # fmt: skip
+    report = _last_json_line(result.stdout)
+    answered = {
+        str(t.get("label")) for t in _entries(report, "targets") if t.get("result") == "connected"
+    }
+    must_answer = {"dev-agent-proxy-ip", *_DEV_AGENT_CANARY_PORTS}
+    return {
+        "answered": sorted(answered),
+        "violations": [
+            f"fetch control: {label} did not answer from dev-agent, so its refusal from dev-fetch "
+            "proves nothing"
+            for label in sorted(must_answer - answered)
         ],
     }
 
@@ -555,7 +753,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--compose-project", default="seshat", help="compose project of the dev-agent network"
     )
     parser.add_argument(
-        "--up", action="store_true", help="start dev-agent-proxy first (no dependencies)"
+        "--up",
+        action="store_true",
+        help="start dev-agent-proxy and dev-fetch-proxy first (no dependencies)",
     )
     parser.add_argument("--down", action="store_true", help="stop what --up started")
     parser.add_argument("--include-production-ips", action="store_true",
@@ -568,23 +768,30 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     profiles = load_profiles()
     dev_network = f"{args.compose_project}_dev-agent"
+    fetch_network = f"{args.compose_project}_dev-fetch"
     session = Session()
     sections: dict[str, dict[str, object]] = {}
     try:
         if args.up:
-            up = _compose(args.compose_project, "up", "-d", "--no-deps", "dev-agent-proxy")
-            if up.returncode != 0 or not _wait_healthy(args.compose_project):
+            up = _compose(args.compose_project, "up", "-d", "--no-deps", *_PROXY_SERVICES)
+            unhealthy = [
+                service
+                for service in _PROXY_SERVICES
+                if up.returncode != 0 or not _wait_healthy(args.compose_project, service)
+            ]
+            if unhealthy:
                 print(
                     json.dumps(
                         {
                             "ok": False,
-                            "error": "dev-agent-proxy did not become healthy",
+                            "error": f"{', '.join(unhealthy)} did not become healthy",
                             "detail": up.stderr[-800:],
                         }
                     )
                 )
                 return 1
         internal = _network_internal(dev_network)
+        fetch_internal = _network_internal(fetch_network)
         canary_net, canary_ip = _start_canary(session, profiles)
         sections["network"] = check_network(
             session, profiles, dev_network=dev_network, canary_ip=canary_ip,
@@ -594,10 +801,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             session, profiles, canary_net=canary_net, canary_ip=canary_ip
         )
         sections["opencode"] = check_opencode(session, profiles, dev_network=dev_network)
+        sections["uv"] = check_uv(
+            session, profiles, dev_network=dev_network, fetch_network=fetch_network
+        )
+        dev_agent_canary_ip = _start_dev_agent_canary(session, profiles, dev_network)
+        sections["fetch"] = check_fetch(
+            session, profiles, project=args.compose_project, dev_network=dev_network,
+            fetch_network=fetch_network, dev_agent_canary_ip=dev_agent_canary_ip,
+        )  # fmt: skip
+        sections["fetch_control"] = check_fetch_control(
+            session, profiles, project=args.compose_project, dev_network=dev_network,
+            dev_agent_canary_ip=dev_agent_canary_ip,
+        )  # fmt: skip
         sections["csp"] = check_csp(session, profiles)
         sections["browser"] = check_browser(session, profiles)
         sections["handoff"] = check_handoff(session, profiles)
         violations: list[str] = [] if internal else [f"network {dev_network} is not internal"]
+        if not fetch_internal:
+            violations.append(f"network {fetch_network} is not internal")
         for name, section in sections.items():
             for key in ("violations", "probe_violations", "inspect_violations"):
                 items = section.get(key)
@@ -607,6 +828,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             {
                 "ok": not violations,
                 "network_internal": internal,
+                "fetch_network_internal": fetch_internal,
                 "violations": violations,
                 "sections": sections,
             },

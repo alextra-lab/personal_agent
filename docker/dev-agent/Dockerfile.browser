@@ -1,11 +1,19 @@
-# Browser images of the development agent (ADR-0159 D7.1, D2.1; FRE-1682). Two targets:
+# Browser images of the development agent (ADR-0159 D7.1, D2.1; FRE-1682). Three targets:
 #
 #   check  Chromium, Playwright, the CSP test server and the probe. Used for the publish check.
-#   agent  check + OpenCode (pinned) + git. Used for the job.
+#   agent  check + OpenCode (pinned) + git + uv. Used for the job.
+#   fetch  The Python fetch container (ADR-0159 A3.4, A4; FRE-1825). The same base image as `check`, so
+#          the same Python at the same path (/usr/bin/python3), plus the same pinned uv and the probe.
 #
 # Build (the CSP server source lives in e2e/artifact-lib, a named build context): make dev-agent-build
 # The Playwright base image has node, python3 and git. Its environment holds PATH, LANG, LC_ALL
 # and PLAYWRIGHT_BROWSERS_PATH. config/dev_agent/container_profiles.yaml declares all four.
+#
+# uv (agent and fetch): one pin, the same as Dockerfile.gateway and config/third_party_inventory.yaml
+# (uv-image). Python downloads are off and only the image's Python is used. Every UV_ variable
+# below is also in env_fixed of its profile, because the AC-3 probe compares the environment.
+FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
+
 FROM mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948 AS check
 
 RUN groupadd -g 10001 devagent \
@@ -51,4 +59,38 @@ RUN npm install -g --no-audit --no-fund @opencode/cli@${OPENCODE_VERSION} \
 # so the agent cannot change the file. It is defense in depth: the container is the boundary (D2.5).
 COPY --chown=root:root --chmod=0444 opencode.json /etc/opencode/opencode.json
 
+# uv for the agent's Python jobs (ADR-0159 A4.3). It reaches PyPI through the egress proxy. Its cache is
+# in the workspace, on the handoff exclude list (A2). config/dev_agent/container_profiles.yaml
+# (agent.env_fixed) declares the same values.
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PYTHON_DOWNLOADS=never
+ENV UV_PYTHON_PREFERENCE=only-system
+ENV UV_CACHE_DIR=/workspace/.uv-cache
+
 USER 10001:10001
+
+
+# The fetch container (ADR-0159 A3.4, A4.2, A4.3; FRE-1825). It has the same base image as `check`, and
+# so the same Python at the same path as the agent. FRE-1827 runs it: it receives only pyproject.toml and
+# uv.lock and installs wheels through the PyPI-only proxy of the dev-fetch network. This stage holds no
+# browser code, no OpenCode and no git config of the job. The probe is here so that the live check
+# (make dev-agent-verify) can run on the fetch network.
+FROM mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948 AS fetch
+
+RUN groupadd -g 10001 devagent \
+    && useradd -u 10001 -g 10001 -m -d /devagent-home -s /bin/bash devagent
+
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PYTHON_DOWNLOADS=never
+ENV UV_PYTHON_PREFERENCE=only-system
+ENV UV_CACHE_DIR=/tmp/uv-cache
+ENV UV_PROJECT_ENVIRONMENT=/env/venv
+
+COPY probe.py /opt/probe/probe.py
+
+# Mount points, so a named volume starts with the right owner.
+RUN mkdir -p /input /env && chown 10001:10001 /env
+
+USER 10001:10001
+WORKDIR /env
+CMD ["python3", "/opt/probe/probe.py", "network", "--set", "fetch"]

@@ -100,9 +100,12 @@ def test_the_proxy_sets_no_static_address_and_no_container_name(
     assert "container_name" not in services[_PROXY]
 
 
-def _squid_lines() -> list[str]:
-    lines = [ln.strip() for ln in _SQUID.read_text(encoding="utf-8").splitlines()]
+def _squid_lines(path: Path = _SQUID) -> list[str]:
+    lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()]
     return [ln for ln in lines if ln and not ln.startswith("#")]
+
+
+_PYPI_ACL = "acl pypi_hosts dstdomain -n pypi.org files.pythonhosted.org"
 
 
 def test_squid_access_rules_in_order() -> None:
@@ -112,17 +115,21 @@ def test_squid_access_rules_in_order() -> None:
         "http_access deny numeric_authority",
         "http_access deny !tls_port",
         "http_access allow npm_registry",
+        "http_access allow pypi_hosts",
         "http_access deny all",
     ]
 
 
-def test_squid_allows_exactly_one_host_without_a_reverse_lookup() -> None:
+def test_squid_allows_the_npm_host_and_the_two_pypi_hosts_without_a_reverse_lookup() -> None:
+    """ADR-0159 A4.1: three host names, by name only, and no wildcard or subdomain."""
     acls = [ln for ln in _squid_lines() if ln.startswith("acl ")]
     registry = [ln for ln in acls if ln.startswith("acl npm_registry ")]
     assert registry == ["acl npm_registry dstdomain -n registry.npmjs.org"]
+    assert [ln for ln in acls if ln.startswith("acl pypi_hosts ")] == [_PYPI_ACL]
     numeric = [ln for ln in acls if ln.startswith("acl numeric_authority ")]
     assert len(numeric) == 1 and " -n " in numeric[0]
     assert [ln for ln in acls if ln.startswith("acl tls_port ")] == ["acl tls_port port 443"]
+    assert len([ln for ln in acls if "dstdomain" in ln]) == 2
 
 
 def test_squid_keeps_no_cache_and_no_second_listener() -> None:
@@ -130,6 +137,98 @@ def test_squid_keeps_no_cache_and_no_second_listener() -> None:
     assert lines.count("cache deny all") == 1
     assert [ln for ln in lines if ln.startswith("http_port")] == ["http_port 3128"]
     assert not [ln for ln in lines if ln.startswith(("https_port", "tcp_outgoing", "cache_peer"))]
+
+
+# ── The fetch network and its proxy (ADR-0159 A4.2; FRE-1825) ─────────────────────────────────
+
+_FETCH_SQUID = _ROOT / "docker" / "dev-agent" / "squid-fetch.conf"
+_FETCH_PROXY = "dev-fetch-proxy"
+
+
+def test_the_fetch_squid_allows_only_the_two_pypi_hosts() -> None:
+    lines = _squid_lines(_FETCH_SQUID)
+    assert [ln for ln in lines if ln.startswith("http_access")] == [
+        "http_access deny !CONNECT",
+        "http_access deny numeric_authority",
+        "http_access deny !tls_port",
+        "http_access allow pypi_hosts",
+        "http_access deny all",
+    ]
+    acls = [ln for ln in lines if ln.startswith("acl ")]
+    assert [ln for ln in acls if "dstdomain" in ln] == [_PYPI_ACL]
+    assert "npmjs" not in "\n".join(lines)
+    assert [ln for ln in acls if ln.startswith("acl tls_port ")] == ["acl tls_port port 443"]
+    assert lines.count("cache deny all") == 1
+    assert [ln for ln in lines if ln.startswith("http_port")] == ["http_port 3128"]
+    assert not [ln for ln in lines if ln.startswith(("https_port", "tcp_outgoing", "cache_peer"))]
+
+
+def test_the_two_squid_configs_differ_only_in_the_allow_list() -> None:
+    agent = [ln for ln in _squid_lines() if "npm_registry" not in ln]
+    assert agent == _squid_lines(_FETCH_SQUID)
+
+
+def test_the_fetch_network_is_internal_and_its_egress_is_not(compose: dict[str, object]) -> None:
+    networks = compose["networks"]
+    assert isinstance(networks, dict)
+    assert networks["dev-fetch"]["internal"] is True
+    assert not networks["dev-fetch-egress"].get("internal", False)
+
+
+def test_only_the_fetch_proxy_joins_the_fetch_networks(compose: dict[str, object]) -> None:
+    services = compose["services"]
+    assert isinstance(services, dict)
+    for network in ("dev-fetch", "dev-fetch-egress"):
+        members = {name for name, svc in services.items() if network in _networks_of(svc)}
+        assert members == {_FETCH_PROXY}, network
+    assert _networks_of(services[_FETCH_PROXY]) == {"dev-fetch", "dev-fetch-egress"}
+    assert _FETCH_PROXY in services[_FETCH_PROXY]["networks"]["dev-fetch"]["aliases"]
+
+
+def test_the_fetch_proxy_does_not_join_dev_agent_or_its_egress(compose: dict[str, object]) -> None:
+    services = compose["services"]
+    assert isinstance(services, dict)
+    nets = _networks_of(services[_FETCH_PROXY])
+    assert not nets & {"dev-agent", "dev-agent-egress", "cloud-sim"}
+    assert not {n for n in _networks_of(services[_PROXY])} & {"dev-fetch", "dev-fetch-egress"}
+
+
+def test_the_fetch_proxy_is_hardened_and_holds_nothing(compose: dict[str, object]) -> None:
+    services = compose["services"]
+    assert isinstance(services, dict)
+    proxy = services[_FETCH_PROXY]
+    assert proxy["read_only"] is True
+    assert proxy["cap_drop"] == ["ALL"]
+    assert any(str(o).startswith("no-new-privileges") for o in proxy["security_opt"])
+    for forbidden in ("ports", "volumes", "env_file", "privileged", "cap_add", "depends_on"):
+        assert forbidden not in proxy, forbidden
+    assert "docker.sock" not in yaml.safe_dump(proxy)
+    assert not proxy.get("environment")
+    assert "container_name" not in proxy
+    assert "ipv4_address" not in yaml.safe_dump(proxy)
+
+
+def test_the_fetch_proxy_builds_the_fetch_config_into_its_own_image(
+    compose: dict[str, object],
+) -> None:
+    services = compose["services"]
+    assert isinstance(services, dict)
+    proxy, agent_proxy = services[_FETCH_PROXY], services[_PROXY]
+    assert proxy["build"]["args"] == {"SQUID_CONF": "squid-fetch.conf"}
+    assert proxy["image"] != agent_proxy["image"]
+    assert "args" not in agent_proxy["build"]
+
+
+def test_the_proxy_dockerfile_takes_the_config_name_as_an_argument() -> None:
+    text = (_ROOT / "docker" / "dev-agent" / "Dockerfile.proxy").read_text(encoding="utf-8")
+    assert "ARG SQUID_CONF=squid.conf" in text
+    assert "COPY ${SQUID_CONF} /etc/squid/squid.conf" in text
+
+
+def test_the_fetch_services_use_no_required_variable() -> None:
+    """A `${VAR:?}` in one service breaks every compose command (the cloud file has other uses)."""
+    services = yaml.safe_load(_COMPOSE.read_text(encoding="utf-8"))["services"]
+    assert ":?" not in yaml.safe_dump(services[_FETCH_PROXY])
 
 
 # ── The broker (ADR-0159 D4.3, D4.4; FRE-1683) ────────────────────────────────────────────────

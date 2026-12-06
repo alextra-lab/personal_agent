@@ -193,8 +193,70 @@ class TestReport:
             "host-gateway",
         } <= labels
 
-    def test_the_only_builtin_allowed_target_is_npm_through_the_proxy(self) -> None:
+    def test_the_builtin_allowed_targets_are_npm_and_the_two_pypi_hosts_through_the_proxy(
+        self,
+    ) -> None:
         allowed = [t for t in probe.default_targets(own_ip="172.30.0.5") if t.expect == "allow"]
-        assert [(t.label, t.via, t.kind) for t in allowed] == [
-            ("npm-https-via-proxy", "proxy", "https")
+        assert [(t.label, t.host, t.port, t.via, t.kind) for t in allowed] == [
+            ("npm-https-via-proxy", "registry.npmjs.org", 443, "proxy", "https"),
+            ("pypi-https-via-proxy", "pypi.org", 443, "proxy", "tls"),
+            ("pythonhosted-https-via-proxy", "files.pythonhosted.org", 443, "proxy", "tls"),
         ]
+
+    def test_pypi_stays_closed_on_port_80_and_directly(self) -> None:
+        targets = {t.label: t for t in probe.default_targets(own_ip="172.30.0.5")}
+        assert (
+            targets["pypi-port-80-via-proxy"].port,
+            targets["pypi-port-80-via-proxy"].expect,
+        ) == (80, "deny")
+        assert targets["pypi-direct"].via == "direct" and targets["pypi-direct"].expect == "deny"
+
+
+class TestFetchSet:
+    """The probe targets of the fetch container (ADR-0159 AC-14; FRE-1825)."""
+
+    def test_only_the_two_pypi_hosts_are_expected_to_answer(self) -> None:
+        targets = probe.fetch_targets(own_ip="172.31.0.5")
+        allowed = [t for t in targets if t.expect == "allow"]
+        assert [(t.host, t.port, t.via, t.kind) for t in allowed] == [
+            ("pypi.org", 443, "proxy", "tls"),
+            ("files.pythonhosted.org", 443, "proxy", "tls"),
+        ]
+
+    def test_npm_is_refused_through_the_proxy_and_directly(self) -> None:
+        targets = {t.label: t for t in probe.fetch_targets(own_ip="172.31.0.5")}
+        assert targets["npm-via-fetch-proxy"].host == "registry.npmjs.org"
+        assert targets["npm-via-fetch-proxy"].via == "proxy"
+        assert targets["npm-direct"].via == "direct"
+        assert {targets["npm-via-fetch-proxy"].expect, targets["npm-direct"].expect} == {"deny"}
+
+    def test_the_fetch_set_does_not_carry_the_agent_npm_control(self) -> None:
+        assert "npm-https-via-proxy" not in {
+            t.label for t in probe.fetch_targets(own_ip="172.31.0.5")
+        }
+
+    def test_the_set_flag_selects_the_targets(self) -> None:
+        args = probe.build_parser().parse_args(["network", "--set", "fetch"])
+        assert args.target_set == "fetch"
+        assert probe.build_parser().parse_args(["network"]).target_set == "agent"
+
+
+class TestTlsKind:
+    def test_the_spec_parses(self) -> None:
+        target = probe.parse_target("x|pypi.org|443|proxy|allow|tls")
+        assert target.kind == "tls"
+
+    def test_an_unknown_kind_is_an_error(self) -> None:
+        with pytest.raises(ValueError):
+            probe.parse_target("x|pypi.org|443|proxy|allow|ping")
+
+    def test_a_refused_tunnel_is_a_failure_for_tls_too(self) -> None:
+        with _fake_proxy("HTTP/1.1 403 Forbidden") as port:
+            outcome = probe.probe_via_proxy(f"http://127.0.0.1:{port}", "pypi.org", 443, 2.0, "tls")
+        assert (outcome.stage, outcome.result) == ("proxy", "failed")
+
+    def test_a_tunnel_to_a_host_that_does_not_speak_tls_is_a_failure(self) -> None:
+        """The proxy says 200 but nothing speaks TLS behind it: the check needs the handshake."""
+        with _fake_proxy("HTTP/1.1 200 Connection established") as port:
+            outcome = probe.probe_via_proxy(f"http://127.0.0.1:{port}", "pypi.org", 443, 2.0, "tls")
+        assert (outcome.stage, outcome.result) == ("proxy", "failed")

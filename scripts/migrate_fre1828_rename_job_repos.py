@@ -7,6 +7,7 @@ each listed repo on GitHub, through the dev-agent GitHub App, and updates ``dev_
 same step, so a fix of an old artifact still finds its repo. GitHub keeps a redirect from the old
 name.
 
+The rename also sets the repo description (the building job's first task line, its id and the date).
 Per repo, one database transaction: ``UPDATE dev_jobs SET repo = <new> WHERE repo = <old>``, then
 the rename on GitHub, then the commit. A failed rename rolls the update back. A re-run is safe:
 a repo that has the new name on GitHub already is not renamed again, and only the update runs.
@@ -36,11 +37,12 @@ import asyncio
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC
 from typing import Literal, Protocol
 
 import asyncpg  # type: ignore[import-untyped]
 
-from personal_agent.dev_agent.github_app import CONVENTION_NAME, REPO_NAME
+from personal_agent.dev_agent.github_app import CONVENTION_NAME, REPO_NAME, repo_description
 from personal_agent.dev_agent.jobs import ACTIVE_STATES
 from personal_agent.telemetry import get_logger
 
@@ -76,8 +78,10 @@ _ACTIVE = sorted(state.value for state in ACTIVE_STATES)
 class RenameHost(Protocol):
     """What the script needs of GitHub: :class:`GitHubAppHost` in production."""
 
-    async def rename_repo(self, old: str, new: str) -> Literal["renamed", "already_renamed"]:
-        """Rename the repo ``old`` to ``new``, or report that ``new`` exists already."""
+    async def rename_repo(
+        self, old: str, new: str, description: str | None = None
+    ) -> Literal["renamed", "already_renamed"]:
+        """Rename the repo ``old`` to ``new`` and set its description, or report ``new``."""
         ...
 
 
@@ -192,7 +196,10 @@ async def apply_rename(pool: asyncpg.Pool, host: RenameHost, rename: Rename) -> 
     check_rename(rename)
     async with pool.acquire() as conn, conn.transaction():
         rows = await conn.fetch(
-            "SELECT repo, state FROM dev_jobs WHERE repo = ANY($1::text[]) FOR UPDATE",
+            """
+            SELECT id, repo, state, task_text, created_at FROM dev_jobs
+             WHERE repo = ANY($1::text[]) FOR UPDATE
+            """,
             [rename.old, rename.new],
         )
         on_old = [r for r in rows if r["repo"] == rename.old]
@@ -203,7 +210,17 @@ async def apply_rename(pool: asyncpg.Pool, host: RenameHost, rename: Rename) -> 
         if any(r["state"] in _ACTIVE for r in on_old):
             raise RenameError(f"a job on {rename.old} is active: wait for it to end")
         await conn.execute("UPDATE dev_jobs SET repo = $2 WHERE repo = $1", rename.old, rename.new)
-        outcome = await host.rename_repo(rename.old, rename.new)
+        # The convention's description (AC-3): the building job's first task line, its id and the
+        # date of its creation.
+        builder = next((r for r in rows if r["id"].hex.startswith(rename.old[-8:])), None)
+        description = (
+            None
+            if builder is None
+            else repo_description(
+                builder["task_text"], builder["id"], builder["created_at"].astimezone(UTC).date()
+            )
+        )
+        outcome = await host.rename_repo(rename.old, rename.new, description)
         log.info(
             "dev_agent_repo_rename_applied",
             old=rename.old,

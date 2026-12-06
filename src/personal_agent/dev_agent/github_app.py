@@ -329,7 +329,9 @@ class GitHubAppHost:
             trace_id=None,
         )
 
-    async def rename_repo(self, old: str, new: str) -> Literal["renamed", "already_renamed"]:
+    async def rename_repo(
+        self, old: str, new: str, description: str | None = None
+    ) -> Literal["renamed", "already_renamed"]:
         """Rename a repo of the organization (FRE-1828, the one-time rename script).
 
         The rename needs ``administration: write``, the permission that the creation of a repo
@@ -340,6 +342,8 @@ class GitHubAppHost:
         Args:
             old: The current repo name.
             new: The new repo name.
+            description: The repo description to set in the same call (the convention's
+                description, :func:`repo_description`), or ``None`` to keep the old one.
 
         Returns:
             ``renamed``, or ``already_renamed`` when a private repo of the organization holds the
@@ -359,9 +363,10 @@ class GitHubAppHost:
             return "already_renamed"
         if existing.status_code != 404:
             raise self._fail(existing, "repo read")
-        response = await self._request(
-            "PATCH", f"/repos/{self._config.org}/{old}", token, {"name": new}
-        )
+        patch: dict[str, object] = {"name": new}
+        if description is not None:
+            patch["description"] = description
+        response = await self._request("PATCH", f"/repos/{self._config.org}/{old}", token, patch)
         if response.status_code != 200:
             raise self._fail(response, "repo rename")
         if not self._private_of_org(response.json()):

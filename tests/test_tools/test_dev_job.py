@@ -390,8 +390,8 @@ class TestTheRepoNameOnTheCard:
                 {**_ARGS, "kind": kind, "type": repo_type, "name": name}, _ctx()
             )
             assert fields is not None
-            assert CONVENTION_NAME.match(fields["repo"])
-            job_id = UUID(fields["job_id"])
+            assert CONVENTION_NAME.match(str(fields["repo"]))
+            job_id = UUID(str(fields["job_id"]))
             assert fields["repo"] == f"{repo_type}-{name}-{job_id.hex[:8]}"
 
     async def test_each_call_gets_its_own_job_id(self, available: MagicMock) -> None:
@@ -405,7 +405,7 @@ class TestTheRepoNameOnTheCard:
         fields = await start_dev_job_pre_card_check(
             {**_ARGS, "kind": "python", "type": "lib"}, _ctx()
         )
-        assert fields is not None and fields["repo"].startswith("lib-click-counter-")
+        assert fields is not None and str(fields["repo"]).startswith("lib-click-counter-")
 
     @pytest.mark.parametrize(
         ("repo_type", "name"),
@@ -479,7 +479,7 @@ class TestTheRepoNameOnTheCard:
         fields = await start_dev_job_pre_card_check(
             {**base, "type": "page", "name": "sales-dashboard"}, _ctx()
         )
-        assert fields is not None and fields["repo"].startswith("page-sales-dashboard-")
+        assert fields is not None and str(fields["repo"]).startswith("page-sales-dashboard-")
 
 
 @pytest.mark.asyncio

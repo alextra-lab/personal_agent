@@ -329,7 +329,7 @@ class TestTheWriteAndTheCheck:
     ) -> None:
         """FRE-1828: the card, the stored hash and the grant hold the same merged arguments."""
         use_rules(monkeypatch, ask=["probe"])
-        extra = {"repo": "page-click-counter-1234abcd", "job_id": "j-1"}
+        extra: dict[str, object] = {"repo": "page-click-counter-1234abcd", "job_id": "j-1"}
 
         async def check(arguments: Any, ctx: Any) -> dict[str, object]:
             return extra

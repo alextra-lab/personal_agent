@@ -148,7 +148,6 @@ class _AgentSource:
 class _PageSource:
     """A page that the agent did not build: import it into a new repo (D8.7)."""
 
-    slug: str | None
     html: bytes
 
 
@@ -276,7 +275,7 @@ class GitHubRepoPipeline:
         html = await self._pages.get(row["r2_key"], trace_id=job.trace_id.hex)
         if len(html) > MAX_PAGE_BYTES:
             raise DevJobRefusedError("source_too_large")
-        return _PageSource(slug=row["slug"], html=html)
+        return _PageSource(html=html)
 
     async def prepare(self, job: DevJob, fence: Fence) -> PreparedJob:
         """Make the repo, store the base, and return the workspace tar (D8.4–D8.7).

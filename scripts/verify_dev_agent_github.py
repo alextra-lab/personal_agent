@@ -7,7 +7,7 @@ the repo root. The private key can come from ``pass`` without being printed::
     AGENT_DEV_AGENT_GITHUB_APP_PRIVATE_KEY_B64="$(pass show seshat/DEV_AGENT_GITHUB_APP_PRIVATE_KEY | base64 -w0)" \\
         uv run python scripts/verify_dev_agent_github.py --output report.json
 
-It creates ONE new private repo, ``probe-<8 hex>``, and keeps it (v0 deletes no repo). Then:
+It creates ONE new private repo, ``lib-probe-check-<8 hex>``, and keeps it (v0 deletes no repo). Then:
 
 1. GitHub reports the repo as private.
 2. The template commit is pushed to ``main``.
@@ -105,7 +105,7 @@ async def run() -> dict[str, object]:
         return {"ok": False, "error": "the AGENT_DEV_AGENT_GITHUB_* settings are not all set"}
     report: dict[str, object] = {"org": config.org}
     failures: list[str] = []
-    name = repo_name("probe", uuid4())
+    name = repo_name("lib", "probe-check", uuid4())
     report["repo"] = name
     async with create_guarded_http_client() as http:
         host = GitHubAppHost(config, http)

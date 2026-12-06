@@ -287,6 +287,24 @@ class TestRenameRepo:
         assert patch_call.url.path == "/repos/example-org/page-35bf5246"
         assert json.loads(patch_call.content) == {"name": "page-click-counter-35bf5246"}
 
+    async def test_the_description_goes_in_the_same_call(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(404, json={})
+            return httpx.Response(200, json=_repo_body("page-c-35bf5246"))
+
+        await _host(handler, calls).rename_repo(
+            "page-35bf5246", "page-c-35bf5246", "Count clicks. | job x | 2026-12-06"
+        )
+
+        patch_call = next(c for c in calls if c.method == "PATCH")
+        assert json.loads(patch_call.content) == {
+            "name": "page-c-35bf5246",
+            "description": "Count clicks. | job x | 2026-12-06",
+        }
+
     async def test_a_repo_that_has_the_new_name_already_is_not_renamed_again(self) -> None:
         calls: list[httpx.Request] = []
 

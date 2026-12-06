@@ -34,11 +34,15 @@ class FakeGitHub:
 
     def __init__(self, outcome: Literal["renamed", "already_renamed"] = "renamed") -> None:
         self.calls: list[tuple[str, str]] = []
+        self.descriptions: list[str | None] = []
         self.outcome = outcome
         self.fail = False
 
-    async def rename_repo(self, old: str, new: str) -> Literal["renamed", "already_renamed"]:
+    async def rename_repo(
+        self, old: str, new: str, description: str | None = None
+    ) -> Literal["renamed", "already_renamed"]:
         self.calls.append((old, new))
+        self.descriptions.append(description)
         if self.fail:
             raise DevAgentRepoError("GitHub repo rename failed with HTTP 403")
         return self.outcome
@@ -146,7 +150,9 @@ class TestOnTheTestStack:
     ) -> None:
         """AC-5: the new name is on GitHub, and every ``dev_jobs.repo`` holds it."""
         hex8 = _hex8()
-        _, artifact = await self._repo_jobs(make_job, admin_pool, hex8)
+        build_id, artifact = await self._repo_jobs(
+            make_job, admin_pool, hex8, task="Count the clicks.\nMore."
+        )
         rename = Rename(f"page-{hex8}", f"page-click-counter-{hex8}")
         github = FakeGitHub()
 
@@ -154,6 +160,12 @@ class TestOnTheTestStack:
 
         assert ok is True, lines
         assert github.calls == [(rename.old, rename.new)]
+        # AC-3: the renamed repo gets the description of the convention.
+        (description,) = github.descriptions
+        assert description is not None
+        assert description.startswith("Count the clicks.")
+        assert str(build_id) in description
+        assert "More." not in description
         assert await self._repos(admin_pool, hex8) == [rename.new, rename.new]
         # A fix of the existing artifact still finds its repo, now under the new name.
         built = await admin_pool.fetchrow(

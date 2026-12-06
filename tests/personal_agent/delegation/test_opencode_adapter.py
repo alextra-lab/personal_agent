@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +34,14 @@ pytestmark = pytest.mark.asyncio
 _FIXTURE = (Path(__file__).parent / "fixtures" / "opencode_2_2_5_session.sse").read_text()
 _SESSION = "ses_e4a46e0f4ffeRk1LcipGdiGFoM"
 _MODEL = "deepseek-v4.1-flash-scaleway"
+
+
+def _recorded(name: str) -> str:
+    """A raw event stream that FRE-1826 recorded on the pinned image, with this file's session id."""
+    text = (Path(__file__).parent / "fixtures" / name).read_text()
+    session = re.search(r"ses_[A-Za-z0-9]+", text)
+    assert session is not None
+    return text.replace(session.group(0), _SESSION)
 
 
 def _package() -> DelegationPackage:
@@ -221,3 +230,88 @@ class TestClient:
                 await client.get("http://caddy:8601/x")
         finally:
             await client.aclose()
+
+
+class TestARefusalThatPausesTheJob:
+    """ADR-0159 A1.2, A1.11 (FRE-1826): which refusals end an OpenCode 2.2.5 run.
+
+    The two streams are raw recordings from the pinned image with a fake provider. A 403 from
+    the model route ends the run with an end event. A 429 does not: OpenCode retries it, so the
+    broker must refuse a paused token with a 403 and leave ``cap_busy`` a 429.
+    """
+
+    async def test_a_403_refusal_ends_the_run_with_an_end_event(self) -> None:
+        server = FakeServer([_recorded("opencode_2_2_5_refused_403.sse")])
+        outcome = await _adapter(server).delegate(_package(), 30, _trace())
+        assert (outcome.success, outcome.what_was_missing) == (False, "failed")
+        assert server.posted(f"/api/session/{_SESSION}/interrupt") == []
+
+    async def test_a_429_refusal_never_ends_the_run(self) -> None:
+        recording = _recorded("opencode_2_2_5_refused_429.sse")
+        assert "session.retry.scheduled" in recording
+        assert "session.execution." not in recording.replace("session.execution.started", "")
+        server = FakeServer(
+            [recording + "\n: heartbeat\n\n"], active={_SESSION: {"type": "running"}}
+        )
+        # The recording ends and the server says that the session still runs: the adapter keeps
+        # following it until the deadline, and sees no end event.
+        server.streams = [recording, *[None] * 5]
+        outcome = await _adapter(server).delegate(_package(), 0.5, _trace())
+        assert (outcome.success, outcome.what_was_missing) == (False, "timed_out")
+
+
+class TestASecondPromptInTheSameSession:
+    """A1.7 (FRE-1826): after the end event, the supervisor sends the same session a new prompt."""
+
+    async def test_resume_prompts_the_session_that_delegate_started(self) -> None:
+        server = FakeServer([_recorded("opencode_2_2_5_refused_403.sse"), _FIXTURE])
+        adapter = _adapter(server)
+        first = await adapter.delegate(_package(), 30, _trace())
+        assert first.success is False
+
+        second = await adapter.resume("Continue the task.", 30, _trace())
+
+        assert second.success is True
+        assert second.what_worked == "All done."
+        assert len(server.posted("/api/session")) == 1  # no second session
+        prompts = [json.loads(r.content) for r in server.posted("/prompt")]
+        assert prompts[1] == {"text": "Continue the task."}
+        paths = [(r.method, r.url.path.removeprefix("/relay/job")) for r in server.requests]
+        events = [i for i, p in enumerate(paths) if p == ("GET", "/api/event")]
+        second_prompt = [i for i, p in enumerate(paths) if p[1].endswith("/prompt")][1]
+        assert events[1] < second_prompt  # it subscribes first, so it misses no event
+
+    async def test_resume_after_an_interrupt_follows_the_new_run(self) -> None:
+        interrupted = _FIXTURE.replace(
+            "session.execution.succeeded", "session.execution.interrupted"
+        )
+        server = FakeServer([interrupted, _FIXTURE])
+        adapter = _adapter(server)
+        first = await adapter.delegate(_package(), 30, _trace())
+        assert first.what_was_missing == "interrupted"
+        assert (await adapter.resume("Go on.", 30, _trace())).success is True
+
+    async def test_resume_without_a_session_refuses_and_never_raises(self) -> None:
+        server = FakeServer([_FIXTURE])
+        outcome = await _adapter(server).resume("Go on.", 30, _trace())
+        assert (outcome.success, outcome.what_was_missing) == (False, "no_session")
+        assert server.requests == []
+
+    async def test_interrupt_posts_to_the_current_session(self) -> None:
+        server = FakeServer([None])
+        adapter = _adapter(server)
+        run = asyncio.create_task(adapter.delegate(_package(), 30, _trace()))
+        for _ in range(100):
+            if server.posted("/prompt"):
+                break
+            await asyncio.sleep(0.01)
+        await adapter.interrupt(_trace())
+        assert len(server.posted(f"/api/session/{_SESSION}/interrupt")) == 1
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+
+    async def test_interrupt_before_a_session_does_nothing(self) -> None:
+        server = FakeServer([_FIXTURE])
+        await _adapter(server).interrupt(_trace())
+        assert server.requests == []

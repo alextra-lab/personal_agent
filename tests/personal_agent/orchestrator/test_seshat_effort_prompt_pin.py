@@ -2,9 +2,10 @@
 
 Standard is the default level, so its D2 prompt (a ``planner_asked`` turn, ``admit_single``
 true) is a routing configuration under ADR-0154 D7. The hash below is the ``prompt_hash`` of the
-prompt that the owner admitted in ADR-0154 Amendment 3 (FRE-1678). A change to Standard's values in ``config/seshat_effort.yaml``, to
-the planner text, or to the sub-agent tools that governance grants changes the prompt, and this
-test fails until a new passing D7 run is posted and the hash is updated with it.
+prompt that the passing D7 run of FRE-1837 qualified (ADR-0154 Status Updates, 2026-12-06). A
+change to Standard's values in ``config/seshat_effort.yaml``, to the planner text, or to the
+sub-agent tools that governance grants changes the prompt, and this test fails until a new
+passing D7 run is posted and the hash is updated with it.
 """
 
 from __future__ import annotations
@@ -44,9 +45,12 @@ QUALIFIED_SURFACE = [
 #: list it, so the prompt below is the qualified one: the owner stopped a change of it (FRE-1780).
 GRANTED_SURFACE = sorted([*QUALIFIED_SURFACE, "probe_services"])
 
-#: ``prompt_hash`` of the planner prompt that ADR-0154 Amendment 3 admits (FRE-1678, 2026-10-25).
-#: The passing D7 run of FRE-1622 qualified ``74d78c3a…``, the prompt without ``artifact_read``.
-STANDARD_D2_PROMPT_SHA256 = "d13f0dca737d388dbfb2acae3ce9b3d83028e543e0129403e70d34f95ddff5f2"
+#: ``prompt_hash`` of the planner prompt that the passing D7 run of FRE-1837 qualified (2026-12-06):
+#: ``qwen4-35b-a3b``, llama.cpp ``b13000-8b8de44c2``, ``UD-Q8_K_XL``, mode ``qwen4_thinking_off``,
+#: 13 of 13 thresholds, 0 invalid plans. The prompt holds the extended decline rule and the schema
+#: lines that give the ``SINGLE`` answer first. The report and fingerprint are on FRE-1837. Earlier
+#: pins: ``d13f0dca…`` (ADR-0154 Amendment 3, FRE-1678) and ``74d78c3a…`` (FRE-1622).
+STANDARD_D2_PROMPT_SHA256 = "360fa1a1b2a610e7090f7545001abd5e2db29457d5b90e6c5cad9e32cd871678"
 
 
 def test_standard_is_the_default_level() -> None:

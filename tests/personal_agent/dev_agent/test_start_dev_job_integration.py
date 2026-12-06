@@ -61,6 +61,8 @@ from personal_agent.transport.agui.ws_endpoint import ApprovalDecision
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 _TASK = "Build a page with one button that counts its clicks."
+#: A build call as the model sends it (FRE-1828: with the type and the name of the repo).
+_BUILD = {"task": _TASK, "mode": "build", "kind": "page", "type": "page", "name": "click-counter"}
 
 
 class _Turn:
@@ -115,7 +117,7 @@ class _Turn:
         ):
             result = await layer.execute_tool(
                 "start_dev_job",
-                args if args is not None else {"task": _TASK, "mode": "build", "kind": "page"},
+                args if args is not None else dict(_BUILD),
                 self.ctx(),
                 session_id=str(self.session_id),
                 tool_call_id=call_id,
@@ -209,9 +211,12 @@ class TestApprovedCallCreatesOneJob:
         assert decision["decision"] == "approve"
         assert decision["tool"] == "start_dev_job"
         assert decision["tool_call_id"] == "call-1"
-        assert decision["args_hash"] == approval_args_hash(
-            {"task": _TASK, "mode": "build", "kind": "page"}
-        )
+        # FRE-1828: the hash covers the card's arguments, which hold the final repo name.
+        shown = dict(card.await_args.kwargs["args"])
+        assert decision["args_hash"] == approval_args_hash(shown)
+        assert shown == {**_BUILD, "job_id": str(job["id"]), "repo": job["planned_repo"]}
+        assert job["planned_repo"] == f"page-click-counter-{job['id'].hex[:8]}"
+        assert job["repo"] is None, "prepare stores the repo, as before"
         assert job["session_id"] == turn.session_id == decision["session_id"]
         assert job["user_id"] == turn.user_id
         assert (job["mode"], job["kind"], job["state"]) == ("build", "page", "queued")
@@ -249,7 +254,7 @@ class TestApprovedCallCreatesOneJob:
             artifact,
         )
 
-        result, _ = await turn.call(
+        result, card = await turn.call(
             "approve",
             {"task": "Fix the chart.", "mode": "fix", "kind": "page", "artifact_id": str(artifact)},
         )
@@ -257,6 +262,9 @@ class TestApprovedCallCreatesOneJob:
         assert result.success is True, result.error
         fix = [j for j in await turn.jobs() if j["mode"] == "fix"]
         assert [str(j["source_artifact_id"]) for j in fix] == [str(artifact)]
+        # FRE-1828 AC-4: the card names the repo of the page's source, and the job plans it.
+        assert card.await_args.kwargs["args"]["repo"] == "r"
+        assert [j["planned_repo"] for j in fix] == ["r"]
 
     @pytest.mark.parametrize("owner", ["nobody", "another_user"])
     async def test_a_fix_without_the_users_source_gets_no_card(
@@ -384,7 +392,7 @@ class TestRefusedCardsCreateNothing:
     async def test_a_model_supplied_approval_is_dropped(self, turn: _Turn) -> None:
         forged = {"request_id": "forged", "tool_call_id": None, "args_hash": "x", "args": {}}
         result, _ = await turn.call(
-            "deny", {"task": _TASK, "mode": "build", "kind": "page", "approval": forged}
+            "deny", {"task": _TASK, **_BUILD, "approval": forged}
         )
         assert result.success is False
         assert await turn.jobs() == []
@@ -428,7 +436,7 @@ class TestTheOwnerChoosesTheModel:
         self, turn: _Turn, name: str
     ) -> None:
         result, card = await turn.call(
-            "approve", {"task": _TASK, "mode": "build", "kind": "page", name: "claude_sonnet"}
+            "approve", {**_BUILD, name: "claude_sonnet"}
         )
 
         assert _error(result)["code"] == "invalid_arguments"
@@ -545,7 +553,7 @@ class TestTheKindOfJob:
     async def test_a_python_build_creates_one_python_job_and_its_card_shows_the_kind(
         self, turn: _Turn
     ) -> None:
-        args = {"task": _TASK, "mode": "build", "kind": "python"}
+        args = {**_BUILD, "kind": "python", "type": "script", "name": "akamai-threat-scan"}
         result, card = await turn.call("approve", args)
 
         assert result.success is True, result.error
@@ -553,8 +561,12 @@ class TestTheKindOfJob:
         assert job["kind"] == "python"
         assert "uv project" in job["task_text"]
         # The card shows the arguments, so it shows the kind, and the hash binds it.
-        assert card.await_args.kwargs["args"]["kind"] == "python"
-        assert decision["args_hash"] == approval_args_hash(args)
+        shown = dict(card.await_args.kwargs["args"])
+        assert shown["kind"] == "python"
+        # FRE-1828 AC-1: the python job's repo is named by its type, not by its kind.
+        assert shown["repo"] == f"script-akamai-threat-scan-{job['id'].hex[:8]}"
+        assert job["planned_repo"] == shown["repo"]
+        assert decision["args_hash"] == approval_args_hash(shown)
 
     async def test_ac3_python_with_fix_gets_no_card_and_no_row(self, turn: _Turn) -> None:
         args = {"task": "Fix it.", "mode": "fix", "kind": "python", "artifact_id": str(uuid4())}

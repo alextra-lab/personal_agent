@@ -41,6 +41,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -49,7 +50,7 @@ import asyncpg  # type: ignore[import-untyped]
 import structlog
 
 from personal_agent.dev_agent.git_mirror import MAX_PAGE_BYTES, GitMirror
-from personal_agent.dev_agent.github_app import GitRemote, RepoHost, repo_name
+from personal_agent.dev_agent.github_app import GitRemote, RepoHost, repo_description
 from personal_agent.dev_agent.jobs import SOURCE_BUILT_SQL, SOURCE_PAGE_SQL, DevJob, JobStore
 from personal_agent.dev_agent.launcher import AgentLauncher, SaveResult
 from personal_agent.dev_agent.publish_check import (
@@ -311,10 +312,13 @@ class GitHubRepoPipeline:
                 await fence.run("record_base", record_base)
                 workspace = await mirror.workspace_tar(base, branch)
         else:
-            repo = repo_name(source.slug if source else None, job.id)
+            # FRE-1828: the repo that the approved card showed. A job from before migration 0047
+            # has none, and keeps the old name.
+            repo = job.planned_repo or f"page-{job.id.hex[:8]}"
+            description = repo_description(job.task_text, job.id, datetime.now(UTC).date())
 
             async def create(conn: asyncpg.Connection) -> None:
-                await self._host.create_private_repo(repo)
+                await self._host.create_private_repo(repo, description)
                 await JobStore.record(conn, fence.lease, repo=repo)
 
             await fence.run("create_repo", create)

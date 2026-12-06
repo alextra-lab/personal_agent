@@ -131,6 +131,9 @@ class DevJob:
         repo: The repo name in the GitHub organization, once ``prepare`` stored it (D8.3).
         base_commit: The commit that the agent started from, once ``prepare`` stored it (D8.4).
         kind: ``page`` or ``python`` (ADR-0159 A3.1).
+        planned_repo: The repo name that the approved card showed (FRE-1828), or ``None`` for a
+            job that was created before migration 0047. ``repo`` stays ``None`` until ``prepare``
+            stores it.
     """
 
     id: UUID
@@ -150,6 +153,7 @@ class DevJob:
     repo: str | None = None
     base_commit: str | None = None
     kind: JobKind = "page"
+    planned_repo: str | None = None
 
 
 @dataclass(frozen=True)
@@ -196,7 +200,7 @@ class TokenSignal:
 _JOB_COLUMNS = """
     id, user_id, session_id, trace_id, approval_request_id, mode, task_text, source_artifact_id,
     model_id, state, lease_epoch, started_at, result_commit, result_artifact_id, repo, base_commit,
-    kind
+    kind, planned_repo
 """
 
 #: The row predicate of the lease's own row, without the expiry. Valid only inside a fence: the
@@ -282,6 +286,7 @@ def _job(row: asyncpg.Record) -> DevJob:
         repo=row["repo"],
         base_commit=row["base_commit"],
         kind=row["kind"],
+        planned_repo=row["planned_repo"],
     )
 
 
@@ -314,6 +319,7 @@ class JobStore:
         model_id: str,
         source_artifact_id: UUID | None = None,
         kind: JobKind = "page",
+        planned_repo: str | None = None,
     ) -> DevJob:
         """Insert a ``queued`` job with no approval check. Tests and recovery fixtures only.
 
@@ -331,6 +337,7 @@ class JobStore:
             model_id: The catalog key of the model.
             source_artifact_id: The artifact to fix, required for ``fix``.
             kind: ``page`` or ``python``.
+            planned_repo: The repo name of the card (FRE-1828), or ``None``.
 
         Returns:
             The new job.
@@ -343,8 +350,8 @@ class JobStore:
             f"""
             INSERT INTO dev_jobs (id, user_id, session_id, trace_id, approval_request_id, mode,
                                   task_text, source_artifact_id, model_id, state, created_at,
-                                  kind)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued', clock_timestamp(), $10)
+                                  kind, planned_repo)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued', clock_timestamp(), $10, $11)
             RETURNING {_JOB_COLUMNS}
             """,
             job_id,
@@ -357,6 +364,7 @@ class JobStore:
             source_artifact_id,
             model_id,
             kind,
+            planned_repo,
         )
         job = _job(row)
         log.info(
@@ -384,6 +392,7 @@ class JobStore:
         month_cap_usd: Decimal,
         source_artifact_id: UUID | None = None,
         kind: JobKind = "page",
+        planned_repo: str | None = None,
     ) -> JobCreated | JobRefused:
         """Insert a ``queued`` job only for an approved card that no job used (ADR-0159 D10.3, D10.5).
 
@@ -411,6 +420,8 @@ class JobStore:
             month_cap_usd: The broker's per-month cap in USD.
             source_artifact_id: The artifact to fix, required for ``fix``.
             kind: ``page`` or ``python``. The table refuses ``python`` with ``fix``.
+            planned_repo: The repo name that the approved card showed (FRE-1828). ``prepare``
+                creates that repo.
 
         Returns:
             The new job, or the refusal and its reason. A refusal writes no row.
@@ -429,9 +440,9 @@ class JobStore:
                         f"""
                         INSERT INTO dev_jobs (id, user_id, session_id, trace_id, approval_request_id,
                                               mode, task_text, source_artifact_id, model_id, state,
-                                              created_at, kind)
+                                              created_at, kind, planned_repo)
                         SELECT $1, $2, $3, $4, d.request_id, $5, $6, $7, $8, 'queued',
-                               clock_timestamp(), $14
+                               clock_timestamp(), $14, $15
                           FROM tool_approval_decisions d
                          WHERE d.request_id = $9
                            AND d.session_id = $3
@@ -456,6 +467,7 @@ class JobStore:
                         approval.args_hash,
                         approval.model_id,
                         kind,
+                        planned_repo,
                     )
         except asyncpg.UniqueViolationError as exc:
             if exc.constraint_name == "dev_jobs_one_active":
@@ -495,6 +507,24 @@ class JobStore:
                 return True
             row = await conn.fetchrow(SOURCE_PAGE_SQL, artifact_id, user_id, MAX_PAGE_BYTES)
         return row is not None
+
+    async def fix_source_repo(self, artifact_id: UUID, user_id: UUID) -> str | None:
+        """Return the repo of the agent-built page that a fix would keep (D8.6, FRE-1828).
+
+        ``start_dev_job`` calls it before the card, so the card shows the repo that the fix will
+        use. The pipeline's own lookup decides later.
+
+        Args:
+            artifact_id: The artifact to fix.
+            user_id: The requesting user.
+
+        Returns:
+            The repo of the latest succeeded job that built the page, or ``None`` when the page
+            was not built by a job (the fix then makes a new repo).
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(SOURCE_BUILT_SQL, artifact_id, user_id)
+        return None if row is None else row["repo"]
 
     async def refusal_before_card(
         self, month: date, month_cap_usd: Decimal

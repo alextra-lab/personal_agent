@@ -267,11 +267,12 @@ class TestEntry:
             "fast": (True, "low"),
             "deep": (True, "xhigh"),
             "worker": (False, None),
+            "planner": (False, None),
         }
 
-    def test_the_planner_gate_stays_closed(self, real_catalog: ModelConfig) -> None:
-        """ADR-0154 D7 admits a planner mode per deployment by a passing probe. None ran here."""
-        assert "planner" not in real_catalog.models[QWEN4].modes
+    def test_the_planner_gate_opens(self, real_catalog: ModelConfig) -> None:
+        """ADR-0154 D7 admits a planner mode per deployment by a passing probe (FRE-1837)."""
+        assert "planner" in real_catalog.models[QWEN4].modes
 
     def test_the_primary_is_qwen4(self, real_catalog: ModelConfig) -> None:
         """FRE-1804: the owner moved the primary to Qwen4 on 2026-12-05."""
@@ -285,7 +286,13 @@ class TestWire:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("mode", "expected"),
-        [("default", ON_HIGH), ("fast", ON_LOW), ("deep", ON_XHIGH), ("worker", OFF)],
+        [
+            ("default", ON_HIGH),
+            ("fast", ON_LOW),
+            ("deep", ON_XHIGH),
+            ("worker", OFF),
+            ("planner", OFF),
+        ],
     )
     async def test_each_mode_sends_exactly_the_tested_form(
         self, real_catalog: ModelConfig, mode: str, expected: dict[str, Any]
@@ -316,7 +323,7 @@ class TestWire:
         assert set(EFFORT_LEVELS) == {"fast", "standard", "deep"}
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("requested", ["planner", "unknown_mode"])
+    @pytest.mark.parametrize("requested", ["unknown_mode"])
     async def test_a_mode_the_entry_does_not_declare_falls_back_to_default(
         self, real_catalog: ModelConfig, requested: str
     ) -> None:

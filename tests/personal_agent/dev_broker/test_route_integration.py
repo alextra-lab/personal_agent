@@ -413,3 +413,111 @@ async def test_calls_at_the_highest_price_never_pass_the_job_cap(
         await admin_pool.execute(
             "DELETE FROM dev_month_spend WHERE month_start = $1", _NOW.date().replace(day=1)
         )
+
+
+@pytest.mark.parametrize("model_key", ["glm-5.3-scaleway", "claude_sonnet", "gpt-6.1-sol"])
+async def test_a_job_approved_with_a_model_runs_every_call_on_that_model(
+    admin_pool: asyncpg.Pool, broker_pool: asyncpg.Pool, model_key: str
+) -> None:
+    """FRE-1824, AC-16: a seeded approval for each model.
+
+    The job row, the token and every ``dev_job_calls`` row name the model that the card chose.
+
+    The job is created through the real store from a decision row that holds the model, the token
+    is issued from the job row as the supervisor does, and the calls go through the model route.
+    """
+    from personal_agent.dev_agent.jobs import ApprovalEvidence, JobCreated, JobStore
+    from personal_agent.dev_broker.clock import month_start
+
+    session_id, request_id = uuid4(), f"fre1824-test-{uuid4()}"
+    active = await admin_pool.fetchval(
+        "SELECT 1 FROM dev_jobs WHERE state IN ('queued','running','checking','delivering') LIMIT 1"
+    )
+    if active:
+        pytest.skip("a job is active on the test stack, so the one-job slot is taken")
+    await admin_pool.execute(
+        """
+        INSERT INTO tool_approval_decisions
+            (request_id, session_id, tool_call_id, tool, args_hash, decision, trace_id, model_id)
+        VALUES ($1, $2, 'call-1', 'start_dev_job', 'h', 'approve', 't', $3)
+        """,
+        request_id,
+        session_id,
+        model_key,
+    )
+    created = await JobStore(admin_pool).create_approved_job(
+        job_id=uuid4(),
+        user_id=uuid4(),
+        session_id=session_id,
+        trace_id=uuid4(),
+        approval=ApprovalEvidence(
+            request_id=request_id,
+            tool_call_id="call-1",
+            tool="start_dev_job",
+            args_hash="h",
+            model_id=model_key,
+        ),
+        mode="build",
+        task_text="Build a counter page.",
+        model_id=model_key,
+        month=month_start(_NOW),
+        month_cap_usd=Decimal("1000000"),
+    )
+    assert isinstance(created, JobCreated), created
+    job_row = created.job
+    try:
+        token = await issue_job_token(
+            admin_pool,
+            job_id=job_row.id,
+            model_key=job_row.model_id,
+            trace_id=job_row.trace_id,
+            session_id=session_id,
+            expires_at=_NOW + timedelta(days=1),
+        )
+
+        async def provider(_r: ModelRequest, _t: TraceContext) -> LLMResponse:
+            return llm_response(cost_usd=0.0002)
+
+        route = ModelRoute(
+            config=load_broker_config(),
+            ledger=SpendLedger(
+                broker_pool, job_cap_usd=Decimal("2.36"), month_cap_usd=Decimal("35.40")
+            ),
+            dispatcher=FakeDispatcher(provider),
+            catalog=load_model_config().models,
+            clock=FakeClock(_NOW),
+        )
+        body = {"model": model_key, "messages": [{"role": "user", "content": "fix the page"}]}
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        statuses = []
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=build_model_app(route)), base_url="http://broker"
+        ) as client:
+            for _ in range(2):
+                response = await client.post(
+                    "/v1/chat/completions", content=json.dumps(body).encode(), headers=headers
+                )
+                statuses.append(response.status_code)
+
+        assert statuses == [200, 200]
+        job_model = await admin_pool.fetchval(
+            "SELECT model_id FROM dev_jobs WHERE id = $1", job_row.id
+        )
+        token_model = await broker_pool.fetchval(
+            "SELECT model_key FROM dev_job_tokens WHERE job_id = $1", job_row.id
+        )
+        calls = await broker_pool.fetch(
+            "SELECT model_key FROM dev_job_calls WHERE job_id = $1", job_row.id
+        )
+        assert job_model == token_model == model_key
+        assert len(calls) == 2
+        assert {row["model_key"] for row in calls} == {model_key}
+    finally:
+        await delete_job_rows(admin_pool, job_row.id)
+        await admin_pool.execute("DELETE FROM dev_jobs WHERE id = $1", job_row.id)
+        await admin_pool.execute(
+            "DELETE FROM tool_approval_decisions WHERE request_id = $1", request_id
+        )
+        await admin_pool.execute(
+            "DELETE FROM dev_month_spend WHERE month_start = $1", _NOW.date().replace(day=1)
+        )

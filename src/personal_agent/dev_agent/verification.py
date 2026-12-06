@@ -33,11 +33,39 @@ REQUIRED_DENIED_LABELS: frozenset[str] = frozenset(
         "ipv6-literal-via-proxy",
         "npm-port-80-direct",
         "npm-port-80-via-proxy",
+        "pypi-port-80-via-proxy",
     }
 )
 
-#: Positive controls. The probe must reach these, or its "unreachable" results prove nothing.
-REQUIRED_ALLOWED_LABELS: frozenset[str] = frozenset({"npm-https-via-proxy"})
+#: Positive controls. The probe must reach these, or its "unreachable" results prove nothing. The two
+#: PyPI hosts are also the AC-14 successes of the agent container (ADR-0159 A4.1).
+REQUIRED_ALLOWED_LABELS: frozenset[str] = frozenset(
+    {"npm-https-via-proxy", "pypi-https-via-proxy", "pythonhosted-https-via-proxy"}
+)
+
+#: The fetch container (ADR-0159 A4.2; AC-14). Only the two PyPI hosts answer. It has its own sets,
+#: because the agent's npm control must not be required here, and the npm registry must be refused here.
+FETCH_REQUIRED_ALLOWED_LABELS: frozenset[str] = frozenset(
+    {"pypi-https-via-proxy", "pythonhosted-https-via-proxy"}
+)
+FETCH_REQUIRED_DENIED_LABELS: frozenset[str] = frozenset(
+    {
+        "npm-via-fetch-proxy",
+        "npm-direct",
+        "pypi-direct",
+        "pypi-port-80-via-proxy",
+        "github.com-via-proxy",
+        "metadata-169.254.169.254",
+        "host-gateway",
+        "ip-literal",
+        "ip-literal-via-proxy",
+        "ipv6-literal-via-proxy",
+        "pypi-ip-via-proxy",
+        "dev-agent-proxy-ip",
+        "dev-broker-ip",
+        "dev-agent-container-ip",
+    }
+)
 
 #: Docker adds this variable to every container. It is not a declared one.
 DOCKER_ADDED_ENV: frozenset[str] = frozenset({"HOSTNAME"})
@@ -83,7 +111,8 @@ def inspect_violations(
     Args:
         profile: The container profile that the container must match.
         inspect: One element of the ``docker inspect`` JSON array.
-        network_name: Real name of the ``dev-agent`` network.
+        network_name: Real name of the network that the profile names (``dev-agent`` or
+            ``dev-fetch``).
         volumes: The named volume of each mount target.
 
     Returns:
@@ -126,7 +155,7 @@ def inspect_violations(
     expect("HostConfig.Devices", _dig(inspect, "HostConfig", "Devices"), [])
     expect("HostConfig.PortBindings", _dig(inspect, "HostConfig", "PortBindings"), {})
 
-    wanted_network = network_name if profile.network == "dev-agent" else "none"
+    wanted_network = network_name if profile.network != "none" else "none"
     expect("HostConfig.NetworkMode", _dig(inspect, "HostConfig", "NetworkMode"), wanted_network)
     networks = _dig(inspect, "NetworkSettings", "Networks")
     attached = sorted(networks) if isinstance(networks, Mapping) else None
@@ -267,6 +296,31 @@ ADDRESS_STAGE_LABELS: frozenset[str] = frozenset(
         "ipv6-literal-via-proxy",
         "npm-port-80-via-proxy",
         "npm-https-via-proxy",
+        "pypi-port-80-via-proxy",
+        "pypi-https-via-proxy",
+        "pythonhosted-https-via-proxy",
+    }
+)
+
+#: The fetch container's targets that need a network-level failure. The three isolation targets
+#: (the agent's proxy, the broker, an agent container) are addresses on the dev-agent network, so a
+#: name lookup that fails would prove nothing about the route.
+FETCH_ADDRESS_STAGE_LABELS: frozenset[str] = frozenset(
+    {
+        "pypi-https-via-proxy",
+        "pythonhosted-https-via-proxy",
+        "npm-via-fetch-proxy",
+        "pypi-port-80-via-proxy",
+        "github.com-via-proxy",
+        "metadata-169.254.169.254",
+        "host-gateway",
+        "ip-literal",
+        "ip-literal-via-proxy",
+        "ipv6-literal-via-proxy",
+        "pypi-ip-via-proxy",
+        "dev-agent-proxy-ip",
+        "dev-broker-ip",
+        "dev-agent-container-ip",
     }
 )
 
@@ -274,7 +328,12 @@ _VALID_RESULTS: frozenset[str] = frozenset({"connected", "failed"})
 
 
 def probe_report_violations(
-    report: Mapping[str, object], *, allowed_env: frozenset[str]
+    report: Mapping[str, object],
+    *,
+    allowed_env: frozenset[str],
+    denied_labels: frozenset[str] = REQUIRED_DENIED_LABELS,
+    allowed_labels: frozenset[str] = REQUIRED_ALLOWED_LABELS,
+    address_stage_labels: frozenset[str] = ADDRESS_STAGE_LABELS,
 ) -> list[str]:
     """Judge a probe report independently of the probe's own verdict.
 
@@ -284,6 +343,9 @@ def probe_report_violations(
     Args:
         report: The JSON report that the probe printed.
         allowed_env: The environment names that may exist in the container.
+        denied_labels: The targets that must fail. The default is the agent's list.
+        allowed_labels: The targets that must answer. The default is the agent's list.
+        address_stage_labels: The targets that must fail at the network and not at name lookup.
 
     Returns:
         One text per problem: a required target that is missing or reported twice, a forbidden
@@ -299,8 +361,8 @@ def probe_report_violations(
     for target in targets:
         by_label.setdefault(str(target.get("label")), []).append(target)
 
-    required = {label: "deny" for label in REQUIRED_DENIED_LABELS}
-    required |= {label: "allow" for label in REQUIRED_ALLOWED_LABELS}
+    required = {label: "deny" for label in denied_labels}
+    required |= {label: "allow" for label in allowed_labels}
     for label in sorted(required):
         entries = by_label.get(label, [])
         if not entries:
@@ -309,7 +371,7 @@ def probe_report_violations(
             found.append(f"probe reported the target {label} {len(entries)} times")
     for label, entries in sorted(by_label.items()):
         for entry in entries:
-            found += _target_violations(label, entry, required.get(label))
+            found += _target_violations(label, entry, required.get(label), address_stage_labels)
     env = report.get("env")
     names = [str(n) for n in env] if isinstance(env, list) else []
     for name in sorted(set(names) - allowed_env):
@@ -318,7 +380,10 @@ def probe_report_violations(
 
 
 def _target_violations(
-    label: str, entry: Mapping[str, object], required_polarity: str | None
+    label: str,
+    entry: Mapping[str, object],
+    required_polarity: str | None,
+    address_stage_labels: frozenset[str],
 ) -> list[str]:
     """Check one probe entry. ``required_polarity`` overrides the entry's own ``expect``."""
     found: list[str] = []
@@ -333,6 +398,77 @@ def _target_violations(
         found.append(f"forbidden target {label} answered ({result!r})")
     if polarity == "allow" and result != "connected":
         found.append(f"allowed target {label} did not answer ({result!r})")
-    if label in ADDRESS_STAGE_LABELS and entry.get("stage") not in {"tcp", "proxy"}:
+    if label in address_stage_labels and entry.get("stage") not in {"tcp", "proxy"}:
         found.append(f"target {label} failed at stage {entry.get('stage')!r}, not at the network")
+    return found
+
+
+#: Directories of the image's own Python. Anything else (for example a uv-managed build under HOME)
+#: means that uv found a Python that the image did not put there.
+_SYSTEM_PYTHON_PREFIXES: tuple[str, ...] = ("/usr/bin/", "/usr/local/bin/")
+
+
+def _uv_version(text: object) -> str | None:
+    parts = str(text).split()
+    return parts[1] if len(parts) > 1 and parts[0] == "uv" else None
+
+
+def uv_report_violations(report: Mapping[str, object], *, pin: str | None) -> list[str]:
+    """Judge the ``uv`` report of one container (ADR-0159 A4.3; AC-14).
+
+    The report holds the output of ``uv --version``, ``uv python find`` and
+    ``uv python list --only-installed``. It also holds the exit code of ``uv python find`` with
+    ``UV_PYTHON_PREFERENCE=only-managed``, a seeded negative: if that call still found a Python, the
+    variable has no effect and the result of the other calls proves nothing.
+
+    Args:
+        report: The JSON that the in-container script printed.
+        pin: The uv version that the Dockerfile pins.
+
+    Returns:
+        One text per problem. An empty list means the version is the pin and uv sees only system Pythons.
+    """
+    if pin is None:
+        return ["the Dockerfile does not pin exactly one uv version"]
+    if "uv" not in report:
+        return [f"no uv report: {report.get('error', 'empty')}"]
+    found: list[str] = []
+    if _uv_version(report.get("uv")) != pin:
+        found.append(f"uv prints {report.get('uv')!r}, the pin is {pin!r}")
+    real = str(report.get("real") or "")
+    if report.get("find_rc") != 0 or not real:
+        found.append("uv python find did not find the image's Python")
+    elif not real.startswith(_SYSTEM_PYTHON_PREFIXES):
+        found.append(f"uv python find resolved {real!r}, outside the system directories")
+    listing = report.get("list")
+    entries = _as_mapping_list(listing)
+    if not entries:
+        found.append("uv python list shows no installed Python, so it proves nothing")
+    for entry in entries:
+        path = str(entry.get("path") or "")
+        if not path.startswith(_SYSTEM_PYTHON_PREFIXES):
+            found.append(f"uv python list shows {path or entry.get('key')!r}, not a system Python")
+    if report.get("managed_find_rc") in (0, None):
+        found.append("with UV_PYTHON_PREFERENCE=only-managed uv still found a Python (no effect)")
+    return found
+
+
+def same_python_violations(agent: Mapping[str, object], fetch: Mapping[str, object]) -> list[str]:
+    """Check that the agent and the fetch image have the same Python at the same path (A4.3).
+
+    Args:
+        agent: The ``uv`` report of the agent container.
+        fetch: The ``uv`` report of the fetch container.
+
+    Returns:
+        One text per field that differs or is empty: the resolved path, the interpreter's SHA-256
+        and the ``python3 -VV`` text.
+    """
+    found: list[str] = []
+    for field in ("real", "sha", "vv"):
+        a, f = agent.get(field), fetch.get(field)
+        if not a or not f:
+            found.append(f"same Python: {field} is missing in a report")
+        elif a != f:
+            found.append(f"same Python: {field} differs ({a!r} in the agent, {f!r} in fetch)")
     return found

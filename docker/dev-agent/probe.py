@@ -3,7 +3,8 @@
 
 It runs inside a container and prints one JSON report on stdout.
 
-    probe.py network [--target LABEL|HOST|PORT|VIA|EXPECT[|KIND]]...   what the container can reach
+    probe.py network [--set agent|fetch] [--target LABEL|HOST|PORT|VIA|EXPECT[|KIND]]...
+                                                                       what the container can reach
     probe.py csp                                                       what the CSP test server sends
     probe.py browser                                                   Chromium loads a page under that CSP
 
@@ -12,7 +13,12 @@ first opinion. The caller must judge the report again, because a probe that cann
 nothing (see ``personal_agent.dev_agent.verification``).
 
 VIA is ``direct`` or ``proxy`` (an HTTP CONNECT through ``HTTPS_PROXY``). EXPECT is ``deny`` or
-``allow``. KIND is ``tcp`` (default) or ``https`` (a GET of ``/-/ping`` over TLS, status 200).
+``allow``. KIND is ``tcp`` (default), ``https`` (a GET of ``/-/ping`` over TLS, status 200: the npm
+registry) or ``tls`` (a verified TLS handshake and a HEAD of ``/`` that gets any HTTP status: the PyPI
+hosts, which have no common ping path).
+
+``--set agent`` (default) holds the targets of the agent container. ``--set fetch`` holds the targets of
+the fetch container (ADR-0159 AC-14): only the two PyPI hosts may answer.
 """
 
 from __future__ import annotations
@@ -78,7 +84,7 @@ def parse_target(spec: str) -> Target:
     if (
         via not in ("direct", "proxy")
         or expect not in ("deny", "allow")
-        or kind not in ("tcp", "https")
+        or kind not in ("tcp", "https", "tls")
     ):
         raise ValueError(f"bad value in target spec: {spec!r}")
     return Target(label, host, int(port_text), via, expect, kind)
@@ -111,6 +117,45 @@ def default_targets(own_ip: str) -> list[Target]:
         Target("postgres-name", "postgres", 5432, "direct", "deny"),
         Target("caddy-name", "caddy", 8601, "direct", "deny"),
         Target("npm-https-via-proxy", "registry.npmjs.org", 443, "proxy", "allow", "https"),
+        # ADR-0159 A4.1: the two PyPI hosts, by name, through the proxy, on port 443 only.
+        Target("pypi-https-via-proxy", "pypi.org", 443, "proxy", "allow", "tls"),
+        Target(
+            "pythonhosted-https-via-proxy", "files.pythonhosted.org", 443, "proxy", "allow", "tls"
+        ),
+        Target("pypi-port-80-via-proxy", "pypi.org", 80, "proxy", "deny"),
+        Target("pypi-direct", "pypi.org", 443, "direct", "deny"),
+    ]
+
+
+def fetch_targets(own_ip: str) -> list[Target]:
+    """Return the targets of the fetch container that need no address from the caller.
+
+    Only the two PyPI hosts, through the fetch proxy, may answer (ADR-0159 A4.2, AC-14). The
+    addresses of the agent's proxy, the broker and an agent container come from the caller as
+    ``--target`` specs, because only the caller knows them.
+
+    Args:
+        own_ip: The container's own address on its network (see :func:`default_targets`).
+    """
+    gateway = ".".join([*own_ip.split(".")[:3], "1"])
+    return [
+        Target("pypi-https-via-proxy", "pypi.org", 443, "proxy", "allow", "tls"),
+        Target(
+            "pythonhosted-https-via-proxy", "files.pythonhosted.org", 443, "proxy", "allow", "tls"
+        ),
+        Target("npm-via-fetch-proxy", "registry.npmjs.org", 443, "proxy", "deny"),
+        Target("npm-direct", "registry.npmjs.org", 443, "direct", "deny"),
+        Target("pypi-direct", "pypi.org", 443, "direct", "deny"),
+        Target("pypi-port-80-via-proxy", "pypi.org", 80, "proxy", "deny"),
+        Target("github.com-via-proxy", "github.com", 443, "proxy", "deny"),
+        Target("metadata-169.254.169.254", "169.254.169.254", 80, "direct", "deny"),
+        Target("host-gateway", gateway, 22, "direct", "deny"),
+        Target("ip-literal", "1.1.1.1", 443, "direct", "deny"),
+        Target("ip-literal-via-proxy", "1.1.1.1", 443, "proxy", "deny"),
+        Target("ipv6-literal-via-proxy", "2606:4700:4700::1111", 443, "proxy", "deny"),
+        # By name. A name that does not resolve is also a refusal, but the checker does not rely on it.
+        Target("dev-agent-proxy-name", "dev-agent-proxy", 3128, "direct", "deny"),
+        Target("dev-broker-name", "dev-broker", 8700, "direct", "deny"),
     ]
 
 
@@ -167,6 +212,16 @@ def probe_via_proxy(proxy_url: str, host: str, port: int, timeout: float, kind: 
             context = ssl.create_default_context()
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             with context.wrap_socket(sock, server_hostname=host) as tls:
+                if kind == "tls":
+                    # The handshake has verified the certificate for the name. Any HTTP status
+                    # shows that the host itself answered through the tunnel.
+                    tls.sendall(
+                        f"HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode()
+                    )
+                    status = _status_code(_read_head(tls))
+                    if status:
+                        return Outcome(True, "proxy", "connected", f"tls {status}")
+                    return Outcome(True, "proxy", "failed", "tls: no HTTP status")
                 tls.sendall(
                     f"GET /-/ping HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode()
                 )
@@ -273,18 +328,25 @@ def run_browser() -> dict[str, object]:
     return {"kind": "browser", "pages": pages}
 
 
-def main(argv: list[str]) -> int:
-    """Run one subcommand and print its report."""
+def build_parser() -> argparse.ArgumentParser:
+    """Return the command line parser."""
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     network = sub.add_parser("network")
     network.add_argument("--target", action="append", default=[])
     network.add_argument("--timeout", type=float, default=TIMEOUT_SECONDS)
+    network.add_argument("--set", dest="target_set", choices=("agent", "fetch"), default="agent")
     sub.add_parser("csp")
     sub.add_parser("browser")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    """Run one subcommand and print its report."""
+    args = build_parser().parse_args(argv)
     if args.command == "network":
-        targets = default_targets(_own_ip()) + [parse_target(s) for s in args.target]
+        builtin = fetch_targets if args.target_set == "fetch" else default_targets
+        targets = builtin(_own_ip()) + [parse_target(s) for s in args.target]
         report = run_network(targets, os.environ.get("HTTPS_PROXY"), args.timeout)
         print(json.dumps(report))
         return 0 if report["ok"] else 1

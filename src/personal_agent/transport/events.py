@@ -209,6 +209,41 @@ class InterruptEvent:
 
 
 @dataclass(frozen=True)
+class ApprovalModelOption:
+    """One model that an approval card offers (ADR-0159 Amendment 1, Q2).
+
+    Attributes:
+        id: The catalog key. The client sends it back in the decision.
+        label: The name that the card shows.
+        input_usd_per_mtok: The catalog price per million input tokens, in USD, as text.
+        output_usd_per_mtok: The catalog price per million output tokens, in USD, as text.
+    """
+
+    id: str
+    label: str
+    input_usd_per_mtok: str
+    output_usd_per_mtok: str
+
+
+@dataclass(frozen=True)
+class ApprovalModelChoice:
+    """The models that an approval card offers, and the one that is selected at first.
+
+    Attributes:
+        options: The models, in display order.
+        default: The ``id`` that the card selects, and that a decision with no choice means.
+    """
+
+    options: tuple[ApprovalModelOption, ...]
+    default: str
+
+    @property
+    def ids(self) -> frozenset[str]:
+        """The catalog keys that a decision may name."""
+        return frozenset(option.id for option in self.options)
+
+
+@dataclass(frozen=True)
 class ToolApprovalRequestEvent:
     """Tool approval request pushed to the PWA before executing a gated tool.
 
@@ -227,6 +262,8 @@ class ToolApprovalRequestEvent:
         worker: The worker type that asks, or ``None`` for the primary (ADR-0156 D8.3).
         session_option: Whether the card offers "allow for this session". Only a call
             that matched no rule offers it (ADR-0156 D8.3).
+        model_choice: The models that the card lets the owner choose from, or ``None`` for a
+            card with no choice (ADR-0159 Amendment 1, Q2).
     """
 
     request_id: str
@@ -239,6 +276,7 @@ class ToolApprovalRequestEvent:
     expires_at: str  # ISO-8601 UTC
     worker: str | None = None
     session_option: bool = False
+    model_choice: ApprovalModelChoice | None = None
 
 
 @dataclass(frozen=True)

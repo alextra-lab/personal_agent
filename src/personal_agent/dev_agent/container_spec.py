@@ -67,7 +67,8 @@ class ContainerProfile(_Frozen):
         name: Profile name.
         image: Image tag.
         user: ``uid:gid`` of the process. Never root.
-        network: ``dev-agent`` for the internal dev-agent network, ``none`` for no network.
+        network: ``dev-agent`` for the internal dev-agent network, ``dev-fetch`` for the internal
+            fetch network (ADR-0159 A4.2), ``none`` for no network.
         memory_mb: Memory cap. Swap is set to the same value, so the cap is hard.
         cpus: CPU quota.
         pids_limit: Process limit.
@@ -82,10 +83,10 @@ class ContainerProfile(_Frozen):
         wall_clock_seconds: Time limit that the supervisor enforces. Docker does not.
     """
 
-    name: Literal["agent", "check", "handoff"]
+    name: Literal["agent", "check", "handoff", "fetch"]
     image: str
     user: str
-    network: Literal["dev-agent", "none"]
+    network: Literal["dev-agent", "dev-fetch", "none"]
     memory_mb: int
     cpus: float
     pids_limit: int
@@ -108,12 +109,14 @@ class ContainerProfiles(_Frozen):
         agent: The agent container.
         check: The publish-check container.
         handoff: The handoff container.
+        fetch: The Python fetch container, on its own network (ADR-0159 A4.2).
     """
 
     opencode_version: str
     agent: ContainerProfile
     check: ContainerProfile
     handoff: ContainerProfile
+    fetch: ContainerProfile
 
 
 def agent_container_name(job_id: UUID) -> str:
@@ -172,7 +175,8 @@ def build_create_args(
     Args:
         profile: The container profile.
         name: Container name.
-        network_name: Real name of the ``dev-agent`` network. Ignored when the profile has no network.
+        network_name: Real name of the network that the profile names (``dev-agent`` or
+            ``dev-fetch``). Ignored when the profile has no network.
         labels: Labels to put on the container (for example the job id).
         volumes: Named volume for each mount target of the profile.
 
@@ -196,7 +200,7 @@ def build_create_args(
         "--pids-limit",
         str(profile.pids_limit),
         "--network",
-        network_name if profile.network == "dev-agent" else "none",
+        network_name if profile.network != "none" else "none",
         "-u",
         profile.user,
     ]

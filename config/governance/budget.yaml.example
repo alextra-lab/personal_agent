@@ -86,9 +86,9 @@ roles:
 # cap this" from "we forgot" — the startup validator and the CI config guard
 # both reject a declared role that is neither capped nor listed here.
 #
-# "Uncapped" means no PER-ROLE ceiling, not unlimited: caps_for() always folds
-# in the synthetic weekly `_total` cap below, so these are still bounded
-# collectively.
+# "Uncapped" means no PER-ROLE ceiling, not unlimited: caps_for() folds in the
+# synthetic weekly `_total` cap below, so these are still bounded collectively,
+# except a role listed in `outside_total_roles` further down.
 uncapped_roles:
   - insights
   - promotion
@@ -96,6 +96,14 @@ uncapped_roles:
   # The broker caps dev_agent itself: EUR 2 per job and EUR 30 per UTC month, in atomic counters
   # with no time limit (ADR-0159 D5.5-D5.7). A daily cap here would add a second, shorter window
   # that can deny a call in the middle of a job.
+  - dev_agent
+
+# Roles that the synthetic weekly `_total` cap does not count (ADR-0159 Amendment 1, Q1,
+# FRE-1823). A reservation of such a role neither adds to `_total` nor is refused by it.
+# dev_agent is bounded by the broker's own job and month counters and by the owner's
+# approved steps. Counted in `_total`, two extended jobs in one week could fill the cap and
+# stop every cloud call of Seshat. Leave the list empty to keep every role inside `_total`.
+outside_total_roles:
   - dev_agent
 
 # PLACEHOLDER VALUES — set these to your own ceilings in `budget.yaml`.

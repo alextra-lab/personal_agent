@@ -16,10 +16,12 @@ import pytest
 
 from personal_agent.config import settings
 from personal_agent.dev_agent import gateway
+from personal_agent.dev_agent.jobs import JobRefused
 from personal_agent.telemetry import TraceContext
 from personal_agent.tools.dev_job import (
     DevJobError,
     start_dev_job_executor,
+    start_dev_job_model_choice,
     start_dev_job_pre_card_check,
 )
 from personal_agent.tools.executor import ApprovalGrant, approval_args_hash
@@ -153,6 +155,124 @@ class TestPreCardCheck:
         with patch.object(settings, "dev_agent_supervisor_enabled", True):
             tools.register_mvp_tools(registry)
         assert registry.get_pre_card_check("start_dev_job") is start_dev_job_pre_card_check
+
+
+@pytest.mark.asyncio
+class TestTheModelIsNotAnArgument:
+    """FRE-1824 AC-3: a call whose arguments name a model is refused before the card."""
+
+    @pytest.mark.parametrize("name", ["model", "model_id", "llm", "Model"])
+    async def test_an_extra_argument_is_refused_before_the_card(
+        self, available: MagicMock, name: str
+    ) -> None:
+        with pytest.raises(DevJobError) as refused:
+            await start_dev_job_pre_card_check({**_ARGS, name: "claude_sonnet"}, _ctx())
+        assert refused.value.code == "invalid_arguments"
+        assert "approval card" in refused.value.detail.message
+        available.assert_not_called()
+
+    async def test_the_three_real_arguments_still_pass(self, available: MagicMock) -> None:
+        await start_dev_job_pre_card_check(
+            {"task": "Fix it.", "mode": "fix", "artifact_id": str(uuid4())}, _ctx()
+        )
+
+
+def test_the_tool_schema_has_no_model_parameter() -> None:
+    from personal_agent.tools.dev_job import start_dev_job_tool
+
+    assert [p.name for p in start_dev_job_tool.parameters] == ["task", "mode", "artifact_id"]
+
+
+def test_the_registry_holds_the_model_choice_provider() -> None:
+    import personal_agent.tools as tools
+    from personal_agent.tools.registry import ToolRegistry
+
+    registry = ToolRegistry()
+    with patch.object(settings, "dev_agent_supervisor_enabled", True):
+        tools.register_mvp_tools(registry)
+    assert registry.get_model_choice("start_dev_job") is start_dev_job_model_choice
+
+
+@pytest.mark.asyncio
+class TestTheCardOffersTheBrokersThreeModels:
+    """FRE-1824: the list comes from broker.yaml, the prices from the catalog."""
+
+    async def test_three_models_with_glm_as_the_default(self) -> None:
+        choice = await start_dev_job_model_choice()
+
+        assert [o.id for o in choice.options] == [
+            "glm-5.3-scaleway",
+            "claude_sonnet",
+            "gpt-6.1-sol",
+        ]
+        assert [o.label for o in choice.options] == ["GLM-5.3", "Sonnet 5", "GPT-6.1 Sol"]
+        assert choice.default == "glm-5.3-scaleway"
+
+    async def test_each_price_is_the_catalog_price_per_million_tokens(self) -> None:
+        choice = await start_dev_job_model_choice()
+
+        prices = {o.id: (o.input_usd_per_mtok, o.output_usd_per_mtok) for o in choice.options}
+        assert prices == {
+            "glm-5.3-scaleway": ("2.12", "6.49"),
+            "claude_sonnet": ("2.00", "10.00"),
+            "gpt-6.1-sol": ("2.00", "10.00"),
+        }
+
+    async def test_the_list_follows_the_config_not_the_code(self) -> None:
+        from personal_agent.dev_broker.config import load_broker_config
+
+        base = load_broker_config()
+        trimmed = base.model_copy(update={"card_models": base.card_models[:2]})
+        with patch("personal_agent.tools.dev_job._broker_config", AsyncMock(return_value=trimmed)):
+            choice = await start_dev_job_model_choice()
+        assert [o.id for o in choice.options] == ["glm-5.3-scaleway", "claude_sonnet"]
+
+
+@pytest.mark.asyncio
+class TestTheExecutorUsesTheApprovedModel:
+    """FRE-1824 AC-1 and AC-2 at the executor: the model comes from the grant, never an argument."""
+
+    async def _run(self, available: MagicMock, model: str | None) -> dict[str, Any]:
+        available.return_value = JobRefused("approval_missing")  # stop after the call is built
+        grant = ApprovalGrant(
+            request_id="r1",
+            tool_call_id="c1",
+            args_hash=approval_args_hash(_ARGS),
+            args=_ARGS,
+            model=model,
+        )
+        await _code(**_ARGS, ctx=_ctx(), approval=grant)
+        return dict(available.await_args.kwargs)
+
+    @pytest.mark.parametrize("model", ["glm-5.3-scaleway", "claude_sonnet", "gpt-6.1-sol"])
+    async def test_the_job_and_the_evidence_name_the_chosen_model(
+        self, available: MagicMock, model: str
+    ) -> None:
+        kwargs = await self._run(available, model)
+
+        assert kwargs["model_id"] == model
+        assert kwargs["approval"].model_id == model
+
+    async def test_no_choice_runs_on_glm_and_the_evidence_names_none(
+        self, available: MagicMock
+    ) -> None:
+        kwargs = await self._run(available, None)
+
+        assert kwargs["model_id"] == "glm-5.3-scaleway"
+        assert kwargs["approval"].model_id is None
+
+    async def test_a_model_that_the_card_does_not_offer_creates_no_job(
+        self, available: MagicMock
+    ) -> None:
+        grant = ApprovalGrant(
+            request_id="r1",
+            tool_call_id="c1",
+            args_hash=approval_args_hash(_ARGS),
+            args=_ARGS,
+            model="deepseek-v4.1-flash-scaleway",
+        )
+        assert await _code(**_ARGS, ctx=_ctx(), approval=grant) == "invalid_arguments"
+        available.assert_not_called()
 
 
 class TestSupervisorRunning:

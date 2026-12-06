@@ -8,7 +8,7 @@ A job's path:
 1. ``running`` → the pipeline's ``prepare`` (the repo and the workspace clone, FRE-1685) →
    fenced ``issue_token`` → fenced ``start_container`` (sets ``started_at``). The token is issued
    after ``prepare``, so the time of ``prepare`` does not use up the token's grace;
-2. the adapter runs the task until it ends, the 30-minute limit passes, or the broker stops the
+2. the adapter runs the task until it ends, the 60-minute limit passes, or the broker stops the
    token (``cap_reached`` / ``cost_unknown``, D5.8);
 3. fenced ``revoke_token`` and ``stop_agent`` (D8.8.1), then the pipeline's handoff. This holds at
    every end state after the agent ran, a token stop (``cap_reached``, ``cost_unknown``) included.
@@ -94,7 +94,7 @@ class SupervisorPolicy:
     renew_seconds: float = 30.0
     stop_after_seconds: float = 60.0
     scan_seconds: float = 30.0
-    time_limit_seconds: float = 1800.0
+    time_limit_seconds: float = 3600.0
     token_grace_seconds: float = 300.0
     action_timeout_seconds: float = 300.0
     notify_timeout_seconds: float = 10.0

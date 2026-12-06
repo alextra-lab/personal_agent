@@ -11,6 +11,7 @@ from typing import Any, Callable, Protocol
 from personal_agent.governance.models import Mode
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.types import ToolDefinition
+from personal_agent.transport.events import ApprovalModelChoice
 
 log = get_logger(__name__)
 
@@ -36,6 +37,25 @@ class PreCardCheck(Protocol):
         ...
 
 
+class ModelChoiceProvider(Protocol):
+    """A tool's source of the models that its approval card offers (ADR-0159 Amendment 1, Q2).
+
+    The execution layer calls it when the call is about to show a card. The models come from the
+    tool's configuration, never from the call's arguments.
+    """
+
+    async def __call__(self) -> ApprovalModelChoice:
+        """Return the models for this card.
+
+        Returns:
+            The models and the one that is selected at first.
+
+        Raises:
+            Exception: When the models cannot be read. The call is refused with no card.
+        """
+        ...
+
+
 class ToolRegistry:
     """Central registry of available tools.
 
@@ -47,6 +67,7 @@ class ToolRegistry:
         """Initialize empty tool registry."""
         self._tools: dict[str, tuple[ToolDefinition, Callable[..., Any]]] = {}
         self._pre_card_checks: dict[str, PreCardCheck] = {}
+        self._model_choices: dict[str, ModelChoiceProvider] = {}
         log.debug("tool_registry_initialized")
 
     def register(
@@ -55,6 +76,7 @@ class ToolRegistry:
         executor: Callable[..., Any],
         *,
         pre_card_check: PreCardCheck | None = None,
+        model_choice: ModelChoiceProvider | None = None,
     ) -> None:
         """Register a tool with its definition and executor function.
 
@@ -65,6 +87,8 @@ class ToolRegistry:
                 tool-specific results.
             pre_card_check: A check that refuses the call before its approval
                 card (FRE-1687), or ``None``.
+            model_choice: The source of the models that the card offers (ADR-0159 Amendment 1,
+                Q2), or ``None`` for a card with no choice.
 
         Raises:
             ValueError: If tool name already registered.
@@ -75,6 +99,8 @@ class ToolRegistry:
         self._tools[tool_def.name] = (tool_def, executor)
         if pre_card_check is not None:
             self._pre_card_checks[tool_def.name] = pre_card_check
+        if model_choice is not None:
+            self._model_choices[tool_def.name] = model_choice
         log.debug(
             "tool_registered",
             tool_name=tool_def.name,
@@ -103,6 +129,17 @@ class ToolRegistry:
             The check, or ``None`` when the tool registered none.
         """
         return self._pre_card_checks.get(name)
+
+    def get_model_choice(self, name: str) -> ModelChoiceProvider | None:
+        """Return the tool's source of card models (ADR-0159 Amendment 1, Q2).
+
+        Args:
+            name: Tool name.
+
+        Returns:
+            The provider, or ``None`` when the card of this tool offers no choice.
+        """
+        return self._model_choices.get(name)
 
     def list_tools(
         self,

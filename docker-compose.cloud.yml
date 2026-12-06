@@ -564,8 +564,9 @@ services:
   # ── Egress proxy of the dev-agent network (ADR-0159 D4.5; FRE-1682) ───────────────────────────
   # The development agent's containers run on `dev-agent`, an internal network with no route out.
   # They are started per job by the gateway, not by compose. This proxy is the one exit: HTTPS to
-  # registry.npmjs.org and nothing else (docker/dev-agent/squid.conf). It holds no credential, no
-  # volume and no port. It sets no container_name, so a test project can run beside production.
+  # registry.npmjs.org, pypi.org and files.pythonhosted.org and nothing else (docker/dev-agent/squid.conf).
+  # It holds no credential, no volume and no port. It sets no container_name, so a test project can
+  # run beside production.
   dev-agent-proxy:
     build:
       context: docker/dev-agent
@@ -591,6 +592,40 @@ services:
         aliases:
           - dev-agent-proxy
       dev-agent-egress: {}
+
+  # ── Proxy of the fetch network (ADR-0159 A4.2; FRE-1825) ──────────────────────────────────────
+  # The fetch container (FRE-1827) installs locked Python wheels. It does not join `dev-agent`. It runs
+  # on `dev-fetch`, an internal network with no route out, and this second proxy instance is its only
+  # exit: HTTPS to pypi.org and files.pythonhosted.org and nothing else (docker/dev-agent/squid-fetch.conf).
+  # It cannot reach the agent's proxy, the broker or an agent container. Same hardening as dev-agent-proxy:
+  # no credential, no volume, no port, no container_name, and no required variable.
+  dev-fetch-proxy:
+    build:
+      context: docker/dev-agent
+      dockerfile: Dockerfile.proxy
+      args:
+        SQUID_CONF: squid-fetch.conf
+    image: seshat-dev-fetch-proxy:0.1
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,size=16m
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3128"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      dev-fetch:
+        aliases:
+          - dev-fetch-proxy
+      dev-fetch-egress: {}
 
   # ── Broker of the development agent (ADR-0159 D4.3, D4.4, D5; FRE-1683) ─────────────────────────
   # The agent's only model endpoint (on dev-agent) and the gateway's only way to the job's OpenCode
@@ -765,4 +800,15 @@ networks:
 
   # The proxy's way out. Only dev-agent-proxy joins it.
   dev-agent-egress:
+    driver: bridge
+
+  # The fetch container's network (ADR-0159 A4.2). Internal, like dev-agent, and apart from it: no
+  # container is on both. Only dev-fetch-proxy joins it from compose. The gateway starts the fetch
+  # container on it (FRE-1827).
+  dev-fetch:
+    driver: bridge
+    internal: true
+
+  # The fetch proxy's way out. Only dev-fetch-proxy joins it.
+  dev-fetch-egress:
     driver: bridge

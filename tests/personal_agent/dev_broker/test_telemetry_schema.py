@@ -39,13 +39,20 @@ class TestMigrationText:
     def test_is_a_transaction_and_idempotent(self) -> None:
         text = _sql(_MIGRATION)
         assert "BEGIN;" in text and text.rstrip().endswith("COMMIT;")
-        assert text.count("ADD COLUMN IF NOT EXISTS") == 4
+        assert text.count("ADD COLUMN IF NOT EXISTS") == 5
         assert text.count("CREATE OR REPLACE VIEW") == 3
 
     def test_names_its_deploy_order_and_admin_credential(self) -> None:
         text = (repo_root() / _MIGRATION).read_text()
         assert "DEPLOY ORDER" in text
         assert "AGENT_DATABASE_ADMIN_URL" in text
+
+    def test_it_says_that_it_must_run_when_no_job_is_active(self) -> None:
+        """N6: ``ALTER TABLE dev_jobs`` waits behind the row lock of a fenced job."""
+        text = (repo_root() / _MIGRATION).read_text()
+        assert "WHEN TO RUN" in text
+        assert "no coding-agent job is active" in text
+        assert "row lock" in text
 
     def test_grafana_gets_the_views_and_no_table_and_the_broker_gets_nothing(self) -> None:
         text = _sql(_MIGRATION)
@@ -79,7 +86,13 @@ class TestMigrationText:
             "GRANT SELECT ON dev_job_overview, dev_job_call_overview, dev_job_check_steps "
             "TO grafana_ro;" in init
         )
-        for column in ("cached_tokens", "phase_seconds", "agent_test_runs", "agent_test_failures"):
+        for column in (
+            "cached_tokens",
+            "phase_seconds",
+            "agent_test_runs",
+            "agent_test_failures",
+            "agent_test_unknown",
+        ):
             assert column in init
 
 

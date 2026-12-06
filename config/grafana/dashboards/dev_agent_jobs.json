@@ -589,7 +589,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "pg-ledger"
       },
-      "description": "Test runs that the coding agent started with its shell tool, summed by the day the job ended, split into runs that passed and runs that failed. A run counts as failed when its exit code is not 0 or the tool gave no exit code. Jobs that ended before the counts existed are left out.",
+      "description": "Test runs that the coding agent started with its shell tool, summed by the day the job ended, split into runs that passed, runs that failed, and runs with an unknown result. A run fails when its exit code is not 0 or the tool gave no exit code. A run has an unknown result when a pipe or a list operator follows the test program (for example pytest piped to tail): the exit code is then the one of the later command, so the run counts as neither passed nor failed. Jobs that ended before the counts existed are left out.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -683,7 +683,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('day', ended_at) AS time, sum(agent_test_runs - agent_test_failures)::int AS \"passed test runs\", sum(agent_test_failures)::int AS \"failed test runs\" FROM dev_job_overview WHERE $__timeFilter(ended_at) AND agent_test_runs IS NOT NULL GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT date_trunc('day', ended_at) AS time, sum(agent_test_runs - agent_test_failures - coalesce(agent_test_unknown, 0))::int AS \"passed test runs\", sum(agent_test_failures)::int AS \"failed test runs\", sum(coalesce(agent_test_unknown, 0))::int AS \"unknown result test runs\" FROM dev_job_overview WHERE $__timeFilter(ended_at) AND agent_test_runs IS NOT NULL GROUP BY 1 ORDER BY 1",
           "refId": "A",
           "sql": {
             "columns": [
@@ -711,6 +711,10 @@
   "preload": false,
   "refresh": "",
   "schemaVersion": 42,
+  "tags": [
+    "fre-1831",
+    "grafana-native"
+  ],
   "time": {
     "from": "now-7d",
     "to": "now"
@@ -732,9 +736,5 @@
   "timezone": "browser",
   "title": "Coding agent jobs",
   "uid": "fre1831-dev-agent-jobs",
-  "version": 1,
-  "tags": [
-    "fre-1831",
-    "grafana-native"
-  ]
+  "version": 1
 }

@@ -55,7 +55,7 @@ class TestTheLabel:
             ("ls -la", "ls", False),
             ("git status", "git status", False),
             ("python -c 'print(1)'", "python -c", False),
-            ("./scripts/run_checks.sh --all", "run_checks.sh", False),
+            ("./scripts/run_checks.sh --all", "other", False),
             ("/usr/bin/python3 -m pytest", "python3 -m", True),
         ],
     )
@@ -73,7 +73,7 @@ class TestTheLabel:
             ("A=1 B=2 uv run pytest", "uv run"),
             ("env TOKEN=abc123secret pytest", "pytest"),
             # A first argument that is not a known subcommand is dropped.
-            ("deploy --token=sk-live-9f8e7d6c", "deploy"),
+            ("deploy --token=sk-live-9f8e7d6c", "other"),
             ("echo sk-live-9f8e7d6c", "echo"),
             ("curl -H 'Authorization: Bearer sk-live-9f8e7d6c' https://x.example/api", "curl"),
             ("curl --header=Authorization:sk-live-9f8e7d6c https://x.example", "curl"),
@@ -82,9 +82,23 @@ class TestTheLabel:
             ("pytest > sk-live-9f8e7d6c.log", "pytest"),
             ("git -c http.extraheader=sk-live-9f8e7d6c fetch", "git -c"),
             # A program name that does not look like a program is not recorded.
-            ("sk-live-9f8e7d6c/x --flag", "x"),
-            ("$(cat /workspace/key) run", "other; cat; run"),
+            ("sk-live-9f8e7d6c/x --flag", "other"),
+            ("$(cat /workspace/key) run", "other; cat; other"),
             ("'sk live 9f8e7d6c' arg", "other"),
+            # B1: the words that shlex puts where a program would stand are not programs. A heredoc
+            # body, a call, a list and a subshell all put arbitrary words there.
+            ("python - <<'EOF'\nc = Client(\"sk-live-9f8e7d6c\")\nEOF", "python"),
+            ("cat <<EOF > out.txt\nsk-live-9f8e7d6c\nEOF", "cat"),
+            ("python - <<-'EOF'\n\tx; sk-live-9f8e7d6c\nEOF", "python"),
+            ("f(sk-live-9f8e7d6c)", "other; other"),
+            ('f("sk-live-9f8e7d6c")', "other; other"),
+            ("x; sk-live-9f8e7d6c", "other; other"),
+            ("(sk-live-9f8e7d6c)", "other"),
+            ("ls; (sk-live-9f8e7d6c); echo ok", "ls; other; echo"),
+            ("pytest | sk-live-9f8e7d6c", "pytest; other"),
+            ("sk-live-9f8e7d6c && pytest", "other; pytest"),
+            ("bash -c 'sk-live-9f8e7d6c --token=x'", "other"),
+            ('sh -c "cat <<EOF\nsk-live-9f8e7d6c\nEOF"', "cat"),
         ],
     )
     def test_a_secret_never_reaches_the_label(self, command: str, label: str) -> None:
@@ -92,6 +106,41 @@ class TestTheLabel:
         assert result.label == label
         assert "sk-live" not in result.label
         assert "9f8e7d6c" not in result.label
+
+    @pytest.mark.parametrize(
+        ("command", "label", "test_run", "unknown"),
+        [
+            # N1: wrappers. The label names the program inside, and the test run is still seen.
+            ("timeout 600 pytest -q", "pytest", True, False),
+            ("timeout -k 5 600 uv run pytest", "uv run", True, False),
+            ("bash -c 'pytest -q tests/'", "pytest", True, False),
+            ('sh -c "cd /workspace && uv run pytest"', "cd; uv run", True, False),
+            ("npx playwright test", "npx", True, False),
+            ("playwright test --project=chromium", "playwright test", True, False),
+            ("python -m unittest discover", "python -m", True, False),
+            ("uv run python -m unittest", "uv run", True, False),
+            ("python3 -m pytest -x", "python3 -m", True, False),
+            ("uv run pytest", "uv run", True, False),
+            # N1: a test program that something follows has no exit code of its own.
+            ("pytest | tail -5", "pytest; tail", True, True),
+            ("pytest; echo done", "pytest; echo", True, True),
+            ("pytest && echo ok", "pytest; echo", True, True),
+            ("pytest || true", "pytest; true", True, True),
+            ("pytest &", "pytest", True, True),
+            ("bash -c 'pytest | tail'", "pytest; tail", True, True),
+            ("bash -c 'pytest' | tail", "pytest; tail", True, True),
+            ("uv run pytest 2>&1 | tail -20", "uv run; tail", True, True),
+            # A test program that nothing follows keeps its own exit code.
+            ("cd /workspace && pytest", "cd; pytest", True, False),
+            ("echo go | pytest", "echo; pytest", True, False),
+            ("ls | tail", "ls; tail", False, False),
+        ],
+    )
+    def test_wrappers_and_a_following_command(
+        self, command: str, label: str, test_run: bool, unknown: bool
+    ) -> None:
+        result = label_command(command)
+        assert (result.label, result.test_run, result.test_unknown) == (label, test_run, unknown)
 
     def test_the_label_is_bounded(self) -> None:
         many = " ; ".join(f"prog{i} run" for i in range(50))
@@ -106,6 +155,10 @@ class TestTheLabel:
     def test_an_unbalanced_quote_still_counts_a_pytest_run(self) -> None:
         assert label_command("pytest 'unclosed").test_run is True
 
+    def test_only_a_known_program_is_ever_named(self) -> None:
+        result = label_command("sk-live-9f8e7d6c run; sk-live-9f8e7d6c test")
+        assert result.label == "other; other"
+
 
 class TestTheTotals:
     async def test_it_counts_test_runs_and_failed_test_runs(self) -> None:
@@ -119,6 +172,29 @@ class TestTheTotals:
             await log.record(job_id, trace_id, "git status", 128)
 
         assert log.totals(job_id) == ShellTotals(actions=5, test_runs=3, test_failures=2)
+
+    async def test_a_test_run_with_an_unknown_result_is_counted_apart_never_as_passed(self) -> None:
+        job_id, trace_id = uuid4(), uuid4()
+        log = ShellLog()
+        with structlog.testing.capture_logs() as captured:
+            await log.record(job_id, trace_id, "pytest | tail", 0)  # tail's code, not pytest's
+            await log.record(job_id, trace_id, "pytest | tail", 1)
+            await log.record(job_id, trace_id, "timeout 60 pytest", 124)
+            await log.record(job_id, trace_id, "pytest", 0)
+
+        assert log.totals(job_id) == ShellTotals(
+            actions=4, test_runs=4, test_failures=1, test_unknown=2
+        )
+        events = [e for e in captured if e["event"] == "dev_job_shell_action"]
+        assert [e["test_unknown"] for e in events] == [True, True, False, False]
+        for event in events:
+            validate_document(
+                {
+                    "@timestamp": "2026-12-06T12:00:00Z",
+                    "event_type": event["event"],
+                    **{k: v for k, v in event.items() if k not in ("event", "log_level")},
+                }
+            )
 
     async def test_a_job_with_no_action_has_no_totals_and_forget_clears_them(self) -> None:
         log = ShellLog()
@@ -249,6 +325,10 @@ class TestTheStream:
             "curl -H 'Authorization: Bearer sk-live-9f8e7d6c' https://x.example",
             "echo sk-live-9f8e7d6c",
             "export TOKEN=sk-live-9f8e7d6c && pytest",
+            "python - <<'EOF'\nc = Client(\"sk-live-9f8e7d6c\")\nEOF",
+            'f("sk-live-9f8e7d6c")',
+            "x; sk-live-9f8e7d6c",
+            "(sk-live-9f8e7d6c)",
         ],
     )
     async def test_a_seeded_secret_in_a_command_line_never_appears_in_any_event(

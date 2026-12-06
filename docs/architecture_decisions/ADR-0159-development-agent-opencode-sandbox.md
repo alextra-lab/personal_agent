@@ -116,6 +116,7 @@ This ADR gives Seshat a development agent. Seshat hands it a build or a fix. The
    - on `cloud-sim`: the control API, authenticated by a secret that only the gateway holds.
    The control API relays requests to the OpenCode server of the current job's container only. The broker forwards nothing else, and it has no general proxy function.
 4. The broker runs with an explicit environment allowlist: the Scaleway key, a restricted database role, and the control secret. The role can read and write only the cost-gate tables, the job token table and the spend tables of D5, and `api_costs`. It has no access to `dev_jobs`, `artifacts` or any other table.
+   **Amendment (FRE-1831):** the broker also reaches Elasticsearch on `cloud-sim`, for telemetry only (`AGENT_ELASTICSEARCH_URL`). It ships an exact list of event names, each with ids and numbers and no exception text, and it never reads from Elasticsearch.
 5. **The egress proxy** also joins an external network. It allows only `registry.npmjs.org`, by host name. It refuses IP literals, other ports and other hosts. npm uses it through `HTTPS_PROXY`. The agent needs no GitHub access, because the gateway places the repo in the workspace and takes the commits out (D8).
 
 ### D5 — Model access through a metering route that Seshat owns

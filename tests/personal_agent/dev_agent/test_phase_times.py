@@ -12,12 +12,17 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID, uuid4
 
 import asyncpg  # type: ignore[import-untyped]
+import httpx
 import pytest
 import structlog
 
+from personal_agent.config import settings
+from personal_agent.config.config_guard import repo_root
 from personal_agent.delegation.protocols import DelegationOutcome, DelegationPackage
 from personal_agent.dev_agent.jobs import DevJob, JobStore
 from personal_agent.dev_agent.supervisor import JobSupervisor
@@ -139,6 +144,8 @@ class _Seeded:
                 await shell_log.record(job.id, job.trace_id, "uv run pytest -q", 1)
                 await shell_log.record(job.id, job.trace_id, "ls -la", 0)
                 await shell_log.record(job.id, job.trace_id, "uv run pytest -q", 0)
+                # A pipe after the test program: the exit code is the one of `tail`.
+                await shell_log.record(job.id, job.trace_id, "uv run pytest -q | tail -5", 0)
             return DelegationOutcome(str(job.id), True, 1, "done", "")
 
         @asynccontextmanager
@@ -185,7 +192,8 @@ async def _run(
         await sup.scan_once()
         await wait_end(sup)
     row = await delivery.pool.fetchrow(
-        "SELECT state, created_at, ended_at, phase_seconds, agent_test_runs, agent_test_failures "
+        "SELECT state, created_at, ended_at, phase_seconds, agent_test_runs, agent_test_failures, "
+        "agent_test_unknown "
         "FROM dev_jobs WHERE id = $1",
         job.id,
     )
@@ -211,7 +219,7 @@ class TestASeededJob:
         [event] = [e for e in captured if e["event"] == "dev_job_phase_times"]
         assert event["job_id"] == str(job.id)
         assert event["trace_id"] == job.trace_id.hex
-        assert event["phase_seconds"] == phases
+        assert event["phase_times"] == phases
         assert event["wall_seconds"] == pytest.approx(wall, abs=5.0)
         validate_document(
             {
@@ -220,6 +228,51 @@ class TestASeededJob:
                 **{k: v for k, v in event.items() if k not in ("event", "log_level")},
             }
         )
+
+    async def test_its_phase_event_is_accepted_by_the_real_index_template(
+        self, delivery: Delivery, make_job: MakeJob
+    ) -> None:
+        """N2: ``*_seconds`` maps to float in the template, so an object field of that name fails."""
+        _job, _row, captured = await _run(delivery, make_job, ShellLog())
+        events = [
+            e for e in captured if e["event"] in ("dev_job_phase_times", "dev_job_shell_action")
+        ]
+        assert {e["event"] for e in events} == {"dev_job_phase_times", "dev_job_shell_action"}
+        documents = [
+            {
+                "@timestamp": datetime.now(timezone.utc).isoformat(),
+                "event_type": e["event"],
+                **{k: v for k, v in e.items() if k not in ("event", "log_level")},
+            }
+            for e in events
+        ]
+        template = json.loads(
+            (repo_root() / "docker/elasticsearch/index-template.json").read_text(encoding="utf-8")
+        )
+        suffix = uuid4().hex[:12]
+        name, pattern = f"fre1831-probe-{suffix}", f"fre1831-probe-{suffix}-*"
+        # The repo's mappings and settings, on a pattern of their own, so that the test never
+        # touches the template that holds the real log indices.
+        template["index_patterns"] = [pattern]
+        template["priority"] = 500
+        template["template"]["settings"].pop("index.lifecycle.name", None)
+        index = f"fre1831-probe-{suffix}-000001"
+        async with httpx.AsyncClient(base_url=str(settings.elasticsearch_url), timeout=10) as es:
+            try:
+                put = await es.put(f"/_index_template/{name}", json=template)
+                assert put.status_code == 200, put.text
+                for document in documents:
+                    indexed = await es.post(
+                        f"/{index}/_doc", params={"refresh": "true"}, json=document
+                    )
+                    assert indexed.status_code in (200, 201), indexed.text
+                found = await es.get(
+                    f"/{index}/_search", params={"q": f"job_id:{events[0]['job_id']}"}
+                )
+                assert found.json()["hits"]["total"]["value"] == len(documents)
+            finally:
+                await es.delete(f"/{index}")
+                await es.delete(f"/_index_template/{name}")
 
     async def test_the_python_pipeline_marks_its_fetch_and_check_phases(
         self, delivery: Delivery, make_job: MakeJob
@@ -237,16 +290,22 @@ class TestASeededJob:
     ) -> None:
         job, row, captured = await _run(delivery, make_job, ShellLog())
 
-        assert (row["agent_test_runs"], row["agent_test_failures"]) == (2, 1)
+        assert (row["agent_test_runs"], row["agent_test_failures"]) == (3, 1)
+        assert row["agent_test_unknown"] == 1  # the piped run: not passed, not failed
         [event] = [e for e in captured if e["event"] == "dev_job_phase_times"]
-        assert (event["agent_shell_actions"], event["agent_test_runs"]) == (3, 2)
-        assert event["agent_test_failures"] == 1
+        assert (event["agent_shell_actions"], event["agent_test_runs"]) == (4, 3)
+        assert (event["agent_test_failures"], event["agent_test_unknown"]) == (1, 1)
         labels = [
             (e["command_label"], e["exit_code"], e["test_run"])
             for e in captured
             if e["event"] == "dev_job_shell_action"
         ]
-        assert labels == [("uv run", 1, True), ("ls", 0, False), ("uv run", 0, True)]
+        assert labels == [
+            ("uv run", 1, True),
+            ("ls", 0, False),
+            ("uv run", 0, True),
+            ("uv run; tail", 0, True),
+        ]
         assert job.id
 
     async def test_a_job_whose_agent_ran_no_shell_action_has_zero_runs_not_null(
@@ -254,6 +313,25 @@ class TestASeededJob:
     ) -> None:
         _job, row, _captured = await _run(delivery, make_job, ShellLog(), actions=False)
         assert (row["agent_test_runs"], row["agent_test_failures"]) == (0, 0)
+        assert row["agent_test_unknown"] == 0
+
+    async def test_a_failing_read_of_the_queued_time_uses_zero_and_the_job_still_ends(
+        self, delivery: Delivery, make_job: MakeJob, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """N4: the read of ``queued`` sits before the first state change of the run."""
+
+        async def broken(self: JobStore, job_id: UUID) -> float:
+            raise RuntimeError("the database is down: secret-looking text")
+
+        monkeypatch.setattr(JobStore, "seconds_since_created", broken)
+
+        _job, row, captured = await _run(delivery, make_job, ShellLog())
+
+        assert row["state"] == "succeeded"
+        assert json.loads(row["phase_seconds"])["queued"] == 0.0
+        [warning] = [e for e in captured if e["event"] == "dev_job_queued_time_unavailable"]
+        assert warning["error_type"] == "RuntimeError"
+        assert "secret-looking" not in json.dumps(captured, default=str)
 
     async def test_a_telemetry_write_that_fails_never_fails_the_end_state(
         self, delivery: Delivery, make_job: MakeJob

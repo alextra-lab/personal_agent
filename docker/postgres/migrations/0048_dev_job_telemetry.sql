@@ -11,8 +11,12 @@
 --                               cleanup), as a JSON object. NULL for a job that no supervisor ran
 --                               from start to end (every job before this migration, a recovered job).
 -- dev_jobs.agent_test_runs      The number of shell actions of the agent that ran a test program
---                               (pytest and the like), and how many of them ended with a non-zero
--- dev_jobs.agent_test_failures  exit code. NULL when not recorded.
+--                               (pytest and the like), how many of them ended with a non-zero exit
+-- dev_jobs.agent_test_failures  code, and how many had a result that the exit code does not tell
+-- dev_jobs.agent_test_unknown   (the test program had a pipe or a list operator after it, so the
+--                               exit code is the one of a later command). Unknown runs are in
+--                               agent_test_runs and not in agent_test_failures. NULL when not
+--                               recorded.
 --
 -- Three views for the Grafana Postgres datasource. grafana_ro (SELECT only) gets the views and no
 -- table: dev_jobs holds the owner's task text and check output, which a Viewer must not read.
@@ -25,6 +29,13 @@
 -- survive a missing column (each write has its own savepoint and only logs the error), but they
 -- record nothing until the migration is applied. The Grafana panels need the views.
 --
+-- WHEN TO RUN: when no coding-agent job is active. ALTER TABLE dev_jobs waits for every open
+-- transaction on the table, and a fenced job holds a row lock on its dev_jobs row for the length
+-- of its end-of-job step. A job that is active makes the ALTER wait (and every new query on
+-- dev_jobs waits behind the ALTER). Check `SELECT count(*) FROM dev_jobs WHERE state IN
+-- ('queued', 'running', 'awaiting_budget', 'checking', 'delivering')` first, and run the
+-- migration when the count is 0.
+--
 -- ADMIN CREDENTIAL: run this migration as the `agent` SUPERUSER, through AGENT_DATABASE_ADMIN_URL,
 -- not the app's AGENT_DATABASE_URL (seshat_app cannot run DDL -- FRE-808):
 --   psql "$(echo $AGENT_DATABASE_ADMIN_URL | sed 's|postgresql+asyncpg|postgresql|')" \
@@ -33,7 +44,7 @@
 -- seshat_dev_broker already holds table-grain SELECT, INSERT and UPDATE on dev_job_calls, so the
 -- new column needs no grant, and the broker gains no write on a cap table.
 --
--- Idempotent. Additive: three nullable columns and three views. Fresh installs receive this via
+-- Idempotent. Additive: four nullable columns and three views. Fresh installs receive this via
 -- docker/postgres/init.sql (empty volume only).
 -- ===========================================================================
 
@@ -46,10 +57,11 @@ ALTER TABLE dev_job_calls
 ALTER TABLE dev_jobs ADD COLUMN IF NOT EXISTS phase_seconds JSONB;
 ALTER TABLE dev_jobs ADD COLUMN IF NOT EXISTS agent_test_runs INTEGER;
 ALTER TABLE dev_jobs ADD COLUMN IF NOT EXISTS agent_test_failures INTEGER;
+ALTER TABLE dev_jobs ADD COLUMN IF NOT EXISTS agent_test_unknown INTEGER;
 
 CREATE OR REPLACE VIEW dev_job_overview AS
 SELECT id AS job_id, kind, mode, state, model_id, spend_usd, created_at, started_at, ended_at,
-       paused_seconds, phase_seconds, agent_test_runs, agent_test_failures
+       paused_seconds, phase_seconds, agent_test_runs, agent_test_failures, agent_test_unknown
   FROM dev_jobs;
 
 CREATE OR REPLACE VIEW dev_job_call_overview AS

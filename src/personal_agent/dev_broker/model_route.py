@@ -424,7 +424,6 @@ class ModelRoute:
                     trace_id=admitted.trace_id.hex,
                     outcome=type(outcome).__name__,
                     error_type=type(settle_exc).__name__,
-                    error=str(settle_exc),
                 )
             finally:
                 structlog.contextvars.reset_contextvars(**bound)

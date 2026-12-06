@@ -952,6 +952,7 @@ class JobStore:
         phase_seconds: dict[str, float],
         test_runs: int | None,
         test_failures: int | None,
+        test_unknown: int | None = None,
     ) -> None:
         """Write the job's phase times and the agent's test totals (FRE-1831).
 
@@ -963,18 +964,22 @@ class JobStore:
             job_id: The job.
             phase_seconds: The seconds of each phase.
             test_runs: The agent's shell actions that ran a test program, or ``None`` if not counted.
-            test_failures: Those that ended with a non-zero exit code.
+            test_failures: Those with a known result that ended with a non-zero exit code.
+            test_unknown: Those whose result the exit code does not tell (in ``test_runs``, not in
+                ``test_failures``), or ``None`` if not counted.
         """
         await conn.execute(
             """
             UPDATE dev_jobs
-               SET phase_seconds = $2::jsonb, agent_test_runs = $3, agent_test_failures = $4
+               SET phase_seconds = $2::jsonb, agent_test_runs = $3, agent_test_failures = $4,
+                   agent_test_unknown = $5
              WHERE id = $1
             """,
             job_id,
             json.dumps(phase_seconds),
             test_runs,
             test_failures,
+            test_unknown,
         )
 
     async def get(self, job_id: UUID) -> DevJob | None:

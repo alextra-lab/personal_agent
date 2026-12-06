@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from personal_agent.dev_broker import server
-from personal_agent.dev_broker.telemetry import BrokerEventFilter
+from personal_agent.dev_broker.telemetry import SHIPPED_EVENTS, BrokerEventFilter
 from personal_agent.telemetry.vocabulary import validate_document
 
 
@@ -24,7 +27,7 @@ class TestTheFilter:
         "event",
         [
             "dev_job_model_call",
-            "dev_broker_settled",
+            "dev_broker_settle_failed",
             "dev_broker_reserved",
             "model_call_completed",
             "model_call_started",
@@ -44,6 +47,11 @@ class TestTheFilter:
             "elasticsearch_connected",
             "uvicorn_access",
             "",
+            # N5: a prefix is not enough. A name that is not on the list stays on the console.
+            "dev_broker_a_later_event",
+            "dev_job_a_later_event",
+            "dev_broker_",
+            "dev_job_model_call_x",
         ],
     )
     def test_it_stops_every_other_event(self, event: str) -> None:
@@ -53,6 +61,60 @@ class TestTheFilter:
         plain = logging.LogRecord("x", logging.INFO, __file__, 1, "plain text", None, None)
         assert not BrokerEventFilter().filter(plain)
         assert not BrokerEventFilter().filter(_record(None))
+
+
+_BROKER_SRC = Path(__file__).parents[3] / "src" / "personal_agent" / "dev_broker"
+_LOG_METHODS = {"debug", "info", "warning", "error", "exception", "critical"}
+
+
+def _log_calls() -> list[tuple[str, str, ast.Call]]:
+    """Every ``log.<level>(...)`` call in the broker package: file, event name, call."""
+    found: list[tuple[str, str, ast.Call]] = []
+    for path in sorted(_BROKER_SRC.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "log"
+                and node.func.attr in _LOG_METHODS
+                and node.args
+            ):
+                first = node.args[0]
+                name = first.value if isinstance(first, ast.Constant) else "<computed>"
+                found.append((path.name, str(name), node))
+    return found
+
+
+class TestWhatAShippedEventHolds:
+    def test_the_scan_finds_the_broker_events(self) -> None:
+        names = {name for _, name, _ in _log_calls()}
+        assert {"dev_job_model_call", "dev_broker_settle_failed", "dev_broker_started"} <= names
+
+    def test_no_broker_event_carries_the_text_of_an_exception(self) -> None:
+        """N5: ``error=str(exc)`` can hold a provider's answer, which can echo a request."""
+        offenders = [
+            f"{file}:{call.lineno} {name}"
+            for file, name, call in _log_calls()
+            for keyword in call.keywords
+            if keyword.arg in ("error", "error_message", "exc_info", "detail")
+        ]
+        assert offenders == []
+
+    def test_every_listed_name_is_one_that_the_broker_emits_or_a_client_event(self) -> None:
+        emitted = {name for _, name, _ in _log_calls()}
+        # The ledger names its refusal event from the reason; the client emits the two call events.
+        emitted |= {"dev_broker_budget_step", "dev_broker_cap_busy"}
+        emitted |= {"model_call_started", "model_call_completed"}
+        assert SHIPPED_EVENTS - emitted == set()
+
+    def test_every_literal_broker_event_is_decided(self) -> None:
+        """A new ``dev_broker_*`` event is console-only until it is listed: say so here."""
+        console_only = {"dev_broker_es_unavailable", "dev_broker_es_gave_up"}
+        literal = {
+            name for _, name, _ in _log_calls() if name.startswith(("dev_broker_", "dev_job_"))
+        }
+        assert literal - SHIPPED_EVENTS - console_only == set()
 
 
 class TestTheVocabulary:
@@ -94,3 +156,80 @@ class TestAttach:
         monkeypatch.setattr(es_module.ElasticsearchHandler, "connect", connect)
 
         assert await server.attach_es_handler("http://elasticsearch:9200", "agent-logs") is None
+
+
+@pytest.mark.asyncio
+class TestTheAttachIsRetried:
+    """N3: Elasticsearch that is not ready at broker start must not leave the broker blind."""
+
+    async def test_it_retries_until_elasticsearch_answers_with_a_bounded_backoff(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        answers: list[object | None] = [None, None, object()]
+        calls: list[str] = []
+
+        async def attach(url: str, prefix: str) -> Any:
+            calls.append(url)
+            return answers.pop(0)
+
+        slept: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr(server, "attach_es_handler", attach)
+
+        handler = await server.attach_es_with_retry(
+            "http://es", "agent-logs", delays=(1.0, 2.0, 4.0, 8.0), sleep=sleep
+        )
+
+        assert handler is not None
+        assert len(calls) == 3
+        assert slept == [1.0, 2.0]
+
+    async def test_it_gives_up_after_the_last_delay_and_says_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def attach(url: str, prefix: str) -> None:
+            return None
+
+        slept: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr(server, "attach_es_handler", attach)
+
+        assert (
+            await server.attach_es_with_retry("http://es", "p", delays=(1.0, 2.0), sleep=sleep)
+            is None
+        )
+        assert slept == [1.0, 2.0]
+
+    def test_the_default_backoff_is_bounded(self) -> None:
+        delays = server.ES_ATTACH_DELAYS
+        assert 3 <= len(delays) <= 20
+        assert max(delays) <= 60.0
+        assert sum(delays) <= 15 * 60
+
+    async def test_starting_it_does_not_wait_for_elasticsearch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entered = asyncio.Event()
+        never = asyncio.Event()
+
+        async def attach(url: str, prefix: str) -> Any:
+            entered.set()
+            await never.wait()  # Elasticsearch never answers
+
+        monkeypatch.setattr(server, "attach_es_handler", attach)
+
+        task = server.start_es_attach("http://es", "agent-logs")
+        try:
+            # The start returned at once, and the attach runs in the background.
+            assert not task.done()
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            assert not task.done()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

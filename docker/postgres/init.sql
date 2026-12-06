@@ -696,6 +696,7 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     phase_seconds       JSONB,
     agent_test_runs     INTEGER,
     agent_test_failures INTEGER,
+    agent_test_unknown  INTEGER,
     CONSTRAINT dev_jobs_kind_check CHECK (kind IN ('page', 'python')),
     CONSTRAINT dev_jobs_python_is_build CHECK (kind <> 'python' OR mode = 'build'),
     CHECK (mode <> 'fix' OR source_artifact_id IS NOT NULL)
@@ -983,7 +984,7 @@ TO grafana_ro;
 -- the views, never dev_jobs (task text, check output) or dev_job_calls.
 CREATE OR REPLACE VIEW dev_job_overview AS
 SELECT id AS job_id, kind, mode, state, model_id, spend_usd, created_at, started_at, ended_at,
-       paused_seconds, phase_seconds, agent_test_runs, agent_test_failures
+       paused_seconds, phase_seconds, agent_test_runs, agent_test_failures, agent_test_unknown
   FROM dev_jobs;
 
 CREATE OR REPLACE VIEW dev_job_call_overview AS

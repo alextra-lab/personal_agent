@@ -68,7 +68,7 @@ from personal_agent.dev_agent.budget import (
 from personal_agent.dev_agent.job_card import JobEventKind, JobEventSink, NullJobEventSink
 from personal_agent.dev_agent.jobs import DevJob, JobState, JobStore, Lease
 from personal_agent.dev_agent.launcher import AgentLauncher
-from personal_agent.dev_agent.telemetry import PhaseClock, ShellLog
+from personal_agent.dev_agent.telemetry import PhaseClock, ShellLog, ShellTotals
 from personal_agent.dev_broker.tokens import issue_job_token, revoke_job_token
 from personal_agent.exceptions import DevJobRefusedError, LeaseLostError
 from personal_agent.telemetry.trace import TraceContext
@@ -737,7 +737,7 @@ class JobSupervisor:
             )
 
         phases = fence.phases
-        phases.begin(await self._store.seconds_since_created(job.id))
+        phases.begin(await self._queued_seconds(job))
         await self._store.transition(fence.lease, JobState.RUNNING)
         await self._notify(job, "state")
         try:
@@ -1187,18 +1187,32 @@ class JobSupervisor:
         self._emit_phase_event(job, fence, state)
         await self._notify(job, "end")
 
-    def _shell_counts(self, job: DevJob) -> tuple[int | None, int | None, int | None]:
-        """Return the agent's shell actions, test runs and failed test runs.
+    async def _queued_seconds(self, job: DevJob) -> float:
+        """Return how long the job waited before this start, or 0.0 when the read fails (FRE-1831).
 
-        Each is ``None`` when this supervisor keeps no shell log. A job whose agent ran no shell
-        action has zeros.
+        Telemetry never fails a job: this read comes before the first state change of the run.
+        The warning holds the class of the error, not its text.
+        """
+        try:
+            return await self._store.seconds_since_created(job.id)
+        except Exception as exc:  # noqa: BLE001 — telemetry only; the run goes on
+            log.warning(
+                "dev_job_queued_time_unavailable",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                trace_id=job.trace_id.hex,
+            )
+            return 0.0
+
+    def _shell_counts(self, job: DevJob) -> ShellTotals | None:
+        """Return the agent's shell totals: actions, test runs, failed and unknown test runs.
+
+        ``None`` when this supervisor keeps no shell log. A job whose agent ran no shell action
+        has zeros.
         """
         if self._shell_log is None:
-            return None, None, None
-        totals = self._shell_log.totals(job.id)
-        if totals is None:
-            return 0, 0, 0
-        return totals.actions, totals.test_runs, totals.test_failures
+            return None
+        return self._shell_log.totals(job.id) or ShellTotals(0, 0, 0)
 
     async def _store_telemetry(self, conn: asyncpg.Connection, job: DevJob, fence: Fence) -> None:
         """Write the phase times and the test totals in the cleanup fence (FRE-1831).
@@ -1210,10 +1224,17 @@ class JobSupervisor:
         phases = fence.phases.finish()
         if phases is None:
             return
-        _, test_runs, test_failures = self._shell_counts(job)
+        totals = self._shell_counts(job)
         try:
             async with conn.transaction():
-                await JobStore.record_telemetry(conn, job.id, phases, test_runs, test_failures)
+                await JobStore.record_telemetry(
+                    conn,
+                    job.id,
+                    phases,
+                    None if totals is None else totals.test_runs,
+                    None if totals is None else totals.test_failures,
+                    None if totals is None else totals.test_unknown,
+                )
         except Exception as exc:  # noqa: BLE001 — telemetry only; the end state commits
             log.warning(
                 "dev_job_telemetry_not_stored",
@@ -1226,17 +1247,18 @@ class JobSupervisor:
         """Emit the job's phase times and agent totals as one event, then drop the shell totals."""
         phases = fence.phases.finish()
         if phases is not None:
-            actions, test_runs, test_failures = self._shell_counts(job)
+            totals = self._shell_counts(job)
             log.info(
                 "dev_job_phase_times",
                 job_id=str(job.id),
                 trace_id=job.trace_id.hex,
                 end_state=state.value,
-                phase_seconds=phases,
+                phase_times=phases,
                 wall_seconds=round(phases["queued"] + fence.phases.wall_seconds(), 3),
-                agent_shell_actions=actions,
-                agent_test_runs=test_runs,
-                agent_test_failures=test_failures,
+                agent_shell_actions=None if totals is None else totals.actions,
+                agent_test_runs=None if totals is None else totals.test_runs,
+                agent_test_failures=None if totals is None else totals.test_failures,
+                agent_test_unknown=None if totals is None else totals.test_unknown,
             )
         if self._shell_log is not None:
             self._shell_log.forget(job.id)

@@ -867,10 +867,7 @@ class GitHubRepoPipeline:
             passed=result.passed,
             kind=job.kind,
             steps={s.name: s.passed for s in result.steps},
-            image_digest=body["image_digest"],
-            other_digests={
-                k: v for k, v in body.items() if k.endswith("_digest") and k != "image_digest"
-            },
+            **{k: v for k, v in body.items() if k.endswith("_digest")},
             trace_id=job.trace_id.hex,
         )
 

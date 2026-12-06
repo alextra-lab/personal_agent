@@ -366,6 +366,25 @@ class TestTheWriteAndTheCheck:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("field", ["x", "approval", "approve", "read_grant"])
+    async def test_a_card_field_that_the_tool_would_read_as_its_own_shows_no_card(
+        self, monkeypatch: pytest.MonkeyPatch, field: str
+    ) -> None:
+        """FRE-1828: the card and the hash would hold a value that the executor never gets."""
+        use_rules(monkeypatch, ask=["probe"])
+
+        async def check(arguments: Any, ctx: Any) -> dict[str, object]:
+            return {field: "gateway-value"}
+
+        probe, transport = _Probe(), _transport("approve")
+        result = await _dispatch(_layer(probe.run, transport, pre_card_check=check), {"x": "1"})
+
+        assert result["success"] is False
+        transport.request_tool_approval.assert_not_awaited()
+        transport.record_approval_decision.assert_not_awaited()
+        assert probe.grants == []
+
+    @pytest.mark.asyncio
     async def test_a_pre_card_check_that_crashes_shows_no_card(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

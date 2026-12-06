@@ -37,13 +37,14 @@ class FakeGitHub:
         self.descriptions: list[str | None] = []
         self.outcome = outcome
         self.fail = False
+        self.fail_for: set[str] = set()
 
     async def rename_repo(
         self, old: str, new: str, description: str | None = None
     ) -> Literal["renamed", "already_renamed"]:
         self.calls.append((old, new))
         self.descriptions.append(description)
-        if self.fail:
+        if self.fail or old in self.fail_for:
             raise DevAgentRepoError("GitHub repo rename failed with HTTP 403")
         return self.outcome
 
@@ -83,6 +84,15 @@ class TestThePairs:
     def test_a_bad_pair_is_refused(self, old: str, new: str) -> None:
         with pytest.raises(RenameError):
             check_rename(Rename(old, new))
+
+    def test_the_third_name_is_the_akamai_appsec_one(self) -> None:
+        assert PROPOSED[2] == Rename("page-deb61752", "script-akamai-appsec-configs-deb61752")
+
+    def test_a_pair_with_a_final_newline_is_refused(self) -> None:
+        with pytest.raises(RenameError):
+            check_rename(Rename("page-35bf5246", "page-click-counter-35bf5246\n"))
+        with pytest.raises(RenameError):
+            check_rename(Rename("page-35bf5246\n", "page-click-counter-35bf5246"))
 
     def test_pairs_parse(self) -> None:
         assert parse_pairs(["a-12345678=b-c-12345678"]) == (Rename("a-12345678", "b-c-12345678"),)
@@ -214,6 +224,44 @@ class TestOnTheTestStack:
         assert await apply_rename(admin_pool, github, rename) == "already_done"
         assert github.calls == []
 
+    async def test_apply_stops_on_any_problem_line_and_renames_nothing(
+        self, make_job: MakeJob, admin_pool: asyncpg.Pool
+    ) -> None:
+        """The dry run's checks bind ``--apply``: one bad pair stops all pairs."""
+        good, missing = _hex8(), _hex8()
+        await self._repo_jobs(make_job, admin_pool, good)
+        renames = [
+            Rename(f"page-{good}", f"page-click-counter-{good}"),
+            Rename(f"page-{missing}", f"page-a-b-{missing}"),  # no job holds it
+        ]
+        github = FakeGitHub()
+
+        lines, ok = await run(admin_pool, github, renames, apply=True)
+
+        assert ok is False
+        assert any("PROBLEM" in line for line in lines)
+        assert github.calls == []
+        assert await self._repos(admin_pool, good) == [f"page-{good}"] * 2
+
+    async def test_apply_refuses_while_any_job_is_active(
+        self, make_job: MakeJob, admin_pool: asyncpg.Pool
+    ) -> None:
+        """A job on another repo can hold the one-job slot: wait for it to end."""
+        hex8 = _hex8()
+        await self._repo_jobs(make_job, admin_pool, hex8)
+        await make_job()  # a queued job on no repo at all
+        rename = Rename(f"page-{hex8}", f"page-click-counter-{hex8}")
+        github = FakeGitHub()
+
+        lines, ok = await run(admin_pool, github, [rename], apply=True)
+
+        assert ok is False
+        assert any("PROBLEM" in line and "active" in line for line in lines)
+        assert github.calls == []
+        assert await self._repos(admin_pool, hex8) == [rename.old, rename.old]
+        dry, dry_ok = await run(admin_pool, None, [rename], apply=False)
+        assert dry_ok is False and any("active" in line for line in dry)
+
     async def test_a_repo_with_an_active_job_is_not_renamed(
         self, make_job: MakeJob, admin_pool: asyncpg.Pool
     ) -> None:
@@ -239,18 +287,22 @@ class TestOnTheTestStack:
             await apply_rename(admin_pool, github, Rename(f"page-{hex8}", f"page-a-b-{hex8}"))
         assert github.calls == []
 
-    async def test_one_failure_does_not_stop_the_other_renames(
+    async def test_one_github_failure_does_not_stop_the_other_renames(
         self, make_job: MakeJob, admin_pool: asyncpg.Pool
     ) -> None:
-        good, missing = _hex8(), _hex8()
-        await self._repo_jobs(make_job, admin_pool, good)
+        first, second = _hex8(), _hex8()
+        await self._repo_jobs(make_job, admin_pool, first)
+        await self._repo_jobs(make_job, admin_pool, second)
         renames = [
-            Rename(f"page-{missing}", f"page-a-b-{missing}"),
-            Rename(f"page-{good}", f"page-click-counter-{good}"),
+            Rename(f"page-{first}", f"page-click-counter-{first}"),
+            Rename(f"page-{second}", f"page-other-thing-{second}"),
         ]
+        github = FakeGitHub()
+        github.fail_for = {f"page-{first}"}
 
-        lines, ok = await run(admin_pool, FakeGitHub(), renames, apply=True)
+        lines, ok = await run(admin_pool, github, renames, apply=True)
 
         assert ok is False
         assert "FAILED" in lines[0] and lines[1].endswith(": renamed")
-        assert await self._repos(admin_pool, good) == [f"page-click-counter-{good}"] * 2
+        assert await self._repos(admin_pool, first) == [f"page-{first}"] * 2
+        assert await self._repos(admin_pool, second) == [f"page-other-thing-{second}"] * 2

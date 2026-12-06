@@ -34,7 +34,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from personal_agent.config import settings
-from personal_agent.dev_agent.github_app import repo_name
+from personal_agent.dev_agent.github_app import check_repo_parts, repo_name
 from personal_agent.dev_agent.jobs import (
     ApprovalEvidence,
     JobCreated,
@@ -372,6 +372,17 @@ async def _final_repo(checked: _Checked, job_id: UUID) -> str:
     if checked.source is not None:
         existing = await checked.store.fix_source_repo(checked.source, checked.user_id)
         if existing is not None:
+            if checked.repo_type is not None or checked.repo_name_part is not None:
+                # The source repo is kept, and the model need not name one. A value that it does
+                # send is still checked, so a bad name never reaches the approval.
+                try:
+                    check_repo_parts(checked.repo_type, checked.repo_name_part)
+                except ValueError as exc:
+                    raise _refuse(
+                        "invalid_arguments",
+                        f"{exc}.",
+                        "Call again without type and name, or with valid ones.",
+                    ) from None
             return existing
     try:
         return repo_name(checked.repo_type, checked.repo_name_part, job_id)  # type: ignore[arg-type]

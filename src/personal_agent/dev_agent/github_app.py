@@ -32,19 +32,20 @@ from personal_agent.security import check_egress_or_raise
 
 log = structlog.get_logger(__name__)
 
-#: The guard of every GitHub call: a lowercase slug of at most 49 characters, a dash, and 8 hex.
+#: The guard of every GitHub call: a lowercase slug of at most 47 characters, a dash, and 8 hex
+#: (56 characters in all). ``\Z``, not ``$``: ``$`` also matches before a final newline.
 #: It accepts the convention (``CONVENTION_NAME``, up to 56 characters) and the names that jobs
 #: had before FRE-1828 (``page-<8 hex>``), so a fix of an old artifact still finds its repo until
 #: the rename script has run. It refuses anything that could form a path.
-REPO_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,47}[a-z0-9])?-[0-9a-f]{8}$")
+REPO_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,45}[a-z0-9])?-[0-9a-f]{8}\Z")
 
 #: What a repo contains (FRE-1828). It is not the language, and it is not the job's ``kind``.
 REPO_TYPES: tuple[str, ...] = ("page", "app", "script", "lib")
 
 #: The convention for a new repo: ``<type>-<name>-<8 hex of the job id>``. The name is 2 to 5
 #: words of ``a-z0-9``, at most 40 characters (checked by :func:`check_repo_parts`).
-CONVENTION_NAME = re.compile(r"^(?:page|app|script|lib)-[a-z0-9]+(?:-[a-z0-9]+){1,4}-[0-9a-f]{8}$")
-_NAME_WORDS = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+){1,4}$")
+CONVENTION_NAME = re.compile(r"^(?:page|app|script|lib)-[a-z0-9]+(?:-[a-z0-9]+){1,4}-[0-9a-f]{8}\Z")
+_NAME_WORDS = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+){1,4}\Z")
 _NAME_MAX = 40
 _DESCRIPTION_MAX = 350
 _FIRST_LINE_MAX = 200
@@ -347,7 +348,7 @@ class GitHubAppHost:
 
         Returns:
             ``renamed``, or ``already_renamed`` when a private repo of the organization holds the
-            new name already.
+            new name already (only its description is set then).
 
         Raises:
             ValueError: If a name is not a dev-agent repo name. No call was made.
@@ -360,6 +361,16 @@ class GitHubAppHost:
         if existing.status_code == 200:
             if not self._private_of_org(existing.json()):
                 raise DevAgentRepoError(f"repo {new} is not private in {self._config.org}")
+            if description is not None:
+                # A re-run after a lost commit: the rename was done, the description may not be.
+                described = await self._request(
+                    "PATCH",
+                    f"/repos/{self._config.org}/{new}",
+                    token,
+                    {"description": description},
+                )
+                if described.status_code != 200:
+                    raise self._fail(described, "repo description")
             return "already_renamed"
         if existing.status_code != 404:
             raise self._fail(existing, "repo read")

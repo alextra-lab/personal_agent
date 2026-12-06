@@ -422,6 +422,7 @@ class TestTheRepoNameOnTheCard:
             ("page", "a" * 41),
             ("page", "a-" + "b" * 40),  # too long
             ("page", "../../evil"),
+            ("page", "click-counter\n"),  # a final newline
         ],
     )
     async def test_a_bad_type_or_name_is_refused_before_the_card_with_no_row(
@@ -468,6 +469,56 @@ class TestTheRepoNameOnTheCard:
             fields = await start_dev_job_pre_card_check(args, _ctx())
         assert fields is not None
         assert fields["repo"] == "page-click-counter-35bf5246"
+
+    @pytest.mark.parametrize(
+        ("repo_type", "name"),
+        [("python", "click-counter"), ("page", "Bad Name!"), ("page", "click-counter\n")],
+    )
+    async def test_a_fix_of_an_agent_built_page_checks_a_type_and_name_that_it_gets(
+        self, available: MagicMock, repo_type: str, name: str
+    ) -> None:
+        """The source repo is kept, but a bad value that the model sends is not silently kept."""
+        store = MagicMock()
+        store.fix_source_exists = AsyncMock(return_value=True)
+        store.fix_source_repo = AsyncMock(return_value="page-click-counter-35bf5246")
+        store.refusal_before_card = AsyncMock(return_value=None)
+        args = {
+            "task": "Fix it.",
+            "mode": "fix",
+            "kind": "page",
+            "artifact_id": str(uuid4()),
+            "type": repo_type,
+            "name": name,
+        }
+        with (
+            patch.object(settings, "dev_agent_supervisor_enabled", True),
+            patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
+            pytest.raises(DevJobError) as refused,
+        ):
+            await start_dev_job_pre_card_check(args, _ctx())
+        assert refused.value.code == "invalid_arguments"
+
+    async def test_a_fix_of_an_agent_built_page_takes_a_good_type_and_name(
+        self, available: MagicMock
+    ) -> None:
+        store = MagicMock()
+        store.fix_source_exists = AsyncMock(return_value=True)
+        store.fix_source_repo = AsyncMock(return_value="page-click-counter-35bf5246")
+        store.refusal_before_card = AsyncMock(return_value=None)
+        args = {
+            "task": "Fix it.",
+            "mode": "fix",
+            "kind": "page",
+            "artifact_id": str(uuid4()),
+            "type": "page",
+            "name": "click-counter",
+        }
+        with (
+            patch.object(settings, "dev_agent_supervisor_enabled", True),
+            patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
+        ):
+            fields = await start_dev_job_pre_card_check(args, _ctx())
+        assert fields is not None and fields["repo"] == "page-click-counter-35bf5246"
 
     async def test_a_fix_of_an_uploaded_page_needs_a_type_and_a_name(
         self, available: MagicMock

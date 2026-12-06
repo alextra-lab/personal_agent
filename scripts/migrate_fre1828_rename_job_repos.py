@@ -62,12 +62,12 @@ class Rename:
     new: str
 
 
-#: Proposed from each task text; the owner confirms them before ``--apply``. The third task was
-#: "a Python command-line tool", so its name is the least certain.
+#: Proposed from each task text; the owner confirms them before ``--apply``. The third task
+#: enumerates Akamai AppSec configurations.
 PROPOSED: tuple[Rename, ...] = (
     Rename("page-35bf5246", "page-click-counter-35bf5246"),
     Rename("page-6d94d440", "script-akamai-threat-scan-6d94d440"),
-    Rename("page-deb61752", "script-command-line-tool-deb61752"),
+    Rename("page-deb61752", "script-akamai-appsec-configs-deb61752"),
 )
 
 Outcome = Literal["renamed", "already_renamed", "already_done"]
@@ -141,6 +141,11 @@ async def review(pool: asyncpg.Pool, renames: Sequence[Rename]) -> list[str]:
         The lines to print. A line that starts with ``PROBLEM`` blocks ``--apply``.
     """
     lines: list[str] = []
+    active = await pool.fetch(
+        "SELECT id, state FROM dev_jobs WHERE state = ANY($1::text[])", _ACTIVE
+    )
+    for job in active:
+        lines.append(f"PROBLEM job {job['id']} is active ({job['state']}): wait for it to end")
     for rename in renames:
         try:
             check_rename(rename)
@@ -246,8 +251,9 @@ async def run(
     Returns:
         The lines to print, and whether every rename was fine.
     """
-    if not apply:
-        lines = await review(pool, renames)
+    lines = await review(pool, renames)
+    if not apply or any("PROBLEM" in line for line in lines):
+        # ``--apply`` makes the same checks as the dry run, and stops on any problem line.
         return lines, not any("PROBLEM" in line for line in lines)
     assert host is not None
     lines, ok = [], True

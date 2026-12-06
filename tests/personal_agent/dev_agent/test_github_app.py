@@ -98,6 +98,8 @@ class TestRepoName:
             "../evil-name",
             "klick-zähler",  # not a-z
             "a-" + "b" * 40,  # 41+ characters
+            "click-counter\n",  # "$" would match before a final newline
+            "click-counter\r",
             7,
         ],
     )
@@ -128,6 +130,19 @@ class TestRepoName:
     def test_the_host_guard_refuses_a_path(self) -> None:
         for bad in ("../evil", "a/b-1234abcd", "page-click-counter-1234ABCD", "x"):
             assert not REPO_NAME.match(bad)
+
+    def test_a_final_newline_fails_every_guard(self) -> None:
+        """``$`` matches before a final newline: the guards must not."""
+        for good in ("page-click-counter-1234abcd", "page-1234abcd"):
+            assert REPO_NAME.match(good)
+            assert not REPO_NAME.match(good + "\n")
+        assert not CONVENTION_NAME.match("page-click-counter-1234abcd\n")
+
+    def test_the_host_guard_limit_is_the_longest_convention_name(self) -> None:
+        longest = repo_name("script", "a" * 20 + "-" + "b" * 19, _JOB)
+        assert len(longest) == 56
+        assert REPO_NAME.match(longest)
+        assert not REPO_NAME.match("a" * 48 + "-1234abcd")  # 57 characters
 
 
 class TestRepoDescription:
@@ -303,6 +318,25 @@ class TestRenameRepo:
         assert json.loads(patch_call.content) == {
             "name": "page-c-35bf5246",
             "description": "Count clicks. | job x | 2026-12-06",
+        }
+
+    async def test_an_already_renamed_repo_still_gets_the_description(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(200, json=_repo_body("page-click-counter-35bf5246"))
+            return httpx.Response(200, json=_repo_body("page-click-counter-35bf5246"))
+
+        outcome = await _host(handler, calls).rename_repo(
+            "page-35bf5246", "page-click-counter-35bf5246", "Count clicks. | job x | 2026-12-06"
+        )
+
+        assert outcome == "already_renamed"
+        (patch_call,) = [c for c in calls if c.method == "PATCH"]
+        assert patch_call.url.path == "/repos/example-org/page-click-counter-35bf5246"
+        assert json.loads(patch_call.content) == {
+            "description": "Count clicks. | job x | 2026-12-06"
         }
 
     async def test_a_repo_that_has_the_new_name_already_is_not_renamed_again(self) -> None:

@@ -96,3 +96,20 @@ describe('mergeDevJob', () => {
     expect(merged.step).toBe('tool shell');
   });
 });
+
+describe('parseDevJobCard — the branch link and the save problem (FRE-1822)', () => {
+  it('keeps both fields', () => {
+    const card = parseDevJobCard(
+      payload({ branch_url: 'https://github.com/o/r/tree/job/1', save_problem: 'save_failed' }),
+    );
+    expect(card?.branch_url).toBe('https://github.com/o/r/tree/job/1');
+    expect(card?.save_problem).toBe('save_failed');
+  });
+
+  it('accepts a card stored before the fields existed', () => {
+    const card = parseDevJobCard(payload());
+    expect(card).not.toBeNull();
+    expect(card?.branch_url).toBeNull();
+    expect(card?.save_problem).toBeNull();
+  });
+});

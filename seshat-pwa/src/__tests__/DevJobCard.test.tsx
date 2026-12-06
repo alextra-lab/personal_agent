@@ -171,3 +171,42 @@ describe('DevJobCard — a job that ended', () => {
     expect(screen.getByRole('status').getAttribute('aria-live')).toBe('off');
   });
 });
+
+describe('DevJobCard — the saved work (ADR-0159 A2, FRE-1822)', () => {
+  it.each(['failed', 'cap_reached', 'timed_out', 'failed_check'] as const)(
+    'links the repo and the branch when the job ended as %s',
+    (state) => {
+      render(
+        <DevJobCard
+          card={card({
+            event: 'end',
+            state,
+            ended: true,
+            repo_url: 'https://github.com/example-org/page-abc',
+            branch_url: 'https://github.com/example-org/page-abc/tree/job/1',
+          })}
+        />,
+      );
+      expect(screen.getByRole('link', { name: /^repo$/i }).getAttribute('href')).toBe(
+        'https://github.com/example-org/page-abc',
+      );
+      expect(screen.getByRole('link', { name: /^branch$/i }).getAttribute('href')).toBe(
+        'https://github.com/example-org/page-abc/tree/job/1',
+      );
+    },
+  );
+
+  it('shows no branch link while the job runs', () => {
+    render(<DevJobCard card={card({ branch_url: 'https://github.com/x/y/tree/job/1' })} />);
+    expect(screen.queryByRole('link', { name: /branch/i })).toBeNull();
+  });
+
+  it('says that the committed work is kept when the save step gave no save commit', () => {
+    render(
+      <DevJobCard
+        card={card({ event: 'end', state: 'failed', ended: true, save_problem: 'save_too_large' })}
+      />,
+    );
+    expect(screen.getByText(/too large to save/i)).toBeDefined();
+  });
+});

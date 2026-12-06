@@ -55,7 +55,7 @@ class EmitDevJob(Protocol):
 #: The row of a job with its spend: the final spend once ended, else the committed spend so far.
 JOB_CARD_SQL = """
     SELECT j.id, j.session_id, j.mode, j.state, j.failure_reason, j.check_result, j.repo,
-           j.result_artifact_id, j.main_moved,
+           j.result_artifact_id, j.main_moved, j.result_commit, j.save_problem,
            COALESCE(j.spend_usd, s.committed_usd) AS spend_usd
       FROM dev_jobs j
       LEFT JOIN dev_job_spend s ON s.job_id = j.id
@@ -147,6 +147,13 @@ def card_payload(
     artifact = row["result_artifact_id"]
     repo = row["repo"]
     state = str(row["state"])
+    repo_url = f"{context.repo_base_url}/{repo}" if repo and context.repo_base_url else None
+    # The branch exists when the gateway pushed a head. That holds at every end state (A2.3).
+    branch_url = (
+        f"{repo_url}/tree/job/{row['id']}"
+        if repo_url and row["result_commit"] is not None
+        else None
+    )
     return {
         "event": event,
         "job_id": str(row["id"]),
@@ -158,7 +165,9 @@ def card_payload(
         "cap_usd": None if context.cap_usd is None else str(context.cap_usd),
         "failure_reason": row["failure_reason"],
         "check_result": _check_result(row["check_result"]),
-        "repo_url": (f"{context.repo_base_url}/{repo}" if repo and context.repo_base_url else None),
+        "repo_url": repo_url,
+        "branch_url": branch_url,
+        "save_problem": row["save_problem"],
         "result_artifact_id": None if artifact is None else str(artifact),
         "main_moved": row["main_moved"],
     }

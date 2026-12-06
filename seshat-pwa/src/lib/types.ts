@@ -217,6 +217,10 @@ export interface DevJobCardData {
   failure_reason: string | null;
   check_result: DevJobCheckResult | null;
   repo_url: string | null;
+  /** A2.5: the job branch on GitHub, when the gateway pushed a head. Absent on older cards. */
+  branch_url?: string | null;
+  /** A2.2.4: `save_too_large` or `save_failed` when the save step gave no save commit. */
+  save_problem?: string | null;
   result_artifact_id: string | null;
   /** D8.9: true when main moved to the result, false when it did not, null when unknown. */
   main_moved: boolean | null;

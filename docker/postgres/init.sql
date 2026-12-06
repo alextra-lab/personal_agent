@@ -631,6 +631,9 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     -- D8.9 (FRE-1685, migration 0040): true when main moved to the result commit, false when main
     -- was not an ancestor of the result, NULL when unknown or not tried.
     main_moved          BOOLEAN,
+    -- A2.2.4 (FRE-1822, migration 0044): why the save step of the handoff gave no save commit,
+    -- 'save_too_large' or 'save_failed'. NULL when the save worked or had nothing to save.
+    save_problem        TEXT,
     CHECK (mode <> 'fix' OR source_artifact_id IS NOT NULL)
 );
 

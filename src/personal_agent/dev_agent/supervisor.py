@@ -10,16 +10,19 @@ A job's path:
    after ``prepare``, so the time of ``prepare`` does not use up the token's grace;
 2. the adapter runs the task until it ends, the 60-minute limit passes, or the broker stops the
    token (``cap_reached`` / ``cost_unknown``, D5.8);
-3. fenced ``revoke_token`` and ``stop_agent`` (D8.8.1), then the pipeline's handoff;
+3. fenced ``revoke_token`` and ``stop_agent`` (D8.8.1), then the pipeline's handoff. This holds at
+   every end state after the agent ran, a token stop (``cap_reached``, ``cost_unknown``) included.
+   The handoff saves the agent's work to ``job/<job id>`` (ADR-0159 Amendment 1, A2);
 4. a result → ``checking`` → check → ``delivering`` → delivery → the pipeline's ``advance_main``
-   (D8.9) → ``succeeded``;
+   (D8.9) → ``succeeded``. Only this path moves ``main``;
 5. every end state is one fenced ``cleanup``: revoke the token, remove the job's containers and
    volume and verify, then the end state. The job leaves the one-job slot only after that.
 
 **Recovery** (D9.6) runs on every scan, not only at start. A job whose lease expired is taken under
-a new lease. A ``delivering`` job resumes its delivery. Any other job is cleaned up and ends
-``failed``/``supervisor_restart``. **The orphan sweep** removes containers and volumes of jobs at an
-end state, which undoes a late keyed action (D9.5).
+a new lease. A ``delivering`` job resumes its delivery. Any other job saves its work first, when its
+workspace volume still exists (A2.6), then is cleaned up and ends ``failed``/``supervisor_restart``.
+**The orphan sweep** removes containers and volumes of jobs at an end state, which undoes a late
+keyed action (D9.5).
 
 **Stop rule.** The keeper renews every 30 s. When no renewal succeeds for 60 s, it cancels the
 work. While a fenced action runs, the action holds the job row, so no one can take the lease, and
@@ -66,6 +69,9 @@ _STOP_STATES: dict[str, JobState] = {
     "cap_reached": JobState.CAP_REACHED,
     "cost_unknown": JobState.COST_UNKNOWN,
 }
+
+#: Refusals that come after the push: the work is on its job branch, but it is no page (A2.3).
+_PAGE_REASONS = frozenset({"page_missing", "page_too_large"})
 
 
 @dataclass(frozen=True)
@@ -478,13 +484,10 @@ class JobSupervisor:
             if job.state is JobState.DELIVERING:
                 self._start(job, lease, self._resume_delivery)
                 continue
+            fence = Fence(self._store, lease, self.policy, None)
+            await self._save_before_cleanup(job, fence)
             try:
-                await self._end(
-                    job,
-                    Fence(self._store, lease, self.policy, None),
-                    JobState.FAILED,
-                    "supervisor_restart",
-                )
+                await self._end(job, fence, JobState.FAILED, "supervisor_restart")
             except Exception as exc:  # noqa: BLE001 — the job stays active; its lease expires; retried
                 log.error(
                     "dev_job_recovery_cleanup_failed",
@@ -493,6 +496,38 @@ class JobSupervisor:
                     error=str(exc),
                     trace_id=job.trace_id.hex,
                 )
+
+    async def _save_before_cleanup(self, job: DevJob, fence: Fence) -> None:
+        """Save the work of a recovered job before its cleanup removes the workspace (A2.6).
+
+        The order of D8.8.1 holds: revoke the token, stop the container, then the handoff. It runs
+        only when the job has a repo and a base, and its workspace volume still exists. Whatever
+        goes wrong here is logged: the cleanup and the end state must still follow.
+        """
+        if job.repo is None or job.base_commit is None:
+            return
+
+        async def revoke(conn: asyncpg.Connection) -> None:
+            await revoke_job_token(conn, job.id)
+
+        async def stop_agent(conn: asyncpg.Connection) -> None:
+            del conn
+            await self._launcher.stop(job.id)
+
+        try:
+            if not await self._launcher.workspace_exists(job.id):
+                return
+            await fence.run("revoke_token", revoke)
+            await fence.run("stop_agent", stop_agent)
+            await self._pipeline.handoff(job, fence)
+        except Exception as exc:  # noqa: BLE001 — the cleanup and the end state follow
+            log.warning(
+                "dev_job_recovery_save_failed",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                reason=getattr(exc, "reason", None),
+                trace_id=job.trace_id.hex,
+            )
 
     async def sweep_orphans(self) -> None:
         """Remove containers and volumes of jobs that are at an end state or have no row (D9.5)."""
@@ -637,16 +672,19 @@ class JobSupervisor:
             return None
 
         stop_reason = await fence.run("revoke_token", read_and_revoke) or keeper.stop_reason
-        if stop_reason is not None:
-            state = _STOP_STATES.get(stop_reason, JobState.FAILED)
-            await self._end(job, fence, state, stop_reason, revoked=True)
-            return
 
         async def stop_agent(conn: asyncpg.Connection) -> None:
             del conn
             await self._launcher.stop(job.id)
 
         await fence.run("stop_agent", stop_agent)
+        if stop_reason is not None:
+            # A stop keeps the agent's work too (A2.1). The end state stays the stop's state,
+            # whatever the handoff does, and no check runs: only a passing job moves main.
+            await self._save_after_stop(job, fence)
+            state = _STOP_STATES.get(stop_reason, JobState.FAILED)
+            await self._end(job, fence, state, stop_reason, revoked=True)
+            return
         try:
             result = await self._pipeline.handoff(job, fence)
         except DevJobRefusedError as refused:
@@ -656,8 +694,13 @@ class JobSupervisor:
                 reason=refused.reason,
                 trace_id=job.trace_id.hex,
             )
+            reason = refused.reason
+            if reason in _PAGE_REASONS and not timed_out and not (outcome and outcome.success):
+                # The work is saved, and the agent did not finish: say that, not the page rule.
+                missing = outcome.what_was_missing if outcome is not None else "no_outcome"
+                reason = f"agent: {missing}"
             state = JobState.TIMED_OUT if timed_out else JobState.FAILED
-            await self._end(job, fence, state, refused.reason, revoked=True)
+            await self._end(job, fence, state, reason, revoked=True)
             return
         if result is None:
             if timed_out:
@@ -677,6 +720,21 @@ class JobSupervisor:
         await self._store.transition(fence.lease, JobState.DELIVERING)
         await self._notify(job, "state")
         await self._deliver(job, fence)
+
+    async def _save_after_stop(self, job: DevJob, fence: Fence) -> None:
+        """Run the handoff after a token stop. A refusal or a failure never changes the end state."""
+        try:
+            await self._pipeline.handoff(job, fence)
+        except LeaseLostError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the job still ends in the state of its stop
+            log.warning(
+                "dev_job_stop_save_failed",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                reason=getattr(exc, "reason", None),
+                trace_id=job.trace_id.hex,
+            )
 
     async def _resume_delivery(self, job: DevJob, fence: Fence, keeper: LeaseKeeper) -> None:
         del keeper

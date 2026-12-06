@@ -290,17 +290,53 @@ ADR-0159 D8. The gateway holds the GitHub App key and is the only party that wri
 - **Handoff.** `handoff-bundle.sh` never opens the workspace as a git repo. It reads the branch head
   as text, then bundles it from a new repo in `/tmp` that uses only the workspace's object store.
   The gateway fetches the bundle into a clean mirror (fsck on), requires that the head descends from
-  the base, and refuses a symlink or submodule anywhere in the tree, and a missing or oversized
-  `dist/index.html`. Then it pushes `job/<job id>`, never by force.
+  the base, and refuses a symlink or submodule anywhere in the tree. Then it pushes
+  `job/<job id>`, never by force. A missing or oversized `dist/index.html` does not stop the push
+  (see "The save step" below). It ends the job as a result that is no page.
 - **main.** After the publish, `advance_main` moves `main` only by fast-forward. `dev_jobs.main_moved`
   is `true`, `false` (main was not an ancestor, so it stayed), or `NULL` (unknown).
 - **Token scope.** Repo creation uses `administration: write`. Git uses `contents: write` on one
   named repo. The token reaches git only as an environment header, never on a command line.
 
+### The save step (ADR-0159 Amendment 1, A2; FRE-1822)
+
+At every end state after the agent ran, the handoff keeps the agent's work on `job/<job id>`. This
+holds for `failed`, `cap_reached`, `cost_unknown`, `timed_out`, `failed_check` and a recovered job.
+Only a job that passes its check moves `main`.
+
+- **Two container runs.** `handoff-bundle.sh <branch>` bundles the agent's last commit. The gateway
+  copies that bundle out and removes the run. Then `handoff-bundle.sh --save <branch>` runs in a new
+  container with the same `handoff` profile. A save that fails, passes a limit or reaches the
+  wall-clock limit never costs the commits. The job records `dev_jobs.save_problem`
+  (`save_too_large` or `save_failed`), and the card says so.
+- **What the save does.** It lists regular files with `find` (no `git add`, `status` or
+  `ls-files` on the workspace, so no `.gitignore`, `.gitattributes` or filter applies). It leaves
+  out links, any `.git` entry and every folder of a nested repo, files over 50 MB, and the folders
+  of the exclude lists in `personal_agent.dev_agent.save_policy` (`node_modules`, `.venv`,
+  `__pycache__`, the caches at any depth; `build`, `out`, `coverage` and similar at the top only).
+  It sums the sizes before it hashes anything. It stops over 64 MB in total or over 20000 files.
+  It hashes with `--no-filters`, lays the files over the last commit's tree with
+  `update-index --index-info`, and writes one commit with a fixed author and fixed dates. Objects and
+  the index go to `/out`. Nothing of the workspace is copied. The same work gives the same commit
+  id. A path list line is `./<path>`, so git never reads a name that starts with a double quote as
+  a quoted path. A name with a newline or a trailing carriage return is left out, and git skips a
+  name that it refuses (`.GIT/x`, `git~1/x`).
+- **A refused push.** When GitHub refuses the push of the save commit (a workflow file without the
+  permission, push protection), the gateway pushes the first bundle's head and the job records
+  `save_failed`.
+- **Exit status.** 0 saved, 10 nothing to save, 12 too large, 3 other failure.
+- **The gateway checks the save commit again.** It must have the first bundle's head as its only
+  parent. Its changes must hold no link, no excluded path and no file over 50 MB.
+- **A committed link** still refuses the whole head (`tree_has_link`). The save keeps a link that
+  the last commit holds, so the gateway sees it.
+- **Recovery.** A recovered job (`supervisor_restart`) saves its work before its cleanup, when its
+  workspace volume still exists and the job has a repo and a base.
+
 ### Deploy (master)
 
 1. Rebuild the handoff image: `make dev-agent-build` (the new `handoff-bundle.sh`).
 2. Apply `docker/postgres/migrations/0040_dev_jobs_main_moved.sql` with `AGENT_DATABASE_ADMIN_URL`.
+   FRE-1822 adds `0044_dev_jobs_save_problem.sql`. Apply it BEFORE the gateway image of FRE-1822 runs.
 3. Put the four GitHub values in the gateway's `.env`: `AGENT_DEV_AGENT_GITHUB_APP_ID`,
    `AGENT_DEV_AGENT_GITHUB_INSTALLATION_ID`, `AGENT_DEV_AGENT_GITHUB_ORG` (the values are on the
    ticket, FRE-1685), and `AGENT_DEV_AGENT_GITHUB_APP_PRIVATE_KEY_B64`, the output of

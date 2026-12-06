@@ -5,7 +5,8 @@
  *
  * Shows the state, the latest step of the OpenCode event stream and the spend against the cap.
  * At the end it shows the artifact card (success) or the failure with the repo link and the
- * check result. When main did not move to the result (D8.9), it says so.
+ * check result, and the branch link when the gateway pushed a head (A2.5). When main did not move
+ * to the result (D8.9), it says so.
  */
 
 import type { DevJobCardData, DevJobState } from '@/lib/types';
@@ -35,6 +36,11 @@ const REASON_TEXT: Record<string, string> = {
   check_failed: 'The page did not pass the check.',
   time_limit: 'The job reached its time limit.',
   no_result: 'The agent ended without a result.',
+};
+
+const SAVE_PROBLEM_TEXT: Record<string, string> = {
+  save_too_large: 'The files that were not committed were too large to save. Committed work is kept.',
+  save_failed: 'The files that were not committed could not be saved. Committed work is kept.',
 };
 
 export function DevJobCard({ card }: DevJobCardProps) {
@@ -85,6 +91,23 @@ export function DevJobCard({ card }: DevJobCardProps) {
         >
           Repo
         </a>
+      )}
+
+      {card.ended && card.branch_url != null && (
+        <a
+          href={card.branch_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-2 ml-3 inline-block text-xs text-accent underline"
+        >
+          Branch
+        </a>
+      )}
+
+      {card.ended && card.save_problem != null && (
+        <p className="mt-2 text-xs text-ink-muted">
+          {SAVE_PROBLEM_TEXT[card.save_problem] ?? card.save_problem}
+        </p>
       )}
 
       {card.ended && card.main_moved === false && (

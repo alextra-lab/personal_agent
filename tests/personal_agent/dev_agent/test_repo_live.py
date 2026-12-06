@@ -37,6 +37,7 @@ from personal_agent.dev_agent.launcher import JOB_LABEL, SCOPE_LABEL, DockerLaun
 from personal_agent.dev_agent.repo_pipeline import GitHubRepoPipeline, job_branch
 from personal_agent.dev_agent.supervisor import Fence, SupervisorPolicy
 from personal_agent.dev_agent.toolkit import fill_toolkit_volume
+from personal_agent.exceptions import DevJobRefusedError
 
 from .conftest import MakeJob
 from .test_repo_pipeline_integration import LocalHost
@@ -176,6 +177,52 @@ class TestHostileWorkspace:
                        "bundle", "list-heads", "/out/job.bundle")  # fmt: skip
         assert heads.split()[1:] == [f"refs/heads/{branch}"]
 
+    async def test_the_save_step_runs_nothing_hostile_and_leaves_the_excluded_out(
+        self, handoff_profile: ContainerProfile, scratch: list[str]
+    ) -> None:
+        """FRE-1822: the save step in the hardened container, on a hostile workspace.
+
+        The workspace is read-only and the user is 10001, as in production. The hostile config and
+        a ``* filter=x`` attribute run nothing. The save commit holds the new file and no folder of
+        the exclude list.
+        """
+        tag = uuid4().hex[:8]
+        image = handoff_profile.image
+        branch = f"job/{uuid4()}"
+        ws = _volume(scratch, f"fre1822-ws-{tag}")
+        marker = _volume(scratch, f"fre1822-marker-{tag}")
+        out = _volume(scratch, f"fre1822-out-{tag}")
+        docker("run", "--rm", "-u", "0", "-v", f"{marker}:/marker", "--entrypoint", "chmod",
+               image, "0777", "/marker")  # fmt: skip
+        docker("run", "--rm", "-v", f"{ws}:/workspace", "--entrypoint", "sh", image, "-c",
+               _HOSTILE, "sh", branch)  # fmt: skip
+        uncommitted = (
+            "cd /workspace && echo new > saved.py && mkdir -p node_modules/p .venv && "
+            "echo x > node_modules/p/i.js && echo v > .venv/c && ln -s saved.py link && "
+            "echo '!node_modules/' > .gitignore"
+        )
+        docker(
+            "run", "--rm", "-v", f"{ws}:/workspace", "--entrypoint", "sh", image, "-c", uncommitted
+        )
+        name = f"fre1822-save-{tag}"
+        scratch.append(name)
+        args = build_create_args(
+            handoff_profile, name=name, network_name="none", labels={},
+            volumes={"/workspace": ws, "/out": out},
+        )  # fmt: skip
+        args = [*args[:-1], "-v", f"{marker}:/marker", args[-1]]
+        docker(*args[1:], "--save", branch)
+        result = subprocess.run(["docker", "start", "-a", name], capture_output=True)
+        assert result.returncode == 0, result.stderr.decode()
+        assert _markers(image, marker) == [], "the hostile config ran during the save"
+        listing = docker("run", "--rm", "-v", f"{out}:/out:ro", "--entrypoint", "sh", image, "-c",
+                         "cd /tmp && git init -q --bare r && cd r && "
+                         f"git fetch -q /out/save.bundle +refs/heads/{branch}:refs/x && "
+                         "git ls-tree -r --name-only refs/x")  # fmt: skip
+        files = sorted(listing.split())
+        assert "saved.py" in files and "f" in files
+        assert not [f for f in files if f.startswith(("node_modules", ".venv", "link"))]
+
     async def test_a_symbolic_ref_is_refused(
         self, handoff_profile: ContainerProfile, scratch: list[str]
     ) -> None:
@@ -274,6 +321,74 @@ class TestWholePath:
         assert result == agent_head
         assert host.ref(repo, f"refs/heads/{branch}") == agent_head
         assert host.ref(repo, "refs/heads/main") == base, "main on the remote did not change"
+        # Everything was committed, so the save run exits 10 (nothing to save). The launcher must
+        # read that status through ``docker start -a`` and record no problem (FRE-1822).
+        problem = await admin_pool.fetchval(
+            "SELECT save_problem FROM dev_jobs WHERE id = $1", job.id
+        )
+        assert problem is None
         labelled = docker("ps", "-aq", "--filter", f"label={JOB_LABEL}={job.id}").split()
         assert len(labelled) == 1, "only the stopped agent container remains; the handoff is gone"
+        await launcher.remove(job.id)
+
+    async def test_uncommitted_work_with_no_commit_reaches_the_job_branch(
+        self,
+        live: tuple[DockerLauncher, LocalHost, str],
+        store: JobStore,
+        admin_pool: asyncpg.Pool,
+        make_job: MakeJob,
+    ) -> None:
+        """FRE-1822: the agent made no commit. The save step keeps its files, in the real images."""
+        launcher, host, _ = live
+        job = await make_job()
+        taken = await store.claim_new("fre1822-live", 120.0)
+        assert taken is not None
+        fence = Fence(store, taken[1], SupervisorPolicy(), None)
+        pipeline = GitHubRepoPipeline(pool=admin_pool, launcher=launcher, host=host, pages=None)
+
+        prepared = await pipeline.prepare(job, fence)
+        repo, base = prepared.job.repo or "", prepared.job.base_commit
+        await launcher.start(
+            job.id, job_token="t", server_password="p", workspace=prepared.workspace
+        )
+        branch = job_branch(job.id)
+        agent = (
+            "set -e; cd /workspace; echo 'print(1)' > cli.py; "
+            "mkdir -p node_modules/p; echo x > node_modules/p/i.js; ln -s cli.py lnk; "
+            "echo quoted > '\"cli.py\".txt'"
+        )
+        docker("exec", agent_container_name(job.id), "sh", "-c", agent)
+        await launcher.stop(job.id)
+
+        with pytest.raises(DevJobRefusedError, match="page_missing"):
+            await pipeline.handoff(prepared.job, fence)
+
+        head = host.ref(repo, f"refs/heads/{branch}")
+        assert head is not None and head != base
+        assert host.blob(repo, f"{head}:cli.py") == b"print(1)\n"
+        # A name that starts with a double quote is saved as itself (review B1), in the real image.
+        assert host.blob(repo, f'{head}:"cli.py".txt') == b"quoted\n"
+        files = (
+            subprocess.run(
+                [
+                    "git",
+                    "--git-dir",
+                    str(host.root / f"{repo}.git"),
+                    "ls-tree",
+                    "-r",
+                    "--name-only",
+                    head,
+                ],
+                capture_output=True,
+                check=True,
+            )
+            .stdout.decode()
+            .split()
+        )
+        assert not [f for f in files if f.startswith(("node_modules", "lnk"))]
+        assert host.ref(repo, "refs/heads/main") == base
+        row = await admin_pool.fetchrow(
+            "SELECT result_commit, save_problem FROM dev_jobs WHERE id = $1", job.id
+        )
+        assert (row["result_commit"], row["save_problem"]) == (head, None)
         await launcher.remove(job.id)

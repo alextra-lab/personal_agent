@@ -35,6 +35,12 @@ from personal_agent.dev_agent.container_spec import (
     build_create_args,
 )
 from personal_agent.dev_agent.publish_check import CheckMode, CheckSetup
+from personal_agent.dev_agent.save_policy import (
+    EXIT_NOTHING_TO_SAVE,
+    EXIT_SAVE_TOO_LARGE,
+    SAVE_FAILED,
+    SAVE_TOO_LARGE,
+)
 from personal_agent.dev_agent.toolkit import (
     ToolkitAsset,
     check_toolkit_contents,
@@ -58,6 +64,26 @@ DOCKER_TIMEOUT_SECONDS = 60.0
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 #: The file that the handoff container writes in its output volume.
 BUNDLE_FILE = "job.bundle"
+#: The file that the save run of the handoff container writes (ADR-0159 A2).
+SAVE_BUNDLE_FILE = "save.bundle"
+
+
+class BundleTooLargeError(DevAgentLaunchError):
+    """A bundle passes the size cap: the file in the tar, or the copy of it."""
+
+
+@dataclass(frozen=True)
+class SaveResult:
+    """What the save run of the handoff container gave (ADR-0159 A2.2).
+
+    Attributes:
+        bundle: The bundle of the save commit, or ``None``.
+        problem: ``save_too_large`` or ``save_failed`` when the save did not work, else ``None``.
+            ``bundle`` and ``problem`` are both ``None`` when no file differs from the last commit.
+    """
+
+    bundle: bytes | None
+    problem: str | None
 
 
 def workspace_volume_name(job_id: UUID) -> str:
@@ -155,7 +181,9 @@ def parse_single_file_tar(data: bytes, name: str, max_bytes: int) -> bytes:
             if len(members) != 1:
                 raise DevAgentLaunchError(f"expected one file in the tar, found {len(members)}")
             member = members[0]
-            if member.name != name or not member.isfile() or member.size > max_bytes:
+            if member.name == name and member.isfile() and member.size > max_bytes:
+                raise BundleTooLargeError(f"the tar member is over {max_bytes} bytes")
+            if member.name != name or not member.isfile():
                 raise DevAgentLaunchError("the tar member is not the expected regular file")
             extracted = tar.extractfile(member)
             if extracted is None:
@@ -394,6 +422,14 @@ class AgentLauncher(Protocol):
         """Run the handoff container on the stopped job's workspace. Return the bundle bytes."""
         ...
 
+    async def save_workspace(self, job_id: UUID, branch: str) -> SaveResult:
+        """Run the save step of the handoff container. A failure is a result, not a raise."""
+        ...
+
+    async def workspace_exists(self, job_id: UUID) -> bool:
+        """Return whether the job's workspace volume still exists."""
+        ...
+
 
 class DockerLauncher:
     """The local Docker implementation of :class:`AgentLauncher`."""
@@ -618,12 +654,83 @@ class DockerLauncher:
             DevAgentLaunchError: If the handoff profile is not set, the container fails or passes
                 its time limit, or the output is not one bundle file.
         """
+        _, bundle = await self._handoff_run(job_id, [branch], BUNDLE_FILE, accepted=(0,))
+        if bundle is None:
+            raise DevAgentLaunchError("the handoff run gave no bundle")
+        log.info("dev_agent_handoff_bundled", job_id=str(job_id), bytes=len(bundle), trace_id=None)
+        return bundle
+
+    async def save_workspace(self, job_id: UUID, branch: str) -> SaveResult:
+        """Run the save step of the handoff on the job's workspace (ADR-0159 A2.2).
+
+        This is a second container run, after :meth:`bundle_workspace` returned. The agent's
+        commits are in the gateway's hands before this run starts, so a failure here, or a run
+        that passes the time limit, costs nothing that was committed.
+
+        Args:
+            job_id: The job. Its agent container must be stopped.
+            branch: The job branch, ``job/<job id>``.
+
+        Returns:
+            The bundle of the save commit. ``problem`` is ``save_too_large`` or ``save_failed``
+            when the run did not give one. A run with nothing to save gives neither.
+        """
+        try:
+            code, bundle = await self._handoff_run(
+                job_id,
+                ["--save", branch],
+                SAVE_BUNDLE_FILE,
+                accepted=(0, EXIT_NOTHING_TO_SAVE, EXIT_SAVE_TOO_LARGE),
+            )
+        except BundleTooLargeError:
+            return SaveResult(None, SAVE_TOO_LARGE)
+        except DevAgentLaunchError as exc:
+            log.warning(
+                "dev_agent_save_failed",
+                job_id=str(job_id),
+                error=str(exc)[:300],
+                trace_id=None,
+            )
+            return SaveResult(None, SAVE_FAILED)
+        if code == EXIT_SAVE_TOO_LARGE:
+            return SaveResult(None, SAVE_TOO_LARGE)
+        if code == EXIT_NOTHING_TO_SAVE:
+            return SaveResult(None, None)
+        log.info(
+            "dev_agent_save_bundled",
+            job_id=str(job_id),
+            bytes=len(bundle or b""),
+            trace_id=None,
+        )
+        return SaveResult(bundle, None)
+
+    async def _handoff_run(
+        self, job_id: UUID, command: Sequence[str], file: str, *, accepted: Sequence[int]
+    ) -> tuple[int, bytes | None]:
+        """Run one handoff container, and read ``file`` from its output volume after an exit 0.
+
+        Args:
+            job_id: The job.
+            command: The container's arguments.
+            file: The file in ``/out`` to copy out after an exit status of 0.
+            accepted: The exit statuses that are not a failure.
+
+        Returns:
+            The exit status, and the file bytes after an exit status of 0.
+
+        Raises:
+            DevAgentLaunchError: If the profile is not set, a Docker call fails, the run passes
+                its time limit or exits with another status, or the copy is not one file.
+            BundleTooLargeError: If the file passes :data:`MAX_BUNDLE_BYTES`.
+        """
         if self._handoff is None:
             raise DevAgentLaunchError("the launcher has no handoff profile")
         name = handoff_container_name(job_id)
         out = handoff_volume_name(job_id)
         labels = self._job_labels(job_id, "handoff")
         await self._docker("rm", "-f", name)
+        # A volume left by a gateway kill holds the files of an earlier run. Start from an empty one.
+        await self._docker("volume", "rm", "-f", out)
         try:
             await self._require(
                 "handoff volume create",
@@ -638,23 +745,53 @@ class DockerLauncher:
                 labels=labels,
                 volumes={"/workspace": workspace_volume_name(job_id), "/out": out},
             )
-            await self._require("handoff create", *args[1:], branch)
-            await self._bytes(
-                "handoff run",
-                "start", "-a", name,
-                timeout=float(self._handoff.wall_clock_seconds), max_stdout=65536,
-            )  # fmt: skip
-            data = await self._bytes(
-                "bundle copy",
-                "cp", f"{name}:/out/{BUNDLE_FILE}", "-",
-                timeout=DOCKER_TIMEOUT_SECONDS, max_stdout=MAX_BUNDLE_BYTES + 65536,
-            )  # fmt: skip
-            bundle = parse_single_file_tar(data, BUNDLE_FILE, MAX_BUNDLE_BYTES)
+            await self._require("handoff create", *args[1:], *command)
+            run = await self._run_bytes(
+                ["docker", "start", "-a", name],
+                timeout=float(self._handoff.wall_clock_seconds),
+                max_stdout=65536,
+            )
+            if run.returncode not in accepted:
+                raise DevAgentLaunchError(
+                    f"handoff run failed ({run.returncode}): {run.stderr.strip()[-500:]}"
+                )
+            if run.returncode != 0:
+                return run.returncode, None
+            copied = await self._run_bytes(
+                ["docker", "cp", f"{name}:/out/{file}", "-"],
+                timeout=DOCKER_TIMEOUT_SECONDS,
+                max_stdout=MAX_BUNDLE_BYTES + 65536,
+            )
+            if copied.returncode == 125:
+                raise BundleTooLargeError(f"the {file} copy passed the size cap")
+            if copied.returncode != 0:
+                raise DevAgentLaunchError(
+                    f"bundle copy failed ({copied.returncode}): {copied.stderr.strip()[-500:]}"
+                )
+            data = parse_single_file_tar(copied.stdout, file, MAX_BUNDLE_BYTES)
         finally:
             await self._docker("rm", "-f", name)
             await self._docker("volume", "rm", "-f", out)
-        log.info("dev_agent_handoff_bundled", job_id=str(job_id), bytes=len(bundle), trace_id=None)
-        return bundle
+        return 0, data
+
+    async def workspace_exists(self, job_id: UUID) -> bool:
+        """Return whether the job's workspace volume exists (ADR-0159 D9.6, A2.6).
+
+        Args:
+            job_id: The job.
+
+        Returns:
+            ``True`` when Docker still holds the volume.
+
+        Raises:
+            DevAgentLaunchError: If Docker fails for another reason than a missing volume.
+        """
+        result = await self._docker("volume", "inspect", workspace_volume_name(job_id))
+        if result.returncode == 0:
+            return True
+        if "No such volume" in result.stderr:
+            return False
+        raise DevAgentLaunchError(f"workspace volume inspect failed: {result.stderr.strip()[:300]}")
 
     def _check_profile(self) -> ContainerProfile:
         if self._check is None:

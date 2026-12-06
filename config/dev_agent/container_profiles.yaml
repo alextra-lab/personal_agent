@@ -47,7 +47,7 @@ agent:
     PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
     HTTPS_PROXY: http://dev-agent-proxy:3128
   env_from_launcher: [SESHAT_JOB_TOKEN, OPENCODE_SERVER_PASSWORD]
-  wall_clock_seconds: 1800
+  wall_clock_seconds: 3600
 
 check:
   name: check

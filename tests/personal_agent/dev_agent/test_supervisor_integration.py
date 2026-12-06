@@ -3,7 +3,7 @@
 
 The store runs on the test stack. Docker, the agent and the pipeline are fakes that record every
 call. A manual clock drives the keeper with the ADR's numbers (renew 30 s, stop after 60 s). Lease
-expiry and the 30-minute limit use Postgres time, so the tests seed past instants in the row.
+expiry and the 60-minute limit use Postgres time, so the tests seed past instants in the row.
 """
 
 from __future__ import annotations
@@ -201,18 +201,18 @@ class TestPausedSupervisor:
 
 
 class TestLimits:
-    async def test_a_job_past_30_minutes_reaches_the_handoff_and_ends_timed_out(
+    async def test_a_job_past_60_minutes_reaches_the_handoff_and_ends_timed_out(
         self, h: Harness, make_job: MakeJob
     ) -> None:
-        """AC-4: the handoff runs, the end state is timed_out, and no container is left."""
+        """AC-4, FRE-1823 AC-1: the handoff runs, the end state is timed_out, no container is left."""
         job = await make_job()
 
         async def runs_past_the_limit(
             package: DelegationPackage, timeout: float
         ) -> DelegationOutcome:
-            # Seed 31 minutes of run time, then end as the adapter does at its deadline.
+            # Seed 61 minutes of run time, then end as the adapter does at its deadline.
             await h.pool.execute(
-                "UPDATE dev_jobs SET started_at = clock_timestamp() - interval '31 minutes' "
+                "UPDATE dev_jobs SET started_at = clock_timestamp() - interval '61 minutes' "
                 "WHERE id = $1",
                 job.id,
             )
@@ -222,13 +222,41 @@ class TestLimits:
         a = h.supervisor("sup-a", behaviour=runs_past_the_limit, pipeline=pipeline)
         await a.scan_once()
         await _wait_end(a)
-        assert 1790 < h.timeouts[0] <= 1800, "the agent gets the time left of the 30 minutes"
+        assert 3590 < h.timeouts[0] <= 3600, "the agent gets the time left of the 60 minutes"
         assert pipeline.calls == ["prepare", "handoff"]
         row = await h.row(job.id)
         assert (row["state"], row["failure_reason"]) == ("timed_out", "time_limit")
         assert h.docker.ops(job.id) == ["start", "stop", "remove"]
         assert job.id not in h.docker.containers
         assert await h.token(job.id) == "revoked"
+
+    async def test_a_job_that_ends_after_31_minutes_is_not_timed_out(
+        self, h: Harness, make_job: MakeJob
+    ) -> None:
+        """FRE-1823 AC-1: 31 minutes of run time is inside the 60-minute limit."""
+        job = await make_job()
+
+        async def ends_early(package: DelegationPackage, timeout: float) -> DelegationOutcome:
+            await h.pool.execute(
+                "UPDATE dev_jobs SET started_at = clock_timestamp() - interval '31 minutes' "
+                "WHERE id = $1",
+                job.id,
+            )
+            return DelegationOutcome(package.task_id, False, 3, "", "agent stopped")
+
+        a = h.supervisor("sup-a", behaviour=ends_early, pipeline=RecordingPipeline(result=None))
+        await a.scan_once()
+        await _wait_end(a)
+        row = await h.row(job.id)
+        assert row["state"] == "failed"
+        assert row["failure_reason"] != "time_limit"
+
+    async def test_the_default_limit_is_the_limit_of_the_agent_profile(self) -> None:
+        """FRE-1823: the gateway passes the profile value, and the default agrees with it."""
+        from personal_agent.dev_agent.container_spec import load_profiles
+
+        assert load_profiles().agent.wall_clock_seconds == 3600
+        assert SupervisorPolicy().time_limit_seconds == 3600.0
 
     async def test_the_limit_counts_from_the_container_start(
         self, h: Harness, make_job: MakeJob
@@ -243,8 +271,8 @@ class TestLimits:
         expiry = await h.pool.fetchval(
             "SELECT expires_at - created_at FROM dev_job_tokens WHERE job_id = $1", job.id
         )
-        # Review finding 8: the expiry is Postgres time + limit + grace (1800 + 300 s).
-        assert timedelta(seconds=2099) < expiry < timedelta(seconds=2101)
+        # Review finding 8: the expiry is Postgres time + limit + grace (3600 + 300 s).
+        assert timedelta(seconds=3899) < expiry < timedelta(seconds=3901)
         assert [r[0] for r in await h.actions(job.id)] == [
             "issue_token",
             "start_container",
@@ -473,7 +501,9 @@ class TestRepoHooks:
         await _wait_end(a)
         assert pipeline.calls.count("advance_main") == 2
         assert (await h.row(job.id))["state"] == "succeeded"
-        assert await h.pool.fetchval("SELECT main_moved FROM dev_jobs WHERE id = $1", job.id) is None
+        assert (
+            await h.pool.fetchval("SELECT main_moved FROM dev_jobs WHERE id = $1", job.id) is None
+        )
 
     async def test_a_refused_handoff_after_the_limit_ends_timed_out(
         self, h: Harness, make_job: MakeJob
@@ -484,7 +514,7 @@ class TestRepoHooks:
             package: DelegationPackage, timeout: float
         ) -> DelegationOutcome:
             await h.pool.execute(
-                "UPDATE dev_jobs SET started_at = clock_timestamp() - interval '31 minutes' "
+                "UPDATE dev_jobs SET started_at = clock_timestamp() - interval '61 minutes' "
                 "WHERE id = $1",
                 job.id,
             )
@@ -607,7 +637,10 @@ class TestEvents:
             "failed_check",
             "check_failed",
         )
-        assert end["check_result"] == {"passed": False, "steps": [{"name": "load", "passed": False}]}
+        assert end["check_result"] == {
+            "passed": False,
+            "steps": [{"name": "load", "passed": False}],
+        }
 
     async def test_a_refused_prepare_sends_its_reason(
         self, h: Harness, make_job: MakeJob, pushed: list[tuple[dict[str, object], str]]
@@ -635,7 +668,9 @@ class TestEvents:
         )
         await a.scan_once()
         await _wait_end(a)
-        row_spend = await h.pool.fetchval("SELECT spend_usd::text FROM dev_jobs WHERE id = $1", job.id)
+        row_spend = await h.pool.fetchval(
+            "SELECT spend_usd::text FROM dev_jobs WHERE id = $1", job.id
+        )
         assert row_spend == "0.250000"
         assert self._cards(pushed)[-1]["spend_usd"] == row_spend
 

@@ -235,15 +235,23 @@ class CostGate:
                 if ref_counter_id is None:
                     # No caps at all — write a synthetic reservation row
                     # against a placeholder counter so commit/refund have
-                    # something to look up. v1 always has at least the
-                    # _total weekly cap, so this branch is reached only in
-                    # tests with a deliberately empty BudgetConfig.
-                    log.warning(
-                        "cost_gate_reserve_uncapped",
-                        role=role,
-                        amount_usd=float(amount),
-                        trace_id=str(trace_id) if trace_id else None,
-                    )
+                    # something to look up. A role in outside_total_roles
+                    # (dev_agent, ADR-0159 A1 Q1) with no cap of its own
+                    # reaches it by design. Otherwise v1 always has at least
+                    # the _total weekly cap, so this is a test-only branch.
+                    if role in self.config.outside_total_roles:
+                        log.debug(
+                            "cost_gate_reserve_outside_total",
+                            role=role,
+                            trace_id=str(trace_id) if trace_id else None,
+                        )
+                    else:
+                        log.warning(
+                            "cost_gate_reserve_uncapped",
+                            role=role,
+                            amount_usd=float(amount),
+                            trace_id=str(trace_id) if trace_id else None,
+                        )
                     return await self._insert_uncapped_reservation(
                         conn,
                         role=role,

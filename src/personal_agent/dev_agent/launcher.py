@@ -35,6 +35,7 @@ from personal_agent.dev_agent.container_spec import (
     build_create_args,
 )
 from personal_agent.dev_agent.publish_check import CheckMode, CheckSetup
+from personal_agent.dev_agent.python_check import PythonCheckSetup, PythonStepName
 from personal_agent.dev_agent.save_policy import (
     EXIT_NOTHING_TO_SAVE,
     EXIT_SAVE_TOO_LARGE,
@@ -152,6 +153,73 @@ def check_volume_names(job_id: UUID) -> dict[str, str]:
 
 def _check_helper_name(job_id: UUID) -> str:
     return f"seshat-dev-check-in-{job_id}"
+
+
+def python_volume_names(job_id: UUID) -> dict[str, str]:
+    """Return the volume of each mount target of a Python check (ADR-0159 A3.4).
+
+    ``/input`` holds ``pyproject.toml`` and ``uv.lock`` for the fetch container. ``/env`` is the
+    environment that the fetch container builds and the check containers read. ``/repo`` is the
+    exported repo for the check containers.
+
+    Args:
+        job_id: The job.
+
+    Returns:
+        The mount targets ``/input``, ``/env`` and ``/repo`` to their volume names.
+    """
+    return {
+        "/input": f"seshat-dev-pyin-{job_id}",
+        "/env": f"seshat-dev-pyenv-{job_id}",
+        "/repo": f"seshat-dev-pyrepo-{job_id}",
+    }
+
+
+def python_fetch_container_name(job_id: UUID) -> str:
+    """Return the name of a job's fetch container.
+
+    Args:
+        job_id: The job.
+
+    Returns:
+        A Docker name.
+    """
+    return f"seshat-dev-pyfetch-{job_id}"
+
+
+def python_check_container_name(job_id: UUID, step: PythonStepName) -> str:
+    """Return the name of one step container of a job's Python check.
+
+    Args:
+        job_id: The job.
+        step: ``import``, ``entry_points`` or ``repo_tests``.
+
+    Returns:
+        A Docker name. Each step has its own container (ADR-0159 A3.4).
+    """
+    return f"seshat-dev-pycheck-{step}-{job_id}"
+
+
+def _python_helper_name(job_id: UUID) -> str:
+    return f"seshat-dev-pyin-helper-{job_id}"
+
+
+#: The command of the fetch container (``docker/dev-agent/fetch-env.py``).
+PYTHON_FETCH_COMMAND: tuple[str, ...] = ("python3", "/opt/fetch/fetch-env.py")
+#: The steps that run in a networkless Python check container.
+PYTHON_CHECK_STEPS: tuple[PythonStepName, ...] = ("import", "entry_points", "repo_tests")
+
+
+def python_check_command(step: PythonStepName) -> tuple[str, ...]:
+    """Return the command of one Python check step (``docker/dev-agent/py-check.py``).
+
+    Args:
+        step: ``import``, ``entry_points`` or ``repo_tests``.
+
+    Returns:
+        The container command.
+    """
+    return ("python3", "/opt/check/py-check.py", step)
 
 
 #: The command of the check container. The mode is the last argument.
@@ -444,6 +512,9 @@ class DockerLauncher:
         scope: str,
         handoff_profile: ContainerProfile | None = None,
         check_profile: ContainerProfile | None = None,
+        python_check_profile: ContainerProfile | None = None,
+        fetch_profile: ContainerProfile | None = None,
+        fetch_network_name: str | None = None,
         runner: CommandRunner = run_command,
         bytes_runner: BytesRunner | None = None,
     ) -> None:
@@ -457,6 +528,11 @@ class DockerLauncher:
             scope: The supervisor scope, put on every container and volume and used in every listing.
             handoff_profile: The ``handoff`` profile. Required for :meth:`bundle_workspace`.
             check_profile: The ``check`` profile. Required for the publish check (FRE-1686).
+            python_check_profile: The ``python_check`` profile. Required for the check of a
+                Python job (ADR-0159 A3.4, FRE-1827).
+            fetch_profile: The ``fetch`` profile. Required for the check of a Python job.
+            fetch_network_name: The real name of the ``dev-fetch`` network (project-prefixed).
+                Required for the check of a Python job.
             runner: Runs the ``docker`` CLI. Tests pass a fake.
             bytes_runner: Runs the ``docker`` CLI with binary input or output. Defaults to
                 :func:`run_bytes`.
@@ -468,6 +544,9 @@ class DockerLauncher:
         self._scope = scope
         self._handoff = handoff_profile
         self._check = check_profile
+        self._python_check = python_check_profile
+        self._fetch = fetch_profile
+        self._fetch_network = fetch_network_name
         self._run = runner
         self._run_bytes: BytesRunner = bytes_runner or run_bytes
 
@@ -922,4 +1001,208 @@ class DockerLauncher:
             if result.returncode != 0:
                 raise DevAgentLaunchError(
                     f"check volume remove failed: {result.stderr.strip()[:300]}"
+                )
+
+    # ---- The check of a Python job (ADR-0159 A3.4, A4.2; FRE-1827) --------------------------------
+
+    def _python_profiles(self) -> tuple[ContainerProfile, ContainerProfile, str]:
+        if self._python_check is None or self._fetch is None or self._fetch_network is None:
+            raise DevAgentLaunchError("the launcher has no python check or fetch profile")
+        return self._python_check, self._fetch, self._fetch_network
+
+    async def prepare_python_check(
+        self, job_id: UUID, fetch_inputs: bytes, repo: bytes
+    ) -> PythonCheckSetup:
+        """Resolve both image ids, and fill the input volumes of a Python check (A3.4).
+
+        The volumes carry the job labels. A helper container that never starts (no network)
+        mounts the two input volumes and receives the two tars with ``docker cp``. The fetch
+        container later mounts ``/input`` read-only and builds ``/env``. The check containers
+        mount ``/env`` and ``/repo`` read-only. No toolkit is involved.
+
+        Args:
+            job_id: The job.
+            fetch_inputs: The tar of ``pyproject.toml`` and ``uv.lock``, for ``/input``.
+            repo: The tar of the exported repo, for ``/repo``.
+
+        Returns:
+            The ids of the check image and the fetch image.
+
+        Raises:
+            DevAgentLaunchError: If a profile is not set or a Docker call fails.
+        """
+        check, fetch, _ = self._python_profiles()
+        ids: list[str] = []
+        for image in (check.image, fetch.image):
+            ids.append(
+                (
+                    await self._require(
+                        "python check image inspect",
+                        "image",
+                        "inspect",
+                        "--format",
+                        "{{.Id}}",
+                        image,
+                    )
+                ).strip()
+            )
+        # A resumed check starts clean: a volume of an earlier attempt could hold stale files.
+        await self._remove_python_resources(job_id)
+        volumes = python_volume_names(job_id)
+        for volume in volumes.values():
+            await self._require(
+                "python check volume create",
+                "volume", "create",
+                "--label", f"{JOB_LABEL}={job_id}", "--label", f"{SCOPE_LABEL}={self._scope}",
+                volume,
+            )  # fmt: skip
+        helper = _python_helper_name(job_id)
+        labels: list[str] = []
+        for key, value in self._job_labels(job_id, "check-input").items():
+            labels += ["--label", f"{key}={value}"]
+        mounts = ["-v", f"{volumes['/input']}:/input", "-v", f"{volumes['/repo']}:/repo"]
+        await self._docker("rm", "-f", helper)
+        try:
+            await self._require(
+                "python check input container create",
+                "create", "--name", helper, "--network", "none", *labels, *mounts, ids[0],
+            )  # fmt: skip
+            for target, data in (("/input", fetch_inputs), ("/repo", repo)):
+                await self._bytes(
+                    "python check input copy",
+                    "cp", "-", f"{helper}:{target}",
+                    stdin=data, timeout=DOCKER_TIMEOUT_SECONDS, max_stdout=65536,
+                )  # fmt: skip
+        finally:
+            await asyncio.shield(self._docker("rm", "-f", helper))
+        return PythonCheckSetup(image_id=ids[0], fetch_image_id=ids[1])
+
+    async def _start_to_end(self, name: str, what: str, timeout: float) -> BytesResult:
+        """Start a created container, wait for its end, and remove it (the removal is shielded)."""
+        try:
+            result = await self._run_bytes(
+                ["docker", "start", "-a", name], timeout=timeout, max_stdout=MAX_CHECK_OUTPUT
+            )
+        finally:
+            await asyncio.shield(self._docker("rm", "-f", name))
+        if result.returncode == 125 and not result.stderr.startswith("output passed"):
+            # Docker's own start error, not an exit of the step: the repo was not judged.
+            raise DevAgentLaunchError(f"{what} start failed: {result.stderr.strip()[-300:]}")
+        return result
+
+    async def run_python_fetch(
+        self, job_id: UUID, setup: PythonCheckSetup, timeout: float
+    ) -> BytesResult:
+        """Run the fetch container to its end, then remove it (A3.4, A4.2).
+
+        The container has the ``fetch`` profile and starts from the fetch image id of ``setup``.
+        It is on the ``dev-fetch`` network and mounts ``/input`` read-only and ``/env``.
+
+        Args:
+            job_id: The job. :meth:`prepare_python_check` ran for it.
+            setup: What :meth:`prepare_python_check` returned.
+            timeout: The time limit of the run. A timeout returns exit status 124.
+
+        Returns:
+            The output of the run. A nonzero exit is returned, not raised.
+
+        Raises:
+            DevAgentLaunchError: If the profiles are not set, the container cannot be created, or
+                Docker cannot start it.
+        """
+        _, fetch, network = self._python_profiles()
+        profile = fetch.model_copy(update={"image": setup.fetch_image_id})
+        name = python_fetch_container_name(job_id)
+        await self._docker("rm", "-f", name)
+        try:
+            args = build_create_args(
+                profile,
+                name=name,
+                network_name=network,
+                labels=self._job_labels(job_id, "python-fetch"),
+                volumes=python_volume_names(job_id),
+            )
+            await self._require("python fetch create", *args[1:], *PYTHON_FETCH_COMMAND)
+        except BaseException:
+            await asyncio.shield(self._docker("rm", "-f", name))
+            raise
+        result = await self._start_to_end(name, "python fetch", timeout)
+        log.info(
+            "dev_agent_python_fetch_run",
+            job_id=str(job_id),
+            returncode=result.returncode,
+            trace_id=None,
+        )
+        return result
+
+    async def run_python_step(
+        self, job_id: UUID, setup: PythonCheckSetup, step: PythonStepName, timeout: float
+    ) -> BytesResult:
+        """Run one step of the Python check in its own container, then remove it (A3.4).
+
+        The container has the ``python_check`` profile: no network, ``/env`` and ``/repo``
+        read-only, and the check image id of ``setup``. The exit status decides the step.
+
+        Args:
+            job_id: The job. The fetch ran for it.
+            setup: What :meth:`prepare_python_check` returned.
+            step: ``import``, ``entry_points`` or ``repo_tests``.
+            timeout: The time limit of the run. A timeout returns exit status 124.
+
+        Returns:
+            The output of the run. A nonzero exit is returned, not raised.
+
+        Raises:
+            DevAgentLaunchError: If the profile is not set, the container cannot be created, or
+                Docker cannot start it.
+        """
+        check, _, _ = self._python_profiles()
+        profile = check.model_copy(update={"image": setup.image_id})
+        name = python_check_container_name(job_id, step)
+        await self._docker("rm", "-f", name)
+        try:
+            args = build_create_args(
+                profile,
+                name=name,
+                network_name="none",
+                labels=self._job_labels(job_id, "python-check"),
+                volumes=python_volume_names(job_id),
+            )
+            await self._require("python check create", *args[1:], *python_check_command(step))
+        except BaseException:
+            await asyncio.shield(self._docker("rm", "-f", name))
+            raise
+        result = await self._start_to_end(name, "python check", timeout)
+        log.info(
+            "dev_agent_python_check_run",
+            job_id=str(job_id),
+            step=step,
+            returncode=result.returncode,
+            trace_id=None,
+        )
+        return result
+
+    async def remove_python_check(self, job_id: UUID) -> None:
+        """Remove the Python check containers and volumes of the job.
+
+        Args:
+            job_id: The job.
+
+        Raises:
+            DevAgentLaunchError: If a volume cannot be removed.
+        """
+        await self._remove_python_resources(job_id)
+
+    async def _remove_python_resources(self, job_id: UUID) -> None:
+        names = [
+            python_fetch_container_name(job_id),
+            *(python_check_container_name(job_id, step) for step in PYTHON_CHECK_STEPS),
+            _python_helper_name(job_id),
+        ]
+        await self._docker("rm", "-f", *names)
+        for volume in python_volume_names(job_id).values():
+            result = await self._docker("volume", "rm", "-f", volume)
+            if result.returncode != 0:
+                raise DevAgentLaunchError(
+                    f"python check volume remove failed: {result.stderr.strip()[:300]}"
                 )

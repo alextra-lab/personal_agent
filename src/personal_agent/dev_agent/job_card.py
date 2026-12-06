@@ -56,7 +56,7 @@ class EmitDevJob(Protocol):
 
 #: The row of a job with its spend: the final spend once ended, else the committed spend so far.
 JOB_CARD_SQL = """
-    SELECT j.id, j.session_id, j.mode, j.state, j.failure_reason, j.check_result, j.repo,
+    SELECT j.id, j.session_id, j.mode, j.kind, j.state, j.failure_reason, j.check_result, j.repo,
            j.result_artifact_id, j.main_moved, j.result_commit, j.save_problem,
            COALESCE(j.spend_usd, s.committed_usd) AS spend_usd,
            t.job_cap_usd AS token_cap_usd,
@@ -195,6 +195,7 @@ def card_payload(
         "event": event,
         "job_id": str(row["id"]),
         "mode": row["mode"],
+        "kind": row["kind"],
         "state": state,
         "ended": state in _ENDED,
         "step": step,

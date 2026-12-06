@@ -261,9 +261,73 @@ class GitMirror:
         Raises:
             DevAgentRepoError: If the folder holds a link or a submodule, or passes a cap.
         """
-        listing = await self._git(
-            "ls-tree", "-r", "-l", "-z", _check_sha(commit), "--", f"{_check_branch(folder)}/"
+        return await self._blobs_under(
+            commit,
+            f"{_check_branch(folder)}/",
+            f"{folder}/",
+            max_files=max_files,
+            max_bytes=max_bytes,
         )
+
+    async def all_files(self, commit: str, *, max_files: int, max_bytes: int) -> dict[str, bytes]:
+        """Return every file of the tree at ``commit``, by its path (ADR-0159 A3.4, FRE-1827).
+
+        The Python check mounts this tree read-only. The same rules as :meth:`files_under` hold:
+        the bytes come from ``cat-file``, and a link or a submodule is refused.
+
+        Args:
+            commit: The commit id.
+            max_files: The most files to accept.
+            max_bytes: The most bytes to accept in total.
+
+        Returns:
+            The files.
+
+        Raises:
+            DevAgentRepoError: If the tree holds a link or a submodule, or passes a cap.
+        """
+        return await self._blobs_under(
+            commit, None, "the repo", max_files=max_files, max_bytes=max_bytes
+        )
+
+    async def read_file(self, commit: str, path: str, *, max_bytes: int) -> bytes | None:
+        """Return one top-level regular file at ``commit``, or ``None`` when there is none.
+
+        A link, a folder or a submodule at ``path`` counts as no file.
+
+        Args:
+            commit: The commit id.
+            path: A file name at the top of the repo, for example ``uv.lock``.
+            max_bytes: The most bytes to accept.
+
+        Returns:
+            The file bytes, or ``None``.
+
+        Raises:
+            DevAgentRepoError: If the file is larger than ``max_bytes``.
+        """
+        if "/" in path or path.startswith("-") or not path:
+            raise ValueError(f"{path!r} is not a top-level file name")
+        listing = await self._git(
+            "ls-tree", "-l", "-z", _check_sha(commit), "--", path, max_stdout=65536
+        )
+        entry = listing.stdout.split(b"\0")[0]
+        if not entry:
+            return None
+        meta = entry.partition(b"\t")[0].decode().split()
+        if meta[0] not in _PAGE_MODES:
+            return None
+        if int(meta[3]) > max_bytes:
+            raise DevAgentRepoError(f"{path} is larger than {max_bytes} B")
+        blob = await self._git("cat-file", "blob", _check_sha(meta[2]), max_stdout=max_bytes + 1)
+        return blob.stdout
+
+    async def _blobs_under(
+        self, commit: str, pathspec: str | None, label: str, *, max_files: int, max_bytes: int
+    ) -> dict[str, bytes]:
+        """Read the blobs under ``pathspec`` (the whole tree when ``None``), within the caps."""
+        args = ["ls-tree", "-r", "-l", "-z", _check_sha(commit)]
+        listing = await self._git(*args, *(["--", pathspec] if pathspec else []))
         entries: list[tuple[str, str]] = []
         total = 0
         for entry in listing.stdout.split(b"\0"):
@@ -272,17 +336,15 @@ class GitMirror:
             meta, _, raw_path = entry.partition(b"\t")
             mode, _kind, sha, size = meta.decode().split()
             if mode not in _PAGE_MODES:
-                raise DevAgentRepoError(f"{folder}/ holds an entry that is not a plain file")
+                raise DevAgentRepoError(f"{label} holds an entry that is not a plain file")
             try:
                 path = raw_path.decode()
             except UnicodeDecodeError:
-                raise DevAgentRepoError(f"{folder}/ holds a path that is not UTF-8") from None
+                raise DevAgentRepoError(f"{label} holds a path that is not UTF-8") from None
             total += int(size)
             entries.append((path, _check_sha(sha)))
         if len(entries) > max_files or total > max_bytes:
-            raise DevAgentRepoError(
-                f"{folder}/ passes the cap of {max_files} files or {max_bytes} B"
-            )
+            raise DevAgentRepoError(f"{label} passes the cap of {max_files} files or {max_bytes} B")
         if not entries:
             return {}
         # One process for all blobs. Each answer is "<sha> blob <size>\n<bytes>\n", in order.

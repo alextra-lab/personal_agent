@@ -84,6 +84,40 @@ check:
   env_from_launcher: []
   wall_clock_seconds: 300
 
+# One step of the publish check of a Python job (ADR-0159 A3.4; FRE-1827). The gateway runs this
+# profile once for each of three steps (import, entry_points, repo_tests), each in its own container, from
+# the check image, with the same limits as the page check. /env holds the environment that the fetch
+# container built, at the path where it built it, and /repo holds the exported repo. Both are read-only,
+# and nothing is installed. The exit status of each step decides it.
+python_check:
+  name: python_check
+  image: seshat-dev-check:0.1
+  user: "10001:10001"
+  network: none
+  memory_mb: 2048
+  cpus: 1.0
+  pids_limit: 256
+  read_only_root: true
+  cap_drop: [ALL]
+  no_new_privileges: true
+  init: true
+  tmpfs:
+    # D7.3: one bounded tmpfs for writable scratch. HOME is inside it. The repo is read-only, so
+    # no byte-code is written (PYTHONDONTWRITEBYTECODE).
+    - {path: /tmp, size_mb: 640, mode: "1777", exec: false}
+  mounts:
+    - {target: /env, read_only: true}
+    - {target: /repo, read_only: true}
+  env_fixed:
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    HOME: /tmp
+    LANG: C.UTF-8
+    LC_ALL: C.UTF-8
+    TZ: UTC
+    PYTHONDONTWRITEBYTECODE: "1"
+  env_from_launcher: []
+  wall_clock_seconds: 300
+
 # Bundles the agent's commits out of an untrusted workspace (D8.8.2), and saves its uncommitted
 # files as one commit (Amendment 1 A2). The gateway runs this profile twice for one job, once for
 # each step, with the same flags and limits. Same limits as the check.
@@ -116,8 +150,9 @@ handoff:
 
 # Installs locked Python wheels from PyPI (ADR-0159 A3.4, A4.2; FRE-1825). It runs on its own network,
 # apart from dev-agent, and reaches only pypi.org and files.pythonhosted.org, through dev-fetch-proxy.
-# FRE-1827 runs it. The mounts and limits below are a starting point for that ticket: /input holds
-# pyproject.toml and uv.lock (read-only), /env holds the environment that uv builds.
+# FRE-1827 runs it, through docker/dev-agent/fetch-env.py: /input holds pyproject.toml and uv.lock
+# (read-only) and nothing else, /env holds the environment that uv builds. The script also enforces a
+# wall-clock limit on uv and a size limit on /env.
 fetch:
   name: fetch
   image: seshat-dev-fetch:0.1

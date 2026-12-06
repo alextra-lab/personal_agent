@@ -282,6 +282,7 @@ NEXT_RESTART_SETTINGS: frozenset[str] = frozenset(
         "data_lifecycle_enabled",
         "delivery_ratio_probe_enabled",
         "delivery_ratio_probe_interval_seconds",
+        "dev_agent_fetch_network",
         "dev_agent_github_api_url",
         "dev_agent_github_app_id",
         "dev_agent_github_installation_id",

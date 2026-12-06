@@ -116,6 +116,80 @@ class TestBaseCommits:
         assert parents[1:] == [parent]
 
 
+class TestReadingTheResultForThePythonCheck:
+    """FRE-1827: the check reads two top-level files and the whole tree from the clean mirror."""
+
+    async def _commit(
+        self, template: Path, remote: GitRemote, tmp_path: Path, files: Mapping[str, bytes | str]
+    ) -> tuple[Path, str]:
+        base = await base_on_remote(template, remote)
+        ws = workspace_from(remote, tmp_path, base)
+        for name, data in files.items():
+            target = ws / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data if isinstance(data, bytes) else data.encode())
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "work")
+        return ws, git(ws, "rev-parse", "HEAD").strip()
+
+    async def test_read_file_returns_a_top_level_regular_file_or_none(
+        self, template: Path, remote: GitRemote, tmp_path: Path
+    ) -> None:
+        ws, head = await self._commit(
+            template, remote, tmp_path, {"pyproject.toml": "[project]\n", "src/uv.lock": "nested"}
+        )
+        async with GitMirror.open() as mirror:
+            await mirror.fetch_bundle(bundle_of(ws), _BRANCH)
+            assert await mirror.read_file(head, "pyproject.toml", max_bytes=1000) == b"[project]\n"
+            assert await mirror.read_file(head, "uv.lock", max_bytes=1000) is None
+
+    async def test_read_file_refuses_a_link_and_a_file_over_the_cap(
+        self, template: Path, remote: GitRemote, tmp_path: Path
+    ) -> None:
+        base = await base_on_remote(template, remote)
+        ws = workspace_from(remote, tmp_path, base)
+        (ws / "secret").write_text("x")
+        (ws / "uv.lock").symlink_to("secret")
+        (ws / "pyproject.toml").write_bytes(b"x" * 100)
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "work")
+        head = git(ws, "rev-parse", "HEAD").strip()
+        async with GitMirror.open() as mirror:
+            await mirror.fetch_bundle(bundle_of(ws), _BRANCH)
+            assert await mirror.read_file(head, "uv.lock", max_bytes=1000) is None
+            with pytest.raises(DevAgentRepoError):
+                await mirror.read_file(head, "pyproject.toml", max_bytes=10)
+
+    async def test_all_files_returns_the_whole_tree_with_exact_bytes(
+        self, template: Path, remote: GitRemote, tmp_path: Path
+    ) -> None:
+        ws, head = await self._commit(
+            template,
+            remote,
+            tmp_path,
+            {"src/p/__init__.py": "", "src/p/cli.py": b"\x00\xffbytes", "tests/test_a.py": "t"},
+        )
+        async with GitMirror.open() as mirror:
+            await mirror.fetch_bundle(bundle_of(ws), _BRANCH)
+            files = await mirror.all_files(head, max_files=100, max_bytes=10_000)
+        assert files["src/p/cli.py"] == b"\x00\xffbytes"
+        assert set(files) >= {"AGENTS.md", "src/p/__init__.py", "tests/test_a.py"}
+        assert all(isinstance(v, bytes) for v in files.values())
+
+    async def test_all_files_refuses_a_tree_over_a_cap(
+        self, template: Path, remote: GitRemote, tmp_path: Path
+    ) -> None:
+        ws, head = await self._commit(
+            template, remote, tmp_path, {f"f{i}.txt": "x" for i in range(5)}
+        )
+        async with GitMirror.open() as mirror:
+            await mirror.fetch_bundle(bundle_of(ws), _BRANCH)
+            with pytest.raises(DevAgentRepoError):
+                await mirror.all_files(head, max_files=3, max_bytes=10_000)
+            with pytest.raises(DevAgentRepoError):
+                await mirror.all_files(head, max_files=100, max_bytes=2)
+
+
 class TestHandoffChecks:
     async def test_agent_commit_on_the_base_passes(
         self, template: Path, remote: GitRemote, tmp_path: Path

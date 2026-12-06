@@ -6,7 +6,9 @@
  * Shows the state, the latest step of the OpenCode event stream and the spend against the cap.
  * At the end it shows the artifact card (success) or the failure with the repo link and the
  * check result, and the branch link when the gateway pushed a head (A2.5). When main did not move
- * to the result (D8.9), it says so.
+ * to the result (D8.9), it says so. For a Python job it says so whenever `main_moved` is not true,
+ * because `main` is the only delivery of that kind. A Python job (A3.5, FRE-1827) shows the repo link and the
+ * result of its check, and no artifact card.
  */
 
 import { useEffect, useState } from 'react';
@@ -37,6 +39,11 @@ const STATE_LABELS: Record<DevJobState, string> = {
   cost_unknown: 'Stopped: cost unknown',
   timed_out: 'Stopped: time limit reached',
   cancelled: 'Cancelled',
+};
+
+/** A3.5: a Python job builds a program, not a page. */
+const PYTHON_STATE_LABELS: Partial<Record<DevJobState, string>> = {
+  checking: 'Checking the program',
 };
 
 const REASON_TEXT: Record<string, string> = {
@@ -71,7 +78,8 @@ export function DevJobCard({ card, onBudgetDecision }: DevJobCardProps) {
     onBudgetDecision(card.job_id, budget.step, decision);
   };
   const deadline = budget === null ? null : answerBy(budget.answer_by);
-
+  const python = card.kind === 'python';
+  const stateLabel = (python && PYTHON_STATE_LABELS[card.state]) || STATE_LABELS[card.state];
   const failed = card.ended && card.state !== 'succeeded';
   const spend =
     card.cap_usd === null
@@ -87,7 +95,7 @@ export function DevJobCard({ card, onBudgetDecision }: DevJobCardProps) {
       className="rounded-lg border border-line bg-surface px-4 py-3 text-sm text-ink"
     >
       <div className="flex items-baseline justify-between gap-3">
-        <span className="font-medium">{STATE_LABELS[card.state]}</span>
+        <span className="font-medium">{stateLabel}</span>
         <span data-testid="dev-job-spend" className="text-xs text-ink-muted tabular-nums">
           {spend}
         </span>
@@ -128,7 +136,11 @@ export function DevJobCard({ card, onBudgetDecision }: DevJobCardProps) {
       {failed && (
         <div className="mt-2 space-y-1 text-xs">
           {card.failure_reason !== null && (
-            <p>{REASON_TEXT[card.failure_reason] ?? card.failure_reason}</p>
+            <p>
+              {python && card.failure_reason === 'check_failed'
+                ? 'The program did not pass the check.'
+                : (REASON_TEXT[card.failure_reason] ?? card.failure_reason)}
+            </p>
           )}
           {failedSteps.map((step) => (
             <p key={step.name} className="text-ink-muted">
@@ -136,6 +148,12 @@ export function DevJobCard({ card, onBudgetDecision }: DevJobCardProps) {
             </p>
           ))}
         </div>
+      )}
+
+      {python && card.state === 'succeeded' && card.check_result?.passed === true && (
+        <p className="mt-2 text-xs text-ink-muted">
+          Check passed: {(card.check_result.steps ?? []).map((s) => s.name).join(', ')}.
+        </p>
       )}
 
       {card.ended && card.repo_url !== null && (
@@ -166,7 +184,7 @@ export function DevJobCard({ card, onBudgetDecision }: DevJobCardProps) {
         </p>
       )}
 
-      {card.ended && card.main_moved === false && (
+      {card.ended && (card.main_moved === false || (python && card.main_moved !== true)) && (
         <p className="mt-2 text-xs text-ink-muted">main did not move to this result.</p>
       )}
 

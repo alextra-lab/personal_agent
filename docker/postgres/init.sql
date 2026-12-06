@@ -684,6 +684,10 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     -- A1.7 (FRE-1826, migration 0046): the time that the job waited for a budget answer, in
     -- seconds. It does not count against the job's time limit.
     paused_seconds      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    -- A3.1 (FRE-1827, migration 0045): what the job builds. A Python job takes mode 'build' only.
+    kind                TEXT NOT NULL DEFAULT 'page',
+    CONSTRAINT dev_jobs_kind_check CHECK (kind IN ('page', 'python')),
+    CONSTRAINT dev_jobs_python_is_build CHECK (kind <> 'python' OR mode = 'build'),
     CHECK (mode <> 'fix' OR source_artifact_id IS NOT NULL)
 );
 

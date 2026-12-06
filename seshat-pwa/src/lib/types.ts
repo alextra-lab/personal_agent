@@ -231,6 +231,8 @@ export interface DevJobCardData {
   event: 'state' | 'step' | 'end';
   job_id: string;
   mode: 'build' | 'fix';
+  /** A3: `python` builds a program with its own tests and publishes no page. Absent on older cards. */
+  kind?: 'page' | 'python';
   state: DevJobState;
   ended: boolean;
   /** The latest step of the OpenCode event stream; null when none arrived. */

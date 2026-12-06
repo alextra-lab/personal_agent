@@ -196,6 +196,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "database_url",
         "debug",
         "deployment_profile",
+        "dev_agent_fetch_network",
         "dev_agent_github_api_url",
         "dev_agent_github_app_id",
         "dev_agent_github_installation_id",

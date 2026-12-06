@@ -1688,6 +1688,14 @@ class AppConfig(BaseSettings):
             "(ADR-0159 D4.1). The launcher starts each agent container on it."
         ),
     )
+    dev_agent_fetch_network: str = Field(
+        default="seshat_dev-fetch",
+        description=(
+            "The real (project-prefixed) name of the internal dev-fetch Docker network "
+            "(ADR-0159 A4.2, FRE-1827). The launcher starts the fetch container of a Python job's "
+            "publish check on it. Its only exit is the PyPI-only fetch proxy."
+        ),
+    )
     dev_agent_toolkit_volume: str = Field(
         default="seshat_dev_agent_toolkit",
         description=(

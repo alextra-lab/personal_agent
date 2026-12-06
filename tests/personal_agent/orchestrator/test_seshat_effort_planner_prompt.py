@@ -24,6 +24,7 @@ from personal_agent.config.seshat_effort import (
 )
 from personal_agent.orchestrator.expansion_controller import (
     _P2_DECOMPOSITION_POLICY,
+    _PLANNER_DECLINE_RULE,
     _PLANNER_RULES_HEADING,
     _build_planner_system_prompt,
 )
@@ -32,7 +33,38 @@ _FIXTURES = json.loads(
     (Path(__file__).parent / "fixtures" / "planner_prompt_pre_fre1622.json").read_text()
 )
 _SURFACES: dict[str, list[str]] = _FIXTURES["surfaces"]
-_PRE: dict[str, str] = _FIXTURES["prompts"]
+# The decline rule and the schema lines that the fixture holds: the FRE-1498 text. FRE-1837
+# extended the rule and put the SINGLE answer first in the schema lines of a decline turn, so a
+# D2 prompt of the fixture is compared after these two spans are swapped for the shipped ones.
+# Every other byte must still equal the pre-FRE-1622 prompt, and a prompt without a decline
+# (``admit_single`` false) is compared unchanged.
+_FRE1498_SCHEMA_LINES = (
+    "Output ONLY valid JSON matching this schema:\n"
+    '{"strategy": "SINGLE|HYBRID|DECOMPOSE", "tasks": '
+)
+_FRE1837_SCHEMA_LINES = (
+    "Output ONLY valid JSON. The default answer is:\n"
+    '{"strategy": "SINGLE", "tasks": []}\n'
+    "Only when the query needs sub-tasks, use this schema instead:\n"
+    '{"strategy": "HYBRID|DECOMPOSE", "tasks": '
+)
+_FRE1498_DECLINE_RULE = (
+    "- First decide whether this query needs independent sub-tasks at all. If one assistant working "
+    "alone, with the same tools, would answer it well in one pass — a greeting, a short factual "
+    "question, a single lookup, a follow-up — output "
+    '{"strategy": "SINGLE", "tasks": []} and nothing else. Choose HYBRID or DECOMPOSE only when '
+    "splitting the work into independent sub-tasks would produce a better answer than one pass\n"
+)
+_PRE: dict[str, str] = {
+    key: (
+        prompt.replace(_FRE1498_DECLINE_RULE, _PLANNER_DECLINE_RULE, 1).replace(
+            _FRE1498_SCHEMA_LINES, _FRE1837_SCHEMA_LINES, 1
+        )
+        if key.endswith("|True")
+        else prompt
+    )
+    for key, prompt in _FIXTURES["prompts"].items()
+}
 _ADR = (
     Path(__file__).resolve().parents[3]
     / "docs"

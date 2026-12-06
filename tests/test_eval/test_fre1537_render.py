@@ -42,7 +42,8 @@ def test_followup_fixture_carries_its_scripted_history() -> None:
 
 def test_system_prompt_admits_single_and_leads_with_the_decline_rule() -> None:
     system = render.render_system_prompt(SURFACE)
-    assert '"strategy": "SINGLE|HYBRID|DECOMPOSE"' in system
+    assert 'The default answer is:\n{"strategy": "SINGLE", "tasks": []}\n' in system
+    assert '{"strategy": "HYBRID|DECOMPOSE", "tasks": ' in system
     assert system.index("Rules:\n- First decide whether") > 0
     assert 'output {"strategy": "SINGLE", "tasks": []} and nothing else' in system
 

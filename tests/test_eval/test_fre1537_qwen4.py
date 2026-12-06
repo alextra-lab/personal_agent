@@ -89,3 +89,28 @@ def test_the_primary_and_the_prime_carry_the_template_block_that_production_send
     assert primary["chat_template_kwargs"] == block
     assert primary["return_progress"] is True
     assert llama.prime_body(inputs, "greeting")["chat_template_kwargs"] == block
+
+
+def test_the_committed_qwen4_planner_mode_is_the_mode_that_the_probe_qualified() -> None:
+    """FRE-1837 AC-3: the catalog `planner` mode of qwen4 is `qwen4_thinking_off` of the passing run.
+
+    The catalog mode is thinking off with the `default` sampler and no effort. Its wire block, built
+    by the production dialect, equals the block that the probe mode sends.
+    """
+    import yaml
+
+    entry = yaml.safe_load(llama.CATALOG.read_text())["models"]["qwen4-35b-a3b"]
+    planner = entry["modes"]["planner"]
+    assert planner == QWEN4_PLANNER
+    default = entry["modes"][entry["default_mode"]]
+    assert {k: planner[k] for k in llama._SAMPLER_KEYS} == {
+        k: default[k] for k in llama._SAMPLER_KEYS
+    }
+    wire = production_wire(planner)
+    assert (
+        wire["chat_template_kwargs"]
+        == llama.MODES["qwen4_thinking_off"].params["chat_template_kwargs"]
+    )
+    assert "reasoning_effort" not in str(wire)
+    # The probe's catalog reader accepts it: no sampler differs from the default mode's.
+    llama.catalog_planner_mode(deployment="qwen4-35b-a3b")

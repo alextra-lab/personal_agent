@@ -123,11 +123,19 @@ _PLANNER_BRIEFING_RULES: tuple[str, ...] = (
 _DIGEST_TITLE = "What memory already holds, most relevant first"
 
 # ADR-0154 D2 (carrying ADR-0152 D1): on a `planner_asked` turn the planner may decline. The
-# rule is the FRE-1498 text, unchanged, and it goes first in the Rules list, with a schema line
-# that admits SINGLE. The D7 probe (scripts/eval/fre1537/render.py) renders the same prompt and
+# rule is the FRE-1498 text, extended by FRE-1837 (one action; a reply about an earlier answer),
+# and it goes first in the Rules list, with schema lines that give the SINGLE answer first
+# (FRE-1837, below). The D7 probe (scripts/eval/fre1537/render.py) renders the same prompt and
 # qualifies its hash, and a test asserts the two are byte-identical.
 _PLANNER_SCHEMA_STRATEGY = '"strategy": "HYBRID|DECOMPOSE"'
-_PLANNER_SCHEMA_STRATEGY_WITH_DECLINE = '"strategy": "SINGLE|HYBRID|DECOMPOSE"'
+# FRE-1837: on a decline turn the prompt gives the SINGLE answer first, as the default, and the
+# plan schema second. The plan schema keeps `HYBRID|DECOMPOSE` in both prompts.
+_PLANNER_SCHEMA_LEAD = "Output ONLY valid JSON matching this schema:\n"
+_PLANNER_SCHEMA_LEAD_WITH_DECLINE = (
+    "Output ONLY valid JSON. The default answer is:\n"
+    '{"strategy": "SINGLE", "tasks": []}\n'
+    "Only when the query needs sub-tasks, use this schema instead:\n"
+)
 _PLANNER_RULES_HEADING = "Rules:\n"
 # ADR-0157 D6: the owner's "prefer SINGLE" policy (P2), word for word, as FRE-1615 measured it
 # (scripts/eval/fre1615/arms/P2.patch): 913 characters, 23 lines. It goes directly before the
@@ -162,9 +170,12 @@ _P2_DECOMPOSITION_POLICY = (
 _PLANNER_DECLINE_RULE = (
     "- First decide whether this query needs independent sub-tasks at all. If one assistant working "
     "alone, with the same tools, would answer it well in one pass — a greeting, a short factual "
-    "question, a single lookup, a follow-up — output "
-    '{"strategy": "SINGLE", "tasks": []} and nothing else. Choose HYBRID or DECOMPOSE only when '
-    "splitting the work into independent sub-tasks would produce a better answer than one pass\n"
+    "question, a single lookup, a follow-up, one action (run one tool or skill, check one log or "
+    "status), a reply about an earlier answer (a correction, a complaint, a clarification) — "
+    "output "
+    '{"strategy": "SINGLE", "tasks": []} and nothing else. An action takes one pass even when it '
+    "needs several tool calls. Choose HYBRID or DECOMPOSE only when the request has two or more "
+    "independent parts and splitting them would produce a better answer than one pass\n"
 )
 
 
@@ -264,7 +275,7 @@ def _build_planner_system_prompt(
     prompt = (
         "You are a task decomposition planner. Given a user query and a strategy, "
         "produce a JSON plan that breaks the query into independent sub-tasks.\n\n"
-        "Output ONLY valid JSON matching this schema:\n"
+        f"{_PLANNER_SCHEMA_LEAD}"
         f'{{{_PLANNER_SCHEMA_STRATEGY}, "tasks": [{{"name": "string", '
         f'"goal": "string", "constraints": ["string"], "type": "{type_names}", '
         f'"thoroughness": "{level_names}", "read_paths": ["string"]}}], '
@@ -302,9 +313,7 @@ def _build_planner_system_prompt(
         # ADR-0157 D6: the P2 block, then one blank line, directly before the heading.
         p2 = spec is not None and spec.planner_policy == "p2"
         policy_block = _P2_DECOMPOSITION_POLICY + "\n" if p2 else ""
-        prompt = prompt.replace(
-            _PLANNER_SCHEMA_STRATEGY, _PLANNER_SCHEMA_STRATEGY_WITH_DECLINE, 1
-        ).replace(
+        prompt = prompt.replace(_PLANNER_SCHEMA_LEAD, _PLANNER_SCHEMA_LEAD_WITH_DECLINE, 1).replace(
             _PLANNER_RULES_HEADING,
             policy_block + _PLANNER_RULES_HEADING + _PLANNER_DECLINE_RULE,
             1,

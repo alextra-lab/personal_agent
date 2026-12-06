@@ -35,15 +35,23 @@ PROMPTS_PREFIX = "FRE1537_PROMPTS="
 # trace id; the probe uses one fixed id, so every request of a run is byte-identical across draws.
 PROBE_TRACE_ID = "fre1537probe"
 
-_SCHEMA_ANCHOR = '"strategy": "HYBRID|DECOMPOSE"'
-_SCHEMA_REPLACEMENT = '"strategy": "SINGLE|HYBRID|DECOMPOSE"'
+_SCHEMA_ANCHOR = "Output ONLY valid JSON matching this schema:\n"
+# FRE-1837: the SINGLE answer first, as the default, then the plan schema.
+_SCHEMA_REPLACEMENT = (
+    "Output ONLY valid JSON. The default answer is:\n"
+    '{"strategy": "SINGLE", "tasks": []}\n'
+    "Only when the query needs sub-tasks, use this schema instead:\n"
+)
 _RULES_ANCHOR = "Rules:\n"
 DECLINE_RULE = (
     "- First decide whether this query needs independent sub-tasks at all. If one assistant working "
     "alone, with the same tools, would answer it well in one pass — a greeting, a short factual "
-    "question, a single lookup, a follow-up — output "
-    '{"strategy": "SINGLE", "tasks": []} and nothing else. Choose HYBRID or DECOMPOSE only when '
-    "splitting the work into independent sub-tasks would produce a better answer than one pass\n"
+    "question, a single lookup, a follow-up, one action (run one tool or skill, check one log or "
+    "status), a reply about an earlier answer (a correction, a complaint, a clarification) — "
+    "output "
+    '{"strategy": "SINGLE", "tasks": []} and nothing else. An action takes one pass even when it '
+    "needs several tool calls. Choose HYBRID or DECOMPOSE only when the request has two or more "
+    "independent parts and splitting them would produce a better answer than one pass\n"
 )
 # ADR-0157 D6: the owner's P2 text, the probe's own copy of FRE-1615's P2.patch constant.
 P2_BLOCK = (
@@ -92,7 +100,8 @@ def _production_system_prompt(surface: Sequence[str], level: str | None = None) 
 def render_system_prompt(surface: Sequence[str], level: str | None = None) -> str:
     """Render a level's D2 planner system prompt (ADR-0154 D7, ADR-0157 D7 rule 1).
 
-    The decline rule, a schema that admits ``SINGLE`` and, on a ``p2`` level, the D6 block.
+    The decline rule, schema lines that give the ``SINGLE`` answer first and, on a ``p2`` level,
+    the D6 block.
 
     Args:
         surface: Sub-agent tool names currently grantable.

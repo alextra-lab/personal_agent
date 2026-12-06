@@ -218,6 +218,9 @@ models:
       # to any value here is a routing change and needs a new passing run. The current planner
       # prompt (sha256 ffe08113…) passed on FRE-1581 (18 tools) and, on production's 24 tools,
       # with FRE-1590's long-history and paired arms and the FRE-1515 decide rerun (44/48).
+      # FRE-1837 (2026-12-06): the planner prompt changed (sha256 360fa1a1…, qualified on
+      # qwen4-35b-a3b only). This deployment is the revert path of the primary and was NOT
+      # re-probed, so a revert runs an unprobed prompt in this mode.
       planner:
         enable_thinking: false
         temperature: 1.0
@@ -263,9 +266,11 @@ models:
   #   fast:               thinking on, effort low
   #   deep:               thinking on, effort xhigh
   #   worker (helpers):   thinking off
+  #   planner:            thinking off, the `default` sampler (FRE-1837)
   # Every thinking-on mode carries the Qwen card's thinking sampler (the `default` values of
-  # qwen3.8-flash-next); `worker` carries its non-thinking sampler. No `planner` mode: the
-  # planner gate (ADR-0154 D2) opens per deployment on a passing probe (D7), and none ran here.
+  # qwen3.8-flash-next); `worker` carries its non-thinking sampler. The `planner` mode is the
+  # `default` sampler with thinking off, as on qwen3.8-flash-next. The planner gate (ADR-0154 D2)
+  # opens per deployment on a passing probe (D7); see the note at the mode itself.
   #
   # Measured by slm_server on 2026-12-04/05, same build and prompts as Flash-Next (effort
   # medium): prefill about 2x, generation about 1.4x, peak memory 72 GB against 97 GB. Tools,
@@ -316,6 +321,24 @@ models:
       deep:
         enable_thinking: true
         reasoning_effort: xhigh
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repeat_penalty: 1.0
+      # ADR-0154 D4 (FRE-1837): the planner call's mode. The `default` mode's sampling with
+      # thinking off, and no `reasoning_effort` (the dialect sends none with thinking off). Admitted
+      # on this deployment only because the committed probe (scripts/eval/fre1537) passed on it in
+      # this mode, as `qwen4_thinking_off`: llama.cpp b13000-8b8de44c2, UD-Q8_K_XL, 13 of 13
+      # thresholds, the planner prompt sha256 360fa1a1b2a610e7090f7545001abd5e2db29457d5b90e6c5cad9e32cd871678
+      # and the captured primary's max_tokens 16384. The scorer output and fingerprint are on
+      # FRE-1837. A change to any value here, or to the planner prompt, is a routing change and
+      # needs a new passing run (the pin: tests/personal_agent/orchestrator/test_seshat_effort_prompt_pin.py).
+      # The planner prompt is shared: a revert of the primary to qwen3.8-flash-next runs its
+      # `planner` mode on this prompt, which that deployment did not qualify (FRE-1837).
+      planner:
+        enable_thinking: false
         temperature: 1.0
         top_p: 0.95
         top_k: 20

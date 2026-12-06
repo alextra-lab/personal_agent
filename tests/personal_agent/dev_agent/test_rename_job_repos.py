@@ -1,4 +1,4 @@
-# ruff: noqa: D101, D102
+# ruff: noqa: D101, D102, D107
 """The one-time rename of the first job repos (FRE-1828, decision 3, AC-5).
 
 GitHub is a fake that records each call, and the database is the test stack (:5433, FRE-375). No

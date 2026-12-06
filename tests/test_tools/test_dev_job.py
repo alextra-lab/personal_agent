@@ -372,6 +372,8 @@ class TestSupervisorRunning:
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert gateway.running_job_store() is None
+
+
 @pytest.mark.asyncio
 class TestTheRepoNameOnTheCard:
     """FRE-1828: the gateway names the repo before the card, and the name is in the approval."""

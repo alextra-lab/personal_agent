@@ -76,9 +76,7 @@ class TestRepoName:
     def test_each_type_of_the_list(self, repo_type: str) -> None:
         assert repo_name(repo_type, "two-words", _JOB) == f"{repo_type}-two-words-1234abcd"
 
-    @pytest.mark.parametrize(
-        "repo_type", ["python", "Page", "", "web", None, 3, "page-", "page "]
-    )
+    @pytest.mark.parametrize("repo_type", ["python", "Page", "", "web", None, 3, "page-", "page "])
     def test_a_type_outside_the_list_is_refused(self, repo_type: object) -> None:
         with pytest.raises(ValueError, match="type"):
             repo_name(repo_type, "click-counter", _JOB)  # type: ignore[arg-type]
@@ -136,7 +134,9 @@ class TestRepoDescription:
     """FRE-1828 AC-3: the first line of the task, the job id and the date."""
 
     def test_it_holds_the_first_line_the_job_id_and_the_date(self) -> None:
-        text = repo_description("Build a counter.\nIt must count.\n\nRequirements: x", _JOB, date(2026, 12, 6))
+        text = repo_description(
+            "Build a counter.\nIt must count.\n\nRequirements: x", _JOB, date(2026, 12, 6)
+        )
         assert text.startswith("Build a counter.")
         assert str(_JOB) in text
         assert "2026-12-06" in text

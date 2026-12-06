@@ -68,6 +68,19 @@ def the_pool(admin_pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gateway, "running_pool", lambda: admin_pool)
 
 
+@pytest.fixture(autouse=True)
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """Capture the cards. A refused answer sends the card again, and no test may reach the real store."""
+    cards: list[dict[str, object]] = []
+
+    async def push(event: object, session_id: str) -> bool:
+        cards.append(to_agui_event(event))  # type: ignore[arg-type]
+        return True
+
+    monkeypatch.setattr(transport_mod, "_push_event", push)
+    return cards
+
+
 def _conn(job: DevJob, *, user_id: object | None = None, session_id: object | None = None):  # type: ignore[no-untyped-def]
     return _ConnectionState(
         websocket=None,  # type: ignore[arg-type]
@@ -152,16 +165,10 @@ async def test_a_message_that_is_not_the_owners_changes_nothing(
 
 
 async def test_a_second_answer_changes_nothing_and_resends_the_card(
-    admin_pool: asyncpg.Pool, waiting: DevJob, monkeypatch: pytest.MonkeyPatch
+    admin_pool: asyncpg.Pool, waiting: DevJob, sent: list[dict[str, object]]
 ) -> None:
-    sent: list[dict[str, object]] = []
-
-    async def push(event: object, session_id: str) -> bool:
-        sent.append(to_agui_event(event))  # type: ignore[arg-type]
-        return True
-
-    monkeypatch.setattr(transport_mod, "_push_event", push)
     await handle_budget_decision(_conn(waiting), _message(waiting))
+    assert sent == []  # an accepted answer sends no card: the supervisor does
     await handle_budget_decision(_conn(waiting), _message(waiting, "stop"))
 
     assert await _rows(admin_pool, waiting) == [("extend", waiting.user_id)]

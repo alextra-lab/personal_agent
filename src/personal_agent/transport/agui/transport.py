@@ -17,7 +17,8 @@ See: docs/architecture_decisions/ADR-0075-websocket-transport.md
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Mapping
+import inspect
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -187,6 +188,47 @@ def _approval_push_message(*, tool: str, session_id: str, timeout_seconds: float
 _approval_push_sleep = asyncio.sleep
 
 
+def schedule_owner_push(
+    *,
+    message: str,
+    still_pending: Callable[[], Awaitable[bool] | bool],
+    trace_id: str,
+    failure_event: str,
+) -> asyncio.Task[None]:
+    """Schedule one owner push that waits, checks that its question is unanswered, and goes once.
+
+    The push waits ``settings.approval_push_delay_seconds`` and goes only if ``still_pending``
+    says so then (FRE-1817, FRE-1821; ADR-0159 A5). The wait runs in its own task. A failure, a slow
+    ntfy or an unset URL never blocks, delays or fails the question.
+
+    Args:
+        message: The one-line push. It holds no task text and no arguments.
+        still_pending: Whether the question has no answer yet. A function, or a coroutine function.
+        trace_id: The trace for the log.
+        failure_event: The log event for a failed push.
+
+    Returns:
+        The task. The caller cancels it when the question resolves.
+    """
+
+    async def _send() -> None:
+        try:
+            await _approval_push_sleep(settings.approval_push_delay_seconds)
+            pending = still_pending()
+            if inspect.isawaitable(pending):
+                pending = await pending
+            if not pending:
+                return
+            await push_to_owner(message, trace_id=trace_id)
+        except Exception as exc:
+            log.warning(failure_event, failure=type(exc).__name__, trace_id=trace_id)
+
+    task = asyncio.create_task(_send())
+    _approval_push_tasks.add(task)
+    task.add_done_callback(_approval_push_tasks.discard)
+    return task
+
+
 def _notify_owner_of_approval(
     *, tool: str, session_id: str, request_id: str, trace_id: str, timeout_seconds: float
 ) -> asyncio.Task[None]:
@@ -197,38 +239,61 @@ def _notify_owner_of_approval(
     is the single source of truth, so an answer, a timeout, a lost connection and a cancelled
     turn all end the wait with no push.
 
-    The wait runs in its own task. A failure, a slow ntfy or an unset URL never blocks, delays or
-    fails the approval.
-
     Returns:
         The task. The caller cancels it when the approval resolves.
     """
+    return schedule_owner_push(
+        message=_approval_push_message(
+            tool=tool,
+            session_id=session_id,
+            # The push arrives after the delay, so it states the window that is left.
+            timeout_seconds=max(0.0, timeout_seconds - settings.approval_push_delay_seconds),
+        ),
+        still_pending=lambda: has_pending_approval_waiter(session_id, request_id),
+        trace_id=trace_id,
+        failure_event="transport.approval_push_failed",
+    )
 
-    async def _send() -> None:
-        try:
-            await _approval_push_sleep(settings.approval_push_delay_seconds)
-            if not has_pending_approval_waiter(session_id, request_id):
-                return
-            await push_to_owner(
-                _approval_push_message(
-                    tool=tool,
-                    session_id=session_id,
-                    # The push arrives after the delay, so it states the window that is left.
-                    timeout_seconds=max(
-                        0.0, timeout_seconds - settings.approval_push_delay_seconds
-                    ),
-                ),
-                trace_id=trace_id,
-            )
-        except Exception as exc:
-            log.warning(
-                "transport.approval_push_failed", failure=type(exc).__name__, trace_id=trace_id
-            )
 
-    task = asyncio.create_task(_send())
-    _approval_push_tasks.add(task)
-    task.add_done_callback(_approval_push_tasks.discard)
-    return task
+def notify_owner_of_budget_question(
+    *,
+    session_id: str,
+    step: int,
+    extend_usd: str,
+    window_seconds: float,
+    trace_id: str,
+    still_pending: Callable[[], Awaitable[bool] | bool],
+) -> asyncio.Task[None]:
+    """Schedule one owner push for a budget question of a dev-agent job (ADR-0159 A5, FRE-1826).
+
+    The same rule as an approval card: the push goes only if the question is still unanswered after
+    ``approval_push_delay_seconds``, and only once. The line holds the amount, the window and the
+    session link. It never holds the task text.
+
+    Args:
+        session_id: The session of the job card.
+        step: The step number of the question.
+        extend_usd: The amount that Extend adds, as a decimal string.
+        window_seconds: The whole answer window, from the card.
+        trace_id: The job's trace for the log.
+        still_pending: Whether the question has no answer yet.
+
+    Returns:
+        The task. The caller cancels it when the job leaves ``awaiting_budget``.
+    """
+    seconds = max(1, round(window_seconds - settings.approval_push_delay_seconds))
+    window = f"{seconds // 60} minutes" if seconds >= 120 and seconds % 60 == 0 else f"{seconds} s"
+    link = f"{settings.pwa_public_origin.rstrip('/')}/c/{session_id}"
+    message = (
+        f"Seshat's build job needs USD {extend_usd} more (step {step}). "
+        f"The card stays open for {window}. {link}"
+    )
+    return schedule_owner_push(
+        message=message,
+        still_pending=still_pending,
+        trace_id=trace_id,
+        failure_event="transport.budget_push_failed",
+    )
 
 
 async def _push_event(event: InternalEvent, session_id: str) -> bool:

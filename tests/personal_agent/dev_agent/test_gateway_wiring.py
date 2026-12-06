@@ -129,8 +129,11 @@ class TestJobCardWiring:
             async def run_forever(self) -> None:
                 await asyncio.Event().wait()
 
-        def capture_factory(url: str, secret: str, events: object = None) -> object:
+        def capture_factory(
+            url: str, secret: str, events: object = None, shell_log: object = None
+        ) -> object:
             seen["factory_events"] = events
+            seen["factory_shell_log"] = shell_log
             return object()
 
         monkeypatch.setattr(gateway.settings, "dev_broker_control_secret", "s3cret")
@@ -154,6 +157,8 @@ class TestJobCardWiring:
         assert isinstance(sink, PoolJobEventSink)
         assert seen["factory_events"] is sink
         assert sink._emit is emit_dev_job
+        # FRE-1831: the adapter reports shell actions to the log that the supervisor reads.
+        assert seen["factory_shell_log"] is seen["shell_log"] is not None
 
 
 class TestBudgetWiring:

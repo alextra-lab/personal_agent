@@ -34,6 +34,7 @@ from personal_agent.dev_agent.supervisor import (
     JobSupervisor,
     SupervisorPolicy,
 )
+from personal_agent.dev_agent.telemetry import ShellLog
 from personal_agent.dev_agent.toolkit import load_toolkit_assets
 from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
 from personal_agent.security import create_guarded_http_client
@@ -145,7 +146,10 @@ class RunningSupervisor:
 
 
 def relay_adapter_factory(
-    control_url: str, control_secret: str, events: JobEventSink | None = None
+    control_url: str,
+    control_secret: str,
+    events: JobEventSink | None = None,
+    shell_log: ShellLog | None = None,
 ) -> AdapterFactory:
     """Return the factory that opens a job's :class:`OpenCodeAdapter` through the relay.
 
@@ -153,6 +157,8 @@ def relay_adapter_factory(
         control_url: The broker's control API.
         control_secret: The relay's secret.
         events: Receives each step of the OpenCode event stream for the job card (D10.6).
+        shell_log: Receives each ended shell action of the agent, for the job's telemetry
+            (FRE-1831). It labels the command and never keeps it.
 
     Returns:
         A function of the job and its server password that yields the adapter and closes its
@@ -173,8 +179,14 @@ def relay_adapter_factory(
             if events is not None:
                 await events.notify(job.id, "step", step)
 
+        async def on_shell(command: str, exit_code: int | None) -> None:
+            if shell_log is not None:
+                await shell_log.record(job.id, job.trace_id, command, exit_code)
+
         try:
-            yield OpenCodeAdapter(client, model_id=job.model_id, on_progress=progress)
+            yield OpenCodeAdapter(
+                client, model_id=job.model_id, on_progress=progress, on_shell=on_shell
+            )
         finally:
             await client.aclose()
 
@@ -247,10 +259,13 @@ async def start_supervisor() -> RunningSupervisor | None:
     )
     events = PoolJobEventSink(pool, emit_dev_job)
     policy = budget_policy(float(profiles.agent.wall_clock_seconds))
+    shell_log = ShellLog()
     supervisor = JobSupervisor(
         store=JobStore(pool),
         launcher=launcher,
-        adapter_factory=relay_adapter_factory(settings.dev_broker_control_url, secret, events),
+        adapter_factory=relay_adapter_factory(
+            settings.dev_broker_control_url, secret, events, shell_log
+        ),
         pipeline=GitHubRepoPipeline(
             pool=pool,
             launcher=launcher,
@@ -261,6 +276,7 @@ async def start_supervisor() -> RunningSupervisor | None:
         policy=policy,
         events=events,
         budget_notifier=OwnerPushBudgetNotifier(policy.budget_wait_seconds),
+        shell_log=shell_log,
     )
     # A fresh context: the task outlives the startup span (ADR-0129 D3, FRE-1069).
     task = asyncio.create_task(supervisor.run_forever(), context=contextvars.Context())

@@ -35,7 +35,7 @@ import json
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlparse
 from uuid import UUID
 
@@ -59,6 +59,14 @@ END_EVENTS: dict[str, bool] = {
 }
 
 ProgressCallback = Callable[[str], Awaitable[None]]
+#: Called when a shell action ends, with its command line and its exit code (``None`` when the tool
+#: failed before it had one). The callee must not log or store the command (FRE-1831).
+ShellCallback = Callable[[str, int | None], Awaitable[None]]
+
+#: The tool names of a shell action. OpenCode 2.2.5 runs a call to ``bash`` as ``shell``.
+_SHELL_TOOLS = frozenset({"shell", "bash"})
+#: The most characters of a command that the adapter keeps for the callback.
+_MAX_COMMAND_CHARS = 8192
 
 #: The form of an OpenCode session id (``ses_`` and an alphanumeric suffix, observed in 2.2.5).
 _SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,128}")
@@ -95,6 +103,14 @@ def opencode_client(
 
 
 @dataclass
+class _ToolCall:
+    """A tool call in flight: its tool, and the command when it is a shell call."""
+
+    name: str
+    command: str | None = None
+
+
+@dataclass
 class _Run:
     """What the adapter saw of one run (one prompt, until its end event)."""
 
@@ -104,6 +120,8 @@ class _Run:
     steps: int = 0
     last_text: str = ""
     ended: bool | None = None
+    #: The tool calls that started and have not ended, by call id (FRE-1831).
+    tools: dict[str, _ToolCall] = field(default_factory=dict)
 
 
 class _StreamEnded(Exception):
@@ -123,6 +141,7 @@ class OpenCodeAdapter:
         *,
         model_id: str,
         on_progress: ProgressCallback | None = None,
+        on_shell: ShellCallback | None = None,
         ready_timeout_seconds: float = 90.0,
         poll_seconds: float = 1.0,
         reconnects: int = 3,
@@ -133,6 +152,8 @@ class OpenCodeAdapter:
             client: The job's client (:func:`opencode_client`).
             model_id: The catalog key of the job's model (a model of ``opencode.json``).
             on_progress: Called with a short step description, for example ``tool shell``.
+            on_shell: Called when a shell action ends, with its command and exit code. A callback
+                that raises never ends the run.
             ready_timeout_seconds: How long to wait for the server after the container start.
             poll_seconds: The interval of the readiness and activity polls.
             reconnects: How often a dropped event stream is reopened.
@@ -140,6 +161,7 @@ class OpenCodeAdapter:
         self._client = client
         self._model_id = model_id
         self._on_progress = on_progress
+        self._on_shell = on_shell
         self._ready_timeout = ready_timeout_seconds
         self._poll = poll_seconds
         self._reconnects = reconnects
@@ -339,12 +361,48 @@ class OpenCodeAdapter:
                 await self._progress(f"step {run.steps}")
             elif kind == "session.tool.input.started":
                 await self._progress(f"tool {data.get('name', '?')}")
+                run.tools[str(data.get("id", ""))] = _ToolCall(str(data.get("name", "")))
+            elif kind == "session.tool.called":
+                self._note_command(run, data)
+            elif kind in ("session.tool.success", "session.tool.failed"):
+                await self._shell_ended(run, data, ok=kind == "session.tool.success")
             elif kind == "session.text.ended":
                 run.last_text = str(data.get("text", ""))
             elif kind in END_EVENTS:
                 run.ended = END_EVENTS[kind]
                 return "" if run.ended else kind.rsplit(".", 1)[1]
         raise _StreamEnded("the event stream closed")
+
+    @staticmethod
+    def _note_command(run: _Run, data: dict[str, object]) -> None:
+        """Keep the command of a shell call until the call ends. Nothing else is kept."""
+        call = run.tools.get(str(data.get("id", "")))
+        tool_input = data.get("input")
+        if call is None or call.name not in _SHELL_TOOLS or not isinstance(tool_input, dict):
+            return
+        command = tool_input.get("command")
+        if isinstance(command, str):
+            call.command = command[:_MAX_COMMAND_CHARS]
+
+    async def _shell_ended(self, run: _Run, data: dict[str, object], *, ok: bool) -> None:
+        """Hand an ended shell action to the callback. A failing callback is logged and dropped."""
+        call = run.tools.pop(str(data.get("id", "")), None)
+        if call is None or call.command is None or self._on_shell is None:
+            return
+        exit_code: int | None = None
+        metadata = data.get("metadata")
+        if ok and isinstance(metadata, dict):
+            value = metadata.get("exit")
+            if isinstance(value, int) and not isinstance(value, bool):
+                exit_code = value
+        try:
+            await self._on_shell(call.command, exit_code)
+        except Exception as exc:  # noqa: BLE001 — telemetry never ends a run
+            log.warning(
+                "opencode_shell_callback_failed",
+                task_id=self._task_id,
+                error_type=type(exc).__name__,
+            )
 
     async def _progress(self, step: str) -> None:
         if self._on_progress is not None:

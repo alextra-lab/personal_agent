@@ -808,6 +808,7 @@ class GitHubRepoPipeline:
                 if name != "fetch" and not steps[0].passed:
                     steps.append(CheckStep(name, False, ("not run: the fetch step failed",)))
                     continue
+                fence.phases.enter("fetch" if name == "fetch" else "check")
                 steps.append(await fence.run(f"python_check_{name}", run_step(setup, name)))
         except (DevAgentLaunchError, TimeoutError) as exc:
             log.warning(

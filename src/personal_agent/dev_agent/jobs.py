@@ -17,6 +17,7 @@ start and the 60-minute limit. SQL takes durations, never instants from the call
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -926,6 +927,55 @@ class JobStore:
             float(limit_seconds),
         )
         return float(limit_seconds) if left is None else float(left)
+
+    async def seconds_since_created(self, job_id: UUID) -> float:
+        """Return the seconds since the job was created, from Postgres time (FRE-1831).
+
+        The supervisor reads it when it takes the job: the wait of the ``queued`` phase.
+
+        Args:
+            job_id: The job.
+
+        Returns:
+            The seconds, or 0.0 when the row does not exist.
+        """
+        seconds = await self._pool.fetchval(
+            "SELECT EXTRACT(EPOCH FROM (clock_timestamp() - created_at)) FROM dev_jobs WHERE id = $1",
+            job_id,
+        )
+        return 0.0 if seconds is None else float(seconds)
+
+    @staticmethod
+    async def record_telemetry(
+        conn: asyncpg.Connection,
+        job_id: UUID,
+        phase_seconds: dict[str, float],
+        test_runs: int | None,
+        test_failures: int | None,
+    ) -> None:
+        """Write the job's phase times and the agent's test totals (FRE-1831).
+
+        Call it inside the cleanup fence, in its own savepoint: it is telemetry, and a failure
+        must not fail the end state. It does not check the lease: the fence holds the row lock.
+
+        Args:
+            conn: The fenced transaction's connection.
+            job_id: The job.
+            phase_seconds: The seconds of each phase.
+            test_runs: The agent's shell actions that ran a test program, or ``None`` if not counted.
+            test_failures: Those that ended with a non-zero exit code.
+        """
+        await conn.execute(
+            """
+            UPDATE dev_jobs
+               SET phase_seconds = $2::jsonb, agent_test_runs = $3, agent_test_failures = $4
+             WHERE id = $1
+            """,
+            job_id,
+            json.dumps(phase_seconds),
+            test_runs,
+            test_failures,
+        )
 
     async def get(self, job_id: UUID) -> DevJob | None:
         """Read one job.

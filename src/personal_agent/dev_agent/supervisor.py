@@ -68,6 +68,7 @@ from personal_agent.dev_agent.budget import (
 from personal_agent.dev_agent.job_card import JobEventKind, JobEventSink, NullJobEventSink
 from personal_agent.dev_agent.jobs import DevJob, JobState, JobStore, Lease
 from personal_agent.dev_agent.launcher import AgentLauncher
+from personal_agent.dev_agent.telemetry import PhaseClock, ShellLog
 from personal_agent.dev_broker.tokens import issue_job_token, revoke_job_token
 from personal_agent.exceptions import DevJobRefusedError, LeaseLostError
 from personal_agent.telemetry.trace import TraceContext
@@ -254,7 +255,12 @@ class Fence:
     """The only way for the supervisor and the pipeline to do an external action (D9.5)."""
 
     def __init__(
-        self, store: JobStore, lease: Lease, policy: SupervisorPolicy, keeper: LeaseKeeper | None
+        self,
+        store: JobStore,
+        lease: Lease,
+        policy: SupervisorPolicy,
+        keeper: LeaseKeeper | None,
+        phases: PhaseClock | None = None,
     ) -> None:
         """Create the fence of one lease.
 
@@ -263,11 +269,14 @@ class Fence:
             lease: The lease that every action requires.
             policy: The times.
             keeper: The lease keeper, told about each fenced renewal.
+            phases: The job run's phase clock. A pipeline step marks its own phase on it
+                (FRE-1831). A fence with no clock gets one that has not begun, and it ignores marks.
         """
         self._store = store
         self.lease = lease
         self._policy = policy
         self._keeper = keeper
+        self.phases = phases if phases is not None else PhaseClock()
 
     async def run(
         self,
@@ -456,6 +465,7 @@ class JobSupervisor:
         owner: str | None = None,
         events: JobEventSink | None = None,
         budget_notifier: BudgetNotifier | None = None,
+        shell_log: ShellLog | None = None,
     ) -> None:
         """Create the supervisor.
 
@@ -470,6 +480,8 @@ class JobSupervisor:
             events: Receives a card event after each state change and after the end state
                 commits (D10.6). Defaults to a sink that does nothing.
             budget_notifier: Told when a budget question starts, for the delayed owner push (A5).
+            shell_log: Holds the totals of the agent's shell actions. The supervisor writes them to
+                the job row when the job ends (FRE-1831). Without it, the counts stay ``NULL``.
         """
         self._store = store
         self._launcher = launcher
@@ -480,6 +492,7 @@ class JobSupervisor:
         self.owner = owner or supervisor_owner_id()
         self._events = events or NullJobEventSink()
         self._budget_notifier = budget_notifier
+        self._shell_log = shell_log
         self._notifying: set[asyncio.Task[None]] = set()
         self._current: asyncio.Task[None] | None = None
         self._current_job: DevJob | None = None
@@ -642,7 +655,7 @@ class JobSupervisor:
         body: Callable[[DevJob, Fence, LeaseKeeper], Awaitable[None]],
     ) -> None:
         keeper = LeaseKeeper(self._store, lease, self.policy, self._clock)
-        fence = Fence(self._store, lease, self.policy, keeper)
+        fence = Fence(self._store, lease, self.policy, keeper, PhaseClock())
         self.keeper = keeper
         self._current_job = job
         self._current_fence = fence
@@ -723,6 +736,8 @@ class JobSupervisor:
                 job_cap_usd=policy.start_cap_usd,
             )
 
+        phases = fence.phases
+        phases.begin(await self._store.seconds_since_created(job.id))
         await self._store.transition(fence.lease, JobState.RUNNING)
         await self._notify(job, "state")
         try:
@@ -748,9 +763,11 @@ class JobSupervisor:
         await fence.run("start_container", start, mark_started=True)
         log.info("dev_job_running", job_id=str(job.id), trace_id=job.trace_id.hex)
 
+        phases.enter("agent_run")
         left = await self._store.seconds_left(job.id, policy.time_limit_seconds)
         agent = await self._run_agent(job, fence, password, max(left, 0.0), keeper)
         outcome = agent.outcome
+        phases.enter("stop")
         # Measured before the revoke and the container stop, which take seconds of their own.
         timed_out = await self._store.seconds_left(job.id, policy.time_limit_seconds) <= 0
 
@@ -773,6 +790,7 @@ class JobSupervisor:
             await self._launcher.stop(job.id)
 
         await fence.run("stop_agent", stop_agent)
+        phases.enter("save")
         if stop_reason is not None:
             # A stop keeps the agent's work too (A2.1). The end state stays the stop's state,
             # whatever the handoff does, and no check runs: only a passing job moves main.
@@ -807,11 +825,13 @@ class JobSupervisor:
                 await self._end(job, fence, JobState.FAILED, f"agent: {missing}", revoked=True)
             return
         job = replace(job, result_commit=result)
+        phases.enter("check")
         await self._store.transition(fence.lease, JobState.CHECKING)
         await self._notify(job, "state")
         if not await self._pipeline.check(job, result, fence):
             await self._end(job, fence, JobState.FAILED_CHECK, "check_failed", revoked=True)
             return
+        phases.enter("delivery")
         await self._store.transition(fence.lease, JobState.DELIVERING)
         await self._notify(job, "state")
         await self._deliver(job, fence)
@@ -928,9 +948,11 @@ class JobSupervisor:
                 pause = await self._enter_pause(job, fence)
                 if pause is None:
                     return _AgentRun(outcome)
+                fence.phases.enter("budget_pause")
                 answer = await self._wait_for_answer(job, pause, keeper)
                 if answer != "extend":
                     return _AgentRun(outcome, budget_stop=answer == "stop")
+                fence.phases.enter("agent_run")
                 await self._store.transition(fence.lease, JobState.RUNNING)
                 await self._notify(job, "state")
                 keeper.paused.clear()
@@ -1143,8 +1165,10 @@ class JobSupervisor:
             await self._launcher.remove(job.id)
             # A job that ends with a question open leaves a stop row, not a hole (A1.8).
             await close_open_question(conn, job.id, now=datetime.now(timezone.utc))
+            await self._store_telemetry(conn, job, fence)
             await JobStore.finish(conn, fence.lease, state, reason)
 
+        fence.phases.enter("cleanup")
         try:
             if not revoked:
                 await fence.run("revoke_token", revoke)
@@ -1160,7 +1184,62 @@ class JobSupervisor:
             failure_reason=reason,
             trace_id=job.trace_id.hex,
         )
+        self._emit_phase_event(job, fence, state)
         await self._notify(job, "end")
+
+    def _shell_counts(self, job: DevJob) -> tuple[int | None, int | None, int | None]:
+        """Return the agent's shell actions, test runs and failed test runs.
+
+        Each is ``None`` when this supervisor keeps no shell log. A job whose agent ran no shell
+        action has zeros.
+        """
+        if self._shell_log is None:
+            return None, None, None
+        totals = self._shell_log.totals(job.id)
+        if totals is None:
+            return 0, 0, 0
+        return totals.actions, totals.test_runs, totals.test_failures
+
+    async def _store_telemetry(self, conn: asyncpg.Connection, job: DevJob, fence: Fence) -> None:
+        """Write the phase times and the test totals in the cleanup fence (FRE-1831).
+
+        Telemetry never fails an end state: the write has its own savepoint, and a failure is
+        logged and dropped. A run that did not begin in this process (a recovered job) writes
+        nothing.
+        """
+        phases = fence.phases.finish()
+        if phases is None:
+            return
+        _, test_runs, test_failures = self._shell_counts(job)
+        try:
+            async with conn.transaction():
+                await JobStore.record_telemetry(conn, job.id, phases, test_runs, test_failures)
+        except Exception as exc:  # noqa: BLE001 — telemetry only; the end state commits
+            log.warning(
+                "dev_job_telemetry_not_stored",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                trace_id=job.trace_id.hex,
+            )
+
+    def _emit_phase_event(self, job: DevJob, fence: Fence, state: JobState) -> None:
+        """Emit the job's phase times and agent totals as one event, then drop the shell totals."""
+        phases = fence.phases.finish()
+        if phases is not None:
+            actions, test_runs, test_failures = self._shell_counts(job)
+            log.info(
+                "dev_job_phase_times",
+                job_id=str(job.id),
+                trace_id=job.trace_id.hex,
+                end_state=state.value,
+                phase_seconds=phases,
+                wall_seconds=round(phases["queued"] + fence.phases.wall_seconds(), 3),
+                agent_shell_actions=actions,
+                agent_test_runs=test_runs,
+                agent_test_failures=test_failures,
+            )
+        if self._shell_log is not None:
+            self._shell_log.forget(job.id)
 
     async def _notify(self, job: DevJob, event: JobEventKind) -> None:
         """Send the job's card. The job never depends on it: a failure is logged and dropped.

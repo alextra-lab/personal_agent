@@ -23,6 +23,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
 
@@ -1188,6 +1189,68 @@ async def _sender(conn: _ConnectionState, last_seq: int, *, attach: bool = False
 # ── Receiver task ──────────────────────────────────────────────────────────
 
 
+async def handle_budget_decision(conn: _ConnectionState, msg: dict[str, Any]) -> None:
+    """Record the owner's Extend or Stop for a dev-agent job's budget question (ADR-0159 A1.6).
+
+    The message names the job, the step and the decision. It names no amount: the amounts come
+    from the pause row. The connection's user and session must be the job's. A refused answer
+    changes nothing, and the job's card is sent again, so the buttons leave a card that is no
+    longer waiting. It never raises: a bad message must not end the receiver.
+
+    Args:
+        conn: The connection that sent the message.
+        msg: The decoded message: ``job_id``, ``step`` (int) and ``decision`` (``extend``/``stop``).
+    """
+    from personal_agent.dev_agent.budget import AnswerRefused, answer_step  # noqa: PLC0415
+    from personal_agent.dev_agent.gateway import running_pool  # noqa: PLC0415
+    from personal_agent.dev_agent.job_card import PoolJobEventSink  # noqa: PLC0415
+    from personal_agent.dev_broker.config import load_broker_config  # noqa: PLC0415
+    from personal_agent.transport.agui.transport import emit_dev_job  # noqa: PLC0415
+
+    step, decision = msg.get("step"), msg.get("decision")
+    try:
+        job_id = UUID(str(msg.get("job_id")))
+        session_id = UUID(conn.session_id)
+    except ValueError:
+        log.warning("ws.budget_decision_bad_id", session_id=conn.session_id)
+        return
+    if not isinstance(step, int) or isinstance(step, bool) or not isinstance(decision, str):
+        log.warning("ws.budget_decision_bad_shape", session_id=conn.session_id)
+        return
+    pool = running_pool()
+    if pool is None:
+        log.warning("ws.budget_decision_no_supervisor", session_id=conn.session_id)
+        return
+    try:
+        result = await answer_step(
+            pool,
+            job_id=job_id,
+            session_id=session_id,
+            user_id=conn.user.user_id,
+            step=step,
+            decision=decision,
+            month_default_cap_usd=load_broker_config().month_cap_usd,
+            now=datetime.now(timezone.utc),
+        )
+        log.info(
+            "ws.budget_decision",
+            session_id=conn.session_id,
+            job_id=str(job_id),
+            step=step,
+            decision=decision,
+            result=type(result).__name__,
+            refused=result.reason if isinstance(result, AnswerRefused) else None,
+        )
+        if isinstance(result, AnswerRefused):
+            await PoolJobEventSink(pool, emit_dev_job).notify(job_id, "state")
+    except Exception as exc:  # noqa: BLE001 — a failed answer never ends the receiver
+        log.error(
+            "ws.budget_decision_failed",
+            session_id=conn.session_id,
+            error_type=type(exc).__name__,
+        )
+
+
 async def _receiver(conn: _ConnectionState) -> None:
     """Read inbound WS messages and route to handlers."""
     ws = conn.websocket
@@ -1242,6 +1305,8 @@ async def _receiver(conn: _ConnectionState) -> None:
                 request_id = msg.get("request_id", "")
                 if request_id:
                     _resolve_waiter(conn, request_id, msg)
+            case "DEV_JOB_BUDGET_DECISION":
+                await handle_budget_decision(conn, msg)
             case "CONSTRAINT_DECISION":
                 request_id = msg.get("request_id", "")
                 if request_id:

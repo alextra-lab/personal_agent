@@ -96,13 +96,24 @@ _FALLBACK_CONTEXT_LENGTH = 32_000
 #: One retry on a validation failure (ADR-0124 Risks — "validator with one retry").
 _MAX_GENERATION_ATTEMPTS = 2
 
-#: Output ceiling for the call. Unchanged by ADR-0124 Amendment C1 and never binding:
-#: zero truncations across FRE-994's 100 calls, largest billed output 1,568. The
-#: rendered digest is bounded at 400 tokens and the label at 90 characters, which
-#: implies ~1,220 once the measured structural overhead is added — so this is real
-#: headroom for the JSON envelope, and it keeps the cost gate's pre-call reservation
-#: proportionate to the real spend.
-_MAX_OUTPUT_TOKENS = 2_048
+#: Output ceiling for the call. It was 2,048, set when it never bound: zero truncations
+#: across FRE-994's 100 calls, largest billed output 1,568. FRE-1835 found it binding on
+#: long sessions: four ``output_truncated`` failures (sessions 87115f87 and d252cd22) each
+#: billed exactly 2,048 output tokens, with ``reasoning_tokens=0`` and no thinking block, so
+#: the digest tool call itself was cut off.
+#:
+#: The model writes about twice what the trim keeps. Across 16 completed calls, billed output
+#: is about 2.1 x the pre-trim rendered digest plus ~190 tokens, and the 400-token rendered
+#: bound is applied after the call, by the trim. Every call above 2,048 is a failed call that
+#: still bills in full. The two failed calls were cut at 2,048, so their true length is not
+#: known. 4,096 is 2.25 x the largest completed call (1,817 billed).
+#:
+#: Cost: the cost gate reserves ``(input + max_tokens x output price) x 1.2`` on every call,
+#: so raising the cap from 2,048 to 4,096 raises the reservation by about USD 0.025 per call
+#: (claude-sonnet-5 output USD 10 per MTok). Actual spend moves only when a digest runs long.
+#: Do not raise it toward the deployment's 128,000 default: that is the reservation this
+#: explicit cap exists to avoid.
+_MAX_OUTPUT_TOKENS = 4_096
 
 #: Safety factor on the pre-dispatch token estimate. ``estimate_tokens`` uses
 #: cl100k_base, which systematically undercounts Anthropic tokenisation. Conversation

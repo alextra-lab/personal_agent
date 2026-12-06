@@ -315,12 +315,6 @@ Hand-edited. One explicit delta: the pricing cell key ``scaleway/deepseek-v4.1-f
 ``scaleway/deepseek-v4.1-flash-1017``, because Scaleway renamed the model and the catalog id
 follows. The prices, the catalog key and every other cell are unchanged.
 
-**Rebaselined a twenty-third time, deliberately, for FRE-1837 (owner decision, 2026-12-06).**
-Hand-edited. One explicit delta: the ``planner`` mode is added to the ``modes`` of the two
-resolution cells that resolve to ``qwen4-35b-a3b`` (``binding|primary`` and
-``binding|sub_agent``): thinking off, the ``default`` sampler, no effort. It is admitted by a
-passing D7 run (ADR-0154). No other mode, role binding, timeout, concurrency cell or price changed.
-
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

@@ -1293,15 +1293,20 @@ can open a Markdown artifact. The link serves the same formatted page as the art
 
 **L5, changed lines.**
 - *Shareable items* adds a row with `type = 'artifact'` and a `text/markdown` content type. The
-  type parse is the strict parse of FRE-1794: only the bare type with an optional `charset`
-  parameter. A note (`type = 'note'`), a Markdown upload, and every other artifact type stay
+  gateway uses its loose `media_type` parse, which drops every parameter, so `text/markdown; x=1`
+  is shareable there. The Worker keeps the strict parse of FRE-1794 (only the bare type with an
+  optional `charset` parameter) as the second gate, and answers 503 for a value that the strict
+  parse refuses. A note (`type = 'note'`), a Markdown upload, and every other artifact type stay
   unshareable.
 - *Snapshot.* For Markdown the snapshot is the stored bytes, unchanged. The create endpoint runs no
   export, moves no URL, and runs no "needs nothing from the artifact host" check, because the
   Worker shows the bytes as text and never loads a file that they name. The object is at
   `share/{creator_user_id}/{link_id}.md` with `Content-Type: text/markdown; charset=utf-8`. Nothing
   writes it after that, so a link always serves the same bytes, and a later change of the artifact
-  does not change the link. R2 and database failures clean up as for HTML.
+  does not change the link. The resolve reads the served type from the snapshot itself (the `.md`
+  suffix of `snapshot_r2_key`), not from the artifact row, so a later change of the row's type does
+  not change what an existing link serves. R2 and database failures clean up as for HTML. A Markdown
+  snapshot stays in R2 after a revoke or an expiry, as the HTML snapshot does.
 - *The Worker renders at view time.* It reads the snapshot and builds the page of ADR-0089 (the
   escaped source in a `<pre>`, one pinned parser from `/lib/` of the share hostname, `html: false`,
   the link allow-list). No HTML copy is stored.

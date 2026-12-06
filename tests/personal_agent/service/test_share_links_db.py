@@ -1097,6 +1097,28 @@ async def test_a_later_change_of_the_markdown_artifact_does_not_change_the_link(
     assert world.store.objects[snapshot_key] == _MD_BYTES
 
 
+async def test_a_markdown_link_keeps_its_type_when_the_row_type_changes_later(
+    world: World,
+) -> None:
+    async with _client(world) as c:
+        resp = await _create(c, world, "M")
+        assert resp.status_code == 201
+        # The row's type changes after the create. Only a code convention forbids it.
+        admin = create_async_engine(settings.database_admin_url, poolclass=NullPool)
+        async with async_sessionmaker(admin)() as db:
+            await db.execute(
+                text("UPDATE artifacts SET content_type = 'text/html' WHERE id = :i"),
+                {"i": world.items["M"]},
+            )
+            await db.commit()
+        await admin.dispose()
+        opened = await _resolve(c, _token(resp))
+    assert opened.status_code == 200
+    assert opened.json()["content_type"] == "text/markdown; charset=utf-8"
+    assert opened.json()["r2_key"].endswith(".md")
+    assert opened.json()["filename"] == "md.md"
+
+
 async def test_a_failed_markdown_put_leaves_no_row_and_no_object(world: World) -> None:
     world.store.fail_put_after_write = True
     async with _client(world) as c:

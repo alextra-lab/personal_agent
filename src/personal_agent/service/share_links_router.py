@@ -771,9 +771,10 @@ async def resolve_share_link(
     if isinstance(opened, UUID):
         raise _refused("inactive", link_id=opened, trace_id=ctx.trace_id)
 
-    is_snapshot = opened.snapshot_r2_key is not None
     served_key = opened.snapshot_r2_key or opened.r2_key
-    content_type = served_content_type(content_type=opened.content_type, is_snapshot=is_snapshot)
+    content_type = served_content_type(
+        content_type=opened.content_type, snapshot_r2_key=opened.snapshot_r2_key
+    )
     filename = safe_filename(slug=opened.slug, title=opened.title, content_type=content_type)
     log.info(
         "share_link_opened",

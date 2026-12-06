@@ -207,20 +207,25 @@ def token_hash_of(token: str) -> bytes | None:
     return hashlib.sha256(raw).digest()
 
 
-def served_content_type(*, content_type: str, is_snapshot: bool) -> str:
+def served_content_type(*, content_type: str, snapshot_r2_key: str | None) -> str:
     """Return the ``Content-Type`` a link serves (L7).
 
+    A snapshot's kind comes from the snapshot itself, the suffix of its R2 key, which the create
+    path sets (``.md`` for Markdown, ``.html`` for HTML). The artifact row is not asked, so a later
+    change of the row's type cannot change what an existing link serves.
+
     Args:
-        content_type: The ``artifacts.content_type`` value, from an allowlist.
-        is_snapshot: Whether the link serves a snapshot.
+        content_type: The ``artifacts.content_type`` value, from an allowlist. Used only when the
+            link has no snapshot.
+        snapshot_r2_key: The link's ``snapshot_r2_key``, or ``None`` for an upload.
 
     Returns:
         ``text/markdown; charset=utf-8`` for a Markdown snapshot, which the Worker renders at view
         time; ``text/html; charset=utf-8`` for any other snapshot; else the stored type.
     """
-    if not is_snapshot:
+    if snapshot_r2_key is None:
         return content_type
-    if media_type(content_type) == MARKDOWN_TYPE:
+    if snapshot_r2_key.endswith(".md"):
         return MARKDOWN_SERVED_TYPE
     return "text/html; charset=utf-8"
 

@@ -258,6 +258,7 @@ def test_the_broker_environment_is_an_explicit_allowlist(broker: dict[str, objec
         "AGENT_URL_GUARD_MODE",
         "AGENT_URL_GUARD_ALLOWLIST",
         "AGENT_OTEL_EXPORTER_ENDPOINT",
+        "AGENT_ELASTICSEARCH_URL",
     }
     assert str(environment["AGENT_DATABASE_URL"]).startswith(
         "postgresql+asyncpg://seshat_dev_broker:"

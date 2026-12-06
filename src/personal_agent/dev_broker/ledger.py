@@ -96,11 +96,20 @@ class Admitted:
 
 @dataclass(frozen=True)
 class Settled:
-    """The provider reported usage and the cost was computed."""
+    """The provider reported usage and the cost was computed.
+
+    Attributes:
+        cost_usd: The cost of the call.
+        input_tokens: The input tokens that the provider reported.
+        output_tokens: The output tokens that the provider reported.
+        cached_tokens: The input tokens that the provider reported as read from its cache.
+            ``None`` when it reported no count. ``0`` when it reported zero (FRE-1831).
+    """
 
     cost_usd: Decimal
     input_tokens: int
     output_tokens: int
+    cached_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -453,6 +462,7 @@ class SpendLedger:
                 output_tokens,
                 now,
             )
+            await self._record_cached_tokens(conn, admitted, outcome)
         log_method = log.warning if stop_reason is not None else log.info
         log_method(
             "dev_broker_settled",
@@ -464,6 +474,34 @@ class SpendLedger:
             spent_usd=float(spent),
             stop_reason=stop_reason,
         )
+
+    @staticmethod
+    async def _record_cached_tokens(
+        conn: asyncpg.Connection, admitted: Admitted, outcome: Outcome
+    ) -> None:
+        """Store the call's cache-read count, in its own savepoint (FRE-1831).
+
+        Telemetry never fails a settle: a missing column (the migration is not applied) or a value
+        that the column refuses rolls back this statement only. The spend and the call's status
+        commit either way.
+        """
+        if not isinstance(outcome, Settled) or outcome.cached_tokens is None:
+            return
+        try:
+            async with conn.transaction():
+                await conn.execute(
+                    "UPDATE dev_job_calls SET cached_tokens = $2 WHERE call_id = $1",
+                    admitted.call_id,
+                    outcome.cached_tokens,
+                )
+        except asyncpg.PostgresError as exc:
+            log.warning(
+                "dev_broker_cached_tokens_not_stored",
+                job_id=str(admitted.job_id),
+                call_id=str(admitted.call_id),
+                trace_id=admitted.trace_id.hex,
+                error_type=type(exc).__name__,
+            )
 
     async def settle_stale(self, *, now: datetime, older_than_seconds: float) -> int:
         """Settle every call still ``reserved`` after ``older_than_seconds``, keeping the worst case.

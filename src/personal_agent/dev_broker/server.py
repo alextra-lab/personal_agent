@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import signal
 from collections.abc import Iterator, Sequence
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import asyncpg  # type: ignore[import-untyped]
@@ -31,10 +32,14 @@ from personal_agent.dev_broker.dispatch import LiteLLMDispatcher
 from personal_agent.dev_broker.ledger import SpendLedger
 from personal_agent.dev_broker.model_route import ModelRoute, build_model_app
 from personal_agent.dev_broker.relay import build_control_app, resolve_ipv4
+from personal_agent.dev_broker.telemetry import BrokerEventFilter
 from personal_agent.exceptions import BrokerStartupError
 from personal_agent.llm_client.models import ModelConfig
 from personal_agent.llm_client.pricing import price_map_entry
 from personal_agent.security import DomainGuard, GuardMode
+
+if TYPE_CHECKING:
+    from personal_agent.telemetry.es_handler import ElasticsearchHandler
 
 log = structlog.get_logger(__name__)
 
@@ -195,6 +200,32 @@ def check_price_map(config: BrokerConfig, model_config: ModelConfig) -> None:
         )
 
 
+async def attach_es_handler(url: str, index_prefix: str) -> ElasticsearchHandler | None:
+    """Ship the broker's events to Elasticsearch, behind :class:`BrokerEventFilter` (FRE-1831).
+
+    The broker works without it: an Elasticsearch that does not answer leaves the events on the
+    console only.
+
+    Args:
+        url: The Elasticsearch URL.
+        index_prefix: The index prefix (``agent-logs``).
+
+    Returns:
+        The attached handler, or ``None`` when Elasticsearch did not answer.
+    """
+    from personal_agent.telemetry import add_elasticsearch_handler  # noqa: PLC0415
+    from personal_agent.telemetry.es_handler import ElasticsearchHandler  # noqa: PLC0415
+
+    handler = ElasticsearchHandler(url, index_prefix=index_prefix)
+    if not await handler.connect():
+        log.warning("dev_broker_es_unavailable", trace_id=None)
+        return None
+    handler.addFilter(BrokerEventFilter())
+    add_elasticsearch_handler(handler)
+    log.info("dev_broker_es_attached", trace_id=None)
+    return handler
+
+
 class _Server(uvicorn.Server):
     """A uvicorn server that leaves signals to the broker.
 
@@ -288,6 +319,9 @@ async def run(config: BrokerConfig) -> None:
     pool = await asyncpg.create_pool(
         _normalize_asyncpg_dsn(settings.database_url), min_size=1, max_size=10, command_timeout=10
     )
+    es_handler = await attach_es_handler(
+        settings.elasticsearch_url, settings.elasticsearch_index_prefix
+    )
     clock = SystemClock()
     ledger = SpendLedger(pool, month_cap_usd=config.month_cap_usd)
     route = ModelRoute(
@@ -365,6 +399,10 @@ async def run(config: BrokerConfig) -> None:
         await cost_tracker.disconnect()
         await gate.disconnect()
         log.info("dev_broker_stopped", trace_id=None)
+        if es_handler is not None:
+            from personal_agent.telemetry import detach_elasticsearch_handler  # noqa: PLC0415
+
+            await detach_elasticsearch_handler(es_handler)
 
 
 def main(argv: Sequence[str]) -> int:

@@ -97,9 +97,10 @@ class TestInitSqlMirror:
             from_migration = re.search(pattern, migration, re.DOTALL)
             from_init = re.search(pattern, init_sql, re.DOTALL)
             assert from_migration and from_init, table
-            if table == "dev_job_tokens":
-                # 0046 adds the caps and the pause record, and widens two CHECKs (A1). Every
-                # column of 0038 stays in init.sql, by name.
+            if table in ("dev_job_tokens", "dev_job_calls"):
+                # 0046 adds the caps and the pause record to the token, and widens two CHECKs (A1).
+                # 0048 adds cached_tokens to the calls (FRE-1831). Every column of 0038 stays in
+                # init.sql, by name.
                 for column in re.findall(r"^    ([a-z_]+)\s", from_migration.group(0), re.M):
                     assert re.search(rf"^    {column}\s", from_init.group(0), re.M), column
                 continue

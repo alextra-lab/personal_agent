@@ -107,6 +107,8 @@ class SupervisorPolicy:
         pause_grace_seconds: After the keeper sees a paused token, the run has this long to end by
             itself before the supervisor interrupts it (A1.4).
         interrupt_wait_seconds: After an interrupt, the run has this long to end.
+        db_read_attempts: How many times a failed read of the answer is tried while the job waits.
+        db_retry_seconds: The pause between two attempts.
     """
 
     lease_seconds: float = 120.0
@@ -123,6 +125,8 @@ class SupervisorPolicy:
     budget_poll_seconds: float = 2.0
     pause_grace_seconds: float = 5.0
     interrupt_wait_seconds: float = 10.0
+    db_read_attempts: int = 3
+    db_retry_seconds: float = 0.5
 
 
 class MonotonicClock(Protocol):
@@ -1035,26 +1039,73 @@ class JobSupervisor:
     async def _wait_for_answer(self, job: DevJob, pause: Pause, keeper: LeaseKeeper) -> str:
         """Wait for the owner's answer, a token stop or the end of the window (A1.5, A1.8).
 
+        A failed database read is retried. If it keeps failing, the job takes the stop path with
+        its save step: the owner cannot answer a job that cannot read its answer.
+
         Returns:
-            ``extend``, ``stop`` (the owner's Stop, or no answer in time), or ``token_stopped``
-            (the broker stopped the token, and the end path reads its reason).
+            ``extend``, ``stop`` (the owner's Stop, no answer in time, or a read that failed), or
+            ``token_stopped`` (the broker stopped the token, and the end path reads its reason).
         """
-        deadline = self._clock.monotonic() + self.policy.budget_wait_seconds
-        while True:
-            answer = await read_answer(self._store.pool, job.id, pause.step)
-            if answer is not None:
-                return answer.decision
-            state = await self._store.token_state(job.id)
-            if keeper.stopped.is_set() or (
-                state is not None and state.status in ("stopped", "revoked")
-            ):
+        try:
+            return await self._poll_for_answer(job, pause, keeper)
+        except LeaseLostError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the job stops with its work saved, never lost
+            log.error(
+                "dev_job_budget_wait_failed_stopping",
+                job_id=str(job.id),
+                step=pause.step,
+                error_type=type(exc).__name__,
+                trace_id=job.trace_id.hex,
+            )
+            with contextlib.suppress(Exception):
                 await write_system_stop(
                     self._store.pool, job.id, pause.step, now=datetime.now(timezone.utc)
                 )
+            return "stop"
+
+    async def _retried(self, read: Callable[[], Awaitable[T]]) -> T:
+        """Run a database read, with a few attempts and a short pause between them."""
+        attempts = self.policy.db_read_attempts
+        for attempt in range(1, attempts + 1):
+            try:
+                return await read()
+            except LeaseLostError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — retried; the last failure is raised
+                if attempt == attempts:
+                    raise
+                log.warning(
+                    "dev_job_budget_read_retry",
+                    attempt=attempt,
+                    error_type=type(exc).__name__,
+                    trace_id=None,
+                )
+                await asyncio.sleep(self.policy.db_retry_seconds)
+        raise AssertionError("unreachable")
+
+    async def _poll_for_answer(self, job: DevJob, pause: Pause, keeper: LeaseKeeper) -> str:
+        pool = self._store.pool
+        deadline = self._clock.monotonic() + self.policy.budget_wait_seconds
+        while True:
+            answer = await self._retried(lambda: read_answer(pool, job.id, pause.step))
+            if answer is not None:
+                return answer.decision
+            state = await self._retried(lambda: self._store.token_state(job.id))
+            if keeper.stopped.is_set() or (
+                state is not None and state.status in ("stopped", "revoked")
+            ):
+                await self._retried(
+                    lambda: write_system_stop(
+                        pool, job.id, pause.step, now=datetime.now(timezone.utc)
+                    )
+                )
                 return "token_stopped"
             if self._clock.monotonic() >= deadline:
-                final = await write_system_stop(
-                    self._store.pool, job.id, pause.step, now=datetime.now(timezone.utc)
+                final = await self._retried(
+                    lambda: write_system_stop(
+                        pool, job.id, pause.step, now=datetime.now(timezone.utc)
+                    )
                 )
                 # An Extend that won the race stands.
                 return final.decision

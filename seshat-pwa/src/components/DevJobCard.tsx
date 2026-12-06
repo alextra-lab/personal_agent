@@ -24,7 +24,12 @@ export interface DevJobCardProps {
    * and the decision. It names no amount: the server holds the amount of the step.
    */
   onBudgetDecision?: (jobId: string, step: number, decision: 'extend' | 'stop') => void;
+  /** True while the socket reconnects: a send then would be lost, so the buttons stay off. */
+  reconnecting?: boolean;
 }
+
+/** An answer with no card in reply after this long is taken as lost. */
+const ANSWER_REPLY_MS = 10_000;
 
 const STATE_LABELS: Record<DevJobState, string> = {
   queued: 'Waiting to start',
@@ -64,14 +69,42 @@ function answerBy(iso: string): string | null {
   return at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function DevJobCard({ card, onBudgetDecision }: DevJobCardProps) {
+function amountsText(budget: NonNullable<DevJobCardData['budget']>): string {
+  const job = Number(budget.job_amount_usd ?? budget.extend_usd);
+  const month = Number(budget.month_amount_usd ?? 0);
+  const parts: string[] = [];
+  if (budget.job_amount_usd === undefined && budget.month_amount_usd === undefined) {
+    return formatUsd(budget.extend_usd);
+  }
+  if (job > 0) parts.push(`${formatUsd(budget.job_amount_usd ?? budget.extend_usd)} to the job`);
+  if (month > 0) parts.push(`${formatUsd(budget.month_amount_usd ?? null)} to the month`);
+  return parts.join(' and ');
+}
+
+export function DevJobCard({ card, onBudgetDecision, reconnecting = false }: DevJobCardProps) {
   // One answer for each step: the buttons stop working after the first click.
   const [answeredStep, setAnsweredStep] = useState<number | null>(null);
   const budget = card.state === 'awaiting_budget' ? (card.budget ?? null) : null;
   useEffect(() => {
     if (budget === null) setAnsweredStep(null);
   }, [budget]);
-  const answered = budget !== null && answeredStep === budget.step;
+  // A send can be lost (the socket drops, no supervisor, a busy row). Turn the buttons on again
+  // when no reply comes in time, when the server says the answer did not take, and on reconnect.
+  useEffect(() => {
+    if (answeredStep === null) return undefined;
+    const timer = setTimeout(() => setAnsweredStep(null), ANSWER_REPLY_MS);
+    return () => clearTimeout(timer);
+  }, [answeredStep]);
+  const reply = card.budget_answer ?? null;
+  useEffect(() => {
+    if (reply !== null && reply.result !== 'accepted') {
+      setAnsweredStep((current) => (current === reply.step ? null : current));
+    }
+  }, [reply]);
+  useEffect(() => {
+    if (reconnecting) setAnsweredStep(null);
+  }, [reconnecting]);
+  const answered = reconnecting || (budget !== null && answeredStep === budget.step);
   const decide = (decision: 'extend' | 'stop'): void => {
     if (budget === null || answered || onBudgetDecision === undefined) return;
     setAnsweredStep(budget.step);
@@ -109,7 +142,7 @@ export function DevJobCard({ card, onBudgetDecision }: DevJobCardProps) {
         <div className="mt-2 space-y-2 text-xs" data-testid="dev-job-budget">
           <p>
             The {budget.binding_cap === 'month' ? 'month ceiling' : 'job budget'} has no room for
-            the next call. Extend adds {formatUsd(budget.extend_usd)}.
+            the next call. Extend adds {amountsText(budget)}.
             {deadline !== null && ` The job stops at ${deadline} if nobody answers.`}
           </p>
           <div className="flex gap-2">
@@ -119,7 +152,7 @@ export function DevJobCard({ card, onBudgetDecision }: DevJobCardProps) {
               onClick={() => decide('extend')}
               className="rounded border border-line px-3 py-1 text-ink disabled:opacity-50"
             >
-              Extend by {formatUsd(budget.extend_usd)}
+              Extend
             </button>
             <button
               type="button"

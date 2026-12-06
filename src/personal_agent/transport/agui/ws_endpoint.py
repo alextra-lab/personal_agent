@@ -1189,13 +1189,72 @@ async def _sender(conn: _ConnectionState, last_seq: int, *, attach: bool = False
 # ── Receiver task ──────────────────────────────────────────────────────────
 
 
+async def _send_current_card(
+    conn: _ConnectionState, job_id: UUID | None, step: int | None, result: str
+) -> None:
+    """Send the session's current dev-job card, with the result of the owner's answer.
+
+    The PWA turns its buttons back on when the result is not ``accepted`` (FRE-1826 review). The
+    card is the job's own when the job belongs to this session, else the session's newest job.
+    Never raises: the card is best effort.
+
+    Args:
+        conn: The connection that sent the answer.
+        job_id: The job named by the message, or ``None`` when the message had no valid job id.
+        step: The step named by the message, or ``None``.
+        result: ``accepted``, a refusal reason, ``no_supervisor``, ``bad_message`` or ``error``.
+    """
+    from personal_agent.dev_agent.gateway import running_pool  # noqa: PLC0415
+    from personal_agent.dev_agent.job_card import (  # noqa: PLC0415
+        JOB_CARD_SQL,
+        card_context,
+        card_payload,
+    )
+    from personal_agent.dev_agent.jobs import END_STATES, JobState  # noqa: PLC0415
+    from personal_agent.transport.agui.transport import emit_dev_job  # noqa: PLC0415
+
+    try:
+        session_id = UUID(conn.session_id)
+        payload: dict[str, object] | None = None
+        pool = running_pool()
+        if pool is not None:
+            row = None
+            if job_id is not None:
+                row = await pool.fetchrow(JOB_CARD_SQL + " WHERE j.id = $1", job_id)
+                if row is not None and row["session_id"] != session_id:
+                    row = None  # never send the card of another session's job
+            if row is None:
+                row = await pool.fetchrow(
+                    JOB_CARD_SQL + " WHERE j.session_id = $1 ORDER BY j.created_at DESC LIMIT 1",
+                    session_id,
+                )
+            if row is not None:
+                ended = JobState(str(row["state"])) in END_STATES
+                payload = card_payload(
+                    row, event="end" if ended else "state", step=None, context=card_context()
+                )
+        else:
+            async with AsyncSessionLocal() as db:
+                payload = await JobCardStore(db).latest(session_id)
+        if payload is None:
+            return
+        payload["budget_answer"] = None if step is None else {"step": step, "result": result}
+        await emit_dev_job(session_id=conn.session_id, payload=payload)
+    except Exception as exc:  # noqa: BLE001 — a lost card never ends the receiver
+        log.warning(
+            "ws.budget_card_failed", session_id=conn.session_id, error_type=type(exc).__name__
+        )
+
+
 async def handle_budget_decision(conn: _ConnectionState, msg: dict[str, Any]) -> None:
     """Record the owner's Extend or Stop for a dev-agent job's budget question (ADR-0159 A1.6).
 
     The message names the job, the step and the decision. It names no amount: the amounts come
     from the pause row. The connection's user and session must be the job's. A refused answer
-    changes nothing, and the job's card is sent again, so the buttons leave a card that is no
-    longer waiting. It never raises: a bad message must not end the receiver.
+    changes nothing. Whatever happens, the job's current card goes back with the result of the
+    answer, so the buttons never stay off for an answer that did not take (FRE-1826 review). The
+    row lock wait is short: a busy job answers ``busy`` and the owner can try again. It never
+    raises: a bad message must not end the receiver.
 
     Args:
         conn: The connection that sent the message.
@@ -1203,52 +1262,55 @@ async def handle_budget_decision(conn: _ConnectionState, msg: dict[str, Any]) ->
     """
     from personal_agent.dev_agent.budget import AnswerRefused, answer_step  # noqa: PLC0415
     from personal_agent.dev_agent.gateway import running_pool  # noqa: PLC0415
-    from personal_agent.dev_agent.job_card import PoolJobEventSink  # noqa: PLC0415
     from personal_agent.dev_broker.config import load_broker_config  # noqa: PLC0415
-    from personal_agent.transport.agui.transport import emit_dev_job  # noqa: PLC0415
 
     step, decision = msg.get("step"), msg.get("decision")
+    job_id: UUID | None = None
     try:
         job_id = UUID(str(msg.get("job_id")))
         session_id = UUID(conn.session_id)
     except ValueError:
         log.warning("ws.budget_decision_bad_id", session_id=conn.session_id)
+        await _send_current_card(conn, None, None, "bad_message")
         return
-    if not isinstance(step, int) or isinstance(step, bool) or not isinstance(decision, str):
+    step_no = step if isinstance(step, int) and not isinstance(step, bool) else None
+    if step_no is None or not isinstance(decision, str):
         log.warning("ws.budget_decision_bad_shape", session_id=conn.session_id)
+        await _send_current_card(conn, job_id, step_no, "bad_message")
         return
     pool = running_pool()
     if pool is None:
         log.warning("ws.budget_decision_no_supervisor", session_id=conn.session_id)
+        await _send_current_card(conn, job_id, step_no, "no_supervisor")
         return
+    result_name = "error"
     try:
         result = await answer_step(
             pool,
             job_id=job_id,
             session_id=session_id,
             user_id=conn.user.user_id,
-            step=step,
+            step=step_no,
             decision=decision,
             month_default_cap_usd=load_broker_config().month_cap_usd,
             now=datetime.now(timezone.utc),
         )
+        result_name = result.reason if isinstance(result, AnswerRefused) else "accepted"
         log.info(
             "ws.budget_decision",
             session_id=conn.session_id,
             job_id=str(job_id),
-            step=step,
+            step=step_no,
             decision=decision,
-            result=type(result).__name__,
-            refused=result.reason if isinstance(result, AnswerRefused) else None,
+            result=result_name,
         )
-        if isinstance(result, AnswerRefused):
-            await PoolJobEventSink(pool, emit_dev_job).notify(job_id, "state")
     except Exception as exc:  # noqa: BLE001 — a failed answer never ends the receiver
         log.error(
             "ws.budget_decision_failed",
             session_id=conn.session_id,
             error_type=type(exc).__name__,
         )
+    await _send_current_card(conn, job_id, step_no, result_name)
 
 
 async def _receiver(conn: _ConnectionState) -> None:

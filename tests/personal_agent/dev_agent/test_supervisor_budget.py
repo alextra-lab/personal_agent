@@ -46,7 +46,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 _MONTH_DEFAULT = Decimal("35.40")
 _FAST = SupervisorPolicy(
-    budget_poll_seconds=2.0, pause_grace_seconds=0.05, interrupt_wait_seconds=1.0
+    budget_poll_seconds=2.0,
+    pause_grace_seconds=0.05,
+    interrupt_wait_seconds=1.0,
+    db_retry_seconds=0.01,
 )
 
 
@@ -97,18 +100,21 @@ class H:
         self.supervisors.append(sup)
         return sup
 
-    async def pause_the_token(self, job_id: UUID, *, overflow: str = "0.43") -> None:
+    async def pause_the_token(
+        self, job_id: UUID, *, overflow: str = "0.43", month_overflow: str = "0"
+    ) -> None:
         """What the broker does at a refused call: the token goes to ``paused``."""
         await self.pool.execute(
             """
             UPDATE dev_job_tokens
                SET status = 'paused', pause_reason = 'budget_step', pause_job_overflow_usd = $2,
-                   pause_month_overflow_usd = 0, pause_month = $3, paused_at = clock_timestamp()
+                   pause_month_overflow_usd = $4, pause_month = $3, paused_at = clock_timestamp()
              WHERE job_id = $1
             """,
             job_id,
             Decimal(overflow),
             self.month,
+            Decimal(month_overflow),
         )
 
     async def row(self, job_id: UUID) -> asyncpg.Record:
@@ -540,3 +546,91 @@ class TestThePushQuestion:
         await h.answer(job, pause.step, "stop")
         assert await is_unanswered() is False
         await _advance_until(clock, lambda: sup._current is not None and sup._current.done())
+
+
+class TestTheCardShowsBothAmounts:
+    async def test_the_card_names_the_job_amount_and_the_month_amount(
+        self, h: H, make_job: MakeJob, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review note 2: Extend adds USD 5 to the job and USD 10 to the month. The card says so."""
+        cards: list[dict[str, object]] = []
+
+        async def push(event: object, session_id: str) -> bool:
+            envelope = to_agui_event(event)  # type: ignore[arg-type]
+            if envelope["data"]["key"] == "dev_job":
+                cards.append(envelope["data"]["value"])
+            return True
+
+        monkeypatch.setattr("personal_agent.transport.agui.transport._push_event", push)
+        sink = PoolJobEventSink(
+            h.pool, emit_dev_job, context=CardContext(cap_usd=Decimal("5"), repo_base_url=None)
+        )
+
+        async def both(package: DelegationPackage, timeout: float) -> DelegationOutcome:
+            await h.pause_the_token(UUID(package.task_id), overflow="0.43", month_overflow="5.5")
+            return DelegationOutcome(package.task_id, False, 3, "", "failed")
+
+        job = await make_job()
+        await h.supervisor("sup-a", both, events=sink).scan_once()
+        await h.wait_state(job.id, "awaiting_budget")
+        await until(lambda: any(c["state"] == "awaiting_budget" for c in cards))
+
+        budget = next(c for c in cards if c["state"] == "awaiting_budget")["budget"]
+        assert isinstance(budget, dict)
+        assert (budget["job_amount_usd"], budget["month_amount_usd"]) == ("5.000000", "10.000000")
+
+
+class TestADatabaseReadThatFailsWhileTheJobWaits:
+    """Review note 6: one failed read must not end the job without a save."""
+
+    async def test_a_read_that_fails_twice_is_retried_and_the_job_goes_on(
+        self, h: H, make_job: MakeJob, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from personal_agent.dev_agent import supervisor as supervisor_mod
+
+        real = supervisor_mod.read_answer
+        failures = {"left": 2}
+
+        async def flaky(pool: object, job_id: UUID, step: int) -> object:
+            if failures["left"]:
+                failures["left"] -= 1
+                raise ConnectionError("seeded: the database dropped the connection")
+            return await real(pool, job_id, step)  # type: ignore[arg-type]
+
+        job = await make_job()
+        clock = ManualClock()
+        monkeypatch.setattr(supervisor_mod, "read_answer", flaky)
+        sup = h.supervisor(
+            "sup-a", _pausing(h), clock=clock, pipeline=RecordingPipeline(result="abc")
+        )
+        await sup.scan_once()
+        await h.wait_state(job.id, "awaiting_budget")
+        await h.answer(job, 1, "extend")
+        await _advance_until(clock, lambda: bool(h.adapters and h.adapters[0].prompts))
+        await _wait_end(sup)
+
+        assert failures["left"] == 0
+        assert (await h.row(job.id))["state"] == "succeeded"
+
+    async def test_a_read_that_keeps_failing_ends_the_job_through_the_stop_path_with_the_save(
+        self, h: H, make_job: MakeJob, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from personal_agent.dev_agent import supervisor as supervisor_mod
+
+        async def broken(pool: object, job_id: UUID, step: int) -> object:
+            raise ConnectionError("seeded: the database is gone")
+
+        job = await make_job()
+        clock = ManualClock()
+        pipeline = RecordingPipeline(result="abc123")
+        monkeypatch.setattr(supervisor_mod, "read_answer", broken)
+        sup = h.supervisor("sup-a", _pausing(h), clock=clock, pipeline=pipeline)
+        await sup.scan_once()
+        await _advance_until(clock, lambda: sup._current is not None and sup._current.done())
+
+        row = await h.row(job.id)
+        assert (row["state"], row["failure_reason"]) == ("cap_reached", "cap_reached")
+        assert pipeline.calls == ["prepare", "handoff"]  # the work is saved
+        assert [(r["decision"], r["user_id"]) for r in await h.answer_rows(job.id)] == [
+            ("stop", None)
+        ]

@@ -164,15 +164,10 @@ async def test_a_message_that_is_not_the_owners_changes_nothing(
     assert (token["status"], token["job_cap_usd"]) == ("paused", Decimal("5.000000"))
 
 
-async def test_a_second_answer_changes_nothing_and_resends_the_card(
-    admin_pool: asyncpg.Pool, waiting: DevJob, sent: list[dict[str, object]]
-) -> None:
+async def test_a_second_answer_changes_nothing(admin_pool: asyncpg.Pool, waiting: DevJob) -> None:
     await handle_budget_decision(_conn(waiting), _message(waiting))
-    assert sent == []  # an accepted answer sends no card: the supervisor does
     await handle_budget_decision(_conn(waiting), _message(waiting, "stop"))
-
     assert await _rows(admin_pool, waiting) == [("extend", waiting.user_id)]
-    assert [e["data"]["key"] for e in sent] == ["dev_job"]  # type: ignore[index]  # the refusal's card
 
 
 async def test_no_running_supervisor_changes_nothing(
@@ -181,3 +176,85 @@ async def test_no_running_supervisor_changes_nothing(
     monkeypatch.setattr(gateway, "running_pool", lambda: None)
     await handle_budget_decision(_conn(waiting), _message(waiting))
     assert await _rows(admin_pool, waiting) == []
+
+
+def _answers(sent: list[dict[str, object]]) -> list[dict[str, object]]:
+    return [
+        e["data"]["value"]["budget_answer"]  # type: ignore[index]
+        for e in sent
+        if e["data"]["key"] == "dev_job"  # type: ignore[index]
+    ]
+
+
+async def test_an_accepted_answer_sends_the_current_card_with_its_result(
+    waiting: DevJob, sent: list[dict[str, object]]
+) -> None:
+    await handle_budget_decision(_conn(waiting), _message(waiting))
+    assert _answers(sent) == [{"step": 1, "result": "accepted"}]
+
+
+async def test_a_refused_answer_sends_the_card_with_the_reason(
+    waiting: DevJob, sent: list[dict[str, object]]
+) -> None:
+    await handle_budget_decision(_conn(waiting), _message(waiting))
+    await handle_budget_decision(_conn(waiting), _message(waiting, "stop"))
+    assert [a["result"] for a in _answers(sent)] == ["accepted", "already_answered"]
+
+
+async def test_no_running_supervisor_still_sends_the_card(
+    admin_pool: asyncpg.Pool,
+    waiting: DevJob,
+    sent: list[dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from personal_agent.transport.agui import ws_endpoint as we
+
+    monkeypatch.setattr(gateway, "running_pool", lambda: None)
+    payload = {
+        "event": "state",
+        "job_id": str(waiting.id),
+        "state": "awaiting_budget",
+        "ended": False,
+    }
+
+    class FakeStore:
+        def __init__(self, db: object) -> None:
+            pass
+
+        async def latest(self, session_id: object) -> dict[str, object]:
+            return dict(payload)
+
+    class FakeSession:
+        async def __aenter__(self) -> object:
+            return object()
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(we, "JobCardStore", FakeStore)
+    monkeypatch.setattr(we, "AsyncSessionLocal", lambda: FakeSession())
+
+    await handle_budget_decision(_conn(waiting), _message(waiting))
+
+    assert _answers(sent) == [{"step": 1, "result": "no_supervisor"}]
+
+
+async def test_a_message_with_a_bad_shape_still_sends_the_card_of_the_session(
+    waiting: DevJob, sent: list[dict[str, object]]
+) -> None:
+    await handle_budget_decision(_conn(waiting), _message(waiting, step="1"))
+    cards = [e["data"]["value"] for e in sent if e["data"]["key"] == "dev_job"]  # type: ignore[index]
+    assert [c["job_id"] for c in cards] == [str(waiting.id)]  # type: ignore[index]
+    assert cards[0]["budget_answer"] is None  # type: ignore[index]  # no step to answer
+
+
+async def test_a_card_of_another_session_is_never_sent(
+    admin_pool: asyncpg.Pool, waiting: DevJob, sent: list[dict[str, object]]
+) -> None:
+    """The job id of the message belongs to another session: the answer is refused, and the card sent is this session's own (none)."""
+    await handle_budget_decision(_conn(waiting, session_id=uuid4()), _message(waiting))
+    assert all(
+        e["data"]["value"]["job_id"] != str(waiting.id)  # type: ignore[index]
+        for e in sent
+        if e["data"]["key"] == "dev_job"  # type: ignore[index]
+    )

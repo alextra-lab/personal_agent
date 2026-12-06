@@ -5,6 +5,7 @@
 
 import type {
   DevJobBudget,
+  DevJobBudgetAnswer,
   DevJobCardData,
   DevJobCheckResult,
   DevJobCheckStep,
@@ -64,8 +65,19 @@ function parseBudget(value: unknown): DevJobBudget | null {
     binding_cap: v.binding_cap,
     needed_usd: v.needed_usd,
     extend_usd: v.extend_usd,
+    job_amount_usd: typeof v.job_amount_usd === 'string' ? v.job_amount_usd : undefined,
+    month_amount_usd: typeof v.month_amount_usd === 'string' ? v.month_amount_usd : undefined,
     answer_by: v.answer_by,
   };
+}
+
+/** Keep the answer result only when it has its shape. */
+function parseBudgetAnswer(value: unknown): DevJobBudgetAnswer | null {
+  if (value === null || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.step !== 'number' || !Number.isInteger(v.step)) return null;
+  if (typeof v.result !== 'string') return null;
+  return { step: v.step, result: v.result };
 }
 
 /**
@@ -104,6 +116,7 @@ export function parseDevJobCard(value: unknown): DevJobCardData | null {
     main_moved: v.main_moved as boolean | null,
     // Cards before FRE-1826 have no budget field.
     budget: parseBudget(v.budget),
+    budget_answer: parseBudgetAnswer(v.budget_answer),
   };
 }
 

@@ -215,10 +215,20 @@ export interface DevJobBudget {
   binding_cap: 'job' | 'month';
   /** What that cap lacked for the call. */
   needed_usd: string;
-  /** What Extend adds. */
+  /** What Extend adds (to the job, or to the month when only the month lacked room). */
   extend_usd: string;
+  /** What Extend adds to the job cap. Absent on cards before the review of FRE-1826. */
+  job_amount_usd?: string;
+  /** What Extend adds to the month ceiling; "0" when the month had room. */
+  month_amount_usd?: string;
   /** ISO instant at which the job stops if nobody answers. */
   answer_by: string;
+}
+
+/** The server's result for an owner's answer to a budget step. */
+export interface DevJobBudgetAnswer {
+  step: number;
+  result: string;
 }
 
 /**
@@ -251,6 +261,11 @@ export interface DevJobCardData {
   main_moved: boolean | null;
   /** A1.5: the open question while the state is `awaiting_budget`; null otherwise. */
   budget?: DevJobBudget | null;
+  /**
+   * What the server did with the owner's last answer (FRE-1826 review, note 3). `accepted` keeps
+   * the buttons off. Any other result (`busy`, `no_supervisor`, `error`, ...) turns them on again.
+   */
+  budget_answer?: DevJobBudgetAnswer | null;
 }
 
 /**

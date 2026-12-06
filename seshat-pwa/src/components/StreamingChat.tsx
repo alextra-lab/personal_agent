@@ -477,7 +477,11 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
 
             {devJob !== null && (
               <div className="px-4 py-3">
-                <DevJobCard card={devJob} onBudgetDecision={sendDevJobBudgetDecision} />
+                <DevJobCard
+                  card={devJob}
+                  onBudgetDecision={sendDevJobBudgetDecision}
+                  reconnecting={isReconnecting}
+                />
               </div>
             )}
 

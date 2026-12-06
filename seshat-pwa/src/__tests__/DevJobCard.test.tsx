@@ -2,7 +2,7 @@
  * Tests for DevJobCard (FRE-1688, ADR-0159 D10.6): state, latest step, spend, and the result.
  */
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { vi, describe, it, expect } from 'vitest';
 
 vi.mock('@/components/ArtifactCard', () => ({
@@ -411,5 +411,117 @@ describe('DevJobCard — a Python job (ADR-0159 A3.5, FRE-1827)', () => {
     );
     expect(screen.queryByText(/check passed/i)).toBeNull();
     expect(screen.getByTestId('artifact-card')).toBeDefined();
+  });
+});
+
+describe('DevJobCard — both caps lack room (review note 2)', () => {
+  const both = {
+    step: 1,
+    binding_cap: 'job' as const,
+    needed_usd: '0.430000',
+    extend_usd: '5.000000',
+    job_amount_usd: '5.000000',
+    month_amount_usd: '10.000000',
+    answer_by: '2030-01-01T12:15:00+00:00',
+  };
+
+  it('names the job amount and the month amount', () => {
+    render(
+      <DevJobCard
+        card={card({ state: 'awaiting_budget', budget: both })}
+        onBudgetDecision={() => undefined}
+      />,
+    );
+    const text = screen.getByTestId('dev-job-budget').textContent ?? '';
+    expect(text).toMatch(/\$5\.00 to the job/);
+    expect(text).toMatch(/\$10\.00 to the month/);
+  });
+
+  it('names the month amount alone when only the month lacks room', () => {
+    render(
+      <DevJobCard
+        card={card({
+          state: 'awaiting_budget',
+          budget: { ...both, binding_cap: 'month', job_amount_usd: '0', month_amount_usd: '5.000000' },
+        })}
+        onBudgetDecision={() => undefined}
+      />,
+    );
+    const text = screen.getByTestId('dev-job-budget').textContent ?? '';
+    expect(text).toMatch(/\$5\.00 to the month/);
+    expect(text).not.toMatch(/to the job/);
+  });
+});
+
+describe('DevJobCard — an answer that did not arrive (review note 3)', () => {
+  const budget = {
+    step: 4,
+    binding_cap: 'job' as const,
+    needed_usd: '0.43',
+    extend_usd: '5.00',
+    answer_by: '2030-01-01T12:15:00+00:00',
+  };
+  const waiting = (extra: Partial<DevJobCardData> = {}) =>
+    card({ state: 'awaiting_budget', budget, ...extra });
+
+  it('enables the buttons again when no card answers within 10 seconds', () => {
+    vi.useFakeTimers();
+    try {
+      const onDecision = vi.fn();
+      render(<DevJobCard card={waiting()} onBudgetDecision={onDecision} />);
+      fireEvent.click(screen.getByRole('button', { name: /Extend/ }));
+      expect((screen.getByRole('button', { name: /Stop/ }) as HTMLButtonElement).disabled).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(9_000);
+      });
+      expect((screen.getByRole('button', { name: /Stop/ }) as HTMLButtonElement).disabled).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(1_500);
+      });
+      expect((screen.getByRole('button', { name: /Stop/ }) as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: /Extend/ }));
+      expect(onDecision).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enables the buttons again when the card says the answer did not take', () => {
+    const onDecision = vi.fn();
+    const { rerender } = render(<DevJobCard card={waiting()} onBudgetDecision={onDecision} />);
+    fireEvent.click(screen.getByRole('button', { name: /Extend/ }));
+    rerender(
+      <DevJobCard
+        card={waiting({ budget_answer: { step: 4, result: 'busy' } })}
+        onBudgetDecision={onDecision}
+      />,
+    );
+    expect((screen.getByRole('button', { name: /Stop/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('keeps the buttons off when the card says the answer was accepted', () => {
+    const { rerender } = render(<DevJobCard card={waiting()} onBudgetDecision={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: /Extend/ }));
+    rerender(
+      <DevJobCard
+        card={waiting({ budget_answer: { step: 4, result: 'accepted' } })}
+        onBudgetDecision={() => undefined}
+      />,
+    );
+    expect((screen.getByRole('button', { name: /Stop/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('enables the buttons again when the socket reconnects', () => {
+    const onDecision = vi.fn();
+    const { rerender } = render(<DevJobCard card={waiting()} onBudgetDecision={onDecision} />);
+    fireEvent.click(screen.getByRole('button', { name: /Extend/ }));
+    rerender(<DevJobCard card={waiting()} onBudgetDecision={onDecision} reconnecting />);
+    rerender(<DevJobCard card={waiting()} onBudgetDecision={onDecision} reconnecting={false} />);
+    expect((screen.getByRole('button', { name: /Stop/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('keeps the buttons off while the socket reconnects', () => {
+    render(<DevJobCard card={waiting()} onBudgetDecision={() => undefined} reconnecting />);
+    expect((screen.getByRole('button', { name: /Extend/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

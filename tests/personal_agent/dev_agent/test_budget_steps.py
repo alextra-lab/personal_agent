@@ -591,3 +591,58 @@ class TestTheSpendBounds:
         )
         found = await self.violations(admin_pool, waiting.job.id, waiting.month)
         assert "the job cap is not the start cap plus the approved steps" in found
+
+
+class TestTheReceiverIsNotBlocked:
+    """FRE-1826 review, note 4: a held job row must not stall the answer for a long time."""
+
+    async def test_an_answer_that_waits_for_the_job_row_returns_busy_and_changes_nothing(
+        self, admin_pool: asyncpg.Pool, waiting: _Waiting
+    ) -> None:
+        step = await _pause(admin_pool, waiting)
+        async with admin_pool.acquire() as holder, holder.transaction():
+            await holder.fetchval(
+                "SELECT id FROM dev_jobs WHERE id = $1 FOR UPDATE", waiting.job.id
+            )
+            started = asyncio.get_running_loop().time()
+            refused = await _answer(admin_pool, waiting, step, "extend", lock_timeout_ms=200)
+            waited = asyncio.get_running_loop().time() - started
+
+        assert refused == AnswerRefused("busy")
+        assert waited < 2.0
+        assert await read_answer(admin_pool, waiting.job.id, step) is None
+        assert (await _token(admin_pool, waiting.job.id))["status"] == "paused"
+        # The owner can try again when the row is free.
+        assert isinstance(await _answer(admin_pool, waiting, step, "extend"), Extended)
+
+    async def test_the_default_wait_for_the_row_is_short(self) -> None:
+        import inspect
+
+        default = inspect.signature(answer_step).parameters["lock_timeout_ms"].default
+        assert 0 < default <= 3000
+
+
+class TestThePausedTimeIsBounded:
+    """FRE-1826 review, note 7: the extra time cannot pass the question window plus a minute."""
+
+    async def test_a_pause_older_than_the_window_adds_at_most_the_window_and_a_minute(
+        self, admin_pool: asyncpg.Pool, waiting: _Waiting
+    ) -> None:
+        from personal_agent.dev_agent.budget import BUDGET_WAIT_SECONDS
+
+        step = await _pause(admin_pool, waiting)
+        before = await _token(admin_pool, waiting.job.id)
+        await admin_pool.execute(
+            "UPDATE dev_job_tokens SET paused_at = $2 WHERE job_id = $1",
+            waiting.job.id,
+            waiting.now - timedelta(hours=3),
+        )
+
+        assert isinstance(await _answer(admin_pool, waiting, step, "extend"), Extended)
+
+        limit = BUDGET_WAIT_SECONDS + 60
+        assert await admin_pool.fetchval(
+            "SELECT paused_seconds FROM dev_jobs WHERE id = $1", waiting.job.id
+        ) == pytest.approx(limit)
+        after = await _token(admin_pool, waiting.job.id)
+        assert after["expires_at"] == before["expires_at"] + timedelta(seconds=limit)

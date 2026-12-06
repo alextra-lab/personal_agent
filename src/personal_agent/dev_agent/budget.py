@@ -33,10 +33,24 @@ log = structlog.get_logger(__name__)
 #: How long a budget question waits for the owner (A1.5).
 BUDGET_WAIT_SECONDS = 900.0
 
+#: The most paused time that one answer can add to a job: the window and one minute of slack
+#: (a late supervisor poll). It bounds a clock skew or an old ``paused_at`` (FRE-1826 review).
+MAX_PAUSED_SECONDS = BUDGET_WAIT_SECONDS + 60.0
+
+#: How long an answer waits for the job row before it replies ``busy``. The row is held by a
+#: fenced action of the supervisor, which can last long (the save step).
+ANSWER_LOCK_TIMEOUT_MS = 2000
+
 Decision = Literal["extend", "stop"]
 BindingCap = Literal["job", "month"]
 RefusalReason = Literal[
-    "bad_decision", "not_found", "already_answered", "not_waiting", "stale_step", "not_paused"
+    "bad_decision",
+    "not_found",
+    "already_answered",
+    "not_waiting",
+    "stale_step",
+    "not_paused",
+    "busy",
 ]
 
 
@@ -108,7 +122,8 @@ class AnswerRefused:
         reason: ``bad_decision``; ``not_found`` (no such job, or not this owner's or session's);
             ``already_answered`` (a second answer, or the stop of the system came first);
             ``not_waiting`` (the job is not at ``awaiting_budget``); ``stale_step`` (not the step
-            that waits); ``not_paused`` (a stop won over the pause, A1.3).
+            that waits); ``not_paused`` (a stop won over the pause, A1.3); ``busy`` (the job row
+            stayed locked past the lock timeout: nothing changed, try again).
     """
 
     reason: RefusalReason
@@ -288,6 +303,7 @@ async def answer_step(
     decision: str,
     month_default_cap_usd: Decimal,
     now: datetime,
+    lock_timeout_ms: int = ANSWER_LOCK_TIMEOUT_MS,
 ) -> Extended | Stopped | AnswerRefused:
     """Record the owner's answer to the budget question (A1.6, A1.7). One transaction.
 
@@ -308,6 +324,7 @@ async def answer_step(
         month_default_cap_usd: The month ceiling of ``broker.yaml``. It is the base of the first
             month step.
         now: The instant of the answer.
+        lock_timeout_ms: How long to wait for the job row before the answer returns ``busy``.
 
     Returns:
         The result. A refusal writes nothing.
@@ -316,6 +333,8 @@ async def answer_step(
         return AnswerRefused("bad_decision")
     try:
         async with pool.acquire() as conn, conn.transaction():
+            # The receiver of the WebSocket calls this. It must not wait for a fenced action.
+            await conn.execute(f"SET LOCAL lock_timeout = {int(lock_timeout_ms)}")
             job = await conn.fetchrow(
                 "SELECT state, session_id, user_id FROM dev_jobs WHERE id = $1 FOR UPDATE", job_id
             )
@@ -353,7 +372,11 @@ async def answer_step(
             job_amount: Decimal = pause["job_amount_usd"]
             month_amount: Decimal = pause["month_amount_usd"]
             paused_at: datetime | None = token["paused_at"]
-            paused_for = max(0.0, (now - paused_at).total_seconds()) if paused_at else 0.0
+            paused_for = (
+                min(MAX_PAUSED_SECONDS, max(0.0, (now - paused_at).total_seconds()))
+                if paused_at
+                else 0.0
+            )
             await conn.execute(
                 "INSERT INTO dev_job_extensions (job_id, step, decision, job_amount_usd,"
                 " month_amount_usd, user_id, created_at) VALUES ($1, $2, 'extend', $3, $4, $5, $6)",
@@ -407,6 +430,8 @@ async def answer_step(
                 trace_id=None,
             )
             return Extended(step, job_amount, month_amount)
+    except asyncpg.LockNotAvailableError:
+        return AnswerRefused("busy")
     except asyncpg.UniqueViolationError:
         # The stop of the system won the race for the (job, step) key. The transaction rolled back.
         return AnswerRefused("already_answered")

@@ -150,3 +150,45 @@ describe('parseDevJobCard — the budget question (ADR-0159 A1.5, FRE-1826)', ()
     expect(mergeDevJob(waiting, running).budget).toBeNull();
   });
 });
+
+describe('parseDevJobCard — both amounts and the answer result (review notes 2 and 3)', () => {
+  const budget = {
+    step: 1,
+    binding_cap: 'job',
+    needed_usd: '0.5',
+    extend_usd: '5.00',
+    job_amount_usd: '5.00',
+    month_amount_usd: '10.00',
+    answer_by: '2030-01-01T12:15:00+00:00',
+  };
+
+  it('keeps the job amount and the month amount', () => {
+    const card = parseDevJobCard(payload({ state: 'awaiting_budget', budget }));
+    expect(card?.budget?.job_amount_usd).toBe('5.00');
+    expect(card?.budget?.month_amount_usd).toBe('10.00');
+  });
+
+  it('reads a question of an older card with no amounts', () => {
+    const { job_amount_usd, month_amount_usd, ...older } = budget;
+    void job_amount_usd;
+    void month_amount_usd;
+    const card = parseDevJobCard(payload({ state: 'awaiting_budget', budget: older }));
+    expect(card?.budget?.extend_usd).toBe('5.00');
+  });
+
+  it('keeps the result of the owner answer', () => {
+    const card = parseDevJobCard(
+      payload({ state: 'awaiting_budget', budget, budget_answer: { step: 1, result: 'busy' } }),
+    );
+    expect(card?.budget_answer).toEqual({ step: 1, result: 'busy' });
+  });
+
+  it.each([
+    ['a text step', { step: '1', result: 'busy' }],
+    ['no result', { step: 1 }],
+    ['not an object', 'busy'],
+  ])('drops an answer result with %s', (_name, bad) => {
+    const card = parseDevJobCard(payload({ budget_answer: bad }));
+    expect(card?.budget_answer ?? null).toBeNull();
+  });
+});

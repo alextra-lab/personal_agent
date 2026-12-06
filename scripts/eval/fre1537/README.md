@@ -103,12 +103,18 @@ to first token, minus the `SINGLE` arm's primary time to first token.
 |------|------------|-----|
 | `planner` | read from the `planner` mode of `qwen3.8-flash-next` in `config/models.yaml` | The mode that ships (ADR-0154 D4). Use it to qualify a catalog change. |
 | `thinking_off` | `chat_template_kwargs.enable_thinking: false` | The D4 measurement configuration, fixed in the probe. |
+| `qwen4_thinking_off` | `chat_template_kwargs: {preserve_thinking: false, enable_thinking: false}`, built by the production `declared_chat_template_kwargs` | Thinking off on `qwen4-35b-a3b` (dialect `llamacpp_qwen4`, FRE-1836). Pass `--model unsloth/qwen4-35b-a3b --quant UD-Q8_K_XL`. |
 | `server_default` | none | Thinking on, as production runs the planner today. It fails the reasoning-characters threshold. |
 
 Sampling is that of the captured primary request. The `planner` mode refuses to load when the catalog gives
 it a sampler that differs from the default mode's, because the probe cannot measure that. Pass `--mode planner`
 to `replay` and `longhist`, and `--tag planner` to `score`. The fingerprint records the mode's parameters, so
 a catalog change needs a new run.
+
+The planner budget (`max_tokens`) is the one that the captured primary carries, which is the deployment's
+catalog ceiling. The planner call passes no `max_tokens`, so production sends the same value. The primary and
+prime requests of the paired arm repeat the captured primary's `chat_template_kwargs` and `return_progress`
+(FRE-1836). A Qwen3 capture has the first only when thinking is off, so those runs are unchanged.
 
 The user message of every arm comes from the production `build_planner_user_message`, so the probe runs the
 bound and the framing that ship.

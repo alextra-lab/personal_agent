@@ -36,6 +36,7 @@ from scripts.eval.fre1537.llama import (
     Inputs,
     PlannerMode,
     parse_plan,
+    planner_max_tokens,
     planner_request,
     primary_body,
     primary_from,
@@ -57,7 +58,6 @@ ARMS = ("cold", "paired")
 FIRST_QUERY = "Thanks. Which of the three did you say is cheapest to install?"
 FIRST_REPLY = "Air-source is the cheapest to install."
 SECOND_QUERY = "So Tempo is the one with red days?"
-MAX_TOKENS = 4096
 
 
 OPENER_REPLY = "Hello. How can I help?"
@@ -133,8 +133,9 @@ def _call(
         except cloud_mod.CloudCallError as exc:
             raise cloud_mod.CloudCallError(str(exc), estimate) from exc
     else:
+        source = inputs.body(reference_label(inputs))
         body = planner_request(
-            inputs.system, user, inputs.body(reference_label(inputs)), mode, MAX_TOKENS, digest
+            inputs.system, user, source, mode, planner_max_tokens(source), digest
         )
         result = stream(client, url, model, body)
     result["plan"] = parse_plan(str(result.pop("content")))
@@ -278,7 +279,7 @@ def long_turn_bodies(
         prime_primary=with_nonce(prime_from(body), nonce),
         primary=with_nonce(primary_from(body, max_tokens=1), nonce),
         prime_planner=with_nonce(planner(render_pairs(h), FIRST_QUERY, 1, None), nonce),
-        planner=with_nonce(planner(history, SECOND_QUERY, MAX_TOKENS, digest), nonce),
+        planner=with_nonce(planner(history, SECOND_QUERY, planner_max_tokens(src), digest), nonce),
     )
     return bodies, len(history)
 

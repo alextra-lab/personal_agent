@@ -18,6 +18,9 @@ import yaml
 from scripts.eval.fre1537 import render
 from scripts.eval.fre1537.common import RunPaths
 
+from personal_agent.llm_client.litellm_client import declared_chat_template_kwargs
+from personal_agent.llm_client.models import Dialect, ModeSpec
+
 DEFAULT_URL = "http://127.0.0.1:8600/v1/chat/completions"
 DEFAULT_MODEL = "unsloth/qwen3.8-flash-next"
 SAMPLING_KEYS = (
@@ -28,7 +31,9 @@ SAMPLING_KEYS = (
     "presence_penalty",
     "repetition_penalty",
     "cache_prompt",
+    "return_progress",
 )
+PLANNER_MAX_TOKENS = 16384
 REFERENCE_LABEL = "boiler_decline"
 
 
@@ -52,6 +57,17 @@ MODES: dict[str, PlannerMode] = {
     ),
     # The server default: thinking on, which is the production planner setting today.
     "server_default": PlannerMode("server_default", {}),
+    # FRE-1836: thinking off on `qwen4-35b-a3b`, in the form the gateway sends. The block comes from
+    # the production builder, so the probe cannot drift from it. The Qwen4 template refuses the
+    # Qwen3 form with an effort key, so there is none.
+    "qwen4_thinking_off": PlannerMode(
+        "qwen4_thinking_off",
+        {
+            "chat_template_kwargs": declared_chat_template_kwargs(
+                Dialect.LLAMACPP_QWEN4, ModeSpec(enable_thinking=False)
+            )
+        },
+    ),
 }
 _THINKING_OFF = MODES["thinking_off"].params
 
@@ -250,9 +266,35 @@ def planner_body(
     Returns:
         The request body.
     """
+    source = inputs.body(label)
     return planner_request(
-        inputs.system, planner_user(inputs, label), inputs.body(label), mode, 16384, digest
+        inputs.system, planner_user(inputs, label), source, mode, planner_max_tokens(source), digest
     )
+
+
+def planner_max_tokens(src: Mapping[str, object]) -> int:
+    """Return the completion budget of a planner request, as production sends it.
+
+    The planner call passes no ``max_tokens``, so production sends the deployment's catalog
+    ceiling. The capture holds that ceiling in the primary's body (FRE-1836).
+
+    Args:
+        src: A captured primary request body.
+
+    Returns:
+        The primary's ``max_tokens``, or :data:`PLANNER_MAX_TOKENS` when the capture has none.
+    """
+    return int(src.get("max_tokens") or PLANNER_MAX_TOKENS)  # type: ignore[call-overload,no-any-return]
+
+
+def _template_block(src: Mapping[str, object]) -> dict[str, object]:
+    """Return the ``chat_template_kwargs`` that a captured primary body carries, or none.
+
+    A Qwen4 primary carries its whole control set (FRE-1804), so the primary and prime requests
+    repeat it. A Qwen3 primary in thinking mode carries none.
+    """
+    block = src.get("chat_template_kwargs")
+    return {"chat_template_kwargs": block} if block else {}
 
 
 def primary_from(src: Mapping[str, object], max_tokens: int | None = None) -> dict[str, object]:
@@ -271,6 +313,7 @@ def primary_from(src: Mapping[str, object], max_tokens: int | None = None) -> di
         "tool_choice": src.get("tool_choice", "auto"),
         "parallel_tool_calls": src.get("parallel_tool_calls", True),
         **sampling(src),
+        **_template_block(src),
     }
     if max_tokens:
         body["max_tokens"] = max_tokens
@@ -301,7 +344,7 @@ def prime_from(src: Mapping[str, object]) -> dict[str, object]:
         "tools": src["tools"],
         "max_tokens": 1,
         **sampling(src),
-        **_THINKING_OFF,
+        **(_template_block(src) or _THINKING_OFF),
     }
     prefix = body["messages"]
     assert isinstance(prefix, list)

@@ -83,10 +83,6 @@ log = get_logger(__name__)
 #: first appears at two turns. Removes ~51% of generations.
 MIN_TURNS_FOR_DIGEST = 2
 
-#: Output + system-prompt headroom held back from the model's context window when
-#: deciding whether input is oversized.
-_OUTPUT_RESERVE_TOKENS = 2_048
-
 #: Used only when the resolved deployment declares no ``context_length``. Chosen
 #: small deliberately: an unknown limit must not fail *open* into a model call that
 #: the provider then rejects, because that is the silent-failure mode this check exists
@@ -114,6 +110,22 @@ _MAX_GENERATION_ATTEMPTS = 2
 #: Do not raise it toward the deployment's 128,000 default: that is the reservation this
 #: explicit cap exists to avoid.
 _MAX_OUTPUT_TOKENS = 4_096
+
+#: System prompt plus the digest tool's schema, in tokens. Measured: the 3,329
+#: cache-creation tokens of a live call (FRE-1835) hold both.
+_SYSTEM_PROMPT_ALLOWANCE_TOKENS = 3_500
+
+#: Output + system-prompt headroom held back from the model's context window when
+#: deciding whether input is oversized. Derived from the output ceiling so the two cannot
+#: drift: a prompt that passes the oversize check must still leave room for a full reply.
+_OUTPUT_RESERVE_TOKENS = _MAX_OUTPUT_TOKENS + _SYSTEM_PROMPT_ALLOWANCE_TOKENS
+
+#: Local-path timeout, derived from the output ceiling. Assumes a decode rate of 26 tokens
+#: per second (the Flash-Next rate on the owner's Mac) and 40 s of prefill, so a reply that
+#: reaches the ceiling ends as ``OutputTruncated`` and not as a timeout.
+_LOCAL_DECODE_TOKENS_PER_SECOND = 26.0
+_LOCAL_PREFILL_ALLOWANCE_S = 40.0
+_LOCAL_TIMEOUT_S = _MAX_OUTPUT_TOKENS / _LOCAL_DECODE_TOKENS_PER_SECOND + _LOCAL_PREFILL_ALLOWANCE_S
 
 #: Safety factor on the pre-dispatch token estimate. ``estimate_tokens`` uses
 #: cl100k_base, which systematically undercounts Anthropic tokenisation. Conversation
@@ -679,7 +691,7 @@ async def _call_model(
             tools=None,
             max_tokens=_MAX_OUTPUT_TOKENS,
             max_retries=0,
-            timeout_s=120.0,
+            timeout_s=_LOCAL_TIMEOUT_S,
             priority=InferencePriority.BACKGROUND,
             priority_timeout=120.0,
             trace_ctx=SystemTraceContext.new("session_summary", session_id=session_id),

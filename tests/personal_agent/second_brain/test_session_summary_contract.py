@@ -315,10 +315,13 @@ class _CeilingClient(_FakeClient):
         super().__init__({})
         self.needed_tokens = needed_tokens
 
-    async def respond(self, **kwargs: Any) -> dict[str, Any]:
+    async def respond(self, **kwargs: object) -> dict[str, object]:
         self.kwargs = kwargs
         cap = kwargs["max_tokens"]
-        if self.needed_tokens > cap:
+        assert isinstance(cap, int)
+        # The producer treats ``completion_tokens >= ceiling`` as truncated, so a reply
+        # that needs the whole ceiling is cut at it.
+        if self.needed_tokens >= cap:
             return {
                 "content": "",
                 "tool_calls": [
@@ -364,10 +367,22 @@ async def test_a_long_sessions_digest_is_not_cut_off_by_the_output_ceiling(
 def test_the_output_ceiling_stays_proportionate_to_the_cost_gate_reservation() -> None:
     """The cost gate reserves against ``max_tokens`` on every call, so the ceiling is a cost.
 
-    It must clear the largest completed call (1,817 billed) with room, and it must not
-    drift back toward the deployment's 128,000 default that the explicit cap exists to avoid.
+    It must clear the largest completed call (1,817 billed), and it must stay far below the
+    deployment's 128,000 default that the explicit cap exists to avoid. 16,384 is a loose
+    bound on that second concern, not a target.
     """
-    assert 1_817 < ss._MAX_OUTPUT_TOKENS <= 4_096
+    assert 1_817 < ss._MAX_OUTPUT_TOKENS < 16_384
+
+
+def test_the_input_reserve_covers_the_output_ceiling() -> None:
+    """A prompt that passes the oversize check must leave room for a full reply."""
+    assert ss._OUTPUT_RESERVE_TOKENS >= ss._MAX_OUTPUT_TOKENS
+    assert ss._input_token_limit(None) + ss._MAX_OUTPUT_TOKENS <= ss._FALLBACK_CONTEXT_LENGTH
+
+
+def test_the_local_timeout_covers_a_reply_that_reaches_the_ceiling() -> None:
+    """At the assumed decode rate, a full-ceiling reply ends as truncation, not a timeout."""
+    assert ss._LOCAL_TIMEOUT_S >= ss._MAX_OUTPUT_TOKENS / ss._LOCAL_DECODE_TOKENS_PER_SECOND
 
 
 @pytest.mark.asyncio

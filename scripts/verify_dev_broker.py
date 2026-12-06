@@ -50,6 +50,8 @@ EXPECTED_ENV = frozenset(
         "AGENT_URL_GUARD_MODE",
         "AGENT_URL_GUARD_ALLOWLIST",
         "AGENT_OTEL_EXPORTER_ENDPOINT",
+        # FRE-1831: the broker ships its telemetry events to Elasticsearch (ADR-0159 D4.4).
+        "AGENT_ELASTICSEARCH_URL",
     }
 )
 #: Variables that Dockerfile.gateway and its base image set (read from the image, 2026-11-07).

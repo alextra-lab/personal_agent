@@ -588,7 +588,9 @@ def verify_share_response(
         match = _SHARE_DISPOSITION_RE.fullmatch(disposition or "")
         expected_ext = allowed.get(parsed[0]) if parsed is not None else None
         ext = match.group("ext").lower().replace("jpeg", "jpg") if match is not None else None
-        if ext is None or ext != expected_ext:
+        # FRE-1830: the Worker renders a Markdown link into HTML and keeps its ``.md`` name.
+        allowed_ext = {expected_ext, "md"} if expected_ext == "html" else {expected_ext}
+        if ext is None or ext not in allowed_ext:
             failures.append("bad_content_disposition")
     elif disposition is not None:
         failures.append("unexpected_content_disposition")

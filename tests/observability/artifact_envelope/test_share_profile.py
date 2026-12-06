@@ -291,6 +291,19 @@ class TestSeededNegatives:
         report = _verify("jpeg_200", _replace(headers, "Content-Disposition", disposition))
         assert report.failures == ()
 
+    def test_a_markdown_link_rendered_as_html_keeps_its_md_name(self) -> None:
+        """The Worker renders a Markdown link into HTML and keeps the ``.md`` name (FRE-1830)."""
+        _, _, headers = _fixture("html_200")
+        disposition = 'inline; filename="spec.md"'
+        report = _verify("html_200", _replace(headers, "Content-Disposition", disposition))
+        assert report.failures == ()
+
+    def test_an_md_name_on_a_non_html_link_fails(self) -> None:
+        _, _, headers = _fixture("png_200")
+        disposition = 'inline; filename="photo.md"'
+        report = _verify("png_200", _replace(headers, "Content-Disposition", disposition))
+        assert "bad_content_disposition" in report.failures
+
     def test_missing_content_disposition_on_200_fails(self) -> None:
         _, _, headers = _fixture("svg_200")
         report = _verify("svg_200", _drop(headers, "Content-Disposition"))

@@ -561,6 +561,15 @@ Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. T
 **Changed By:** FRE-1828 builder, on the owner's decisions of 2026-12-06 ("the private repos created in the private org should be name appropriately as to indicate what they contain or context. Equally, establish a naming convention."; type is page, app, script or lib, not the language)
 **Reason:** Every new repo was `page-<8 hex>`, a name that said nothing about the content, and a Python job got `page-` too. D8.3 now reads `<type>-<name>-<8 hex of the job id>`. The three existing repos are renamed once, with `scripts/migrate_fre1828_rename_job_repos.py` (a dry run by default), through the dev-agent App: the rename needs `administration: write`, which the App holds already for repo creation. GitHub keeps a redirect from the old name. The guard of the GitHub client keeps accepting `page-<8 hex>` until that script has run.
 
+### 2026-12-06 - Job repos get Dependabot alerts, and nothing else of the project's CI (FRE-1832)
+**Changed By:** FRE-1832 builder, on the owner's decision of 2026-12-06 (option c; "Stay on free for now", "It was option c", "1 go")
+**Reason:** The owner asked that the job organization follow the same CI configuration and rules as the Seshat project. The organization is on the GitHub Free plan. On Free, a private repo has no rulesets and no CodeQL. A Team plan (USD 4 per user a month) would add rulesets. GitHub Code Security (USD 30 per active committer a month) would add CodeQL. The owner chose to stay on Free. The decision:
+
+- Seshat's own sandbox check stays the only gate for `main` (D8.9 does not change). No GitHub Actions workflow is added to a job repo.
+- `GitHubAppHost.create_private_repo` turns on Dependabot alerts for each repo that it creates or finds again (`PUT /repos/{owner}/{repo}/vulnerability-alerts`). GitHub turns on the dependency graph in the same call. The call needs `administration: write` ("Permissions required for GitHub Apps"), which the App holds already for repo creation. The App's permissions do not change. A failure is logged as `dev_agent_dependabot_alerts_failed` and does not fail the job, because the alerts inform the owner and do not gate anything.
+- The repo that existed before this change gets the alerts once, with `scripts/enable_dependabot_alerts_fre1832.py` (a dry run by default; `--apply` acts). Both modes read the state first (`GET` on the same path needs `administration: read`; 204 is on, 404 is off), and `--apply` reads again after the call.
+- No Dependabot security-update pull requests and no `dependabot.yml`: a job repo gets no automatic pull request.
+
 ---
 
 **Template Version:** 1.1

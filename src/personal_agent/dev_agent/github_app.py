@@ -329,6 +329,70 @@ class GitHubAppHost:
             created=response.status_code == 201,
             trace_id=None,
         )
+        # FRE-1832: Dependabot alerts are a convenience, not a gate (D8.9). A failure is logged
+        # and the job goes on. The same call is safe to repeat, so a retried job tries again.
+        try:
+            await self._put_alerts(token, name)
+        except DevAgentRepoError as exc:
+            log.warning(
+                "dev_agent_dependabot_alerts_failed", repo=name, error=str(exc), trace_id=None
+            )
+        else:
+            log.info("dev_agent_dependabot_alerts_enabled", repo=name, trace_id=None)
+
+    async def _put_alerts(self, token: str, name: str) -> None:
+        response = await self._request(
+            "PUT", f"/repos/{self._config.org}/{name}/vulnerability-alerts", token
+        )
+        # 204: on. 202: GitHub restores the alerts in the background (GitHub REST docs).
+        if response.status_code not in (202, 204):
+            raise self._fail(response, "Dependabot alerts")
+
+    async def enable_dependabot_alerts(self, name: str) -> None:
+        """Turn on Dependabot alerts for one repo (FRE-1832, the one-time step).
+
+        ``PUT /repos/{owner}/{repo}/vulnerability-alerts`` needs ``administration: write``
+        ("Permissions required for GitHub Apps"), which the App holds already. GitHub turns on
+        the dependency graph in the same call. The call is safe to repeat.
+
+        Args:
+            name: The repo name.
+
+        Raises:
+            ValueError: If the name is not a dev-agent repo name. No call was made.
+            DevAgentRepoError: If a call fails.
+        """
+        _check_name(name)
+        token = await self._token({"administration": "write", "metadata": "read"}, [name])
+        await self._put_alerts(token, name)
+        log.info("dev_agent_dependabot_alerts_enabled", repo=name, trace_id=None)
+
+    async def dependabot_alerts_enabled(self, name: str) -> bool:
+        """Return whether Dependabot alerts are on for one repo.
+
+        ``GET /repos/{owner}/{repo}/vulnerability-alerts`` needs ``administration: read``. GitHub
+        answers 204 when the alerts are on and 404 when they are off.
+
+        Args:
+            name: The repo name.
+
+        Returns:
+            ``True`` when the alerts are on.
+
+        Raises:
+            ValueError: If the name is not a dev-agent repo name. No call was made.
+            DevAgentRepoError: If a call fails, or GitHub gives another answer.
+        """
+        _check_name(name)
+        token = await self._token({"administration": "read", "metadata": "read"}, [name])
+        response = await self._request(
+            "GET", f"/repos/{self._config.org}/{name}/vulnerability-alerts", token
+        )
+        if response.status_code == 204:
+            return True
+        if response.status_code == 404:
+            return False
+        raise self._fail(response, "Dependabot alerts read")
 
     async def rename_repo(
         self, old: str, new: str, description: str | None = None

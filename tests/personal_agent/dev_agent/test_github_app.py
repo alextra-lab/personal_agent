@@ -16,6 +16,8 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from structlog.testing import capture_logs
+
 from personal_agent.dev_agent.github_app import (
     CONVENTION_NAME,
     REPO_NAME,
@@ -25,7 +27,6 @@ from personal_agent.dev_agent.github_app import (
     repo_description,
     repo_name,
 )
-
 from personal_agent.exceptions import DevAgentRepoError
 
 _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -191,13 +192,15 @@ class TestCreatePrivateRepo:
         calls: list[httpx.Request] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == _ALERTS:  # FRE-1832: see TestDependabotAlerts
+                return httpx.Response(204)
             assert request.url.path == "/orgs/example-org/repos"
             return httpx.Response(201, json=_repo_body("page-1234abcd"))
 
         host = _host(handler, calls)
         await host.create_private_repo("page-1234abcd")
 
-        token_call, create_call = calls
+        token_call, create_call, _alerts_call = calls
         assert token_call.headers["authorization"].startswith("Bearer ")
         assert json.loads(token_call.content) == {
             "permissions": {"administration": "write", "metadata": "read"}
@@ -212,12 +215,14 @@ class TestCreatePrivateRepo:
         calls: list[httpx.Request] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == _ALERTS:
+                return httpx.Response(204)
             return httpx.Response(201, json=_repo_body("page-1234abcd"))
 
         await _host(handler, calls).create_private_repo(
             "page-1234abcd", description="Build a counter. | job x | 2026-12-06"
         )
-        assert json.loads(calls[-1].content)["description"] == (
+        assert json.loads(calls[1].content)["description"] == (
             "Build a counter. | job x | 2026-12-06"
         )
 
@@ -226,7 +231,7 @@ class TestCreatePrivateRepo:
         await _host(
             lambda r: httpx.Response(201, json=_repo_body("page-1234abcd")), calls
         ).create_private_repo("page-1234abcd")
-        assert "description" not in json.loads(calls[-1].content)
+        assert "description" not in json.loads(calls[1].content)
 
     async def test_a_new_name_of_56_characters_is_accepted(self) -> None:
         name = repo_name("script", "a" * 20 + "-" + "b" * 19, _JOB)
@@ -241,6 +246,8 @@ class TestCreatePrivateRepo:
         def handler(request: httpx.Request) -> httpx.Response:
             if request.method == "POST":
                 return httpx.Response(422, json={"errors": [{"message": "name already exists"}]})
+            if request.method == "PUT":
+                return httpx.Response(204)
             assert request.url.path == "/repos/example-org/page-1234abcd"
             return httpx.Response(200, json=_repo_body("page-1234abcd"))
 
@@ -275,6 +282,143 @@ class TestCreatePrivateRepo:
         with pytest.raises(DevAgentRepoError) as caught:
             await _host(handler, []).create_private_repo("page-1234abcd")
         assert _TOKEN not in str(caught.value)
+
+
+_ALERTS = "/repos/example-org/page-1234abcd/vulnerability-alerts"
+
+
+def _alerts_handler(alerts: httpx.Response | Exception) -> Handler:
+    """A fake GitHub: repo creation answers 201, the alerts call answers ``alerts``."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/orgs/example-org/repos":
+            return httpx.Response(201, json=_repo_body("page-1234abcd"))
+        assert request.url.path == _ALERTS
+        if isinstance(alerts, Exception):
+            raise alerts
+        return alerts
+
+    return handler
+
+
+@pytest.mark.asyncio
+class TestDependabotAlerts:
+    """FRE-1832 AC-1: a new job repo gets Dependabot alerts, with the App's own permissions."""
+
+    @pytest.mark.parametrize("status", [204, 202])
+    async def test_a_new_repo_gets_the_alerts_with_the_administration_token(
+        self, status: int
+    ) -> None:
+        calls: list[httpx.Request] = []
+        await _host(_alerts_handler(httpx.Response(status)), calls).create_private_repo(
+            "page-1234abcd"
+        )
+        # token, repo creation, alerts: one token, no wider permission than before.
+        token_call, create_call, alerts_call = calls
+        assert json.loads(token_call.content) == {
+            "permissions": {"administration": "write", "metadata": "read"}
+        }
+        assert create_call.url.path == "/orgs/example-org/repos"
+        assert alerts_call.method == "PUT"
+        assert alerts_call.url.path == _ALERTS
+        assert alerts_call.headers["authorization"] == f"Bearer {_TOKEN}"
+        assert alerts_call.content == b""
+
+    @pytest.mark.parametrize(
+        "alerts",
+        [
+            httpx.Response(403, text="Resource not accessible by integration"),
+            httpx.Response(404),
+            httpx.Response(500),
+            httpx.Response(200),  # not the 202/204 of the docs: not "on"
+            httpx.ConnectError("boom"),
+        ],
+    )
+    async def test_a_failure_is_logged_and_does_not_fail_the_job(
+        self, alerts: httpx.Response | Exception
+    ) -> None:
+        with capture_logs() as logs:
+            await _host(_alerts_handler(alerts), []).create_private_repo("page-1234abcd")
+        failed = [e for e in logs if e["event"] == "dev_agent_dependabot_alerts_failed"]
+        assert len(failed) == 1
+        assert failed[0]["repo"] == "page-1234abcd"
+        assert failed[0]["log_level"] == "warning"
+        assert _TOKEN not in str(failed[0])
+        assert not [e for e in logs if e["event"] == "dev_agent_dependabot_alerts_enabled"]
+
+    async def test_success_is_logged(self) -> None:
+        with capture_logs() as logs:
+            await _host(_alerts_handler(httpx.Response(204)), []).create_private_repo(
+                "page-1234abcd"
+            )
+        assert [e for e in logs if e["event"] == "dev_agent_dependabot_alerts_enabled"]
+
+    async def test_a_retried_job_finds_its_repo_and_gets_the_alerts(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return httpx.Response(422, json={"errors": [{"message": "name already exists"}]})
+            if request.method == "GET":
+                return httpx.Response(200, json=_repo_body("page-1234abcd"))
+            assert request.url.path == _ALERTS
+            return httpx.Response(204)
+
+        await _host(handler, calls).create_private_repo("page-1234abcd")
+        assert calls[-1].method == "PUT"
+        assert calls[-1].url.path == _ALERTS
+
+    async def test_a_public_repo_is_refused_and_gets_no_alerts_call(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path != _ALERTS
+            return httpx.Response(201, json=_repo_body("page-1234abcd", private=False))
+
+        with pytest.raises(DevAgentRepoError, match="not private"):
+            await _host(handler, calls).create_private_repo("page-1234abcd")
+        assert all(c.url.path != _ALERTS for c in calls)
+
+    async def test_the_public_method_raises_on_a_refusal(self) -> None:
+        host = _host(lambda r: httpx.Response(403), [])
+        with pytest.raises(DevAgentRepoError, match="HTTP 403"):
+            await host.enable_dependabot_alerts("page-1234abcd")
+
+    async def test_the_public_method_mints_a_token_scoped_to_the_repo(self) -> None:
+        calls: list[httpx.Request] = []
+        await _host(lambda r: httpx.Response(204), calls).enable_dependabot_alerts("page-1234abcd")
+        token_call, alerts_call = calls
+        assert json.loads(token_call.content) == {
+            "repositories": ["page-1234abcd"],
+            "permissions": {"administration": "write", "metadata": "read"},
+        }
+        assert (alerts_call.method, alerts_call.url.path) == ("PUT", _ALERTS)
+
+    @pytest.mark.parametrize(("status", "expected"), [(204, True), (404, False)])
+    async def test_the_read_answers_204_on_and_404_off(self, status: int, expected: bool) -> None:
+        calls: list[httpx.Request] = []
+        host = _host(lambda r: httpx.Response(status), calls)
+        assert await host.dependabot_alerts_enabled("page-1234abcd") is expected
+        token_call, read_call = calls
+        assert json.loads(token_call.content) == {
+            "repositories": ["page-1234abcd"],
+            "permissions": {"administration": "read", "metadata": "read"},
+        }
+        assert (read_call.method, read_call.url.path) == ("GET", _ALERTS)
+
+    async def test_the_read_raises_on_any_other_answer(self) -> None:
+        host = _host(lambda r: httpx.Response(403), [])
+        with pytest.raises(DevAgentRepoError, match="HTTP 403"):
+            await host.dependabot_alerts_enabled("page-1234abcd")
+
+    async def test_a_bad_name_is_refused_before_any_call(self) -> None:
+        calls: list[httpx.Request] = []
+        host = _host(lambda r: httpx.Response(500), calls)
+        with pytest.raises(ValueError):
+            await host.enable_dependabot_alerts("../evil")
+        with pytest.raises(ValueError):
+            await host.dependabot_alerts_enabled("../evil")
+        assert calls == []
 
 
 @pytest.mark.asyncio

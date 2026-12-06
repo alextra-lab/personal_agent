@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from uuid import UUID
 
 import asyncpg  # type: ignore[import-untyped]
 
 from personal_agent.delegation.protocols import (
+    DelegationContext,
     DelegationExecutorProtocol,
     DelegationOutcome,
     DelegationPackage,
@@ -123,12 +125,48 @@ async def succeed(package: DelegationPackage, timeout: float) -> DelegationOutco
 
 
 class FakeAdapter:
-    def __init__(self, behaviour: Behaviour, record: list[float]) -> None:
+    """An adapter whose first run is ``behaviour``. A second prompt runs ``resume_behaviour``.
+
+    ``prompts`` holds the text of every :meth:`resume`, ``interrupts`` counts :meth:`interrupt`.
+    ``interrupted`` is set by an interrupt, so a behaviour can end its run on it.
+    """
+
+    def __init__(
+        self,
+        behaviour: Behaviour,
+        record: list[float],
+        resume_behaviour: Behaviour | None = None,
+    ) -> None:
         self._behaviour = behaviour
         self._record = record
+        self._resume_behaviour = resume_behaviour or succeed
+        self.prompts: list[str] = []
+        self.resume_timeouts: list[float] = []
+        self.interrupts = 0
+        self.interrupted = asyncio.Event()
 
     def available(self) -> bool:
         return True
+
+    async def resume(self, text: str, timeout: float, trace_ctx: TraceContext) -> DelegationOutcome:
+        del trace_ctx
+        self.prompts.append(text)
+        self.resume_timeouts.append(timeout)
+        return await self._resume_behaviour(
+            DelegationPackage(
+                task_id="resume",
+                target_agent="opencode",
+                task_description=text,
+                context=DelegationContext(service_path="/workspace"),
+                created_at=datetime.now(timezone.utc),
+            ),
+            timeout,
+        )
+
+    async def interrupt(self, trace_ctx: TraceContext) -> None:
+        del trace_ctx
+        self.interrupts += 1
+        self.interrupted.set()
 
     async def delegate(
         self, package: DelegationPackage, timeout: float, trace_ctx: TraceContext
@@ -139,13 +177,19 @@ class FakeAdapter:
 
 
 def adapter_factory(
-    behaviour: Behaviour, record: list[float]
+    behaviour: Behaviour,
+    record: list[float],
+    resume_behaviour: Behaviour | None = None,
+    opened: list[FakeAdapter] | None = None,
 ) -> Callable[[DevJob, str], AsyncIterator[DelegationExecutorProtocol]]:
     @asynccontextmanager
     async def factory(job: DevJob, password: str) -> AsyncIterator[DelegationExecutorProtocol]:
         assert password
         del job
-        yield FakeAdapter(behaviour, record)
+        adapter = FakeAdapter(behaviour, record, resume_behaviour)
+        if opened is not None:
+            opened.append(adapter)
+        yield adapter
 
     return factory  # type: ignore[return-value]
 

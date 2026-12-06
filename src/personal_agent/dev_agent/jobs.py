@@ -290,6 +290,11 @@ class JobStore:
         """
         self._pool = pool
 
+    @property
+    def pool(self) -> asyncpg.Pool:
+        """The pool of this store, for the budget answer reads of the supervisor."""
+        return self._pool
+
     async def create_job(
         self,
         *,
@@ -577,6 +582,20 @@ class JobStore:
         if row is None:
             return None
         return TokenSignal(status=row["status"], stop_reason=row["stop_reason"])
+
+    async def token_state(self, job_id: UUID) -> TokenSignal | None:
+        """Read the job token's state now, without touching the lease.
+
+        Args:
+            job_id: The job.
+
+        Returns:
+            The token's state, or ``None`` when the job has no token.
+        """
+        row = await self._pool.fetchrow(
+            "SELECT status, stop_reason FROM dev_job_tokens WHERE job_id = $1", job_id
+        )
+        return None if row is None else TokenSignal(row["status"], row["stop_reason"])
 
     async def fenced(
         self,

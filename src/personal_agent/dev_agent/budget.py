@@ -410,3 +410,21 @@ async def answer_step(
     except asyncpg.UniqueViolationError:
         # The stop of the system won the race for the (job, step) key. The transaction rolled back.
         return AnswerRefused("already_answered")
+
+
+async def close_open_question(
+    pool: asyncpg.Pool | asyncpg.Connection, job_id: UUID, *, now: datetime
+) -> None:
+    """Write the system stop row for the job's newest pause, if no answer exists (A1.8).
+
+    The end of a job calls it, so a job that ends at any state leaves no question without an
+    answer row, and a late Extend fails.
+
+    Args:
+        pool: A pool or a connection.
+        job_id: The job.
+        now: The instant of the row.
+    """
+    step = await pool.fetchval("SELECT max(step) FROM dev_job_pauses WHERE job_id = $1", job_id)
+    if step is not None:
+        await write_system_stop(pool, job_id, int(step), now=now)

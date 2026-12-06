@@ -9,7 +9,10 @@ A job's path:
    fenced ``issue_token`` → fenced ``start_container`` (sets ``started_at``). The token is issued
    after ``prepare``, so the time of ``prepare`` does not use up the token's grace;
 2. the adapter runs the task until it ends, the 60-minute limit passes, or the broker stops the
-   token (``cap_reached`` / ``cost_unknown``, D5.8);
+   token (``cap_reached`` / ``cost_unknown``, D5.8). When the broker pauses the token at a cap, the
+   run ends (a 403 ends an OpenCode run), and the job waits in ``awaiting_budget`` for the owner
+   (A1.4). Extend sends a second prompt in the same session. Stop, 15 minutes with no answer, and a
+   token stop end the job ``cap_reached`` (or the token's own state), with the work saved;
 3. fenced ``revoke_token`` and ``stop_agent`` (D8.8.1), then the pipeline's handoff. This holds at
    every end state after the agent ran, a token stop (``cap_reached``, ``cost_unknown``) included.
    The handoff saves the agent's work to ``job/<job id>`` (ADR-0159 Amendment 1, A2);
@@ -41,6 +44,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Protocol, TypeVar
 from uuid import uuid4
 
@@ -52,6 +56,14 @@ from personal_agent.delegation.protocols import (
     DelegationExecutorProtocol,
     DelegationOutcome,
     DelegationPackage,
+)
+from personal_agent.dev_agent.budget import (
+    BUDGET_WAIT_SECONDS,
+    Pause,
+    close_open_question,
+    read_answer,
+    record_pause,
+    write_system_stop,
 )
 from personal_agent.dev_agent.job_card import JobEventKind, JobEventSink, NullJobEventSink
 from personal_agent.dev_agent.jobs import DevJob, JobState, JobStore, Lease
@@ -88,6 +100,13 @@ class SupervisorPolicy:
         action_timeout_seconds: The longest time one fenced action can hold the job row.
         notify_timeout_seconds: The longest time one card event can take. The job waits for it, so
             a stuck sink must not stall the job (D10.6).
+        start_cap_usd: The cap of a new job's token, in USD (A1.1).
+        budget_step_usd: The size of one budget step, in USD (A1.5).
+        budget_wait_seconds: How long a budget question waits for the owner (A1.5).
+        budget_poll_seconds: Time between reads of the answer while the job waits.
+        pause_grace_seconds: After the keeper sees a paused token, the run has this long to end by
+            itself before the supervisor interrupts it (A1.4).
+        interrupt_wait_seconds: After an interrupt, the run has this long to end.
     """
 
     lease_seconds: float = 120.0
@@ -98,6 +117,12 @@ class SupervisorPolicy:
     token_grace_seconds: float = 300.0
     action_timeout_seconds: float = 300.0
     notify_timeout_seconds: float = 10.0
+    start_cap_usd: Decimal = Decimal("5")
+    budget_step_usd: Decimal = Decimal("5")
+    budget_wait_seconds: float = BUDGET_WAIT_SECONDS
+    budget_poll_seconds: float = 2.0
+    pause_grace_seconds: float = 5.0
+    interrupt_wait_seconds: float = 10.0
 
 
 class MonotonicClock(Protocol):
@@ -147,6 +172,7 @@ class LeaseKeeper:
         self.lost = False
         self.stop_reason: str | None = None
         self.stopped = asyncio.Event()
+        self.paused = asyncio.Event()
         self.renewals = 0
 
     def renewed(self) -> None:
@@ -204,6 +230,9 @@ class LeaseKeeper:
                     self.stop_reason = signal.stop_reason
                     self.stopped.set()
                     log.info("dev_job_token_stopped", stop_reason=signal.stop_reason, **trace)
+                if signal.status == "paused":
+                    # The supervisor reads the token again before it acts (A1.4).
+                    self.paused.set()
             # A renewal that waited on the row of a fenced action is not a stale lease.
             stale = self._clock.monotonic() - self._last_ok >= self._policy.stop_after_seconds
             if stale and not self._in_action:
@@ -350,8 +379,57 @@ class _EndFailedError(Exception):
         self.revoked = revoked
 
 
+class BudgetAdapter(DelegationExecutorProtocol, Protocol):
+    """The adapter of a job that can pause for a budget answer (A1.4).
+
+    It is the delegation executor plus a second prompt in the same session and an interrupt.
+    """
+
+    async def resume(self, text: str, timeout: float, trace_ctx: TraceContext) -> DelegationOutcome:
+        """Send ``text`` as a new prompt in the job's session and run until it ends."""
+        ...
+
+    async def interrupt(self, trace_ctx: TraceContext) -> None:
+        """Interrupt the run in the job's session."""
+        ...
+
+
+class BudgetNotifier(Protocol):
+    """Told when a budget question starts. The gateway sends the delayed owner push (A5)."""
+
+    def question_asked(
+        self, job: DevJob, pause: Pause, is_unanswered: Callable[[], Awaitable[bool]]
+    ) -> None:
+        """Start the delayed push for ``pause``. It must not block and must not raise.
+
+        Args:
+            job: The job.
+            pause: The question.
+            is_unanswered: Reads whether the question still has no answer row.
+        """
+        ...
+
+
 #: Opens the job's adapter for the run and closes it after. Arguments: the job, the server password.
-AdapterFactory = Callable[[DevJob, str], AbstractAsyncContextManager[DelegationExecutorProtocol]]
+AdapterFactory = Callable[[DevJob, str], AbstractAsyncContextManager[BudgetAdapter]]
+
+#: The prompt that continues a job after the owner raised its budget (A1.6).
+CONTINUE_PROMPT = (
+    "The owner approved more budget for this job. Continue the task from where you stopped."
+)
+
+
+@dataclass(frozen=True)
+class _AgentRun:
+    """What the agent phase gives back.
+
+    Attributes:
+        outcome: The last run's outcome, or ``None`` when the run was cut.
+        budget_stop: The owner or the clock ended a budget question with a stop (A1.8).
+    """
+
+    outcome: DelegationOutcome | None
+    budget_stop: bool = False
 
 
 def supervisor_owner_id() -> str:
@@ -373,6 +451,7 @@ class JobSupervisor:
         clock: MonotonicClock | None = None,
         owner: str | None = None,
         events: JobEventSink | None = None,
+        budget_notifier: BudgetNotifier | None = None,
     ) -> None:
         """Create the supervisor.
 
@@ -386,6 +465,7 @@ class JobSupervisor:
             owner: The lease owner id. Defaults to :func:`supervisor_owner_id`.
             events: Receives a card event after each state change and after the end state
                 commits (D10.6). Defaults to a sink that does nothing.
+            budget_notifier: Told when a budget question starts, for the delayed owner push (A5).
         """
         self._store = store
         self._launcher = launcher
@@ -395,6 +475,7 @@ class JobSupervisor:
         self._clock = clock or SystemMonotonicClock()
         self.owner = owner or supervisor_owner_id()
         self._events = events or NullJobEventSink()
+        self._budget_notifier = budget_notifier
         self._notifying: set[asyncio.Task[None]] = set()
         self._current: asyncio.Task[None] | None = None
         self._current_job: DevJob | None = None
@@ -485,6 +566,12 @@ class JobSupervisor:
                 self._start(job, lease, self._resume_delivery)
                 continue
             fence = Fence(self._store, lease, self.policy, None)
+            if job.state is JobState.AWAITING_BUDGET:
+                # A1.8: the question ends with a stop row, so a late Extend fails.
+                with contextlib.suppress(Exception):
+                    await close_open_question(
+                        self._store.pool, job.id, now=datetime.now(timezone.utc)
+                    )
             await self._save_before_cleanup(job, fence)
             try:
                 await self._end(job, fence, JobState.FAILED, "supervisor_restart")
@@ -629,6 +716,7 @@ class JobSupervisor:
                 trace_id=job.trace_id,
                 session_id=job.session_id,
                 expires_at=expires,
+                job_cap_usd=policy.start_cap_usd,
             )
 
         await self._store.transition(fence.lease, JobState.RUNNING)
@@ -657,7 +745,8 @@ class JobSupervisor:
         log.info("dev_job_running", job_id=str(job.id), trace_id=job.trace_id.hex)
 
         left = await self._store.seconds_left(job.id, policy.time_limit_seconds)
-        outcome = await self._run_agent(job, password, max(left, 0.0), keeper)
+        agent = await self._run_agent(job, fence, password, max(left, 0.0), keeper)
+        outcome = agent.outcome
         # Measured before the revoke and the container stop, which take seconds of their own.
         timed_out = await self._store.seconds_left(job.id, policy.time_limit_seconds) <= 0
 
@@ -672,6 +761,8 @@ class JobSupervisor:
             return None
 
         stop_reason = await fence.run("revoke_token", read_and_revoke) or keeper.stop_reason
+        if stop_reason is None and agent.budget_stop:
+            stop_reason = "cap_reached"  # the owner's Stop, or no answer in 15 minutes (A1.8)
 
         async def stop_agent(conn: asyncpg.Connection) -> None:
             del conn
@@ -800,8 +891,23 @@ class JobSupervisor:
         log.error("dev_job_main_moved_unknown", job_id=str(job.id), trace_id=job.trace_id.hex)
 
     async def _run_agent(
-        self, job: DevJob, password: str, timeout: float, keeper: LeaseKeeper
-    ) -> DelegationOutcome | None:
+        self, job: DevJob, fence: Fence, password: str, timeout: float, keeper: LeaseKeeper
+    ) -> _AgentRun:
+        """Run the agent, and handle each budget pause in the same adapter and session (A1.4-A1.6).
+
+        One adapter context holds the whole phase, so a second prompt after an Extend reaches the
+        session that holds the history.
+
+        Args:
+            job: The job.
+            fence: The fence of the lease.
+            password: The OpenCode server password.
+            timeout: The time left of the job limit for the first run.
+            keeper: The lease keeper.
+
+        Returns:
+            The last outcome, and whether a budget question ended with a stop.
+        """
         package = DelegationPackage(
             task_id=str(job.id),
             target_agent="opencode",
@@ -811,17 +917,147 @@ class JobSupervisor:
         )
         trace_ctx = TraceContext(trace_id=job.trace_id.hex)
         async with self._adapter_factory(job, password) as adapter:
-            run = asyncio.create_task(adapter.delegate(package, timeout, trace_ctx))
-            stopped = asyncio.create_task(keeper.stopped.wait())
-            try:
-                await asyncio.wait({run, stopped}, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                for task in (run, stopped):
-                    if not task.done():
-                        task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await task
-            return run.result() if run.done() and not run.cancelled() else None
+            outcome = await self._drive(
+                adapter.delegate(package, timeout, trace_ctx), adapter, job, keeper, trace_ctx
+            )
+            while True:
+                pause = await self._enter_pause(job, fence)
+                if pause is None:
+                    return _AgentRun(outcome)
+                answer = await self._wait_for_answer(job, pause, keeper)
+                if answer != "extend":
+                    return _AgentRun(outcome, budget_stop=answer == "stop")
+                await self._store.transition(fence.lease, JobState.RUNNING)
+                await self._notify(job, "state")
+                keeper.paused.clear()
+                left = await self._store.seconds_left(job.id, self.policy.time_limit_seconds)
+                if left <= 0:
+                    return _AgentRun(outcome)
+                outcome = await self._drive(
+                    adapter.resume(CONTINUE_PROMPT, left, trace_ctx),
+                    adapter,
+                    job,
+                    keeper,
+                    trace_ctx,
+                )
+
+    async def _drive(
+        self,
+        started: Awaitable[DelegationOutcome],
+        adapter: BudgetAdapter,
+        job: DevJob,
+        keeper: LeaseKeeper,
+        trace_ctx: TraceContext,
+    ) -> DelegationOutcome | None:
+        """Run one prompt until its run ends, the token stops, or a pause cuts it (A1.4).
+
+        When the keeper sees a paused token, the run gets a short time to end by itself (a 403
+        ends an OpenCode run). If it does not, the supervisor interrupts it.
+        """
+        run = asyncio.ensure_future(started)
+        stopped = asyncio.create_task(keeper.stopped.wait())
+        paused = asyncio.create_task(keeper.paused.wait())
+        try:
+            while True:
+                await asyncio.wait({run, stopped, paused}, return_when=asyncio.FIRST_COMPLETED)
+                if run.done() or stopped.done():
+                    break
+                state = await self._store.token_state(job.id)
+                if state is None or state.status != "paused":
+                    # The signal was old: an Extend came first. Look again at the next renewal.
+                    keeper.paused.clear()
+                    paused = asyncio.create_task(keeper.paused.wait())
+                    continue
+                await self._wait_for_run(run, self.policy.pause_grace_seconds)
+                if not run.done():
+                    log.info(
+                        "dev_job_interrupt_for_pause", job_id=str(job.id), trace_id=job.trace_id.hex
+                    )
+                    await adapter.interrupt(trace_ctx)
+                    await self._wait_for_run(run, self.policy.interrupt_wait_seconds)
+                break
+        finally:
+            for task in (run, stopped, paused):
+                if not task.done():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+        return run.result() if run.done() and not run.cancelled() else None
+
+    async def _wait_for_run(self, run: asyncio.Future[DelegationOutcome], seconds: float) -> None:
+        """Wait until ``run`` is done or ``seconds`` of the local clock pass."""
+        timer = asyncio.create_task(self._clock.sleep(seconds))
+        try:
+            await asyncio.wait({run, timer}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            timer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await timer
+
+    async def _enter_pause(self, job: DevJob, fence: Fence) -> Pause | None:
+        """If the token is paused, write the pause row and move the job to ``awaiting_budget``.
+
+        The token is read again from the database here: the keeper's signal may be old (A1.4).
+
+        Returns:
+            The question, or ``None`` when the token is not paused.
+        """
+        state = await self._store.token_state(job.id)
+        if state is None or state.status != "paused":
+            return None
+        step_usd = self.policy.budget_step_usd
+
+        async def enter(conn: asyncpg.Connection) -> Pause:
+            pause = await record_pause(
+                conn, job.id, step_usd=step_usd, now=datetime.now(timezone.utc)
+            )
+            await conn.execute(
+                "UPDATE dev_jobs SET state = 'awaiting_budget' WHERE id = $1", job.id
+            )
+            return pause
+
+        try:
+            pause = await fence.run("pause_budget", enter)
+        except LookupError:
+            return None  # a stop came between the read and the lock; the end path reads it
+        await self._notify(job, "state")
+        if self._budget_notifier is not None:
+            pool = self._store.pool
+
+            async def is_unanswered() -> bool:
+                return await read_answer(pool, job.id, pause.step) is None
+
+            with contextlib.suppress(Exception):
+                self._budget_notifier.question_asked(job, pause, is_unanswered)
+        return pause
+
+    async def _wait_for_answer(self, job: DevJob, pause: Pause, keeper: LeaseKeeper) -> str:
+        """Wait for the owner's answer, a token stop or the end of the window (A1.5, A1.8).
+
+        Returns:
+            ``extend``, ``stop`` (the owner's Stop, or no answer in time), or ``token_stopped``
+            (the broker stopped the token, and the end path reads its reason).
+        """
+        deadline = self._clock.monotonic() + self.policy.budget_wait_seconds
+        while True:
+            answer = await read_answer(self._store.pool, job.id, pause.step)
+            if answer is not None:
+                return answer.decision
+            state = await self._store.token_state(job.id)
+            if keeper.stopped.is_set() or (
+                state is not None and state.status in ("stopped", "revoked")
+            ):
+                await write_system_stop(
+                    self._store.pool, job.id, pause.step, now=datetime.now(timezone.utc)
+                )
+                return "token_stopped"
+            if self._clock.monotonic() >= deadline:
+                final = await write_system_stop(
+                    self._store.pool, job.id, pause.step, now=datetime.now(timezone.utc)
+                )
+                # An Extend that won the race stands.
+                return final.decision
+            await self._clock.sleep(self.policy.budget_poll_seconds)
 
     async def _end(
         self,
@@ -853,6 +1089,8 @@ class JobSupervisor:
 
         async def cleanup(conn: asyncpg.Connection) -> None:
             await self._launcher.remove(job.id)
+            # A job that ends with a question open leaves a stop row, not a hole (A1.8).
+            await close_open_question(conn, job.id, now=datetime.now(timezone.utc))
             await JobStore.finish(conn, fence.lease, state, reason)
 
         try:

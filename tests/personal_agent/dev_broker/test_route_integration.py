@@ -487,9 +487,7 @@ async def test_a_job_approved_with_a_model_runs_every_call_on_that_model(
 
         route = ModelRoute(
             config=load_broker_config(),
-            ledger=SpendLedger(
-                broker_pool, month_cap_usd=Decimal("35.40")
-            ),
+            ledger=SpendLedger(broker_pool, month_cap_usd=Decimal("35.40")),
             dispatcher=FakeDispatcher(provider),
             catalog=load_model_config().models,
             clock=FakeClock(_NOW),

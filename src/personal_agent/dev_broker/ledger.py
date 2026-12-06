@@ -209,7 +209,11 @@ class SpendLedger:
         row = await self._pool.fetchrow(
             "SELECT status, expires_at, trace_id FROM dev_job_tokens WHERE job_id = $1", job_id
         )
-        if row is None or row["status"] not in ("active", "paused", "stopped") or row["expires_at"] <= now:
+        if (
+            row is None
+            or row["status"] not in ("active", "paused", "stopped")
+            or row["expires_at"] <= now
+        ):
             return None
         trace_id: UUID = row["trace_id"]
         return trace_id
@@ -279,7 +283,9 @@ class SpendLedger:
                 month,
             )
             month_cap: Decimal = (
-                await conn.fetchval("SELECT cap_usd FROM dev_month_caps WHERE month_start = $1", month)
+                await conn.fetchval(
+                    "SELECT cap_usd FROM dev_month_caps WHERE month_start = $1", month
+                )
                 or self._default_month_cap
             )
             job_committed: Decimal = job_row["committed_usd"]

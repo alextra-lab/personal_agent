@@ -83,7 +83,9 @@ class TestMigration:
 class TestInitSqlMirror:
     def test_the_grants_match_the_migrations(self) -> None:
         """init.sql holds the grants of 0038 and of 0046 (the pause columns, the month ceiling)."""
-        later = (repo_root() / "docker/postgres/migrations/0046_dev_job_budget_steps.sql").read_text()
+        later = (
+            repo_root() / "docker/postgres/migrations/0046_dev_job_budget_steps.sql"
+        ).read_text()
         assert sorted(_broker_grants(_init_sql())) == sorted(
             [*_broker_grants(_migration()), *_broker_grants(later)]
         )

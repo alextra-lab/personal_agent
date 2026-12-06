@@ -988,7 +988,8 @@ class JobSupervisor:
         """Wait until ``run`` is done or ``seconds`` of the local clock pass."""
         timer = asyncio.create_task(self._clock.sleep(seconds))
         try:
-            await asyncio.wait({run, timer}, return_when=asyncio.FIRST_COMPLETED)
+            waiting: set[asyncio.Future[DelegationOutcome] | asyncio.Task[None]] = {run, timer}
+            await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
         finally:
             timer.cancel()
             with contextlib.suppress(asyncio.CancelledError):

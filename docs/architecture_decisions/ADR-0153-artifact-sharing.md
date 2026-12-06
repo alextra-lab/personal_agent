@@ -742,9 +742,10 @@ Done) is the only precondition, because the owner-only API (L9) needs a verified
 
 #### L5 — What a link opens: one artifact, read-only, in today's sandbox
 
-- **Shareable items.** A row with `type = 'artifact'` and a `text/html` content type, and a row with
+- **Shareable items.** A row with `type = 'artifact'` and a `text/html` or `text/markdown` content
+  type (Markdown: Note of 2026-12-06, FRE-1830, below), and a row with
   `type = 'upload'`, `upload_pending = FALSE`, and one of the upload types (PNG, JPEG, GIF, WebP,
-  SVG, PDF). Notes, captures, non-HTML artifacts, pending uploads, and text, Markdown, CSV and
+  SVG, PDF). Notes, captures, artifacts of any other type, pending uploads, and text, Markdown, CSV and
   JSON uploads are not shareable. The owner's decision 5 names HTML artifacts, PDF, and images.
 - **HTML: a snapshot made at creation.** The create endpoint runs the existing export transform in
   `inline` mode on the artifact. It writes the result to R2 at `share/{creator_user_id}/{link_id}.html`
@@ -892,7 +893,8 @@ A bad `/lib/` path gets the 404 page with the error-page CSP below.
   smallest change and the reason here, as an implementation note.
 
 **Content-Type** comes from the `artifacts` row, which holds an allowlisted type. The snapshot is
-`text/html; charset=utf-8`.
+`text/html; charset=utf-8`, except a Markdown snapshot, which is `text/markdown; charset=utf-8`
+(Note of 2026-12-06, FRE-1830).
 
 **Content-Disposition** is `inline; filename="<name>"` for every kind. The gateway builds `<name>`
 from the slug, else the title. It keeps only `[A-Za-z0-9._-]`, cuts the stem to 80 characters,
@@ -957,7 +959,7 @@ link creator, so no link resolves there. The list and `can_share_link` do not ch
 
 **The PWA.**
 
-- A **Share** button on an HTML artifact or an upload with `can_share_link`. It opens a sheet with
+- A **Share** button on an HTML or Markdown artifact or an upload with `can_share_link`. It opens a sheet with
   the expiry choice (1, 7, or 30 days, default 7), the exposure sentence of A1.2, and **Create
   link**.
 - After the create call, the sheet shows the link and **Send**. Send calls `navigator.share({url})`,
@@ -1283,6 +1285,54 @@ and this amendment does not change that (A1.2).
   · `src/personal_agent/storage/artifact_export.py` · `src/personal_agent/service/uploads_router.py`
   · `src/personal_agent/tools/artifact_tools.py` · `config/cloud-sim/Caddyfile`
 
+### A1.11 Note (2026-12-06, FRE-1830) — Markdown artifacts get share links
+
+**Decision (owner, 2026-12-06, on the Markdown share-link question of FRE-1829: "1 allow").** A link
+can open a Markdown artifact. The link serves the same formatted page as the artifact host
+(ADR-0089, Note of FRE-1829), under the share sandbox CSP and with `/lib/` of the share hostname.
+
+**L5, changed lines.**
+- *Shareable items* adds a row with `type = 'artifact'` and a `text/markdown` content type. The
+  gateway uses its loose `media_type` parse, which drops every parameter, so `text/markdown; x=1`
+  is shareable there. The Worker keeps the strict parse of FRE-1794 (only the bare type with an
+  optional `charset` parameter) as the second gate, and answers 503 for a value that the strict
+  parse refuses. A note (`type = 'note'`), a Markdown upload, and every other artifact type stay
+  unshareable.
+- *Snapshot.* For Markdown the snapshot is the stored bytes, unchanged. The create endpoint runs no
+  export, moves no URL, and runs no "needs nothing from the artifact host" check, because the
+  Worker shows the bytes as text and never loads a file that they name. The object is at
+  `share/{creator_user_id}/{link_id}.md` with `Content-Type: text/markdown; charset=utf-8`. Nothing
+  writes it after that, so a link always serves the same bytes, and a later change of the artifact
+  does not change the link. The resolve reads the served type from the snapshot itself (the `.md`
+  suffix of `snapshot_r2_key`), not from the artifact row, so a later change of the row's type does
+  not change what an existing link serves. R2 and database failures clean up as for HTML. A Markdown
+  snapshot stays in R2 after a revoke or an expiry, as the HTML snapshot does.
+- *The Worker renders at view time.* It reads the snapshot and builds the page of ADR-0089 (the
+  escaped source in a `<pre>`, one pinned parser from `/lib/` of the share hostname, `html: false`,
+  the link allow-list). No HTML copy is stored.
+
+**L7, changed lines.**
+- *Content-Type* of a Markdown resolve is `text/markdown; charset=utf-8`. The Worker parses it
+  strictly, as for every kind, and sends `text/html; charset=utf-8` with the page. The gateway text
+  never reaches the response.
+- *CSP* is the share sandbox CSP of the HTML snapshot, unchanged, because the page loads the parser
+  from `/lib/` of the share hostname. No directive changes, and no other kind changes.
+- *Content-Disposition* is `inline; filename="<name>.md"`. The extension is `md`.
+- *No `?raw` and no source link.* The share hostname does not serve the source as a separate answer,
+  and the page has no "Markdown source" link there. The artifact host keeps both.
+- *Above 1 MiB of stored bytes* (the `object.size` of the snapshot), the share hostname answers with
+  the plain text, as the artifact host does, under the same share sandbox CSP and the share
+  headers. The Worker never holds a big file in memory to build a page.
+- A revoked or expired Markdown link gives the same 404 or 410 page as every other kind (L8).
+
+**Order of the deploy.** The Worker change goes first (Terraform apply), then the gateway. Until the
+gateway is live, no Markdown link exists, so the Worker branch is dormant. If the gateway went first,
+a new Markdown link would open the 503 page.
+
+**What does not change.** Every header test of the other kinds, `ARTIFACT_CSP`, and the share CSPs.
+The limits that ADR-0089 states for the Markdown page (no `allow-popups`, no `integrity` attribute
+on the parser tag) hold on the share hostname too.
+
 ---
 
 ## Status Updates
@@ -1311,3 +1361,8 @@ share `/lib/` 200 response carries `Access-Control-Allow-Origin: *` and no other
 while the artifact host does not change; L7 now lists, as one explicit list, the headers of a
 share `/lib/` 200 response: the four share headers, `Access-Control-Allow-Origin: *`, no CSP, and
 no `Set-Cookie`.
+
+### 2026-12-06 - Proposed, amended
+**Changed By:** build worktree agent, for master
+**Reason:** Owner decision of 2026-12-06 (FRE-1830): a link can open a Markdown artifact. L5 (shareable
+items, the snapshot) and L7 (Content-Type, Content-Disposition, the size limit) change, as A1.11 states.

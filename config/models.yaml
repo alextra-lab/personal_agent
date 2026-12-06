@@ -280,9 +280,11 @@ models:
     min_concurrency: 1
     max_concurrency: 3           # served --parallel 3
     default_timeout: 600
-    # FRE-1562: the Flash-Next bound, kept unchanged. It was measured on Flash-Next, not on
-    # Qwen4, which thinks longer at high and xhigh. Watch finish_reason=length after the swap.
-    max_tokens: 12288
+    # FRE-1834 (owner, 2026-12-06): the FRE-1562 rule on Qwen4's own data. The largest call in
+    # the first day was 11,497 tokens (Deep, trace 58b9dc32), 94% of the old 12,288; 1.42 x that
+    # is 16,384. At Qwen4's ~60 tok/s this fires at ~270 s, before the 600 s client budget.
+    # Raise it only from a new measurement.
+    max_tokens: 16384
     default_mode: default
     modes:
       default:

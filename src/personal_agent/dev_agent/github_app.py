@@ -19,7 +19,8 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from datetime import date
+from typing import Literal, Protocol
 from uuid import UUID
 
 import httpx
@@ -31,9 +32,22 @@ from personal_agent.security import check_egress_or_raise
 
 log = structlog.get_logger(__name__)
 
-#: A repo name of this module: a slug of at most 40 characters, a dash, and 8 hex of the job id.
-REPO_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?-[0-9a-f]{8}$")
-_SLUG_MAX = 40
+#: The guard of every GitHub call: a lowercase slug of at most 49 characters, a dash, and 8 hex.
+#: It accepts the convention (``CONVENTION_NAME``, up to 56 characters) and the names that jobs
+#: had before FRE-1828 (``page-<8 hex>``), so a fix of an old artifact still finds its repo until
+#: the rename script has run. It refuses anything that could form a path.
+REPO_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,47}[a-z0-9])?-[0-9a-f]{8}$")
+
+#: What a repo contains (FRE-1828). It is not the language, and it is not the job's ``kind``.
+REPO_TYPES: tuple[str, ...] = ("page", "app", "script", "lib")
+
+#: The convention for a new repo: ``<type>-<name>-<8 hex of the job id>``. The name is 2 to 5
+#: words of ``a-z0-9``, at most 40 characters (checked by :func:`check_repo_parts`).
+CONVENTION_NAME = re.compile(r"^(?:page|app|script|lib)-[a-z0-9]+(?:-[a-z0-9]+){1,4}-[0-9a-f]{8}$")
+_NAME_WORDS = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+){1,4}$")
+_NAME_MAX = 40
+_DESCRIPTION_MAX = 350
+_FIRST_LINE_MAX = 200
 _API_VERSION = "2022-11-28"
 _HTTP_TIMEOUT_SECONDS = 30.0
 
@@ -54,7 +68,7 @@ class GitRemote:
 class RepoHost(Protocol):
     """Where the dev-agent repos live. :class:`GitHubAppHost` in production."""
 
-    async def create_private_repo(self, name: str) -> None:
+    async def create_private_repo(self, name: str, description: str | None = None) -> None:
         """Create the private repo ``name``, or accept it if it exists and is private."""
         ...
 
@@ -118,19 +132,64 @@ class GitHubAppConfig:
         )
 
 
-def repo_name(slug: str | None, job_id: UUID) -> str:
-    """Return the repo name of a job: ``<slug>-<first 8 hex of the job id>`` (D8.3).
+def check_repo_parts(repo_type: object, name: object) -> tuple[str, str]:
+    """Check the type and the name of a new repo (FRE-1828).
 
     Args:
-        slug: The page slug, or ``None`` for a build job.
+        repo_type: What the repo contains. One of :data:`REPO_TYPES`.
+        name: 2 to 5 words of ``a-z0-9`` joined by single hyphens, at most 40 characters.
+
+    Returns:
+        The type and the name.
+
+    Raises:
+        ValueError: If the type is not in the list, or the name breaks a rule. The message says
+            which one.
+    """
+    if not isinstance(repo_type, str) or repo_type not in REPO_TYPES:
+        raise ValueError(f"type must be one of {', '.join(REPO_TYPES)}")
+    if not isinstance(name, str) or len(name) > _NAME_MAX or not _NAME_WORDS.match(name):
+        raise ValueError(
+            "name must be 2 to 5 words of a-z and 0-9 joined by single hyphens, "
+            f"at most {_NAME_MAX} characters"
+        )
+    return repo_type, name
+
+
+def repo_name(repo_type: str, name: str, job_id: UUID) -> str:
+    """Return the repo name of a new job: ``<type>-<name>-<first 8 hex of the job id>`` (D8.3).
+
+    Args:
+        repo_type: What the repo contains: ``page``, ``app``, ``script`` or ``lib``.
+        name: The content in 2 to 5 words (see :func:`check_repo_parts`).
         job_id: The job.
 
     Returns:
-        A name that matches :data:`REPO_NAME`. A slug with no usable character becomes ``page``.
+        A name that matches :data:`CONVENTION_NAME` and :data:`REPO_NAME`.
+
+    Raises:
+        ValueError: If the type or the name breaks a rule.
     """
-    cleaned = re.sub(r"[^a-z0-9]+", "-", (slug or "").lower()).strip("-")
-    cleaned = cleaned[:_SLUG_MAX].strip("-") or "page"
-    return f"{cleaned}-{job_id.hex[:8]}"
+    checked_type, checked_name = check_repo_parts(repo_type, name)
+    return f"{checked_type}-{checked_name}-{job_id.hex[:8]}"
+
+
+def repo_description(task_text: str, job_id: UUID, day: date) -> str:
+    """Return the GitHub description of a job repo: the task's first line, the job id, the date.
+
+    Args:
+        task_text: The task. Only its first non-empty line is used.
+        job_id: The job.
+        day: The date of the repo's creation (UTC).
+
+    Returns:
+        One line of at most 350 characters, with no control character.
+    """
+    lines = (line.strip() for line in task_text.splitlines())
+    first = next((line for line in lines if line), "")
+    first = re.sub(r"[\x00-\x1f\x7f]", "", first)[:_FIRST_LINE_MAX].strip()
+    text = f"{first} | job {job_id} | {day.isoformat()}" if first else f"job {job_id} | {day}"
+    return text[:_DESCRIPTION_MAX]
 
 
 def app_jwt(config: GitHubAppConfig, *, now: float | None = None) -> str:
@@ -225,7 +284,7 @@ class GitHubAppHost:
             and login.lower() == self._config.org.lower()
         )
 
-    async def create_private_repo(self, name: str) -> None:
+    async def create_private_repo(self, name: str, description: str | None = None) -> None:
         """Create the private repo ``name`` in the organization (D8.2).
 
         A repo of that name that exists already is accepted only if it is private and in the
@@ -233,6 +292,7 @@ class GitHubAppHost:
 
         Args:
             name: The repo name. It must match :data:`REPO_NAME`.
+            description: The repo description (FRE-1828), or ``None`` for none.
 
         Raises:
             ValueError: If the name is not a dev-agent repo name. No call was made.
@@ -240,19 +300,17 @@ class GitHubAppHost:
         """
         _check_name(name)
         token = await self._token({"administration": "write", "metadata": "read"})
-        response = await self._request(
-            "POST",
-            f"/orgs/{self._config.org}/repos",
-            token,
-            {
-                "name": name,
-                "private": True,
-                "auto_init": False,
-                "has_issues": False,
-                "has_projects": False,
-                "has_wiki": False,
-            },
-        )
+        payload: dict[str, object] = {
+            "name": name,
+            "private": True,
+            "auto_init": False,
+            "has_issues": False,
+            "has_projects": False,
+            "has_wiki": False,
+        }
+        if description is not None:
+            payload["description"] = description
+        response = await self._request("POST", f"/orgs/{self._config.org}/repos", token, payload)
         if response.status_code == 201:
             body = response.json()
         elif response.status_code == 422:
@@ -270,6 +328,46 @@ class GitHubAppHost:
             created=response.status_code == 201,
             trace_id=None,
         )
+
+    async def rename_repo(self, old: str, new: str) -> Literal["renamed", "already_renamed"]:
+        """Rename a repo of the organization (FRE-1828, the one-time rename script).
+
+        The rename needs ``administration: write``, the permission that the creation of a repo
+        uses already ("Permissions required for GitHub Apps": ``PATCH /repos/{owner}/{repo}``).
+        GitHub keeps a redirect from the old name. The call is safe to repeat: when the new name
+        exists already, nothing is changed.
+
+        Args:
+            old: The current repo name.
+            new: The new repo name.
+
+        Returns:
+            ``renamed``, or ``already_renamed`` when a private repo of the organization holds the
+            new name already.
+
+        Raises:
+            ValueError: If a name is not a dev-agent repo name. No call was made.
+            DevAgentRepoError: If a call fails, or the repo is not private.
+        """
+        _check_name(old)
+        _check_name(new)
+        token = await self._token({"administration": "write", "metadata": "read"})
+        existing = await self._request("GET", f"/repos/{self._config.org}/{new}", token)
+        if existing.status_code == 200:
+            if not self._private_of_org(existing.json()):
+                raise DevAgentRepoError(f"repo {new} is not private in {self._config.org}")
+            return "already_renamed"
+        if existing.status_code != 404:
+            raise self._fail(existing, "repo read")
+        response = await self._request(
+            "PATCH", f"/repos/{self._config.org}/{old}", token, {"name": new}
+        )
+        if response.status_code != 200:
+            raise self._fail(response, "repo rename")
+        if not self._private_of_org(response.json()):
+            raise DevAgentRepoError(f"repo {new} is not private in {self._config.org}")
+        log.info("dev_agent_repo_renamed", old=old, new=new, trace_id=None)
+        return "renamed"
 
     async def is_private(self, name: str) -> bool:
         """Return whether the repo is private, as the GitHub API reports it.

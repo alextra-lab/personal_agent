@@ -474,3 +474,53 @@ four steps. Each step runs in its own container, and the exit status of the cont
   test tag. See the module docstring.
 - **The scripts run on the image's Python (3.12).** The repo targets 3.14. Do not write `except A, B:` in
   `py-check.py` or `fetch-env.py`. A test parses both files as Python 3.12.
+
+## Job telemetry (FRE-1831)
+
+Each model call, each shell action of the agent and each phase of a job leaves a record. No record holds
+a secret, a file content or an environment value.
+
+- **Model calls.** The broker route emits one `dev_job_model_call` event for each call: `job_id`,
+  `trace_id`, `call_id`, the catalog `model`, `outcome`, `input_tokens`, `cache_read_tokens`,
+  `output_tokens`, `cost_usd` and `elapsed_ms`. `cache_read_tokens` is `null` when the provider reports no
+  count. A reported `0` stays `0`. The same count is in `dev_job_calls.cached_tokens`. The broker role
+  already has table-grain grants, so it needs no new grant.
+- **Which events reach Elasticsearch.** The broker ships only the event names in
+  `dev_broker.telemetry.SHIPPED_EVENTS`: an exact list, not a prefix. A new event stays on the console
+  until someone adds its name and checks its fields. No shipped event holds the text of an exception
+  (a provider error can echo request content), only its class name. The broker needs
+  `AGENT_ELASTICSEARCH_URL` (set in `docker-compose.cloud.yml`). The attach runs in the background and
+  retries with a bounded backoff (about nine minutes in all), so an Elasticsearch that starts late does
+  not delay the broker, and the broker has no compose dependency on it. After the last retry the broker
+  runs without the handler (`dev_broker_es_gave_up`).
+- **Shell actions.** The gateway emits one `dev_job_shell_action` event for each ended shell action:
+  `command_label`, `exit_code`, `test_run` and `test_unknown`. The label names a program only when it is
+  in `dev_agent.telemetry.KNOWN_PROGRAMS`. Every other word that stands where a program would stand is
+  `other`, because `shlex` is not a shell parser: a heredoc body, `f("x")`, `x; y` and `(x)` put
+  arbitrary words there. Reading stops at the first heredoc. The first argument stays only when it is
+  a known subcommand (`SUBCOMMANDS`). Environment assignments, flag values, paths and every other
+  argument are dropped. The command is never stored. The label sees through `env`, `time`, `timeout N`,
+  `bash -c "..."` and `sh -c`, and it knows `pytest`, `python -m pytest`, `python -m unittest`,
+  `uv run pytest`, `npx playwright test` and the like.
+  `dev_jobs.agent_test_runs`, `agent_test_failures` and `agent_test_unknown` hold the totals. A test
+  program that a pipe or a list operator follows (`pytest | tail`, `pytest; x`, `pytest && x`) has no
+  exit code of its own: the run is in `agent_test_runs` and in `agent_test_unknown`, and never counts as
+  passed or as failed. A test run with no exit code (the tool failed) counts as failed. A job with no
+  shell log (recovered) has `NULL`.
+- **Phases.** `dev_jobs.phase_seconds` holds one number for each of `queued`, `prepare`, `agent_run`,
+  `budget_pause`, `stop`, `save`, `fetch`, `check`, `delivery` and `cleanup`. A phase that did not happen
+  is `0`. The sum equals the job's wall time (`ended_at - created_at`). `fetch` is only set for a `python`
+  job. A page job has no `fetch`: its whole check is `check`. A job that a recovery took over has `NULL`,
+  because another process ran its first phases. The gateway also emits the numbers as one
+  `dev_job_phase_times` event, in the object field `phase_times`. It is not named `phase_seconds`:
+  the index template maps every field that ends in `_seconds` to float, and an object would fail the
+  whole document. A failed read of the `queued` time uses 0 and logs a warning.
+- **Grafana.** The dashboard `dev-agent-jobs` reads three views (`dev_job_overview`,
+  `dev_job_call_overview`, `dev_job_check_steps`) that hold no task text, no user and no repo. The
+  `grafana_ro` role has `SELECT` on the views only, not on the tables.
+- **Deploy order.** (1) Apply `0048_dev_job_telemetry.sql` as the admin role, when no job is active
+  (`ALTER TABLE dev_jobs` waits behind the row lock of a fenced job). It adds columns and views, and
+  it is safe with the old code. (2) Rebuild `seshat-dev-broker`. (3) Rebuild `seshat-gateway`. A new
+  broker or gateway on a database without 0048 still settles calls and ends jobs: the telemetry writes
+  have their own savepoint. They only lose their numbers. (4) Grafana picks up the dashboard file within
+  30 s.

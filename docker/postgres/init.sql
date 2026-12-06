@@ -598,6 +598,9 @@ CREATE TABLE IF NOT EXISTS dev_job_calls (
     max_output_tokens     INTEGER NOT NULL,
     input_tokens          INTEGER,
     output_tokens         INTEGER,
+    -- FRE-1831 (migration 0048): the cache-read input tokens that the provider reported. NULL means
+    -- it reported none. 0 means it reported zero.
+    cached_tokens         INTEGER CHECK (cached_tokens IS NULL OR cached_tokens >= 0),
     reserved_usd          NUMERIC(12, 6) NOT NULL,
     settled_usd           NUMERIC(12, 6),
     status                TEXT NOT NULL CHECK (status IN (
@@ -689,6 +692,11 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     -- D8.3 (FRE-1828, migration 0047): the repo name that the approval card showed,
     -- '<type>-<name>-<8 hex of the job id>'. `repo` is stored by `prepare` from it.
     planned_repo        TEXT,
+    -- FRE-1831 (migration 0048): seconds per phase of the job, and the agent's test runs.
+    phase_seconds       JSONB,
+    agent_test_runs     INTEGER,
+    agent_test_failures INTEGER,
+    agent_test_unknown  INTEGER,
     CONSTRAINT dev_jobs_kind_check CHECK (kind IN ('page', 'python')),
     CONSTRAINT dev_jobs_python_is_build CHECK (kind <> 'python' OR mode = 'build'),
     CHECK (mode <> 'fix' OR source_artifact_id IS NOT NULL)
@@ -971,6 +979,27 @@ GRANT SELECT ON
     public.grounding_compliance_observations,
     public.grounding_enforcement_state
 TO grafana_ro;
+
+-- FRE-1831 (migration 0048): three views of the coding-agent job data for Grafana. grafana_ro reads
+-- the views, never dev_jobs (task text, check output) or dev_job_calls.
+CREATE OR REPLACE VIEW dev_job_overview AS
+SELECT id AS job_id, kind, mode, state, model_id, spend_usd, created_at, started_at, ended_at,
+       paused_seconds, phase_seconds, agent_test_runs, agent_test_failures, agent_test_unknown
+  FROM dev_jobs;
+
+CREATE OR REPLACE VIEW dev_job_call_overview AS
+SELECT call_id, job_id, model_key, status, input_tokens, output_tokens, cached_tokens,
+       settled_usd, created_at, settled_at
+  FROM dev_job_calls;
+
+CREATE OR REPLACE VIEW dev_job_check_steps AS
+SELECT j.id AS job_id, j.ended_at, s.step_no::int AS step_no, s.step ->> 'name' AS step,
+       (s.step ->> 'passed')::boolean AS passed
+  FROM dev_jobs j
+  CROSS JOIN LATERAL jsonb_array_elements(j.check_result -> 'steps') WITH ORDINALITY AS s (step, step_no)
+ WHERE jsonb_typeof(j.check_result -> 'steps') = 'array';
+
+GRANT SELECT ON dev_job_overview, dev_job_call_overview, dev_job_check_steps TO grafana_ro;
 
 GRANT USAGE ON SCHEMA sysgraph TO grafana_ro;
 GRANT SELECT ON ALL TABLES IN SCHEMA sysgraph TO grafana_ro;

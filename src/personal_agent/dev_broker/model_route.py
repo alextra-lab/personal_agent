@@ -19,6 +19,7 @@ from typing import Literal, Protocol
 
 import asyncpg  # type: ignore[import-untyped]
 import structlog
+import structlog.contextvars
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
@@ -72,6 +73,18 @@ _REFUSAL_STATUS: dict[str, int] = {
     "budget_step": 403,
     # Calls in flight hold the headroom; retry once they settle. OpenCode retries a 429.
     "cap_busy": 429,
+}
+
+
+#: The ``outcome`` of a call's event: the status that the ledger gives the call's row.
+_OUTCOME_NAMES: dict[type[Outcome], str] = {
+    Settled: "settled",
+    CostUnknown: "cost_unknown",
+    TimedOut: "timed_out",
+    Cancelled: "cancelled",
+    ProviderError: "provider_error",
+    Failed: "failed",
+    GateDenied: "gate_denied",
 }
 
 
@@ -356,6 +369,13 @@ class ModelRoute:
         )
         # Stays Cancelled() only when a BaseException (a cancellation) leaves the dispatch.
         outcome: Outcome = Cancelled()
+        reported: LLMResponse | None = None
+        started = time.monotonic()
+        # The client's own events of this call (model_call_started, model_call_completed) carry
+        # the job and the call (FRE-1831).
+        bound = structlog.contextvars.bind_contextvars(
+            job_id=str(admitted.job_id), call_id=str(admitted.call_id)
+        )
         deadline = asyncio.timeout(self.config.call_timeout_seconds)
         try:
             async with deadline:
@@ -377,6 +397,7 @@ class ModelRoute:
             self._log_failure(admitted, exc, outcome)
             result = _error(502, "provider_error", "the model call failed")
         else:
+            reported = response
             outcome = outcome_of(response)
             if thinking_key is not None:
                 self._thinking.remember(
@@ -389,6 +410,7 @@ class ModelRoute:
                 include_usage=include_usage,
             )
         finally:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
             # Shielded: a cancellation cannot abandon the settle. A settle that fails is logged
             # and the answer still goes out: the call ran, and the stale sweep settles its row
             # at the worst case.
@@ -402,9 +424,49 @@ class ModelRoute:
                     trace_id=admitted.trace_id.hex,
                     outcome=type(outcome).__name__,
                     error_type=type(settle_exc).__name__,
-                    error=str(settle_exc),
                 )
+            finally:
+                structlog.contextvars.reset_contextvars(**bound)
+                self._emit_call_event(admitted, request.model_key, outcome, reported, elapsed_ms)
         return result
+
+    @staticmethod
+    def _emit_call_event(
+        admitted: Admitted,
+        model_key: str,
+        outcome: Outcome,
+        response: LLMResponse | None,
+        elapsed_ms: int,
+    ) -> None:
+        """Emit the call's structured event (FRE-1831). It holds numbers and ids, never text.
+
+        The tokens are what the provider reported, also when the cost is unknown. A field that the
+        provider did not report is ``None``, never ``0``. ``cost_usd`` is the cost of a settled
+        call only: the worst case that a failed call keeps spent lives in the ledger.
+
+        Args:
+            admitted: The reserved call.
+            model_key: The catalog key of the model.
+            outcome: How the call settled.
+            response: The provider's answer, or ``None`` when the call raised.
+            elapsed_ms: Milliseconds from the dispatch to its end, before the settle.
+        """
+        usage = (response.get("usage") if response is not None else None) or {}
+        input_tokens = usage.get("prompt_tokens")
+        output_tokens = usage.get("completion_tokens")
+        log.info(
+            "dev_job_model_call",
+            job_id=str(admitted.job_id),
+            call_id=str(admitted.call_id),
+            trace_id=admitted.trace_id.hex,
+            model=model_key,
+            outcome=_OUTCOME_NAMES[type(outcome)],
+            input_tokens=input_tokens if isinstance(input_tokens, int) else None,
+            cache_read_tokens=cached_tokens_of(response) if response is not None else None,
+            output_tokens=output_tokens if isinstance(output_tokens, int) else None,
+            cost_usd=float(outcome.cost_usd) if isinstance(outcome, Settled) else None,
+            elapsed_ms=elapsed_ms,
+        )
 
     @staticmethod
     def _log_failure(admitted: Admitted, exc: Exception, outcome: Outcome) -> None:
@@ -414,7 +476,6 @@ class ModelRoute:
             call_id=str(admitted.call_id),
             trace_id=admitted.trace_id.hex,
             error_type=type(exc).__name__,
-            error=str(exc),
             outcome=type(outcome).__name__,
         )
 
@@ -481,8 +542,44 @@ def outcome_of(response: LLMResponse) -> Settled | CostUnknown:
     output_tokens = usage.get("completion_tokens")
     cost = Decimal(str(response.get("cost_usd") or 0))
     if isinstance(input_tokens, int) and isinstance(output_tokens, int) and cost > 0:
-        return Settled(cost, input_tokens, output_tokens)
+        return Settled(cost, input_tokens, output_tokens, cached_tokens_of(response))
     return CostUnknown()
+
+
+def _count(value: object) -> int | None:
+    """Return ``value`` when it is a non-negative integer count, else ``None``."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def cached_tokens_of(response: LLMResponse) -> int | None:
+    """Return the input tokens that the provider reported as read from its cache.
+
+    The count comes from the provider's own usage object (``raw``), in this order: an Anthropic
+    style ``cache_read_input_tokens``, then an OpenAI style ``prompt_tokens_details.cached_tokens``.
+    ``raw`` keeps what the normalised ``usage`` drops: a reported zero. A provider that sent no
+    count gives ``None``, never ``0`` (FRE-1831 AC-1). With no ``raw`` usage, the normalised
+    ``cache_read_input_tokens`` is used if it is there.
+
+    Args:
+        response: The normalized response.
+
+    Returns:
+        The count, or ``None`` when the provider reported none.
+    """
+    raw = response.get("raw")
+    raw_usage = raw.get("usage") if isinstance(raw, Mapping) else None
+    if isinstance(raw_usage, Mapping):
+        count = _count(raw_usage.get("cache_read_input_tokens"))
+        if count is not None:
+            return count
+        details = raw_usage.get("prompt_tokens_details")
+        if isinstance(details, Mapping):
+            count = _count(details.get("cached_tokens"))
+            if count is not None:
+                return count
+    return _count((response.get("usage") or {}).get("cache_read_input_tokens"))
 
 
 def _usage_body(response: LLMResponse) -> dict[str, int]:

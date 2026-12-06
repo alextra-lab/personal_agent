@@ -1,0 +1,16 @@
+[project]
+name = "program"
+version = "0.1.0"
+description = "Replace this line with one line about the program."
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+program = "program.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

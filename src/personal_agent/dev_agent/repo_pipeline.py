@@ -19,11 +19,14 @@
   only when the result descends from it (D8.9).
 
 * :meth:`GitHubRepoPipeline.check` runs the publish check on the result commit and stores its
-  result on the job (D7.3–D7.6, FRE-1686).
+  result on the job (D7.3–D7.6, FRE-1686). A ``python`` job (ADR-0159 A3, FRE-1827) has its own
+  check: a fetch container that gets only ``pyproject.toml`` and ``uv.lock``, then three networkless
+  steps, each in its own container.
 
 * :meth:`GitHubRepoPipeline.deliver` publishes ``dist/index.html`` of the result commit through
   ``artifact_write_executor``, with the result artifact id that it preallocated on the job, so a
-  retry after a crash publishes once (D9.8–D9.10, FRE-1686).
+  retry after a crash publishes once (D9.8–D9.10, FRE-1686). A ``python`` job publishes no
+  artifact (A3.5): its delivery does nothing, and ``advance_main`` then moves ``main``.
 
 Every GitHub write, every container run, every write of a job fact and the publish go through
 ``fence.run``. The check and delivery read the page from a clean mirror, never from the workspace.
@@ -63,6 +66,23 @@ from personal_agent.dev_agent.publish_check import (
     page_problem_of,
     parse_check_output,
 )
+from personal_agent.dev_agent.python_check import (
+    MAX_LOCK_BYTES,
+    MAX_REPO_BYTES,
+    MAX_REPO_FILES,
+    PYTHON_STEPS,
+    PythonCheckLauncher,
+    PythonCheckResult,
+    PythonCheckSetup,
+    PythonStepName,
+    fetch_inputs_tar,
+    python_check_result,
+    repo_tar,
+    step_from_run,
+)
+from personal_agent.dev_agent.python_check import (
+    RUN_SECONDS as PYTHON_RUN_SECONDS,
+)
 from personal_agent.dev_agent.save_policy import SAVE_FAILED
 from personal_agent.dev_agent.supervisor import Fence, PreparedJob
 from personal_agent.exceptions import (
@@ -78,6 +98,10 @@ log = structlog.get_logger(__name__)
 #: The page template, resolved from the package and not from the working directory.
 DEFAULT_TEMPLATE_DIR: Path = (
     Path(__file__).resolve().parents[3] / "config" / "dev_agent" / "page_template"
+)
+#: The Python template (ADR-0159 A3.2, A3.4), resolved the same way.
+DEFAULT_PYTHON_TEMPLATE_DIR: Path = (
+    Path(__file__).resolve().parents[3] / "config" / "dev_agent" / "python_template"
 )
 MAIN = "refs/heads/main"
 
@@ -200,6 +224,7 @@ class GitHubRepoPipeline:
         checker: CheckLauncher | None = None,
         notify: ArtifactNotifier = push_artifact_event,
         template_dir: Path = DEFAULT_TEMPLATE_DIR,
+        python_template_dir: Path = DEFAULT_PYTHON_TEMPLATE_DIR,
         mirror: MirrorFactory = _open_mirror,
     ) -> None:
         """Create the pipeline.
@@ -210,8 +235,11 @@ class GitHubRepoPipeline:
             host: The repo host (the GitHub App).
             pages: Reads artifact bytes from R2. ``None`` refuses a fix of a non-agent page.
             checker: Runs the check containers. ``None`` ends every check ``check_unavailable``.
+                For a ``python`` job it must also run the Python check
+                (:class:`~personal_agent.dev_agent.python_check.PythonCheckLauncher`).
             notify: Tells the session that the page is published. A failure is logged only.
             template_dir: The page template.
+            python_template_dir: The Python template.
             mirror: Opens a clean mirror. Tests pass a recording one.
         """
         self._pool = pool
@@ -221,6 +249,7 @@ class GitHubRepoPipeline:
         self._checker = checker
         self._notify = notify
         self._template = template_dir
+        self._python_template = python_template_dir
         self._mirror = mirror
 
     async def _resolve_source(self, job: DevJob) -> _AgentSource | _PageSource:
@@ -290,7 +319,9 @@ class GitHubRepoPipeline:
 
             await fence.run("create_repo", create)
             async with self._mirror() as mirror:
-                base = await mirror.commit_template(self._template)
+                base = await mirror.commit_template(
+                    self._python_template if job.kind == "python" else self._template
+                )
                 if source is not None:
                     base = await mirror.commit_page(base, source.html)
                 remote = await self._host.remote(repo)
@@ -531,7 +562,9 @@ class GitHubRepoPipeline:
                 # as timed_out (code review finding 4).
                 raise DevJobRefusedError("result_push_failed") from exc
             try:
-                return head, problem, await mirror.page_problem(head)
+                # The page rules of D8.8.3 apply to a page job only (A3.5).
+                page_problem = await mirror.page_problem(head) if job.kind == "page" else None
+                return head, problem, page_problem
             except DevAgentRepoError as exc:
                 raise DevJobRefusedError("result_push_failed") from exc
         raise AssertionError("handoff has at least one candidate")
@@ -616,6 +649,8 @@ class GitHubRepoPipeline:
         """
         if self._checker is None:
             raise DevJobRefusedError("check_unavailable")
+        if job.kind == "python":
+            return await self._check_python(job, result_commit, fence)
         checker = self._checker
         page, tests, tests_problem = await self._result_files(job, result_commit, with_tests=True)
         page_problem = page_problem_of(page)
@@ -661,6 +696,149 @@ class GitHubRepoPipeline:
         await self._record_check(job, fence, result)
         return result.passed
 
+    async def _python_files(
+        self, job: DevJob, commit: str
+    ) -> tuple[bytes | None, bytes | None, dict[str, bytes], str | None]:
+        """Read ``pyproject.toml``, ``uv.lock`` and the whole tree at ``commit`` from a clean mirror.
+
+        The job branch on GitHub must still be at ``commit``, as in :meth:`_result_files`.
+
+        Args:
+            job: The job, with ``repo``.
+            commit: The result commit.
+
+        Returns:
+            ``pyproject.toml`` and ``uv.lock`` (``None`` for a missing one), the files of the tree,
+            and why the tree cannot be used (over a cap), or ``None``. A tree that cannot be used
+            fails the check, not the job.
+
+        Raises:
+            DevJobRefusedError: ``no_result``, ``result_moved`` or ``result_unreadable``.
+        """
+        if job.repo is None:
+            raise DevJobRefusedError("no_result")
+        remote = await self._host.remote(job.repo)
+        async with self._mirror() as mirror:
+            try:
+                head = await mirror.fetch(remote, f"refs/heads/{job_branch(job.id)}")
+            except DevAgentRepoError as exc:
+                log.warning(
+                    "dev_job_result_fetch_failed",
+                    job_id=str(job.id),
+                    error=str(exc)[:300],
+                    trace_id=job.trace_id.hex,
+                )
+                raise DevJobRefusedError("result_unreadable") from exc
+            if head != commit:
+                raise DevJobRefusedError("result_moved")
+            try:
+                pyproject = await mirror.read_file(
+                    commit, "pyproject.toml", max_bytes=MAX_LOCK_BYTES
+                )
+                lock = await mirror.read_file(commit, "uv.lock", max_bytes=MAX_LOCK_BYTES)
+                files = await mirror.all_files(
+                    commit, max_files=MAX_REPO_FILES, max_bytes=MAX_REPO_BYTES
+                )
+            except DevAgentRepoError as exc:
+                return None, None, {}, str(exc)[:300]
+        return pyproject, lock, files, None
+
+    async def _check_python(self, job: DevJob, result_commit: str, fence: Fence) -> bool:
+        """Run the publish check of a ``python`` job and store its result (ADR-0159 A3.4).
+
+        Fenced runs: prepare (the image ids and the input volumes), the fetch, and three steps, each
+        in its own container within its own time limit. A failed fetch runs no step. A failed step
+        does not stop the others, so the result shows every problem at once. The result is stored in
+        a last fenced action, and the containers and volumes are removed after.
+
+        Args:
+            job: The job, with ``repo``.
+            result_commit: The result commit.
+            fence: The fence of the job's lease.
+
+        Returns:
+            Whether all four steps passed. A fail ends the job ``failed_check``.
+
+        Raises:
+            DevJobRefusedError: ``check_unavailable`` when the check could not run (a Docker
+                failure, or the fence's action limit), and the reasons of :meth:`_python_files`.
+        """
+        checker: PythonCheckLauncher = self._checker  # type: ignore[assignment]
+        pyproject, lock, files, problem = await self._python_files(job, result_commit)
+        if problem is not None:
+            result = python_check_result(None, [], problem=problem)
+            await self._record_check(job, fence, result)
+            return False
+        try:
+            inputs, repo = fetch_inputs_tar(pyproject, lock), repo_tar(files)
+        except ValueError as exc:
+            # A committed file name that cannot be a path in the tar (a backslash, for example).
+            # This is a problem of the repo, so the check fails and the job does not end in error.
+            await self._record_check(
+                job, fence, python_check_result(None, [], problem=str(exc)[:300])
+            )
+            return False
+
+        async def prepare(conn: asyncpg.Connection) -> PythonCheckSetup:
+            del conn
+            return await checker.prepare_python_check(job.id, inputs, repo)
+
+        def run_step(
+            setup: PythonCheckSetup, name: PythonStepName
+        ) -> Callable[[asyncpg.Connection], Awaitable[CheckStep]]:
+            async def run(conn: asyncpg.Connection) -> CheckStep:
+                del conn
+                if name == "fetch":
+                    output = await checker.run_python_fetch(job.id, setup, PYTHON_RUN_SECONDS[name])
+                else:
+                    output = await checker.run_python_step(
+                        job.id, setup, name, PYTHON_RUN_SECONDS[name]
+                    )
+                return step_from_run(name, output)
+
+            return run
+
+        steps: list[CheckStep] = []
+        try:
+            setup = await fence.run("python_check_prepare", prepare)
+            for name in PYTHON_STEPS:
+                if name != "fetch" and not steps[0].passed:
+                    steps.append(CheckStep(name, False, ("not run: the fetch step failed",)))
+                    continue
+                steps.append(await fence.run(f"python_check_{name}", run_step(setup, name)))
+        except (DevAgentLaunchError, TimeoutError) as exc:
+            log.warning(
+                "dev_job_check_unavailable",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                error=str(exc)[:300],
+                trace_id=job.trace_id.hex,
+            )
+            raise DevJobRefusedError("check_unavailable") from exc
+        finally:
+            await self._remove_python_check(job, fence)
+        result = python_check_result(setup, steps)
+        await self._record_check(job, fence, result)
+        return result.passed
+
+    async def _remove_python_check(self, job: DevJob, fence: Fence) -> None:
+        """Remove the Python check's containers and volumes. A failure is left to the cleanup."""
+        checker: PythonCheckLauncher = self._checker  # type: ignore[assignment]
+
+        async def remove(conn: asyncpg.Connection) -> None:
+            del conn
+            await checker.remove_python_check(job.id)
+
+        try:
+            await asyncio.shield(fence.run("python_check_cleanup", remove))
+        except Exception as exc:  # noqa: BLE001 — the end-state cleanup removes it by label
+            log.warning(
+                "dev_job_check_cleanup_failed",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                trace_id=job.trace_id.hex,
+            )
+
     async def _remove_check(self, job: DevJob, fence: Fence) -> None:
         """Remove the check's containers and volumes. A failure is left to the end-state cleanup."""
         if self._checker is None:
@@ -681,8 +859,11 @@ class GitHubRepoPipeline:
                 trace_id=job.trace_id.hex,
             )
 
-    async def _record_check(self, job: DevJob, fence: Fence, result: CheckResult) -> None:
-        stored = json.dumps(result.to_json())
+    async def _record_check(
+        self, job: DevJob, fence: Fence, result: CheckResult | PythonCheckResult
+    ) -> None:
+        body = result.to_json()
+        stored = json.dumps(body)
 
         async def record(conn: asyncpg.Connection) -> None:
             await JobStore.record(conn, fence.lease, check_result=stored)
@@ -692,10 +873,9 @@ class GitHubRepoPipeline:
             "dev_job_checked",
             job_id=str(job.id),
             passed=result.passed,
+            kind=job.kind,
             steps={s.name: s.passed for s in result.steps},
-            image_digest=result.image_digest,
-            toolkit_digest=result.toolkit_digest,
-            csp_manifest_digest=result.csp_manifest_digest,
+            **{k: v for k, v in body.items() if k.endswith("_digest")},
             trace_id=job.trace_id.hex,
         )
 
@@ -724,6 +904,13 @@ class GitHubRepoPipeline:
 
         if job.repo is None or job.result_commit is None:
             raise DevJobRefusedError("no_result")
+        if job.kind == "python":
+            # A3.5: a Python job publishes no artifact. Nothing is preallocated, so the job has no
+            # result artifact id. The supervisor then moves main and ends the job.
+            log.info(
+                "dev_job_no_artifact", job_id=str(job.id), kind=job.kind, trace_id=job.trace_id.hex
+            )
+            return
         slug = job.repo
 
         async def preallocate(conn: asyncpg.Connection) -> UUID:

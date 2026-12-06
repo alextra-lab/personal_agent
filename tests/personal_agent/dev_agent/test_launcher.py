@@ -19,6 +19,7 @@ from personal_agent.dev_agent.launcher import (
     CHECK_COMMAND,
     JOB_LABEL,
     OPENCODE_COMMAND,
+    PYTHON_FETCH_COMMAND,
     SCOPE_LABEL,
     BytesResult,
     CommandResult,
@@ -28,10 +29,15 @@ from personal_agent.dev_agent.launcher import (
     handoff_container_name,
     handoff_volume_name,
     parse_single_file_tar,
+    python_check_command,
+    python_check_container_name,
+    python_fetch_container_name,
+    python_volume_names,
     run_bytes,
     workspace_volume_name,
 )
 from personal_agent.dev_agent.publish_check import CheckSetup
+from personal_agent.dev_agent.python_check import PythonCheckSetup
 from personal_agent.dev_agent.toolkit import toolkit_digest
 from personal_agent.exceptions import DevAgentLaunchError, DevAgentToolkitError
 
@@ -584,3 +590,151 @@ class TestWorkspaceExists:
         fake.fail.add("volume inspect")
         with pytest.raises(DevAgentLaunchError, match="inspect"):
             await _full_launcher(fake, FakeBytes()).workspace_exists(uuid4())
+
+
+class ImageIds(FakeDocker):
+    """A fake Docker that answers ``image inspect`` with an id for each image."""
+
+    async def __call__(  # type: ignore[override]
+        self, args: Sequence[str], *, env: Mapping[str, str] | None = None
+    ) -> CommandResult:
+        if list(args[1:3]) == ["image", "inspect"]:
+            self.calls.append((list(args), env))
+            return CommandResult(
+                0, "sha256:" + args[-1].encode().hex().ljust(64, "0")[:64] + "\n", ""
+            )
+        return await super().__call__(args, env=env)
+
+
+def _py_launcher(fake: FakeDocker, raw: FakeBytes) -> DockerLauncher:
+    profiles = load_profiles()
+    return DockerLauncher(
+        profiles.agent,
+        network_name="seshat_dev-agent",
+        toolkit_volume="toolkit",
+        toolkit_assets=synthetic_assets(),
+        scope="prod",
+        python_check_profile=profiles.python_check,
+        fetch_profile=profiles.fetch,
+        fetch_network_name="seshat_dev-fetch",
+        runner=fake,
+        bytes_runner=raw,
+    )
+
+
+_PY_SETUP = PythonCheckSetup(image_id="sha256:" + "3" * 64, fetch_image_id="sha256:" + "4" * 64)
+
+
+class TestPythonCheck:
+    """The Docker calls of the Python publish check (ADR-0159 A3.4, A4.2; FRE-1827)."""
+
+    async def test_prepare_resolves_both_image_ids_and_fills_labelled_volumes(self) -> None:
+        fake, raw = ImageIds(), FakeBytes()  # no toolkit volume: the Python check needs none
+        job = uuid4()
+        setup = await _py_launcher(fake, raw).prepare_python_check(job, b"INPUTS", b"REPO")
+        profiles = load_profiles()
+        inspected = [a[-1] for a in fake.argvs() if a[1:3] == ["image", "inspect"]]
+        assert sorted(inspected) == sorted([profiles.fetch.image, profiles.python_check.image])
+        assert setup.image_id != setup.fetch_image_id
+        names = python_volume_names(job)
+        created = [a for a in fake.argvs() if a[1:3] == ["volume", "create"]]
+        assert sorted(a[-1] for a in created) == sorted(names.values())
+        assert all(f"{SCOPE_LABEL}=prod" in a and f"{JOB_LABEL}={job}" in a for a in created)
+        helper = [a for a in fake.argvs() if a[1] == "create"][-1]
+        assert helper[helper.index("--network") + 1] == "none"
+        copies = {c[0][-1]: c[1] for c in raw.calls if c[0][1] == "cp"}
+        assert sorted(copies.values()) == [b"INPUTS", b"REPO"]
+        assert sorted(copies) == [
+            f"{helper[helper.index('--name') + 1]}:/input",
+            f"{helper[helper.index('--name') + 1]}:/repo",
+        ]
+        assert fake.argvs()[-1][:3] == ["docker", "rm", "-f"], "the helper is removed"
+
+    async def test_prepare_starts_clean_after_an_earlier_attempt(self) -> None:
+        """A resumed check removes the volumes of the attempt that stopped, before it creates."""
+        fake, raw = ImageIds(), FakeBytes()
+        job = uuid4()
+        await _py_launcher(fake, raw).prepare_python_check(job, b"I", b"R")
+        argvs = fake.argvs()
+        first_create = next(i for i, a in enumerate(argvs) if a[1:3] == ["volume", "create"])
+        removed_before = {a[-1] for a in argvs[:first_create] if a[1:3] == ["volume", "rm"]}
+        assert removed_before == set(python_volume_names(job).values())
+
+    async def test_the_fetch_runs_on_the_fetch_network_from_its_image_id(self) -> None:
+        fake, raw = ImageIds(), FakeBytes()
+        job = uuid4()
+        await _py_launcher(fake, raw).run_python_fetch(job, _PY_SETUP, 200.0)
+        create = [a for a in fake.argvs() if a[1] == "create"][-1]
+        assert create[create.index("--network") + 1] == "seshat_dev-fetch"
+        assert create[create.index("--name") + 1] == python_fetch_container_name(job)
+        assert tuple(create[-len(PYTHON_FETCH_COMMAND) :]) == PYTHON_FETCH_COMMAND
+        assert create[-len(PYTHON_FETCH_COMMAND) - 1] == _PY_SETUP.fetch_image_id
+        names = python_volume_names(job)
+        assert f"{names['/input']}:/input:ro" in create
+        assert f"{names['/env']}:/env" in create
+        assert not any(a.startswith(f"{names['/repo']}") for a in create), "no repo is mounted"
+        ((start, _, timeout),) = raw.calls
+        assert start == ["docker", "start", "-a", python_fetch_container_name(job)]
+        assert timeout == 200.0
+        assert fake.argvs()[-1] == ["docker", "rm", "-f", python_fetch_container_name(job)]
+
+    @pytest.mark.parametrize("step", ["import", "entry_points", "repo_tests"])
+    async def test_each_step_has_its_own_networkless_container_with_read_only_mounts(
+        self, step: str
+    ) -> None:
+        fake, raw = ImageIds(), FakeBytes()
+        job = uuid4()
+        await _py_launcher(fake, raw).run_python_step(job, _PY_SETUP, step, 40.0)  # type: ignore[arg-type]
+        create = [a for a in fake.argvs() if a[1] == "create"][-1]
+        assert create[create.index("--network") + 1] == "none"
+        assert create[create.index("--name") + 1] == python_check_container_name(job, step)  # type: ignore[arg-type]
+        assert tuple(create[-3:]) == (*python_check_command(step),)  # type: ignore[arg-type]
+        assert create[-4] == _PY_SETUP.image_id
+        names = python_volume_names(job)
+        assert f"{names['/env']}:/env:ro" in create and f"{names['/repo']}:/repo:ro" in create
+        assert fake.argvs()[-1] == ["docker", "rm", "-f", python_check_container_name(job, step)]  # type: ignore[arg-type]
+
+    async def test_the_step_containers_have_distinct_names(self) -> None:
+        job = uuid4()
+        names = {
+            python_check_container_name(job, s) for s in ("import", "entry_points", "repo_tests")
+        }  # type: ignore[arg-type]
+        assert len(names) == 3 and python_fetch_container_name(job) not in names
+
+    async def test_a_cancelled_step_still_removes_its_container(self) -> None:
+        fake, raw = ImageIds(), HangingStart()
+        job = uuid4()
+        run = asyncio.create_task(
+            _py_launcher(fake, raw).run_python_step(job, _PY_SETUP, "repo_tests", 150.0)
+        )
+        await raw.started.wait()
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        assert fake.argvs()[-1] == [
+            "docker",
+            "rm",
+            "-f",
+            python_check_container_name(job, "repo_tests"),
+        ]
+
+    async def test_a_docker_start_error_is_unavailable_not_a_failed_step(self) -> None:
+        fake, raw = ImageIds(), FakeBytes(start_status=125)
+        with pytest.raises(DevAgentLaunchError, match="start failed"):
+            await _py_launcher(fake, raw).run_python_step(uuid4(), _PY_SETUP, "import", 40.0)
+        with pytest.raises(DevAgentLaunchError, match="start failed"):
+            await _py_launcher(fake, raw).run_python_fetch(uuid4(), _PY_SETUP, 200.0)
+
+    async def test_remove_removes_every_python_check_container_and_volume(self) -> None:
+        fake, raw = ImageIds(), FakeBytes()
+        job = uuid4()
+        await _py_launcher(fake, raw).remove_python_check(job)
+        removed = [name for a in fake.argvs() for name in a[3:] if a[1] in ("rm", "volume")]
+        assert python_fetch_container_name(job) in removed
+        for step in ("import", "entry_points", "repo_tests"):
+            assert python_check_container_name(job, step) in removed  # type: ignore[arg-type]
+        assert set(python_volume_names(job).values()) <= set(removed)
+
+    async def test_a_launcher_without_the_python_profiles_refuses(self) -> None:
+        with pytest.raises(DevAgentLaunchError, match="python"):
+            await _launcher(ImageIds()).prepare_python_check(uuid4(), b"", b"")

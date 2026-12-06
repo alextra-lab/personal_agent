@@ -27,6 +27,7 @@ def _row(**overrides: object) -> dict[str, object]:
         "id": uuid4(),
         "session_id": uuid4(),
         "mode": "build",
+        "kind": "page",
         "state": "running",
         "failure_reason": None,
         "check_result": None,
@@ -147,6 +148,20 @@ class TestPayload:
         assert decoded["main_moved"] is False
         assert decoded["event"] == "end"
         assert decoded["step"] == "step 3"
+
+    @pytest.mark.parametrize("kind", ["page", "python"])
+    async def test_the_card_carries_the_kind_of_the_job(self, kind: str) -> None:
+        """FRE-1827 (A3.5): the card shows the kind, and a python card has a repo link, no page."""
+        row = _row(kind=kind, state="succeeded", result_commit="a" * 40, main_moved=True)
+        payload = card_payload(row, event="end", step=None, context=CONTEXT)
+        assert payload["kind"] == kind
+        assert payload["repo_url"] == "https://github.com/example-org/page-abc"
+        assert payload["result_artifact_id"] is None
+
+    async def test_the_sql_reads_the_kind(self) -> None:
+        from personal_agent.dev_agent.job_card import JOB_CARD_SQL
+
+        assert "j.kind" in JOB_CARD_SQL
 
 
 class TestSink:

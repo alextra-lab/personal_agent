@@ -166,6 +166,9 @@ async def start_supervisor() -> RunningSupervisor | None:
         scope=settings.dev_agent_label_scope,
         handoff_profile=profiles.handoff,
         check_profile=profiles.check,
+        python_check_profile=profiles.python_check,
+        fetch_profile=profiles.fetch,
+        fetch_network_name=settings.dev_agent_fetch_network,
     )
     events = PoolJobEventSink(pool, emit_dev_job)
     supervisor = JobSupervisor(

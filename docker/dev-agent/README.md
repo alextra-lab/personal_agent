@@ -11,8 +11,8 @@ container. This directory holds the images and the egress proxy. The container b
 | Image | Built from | Holds | Network |
 |-------|-----------|-------|---------|
 | `seshat-dev-agent:0.1` | `Dockerfile.browser`, target `agent` | OpenCode (pinned), uv (pinned), git, Chromium, Playwright, CSP test server, probe | `dev-agent` |
-| `seshat-dev-fetch:0.1` | `Dockerfile.browser`, target `fetch` | uv (pinned), the image's Python, probe. No OpenCode, no browser code. FRE-1827 runs it. | `dev-fetch` |
-| `seshat-dev-check:0.1` | `Dockerfile.browser`, target `check` | Chromium, Playwright, CSP test server, probe | none |
+| `seshat-dev-fetch:0.1` | `Dockerfile.browser`, target `fetch` | uv (pinned), the image's Python, probe, `fetch-env.py`. No OpenCode, no browser code. The Python check runs it (FRE-1827). | `dev-fetch` |
+| `seshat-dev-check:0.1` | `Dockerfile.browser`, target `check` | Chromium, Playwright, CSP test server, probe, `py-check.py` | none |
 | `seshat-dev-handoff:0.1` | `Dockerfile.handoff` | git, `handoff-bundle.sh` | none |
 | `seshat-dev-proxy:0.1` | `Dockerfile.proxy` | Squid, `squid.conf` | `dev-agent` and `dev-agent-egress` |
 | `seshat-dev-fetch-proxy:0.1` | `Dockerfile.proxy` with `--build-arg SQUID_CONF=squid-fetch.conf` | Squid, `squid-fetch.conf` | `dev-fetch` and `dev-fetch-egress` |
@@ -34,7 +34,7 @@ Build all six: `make dev-agent-build`. The two proxies also build with `docker c
 | `dev-fetch` | Internal network, like `dev-agent`, and apart from it. No container is on both. |
 | `dev-fetch-egress` | The fetch proxy's way out. Only the fetch proxy joins it. |
 | `dev-fetch-proxy` | A second Squid instance (`squid-fetch.conf`). The same rules as `squid.conf`, but the list holds only `pypi.org` and `files.pythonhosted.org`. The npm registry is refused. |
-| fetch container | Profile `fetch` in `config/dev_agent/container_profiles.yaml`. It uses `HTTPS_PROXY=http://dev-fetch-proxy:3128`. FRE-1827 starts it. |
+| fetch container | Profile `fetch` in `config/dev_agent/container_profiles.yaml`. It uses `HTTPS_PROXY=http://dev-fetch-proxy:3128`. The Python check starts it (FRE-1827). |
 
 The fetch container cannot reach the agent's proxy, the broker or an agent container, because it has no
 network in common with them. The launcher starts it on `dev-fetch` and never on `dev-agent`. The two proxy
@@ -51,7 +51,7 @@ from the same Playwright base image, so they have the same Python (`/usr/bin/pyt
 | `UV_PYTHON_DOWNLOADS` | `never` | `never` | No download of a Python build. The host that serves them stays blocked. |
 | `UV_PYTHON_PREFERENCE` | `only-system` | `only-system` | `uv` uses only the image's Python. |
 | `UV_CACHE_DIR` | `/workspace/.uv-cache` | `/tmp/uv-cache` | The agent's cache is in the workspace. The handoff exclude list of A2 must name it. |
-| `UV_PROJECT_ENVIRONMENT` | not set | `/env/venv` | The fetch container builds the environment here (FRE-1827 may change it). |
+| `UV_PROJECT_ENVIRONMENT` | not set | `/env/venv` | The fetch container builds the environment here. The check containers read it at the same path. |
 
 Each value is in `ENV` of the Dockerfile stage and in `env_fixed` of the profile. The AC-3 probe compares
 the container environment with `env_fixed`, so a variable that is in one place only fails the check. A
@@ -393,3 +393,50 @@ ADR-0159 D7.3–D7.7 and D9.8–D9.10. `GitHubRepoPipeline.check` and `deliver`.
    `result_artifact_id` exist since `0039_dev_jobs.sql`.
 3. Check: `docker run --rm --network none seshat-dev-check:0.1 ls /opt/check` lists
    `node_modules`, `publish-check.mjs` and `repo-tests.config.mjs`.
+
+### The check of a Python job (ADR-0159 Amendment 1, A3.4; FRE-1827)
+
+A `python` job builds a program with its own tests and publishes no artifact. Its publish check has
+four steps. Each step runs in its own container, and the exit status of the container decides it.
+
+| Step | Container | Network | Input |
+|------|-----------|---------|-------|
+| `fetch` | `seshat-dev-fetch`, profile `fetch`, runs `fetch-env.py` | `dev-fetch` (PyPI only, through the proxy) | `pyproject.toml` and `uv.lock` of the result commit at `/input` (read-only), and the new volume `/env` |
+| `import` | `seshat-dev-check`, profile `python_check`, runs `py-check.py import` | none | `/env` and `/repo`, both read-only |
+| `entry_points` | the same, `py-check.py entry_points` | none | the same |
+| `repo_tests` | the same, `py-check.py repo_tests` | none | the same |
+
+- **The fetch gets two files.** The gateway reads `pyproject.toml` and `uv.lock` from a clean mirror at
+  the result commit and sends only those two. No code of the repo is in the fetch container, so no
+  `setup.py`, build backend or path dependency can run there.
+- **The command.** `uv sync --frozen --no-install-project --no-install-workspace --no-build --no-config`.
+  `--frozen` uses the lock as it is. `--no-install-project` and `--no-install-workspace` install no repo
+  code. `--no-build` refuses any package that has no wheel, also a path dependency, whatever a
+  `[tool.uv]` table says. `--no-config` ignores `uv.toml` and `[tool.uv]` settings of the repo. The
+  Python is the image's (`UV_PYTHON_DOWNLOADS=never`). The fetch has a time limit and a size limit on
+  `/env`. Both are in `fetch-env.py`.
+- **The three steps install nothing.** `import` imports every package of the source folder and the
+  module of every entry point. `entry_points` calls each entry point with `--help`, and the exit status
+  must be 0. `repo_tests` runs the `pytest` of the environment on the repo. It reads the JUnit report that pytest
+  writes, so at least one test must run and pass. The source folder is on `PYTHONPATH`. A test must not start a console script by name or read the installed package
+  metadata, because the project is not installed.
+- **What the check proves, and what it does not.** The repo is the job's own, and its code runs in the
+  check containers. The check proves that the code, run with no network and nothing installed, imports,
+  answers `--help` and passes its tests, and that no test ended the process early, because the
+  verdict comes from the report and not from the exit status of pytest. It does not prove that the
+  tests are honest. The repo code runs in the same process as pytest, so a `conftest.py` that writes
+  its own `report.xml` and calls `os._exit(0)`, or a `/repo/pytest.py` that shadows pytest, can forge a
+  pass. This is in scope of A3.4: the repo is the agent's own work, and the limit of the check is the
+  container (no network, read-only mounts, no secret), not the honesty of the tests. The owner reads
+  the tests on the repo link of the job card.
+- **The result.** `dev_jobs.check_result` holds the four steps and the ids of the two images that ran
+  (`image_digest`, `fetch_image_digest`). The check containers start from the image id, not from the tag.
+- **After a pass.** `advance_main` moves `main` by fast-forward. No artifact row and no R2 object exist,
+  and the job has no `result_artifact_id`. The job card shows the repo link and the check result.
+- **Settings.** `AGENT_DEV_AGENT_FETCH_NETWORK` is the real name of the `dev-fetch` network. The default
+  is `seshat_dev-fetch`.
+- **Live test.** `tests/personal_agent/dev_agent/test_python_check_live.py` builds its own internal
+  fetch network and proxy with a test scope, so it never uses the production network. The images need a
+  test tag. See the module docstring.
+- **The scripts run on the image's Python (3.12).** The repo targets 3.14. Do not write `except A, B:` in
+  `py-check.py` or `fetch-env.py`. A test parses both files as Python 3.12.

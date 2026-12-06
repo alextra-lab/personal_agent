@@ -28,6 +28,7 @@ from personal_agent.config import settings
 from personal_agent.dev_agent.jobs import DevJob, JobStore
 from personal_agent.dev_agent.launcher import BytesResult, SaveResult
 from personal_agent.dev_agent.publish_check import CheckLauncher, CheckMode, CheckSetup
+from personal_agent.dev_agent.python_check import PythonCheckSetup, PythonStepName
 from personal_agent.dev_agent.repo_pipeline import GitHubRepoPipeline, job_branch
 from personal_agent.dev_agent.supervisor import JobSupervisor
 from personal_agent.tools import artifact_tools
@@ -61,6 +62,9 @@ class Seed:
     extra_commits: int = 0
     #: Uncommitted sparse files of this many MiB each (the save step's total limit).
     bulk_mib: tuple[int, ...] = ()
+    #: A Python job (FRE-1827): the files that the agent writes and commits, by path. The page and
+    #: the tests folder of a page job are not touched.
+    files: Mapping[str, str] | None = None
 
 
 class Hang:
@@ -102,15 +106,13 @@ class CommittingLauncher(FakeLauncher):
         seed = self.seeds[job_id]
         ws = unpack(workspace or b"", self.tmp / f"ws-{job_id}")
         self.workspace_dirs[job_id] = ws
-        if seed.page is not None:
-            (ws / "dist" / "index.html").write_text(seed.page)
-        tests = ws / "tests"
-        for old in tests.iterdir():
-            old.unlink()
-        for name, body in (seed.tests or {}).items():
-            (tests / name).write_text(body)
-        if seed.tests is None:
-            tests.rmdir()
+        if seed.files is not None:
+            for rel, body in seed.files.items():
+                target = ws / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body)
+        else:
+            self._write_page_seed(ws, seed)
         if seed.commit:
             git(ws, "add", "-A")
             git(ws, "commit", "-qm", "the page")
@@ -126,6 +128,18 @@ class CommittingLauncher(FakeLauncher):
             with (ws / f"bulk-{n}.bin").open("wb") as handle:
                 handle.truncate(size * 1024 * 1024)
         self.bundles[job_id] = bundle(ws, job_branch(job_id))
+
+    @staticmethod
+    def _write_page_seed(ws: Path, seed: Seed) -> None:
+        if seed.page is not None:
+            (ws / "dist" / "index.html").write_text(seed.page)
+        tests = ws / "tests"
+        for old in tests.iterdir():
+            old.unlink()
+        for name, body in (seed.tests or {}).items():
+            (tests / name).write_text(body)
+        if seed.tests is None:
+            tests.rmdir()
 
     async def bundle_workspace(self, job_id: UUID, branch: str) -> bytes:
         self.calls.append(("bundle", job_id, self.who))
@@ -212,6 +226,62 @@ class FakeChecker:
         self.removed.append(job_id)
 
 
+class FakePythonChecker:
+    """A checker for a Python job whose verdict the test chooses (FRE-1827).
+
+    ``failing`` names the steps whose container exits 1. It records the two tars, the images that
+    it resolved and the steps that ran, in order.
+    """
+
+    def __init__(
+        self,
+        *,
+        failing: frozenset[str] = frozenset(),
+        fail: Exception | None = None,
+        image_id: str = "sha256:" + "c" * 64,
+        fetch_image_id: str = "sha256:" + "d" * 64,
+        nul_in_output: bool = False,
+    ) -> None:
+        self.failing = failing
+        self.nul_in_output = nul_in_output
+        self.fail = fail
+        self.setup = PythonCheckSetup(image_id=image_id, fetch_image_id=fetch_image_id)
+        self.fetch_inputs: dict[UUID, bytes] = {}
+        self.repos: dict[UUID, bytes] = {}
+        self.ran: list[str] = []
+        self.removed: list[UUID] = []
+
+    async def prepare_python_check(
+        self, job_id: UUID, fetch_inputs: bytes, repo: bytes
+    ) -> PythonCheckSetup:
+        if self.fail is not None:
+            raise self.fail
+        self.fetch_inputs[job_id] = fetch_inputs
+        self.repos[job_id] = repo
+        return self.setup
+
+    async def run_python_fetch(
+        self, job_id: UUID, setup: PythonCheckSetup, timeout: float
+    ) -> BytesResult:
+        self.ran.append("fetch")
+        if "fetch" in self.failing:
+            return BytesResult(1, b"", "error: no binary distribution for pyperclip")
+        return BytesResult(0, b"environment: 3 B in 1 files\n", "")
+
+    async def run_python_step(
+        self, job_id: UUID, setup: PythonCheckSetup, step: PythonStepName, timeout: float
+    ) -> BytesResult:
+        self.ran.append(step)
+        if step in self.failing:
+            return BytesResult(1, b"FAIL: seeded\n", "")
+        if self.nul_in_output:
+            return BytesResult(0, b"ok\x00 with a NUL byte\n", "")
+        return BytesResult(0, f"{step} ok\n".encode(), "")
+
+    async def remove_python_check(self, job_id: UUID) -> None:
+        self.removed.append(job_id)
+
+
 class Delivery:
     """The harness. One per test."""
 
@@ -278,9 +348,9 @@ class Delivery:
         self.users.append(user_id)
         return user_id, session_id
 
-    async def job(self, make_job, seed: Seed) -> DevJob:  # type: ignore[no-untyped-def]
+    async def job(self, make_job, seed: Seed, **overrides: object) -> DevJob:  # type: ignore[no-untyped-def]
         user_id, session_id = await self.owner()
-        job: DevJob = await make_job(user_id=user_id, session_id=session_id)
+        job: DevJob = await make_job(user_id=user_id, session_id=session_id, **overrides)
         self.launcher.seeds[job.id] = seed
         return job
 

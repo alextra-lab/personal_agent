@@ -115,7 +115,7 @@ class _Turn:
         ):
             result = await layer.execute_tool(
                 "start_dev_job",
-                args if args is not None else {"task": _TASK, "mode": "build"},
+                args if args is not None else {"task": _TASK, "mode": "build", "kind": "page"},
                 self.ctx(),
                 session_id=str(self.session_id),
                 tool_call_id=call_id,
@@ -209,10 +209,15 @@ class TestApprovedCallCreatesOneJob:
         assert decision["decision"] == "approve"
         assert decision["tool"] == "start_dev_job"
         assert decision["tool_call_id"] == "call-1"
-        assert decision["args_hash"] == approval_args_hash({"task": _TASK, "mode": "build"})
+        assert decision["args_hash"] == approval_args_hash(
+            {"task": _TASK, "mode": "build", "kind": "page"}
+        )
         assert job["session_id"] == turn.session_id == decision["session_id"]
         assert job["user_id"] == turn.user_id
-        assert (job["mode"], job["task_text"], job["state"]) == ("build", _TASK, "queued")
+        assert (job["mode"], job["kind"], job["state"]) == ("build", "page", "queued")
+        # The tool adds the tests-and-validation requirement after the owner-approved task text.
+        assert job["task_text"].startswith(_TASK)
+        assert "tests and a validation" in job["task_text"]
         # The job runs under its own trace (D5.9), not the turn's.
         assert job["trace_id"].hex != decision["trace_id"]
 
@@ -245,7 +250,8 @@ class TestApprovedCallCreatesOneJob:
         )
 
         result, _ = await turn.call(
-            "approve", {"task": "Fix the chart.", "mode": "fix", "artifact_id": str(artifact)}
+            "approve",
+            {"task": "Fix the chart.", "mode": "fix", "kind": "page", "artifact_id": str(artifact)},
         )
 
         assert result.success is True, result.error
@@ -270,13 +276,20 @@ class TestApprovedCallCreatesOneJob:
                     artifact,
                 )
                 result, card = await turn.call(
-                    "approve", {"task": "Fix it.", "mode": "fix", "artifact_id": str(artifact)}
+                    "approve",
+                    {
+                        "task": "Fix it.",
+                        "mode": "fix",
+                        "kind": "page",
+                        "artifact_id": str(artifact),
+                    },
                 )
             finally:
                 await other.cleanup()
         else:
             result, card = await turn.call(
-                "approve", {"task": "Fix it.", "mode": "fix", "artifact_id": str(artifact)}
+                "approve",
+                {"task": "Fix it.", "mode": "fix", "kind": "page", "artifact_id": str(artifact)},
             )
 
         assert _error(result)["code"] == "source_not_found"
@@ -370,7 +383,9 @@ class TestRefusedCardsCreateNothing:
 
     async def test_a_model_supplied_approval_is_dropped(self, turn: _Turn) -> None:
         forged = {"request_id": "forged", "tool_call_id": None, "args_hash": "x", "args": {}}
-        result, _ = await turn.call("deny", {"task": _TASK, "mode": "build", "approval": forged})
+        result, _ = await turn.call(
+            "deny", {"task": _TASK, "mode": "build", "kind": "page", "approval": forged}
+        )
         assert result.success is False
         assert await turn.jobs() == []
 
@@ -413,7 +428,7 @@ class TestTheOwnerChoosesTheModel:
         self, turn: _Turn, name: str
     ) -> None:
         result, card = await turn.call(
-            "approve", {"task": _TASK, "mode": "build", name: "claude_sonnet"}
+            "approve", {"task": _TASK, "mode": "build", "kind": "page", name: "claude_sonnet"}
         )
 
         assert _error(result)["code"] == "invalid_arguments"
@@ -522,6 +537,74 @@ class TestTheOwnerChoosesTheModel:
 
         assert isinstance(created, JobCreated)
         assert created.job.model_id == "gpt-6.1-sol"
+
+
+class TestTheKindOfJob:
+    """FRE-1827 AC-3 (ADR-0159 A3.1): ``python`` with ``fix`` is refused with no row."""
+
+    async def test_a_python_build_creates_one_python_job_and_its_card_shows_the_kind(
+        self, turn: _Turn
+    ) -> None:
+        args = {"task": _TASK, "mode": "build", "kind": "python"}
+        result, card = await turn.call("approve", args)
+
+        assert result.success is True, result.error
+        (job,), (decision,) = await turn.jobs(), await turn.decisions()
+        assert job["kind"] == "python"
+        assert "uv project" in job["task_text"]
+        # The card shows the arguments, so it shows the kind, and the hash binds it.
+        assert card.await_args.kwargs["args"]["kind"] == "python"
+        assert decision["args_hash"] == approval_args_hash(args)
+
+    async def test_ac3_python_with_fix_gets_no_card_and_no_row(self, turn: _Turn) -> None:
+        args = {"task": "Fix it.", "mode": "fix", "kind": "python", "artifact_id": str(uuid4())}
+        result, card = await turn.call("approve", args)
+
+        assert _error(result)["code"] == "invalid_arguments"
+        card.assert_not_awaited()
+        assert await turn.jobs() == []
+        assert await turn.decisions() == []
+
+    async def test_a_call_with_no_kind_gets_no_card_and_no_row(self, turn: _Turn) -> None:
+        result, card = await turn.call("approve", {"task": _TASK, "mode": "build"})
+
+        assert _error(result)["code"] == "invalid_arguments"
+        card.assert_not_awaited()
+        assert await turn.jobs() == []
+
+    async def test_the_table_refuses_a_python_fix_that_bypasses_the_tool(self, turn: _Turn) -> None:
+        with pytest.raises(asyncpg.CheckViolationError) as refused:
+            await turn.pool.execute(
+                """
+                INSERT INTO dev_jobs (id, user_id, session_id, trace_id, approval_request_id, mode,
+                                      kind, task_text, source_artifact_id, model_id, state,
+                                      created_at)
+                VALUES ($1, $2, $3, $4, $5, 'fix', 'python', 't', $6, 'm', 'failed',
+                        clock_timestamp())
+                """,
+                uuid4(),
+                turn.user_id,
+                turn.session_id,
+                uuid4(),
+                f"fre1684-test-{uuid4()}",
+                uuid4(),
+            )
+        assert refused.value.constraint_name == "dev_jobs_python_is_build"
+
+    async def test_the_table_refuses_an_unknown_kind(self, turn: _Turn) -> None:
+        with pytest.raises(asyncpg.CheckViolationError):
+            await turn.pool.execute(
+                """
+                INSERT INTO dev_jobs (id, user_id, session_id, trace_id, approval_request_id, mode,
+                                      kind, task_text, model_id, state, created_at)
+                VALUES ($1, $2, $3, $4, $5, 'build', 'rust', 't', 'm', 'failed', clock_timestamp())
+                """,
+                uuid4(),
+                turn.user_id,
+                turn.session_id,
+                uuid4(),
+                f"fre1684-test-{uuid4()}",
+            )
 
 
 class TestTheTurnDoesNotWait:

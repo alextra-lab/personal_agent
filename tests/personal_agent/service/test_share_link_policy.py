@@ -85,7 +85,13 @@ def test_a_non_canonical_encoding_of_the_same_bytes_is_refused() -> None:
     [
         ("artifact", "text/html; charset=utf-8", False, True),
         ("artifact", "TEXT/HTML", False, True),
-        ("artifact", "text/markdown; charset=utf-8", False, False),
+        ("artifact", "text/markdown; charset=utf-8", False, True),
+        ("artifact", "text/markdown", False, True),
+        ("artifact", "TEXT/Markdown; Charset=UTF-8", False, True),
+        ("artifact", "text/markdownx", False, False),
+        ("artifact", "text/csv", False, False),
+        ("artifact", "text/plain", False, False),
+        ("artifact", "application/json", False, False),
         ("upload", "image/png", False, True),
         ("upload", "image/jpeg", False, True),
         ("upload", "image/gif", False, True),
@@ -102,7 +108,7 @@ def test_a_non_canonical_encoding_of_the_same_bytes_is_refused() -> None:
         ("capture", "image/png", False, False),
     ],
 )
-def test_only_html_artifacts_and_image_or_pdf_uploads_are_shareable(
+def test_only_html_and_markdown_artifacts_and_image_or_pdf_uploads_are_shareable(
     item_type: str, content_type: str, pending: bool, expected: bool
 ) -> None:
     assert (
@@ -124,6 +130,7 @@ def _parsed_filename(header: str) -> str | None:
     ("content_type", "extension"),
     [
         ("text/html; charset=utf-8", "html"),
+        ("text/markdown; charset=utf-8", "md"),
         ("image/png", "png"),
         ("image/jpeg", "jpg"),
         ("image/svg+xml", "svg"),
@@ -166,6 +173,10 @@ def test_an_empty_result_becomes_artifact(slug: str | None, title: str | None) -
         (None, "photo.jpeg", "image/jpeg", "photo.jpeg"),
         (None, "notes.v2", "application/pdf", "notes.v2.pdf"),
         ("my-page", None, "text/html; charset=utf-8", "my-page.html"),
+        ("trip-plan", None, "text/markdown; charset=utf-8", "trip-plan.md"),
+        ("trip-plan.md", None, "text/markdown; charset=utf-8", "trip-plan.md"),
+        (None, "Trip.MD", "text/markdown; charset=utf-8", "Trip.MD"),
+        (None, "trip.markdown", "text/markdown; charset=utf-8", "trip.markdown.md"),
         # An extension of another type, or one with no dot, is part of the stem.
         (None, "scan.jpg", "application/pdf", "scan.jpg.pdf"),
         (None, "mypdf", "application/pdf", "mypdf.pdf"),
@@ -188,6 +199,19 @@ def test_a_snapshot_is_served_as_utf8_html_and_an_upload_keeps_its_type() -> Non
         "text/html; charset=utf-8"
     )
     assert served_content_type(content_type="image/png", is_snapshot=False) == "image/png"
+
+
+@pytest.mark.parametrize(
+    "stored", ["text/markdown", "text/markdown; charset=utf-8", "TEXT/Markdown; Charset=UTF-8"]
+)
+def test_a_markdown_snapshot_is_served_as_utf8_markdown_for_the_worker_to_render(
+    stored: str,
+) -> None:
+    # The Worker reads this type and builds the page at view time (FRE-1830). The snapshot holds
+    # the Markdown bytes, so it must not be labelled HTML.
+    assert served_content_type(content_type=stored, is_snapshot=True) == (
+        "text/markdown; charset=utf-8"
+    )
 
 
 # --- L9: link creators ---------------------------------------------------------------------

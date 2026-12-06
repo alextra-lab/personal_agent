@@ -38,8 +38,11 @@ from personal_agent.service.artifacts_router import _build_asset_fetcher, _verif
 from personal_agent.service.auth import RequestUser, get_request_user
 from personal_agent.service.database import AsyncSessionLocal, get_db_session
 from personal_agent.service.share_link_policy import (
+    MARKDOWN_SERVED_TYPE,
+    MARKDOWN_TYPE,
     is_link_creator,
     is_shareable,
+    media_type,
     new_token,
     resolve_creators,
     safe_filename,
@@ -235,6 +238,29 @@ async def _html_snapshot(*, r2_key: str, share_base_url: str, trace_id: str) -> 
     return snapshot
 
 
+async def _markdown_snapshot(*, r2_key: str, trace_id: str) -> bytes:
+    """Read the stored Markdown bytes, to keep them as the snapshot (L5, FRE-1830).
+
+    Args:
+        r2_key: R2 key of the artifact's Markdown.
+        trace_id: Trace id for the store's failure logs.
+
+    Returns:
+        The exact stored bytes.
+
+    Raises:
+        HTTPException: 503 when R2 is not configured, 502 when the read fails.
+    """
+    store = get_artifact_store()
+    if store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+    try:
+        return await store.get(r2_key, trace_id=trace_id)
+    except ArtifactStoreError as exc:
+        log.warning("share_link_snapshot_failed", error_class=type(exc).__name__, trace_id=trace_id)
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY) from exc
+
+
 async def _link_row_committed(link_id: UUID) -> bool | None:
     """Return whether a link row exists, read on a new session, or ``None`` if the read fails."""
     try:
@@ -357,14 +383,23 @@ async def create_share_link(
 
     link_id = uuid4()
     token = new_token()
-    snapshot: str | None = None
-    if row.type == "artifact":
-        snapshot = await _html_snapshot(
-            r2_key=row.r2_key, share_base_url=base_url, trace_id=ctx.trace_id
-        )
+    snapshot: bytes | None = None
+    snapshot_ext = "html"
+    snapshot_type = "text/html; charset=utf-8"
+    if row.type == "artifact" and media_type(row.content_type) == MARKDOWN_TYPE:
+        # Markdown (FRE-1830, L5): the snapshot is the stored bytes, unchanged. No export runs and
+        # no URL moves; the Worker renders the bytes at view time.
+        snapshot = await _markdown_snapshot(r2_key=row.r2_key, trace_id=ctx.trace_id)
+        snapshot_ext, snapshot_type = "md", MARKDOWN_SERVED_TYPE
+    elif row.type == "artifact":
+        snapshot = (
+            await _html_snapshot(r2_key=row.r2_key, share_base_url=base_url, trace_id=ctx.trace_id)
+        ).encode("utf-8")
     # The key is fixed before the put, so every failure after this line can remove the object,
     # including a put that wrote the object and then failed or was cancelled.
-    snapshot_key = f"share/{user.user_id}/{link_id}.html" if snapshot is not None else None
+    snapshot_key = (
+        f"share/{user.user_id}/{link_id}.{snapshot_ext}" if snapshot is not None else None
+    )
     commit_sent = False
     committed = False
     try:
@@ -375,8 +410,8 @@ async def create_share_link(
             try:
                 await store.put(
                     r2_key=snapshot_key,
-                    content=snapshot.encode("utf-8"),
-                    content_type="text/html; charset=utf-8",
+                    content=snapshot,
+                    content_type=snapshot_type,
                     trace_id=ctx.trace_id,
                 )
             except ArtifactStoreError as exc:

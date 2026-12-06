@@ -66,6 +66,7 @@ class FakeStore:
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
+        self.put_types: dict[str, str] = {}
         self.fail_put_after_write = False
 
     async def get(self, r2_key: str, *, trace_id: str | None = None) -> bytes:
@@ -77,6 +78,7 @@ class FakeStore:
         self, *, r2_key: str, content: bytes, content_type: str, trace_id: str | None = None
     ) -> None:
         self.objects[r2_key] = content
+        self.put_types[r2_key] = content_type
         if self.fail_put_after_write:
             raise ArtifactStoreError("put failed after the write")
 
@@ -161,6 +163,15 @@ _HTML_OTHER_PATH = (
 _HTML_SRI = f'<html><head><script src="{_ORIGIN}/{_CHART}"></script></head></html>'
 _HTML_UNMAPPED = f'<html><script src="{_ORIGIN}/lib/katex@0.15.0/katex.min.js"></script></html>'
 
+# Exact bytes of a Markdown artifact (FRE-1830): a BOM, CRLF, multi-byte text, raw HTML and a
+# toolkit URL of the artifact host. Any transform (the HTML export, a URL replace, a re-encode)
+# would change them.
+_MD_BYTES = (
+    b"\xef\xbb\xbf# Plan \xc3\xa9\xe2\x80\x94\xe2\x9c\x93\r\n\r\n"
+    b"<script>alert(1)</script> and [a](https://example.test/x?a=1&b=2)\r\n"
+    + f"![i]({_ORIGIN}/{_KATEX})\n\n```\n  trailing  \n".encode()
+)
+
 # letter -> (owner, type, content_type, pending, title, body)
 _ITEMS: dict[str, tuple[str, str, str, bool, str | None, bytes]] = {
     "X": ("A", "artifact", "text/html; charset=utf-8", False, "Report X", _HTML_X.encode()),
@@ -171,7 +182,9 @@ _ITEMS: dict[str, tuple[str, str, str, bool, str | None, bytes]] = {
     "N": ("A", "note", "text/markdown; charset=utf-8", False, "note", b"# n"),
     "K": ("A", "capture", "image/png", False, "capture", b"cap"),
     "U": ("A", "upload", "image/png", True, "pending", b""),
-    "M": ("A", "artifact", "text/markdown; charset=utf-8", False, "md", b"# m"),
+    "M": ("A", "artifact", "text/markdown; charset=utf-8", False, "md", _MD_BYTES),
+    "T": ("A", "artifact", "text/csv; charset=utf-8", False, "csv", b"a,b\n1,2\n"),
+    "W": ("A", "upload", "text/markdown", False, "upload-md", b"# w"),
     "R": ("A", "artifact", "text/html; charset=utf-8", False, "runtime", _HTML_R.encode()),
     "Q": ("A", "artifact", "text/html; charset=utf-8", False, "sri", _HTML_SRI.encode()),
     "V": ("A", "artifact", "text/html; charset=utf-8", False, "old", _HTML_UNMAPPED.encode()),
@@ -486,7 +499,7 @@ async def test_the_owner_on_another_users_item_gets_the_unknown_id_404(world: Wo
     assert await _count_for(world, "Z") == 0
 
 
-@pytest.mark.parametrize("letter", ["N", "K", "U", "M"])
+@pytest.mark.parametrize("letter", ["N", "K", "U", "T", "W"])
 async def test_an_item_that_is_not_shareable_returns_400_and_no_row(
     world: World, letter: str
 ) -> None:
@@ -534,7 +547,8 @@ async def test_can_share_link_is_true_only_for_a_creator_on_its_shareable_item(
     by_letter = {k: flags.get(str(v)) for k, v in world.items.items()}
     assert by_letter["X"] is True and x_meta["can_share_link"] is True
     assert by_letter["P"] is True and by_letter["F"] is True and by_letter["S"] is True
-    assert by_letter["N"] is False and by_letter["M"] is False and m_meta["can_share_link"] is False
+    assert by_letter["N"] is False and by_letter["T"] is False
+    assert by_letter["M"] is True and m_meta["can_share_link"] is True
     assert [i["can_share_link"] for i in b_list] == [False]
     assert z_meta["can_share_link"] is False
     assert c_meta["can_share_link"] is True
@@ -1022,6 +1036,100 @@ async def test_a_successful_create_keeps_its_snapshot(world: World) -> None:
     snapshot = world.store.objects[key].decode()
     assert "katex-output" in snapshot and _ORIGIN not in snapshot
     assert key == f"share/{world.users['A']}/{resp.json()['link_id']}.html"
+
+
+# --- FRE-1830: Markdown artifacts ---------------------------------------------------------------
+
+
+async def test_a_markdown_artifact_gets_a_link_whose_snapshot_is_the_exact_bytes(
+    world: World,
+) -> None:
+    async with _client(world) as c:
+        resp = await _create(c, world, "M")
+        assert resp.status_code == 201
+        link_id = resp.json()["link_id"]
+        opened = await _resolve(c, _token(resp))
+    (key,) = world.store.share_objects()
+    assert key == f"share/{world.users['A']}/{link_id}.md"
+    assert world.store.objects[key] == _MD_BYTES
+    assert world.store.put_types[key] == "text/markdown; charset=utf-8"
+    (row,) = await _rows(world, "id = :i", i=UUID(link_id))
+    assert row["snapshot_r2_key"] == key
+    assert opened.status_code == 200
+    assert opened.json()["r2_key"] == key
+    assert opened.json()["content_type"] == "text/markdown; charset=utf-8"
+
+
+async def test_a_markdown_link_is_not_exported_or_refused_for_the_artifact_host(
+    world: World,
+) -> None:
+    # The Markdown holds the artifact host origin in a URL. The HTML checks of L5 do not apply: the
+    # Worker renders the bytes as text, and the CSP blocks every fetch of that URL.
+    assert _ORIGIN.encode() in _MD_BYTES
+    async with _client(world) as c:
+        resp = await _create(c, world, "M")
+    assert resp.status_code == 201
+
+
+async def test_the_markdown_filename_ends_in_md_and_is_safe(world: World) -> None:
+    async with _client(world) as c:
+        opened = await _resolve(c, _token(await _create(c, world, "M")))
+    body = opened.json()
+    assert body["filename"] == "md.md"
+    assert body["content_disposition"] == 'inline; filename="md.md"'
+
+
+async def test_a_later_change_of_the_markdown_artifact_does_not_change_the_link(
+    world: World,
+) -> None:
+    async with _client(world) as c:
+        resp = await _create(c, world, "M")
+        async with world.maker() as db:
+            key = (
+                await db.execute(
+                    text("SELECT r2_key FROM artifacts WHERE id = :i"), {"i": world.items["M"]}
+                )
+            ).scalar_one()
+        world.store.objects[key] = b"# changed later\n"
+        opened = await _resolve(c, _token(resp))
+    (snapshot_key,) = world.store.share_objects()
+    assert opened.json()["r2_key"] == snapshot_key
+    assert world.store.objects[snapshot_key] == _MD_BYTES
+
+
+async def test_a_failed_markdown_put_leaves_no_row_and_no_object(world: World) -> None:
+    world.store.fail_put_after_write = True
+    async with _client(world) as c:
+        resp = await _create(c, world, "M")
+    assert resp.status_code == 502
+    assert world.store.share_objects() == []
+    assert await _count_for(world, "M") == 0
+
+
+async def test_a_revoked_or_expired_markdown_link_gives_the_same_pages_as_other_types(
+    world: World,
+) -> None:
+    async with _client(world) as c:
+        revoked_md = await _create(c, world, "M")
+        revoked_html = await _create(c, world, "X")
+        expired_md = await _create(c, world, "M")
+        await c.delete(f"/api/v1/share-links/{revoked_md.json()['link_id']}", headers=_A)
+        await c.delete(f"/api/v1/share-links/{revoked_html.json()['link_id']}", headers=_A)
+        async with world.maker() as db:
+            await db.execute(
+                text(
+                    "UPDATE artifact_share_links SET created_at = now() - INTERVAL '10 days',"
+                    " expires_at = now() - INTERVAL '9 days' WHERE id = :i"
+                ),
+                {"i": UUID(expired_md.json()["link_id"])},
+            )
+            await db.commit()
+        a = await _resolve(c, _token(revoked_md))
+        b = await _resolve(c, _token(revoked_html))
+        e = await _resolve(c, _token(expired_md))
+    assert a.status_code == b.status_code == e.status_code == 410
+    assert a.content == b.content == e.content
+    assert a.headers["cache-control"] == e.headers["cache-control"] == "private, no-store"
 
 
 # --- AC-8 / V-L12: filenames through the resolve -----------------------------------------------

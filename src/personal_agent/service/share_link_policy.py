@@ -33,6 +33,7 @@ SHAREABLE_UPLOAD_TYPES: frozenset[str] = frozenset(
 #: The extension a served filename gets, by media type (L7).
 _EXTENSION_BY_TYPE: dict[str, str] = {
     "text/html": "html",
+    "text/markdown": "md",
     "image/png": "png",
     "image/jpeg": "jpg",
     "image/gif": "gif",
@@ -40,6 +41,11 @@ _EXTENSION_BY_TYPE: dict[str, str] = {
     "image/svg+xml": "svg",
     "application/pdf": "pdf",
 }
+
+#: The media type of a Markdown artifact. A link keeps its bytes; the Worker renders them (L5).
+MARKDOWN_TYPE = "text/markdown"
+#: The ``Content-Type`` that a Markdown snapshot is stored and served under.
+MARKDOWN_SERVED_TYPE = "text/markdown; charset=utf-8"
 
 _TOKEN_BYTES = 32
 #: 32 bytes as unpadded base64url: 43 characters.
@@ -160,11 +166,12 @@ def is_shareable(*, item_type: str, content_type: str, upload_pending: bool) -> 
         upload_pending: The ``artifacts.upload_pending`` value.
 
     Returns:
-        ``True`` for an HTML artifact, or for a completed upload of an image or PDF type.
+        ``True`` for an HTML or Markdown artifact, or for a completed upload of an image or PDF
+        type. A note is never shareable, nor is an artifact of another type.
     """
     kind = media_type(content_type)
     if item_type == "artifact":
-        return kind == "text/html"
+        return kind in {"text/html", MARKDOWN_TYPE}
     if item_type == "upload":
         return not upload_pending and kind in SHAREABLE_UPLOAD_TYPES
     return False
@@ -205,12 +212,17 @@ def served_content_type(*, content_type: str, is_snapshot: bool) -> str:
 
     Args:
         content_type: The ``artifacts.content_type`` value, from an allowlist.
-        is_snapshot: Whether the link serves an HTML snapshot.
+        is_snapshot: Whether the link serves a snapshot.
 
     Returns:
-        ``text/html; charset=utf-8`` for a snapshot, else the stored type.
+        ``text/markdown; charset=utf-8`` for a Markdown snapshot, which the Worker renders at view
+        time; ``text/html; charset=utf-8`` for any other snapshot; else the stored type.
     """
-    return "text/html; charset=utf-8" if is_snapshot else content_type
+    if not is_snapshot:
+        return content_type
+    if media_type(content_type) == MARKDOWN_TYPE:
+        return MARKDOWN_SERVED_TYPE
+    return "text/html; charset=utf-8"
 
 
 def safe_filename(*, slug: str | None, title: str | None, content_type: str) -> str:

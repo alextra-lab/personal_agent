@@ -203,10 +203,16 @@ thinking is on).
   the send keeps the worst case (`provider_error`), because the provider may have billed. A settle that fails is
   logged, the answer still goes out, and the sweep settles the row at the worst case. Any other error after the answer keeps the
   worst case and stops the token with `cost_unknown`.
-- **Refusals.** 403 `cap_reached` stops the token: not even the smallest call (an empty prompt and a full
-  answer) fits in the committed spend. 403 `call_too_large` refuses only this call: it does not fit the room
-  left, but a smaller one can. 429 `cap_busy` refuses for now: only the worst cases of calls in flight cause it,
-  and a retry can pass once they settle. Only `cap_reached` stops the token.
+- **Refusals (A1, FRE-1826).** The caps live in the database: `dev_job_tokens.job_cap_usd` (it starts at
+  `broker.yaml` `job_cap_usd`, USD 5) and `dev_month_caps` (a row only for a month with an approved step;
+  `month_cap_eur` of `broker.yaml` is the base). A call that does not fit the room of either cap is refused with
+  **403 `budget_step`**, and the token goes from `active` to `paused` in the same transaction. The status is 403
+  because OpenCode 2.2.5 ends its run on a 403 or 402, and **retries** a 429, a 5xx and a network error without
+  ending the run (spike of FRE-1826). The supervisor then asks the owner (see "Budget steps" below). 429
+  `cap_busy` refuses for now: only the worst cases of calls in flight cause it, and a retry can pass once they
+  settle. It never pauses a token. A paused token refuses every model call with `budget_step`. A cost-gate
+  refusal stops the token with `cost_gate_denied`, because OpenCode retries the 503 that it would get. The
+  broker's role cannot change a cap: it can set the pause columns of a token and read `dev_month_caps`.
 - **Window boundary.** No call starts within 180 s of 00:00 UTC (the 150 s call, its reserve and its settle).
 - **Input.** Message content must be text (a string or `text` parts). Any other part is refused, because the
   worst case bounds text only.
@@ -215,6 +221,29 @@ thinking is on).
   revocation.
 - **Stored cap overrides.** The broker's role has no grant on `settings_overrides` (ADR-0159 D4.4). Its cost gate
   enforces the file caps, not a cap that the owner stores in the PWA. Its own job and month caps still apply.
+
+### Budget steps (ADR-0159 Amendment 1, A1; FRE-1826)
+
+A job starts with a cap of USD 5. When the broker pauses its token, the run ends. The supervisor writes a row
+to `dev_job_pauses`, moves the job to `awaiting_budget` and leaves the container as it is. The job card shows
+the question with **Extend** and **Stop**. The owner's answer is one row of `dev_job_extensions`, unique for each
+job and step.
+
+- **Extend** adds the smallest multiple of USD 5 that fits the refused call (`broker.yaml` `budget_step_usd`).
+  One gateway transaction writes the `extend` row, raises the job cap, upserts the month ceiling if the month
+  lacked room, moves the token's expiry forward by the paused time, adds that time to
+  `dev_jobs.paused_seconds` and sets the token to `active`. The supervisor then sends a second prompt in the
+  same OpenCode session. Paused time does not count against the 3600 s limit.
+- **Stop**, no answer in 15 minutes, a token stop (`cost_unknown`, `cost_gate_denied`) and recovery write a
+  `stop` row. A late Extend then fails. The job saves its work and ends `cap_reached` (a token stop keeps its
+  own reason).
+- **The phone push** goes only if the question has no answer 60 s after the pause (A5).
+- **The WebSocket message** `DEV_JOB_BUDGET_DECISION` carries the job, the step and the decision, and no amount.
+  The server checks the owner and the session of the connection.
+- **Audit.** For every job, `start_cap_usd` plus the sum of the job amounts of its `extend` rows equals
+  `job_cap_usd`, and spend is at most that cap. Every pause row has one answer row, or its job still waits.
+- **Deploy order.** Apply `0046_dev_job_budget_steps.sql` as the admin role after `0045`, with no job running.
+  Then restart the broker (it reads the new `broker.yaml` fields), then rebuild the gateway and the PWA.
 
 ## The job supervisor (FRE-1684)
 

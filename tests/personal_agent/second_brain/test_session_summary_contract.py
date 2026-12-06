@@ -303,6 +303,88 @@ async def test_hitting_the_ceiling_raises_even_when_the_stop_reason_lies(
         )
 
 
+class _CeilingClient(_FakeClient):
+    """A provider that stops at the ``max_tokens`` the caller sends.
+
+    ``needed_tokens`` is the length of the tool-call argument the model would write
+    unbounded. The reply is cut at the cap, with the stop reason and the billed
+    ``completion_tokens`` the provider reports for a cut reply.
+    """
+
+    def __init__(self, needed_tokens: int) -> None:
+        super().__init__({})
+        self.needed_tokens = needed_tokens
+
+    async def respond(self, **kwargs: object) -> dict[str, object]:
+        self.kwargs = kwargs
+        cap = kwargs["max_tokens"]
+        assert isinstance(cap, int)
+        # The producer treats ``completion_tokens >= ceiling`` as truncated, so a reply
+        # that needs the whole ceiling is cut at it.
+        if self.needed_tokens >= cap:
+            return {
+                "content": "",
+                "tool_calls": [
+                    {"id": "1", "name": DIGEST_TOOL_NAME, "arguments": '{"label": "cut'}
+                ],
+                "finish_reason": "length",
+                "usage": {"completion_tokens": cap},
+            }
+        return {
+            "content": "",
+            "tool_calls": [{"id": "1", "name": DIGEST_TOOL_NAME, "arguments": _valid_output()}],
+            "finish_reason": "tool_calls",
+            "usage": {"completion_tokens": self.needed_tokens},
+        }
+
+
+#: FRE-1835. The two failed calls of session d252cd22 (21,250 and 26,669 input tokens) each
+#: billed exactly 2,048 output tokens with ``reasoning_tokens=0``: the digest tool call
+#: itself was cut off, so its true length is not known, only that it exceeded 2,048. The
+#: largest call that completed billed 1,817. This is a size just past the old ceiling.
+_LONG_SESSION_OUTPUT_TOKENS = 2_400
+
+
+@pytest.mark.asyncio
+async def test_a_long_sessions_digest_is_not_cut_off_by_the_output_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FRE-1835: the digest of a long session needs more than 2,048 output tokens.
+
+    The provider stub stops at whatever ``max_tokens`` the producer sends, so the test
+    does not hard-code the ceiling it guards.
+    """
+    client = _CeilingClient(_LONG_SESSION_OUTPUT_TOKENS)
+    _install(monkeypatch, client)
+
+    content = await ss._call_model(
+        "prompt", role_name="claude_sonnet", provider="anthropic", session_id="s"
+    )
+
+    assert orjson.loads(content)["label"] == "cluster health check"
+
+
+def test_the_output_ceiling_stays_proportionate_to_the_cost_gate_reservation() -> None:
+    """The cost gate reserves against ``max_tokens`` on every call, so the ceiling is a cost.
+
+    It must clear the largest completed call (1,817 billed), and it must stay far below the
+    deployment's 128,000 default that the explicit cap exists to avoid. 16,384 is a loose
+    bound on that second concern, not a target.
+    """
+    assert 1_817 < ss._MAX_OUTPUT_TOKENS < 16_384
+
+
+def test_the_input_reserve_covers_the_output_ceiling() -> None:
+    """A prompt that passes the oversize check must leave room for a full reply."""
+    assert ss._OUTPUT_RESERVE_TOKENS >= ss._MAX_OUTPUT_TOKENS
+    assert ss._input_token_limit(None) + ss._MAX_OUTPUT_TOKENS <= ss._FALLBACK_CONTEXT_LENGTH
+
+
+def test_the_local_timeout_covers_a_reply_that_reaches_the_ceiling() -> None:
+    """At the assumed decode rate, a full-ceiling reply ends as truncation, not a timeout."""
+    assert ss._LOCAL_TIMEOUT_S >= ss._MAX_OUTPUT_TOKENS / ss._LOCAL_DECODE_TOKENS_PER_SECOND
+
+
 @pytest.mark.asyncio
 async def test_local_path_passes_session_summary_role(monkeypatch: pytest.MonkeyPatch) -> None:
     """FRE-1037: local path (provider=None) labels its call role=SESSION_SUMMARY, not sub_agent."""

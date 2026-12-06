@@ -25,7 +25,7 @@ import pytest
 import pytest_asyncio
 
 from personal_agent.dev_agent.github_app import GitRemote
-from personal_agent.dev_agent.jobs import DevJob, JobStore
+from personal_agent.dev_agent.jobs import DevJob, JobStore, Lease
 from personal_agent.dev_agent.launcher import SaveResult
 from personal_agent.dev_agent.repo_pipeline import GitHubRepoPipeline, job_branch
 from personal_agent.dev_agent.supervisor import Fence, SupervisorPolicy
@@ -668,3 +668,126 @@ class TestSavedWork:
         env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
         second = await env.pipeline.handoff(job, fence)
         assert first is not None and first == second
+
+    async def _commit_page(self, env: Env, job: DevJob, ws: Path) -> str:
+        (ws / "dist" / "index.html").write_text("<p>committed</p>")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "page")
+        committed = git(ws, "rev-parse", "HEAD").strip()
+        env.launcher.bundles[job.id] = bundle(ws, job_branch(job.id))
+        return committed
+
+    @staticmethod
+    def _refuse_workflow_files(env: Env, repo: str) -> None:
+        """GitHub refuses a push with a workflow file when the app has no workflows permission."""
+        hook = env.host.root / f"{repo}.git" / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(
+            "#!/bin/sh\n"
+            "while read old new ref; do\n"
+            "  if git ls-tree -r --name-only \"$new\" | grep -q '^[.]github/workflows/'; then\n"
+            "    echo 'refusing: no workflows permission' >&2; exit 1\n"
+            "  fi\n"
+            "done\n"
+        )
+        hook.chmod(0o755)
+
+    async def test_a_refused_push_of_the_save_commit_still_pushes_the_agents_commits(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        """Review B2: a workflow file in the save made GitHub refuse it, and nothing was pushed."""
+        job, fence, ws = await self._prepared(env, make_job)
+        repo = job.repo or ""
+        self._refuse_workflow_files(env, repo)
+        committed = await self._commit_page(env, job, ws)
+        (ws / ".github" / "workflows").mkdir(parents=True)
+        (ws / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+        env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
+        assert env.launcher.saves[job.id].bundle is not None
+
+        assert await env.pipeline.handoff(job, fence) == committed
+
+        assert env.host.ref(repo, f"refs/heads/{job_branch(job.id)}") == committed
+        assert env.host.ref(repo, "refs/heads/main") == job.base_commit
+        row = await env.pool.fetchrow(
+            "SELECT result_commit, save_problem FROM dev_jobs WHERE id = $1", job.id
+        )
+        assert (row["result_commit"], row["save_problem"]) == (committed, "save_failed")
+
+    async def test_a_refused_save_push_with_no_commit_records_save_failed(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        job, fence, ws = await self._prepared(env, make_job)
+        repo = job.repo or ""
+        self._refuse_workflow_files(env, repo)
+        (ws / ".github" / "workflows").mkdir(parents=True)
+        (ws / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+        env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
+        assert await env.pipeline.handoff(job, fence) is None
+        assert env.host.ref(repo, f"refs/heads/{job_branch(job.id)}") is None
+        assert (
+            await env.pool.fetchval("SELECT save_problem FROM dev_jobs WHERE id = $1", job.id)
+        ) == "save_failed"
+
+    async def test_a_push_that_fails_for_every_head_is_result_push_failed(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        job, fence, ws = await self._prepared(env, make_job)
+        self._refuse_workflow_files(env, job.repo or "")
+        (ws / ".github" / "workflows").mkdir(parents=True)
+        (ws / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-qm", "workflow")
+        env.launcher.bundles[job.id] = bundle(ws, job_branch(job.id))
+        with pytest.raises(DevJobRefusedError, match="result_push_failed"):
+            await env.pipeline.handoff(job, fence)
+
+    async def test_a_note_that_cannot_be_stored_does_not_stop_the_push(
+        self, env: Env, make_job: MakeJob, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review N2: an error while the problem was recorded stopped the handoff before the push."""
+        job, fence, ws = await self._prepared(env, make_job)
+        committed = await self._commit_page(env, job, ws)
+        env.launcher.saves[job.id] = SaveResult(None, "save_too_large")
+        real = JobStore.record
+
+        async def record(conn: asyncpg.Connection, lease: Lease, **kwargs: object) -> None:
+            if kwargs.get("save_problem") is not None and kwargs.get("result_commit") is None:
+                raise RuntimeError("seeded: the note cannot be stored")
+            await real(conn, lease, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(JobStore, "record", staticmethod(record))
+        assert await env.pipeline.handoff(job, fence) == committed
+        assert env.host.ref(job.repo or "", f"refs/heads/{job_branch(job.id)}") == committed
+        assert (
+            await env.pool.fetchval("SELECT save_problem FROM dev_jobs WHERE id = $1", job.id)
+        ) == "save_too_large", "the note went in with the push"
+
+    async def test_a_lost_note_does_not_stop_a_job_that_changed_nothing(
+        self, env: Env, make_job: MakeJob, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        job, fence, _ws = await self._prepared(env, make_job)
+        env.launcher.saves[job.id] = SaveResult(None, "save_too_large")
+
+        async def record(conn: asyncpg.Connection, lease: Lease, **kwargs: object) -> None:
+            raise RuntimeError("seeded: the note cannot be stored")
+
+        monkeypatch.setattr(JobStore, "record", staticmethod(record))
+        assert await env.pipeline.handoff(job, fence) is None
+
+    async def test_a_later_save_that_works_clears_the_old_problem(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        """Review N4: ``save_problem`` never cleared, so a recovered job kept a stale note."""
+        job, fence, ws = await self._prepared(env, make_job)
+        await self._commit_page(env, job, ws)
+        env.launcher.saves[job.id] = SaveResult(None, "save_too_large")
+        await env.pipeline.handoff(job, fence)
+        sql = "SELECT save_problem FROM dev_jobs WHERE id = $1"
+        assert await env.pool.fetchval(sql, job.id) == "save_too_large"
+
+        (ws / "cli.py").write_text("print(1)\n")
+        env.launcher.saves[job.id] = run_save_script(ws, job.id, env.tmp)
+        second = await env.pipeline.handoff(job, fence)
+        assert second is not None
+        assert await env.pool.fetchval(sql, job.id) is None

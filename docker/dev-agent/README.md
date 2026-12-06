@@ -318,7 +318,12 @@ Only a job that passes its check moves `main`.
   It hashes with `--no-filters`, lays the files over the last commit's tree with
   `update-index --index-info`, and writes one commit with a fixed author and fixed dates. Objects and
   the index go to `/out`. Nothing of the workspace is copied. The same work gives the same commit
-  id.
+  id. A path list line is `./<path>`, so git never reads a name that starts with a double quote as
+  a quoted path. A name with a newline or a trailing carriage return is left out, and git skips a
+  name that it refuses (`.GIT/x`, `git~1/x`).
+- **A refused push.** When GitHub refuses the push of the save commit (a workflow file without the
+  permission, push protection), the gateway pushes the first bundle's head and the job records
+  `save_failed`.
 - **Exit status.** 0 saved, 10 nothing to save, 12 too large, 3 other failure.
 - **The gateway checks the save commit again.** It must have the first bundle's head as its only
   parent. Its changes must hold no link, no excluded path and no file over 50 MB.

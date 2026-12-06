@@ -22,6 +22,7 @@ import pytest
 
 from personal_agent.dev_agent.save_policy import (
     MAX_SAVE_FILE_BYTES,
+    MAX_SAVE_FILES,
     MAX_SAVE_TOTAL_BYTES,
     SAVE_EXCLUDE_ANY_DEPTH,
     SAVE_EXCLUDE_ROOT,
@@ -101,6 +102,8 @@ class Box:
 
     def saved_blob(self, path: str) -> bytes:
         scratch = self.root / "read"
+        if not scratch.exists():
+            self.saved_tree()
         return subprocess.run(
             ["git", "-C", str(scratch), "cat-file", "blob", f"refs/x:{path}"],
             capture_output=True,
@@ -172,6 +175,73 @@ class TestSaveContent:
         assert box.save().returncode == 0
         assert "good.txt" in box.saved_tree()
         assert not [p for p in box.saved_tree() if "\n" in p]
+
+
+class TestSaveHostileNames:
+    """A name must never make the save read another file (review finding B1)."""
+
+    def test_a_name_in_double_quotes_is_saved_as_itself_and_never_as_another_file(
+        self, box: Box
+    ) -> None:
+        (box.ws / "notes").write_text("the plain file\n")
+        (box.ws / '"notes".md').write_text("the quoted name\n")
+        assert box.save().returncode == 0
+        tree = box.saved_tree()
+        assert box.saved_blob("notes") == b"the plain file\n"
+        assert box.saved_blob('"notes".md') == b"the quoted name\n"
+        assert set(tree) >= {"notes", '"notes".md'}
+
+    def test_a_name_with_octal_escapes_is_not_unquoted(self, box: Box) -> None:
+        (box.ws / "a").write_text("plain a\n")
+        (box.ws / '"\\141"').write_text("literal backslash name\n")
+        assert box.save().returncode == 0
+        assert box.saved_blob("a") == b"plain a\n"
+        assert box.saved_blob('"\\141"') == b"literal backslash name\n"
+
+    def test_a_name_with_no_closing_quote_is_saved_as_itself(self, box: Box) -> None:
+        (box.ws / '"open').write_text("no end\n")
+        (box.ws / "good.txt").write_text("g\n")
+        assert box.save().returncode == 0
+        assert box.saved_blob('"open') == b"no end\n"
+        assert box.saved_blob("good.txt") == b"g\n"
+
+    def test_a_folder_named_by_a_quote_cannot_reach_a_path_outside_the_workspace(
+        self, box: Box, tmp_path: Path
+    ) -> None:
+        outside = tmp_path / "secret.txt"
+        outside.write_text("OUTSIDE\n")
+        (box.ws / '"' / "etc").mkdir(parents=True)
+        (box.ws / '"' / "etc" / 'passwd"').write_text("inside\n")
+        assert box.save().returncode == 0
+        assert box.saved_blob('"/etc/passwd"') == b"inside\n"
+
+    def test_a_link_cannot_be_read_through_a_quoted_name(self, box: Box, tmp_path: Path) -> None:
+        secret = tmp_path / "secret.txt"
+        secret.write_text("OUTSIDE\n")
+        (box.ws / "lnk").symlink_to(secret)
+        (box.ws / '"lnk"').write_text("own bytes\n")
+        assert box.save().returncode == 0
+        assert "lnk" not in box.saved_tree()
+        assert box.saved_blob('"lnk"') == b"own bytes\n"
+        for path in box.saved_tree():
+            assert box.saved_blob(path) != b"OUTSIDE\n", path
+
+
+class TestOneBadNameDoesNotFailTheSave:
+    """A name that git refuses is left out, like a name with a newline (review finding N1)."""
+
+    @pytest.mark.parametrize("bad", [".GIT/x", "git~1/x", "dir/.git /y", "name\r"])
+    def test_the_refused_path_is_left_out_and_the_rest_is_saved(self, box: Box, bad: str) -> None:
+        target = box.ws / bad
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("refused\n")
+        (box.ws / "good.txt").write_text("g\n")
+        done = box.save()
+        assert done.returncode == 0, done.stderr.decode()
+        tree = box.saved_tree()
+        assert box.saved_blob("good.txt") == b"g\n"
+        assert bad not in tree
+        assert not [p for p in tree if p.lower().startswith((".git/", "git~1"))]
 
 
 class TestSaveExclusions:
@@ -363,6 +433,12 @@ class TestExcludeListIsOneList:
         assert per_file is not None and total is not None
         assert int(per_file.group(1)) == MAX_SAVE_FILE_BYTES
         assert int(total.group(1)) == MAX_SAVE_TOTAL_BYTES
+
+    def test_the_file_count_limit_is_the_same_in_the_script_and_the_gateway(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        count = re.search(r"^MAX_FILES=(\d+)$", text, re.MULTILINE)
+        assert count is not None
+        assert int(count.group(1)) == MAX_SAVE_FILES
 
     def test_the_uv_cache_of_the_agent_is_on_both_lists_by_its_exact_name(self) -> None:
         """FRE-1825 sets UV_CACHE_DIR=/workspace/.uv-cache. The save must never keep it."""

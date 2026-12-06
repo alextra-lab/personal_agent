@@ -154,7 +154,7 @@ for entry in "${entries[@]}"; do
   size="${rest%% *}"
   path="${rest#* }"
   case "$path" in
-    *$'\n'*) continue ;;
+    *$'\n'*|*$'\r') continue ;;
     .git|*/.git) continue ;;
   esac
   [ "$size" -le "$MAX_FILE_BYTES" ] || continue
@@ -179,15 +179,21 @@ done
 git_safe read-tree "$head"
 
 if [ "${#keep_paths[@]}" -gt 0 ]; then
+  # Each line is "./<path>". Git reads a line that starts with a double quote as a C-quoted path,
+  # so a name such as "x".md would open another file. No line starts with a quote here.
   list="$OUT/save.paths"
   : > "$list"
-  for path in "${keep_paths[@]}"; do printf '%s\n' "$path" >> "$list"; done
+  for path in "${keep_paths[@]}"; do printf './%s\n' "$path" >> "$list"; done
   mapfile -t ids < <(cd "$WORKSPACE" && git_safe hash-object -w --no-filters --stdin-paths < "$list") \
     || fail "hashing failed"
   [ "${#ids[@]}" -eq "${#keep_paths[@]}" ] || fail "hashing gave a wrong count"
+  info="$OUT/save.info"
+  : > "$info"
   for i in "${!keep_paths[@]}"; do
-    printf '%s %s\t%s\0' "${keep_modes[$i]}" "${ids[$i]}" "${keep_paths[$i]}"
-  done | git_safe update-index -z --index-info
+    printf '%s %s\t%s\0' "${keep_modes[$i]}" "${ids[$i]}" "${keep_paths[$i]}" >> "$info"
+  done
+  # Git skips a path that it refuses (.GIT/x, git~1/x): update-index prints "Ignoring path".
+  git_safe update-index -z --index-info < "$info" || fail "the index update failed"
 fi
 
 # 3. A file of the last commit that is gone from the workspace is a deletion. A link or a

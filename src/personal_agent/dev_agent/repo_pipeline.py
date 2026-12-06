@@ -70,6 +70,7 @@ from personal_agent.exceptions import (
     DevAgentRepoError,
     DevAgentToolkitError,
     DevJobRefusedError,
+    LeaseLostError,
 )
 
 log = structlog.get_logger(__name__)
@@ -319,7 +320,9 @@ class GitHubRepoPipeline:
            (A2.2.2, A2.2.3). A failure, a limit or a timeout there keeps step 1's head, and the job
            records ``save_too_large`` or ``save_failed`` (A2.2.4).
         3. The head is the save commit when there is one, else the last commit. A head that holds a
-           link is refused. Any other head is pushed to ``job/<job id>`` (A2.3).
+           link is refused. Any other head is pushed to ``job/<job id>`` (A2.3). When GitHub
+           refuses the save commit (a workflow file without the permission for it, push
+           protection), the last commit is pushed instead and the job records ``save_failed``.
         4. Only then the page rules apply: a head without a valid ``dist/index.html`` is kept on
            its branch, and the handoff refuses it as a result.
 
@@ -337,7 +340,7 @@ class GitHubRepoPipeline:
         """
         if job.repo is None or job.base_commit is None:
             raise DevJobRefusedError("no_base")
-        repo, base, branch = job.repo, job.base_commit, job_branch(job.id)
+        repo, branch = job.repo, job_branch(job.id)
 
         async def bundle_it(conn: asyncpg.Connection) -> bytes:
             del conn
@@ -357,18 +360,23 @@ class GitHubRepoPipeline:
         save = await self._save_step(job, fence, branch)
         async with self._mirror() as mirror:
             try:
-                head = await mirror.fetch_bundle(bundle, branch)
+                bundle_head = await mirror.fetch_bundle(bundle, branch)
             except DevAgentRepoError as exc:
                 raise DevJobRefusedError("bundle_invalid") from exc
+            # The heads to try, best first. The last one is the agent's own last commit: it is
+            # pushed when GitHub refuses the save commit (for example a workflow file without the
+            # permission for it), so a refused save never loses the agent's commits (A2.2.4).
+            candidates: list[tuple[str, str | None]] = []
             problem = save.problem
             if save.bundle is not None:
                 try:
                     saved = await mirror.fetch_bundle(save.bundle, branch)
-                    invalid = await mirror.save_problem(head, saved)
+                    invalid = await mirror.save_problem(bundle_head, saved)
                 except DevAgentRepoError as exc:
                     saved, invalid = None, str(exc)[:300]
                 if invalid is None and saved is not None:
-                    head = saved
+                    candidates.append((saved, problem))
+                    problem = SAVE_FAILED
                 else:
                     log.warning(
                         "dev_job_save_refused",
@@ -377,27 +385,12 @@ class GitHubRepoPipeline:
                         trace_id=job.trace_id.hex,
                     )
                     problem = SAVE_FAILED
-            if problem is not None:
-                await self._record_save_problem(job, fence, problem)
-            if head == base:
+            candidates.append((bundle_head, problem))
+            head, problem, page_problem = await self._publish(
+                job, fence, mirror, branch, candidates
+            )
+            if head is None:
                 return None
-            if not await mirror.is_ancestor(base, head):
-                raise DevJobRefusedError("head_not_descendant")
-            try:
-                if await mirror.link_problem(head) is not None:
-                    raise DevJobRefusedError("tree_has_link")
-                remote = await self._host.remote(repo)
-
-                async def push_result(conn: asyncpg.Connection) -> None:
-                    await mirror.push(remote, head, f"refs/heads/{branch}")
-                    await JobStore.record(conn, fence.lease, result_commit=head)
-
-                await fence.run("push_result", push_result)
-                page_problem = await mirror.page_problem(head)
-            except (DevAgentRepoError, TimeoutError) as exc:
-                # A git or GitHub failure keeps a stable reason, so the supervisor can still end
-                # the job as timed_out when the limit passed (code review finding 4).
-                raise DevJobRefusedError("result_push_failed") from exc
         log.info(
             "dev_job_result_pushed",
             job_id=str(job.id),
@@ -430,13 +423,118 @@ class GitHubRepoPipeline:
             )
             return SaveResult(None, SAVE_FAILED)
 
-    async def _record_save_problem(self, job: DevJob, fence: Fence, problem: str) -> None:
-        """Store why the save step gave no save commit. It is stored with or without a push."""
+    async def _record_save_problem(self, job: DevJob, fence: Fence, problem: str | None) -> None:
+        """Store why the save step gave no save commit, when nothing is pushed.
+
+        The record is best effort: a failure here must not stop the handoff (the work is more
+        important than its note). A lost lease still ends it.
+        """
+        if problem is None:
+            return
 
         async def record(conn: asyncpg.Connection) -> None:
             await JobStore.record(conn, fence.lease, save_problem=problem)
 
-        await fence.run("record_save_problem", record)
+        try:
+            await fence.run("record_save_problem", record)
+        except LeaseLostError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the note is lost, the handoff goes on
+            log.warning(
+                "dev_job_save_problem_not_recorded",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                trace_id=job.trace_id.hex,
+            )
+
+    @staticmethod
+    async def _push_head(
+        mirror: GitMirror,
+        remote: GitRemote,
+        fence: Fence,
+        branch: str,
+        head: str,
+        problem: str | None,
+    ) -> None:
+        """Push ``head`` to the job branch and store it, with its save problem, in one action."""
+
+        async def push_result(conn: asyncpg.Connection) -> None:
+            await mirror.push(remote, head, f"refs/heads/{branch}")
+            await JobStore.record(
+                conn,
+                fence.lease,
+                result_commit=head,
+                save_problem=problem,
+                clear_save_problem=True,
+            )
+
+        await fence.run("push_result", push_result)
+
+    async def _publish(
+        self,
+        job: DevJob,
+        fence: Fence,
+        mirror: GitMirror,
+        branch: str,
+        candidates: list[tuple[str, str | None]],
+    ) -> tuple[str | None, str | None, str | None]:
+        """Push the first head that GitHub accepts to ``job/<job id>`` (A2.3).
+
+        Each candidate is a head with the save problem to store when it is the one that is pushed.
+        A refused push of a candidate goes on to the next one. The result commit and the save
+        problem are stored in the push's own action, so a push never lacks its note, and a later
+        save that works clears an old problem.
+
+        Args:
+            job: The job, with ``repo`` and ``base_commit``.
+            fence: The fence of the job's lease.
+            mirror: The clean mirror.
+            branch: The job branch.
+            candidates: The heads, best first.
+
+        Returns:
+            The pushed head (``None`` when the agent changed nothing), its save problem, and the
+            page problem of the pushed head.
+
+        Raises:
+            DevJobRefusedError: ``head_not_descendant``, ``tree_has_link`` or ``result_push_failed``.
+        """
+        assert job.repo is not None and job.base_commit is not None
+        base = job.base_commit
+        for index, (head, problem) in enumerate(candidates):
+            last = index == len(candidates) - 1
+            if head == base:
+                await self._record_save_problem(job, fence, problem)
+                return None, problem, None
+            if not await mirror.is_ancestor(base, head):
+                await self._record_save_problem(job, fence, problem)
+                raise DevJobRefusedError("head_not_descendant")
+            try:
+                if await mirror.link_problem(head) is not None:
+                    await self._record_save_problem(job, fence, problem)
+                    raise DevJobRefusedError("tree_has_link")
+                remote = await self._host.remote(job.repo)
+
+                await self._push_head(mirror, remote, fence, branch, head, problem)
+            except DevAgentRepoError as exc:
+                if last:
+                    raise DevJobRefusedError("result_push_failed") from exc
+                log.warning(
+                    "dev_job_save_push_refused",
+                    job_id=str(job.id),
+                    error=str(exc)[:300],
+                    trace_id=job.trace_id.hex,
+                )
+                continue
+            except TimeoutError as exc:
+                # The limit passed: keep a stable reason, so the supervisor can still end the job
+                # as timed_out (code review finding 4).
+                raise DevJobRefusedError("result_push_failed") from exc
+            try:
+                return head, problem, await mirror.page_problem(head)
+            except DevAgentRepoError as exc:
+                raise DevJobRefusedError("result_push_failed") from exc
+        raise AssertionError("handoff has at least one candidate")
 
     async def _result_files(
         self, job: DevJob, commit: str, *, with_tests: bool

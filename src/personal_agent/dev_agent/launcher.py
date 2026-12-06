@@ -729,6 +729,8 @@ class DockerLauncher:
         out = handoff_volume_name(job_id)
         labels = self._job_labels(job_id, "handoff")
         await self._docker("rm", "-f", name)
+        # A volume left by a gateway kill holds the files of an earlier run. Start from an empty one.
+        await self._docker("volume", "rm", "-f", out)
         try:
             await self._require(
                 "handoff volume create",

@@ -140,7 +140,7 @@ class TestEveryEndStateKeepsTheWork:
         ) -> DelegationOutcome:
             del timeout
             await delivery.pool.execute(
-                "UPDATE dev_jobs SET started_at = clock_timestamp() - interval '31 minutes' "
+                "UPDATE dev_jobs SET started_at = clock_timestamp() - interval '61 minutes' "
                 "WHERE id = $1",
                 job.id,
             )

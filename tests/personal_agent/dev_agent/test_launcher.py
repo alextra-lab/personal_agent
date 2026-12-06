@@ -295,7 +295,7 @@ class TestWorkspaceCopy:
         await _full_launcher(fake, raw).start(
             job, job_token=_TOKEN, server_password=_PASSWORD, workspace=b"TAR"
         )
-        (cp, stdin, _), = raw.calls
+        ((cp, stdin, _),) = raw.calls
         assert cp == ["docker", "cp", "-a", "-", f"{agent_container_name(job)}:/workspace"]
         assert stdin == b"TAR"
         # The copy came after the agent container's create and before its start.
@@ -365,7 +365,9 @@ class TestRunBytes:
         """Code review finding 1: the cap ends the call at once, not at the timeout."""
         import time
 
-        script = "import sys, time; sys.stdout.write('x' * 200000); sys.stdout.flush(); time.sleep(30)"
+        script = (
+            "import sys, time; sys.stdout.write('x' * 200000); sys.stdout.flush(); time.sleep(30)"
+        )
         started = time.monotonic()
         result = await run_bytes(["python3", "-c", script], max_stdout=1000, timeout=20)
         assert (result.returncode, result.stdout) == (125, b"")
@@ -519,11 +521,24 @@ class TestSaveWorkspace:
         raw.tar = _tar_of("save.bundle", b"S")
         await launcher.save_workspace(job, f"job/{job}")
         volume_ops = [argv[2:4] for argv in fake.argvs() if argv[1] == "volume"]
-        # create, rm (first run), create, rm (second run): the first output volume is gone
-        # before the second run starts.
-        assert [op[0] for op in volume_ops] == ["create", "rm", "create", "rm"]
+        # Each run: rm (a volume that a gateway kill left), create, rm. The first output volume is
+        # gone before the second run starts.
+        assert [op[0] for op in volume_ops] == ["rm", "create", "rm", "rm", "create", "rm"]
 
-    @pytest.mark.parametrize(("status", "problem"), [(10, None), (12, "save_too_large"), (3, "save_failed")])
+    async def test_an_old_output_volume_is_removed_before_the_run_creates_its_own(self) -> None:
+        """A gateway kill leaves ``/out`` of an earlier run. Its files must not reach this run."""
+        job = uuid4()
+        fake = FakeDocker()
+        await _full_launcher(fake, FakeBytes(tar=_tar_of("save.bundle", b"S"))).save_workspace(
+            job, f"job/{job}"
+        )
+        volume_ops = [argv[2:] for argv in fake.argvs() if argv[1] == "volume"]
+        assert volume_ops[0] == ["rm", "-f", handoff_volume_name(job)]
+        assert volume_ops[1][0] == "create"
+
+    @pytest.mark.parametrize(
+        ("status", "problem"), [(10, None), (12, "save_too_large"), (3, "save_failed")]
+    )
     async def test_an_exit_status_is_a_result_not_a_raise(
         self, status: int, problem: str | None
     ) -> None:

@@ -354,7 +354,8 @@ class TestWholePath:
         branch = job_branch(job.id)
         agent = (
             "set -e; cd /workspace; echo 'print(1)' > cli.py; "
-            "mkdir -p node_modules/p; echo x > node_modules/p/i.js; ln -s cli.py lnk"
+            "mkdir -p node_modules/p; echo x > node_modules/p/i.js; ln -s cli.py lnk; "
+            "echo quoted > '\"cli.py\".txt'"
         )
         docker("exec", agent_container_name(job.id), "sh", "-c", agent)
         await launcher.stop(job.id)
@@ -365,6 +366,8 @@ class TestWholePath:
         head = host.ref(repo, f"refs/heads/{branch}")
         assert head is not None and head != base
         assert host.blob(repo, f"{head}:cli.py") == b"print(1)\n"
+        # A name that starts with a double quote is saved as itself (review B1), in the real image.
+        assert host.blob(repo, f'{head}:"cli.py".txt') == b"quoted\n"
         files = (
             subprocess.run(
                 [

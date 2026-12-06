@@ -744,6 +744,7 @@ class JobStore:
         main_moved: bool | None = None,
         check_result: str | None = None,
         save_problem: str | None = None,
+        clear_save_problem: bool = False,
     ) -> None:
         """Store repo facts and the check result on the job. Call it only inside a fence, with the fence's connection.
 
@@ -760,6 +761,8 @@ class JobStore:
             check_result: The publish check result as JSON text (D7.5).
             save_problem: ``save_too_large`` or ``save_failed``: the save step of the handoff gave
                 no save commit (A2.2.4).
+            clear_save_problem: Store ``save_problem`` as it is, ``None`` included. A handoff that
+                pushes a head sets it, so a later save that works clears an old problem.
 
         Raises:
             LeaseLostError: If the row did not change.
@@ -772,7 +775,7 @@ class JobStore:
                    result_commit = COALESCE($6, result_commit),
                    main_moved = COALESCE($7, main_moved),
                    check_result = COALESCE($8::jsonb, check_result),
-                   save_problem = COALESCE($9, save_problem)
+                   save_problem = CASE WHEN $10::boolean THEN $9 ELSE COALESCE($9, save_problem) END
              WHERE {_OWN_ROW}
             RETURNING id
             """,
@@ -785,6 +788,7 @@ class JobStore:
             main_moved,
             check_result,
             save_problem,
+            clear_save_problem,
         )
         if done is None:
             raise LeaseLostError(f"lease {lease.epoch} on job {lease.job_id} is not held")

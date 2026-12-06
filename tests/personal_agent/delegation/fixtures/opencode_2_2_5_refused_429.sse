@@ -1,0 +1,24 @@
+data: {"id":"evt_24a8cae77001bkHly5cdSEziYU","type":"server.connected","data":{}}
+
+: heartbeat
+
+data: {"id":"evt_24a8cb072001tCfO94FiQqm4nm","created":1796547063922,"type":"session.inbox.enqueued","location":{"directory":"/workspace"},"data":{"inboxID":"msg_24a8cb070001tJwaiDq8U2cvOX","sessionID":"ses_db5735191ffeMjYdWUg8Ifys01","item":{"type":"user","payload":{"text":"Build a page."},"delivery":"steer"}},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":1,"version":1}}
+
+data: {"id":"evt_24a8cb076001UkJhDayBSJfxMG","created":1796547063926,"type":"session.execution.started","data":{"sessionID":"ses_db5735191ffeMjYdWUg8Ifys01"},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":2,"version":1}}
+
+data: {"id":"evt_24a8cb08000136CvwCDonswXii","created":1796547063936,"metadata":{"instructions":{"initial":true}},"type":"session.instructions.updated","location":{"directory":"/workspace"},"data":{"sessionID":"ses_db5735191ffeMjYdWUg8Ifys01","delta":{"core/date":"9f857b62cf150d4fe77b8f66cc553b4526765a235a5704cb10010c59903289b6","core/environment":"eead73699357fd75d02c216f7a804e4171ee6ebebfaae5a0be93f47e319ea944"}},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":3,"version":2}}
+
+data: {"id":"evt_24a8cb083001V9mnjRmQrTat3u","created":1796547063939,"type":"session.inbox.delivered","location":{"directory":"/workspace"},"data":{"sessionID":"ses_db5735191ffeMjYdWUg8Ifys01","inboxID":"msg_24a8cb070001tJwaiDq8U2cvOX"},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":4,"version":1}}
+
+data: {"id":"evt_24a8cb0b3001PcQ7I1pwV3iUuy","created":1796547063987,"type":"session.step.started","location":{"directory":"/workspace"},"data":{"sessionID":"ses_db5735191ffeMjYdWUg8Ifys01","agent":"build","model":{"id":"claude_sonnet","providerID":"seshat","variant":"default"},"assistantMessageID":"msg_24a8cb091001UzK1g5AmX3V1KS","started":1796547063962},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":5,"version":1}}
+
+data: {"id":"evt_24a8cb0bc0012DlRIHww6K9RjD","created":1796547063996,"type":"session.retry.scheduled","location":{"directory":"/workspace"},"data":{"sessionID":"ses_db5735191ffeMjYdWUg8Ifys01","assistantMessageID":"msg_24a8cb091001UzK1g5AmX3V1KS","attempt":2,"at":1796547066274,"error":{"type":"provider.rate-limit","message":"the job is paused","status":429,"response":{"body":"{\"error\": {\"code\": \"inactive_token\", \"message\": \"the job is paused\", \"type\": \"invalid_request_error\"}}"}}},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":6,"version":1}}
+
+data: {"id":"evt_24a8cb9c6001BF63mc611Mz7w9","created":1796547066310,"type":"session.step.started","location":{"directory":"/workspace"},"data":{"sessionID":"ses_db5735191ffeMjYdWUg8Ifys01","agent":"build","model":{"id":"claude_sonnet","providerID":"seshat","variant":"default"},"assistantMessageID":"msg_24a8cb091001UzK1g5AmX3V1KS","started":1796547066296},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":7,"version":1}}
+
+data: {"id":"evt_24a8cb9cb0015FzG4AgywjGP0y","created":1796547066315,"type":"session.retry.scheduled","location":{"directory":"/workspace"},"data":{"sessionID":"ses_db5735191ffeMjYdWUg8Ifys01","assistantMessageID":"msg_24a8cb091001UzK1g5AmX3V1KS","attempt":3,"at":1796547070530,"error":{"type":"provider.rate-limit","message":"the job is paused","status":429,"response":{"body":"{\"error\": {\"code\": \"inactive_token\", \"message\": \"the job is paused\", \"type\": \"invalid_request_error\"}}"}}},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":8,"version":1}}
+
+data: {"id":"evt_24a8cca5800174JR5icVBKxd45","created":1796547070552,"type":"session.step.started","location":{"directory":"/workspace"},"data":{"sessionID":"ses_db5735191ffeMjYdWUg8Ifys01","agent":"build","model":{"id":"claude_sonnet","providerID":"seshat","variant":"default"},"assistantMessageID":"msg_24a8cb091001UzK1g5AmX3V1KS","started":1796547070547},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":9,"version":1}}
+
+data: {"id":"evt_24a8cca5b001DrbesKcUnsFk2Y","created":1796547070556,"type":"session.retry.scheduled","location":{"directory":"/workspace"},"data":{"sessionID":"ses_db5735191ffeMjYdWUg8Ifys01","assistantMessageID":"msg_24a8cb091001UzK1g5AmX3V1KS","attempt":4,"at":1796547077921,"error":{"type":"provider.rate-limit","message":"the job is paused","status":429,"response":{"body":"{\"error\": {\"code\": \"inactive_token\", \"message\": \"the job is paused\", \"type\": \"invalid_request_error\"}}"}}},"durable":{"aggregateID":"ses_db5735191ffeMjYdWUg8Ifys01","seq":10,"version":1}}
+

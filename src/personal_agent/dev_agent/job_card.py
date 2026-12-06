@@ -18,6 +18,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal, Protocol
 from uuid import UUID
@@ -29,6 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from personal_agent.config import settings
+from personal_agent.dev_agent.budget import BUDGET_WAIT_SECONDS
 from personal_agent.dev_agent.jobs import END_STATES, JobState
 
 log = structlog.get_logger(__name__)
@@ -56,9 +58,18 @@ class EmitDevJob(Protocol):
 JOB_CARD_SQL = """
     SELECT j.id, j.session_id, j.mode, j.kind, j.state, j.failure_reason, j.check_result, j.repo,
            j.result_artifact_id, j.main_moved, j.result_commit, j.save_problem,
-           COALESCE(j.spend_usd, s.committed_usd) AS spend_usd
+           COALESCE(j.spend_usd, s.committed_usd) AS spend_usd,
+           t.job_cap_usd AS token_cap_usd,
+           p.step AS budget_step, p.binding_cap AS budget_binding_cap,
+           p.needed_usd AS budget_needed_usd, p.job_amount_usd AS budget_job_usd,
+           p.month_amount_usd AS budget_month_usd, p.started_at AS budget_started_at
       FROM dev_jobs j
       LEFT JOIN dev_job_spend s ON s.job_id = j.id
+      LEFT JOIN dev_job_tokens t ON t.job_id = j.id
+      LEFT JOIN LATERAL (
+          SELECT step, binding_cap, needed_usd, job_amount_usd, month_amount_usd, started_at
+            FROM dev_job_pauses WHERE job_id = j.id ORDER BY step DESC LIMIT 1
+      ) p ON j.state = 'awaiting_budget'
 """
 
 _ENDED = frozenset(state.value for state in END_STATES)
@@ -125,6 +136,30 @@ def _check_result(value: object) -> dict[str, object] | None:
     return {"passed": value.get("passed"), "steps": value.get("steps", [])}
 
 
+def _budget(row: Mapping[str, object]) -> dict[str, object] | None:
+    """Return the open budget question of a waiting job, or ``None`` (A1.5).
+
+    ``extend_usd`` is what Extend adds to the job cap, or to the month ceiling when only the month
+    lacked room. ``answer_by`` is the instant at which the question ends with a stop.
+    """
+    step = row.get("budget_step")
+    started = row.get("budget_started_at")
+    if step is None or not isinstance(started, datetime):
+        return None
+    job_usd = row["budget_job_usd"]
+    month_usd = row["budget_month_usd"]
+    extend = job_usd if job_usd else month_usd
+    return {
+        "step": step,
+        "binding_cap": row["budget_binding_cap"],
+        "needed_usd": str(row["budget_needed_usd"]),
+        "extend_usd": str(extend),
+        "job_amount_usd": str(job_usd),
+        "month_amount_usd": str(month_usd),
+        "answer_by": (started + timedelta(seconds=BUDGET_WAIT_SECONDS)).isoformat(),
+    }
+
+
 def card_payload(
     row: Mapping[str, object],
     *,
@@ -154,6 +189,8 @@ def card_payload(
         if repo_url and row["result_commit"] is not None
         else None
     )
+    token_cap = row.get("token_cap_usd")
+    cap = token_cap if token_cap is not None else context.cap_usd
     return {
         "event": event,
         "job_id": str(row["id"]),
@@ -163,7 +200,9 @@ def card_payload(
         "ended": state in _ENDED,
         "step": step,
         "spend_usd": None if spend is None else str(spend),
-        "cap_usd": None if context.cap_usd is None else str(context.cap_usd),
+        # The cap is the token's: it grows with each approved step (A1.7).
+        "cap_usd": None if cap is None else str(cap),
+        "budget": _budget(row) if state == JobState.AWAITING_BUDGET else None,
         "failure_reason": row["failure_reason"],
         "check_result": _check_result(row["check_result"]),
         "repo_url": repo_url,

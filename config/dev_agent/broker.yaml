@@ -3,11 +3,16 @@
 # personal_agent.dev_broker.config loads this file. A change here changes a spend cap or a security
 # boundary: review it as one.
 
-# D5.12: the caps are the owner's numbers in EUR (FRE-1679, 2026-10-24). The ledger currency is
-# USD, so the broker applies this factor. It is the same factor as the Scaleway prices in
-# config/models.yaml (EUR x 1.18), so a cap and a price use one rate.
+# D5.12: the month ceiling is the owner's number in EUR (FRE-1679, 2026-10-24). The ledger currency
+# is USD, so the broker applies this factor. It is the same factor as the Scaleway prices in
+# config/models.yaml (EUR x 1.18), so a ceiling and a price use one rate.
 eur_to_usd: "1.18"
-job_cap_eur: "2.00"
+# ADR-0159 Amendment 1, A1.1 (FRE-1826; owner, 2026-12-05): a job starts with USD 5, and each step
+# that the owner approves on the job card adds USD 5. The gateway writes the start cap to the job's
+# token row, and the broker reads the caps from the database, not from this file (A1.9). The month
+# ceiling stays EUR 30 and also grows only by an approved step. The broker restarts to read a change.
+job_cap_usd: "5.00"
+budget_step_usd: "5.00"
 month_cap_eur: "30.00"
 
 # D5.10: a cost-gate reservation expires after 180 s, so the broker ends every model call at 150 s.

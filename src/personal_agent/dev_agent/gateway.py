@@ -10,29 +10,35 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import asyncpg  # type: ignore[import-untyped]
 import httpx
 import structlog
+import yaml  # type: ignore[import-untyped]
 
 from personal_agent.config import settings
 from personal_agent.delegation.adapters.opencode import OpenCodeAdapter, opencode_client
-from personal_agent.delegation.protocols import DelegationExecutorProtocol
+from personal_agent.dev_agent.budget import Pause
 from personal_agent.dev_agent.container_spec import load_profiles
 from personal_agent.dev_agent.github_app import GitHubAppConfig, GitHubAppHost
 from personal_agent.dev_agent.job_card import JobEventSink, PoolJobEventSink
 from personal_agent.dev_agent.jobs import DevJob, JobStore
 from personal_agent.dev_agent.launcher import DockerLauncher
 from personal_agent.dev_agent.repo_pipeline import GitHubRepoPipeline
-from personal_agent.dev_agent.supervisor import AdapterFactory, JobSupervisor, SupervisorPolicy
+from personal_agent.dev_agent.supervisor import (
+    AdapterFactory,
+    BudgetAdapter,
+    JobSupervisor,
+    SupervisorPolicy,
+)
 from personal_agent.dev_agent.toolkit import load_toolkit_assets
 from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
 from personal_agent.security import create_guarded_http_client
 from personal_agent.storage.artifact_store import get_artifact_store
-from personal_agent.transport.agui.transport import emit_dev_job
+from personal_agent.transport.agui.transport import emit_dev_job, notify_owner_of_budget_question
 
 log = structlog.get_logger(__name__)
 
@@ -50,6 +56,75 @@ def running_job_store() -> JobStore | None:
     if _running is None or _running.task.done():
         return None
     return JobStore(_running.pool)
+
+
+def running_pool() -> asyncpg.Pool | None:
+    """Return the running supervisor's pool, or ``None`` when none runs.
+
+    The owner's answer to a budget question (A1.6) uses it: the answer is one transaction on the
+    gateway's own database.
+
+    Returns:
+        The pool, or ``None``.
+    """
+    if _running is None or _running.task.done():
+        return None
+    return _running.pool
+
+
+class OwnerPushBudgetNotifier:
+    """Starts the delayed owner push for a budget question (A5, FRE-1821's helper)."""
+
+    def __init__(self, window_seconds: float) -> None:
+        """Create the notifier.
+
+        Args:
+            window_seconds: How long the question waits for the owner.
+        """
+        self._window_seconds = window_seconds
+
+    def question_asked(
+        self, job: DevJob, pause: Pause, is_unanswered: Callable[[], Awaitable[bool]]
+    ) -> None:
+        """Start the push task. It sends one push if the question is still open after the delay.
+
+        Args:
+            job: The job.
+            pause: The question.
+            is_unanswered: Reads whether the question has no answer row.
+        """
+        amount = pause.job_amount_usd if pause.job_amount_usd > 0 else pause.month_amount_usd
+        notify_owner_of_budget_question(
+            session_id=str(job.session_id),
+            step=pause.step,
+            extend_usd=f"{amount:.2f}",
+            window_seconds=self._window_seconds,
+            trace_id=job.trace_id.hex,
+            still_pending=is_unanswered,
+        )
+
+
+def budget_policy(time_limit_seconds: float) -> SupervisorPolicy:
+    """Return the supervisor policy with the caps of ``broker.yaml`` (A1.1).
+
+    Args:
+        time_limit_seconds: The job time limit from the agent profile.
+
+    Returns:
+        The policy. A missing broker config leaves the defaults of USD 5 and USD 5.
+    """
+    try:
+        from personal_agent.dev_broker.config import load_broker_config  # noqa: PLC0415
+
+        config = load_broker_config()
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        log.warning("dev_job_budget_config_unread", error_type=type(exc).__name__, trace_id=None)
+        return SupervisorPolicy(time_limit_seconds=time_limit_seconds)
+    return SupervisorPolicy(
+        time_limit_seconds=time_limit_seconds,
+        start_cap_usd=config.job_cap_usd,
+        budget_step_usd=config.budget_step_usd,
+    )
 
 
 @dataclass(frozen=True)
@@ -85,7 +160,7 @@ def relay_adapter_factory(
     """
 
     @asynccontextmanager
-    async def factory(job: DevJob, password: str) -> AsyncIterator[DelegationExecutorProtocol]:
+    async def factory(job: DevJob, password: str) -> AsyncIterator[BudgetAdapter]:
         client = opencode_client(
             control_url=control_url,
             job_id=job.id,
@@ -171,6 +246,7 @@ async def start_supervisor() -> RunningSupervisor | None:
         fetch_network_name=settings.dev_agent_fetch_network,
     )
     events = PoolJobEventSink(pool, emit_dev_job)
+    policy = budget_policy(float(profiles.agent.wall_clock_seconds))
     supervisor = JobSupervisor(
         store=JobStore(pool),
         launcher=launcher,
@@ -182,8 +258,9 @@ async def start_supervisor() -> RunningSupervisor | None:
             pages=get_artifact_store(),
             checker=launcher,
         ),
-        policy=SupervisorPolicy(time_limit_seconds=float(profiles.agent.wall_clock_seconds)),
+        policy=policy,
         events=events,
+        budget_notifier=OwnerPushBudgetNotifier(policy.budget_wait_seconds),
     )
     # A fresh context: the task outlives the startup span (ADR-0129 D3, FRE-1069).
     task = asyncio.create_task(supervisor.run_forever(), context=contextvars.Context())

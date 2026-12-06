@@ -289,7 +289,7 @@ async def run(config: BrokerConfig) -> None:
         _normalize_asyncpg_dsn(settings.database_url), min_size=1, max_size=10, command_timeout=10
     )
     clock = SystemClock()
-    ledger = SpendLedger(pool, job_cap_usd=config.job_cap_usd, month_cap_usd=config.month_cap_usd)
+    ledger = SpendLedger(pool, month_cap_usd=config.month_cap_usd)
     route = ModelRoute(
         config=config,
         ledger=ledger,

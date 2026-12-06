@@ -11,17 +11,30 @@
  * result of its check, and no artifact card.
  */
 
+import { useEffect, useState } from 'react';
+
 import type { DevJobCardData, DevJobState } from '@/lib/types';
 import { formatUsd } from '@/lib/dev-job';
 import { ArtifactCard } from './ArtifactCard';
 
 export interface DevJobCardProps {
   card: DevJobCardData;
+  /**
+   * Send the owner's answer to the budget question (ADR-0159 A1.6). It names the job, the step
+   * and the decision. It names no amount: the server holds the amount of the step.
+   */
+  onBudgetDecision?: (jobId: string, step: number, decision: 'extend' | 'stop') => void;
+  /** True while the socket reconnects: a send then would be lost, so the buttons stay off. */
+  reconnecting?: boolean;
 }
+
+/** An answer with no card in reply after this long is taken as lost. */
+const ANSWER_REPLY_MS = 10_000;
 
 const STATE_LABELS: Record<DevJobState, string> = {
   queued: 'Waiting to start',
   running: 'Building',
+  awaiting_budget: 'Waiting for your answer: budget',
   checking: 'Checking the page',
   delivering: 'Publishing',
   succeeded: 'Done',
@@ -50,7 +63,54 @@ const SAVE_PROBLEM_TEXT: Record<string, string> = {
   save_failed: 'The files that were not committed could not be saved. Committed work is kept.',
 };
 
-export function DevJobCard({ card }: DevJobCardProps) {
+function answerBy(iso: string): string | null {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return null;
+  return at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function amountsText(budget: NonNullable<DevJobCardData['budget']>): string {
+  const job = Number(budget.job_amount_usd ?? budget.extend_usd);
+  const month = Number(budget.month_amount_usd ?? 0);
+  const parts: string[] = [];
+  if (budget.job_amount_usd === undefined && budget.month_amount_usd === undefined) {
+    return formatUsd(budget.extend_usd);
+  }
+  if (job > 0) parts.push(`${formatUsd(budget.job_amount_usd ?? budget.extend_usd)} to the job`);
+  if (month > 0) parts.push(`${formatUsd(budget.month_amount_usd ?? null)} to the month`);
+  return parts.join(' and ');
+}
+
+export function DevJobCard({ card, onBudgetDecision, reconnecting = false }: DevJobCardProps) {
+  // One answer for each step: the buttons stop working after the first click.
+  const [answeredStep, setAnsweredStep] = useState<number | null>(null);
+  const budget = card.state === 'awaiting_budget' ? (card.budget ?? null) : null;
+  useEffect(() => {
+    if (budget === null) setAnsweredStep(null);
+  }, [budget]);
+  // A send can be lost (the socket drops, no supervisor, a busy row). Turn the buttons on again
+  // when no reply comes in time, when the server says the answer did not take, and on reconnect.
+  useEffect(() => {
+    if (answeredStep === null) return undefined;
+    const timer = setTimeout(() => setAnsweredStep(null), ANSWER_REPLY_MS);
+    return () => clearTimeout(timer);
+  }, [answeredStep]);
+  const reply = card.budget_answer ?? null;
+  useEffect(() => {
+    if (reply !== null && reply.result !== 'accepted') {
+      setAnsweredStep((current) => (current === reply.step ? null : current));
+    }
+  }, [reply]);
+  useEffect(() => {
+    if (reconnecting) setAnsweredStep(null);
+  }, [reconnecting]);
+  const answered = reconnecting || (budget !== null && answeredStep === budget.step);
+  const decide = (decision: 'extend' | 'stop'): void => {
+    if (budget === null || answered || onBudgetDecision === undefined) return;
+    setAnsweredStep(budget.step);
+    onBudgetDecision(card.job_id, budget.step, decision);
+  };
+  const deadline = budget === null ? null : answerBy(budget.answer_by);
   const python = card.kind === 'python';
   const stateLabel = (python && PYTHON_STATE_LABELS[card.state]) || STATE_LABELS[card.state];
   const failed = card.ended && card.state !== 'succeeded';
@@ -76,6 +136,34 @@ export function DevJobCard({ card }: DevJobCardProps) {
 
       {card.state === 'running' && card.step !== null && (
         <p className="mt-1 truncate text-xs text-ink-muted">{card.step}</p>
+      )}
+
+      {budget !== null && (
+        <div className="mt-2 space-y-2 text-xs" data-testid="dev-job-budget">
+          <p>
+            The {budget.binding_cap === 'month' ? 'month ceiling' : 'job budget'} has no room for
+            the next call. Extend adds {amountsText(budget)}.
+            {deadline !== null && ` The job stops at ${deadline} if nobody answers.`}
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={answered}
+              onClick={() => decide('extend')}
+              className="rounded border border-line px-3 py-1 text-ink disabled:opacity-50"
+            >
+              Extend
+            </button>
+            <button
+              type="button"
+              disabled={answered}
+              onClick={() => decide('stop')}
+              className="rounded border border-line px-3 py-1 text-ink disabled:opacity-50"
+            >
+              Stop
+            </button>
+          </div>
+        </div>
       )}
 
       {failed && (

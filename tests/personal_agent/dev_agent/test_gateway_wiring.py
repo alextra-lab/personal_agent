@@ -46,7 +46,9 @@ class TestWiring:
         monkeypatch.setattr(gateway.settings, "dev_broker_control_secret", None)
         assert await gateway.start_supervisor() is None
 
-    async def test_no_github_app_starts_no_supervisor(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_no_github_app_starts_no_supervisor(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setattr(gateway.settings, "dev_broker_control_secret", "s3cret")
         monkeypatch.setattr(gateway.settings, "dev_agent_github_app_private_key_b64", None)
         assert await gateway.start_supervisor() is None
@@ -73,7 +75,9 @@ class TestWiring:
         monkeypatch.setattr(gateway.settings, "dev_agent_github_installation_id", 6)
         monkeypatch.setattr(gateway.settings, "dev_agent_github_org", "example-org")
         monkeypatch.setattr(
-            gateway.settings, "dev_agent_github_app_private_key_b64", base64.b64encode(b"x").decode()
+            gateway.settings,
+            "dev_agent_github_app_private_key_b64",
+            base64.b64encode(b"x").decode(),
         )
         with pytest.raises(ValueError):
             gateway.github_config()
@@ -150,3 +154,113 @@ class TestJobCardWiring:
         assert isinstance(sink, PoolJobEventSink)
         assert seen["factory_events"] is sink
         assert sink._emit is emit_dev_job
+
+
+class TestBudgetWiring:
+    """FRE-1826 (ADR-0159 A1, A5): the caps of ``broker.yaml``, the push, and the answer pool."""
+
+    async def test_the_policy_takes_the_start_cap_and_the_step_from_the_broker_config(self) -> None:
+        from decimal import Decimal
+
+        from personal_agent.dev_broker.config import load_broker_config
+
+        policy = gateway.budget_policy(3600.0)
+        config = load_broker_config()
+        assert policy.start_cap_usd == config.job_cap_usd == Decimal("5.00")
+        assert policy.budget_step_usd == config.budget_step_usd == Decimal("5.00")
+        assert policy.time_limit_seconds == 3600.0
+
+    async def test_a_missing_broker_config_leaves_the_defaults(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from decimal import Decimal
+
+        def unreadable() -> object:
+            raise FileNotFoundError("broker.yaml")
+
+        monkeypatch.setattr("personal_agent.dev_broker.config.load_broker_config", unreadable)
+        policy = gateway.budget_policy(60.0)
+        assert (policy.start_cap_usd, policy.budget_step_usd) == (Decimal("5"), Decimal("5"))
+
+    async def test_the_supervisor_gets_the_push_notifier_and_the_policy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        seen: dict[str, object] = {}
+
+        class CapturingSupervisor:
+            owner = "test"
+
+            def __init__(self, **kwargs: object) -> None:
+                seen.update(kwargs)
+
+            async def run_forever(self) -> None:
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(gateway.settings, "dev_broker_control_secret", "s3cret")
+        monkeypatch.setattr(gateway, "github_config", lambda: MagicMock())
+        monkeypatch.setattr(gateway, "load_profiles", lambda: MagicMock())
+        monkeypatch.setattr(gateway.asyncpg, "create_pool", AsyncMock(return_value=MagicMock()))
+        monkeypatch.setattr(gateway, "create_guarded_http_client", lambda: MagicMock())
+        monkeypatch.setattr(gateway, "DockerLauncher", MagicMock())
+        monkeypatch.setattr(gateway, "load_toolkit_assets", lambda: MagicMock())
+        monkeypatch.setattr(gateway, "GitHubAppHost", MagicMock())
+        monkeypatch.setattr(gateway, "GitHubRepoPipeline", MagicMock())
+        monkeypatch.setattr(gateway, "get_artifact_store", lambda: MagicMock())
+        monkeypatch.setattr(gateway, "JobSupervisor", CapturingSupervisor)
+
+        running = await gateway.start_supervisor()
+        assert running is not None
+        running.task.cancel()
+        try:
+            assert isinstance(seen["budget_notifier"], gateway.OwnerPushBudgetNotifier)
+            assert seen["policy"].start_cap_usd == 5  # type: ignore[attr-defined]
+            assert gateway.running_pool() is running.pool
+        finally:
+            await asyncio.sleep(0)
+            gateway._running = None
+
+    async def test_no_running_supervisor_means_no_pool(self) -> None:
+        gateway._running = None
+        assert gateway.running_pool() is None
+
+    async def test_the_notifier_starts_the_delayed_push_with_the_step_amount(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import datetime, timezone
+        from decimal import Decimal
+
+        from personal_agent.dev_agent.budget import Pause
+
+        calls: list[dict[str, object]] = []
+        monkeypatch.setattr(
+            gateway, "notify_owner_of_budget_question", lambda **kwargs: calls.append(kwargs)
+        )
+        job = _job()
+        pause = Pause(
+            job_id=job.id,
+            step=2,
+            binding_cap="job",
+            needed_usd=Decimal("0.43"),
+            job_amount_usd=Decimal("5"),
+            month_amount_usd=Decimal("0"),
+            month_start=datetime.now(timezone.utc).date(),
+            started_at=datetime.now(timezone.utc),
+        )
+
+        async def unanswered() -> bool:
+            return True
+
+        gateway.OwnerPushBudgetNotifier(900.0).question_asked(job, pause, unanswered)
+
+        assert calls == [
+            {
+                "session_id": str(job.session_id),
+                "step": 2,
+                "extend_usd": "5.00",
+                "window_seconds": 900.0,
+                "trace_id": job.trace_id.hex,
+                "still_pending": unanswered,
+            }
+        ]

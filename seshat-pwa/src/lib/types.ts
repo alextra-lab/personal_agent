@@ -58,7 +58,8 @@ export type ClientMessageType =
   | 'APPROVAL_DECISION'
   | 'CONSTRAINT_DECISION'
   | 'USER_CANCEL'
-  | 'INTERRUPT_RESPONSE';
+  | 'INTERRUPT_RESPONSE'
+  | 'DEV_JOB_BUDGET_DECISION';
 
 export interface ClientMessage {
   type: ClientMessageType;
@@ -66,8 +67,12 @@ export interface ClientMessage {
   last_seq?: number;
   /** Target request (APPROVAL_DECISION, CONSTRAINT_DECISION, INTERRUPT_RESPONSE). */
   request_id?: string;
-  /** Decision value (APPROVAL_DECISION, or action_id for CONSTRAINT_DECISION). */
+  /** Decision value (APPROVAL_DECISION, DEV_JOB_BUDGET_DECISION, or action_id for CONSTRAINT_DECISION). */
   decision?: string;
+  /** The dev-agent job (DEV_JOB_BUDGET_DECISION). */
+  job_id?: string;
+  /** The budget step that the card showed (DEV_JOB_BUDGET_DECISION). */
+  step?: number;
   /** Choice value (INTERRUPT_RESPONSE). */
   choice?: string;
   /** Optional reason (APPROVAL_DECISION). */
@@ -175,6 +180,7 @@ export interface PhaseEndData {
 export type DevJobState =
   | 'queued'
   | 'running'
+  | 'awaiting_budget'
   | 'checking'
   | 'delivering'
   | 'succeeded'
@@ -196,6 +202,33 @@ export interface DevJobCheckStep {
 export interface DevJobCheckResult {
   passed: boolean;
   steps?: DevJobCheckStep[];
+}
+
+/**
+ * The open budget question of a job at `awaiting_budget` (ADR-0159 Amendment 1, A1.5).
+ * Backend source: `dev_agent/job_card.py::_budget`. Amounts are decimal USD strings.
+ */
+export interface DevJobBudget {
+  /** The step number. The answer names it, so an answer to an old card does nothing. */
+  step: number;
+  /** The cap that did not fit the refused call. */
+  binding_cap: 'job' | 'month';
+  /** What that cap lacked for the call. */
+  needed_usd: string;
+  /** What Extend adds (to the job, or to the month when only the month lacked room). */
+  extend_usd: string;
+  /** What Extend adds to the job cap. Absent on cards before the review of FRE-1826. */
+  job_amount_usd?: string;
+  /** What Extend adds to the month ceiling; "0" when the month had room. */
+  month_amount_usd?: string;
+  /** ISO instant at which the job stops if nobody answers. */
+  answer_by: string;
+}
+
+/** The server's result for an owner's answer to a budget step. */
+export interface DevJobBudgetAnswer {
+  step: number;
+  result: string;
 }
 
 /**
@@ -226,6 +259,13 @@ export interface DevJobCardData {
   result_artifact_id: string | null;
   /** D8.9: true when main moved to the result, false when it did not, null when unknown. */
   main_moved: boolean | null;
+  /** A1.5: the open question while the state is `awaiting_budget`; null otherwise. */
+  budget?: DevJobBudget | null;
+  /**
+   * What the server did with the owner's last answer (FRE-1826 review, note 3). `accepted` keeps
+   * the buttons off. Any other result (`busy`, `no_supervisor`, `error`, ...) turns them on again.
+   */
+  budget_answer?: DevJobBudgetAnswer | null;
 }
 
 /**

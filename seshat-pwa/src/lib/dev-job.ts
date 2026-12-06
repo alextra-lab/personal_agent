@@ -4,6 +4,8 @@
  */
 
 import type {
+  DevJobBudget,
+  DevJobBudgetAnswer,
   DevJobCardData,
   DevJobCheckResult,
   DevJobCheckStep,
@@ -13,6 +15,7 @@ import type {
 const STATES: readonly DevJobState[] = [
   'queued',
   'running',
+  'awaiting_budget',
   'checking',
   'delivering',
   'succeeded',
@@ -49,6 +52,34 @@ function parseCheckResult(value: unknown): DevJobCheckResult | null {
   return { passed: v.passed === true, steps };
 }
 
+/** Keep the budget question only when every field has its shape. A bad one is dropped. */
+function parseBudget(value: unknown): DevJobBudget | null {
+  if (value === null || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.step !== 'number' || !Number.isInteger(v.step)) return null;
+  if (v.binding_cap !== 'job' && v.binding_cap !== 'month') return null;
+  if (typeof v.needed_usd !== 'string' || typeof v.extend_usd !== 'string') return null;
+  if (typeof v.answer_by !== 'string') return null;
+  return {
+    step: v.step,
+    binding_cap: v.binding_cap,
+    needed_usd: v.needed_usd,
+    extend_usd: v.extend_usd,
+    job_amount_usd: typeof v.job_amount_usd === 'string' ? v.job_amount_usd : undefined,
+    month_amount_usd: typeof v.month_amount_usd === 'string' ? v.month_amount_usd : undefined,
+    answer_by: v.answer_by,
+  };
+}
+
+/** Keep the answer result only when it has its shape. */
+function parseBudgetAnswer(value: unknown): DevJobBudgetAnswer | null {
+  if (value === null || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.step !== 'number' || !Number.isInteger(v.step)) return null;
+  if (typeof v.result !== 'string') return null;
+  return { step: v.step, result: v.result };
+}
+
 /**
  * Check the shape of a `dev_job` payload. A malformed payload is ignored, never thrown on.
  *
@@ -83,6 +114,9 @@ export function parseDevJobCard(value: unknown): DevJobCardData | null {
     save_problem: typeof v.save_problem === 'string' ? v.save_problem : null,
     result_artifact_id: v.result_artifact_id as string | null,
     main_moved: v.main_moved as boolean | null,
+    // Cards before FRE-1826 have no budget field.
+    budget: parseBudget(v.budget),
+    budget_answer: parseBudgetAnswer(v.budget_answer),
   };
 }
 

@@ -557,11 +557,22 @@ CREATE TABLE IF NOT EXISTS dev_job_tokens (
     model_key   TEXT NOT NULL,
     trace_id    UUID NOT NULL,
     session_id  UUID NOT NULL,
-    status      TEXT NOT NULL CHECK (status IN ('active', 'stopped', 'revoked')),
-    stop_reason TEXT CHECK (stop_reason IN ('cap_reached', 'cost_unknown')),
+    status      TEXT NOT NULL CHECK (status IN ('active', 'paused', 'stopped', 'revoked')),
+    stop_reason TEXT CHECK (stop_reason IN ('cap_reached', 'cost_unknown', 'cost_gate_denied')),
     expires_at  TIMESTAMPTZ NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- A1.9 (FRE-1826, migration 0046): the caps. start_cap_usd never changes. job_cap_usd is the
+    -- start cap plus the approved steps; only the gateway's Extend transaction raises it, and the
+    -- broker role has no UPDATE grant on it.
+    start_cap_usd NUMERIC(12, 6) NOT NULL DEFAULT 5,
+    job_cap_usd   NUMERIC(12, 6) NOT NULL DEFAULT 5,
+    -- A1.2: the broker writes these when a call does not fit a cap (status 'paused').
+    pause_reason             TEXT CHECK (pause_reason IN ('budget_step')),
+    pause_job_overflow_usd   NUMERIC(12, 6),
+    pause_month_overflow_usd NUMERIC(12, 6),
+    pause_month              DATE,
+    paused_at                TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS dev_job_spend (
@@ -599,6 +610,42 @@ CREATE TABLE IF NOT EXISTS dev_job_calls (
 
 CREATE INDEX IF NOT EXISTS idx_dev_job_calls_job ON dev_job_calls (job_id, created_at);
 
+-- ADR-0159 Amendment 1, A1 (FRE-1826). Mirrors docker/postgres/migrations/0046_dev_job_budget_steps.sql.
+-- dev_month_caps: a UTC month's ceiling after an approved month step. Only the gateway writes it.
+-- dev_job_pauses: one row per pause of a job. dev_job_extensions: one answer per pause (unique per
+-- job and step). seshat_dev_broker may read dev_month_caps and nothing else of the three.
+CREATE TABLE IF NOT EXISTS dev_month_caps (
+    month_start DATE PRIMARY KEY,
+    cap_usd     NUMERIC(12, 6) NOT NULL CHECK (cap_usd > 0),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS dev_job_pauses (
+    job_id           UUID NOT NULL,
+    step             INTEGER NOT NULL CHECK (step >= 1),
+    binding_cap      TEXT NOT NULL CHECK (binding_cap IN ('job', 'month')),
+    needed_usd       NUMERIC(12, 6) NOT NULL CHECK (needed_usd > 0),
+    job_amount_usd   NUMERIC(12, 6) NOT NULL CHECK (job_amount_usd >= 0),
+    month_amount_usd NUMERIC(12, 6) NOT NULL CHECK (month_amount_usd >= 0),
+    month_start      DATE NOT NULL,
+    started_at       TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (job_id, step)
+);
+
+CREATE TABLE IF NOT EXISTS dev_job_extensions (
+    job_id           UUID NOT NULL,
+    step             INTEGER NOT NULL CHECK (step >= 1),
+    decision         TEXT NOT NULL CHECK (decision IN ('extend', 'stop')),
+    job_amount_usd   NUMERIC(12, 6) NOT NULL CHECK (job_amount_usd >= 0),
+    month_amount_usd NUMERIC(12, 6) NOT NULL CHECK (month_amount_usd >= 0),
+    -- NULL for a stop that the system wrote: no answer in 15 minutes, a token stop, recovery.
+    user_id          UUID,
+    created_at       TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (job_id, step),
+    CHECK (decision = 'extend' OR (job_amount_usd = 0 AND month_amount_usd = 0)),
+    CHECK (decision <> 'extend' OR user_id IS NOT NULL)
+);
+
 -- The dev-agent job record and its fenced-action log (ADR-0159 D9 / FRE-1684). Mirrors
 -- docker/postgres/migrations/0039_dev_jobs.sql. seshat_dev_broker gets no grant on either table.
 CREATE TABLE IF NOT EXISTS dev_jobs (
@@ -616,8 +663,8 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     result_artifact_id  UUID,
     model_id            TEXT NOT NULL,
     state               TEXT NOT NULL CHECK (state IN (
-        'queued', 'running', 'checking', 'delivering', 'succeeded', 'failed', 'failed_check',
-        'cap_reached', 'cost_unknown', 'timed_out', 'cancelled'
+        'queued', 'running', 'awaiting_budget', 'checking', 'delivering', 'succeeded', 'failed',
+        'failed_check', 'cap_reached', 'cost_unknown', 'timed_out', 'cancelled'
     )),
     spend_usd           NUMERIC(12, 6),
     check_result        JSONB,
@@ -634,6 +681,9 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     -- A2.2.4 (FRE-1822, migration 0044): why the save step of the handoff gave no save commit,
     -- 'save_too_large' or 'save_failed'. NULL when the save worked or had nothing to save.
     save_problem        TEXT,
+    -- A1.7 (FRE-1826, migration 0046): the time that the job waited for a budget answer, in
+    -- seconds. It does not count against the job's time limit.
+    paused_seconds      DOUBLE PRECISION NOT NULL DEFAULT 0,
     -- A3.1 (FRE-1827, migration 0045): what the job builds. A Python job takes mode 'build' only.
     kind                TEXT NOT NULL DEFAULT 'page',
     CONSTRAINT dev_jobs_kind_check CHECK (kind IN ('page', 'python')),
@@ -642,7 +692,7 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS dev_jobs_one_active ON dev_jobs ((true))
-    WHERE state IN ('queued', 'running', 'checking', 'delivering');
+    WHERE state IN ('queued', 'running', 'awaiting_budget', 'checking', 'delivering');
 
 CREATE TABLE IF NOT EXISTS dev_job_actions (
     id          BIGSERIAL PRIMARY KEY,
@@ -944,6 +994,9 @@ GRANT CONNECT ON DATABASE personal_agent TO seshat_dev_broker;
 GRANT USAGE ON SCHEMA public TO seshat_dev_broker;
 GRANT SELECT ON dev_job_tokens TO seshat_dev_broker;
 GRANT UPDATE (status, stop_reason, updated_at) ON dev_job_tokens TO seshat_dev_broker;
+-- A1.2, A1.9 (FRE-1826): the pause record, but no cap column. dev_month_caps is read-only.
+GRANT UPDATE (pause_reason, pause_job_overflow_usd, pause_month_overflow_usd, pause_month, paused_at) ON dev_job_tokens TO seshat_dev_broker;
+GRANT SELECT ON dev_month_caps TO seshat_dev_broker;
 GRANT SELECT, INSERT, UPDATE ON dev_job_spend, dev_month_spend, dev_job_calls TO seshat_dev_broker;
 GRANT SELECT, INSERT, UPDATE ON budget_counters, budget_reservations TO seshat_dev_broker;
 GRANT USAGE ON SEQUENCE budget_counters_id_seq TO seshat_dev_broker;

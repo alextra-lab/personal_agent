@@ -9,7 +9,12 @@ This is the security-critical part of the broker. The rules:
 - A settle takes the call row, then the token, job and month rows, in that order. A reservation
   never waits on an existing call row, so the two orders cannot form a cycle.
 - A settle with no usable cost keeps the worst case as spent and stops the token with
-  ``cost_unknown`` in the same transaction (D5.8). A refusal at a cap stops it with ``cap_reached``.
+  ``cost_unknown`` in the same transaction (D5.8). A cost-gate refusal stops it with
+  ``cost_gate_denied`` (A1.10). Both also stop a ``paused`` token.
+- A call that does not fit a cap does not stop the job. The ledger refuses it and moves the token
+  from ``active`` to ``paused``, with the amount that the cap lacks. The owner's Extend moves it
+  back (ADR-0159 A1.2). The caps are read, never written: the job cap is a column of the token row
+  and the month ceiling a row of ``dev_month_caps``, and the broker's role cannot update either (A1.9).
 - Every time value is a parameter from the caller's clock, never ``NOW()`` in a check, so a test
   can run a call at 23:59 UTC on a month's last day.
 """
@@ -34,9 +39,9 @@ RefusalReason = Literal[
     "inactive_token",
     "expired_token",
     "wrong_model",
-    "cap_reached",
+    # The call does not fit a cap. The token is `paused` and waits for the owner (A1.2).
+    "budget_step",
     "cap_busy",
-    "call_too_large",
 ]
 
 
@@ -135,6 +140,8 @@ def _token_refusal(row: asyncpg.Record | None, model_key: str, now: datetime) ->
     """Return why the token row does not grant ``model_key`` at ``now``, or ``None``."""
     if row is None:
         return Refusal("unknown_token")
+    if row["status"] == "paused":
+        return Refusal("budget_step", row["trace_id"])
     if row["status"] != "active":
         return Refusal("inactive_token", row["trace_id"])
     if row["expires_at"] <= now:
@@ -147,17 +154,16 @@ def _token_refusal(row: asyncpg.Record | None, model_key: str, now: datetime) ->
 class SpendLedger:
     """The job token check and the atomic job and month counters."""
 
-    def __init__(self, pool: asyncpg.Pool, *, job_cap_usd: Decimal, month_cap_usd: Decimal) -> None:
+    def __init__(self, pool: asyncpg.Pool, *, month_cap_usd: Decimal) -> None:
         """Initialise the ledger.
 
         Args:
             pool: A pool as the broker's role.
-            job_cap_usd: The per-job cap.
-            month_cap_usd: The per-UTC-month cap.
+            month_cap_usd: The per-UTC-month ceiling of a month with no approved step (the
+                ``broker.yaml`` value). A row of ``dev_month_caps`` replaces it for its month.
         """
         self._pool = pool
-        self._job_cap = job_cap_usd
-        self._month_cap = month_cap_usd
+        self._default_month_cap = month_cap_usd
 
     async def check_token(
         self, *, token_hash: str, model_key: str, now: datetime
@@ -188,9 +194,10 @@ class SpendLedger:
     async def relay_open(self, job_id: UUID, *, now: datetime) -> UUID | None:
         """Return the job's trace id if the control relay may forward to its container.
 
-        A job is open while its token is ``active`` or ``stopped`` and not expired. A stopped job
-        still needs the relay, so the supervisor can end its OpenCode session. A revoked one does
-        not: revocation is the first step of every end state (D8.8.1).
+        A job is open while its token is ``active``, ``paused`` or ``stopped`` and not expired. A
+        paused or stopped job still needs the relay, so the supervisor can read the end event and
+        interrupt its OpenCode session, and continue it after an Extend. A revoked one does not:
+        revocation is the first step of every end state (D8.8.1).
 
         Args:
             job_id: The job that the gateway names.
@@ -202,7 +209,11 @@ class SpendLedger:
         row = await self._pool.fetchrow(
             "SELECT status, expires_at, trace_id FROM dev_job_tokens WHERE job_id = $1", job_id
         )
-        if row is None or row["status"] not in ("active", "stopped") or row["expires_at"] <= now:
+        if (
+            row is None
+            or row["status"] not in ("active", "paused", "stopped")
+            or row["expires_at"] <= now
+        ):
             return None
         trace_id: UUID = row["trace_id"]
         return trace_id
@@ -215,15 +226,15 @@ class SpendLedger:
         amount_usd: Decimal,
         prompt_token_bound: int,
         max_output_tokens: int,
-        smallest_call_usd: Decimal,
         now: datetime,
     ) -> Admitted | Refusal:
         """Reserve a call's worst case on the job and month counters, or refuse it.
 
-        A refusal stops the job (``cap_reached``) only when not even the smallest call could fit
-        in the committed spend. A call that is too large for the room left is refused alone
-        (``call_too_large``), and one that only calls in flight block is refused for now
-        (``cap_busy``). The token stays active in both.
+        A call that does not fit in the committed spend is refused as ``budget_step``, and the
+        token moves from ``active`` to ``paused`` with the amount that each cap lacks (A1.2). A call
+        that fits the committed spend, and is blocked only by calls in flight, is refused as
+        ``cap_busy`` and the token stays active: worst cases in flight mostly come back, so the
+        refusal is temporary.
 
         Args:
             token_hash: SHA-256 hex of the bearer token.
@@ -231,7 +242,6 @@ class SpendLedger:
             amount_usd: The call's worst-case cost.
             prompt_token_bound: The prompt-token bound that priced it.
             max_output_tokens: The clamped output tokens that priced it.
-            smallest_call_usd: The worst case of the smallest call the job can make.
             now: The current instant. It also selects the month row.
 
         Returns:
@@ -241,7 +251,7 @@ class SpendLedger:
         async with self._pool.acquire() as conn, conn.transaction():
             token = await conn.fetchrow(
                 """
-                SELECT job_id, model_key, trace_id, session_id, status, expires_at
+                SELECT job_id, model_key, trace_id, session_id, status, expires_at, job_cap_usd
                   FROM dev_job_tokens WHERE token_hash = $1
                    FOR UPDATE
                 """,
@@ -253,6 +263,7 @@ class SpendLedger:
             assert token is not None
             job_id: UUID = token["job_id"]
             trace_id: UUID = token["trace_id"]
+            job_cap: Decimal = token["job_cap_usd"]
 
             await conn.execute(
                 "INSERT INTO dev_job_spend (job_id) VALUES ($1) ON CONFLICT DO NOTHING", job_id
@@ -271,33 +282,38 @@ class SpendLedger:
                 "FOR UPDATE",
                 month,
             )
+            month_cap: Decimal = (
+                await conn.fetchval(
+                    "SELECT cap_usd FROM dev_month_caps WHERE month_start = $1", month
+                )
+                or self._default_month_cap
+            )
             job_committed: Decimal = job_row["committed_usd"]
             month_committed: Decimal = month_row["committed_usd"]
             job_total = job_committed + job_row["reserved_usd"]
             month_total = month_committed + month_row["reserved_usd"]
-            if job_total + amount_usd > self._job_cap or month_total + amount_usd > self._month_cap:
-                # The committed spend decides whether the job is done: it is done when not even
-                # the smallest call fits. Worst cases in flight mostly come back, so a refusal
-                # that only they cause is temporary.
-                exhausted = (
-                    job_committed + smallest_call_usd > self._job_cap
-                    or month_committed + smallest_call_usd > self._month_cap
+            if job_total + amount_usd > job_cap or month_total + amount_usd > month_cap:
+                job_over = max(Decimal(0), job_total + amount_usd - job_cap)
+                month_over = max(Decimal(0), month_total + amount_usd - month_cap)
+                # The committed spend decides: a call that fits it, and is blocked only by worst
+                # cases in flight, may fit once they settle.
+                needs_step = (
+                    job_committed + amount_usd > job_cap or month_committed + amount_usd > month_cap
                 )
-                too_large = (
-                    job_committed + amount_usd > self._job_cap
-                    or month_committed + amount_usd > self._month_cap
-                )
-                reason: RefusalReason = (
-                    "cap_reached" if exhausted else "call_too_large" if too_large else "cap_busy"
-                )
-                if exhausted:
+                reason: RefusalReason = "budget_step" if needs_step else "cap_busy"
+                if needs_step:
                     await conn.execute(
                         """
                         UPDATE dev_job_tokens
-                           SET status = 'stopped', stop_reason = 'cap_reached', updated_at = $2
+                           SET status = 'paused', pause_reason = 'budget_step',
+                               pause_job_overflow_usd = $2, pause_month_overflow_usd = $3,
+                               pause_month = $4, paused_at = $5, updated_at = $5
                          WHERE token_hash = $1
                         """,
                         token_hash,
+                        job_over,
+                        month_over,
+                        month,
                         now,
                     )
                 log.warning(
@@ -307,6 +323,8 @@ class SpendLedger:
                     amount_usd=float(amount_usd),
                     job_total_usd=float(job_total),
                     month_total_usd=float(month_total),
+                    job_overflow_usd=float(job_over),
+                    month_overflow_usd=float(month_over),
                 )
                 return Refusal(reason, trace_id)
 
@@ -415,7 +433,7 @@ class SpendLedger:
                     """
                     UPDATE dev_job_tokens
                        SET status = 'stopped', stop_reason = $2, updated_at = $3
-                     WHERE job_id = $1 AND status = 'active'
+                     WHERE job_id = $1 AND status IN ('active', 'paused')
                     """,
                     call["job_id"],
                     stop_reason,
@@ -513,4 +531,6 @@ class SpendLedger:
             case ProviderError():
                 return "provider_error", reserved, None, None, None
             case GateDenied():
-                return "gate_denied", Decimal(0), None, None, None
+                # The cost gate refused the call: the job ends (A1.10). The stop also makes the
+                # agent's next call a 403, so OpenCode ends its run instead of retrying a 5xx.
+                return "gate_denied", Decimal(0), "cost_gate_denied", None, None

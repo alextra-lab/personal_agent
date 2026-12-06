@@ -41,9 +41,12 @@ class BrokerConfig(BaseModel):
     """The broker's limits, models and listeners.
 
     Attributes:
-        eur_to_usd: EUR to USD factor for the caps (D5.12).
-        job_cap_eur: The per-job cap in EUR.
-        month_cap_eur: The per-UTC-month cap in EUR.
+        eur_to_usd: EUR to USD factor for the month ceiling (D5.12).
+        job_cap_usd: The cap that a job starts with, in USD (ADR-0159 A1.1). The gateway writes it
+            to the job's token row. The owner's steps raise it from there (A1.7, A1.9).
+        budget_step_usd: The size of one budget step, in USD (A1.1, A1.5). An Extend adds the
+            smallest multiple of it that fits the refused call.
+        month_cap_eur: The per-UTC-month ceiling in EUR. A month with no approved step has it.
         call_timeout_seconds: The longest time a model call can run (D5.10).
         boundary_guard_seconds: No call starts this close to a cost-gate boundary (D5.11).
         max_output_tokens: The most output tokens one call can request.
@@ -62,7 +65,8 @@ class BrokerConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     eur_to_usd: Decimal = Field(gt=0)
-    job_cap_eur: Decimal = Field(gt=0)
+    job_cap_usd: Decimal = Field(gt=0)
+    budget_step_usd: Decimal = Field(gt=0)
     month_cap_eur: Decimal = Field(gt=0)
     call_timeout_seconds: float = Field(gt=0)
     boundary_guard_seconds: float = Field(ge=0)
@@ -106,13 +110,8 @@ class BrokerConfig(BaseModel):
         return self
 
     @property
-    def job_cap_usd(self) -> Decimal:
-        """The per-job cap in the ledger currency."""
-        return self.job_cap_eur * self.eur_to_usd
-
-    @property
     def month_cap_usd(self) -> Decimal:
-        """The per-month cap in the ledger currency."""
+        """The per-month ceiling in the ledger currency, before any approved step."""
         return self.month_cap_eur * self.eur_to_usd
 
 

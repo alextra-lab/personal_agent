@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 import asyncpg  # type: ignore[import-untyped]
@@ -38,6 +39,7 @@ async def issue_job_token(
     trace_id: UUID,
     session_id: UUID,
     expires_at: datetime,
+    job_cap_usd: Decimal,
 ) -> str:
     """Create the job's token row and return the raw token.
 
@@ -48,6 +50,9 @@ async def issue_job_token(
         trace_id: The job's trace. ``api_costs`` rows join to the job on it (D5.9).
         session_id: The session that the job belongs to.
         expires_at: The instant after which the broker refuses the token.
+        job_cap_usd: The job's start cap in USD (ADR-0159 A1.1). It is stored twice: the start
+            cap never changes, and the job cap grows with each approved step. The broker reads
+            them and cannot change them (A1.9).
 
     Returns:
         The raw token, for the agent container's environment only.
@@ -56,8 +61,9 @@ async def issue_job_token(
     await pool.execute(
         """
         INSERT INTO dev_job_tokens
-            (token_hash, job_id, model_key, trace_id, session_id, status, expires_at)
-        VALUES ($1, $2, $3, $4, $5, 'active', $6)
+            (token_hash, job_id, model_key, trace_id, session_id, status, expires_at,
+             start_cap_usd, job_cap_usd)
+        VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $7)
         """,
         hash_token(raw_token),
         job_id,
@@ -65,6 +71,7 @@ async def issue_job_token(
         trace_id,
         session_id,
         expires_at,
+        job_cap_usd,
     )
     log.info(
         "dev_job_token_issued",

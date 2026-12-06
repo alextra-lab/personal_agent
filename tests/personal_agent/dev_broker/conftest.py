@@ -57,6 +57,8 @@ async def broker_pool() -> AsyncIterator[asyncpg.Pool]:
 async def delete_job_rows(pool: asyncpg.Pool, job_id: UUID) -> None:
     """Remove one job's token, counter and call rows."""
     async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM dev_job_pauses WHERE job_id = $1", job_id)
+        await conn.execute("DELETE FROM dev_job_extensions WHERE job_id = $1", job_id)
         await conn.execute("DELETE FROM dev_job_calls WHERE job_id = $1", job_id)
         await conn.execute("DELETE FROM dev_job_spend WHERE job_id = $1", job_id)
         await conn.execute("DELETE FROM dev_job_tokens WHERE job_id = $1", job_id)

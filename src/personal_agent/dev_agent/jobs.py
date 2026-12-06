@@ -41,6 +41,7 @@ class JobState(StrEnum):
 
     QUEUED = "queued"
     RUNNING = "running"
+    AWAITING_BUDGET = "awaiting_budget"
     CHECKING = "checking"
     DELIVERING = "delivering"
     SUCCEEDED = "succeeded"
@@ -54,7 +55,13 @@ class JobState(StrEnum):
 
 #: The states that hold the one-job slot (D9.3). Mirrors the index ``dev_jobs_one_active``.
 ACTIVE_STATES: frozenset[JobState] = frozenset(
-    {JobState.QUEUED, JobState.RUNNING, JobState.CHECKING, JobState.DELIVERING}
+    {
+        JobState.QUEUED,
+        JobState.RUNNING,
+        JobState.AWAITING_BUDGET,
+        JobState.CHECKING,
+        JobState.DELIVERING,
+    }
 )
 #: The end states. A job in one of them never changes again.
 END_STATES: frozenset[JobState] = frozenset(set(JobState) - ACTIVE_STATES)
@@ -176,8 +183,10 @@ class TokenSignal:
     """The job token's state, read on each renewal (D5.8).
 
     Attributes:
-        status: ``active``, ``stopped`` or ``revoked``, or ``None`` before the token exists.
-        stop_reason: ``cap_reached`` or ``cost_unknown`` when the broker stopped the token.
+        status: ``active``, ``paused``, ``stopped`` or ``revoked``, or ``None`` before the token
+            exists.
+        stop_reason: ``cap_reached``, ``cost_unknown`` or ``cost_gate_denied`` when the broker
+            stopped the token.
     """
 
     status: str | None
@@ -232,7 +241,8 @@ async def _month_cap_reached(
     Args:
         conn: A connection. With ``lock``, it must be in a transaction.
         month: The first day of the UTC month, from the broker's ``month_start``.
-        month_cap_usd: The cap.
+        month_cap_usd: The ceiling of a month with no approved step (the ``broker.yaml`` value).
+            A row of ``dev_month_caps`` replaces it for its month (A1.9).
         lock: Take the month row ``FOR UPDATE``, as the broker does before a reservation.
 
     Returns:
@@ -245,8 +255,12 @@ async def _month_cap_reached(
         """,
         month,
     )
+    # The gateway's approved steps are in the table, not in the config (A1.9).
+    approved = await conn.fetchval(
+        "SELECT cap_usd FROM dev_month_caps WHERE month_start = $1", month
+    )
     # No row yet: the broker made no call this month, so the spend is zero.
-    return Decimal(spent or 0) >= month_cap_usd
+    return Decimal(spent or 0) >= (approved if approved is not None else month_cap_usd)
 
 
 def _job(row: asyncpg.Record) -> DevJob:
@@ -281,6 +295,11 @@ class JobStore:
             pool: A pool of the gateway's role (``seshat_app``) or ``agent``.
         """
         self._pool = pool
+
+    @property
+    def pool(self) -> asyncpg.Pool:
+        """The pool of this store, for the budget answer reads of the supervisor."""
+        return self._pool
 
     async def create_job(
         self,
@@ -578,6 +597,20 @@ class JobStore:
             return None
         return TokenSignal(status=row["status"], stop_reason=row["stop_reason"])
 
+    async def token_state(self, job_id: UUID) -> TokenSignal | None:
+        """Read the job token's state now, without touching the lease.
+
+        Args:
+            job_id: The job.
+
+        Returns:
+            The token's state, or ``None`` when the job has no token.
+        """
+        row = await self._pool.fetchrow(
+            "SELECT status, stop_reason FROM dev_job_tokens WHERE job_id = $1", job_id
+        )
+        return None if row is None else TokenSignal(row["status"], row["stop_reason"])
+
     async def fenced(
         self,
         lease: Lease,
@@ -844,6 +877,8 @@ class JobStore:
     async def seconds_left(self, job_id: UUID, limit_seconds: float) -> float:
         """Return the time left before the job's limit, from Postgres time (D9.7).
 
+        The time that the job waited for a budget answer does not count (A1.7).
+
         Args:
             job_id: The job.
             limit_seconds: The limit from ``started_at``.
@@ -853,7 +888,8 @@ class JobStore:
         """
         left = await self._pool.fetchval(
             """
-            SELECT EXTRACT(EPOCH FROM (started_at + make_interval(secs => $2)) - clock_timestamp())
+            SELECT EXTRACT(EPOCH FROM
+                       (started_at + make_interval(secs => $2 + paused_seconds)) - clock_timestamp())
               FROM dev_jobs WHERE id = $1
             """,
             job_id,

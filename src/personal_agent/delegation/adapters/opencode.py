@@ -14,7 +14,17 @@ The adapter follows the OpenCode 2.2.5 HTTP API, observed on 2026-11-07 in a no-
 - ``POST /api/session/{id}/interrupt`` stops a run. ``GET /api/session/active`` lists running
   sessions.
 
-The adapter subscribes to the stream before it creates the session, so it misses no event.
+Observed on 2026-12-06 on the pinned image, with a fake provider (FRE-1826, ADR-0159 A1.11):
+
+- A refusal with HTTP 403 (or 402) ends the run at once: ``session.step.failed``, then
+  ``session.execution.failed``. OpenCode retries a 429, a 5xx and a network error
+  (``session.retry.scheduled``) and never ends the run. So the broker refuses a paused token
+  with a 403 and keeps ``cap_busy`` a 429.
+- After any end event, and after an interrupt, the same session takes a new prompt and continues
+  with its history. :meth:`OpenCodeAdapter.resume` sends it.
+
+The adapter subscribes to the stream before it creates the session or posts a prompt, so it
+misses no event.
 """
 
 from __future__ import annotations
@@ -86,9 +96,11 @@ def opencode_client(
 
 @dataclass
 class _Run:
-    """What the adapter saw of one run."""
+    """What the adapter saw of one run (one prompt, until its end event)."""
 
     session_id: str | None = None
+    #: The text still to post once the stream is open. ``None`` after the prompt went out.
+    pending_prompt: str | None = None
     steps: int = 0
     last_text: str = ""
     ended: bool | None = None
@@ -131,6 +143,9 @@ class OpenCodeAdapter:
         self._ready_timeout = ready_timeout_seconds
         self._poll = poll_seconds
         self._reconnects = reconnects
+        #: The job's session. It lives as long as the adapter, so a later prompt continues it.
+        self._session_id: str | None = None
+        self._task_id = ""
 
     def available(self) -> bool:
         """Return whether the client carries the relay secret. No I/O.
@@ -145,6 +160,8 @@ class OpenCodeAdapter:
     ) -> DelegationOutcome:
         """Run the package's task as one OpenCode session, until it ends or ``timeout`` passes.
 
+        The session stays open after the run, so :meth:`resume` can send it a second prompt.
+
         Args:
             package: The task. ``task_description`` is the prompt.
             timeout: The most seconds to wait. At the deadline the run is interrupted.
@@ -154,9 +171,55 @@ class OpenCodeAdapter:
             The outcome. ``what_was_missing`` names why a run did not succeed: ``timed_out``,
             ``failed``, ``interrupted``, ``end_event_missed``, ``server_not_ready`` or an error type. Never raises.
         """
+        run = _Run(pending_prompt=package.task_description)
+        return await self._execute(package.task_id, run, timeout, trace_ctx, package=package)
+
+    async def resume(self, text: str, timeout: float, trace_ctx: TraceContext) -> DelegationOutcome:
+        """Send the job's session one more prompt, and follow the run until it ends (A1.7).
+
+        The supervisor calls it after the owner extends the budget. The session keeps its history.
+
+        Args:
+            text: The prompt, for example "continue the task".
+            timeout: The most seconds to wait. At the deadline the run is interrupted.
+            trace_ctx: The job's trace.
+
+        Returns:
+            The outcome, as :meth:`delegate`. ``what_was_missing`` is ``no_session`` when no
+            :meth:`delegate` started a session. Never raises.
+        """
+        if self._session_id is None:
+            return DelegationOutcome(
+                task_id="",
+                success=False,
+                rounds_needed=0,
+                what_worked="",
+                what_was_missing="no_session",
+                duration_minutes=0.0,
+            )
+        run = _Run(session_id=self._session_id, pending_prompt=text)
+        return await self._execute(self._task_id, run, timeout, trace_ctx, package=None)
+
+    async def interrupt(self, trace_ctx: TraceContext) -> None:
+        """Interrupt the session's run. The run then ends with an interrupted end event.
+
+        Args:
+            trace_ctx: The job's trace.
+        """
+        await self._interrupt(_Run(session_id=self._session_id), trace_ctx)
+
+    async def _execute(
+        self,
+        task_id: str,
+        run: _Run,
+        timeout: float,
+        trace_ctx: TraceContext,
+        *,
+        package: DelegationPackage | None,
+    ) -> DelegationOutcome:
         started = time.monotonic()
-        run = _Run()
         reason = ""
+        self._task_id = task_id
         try:
             async with asyncio.timeout(timeout):
                 await self._wait_ready()
@@ -170,14 +233,14 @@ class OpenCodeAdapter:
             reason = f"error: {type(exc).__name__}: {exc}"
             log.warning(
                 "opencode_run_error",
-                task_id=package.task_id,
+                task_id=task_id,
                 trace_id=trace_ctx.trace_id,
                 error_type=type(exc).__name__,
             )
         success = run.ended is True
         log.info(
             "opencode_run_ended",
-            task_id=package.task_id,
+            task_id=task_id,
             trace_id=trace_ctx.trace_id,
             session_id=run.session_id,
             success=success,
@@ -185,7 +248,7 @@ class OpenCodeAdapter:
             steps=run.steps,
         )
         return DelegationOutcome(
-            task_id=package.task_id,
+            task_id=task_id,
             success=success,
             rounds_needed=run.steps,
             what_worked=run.last_text,
@@ -206,15 +269,23 @@ class OpenCodeAdapter:
                 raise _NotReady("the OpenCode server did not answer")
             await asyncio.sleep(self._poll)
 
-    async def _run(self, package: DelegationPackage, run: _Run, trace_ctx: TraceContext) -> str:
+    async def _run(
+        self, package: DelegationPackage | None, run: _Run, trace_ctx: TraceContext
+    ) -> str:
         for attempt in range(self._reconnects + 1):
             async with self._client.stream("GET", "/api/event") as stream:
                 stream.raise_for_status()
                 if run.session_id is None:
-                    run.session_id = await self._start_session(package)
+                    assert package is not None
+                    run.session_id = await self._create_session(package)
+                    # At once, so an interrupt that comes during the run finds the session.
+                    self._session_id = run.session_id
+                if run.pending_prompt is not None:
+                    await self._post_prompt(run.session_id, run.pending_prompt)
+                    run.pending_prompt = None
                     log.info(
-                        "opencode_session_started",
-                        task_id=package.task_id,
+                        "opencode_session_prompted",
+                        task_id=self._task_id,
                         trace_id=trace_ctx.trace_id,
                         session_id=run.session_id,
                     )
@@ -226,13 +297,13 @@ class OpenCodeAdapter:
                 except _StreamEnded, httpx.TransportError:
                     log.warning(
                         "opencode_event_stream_dropped",
-                        task_id=package.task_id,
+                        task_id=self._task_id,
                         trace_id=trace_ctx.trace_id,
                         attempt=attempt,
                     )
         raise _StreamEnded("the event stream dropped too often")
 
-    async def _start_session(self, package: DelegationPackage) -> str:
+    async def _create_session(self, package: DelegationPackage) -> str:
         created = await self._client.post(
             "/api/session",
             json={
@@ -246,11 +317,11 @@ class OpenCodeAdapter:
             # The id comes from the untrusted container. It goes into a request path, so a value
             # such as "../../<other job>" must never reach the relay (security review, FRE-1684).
             raise ValueError("OpenCode returned a session id outside the expected form")
-        prompted = await self._client.post(
-            f"/api/session/{session_id}/prompt", json={"text": package.task_description}
-        )
-        prompted.raise_for_status()
         return session_id
+
+    async def _post_prompt(self, session_id: str, text: str) -> None:
+        prompted = await self._client.post(f"/api/session/{session_id}/prompt", json={"text": text})
+        prompted.raise_for_status()
 
     async def _is_active(self, session_id: str) -> bool:
         answer = await self._client.get("/api/session/active")

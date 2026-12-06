@@ -36,7 +36,7 @@ class TestOneActiveJob:
             await make_job()
         assert "dev_jobs_one_active" in str(refused.value)
         active = await admin_pool.fetchval(
-            "SELECT count(*) FROM dev_jobs WHERE state IN ('queued','running','checking','delivering')"
+            "SELECT count(*) FROM dev_jobs WHERE state IN ('queued','running','awaiting_budget','checking','delivering')"
         )
         assert active == 1
 

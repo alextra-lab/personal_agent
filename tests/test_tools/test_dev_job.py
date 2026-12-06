@@ -288,18 +288,24 @@ def test_the_registry_holds_the_model_choice_provider() -> None:
 
 
 @pytest.mark.asyncio
-class TestTheCardOffersTheBrokersThreeModels:
-    """FRE-1824: the list comes from broker.yaml, the prices from the catalog."""
+class TestTheCardOffersTheBrokersFourModels:
+    """FRE-1824, FRE-1833: the list comes from broker.yaml, the prices from the catalog."""
 
-    async def test_three_models_with_glm_as_the_default(self) -> None:
+    async def test_four_models_with_glm_as_the_default(self) -> None:
         choice = await start_dev_job_model_choice()
 
         assert [o.id for o in choice.options] == [
             "glm-5.3-scaleway",
             "claude_sonnet",
             "gpt-6.1-sol",
+            "deepseek-v4.1-flash-scaleway",
         ]
-        assert [o.label for o in choice.options] == ["GLM-5.3", "Sonnet 5", "GPT-6.1 Sol"]
+        assert [o.label for o in choice.options] == [
+            "GLM-5.3",
+            "Sonnet 5",
+            "GPT-6.1 Sol",
+            "DeepSeek V4.1 Flash",
+        ]
         assert choice.default == "glm-5.3-scaleway"
 
     async def test_each_price_is_the_catalog_price_per_million_tokens(self) -> None:
@@ -310,6 +316,7 @@ class TestTheCardOffersTheBrokersThreeModels:
             "glm-5.3-scaleway": ("2.12", "6.49"),
             "claude_sonnet": ("2.00", "10.00"),
             "gpt-6.1-sol": ("2.00", "10.00"),
+            "deepseek-v4.1-flash-scaleway": ("0.71", "2.12"),
         }
 
     async def test_the_list_follows_the_config_not_the_code(self) -> None:
@@ -352,7 +359,7 @@ class TestTheExecutorUsesTheApprovedModel:
     async def test_a_model_that_the_card_does_not_offer_creates_no_job(
         self, available: MagicMock
     ) -> None:
-        grant = replace(_grant(_ARGS), model="deepseek-v4.1-flash-scaleway")
+        grant = replace(_grant(_ARGS), model="qwen4-35b-a3b")
         assert await _code(**_ARGS, ctx=_ctx(), approval=grant) == "invalid_arguments"
         available.assert_not_called()
 

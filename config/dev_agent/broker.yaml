@@ -34,7 +34,8 @@ max_request_bytes: 2097152
 # FRE-1808 (owner, 2026-12-05): the owner's three build models are GLM-5.3, Sonnet 5 and GPT-6.1 Sol.
 # Their providers are Scaleway, Anthropic and OpenAI. The broker holds the key of each provider that
 # a model here names, and its egress guard allows exactly those hosts (server.py).
-# DeepSeek stays a route. qwen3.8-27b on Scaleway is not here: no record holds its Scaleway price.
+# FRE-1833 (owner, 2026-12-06): DeepSeek is also on the card. qwen3.8-27b on Scaleway is not
+# here: no record holds its Scaleway price.
 models:
   - glm-5.3-scaleway
   - claude_sonnet
@@ -53,6 +54,7 @@ card_models:
   - {model: glm-5.3-scaleway, label: "GLM-5.3"}
   - {model: claude_sonnet, label: "Sonnet 5"}
   - {model: gpt-6.1-sol, label: "GPT-6.1 Sol"}
+  - {model: deepseek-v4.1-flash-scaleway, label: "DeepSeek V4.1 Flash"}
 
 # D4.3: the model route listens on the broker's dev-agent address, the control API on its
 # cloud-sim address. control_subnet is the fixed subnet of cloud-sim (docker-compose.cloud.yml).

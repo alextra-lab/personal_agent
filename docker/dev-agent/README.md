@@ -417,10 +417,18 @@ four steps. Each step runs in its own container, and the exit status of the cont
   `/env`. Both are in `fetch-env.py`.
 - **The three steps install nothing.** `import` imports every package of the source folder and the
   module of every entry point. `entry_points` calls each entry point with `--help`, and the exit status
-  must be 0. `repo_tests` runs the `pytest` of the environment on the repo. It reads the JUnit report, so
-  at least one test must run and pass, and a test that calls `os._exit(0)` does not pass. The source
-  folder is on `PYTHONPATH`. A test must not start a console script by name or read the installed package
+  must be 0. `repo_tests` runs the `pytest` of the environment on the repo. It reads the JUnit report that pytest
+  writes, so at least one test must run and pass. The source folder is on `PYTHONPATH`. A test must not start a console script by name or read the installed package
   metadata, because the project is not installed.
+- **What the check proves, and what it does not.** The repo is the job's own, and its code runs in the
+  check containers. The check proves that the code, run with no network and nothing installed, imports,
+  answers `--help` and passes its tests, and that no test ended the process early, because the
+  verdict comes from the report and not from the exit status of pytest. It does not prove that the
+  tests are honest. The repo code runs in the same process as pytest, so a `conftest.py` that writes
+  its own `report.xml` and calls `os._exit(0)`, or a `/repo/pytest.py` that shadows pytest, can forge a
+  pass. This is in scope of A3.4: the repo is the agent's own work, and the limit of the check is the
+  container (no network, read-only mounts, no secret), not the honesty of the tests. The owner reads
+  the tests on the repo link of the job card.
 - **The result.** `dev_jobs.check_result` holds the four steps and the ids of the two images that ran
   (`image_digest`, `fetch_image_digest`). The check containers start from the image id, not from the tag.
 - **After a pass.** `advance_main` moves `main` by fast-forward. No artifact row and no R2 object exist,

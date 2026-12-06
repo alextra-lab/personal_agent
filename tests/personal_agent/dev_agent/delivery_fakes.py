@@ -240,8 +240,10 @@ class FakePythonChecker:
         fail: Exception | None = None,
         image_id: str = "sha256:" + "c" * 64,
         fetch_image_id: str = "sha256:" + "d" * 64,
+        nul_in_output: bool = False,
     ) -> None:
         self.failing = failing
+        self.nul_in_output = nul_in_output
         self.fail = fail
         self.setup = PythonCheckSetup(image_id=image_id, fetch_image_id=fetch_image_id)
         self.fetch_inputs: dict[UUID, bytes] = {}
@@ -272,6 +274,8 @@ class FakePythonChecker:
         self.ran.append(step)
         if step in self.failing:
             return BytesResult(1, b"FAIL: seeded\n", "")
+        if self.nul_in_output:
+            return BytesResult(0, b"ok\x00 with a NUL byte\n", "")
         return BytesResult(0, f"{step} ok\n".encode(), "")
 
     async def remove_python_check(self, job_id: UUID) -> None:

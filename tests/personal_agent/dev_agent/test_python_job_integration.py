@@ -169,6 +169,27 @@ class TestAFailingPythonJob:
         await run_job(delivery, make_job, checker)
         assert checker.ran == ["fetch", "import", "entry_points", "repo_tests"]
 
+    async def test_a_file_name_with_a_backslash_fails_the_check_not_the_job(
+        self, delivery: Delivery, make_job: MakeJob
+    ) -> None:
+        """Review NOTE 2a: a path that the tar refuses is a problem of the repo, not of the check."""
+        checker = FakePythonChecker()
+        seed = Seed(None, files={**GOOD_FILES, "src/prog/we\\ird.py": "x = 1\n"})
+        _, row = await run_job(delivery, make_job, checker, seed)
+        assert (row["state"], row["failure_reason"]) == ("failed_check", "check_failed")
+        stored = json.loads(str(row["check_result"]))
+        assert stored["passed"] is False and checker.ran == []
+        assert "we" in stored["steps"][0]["messages"][0]
+
+    async def test_a_nul_byte_in_a_steps_output_does_not_end_the_job_in_error(
+        self, delivery: Delivery, make_job: MakeJob
+    ) -> None:
+        """Review NOTE 2b: the stored result is valid for jsonb, and the job passes."""
+        checker = FakePythonChecker(nul_in_output=True)
+        _, row = await run_job(delivery, make_job, checker)
+        assert (row["state"], row["failure_reason"]) == ("succeeded", None)
+        assert "\\u0000" not in str(row["check_result"])
+
     async def test_a_check_that_cannot_run_ends_failed_and_cleans_up(
         self, delivery: Delivery, make_job: MakeJob
     ) -> None:

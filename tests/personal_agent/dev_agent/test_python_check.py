@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import json
 import tarfile
 
 import pytest
@@ -94,6 +95,12 @@ class TestStepFromRun:
     def test_output_over_the_cap_fails(self) -> None:
         step = step_from_run("entry_points", BytesResult(125, b"", "output passed 1048576 bytes"))
         assert step.passed is False
+
+    def test_a_nul_byte_in_the_output_is_removed_from_the_messages(self) -> None:
+        """Review NOTE 2b: the jsonb cast refuses a NUL byte, so no message may hold one."""
+        step = step_from_run("repo_tests", BytesResult(1, b"a\x00b\nc", "d\x00e"))
+        assert all("\x00" not in m for m in step.messages), step.messages
+        assert "\\u0000" not in json.dumps(list(step.messages))
 
     def test_output_that_is_not_text_does_not_raise(self) -> None:
         step = step_from_run("import", BytesResult(1, b"\xff\xfe\x00bad", ""))

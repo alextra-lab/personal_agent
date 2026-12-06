@@ -254,6 +254,8 @@ case "$FAKE_UV_MODE" in
          i=$((i+1)); sleep 0.2
        done;;
   hang) sleep 60;;
+  burst) dd if=/dev/zero bs=1048576 count=3 2>/dev/null > "$UV_PROJECT_ENVIRONMENT/big";;
+  many) i=0; while [ $i -lt 20 ]; do : > "$UV_PROJECT_ENVIRONMENT/f$i"; i=$((i+1)); done;;
   fail) echo "error: no wheel" >&2; exit 2;;
   *) echo ok > "$UV_PROJECT_ENVIRONMENT/bin/python";;
 esac
@@ -316,6 +318,26 @@ class TestFetchScript:
         assert "size limit" in run.stdout + run.stderr
         total = sum(f.stat().st_size for f in env_dir.rglob("*") if f.is_file())
         assert total < 64 * 1024 * 1024  # killed before uv wrote all of it
+
+    def test_an_environment_over_the_byte_limit_after_uv_exits_fails(self, tmp_path: Path) -> None:
+        """Review NOTE 3: uv writes 3 MB and exits before the first poll. The limit still holds."""
+        run, _ = self._run(tmp_path, "burst", SESHAT_FETCH_MAX_ENV_BYTES=str(1024 * 1024))
+        assert run.returncode != 0
+        assert "size limit" in run.stdout + run.stderr
+
+    def test_an_environment_over_the_file_limit_after_uv_exits_fails(self, tmp_path: Path) -> None:
+        run, _ = self._run(tmp_path, "many", SESHAT_FETCH_MAX_ENV_FILES="5")
+        assert run.returncode != 0
+        assert "size limit" in run.stdout + run.stderr
+
+    def test_an_environment_within_the_limits_still_passes(self, tmp_path: Path) -> None:
+        run, _ = self._run(
+            tmp_path,
+            "burst",
+            SESHAT_FETCH_MAX_ENV_BYTES=str(8 * 1024 * 1024),
+            SESHAT_FETCH_MAX_ENV_FILES="50",
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
 
     def test_a_uv_that_hangs_is_killed_at_the_time_limit(self, tmp_path: Path) -> None:
         run, _ = self._run(tmp_path, "hang", SESHAT_FETCH_UV_SECONDS="2")

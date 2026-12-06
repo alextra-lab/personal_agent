@@ -769,7 +769,15 @@ class GitHubRepoPipeline:
             result = python_check_result(None, [], problem=problem)
             await self._record_check(job, fence, result)
             return False
-        inputs, repo = fetch_inputs_tar(pyproject, lock), repo_tar(files)
+        try:
+            inputs, repo = fetch_inputs_tar(pyproject, lock), repo_tar(files)
+        except ValueError as exc:
+            # A committed file name that cannot be a path in the tar (a backslash, for example).
+            # This is a problem of the repo, so the check fails and the job does not end in error.
+            await self._record_check(
+                job, fence, python_check_result(None, [], problem=str(exc)[:300])
+            )
+            return False
 
         async def prepare(conn: asyncpg.Connection) -> PythonCheckSetup:
             del conn

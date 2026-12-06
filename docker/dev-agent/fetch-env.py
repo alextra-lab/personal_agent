@@ -119,7 +119,14 @@ def main() -> int:
     if proc.returncode != 0:
         print(f"FAIL: uv sync exited with {proc.returncode}")
         return 1
+    # The watcher polls, so uv can write past the limit and exit between two polls. Check once more.
     size, count = env_size(ENV_DIR)
+    if size > MAX_ENV_BYTES or count > MAX_ENV_FILES:
+        print(
+            f"FAIL: the environment passed the size limit "
+            f"({size} B of {MAX_ENV_BYTES} B, {count} files of {MAX_ENV_FILES})"
+        )
+        return 1
     print(f"environment: {size} B in {count} files")
     return 0
 

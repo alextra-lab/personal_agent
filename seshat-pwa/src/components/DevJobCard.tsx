@@ -6,7 +6,8 @@
  * Shows the state, the latest step of the OpenCode event stream and the spend against the cap.
  * At the end it shows the artifact card (success) or the failure with the repo link and the
  * check result, and the branch link when the gateway pushed a head (A2.5). When main did not move
- * to the result (D8.9), it says so. A Python job (A3.5, FRE-1827) shows the repo link and the
+ * to the result (D8.9), it says so. For a Python job it says so whenever `main_moved` is not true,
+ * because `main` is the only delivery of that kind. A Python job (A3.5, FRE-1827) shows the repo link and the
  * result of its check, and no artifact card.
  */
 
@@ -128,7 +129,7 @@ export function DevJobCard({ card }: DevJobCardProps) {
         </p>
       )}
 
-      {card.ended && card.main_moved === false && (
+      {card.ended && (card.main_moved === false || (python && card.main_moved !== true)) && (
         <p className="mt-2 text-xs text-ink-muted">main did not move to this result.</p>
       )}
 

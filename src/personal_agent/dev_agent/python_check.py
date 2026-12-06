@@ -159,6 +159,8 @@ def step_from_run(name: PythonStepName, run: BytesResult) -> CheckStep:
     if run.returncode == 125:
         return CheckStep(name, False, (f"the {name} step printed more than its output limit",))
     text = run.stdout.decode("utf-8", "replace") + ("\n" + run.stderr if run.stderr.strip() else "")
+    # PostgreSQL jsonb refuses a NUL byte (written as \u0000), and the job would end in error.
+    text = text.replace("\x00", "")
     lines = [line for line in text.splitlines() if line.strip()][-KEPT_LINES:]
     return CheckStep(name, run.returncode == 0, _clip(lines))
 

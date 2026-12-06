@@ -270,6 +270,54 @@ describe('DevJobCard — a Python job (ADR-0159 A3.5, FRE-1827)', () => {
     expect(screen.getByText(/repo_tests: no tests ran/)).toBeDefined();
   });
 
+  it.each([null, false])('says that main did not move when a python job has main_moved %s', (moved) => {
+    render(
+      <DevJobCard
+        card={card({
+          kind: 'python',
+          event: 'end',
+          state: 'succeeded',
+          ended: true,
+          repo_url: 'https://github.com/example-org/prog',
+          check_result: { passed: true, steps },
+          main_moved: moved,
+        })}
+      />,
+    );
+    expect(screen.getByText(/check passed/i)).toBeDefined();
+    expect(screen.getByText(/main did not move/i)).toBeDefined();
+  });
+
+  it('says nothing about main when a python job moved it', () => {
+    render(
+      <DevJobCard
+        card={card({
+          kind: 'python',
+          event: 'end',
+          state: 'succeeded',
+          ended: true,
+          check_result: { passed: true, steps },
+          main_moved: true,
+        })}
+      />,
+    );
+    expect(screen.queryByText(/main did not move/i)).toBeNull();
+  });
+
+  it('says nothing about main while a python job runs', () => {
+    render(<DevJobCard card={card({ kind: 'python', state: 'running', main_moved: null })} />);
+    expect(screen.queryByText(/main did not move/i)).toBeNull();
+  });
+
+  it('keeps a page job as it was: no line about main when main_moved is null', () => {
+    render(
+      <DevJobCard
+        card={card({ event: 'end', state: 'succeeded', ended: true, result_artifact_id: 'a1' })}
+      />,
+    );
+    expect(screen.queryByText(/main did not move/i)).toBeNull();
+  });
+
   it('shows no passed-check line on a page job', () => {
     render(
       <DevJobCard

@@ -22,7 +22,9 @@ The three steps:
 ``repo_tests``
     Run ``pytest`` of the environment on the repo. At least one test must run and pass, and none may
     fail. The result is read from the JUnit report that pytest writes, so a test that ends the
-    process with exit code 0 does not pass.
+    process with exit code 0 and no report does not pass. This does not stop a repo that forges
+    the report itself (a ``conftest.py`` that writes it and exits, or a ``pytest.py`` in the repo):
+    the repo code runs in the same process as pytest, and the container is the limit.
 
 The repo's code runs only in child processes of this script. This file uses only the standard
 library, because it runs with the image's own Python, not the environment's.

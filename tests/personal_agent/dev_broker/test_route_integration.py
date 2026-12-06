@@ -437,7 +437,7 @@ async def test_a_job_approved_with_a_model_runs_every_call_on_that_model(
 
     session_id, request_id = uuid4(), f"fre1824-test-{uuid4()}"
     active = await admin_pool.fetchval(
-        "SELECT 1 FROM dev_jobs WHERE state IN ('queued','running','checking','delivering') LIMIT 1"
+        "SELECT 1 FROM dev_jobs WHERE state IN ('queued','running','awaiting_budget','checking','delivering') LIMIT 1"
     )
     if active:
         pytest.skip("a job is active on the test stack, so the one-job slot is taken")

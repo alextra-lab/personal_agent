@@ -47,6 +47,8 @@ async def delete_test_jobs(pool: asyncpg.Pool) -> None:
         if not ids:
             return
         await conn.execute("DELETE FROM dev_job_actions WHERE job_id = ANY($1::uuid[])", ids)
+        await conn.execute("DELETE FROM dev_job_pauses WHERE job_id = ANY($1::uuid[])", ids)
+        await conn.execute("DELETE FROM dev_job_extensions WHERE job_id = ANY($1::uuid[])", ids)
         await conn.execute("DELETE FROM dev_job_calls WHERE job_id = ANY($1::uuid[])", ids)
         await conn.execute("DELETE FROM dev_job_spend WHERE job_id = ANY($1::uuid[])", ids)
         await conn.execute("DELETE FROM dev_job_tokens WHERE job_id = ANY($1::uuid[])", ids)
@@ -66,7 +68,7 @@ async def admin_pool() -> AsyncIterator[asyncpg.Pool]:
         await delete_test_jobs(pool)
         other = await pool.fetchval(
             "SELECT count(*) FROM dev_jobs WHERE state IN "
-            "('queued','running','checking','delivering')"
+            "('queued','running','awaiting_budget','checking','delivering')"
         )
         if other:
             pytest.skip("a non-test job is active on the test stack, so the one-job slot is taken")

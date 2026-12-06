@@ -179,8 +179,10 @@ class TokenSignal:
     """The job token's state, read on each renewal (D5.8).
 
     Attributes:
-        status: ``active``, ``stopped`` or ``revoked``, or ``None`` before the token exists.
-        stop_reason: ``cap_reached`` or ``cost_unknown`` when the broker stopped the token.
+        status: ``active``, ``paused``, ``stopped`` or ``revoked``, or ``None`` before the token
+            exists.
+        stop_reason: ``cap_reached``, ``cost_unknown`` or ``cost_gate_denied`` when the broker
+            stopped the token.
     """
 
     status: str | None
@@ -234,7 +236,8 @@ async def _month_cap_reached(
     Args:
         conn: A connection. With ``lock``, it must be in a transaction.
         month: The first day of the UTC month, from the broker's ``month_start``.
-        month_cap_usd: The cap.
+        month_cap_usd: The ceiling of a month with no approved step (the ``broker.yaml`` value).
+            A row of ``dev_month_caps`` replaces it for its month (A1.9).
         lock: Take the month row ``FOR UPDATE``, as the broker does before a reservation.
 
     Returns:
@@ -247,8 +250,12 @@ async def _month_cap_reached(
         """,
         month,
     )
+    # The gateway's approved steps are in the table, not in the config (A1.9).
+    approved = await conn.fetchval(
+        "SELECT cap_usd FROM dev_month_caps WHERE month_start = $1", month
+    )
     # No row yet: the broker made no call this month, so the spend is zero.
-    return Decimal(spent or 0) >= month_cap_usd
+    return Decimal(spent or 0) >= (approved if approved is not None else month_cap_usd)
 
 
 def _job(row: asyncpg.Record) -> DevJob:
@@ -837,6 +844,8 @@ class JobStore:
     async def seconds_left(self, job_id: UUID, limit_seconds: float) -> float:
         """Return the time left before the job's limit, from Postgres time (D9.7).
 
+        The time that the job waited for a budget answer does not count (A1.7).
+
         Args:
             job_id: The job.
             limit_seconds: The limit from ``started_at``.
@@ -846,7 +855,8 @@ class JobStore:
         """
         left = await self._pool.fetchval(
             """
-            SELECT EXTRACT(EPOCH FROM (started_at + make_interval(secs => $2)) - clock_timestamp())
+            SELECT EXTRACT(EPOCH FROM
+                       (started_at + make_interval(secs => $2 + paused_seconds)) - clock_timestamp())
               FROM dev_jobs WHERE id = $1
             """,
             job_id,

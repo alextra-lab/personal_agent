@@ -1,3 +1,4 @@
+# ruff: noqa: D101, D103
 """One owner push per unanswered budget question, after a delay (ADR-0159 A5, AC-15; FRE-1826).
 
 The budget question of a dev-agent job uses the same helper as the approval card (FRE-1821). The

@@ -1,3 +1,4 @@
+# ruff: noqa: D101, D102, D103, D107, E731
 """The supervisor and the budget steps (ADR-0159 Amendment 1, A1.4-A1.8, A5; AC-11, AC-15; FRE-1826).
 
 The store runs on the test stack. Docker, the agent and the pipeline are fakes. The fake agent
@@ -38,7 +39,6 @@ from .supervisor_fakes import (
     ManualClock,
     RecordingPipeline,
     adapter_factory,
-    succeed,
     until,
 )
 
@@ -540,8 +540,3 @@ class TestThePushQuestion:
         await h.answer(job, pause.step, "stop")
         assert await is_unanswered() is False
         await _advance_until(clock, lambda: sup._current is not None and sup._current.done())
-
-
-async def test_succeed_is_the_default_resume() -> None:
-    """The fake adapter ends a second prompt at once, so a test names a resume only to change it."""
-    assert succeed is not None

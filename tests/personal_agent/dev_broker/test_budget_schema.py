@@ -1,3 +1,4 @@
+# ruff: noqa: D101, D103
 # ruff: noqa: D102
 """Migration 0046 and its init.sql mirror: the caps that the broker reads and cannot change.
 

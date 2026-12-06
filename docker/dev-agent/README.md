@@ -242,8 +242,13 @@ job and step.
   The server checks the owner and the session of the connection.
 - **Audit.** For every job, `start_cap_usd` plus the sum of the job amounts of its `extend` rows equals
   `job_cap_usd`, and spend is at most that cap. Every pause row has one answer row, or its job still waits.
-- **Deploy order.** Apply `0046_dev_job_budget_steps.sql` as the admin role after `0045`, with no job running.
-  Then restart the broker (it reads the new `broker.yaml` fields), then rebuild the gateway and the PWA.
+- **Deploy order.** (1) Apply `0046_dev_job_budget_steps.sql` as the admin role, after `0045`, with no job
+  running. (2) Rebuild `seshat-dev-broker`: its code and `config/dev_agent/broker.yaml` are baked into the image
+  (`COPY config/`), so a restart is not enough. (3) Rebuild `seshat-gateway`. (4) Build the PWA. If only one side
+  is new: the new broker on a database without 0046 fails every call (it reads `job_cap_usd`), so never run it
+  before the migration. An old broker on the new schema keeps the old EUR cap and its `call_too_large` and
+  `cap_reached` refusals, and ignores the new columns. An old gateway with the new broker issues tokens with the
+  column default (USD 5), but it does not know `paused`: the run ends and the job fails with `agent: failed`.
 
 ## The job supervisor (FRE-1684)
 

@@ -139,6 +139,11 @@ export interface UseAgentStreamReturn {
   sendConstraintDecision: (requestId: string, actionId: string, remember: boolean) => void;
   /** Send a USER_CANCEL (Stop button) to halt the current turn. */
   sendUserCancel: () => void;
+  /**
+   * Answer a dev-agent job's budget question (ADR-0159 A1.6). The message has no amount: the
+   * server holds the amount of the step.
+   */
+  sendDevJobBudgetDecision: (jobId: string, step: number, decision: 'extend' | 'stop') => void;
   disconnect: () => void;
   clearMessages: () => void;
   /** Replace the message list with a server-hydrated history. */
@@ -1045,6 +1050,18 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     streamRef.current?.send({ type: 'USER_CANCEL' });
   }, []);
 
+  const sendDevJobBudgetDecision = useCallback(
+    (jobId: string, step: number, decision: 'extend' | 'stop'): void => {
+      streamRef.current?.send({
+        type: 'DEV_JOB_BUDGET_DECISION',
+        job_id: jobId,
+        step,
+        decision,
+      });
+    },
+    [],
+  );
+
   const dismissClassifiedError = useCallback((): void => {
     setClassifiedError(null);
   }, []);
@@ -1106,6 +1123,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     handleApprovalDecision,
     sendConstraintDecision,
     sendUserCancel,
+    sendDevJobBudgetDecision,
     disconnect,
     clearMessages,
     seedMessages,

@@ -113,3 +113,40 @@ describe('parseDevJobCard — the branch link and the save problem (FRE-1822)', 
     expect(card?.save_problem).toBeNull();
   });
 });
+
+describe('parseDevJobCard — the budget question (ADR-0159 A1.5, FRE-1826)', () => {
+  const budget = {
+    step: 1,
+    binding_cap: 'month',
+    needed_usd: '0.5',
+    extend_usd: '5.00',
+    answer_by: '2030-01-01T12:15:00+00:00',
+  };
+
+  it('accepts the awaiting_budget state with its question', () => {
+    const card = parseDevJobCard(payload({ state: 'awaiting_budget', budget }));
+    expect(card?.state).toBe('awaiting_budget');
+    expect(card?.budget).toEqual(budget);
+  });
+
+  it('reads a card without a budget as no question', () => {
+    expect(parseDevJobCard(payload())?.budget).toBeNull();
+  });
+
+  it.each([
+    ['a text step', { ...budget, step: '1' }],
+    ['an unknown cap', { ...budget, binding_cap: 'year' }],
+    ['a numeric amount', { ...budget, extend_usd: 5 }],
+    ['not an object', 'ask'],
+  ])('drops a question with %s and still shows the card', (_name, bad) => {
+    const card = parseDevJobCard(payload({ state: 'awaiting_budget', budget: bad }));
+    expect(card?.state).toBe('awaiting_budget');
+    expect(card?.budget).toBeNull();
+  });
+
+  it('lets the newest card replace the question', () => {
+    const waiting = parseDevJobCard(payload({ state: 'awaiting_budget', budget }))!;
+    const running = parseDevJobCard(payload({ state: 'running' }))!;
+    expect(mergeDevJob(waiting, running).budget).toBeNull();
+  });
+});

@@ -17,6 +17,7 @@ import os
 import subprocess
 import tarfile
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -44,11 +45,13 @@ class LocalHost:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.created: list[str] = []
+        self.descriptions: dict[str, str | None] = {}
         self.public: set[str] = set()
         self.fail_remote = False
 
-    async def create_private_repo(self, name: str) -> None:
+    async def create_private_repo(self, name: str, description: str | None = None) -> None:
         path = self.root / f"{name}.git"
+        self.descriptions.setdefault(name, description)
         if not path.exists():
             subprocess.run(["git", "init", "-q", "--bare", str(path)], check=True)
             self.created.append(name)
@@ -277,16 +280,55 @@ class TestPrepare:
         assert git(ws, "symbolic-ref", "HEAD").strip() == f"refs/heads/{job_branch(job.id)}"
         assert (ws / "AGENTS.md").exists()
 
+    async def test_a_build_creates_the_repo_that_the_card_named_with_its_description(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        """FRE-1828 AC-1 and AC-3."""
+        job_id = uuid4()
+        planned = f"script-akamai-threat-scan-{job_id.hex[:8]}"
+        job = await make_job(
+            job_id=job_id,
+            kind="python",
+            planned_repo=planned,
+            task_text="Write the akamai-threat-scan CLI.\nIt reads a feed.\n\nRequirements: x",
+        )
+        prepared = await env.pipeline.prepare(job, await env.fence_for(job))
+
+        assert prepared.job.repo == planned
+        assert env.host.created == [planned]
+        assert (await env.row(job.id))["repo"] == planned
+        description = env.host.descriptions[planned] or ""
+        assert description.startswith("Write the akamai-threat-scan CLI.")
+        assert str(job_id) in description
+        assert datetime.now(UTC).date().isoformat() in description
+        assert "It reads a feed" not in description
+
+    async def test_a_job_with_no_planned_repo_keeps_the_old_name(
+        self, env: Env, make_job: MakeJob
+    ) -> None:
+        """A job that was queued before migration 0047 has no planned repo."""
+        job = await make_job()
+        assert job.planned_repo is None
+        prepared = await env.pipeline.prepare(job, await env.fence_for(job))
+        assert prepared.job.repo == f"page-{job.id.hex[:8]}"
+
     async def test_large_page_import_hash(self, env: Env, make_job: MakeJob) -> None:
         """AC: a non-agent page over 256 KB imports, with equal SHA-256 at the base commit."""
         user = await env.user()
         html = b"<!doctype html><html><body>" + b"<p>row</p>" * 40_000 + b"</body></html>"
         assert len(html) > 256 * 1024
         source = await env.artifact(user, html, slug="Big Page")
-        job = await make_job(mode="fix", source_artifact_id=source, user_id=user)
+        job_id = uuid4()
+        job = await make_job(
+            job_id=job_id,
+            mode="fix",
+            source_artifact_id=source,
+            user_id=user,
+            planned_repo=f"page-big-page-{job_id.hex[:8]}",
+        )
         prepared = await env.pipeline.prepare(job, await env.fence_for(job))
         repo, base = prepared.job.repo, prepared.job.base_commit
-        assert repo == f"big-page-{job.id.hex[:8]}"
+        assert repo == f"page-big-page-{job.id.hex[:8]}"
         stored = env.host.blob(repo or "", f"{base}:dist/index.html")
         assert hashlib.sha256(stored).hexdigest() == hashlib.sha256(html).hexdigest()
         assert env.host.ref(repo or "", "refs/heads/main") == base

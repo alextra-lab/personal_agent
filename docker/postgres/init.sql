@@ -686,6 +686,9 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     paused_seconds      DOUBLE PRECISION NOT NULL DEFAULT 0,
     -- A3.1 (FRE-1827, migration 0045): what the job builds. A Python job takes mode 'build' only.
     kind                TEXT NOT NULL DEFAULT 'page',
+    -- D8.3 (FRE-1828, migration 0047): the repo name that the approval card showed,
+    -- '<type>-<name>-<8 hex of the job id>'. `repo` is stored by `prepare` from it.
+    planned_repo        TEXT,
     CONSTRAINT dev_jobs_kind_check CHECK (kind IN ('page', 'python')),
     CONSTRAINT dev_jobs_python_is_build CHECK (kind <> 'python' OR mode = 'build'),
     CHECK (mode <> 'fix' OR source_artifact_id IS NOT NULL)

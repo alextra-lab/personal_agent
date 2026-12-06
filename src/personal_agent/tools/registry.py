@@ -22,14 +22,24 @@ class PreCardCheck(Protocol):
     The execution layer calls it when the call is about to show a card, after the mode check,
     the argument rules and the deny rules. A ``ToolError`` refuses the call with no card. It must
     not write.
+
+    A check may return card fields (FRE-1828): values that the gateway decides, such as the name
+    of the repo that a job will use. The layer adds them to the arguments before the card, the
+    approval hash and the grant, and a field of the same name from the model is replaced. The
+    owner so approves what the gateway will use.
     """
 
-    async def __call__(self, arguments: Mapping[str, object], ctx: TraceContext) -> None:
-        """Refuse a call that is certain to fail.
+    async def __call__(
+        self, arguments: Mapping[str, object], ctx: TraceContext
+    ) -> Mapping[str, object] | None:
+        """Refuse a call that is certain to fail, and name the fields that the card adds.
 
         Args:
             arguments: The call's arguments, as the model sent them.
             ctx: The call's trace context, with the user and the session.
+
+        Returns:
+            The card fields, or ``None`` for none.
 
         Raises:
             ToolError: The call cannot succeed.

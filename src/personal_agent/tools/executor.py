@@ -713,9 +713,10 @@ async def _check_permissions(
             "approval_no_transport",
         )
 
+    card_fields: Mapping[str, object] | None = None
     if pre_card_check is not None:
         try:
-            await pre_card_check(arguments, trace_ctx)
+            card_fields = await pre_card_check(arguments, trace_ctx)
         except ToolError as refused:
             log.info(
                 "tool_refused_before_card",
@@ -725,7 +726,7 @@ async def _check_permissions(
                 session_id=session_id,
             )
             return PermissionRefused(reason=f"pre_card_{refused.code}", error=refused.detail)
-        except Exception as exc:  # noqa: BLE001 — the executor repeats its checks after the card
+        except Exception as exc:  # noqa: BLE001 — a card without its check is not shown (FRE-1828)
             log.warning(
                 "tool_pre_card_check_failed",
                 tool_name=tool_name,
@@ -733,6 +734,38 @@ async def _check_permissions(
                 trace_id=trace_ctx.trace_id,
                 session_id=session_id,
             )
+            return _permission_refusal(
+                tool_name=tool_name,
+                reason="pre_card_check_failed",
+                code="approval_unavailable",
+                message=f"{asked}, and the check before its card failed. It did not run.",
+                next_action="Retry once. If it fails again, tell the user.",
+            )
+    if card_fields:
+        # FRE-1828: the gateway's fields win over the model's, and they enter the card, the hash
+        # and the grant, so the owner approves what the executor will use. The executor gets the
+        # model's arguments, filtered to the tool's parameters. A card field with the name of a
+        # parameter or of a reserved one would show a value that the tool never receives.
+        clash = sorted(
+            set(card_fields) & ({p.name for p in tool_def.parameters} | _RESERVED_PARAMS)
+        )
+        if clash:
+            log.error(
+                "tool_pre_card_field_clash",
+                tool_name=tool_name,
+                fields=clash,
+                trace_id=trace_ctx.trace_id,
+                session_id=session_id,
+            )
+            return _permission_refusal(
+                tool_name=tool_name,
+                reason="pre_card_field_clash",
+                code="approval_unavailable",
+                message=f"{asked}, and the check before its card named a parameter of the tool. "
+                "It did not run.",
+                next_action="Do not retry. Tell the user that the tool is misconfigured.",
+            )
+        arguments = {**arguments, **card_fields}
 
     choice: "ApprovalModelChoice | None" = None
     if model_choice is not None:

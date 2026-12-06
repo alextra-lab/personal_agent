@@ -136,6 +136,31 @@ Every other value keeps `text/html` and the D2 CSP. This includes SVG, every scr
 
 **PWA:** the viewer shows the four photo types in an `<img>`, not in the iframe, because a browser does not scale an image document inside an iframe. An `<img>` decodes pixels and runs no script, so it needs no sandbox. The PWA origin cannot read the pixels, because the Worker sends no CORS header. Every other type, SVG and HTML included, stays in the iframe with `sandbox="allow-scripts"`. A PDF does not show there, so a PDF has only **Open**. Never remove the iframe sandbox to show one.
 
+#### Note (2026-12-06, FRE-1829) — Markdown artifacts are shown as formatted pages
+
+An agent can store `text/markdown` (`artifact_write`, `notes_write`, and uploads). `/{id}` sent those bytes as `text/html`, so the browser showed unformatted text. The owner's decision: the stored object stays Markdown, byte for byte, and the Worker does the rendering at view time. No HTML copy is stored.
+
+**What the Worker sends.** For a stored type that parses to exactly `text/markdown` (same strict parse as FRE-1794), `/{id}` answers with a small HTML page and **the D2 CSP, unchanged**, with `nosniff`. The page holds the Markdown source, escaped (`&`, `<`, `>`) in a `<pre>`, so no tag of the source can start. It loads one parser, `markdown-it@15.0.3`, from `/lib/markdown-it@15.0.3/markdown-it.umd.min.js` (D2a: a pinned file of our own host, as a classic script). A short inline script then renders the source into the page. If the parser does not load, the reader sees the escaped source.
+
+**Why the parser runs in the sandbox and not in the Worker.** The Worker is the trusted part of this model, and it has a small CPU budget. A measured render of a dense 24 KB document took 30 to 60 ms in Node, and the Workers plan of the account is not verified (the free plan allows 10 ms of CPU per request). The parser has had several quadratic-time and ReDoS advisories. In the sandbox, such a fault stops only the reader's own tab. The Worker stays a thin envelope.
+
+**Raw HTML and links.**
+- The parser runs with `html: false`. Raw HTML in the Markdown, such as `<script>`, `<img onerror>`, `<iframe>` or `<svg onload>`, shows as text and never becomes markup.
+- A link keeps only `http`, `https`, `mailto` and targets with no scheme. A `javascript:`, `vbscript:`, `data:`, `blob:`, `ftp:` or custom-scheme target shows as text. Each link has `rel="noopener noreferrer nofollow"` and `referrerpolicy="no-referrer"`, and no `target`.
+- A remote image is a text link, because `img-src` blocks remote images.
+- This is defence in depth. If the page ran an injected script, it would still be in the D2 sealed box with an opaque origin and `connect-src 'none'`.
+
+**Raw source.** `?raw` on a Markdown artifact returns the stored bytes, unchanged, as `text/plain; charset=utf-8`, with `nosniff` and the D2 CSP. `Content-Length` is the size of the R2 object. `?raw` has no effect on any other type. A browser does not run `text/plain` with `nosniff` as a script or a page.
+
+**What does not change.** Every other value keeps its exact headers: the five media types (FRE-1794), `text/html`, SVG, and every unknown or malformed value. The probe branch does not change. The `/lib/` headers do not change. The agent reads the Markdown from R2 through the store and never through the Worker, so it sees the source.
+
+**Limits, stated honestly.**
+- There is no `integrity` attribute on the parser tag on the artifact host. A script with `integrity` needs a CORS answer, and `/lib/` on the artifact host sends no CORS header (D2a). The pin is the versioned path and the bytes in R2. The Worker repository holds the vendored file and a test that pins its SHA-384.
+- A link works with **Open**. In the **Expand** viewer, the sandbox has no `allow-popups` and no `allow-top-navigation`, so a link click loads in the frame. Most sites refuse to be framed. This is the D2 omission, and it stays.
+- A Markdown note (`type = note`) is served in the same way, because the Worker keys on the stored content type and not on the row type.
+- The share host does not serve Markdown. It keeps its 503 page for `text/markdown`, so the Worker stays a second gate behind the gateway (ADR-0153 Amendment 1, L5). A share link for Markdown needs a later decision, with the gateway side and the Worker side together. `make verify-share-boundary` checks that the share host serves the pinned parser bytes from `/lib/`.
+- A Markdown file above 1 MiB of stored bytes gets the `?raw` answer (plain text) in place of the page, so the Worker never holds a large file in memory to build a page.
+
 ### D3 — The CSP header is the single primary boundary on both delivery paths (tier-1 complete, tier-2 bounded)
 
 There are two delivery paths, and the security model must hold identically on both:

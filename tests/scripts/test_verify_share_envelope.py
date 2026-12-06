@@ -29,6 +29,7 @@ ORIGIN: str = _FIXTURES["share_origin"]
 ARTIFACT_ID = "0f0e0d0c-0b0a-4908-8706-050403020100"
 TOKEN = "A" * 43
 KATEX = b"/* pinned katex bytes */"
+MARKDOWN_IT = b"/* pinned markdown-it bytes */"
 
 
 def _headers(name: str) -> list[tuple[str, str]]:
@@ -55,6 +56,8 @@ def _share_host(
             return overrides[path]
         if path == f"/{SHARE_LIB_PROBE_PATH}":
             return httpx.Response(200, headers=_lib_headers(), content=KATEX)
+        if path == f"/{verify_share_envelope.MARKDOWN_IT_LIB_PATH}":
+            return httpx.Response(200, headers=_lib_headers(), content=MARKDOWN_IT)
         if path == f"/s/{TOKEN}":
             if request.method != "GET":
                 return httpx.Response(405, headers=_headers("method_405"), content=b"<p>405</p>")
@@ -77,6 +80,7 @@ def _pin_katex_sri(monkeypatch: pytest.MonkeyPatch) -> None:
         origin=real.origin, by_lib_path={**real.by_lib_path, entry.lib_path: fake_entry}
     )
     monkeypatch.setattr(verify_share_envelope, "load_substitution_map", lambda: fake)
+    monkeypatch.setattr(verify_share_envelope, "MARKDOWN_IT_SRI", compute_sri(MARKDOWN_IT))
 
 
 def _run(argv: list[str], handler: Handler) -> int:
@@ -181,6 +185,7 @@ class TestBoundary:
         assert _boundary(handler) == 0
         assert {r.url.path for r in seen} == {
             f"/{SHARE_LIB_PROBE_PATH}",
+            f"/{verify_share_envelope.MARKDOWN_IT_LIB_PATH}",
             "/",
             f"/{ARTIFACT_ID}",
             f"/internal/artifacts/{ARTIFACT_ID}",
@@ -191,6 +196,22 @@ class TestBoundary:
         tampered = httpx.Response(200, headers=_lib_headers(), content=b"/* other bytes */")
         handler, _ = _share_host({f"/{SHARE_LIB_PROBE_PATH}": tampered})
         assert _boundary(handler) == 1
+
+    def test_changed_markdown_parser_bytes_fail(self) -> None:
+        tampered = httpx.Response(200, headers=_lib_headers(), content=b"/* other parser */")
+        handler, _ = _share_host({f"/{verify_share_envelope.MARKDOWN_IT_LIB_PATH}": tampered})
+        assert _boundary(handler) == 1
+
+    def test_missing_markdown_parser_fails(self, capsys: pytest.CaptureFixture[str]) -> None:
+        handler, _ = _share_host(
+            {
+                f"/{verify_share_envelope.MARKDOWN_IT_LIB_PATH}": httpx.Response(
+                    404, headers=_headers("not_found_404"), content=b"<p>404</p>"
+                )
+            }
+        )
+        assert _boundary(handler) == 1
+        assert "markdown-it" in capsys.readouterr().out
 
     def test_toolkit_with_credentials_header_fails(self) -> None:
         headers = [*_lib_headers(), ("Access-Control-Allow-Credentials", "true")]

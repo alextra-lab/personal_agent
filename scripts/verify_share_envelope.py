@@ -13,7 +13,9 @@ Two modes, both exit 0 only when every check passes:
 * Boundary (V-L5, share hostname part): ``/lib/katex@0.18.2/katex.min.js`` returns
   200 with the pinned bytes (SRI from ``config/artifact_lib_substitution_map.json``)
   and the share ``/lib/`` headers; ``/``, ``/{X}``, ``/internal/artifacts/{X}`` and an
-  unknown ``/lib/`` path each return the 404 page with the error-page CSP::
+  unknown ``/lib/`` path each return the 404 page with the error-page CSP. The artifact
+  Worker's Markdown parser, ``/lib/markdown-it@15.0.3/markdown-it.umd.min.js``, must also
+  serve the pinned bytes (SHA-384 below, FRE-1829)::
 
       uv run python scripts/verify_share_envelope.py --boundary https://share.example.com --artifact-id <X>
 
@@ -46,6 +48,12 @@ from personal_agent.storage.artifact_export import load_substitution_map
 _KINDS: tuple[ShareCspKind, ...] = ("html", "svg", "media")
 #: A ``/lib/`` path that the toolkit does not hold; it must get the 404 page.
 _UNKNOWN_LIB_PATH = "lib/katex@0.18.2/not-in-the-toolkit.js"
+#: The Markdown parser that the artifact Worker's page loads (FRE-1829, ADR-0089 note of
+#: 2026-12-06). It is not in the toolkit manifest, so its pin is here, and in the Worker test
+#: of the private infrastructure repository. It is the SHA-384 of ``dist/browser/markdown-it.umd.min.js``
+#: of the npm package ``markdown-it`` 15.0.3. Change both when the version moves.
+MARKDOWN_IT_LIB_PATH = "lib/markdown-it@15.0.3/markdown-it.umd.min.js"
+MARKDOWN_IT_SRI = "sha384-ARStLecQmtLYjBgfD3+w+irhiSoLTnFk/ne6c0gRWQKQtC9791ZLMQ9D3OaBISt3"
 
 
 _DEFAULT_PORTS = {"https": 443, "http": 80}
@@ -112,12 +120,11 @@ def _check_one(
     return False
 
 
-def _check_lib(client: httpx.Client, origin: str) -> bool:
-    """Fetch the pinned toolkit file and compare it to the substitution map."""
-    expected_sri = load_substitution_map().by_lib_path[SHARE_LIB_PROBE_PATH].sri
-    label = f"/{SHARE_LIB_PROBE_PATH}"
+def _check_lib(client: httpx.Client, origin: str, path: str, expected_sri: str) -> bool:
+    """Fetch one pinned toolkit file and compare its bytes to ``expected_sri``."""
+    label = f"/{path}"
     try:
-        response = client.get(f"{origin}/{SHARE_LIB_PROBE_PATH}")
+        response = client.get(f"{origin}/{path}")
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         print(f"  FAIL  {label}  (request failed: {type(exc).__name__})")
         return False
@@ -146,7 +153,11 @@ def _check_boundary(client: httpx.Client, origin: str, artifact_id: str) -> bool
         "/internal/artifacts/{X}": f"{origin}/internal/artifacts/{x}",
         "/lib/<unknown>": f"{origin}/{_UNKNOWN_LIB_PATH}",
     }
-    results = [_check_lib(client, origin)]
+    katex_sri = load_substitution_map().by_lib_path[SHARE_LIB_PROBE_PATH].sri
+    results = [
+        _check_lib(client, origin, SHARE_LIB_PROBE_PATH, katex_sri),
+        _check_lib(client, origin, MARKDOWN_IT_LIB_PATH, MARKDOWN_IT_SRI),
+    ]
     for label, url in not_found.items():
         results.append(
             _check_one(

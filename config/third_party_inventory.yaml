@@ -432,7 +432,7 @@ components:
     status: "not_in_repo"
     pinned_in: []
     upstream: {github: "markdown-it/markdown-it"}
-    note: "Not in this repository. The artifact Worker (private infrastructure repository, worker/artifacts.js) loads it from /lib/ to show Markdown artifacts as formatted pages (FRE-1829, ADR-0089 note of 2026-12-06). The Worker repository holds the vendored file and a test that pins its hash. It is not in config/artifact_lib_manifest.json, so it is not offered to agent-built pages. To move the version: read the release notes, change the path in the Worker and in R2, and change the hash in the Worker test. Upstream has had many quadratic-time advisories, so watch it."
+    note: "Not in this repository. The artifact Worker (private infrastructure repository, worker/artifacts.js) loads it from /lib/ to show Markdown artifacts as formatted pages (FRE-1829, ADR-0089 note of 2026-12-06). The Worker repository holds the vendored file and a test that pins its hash. scripts/verify_share_envelope.py (make verify-share-boundary) pins the same SHA-384 for the share host. It is not in config/artifact_lib_manifest.json, so it is not offered to agent-built pages. To move the version: read the release notes, change the path in the Worker and in R2, and change the hash in the Worker test and in scripts/verify_share_envelope.py. Upstream has had many quadratic-time advisories, so watch it."
     last_checked: "2026-12-06"
   - id: searxng
     kind: "external"

@@ -158,7 +158,8 @@ An agent can store `text/markdown` (`artifact_write`, `notes_write`, and uploads
 - There is no `integrity` attribute on the parser tag on the artifact host. A script with `integrity` needs a CORS answer, and `/lib/` on the artifact host sends no CORS header (D2a). The pin is the versioned path and the bytes in R2. The Worker repository holds the vendored file and a test that pins its SHA-384.
 - A link works with **Open**. In the **Expand** viewer, the sandbox has no `allow-popups` and no `allow-top-navigation`, so a link click loads in the frame. Most sites refuse to be framed. This is the D2 omission, and it stays.
 - A Markdown note (`type = note`) is served in the same way, because the Worker keys on the stored content type and not on the row type.
-- The share host has the same page, with its own HTML share CSP (ADR-0153 Amendment 1, L7) and no `?raw` link. It is dormant: the gateway allows a link only for HTML, image and PDF items (L5), so a Markdown item cannot get a link yet.
+- The share host does not serve Markdown. It keeps its 503 page for `text/markdown`, so the Worker stays a second gate behind the gateway (ADR-0153 Amendment 1, L5). A share link for Markdown needs a later decision, with the gateway side and the Worker side together. `make verify-share-boundary` checks that the share host serves the pinned parser bytes from `/lib/`.
+- A Markdown file above 1 MiB of stored bytes gets the `?raw` answer (plain text) in place of the page, so the Worker never holds a large file in memory to build a page.
 
 ### D3 — The CSP header is the single primary boundary on both delivery paths (tier-1 complete, tier-2 bounded)
 

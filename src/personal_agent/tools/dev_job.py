@@ -15,6 +15,12 @@ The owner chooses the job's model on the card (ADR-0159 Amendment 1, Q2). The ca
 models of ``card_models`` in ``config/dev_agent/broker.yaml``, with their catalog prices. The
 choice is part of the decision row, and the job runs on that model only when it matches the row.
 The model is never a tool argument: a call whose arguments name one is refused before the card.
+
+The repo of a new job is named ``<type>-<name>-<8 hex of the job id>`` (FRE-1828). The model
+proposes ``type`` and ``name``. The gateway checks them before the card, mints the job id, and adds
+``job_id`` and ``repo`` to the card's arguments. The card so shows the final repo name, and the
+approval hash covers it. The executor takes the job id and the repo from the approved card, and
+refuses a card whose repo does not match its own id, type and name.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from personal_agent.config import settings
+from personal_agent.dev_agent.github_app import repo_name
 from personal_agent.dev_agent.jobs import (
     ApprovalEvidence,
     JobCreated,
@@ -50,8 +57,9 @@ TOOL_NAME = "start_dev_job"
 #: The longest task text that a job takes.
 MAX_TASK_CHARS = 8000
 
-#: The only arguments of the tool. The model is not one of them (ADR-0159 Amendment 1, Q2).
-_ARGUMENT_NAMES = frozenset({"task", "mode", "kind", "artifact_id"})
+#: The only arguments of the tool. The model is not one of them (ADR-0159 Amendment 1, Q2). The
+#: gateway's own card fields (``job_id``, ``repo``) are not either: only the check adds them.
+_ARGUMENT_NAMES = frozenset({"task", "mode", "kind", "artifact_id", "type", "name"})
 
 #: The kinds of job (ADR-0159 A3.1).
 _KINDS: tuple[JobKind, ...] = ("page", "python")
@@ -100,7 +108,8 @@ start_dev_job_tool = ToolDefinition(
         "card that shows its kind. The call returns at once with the job id; the job runs for "
         "minutes, and its result arrives on the job card. mode 'build' makes something new from "
         "the task. mode 'fix' changes an existing artifact, needs its artifact_id, and works only "
-        "for kind 'page'. Only one job runs at a time."
+        "for kind 'page'. Only one job runs at a time. The job gets its own private repo, named "
+        "<type>-<name>-<job id>: you choose type and name, and the card shows the final name."
     ),
     category="dev_agent",
     parameters=[
@@ -131,6 +140,28 @@ start_dev_job_tool = ToolDefinition(
             name="artifact_id",
             type="string",
             description="The artifact to fix. Required for mode 'fix'. Omit it for 'build'.",
+            required=False,
+        ),
+        ToolParameter(
+            name="type",
+            type="string",
+            description=(
+                "What the new repo contains, not its language: 'page' (one web page), 'app' (a "
+                "larger program with its own interface or service), 'script' (a command-line "
+                "tool or an automation) or 'lib' (code that other code imports). Required for "
+                "mode 'build'. A fix of a page that a job built before uses that page's repo."
+            ),
+            required=False,
+            json_schema={"type": "string", "enum": ["page", "app", "script", "lib"]},
+        ),
+        ToolParameter(
+            name="name",
+            type="string",
+            description=(
+                "What the repo holds, in 2 to 5 words: lowercase a-z and 0-9, words joined by "
+                "single hyphens, at most 40 characters, for example 'click-counter'. Required "
+                "for mode 'build'."
+            ),
             required=False,
         ),
     ],
@@ -245,10 +276,18 @@ class _Checked:
     task: str
     kind: JobKind
     source: UUID | None
+    repo_type: object
+    repo_name_part: object
 
 
 async def _check(
-    task: object, mode: object, kind: object, artifact_id: object, ctx: TraceContext | None
+    task: object,
+    mode: object,
+    kind: object,
+    artifact_id: object,
+    ctx: TraceContext | None,
+    repo_type: object = None,
+    name: object = None,
 ) -> _Checked:
     """Run every check that needs no approval. Used before the card and again after it.
 
@@ -258,6 +297,8 @@ async def _check(
         kind: The kind argument.
         artifact_id: The artifact id argument, or ``None``.
         ctx: The call's trace context.
+        repo_type: The type argument, or ``None``. :func:`_final_repo` checks it.
+        name: The name argument, or ``None``. :func:`_final_repo` checks it.
 
     Returns:
         The validated call, with the running supervisor's job store and the broker config.
@@ -306,20 +347,60 @@ async def _check(
             "the development agent's configuration did not load.",
             "Tell the user that the development agent is not available.",
         ) from None
-    return _Checked(store, broker, user_id, session_id, task.strip(), job_kind, source)
+    return _Checked(
+        store, broker, user_id, session_id, task.strip(), job_kind, source, repo_type, name
+    )
 
 
-async def start_dev_job_pre_card_check(arguments: Mapping[str, object], ctx: TraceContext) -> None:
+async def _final_repo(checked: _Checked, job_id: UUID) -> str:
+    """Return the repo that the job will use (FRE-1828).
+
+    A fix of a page that a job built before keeps that job's repo. Any other job gets a new repo
+    named from the checked ``type`` and ``name`` and the job id.
+
+    Args:
+        checked: The validated call.
+        job_id: The job's id, minted before the card.
+
+    Returns:
+        The repo name.
+
+    Raises:
+        DevJobError: ``invalid_arguments`` for a type outside the list or a name that breaks a
+            rule.
+    """
+    if checked.source is not None:
+        existing = await checked.store.fix_source_repo(checked.source, checked.user_id)
+        if existing is not None:
+            return existing
+    try:
+        return repo_name(checked.repo_type, checked.repo_name_part, job_id)  # type: ignore[arg-type]
+    except ValueError as exc:
+        raise _refuse(
+            "invalid_arguments",
+            f"{exc}.",
+            "Call again with type 'page', 'app', 'script' or 'lib', and a name of 2 to 5 "
+            "lowercase words joined by hyphens, at most 40 characters.",
+        ) from None
+
+
+async def start_dev_job_pre_card_check(
+    arguments: Mapping[str, object], ctx: TraceContext
+) -> dict[str, object]:
     """Refuse before the card a call that is certain to fail (FRE-1687). Writes nothing.
 
     Args:
         arguments: The call's arguments.
         ctx: The call's trace context.
 
+    Returns:
+        The fields that the card adds (FRE-1828): ``job_id``, the id that the job will have, and
+        ``repo``, the repo that it will use. The approval covers both.
+
     Raises:
         DevJobError: ``not_available``, ``invalid_arguments`` (also for an argument that is not
-            one of the tool's four, and for ``python`` with ``fix``), ``job_active`` or
-            ``month_cap_reached``.
+            one of the tool's six, for a type or name that breaks a rule, and for ``python`` with
+            ``fix``), ``job_active`` or ``month_cap_reached``.
     """
     extra = sorted(str(name) for name in arguments if name not in _ARGUMENT_NAMES)
     if extra:
@@ -327,8 +408,8 @@ async def start_dev_job_pre_card_check(arguments: Mapping[str, object], ctx: Tra
         # model on the card, so no argument may name one (ADR-0159 Amendment 1, Q2, AC-16).
         raise _refuse(
             "invalid_arguments",
-            f"the tool takes only task, mode, kind and artifact_id, not {', '.join(extra)[:120]}. "
-            "The user chooses the model on the approval card.",
+            "the tool takes only task, mode, kind, artifact_id, type and name, "
+            f"not {', '.join(extra)[:120]}. The user chooses the model on the approval card.",
             "Call again with only those arguments. Do not name a model.",
         )
     checked = await _check(
@@ -337,6 +418,8 @@ async def start_dev_job_pre_card_check(arguments: Mapping[str, object], ctx: Tra
         arguments.get("kind"),
         arguments.get("artifact_id"),
         ctx,
+        arguments.get("type"),
+        arguments.get("name"),
     )
     if checked.source is not None and not await checked.store.fix_source_exists(
         checked.source, checked.user_id
@@ -346,12 +429,17 @@ async def start_dev_job_pre_card_check(arguments: Mapping[str, object], ctx: Tra
             "no HTML artifact of this user has that artifact_id.",
             "Find the id of the user's page with artifact_list, then call again.",
         )
+    # The job id is minted here so that the card can show the final repo name. A model value of
+    # the same name is refused above, and the layer replaces it anyway.
+    job_id = uuid4()
+    repo = await _final_repo(checked, job_id)
     reason = await checked.store.refusal_before_card(
         month_start(datetime.now(UTC)), checked.broker.month_cap_usd
     )
     if reason is not None:
         message, next_action = _REFUSALS[reason]
         raise _refuse(reason, message, next_action)
+    return {"job_id": str(job_id), "repo": repo}
 
 
 def _per_mtok(price_per_token: float | None) -> str:
@@ -405,6 +493,8 @@ async def start_dev_job_executor(
     mode: str,
     kind: str | None = None,
     artifact_id: str | None = None,
+    type: str | None = None,  # noqa: A002 — the tool's argument name (FRE-1828)
+    name: str | None = None,
     ctx: TraceContext | None = None,
     approval: ApprovalGrant | None = None,
 ) -> dict[str, str]:
@@ -415,6 +505,8 @@ async def start_dev_job_executor(
         mode: ``build`` or ``fix``.
         kind: ``page`` or ``python``. ``python`` takes mode ``build`` only.
         artifact_id: The artifact to fix, for ``fix``.
+        type: What the new repo contains: ``page``, ``app``, ``script`` or ``lib``.
+        name: The repo's content in 2 to 5 words.
         ctx: The turn's trace context, with the user and the session.
         approval: The approved card, set by the execution layer. ``None`` when no card was
             approved. It carries the model that the owner chose on the card.
@@ -434,7 +526,8 @@ async def start_dev_job_executor(
             "a job starts only after the user approves its card, and this call had no approval.",
             "Do not retry. Tell the user that the job needs their approval on the card.",
         )
-    checked = await _check(task, mode, kind, artifact_id, ctx)
+    checked = await _check(task, mode, kind, artifact_id, ctx, type, name)
+    job_id, repo = await _approved_job_and_repo(checked, approval)
     # The owner's model, or the default for a card with no choice. The store creates the job only
     # when the decision row holds this same model (AC-16).
     model_id = approval.model if approval.model is not None else checked.broker.default_model
@@ -445,7 +538,7 @@ async def start_dev_job_executor(
             "Do not retry. Tell the user that the approval named an unknown model.",
         )
     result = await checked.store.create_approved_job(
-        job_id=uuid4(),
+        job_id=job_id,
         user_id=checked.user_id,
         session_id=checked.session_id,
         trace_id=uuid4(),
@@ -463,6 +556,7 @@ async def start_dev_job_executor(
         month=month_start(datetime.now(UTC)),
         month_cap_usd=checked.broker.month_cap_usd,
         source_artifact_id=checked.source,
+        planned_repo=repo,
     )
     if not isinstance(result, JobCreated):
         log.warning(
@@ -483,6 +577,37 @@ async def start_dev_job_executor(
             "the result. Do not wait for it in this turn."
         ),
     }
+
+
+async def _approved_job_and_repo(checked: _Checked, approval: ApprovalGrant) -> tuple[UUID, str]:
+    """Read the job id and the repo from the approved card, and check them (FRE-1828).
+
+    The card holds what the pre-card check added. A card without them, or with a repo that is not
+    the one that this call's type, name and job id give, is not an approval of this call.
+
+    Args:
+        checked: The validated call.
+        approval: The approved card.
+
+    Returns:
+        The job id and the repo.
+
+    Raises:
+        DevJobError: ``approval_missing`` for a card that holds no valid job id or repo, and
+            ``invalid_arguments`` for a type or name that breaks a rule.
+    """
+    raw_id, raw_repo = approval.args.get("job_id"), approval.args.get("repo")
+    try:
+        job_id = UUID(str(raw_id)) if isinstance(raw_id, str) else None
+    except ValueError:
+        job_id = None
+    if job_id is None or not isinstance(raw_repo, str):
+        message, next_action = _REFUSALS["approval_missing"]
+        raise _refuse("approval_missing", message, next_action)
+    if raw_repo != await _final_repo(checked, job_id):
+        message, next_action = _REFUSALS["approval_missing"]
+        raise _refuse("approval_missing", message, next_action)
+    return job_id, raw_repo
 
 
 _BROKER_CONFIG: BrokerConfig | None = None

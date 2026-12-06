@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from personal_agent.config import settings
 from personal_agent.dev_agent import gateway
+from personal_agent.dev_agent.github_app import CONVENTION_NAME, repo_name
 from personal_agent.dev_agent.jobs import JobRefused
 from personal_agent.telemetry import TraceContext
 from personal_agent.tools.dev_job import (
@@ -26,12 +28,27 @@ from personal_agent.tools.dev_job import (
 )
 from personal_agent.tools.executor import ApprovalGrant, approval_args_hash
 
-_ARGS: dict[str, Any] = {"task": "Build a counter page.", "mode": "build", "kind": "page"}
+_ARGS: dict[str, Any] = {
+    "task": "Build a counter page.",
+    "mode": "build",
+    "kind": "page",
+    "type": "page",
+    "name": "click-counter",
+}
 
 
-def _grant(args: dict[str, Any]) -> ApprovalGrant:
+def _card_args(args: dict[str, Any], job_id: UUID | None = None) -> dict[str, Any]:
+    """The arguments of an approved card: the call's, plus the fields that the gateway adds."""
+    job = job_id or uuid4()
+    repo = repo_name(args["type"], args["name"], job) if "type" in args else "page-" + job.hex[:8]
+    return {**args, "job_id": str(job), "repo": repo}
+
+
+def _grant(args: dict[str, Any], *, card: dict[str, Any] | None = None) -> ApprovalGrant:
+    """The grant of a card. ``card`` replaces the card's arguments, for a tampered card."""
+    shown = card if card is not None else _card_args(args)
     return ApprovalGrant(
-        request_id="r1", tool_call_id="c1", args_hash=approval_args_hash(args), args=args
+        request_id="r1", tool_call_id="c1", args_hash=approval_args_hash(shown), args=shown
     )
 
 
@@ -46,6 +63,7 @@ def available() -> Iterator[MagicMock]:
     store.create_approved_job = AsyncMock()
     store.refusal_before_card = AsyncMock(return_value=None)
     store.fix_source_exists = AsyncMock(return_value=True)
+    store.fix_source_repo = AsyncMock(return_value=None)
     with (
         patch.object(settings, "dev_agent_supervisor_enabled", True),
         patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
@@ -80,12 +98,12 @@ class TestRefusedBeforeTheDatabase:
     @pytest.mark.parametrize(
         "args",
         [
-            {"task": "x", "mode": "deploy", "kind": "page"},
-            {"task": "x", "mode": "fix", "kind": "page"},
-            {"task": "x", "mode": "fix", "kind": "page", "artifact_id": "not-a-uuid"},
-            {"task": "x", "mode": "build", "kind": "page", "artifact_id": str(uuid4())},
-            {"task": "   ", "mode": "build", "kind": "page"},
-            {"task": "x" * 8001, "mode": "build", "kind": "page"},
+            {**_ARGS, "mode": "deploy"},
+            {**_ARGS, "mode": "fix"},
+            {**_ARGS, "mode": "fix", "artifact_id": "not-a-uuid"},
+            {**_ARGS, "artifact_id": str(uuid4())},
+            {**_ARGS, "task": "   "},
+            {**_ARGS, "task": "x" * 8001},
         ],
     )
     async def test_invalid_arguments(self, available: MagicMock, args: dict[str, Any]) -> None:
@@ -103,6 +121,7 @@ class TestPreCardCheck:
         store = MagicMock()
         store.refusal_before_card = AsyncMock(return_value=reason)
         store.fix_source_exists = AsyncMock(return_value=True)
+        store.fix_source_repo = AsyncMock(return_value=None)
         with (
             patch.object(settings, "dev_agent_supervisor_enabled", True),
             patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
@@ -113,7 +132,7 @@ class TestPreCardCheck:
 
     async def test_it_refuses_invalid_arguments(self, available: MagicMock) -> None:
         with pytest.raises(DevJobError) as refused:
-            await start_dev_job_pre_card_check({"task": "x", "mode": "fix", "kind": "page"}, _ctx())
+            await start_dev_job_pre_card_check({**_ARGS, "mode": "fix"}, _ctx())
         assert refused.value.code == "invalid_arguments"
 
     async def test_a_non_uuid_identity_is_not_available(self, available: MagicMock) -> None:
@@ -125,8 +144,9 @@ class TestPreCardCheck:
     async def test_a_fix_of_a_missing_artifact_is_refused(self, available: MagicMock) -> None:
         store = MagicMock()
         store.fix_source_exists = AsyncMock(return_value=False)
+        store.fix_source_repo = AsyncMock(return_value=None)
         store.refusal_before_card = AsyncMock(return_value=None)
-        args = {"task": "Fix it.", "mode": "fix", "kind": "page", "artifact_id": str(uuid4())}
+        args = {**_ARGS, "mode": "fix", "artifact_id": str(uuid4())}
         with (
             patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
             pytest.raises(DevJobError) as refused,
@@ -171,10 +191,9 @@ class TestTheModelIsNotAnArgument:
         assert "approval card" in refused.value.detail.message
         available.assert_not_called()
 
-    async def test_the_four_real_arguments_still_pass(self, available: MagicMock) -> None:
+    async def test_the_six_real_arguments_still_pass(self, available: MagicMock) -> None:
         await start_dev_job_pre_card_check(
-            {"task": "Fix it.", "mode": "fix", "kind": "page", "artifact_id": str(uuid4())},
-            _ctx(),
+            {**_ARGS, "task": "Fix it.", "mode": "fix", "artifact_id": str(uuid4())}, _ctx()
         )
 
 
@@ -198,7 +217,7 @@ class TestTheKindOfJob:
         assert "kind" in refused.value.detail.message
 
     async def test_python_with_fix_is_refused_before_the_card(self, available: MagicMock) -> None:
-        args = {"task": "Fix it.", "mode": "fix", "kind": "python", "artifact_id": str(uuid4())}
+        args = {**_ARGS, "mode": "fix", "kind": "python", "artifact_id": str(uuid4())}
         with pytest.raises(DevJobError) as refused:
             await start_dev_job_pre_card_check(args, _ctx())
         assert refused.value.code == "invalid_arguments"
@@ -208,7 +227,7 @@ class TestTheKindOfJob:
     async def test_python_with_fix_is_refused_by_the_executor_with_no_row(
         self, available: MagicMock
     ) -> None:
-        args = {"task": "Fix it.", "mode": "fix", "kind": "python", "artifact_id": str(uuid4())}
+        args = {**_ARGS, "mode": "fix", "kind": "python", "artifact_id": str(uuid4())}
         assert await _code(**args, ctx=_ctx(), approval=_grant(args)) == "invalid_arguments"
         available.assert_not_called()
 
@@ -253,6 +272,8 @@ def test_the_tool_schema_has_no_model_parameter() -> None:
         "mode",
         "kind",
         "artifact_id",
+        "type",
+        "name",
     ]
 
 
@@ -307,13 +328,7 @@ class TestTheExecutorUsesTheApprovedModel:
 
     async def _run(self, available: MagicMock, model: str | None) -> dict[str, Any]:
         available.return_value = JobRefused("approval_missing")  # stop after the call is built
-        grant = ApprovalGrant(
-            request_id="r1",
-            tool_call_id="c1",
-            args_hash=approval_args_hash(_ARGS),
-            args=_ARGS,
-            model=model,
-        )
+        grant = replace(_grant(_ARGS), model=model)
         await _code(**_ARGS, ctx=_ctx(), approval=grant)
         return dict(available.await_args.kwargs)
 
@@ -337,13 +352,7 @@ class TestTheExecutorUsesTheApprovedModel:
     async def test_a_model_that_the_card_does_not_offer_creates_no_job(
         self, available: MagicMock
     ) -> None:
-        grant = ApprovalGrant(
-            request_id="r1",
-            tool_call_id="c1",
-            args_hash=approval_args_hash(_ARGS),
-            args=_ARGS,
-            model="deepseek-v4.1-flash-scaleway",
-        )
+        grant = replace(_grant(_ARGS), model="deepseek-v4.1-flash-scaleway")
         assert await _code(**_ARGS, ctx=_ctx(), approval=grant) == "invalid_arguments"
         available.assert_not_called()
 
@@ -363,3 +372,166 @@ class TestSupervisorRunning:
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert gateway.running_job_store() is None
+@pytest.mark.asyncio
+class TestTheRepoNameOnTheCard:
+    """FRE-1828: the gateway names the repo before the card, and the name is in the approval."""
+
+    async def test_a_page_job_and_a_python_job_each_get_a_conforming_name(
+        self, available: MagicMock
+    ) -> None:
+        """AC-1: the check returns the final name, which the layer puts on the card."""
+        for kind, repo_type, name in (
+            ("page", "page", "click-counter"),
+            ("python", "script", "akamai-threat-scan"),
+        ):
+            fields = await start_dev_job_pre_card_check(
+                {**_ARGS, "kind": kind, "type": repo_type, "name": name}, _ctx()
+            )
+            assert fields is not None
+            assert CONVENTION_NAME.match(fields["repo"])
+            job_id = UUID(fields["job_id"])
+            assert fields["repo"] == f"{repo_type}-{name}-{job_id.hex[:8]}"
+
+    async def test_each_call_gets_its_own_job_id(self, available: MagicMock) -> None:
+        first = await start_dev_job_pre_card_check(_ARGS, _ctx())
+        second = await start_dev_job_pre_card_check(_ARGS, _ctx())
+        assert first is not None and second is not None
+        assert first["job_id"] != second["job_id"]
+        assert first["repo"] != second["repo"]
+
+    async def test_the_type_is_not_the_kind(self, available: MagicMock) -> None:
+        fields = await start_dev_job_pre_card_check(
+            {**_ARGS, "kind": "python", "type": "lib"}, _ctx()
+        )
+        assert fields is not None and fields["repo"].startswith("lib-click-counter-")
+
+    @pytest.mark.parametrize(
+        ("repo_type", "name"),
+        [
+            ("python", "click-counter"),  # a language, not a type
+            (None, "click-counter"),
+            ("", "click-counter"),
+            ("page", None),  # a missing name
+            ("page", ""),
+            ("page", "counter"),  # one word
+            ("page", "Click-Counter"),
+            ("page", "click counter"),
+            ("page", "click_counter!"),
+            ("page", "a" * 41),
+            ("page", "a-" + "b" * 40),  # too long
+            ("page", "../../evil"),
+        ],
+    )
+    async def test_a_bad_type_or_name_is_refused_before_the_card_with_no_row(
+        self, available: MagicMock, repo_type: object, name: object
+    ) -> None:
+        """AC-2."""
+        args = {k: v for k, v in _ARGS.items() if k not in ("type", "name")}
+        if repo_type is not None:
+            args["type"] = repo_type
+        if name is not None:
+            args["name"] = name
+        with pytest.raises(DevJobError) as refused:
+            await start_dev_job_pre_card_check(args, _ctx())
+        assert refused.value.code == "invalid_arguments"
+        assert "type" in refused.value.detail.message or "name" in refused.value.detail.message
+        available.assert_not_called()
+
+    @pytest.mark.parametrize("field", ["job_id", "repo"])
+    async def test_a_model_cannot_send_the_gateways_fields(
+        self, available: MagicMock, field: str
+    ) -> None:
+        with pytest.raises(DevJobError) as refused:
+            await start_dev_job_pre_card_check({**_ARGS, field: "page-evil-name-12345678"}, _ctx())
+        assert refused.value.code == "invalid_arguments"
+
+    async def test_a_fix_of_an_agent_built_page_shows_the_source_repo(
+        self, available: MagicMock
+    ) -> None:
+        """AC-4: the card names the repo that the fix will use, and takes no type or name."""
+        store = MagicMock()
+        store.fix_source_exists = AsyncMock(return_value=True)
+        store.fix_source_repo = AsyncMock(return_value="page-click-counter-35bf5246")
+        store.refusal_before_card = AsyncMock(return_value=None)
+        args = {
+            "task": "Fix it.",
+            "mode": "fix",
+            "kind": "page",
+            "artifact_id": str(uuid4()),
+        }
+        with (
+            patch.object(settings, "dev_agent_supervisor_enabled", True),
+            patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
+        ):
+            fields = await start_dev_job_pre_card_check(args, _ctx())
+        assert fields is not None
+        assert fields["repo"] == "page-click-counter-35bf5246"
+
+    async def test_a_fix_of_an_uploaded_page_needs_a_type_and_a_name(
+        self, available: MagicMock
+    ) -> None:
+        base = {"task": "Fix it.", "mode": "fix", "kind": "page", "artifact_id": str(uuid4())}
+        with pytest.raises(DevJobError) as refused:
+            await start_dev_job_pre_card_check(base, _ctx())
+        assert refused.value.code == "invalid_arguments"
+        fields = await start_dev_job_pre_card_check(
+            {**base, "type": "page", "name": "sales-dashboard"}, _ctx()
+        )
+        assert fields is not None and fields["repo"].startswith("page-sales-dashboard-")
+
+
+@pytest.mark.asyncio
+class TestTheExecutorUsesTheApprovedName:
+    """FRE-1828: the job takes its id and its repo from the approved card, and nothing else."""
+
+    async def test_the_job_gets_the_cards_id_and_repo(self, available: MagicMock) -> None:
+        available.return_value = JobRefused("approval_missing")  # stop after the call is built
+        job = uuid4()
+        card = _card_args(_ARGS, job)
+        await _code(**_ARGS, ctx=_ctx(), approval=_grant(_ARGS, card=card))
+
+        kwargs = available.await_args.kwargs
+        assert kwargs["job_id"] == job
+        assert kwargs["planned_repo"] == card["repo"]
+        assert CONVENTION_NAME.match(kwargs["planned_repo"])
+
+    @pytest.mark.parametrize(
+        "tamper",
+        [
+            {"repo": "page-click-counter-00000000"},  # not the repo of this id, type and name
+            {"repo": "page-other-name-abababab"},
+            {"job_id": "not-a-uuid"},
+            {"job_id": None},
+            {"repo": None},
+        ],
+    )
+    async def test_a_card_that_does_not_match_its_own_name_creates_no_job(
+        self, available: MagicMock, tamper: dict[str, Any]
+    ) -> None:
+        card = {**_card_args(_ARGS), **tamper}
+        card = {k: v for k, v in card.items() if v is not None}
+        assert await _code(**_ARGS, ctx=_ctx(), approval=_grant(_ARGS, card=card)) == (
+            "approval_missing"
+        )
+        available.assert_not_called()
+
+    async def test_a_grant_with_no_gateway_fields_creates_no_job(
+        self, available: MagicMock
+    ) -> None:
+        """A card whose pre-card step did not run has no job id: fail closed."""
+        grant = ApprovalGrant(
+            request_id="r1",
+            tool_call_id="c1",
+            args_hash=approval_args_hash(_ARGS),
+            args=_ARGS,
+        )
+        assert await _code(**_ARGS, ctx=_ctx(), approval=grant) == "approval_missing"
+        available.assert_not_called()
+
+    async def test_a_bad_name_in_the_call_creates_no_job(self, available: MagicMock) -> None:
+        bad = {**_ARGS, "name": "Bad Name!"}
+        card = {**_card_args(_ARGS), "name": "Bad Name!"}
+        assert await _code(**bad, ctx=_ctx(), approval=_grant(bad, card=card)) == (
+            "invalid_arguments"
+        )
+        available.assert_not_called()

@@ -324,6 +324,66 @@ class TestTheWriteAndTheCheck:
         assert probe.grants == []
 
     @pytest.mark.asyncio
+    async def test_fields_from_the_pre_card_check_are_on_the_card_in_the_hash_and_in_the_grant(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FRE-1828: the card, the stored hash and the grant hold the same merged arguments."""
+        use_rules(monkeypatch, ask=["probe"])
+        extra = {"repo": "page-click-counter-1234abcd", "job_id": "j-1"}
+
+        async def check(arguments: Any, ctx: Any) -> dict[str, object]:
+            return extra
+
+        probe, transport = _Probe(), _transport("approve")
+        result = await _dispatch(_layer(probe.run, transport, pre_card_check=check), {"x": "1"})
+
+        merged = {"x": "1", **extra}
+        assert result["success"] is True
+        assert dict(transport.request_tool_approval.await_args.kwargs["args"]) == merged
+        record = transport.record_approval_decision.await_args.kwargs
+        assert record["args_hash"] == approval_args_hash(merged)
+        assert record["args_hash"] != approval_args_hash({"x": "1"})
+        (grant,) = probe.grants
+        assert grant is not None and dict(grant.args) == merged
+        assert grant.args_hash == approval_args_hash(merged)
+
+    @pytest.mark.asyncio
+    async def test_the_check_wins_over_a_model_supplied_field_of_the_same_name(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        use_rules(monkeypatch, ask=["probe"])
+
+        async def check(arguments: Any, ctx: Any) -> dict[str, object]:
+            return {"repo": "from-the-gateway"}
+
+        probe, transport = _Probe(), _transport("approve")
+        await _dispatch(
+            _layer(probe.run, transport, pre_card_check=check), {"x": "1", "repo": "from-model"}
+        )
+
+        assert transport.request_tool_approval.await_args.kwargs["args"]["repo"] == (
+            "from-the-gateway"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_pre_card_check_that_crashes_shows_no_card(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FRE-1828: a tool whose card depends on the check does not show an unchecked card."""
+        use_rules(monkeypatch, ask=["probe"])
+
+        async def check(arguments: Any, ctx: Any) -> None:
+            raise RuntimeError("database down")
+
+        probe, transport = _Probe(), _transport("approve")
+        result = await _dispatch(_layer(probe.run, transport, pre_card_check=check), {"x": "1"})
+
+        assert result["success"] is False
+        transport.request_tool_approval.assert_not_awaited()
+        transport.record_approval_decision.assert_not_awaited()
+        assert probe.grants == []
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("case", ["mode", "deny_rule", "allow_rule"])
     async def test_the_pre_card_check_runs_only_where_a_card_would_show(
         self, monkeypatch: pytest.MonkeyPatch, case: str

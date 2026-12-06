@@ -715,7 +715,11 @@ async def _check_permissions(
 
     if pre_card_check is not None:
         try:
-            await pre_card_check(arguments, trace_ctx)
+            card_fields = await pre_card_check(arguments, trace_ctx)
+            if card_fields:
+                # FRE-1828: the gateway's fields win over the model's, and they enter the card,
+                # the hash and the grant, so the owner approves what the executor will use.
+                arguments = {**arguments, **card_fields}
         except ToolError as refused:
             log.info(
                 "tool_refused_before_card",
@@ -725,13 +729,20 @@ async def _check_permissions(
                 session_id=session_id,
             )
             return PermissionRefused(reason=f"pre_card_{refused.code}", error=refused.detail)
-        except Exception as exc:  # noqa: BLE001 — the executor repeats its checks after the card
+        except Exception as exc:  # noqa: BLE001 — a card without its check is not shown (FRE-1828)
             log.warning(
                 "tool_pre_card_check_failed",
                 tool_name=tool_name,
                 error=type(exc).__name__,
                 trace_id=trace_ctx.trace_id,
                 session_id=session_id,
+            )
+            return _permission_refusal(
+                tool_name=tool_name,
+                reason="pre_card_check_failed",
+                code="approval_unavailable",
+                message=f"{asked}, and the check before its card failed. It did not run.",
+                next_action="Retry once. If it fails again, tell the user.",
             )
 
     choice: "ApprovalModelChoice | None" = None

@@ -500,6 +500,10 @@ Real traffic is small (18 real chat turns between 2026-09-15 and 2026-10-02) and
 **Changed By:** Owner (decision), build seat (author, FRE-1696)
 **Reason:** The owner, 2026-10-25, in the build seat session (recorded on FRE-1696). The seat found that the paired rows of Amendment 1, 1.2 also block a managed deployment. The owner asked: "I don't understand. Why can't you just enable it for each model?" The seat explained that only an owner-approved amendment admits a mode without a passing run, and offered two paths. The owner chose "Enable both now (Recommended)", chose "low only (Recommended)" for DeepSeek, and added: "But test nonetheless. We will do a couple tests together".
 
+### 2026-12-06 - `qwen4-35b-a3b` planner mode restored for a measured comparison (FRE-1837)
+**Changed By:** Owner (decision), `master` (author, FRE-1837)
+**Reason:** Every planner call on a deep healthcheck expanded, on all three models with a planner mode (GLM-5.3 8/8, Flash-Next 2/2, Qwen4 2/2), so "decline" was not an established expected result. The owner chose to measure it ("2", recorded on FRE-1837): the same deep healthcheck with the gate closed (one pass) and open (the planner decides). The mode of the D7 pass returns for the open arm. The ticket records the result and the owner's decision on the gate after it.
+
 ### 2026-12-06 - `qwen4-35b-a3b` planner mode removed again (FRE-1837)
 **Changed By:** Owner (decision), `master` (author, FRE-1837)
 **Reason:** On the owner's first 2 live turns after the deploy, the planner made a one-task helper plan for "Run a deep healthcheck." and for "Verify the last turns response", both in the categories the new decline rule names. The live calls carried a memory digest, which the D7 decide arm does not send. The owner chose to close the gate while that is tested ("1 , then we decide", recorded on FRE-1837). The planner prompt `360fa1a1…` stays: GLM-5.3 sessions use it.

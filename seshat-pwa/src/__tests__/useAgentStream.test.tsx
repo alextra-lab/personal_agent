@@ -569,6 +569,20 @@ describe('useAgentStream — outbound sends', () => {
 
     expect(mockSend).toHaveBeenCalledWith({ type: 'USER_CANCEL' });
   });
+
+  it('sendDevJobBudgetDecision sends the job, the step and the decision, and no amount', async () => {
+    const hook = renderHook(() => useAgentStream());
+    await startTurn(hook);
+
+    act(() => { hook.result.current.sendDevJobBudgetDecision('job-1', 2, 'extend'); });
+
+    expect(mockSend).toHaveBeenCalledWith({
+      type: 'DEV_JOB_BUDGET_DECISION',
+      job_id: 'job-1',
+      step: 2,
+      decision: 'extend',
+    });
+  });
 });
 
 describe('useAgentStream — seq dedup', () => {

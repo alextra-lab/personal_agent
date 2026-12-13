@@ -5,7 +5,8 @@
 #   cd /opt/seshat/docker/hermes && docker compose -p hermes up -d --build
 #
 # Networks (design: docs/superpowers/specs/2026-12-13-hermes-signal-qwen-design.md)
-#   seshat_hermes_net     external. Defined in docker-compose.cloud.yml (internal, subnet 10.209.0.0/24).
+#   seshat_hermes_net     external. Defined in docker-compose.cloud.yml (internal, subnet 10.209.0.0/24, pool
+#                         10.209.0.128/25; Caddy is pinned at .2 and `hermes` at .3, FRE-1842).
 #                         Only `hermes` and Seshat's Caddy join it. Caddy refuses this subnet on every
 #                         listener except :8600 (config/cloud-sim/Caddyfile, hermes_refuse).
 #                         Hermes must NOT join seshat_cloud-sim: Elasticsearch there has no authentication.
@@ -65,6 +66,36 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # One-shot, fail closed (FRE-1842): checks as uid 10001 that the managed overlay is readable, valid and in
+  # force (terminal.backend docker, the toolset lists). `hermes` waits for it. Hermes itself ignores a bad overlay
+  # and only logs a warning. docker/hermes/check-overlay.py. No network. The data volume is read-write: Hermes
+  # creates its missing home directories on a read, as at every start.
+  hermes-overlay-check:
+    <<: *hardening
+    image: seshat-hermes:1.0.3
+    restart: "no"
+    user: "10001:10001"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - cd /opt/hermes && exec /opt/hermes/.venv/bin/python /opt/check-overlay.py
+    environment:
+      HERMES_HOME: /opt/data
+    depends_on:
+      hermes-config:
+        condition: service_completed_successfully
+    volumes:
+      - type: bind
+        source: ./managed-config.yaml
+        target: /etc/hermes/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./check-overlay.py:/opt/check-overlay.py:ro
+      - hermes_data:/opt/data
+    network_mode: none
+    mem_limit: 512m
+    pids_limit: 64
+
   hermes:
     <<: *hardening
     image: seshat-hermes:1.0.3
@@ -76,7 +107,11 @@ services:
         condition: service_healthy
       hermes-proxy:
         condition: service_healthy
-    # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY.
+      # Fail closed (FRE-1842): without a readable, valid managed overlay `hermes` does not start.
+      hermes-overlay-check:
+        condition: service_completed_successfully
+    # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY and the four Webapp values
+    # (eight variables in all).
     # Only this service reads the file. `docker compose config` and `docker inspect` print the values: never
     # run them in an agent session.
     # Written by docker/hermes/write-env.sh, mode 600, outside git. A missing file stops `up`.
@@ -99,9 +134,22 @@ services:
       # signal-cli can read a file that Hermes sends only with the same uid. The image remaps its own user
       # at boot (docker/stage2-hook.sh) and re-owns the files of the old uid 10000 once.
       HERMES_UID: *hermes_uid
+      # The Webapp (FRE-1842). HERMES_MANAGED makes PUT /api/config answer 409. It is not the control: the
+      # managed overlay below is, because it is merged over every write path (README, "Webapp").
+      HERMES_MANAGED: "true"
       # The docker CLI of the image drives the sandboxes through this socket (Podman's Docker-compatible API).
       DOCKER_HOST: unix:///run/hermes-podman/podman.sock
     volumes:
+      # The managed overlay (FRE-1842): terminal.backend, the toolset lists. Read-only, merged over every write.
+      # Long form with `create_host_path: false`: a missing file stops the start. The short form would make
+      # Docker create a directory there, and Hermes ignores an unreadable overlay with only a warning.
+      - type: bind
+        source: ./managed-config.yaml
+        target: /etc/hermes/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./check-overlay.py:/opt/check-overlay.py:ro
       - hermes_data:/opt/data
       # The sandbox runtime (FRE-1841): the Podman API socket of the unprivileged user `hermes-sandbox`, not
       # the Docker socket. A takeover of this process reaches only that user (docker/hermes/podman/,
@@ -125,9 +173,22 @@ services:
       - KILL
     mem_limit: 3g
     pids_limit: 512
+    # The overlay must stay in force (FRE-1842): the same check as the one-shot, run as uid 10001 in this
+    # container. A file that turns bad later makes the container unhealthy (`docker ps` shows it). One run
+    # imports Hermes (a few seconds, about 100 MB for that time), so the interval is long.
+    healthcheck:
+      test: ["CMD-SHELL", "cd /opt/hermes && exec setpriv --reuid=10001 --regid=10001 --clear-groups /opt/hermes/.venv/bin/python /opt/check-overlay.py"]
+      interval: 5m
+      timeout: 60s
+      retries: 1
+      start_period: 5m
     networks:
-      - hermes-net
-      - hermes-private
+      hermes-net:
+        # Pinned (FRE-1842): config.yaml binds the Webapp to this address (webapp.host) and Caddy's address is
+        # dashboard.trusted_proxies. The network has an ip_range that excludes both pins (docker-compose.cloud.yml),
+        # so no other container takes them. tests/scripts/test_hermes_webapp.py pins the values together.
+        ipv4_address: 10.209.0.3
+      hermes-private: {}
 
   hermes-signal:
     <<: *hardening

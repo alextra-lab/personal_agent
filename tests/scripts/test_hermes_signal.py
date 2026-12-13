@@ -151,7 +151,13 @@ def test_the_hermes_network_has_no_ipv6(cloud: dict[str, object]) -> None:
 
 
 def test_the_hermes_project_renders(hermes: dict[str, object]) -> None:
-    assert set(_services(hermes)) == {"hermes-config", "hermes", "hermes-signal", "hermes-proxy"}
+    assert set(_services(hermes)) == {
+        "hermes-config",
+        "hermes-overlay-check",
+        "hermes",
+        "hermes-signal",
+        "hermes-proxy",
+    }
 
 
 def test_hermes_joins_the_shared_network_but_not_the_seshat_one(hermes: dict[str, object]) -> None:
@@ -201,7 +207,10 @@ def test_no_service_publishes_a_port_or_runs_privileged(hermes: dict[str, object
     for name, svc in _services(hermes).items():
         assert "ports" not in svc, name
         assert not svc.get("privileged"), name
-        assert "network_mode" not in svc, name
+        # the one-shot overlay check (FRE-1842) has no network at all
+        assert svc.get("network_mode", "none" if name == "hermes-overlay-check" else None) == (
+            "none" if name == "hermes-overlay-check" else None
+        ), name
 
 
 def test_every_service_drops_all_capabilities_and_blocks_new_privileges(
@@ -236,7 +245,9 @@ def test_only_hermes_gets_the_secrets_file_and_the_signal_daemon_gets_no_env_at_
     for name, svc in services.items():
         has_env = bool(svc.get("env_file")) or bool(svc.get("environment"))
         # hermes-config holds one plain value, the uid for its chown (test below). It has no secrets file.
-        assert has_env is (name in ("hermes", "hermes-config")), name
+        assert has_env is (name in ("hermes", "hermes-config", "hermes-overlay-check")), name
+    assert not services["hermes-overlay-check"].get("env_file")
+    assert set(services["hermes-overlay-check"]["environment"]) == {"HERMES_HOME"}  # type: ignore[call-overload]
     assert set(services["hermes-config"]["environment"]) == {"HERMES_UID"}  # type: ignore[call-overload]
     command = " ".join(str(c) for c in services["hermes-signal"]["command"])  # type: ignore[attr-defined]
     assert "--account" not in command and "-a " not in command
@@ -915,6 +926,16 @@ def _fake_pass(tmp_path: Path, entries: dict[str, str]) -> Path:
     return script
 
 
+# The Webapp sign-in values that the script requires (FRE-1842). Fake. tests/scripts/test_hermes_webapp.py
+# tests them in depth; here they only let the Signal tests reach their own checks.
+_WEBAPP_ENTRIES = {
+    "hermes/webapp-username": "owner",
+    "hermes/webapp-password-hash": "scrypt$16384$8$1$c2FsdA==$ZGs=",
+    "hermes/webapp-secret": "a" * 64,
+}
+_WEBAPP_HOST_LINE = "HERMES_WEB_HOST=hermes.scratch.test\n"
+
+
 def _run_script(
     tmp_path: Path,
     *,
@@ -922,14 +943,19 @@ def _run_script(
     entries: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     src = tmp_path / "seshat.env"
-    src.write_text(source, encoding="utf-8")
+    src.write_text(source.rstrip("\n") + "\n" + _WEBAPP_HOST_LINE, encoding="utf-8")
     out = tmp_path / "out" / ".env.hermes"
     out.parent.mkdir()
     fake = _fake_pass(
         tmp_path,
-        entries
-        if entries is not None
-        else {"hermes/signal-number": _BOT, "hermes/owner-number": _OWNER},
+        {
+            **_WEBAPP_ENTRIES,
+            **(
+                entries
+                if entries is not None
+                else {"hermes/signal-number": _BOT, "hermes/owner-number": _OWNER}
+            ),
+        },
     )
     env = {
         **os.environ,
@@ -949,7 +975,9 @@ _GOOD_SOURCE = (
 )
 
 
-def test_the_script_writes_a_600_file_with_the_four_variables(tmp_path: Path) -> None:
+def test_the_script_writes_a_600_file_with_the_signal_search_and_webapp_variables(
+    tmp_path: Path,
+) -> None:
     proc, out = _run_script(tmp_path, source=_GOOD_SOURCE)
     assert proc.returncode == 0, proc.stderr
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
@@ -959,6 +987,10 @@ def test_the_script_writes_a_600_file_with_the_four_variables(tmp_path: Path) ->
         "SIGNAL_ALLOWED_USERS": f"'{_OWNER}'",
         "EXA_API_KEY": "'exa-fake-1'",
         "BRAVE_SEARCH_API_KEY": "'brave-fake-2'",
+        "HERMES_WEBAPP_PUBLIC_URL": "'https://hermes.scratch.test'",
+        "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "'owner'",
+        "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH": f"'{_WEBAPP_ENTRIES['hermes/webapp-password-hash']}'",
+        "HERMES_DASHBOARD_BASIC_AUTH_SECRET": f"'{_WEBAPP_ENTRIES['hermes/webapp-secret']}'",
     }
     assert "must-not-appear" not in out.read_text(encoding="utf-8")
 

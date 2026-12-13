@@ -267,7 +267,7 @@ handle {
 
 ### Site blocks
 
-The Caddyfile has eight site blocks:
+The Caddyfile has nine site blocks:
 
 - `localhost` — HTTPS with local self-signed cert (for SSH tunnel dev access). It has no tunnel filter.
 - `{$AGENT_HOST}:80` — Cloudflare Tunnel. Serves the PWA and the same-origin API. It sends `/ws/*` to the gateway.
@@ -275,10 +275,11 @@ The Caddyfile has eight site blocks:
 - `{$ES_HOST}:80` — Cloudflare Tunnel. A write path for `slm-requests-*` indices and `_bulk`. The Caddyfile marks it as stale: nothing uses it now.
 - `{$OTLP_HOST}:80` — Cloudflare Tunnel. Accepts only `POST /v1/traces` and sends it to `otel-collector:4318`. The block checks the source address itself.
 - `{$API_HOST}:80` — Cloudflare Tunnel. Sends all paths to the gateway for external agent API access.
+- `{$HERMES_WEB_HOST}:80` — Cloudflare Tunnel. Sends all paths to the Hermes Webapp (`hermes:9120`, FRE-1842). The block refuses the Hermes subnet first, then imports `tunnel_only`, refuses a cross-origin page on the sockets and on unsafe methods, and removes every credential from the log. Runbook: `docker/hermes/README.md`.
 - `:8600` — internal egress to the local model server through the tunnel. It adds the Cloudflare Access service token and allows only the inference paths and `/health`.
 - `:8601` — internal egress to the artifacts origin. It allows only a served artifact path and the `/lib/` shelf.
 
-Five blocks answer 403 unless the request comes from a container on the `cloud-sim` network. These are the four that import the `tunnel_only` snippet (`AGENT_HOST`, `GRAPH_HOST`, `ES_HOST`, `API_HOST`) and the `OTLP_HOST` block. The `tunnel_only` snippet also refuses the bridge gateway address, `172.25.0.1`. The two egress blocks serve plain HTTP. Compose publishes both on the host loopback address, so they are reachable from the `cloud-sim` network and from the VPS itself, and not from outside.
+Six blocks answer 403 unless the request comes from a container on the `cloud-sim` network. These are the five that import the `tunnel_only` snippet (`AGENT_HOST`, `GRAPH_HOST`, `ES_HOST`, `API_HOST`, `HERMES_WEB_HOST`) and the `OTLP_HOST` block. The `tunnel_only` snippet also refuses the bridge gateway address, `172.25.0.1`. The two egress blocks serve plain HTTP. Compose publishes both on the host loopback address, so they are reachable from the `cloud-sim` network and from the VPS itself, and not from outside.
 
 ### Reloading Caddy config
 

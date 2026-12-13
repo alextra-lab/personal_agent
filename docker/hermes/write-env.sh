@@ -9,9 +9,18 @@
 #   pass show hermes/owner-uuid      OPTIONAL: the owner's Signal account id (UUID). Signal can hide the
 #                                    number, so an envelope may carry only the UUID (README, step 6)
 #   AGENT_EXA_API_KEY, AGENT_BRAVE_API_KEY   by name from Seshat's .env
+#   HERMES_WEB_HOST                          by name from Seshat's .env: the Webapp hostname (FRE-1842)
+#   pass show hermes/webapp-username         the Webapp sign-in name
+#   pass show hermes/webapp-password-hash    the scrypt hash of the Webapp password (README, "Webapp: the password")
+#   pass show hermes/webapp-secret           the token-signing secret (it must stay the same, or each restart
+#                                            signs the owner out)
 # Writes, mode 600, atomically:
 #   SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS (the number, then ",<uuid>" when the entry exists),
-#   EXA_API_KEY, BRAVE_SEARCH_API_KEY
+#   EXA_API_KEY, BRAVE_SEARCH_API_KEY,
+#   HERMES_WEBAPP_PUBLIC_URL (https:// plus HERMES_WEB_HOST), HERMES_DASHBOARD_BASIC_AUTH_USERNAME,
+#   HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH, HERMES_DASHBOARD_BASIC_AUTH_SECRET
+# The Webapp values are required: without them the script stops, and a Hermes that is started from an old file
+# has no Webapp. The hash has `$` characters. Compose reads a single-quoted env_file value literally.
 # Hermes has no Linear access (owner, 2026-12-13): the script reads no Linear key and writes none.
 # The output file is gitignored (the `.env.*` rule). Seshat's .env is parsed as text and never sourced.
 #
@@ -71,6 +80,10 @@ check_plain() {
 
 [ -r "$SRC" ] || die "cannot read the Seshat env file"
 
+web_host="$(env_value HERMES_WEB_HOST)"
+web_user="$(pass_value hermes/webapp-username)"
+web_hash="$(pass_value hermes/webapp-password-hash)"
+web_secret="$(pass_value hermes/webapp-secret)"
 signal_number="$(pass_value hermes/signal-number)"
 owner_number="$(pass_value hermes/owner-number)"
 exa_key="$(env_value AGENT_EXA_API_KEY)"
@@ -81,11 +94,29 @@ check_plain "pass hermes/signal-number" "$signal_number"
 check_plain "pass hermes/owner-number" "$owner_number"
 check_plain "AGENT_EXA_API_KEY" "$exa_key"
 check_plain "AGENT_BRAVE_API_KEY" "$brave_key"
+check_plain "HERMES_WEB_HOST" "$web_host"
+check_plain "pass hermes/webapp-username" "$web_user"
+check_plain "pass hermes/webapp-password-hash" "$web_hash"
+check_plain "pass hermes/webapp-secret" "$web_secret"
 
 e164='^\+[1-9][0-9]{6,14}$'
 [[ "$signal_number" =~ $e164 ]] || die "pass hermes/signal-number is not an E.164 number"
 [[ "$owner_number" =~ $e164 ]] || die "pass hermes/owner-number is not an E.164 number"
 [ "$signal_number" != "$owner_number" ] || die "the bot number and the owner number are the same"
+
+# The Webapp sign-in (FRE-1842). Shapes only: the checks never print a value.
+host_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+[[ "$web_host" =~ $host_re ]] || die "HERMES_WEB_HOST is not a host name"
+case "$web_host" in
+    example.com | *.example.com | *.example.test | *.invalid) die "HERMES_WEB_HOST is a placeholder" ;;
+esac
+user_re='^[A-Za-z0-9._-]{1,64}$'
+[[ "$web_user" =~ $user_re ]] || die "pass hermes/webapp-username is not a plain name"
+# scrypt$n$r$p$<salt>$<hash>, as plugins.dashboard_auth.basic.hash_password prints it (base64 parts).
+hash_re='^scrypt\$[0-9]+\$[0-9]+\$[0-9]+\$[A-Za-z0-9+/=_-]+\$[A-Za-z0-9+/=_-]+$'
+[[ "$web_hash" =~ $hash_re ]] || die "pass hermes/webapp-password-hash is not a scrypt hash"
+secret_re='^[A-Za-z0-9]{32,}$'
+[[ "$web_secret" =~ $secret_re ]] || die "pass hermes/webapp-secret is not 32 or more letters and digits"
 
 allowed="$owner_number"
 if [ -n "$owner_uuid" ]; then
@@ -103,7 +134,11 @@ chmod 600 "$tmp"
     printf "SIGNAL_ALLOWED_USERS='%s'\n" "$allowed"
     printf "EXA_API_KEY='%s'\n" "$exa_key"
     printf "BRAVE_SEARCH_API_KEY='%s'\n" "$brave_key"
+    printf "HERMES_WEBAPP_PUBLIC_URL='https://%s'\n" "$web_host"
+    printf "HERMES_DASHBOARD_BASIC_AUTH_USERNAME='%s'\n" "$web_user"
+    printf "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH='%s'\n" "$web_hash"
+    printf "HERMES_DASHBOARD_BASIC_AUTH_SECRET='%s'\n" "$web_secret"
 } >"$tmp"
 mv -f "$tmp" "$OUT"
 trap - EXIT
-printf 'write-env: wrote %s (mode %s, 4 variables)\n' "$OUT" "$(stat -c '%a' "$OUT")"
+printf 'write-env: wrote %s (mode %s, 8 variables)\n' "$OUT" "$(stat -c '%a' "$OUT")"

@@ -27,7 +27,14 @@ _SUBNET = "172.25.0.0/16"
 _GATEWAY = "172.25.0.1/32"
 _TUNNEL_ADDRESS = re.compile(r"\{\$[A-Z_]+_HOST[:}]")
 _IMPORT = re.compile(r"^\s*import\s+(\S+)\s*$")
-_EXPECTED_TUNNEL_HOSTS = {"AGENT_HOST", "GRAPH_HOST", "ES_HOST", "API_HOST", "OTLP_HOST"}
+_EXPECTED_TUNNEL_HOSTS = {
+    "AGENT_HOST",
+    "GRAPH_HOST",
+    "ES_HOST",
+    "API_HOST",
+    "OTLP_HOST",
+    "HERMES_WEB_HOST",
+}
 
 
 def _top_level_blocks(text: str) -> dict[str, str]:

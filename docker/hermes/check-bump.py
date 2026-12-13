@@ -23,7 +23,15 @@ Checks:
    `image_cache`, `audio_cache`) would win over them, and a profile has its own caches. The check proves the
    legacy rule (a control), so the live check in the README (no legacy directory, no
    profile) is needed.
-7. The Webapp (FRE-1842). The Webapp chat reads `platform_toolsets.cli`: it equals the Signal list, and
+7. The read-only bind sources that Hermes adds to every sandbox (FRE-1841) are exactly the 14 pinned
+   directories of `/opt/data`. The sandbox runtime (Podman) never creates a bind source: a new
+   directory makes the sandbox fail to start until a person creates it on the host (README, "Podman
+   sandbox runtime").
+8. `find_docker()` returns `/usr/bin/docker`, and the CLI is major version 26 (the Docker-compatible API
+   of Podman 5.4 covers 1.24 to 1.41, and a newer CLI may refuse it).
+9. The subcommands and flags that `DockerEnvironment` builds (a create and a cleanup against a fake CLI that
+   logs its arguments) are exactly the pinned sets. A new flag fails here: a person tests it against Podman.
+10. The Webapp (FRE-1842). The Webapp chat reads `platform_toolsets.cli`: it equals the Signal list, and
    it holds no denied toolset. The managed overlay (`managed-config.yaml`, which the README command mounts
    as HERMES_MANAGED_DIR) wins over a hostile user config (`terminal.backend: local`, an empty
    `agent.disabled_toolsets`, every toolset in `cli`, and `TERMINAL_ENV=local` in the user `.env`), read through
@@ -34,8 +42,13 @@ Checks:
 # mypy: disable-error-code="import-not-found"
 from __future__ import annotations
 
+import json
 import os
+import shutil
+import stat
+import subprocess
 import sys
+import tempfile
 
 FAKE_SECRET_NAMES = [
     "EXA_API_KEY",
@@ -64,6 +77,61 @@ DELIVERY_SUBDIRS = {"images", "audio", "videos", "documents", "screenshots", "ge
 # Tools that Hermes adds to every run outside the toolsets (the lazy MCP tool loader).
 META_TOOLS = {"tool_call", "tool_describe", "tool_search"}
 CONTROL_NAME = "PROBE_PLAIN_VALUE"  # Hermes does not know it: passthrough must accept it
+# The 14 read-only bind sources of every sandbox, relative to the Hermes home (= `/opt/data` on the host), as
+# `get_skills_directory_mount()` and `get_cache_directory_mounts()` return them on an empty home (v1.0.3).
+RO_BIND_SOURCES = {
+    "skills",
+    "attachments",
+    "composer-pastes",
+    "images",
+    "cache/audio",
+    "cache/delegation",
+    "cache/documents",
+    "cache/generated",
+    "cache/images",
+    "cache/pruned",
+    "cache/screenshots",
+    "cache/spillover",
+    "cache/videos",
+    "cache/web",
+}
+# What `DockerEnvironment` runs against the CLI for a create (measured with v1.0.3, FRE-1841).
+SUBCOMMANDS = {"version", "run", "image", "exec", "stop", "rm", "ps", "inspect"}
+PROBE_FLAGS = {"--rm", "--cpus", "--memory", "--pids-limit"}
+SANDBOX_FLAGS = {
+    "-d", "--init", "--name", "--label", "-w", "--cap-drop", "--cap-add", "--tmpfs", "--security-opt",
+    "--cpus", "--memory", "--pids-limit", "--shm-size", "--network=none", "-v", "--read-only",
+}  # fmt: skip
+SANDBOX_CAPS = {"DAC_OVERRIDE", "CHOWN", "FOWNER", "SETUID", "SETGID"}
+LIMIT_FLAGS = ("--cpus", "--memory", "--pids-limit")
+# A fake CLI: it logs each call as one JSON line and answers just enough for a create and a cleanup.
+FAKE_CLI = """#!/opt/hermes/.venv/bin/python
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_CLI_LOG"], "a") as f:
+    f.write(json.dumps(a[:3] if a[:1] == ["exec"] else a) + "\\n")
+if a[:1] == ["version"]:
+    print("26.1.5")
+elif a[:2] == ["image", "inspect"]:
+    print("null" if "Entrypoint" in " ".join(a) else "sha256:" + "0" * 64)
+elif a[:1] == ["run"] and "-d" not in a:
+    sys.exit(int(os.environ.get("FAKE_PROBE_EXIT", "0")))
+elif a[:1] == ["run"]:
+    print("1" * 64)
+elif a[:1] == ["ps"]:
+    if os.environ.get("FAKE_REUSE") == "1":
+        print("1" * 64 + "\\trunning")
+elif a[:1] == ["inspect"]:
+    text = " ".join(a)
+    if "Config.Image" in text:
+        print(os.environ["FAKE_REPORTED_IMAGE"])
+    elif "NetworkMode" in text:
+        print("none")
+    else:
+        print("[]")
+elif a[:1] == ["exec"]:
+    sys.exit(1)
+"""
 
 failures: list[str] = []
 
@@ -169,6 +237,191 @@ def main() -> None:
     )
     check(register_env_passthrough([CONTROL_NAME]) == [], "control: a plain name is accepted")
 
+    # 7, 8, 9. the sandbox runtime (Podman): bind sources, CLI, and the calls that Hermes makes
+    from hermes_constants import get_hermes_home
+    from terminal_backends import credential_files as cf
+    from terminal_backends import docker as hermes_docker
+
+    home = get_hermes_home()
+    sources = {
+        m["host_path"][len(str(home)) + 1 :]
+        for m in cf.get_skills_directory_mount() + cf.get_cache_directory_mounts()
+    }
+    check(
+        sources == RO_BIND_SOURCES,
+        f"the read-only bind sources are the pinned 14 (new {sorted(sources - RO_BIND_SOURCES)}, "
+        f"gone {sorted(RO_BIND_SOURCES - sources)}): create a new one on the host as root, mode 755",
+    )
+
+    os.environ.pop("HERMES_DOCKER_BINARY", None)
+    hermes_docker._docker_executable = None
+    cli = hermes_docker.find_docker()
+    check(cli == "/usr/bin/docker", f"find_docker() returns /usr/bin/docker ({cli})")
+    if cli:
+        version = subprocess.run(
+            [str(cli), "--version"], capture_output=True, text=True, check=False
+        ).stdout
+        check(
+            version.startswith("Docker version 26."),
+            f"the docker CLI is major version 26 ({version.strip()[:20]})",
+        )
+
+    # 9. What DockerEnvironment runs, against a fake CLI that logs each call. The values come from the real
+    #    config.yaml (cfg["terminal"]), not from literals here.
+    term = cfg["terminal"]
+    image = term["docker_image"]
+    extra = [str(x) for x in term["docker_extra_args"]]
+    limits = {f: extra[extra.index(f) + 1] for f in LIMIT_FLAGS if f in extra}
+    check(
+        set(limits) == set(LIMIT_FLAGS),
+        f"config.yaml repeats the three limit flags ({sorted(limits)})",
+    )
+    check(
+        limits.get("--cpus") == str(term["container_cpu"])
+        and limits.get("--memory") == f"{term['container_memory']}m"
+        and limits.get("--pids-limit") == "2048",
+        f"the repeated limit flags equal container_cpu and container_memory ({limits})",
+    )
+
+    tmp = tempfile.mkdtemp()
+    saved = {k: os.environ.get(k) for k in ("HERMES_DOCKER_BINARY", "FAKE_CLI_LOG")}
+    try:
+        fake = os.path.join(tmp, "docker")
+        with open(fake, "w", encoding="utf-8") as fh:
+            fh.write(FAKE_CLI)
+        os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
+        log = os.path.join(tmp, "calls.jsonl")
+        os.environ["HERMES_DOCKER_BINARY"] = fake
+        os.environ["FAKE_CLI_LOG"] = log
+        os.environ["FAKE_REPORTED_IMAGE"] = image
+        all_calls: list[list[str]] = []
+
+        def make(persist: bool, cpu: float, memory: int) -> object:
+            """One DockerEnvironment with the sandbox keys of the real config."""
+            hermes_docker._docker_executable = None
+            return hermes_docker.DockerEnvironment(
+                image=image,
+                cwd="/workspace",
+                timeout=10,
+                cpu=cpu,
+                memory=memory,
+                disk=term["container_disk"],
+                persistent_filesystem=term["container_persistent"],
+                task_id="check-bump",
+                volumes=list(term["docker_volumes"]),
+                forward_env=list(term["docker_forward_env"]),
+                network=term["docker_network"],
+                extra_args=list(term["docker_extra_args"]),
+                persist_across_processes=persist,
+                image_pinned=True,  # config.yaml sets docker_image: Hermes treats the image as pinned
+            )
+
+        def run_case(persist: bool, cpu: float, memory: int, **env: str) -> list[list[str]]:
+            """Create one environment, tear it down, join the cleanup thread; return its calls."""
+            for key, value in env.items():
+                os.environ[key] = value
+            if os.path.exists(log):
+                os.remove(log)
+            e = make(persist, cpu, memory)
+            e.cleanup(force_remove=True)  # type: ignore[attr-defined]
+            hermes_docker.DockerEnvironment.wait_for_all_teardowns(30)
+            for key in env:
+                os.environ.pop(key, None)
+            with open(log, encoding="utf-8") as fh:
+                calls = [json.loads(line) for line in fh]
+            all_calls.extend(calls)
+            return calls
+
+        def flags_of(argv: list[str]) -> set[str]:
+            head = argv[: argv.index(image)]
+            return {t for t in head if t.startswith("-") and not t.startswith("-v/")}
+
+        def last_value(argv: list[str], flag: str) -> tuple[str, str]:
+            """(first, last) value of a repeated flag: the last one is what the runtime applies."""
+            idx = [i for i, t in enumerate(argv) if t == flag]
+            return argv[idx[0] + 1], argv[idx[-1] + 1]
+
+        # (a) a create where Hermes' own values differ from the extra args, so that "the last flag wins" can fail
+        calls = run_case(False, cpu=2, memory=4096, FAKE_PROBE_EXIT="0")
+        runs = [c for c in calls if c[0] == "run"]
+        probe = [c for c in runs if "-d" not in c]
+        sandbox = [c for c in runs if "-d" in c]
+        check(
+            len(probe) == 1 and len(sandbox) == 1,
+            f"one limit probe and one sandbox start ({len(probe)}, {len(sandbox)})",
+        )
+        if probe and sandbox:
+            check(
+                flags_of(probe[0]) == PROBE_FLAGS,
+                f"the limit probe flags are pinned ({sorted(flags_of(probe[0]))})",
+            )
+            sb = sandbox[0]
+            check(
+                flags_of(sb) == SANDBOX_FLAGS,
+                f"the sandbox flags are pinned (new {sorted(flags_of(sb) - SANDBOX_FLAGS)}, "
+                f"gone {sorted(SANDBOX_FLAGS - flags_of(sb))})",
+            )
+            caps = {sb[i + 1] for i, t in enumerate(sb) if t == "--cap-add"}
+            check(
+                caps == SANDBOX_CAPS, f"the added capabilities are the pinned five ({sorted(caps)})"
+            )
+            check(
+                sb[sb.index("--cap-drop") + 1] == "ALL" and "no-new-privileges" in sb,
+                "cap-drop ALL and no-new-privileges are set",
+            )
+            for flag, value in limits.items():
+                first, last = last_value(sb, flag)
+                check(
+                    last == value and (first != value or flag == "--pids-limit"),
+                    f"{flag}: Hermes' own value ({first}) comes first, the config value ({last}) last, "
+                    f"and the config says {value} (Hermes' pids limit is the constant 2048)",
+                )
+
+        # (b) the probe fails (the runtime has no cgroup controller): Hermes drops its own limit flags, and the
+        #     config flags must still carry the three limits
+        calls = run_case(False, cpu=2, memory=4096, FAKE_PROBE_EXIT="1")
+        sandbox = [c for c in calls if c[0] == "run" and "-d" in c]
+        check(len(sandbox) == 1, f"a failed limit probe still starts one sandbox ({len(sandbox)})")
+        if sandbox:
+            applied = {f: last_value(sandbox[0], f)[1] for f in LIMIT_FLAGS if f in sandbox[0]}
+            check(applied == limits, f"a failed limit probe leaves the config limits in place ({applied})")
+
+        # (c) reuse: a running sandbox with the configured image is kept (no second `run -d`)
+        calls = run_case(True, cpu=1, memory=1024, FAKE_REUSE="1", FAKE_PROBE_EXIT="0")
+        check(
+            not [c for c in calls if c[0] == "run" and "-d" in c]
+            and any(c[0] == "ps" for c in calls)
+            and any(c[0] == "inspect" for c in calls),
+            "a running sandbox of the configured image is reused (ps and inspect, no new run)",
+        )
+        # (d) control: a runtime that reports a SHORT name for the same image makes Hermes recreate the sandbox
+        short = image.removeprefix("localhost/")
+        calls = run_case(
+            True, cpu=1, memory=1024, FAKE_REUSE="1", FAKE_PROBE_EXIT="0", FAKE_REPORTED_IMAGE=short
+        )
+        check(
+            bool([c for c in calls if c[0] == "run" and "-d" in c])
+            and any(c[0] == "rm" for c in calls),
+            "control: a different image name in Config.Image removes the sandbox and starts a new one",
+        )
+        os.environ["FAKE_REPORTED_IMAGE"] = image
+
+        seen = {c[0] for c in all_calls}
+        check(
+            seen == SUBCOMMANDS,
+            f"the subcommands are the pinned set (new {sorted(seen - SUBCOMMANDS)}, "
+            f"gone {sorted(SUBCOMMANDS - seen)})",
+        )
+    except Exception as exc:  # noqa: BLE001 - a failed run is a failed check, not a crash
+        check(False, f"check 9 did not run to its end ({type(exc).__name__}: {str(exc)[:120]})")
+    finally:
+        for key, old in saved.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
     # 6. the directories from which a file can be sent
     from gateway.platforms import base
     from hermes_constants import get_hermes_dir, get_hermes_home
@@ -192,12 +445,11 @@ def main() -> None:
         "control: a populated legacy directory wins over the new path (the live check is needed)",
     )
 
-    # 7. the Webapp: its toolset list, and the managed overlay over a hostile user config
+    # 10. the Webapp: its toolset list, and the managed overlay over a hostile user config
     check(webapp == allowed, "the Webapp chat list (platform_toolsets.cli) equals the Signal list")
     check(webapp.isdisjoint(disabled), "the Webapp chat list holds no denied toolset")
     # The hostile user files are read the way a start reads them: the user `config.yaml` and `.env` in the
     # home, `load_hermes_dotenv()`, the `terminal.*` bridge that sets TERMINAL_ENV, and `load_config()`.
-    import json
 
     from hermes_cli import managed_scope
     from hermes_cli.config import apply_terminal_config_to_env, load_config

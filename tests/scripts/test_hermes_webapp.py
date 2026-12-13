@@ -12,10 +12,10 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
@@ -35,10 +35,20 @@ _RANGE = "10.209.0.128/25"
 _SOCKET_PATHS = {"/api/ws", "/api/host-terminal", "/api/pty", "/api/console"}
 
 
-def _yaml(path: Path) -> dict[str, Any]:
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert isinstance(doc, dict)
-    return doc
+def _d(value: object) -> dict[str, object]:
+    """Narrow a parsed YAML value to a mapping."""
+    assert isinstance(value, dict), type(value)
+    return value
+
+
+def _l(value: object) -> list[object]:
+    """Narrow a parsed YAML value to a list."""
+    assert isinstance(value, list), type(value)
+    return value
+
+
+def _yaml(path: Path) -> dict[str, object]:
+    return _d(yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
 _CONFIG = _yaml(_HERMES / "config.yaml")
@@ -51,22 +61,23 @@ _HERMES_DOC = _yaml(_HERMES / "docker-compose.yml")
 
 
 def test_the_two_pins_are_in_the_subnet_and_outside_the_pool() -> None:
-    net = _CLOUD_DOC["networks"]["hermes-net"]
+    net = _d(_d(_CLOUD_DOC["networks"])["hermes-net"])
     assert net["name"] == "seshat_hermes_net"
-    (pool,) = net["ipam"]["config"]
+    (raw_pool,) = _l(_d(net["ipam"])["config"])
+    pool = _d(raw_pool)
     assert pool["subnet"] == _SUBNET
     assert pool["ip_range"] == _RANGE
     for pin in (_CADDY_PIN, _HERMES_PIN):
-        assert ipaddress.ip_address(pin) in ipaddress.ip_network(pool["subnet"])
-        assert ipaddress.ip_address(pin) not in ipaddress.ip_network(pool["ip_range"])
-    assert ipaddress.ip_address("10.209.0.1") not in ipaddress.ip_network(pool["ip_range"])
+        assert ipaddress.ip_address(pin) in ipaddress.ip_network(str(pool["subnet"]))
+        assert ipaddress.ip_address(pin) not in ipaddress.ip_network(str(pool["ip_range"]))
+    assert ipaddress.ip_address("10.209.0.1") not in ipaddress.ip_network(str(pool["ip_range"]))
 
 
 def test_caddy_is_pinned_on_the_hermes_network_and_hermes_is_pinned_next_to_it() -> None:
-    caddy = _CLOUD_DOC["services"]["caddy"]["networks"]
-    assert caddy["hermes-net"]["ipv4_address"] == _CADDY_PIN
-    hermes = _HERMES_DOC["services"]["hermes"]["networks"]
-    assert hermes["hermes-net"]["ipv4_address"] == _HERMES_PIN
+    caddy = _d(_d(_d(_CLOUD_DOC["services"])["caddy"])["networks"])
+    assert _d(caddy["hermes-net"])["ipv4_address"] == _CADDY_PIN
+    hermes = _d(_d(_d(_HERMES_DOC["services"])["hermes"])["networks"])
+    assert _d(hermes["hermes-net"])["ipv4_address"] == _HERMES_PIN
     assert set(hermes) == {"hermes-net", "hermes-private"}, (
         "no new network for Hermes (the guard names one subnet)"
     )
@@ -74,13 +85,14 @@ def test_caddy_is_pinned_on_the_hermes_network_and_hermes_is_pinned_next_to_it()
 
 
 def test_only_caddy_and_hermes_are_pinned_on_the_hermes_network() -> None:
-    pinned = {
-        name
-        for doc in (_CLOUD_DOC, _HERMES_DOC)
-        for name, svc in doc["services"].items()
-        if isinstance(svc.get("networks"), dict)
-        and any(isinstance(cfg, dict) and "ipv4_address" in cfg for cfg in svc["networks"].values())
-    }
+    pinned: set[str] = set()
+    for doc in (_CLOUD_DOC, _HERMES_DOC):
+        for name, raw in _d(doc["services"]).items():
+            networks = _d(raw).get("networks")
+            if isinstance(networks, dict) and any(
+                isinstance(cfg, dict) and "ipv4_address" in cfg for cfg in networks.values()
+            ):
+                pinned.add(name)
     assert pinned == {"caddy", "hermes"}
 
 
@@ -88,7 +100,7 @@ def test_only_caddy_and_hermes_are_pinned_on_the_hermes_network() -> None:
 
 
 def test_the_webapp_binds_hermes_own_pinned_address_and_not_all_addresses() -> None:
-    webapp = _CONFIG["webapp"]
+    webapp = _d(_CONFIG["webapp"])
     assert webapp["enabled"] is True
     assert webapp["host"] == _HERMES_PIN
     assert webapp["host"] not in ("0.0.0.0", "::", "")
@@ -96,7 +108,7 @@ def test_the_webapp_binds_hermes_own_pinned_address_and_not_all_addresses() -> N
 
 
 def test_the_public_url_comes_from_the_environment_and_no_host_is_in_git() -> None:
-    assert _CONFIG["webapp"]["public_url"] == "${HERMES_WEBAPP_PUBLIC_URL}"
+    assert _d(_CONFIG["webapp"])["public_url"] == "${HERMES_WEBAPP_PUBLIC_URL}"
     text = (_HERMES / "config.yaml").read_text(encoding="utf-8")
     assert not re.search(
         r"https?://[^\s\"']*\.(com|net|org|io|dev)\b", text.split("# 7. WEBAPP")[1]
@@ -104,25 +116,26 @@ def test_the_public_url_comes_from_the_environment_and_no_host_is_in_git() -> No
 
 
 def test_the_trusted_proxy_is_exactly_the_pinned_caddy_address() -> None:
-    proxies = _CONFIG["dashboard"]["trusted_proxies"]
+    proxies = _l(_d(_CONFIG["dashboard"])["trusted_proxies"])
     assert proxies == [_CADDY_PIN]
     for entry in proxies:
-        assert "/" not in entry and entry not in ("*", "0.0.0.0")
+        assert isinstance(entry, str) and "/" not in entry and entry not in ("*", "0.0.0.0")
 
 
 def test_the_shared_session_token_is_off_and_no_password_is_in_the_config() -> None:
-    assert _CONFIG["dashboard"]["session_token_auth"] == {"enabled": False}
-    assert "basic_auth" not in _CONFIG["dashboard"]
+    dashboard = _d(_CONFIG["dashboard"])
+    assert dashboard["session_token_auth"] == {"enabled": False}
+    assert "basic_auth" not in dashboard
     text = (_HERMES / "config.yaml").read_text(encoding="utf-8")
     assert "scrypt$" not in text
     assert "SESSION_TOKEN" not in text
 
 
 def test_the_webapp_chat_gets_the_signal_toolset_list_and_nothing_wider() -> None:
-    platforms = _CONFIG["platform_toolsets"]
+    platforms = _d(_CONFIG["platform_toolsets"])
     assert platforms["cli"] == platforms["signal"]
-    disabled = set(_CONFIG["agent"]["disabled_toolsets"])
-    assert disabled.isdisjoint(platforms["cli"])
+    disabled = set(_l(_d(_CONFIG["agent"])["disabled_toolsets"]))
+    assert disabled.isdisjoint(_l(platforms["cli"]))
     assert {"browser", "code_execution", "delegation", "computer_use"} <= disabled
 
 
@@ -144,32 +157,218 @@ def test_no_session_cap_is_set_because_it_cannot_be_shown_to_bound_the_webapp() 
 
 def test_the_overlay_pins_the_backend_and_the_toolset_lists_and_equals_the_config() -> None:
     assert set(_OVERLAY) == {"terminal", "platform_toolsets", "agent"}
-    assert _OVERLAY["terminal"]["backend"] == _CONFIG["terminal"]["backend"] == "docker"
+    assert _d(_OVERLAY["terminal"])["backend"] == _d(_CONFIG["terminal"])["backend"] == "docker"
     assert _OVERLAY["platform_toolsets"] == _CONFIG["platform_toolsets"]
-    assert _OVERLAY["agent"] == {"disabled_toolsets": _CONFIG["agent"]["disabled_toolsets"]}
+    assert _OVERLAY["agent"] == {"disabled_toolsets": _d(_CONFIG["agent"])["disabled_toolsets"]}
 
 
 def test_the_overlay_does_not_pin_the_sandbox_settings_that_the_podman_change_edits() -> None:
     """FRE-1841 changes the other `terminal.*` keys in config.yaml. The overlay must not shadow them."""
-    assert set(_OVERLAY["terminal"]) == {"backend"}
+    assert set(_d(_OVERLAY["terminal"])) == {"backend"}
+
+
+def _services() -> dict[str, dict[str, object]]:
+    return {name: _d(svc) for name, svc in _d(_HERMES_DOC["services"]).items()}
+
+
+def _overlay_mount_ok(volumes: object) -> bool:
+    """The long-form read-only bind that stops the start when the host file is missing.
+
+    The short form `./file:/target:ro` makes Docker create a DIRECTORY for a missing source, and Hermes
+    ignores an overlay that it cannot read, with only a warning.
+    """
+    for v in _l(volumes):
+        if isinstance(v, dict) and v.get("target") == "/etc/hermes/config.yaml":
+            return (
+                v.get("type") == "bind"
+                and v.get("source") == "./managed-config.yaml"
+                and v.get("read_only") is True
+                and _d(v["bind"]).get("create_host_path") is False
+            )
+    return False
 
 
 def test_the_overlay_is_mounted_read_only_where_hermes_reads_it_and_managed_mode_is_on() -> None:
-    hermes = _HERMES_DOC["services"]["hermes"]
-    assert "./managed-config.yaml:/etc/hermes/config.yaml:ro" in hermes["volumes"]
-    assert hermes["environment"]["HERMES_MANAGED"] == "true"
-    other_mounts = [
-        v
-        for name, s in _HERMES_DOC["services"].items()
-        if name != "hermes"
-        for v in s.get("volumes", [])
+    services = _services()
+    assert _overlay_mount_ok(services["hermes"]["volumes"])
+    assert _d(services["hermes"]["environment"])["HERMES_MANAGED"] == "true"
+    for name, svc in services.items():
+        mounts = [str(v) for v in _l(svc.get("volumes", []))]
+        has = any("managed-config" in m for m in mounts)
+        assert has is (name in ("hermes", "hermes-overlay-check")), name
+
+
+def test_the_seeded_negative_of_the_mount_helper_refuses_the_short_form() -> None:
+    short = ["./managed-config.yaml:/etc/hermes/config.yaml:ro"]
+    assert not _overlay_mount_ok(short)
+    long_but_creating = [
+        {
+            "type": "bind",
+            "source": "./managed-config.yaml",
+            "target": "/etc/hermes/config.yaml",
+            "read_only": True,
+            "bind": {"create_host_path": True},
+        }
     ]
-    assert not any("managed-config" in str(v) for v in other_mounts)
+    assert not _overlay_mount_ok(long_but_creating)
+
+
+def test_hermes_waits_for_the_overlay_check_and_a_running_hermes_is_checked_again() -> None:
+    services = _services()
+    gate = _d(_d(services["hermes"]["depends_on"])["hermes-overlay-check"])
+    assert gate["condition"] == "service_completed_successfully"
+    check = services["hermes-overlay-check"]
+    assert _overlay_mount_ok(check["volumes"])
+    assert check["user"] == "10001:10001", "the check must run as the user that runs Hermes"
+    assert check["network_mode"] == "none" and check["restart"] == "no"
+    assert "/opt/check-overlay.py" in " ".join(str(c) for c in _l(check["command"]))
+    test = " ".join(str(t) for t in _l(_d(services["hermes"]["healthcheck"])["test"]))
+    assert "check-overlay.py" in test and "setpriv --reuid=10001" in test
+    for name in ("hermes", "hermes-overlay-check"):
+        assert "./check-overlay.py:/opt/check-overlay.py:ro" in _l(services[name]["volumes"]), name
+
+
+def _git_mode(path: Path) -> str:
+    out = subprocess.run(
+        ["git", "ls-files", "-s", "--", str(path.relative_to(_ROOT))],
+        cwd=_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return out.split()[0] if out.strip() else ""
+
+
+@pytest.mark.parametrize("name", ["managed-config.yaml", "check-overlay.py"])
+def test_the_overlay_files_can_be_read_by_uid_10001(name: str) -> None:
+    """Hermes runs as uid 10001, which owns neither file. A mode of 600 would turn the overlay off silently."""
+    path = _HERMES / name
+    assert path.is_file()
+    assert _git_mode(path) in ("100644", "100755"), "git stores a world-readable mode"
+    assert stat.S_IMODE(path.stat().st_mode) & 0o044 == 0o044, "group and others can read it"
+
+
+def test_no_service_mounts_a_container_runtime_socket_while_the_webapp_is_on() -> None:
+    """FRE-1841: a signed-in Webapp user has a shell in `hermes`. With the Docker socket that is root on the host."""
+    if _d(_CONFIG["webapp"])["enabled"] is not True:
+        return
+    for name, svc in _services().items():
+        assert not _mounts_a_docker_socket(svc.get("volumes", [])), name
+        assert "docker.sock" not in str(svc.get("environment", {})), name
+
+
+def _mounts_a_docker_socket(volumes: object) -> bool:
+    return "docker.sock" in yaml.safe_dump(volumes) or "/var/run/docker" in yaml.safe_dump(volumes)
+
+
+def test_the_seeded_negative_of_the_socket_check_sees_the_docker_socket() -> None:
+    assert _mounts_a_docker_socket(["/var/run/docker.sock:/var/run/docker.sock"])
+    assert _mounts_a_docker_socket([{"type": "bind", "source": "/var/run/docker.sock"}])
+    assert not _mounts_a_docker_socket([{"type": "bind", "source": "/run/hermes-podman"}])
 
 
 def test_no_port_is_published_for_the_webapp() -> None:
-    for name, svc in _HERMES_DOC["services"].items():
+    for name, svc in _services().items():
         assert "ports" not in svc, name
+
+
+# ---------------------------------------------------------------- the overlay check, run for real (scratch)
+
+_HERMES_IMAGE = "seshat-hermes:1.0.3"
+
+
+def _have_hermes_image() -> bool:
+    try:
+        return (
+            subprocess.run(
+                ["docker", "image", "inspect", _HERMES_IMAGE],
+                capture_output=True,
+                check=False,
+                timeout=60,
+            ).returncode
+            == 0
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+
+
+needs_image = pytest.mark.skipif(
+    not _have_hermes_image(), reason="needs Docker and the Hermes image locally (no pull)"
+)
+
+
+def _run_overlay_check(overlay: Path) -> subprocess.CompletedProcess[str]:
+    """Run docker/hermes/check-overlay.py as uid 10001 with `overlay` mounted where Hermes reads it."""
+    return subprocess.run(
+        [
+            "docker", "run", "--rm", "--network", "none", "--user", "10001:10001", "--cap-drop", "ALL",
+            "--tmpfs", "/h:rw,mode=700,uid=10001,gid=10001",
+            "-e", "HERMES_HOME=/h", "-e", "HERMES_MANAGED=true",
+            "-v", f"{_HERMES / 'config.yaml'}:/seed/config.yaml:ro",
+            "-v", f"{overlay}:/etc/hermes/config.yaml:ro",
+            "-v", f"{_HERMES / 'check-overlay.py'}:/opt/check-overlay.py:ro",
+            "--entrypoint", "/bin/sh", _HERMES_IMAGE,
+            "-c", "cp /seed/config.yaml /h/config.yaml && cd /opt/hermes && exec /opt/hermes/.venv/bin/python /opt/check-overlay.py",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )  # fmt: skip
+
+
+def _overlay_file(tmp_path: Path, name: str, text: str, mode: int) -> Path:
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+@needs_image
+def test_the_overlay_check_passes_for_the_real_overlay_as_uid_10001(tmp_path: Path) -> None:
+    good = _overlay_file(
+        tmp_path, "good.yaml", (_HERMES / "managed-config.yaml").read_text(), 0o644
+    )
+    result = _run_overlay_check(good)
+    assert result.returncode == 0, result.stdout + result.stderr[-300:]
+    assert "ok the managed overlay is in force" in result.stdout
+
+
+@needs_image
+@pytest.mark.parametrize(
+    ("case", "expect"),
+    [
+        ("bad_yaml", "cannot be loaded"),
+        ("mode_600", "not readable by uid 10001"),
+        ("directory", "not a regular file"),
+        ("local_backend", "not docker"),
+        ("no_toolset_pin", "does not pin platform_toolsets.cli"),
+    ],
+)
+def test_seeded_negative_the_overlay_check_fails_closed_on_each_fault(
+    tmp_path: Path, case: str, expect: str
+) -> None:
+    real = (_HERMES / "managed-config.yaml").read_text(encoding="utf-8")
+    if case == "bad_yaml":
+        overlay = _overlay_file(
+            tmp_path, "o.yaml", "terminal: [unclosed\n  backend: docker\n", 0o644
+        )
+    elif case == "mode_600":
+        overlay = _overlay_file(tmp_path, "o.yaml", real, 0o600)
+    elif case == "directory":
+        overlay = tmp_path / "o.yaml"
+        overlay.mkdir()
+        overlay.chmod(0o755)
+    elif case == "local_backend":
+        overlay = _overlay_file(
+            tmp_path, "o.yaml", real.replace("backend: docker", "backend: local"), 0o644
+        )
+    else:
+        lines = [ln for ln in real.splitlines() if not ln.startswith("  cli:")]
+        overlay = _overlay_file(tmp_path, "o.yaml", "\n".join(lines) + "\n", 0o644)
+    result = _run_overlay_check(overlay)
+    assert result.returncode == 1, (case, result.stdout, result.stderr[-300:])
+    assert expect in result.stdout, (case, result.stdout)
 
 
 # ---------------------------------------------------------------- the bump check
@@ -178,7 +377,16 @@ def test_no_port_is_published_for_the_webapp() -> None:
 def test_the_bump_check_covers_the_webapp_list_and_the_overlay() -> None:
     text = (_HERMES / "check-bump.py").read_text(encoding="utf-8")
     assert '["platform_toolsets"]["cli"]' in text
-    assert "apply_managed_overlay" in text and "pinned_terminal_backend" in text
+    # the overlay is tried through the paths that Hermes reads at a start, not on a dict
+    for name in (
+        "load_hermes_dotenv",
+        "apply_terminal_config_to_env",
+        "load_config",
+        "TERMINAL_ENV=local",
+        "pinned_terminal_backend",
+    ):
+        assert name in text, name
+    assert "apply_managed_overlay(" not in text
     assert "managed-config.yaml" in _README and "HERMES_MANAGED_DIR" in _README
 
 
@@ -337,7 +545,7 @@ def test_seeded_negative_the_block_checks_fail_on_a_block_with_the_faults() -> N
 
 
 def test_the_cloud_compose_names_the_host_variable_with_a_placeholder_default() -> None:
-    env = _CLOUD_DOC["services"]["caddy"]["environment"]
+    env = _d(_d(_d(_CLOUD_DOC["services"])["caddy"])["environment"])
     assert env["HERMES_WEB_HOST"] == "${HERMES_WEB_HOST:-hermes.example.com}"
     assert "HERMES_WEB_HOST" in (_ROOT / ".env.example").read_text(encoding="utf-8")
 
@@ -419,6 +627,9 @@ def test_the_script_prints_no_webapp_value(tmp_path: Path) -> None:
         assert secret not in shown
 
 
+@pytest.mark.skipif(
+    shutil.which("docker") is None, reason="needs the docker CLI (compose renders the file)"
+)
 def test_compose_reads_the_hash_dollar_signs_literally(tmp_path: Path) -> None:
     """The env file holds `$` characters. The single quotes keep compose from expanding them (measured)."""
     proc, out = _run(tmp_path)

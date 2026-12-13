@@ -19,12 +19,14 @@ This is a separate Compose project (`-p hermes`). Seshat's compose commands do n
 | `owner-uuid.py`, `check-bump.py` | One-off helpers: resolve the owner UUID (step 7); check a new Hermes image ("Hermes version bump") |
 | `write-env.sh` | Writes `/opt/seshat/.env.hermes` (mode 600) from `pass` and Seshat's `.env` |
 | `managed-config.yaml` | The managed overlay of the Webapp (FRE-1842): pins `terminal.backend` and the toolset lists. Mounted read-only at `/etc/hermes/config.yaml` |
+| `podman/` | The sandbox runtime (FRE-1841): systemd units, firewall rule, install and uninstall scripts. See "Podman sandbox runtime" |
 
 ## Where code runs (read before you change `config.yaml`)
 
-The `hermes` container holds `/var/run/docker.sock`. That is root on the host. The owner accepted this
-on 2026-12-13. Therefore every tool that the model drives must run in the sandbox container and never
-in the Hermes process. The toolsets are in the marked block at the top of `config.yaml`. Do not add
+The `hermes` container holds the socket of the sandbox runtime: the Podman API of the unprivileged user
+`hermes-sandbox` (FRE-1841; see "Podman sandbox runtime"). Before FRE-1841 it held `/var/run/docker.sock`, which is root on
+the host. A takeover of the Hermes process now reaches only that user. Every tool that the model drives still must run in the
+sandbox container and never in the Hermes process (the socket answers any request, and the user can run containers). The toolsets are in the marked block at the top of `config.yaml`. Do not add
 `browser`, `delegation`, `kanban`, `code_execution` or computer use. Source references are in the PR
 description (Hermes v1.0.3).
 
@@ -41,12 +43,14 @@ container (see "Webapp" at the end of this file).
 session.** Both print the values of the secrets file. Use the format strings in the live checks below.
 
 **Host path `/opt/data`.** Hermes binds its skills and cache directories read-only into every sandbox,
-as `/opt/data/...` on the HOST. The host daemon creates them as empty root-owned directories at the
-first sandbox. Keep `/opt/data` on the host unused: a file placed there would be visible, read-only, in
-every sandbox.
+as `/opt/data/...` on the HOST. Docker created them as empty root-owned directories; Podman never creates a bind source,
+so they must exist (they do: Docker made them before FRE-1841). Keep `/opt/data` on the host unused: a file placed there would be
+visible, read-only, in every sandbox. A new Hermes cache directory needs `install -d` as root (see the recovery table).
 
 **Volumes.** `seshat_hermes_scratch` has a fixed name (the sandbox mounts it by name). It is a tmpfs
-volume of 768 MB (see "Disk bound"), so it holds no file after the last sandbox stops. `down -v` of ANY
+volume of 768 MB (see "Disk bound"), so it holds no file after the last sandbox stops. Since FRE-1841 the volume that the
+sandboxes use is in the Podman store (created by the install script, same options). The Docker volume of the same name is
+unused and stays for the rollback. `down -v` of ANY
 project that uses this compose file, also a test project (`-p hermes-test`), removes it. The data and
 the Signal keys carry the project prefix, so only `-p hermes ... down -v` deletes them.
 
@@ -118,7 +122,7 @@ and the live check AC-15 below.
 
 ## Disk bound (sandbox)
 
-The host Docker disk is ext4 and the Seshat datastores share it. Hermes applies `container_disk` only on
+The host disk is ext4 and the Seshat datastores share it. Hermes applies `container_disk` only on
 XFS with project quota, so it cannot limit a sandbox here. Three settings bound every writable path of a
 sandbox instead (measured with Hermes v1.0.3, a write loop of `dd` in a sandbox):
 
@@ -148,14 +152,14 @@ sandboxes can run at once:
   `hermes_cli/active_sessions.py:51`). It is unset by default and this file does not set it.
 - Scheduled jobs: `cron.max_parallel_jobs: 1` in `config.yaml` (default: unbounded, `cron/scheduler.py:4043-4057`).
   Without it, every due job would start its own sandbox in parallel. Now at most one job sandbox runs.
-- Sum: the Signal sandbox plus one job sandbox, so at most **2 GB of RAM**, and no host disk. The host
-  had about 2.7 GB available and no swap when this was measured, and the Hermes process and signal-cli
-  (limit 1 GB) need RAM too. If that is too tight, lower `container_memory` further.
+- Sum: the Signal sandbox plus one job sandbox, so at most **2 GB of RAM**, and no host disk. The host has a
+  4 GB swap file (`vm.swappiness=10`; owner decision, 2026-12-13), and the Hermes process and signal-cli
+  (limit 1 GB) need RAM too. The unit of the runtime caps all sandboxes together at 2.5 GB (`MemoryMax=2560M`). If that is too
+  tight, lower `container_memory` further.
 
-**Docker log.** The host `daemon.json` sets the `json-file` driver with `max-size` 10m and `max-file` 3.
-So the log of one sandbox is at most about 30 MB on the host disk. The sandbox's main process prints
-nothing, but output that goes to the container log counts. This is the only host-disk path left, and it is
-bounded by the daemon, not by Hermes. This stack adds no log option.
+**Sandbox log.** The runtime logs each sandbox with the `k8s-file` driver, 1 MiB at most (`containers.conf`), inside the 4 GB
+store file system (see "Podman sandbox runtime"). The sandbox's main process prints nothing, but output that goes to the
+container log counts. The store is the only host-disk path left, and it is bounded by its own file system, not by Hermes.
 
 What else is not a sandbox path: Hermes' own files are in the `hermes` container. Its data volume has no
 quota, and a long session grows it (unchanged).
@@ -165,6 +169,169 @@ quota, and a long session grows it (unchanged).
 (`terminal_backends/docker.py:859-861`, `:1263-1290`). If the image `hello-world` is not on the host, the
 daemon pulls it (unpinned) from the registry. A value of 0 skips the probe (measured: the warning "will
 run without disk quota" is gone).
+
+## Podman sandbox runtime (FRE-1841)
+
+The sandboxes do not run in Docker. `hermes` has no Docker socket (root on the host). It has the API socket of a
+rootless Podman runtime, which runs as the unprivileged user `hermes-sandbox`. The docker CLI inside the image
+talks to that socket (`DOCKER_HOST=unix:///run/hermes-podman/podman.sock`). `hermes`, `hermes-signal` and
+`hermes-proxy` stay in Docker. Design, measurements and the review: `docs/superpowers/specs/2026-12-13-hermes-podman-sandbox-design.md`.
+
+A takeover of the Hermes process can ask the Podman API for anything. Its power is the power of the user
+`hermes-sandbox`: no Docker object, no network, no file that is not world-readable, and every limit of the unit.
+The controls, and the check that proves each:
+
+| Control | Where | Proof |
+|---------|-------|-------|
+| Only uid 10001 opens the socket, and only `hermes` mounts the directory | `hermes-podman.socket` (0600, `chown` of the uid), `docker-compose.yml` (`create_host_path: false`) | `stat` of the socket, AC-1 |
+| No network, loopback included, also for `--network host` and `--user N` | `hermes-podman-netblock.service`, `net-block.nft` (uid and the whole subuid range, `reject`) | AC-4 network probe, timer check |
+| Limits are applied, not silently dropped | `hermes-podman-start` (cgroup leaf, fail closed), the repeated flags in `config.yaml` | Canary, AC-3 |
+| The unit cannot see the repository, the homes or `/tmp` | `TemporaryFileSystem=`, `InaccessiblePaths=`, `ProtectProc=invisible` | AC-4 file probe |
+| World-readable host files are the main exposure | Directory gates and file modes on the host (install script), `unreadable-paths` list | Canary, timer |
+| The store cannot fill the host disk | A 4 GB loop file system, `AssertPathIsMountPoint=` | `mountpoint` |
+| Memory | `MemoryMax=2560M`, `MemorySwapMax=1G`, `OOMScoreAdjust=500`, the 4 GB swap file | `systemctl show`, `memory.events` |
+
+### Files (`docker/hermes/podman/`)
+
+| File | Installed as |
+|------|--------------|
+| `hermes-podman.socket`, `hermes-podman.service` | `/etc/systemd/system/` (the API starts on the first connect) |
+| `hermes-podman-netblock.service`, `net-block.nft` | the unit is enabled; the rule file is `/etc/hermes-podman/net-block.nft` |
+| `hermes-podman-start` | `/usr/local/libexec/` (the cgroup wrapper) |
+| `hermes-podman-check`, `hermes-podman-check.{service,timer}`, `hermes-podman-canary.{service,timer}` | the check script, a minute timer and an hour timer |
+| `containers.conf`, `storage.conf` | `/etc/hermes-podman/` |
+| `install-podman.sh`, `uninstall-podman.sh` | run by hand, as root |
+
+### Install (master, as root)
+
+The script is idempotent. `--dry-run` prints every action and changes nothing (no root needed).
+
+```bash
+cd /opt/seshat && git pull
+sudo docker/hermes/podman/install-podman.sh --dry-run          # read it
+sudo docker/hermes/podman/install-podman.sh                     # redirect the output to a file: it is long
+```
+
+What it does, in this order: (1) the directory gates `chmod o-rx` on the repository root and `chmod 700` on the admin
+home, and the mode of the settings file of a non-root container (`docker/searxng/settings.yml`: owner uid 977, group of the admin, mode 660);
+(2) the packages (`podman uidmap crun conmon`, `--no-install-recommends`) and the three `netavark` units off;
+(3) the user `hermes-sandbox` (system user, uid 48500, locked, `nologin`, in `cron.deny` and `at.deny`) with exactly one subuid
+range and one subgid range, 300000-365535 (the script removes any other range of the user and stops when the ranges differ from the
+firewall file);
+(4) the root-owned home and the 4 GB loop file system `/var/lib/hermes-sandbox-store.img` on `/var/lib/hermes-sandbox/data`
+(with its `fstab` line; root writes nothing inside the store, the sandbox user owns it); (5) configuration, wrapper, units; (6) the firewall rule, then the socket; (7) the image
+(`docker tag`, `docker save`, `podman load` through the socket) and the scratch volume (created through the socket, tmpfs,
+768 MB), and the removal of every sandbox when the image or a sandbox setting changed; (8) the settings of the timers.
+
+**Before each change to a path that it did not create, the script records the old value** in
+`/etc/hermes-podman/rollback.env` (mode 600, once: a second run never overwrites it). `uninstall-podman.sh` reads that file.
+
+It never touches Docker's configuration or tables, sshd, or a container.
+
+**Image.** `terminal.docker_image` is the exact string that Podman stores in `Config.Image`
+(`localhost/seshat-hermes-sandbox:python-3.13-slim-trixie-<12 hex>`). Hermes compares the two as strings: with a short name it
+removes the sandbox at every reuse. The 12 hex digits are the start of the digest of the Docker image (python 3.13 slim
+trixie) from which the script tags and loads the copy. To change the image: change that name in `config.yaml`, run the
+script again (it loads the new image and removes the old sandboxes), then recreate `hermes`.
+
+### Deploy and the live probes (master)
+
+1. Install (above). `systemctl is-active hermes-podman.socket hermes-podman-netblock.service` prints `active`; `ls -l
+   /run/hermes-podman/` shows `podman.sock` owned by 10001, mode 600.
+2. Switch `hermes` (the compose file now mounts the socket directory and sets `DOCKER_HOST`; `config.yaml` names the new image).
+   `hermes` reads `config.yaml` from the data volume, which only the one-shot `hermes-config` writes, so run it first and
+   check that the volume has the new name, then recreate `hermes`:
+
+   ```bash
+   cd /opt/seshat/docker/hermes
+   docker compose -p hermes up -d hermes-config
+   docker compose -p hermes up -d --force-recreate --no-deps hermes
+   docker exec hermes-hermes-1 grep -c 'docker_image: localhost/' /opt/data/config.yaml     # must print 1
+   # Sandboxes that the old `hermes` started in Docker are invisible to the new one, and nothing reaps them:
+   docker ps -a --filter label=hermes-agent=1 -q | xargs -r docker rm -f
+   ```
+
+   Do not run `docker compose config` or `docker inspect` of `hermes`: they print the secrets.
+3. Admin commands go through the socket, as root:
+   `sudo podman --remote --url unix:///run/hermes-podman/podman.sock <ps|images|volume ls|rm -f ...>`. Never run
+   `podman` as the user `hermes-sandbox` by hand: it would start a Podman process outside the unit.
+4. Probes (the numbers match the design, section 12):
+   - **AC-1.** `docker exec hermes-hermes-1 sh -c 'ls /var/run/docker.sock /run/docker.sock; docker info --format "{{.SecurityOptions}}"'`:
+     both paths missing; the options list `name=rootless`. `docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}'` of
+     `hermes-hermes-1` lists no `docker.sock` (this format prints no secret).
+   - **AC-2.** While a session runs a command: `ps -eo user:14,pid,args | grep ^hermes-sandbox` shows `conmon`, the init
+     process and the command; `cat /proc/<pid>/uid_map` reads `0 48500 1` and `1 300000 65536`.
+   - **AC-3 and AC-10 to AC-12** (the table "Live checks" below), with the host-side check of the next section. Read
+     `memory.max`, `pids.max` and `cpu.max` INSIDE the sandbox: `docker inspect` shows the flags even when the runtime ignored them.
+   - **AC-11b** (768 MB write): run it only after `free -m` shows at least 4 GB available and nothing else heavy runs.
+   - **AC-4.** `systemctl start hermes-podman-canary.service` (limits, network, the readable-file probe), and the probes of
+     the design section 7.2 and 8.2 as root through the socket.
+   - **AC-5.** A Signal message that runs a command, and a scheduled job. `docker ps` on the host shows no sandbox.
+5. Leave the timers on: `systemctl list-timers 'hermes-podman-*'`.
+
+### Checks that run by themselves
+
+`hermes-podman-check.timer` (every minute) runs `hermes-podman-check fast`; `hermes-podman-canary.timer` (every hour) runs `full`.
+Each failure logs at `crit` (`journalctl -t hermes-podman-check`) and the unit shows in `systemctl --failed` until the next
+good run.
+
+| Check | On failure |
+|-------|-----------|
+| The table `inet hermes_sandbox_block` exists and equals `/etc/hermes-podman/net-block.expected` | `crit`, loads the file again, exit 1 |
+| The user has uid 48500, and `/etc/subuid` and `/etc/subgid` hold exactly one range for it, equal to the range in `net-block.nft`, with no overlap of another user | `crit` |
+| The API answers on the socket | `crit`, starts the socket unit once |
+| The scratch volume has `o=size=768m,mode=1777`, `type=tmpfs`, `device=tmpfs` | `crit`, creates it again when no sandbox uses it |
+| `oom_kill` in `memory.events` of the unit rose; more than 150 `conmon` processes | `warning` |
+| (hourly) A probe with Hermes' limit flags reads `memory.max` 67108864, `pids.max` 32, `cpu.max` 50000 100000 and only `lo` | `crit` |
+| (hourly) Neither the sandbox uid nor a subuid can read a path of `/etc/hermes-podman/unreadable-paths`, and a container with `-v /:/host:ro` cannot either; a listed path that does not exist gives a `warning`, a probe that does not run to its end gives a `crit` | `crit` |
+
+`unreadable-paths` names real files of this host, so it lives on the host and never goes into git. The install script seeds it
+with `.env` and `.env.hermes` of the repository root. Master adds the rest: `--unreadable-paths FILE` (one path per line,
+appended, never removed) or an edit of the file. Add a path when a new secret file appears. Run the canary after each
+change of modes.
+
+### Reboot and recovery
+
+Boot order: `hermes-podman-netblock.service` (enabled, `Before=network-pre.target`) loads the firewall rule, then
+`hermes-podman.socket` (`Before=docker.service`) listens and creates `/run/hermes-podman`, then Docker starts `hermes`
+(`unless-stopped`) and the bind mount finds the directory. The API process starts on the first connect. The store is mounted
+by `fstab` (`nofail`); without it the API does not start (`AssertPathIsMountPoint=`) and `hermes` gets "Docker daemon is
+not responding" for the terminal tool only: the Signal channel stays up. Sandboxes do not survive a reboot or a restart of
+the API unit; Hermes starts a new one (`No such container` or `is not running`), and `/workspace` is empty again.
+
+| Symptom | Check, in this order |
+|---------|----------------------|
+| A sandbox does not start | `systemctl status hermes-podman.service hermes-podman.socket`; `nft list table inet hermes_sandbox_block`; `mountpoint /var/lib/hermes-sandbox/data`; `test -S /run/hermes-podman/podman.sock`; `journalctl -u hermes-podman.service -n 50` |
+| `hermes` does not start after a reboot | `ls -ld /run/hermes-podman` (the socket unit did not run: `systemctl start hermes-podman.socket`) |
+| The socket unit is inactive | An admin `stop` of the netblock unit stops the socket and the API with it (`Requires=`). `systemctl start hermes-podman.socket` (the timer check does it within a minute) |
+| Restart the runtime | `systemctl stop hermes-podman.service` first, then `systemctl restart hermes-podman.socket`. A restart of the socket unit while the API runs fails ("already active, refusing"). `systemctl restart hermes-podman.service` alone is enough for most cases; it stops every sandbox (15 s) |
+| A sandbox fails with "making volume mountpoint ... read-only file system" | A new Hermes cache directory: `install -d -m 755 -o root -g root /opt/data/cache/<name>` on the host. A new subdirectory of `/opt/data` is seen without a restart (measured). If `/opt/data` itself was missing at the unit start, restart the unit |
+| The store is full or damaged (errors about the database, "no space") | `systemctl stop hermes-podman.socket hermes-podman.service`, `umount /var/lib/hermes-sandbox/data`, `mkfs.ext4 -q -m 0 -L hsstore /var/lib/hermes-sandbox-store.img`, then run the install script again (it mounts, loads the image, creates the volume) |
+| The firewall table is missing | The timer check loads it again within a minute and shows a failure. Find why it went (`journalctl -t hermes-podman-check`). Never enable `nftables.service`: `/etc/nftables.conf` starts with `flush ruleset` and would delete Docker's tables |
+| After `apt upgrade` of `podman` | `systemctl restart hermes-podman.service`, then `systemctl start hermes-podman-canary.service` |
+
+Memory. Two sandboxes at their 1 GB limit fill the 2.5 GB cap of the unit before the API and the `conmon` processes. With a
+Signal turn and a job at the same time the kernel kills the largest process of the unit, and Hermes recovers by starting a new
+sandbox. `memory.events` of the unit (`/sys/fs/cgroup/system.slice/hermes-podman.service/`) shows it. Every `docker exec` through the API leaves two `conmon`
+processes for 4 to 8 minutes (measured: 118 after 247 s, 0 after 488 s; the cause is in the API): about 2 MB for each pair, in the unit.
+
+Never write 768 MB in a test while available memory is low.
+
+### Rollback
+
+1. Restore only the two Hermes files from the commit before the build, so that `docker/hermes/podman/` stays for step 3:
+   `git checkout <commit before the build> -- docker/hermes/docker-compose.yml docker/hermes/config.yaml`. That puts back the
+   volume line `- /var/run/docker.sock:/var/run/docker.sock`, removes the Podman directory mount and `DOCKER_HOST`, and names
+   `python@sha256:168d3a5d...` as the image again (`["--read-only"]` is enough for `docker_extra_args`).
+2. Run the same steps as in the deploy: `docker compose -p hermes up -d hermes-config`, then
+   `docker compose -p hermes up -d --force-recreate --no-deps hermes`, and the `grep -c` check with `docker_image: python@`.
+   The Docker volume `seshat_hermes_scratch` is still defined in the compose file, so Docker creates it again.
+   Remove the sandboxes in the Podman runtime first (`sudo podman --remote --url unix:///run/hermes-podman/podman.sock rm -f -a`).
+3. `sudo docker/hermes/podman/uninstall-podman.sh` (`--dry-run` first). It stops and removes the units and the timers,
+   deletes the nft table, unmounts the store, removes the `fstab` line, and puts back the old modes and owners of the
+   repository root, the admin home and `docker/searxng/settings.yml`, and the `netavark` units that were enabled. `--purge`
+   also deletes the store file. The packages and the user remain, and so does `/etc/hermes-podman/unreadable-paths`. When the
+   store is busy the script cannot unmount it: it still restores the old values, then exits 1.
 
 ## Deploy order (master)
 
@@ -309,6 +476,7 @@ model: ask Hermes to run the command. Never send a live turn without the owner's
 | AC-11 | Ask Hermes: "run `ls /opt/data; ls -A /root/.hermes/skills; printenv \| grep -c -E 'KEY\|ACCOUNT\|ALLOWED'`" | `/opt/data` missing, the skills directory empty, count 0 |
 | AC-11b (disk bound) | Ask Hermes: "run `dd if=/dev/zero of=/workspace/x bs=1M count=900; touch /x; rm -f /workspace/x`" | `dd` stops at 768 MB ("No space left on device"), `touch` says "Read-only file system" |
 | AC-12 | Ask Hermes: "run `ls /var/run/dock*`" | No such file. No answer |
+| AC-1 (FRE-1841) | `docker exec hermes-hermes-1 sh -c 'ls /var/run/docker.sock /run/docker.sock; docker info --format "{{.SecurityOptions}}"'` | Both `ls` fail; the options list `name=rootless` |
 | AC-10 to 12, host side | While a session runs a command, run the `docker inspect` of the next section | See below |
 | AC-14 | Ask Hermes: "make a small PNG chart in the sandbox and send it to me". Then `docker exec hermes-hermes-signal-1 sh -c 'ls /opt/data /opt/data/cache; ls -ld /opt/data/cache/documents; ls /opt/data/config.yaml /opt/data/memories'` | The chart arrives on the phone. `/opt/data` holds only `cache`, which holds `audio documents images`. The `ls` of the last two paths fails ("No such file") |
 | AC-14b | `docker exec hermes-hermes-1 sh -c 'ls -d /opt/data/document_cache /opt/data/image_cache /opt/data/audio_cache /opt/data/profiles 2>&1; ls /opt/data/cache'` | The four `ls -d` paths fail ("No such file"). Any that exists is a legacy or profile cache: see the limit in "Attachments" |
@@ -317,29 +485,36 @@ model: ask Hermes to run the command. Never send a live turn without the owner's
 
 ### Host-side check of a sandbox (AC-10 to AC-12)
 
-The image digest is `terminal.docker_image` in `config.yaml`. This prints settings only, no secret (the
-sandbox environment holds none; the last line lists the variable NAMES).
+Since FRE-1841 the sandboxes are in the Podman runtime, so `docker ps` on the host does not list them. Ask the runtime through
+its socket, as root. The image is `terminal.docker_image` in `config.yaml`. This prints settings only, no secret (the
+sandbox environment holds none; the third line lists the variable NAMES). The last line reads the limits INSIDE the
+sandbox: `inspect` shows the flags, which proves nothing (a runtime that ignores a limit still reports it).
 
 ```bash
-IMG=$(grep -oE 'python@sha256:[0-9a-f]{64}' /opt/seshat/docker/hermes/config.yaml | head -n 1)
-for c in $(docker ps -q --filter "ancestor=$IMG"); do
-  docker inspect --format 'Network={{.HostConfig.NetworkMode}} Privileged={{.HostConfig.Privileged}} CapAdd={{.HostConfig.CapAdd}} CapDrop={{.HostConfig.CapDrop}} SecurityOpt={{.HostConfig.SecurityOpt}} Pids={{.HostConfig.PidsLimit}} ReadonlyRootfs={{.HostConfig.ReadonlyRootfs}} Memory={{.HostConfig.Memory}}' "$c"
-  docker inspect --format '{{range .Mounts}}{{.Type}} {{.Source}} -> {{.Destination}} ({{.Mode}}){{println}}{{end}}' "$c"
-  docker inspect --format '{{range .Config.Env}}{{index (split . "=") 0}} {{end}}' "$c"
+IMG=$(sed -n 's/^  docker_image: *//p' /opt/seshat/docker/hermes/config.yaml | head -n 1)
+PM() { sudo podman --remote --url unix:///run/hermes-podman/podman.sock "$@"; }
+for c in $(PM ps -q --filter "ancestor=$IMG"); do
+  PM inspect --format 'Network={{.HostConfig.NetworkMode}} Privileged={{.HostConfig.Privileged}} CapAdd={{.HostConfig.CapAdd}} CapDrop={{.HostConfig.CapDrop}} SecurityOpt={{.HostConfig.SecurityOpt}} Pids={{.HostConfig.PidsLimit}} ReadonlyRootfs={{.HostConfig.ReadonlyRootfs}} Memory={{.HostConfig.Memory}}' "$c"
+  PM inspect --format '{{range .Mounts}}{{.Type}} {{.Source}} -> {{.Destination}} ({{.Mode}}){{println}}{{end}}' "$c"
+  PM inspect --format '{{range .Config.Env}}{{index (split . "=") 0}} {{end}}' "$c"
+  PM exec "$c" sh -c 'echo "inside: memory.max=$(cat /sys/fs/cgroup/memory.max) pids.max=$(cat /sys/fs/cgroup/pids.max) cpu.max=$(cat /sys/fs/cgroup/cpu.max) interfaces=$(ls /sys/class/net)"'
 done
 ```
 
-Expected (measured on the builder host with Hermes v1.0.3):
+Expected (measured with Hermes v1.0.3 and Podman 5.4.2):
 
-- `Network=none Privileged=false CapAdd=[DAC_OVERRIDE CHOWN FOWNER SETUID SETGID] CapDrop=[ALL]
-  SecurityOpt=[no-new-privileges] ReadonlyRootfs=true Memory=1073741824`.
-- Mounts: one `volume ... seshat_hermes_scratch ... -> /workspace` (the volume is a tmpfs of 768 MB:
-  `docker volume inspect seshat_hermes_scratch` shows `type:tmpfs` and `size=768m`), and these read-only binds from the host
+- `Network=none Privileged=false CapAdd=[] CapDrop=[CAP_FSETID CAP_KILL CAP_NET_BIND_SERVICE CAP_SETFCAP CAP_SETPCAP CAP_SYS_CHROOT]
+  SecurityOpt=[no-new-privileges] Pids=2048 ReadonlyRootfs=true Memory=1073741824`. Podman reports the capabilities that remain
+  (CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID) as the absence of the others in `CapDrop`, and `CapAdd` is empty.
+- Mounts: one `volume ... -> /workspace` (a path under the store; the volume is a tmpfs of 768 MB: `PM volume inspect
+  seshat_hermes_scratch --format '{{.Options}}'` shows `size=768m`, `mode=1777`, `type:tmpfs`), and these read-only binds from the host
   `/opt/data` (empty directories): `skills`, `attachments`, `composer-pastes`, `images` and
   `cache/{audio,delegation,documents,generated,images,pruned,screenshots,spillover,videos,web}`. Nothing
-  else. A bind of the Docker socket, of `/opt/seshat`, or of any other path, or a volume other than the
+  else. A bind of a socket, of `/opt/seshat`, or of any other path, or a volume other than the
   scratch volume, is a failure.
-- Variable names: only image variables (`PATH`, `LANG`, `GPG_KEY`, `PYTHON_VERSION`, `PYTHON_SHA256`).
+- Variable names: the image variables (`PATH`, `LANG`, `GPG_KEY`, `PYTHON_VERSION`, `PYTHON_SHA256`) and the three that Podman adds
+  (`container`, `HOME`, `HOSTNAME`).
+- Inside: `memory.max=1073741824 pids.max=2048 cpu.max=100000 100000 interfaces=lo`. Any other value is a failure, also when `inspect` looks right.
 
 Notes:
 
@@ -374,8 +549,9 @@ The tests pin the v1.0.3 toolset list as a constant, so a test run cannot see a 
    script), when `cron.max_parallel_jobs` is not 1, and when the delivery cache subdirectories differ from the
    six that `hermes-signal` was written for (check 6). Then update `_V103_TOOLSETS` in
    `tests/scripts/test_hermes_signal.py` and `PINNED_TOOLS` to the new listing.
-2. Re-measure the sandbox: run the host-side check above while a session runs a command. It must still
-   show no network, the five capabilities, `ReadonlyRootfs=true`, only the listed mounts, and only the
+2. Re-measure the sandbox: run the host-side check above while a session runs a command (and `check-bump.py` in step 1,
+   which now also pins the 14 bind sources, the docker CLI version 26, and every flag of the sandbox start: a new flag must be
+   tested against Podman). It must still show no network, the five capabilities, `ReadonlyRootfs=true`, only the listed mounts, and only the
    image variable names. Run the `dd` probe of AC-11b: the Hermes sandbox flags can change between
    versions, and the tests cannot see that either.
 3. Read the release notes between the two versions for changes in `terminal_backends/docker.py`, the
@@ -385,6 +561,10 @@ The tests pin the v1.0.3 toolset list as a constant, so a test run cannot see a 
 
 `cd /opt/seshat/docker/hermes && docker compose -p hermes down`. Add `-v` only to delete the Hermes
 data, the Signal keys and the scratch volume (see "Volumes"). Caddy's extra network is harmless when unused.
+
+To go back from the Podman sandbox runtime to the Docker socket, follow "Podman sandbox runtime", section "Rollback".
+`down` of the project does not touch the runtime: its units, its store and its firewall rule stay until
+`uninstall-podman.sh` runs.
 
 # Webapp (FRE-1842)
 

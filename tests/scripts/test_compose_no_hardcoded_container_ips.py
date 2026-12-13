@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Any
 
 import yaml
 
@@ -47,19 +46,25 @@ _COMPOSE_FILES = [
 _CADDY_IP_SITE_BLOCK = re.compile(r"^(https?://)?(\d{1,3}\.){3}\d{1,3}(:\d+)?\s*\{")
 
 
-def _excused(doc: dict[str, Any], network: str, address: str) -> bool:
+def _mapping(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
+
+
+def _excused(doc: dict[str, object], network: str, address: str) -> bool:
     """True when the pin cannot be squatted (FRE-1842).
 
     Its network has an `ip_range`, and the address is in the network's subnet but outside that range.
     The FRE-1244 squat needs a dynamic container to take the pinned address while the holder is stopped.
     Docker hands dynamic addresses out of `ip_range` only, so a pin outside the range is never taken.
     """
-    net = (doc.get("networks") or {}).get(network)
+    net = _mapping(doc.get("networks")).get(network)
     if not isinstance(net, dict):
         return False
-    for pool in (net.get("ipam") or {}).get("config") or []:
+    pools = _mapping(net.get("ipam")).get("config")
+    for raw_pool in pools if isinstance(pools, list) else []:
+        pool = _mapping(raw_pool)
         subnet, ip_range = pool.get("subnet"), pool.get("ip_range")
-        if not (subnet and ip_range):
+        if not (isinstance(subnet, str) and isinstance(ip_range, str)):
             continue
         ip = ipaddress.ip_address(address)
         if ip in ipaddress.ip_network(subnet) and ip not in ipaddress.ip_network(ip_range):
@@ -67,11 +72,11 @@ def _excused(doc: dict[str, Any], network: str, address: str) -> bool:
     return False
 
 
-def _unexcused_pins(doc: dict[str, Any]) -> dict[str, list[str]]:
+def _unexcused_pins(doc: dict[str, object]) -> dict[str, list[str]]:
     """Maps service name -> fixed-address keys that no ip_range excuses (ipv4_address/ipv6_address)."""
     pinned: dict[str, list[str]] = {}
-    for service_name, service in doc.get("services", {}).items():
-        networks = service.get("networks")
+    for service_name, service in _mapping(doc.get("services")).items():
+        networks = _mapping(service).get("networks")
         if not isinstance(networks, dict):
             continue
         for network, net_config in networks.items():
@@ -124,7 +129,7 @@ def test_the_ip_range_exception_excuses_a_pin_outside_the_pool_and_nothing_else(
     """
     net = {"ipam": {"config": [{"subnet": "10.0.0.0/24", "ip_range": "10.0.0.128/25"}]}}
 
-    def doc(address: str, network: dict[str, Any] | None = net) -> dict[str, Any]:
+    def doc(address: str, network: dict[str, object] | None = net) -> dict[str, object]:
         return {
             "networks": {"n": network} if network is not None else {},
             "services": {"s": {"networks": {"n": {"ipv4_address": address}}}},

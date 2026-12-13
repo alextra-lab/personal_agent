@@ -136,6 +136,8 @@ services:
       # The Webapp (FRE-1842). HERMES_MANAGED makes PUT /api/config answer 409. It is not the control: the
       # managed overlay below is, because it is merged over every write path (README, "Webapp").
       HERMES_MANAGED: "true"
+      # The docker CLI of the image drives the sandboxes through this socket (Podman's Docker-compatible API).
+      DOCKER_HOST: unix:///run/hermes-podman/podman.sock
     volumes:
       # The managed overlay (FRE-1842): terminal.backend, the toolset lists. Read-only, merged over every write.
       # Long form with `create_host_path: false`: a missing file stops the start. The short form would make
@@ -148,12 +150,19 @@ services:
           create_host_path: false
       - ./check-overlay.py:/opt/check-overlay.py:ro
       - hermes_data:/opt/data
-      # Root on the host. Accepted by the owner on 2026-12-13 so that Hermes can start sandbox
-      # containers (config.yaml: terminal.backend docker). No model-driven tool runs in this
-      # process: see the list at the top of config.yaml and docker/hermes/README.md.
-      - /var/run/docker.sock:/var/run/docker.sock
-    # s6-overlay starts as root, remaps the `hermes` user, gives it the socket group and drops to it
-    # (docker/stage2-hook.sh), so these capabilities stay. Nothing else.
+      # The sandbox runtime (FRE-1841): the Podman API socket of the unprivileged user `hermes-sandbox`, not
+      # the Docker socket. A takeover of this process reaches only that user (docker/hermes/podman/,
+      # README "Podman sandbox runtime"). The DIRECTORY is mounted, so that a restart of the socket unit
+      # does not break the mount. `create_host_path: false`: without the directory (the install script did
+      # not run) `hermes` does not start, instead of Docker creating an empty directory.
+      - type: bind
+        source: /run/hermes-podman
+        target: /run/hermes-podman
+        read_only: true
+        bind:
+          create_host_path: false
+    # s6-overlay starts as root, remaps the `hermes` user and drops to it (docker/stage2-hook.sh), so these
+    # capabilities stay. Nothing else.
     cap_add:
       - CHOWN
       - DAC_OVERRIDE
@@ -274,7 +283,10 @@ services:
 
 volumes:
   # Only the scratch volume has a fixed name: the sandbox containers that Hermes starts through the
-  # socket mount it by that name (config.yaml: terminal.docker_volumes). The other two keep the
+  # socket mount it by that name (config.yaml: terminal.docker_volumes).
+  # Since FRE-1841 the sandboxes run in the Podman runtime, which has its OWN store: the volume that matters
+  # is created there by docker/hermes/podman/install-podman.sh, with the same options as below (a test
+  # compares them). This Docker volume is then unused. It stays for the rollback to the Docker socket. The other two keep the
   # project prefix, so that a test project (`-p hermes-test ... down -v`) can never delete the
   # production Signal keys or the Hermes data.
   hermes_data: {}

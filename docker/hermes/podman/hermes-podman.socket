@@ -1,0 +1,16 @@
+[Unit]
+Description=Hermes sandbox runtime, Podman API socket (FRE-1841)
+Requires=hermes-podman-netblock.service
+After=hermes-podman-netblock.service
+Before=docker.service
+
+[Socket]
+ListenStream=/run/hermes-podman/podman.sock
+SocketMode=0600
+DirectoryMode=0755
+# The uid of the `hermes` container (x-hermes-uid in docker-compose.yml). SocketUser= cannot name it:
+# the host has no passwd entry for uid 10001. The socket is root:root 0600 until this runs.
+ExecStartPost=/usr/bin/chown 10001:10001 /run/hermes-podman/podman.sock
+
+[Install]
+WantedBy=sockets.target

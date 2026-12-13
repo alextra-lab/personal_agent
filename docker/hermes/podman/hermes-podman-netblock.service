@@ -1,0 +1,14 @@
+[Unit]
+Description=Block all network of the Hermes sandbox user (FRE-1841)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target hermes-podman.socket hermes-podman.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/hermes-podman/net-block.nft
+# No ExecStop, on purpose. A stop or restart of this unit must leave the rule in place.
+
+[Install]
+WantedBy=multi-user.target

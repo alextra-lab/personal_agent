@@ -1,0 +1,10 @@
+[Unit]
+Description=Canary of the Hermes sandbox runtime, every hour (FRE-1841)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

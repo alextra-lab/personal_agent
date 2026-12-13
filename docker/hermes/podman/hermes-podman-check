@@ -1,0 +1,112 @@
+#!/bin/bash
+# Recurring check of the Hermes sandbox runtime (FRE-1841). Installed as /usr/local/libexec/hermes-podman-check.
+#   fast  every minute (hermes-podman-check.timer): the firewall table, the socket, the scratch volume,
+#         the memory events of the unit, the count of conmon processes.
+#   full  every hour (hermes-podman-canary.timer): fast, plus the limit canary (values read INSIDE a
+#         sandbox, never from `inspect`) and the readable-file probe.
+# Each failure logs at `crit` and the script exits 1, so the unit shows in `systemctl --failed`.
+# It talks to the runtime through the socket only. It never runs `podman` as the sandbox user.
+# Settings come from /etc/hermes-podman/check.env (written by install-podman.sh):
+#   IMAGE (qualified sandbox image), SB_UID, SUBID_START, SUBID_COUNT, SCRATCH_VOLUME, SCRATCH_OPTS.
+# The paths that must be unreadable are in /etc/hermes-podman/unreadable-paths (one per line, root-owned,
+# NOT in git: it names real files of this host).
+set -u
+mode=${1:-fast}
+ETC=${HERMES_PODMAN_ETC:-/etc/hermes-podman}
+# shellcheck disable=SC1091
+. "$ETC/check.env"
+PM=(podman --remote --url "unix://${HERMES_PODMAN_SOCK:-/run/hermes-podman/podman.sock}")
+UNIT_CG=/sys/fs/cgroup/system.slice/hermes-podman.service
+STATE=${HERMES_PODMAN_STATE:-/run/hermes-podman-check.state}
+rc=0
+
+crit() {
+  logger -p daemon.crit -t hermes-podman-check -- "$*"
+  echo "CRIT $*" >&2
+  rc=1
+}
+warn() {
+  logger -p daemon.warning -t hermes-podman-check -- "$*"
+  echo "WARN $*" >&2
+}
+note() { echo "ok   $*"; }
+
+# 1. The firewall table exists and has the expected rule. Counters change, so they are cut out.
+norm() { sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter/'; }
+live=$(nft list table inet hermes_sandbox_block 2>/dev/null | norm)
+if [ -z "$live" ]; then
+  crit "the table inet hermes_sandbox_block is missing: loading it again"
+  nft -f "$ETC/net-block.nft" || crit "the table could not be loaded"
+elif [ "$live" != "$(norm < "$ETC/net-block.expected")" ]; then
+  crit "the table inet hermes_sandbox_block differs from the expected rule: loading it again"
+  nft -f "$ETC/net-block.nft" || crit "the table could not be loaded"
+else
+  note "firewall table"
+fi
+
+# 2. The API answers through the socket (this also starts it, by socket activation).
+if ! "${PM[@]}" version >/dev/null 2>&1; then
+  # An admin `stop` of the netblock unit stops the socket with it (Requires=). Start it again, once.
+  crit "the Podman API does not answer on the socket: starting hermes-podman.socket"
+  systemctl start hermes-podman.socket || true
+  "${PM[@]}" version >/dev/null 2>&1 || exit 1
+fi
+note "API answers"
+
+# 3. The scratch volume exists with the options of the compose file. A plain volume loses the 768 MB bound
+#    without a message.
+got=$("${PM[@]}" volume inspect --format '{{index .Options "o"}} {{index .Options "type"}} {{index .Options "device"}}' "$SCRATCH_VOLUME" 2>/dev/null || true)
+if [ "$got" = "$SCRATCH_OPTS tmpfs tmpfs" ]; then
+  note "scratch volume options"
+else
+  crit "the scratch volume $SCRATCH_VOLUME is missing or has other options ($got): create it again"
+  if ! "${PM[@]}" ps -a --filter "volume=$SCRATCH_VOLUME" -q 2>/dev/null | grep -q .; then
+    "${PM[@]}" volume rm -f "$SCRATCH_VOLUME" >/dev/null 2>&1 || true
+    "${PM[@]}" volume create --driver local --opt type=tmpfs --opt device=tmpfs \
+      --opt "o=$SCRATCH_OPTS" "$SCRATCH_VOLUME" >/dev/null || crit "the scratch volume could not be created"
+  fi
+fi
+
+# 4. A rise of oom_kill in the unit, and the count of conmon processes (the exec leak).
+if [ -r "$UNIT_CG/memory.events" ]; then
+  now=$(awk '$1 == "oom_kill" {print $2}' "$UNIT_CG/memory.events")
+  was=$(cat "$STATE" 2>/dev/null || echo "$now")
+  [ "$now" -gt "$was" ] && warn "the unit had $((now - was)) OOM kill(s) since the last check"
+  echo "$now" > "$STATE"
+fi
+conmon=$(pgrep -u "$SB_UID" -c -x conmon || true)
+[ "${conmon:-0}" -gt 150 ] && warn "${conmon} conmon processes (the exec leak): they exit after about 280 s"
+note "conmon processes: ${conmon:-0}"
+
+[ "$mode" = full ] || exit "$rc"
+
+# 5. The canary: the probe form that Hermes uses, values read inside the sandbox.
+out=$("${PM[@]}" run --rm --cpus 0.5 --memory 64m --pids-limit 32 "$IMAGE" sh -c \
+  'echo "mem=$(cat /sys/fs/cgroup/memory.max) pids=$(cat /sys/fs/cgroup/pids.max) cpu=$(cat /sys/fs/cgroup/cpu.max) net=$(ls /sys/class/net | tr "\n" ,)"' 2>&1)
+expect="mem=67108864 pids=32 cpu=50000 100000 net=lo,"
+if [ "$out" = "$expect" ]; then
+  note "canary limits and network: $out"
+else
+  crit "canary: expected '$expect', read '$out'"
+fi
+
+# 6. The readable-file probe. (a) The host rule: the sandbox user and a subuid must not read any listed path.
+#    This is the control (the unit hides the trees too, but that is the second barrier). (b) Through the
+#    socket: a container with the host root mounted read-only must not read them either.
+if [ ! -s "$ETC/unreadable-paths" ]; then
+  crit "$ETC/unreadable-paths is missing or empty: the readable-file probe has nothing to test"
+else
+  while IFS= read -r p; do
+    [ -n "$p" ] && [ "${p:0:1}" != "#" ] || continue
+    [ -e "$p" ] || continue
+    for id in "$SB_UID" "$SUBID_START" "$((SUBID_START + 999))"; do
+      setpriv --reuid="$id" --regid="$id" --clear-groups test -r "$p" 2>/dev/null \
+        && crit "uid $id can read $p"
+    done
+  done < "$ETC/unreadable-paths"
+  hit=$("${PM[@]}" run -i --rm -v /:/host:ro "$IMAGE" sh -c \
+    'while IFS= read -r p; do [ -n "$p" ] && [ -r "/host$p" ] && echo "READABLE $p"; done' \
+    < "$ETC/unreadable-paths" 2>&1 | grep -c '^READABLE' || true)
+  [ "${hit:-0}" = 0 ] && note "readable-file probe" || crit "a container with the host root can read $hit listed path(s)"
+fi
+exit "$rc"

@@ -1,0 +1,49 @@
+[Unit]
+Description=Hermes sandbox runtime, rootless Podman API (FRE-1841)
+Requires=hermes-podman-netblock.service
+After=hermes-podman-netblock.service
+RequiresMountsFor=/var/lib/hermes-sandbox/data
+AssertPathIsMountPoint=/var/lib/hermes-sandbox/data
+
+[Service]
+Type=exec
+User=hermes-sandbox
+Group=hermes-sandbox
+Environment=HOME=/var/lib/hermes-sandbox
+Environment=XDG_RUNTIME_DIR=/run/hermes-podman-rt
+Environment=XDG_DATA_HOME=/var/lib/hermes-sandbox/data
+Environment=TMPDIR=/var/lib/hermes-sandbox/data/tmp
+# Podman wants a config directory that the user owns. The private tmpfs of the unit: empty at every start,
+# and CONTAINERS_CONF below makes Podman ignore any file in it.
+Environment=XDG_CONFIG_HOME=/run/hermes-podman-rt/config
+Environment=CONTAINERS_CONF=/etc/hermes-podman/containers.conf
+Environment=CONTAINERS_STORAGE_CONF=/etc/hermes-podman/storage.conf
+# The wrapper moves itself into a leaf cgroup and hands the controllers to the sandboxes. Without it
+# Podman silently ignores --memory, --cpus and --pids-limit. It fails closed.
+ExecStart=/usr/local/libexec/hermes-podman-start /usr/bin/podman system service --time=0
+# No ExecStartPre that runs podman: it would put a process in the unit cgroup and the wrapper would fail.
+# No ExecStop: a stop kills the sandboxes with the unit (TimeoutStopSec below).
+Delegate=cpu memory pids
+# 2.5 GB: two sandboxes at their 1 GB limit, the API, the conmon processes and the exec leak.
+MemoryMax=2560M
+MemorySwapMax=1G
+TasksMax=6144
+CPUQuota=200%
+# In a global OOM event the kernel prefers the processes of this unit over the other services.
+OOMScoreAdjust=500
+TimeoutStopSec=15
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hermes-sandbox/data
+TemporaryFileSystem=/run/hermes-podman-rt:mode=0700,uid=48500,gid=48500,size=64M
+TemporaryFileSystem=/tmp:mode=1777,nosuid,nodev,size=16M
+TemporaryFileSystem=/var/tmp:mode=1777,nosuid,nodev,size=16M
+TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev,size=16M
+TemporaryFileSystem=/opt:ro
+TemporaryFileSystem=/home:ro
+TemporaryFileSystem=/root:ro
+BindReadOnlyPaths=-/opt/data
+InaccessiblePaths=-/run/dbus -/run/systemd/resolve -/run/docker.sock -/run/containerd
+# A container with --pid host sees only the processes of this unit.
+ProtectProc=invisible
+# Do not set ProcSubset=pid (Podman needs /proc/meminfo), ProtectHome=yes (it hides /run/user) or
+# NoNewPrivileges= (rootless Podman needs the setuid newuidmap and newgidmap).

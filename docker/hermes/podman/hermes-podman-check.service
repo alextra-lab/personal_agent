@@ -1,0 +1,7 @@
+[Unit]
+Description=Check the Hermes sandbox runtime, every minute (FRE-1841)
+After=hermes-podman-netblock.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/hermes-podman-check fast

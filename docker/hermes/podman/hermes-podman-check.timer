@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Hermes sandbox runtime, every minute (FRE-1841)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

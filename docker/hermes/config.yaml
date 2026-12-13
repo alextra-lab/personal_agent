@@ -16,7 +16,8 @@
 # Scope: shell and code in a sandbox container; web; memory; skills; cron; Context7 through MCP.
 # Linear is not available to Hermes (owner, 2026-12-13).
 # Every model-driven execution path runs inside the sandbox container, never in the
-# Hermes process, because the Hermes container holds the Docker socket (root on the host):
+# Hermes process, because the Hermes container holds the socket of the sandbox runtime (the Podman API of
+# the unprivileged user `hermes-sandbox`, FRE-1841; before it, the Docker socket, which is root on the host):
 #   terminal     -> terminal_backends/docker.py (the sandbox)                  [terminal_tool.py]
 #   file tools   -> the same sandbox: only LocalEnvironment sets uses_host_filesystem=True
 #                   (terminal_backends/local.py:1463, environment.py:197)
@@ -70,8 +71,13 @@ agent:
 
 terminal:
   backend: docker
-  # Pinned by digest (python:3.13-slim-trixie, 2026-12-13). It has bash and python3, no curl, no wget.
-  docker_image: python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+  # python:3.13-slim-trixie, python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+  # (2026-12-13). The 12 hex digits at the end of the tag are the start of that digest: the ID of the Docker
+  # image that install-podman.sh tags with this name and loads into the Podman store (`docker save | podman
+  # load`). It has bash and python3, no curl, no wget. The name must be the QUALIFIED string that Podman
+  # stores in `Config.Image`: Hermes compares the two as strings, and with a short name it removes and
+  # recreates the sandbox at every reuse. A `python@sha256:` pin cannot be looked up after a load.
+  docker_image: localhost/seshat-hermes-sandbox:python-3.13-slim-trixie-168d3a5d10f2
   docker_network: false            # --network=none: a curl from the sandbox fails (AC-10)
   # false: the sandbox keeps /home and /root on tmpfs, and Hermes adds no per-session bind mount of a host
   # directory (true would bind <sandbox dir>/home and /workspace from a HOST path, which the daemon
@@ -99,9 +105,12 @@ terminal:
   # volume (docker-compose.yml, 768 MB). Every other writable path is a tmpfs that Hermes sizes itself
   # (/tmp 512 MB, /var/tmp 256 MB, /root and /home 1 GB, /dev/shm 1 GB). All tmpfs pages count against
   # container_memory below. Hermes adds the extra args last (terminal_backends/docker.py:772).
-  docker_extra_args: ["--read-only"]
+  # The limit flags are repeated here (FRE-1841): when Hermes' own limit probe fails it starts the sandbox
+  # WITHOUT --memory, --cpus and --pids-limit. With the flags here a missing cgroup controller makes the start
+  # fail with an error instead. A test pins them to container_cpu, container_memory and 2048 (Hermes' value).
+  docker_extra_args: ["--read-only", "--cpus", "1", "--memory", "1024m", "--pids-limit", "2048"]
   container_cpu: 1
-  container_memory: 1024           # MB. Caps the sum of all tmpfs and processes: the host has no swap
+  container_memory: 1024           # MB. Caps the sum of all tmpfs and processes. The host has a 4 GB swap file
   # 0 = no disk quota. With a value above 0 Hermes probes the host daemon once per process
   # (terminal_backends/docker.py:859-861, :1263-1290): `docker create --storage-opt size=1m hello-world`.
   # That pulls the unpinned image hello-world from the registry if it is not on the host, and the quota is
@@ -286,7 +295,8 @@ unauthorized_dm_behavior: ignore
 cron:
   allow_agent_scheduling: false
   # One scheduled job at a time (cron/scheduler.py:4043-4057 `_resolve_max_parallel_workers`; the default
-  # is unbounded). Every running job has its own sandbox of up to 1 GB RAM, and the host has no swap.
+  # is unbounded). Every running job has its own sandbox of up to 1 GB RAM. The host has a 4 GB swap file,
+  # and the runtime unit caps all sandboxes together at 2.5 GB.
   max_parallel_jobs: 1
 skills:
   inline_shell: false

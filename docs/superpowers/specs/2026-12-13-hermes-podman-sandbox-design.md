@@ -1,6 +1,7 @@
 # Hermes sandboxes on rootless Podman (FRE-1841): design
 
-Status: design spike (phase 1), second revision after the `second-opinion` review. No production file changed.
+Status: design (phase 1), second revision after the `second-opinion` review; built in phase 2 (see section 16 for what the build
+changed or confirmed). Where a section below still says `MemoryMax=2G`, the build uses 2.5 GB (section 16).
 Ticket: FRE-1841. Parent design: `2026-12-13-hermes-signal-qwen-design.md` (FRE-1839).
 Hermes version: v1.0.3 (image `seshat-hermes:1.0.3`). Source line numbers are from `terminal_backends/docker.py` of
 that image. Host: Debian 13 (trixie), kernel 6.12, cgroup v2, Podman 5.4.2.
@@ -238,7 +239,7 @@ Environment=CONTAINERS_STORAGE_CONF=/etc/hermes-podman/storage.conf
 ExecStart=/usr/local/libexec/hermes-podman-start /usr/bin/podman system service --time=0
 # no ExecStartPre that runs podman (see below), and no ExecStop (see 8.2)
 Delegate=cpu memory pids
-MemoryMax=2G
+MemoryMax=2560M
 MemorySwapMax=1G
 TasksMax=6144
 CPUQuota=200%
@@ -768,3 +769,25 @@ Rollback: restore the compose volume line for `/var/run/docker.sock`, `unset DOC
 | Dropped: linger, `user@48500` drop-in, `Requires=user@48500.service`, `ExecStartPre` volume create, loop file at `~/.local/share/containers` | Replaced by S1 and the socket-side volume create. |
 | Changed: `drop` to `reject`; no `ExecStop`; netblock enabled and ordered; timer check | M1, M2, H3. |
 | Changed: memory | Option (a) only. `MemoryMax=2G`, `MemorySwapMax=1G`, `OOMScoreAdjust=500`. |
+
+## 16. The build (phase 2): what changed and what was confirmed
+
+Files: `docker/hermes/podman/` (units, wrapper, check script, rule file, configuration, `install-podman.sh`,
+`uninstall-podman.sh`). The runbook is `docker/hermes/README.md`, "Podman sandbox runtime".
+
+| Item | Result |
+|------|--------|
+| Memory | `MemoryMax=2560M` (master, with the 4 GB swap file). `systemctl show` reads 2684354560. |
+| `XDG_CONFIG_HOME` | Added: `/run/hermes-podman-rt/config` (the private tmpfs). Podman needs a config directory that its user owns, and the root-owned home gave `path ... exists and it is not owned by the current user`. `CONTAINERS_CONF` makes Podman ignore files there. |
+| `InaccessiblePaths=` | Entries have a leading `-`: the unit starts when a path is missing. |
+| Image | The pinned `python@sha256:` name cannot be looked up after a load. The build tags the Docker image with `localhost/seshat-hermes-sandbox:python-3.13-slim-trixie-<12 hex of the digest>`, loads that tag, and `terminal.docker_image` is that exact string. `Reusing container` appears in the Hermes log (real `DockerEnvironment`, second create with the same task id). |
+| Scratch volume check | `volume inspect` prints the options as a map. The check compares `o`, `type` and `device` with `--format '{{index .Options "o"}}'`; a text match on `type=tmpfs` does not work (the map prints `type:tmpfs`). |
+| Timers | Two: a minute timer (`fast`) and an hour timer (`full`: canary and readable-file probe). The readable-file probe tests the real file modes as the sandbox uid and as a subuid on the host (`setpriv`), and also through a container with `-v /:/host:ro`. The second alone proves nothing for the unit's hidden paths, which the namespace hides anyway. |
+| `read_only: true` on the directory mount | Confirmed: `connect()` works from a container that mounts `/run/hermes-podman` read-only as uid 10001. |
+| New subdirectory of `/opt/data` | Confirmed: a directory created on the host after the API started is visible to the next sandbox without a restart. |
+| Restart of `hermes-podman.socket` | **A restart while the API runs fails** (`Socket service hermes-podman.service already active, refusing`) and leaves the socket unit inactive. Stop the service first, then restart the socket. A running client container with the directory mounted keeps working after the socket file is replaced (measured). |
+| Admin `stop` of the netblock unit | The rule stays (no `ExecStop`). The socket and the API stop with it (`Requires=`) and do not start again by themselves. The minute check starts the socket unit once when the API does not answer. |
+| Two restarts in a row of the service | Both work (the wrapper uses `mkdir -p`; systemd removes the empty cgroup at stop). |
+| `docker exec` leak | 50 exec calls: 117 `conmon` processes (below the 150 of A9). |
+| Admin client | The scripts and the runbook use `podman --remote --url unix:///run/hermes-podman/podman.sock` (one client for `load`, `volume`, `ps`, `exec`). The host Docker 29 client with `DOCKER_HOST` also answers (`version`, `ps`: measured), and the CLI in the Hermes image is 26.1.5. |
+| `inspect` of a sandbox | `CapAdd=[]` and `CapDrop` = the six default capabilities that Hermes does not add back (CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID stay). Env names gain `container`, `HOME`, `HOSTNAME`. |

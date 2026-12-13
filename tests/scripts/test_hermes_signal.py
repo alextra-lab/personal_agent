@@ -233,7 +233,9 @@ def test_only_hermes_gets_the_secrets_file_and_the_signal_daemon_gets_no_env_at_
     services = _services(hermes)
     for name, svc in services.items():
         has_env = bool(svc.get("env_file")) or bool(svc.get("environment"))
-        assert has_env is (name == "hermes"), name
+        # hermes-config holds one plain value, the uid for its chown (test below). It has no secrets file.
+        assert has_env is (name in ("hermes", "hermes-config")), name
+    assert set(services["hermes-config"]["environment"]) == {"HERMES_UID"}  # type: ignore[call-overload]
     command = " ".join(str(c) for c in services["hermes-signal"]["command"])  # type: ignore[attr-defined]
     assert "--account" not in command and "-a " not in command
     assert "daemon --http 0.0.0.0:8080" in command
@@ -264,17 +266,24 @@ def _signal_uid() -> str:
 
 
 def _data_mount_problems(volumes: list[dict[str, object]]) -> list[str]:
-    """What is wrong with the mounts of the Hermes data volume in the signal daemon. Empty is correct."""
+    """What is wrong with the data mounts of the signal daemon, read from the RENDERED volumes."""
     problems = []
     seen = set()
     for vol in volumes:
+        source = str(vol.get("source", ""))
+        if vol.get("type") == "bind" and (
+            "hermes_hermes_data" in source or "/var/lib/docker/volumes" in source
+        ):
+            problems.append(f"a bind mount reaches the data volume on the host: {source}")
         if vol.get("source") != "hermes_data":
             continue
-        sub = (vol.get("volume") or {}).get("subpath")  # type: ignore[attr-defined]
+        sub = str((vol.get("volume") or {}).get("subpath") or "")  # type: ignore[attr-defined]
         if not sub:
             problems.append("the whole data volume is mounted")
             continue
         seen.add(sub)
+        if sub.startswith("/") or ".." in Path(sub).parts:
+            problems.append(f"the subpath leaves the volume: {sub}")
         if vol.get("target") != f"{_DATA}/{sub}":
             problems.append(f"{sub} is mounted at another path: {vol.get('target')}")
         if vol.get("read_only") is not True:
@@ -297,7 +306,6 @@ def test_the_signal_daemon_sees_nothing_else_of_the_hermes_data(hermes: dict[str
     targets = {v["target"]: v for v in volumes}
     assert set(targets) == {"/data", *(f"{_DATA}/{sub}" for sub in _SEND_SUBPATHS)}
     assert targets["/data"]["source"] == "hermes_signal_data"
-    assert not any(".." in sub for sub in _SEND_SUBPATHS)
     for name in ("hermes-proxy",):
         assert "hermes_data" not in yaml.safe_dump(_services(hermes)[name].get("volumes", [])), name
 
@@ -327,17 +335,37 @@ def test_seeded_negative_the_mount_check_flags_a_whole_volume_a_writable_mount_a
         for p in _data_mount_problems([vol("cache/images", target="/x"), *good[:1]])
     )
     assert any("differ" in p for p in _data_mount_problems(good[:2]))
+    assert any("leaves the volume" in p for p in _data_mount_problems([*good, vol("../config")]))
+    assert any("leaves the volume" in p for p in _data_mount_problems([*good, vol("cache/../x")]))
+    for source in ("/var/lib/docker/volumes/hermes_hermes_data/_data", "hermes_hermes_data"):
+        bind: dict[str, object] = {
+            "type": "bind",
+            "source": source,
+            "target": "/x",
+            "read_only": True,
+        }
+        assert any("bind mount" in p for p in _data_mount_problems([*good, bind]))
 
 
 def test_hermes_runs_as_the_uid_of_signal_cli_so_that_it_can_read_a_0600_file(
     hermes: dict[str, object],
 ) -> None:
-    """Hermes caches every file as mode 0600 in a 0700 directory; signal-cli has no capability."""
+    """Hermes caches every file as mode 0600 in a 0700 directory; signal-cli has no capability.
+
+    One value (a YAML anchor) feeds the uid of the hermes service and the chown of hermes-config, so that a
+    revert of one cannot leave the directories with another owner than the process that writes them.
+    """
     services = _services(hermes)
     assert services["hermes"]["environment"]["HERMES_UID"] == _signal_uid()  # type: ignore[index]
+    assert services["hermes-config"]["environment"]["HERMES_UID"] == _signal_uid()  # type: ignore[index]
     assert "user" not in services["hermes-signal"]  # the image user (Dockerfile.signal-cli) applies
     command = _command_text(services["hermes-config"])
-    assert f"chown {_signal_uid()}:{_signal_uid()}" in command
+    # `compose config` prints a literal dollar as two; `up` hands the shell one.
+    assert 'chown "$$HERMES_UID:$$HERMES_UID"' in command
+    assert not re.search(r"chown\s+\d", command), "a literal uid in the chown"
+    source = (_HERMES / "docker-compose.yml").read_text(encoding="utf-8")
+    assert len(re.findall(r"HERMES_UID: \*hermes_uid", source)) == 2
+    assert len(re.findall(r'&hermes_uid "\d+"', source)) == 1
 
 
 def test_the_config_job_creates_the_send_directories_before_the_signal_daemon_starts(
@@ -359,6 +387,8 @@ def test_the_signal_daemon_does_not_print_received_messages_but_still_downloads_
     """Without --no-receive-stdout signal-cli logs "Envelope from ... Body: ..." for every message."""
     command = [str(c) for c in _services(hermes)["hermes-signal"]["command"]]  # type: ignore[attr-defined]
     assert "--no-receive-stdout" in command[command.index("daemon") :]
+    # --scrub-log is a top-level option: after `daemon` signal-cli refuses to start.
+    assert "--scrub-log" in command[: command.index("daemon")]
     # Hermes fetches a received file with getAttachment: the daemon must still download it.
     assert "--ignore-attachments" not in command
     # -v / --verbose raises the log level of the daemon: it would log more, not less.

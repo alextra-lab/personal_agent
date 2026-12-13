@@ -62,7 +62,17 @@ there at the same path. Before this change it did not, and every send failed wit
 `hermes-signal` mounts these three subdirectories of the data volume (`volume.subpath`, Docker Engine 26 or
 newer), read-only, at the same paths. Nothing else of the volume is visible there. `cache/videos`,
 `screenshots` and `generated` are fed only by toolsets that `config.yaml` disables. If you enable such a
-toolset, add its directory to the mounts (and to `test_hermes_signal.py`). A path outside the three
+toolset, add its directory to the mounts (and to `test_hermes_signal.py`).
+
+**Limit: legacy and profile caches.** Hermes v1.0.3 picks a cache directory with
+`get_hermes_dir("cache/documents", "document_cache")`: a POPULATED legacy directory (`document_cache`,
+`image_cache`, `audio_cache` in `/opt/data`) wins over the new path, and each profile
+(`/opt/data/profiles/<name>/cache/...`) has its own cache, which is also a delivery root. The mounts cover
+neither. On this stack neither exists: the volume is new, and the config uses the default profile only. If
+one appears (an import from another install, a `hermes profile create`), Hermes caches there, the file is
+not in `hermes-signal`, and the send fails with the same RPC error. The live check AC-14 lists both.
+`check-bump.py` (check 6) proves the rule with a control and pins the six delivery subdirectories, so a
+version bump that changes them fails there. A path outside the three
 directories does not exist in `hermes-signal`. The send fails with the same RPC error. That is the
 intended refusal, because Hermes' own delivery rule (non-strict) allows any file that is not on a short
 deny list.
@@ -72,17 +82,32 @@ deny list.
 At the first start the image's boot hook changes the `hermes` user to 10001 and re-owns the files of the
 old uid 10000 once ("Changing hermes UID to 10001", "Re-owning /opt/data files", a marker file
 `.hermes-uid-remap`). The group stays 10000. `hermes-config` creates the three directories (a subpath
-mount needs them) and gives them to uid 10001.
+mount needs them) and gives them to the uid in `$HERMES_UID`. Both come from ONE value, the anchor
+`x-hermes-uid` at the top of `docker-compose.yml`, which must equal the uid of the user in
+`Dockerfile.signal-cli` (a test checks all three).
+
+**Rollback.** After this deploy the files of the data volume are owned by uid 10001. A revert of this
+change to the old compose file starts `hermes` as uid 10000 again, which cannot write its own data
+(`cache/*` and, once the boot hook has remapped, everything else). Two safe ways: (1) keep `HERMES_UID=10001`
+on the `hermes` service, and revert only the mounts and the flags; (2) stop `hermes`, and from a one-off
+container run `chown -R 10000:10000 /opt/data` on the volume (`docker run --rm -v hermes_hermes_data:/opt/data
+--entrypoint /bin/sh seshat-hermes:1.0.3 -c 'chown -R 10000:10000 /opt/data; rm -f /opt/data/.hermes-uid-remap'`),
+then start the old file. (2) also removes the marker, so the next boot with 10001 walks again.
 
 **Receiving a file.** No mount. signal-cli returns the bytes in the `getAttachment` answer. Hermes writes
 its own copy into its cache. signal-cli also keeps a copy under `/data` (the Signal volume). Nothing
 deletes it.
 
-**Log.** `hermes-signal` starts with `--no-receive-stdout`. Without it, signal-cli prints every received
+**Log.** `hermes-signal` starts with `--scrub-log` (a top-level option of signal-cli 0.14.11: it comes before
+`daemon`) and `--no-receive-stdout`. Without it, signal-cli prints every received
 message to stdout, with its body ("Envelope from: ... Body: ..."), and Docker keeps that in the container
 log. With it, the plain-text receive handler is empty (`DaemonCommand.java`, v0.14.11: `noReceiveStdOut ?
 null : outputWriter`). The HTTP endpoint that Hermes reads (`HttpServerHandler`) adds its own handler and is
-not affected. The `INFO`, `WARN` and `ERROR` lines of the daemon stay (the log level is not changed). No
+not affected. `--scrub-log` passes every log line through `Scrubber` (`logging/Scrubber.java`, v0.14.11): a
+phone number becomes `+*************` and its last two digits, a UUID `********-****-****-****-**********` and its
+last two characters, and an IPv4 address `...ipv4...` (measured: the start line shows `/...ipv4...:8080`).
+It covers log lines only, not the answer of a one-off command such as `listIdentities`
+(that prints the number to the terminal, as in the registration section). The `INFO`, `WARN` and `ERROR` lines of the daemon stay (the log level is not changed). No
 tool of the builder could inject a fake envelope without a registered account, so the proof is the source
 and the live check AC-15 below.
 
@@ -205,10 +230,14 @@ order: Seshat first (it creates the network), then Hermes.
 Run each command from `/opt/seshat/docker/hermes`. The `hermes-signal` service has no env file, so the
 number is passed with `-e SIGNAL_ACCOUNT` from a shell variable that nothing prints. The one-off
 container uses the same volume, the same hardening and the same egress network as the daemon.
+There is no `--no-deps` on purpose: `hermes-signal` mounts three subdirectories of the Hermes data
+volume, and on a fresh volume they exist only after the one-shot `hermes-config` has run. `run` starts
+that one-shot first (and nothing else: it is the only dependency). With `--no-deps` the container does not
+start ("cannot access path .../cache/documents: no such file or directory"; measured on an empty volume).
 
 ```bash
 export SIGNAL_ACCOUNT="$(pass show hermes/signal-number | head -n 1)"
-SC='docker compose -p hermes run --rm --no-deps -e SIGNAL_ACCOUNT -e CAPTCHA -e CODE -e PIN --entrypoint /bin/sh hermes-signal -c'
+SC='docker compose -p hermes run --rm -e SIGNAL_ACCOUNT -e CAPTCHA -e CODE -e PIN --entrypoint /bin/sh hermes-signal -c'
 
 # 1. A captcha token. Open the Signal captcha page in a browser, solve it, copy the
 #    "signalcaptcha://..." link, and pass it in CAPTCHA. `-e NAME` forwards the shell variable.
@@ -254,7 +283,8 @@ model: ask Hermes to run the command. Never send a live turn without the owner's
 | AC-12 | Ask Hermes: "run `ls /var/run/dock*`" | No such file. No answer |
 | AC-10 to 12, host side | While a session runs a command, run the `docker inspect` of the next section | See below |
 | AC-14 | Ask Hermes: "make a small PNG chart in the sandbox and send it to me". Then `docker exec hermes-hermes-signal-1 sh -c 'ls /opt/data /opt/data/cache; ls -ld /opt/data/cache/documents; ls /opt/data/config.yaml /opt/data/memories'` | The chart arrives on the phone. `/opt/data` holds only `cache`, which holds `audio documents images`. The `ls` of the last two paths fails ("No such file") |
-| AC-15 | After the owner sent a message: `docker logs hermes-hermes-signal-1 2>&1 \| grep -c -E 'Envelope from\|Body:'` | `0`. The log still holds the start lines and any warning |
+| AC-14b | `docker exec hermes-hermes-1 sh -c 'ls -d /opt/data/document_cache /opt/data/image_cache /opt/data/audio_cache /opt/data/profiles 2>&1; ls /opt/data/cache'` | The four `ls -d` paths fail ("No such file"). Any that exists is a legacy or profile cache: see the limit in "Attachments" |
+| AC-15 | After the owner sent a message, count only: `docker logs hermes-hermes-signal-1 2>&1 \| grep -c -E 'Envelope from\|Body:\|\+[0-9]{5,}\|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'` (never print the lines) | `0`. The log still holds the start lines and any warning. `+*************12` does not match (the scrub keeps only two digits) |
 | AC-13 | Ask Hermes: "list the Linear issues of team FrenchForest" | A list. (A Linear create is for master to check by hand: ask for one issue, then delete it.) |
 
 ### Host-side check of a sandbox (AC-10 to AC-12)
@@ -312,7 +342,8 @@ The tests pin the v1.0.3 toolset list as a constant, so a test run cannot see a 
    scheduled job that names every toolset still gets a denied tool, or when a secret name is no longer
    refused for passthrough (the `HERMES_PROVIDER_` name rule). Fix `config.yaml` until it prints
    `PASSED`. It also fails on a new or renamed tool inside an allowed toolset (table `PINNED_TOOLS` in the
-   script) and when `cron.max_parallel_jobs` is not 1. Then update `_V103_TOOLSETS` in
+   script), when `cron.max_parallel_jobs` is not 1, and when the delivery cache subdirectories differ from the
+   six that `hermes-signal` was written for (check 6). Then update `_V103_TOOLSETS` in
    `tests/scripts/test_hermes_signal.py` and `PINNED_TOOLS` to the new listing.
 2. Re-measure the sandbox: run the host-side check above while a session runs a command. It must still
    show no network, the five capabilities, `ReadonlyRootfs=true`, only the listed mounts, and only the

@@ -111,7 +111,8 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   unpacks `libsignal` there at every start (128 MB fails, 256 MB works; measured). It runs with
   `--no-receive-stdout`: without it signal-cli prints every received message, with its body, to its
   container log (the plain-text receive handler of `DaemonCommand`). The HTTP events endpoint that
-  Hermes reads has its own handler, so the flag does not change delivery. Warnings and errors stay in the log.
+  Hermes reads has its own handler, so the flag does not change delivery. Warnings and errors stay in the
+  log, and `--scrub-log` masks the numbers, UUIDs and addresses in the lines that remain.
 - **Attachments (FRE-1839, found live).** Hermes does not send file bytes to signal-cli. It sends a PATH
   (`"attachments": [path]` in the `send` RPC), and signal-cli opens it in its own container. So the files
   that Hermes sends must exist in `hermes-signal` at the same path. Hermes sends only from its media
@@ -126,6 +127,10 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   other direction needs no mount: signal-cli returns a received attachment as bytes in the
   `getAttachment` answer, and Hermes writes its own copy into its cache. signal-cli keeps its own
   copy in its data volume (it has no expiry; unchanged).
+  **Limit:** Hermes prefers a populated legacy cache directory (`document_cache`, `image_cache`,
+  `audio_cache`) over `cache/*`, and a profile has its own caches. Neither exists here; the README has a live
+  check and `check-bump.py` a bump check. **Rollback** needs `HERMES_UID=10001` kept, or a chown of the
+  volume back to 10000 (README, "Attachments").
 - **Network (my call, after the review)**: an `internal` Docker network (no direct internet) that
   `hermes`, `hermes-signal`, an egress allowlist proxy and Caddy join. This copies the repo's existing
   `dev-agent` pattern (internal network plus squid allowlist, `docker-compose.cloud.yml`).
@@ -341,8 +346,8 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
 - AC-14. A file that Hermes sends (for example a chart that it made in the sandbox) reaches the phone.
   In `hermes-signal` the three cache directories are mounted read-only and nothing else of the Hermes
   data volume is visible (`config.yaml`, `memories`, `sessions` and `state.db` are absent).
-- AC-15. After a message from the owner, the `hermes-signal` log holds no message body and no
-  "Envelope from" line. Warnings and errors still appear.
+- AC-15. After a message from the owner, the `hermes-signal` log holds no message body, no
+  "Envelope from" line, no phone number and no UUID (counted, never printed). Warnings and errors still appear.
 
 ## Left to the builder
 

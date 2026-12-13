@@ -17,6 +17,10 @@
 # No `${VAR:?}` here or in any Seshat compose file: it breaks every compose command.
 name: hermes
 
+# One value for the uid that Hermes runs as AND that owns the directories shared with signal-cli
+# (the uid of the user in Dockerfile.signal-cli). tests/scripts/test_hermes_signal.py checks all three.
+x-hermes-uid: &hermes_uid "10001"
+
 x-hardening: &hardening
   restart: unless-stopped
   security_opt:
@@ -34,11 +38,14 @@ services:
     image: seshat-hermes:1.0.3
     restart: "no"
     entrypoint: ["/bin/sh", "-c"]
+    # Only the chown below reads it (the entrypoint of this one-shot is sh, so the image remap does not run).
+    environment:
+      HERMES_UID: *hermes_uid
     command:
       - >-
         cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md
         && mkdir -p /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
-        && chown 10001:10001 /opt/data/cache /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
+        && chown "$$HERMES_UID:$$HERMES_UID" /opt/data/cache /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
         && chmod 700 /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
     volumes:
       - hermes_data:/opt/data
@@ -91,7 +98,7 @@ services:
       # directories of mode 0700 (gateway/platforms/base.py _write_cache_file, _secure_media_cache_dir), so
       # signal-cli can read a file that Hermes sends only with the same uid. The image remaps its own user
       # at boot (docker/stage2-hook.sh) and re-owns the files of the old uid 10000 once.
-      HERMES_UID: "10001"
+      HERMES_UID: *hermes_uid
     volumes:
       - hermes_data:/opt/data
       # Root on the host. Accepted by the owner on 2026-12-13 so that Hermes can start sandbox
@@ -124,10 +131,12 @@ services:
     # request (plugins/platforms/signal/adapter.py:299 events?account=, :720 RPC params). So this service
     # needs no env file, no secret, and no phone number on its command line (`ps`, `docker inspect`).
     #
+    # --scrub-log (a top-level option, so it comes before `daemon`): the log lines that remain (INFO, WARN,
+    # ERROR) do not name a phone number or an account id.
     # --no-receive-stdout: without it signal-cli prints every received message, with its body, to its log
     # (DaemonCommand.java in v0.14.11: the plain-text receive handler). The HTTP events endpoint that Hermes
     # reads has its own handler (HttpServerHandler.java) and is not affected. Warnings and errors stay.
-    command: ["--config", "/data", "daemon", "--http", "0.0.0.0:8080", "--no-receive-stdout"]
+    command: ["--scrub-log", "--config", "/data", "daemon", "--http", "0.0.0.0:8080", "--no-receive-stdout"]
     depends_on:
       hermes-config:
         condition: service_completed_successfully

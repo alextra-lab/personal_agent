@@ -1,0 +1,14 @@
+# Egress proxy of the Hermes network (FRE-1839). Squid with squid.conf.
+# The same build as docker/dev-agent/Dockerfile.proxy (ADR-0159 D4.5), with its own allowlist.
+# Build: docker compose -p hermes build   (from docker/hermes)
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends squid bash \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY squid.conf /etc/squid/squid.conf
+
+# The Debian "proxy" user (uid 13). The container runs with a read-only root and no capabilities.
+USER proxy
+ENTRYPOINT ["squid", "-N", "-f", "/etc/squid/squid.conf"]

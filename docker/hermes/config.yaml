@@ -1,0 +1,256 @@
+# Hermes Agent v1.0.3 configuration for the Seshat owner assistant (FRE-1839).
+#
+# This file holds no secret and no phone number. Secrets reach the container as environment
+# variables from /opt/seshat/.env.hermes (docker/hermes/write-env.sh): EXA_API_KEY,
+# BRAVE_SEARCH_API_KEY, LINEAR_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS. The one-shot
+# `hermes-config` service copies this file into the Hermes data volume at every `up`, so this
+# file is the single source of truth. Edit it here, never in the volume.
+#
+# Every key below was read against the v1.0.3 source (hermes_cli/config_defaults.py,
+# agent/request_compat.py, agent/auxiliary_client.py, approval/gate.py). Where the v1.0.3
+# documentation pages disagree, the source decided. docker/hermes/README.md lists the choices.
+
+# ====================================================================================
+# 1. TOOLSETS AND TERMINAL — the one block to change when the scope changes (owner, 2026-12-13)
+#
+# Scope: shell and code in a sandbox container; web; memory; skills; cron; Linear and Context7
+# through MCP. Every model-driven execution path runs inside the sandbox container, never in the
+# Hermes process, because the Hermes container holds the Docker socket (root on the host):
+#   terminal     -> terminal_backends/docker.py (the sandbox)                  [terminal_tool.py]
+#   file tools   -> the same sandbox: only LocalEnvironment sets uses_host_filesystem=True
+#                   (terminal_backends/local.py:1463, environment.py:197)
+#   execute_code -> `env_type != "local"` runs it through the terminal backend, in the sandbox
+#                   (tools/code_execution_tool.py:794). The `code_execution` toolset is still left
+#                   OUT below: the terminal already runs Python in the sandbox.
+#   skill scripts-> run through `terminal`, so in the sandbox. Inline `!cmd` skill shell runs in
+#                   the Hermes process and stays off (skills.inline_shell, default false).
+# Left OUT because they run in the Hermes process: browser (local Chromium), code_execution,
+# delegation, kanban, computer_use, image_gen, tts, vision, connections (Nous gateway), x_search.
+# ====================================================================================
+platform_toolsets:
+  signal: [web, terminal, file, memory, session_search, skills, todo, cronjob, clarify]
+
+terminal:
+  backend: docker
+  # Pinned by digest (python:3.13-slim-trixie, 2026-12-13). It has bash and python3, no curl, no wget.
+  docker_image: python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+  docker_network: false            # --network=none: a curl from the sandbox fails (AC-10)
+  container_persistent: false      # tmpfs /workspace, /home, /root. No bind mount from the Hermes volume.
+  # The dedicated scratch workspace is a NAMED docker volume (fixed name in docker-compose.yml). A named
+  # volume is not a host path, so the sandbox cannot see the host, the Hermes data volume or the socket.
+  docker_volumes: ["seshat_hermes_scratch:/workspace"]
+  docker_mount_cwd_to_workspace: false
+  docker_forward_env: []           # no Hermes secret goes into the sandbox
+  docker_env: {}
+  env_passthrough: []
+  docker_extra_args: []
+  container_cpu: 1
+  container_memory: 2048           # MB
+  container_disk: 5120             # MB
+  timeout: 180
+
+# The hardening flags (cap-drop ALL, no-new-privileges, pids limit, tmpfs /tmp) are fixed in
+# terminal_backends/docker.py (_BASE_SECURITY_ARGS and resource_args) and are not config keys.
+# An isolated Docker sandbox skips the dangerous-command PROMPT (approval/gate.py:1351
+# _should_skip_container_guards) and keeps only the operator's `approvals.deny` rules. `deny`
+# below is therefore the live control for the sandbox. `mode: manual` still governs every other
+# approval path.
+approvals:
+  mode: manual
+  timeout: 300
+  cron_mode: deny
+  single_query_mode: deny
+  unattended_mode: deny
+  deny:
+    - "*docker.sock*"
+    - "*/var/run/docker*"
+    - "docker *"
+    - "*mkfs*"
+    - "*dd if=*of=/dev/*"
+    - "*:(){ :|:& };:*"
+    - "*shutdown*"
+    - "*reboot*"
+    - "*poweroff*"
+    - "rm -rf /"
+    - "rm -rf /*"
+    - "rm -rf ~*"
+    - "*chmod -R 777 /*"
+    - "*| sh"
+    - "*| bash"
+    - "*|sh"
+    - "*|bash"
+
+# ====================================================================================
+# 2. MODEL — Qwen4 through the Caddy egress listener, with the Seshat primary control set
+# ====================================================================================
+model:
+  provider: qwen4
+  default: unsloth/qwen4-35b-a3b
+
+providers:
+  qwen4:
+    api: http://caddy:8600/v1
+    default_model: unsloth/qwen4-35b-a3b
+    api_key: no-key-required       # Caddy adds the Cloudflare Access credential. No secret here.
+    transport: chat_completions
+    context_length: 65536          # Hermes refuses a window below 64,000. The pool is shared (131,072).
+    discover_models: false
+    models:
+      unsloth/qwen4-35b-a3b:
+        context_length: 65536
+        # The Qwen4 template takes only these efforts and answers HTTP 500 for medium and minimal.
+        reasoning_efforts: [low, high, xhigh]
+    # Seshat sends this for the primary role, mode `default` (config/models.yaml qwen4-35b-a3b,
+    # personal_agent.llm_client.litellm_client._dialect_params). extra_body keys land at the top
+    # level of the request JSON. tests/scripts/test_hermes_signal.py asserts that this block equals
+    # Seshat's own output, so that neither side can drift.
+    extra_body:
+      cache_prompt: true
+      top_k: 20
+      min_p: 0.0
+      repetition_penalty: 1.0
+      temperature: 1.0
+      top_p: 0.95
+      presence_penalty: 0.0
+      chat_template_kwargs:
+        preserve_thinking: false
+        enable_thinking: true
+        reasoning_effort: high
+      # Hermes v1.0.3 has no config key for an output cap (`model.max_tokens` is not read), so the
+      # cap goes here, at the top level of the request, as Seshat's catalog sets it for this model
+      # (config/models.yaml qwen4-35b-a3b max_tokens, FRE-1834). Without it a runaway generation
+      # holds a shared llama.cpp slot until the context is full.
+      max_tokens: 16384
+
+# Seshat never sends a top-level reasoning_effort for this dialect. Hermes adds one (default
+# `medium`, which the template refuses). The request-compat layer removes it after the merge
+# (agent/request_compat.py unsupported_params, chat_completions.py _finish_kwargs).
+model_overrides:
+  custom:                          # the runtime provider id of a named custom endpoint
+    unsloth/qwen4-35b-a3b:
+      unsupported_params: [reasoning_effort]
+
+# ====================================================================================
+# 3. AUXILIARY CALLS — all on the main model, none to another vendor
+# ====================================================================================
+auxiliary:
+  # Compression is the only auxiliary call that runs in normal use. Its own extra_body REPLACES the
+  # provider block (measured on the wire with a fake server: no key of the main block survives, so the
+  # template never sees thinking on with thinking off). It carries the Seshat `worker` form (mode `worker`
+  # of qwen4-35b-a3b): thinking off, no effort key.
+  compression:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+    timeout: 300
+    extra_body:
+      cache_prompt: true
+      top_k: 20
+      min_p: 0.0
+      repetition_penalty: 1.0
+      temperature: 0.7
+      top_p: 0.8
+      presence_penalty: 1.5
+      chat_template_kwargs:
+        preserve_thinking: false
+        enable_thinking: false
+      max_tokens: 16384            # the same output cap as the main model (see providers.qwen4)
+  # Pinned to the main model, because the v1.0.3 docs show an OpenRouter fallback for "auto".
+  # vision_analyze is not in the toolset, so this only pins the fallback.
+  vision:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  approval:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  title_generation:
+    enabled: false                 # one model call per new session
+  background_review:
+    enabled: false                 # a post-turn model call
+  free_only: true
+
+compression:
+  enabled: true
+  threshold: 0.50                  # the floor for windows below 512K is 0.75: it fires near 49,000 tokens
+
+# ====================================================================================
+# 4. WEB — Exa for search and extract. Brave cannot be a second backend in v1.0.3.
+# ====================================================================================
+web:
+  search_backend: exa              # EXA_API_KEY
+  extract_backend: exa
+  keyless_fallback: false          # no anonymous vendor ring (Exa, Parallel, Firecrawl, Keenable)
+  keyless_rescue: false
+  # `web.search_backend: brave-free` (BRAVE_SEARCH_API_KEY) is the one-line switch to Brave. Only one
+  # search backend applies at a time. The v1.0.3 registry (agent/web_search_registry.py) has no
+  # keyed fallback chain, and Brave cannot extract pages.
+
+security:
+  allow_private_urls: false
+  allow_lazy_installs: false       # no pip install at run time
+  redact_secrets: true
+
+# ====================================================================================
+# 5. MCP — Linear and Context7 over HTTPS, from the Hermes process through the egress proxy
+# ====================================================================================
+mcp_servers:
+  linear:
+    url: "https://mcp.linear.app/mcp"
+    headers:
+      Authorization: "Bearer ${LINEAR_API_KEY}"
+    tools:
+      include:
+        - list_issues
+        - get_issue
+        - list_comments
+        - list_teams
+        - list_projects
+        - list_issue_statuses
+        - list_issue_labels
+        - list_users
+        - save_issue                # creates and updates; SOUL.md limits it to creating
+      prompts: false
+      resources: false
+  context7:
+    url: "https://mcp.context7.com/mcp"
+    tools:
+      prompts: false
+      resources: false
+
+# ====================================================================================
+# 6. OFF — features that need another model, another vendor or a host process
+# ====================================================================================
+auth:
+  adopt_external_logins: false
+telemetry:
+  shared_metrics:
+    enabled: false
+    send: false
+updates:
+  check: false
+model_catalog:
+  enabled: false
+curator:
+  enabled: false
+kanban:
+  dispatch_in_gateway: false       # the dispatcher would spawn worker agents inside the Hermes process
+  notify_in_gateway: false
+  review_dispatch: false
+# Only the allowlisted owner number may write. An unknown sender gets no reply (no pairing code), and
+# the gateway logs "Unauthorized user" with the number redacted (gateway/run_inbound.py).
+unauthorized_dm_behavior: ignore
+cron:
+  allow_agent_scheduling: false
+skills:
+  inline_shell: false
+quick_commands: {}
+hooks: {}
+tools:
+  connectors:
+    enabled: false                 # manage_connections uses the Nous tool gateway
+moa:
+  save_traces: false
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+  provider: ""                     # built-in memory only: no embedding model, no external provider
+timezone: "Europe/Paris"

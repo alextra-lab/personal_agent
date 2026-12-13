@@ -1,0 +1,15 @@
+# Hermes Agent v1.0.3 with the Exa search client baked in (FRE-1839).
+#
+# The official image does not ship `exa-py`. Hermes installs it from PyPI at the first Exa call
+# ("lazy install", tools/lazy_deps.py: exa = ["exa-py==2.26.0"]). The Hermes container has no route
+# to PyPI and runs with security.allow_lazy_installs: false, so the client is installed here, at
+# build time, with the same exact pin. The base is pinned by digest (multi-arch index of the tag
+# v1.0.3, 2026-12-12).
+# Build: docker compose -p hermes build   (from docker/hermes)
+FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
+
+FROM nousresearch/hermes-agent:v1.0.3@sha256:a573bcc2879965f535d2f4be4dae7165df041f162872afde5ad5d87064682761
+COPY --from=uv /uv /tmp/uv
+RUN /tmp/uv pip install --python /opt/hermes/.venv/bin/python --no-cache "exa-py==2.26.0" \
+    && /opt/hermes/.venv/bin/python -c "import exa_py" \
+    && rm -f /tmp/uv

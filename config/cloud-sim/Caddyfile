@@ -74,11 +74,41 @@
 	}
 }
 
+# Hermes guard (FRE-1839). Caddy joins the `hermes-net` compose network (docker-compose.cloud.yml,
+# subnet 10.209.0.0/24) so that the Hermes container can reach the model listener `:8600` as
+# `http://caddy:8600`. Caddy listens on every network that it joins, so Hermes can also dial every
+# other listener below. Hermes holds no Seshat credential and must reach NOTHING but `:8600`: the
+# `localhost` site (PWA and gateway API) and `:8601` (artifact egress, which adds the Cloudflare
+# Access credential) import this guard as their FIRST line. `handle` blocks run in file order, so
+# a later handle cannot answer first. remote_ip tests the TCP peer address, which a header cannot
+# forge. The tunnel blocks refuse this subnet already (tunnel_only allows 172.25.0.0/16 only).
+# tests/scripts/test_hermes_signal.py pins the subnet against the compose file.
+(hermes_refuse) {
+	@hermes_peer remote_ip 10.209.0.0/24
+	handle @hermes_peer {
+		respond "Forbidden" 403
+	}
+}
+
 # HTTPS — dev access over an SSH tunnel. Caddy publishes 443 on 127.0.0.1 only (FRE-1664), so
 # from your machine run `ssh -L 8443:127.0.0.1:443 <vps>` and then `curl -k https://localhost:8443/...`.
 # On the VPS itself: `curl -k https://localhost/...`. This site has no tunnel_only filter.
 localhost {
+	import hermes_refuse
 	import routing
+}
+
+# Port 80 for every Host that no site above names (FRE-1839). A request to `http://caddy:80` carries
+# `Host: caddy`. Without this site Caddy answers it with its automatic redirect to HTTPS, which the
+# `hermes_refuse` guard in the `localhost` site never sees. A Hermes peer now gets 403. Every other
+# peer gets the same 308 as the automatic redirect gave (an empty `:80` site would answer 200).
+# A Hermes request that forges `Host: localhost` still gets the automatic 308, but its target
+# `https://localhost` is guarded and answers 403.
+:80 {
+	import hermes_refuse
+	handle {
+		redir https://{host}{uri} 308
+	}
 }
 
 # Cloudflare Tunnel — user-facing PWA + same-origin API
@@ -360,6 +390,7 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 # Unlike the SLM block this carries no streaming constraint; requests are short
 # asset fetches and header-only envelope probes.
 :8601 {
+	import hermes_refuse
 	# Path-scoped in the FRE-411 style (ADR-0132 D1), and load-bearing here: an
 	# unscoped listener would let anything that reaches it read EVERY user's
 	# artifacts with the Access barrier bypassed. Restricted to the two shapes

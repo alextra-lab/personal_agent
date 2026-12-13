@@ -509,6 +509,10 @@ services:
     cpus: 0.25
     networks:
       - cloud-sim
+      # The Hermes assistant (docker/hermes, FRE-1839) reaches the model listener here, as
+      # http://caddy:8600. The Caddyfile refuses this subnet on every other listener. Caddy owns the
+      # network definition, so a missing Hermes project never breaks a Seshat compose command.
+      - hermes-net
     restart: unless-stopped
 
   # Filebeat sidecar — ships Caddy's access logs to caddy-access-*
@@ -816,3 +820,16 @@ networks:
   # The fetch proxy's way out. Only dev-fetch-proxy joins it.
   dev-fetch-egress:
     driver: bridge
+
+  # The Hermes assistant's network (FRE-1839, docker/hermes/docker-compose.yml). Internal: no route to
+  # the internet, the data stores or the gateway. Caddy joins it so that Hermes can dial `:8600`.
+  # Hermes joins it from its own compose project (as an external network). The subnet is pinned,
+  # outside Docker's default pools, because config/cloud-sim/Caddyfile (hermes_refuse) must match
+  # the Hermes peer address. tests/scripts/test_hermes_signal.py pins the two together.
+  hermes-net:
+    name: seshat_hermes_net
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.209.0.0/24

@@ -1,0 +1,180 @@
+# Hermes Agent on Qwen4, reached from the owner's phone through Signal (FRE-1839).
+#
+# A separate Compose project, so that Seshat's compose commands and render tests never depend on it.
+# Deploy order, Signal registration and the live checks: docker/hermes/README.md.
+#   cd /opt/seshat/docker/hermes && docker compose -p hermes up -d --build
+#
+# Networks (design: docs/superpowers/specs/2026-12-13-hermes-signal-qwen-design.md)
+#   seshat_hermes_net     external. Defined in docker-compose.cloud.yml (internal, subnet 10.209.0.0/24).
+#                         Only `hermes` and Seshat's Caddy join it. Caddy refuses this subnet on every
+#                         listener except :8600 (config/cloud-sim/Caddyfile, hermes_refuse).
+#                         Hermes must NOT join seshat_cloud-sim: Elasticsearch there has no authentication.
+#   hermes-private        internal. hermes, hermes-signal and hermes-proxy. No route out.
+#   hermes-proxy-egress   the proxy's way out. Only hermes-proxy joins it.
+#   hermes-signal-egress  signal-cli's way out. Only hermes-signal joins it. signal-cli cannot use an
+#                         HTTP proxy (see squid.conf), so it keeps direct egress, to Signal only.
+#
+# No `${VAR:?}` here or in any Seshat compose file: it breaks every compose command.
+name: hermes
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  # One-shot: copies the configuration and the persona from git into the data volume at every `up`.
+  # The file in git stays the source of truth. It runs as root and exits.
+  hermes-config:
+    build:
+      context: .
+      dockerfile: Dockerfile.hermes
+    image: seshat-hermes:1.0.3
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md && chmod 1777 /scratch
+    volumes:
+      - hermes_data:/opt/data
+      - hermes_scratch:/scratch
+      - ./config.yaml:/seed/config.yaml:ro
+      - ./SOUL.md:/seed/SOUL.md:ro
+    networks:
+      - hermes-private
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+
+  hermes:
+    <<: *hardening
+    image: seshat-hermes:1.0.3
+    command: ["gateway", "run"]
+    depends_on:
+      hermes-config:
+        condition: service_completed_successfully
+      hermes-signal:
+        condition: service_healthy
+      hermes-proxy:
+        condition: service_healthy
+    # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY, LINEAR_API_KEY.
+    # Written by docker/hermes/write-env.sh, mode 600, outside git. A missing file stops `up`.
+    env_file:
+      - ${HERMES_ENV_FILE:-/opt/seshat/.env.hermes}
+    environment:
+      SIGNAL_HTTP_URL: http://hermes-signal:8080
+      # Every request except the model goes through the allowlist proxy. The model listener, the
+      # Signal daemon and the proxy itself are dialled directly.
+      HTTPS_PROXY: http://hermes-proxy:3128
+      HTTP_PROXY: http://hermes-proxy:3128
+      https_proxy: http://hermes-proxy:3128
+      http_proxy: http://hermes-proxy:3128
+      NO_PROXY: caddy,hermes-signal,hermes-proxy,localhost,127.0.0.1
+      no_proxy: caddy,hermes-signal,hermes-proxy,localhost,127.0.0.1
+      # The file tools write inside the sandbox. The image default (/opt/data) does not exist there.
+      HERMES_WRITE_SAFE_ROOT: /workspace
+    volumes:
+      - hermes_data:/opt/data
+      # Root on the host. Accepted by the owner on 2026-12-13 so that Hermes can start sandbox
+      # containers (config.yaml: terminal.backend docker). No model-driven tool runs in this
+      # process: see the list at the top of config.yaml and docker/hermes/README.md.
+      - /var/run/docker.sock:/var/run/docker.sock
+    # s6-overlay starts as root, remaps the `hermes` user, gives it the socket group and drops to it
+    # (docker/stage2-hook.sh), so these capabilities stay. Nothing else.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - KILL
+    mem_limit: 3g
+    pids_limit: 512
+    networks:
+      - hermes-net
+      - hermes-private
+
+  hermes-signal:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: Dockerfile.signal-cli
+    image: seshat-hermes-signal:0.14.11
+    # The daemon listens on the private network only. No port is published.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - exec /usr/local/bin/signal-cli --config /data --account "$$SIGNAL_ACCOUNT" daemon --http 0.0.0.0:8080
+    env_file:
+      - ${HERMES_ENV_FILE:-/opt/seshat/.env.hermes}
+    read_only: true
+    # signal-cli extracts libsignal (about 200 MB, measured: 128m fails, 256m works) into /tmp at every
+    # start and loads it from there, so /tmp needs `exec` and room. The memory limit counts it.
+    tmpfs:
+      - /tmp:rw,exec,nosuid,size=384m
+    volumes:
+      - hermes_signal_data:/data
+    mem_limit: 1g
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/v1/check HTTP/1.0\\r\\nHost: hermes-signal:8080\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q '200'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      hermes-private:
+        aliases:
+          - hermes-signal
+      hermes-signal-egress: {}
+
+  hermes-proxy:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: Dockerfile.proxy
+    image: seshat-hermes-proxy:0.1
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=16m
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3128"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      hermes-private:
+        aliases:
+          - hermes-proxy
+      hermes-proxy-egress: {}
+
+volumes:
+  # Only the scratch volume has a fixed name: the sandbox containers that Hermes starts through the
+  # socket mount it by that name (config.yaml: terminal.docker_volumes). The other two keep the
+  # project prefix, so that a test project (`-p hermes-test ... down -v`) can never delete the
+  # production Signal keys or the Hermes data.
+  hermes_data: {}
+  hermes_signal_data: {}
+  hermes_scratch:
+    name: seshat_hermes_scratch
+
+networks:
+  # Defined by docker-compose.cloud.yml, because Caddy (Seshat) joins it. Created by `make deploy`.
+  hermes-net:
+    external: true
+    name: ${HERMES_NET_NAME:-seshat_hermes_net}
+  hermes-private:
+    driver: bridge
+    internal: true
+  hermes-proxy-egress:
+    driver: bridge
+  hermes-signal-egress:
+    driver: bridge

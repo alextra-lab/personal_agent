@@ -1,11 +1,11 @@
 # Hermes on Qwen4, reached from the owner's phone through Signal — design
 
-Date: 2026-12-13 · Status: approved by the owner 2026-12-13 ("Ok. Continue implementing") · Author: master, from the owner conversation of 2026-12-13
+Date: 2026-12-13 · Status: approved by the owner 2026-12-13 ("Ok. Continue implementing"). Scope widened by the owner the same day: Hermes gets the same capability classes as Seshat, with its own data (see "Toolsets" under Hermes configuration) · Author: master, from the owner conversation of 2026-12-13; build notes by the builder of FRE-1839
 
 ## Intent
 
 The owner wants to use the local Qwen4 model from the phone for general use: questions, research,
-everyday tasks. It is not for development work. The owner finds the Seshat PWA weaker than a full agent
+everyday tasks. It is not for development work on the Seshat repo. The owner finds the Seshat PWA weaker than a full agent
 harness (Claude Code, OpenCode, Hermes) for this.
 
 Claude Code was the first choice. It cannot work: Claude Code turns off Remote Control and channels
@@ -24,16 +24,18 @@ built-in messaging gateway and works with any OpenAI-compatible endpoint.
 ## Non-goals (v1)
 
 - Development work, git, or access to the Seshat repo.
+- Access to Seshat's datastores, memory or knowledge graph, also read-only. Read access for health
+  checks is a separate, later ticket.
 - Voice notes (speech to text) and spoken replies.
 - A web UI. Signal is the only client.
-- Access to Seshat's memory, knowledge graph or any Seshat data.
 - Group chats.
 
 ## Anti-goals (a failure even if it works)
 
 - Hermes reaches any Seshat datastore (Postgres, Neo4j, Elasticsearch, Redis) or Seshat's `.env`.
 - Conversation content goes to a vendor that the owner did not choose. The owner chose: Signal
-  (transport), Exa and Brave (search queries). Nothing else.
+  (transport), Exa and Brave (search queries), Linear (issues) and Context7 (library questions, added
+  in the scope of 2026-12-13). Nothing else.
 - Hermes answers anyone other than the owner's primary number.
 - Hermes slows Seshat or evicts Seshat's prompt cache under normal light use.
 - The phone numbers appear in the repo, a ticket, a log that leaves the VPS, or Claude memory.
@@ -100,20 +102,22 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
                                                     Exa / Brave (search, extract)
 ```
 
-- **`hermes`**: the official image `nousresearch/hermes-agent:1.0.3`, pinned by digest, running
-  `gateway run`. State in a named Docker volume mounted at `/opt/data` (config, memory, `state.db`
+- **`hermes`**: the official image `nousresearch/hermes-agent:v1.0.3`, pinned by digest, plus one
+  layer that installs `exa-py` (`docker/hermes/Dockerfile.hermes`), running `gateway run`. State in a named Docker volume mounted at `/opt/data` (config, memory, `state.db`
   sessions, skills, logs).
 - **`hermes-signal`**: `signal-cli` as a JSON-RPC/HTTP daemon (`daemon --http`) on the private network
-  only, never on a host port. Its data volume holds the account keys. The builder picks the image
-  (the native signal-cli build needs no Java) and pins it.
+  only, never on a host port. Its data volume holds the account keys. Built from the signal-cli 0.14.11
+  native release (SHA-256 checked in `Dockerfile.signal-cli`). It needs a 384 MB `exec` tmpfs: it
+  unpacks `libsignal` there at every start (128 MB fails, 256 MB works; measured).
 - **Network (my call, after the review)**: an `internal` Docker network (no direct internet) that
   `hermes`, `hermes-signal`, an egress allowlist proxy and Caddy join. This copies the repo's existing
   `dev-agent` pattern (internal network plus squid allowlist, `docker-compose.cloud.yml`).
   - Hermes reaches the model only as `http://caddy:8600/v1`.
-  - The proxy allows only the hosts the anti-goals permit: Exa, Brave and the Signal service hosts.
-    The builder lists the exact hosts from observed traffic, not from guesses.
-  - If `signal-cli` cannot use an HTTP proxy, `hermes-signal` gets direct egress on a second network
-    of its own (it talks only to Signal). `hermes` never gets direct egress.
+  - The proxy allows only CONNECT to port 443 of four hosts: `api.exa.ai`, `api.search.brave.com`,
+    `mcp.linear.app` and `mcp.context7.com`. Numeric authorities are refused.
+  - **Builder finding:** `signal-cli` 0.14.11 has no HTTP-proxy support (only `--tls-proxy`), so
+    `hermes-signal` gets direct egress on a network of its own (it talks only to Signal). `hermes` never
+    gets direct egress. The Signal hosts are therefore not on the proxy list.
   - **Caddy guard (Caddyfile change, security boundary):** Caddy listens on every network it joins, so
     the Hermes subnet must reach only `:8600`. Add `remote_ip` guards that refuse the Hermes subnet on
     the `localhost` site (`:80`/`:443`, which routes to the gateway API and the PWA) and on `:8601`
@@ -132,12 +136,23 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
 - Model request controls: the Seshat primary control set (see Constraints). The builder confirms how
   Hermes v1.0.3 sends extra request fields (`chat_template_kwargs` or an equivalent). If it cannot,
   the builder stops and reports. No request-rewriting component without master's approval.
-- Model: `provider: custom`, `base_url: http://caddy:8600/v1`, `default: unsloth/qwen4-35b-a3b`,
-  `api_key: ""`, `context_length: 65536`. Compression stays on and runs on the same model
+- Model: a named provider `qwen4` (`providers.qwen4.api: http://caddy:8600/v1`),
+  `default: unsloth/qwen4-35b-a3b`, `context_length: 65536`. **Builder finding:** Hermes v1.0.3 sends
+  the control set from `providers.qwen4.extra_body` at the top level of the request, which is where
+  llama.cpp expects `chat_template_kwargs`. It also sends a top-level `reasoning_effort`; the
+  `model_overrides.custom.<model>.unsupported_params: [reasoning_effort]` entry removes it. Auxiliary
+  blocks do not inherit `extra_body` once `provider:` is set, so compression carries the worker control
+  set (thinking off) itself. Hermes v1.0.3 reads no `model.max_tokens`, so the 16,384 output cap
+  of Seshat's catalog is in the same `extra_body` blocks. Both request forms were measured on the wire
+  with a fake server, built the way the gateway builds them. Compression stays on and runs on the same model
   (`auxiliary.*` on `auto` = main model). Pin `auxiliary.vision` and `auxiliary.title_generation`
   explicitly to the main model, because the docs show an OpenRouter fallback for them.
-- Web: `web.search_backend: exa`, `web.extract_backend: exa`, Brave as the second search backend if
-  Hermes supports a fallback, `web.keyless_fallback: false`. `security.allow_private_urls: false`
+- Web: `web.search_backend: exa`, `web.extract_backend: exa`, `web.keyless_fallback: false`. **Builder
+  finding:** Hermes v1.0.3 has one search backend at a time and no keyed fallback chain
+  (`agent/web_search_registry.py`), and Brave cannot extract pages. Brave is a one-line switch
+  (`web.search_backend: brave-free`); the key is in the secrets file and its host is on the allowlist.
+  The `exa-py` client is not in the official image (Hermes installs it from PyPI at first use), so a
+  thin derived image installs the pinned version at build time. `security.allow_private_urls: false`
   (the default) stays.
 - Any feature that needs a model other than the Qwen4 chat model (embeddings for memory or session
   search, a vision provider) is off in v1 (my call: the Mac serves only chat, and the anti-goals allow
@@ -146,11 +161,42 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
 - Off: Mixture-of-Agents presets, image generation, TTS, STT, plugin auto-update,
   `auth.adopt_external_logins`, `telemetry.shared_metrics`, background review if it adds a model call
   per turn (builder: measure, then decide).
-- **Toolsets (my call):** v1 has **no terminal and no code execution**. The docker terminal backend
-  needs the Docker socket inside the Hermes container, which is root on the host. File tools stay
-  inside Hermes's own volume. Web, memory, skills, session search and scheduled tasks (cron) stay on.
-  A safe shell sandbox is a later ticket.
-- Approvals: `approvals.mode: manual` (no auxiliary classifier call).
+- **Toolsets (scope of 2026-12-13, owner).** Hermes gets the same capability classes as Seshat, with
+  its own data: shell and code in a sandbox, web search and fetch, Linear (read and create), Context7
+  library docs, its own memory, files and sessions. The toolset and terminal settings sit in one marked
+  block at the top of `docker/hermes/config.yaml`. The first version of this design had no terminal;
+  that was replaced by the sandbox below.
+  - **Sandbox.** `terminal.backend: docker`. The Hermes container mounts `/var/run/docker.sock` and starts
+    one sandbox container per session. The sandbox runs with `--network=none`, no mount of the host or
+    of the Hermes data volume, one dedicated scratch volume at `/workspace`, `cap-drop ALL` (three
+    capabilities added back by Hermes), `no-new-privileges`, a pids limit, and an image pinned by
+    digest. It receives none of Hermes's environment variables.
+  - **Where each execution path runs** (v1.0.3 source, checked by the builder). `terminal`: the Docker
+    backend (`terminal_backends/docker.py`). File tools: the same sandbox; only `LocalEnvironment` sets
+    `uses_host_filesystem` (`terminal_backends/local.py:1463`). `execute_code`: any backend other than
+    `local` runs it through the terminal backend (`tools/code_execution_tool.py:794`). Skill scripts run
+    through `terminal`. Inline skill shell (`!cmd`) runs in the Hermes process and stays off. Left out of
+    the toolset because they run in the Hermes process: browser, delegation, kanban (and its dispatcher),
+    computer use. `code_execution` is also left out, because the terminal already runs Python.
+  - **Cron.** A scheduled job may name a `script`. It runs in the Hermes process, but only a file that
+    already exists in `$HERMES_HOME/scripts` (`cron/job_args.py:453`). That directory is empty, and no
+    model tool writes there (file tools write in the sandbox).
+  - **Accepted residual risk.** The socket is root on the host and bypasses the internal network. A
+    compromised Hermes process could start any container, also one on `seshat_cloud-sim`. AC-4, AC-4b and
+    AC-4c therefore hold for the model's tools, not for an attacker who already runs code in the Hermes
+    process. The owner accepted this on 2026-12-13.
+  - **MCP.** Linear (`mcp.linear.app`) and Context7 (`mcp.context7.com`) over HTTPS, from the Hermes
+    process, through the allowlist proxy. Linear's tools are limited to reads and `save_issue`
+    (which also updates; `SOUL.md` limits it to creating). No `npx` and no catalog plugin: both fetch
+    from the internet at run time.
+  - **Weather** is not built. Seshat uses Open-Meteo (keyless), but Hermes has no process-side HTTP tool
+    to use it, and the sandbox has no network. Search answers weather questions.
+- Approvals: `approvals.mode: manual` (no auxiliary classifier call). **Builder finding:** an isolated
+  Docker sandbox skips the dangerous-command prompt (`approval/gate.py:1351`
+  `_should_skip_container_guards`), and only the operator's `approvals.deny` rules apply. Those rules
+  are in `config.yaml` and tested live. A prompt appears only when a sandbox mounts a host path, which
+  this design never does. The Signal adapter has no button card; if a prompt were raised, Hermes sends
+  plain text with `/approve` steps (`gateway/run_turn_runner.py:873`).
 - Signal: `SIGNAL_HTTP_URL` to the daemon, `SIGNAL_ACCOUNT` = bot number, `SIGNAL_ALLOWED_USERS` = the
   owner's primary number only, groups off.
 - Persona (`SOUL.md`): short, stating that it is the owner's general assistant on a local model, with
@@ -194,8 +240,16 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   connection or answer 403, and `caddy:8600/v1/models` answers 200.
 - AC-4c. From inside the `hermes` container, a direct HTTPS request to a host off the allowlist (for
   example `https://example.com`) fails, and an Exa request through the proxy succeeds.
-- AC-5. No terminal or code-execution tool is offered to the model (Hermes tool list for the Signal
-  platform).
+- AC-5. The Signal platform offers the model exactly the toolsets of the marked block in `config.yaml`
+  (web, terminal, file, memory, session_search, skills, todo, cronjob, clarify). Browser, delegation,
+  kanban, `code_execution` and computer use are absent (Hermes tool list for the platform).
+- AC-10. From the sandbox, a network request fails (`curl https://example.com` and a raw socket both
+  error with "network unreachable").
+- AC-11. From the sandbox, the Hermes data volume (`/opt/data`) and the host file system are not
+  visible. Only `/workspace` (the scratch volume) is.
+- AC-12. From the sandbox, `/var/run/docker.sock` does not exist and the Docker API cannot be reached.
+- AC-13. A Linear read through the MCP server works (for example, list the issues of one team). A
+  Linear write is checked live by master only.
 - AC-6. The Hermes config sets `context_length` 65536, and one long conversation stays under it
   (compression fires).
 - AC-7. Both containers come back after `docker restart`, and the Signal account still works.

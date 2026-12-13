@@ -2,7 +2,7 @@
 #
 # This file holds no secret and no phone number. Secrets reach the container as environment
 # variables from /opt/seshat/.env.hermes (docker/hermes/write-env.sh): EXA_API_KEY,
-# BRAVE_SEARCH_API_KEY, LINEAR_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS. The one-shot
+# BRAVE_SEARCH_API_KEY, HERMES_PROVIDER_LINEAR_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS. The one-shot
 # `hermes-config` service copies this file into the Hermes data volume at every `up`, so this
 # file is the single source of truth. Edit it here, never in the volume.
 #
@@ -24,20 +24,68 @@
 #                   OUT below: the terminal already runs Python in the sandbox.
 #   skill scripts-> run through `terminal`, so in the sandbox. Inline `!cmd` skill shell runs in
 #                   the Hermes process and stays off (skills.inline_shell, default false).
-# Left OUT because they run in the Hermes process: browser (local Chromium), code_execution,
-# delegation, kanban, computer_use, image_gen, tts, vision, connections (Nous gateway), x_search.
+# Left OUT because they run in the Hermes process: browser (browser_exec runs model Python in the
+# Hermes process, which holds the socket), code_execution, delegation, kanban, computer_use, image_gen,
+# tts, vision, connections (Nous gateway), x_search, a2a, catalog, discord, desktop_ui, project.
+#
+# A scheduled job runs on platform `cron`, not `signal`, and the model can name its toolsets per job
+# (`cronjob` tool, enabled_toolsets). Two controls close that, both measured against the v1.0.3 image:
+#   1. platform_toolsets.cron below is an explicit list. Without it the default bundle `hermes-cron`
+#      applies (browser_exec, execute_code, delegate_task, computer_use, vision_analyze).
+#   2. agent.disabled_toolsets names every toolset that runs in the Hermes process. Hermes subtracts it
+#      LAST, after any enabled list, for the gateway (gateway/run_turn.py:405-409) and for cron
+#      (cron/scheduler.py:418-440, applied at :2371-2372; tools/toolsets.py:648-666). A per-job
+#      enabled_toolsets cannot widen past it. tests/scripts/test_hermes_signal.py pins the list against
+#      the toolsets that the v1.0.3 image registers.
+# `cronjob` is NOT in the cron list: Hermes removes it from a cron run by default (no job creates jobs).
 # ====================================================================================
 platform_toolsets:
   signal: [web, terminal, file, memory, session_search, skills, todo, cronjob, clarify]
+  cron: [web, terminal, file, memory, session_search, skills, todo]
+
+agent:
+  disabled_toolsets:
+    - a2a
+    - browser
+    - browser-cdp
+    - browser-use
+    - catalog
+    - code_execution
+    - computer_use
+    - connections
+    - delegation
+    - desktop_ui
+    - discord
+    - discord_admin
+    - image_gen
+    - kanban
+    - onboarding
+    - project
+    - tts
+    - video
+    - video_gen
+    - vision
+    - x_search
 
 terminal:
   backend: docker
   # Pinned by digest (python:3.13-slim-trixie, 2026-12-13). It has bash and python3, no curl, no wget.
   docker_image: python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
   docker_network: false            # --network=none: a curl from the sandbox fails (AC-10)
-  container_persistent: false      # tmpfs /workspace, /home, /root. No bind mount from the Hermes volume.
+  # false: the sandbox keeps /home and /root on tmpfs, and Hermes adds no per-session bind mount of a host
+  # directory (true would bind <sandbox dir>/home and /workspace from a HOST path, which the daemon
+  # resolves on the host). /workspace is the one persistent place: the NAMED docker volume below.
+  container_persistent: false
   # The dedicated scratch workspace is a NAMED docker volume (fixed name in docker-compose.yml). A named
-  # volume is not a host path, so the sandbox cannot see the host, the Hermes data volume or the socket.
+  # volume is not a host path, so it carries none of the host, the Hermes data volume or the socket.
+  # Hermes ALSO adds read-only bind mounts that this key set cannot turn off (terminal_backends/docker.py
+  # :575-598 `_readonly_skill_mount_args`, :744; terminal_backends/credential_files.py:265-272,
+  # :370-372): its skills directory and its cache directories, as `-v /opt/data/skills:...:ro`,
+  # `-v /opt/data/cache/<name>:...:ro` and a few more. The HOST daemon resolves those paths on the HOST,
+  # where they do not exist, and creates them as empty root-owned directories under /opt/data. The
+  # sandbox sees empty read-only directories. No Hermes data reaches it. Keep /opt/data on the host
+  # unused: any file placed there would be mounted read-only into every sandbox. docker/hermes/README.md
+  # (AC-11) shows the host-side check.
   docker_volumes: ["seshat_hermes_scratch:/workspace"]
   docker_mount_cwd_to_workspace: false
   docker_forward_env: []           # no Hermes secret goes into the sandbox
@@ -52,9 +100,11 @@ terminal:
 # The hardening flags (cap-drop ALL, no-new-privileges, pids limit, tmpfs /tmp) are fixed in
 # terminal_backends/docker.py (_BASE_SECURITY_ARGS and resource_args) and are not config keys.
 # An isolated Docker sandbox skips the dangerous-command PROMPT (approval/gate.py:1351
-# _should_skip_container_guards) and keeps only the operator's `approvals.deny` rules. `deny`
-# below is therefore the live control for the sandbox. `mode: manual` still governs every other
-# approval path.
+# _should_skip_container_guards) and keeps only the operator's `approvals.deny` rules. `deny` is a
+# glob on the command TEXT: a speed bump against careless commands, NOT a security control. A model
+# can write the same command in a form that no glob matches. The controls are the sandbox's: no
+# network (docker_network false), no Docker socket in it, cap-drop ALL, no-new-privileges, and no mount
+# of the Hermes data. `mode: manual` still governs every other approval path.
 approvals:
   mode: manual
   timeout: 300
@@ -196,7 +246,13 @@ mcp_servers:
   linear:
     url: "https://mcp.linear.app/mcp"
     headers:
-      Authorization: "Bearer ${LINEAR_API_KEY}"
+      # The variable name is chosen so that Hermes never passes it to the sandbox: a name of the form
+      # HERMES_PROVIDER_<NAME>_API_KEY is a Hermes-internal secret, stripped on every spawn path and
+      # refused by env passthrough, also when a skill declares it in required_environment_variables
+      # (terminal_backends/local_env_policy.py:474-496, terminal_backends/env_passthrough.py:71-85).
+      # The plain name LINEAR_API_KEY is category `skill` and is NOT stripped. Proven offline with a
+      # fake key (README, AC-11). Do not rename it without that proof.
+      Authorization: "Bearer ${HERMES_PROVIDER_LINEAR_API_KEY}"
     tools:
       include:
         - list_issues
@@ -242,6 +298,10 @@ cron:
   allow_agent_scheduling: false
 skills:
   inline_shell: false
+  # Every skill_manage write is staged until the owner approves it in Signal (/skills pending,
+  # /skills approve <id>). A skill can declare required_environment_variables, and a name that Hermes
+  # does not strip would then reach the sandbox. See the Linear key below for the second control.
+  write_approval: true
 quick_commands: {}
 hooks: {}
 tools:

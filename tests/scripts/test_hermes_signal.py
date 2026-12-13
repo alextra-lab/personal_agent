@@ -10,11 +10,15 @@ docker/hermes/README.md. No phone number appears in this file: the fake numbers 
 
 from __future__ import annotations
 
+import http.server
 import ipaddress
+import json
 import os
 import re
 import stat
 import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -49,7 +53,7 @@ _CLOUD_ENV = {
 # Fake numbers, built from pieces so that no number is written in this file.
 _BOT = "+" + "1555" + "0100001"
 _OWNER = "+" + "1555" + "0100002"
-_PHONE = re.compile(r"\+[1-9][0-9]{7,14}")
+_PHONE = re.compile(r"\+[1-9][0-9]{6,14}")
 
 
 def _render(args: list[str], env: dict[str, str]) -> dict[str, object]:
@@ -123,6 +127,14 @@ def test_the_hermes_subnet_overlaps_no_other_seshat_network(cloud: dict[str, obj
             continue
         for cfg in (net.get("ipam") or {}).get("config", []):
             assert not hermes.overlaps(ipaddress.ip_network(cfg["subnet"])), name
+
+
+def test_the_hermes_network_has_no_ipv6(cloud: dict[str, object]) -> None:
+    """The Caddy guard names the IPv4 subnet. An IPv6 peer on this network would not match it."""
+    networks = cloud["networks"]
+    assert isinstance(networks, dict)
+    assert not networks[_NET].get("enable_ipv6", False)
+    assert "enable_ipv6: false" in _CLOUD.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------- Hermes compose
@@ -204,6 +216,19 @@ def test_the_proxy_and_the_signal_daemon_are_read_only_with_no_socket_and_no_ext
         assert "cap_add" not in svc, name
 
 
+def test_only_hermes_gets_the_secrets_file_and_the_signal_daemon_gets_no_env_at_all(
+    hermes: dict[str, object],
+) -> None:
+    """The daemon needs no account in its environment (multi-account mode), and none on its command line."""
+    services = _services(hermes)
+    for name, svc in services.items():
+        has_env = bool(svc.get("env_file")) or bool(svc.get("environment"))
+        assert has_env is (name == "hermes"), name
+    command = " ".join(str(c) for c in services["hermes-signal"]["command"])  # type: ignore[attr-defined]
+    assert "--account" not in command and "-a " not in command
+    assert "daemon --http 0.0.0.0:8080" in command
+
+
 def test_the_hermes_compose_file_uses_no_required_variable_form() -> None:
     """`${VAR:?}` breaks every compose command and render test when the variable is unset."""
     lines = (_HERMES / "docker-compose.yml").read_text(encoding="utf-8").splitlines()
@@ -258,10 +283,15 @@ def test_the_guard_snippet_matches_the_peer_address_of_the_compose_subnet(
     assert "header" not in body.lower(), "the guard must test the TCP peer, not a header"
 
 
-def test_every_listener_refuses_the_hermes_subnet_except_the_model_listener() -> None:
-    """A new listener would be reachable from Hermes, because Caddy listens on every network."""
+def _unguarded_listeners(caddyfile_text: str) -> list[str]:
+    """List the site blocks that a Hermes peer can reach.
+
+    A block counts as reachable when it is not `:8600`, not a tunnel block, and the guard is not its
+    first line. Caddy listens on every network that it joins, so a new listener is reachable from Hermes
+    until it imports the guard.
+    """
     unguarded: list[str] = []
-    for address, body in _caddy_blocks().items():
+    for address, body in _blocks(caddyfile_text).items():
         if not address or address.startswith("(") or address == ":8600":
             continue
         code = _code_lines(body)
@@ -270,6 +300,11 @@ def test_every_listener_refuses_the_hermes_subnet_except_the_model_listener() ->
         guarded = bool(code) and code[0] == f"import {_GUARD}"
         if not (guarded or is_tunnel_block):
             unguarded.append(address)
+    return unguarded
+
+
+def test_every_listener_refuses_the_hermes_subnet_except_the_model_listener() -> None:
+    unguarded = _unguarded_listeners(_CADDYFILE.read_text(encoding="utf-8"))
     assert unguarded == [], f"listener(s) that the Hermes subnet can reach: {unguarded}"
 
 
@@ -291,10 +326,18 @@ def test_the_tunnel_snippet_does_not_allow_the_hermes_subnet() -> None:
     assert "10.209." not in body
 
 
-def test_seeded_negative_a_listener_without_the_guard_is_reported() -> None:
-    text = "(hermes_refuse) {\n}\nlocalhost {\n\timport routing\n}\n"
-    code = _code_lines(_blocks(text)["localhost"])
-    assert code[0] != f"import {_GUARD}"
+def test_seeded_negative_the_scan_flags_an_unguarded_listener_and_a_guard_that_is_not_first() -> (
+    None
+):
+    """The scan above must be able to fail. Run it on text that has the two faults."""
+    text = (
+        "(hermes_refuse) {\n\t@p remote_ip 10.209.0.0/24\n}\n"
+        "localhost {\n\timport routing\n\timport hermes_refuse\n}\n"
+        ':8602 {\n\trespond "x" 200\n}\n'
+        ':8601 {\n\timport hermes_refuse\n\trespond "x" 200\n}\n'
+        ':8600 {\n\trespond "x" 200\n}\n'
+    )
+    assert _unguarded_listeners(text) == ["localhost", ":8602"]
 
 
 # ---------------------------------------------------------------- Egress proxy
@@ -453,6 +496,83 @@ def test_the_toolset_block_holds_no_tool_that_runs_in_the_hermes_process(
         assert forbidden not in toolsets
 
 
+# Every toolset that the v1.0.3 image registers a tool for (measured in the image with
+# tools.registry, 2026-12-13). A toolset that a new Hermes version adds is not in this set: the test below
+# then fails on the bump and forces a decision.
+_V103_TOOLSETS = {
+    "a2a", "browser", "browser-cdp", "browser-use", "catalog", "clarify", "code_execution",
+    "computer_use", "connections", "cronjob", "delegation", "desktop_ui", "discord", "discord_admin",
+    "file", "image_gen", "kanban", "memory", "onboarding", "project", "session_search", "skills",
+    "terminal", "todo", "tts", "video", "video_gen", "vision", "web", "x_search",
+}  # fmt: skip
+
+
+def test_a_scheduled_job_cannot_reach_a_tool_that_runs_in_the_hermes_process(
+    config: dict[str, object],
+) -> None:
+    """A cron run uses the platform `cron`, and the model names its toolsets per job. Two controls hold it."""
+    platforms = config["platform_toolsets"]
+    assert isinstance(platforms, dict)
+    cron = set(platforms["cron"])
+    signal = set(platforms["signal"])
+    agent = config["agent"]
+    assert isinstance(agent, dict)
+    disabled = set(agent["disabled_toolsets"])
+    assert cron, (
+        "without a cron list Hermes applies the bundle hermes-cron (browser_exec, execute_code, ...)"
+    )
+    assert cron <= signal, "a cron run gets nothing that the Signal platform lacks"
+    assert "cronjob" not in cron and "clarify" not in cron
+    allowed = signal  # the toolsets that the model may use in the sandbox or through MCP
+    assert disabled.isdisjoint(allowed)
+    unclassified = sorted(_V103_TOOLSETS - allowed - disabled)
+    assert allowed | disabled == _V103_TOOLSETS, (
+        f"toolsets that are neither allowed nor denied: {unclassified}"
+    )
+    for runs_in_the_process in (
+        "browser",
+        "browser-use",
+        "code_execution",
+        "delegation",
+        "computer_use",
+    ):
+        assert runs_in_the_process in disabled
+
+
+def test_every_skill_write_waits_for_the_owner(config: dict[str, object]) -> None:
+    skills = config["skills"]
+    assert isinstance(skills, dict)
+    assert skills["write_approval"] is True
+    assert skills["inline_shell"] is False
+
+
+def test_the_linear_key_has_a_name_that_hermes_never_passes_to_the_sandbox(
+    config: dict[str, object],
+) -> None:
+    """Check the name of the Linear key variable.
+
+    HERMES_PROVIDER_<NAME>_API_KEY is a Hermes-internal secret (terminal_backends/local_env_policy.py).
+    The plain name LINEAR_API_KEY has the category `skill` and a skill can pass it to the sandbox.
+    """
+    servers = config["mcp_servers"]
+    assert isinstance(servers, dict)
+    header = servers["linear"]["headers"]["Authorization"]
+    assert header == "Bearer ${HERMES_PROVIDER_LINEAR_API_KEY}"
+    name = re.search(r"\$\{([A-Z_]+)\}", header)
+    assert name is not None
+    assert name.group(1).startswith("HERMES_PROVIDER_")
+    assert name.group(1).endswith("_API_KEY")
+    text = (_HERMES / "config.yaml").read_text(encoding="utf-8")
+    assert "${LINEAR_API_KEY}" not in text
+
+
+def test_save_issue_is_one_line_in_the_linear_tool_list() -> None:
+    """Owner decision, 2026-12-13: Linear write access stays for now. One line drops it."""
+    lines = (_HERMES / "config.yaml").read_text(encoding="utf-8").splitlines()
+    hits = [ln for ln in lines if ln.strip().startswith("- save_issue")]
+    assert len(hits) == 1
+
+
 def test_the_sandbox_has_no_network_no_host_mount_and_a_pinned_image(
     config: dict[str, object],
 ) -> None:
@@ -512,7 +632,9 @@ def test_only_the_two_allowlisted_mcp_hosts_are_configured_and_linear_has_no_tok
     assert set(servers) == {"linear", "context7"}
     hosts = {re.match(r"https://([^/]+)/", s["url"]).group(1) for s in servers.values()}  # type: ignore[union-attr]
     assert hosts == {"mcp.linear.app", "mcp.context7.com"}
-    assert servers["linear"]["headers"]["Authorization"] == "Bearer ${LINEAR_API_KEY}"
+    assert (
+        servers["linear"]["headers"]["Authorization"] == "Bearer ${HERMES_PROVIDER_LINEAR_API_KEY}"
+    )
     assert set(servers["linear"]["tools"]["include"]) <= {
         "list_issues",
         "get_issue",
@@ -556,7 +678,10 @@ def test_the_features_that_need_another_vendor_or_a_host_process_are_off(
 def test_the_images_are_pinned_by_digest_or_checksum() -> None:
     hermes = (_HERMES / "Dockerfile.hermes").read_text(encoding="utf-8")
     assert re.search(r"^FROM nousresearch/hermes-agent:v1\.0\.3@sha256:[0-9a-f]{64}$", hermes, re.M)
-    assert re.search(r"exa-py==\d+\.\d+\.\d+", hermes)
+    assert "--require-hashes" in hermes
+    exa = (_HERMES / "requirements-exa.txt").read_text(encoding="utf-8")
+    assert re.search(r"^exa-py==\d+\.\d+\.\d+ \\$", exa, re.M)
+    assert len(re.findall(r"--hash=sha256:[0-9a-f]{64}", exa)) >= 1
     signal = (_HERMES / "Dockerfile.signal-cli").read_text(encoding="utf-8")
     assert re.search(r"[0-9a-f]{64}", signal), "the signal-cli tarball needs a SHA-256 check"
     assert "sha256sum" in signal
@@ -622,7 +747,7 @@ def test_the_script_writes_a_600_file_with_the_five_variables(tmp_path: Path) ->
         "SIGNAL_ALLOWED_USERS": f"'{_OWNER}'",
         "EXA_API_KEY": "'exa-fake-1'",
         "BRAVE_SEARCH_API_KEY": "'brave-fake-2'",
-        "LINEAR_API_KEY": "'linear-fake-3'",
+        "HERMES_PROVIDER_LINEAR_API_KEY": "'linear-fake-3'",
     }
     assert "must-not-appear" not in out.read_text(encoding="utf-8")
 
@@ -632,6 +757,58 @@ def test_the_script_prints_no_value(tmp_path: Path) -> None:
     shown = proc.stdout + proc.stderr
     for secret in (_BOT, _OWNER, "exa-fake-1", "brave-fake-2", "linear-fake-3", "must-not-appear"):
         assert secret not in shown, "a value reached the terminal"
+
+
+_UUID = "123e4567-e89b-42d3-a456-426614174000"
+
+
+def _values(out: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+
+
+def test_the_owner_uuid_is_added_to_the_allowed_users_and_never_printed(tmp_path: Path) -> None:
+    entries = {
+        "hermes/signal-number": _BOT,
+        "hermes/owner-number": _OWNER,
+        "hermes/owner-uuid": _UUID,
+    }
+    proc, out = _run_script(tmp_path, source=_GOOD_SOURCE, entries=entries)
+    assert proc.returncode == 0, proc.stderr
+    assert _values(out)["SIGNAL_ALLOWED_USERS"] == f"'{_OWNER},{_UUID}'"
+    assert _UUID not in proc.stdout + proc.stderr
+
+
+def test_without_an_owner_uuid_the_list_holds_the_number_alone(tmp_path: Path) -> None:
+    proc, out = _run_script(tmp_path, source=_GOOD_SOURCE)
+    assert proc.returncode == 0, proc.stderr
+    assert _values(out)["SIGNAL_ALLOWED_USERS"] == f"'{_OWNER}'"
+
+
+def test_the_last_assignment_wins_as_in_python_dotenv(tmp_path: Path) -> None:
+    source = (
+        "AGENT_EXA_API_KEY=exa-old\nAGENT_EXA_API_KEY=exa-new\n"
+        "AGENT_BRAVE_API_KEY=brave-fake-2\nAGENT_LINEAR_API_KEY=linear-fake-3\n"
+    )
+    proc, out = _run_script(tmp_path, source=source)
+    assert proc.returncode == 0, proc.stderr
+    assert _values(out)["EXA_API_KEY"] == "'exa-new'"
+    assert "exa-old" not in out.read_text(encoding="utf-8")
+
+
+def test_an_unquoted_trailing_comment_is_cut_and_a_hash_inside_quotes_is_kept(
+    tmp_path: Path,
+) -> None:
+    source = (
+        "AGENT_EXA_API_KEY=exa-fake-1   # rotated 2026\n"
+        'AGENT_BRAVE_API_KEY="brave#fake"  # note\n'
+        "AGENT_LINEAR_API_KEY=linear#fake\n"
+    )
+    proc, out = _run_script(tmp_path, source=source)
+    assert proc.returncode == 0, proc.stderr
+    values = _values(out)
+    assert values["EXA_API_KEY"] == "'exa-fake-1'"
+    assert values["BRAVE_SEARCH_API_KEY"] == "'brave#fake'"
+    assert values["HERMES_PROVIDER_LINEAR_API_KEY"] == "'linear#fake'"
 
 
 def test_the_script_leaves_no_temporary_file(tmp_path: Path) -> None:
@@ -644,7 +821,7 @@ def test_the_script_leaves_no_temporary_file(tmp_path: Path) -> None:
     [
         (_GOOD_SOURCE.replace("AGENT_EXA_API_KEY=exa-fake-1\n", ""), None, "AGENT_EXA_API_KEY"),
         (_GOOD_SOURCE.replace("brave-fake-2", ""), None, "AGENT_BRAVE_API_KEY"),
-        (_GOOD_SOURCE.replace("linear-fake-3", "bad'quote"), None, "AGENT_LINEAR_API_KEY"),
+        (_GOOD_SOURCE.replace("'linear-fake-3'", '"bad\'quote"'), None, "AGENT_LINEAR_API_KEY"),
         (_GOOD_SOURCE, {"hermes/owner-number": _OWNER}, "hermes/signal-number"),
         (
             _GOOD_SOURCE,
@@ -652,6 +829,15 @@ def test_the_script_leaves_no_temporary_file(tmp_path: Path) -> None:
             "E.164",
         ),
         (_GOOD_SOURCE, {"hermes/signal-number": _BOT, "hermes/owner-number": _BOT}, "same"),
+        (
+            _GOOD_SOURCE,
+            {
+                "hermes/signal-number": _BOT,
+                "hermes/owner-number": _OWNER,
+                "hermes/owner-uuid": "nope",
+            },
+            "hermes/owner-uuid",
+        ),
     ],
 )
 def test_the_script_refuses_a_bad_input_and_writes_nothing(
@@ -674,6 +860,91 @@ def test_the_env_file_is_gitignored_and_never_tracked() -> None:
         ["git", "ls-files", ".env.hermes"], cwd=_ROOT, capture_output=True, text=True, check=True
     )
     assert tracked.stdout.strip() == ""
+
+
+# ---------------------------------------------------------------- owner-uuid.py (fake daemon)
+
+
+class _FakeDaemon:
+    """A local JSON-RPC endpoint that answers `listIdentities` with a fixed list."""
+
+    def __init__(self, identities: list[dict[str, str]]) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 1, "result": identities}).encode()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 - the name is the http.server API
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, *args: object) -> None:
+                return None
+
+        self._server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self) -> _FakeDaemon:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _run_owner_uuid(identities: list[dict[str, str]]) -> subprocess.CompletedProcess[str]:
+    with _FakeDaemon(identities) as daemon:
+        env = {
+            **os.environ,
+            "SIGNAL_HTTP_URL": daemon.url,
+            "SIGNAL_ACCOUNT": _BOT,
+            "SIGNAL_ALLOWED_USERS": f"{_OWNER},{_UUID}",
+        }
+        return subprocess.run(
+            [sys.executable, "-I", str(_HERMES / "owner-uuid.py")],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+
+
+_OTHER_UUID = "00000000-0000-4000-8000-000000000001"
+
+
+def test_owner_uuid_picks_the_identity_with_the_owner_number() -> None:
+    proc = _run_owner_uuid(
+        [
+            {"number": "+" + "1555" + "0100009", "uuid": _OTHER_UUID},
+            {"number": _OWNER, "uuid": _UUID},
+        ]
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == _UUID
+    assert proc.stderr == ""
+
+
+def test_owner_uuid_takes_the_only_identity_when_the_number_is_hidden() -> None:
+    proc = _run_owner_uuid([{"uuid": _UUID}])
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == _UUID
+
+
+def test_owner_uuid_refuses_several_identities_without_the_number_and_prints_no_id() -> None:
+    proc = _run_owner_uuid([{"uuid": _UUID}, {"uuid": _OTHER_UUID}])
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    assert _UUID not in proc.stderr and _OTHER_UUID not in proc.stderr
+    assert _OWNER not in proc.stderr
+
+
+def test_owner_uuid_refuses_an_empty_list() -> None:
+    proc = _run_owner_uuid([])
+    assert proc.returncode == 1
+    assert proc.stdout == ""
 
 
 # ---------------------------------------------------------------- No phone number in the repo files

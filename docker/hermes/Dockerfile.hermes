@@ -10,6 +10,15 @@ FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e0
 
 FROM nousresearch/hermes-agent:v1.0.3@sha256:a573bcc2879965f535d2f4be4dae7165df041f162872afde5ad5d87064682761
 COPY --from=uv /uv /tmp/uv
-RUN /tmp/uv pip install --python /opt/hermes/.venv/bin/python --no-cache "exa-py==2.26.0" \
+COPY requirements-exa.txt /tmp/requirements-exa.txt
+# --require-hashes: only the two released files of exa-py 2.26.0 install. --no-deps: the base image holds
+# every dependency of exa-py. The dry run that follows fails the build when it would still change
+# anything, that is, when a dependency of exa-py is missing or in conflict. (`uv pip check` is not used:
+# it also reports an unrelated incompatibility that the base image already has, browser-harness and
+# pillow.)
+RUN /tmp/uv pip install --python /opt/hermes/.venv/bin/python --no-cache --no-deps --require-hashes \
+        -r /tmp/requirements-exa.txt \
+    && /tmp/uv pip install --python /opt/hermes/.venv/bin/python --no-cache --dry-run "exa-py==2.26.0" 2>&1 \
+        | tee /dev/stderr | grep -q "Would make no changes" \
     && /opt/hermes/.venv/bin/python -c "import exa_py" \
-    && rm -f /tmp/uv
+    && rm -f /tmp/uv /tmp/requirements-exa.txt

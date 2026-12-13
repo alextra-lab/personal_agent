@@ -63,7 +63,9 @@ services:
         condition: service_healthy
       hermes-proxy:
         condition: service_healthy
-    # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY, LINEAR_API_KEY.
+    # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY, HERMES_PROVIDER_LINEAR_API_KEY.
+    # Only this service reads the file. `docker compose config` and `docker inspect` print the values: never
+    # run them in an agent session.
     # Written by docker/hermes/write-env.sh, mode 600, outside git. A missing file stops `up`.
     env_file:
       - ${HERMES_ENV_FILE:-/opt/seshat/.env.hermes}
@@ -106,13 +108,11 @@ services:
       context: .
       dockerfile: Dockerfile.signal-cli
     image: seshat-hermes-signal:0.14.11
-    # The daemon listens on the private network only. No port is published.
-    entrypoint:
-      - /bin/sh
-      - -c
-      - exec /usr/local/bin/signal-cli --config /data --account "$$SIGNAL_ACCOUNT" daemon --http 0.0.0.0:8080
-    env_file:
-      - ${HERMES_ENV_FILE:-/opt/seshat/.env.hermes}
+    # The daemon listens on the private network only. No port is published. It starts in multi-account
+    # mode (no --account): it serves the one account in /data, and Hermes names the account in every
+    # request (plugins/platforms/signal/adapter.py:299 events?account=, :720 RPC params). So this service
+    # needs no env file, no secret, and no phone number on its command line (`ps`, `docker inspect`).
+    command: ["--config", "/data", "daemon", "--http", "0.0.0.0:8080"]
     read_only: true
     # signal-cli extracts libsignal (about 200 MB, measured: 128m fails, 256m works) into /tmp at every
     # start and loads it from there, so /tmp needs `exec` and room. The memory limit counts it.

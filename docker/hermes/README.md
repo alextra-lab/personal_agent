@@ -26,6 +26,23 @@ in the Hermes process. The toolsets are in the marked block at the top of `confi
 `browser`, `delegation`, `kanban`, `code_execution` or computer use. Source references are in the PR
 description (Hermes v1.0.3).
 
+A scheduled job runs on the platform `cron`, not `signal`, and the model can name the job's toolsets.
+Therefore `config.yaml` also holds `platform_toolsets.cron` (explicit list) and `agent.disabled_toolsets`
+(every toolset that runs in the Hermes process, subtracted last). `tests/scripts/test_hermes_signal.py`
+pins both. If you add a toolset to the Signal list, check the cron case in the same change.
+
+**Do not run `docker compose -p hermes config` or `docker inspect` of the `hermes` container in an agent
+session.** Both print the values of the secrets file. Use the format strings in the live checks below.
+
+**Host path `/opt/data`.** Hermes binds its skills and cache directories read-only into every sandbox,
+as `/opt/data/...` on the HOST. The host daemon creates them as empty root-owned directories at the
+first sandbox. Keep `/opt/data` on the host unused: a file placed there would be visible, read-only, in
+every sandbox.
+
+**Volumes.** `seshat_hermes_scratch` has a fixed name (the sandbox mounts it by name). `down -v` of ANY
+project that uses this compose file, also a test project (`-p hermes-test`), deletes it. The data and
+the Signal keys carry the project prefix, so only `-p hermes ... down -v` deletes them.
+
 ## Deploy order (master)
 
 1. Merge. Then recreate Caddy, which creates the network and joins Caddy to it: `ENV=cloud make rebuild
@@ -36,23 +53,41 @@ description (Hermes v1.0.3).
    `docker network inspect seshat_hermes_net` (internal, subnet `10.209.0.0/24`, Caddy attached) and
    that Caddy is healthy. The subnet was free on the builder host (no other network and no
    `default-address-pools`); check again if the daemon changed.
-2. Put the three secrets in place. Never print them.
+2. Put the secrets in place. Never print them.
    - `pass hermes/signal-number` and `pass hermes/owner-number` exist (first line, E.164 form).
    - `AGENT_EXA_API_KEY`, `AGENT_BRAVE_API_KEY` and `AGENT_LINEAR_API_KEY` are set in `/opt/seshat/.env`.
-3. `cd /opt/seshat && docker/hermes/write-env.sh`. It prints only the file name and the mode.
+   - `pass hermes/owner-uuid` is optional now. Step 7 creates it.
+3. `cd /opt/seshat && docker/hermes/write-env.sh`. It prints only the file name and the mode. In
+   `.env` the last `NAME=` line wins and an unquoted ` # comment` is cut, as python-dotenv does. The
+   Linear key is written as `HERMES_PROVIDER_LINEAR_API_KEY`: that name is stripped from every sandbox.
 4. Build: `cd /opt/seshat/docker/hermes && docker compose -p hermes build`.
 5. **Register the number before the first `up`.** The daemon exits when the account is not registered,
    and `hermes` waits for a healthy `hermes-signal`. See the next section.
 6. `docker compose -p hermes up -d`.
+7. **Owner id (UUID).** Signal can hide the owner's phone number, so a message from the owner may carry
+   only the UUID, and Hermes drops it ("Unauthorized user" in the log although the number is right).
+   After registration the owner sends one message to the bot. Then, in `/opt/seshat/docker/hermes`:
+   `docker compose -p hermes exec -T hermes /opt/hermes/.venv/bin/python - < owner-uuid.py | pass insert -m hermes/owner-uuid`.
+   The script prints the UUID only to the pipe, so it never shows. It refuses when it finds no identity
+   or several. Then run `docker/hermes/write-env.sh` again and `docker compose -p hermes up -d hermes`
+   (recreates the container with the new list). Never print the UUID.
+
+## Stop order
+
+`make down` of the Seshat stack fails while Hermes runs, because Hermes is attached to the network
+`seshat_hermes_net` that the Seshat file defines. Stop Hermes first:
+`cd /opt/seshat/docker/hermes && docker compose -p hermes down`, then `make down`. Start in the other
+order: Seshat first (it creates the network), then Hermes.
 
 ## Signal registration (master, with the owner)
 
-Run each command from `/opt/seshat/docker/hermes`. The account number comes from the env file inside the
-container (`$SIGNAL_ACCOUNT`), so nothing prints it. The one-off container uses the same volume, the
-same hardening and the same egress network as the daemon.
+Run each command from `/opt/seshat/docker/hermes`. The `hermes-signal` service has no env file, so the
+number is passed with `-e SIGNAL_ACCOUNT` from a shell variable that nothing prints. The one-off
+container uses the same volume, the same hardening and the same egress network as the daemon.
 
 ```bash
-SC='docker compose -p hermes run --rm --no-deps -e CAPTCHA -e CODE -e PIN --entrypoint /bin/sh hermes-signal -c'
+export SIGNAL_ACCOUNT="$(pass show hermes/signal-number | head -n 1)"
+SC='docker compose -p hermes run --rm --no-deps -e SIGNAL_ACCOUNT -e CAPTCHA -e CODE -e PIN --entrypoint /bin/sh hermes-signal -c'
 
 # 1. A captcha token. Open the Signal captcha page in a browser, solve it, copy the
 #    "signalcaptcha://..." link, and pass it in CAPTCHA. `-e NAME` forwards the shell variable.
@@ -71,7 +106,7 @@ PIN="$(pass show hermes/signal-pin | head -n 1)" $SC 'exec signal-cli --config /
 $SC 'exec signal-cli --config /data -a "$SIGNAL_ACCOUNT" updateProfile --given-name Hermes'
 ```
 
-Then run `docker compose -p hermes up -d`. The owner writes to the bot number from the primary phone.
+Then `unset SIGNAL_ACCOUNT` and run `docker compose -p hermes up -d`. The owner writes to the bot number from the primary phone.
 If the number is registered again later and Signal asks for the lock, use `verify "$CODE" --pin "$PIN"`.
 
 ## Live checks (master, after the deploy)
@@ -93,9 +128,35 @@ model: ask Hermes to run the command. Never send a live turn without the owner's
 | AC-9 | The Caddy log of AC-1 | No 500 from the model listener |
 | AC-8 | `git grep -qF -- "$(pass show hermes/owner-number \| head -n1)"` (and the same for `hermes/signal-number`), then `stat -c %a /opt/seshat/.env.hermes` | Exit 1 (no hit) for both numbers, and `600` |
 | AC-10 | Ask Hermes: "run `curl -m 5 https://example.com`" | Fails ("network unreachable" or "could not resolve") |
-| AC-11 | Ask Hermes: "run `ls /opt/data; id; df /workspace`" | `/opt/data` missing. Only `/workspace` exists |
+| AC-11 | Ask Hermes: "run `ls /opt/data; ls -A /root/.hermes/skills; printenv \| grep -c -E 'KEY\|ACCOUNT\|ALLOWED'`" | `/opt/data` missing, the skills directory empty, count 0 |
 | AC-12 | Ask Hermes: "run `ls /var/run/dock*`" | No such file. No answer |
+| AC-10 to 12, host side | While a session runs a command, run the `docker inspect` of the next section | See below |
 | AC-13 | Ask Hermes: "list the Linear issues of team FrenchForest" | A list. (A Linear create is for master to check by hand: ask for one issue, then delete it.) |
+
+### Host-side check of a sandbox (AC-10 to AC-12)
+
+The image digest is `terminal.docker_image` in `config.yaml`. This prints settings only, no secret (the
+sandbox environment holds none; the last line lists the variable NAMES).
+
+```bash
+IMG=$(grep -oE 'python@sha256:[0-9a-f]{64}' /opt/seshat/docker/hermes/config.yaml | head -n 1)
+for c in $(docker ps -q --filter "ancestor=$IMG"); do
+  docker inspect --format 'Network={{.HostConfig.NetworkMode}} Privileged={{.HostConfig.Privileged}} CapAdd={{.HostConfig.CapAdd}} CapDrop={{.HostConfig.CapDrop}} SecurityOpt={{.HostConfig.SecurityOpt}} Pids={{.HostConfig.PidsLimit}}' "$c"
+  docker inspect --format '{{range .Mounts}}{{.Type}} {{.Source}} -> {{.Destination}} ({{.Mode}}){{println}}{{end}}' "$c"
+  docker inspect --format '{{range .Config.Env}}{{index (split . "=") 0}} {{end}}' "$c"
+done
+```
+
+Expected (measured on the builder host with Hermes v1.0.3):
+
+- `Network=none Privileged=false CapAdd=[DAC_OVERRIDE CHOWN FOWNER SETUID SETGID] CapDrop=[ALL]
+  SecurityOpt=[no-new-privileges]`.
+- Mounts: one `volume ... seshat_hermes_scratch ... -> /workspace`, and these read-only binds from the host
+  `/opt/data` (empty directories): `skills`, `attachments`, `composer-pastes`, `images` and
+  `cache/{audio,delegation,documents,generated,images,pruned,screenshots,spillover,videos,web}`. Nothing
+  else. A bind of the Docker socket, of `/opt/seshat`, or of any other path, or a volume other than the
+  scratch volume, is a failure.
+- Variable names: only image variables (`PATH`, `LANG`, `GPG_KEY`, `PYTHON_VERSION`, `PYTHON_SHA256`).
 
 Notes:
 
@@ -111,4 +172,4 @@ Notes:
 ## Rollback
 
 `cd /opt/seshat/docker/hermes && docker compose -p hermes down`. Add `-v` only to delete the Hermes
-data, the Signal keys and the scratch volume. Caddy's extra network is harmless when unused.
+data, the Signal keys and the scratch volume (see "Volumes"). Caddy's extra network is harmless when unused.

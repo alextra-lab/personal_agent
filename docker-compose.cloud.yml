@@ -830,6 +830,9 @@ networks:
     name: seshat_hermes_net
     driver: bridge
     internal: true
+    # IPv4 only. The Caddyfile guard (hermes_refuse) matches the IPv4 subnet below. An IPv6 address on
+    # this network would reach Caddy as a peer that the guard does not name.
+    enable_ipv6: false
     ipam:
       config:
         - subnet: 10.209.0.0/24

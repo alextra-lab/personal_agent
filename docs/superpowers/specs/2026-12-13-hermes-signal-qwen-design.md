@@ -167,10 +167,22 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   block at the top of `docker/hermes/config.yaml`. The first version of this design had no terminal;
   that was replaced by the sandbox below.
   - **Sandbox.** `terminal.backend: docker`. The Hermes container mounts `/var/run/docker.sock` and starts
-    one sandbox container per session. The sandbox runs with `--network=none`, no mount of the host or
-    of the Hermes data volume, one dedicated scratch volume at `/workspace`, `cap-drop ALL` (three
-    capabilities added back by Hermes), `no-new-privileges`, a pids limit, and an image pinned by
-    digest. It receives none of Hermes's environment variables.
+    one sandbox container per session. The sandbox runs with `--network=none`, none of the Hermes data
+    volume, one dedicated scratch volume at `/workspace`, `cap-drop ALL` (five capabilities added back
+    by Hermes: `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`), `no-new-privileges`, a pids limit,
+    and an image pinned by digest. It receives none of Hermes's environment variables.
+  - **Host bind mounts of the sandbox (builder finding, v1.0.3).** The sentence "no bind mount" is
+    wrong. Hermes always adds read-only binds of its skills directory and its cache directories
+    (`terminal_backends/docker.py:575-598` `_readonly_skill_mount_args`, line 744;
+    `terminal_backends/credential_files.py:265-272` and `:370-372`): `/opt/data/skills`,
+    `/opt/data/{attachments,composer-pastes,images}` and `/opt/data/cache/{audio,delegation,documents,
+    generated,images,pruned,screenshots,spillover,videos,web}`, each `:ro`. No config key turns them
+    off. The host daemon resolves those paths on the HOST, where they did not exist, and created them
+    as empty, root-owned directories under `/opt/data`. The sandbox sees empty read-only directories, so
+    no Hermes data reaches it. The host gets that empty tree. A file that anyone puts under the host's
+    `/opt/data` would be visible, read-only, in every sandbox, so the host path stays unused.
+    `terminal.container_persistent` stays `false`: `true` would add writable binds of a host sandbox
+    directory. The named volume `/workspace` is the only writable mount.
   - **Where each execution path runs** (v1.0.3 source, checked by the builder). `terminal`: the Docker
     backend (`terminal_backends/docker.py`). File tools: the same sandbox; only `LocalEnvironment` sets
     `uses_host_filesystem` (`terminal_backends/local.py:1463`). `execute_code`: any backend other than
@@ -181,10 +193,37 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   - **Cron.** A scheduled job may name a `script`. It runs in the Hermes process, but only a file that
     already exists in `$HERMES_HOME/scripts` (`cron/job_args.py:453`). That directory is empty, and no
     model tool writes there (file tools write in the sandbox).
+    **Cron toolsets (security review).** A scheduled job runs on the platform `cron`, and the model can
+    set `enabled_toolsets` per job. Without a `cron` list Hermes applies the bundle `hermes-cron`
+    (browser, `execute_code`, `delegate_task`, computer use, vision), and `browser_exec` runs model
+    Python in the Hermes process, which holds the socket. Two controls close this, both measured on the
+    v1.0.3 image with a job that names every toolset: `platform_toolsets.cron` is an explicit list, and
+    `agent.disabled_toolsets` names every toolset that runs in the Hermes process. Hermes subtracts it
+    last, for the gateway (`gateway/run_turn.py:405-409`) and for cron (`cron/scheduler.py:418-440`, used
+    at `:2371-2372`; `tools/toolsets.py:648-666`). Without the list, the same job gets `browser_exec`,
+    `delegate_task`, `execute_code`, `kanban_create`, `manage_connections` and `vision_analyze`. With it,
+    none. The `cronjob` tool stays in the Signal list; Hermes removes it from every cron run.
+  - **Secrets and the sandbox (security review).** A skill can declare `required_environment_variables`,
+    and a declared name that Hermes does not strip is passed to the sandbox
+    (`tools/skills_tool.py:615-636`, `terminal_backends/env_passthrough.py:71-85`). The Linear key's
+    first name, `LINEAR_API_KEY`, has the category `skill` and was passed (measured with a fake key). The
+    key now has the name `HERMES_PROVIDER_LINEAR_API_KEY`, a form that Hermes treats as an internal
+    secret and refuses on every path (`terminal_backends/local_env_policy.py:474-496`); measured: unset
+    in the sandbox. The Exa, Brave and Signal names are blocked by Hermes already (measured). Also
+    `skills.write_approval: true`: every `skill_manage` write waits for the owner's `/skills approve`
+    (measured: staged, not written).
+  - **`approvals.deny` is not the control.** It is a glob on the command text, a speed bump. The
+    controls are the sandbox: no network, no socket, `cap-drop ALL`, `no-new-privileges`, no Hermes data.
   - **Accepted residual risk.** The socket is root on the host and bypasses the internal network. A
     compromised Hermes process could start any container, also one on `seshat_cloud-sim`. AC-4, AC-4b and
     AC-4c therefore hold for the model's tools, not for an attacker who already runs code in the Hermes
     process. The owner accepted this on 2026-12-13.
+  - **Accepted risk: Seshat's Linear key, with write access (owner, 2026-12-13, "for now").** Hermes
+    uses Seshat's Linear key, with `save_issue`, which creates and also updates. An instruction that
+    Hermes reads in a web page, a ticket or a file can make it update a ticket, including a move to
+    `Approved`, which is the gate that starts work on this project. The only limit is the `SOUL.md`
+    rule ("create only"). Later option: a separate Linear key with fewer rights, or without
+    `save_issue` (one line in the tool list in `config.yaml`).
   - **MCP.** Linear (`mcp.linear.app`) and Context7 (`mcp.context7.com`) over HTTPS, from the Hermes
     process, through the allowlist proxy. Linear's tools are limited to reads and `save_issue`
     (which also updates; `SOUL.md` limits it to creating). No `npx` and no catalog plugin: both fetch
@@ -198,7 +237,14 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   this design never does. The Signal adapter has no button card; if a prompt were raised, Hermes sends
   plain text with `/approve` steps (`gateway/run_turn_runner.py:873`).
 - Signal: `SIGNAL_HTTP_URL` to the daemon, `SIGNAL_ACCOUNT` = bot number, `SIGNAL_ALLOWED_USERS` = the
-  owner's primary number only, groups off.
+  owner's primary number, plus the owner's Signal account id (UUID) once known, groups off. **Builder
+  finding:** Signal can hide a sender's number, and then the envelope carries only the UUID. The
+  adapter takes `sourceNumber` or else `sourceUuid` as the sender (`plugins/platforms/signal/adapter.py:423`)
+  and compares it with the list (`:973`), so a message without the number is dropped unless the UUID is
+  listed. The runbook gets the UUID from the daemon after the first message (`docker/hermes/owner-uuid.py`)
+  and stores it in `pass` (`hermes/owner-uuid`). `hermes-signal` starts in multi-account mode (no
+  `--account`; Hermes names the account in every request, `adapter.py:299`, `:720`), so it needs no
+  environment variables, and no number shows in `ps` or `docker inspect`.
 - Persona (`SOUL.md`): short, stating that it is the owner's general assistant on a local model, with
   the owner's timezone (CET/CEST).
 
@@ -246,7 +292,9 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
 - AC-10. From the sandbox, a network request fails (`curl https://example.com` and a raw socket both
   error with "network unreachable").
 - AC-11. From the sandbox, the Hermes data volume (`/opt/data`) and the host file system are not
-  visible. Only `/workspace` (the scratch volume) is.
+  visible. Only `/workspace` (the scratch volume) is writable. The read-only skills and cache binds
+  are empty. Host side: `docker inspect` of a sandbox shows the mounts listed under "Host bind mounts",
+  all `:ro` and empty, and no other bind. A skill that declares a secret name gets nothing of it.
 - AC-12. From the sandbox, `/var/run/docker.sock` does not exist and the Docker API cannot be reached.
 - AC-13. A Linear read through the MCP server works (for example, list the issues of one team). A
   Linear write is checked live by master only.

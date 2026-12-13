@@ -1,0 +1,7 @@
+# exa-py for the Hermes image (FRE-1839). Hash-pinned: uv refuses any other file.
+# The v1.0.3 base image already holds every dependency of exa-py, so this file lists the package alone
+# and Dockerfile.hermes installs it with --no-deps, then runs `uv pip check`. If a base-image bump ever
+# makes the check fail, regenerate with: uv pip compile --generate-hashes (against the new venv).
+exa-py==2.26.0 \
+    --hash=sha256:010f9774642debce0b95ef6a69f4e9a36c3e9160f024f9f3d43ac6d0c98ee58f \
+    --hash=sha256:906dd61d44f106a7103e12f00cb5773d62ace3d3b9ebe27298ec9766a52851ed

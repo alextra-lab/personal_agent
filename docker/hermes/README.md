@@ -58,10 +58,17 @@ sandbox instead (measured with Hermes v1.0.3, a write loop of `dd` in a sandbox)
 | `/tmp`, `/var/tmp`, `/root`, `/home`, `/dev/shm` | tmpfs that Hermes creates (512 MB, 256 MB, 1 GB, 1 GB, 1 GB) | `/tmp` stops at 511 MB, `/var/tmp` at 256 MB. The sizes of the others are in `/proc/mounts` |
 
 All of these are RAM. The pages count against the memory limit of the sandbox (`terminal.container_memory`,
-2048 MB: measured `memory.max` in the sandbox and `memory.current` rising with a write and falling after
-the delete). So the worst case for one sandbox is 2 GB of RAM and no host disk. The host had about 2.5 GB
-of available memory and no swap when this was measured. If that is too tight, lower `container_memory`.
-Not measured: a fill of the whole 2 GB limit (it could starve the production services).
+1024 MB: measured `memory.max` 1073741824 in the sandbox, and `memory.current` rising with a write and
+falling after the delete). The sizes above are ceilings of single paths. The cgroup caps their SUM at
+1 GB. So the worst case for one sandbox is 1 GB of RAM and no host disk. The host had about 2.7 GB of
+available memory and no swap when this was measured, and Hermes and signal-cli need RAM too.
+
+Measured fill past the limit (a `dd` of 1100 MB into `/workspace`): the kernel kills the `dd` (exit
+status 137, 1019 MB written, `memory.events` shows `oom_kill`). It does not report "No space left on
+device", because the cgroup limit is reached before the 1 GB size of the tmpfs. The sandbox shell and
+the Hermes process stay up and Hermes gets the output of the command; the kill is limited to the
+sandbox cgroup (the host's available memory did not change). A model-driven loop therefore ends with a
+killed command.
 
 What stays unbounded: nothing that a sandbox can write on the host disk. The Docker log of a sandbox
 holds only what its main process prints (nothing). Hermes' own files are in the `hermes` container: its
@@ -197,7 +204,7 @@ done
 Expected (measured on the builder host with Hermes v1.0.3):
 
 - `Network=none Privileged=false CapAdd=[DAC_OVERRIDE CHOWN FOWNER SETUID SETGID] CapDrop=[ALL]
-  SecurityOpt=[no-new-privileges] ReadonlyRootfs=true Memory=2147483648`.
+  SecurityOpt=[no-new-privileges] ReadonlyRootfs=true Memory=1073741824`.
 - Mounts: one `volume ... seshat_hermes_scratch ... -> /workspace` (the volume is a tmpfs of 1 GB:
   `docker volume inspect seshat_hermes_scratch` shows `type:tmpfs` and `size=1g`), and these read-only binds from the host
   `/opt/data` (empty directories): `skills`, `attachments`, `composer-pastes`, `images` and

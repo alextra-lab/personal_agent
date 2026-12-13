@@ -100,7 +100,7 @@ terminal:
   # container_memory below. Hermes adds the extra args last (terminal_backends/docker.py:772).
   docker_extra_args: ["--read-only"]
   container_cpu: 1
-  container_memory: 2048           # MB
+  container_memory: 1024           # MB. Caps the sum of all tmpfs and processes: the host has no swap
   # 0 = no disk quota. With a value above 0 Hermes probes the host daemon once per process
   # (terminal_backends/docker.py:859-861, :1263-1290): `docker create --storage-opt size=1m hello-world`.
   # That pulls the unpinned image hello-world from the registry if it is not on the host, and the quota is

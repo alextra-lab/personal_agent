@@ -177,9 +177,11 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
     plain named scratch volume (measured: a write loop wrote 1100 MB to each and did not stop). Now the
     root is read-only (`docker_extra_args: ["--read-only"]`, which Hermes passes last) and the scratch
     volume is a `tmpfs` volume with `size=1g`. A write loop stops at 1024 MB. Every other writable
-    path is a tmpfs, so the total is RAM, and it counts against the sandbox memory limit (2048 MB).
-    The cost: `/workspace` files are gone when the last sandbox stops, and a sandbox can use up to
-    2 GB of RAM (the host had about 2.5 GB available and no swap when measured). `container_disk: 0`
+    path is a tmpfs, so the total is RAM, and it counts against the sandbox memory limit
+    (`container_memory: 1024` MB, which caps the sum of all tmpfs). The cost: `/workspace` files are gone
+    when the last sandbox stops, and a sandbox can use up to 1 GB of RAM (the host had about 2.7 GB
+    available and no swap when measured, so the limit was lowered from 2048 MB). A fill past the limit
+    makes the kernel kill the writing command (exit 137) inside the sandbox cgroup; Hermes stays up. `container_disk: 0`
     also skips a Hermes probe that creates the unpinned image `hello-world` on the host daemon.
   - **Host bind mounts of the sandbox (builder finding, v1.0.3).** The sentence "no bind mount" is
     wrong. Hermes always adds read-only binds of its skills directory and its cache directories

@@ -607,6 +607,8 @@ def test_a_sandbox_writes_only_to_size_limited_places(
     assert term["docker_extra_args"] == ["--read-only"]
     # 0 also skips the probe that creates the unpinned image hello-world (docker.py:859-861).
     assert term["container_disk"] == 0
+    # The host has no swap: the cgroup limit caps the sum of every tmpfs of the sandbox at 1 GB.
+    assert term["container_memory"] == 1024
     # /workspace is a tmpfs volume with a size, not a directory on the host disk.
     volumes = hermes["volumes"]
     assert isinstance(volumes, dict)

@@ -242,9 +242,8 @@ def test_a_missing_image_is_built_from_the_sandbox_directory_then_loaded(tmp_pat
     image = _config_image()
     build = f"docker build -t {image} -f {_SANDBOX}/Dockerfile.sandbox {_SANDBOX}"
     assert build in calls
-    assert calls.index(build) < calls.index(f"docker save {image}") < calls.index("podman load"), (
-        "build, then save, then load"
-    )
+    # `docker save` and `podman load` are the two ends of one pipe: they start together, so only the build is ordered.
+    assert calls.index(build) < min(calls.index(f"docker save {image}"), calls.index("podman load"))
 
 
 def test_an_image_that_docker_has_is_loaded_without_a_build(tmp_path: Path) -> None:

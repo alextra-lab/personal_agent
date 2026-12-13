@@ -17,11 +17,10 @@ from __future__ import annotations
 
 import json
 import random
-import re
 import subprocess
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,6 +63,10 @@ _SECRETS = {
     "token": "ZZtoken" + "-1842-" + "ffff",
     "protocol": "ZZproto" + "-1842-" + "gggg",
     "set_cookie": "ZZsetck" + "-1842-" + "hhhh",
+    "relay_ticket": "ZZrelay" + "-1842-" + "iiii",
+    "display_ticket": "ZZdisp" + "-1842-" + "jjjj",
+    "window_ticket": "ZZwindow" + "-1842-" + "kkkk",
+    "resp_protocol": "ZZrproto" + "-1842-" + "llll",
 }
 
 _STUB = r"""
@@ -81,6 +84,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         if self.path.startswith("/set-cookie"):
             self.send_header("Set-Cookie", "sess=" + sys.argv[1] + "; HttpOnly")
+            self.send_header("Sec-WebSocket-Protocol", "hermes-plugin-ticket." + sys.argv[3])
         self.end_headers()
         self.wfile.write(body)
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_HEAD = _any
@@ -242,7 +246,7 @@ def scratch(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scratch]:
         _docker(
             "run", "-d", "--name", s.stub, "--network", s.hermes_net, "--ip", _STUB_HERMES_IP,
             "--network-alias", "hermes", "--entrypoint", _PYTHON, _HERMES_IMAGE,
-            "-I", "-c", _STUB, _SECRETS["set_cookie"], _STUB_HERMES_IP,
+            "-I", "-c", _STUB, _SECRETS["set_cookie"], _STUB_HERMES_IP, _SECRETS["resp_protocol"],
         )  # fmt: skip
         created.append(s.stub)
         _docker("network", "connect", "--ip", _STUB_PRIVATE_IP, s.private_net, s.stub)
@@ -399,12 +403,14 @@ def test_a_cloud_sim_peer_reaches_the_sign_in_with_no_access_check(scratch: _Scr
 _SOCKET_PATHS = ["/api/ws", "/api/host-terminal", "/api/pty", "/api/console"]
 
 
+_UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade"}
+
+
 def _origin_cases(origin_ok: str, origin_bad: str) -> list[dict[str, object]]:
     reqs: list[dict[str, object]] = []
     for path in _SOCKET_PATHS:
-        upgrade = {"Upgrade": "websocket", "Connection": "Upgrade"}
-        reqs.append(_req(f"bad{path}", path, headers={**upgrade, "Origin": origin_bad}))
-        reqs.append(_req(f"ok{path}", path, headers={**upgrade, "Origin": origin_ok}))
+        reqs.append(_req(f"bad{path}", path, headers={**_UPGRADE, "Origin": origin_bad}))
+        reqs.append(_req(f"ok{path}", path, headers={**_UPGRADE, "Origin": origin_ok}))
     reqs.append(
         _req(
             "bad_text_plain_post",
@@ -444,16 +450,64 @@ def _origin_cases(origin_ok: str, origin_bad: str) -> list[dict[str, object]]:
     return reqs
 
 
-def test_a_sibling_origin_is_refused_on_every_socket_and_every_unsafe_method(
-    scratch: _Scratch,
-) -> None:
-    got = scratch.tunnel(_origin_cases(f"https://{_HOST}", _SIBLING))
+def _opaque_origin_cases() -> list[dict[str, object]]:
+    """What a sibling-host page can send without an http(s) Origin (measured with Chromium).
+
+    Measured: a sandboxed iframe sends `Origin: null` with `Sec-Fetch-Site: cross-site` on a fetch and no
+    Sec-Fetch header on a socket. A form post that a 307 redirect from the sibling sends on has
+    `Origin: null` and `Sec-Fetch-Site: same-site` (a navigation, with the Lax cookies).
+    """
+    reqs: list[dict[str, object]] = []
+    for path in _SOCKET_PATHS:
+        for tag, headers in {
+            "null_cross": {"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+            "null_same": {"Origin": "null", "Sec-Fetch-Site": "same-site"},
+            "same_site": {"Sec-Fetch-Site": "same-site"},
+        }.items():
+            reqs.append(_req(f"bad_{tag}{path}", path, headers={**_UPGRADE, **headers}))
+    for tag, headers in {
+        "redirected_form": {"Origin": "null", "Sec-Fetch-Site": "same-site"},
+        "sandboxed_fetch": {"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+        "null_no_fetch_metadata": {"Origin": "null"},
+        "file_origin": {"Origin": "file://"},
+        "same_site_no_origin": {"Sec-Fetch-Site": "same-site"},
+        "cross_site_no_origin": {"Sec-Fetch-Site": "cross-site"},
+    }.items():
+        reqs.append(
+            _req(
+                f"bad_write_{tag}",
+                "/api/mcp/servers",
+                method="POST",
+                headers={"Content-Type": "text/plain", **headers},
+                body="{}",
+            )
+        )
+    return reqs
+
+
+def _all_refused(got: dict[str, dict[str, object]]) -> None:
+    assert any(k.startswith("bad") for k in got)
     for key, row in got.items():
         if key.startswith("bad"):
             assert row["status"] == 403, (key, row)
             assert row["body"] == "Forbidden", (key, row)
         else:
             assert row["status"] == 200, (key, row)  # the same-origin control reaches the upstream
+
+
+def test_a_sibling_origin_is_refused_on_every_socket_and_every_unsafe_method(
+    scratch: _Scratch,
+) -> None:
+    _all_refused(scratch.tunnel(_origin_cases(f"https://{_HOST}", _SIBLING)))
+
+
+def test_an_opaque_or_same_site_request_is_refused_on_the_sockets_and_on_unsafe_methods(
+    scratch: _Scratch,
+) -> None:
+    """Origin `null` and `Sec-Fetch-Site: same-site` (a sandboxed iframe, a redirected form post)."""
+    before = len(scratch.hits())
+    _all_refused(scratch.tunnel(_opaque_origin_cases()))
+    assert len(scratch.hits()) == before, "a refused request reached the upstream"
 
 
 def test_a_refused_origin_never_reaches_the_upstream(scratch: _Scratch) -> None:
@@ -472,13 +526,26 @@ def test_an_http_page_origin_is_refused_too(scratch: _Scratch) -> None:
 
 
 @pytest.mark.parametrize("origin", ["app://hermes", "file://", "null", None])
-def test_a_client_without_a_page_origin_passes(scratch: _Scratch, origin: str | None) -> None:
-    """Hermes Desktop and tools send no https:// page Origin. The credential is Hermes' own sign-in."""
-    headers = {"Origin": origin} if origin is not None else {}
-    got = scratch.tunnel(
-        [_req("desktop", "/api/mcp/servers", method="POST", headers=headers, body="{}")]
-    )
+@pytest.mark.parametrize("path", sorted(_SOCKET_PATHS))
+def test_the_hermes_desktop_socket_passes(scratch: _Scratch, path: str, origin: str | None) -> None:
+    """Hermes Desktop opens its socket from a `file://` page: `Origin: null`, and no Sec-Fetch header.
+
+    Measured with Chromium (the engine of Electron) on a scratch server, and read from the Desktop source
+    (the renderer opens the socket itself; the REST calls run in the main process). The ticket is the
+    credential, and a page of another origin cannot read it.
+    """
+    headers = {**_UPGRADE, **({"Origin": origin} if origin is not None else {})}
+    got = scratch.tunnel([_req("desktop", path, headers=headers)])
     assert got["desktop"]["status"] == 200
+
+
+@pytest.mark.parametrize("fetch_site", [{}, {"Sec-Fetch-Site": "none"}])
+def test_the_hermes_desktop_rest_call_passes(scratch: _Scratch, fetch_site: dict[str, str]) -> None:
+    """Desktop REST calls run in the Electron main process: no Origin, Sec-Fetch-Site `none` or absent."""
+    got = scratch.tunnel(
+        [_req("rest", "/api/mcp/servers", method="POST", headers=fetch_site, body="{}")]
+    )
+    assert got["rest"]["status"] == 200
 
 
 def test_a_sibling_origin_on_a_safe_request_is_not_refused_by_caddy(scratch: _Scratch) -> None:
@@ -487,43 +554,75 @@ def test_a_sibling_origin_on_a_safe_request_is_not_refused_by_caddy(scratch: _Sc
     assert got["get"]["status"] == 200
 
 
+def _negative_caddy(scratch: _Scratch, tmp_path: Path, transform: Callable[[str], str]) -> str:
+    """Start a second Caddy on the scratch networks with a changed copy of the Caddyfile; return its name."""
+    text = _scratch_caddyfile(_CADDYFILE.read_text(encoding="utf-8"))
+    changed = transform(text)
+    assert changed != text, "the seeded negative changed nothing"
+    path = tmp_path / "Caddyfile.negative"
+    path.write_text(changed, encoding="utf-8")
+    name = f"fre1842-negcaddy-{scratch.suffix}"
+    _docker(
+        "run", "-d", "--name", name, "--network", scratch.tunnel_net, "--network-alias", "negcaddy",
+        "-e", f"HERMES_WEB_HOST={_HOST}", "-v", f"{path}:/etc/caddy/Caddyfile:ro", _pinned_caddy_image(),
+    )  # fmt: skip
+    _docker("network", "connect", "--ip", f"{_H}4", "--alias", "negcaddy", scratch.hermes_net, name)
+    _wait_for_caddy(name)
+    return name
+
+
+def _drop_handles(*names: str) -> Callable[[str], str]:
+    def transform(text: str) -> str:
+        for name in names:
+            text = text.replace(f'\thandle @{name} {{\n\t\trespond "Forbidden" 403\n\t}}\n', "")
+        return text
+
+    return transform
+
+
+_OLD_REFUSALS = ("cross_origin_socket", "cross_origin_upgrade")
+_NEW_REFUSALS = (
+    "null_origin_socket",
+    "null_origin_upgrade",
+    "same_site_socket",
+    "same_site_upgrade",
+    "foreign_origin_write",
+    "foreign_site_write",
+)
+
+
 def test_seeded_negative_without_the_origin_refusals_the_sibling_request_succeeds(
     scratch: _Scratch, tmp_path: Path
 ) -> None:
-    """The refusal tests above can fail.
-
-    Remove the three refusal handles in a copy, and the same requests then reach the upstream.
-    """
-    text = _scratch_caddyfile(_CADDYFILE.read_text(encoding="utf-8"))
-    stripped = re.sub(
-        r"\thandle @cross_origin_\w+ \{\n\t\trespond \"Forbidden\" 403\n\t\}\n", "", text
-    )
-    assert stripped.count("handle @cross_origin_") == 0 and stripped != text
-    path = tmp_path / "Caddyfile.negative"
-    path.write_text(stripped, encoding="utf-8")
-    name = f"fre1842-negcaddy-{scratch.suffix}"
+    """The refusal tests above can fail: remove every refusal handle in a copy, and the requests pass."""
+    name = _negative_caddy(scratch, tmp_path, _drop_handles(*_OLD_REFUSALS, *_NEW_REFUSALS))
     try:
-        _docker(
-            "run", "-d", "--name", name, "--network", scratch.tunnel_net, "--network-alias", "negcaddy",
-            "-e", f"HERMES_WEB_HOST={_HOST}", "-v", f"{path}:/etc/caddy/Caddyfile:ro", _pinned_caddy_image(),
-        )  # fmt: skip
-        _docker(
-            "network",
-            "connect",
-            "--ip",
-            f"{_H}4",
-            "--alias",
-            "negcaddy",
-            scratch.hermes_net,
-            name,
+        cases = _origin_cases(f"https://{_HOST}", _SIBLING) + _opaque_origin_cases()
+        got = scratch.tunnel([{**c, "target": "negcaddy"} for c in cases])
+        refused = [k for k, row in got.items() if row["status"] == 403]
+        assert refused == [], f"a copy without the refusals still refuses: {refused}"
+    finally:
+        _docker("rm", "-f", name, check=False)
+
+
+def test_seeded_negative_without_the_opaque_origin_rules_only_those_requests_pass(
+    scratch: _Scratch, tmp_path: Path
+) -> None:
+    """Keep the old `https?://` refusals and drop the new rules: a sibling Origin stays refused on a socket, `null` passes.
+
+    This is the fault that the review found: the first version let `Origin: null` through.
+    """
+    name = _negative_caddy(scratch, tmp_path, _drop_handles(*_NEW_REFUSALS))
+    try:
+        got = scratch.tunnel([{**c, "target": "negcaddy"} for c in _opaque_origin_cases()])
+        passed = [k for k, row in got.items() if row["status"] == 200]
+        assert passed, (
+            "without the new rules the opaque-origin requests must pass: the test can fail"
         )
-        _wait_for_caddy(name)
-        got = scratch.tunnel(
-            [_req("neg", "/api/mcp/servers", target="negcaddy", method="POST", headers={"Origin": _SIBLING}, body="{}")]
-        )  # fmt: skip
-        assert got["neg"]["status"] == 200, (
-            "without the refusals the request must pass: the test can fail"
+        sibling = scratch.tunnel(
+            [_req("s", "/api/ws", target="negcaddy", headers={**_UPGRADE, "Origin": _SIBLING})]
         )
+        assert sibling["s"]["status"] == 403
     finally:
         _docker("rm", "-f", name, check=False)
 
@@ -534,8 +633,10 @@ def test_seeded_negative_without_the_origin_refusals_the_sibling_request_succeed
 def _secret_request() -> dict[str, object]:
     return _req(
         "secret",
-        f"/set-cookie?ticket={_SECRETS['ticket']}&token={_SECRETS['token']}&keep=1",
+        f"/set-cookie?ticket={_SECRETS['ticket']}&token={_SECRETS['token']}"
+        f"&relay_ticket={_SECRETS['relay_ticket']}&display_ticket={_SECRETS['display_ticket']}&keep=1",
         headers={
+            "X-Hermes-Window-Ticket": _SECRETS["window_ticket"],
             "Cf-Access-Client-Id": _SECRETS["access_id"],
             "Cf-Access-Client-Secret": _SECRETS["access_secret"],
             "Cookie": f"__Host-hermes_session={_SECRETS['cookie']}",
@@ -579,6 +680,78 @@ def test_seeded_negative_the_same_request_leaks_where_no_filter_applies(scratch:
     )  # fmt: skip
     log = scratch.caddy_log()
     assert _SECRETS["access_id"] in log and _SECRETS["protocol"] in log
+
+
+def _neg_log(name: str) -> str:
+    return _docker(
+        "exec", name, "sh", "-c", "cat /var/log/caddy/access.log 2>/dev/null || true"
+    ).stdout
+
+
+def test_seeded_negative_the_response_filter_under_the_wrong_name_leaks_the_protocol_value(
+    scratch: _Scratch, tmp_path: Path
+) -> None:
+    """The first version named the response field `response>headers`. Caddy logs `resp_headers`.
+
+    Caddy hides Set-Cookie by itself, but not Sec-WebSocket-Protocol, so this value shows the difference.
+    """
+
+    def wrong_name(text: str) -> str:
+        return text.replace("resp_headers>", "response>headers>")
+
+    name = _negative_caddy(scratch, tmp_path, wrong_name)
+    try:
+        scratch.tunnel([{**_secret_request(), "target": "negcaddy"}])
+        log = _neg_log(name)
+        assert _SECRETS["resp_protocol"] in log, "the wrong field name must leak: the test can fail"
+    finally:
+        _docker("rm", "-f", name, check=False)
+
+
+def test_seeded_negative_without_the_new_ticket_deletes_those_values_leak(
+    scratch: _Scratch, tmp_path: Path
+) -> None:
+    def drop(text: str) -> str:
+        for line in (
+            "\t\t\trequest>headers>X-Hermes-Window-Ticket delete\n",
+            "\t\t\t\tdelete relay_ticket\n",
+            "\t\t\t\tdelete display_ticket\n",
+        ):
+            assert line in text, line
+            text = text.replace(line, "")
+        return text
+
+    name = _negative_caddy(scratch, tmp_path, drop)
+    try:
+        scratch.tunnel([{**_secret_request(), "target": "negcaddy"}])
+        log = _neg_log(name)
+        for key in ("window_ticket", "relay_ticket", "display_ticket"):
+            assert _SECRETS[key] in log, key
+        assert _SECRETS["ticket"] not in log  # the ones that stay in the filter are still hidden
+    finally:
+        _docker("rm", "-f", name, check=False)
+
+
+def test_the_adapted_log_encoder_names_the_fields_that_caddy_logs() -> None:
+    """Check the filter config itself: `caddy adapt` on the pinned image, with the repository Caddyfile."""
+    proc = _docker(
+        "run", "--rm", "-v", f"{_CADDYFILE}:/etc/caddy/Caddyfile:ro", _pinned_caddy_image(),
+        "caddy", "adapt", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile",
+    )  # fmt: skip
+    logs = json.loads(proc.stdout)["logging"]["logs"]
+    fields: dict[str, object] | None = None
+    for cfg in logs.values():
+        encoder = cfg.get("encoder", {})
+        if "request>headers>X-Hermes-Window-Ticket" in encoder.get("fields", {}):
+            fields = encoder["fields"]
+    assert fields is not None, "no logger deletes X-Hermes-Window-Ticket"
+    assert not [k for k in fields if k.startswith("response>")], "Caddy logs `resp_headers`"
+    for key in ("resp_headers>Set-Cookie", "resp_headers>Sec-Websocket-Protocol"):
+        assert fields[key] == {"filter": "delete"}, key
+    query = fields["request>uri"]
+    assert isinstance(query, dict)
+    names = {a["parameter"] for a in query["actions"] if a["type"] == "delete"}
+    assert {"ticket", "token", "relay_ticket", "display_ticket"} <= names
 
 
 # ---------------------------------------------------------------- the bind (webapp.host)

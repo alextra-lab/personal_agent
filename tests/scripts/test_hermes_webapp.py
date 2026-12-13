@@ -246,16 +246,34 @@ def test_the_proxy_sets_the_forwarded_headers_from_the_edge_and_cuts_no_stream()
 
 def test_the_origin_refusals_cover_the_four_sockets_every_upgrade_and_every_unsafe_method() -> None:
     text = "\n".join(_web_block())
-    socket_matcher = re.search(r"@cross_origin_socket \{\n(.*?)\n\}", text, re.S)
-    assert socket_matcher
-    paths = re.search(r"path ([^\n]+)", socket_matcher.group(1))
-    assert paths and _SOCKET_PATHS <= set(paths.group(1).split())
-    assert "header Upgrade *" in text
-    methods = re.search(r"method ([A-Z ]+)\n", text)
-    assert methods and {"POST", "PUT", "PATCH", "DELETE"} <= set(methods.group(1).split())
+    for name in (
+        "cross_origin_socket",
+        "cross_origin_upgrade",
+        "null_origin_socket",
+        "null_origin_upgrade",
+        "same_site_socket",
+        "same_site_upgrade",
+        "foreign_origin_write",
+        "foreign_site_write",
+    ):
+        assert re.search(rf"handle @{name} \{{\s*respond \"Forbidden\" 403", text), name
+    for name in ("cross_origin_socket", "null_origin_socket", "same_site_socket"):
+        matcher = re.search(rf"@{name} \{{\n(.*?)\n\}}", text, re.S)
+        assert matcher, name
+        paths = re.search(r"path ([^\n]+)", matcher.group(1))
+        assert paths and _SOCKET_PATHS <= set(paths.group(1).split()), name
+    assert text.count("header Upgrade *") == 3
+    for name in ("foreign_origin_write", "foreign_site_write"):
+        matcher = re.search(rf"@{name} \{{\n(.*?)\n\}}", text, re.S)
+        assert matcher, name
+        methods = re.search(r"method ([A-Z ]+)\n", matcher.group(1))
+        assert methods and {"POST", "PUT", "PATCH", "DELETE"} <= set(methods.group(1).split()), name
     assert text.count("not header Origin https://{http.request.host}") == 3
-    assert text.count("Origin ^https?://") == 3
-    assert len(re.findall(r"handle @cross_origin_\w+ \{\s*respond \"Forbidden\" 403", text)) == 3
+    assert text.count("Origin ^https?://") == 2
+    # an unsafe method refuses any other Origin, `null` too: the match is on a present Origin, not on a scheme
+    foreign = re.search(r"@foreign_origin_write \{\n(.*?)\n\}", text, re.S)
+    assert foreign and "header Origin *" in foreign.group(1)
+    assert "header Origin null" in text and "Sec-Fetch-Site same-site" in text
 
 
 _LOG_DELETES = [
@@ -265,7 +283,9 @@ _LOG_DELETES = [
     "request>headers>Cookie delete",
     "request>headers>Authorization delete",
     "request>headers>Sec-Websocket-Protocol delete",
-    "response>headers>Set-Cookie delete",
+    "request>headers>X-Hermes-Window-Ticket delete",
+    "resp_headers>Set-Cookie delete",
+    "resp_headers>Sec-Websocket-Protocol delete",
 ]
 
 
@@ -274,9 +294,13 @@ def test_the_log_filter_removes_every_credential_and_the_ticket_query_values() -
     for line in _LOG_DELETES:
         assert line in text, line
     query = re.search(r"request>uri query \{(.*?)\}", text, re.S)
-    assert query and {"delete ticket", "delete token"} <= {
-        ln.strip() for ln in query.group(1).splitlines()
-    }
+    assert "response>headers" not in text, "Caddy logs `resp_headers`, not `response>headers`"
+    assert query and {
+        "delete ticket",
+        "delete token",
+        "delete relay_ticket",
+        "delete display_ticket",
+    } <= {ln.strip() for ln in query.group(1).splitlines()}
     assert "wrap json" in text
 
 

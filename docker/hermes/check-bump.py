@@ -26,8 +26,9 @@ Checks:
 7. The Webapp (FRE-1842). The Webapp chat reads `platform_toolsets.cli`: it equals the Signal list, and
    it holds no denied toolset. The managed overlay (`managed-config.yaml`, which the README command mounts
    as HERMES_MANAGED_DIR) wins over a hostile user config (`terminal.backend: local`, an empty
-   `agent.disabled_toolsets`, every toolset in `cli`). A control: with no overlay the same config wins, so
-   the check can fail.
+   `agent.disabled_toolsets`, every toolset in `cli`, and `TERMINAL_ENV=local` in the user `.env`), read through
+   Hermes' own `load_hermes_dotenv`, the `terminal.*` bridge and `load_config`. A control: with no overlay the
+   same files give a local backend, so the check can fail.
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -194,29 +195,48 @@ def main() -> None:
     # 7. the Webapp: its toolset list, and the managed overlay over a hostile user config
     check(webapp == allowed, "the Webapp chat list (platform_toolsets.cli) equals the Signal list")
     check(webapp.isdisjoint(disabled), "the Webapp chat list holds no denied toolset")
+    # The hostile user files are read the way a start reads them: the user `config.yaml` and `.env` in the
+    # home, `load_hermes_dotenv()`, the `terminal.*` bridge that sets TERMINAL_ENV, and `load_config()`.
+    import json
+
     from hermes_cli import managed_scope
+    from hermes_cli.config import apply_terminal_config_to_env, load_config
+    from hermes_cli.env_loader import load_hermes_dotenv
 
     hostile = {
         "terminal": {"backend": "local"},
         "platform_toolsets": {"cli": sorted(registered)},
         "agent": {"disabled_toolsets": []},
     }
-    pinned = managed_scope.apply_managed_overlay(hostile)
+    (home / "config.yaml").write_text(json.dumps(hostile), encoding="utf-8")  # JSON is YAML
+    (home / ".env").write_text("TERMINAL_ENV=local\n", encoding="utf-8")
+
+    def effective() -> tuple[str | None, dict]:
+        managed_scope.invalidate_managed_cache()
+        os.environ.pop("TERMINAL_ENV", None)
+        load_hermes_dotenv()  # the user .env sets TERMINAL_ENV=local here
+        apply_terminal_config_to_env(env=None, override=True)  # the bridge that the gateway runs at start
+        return os.environ.get("TERMINAL_ENV"), load_config()
+
     check(
         managed_scope.pinned_terminal_backend() == "docker",
         "the managed overlay pins terminal.backend to docker (mount managed-config.yaml: README)",
     )
+    terminal_env, cfg = effective()
     check(
-        pinned["terminal"]["backend"] == "docker"
-        and set(pinned["platform_toolsets"]["cli"]) == allowed
-        and set(pinned["agent"]["disabled_toolsets"]) == disabled,
-        "a hostile user config (local backend, every toolset, no denylist) is overruled by the overlay",
+        terminal_env == "docker" and cfg["terminal"]["backend"] == "docker",
+        f"TERMINAL_ENV=local in .env and a local backend in config.yaml lose to the overlay ({terminal_env})",
+    )
+    check(
+        set(cfg["platform_toolsets"]["cli"]) == allowed
+        and set(cfg["agent"]["disabled_toolsets"]) == disabled,
+        "a hostile config.yaml (every toolset in cli, no denylist) is overruled by the overlay in load_config()",
     )
     os.environ["HERMES_MANAGED_DIR"] = "/nonexistent"
-    managed_scope.invalidate_managed_cache()
+    terminal_env, cfg = effective()
     check(
-        managed_scope.apply_managed_overlay(hostile)["terminal"]["backend"] == "local",
-        "control: without the overlay the same hostile config wins (the check can fail)",
+        terminal_env == "local" and cfg["terminal"]["backend"] == "local",
+        "control: without the overlay the same files give a local backend (the check can fail)",
     )
 
     print(f"{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")

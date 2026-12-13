@@ -304,16 +304,26 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 # Order matters (`handle` blocks run in file order):
 #   1. hermes_refuse   the FRE-1839 guard: a Hermes peer gets 403 here, as on every listener but :8600
 #   2. tunnel_only     only cloudflared (172.25.0.0/16) gets through
-#   3. the Origin refusals: a browser page (http or https) of another origin (a sibling host of the zone is same-site, so
-#      the browser sends the Hermes cookies) gets 403 on the four sockets and on every unsafe method. Hermes
-#      has the same gate (Origin and Sec-Fetch-Site). This is the second layer, and it does not depend on
-#      Hermes. Hermes Desktop sends no http(s) page Origin, so it passes.
+#   3. the Origin refusals (a second layer: Hermes has its own gate, and this one does not depend on it). A page
+#      of a sibling host of the zone is same-site, so the browser sends the Hermes cookies. Refused with 403:
+#      - on the sockets (the four paths, and any request with an Upgrade header): an http(s) Origin that is
+#        not this host; `Sec-Fetch-Site: same-site`; `Origin: null` together with `same-site` or `cross-site`.
+#      - on every unsafe method: ANY Origin that is not this host (also `null`, `file:` and `app:`: a
+#        sandboxed iframe, or a form post that a redirect sends on, has `Origin: null`), and any
+#        `Sec-Fetch-Site` of `same-site` or `cross-site`.
+#      What Hermes Desktop sends (read from its source, and measured with Chromium on a scratch server,
+#      docs/superpowers/specs/2026-12-13-hermes-webapp-design.md section 0): its REST calls run in the main
+#      process (Node HTTP: no Origin, Sec-Fetch-Site `none` or none), and its socket is opened by the renderer
+#      from a `file://` page: `Origin: null` and NO Sec-Fetch headers (Chromium sends none on a socket
+#      handshake). So both pass. The cost: on a socket, a sandboxed iframe looks the same as Desktop. There,
+#      the one-use socket ticket is the control: a page of another origin cannot read it.
 #   4. the proxy
 # No `response_header_timeout` and no `flush_interval`: the same two decisions as the :8600 block (a long
 # WebSocket and a long generation must not be cut).
 # The log filter removes every credential: the Access service token (Hermes Desktop sends it on every
 # request), the session cookies, and the one-use socket ticket (query string `ticket` and `token`, or the
-# Sec-WebSocket-Protocol header of a plugin socket). tests/scripts/test_hermes_webapp.py checks all of it.
+# Sec-WebSocket-Protocol header of a plugin socket, `relay_ticket`, `display_ticket`, X-Hermes-Window-Ticket; the
+# response side is `resp_headers`, the name Caddy logs). tests/scripts/test_hermes_webapp.py checks all of it.
 {$HERMES_WEB_HOST:hermes.example.com}:80 {
 	import hermes_refuse
 	import tunnel_only
@@ -327,10 +337,35 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 		header_regexp cross_origin_upgrade Origin ^https?://
 		not header Origin https://{http.request.host}
 	}
-	@cross_origin_write {
+	@null_origin_socket {
+		path /api/ws /api/ws/* /api/host-terminal /api/pty /api/console
+		header Origin null
+		header Sec-Fetch-Site same-site
+		header Sec-Fetch-Site cross-site
+	}
+	@null_origin_upgrade {
+		header Upgrade *
+		header Origin null
+		header Sec-Fetch-Site same-site
+		header Sec-Fetch-Site cross-site
+	}
+	@same_site_socket {
+		path /api/ws /api/ws/* /api/host-terminal /api/pty /api/console
+		header Sec-Fetch-Site same-site
+	}
+	@same_site_upgrade {
+		header Upgrade *
+		header Sec-Fetch-Site same-site
+	}
+	@foreign_origin_write {
 		method POST PUT PATCH DELETE
-		header_regexp cross_origin_write Origin ^https?://
+		header Origin *
 		not header Origin https://{http.request.host}
+	}
+	@foreign_site_write {
+		method POST PUT PATCH DELETE
+		header Sec-Fetch-Site same-site
+		header Sec-Fetch-Site cross-site
 	}
 	handle @cross_origin_socket {
 		respond "Forbidden" 403
@@ -338,7 +373,22 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 	handle @cross_origin_upgrade {
 		respond "Forbidden" 403
 	}
-	handle @cross_origin_write {
+	handle @null_origin_socket {
+		respond "Forbidden" 403
+	}
+	handle @null_origin_upgrade {
+		respond "Forbidden" 403
+	}
+	handle @same_site_socket {
+		respond "Forbidden" 403
+	}
+	handle @same_site_upgrade {
+		respond "Forbidden" 403
+	}
+	handle @foreign_origin_write {
+		respond "Forbidden" 403
+	}
+	handle @foreign_site_write {
 		respond "Forbidden" 403
 	}
 	handle {
@@ -366,10 +416,14 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 			request>headers>Cookie delete
 			request>headers>Authorization delete
 			request>headers>Sec-Websocket-Protocol delete
-			response>headers>Set-Cookie delete
+			request>headers>X-Hermes-Window-Ticket delete
+			resp_headers>Set-Cookie delete
+			resp_headers>Sec-Websocket-Protocol delete
 			request>uri query {
 				delete ticket
 				delete token
+				delete relay_ticket
+				delete display_ticket
 			}
 			wrap json
 		}

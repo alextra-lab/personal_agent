@@ -366,6 +366,18 @@ firewall rule blocks the Podman user anyway). `install-podman.sh` puts it in the
 - **Moving a version.** Read the release notes of every package that changes, regenerate `requirements-sandbox.txt` (header),
   change the tag, `config/third_party_inventory.yaml` and the `Dockerfile.sandbox` comment if needed.
 
+- **Deploy order (master).** The install script removes every sandbox and the old image from the store when the fingerprint
+  changes, while the running `hermes` still names the old tag. In that window Hermes would `pull` the old tag (and after the
+  reverse order, the new one). The pull cannot succeed: `localhost/` has no registry, and `net-block.nft` rejects every packet
+  that the Podman API process (uid 48500) sends, loopback included. Still, avoid it: (1) `docker compose -p hermes stop hermes`;
+  (2) `sudo docker/hermes/podman/install-podman.sh` (builds if Docker lacks the image, loads it, removes the old sandboxes and the
+  old image); (3) `docker compose -p hermes up -d hermes-config`, then `up -d --force-recreate --no-deps hermes`; (4) `docker
+  exec hermes-hermes-1 grep -c 'docker_image: localhost/.*-sci-' /opt/data/config.yaml` prints 1, and
+  `docker logs hermes-hermes-1 2>&1 | grep -c -i 'pull'` (a count only) prints 0 after the first sandbox. Roll back by reverting the whole
+  change and repeating the same order: the install script refuses a tag that does not match the files in `sandbox/`, so the
+  config alone cannot go back.
+- **Storage driver.** `storage.conf` sets `overlay`, so layers are shared and the unpacked image is about its Docker size.
+
 **Charts to the phone and to the Webapp.** Measured on the v1.0.3 image (`check-bump.py` check 11 repeats it):
 
 - *Signal.* Hermes cannot see a file in the sandbox, so it copies it out: `gateway/media_fetch.py` `fetch_remote_media` runs

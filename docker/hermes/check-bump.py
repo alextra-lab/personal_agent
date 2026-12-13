@@ -12,8 +12,8 @@ Checks:
    a new image: this script can.)
 2. A scheduled job that names every toolset it can still gets no tool from a denied toolset. (No Docker socket here, so the terminal tool is
    off in this run, and the memory tool shows that the instrument sees tools.)
-3. The names of the secrets that write-env.sh writes are refused for sandbox passthrough (the name rule
-   `HERMES_PROVIDER_*`). A control name must be accepted, or the instrument is broken.
+3. The names of the secrets that write-env.sh writes are refused for sandbox passthrough (Hermes' own
+   name rules). A control name must be accepted, or the instrument is broken.
 4. The tools of every allowed toolset are exactly the pinned table `PINNED_TOOLS`. A new or renamed
    tool fails, and a cron job gets no tool outside the table.
 5. `cron.max_parallel_jobs` resolves to 1 (one scheduled job, so one job sandbox, at a time).
@@ -31,7 +31,6 @@ from __future__ import annotations
 import sys
 
 FAKE_SECRET_NAMES = [
-    "HERMES_PROVIDER_LINEAR_API_KEY",
     "EXA_API_KEY",
     "BRAVE_SEARCH_API_KEY",
     "SIGNAL_ACCOUNT",

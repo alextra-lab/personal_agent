@@ -2,6 +2,8 @@
 
 Date: 2026-12-13 · Status: approved by the owner 2026-12-13 ("Ok. Continue implementing"). Scope widened by the owner the same day: Hermes gets the same capability classes as Seshat, with its own data (see "Toolsets" under Hermes configuration) · Author: master, from the owner conversation of 2026-12-13; build notes by the builder of FRE-1839
 
+**Amendment, 2026-12-13 (owner): "Don't give Hermes linear for now."** Linear is removed from Hermes completely: no MCP server, no key variable, no proxy rule, no `SOUL.md` line. Where this document still describes Linear below, the text is marked as superseded. Context7 and Exa are unchanged. The risk that this document accepted for Seshat's Linear key (see "Accepted risk") no longer exists.
+
 ## Intent
 
 The owner wants to use the local Qwen4 model from the phone for general use: questions, research,
@@ -34,8 +36,9 @@ built-in messaging gateway and works with any OpenAI-compatible endpoint.
 
 - Hermes reaches any Seshat datastore (Postgres, Neo4j, Elasticsearch, Redis) or Seshat's `.env`.
 - Conversation content goes to a vendor that the owner did not choose. The owner chose: Signal
-  (transport), Exa and Brave (search queries), Linear (issues) and Context7 (library questions, added
-  in the scope of 2026-12-13). Nothing else.
+  (transport), Exa and Brave (search queries) and Context7 (library questions, added
+  in the scope of 2026-12-13). Nothing else. (Linear was in this list until the owner removed it on
+  2026-12-13.)
 - Hermes answers anyone other than the owner's primary number.
 - Hermes slows Seshat or evicts Seshat's prompt cache under normal light use.
 - The phone numbers appear in the repo, a ticket, a log that leaves the VPS, or Claude memory.
@@ -135,8 +138,8 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   `hermes`, `hermes-signal`, an egress allowlist proxy and Caddy join. This copies the repo's existing
   `dev-agent` pattern (internal network plus squid allowlist, `docker-compose.cloud.yml`).
   - Hermes reaches the model only as `http://caddy:8600/v1`.
-  - The proxy allows only CONNECT to port 443 of four hosts: `api.exa.ai`, `api.search.brave.com`,
-    `mcp.linear.app` and `mcp.context7.com`. Numeric authorities are refused.
+  - The proxy allows only CONNECT to port 443 of three hosts: `api.exa.ai`, `api.search.brave.com`
+    and `mcp.context7.com`. (`mcp.linear.app` was the fourth until the owner removed Linear, 2026-12-13.) Numeric authorities are refused.
   - **Builder finding:** `signal-cli` 0.14.11 has no HTTP-proxy support (only `--tls-proxy`), so
     `hermes-signal` gets direct egress on a network of its own (it talks only to Signal). `hermes` never
     gets direct egress. The Signal hosts are therefore not on the proxy list.
@@ -184,7 +187,7 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   `auth.adopt_external_logins`, `telemetry.shared_metrics`, background review if it adds a model call
   per turn (builder: measure, then decide).
 - **Toolsets (scope of 2026-12-13, owner).** Hermes gets the same capability classes as Seshat, with
-  its own data: shell and code in a sandbox, web search and fetch, Linear (read and create), Context7
+  its own data: shell and code in a sandbox, web search and fetch, Context7
   library docs, its own memory, files and sessions. The toolset and terminal settings sit in one marked
   block at the top of `docker/hermes/config.yaml`. The first version of this design had no terminal;
   that was replaced by the sandbox below.
@@ -244,10 +247,10 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   - **Secrets and the sandbox (security review).** A skill can declare `required_environment_variables`,
     and a declared name that Hermes does not strip is passed to the sandbox
     (`tools/skills_tool.py:615-636`, `terminal_backends/env_passthrough.py:71-85`). The Linear key's
-    first name, `LINEAR_API_KEY`, has the category `skill` and was passed (measured with a fake key). The
-    key now has the name `HERMES_PROVIDER_LINEAR_API_KEY`, a form that Hermes treats as an internal
-    secret and refuses on every path (`terminal_backends/local_env_policy.py:474-496`); measured: unset
-    in the sandbox. The Exa, Brave and Signal names are blocked by Hermes already (measured). Also
+    first name, `LINEAR_API_KEY`, had the category `skill` and was passed (measured with a fake key); it
+    was renamed to `HERMES_PROVIDER_LINEAR_API_KEY`. **Superseded:** Hermes has no Linear key now, so this
+    case is gone. The Exa, Brave and Signal names are blocked by Hermes already (measured, and checked again by
+    `docker/hermes/check-bump.py` check 3). Also
     `skills.write_approval: true`: every `skill_manage` write waits for the owner's `/skills approve`
     (measured: staged, not written).
   - **`approvals.deny` is not the control.** It is a glob on the command text, a speed bump. The
@@ -256,15 +259,13 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
     compromised Hermes process could start any container, also one on `seshat_cloud-sim`. AC-4, AC-4b and
     AC-4c therefore hold for the model's tools, not for an attacker who already runs code in the Hermes
     process. The owner accepted this on 2026-12-13.
-  - **Accepted risk: Seshat's Linear key, with write access (owner, 2026-12-13, "for now").** Hermes
-    uses Seshat's Linear key, with `save_issue`, which creates and also updates. An instruction that
-    Hermes reads in a web page, a ticket or a file can make it update a ticket, including a move to
-    `Approved`, which is the gate that starts work on this project. The only limit is the `SOUL.md`
-    rule ("create only"). Later option: a separate Linear key with fewer rights, or without
-    `save_issue` (one line in the tool list in `config.yaml`).
-  - **MCP.** Linear (`mcp.linear.app`) and Context7 (`mcp.context7.com`) over HTTPS, from the Hermes
-    process, through the allowlist proxy. Linear's tools are limited to reads and `save_issue`
-    (which also updates; `SOUL.md` limits it to creating). No `npx` and no catalog plugin: both fetch
+  - **Superseded: the accepted risk of Seshat's Linear key (owner, 2026-12-13).** This design first let Hermes
+    use Seshat's Linear key with `save_issue`, and accepted that an injected instruction could update a ticket,
+    including a move to `Approved`. The owner then decided: "Don't give Hermes linear for now." Hermes has no
+    Linear key, no Linear tool and no route to `mcp.linear.app`, so this risk does not exist. Linear can come back
+    only by a new owner decision, with a separate key of fewer rights.
+  - **MCP.** Context7 (`mcp.context7.com`) over HTTPS, from the Hermes
+    process, through the allowlist proxy. (Linear was a second server until the owner removed it.) No `npx` and no catalog plugin: both fetch
     from the internet at run time.
   - **Weather** is not built. Seshat uses Open-Meteo (keyless), but Hermes has no process-side HTTP tool
     to use it, and the sandbox has no network. Search answers weather questions.
@@ -335,8 +336,9 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   are empty. Host side: `docker inspect` of a sandbox shows the mounts listed under "Host bind mounts",
   all `:ro` and empty, and no other bind. A skill that declares a secret name gets nothing of it.
 - AC-12. From the sandbox, `/var/run/docker.sock` does not exist and the Docker API cannot be reached.
-- AC-13. A Linear read through the MCP server works (for example, list the issues of one team). A
-  Linear write is checked live by master only.
+- AC-13. Linear is absent (owner, 2026-12-13; this replaces "a Linear read works"). `config.yaml` has no
+  Linear MCP server, `write-env.sh` writes no Linear variable, the proxy does not allow `mcp.linear.app`, and the
+  running container has no Linear variable.
 - AC-6. The Hermes config sets `context_length` 65536, and one long conversation stays under it
   (compression fires).
 - AC-7. Both containers come back after `docker restart`, and the Signal account still works.

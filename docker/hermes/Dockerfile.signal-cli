@@ -1,0 +1,30 @@
+# signal-cli, native build, as a JSON-RPC and HTTP daemon for Hermes (FRE-1839).
+#
+# signal-cli publishes no container image. This file installs the release tarball of the native
+# build (GraalVM, no Java needed) and checks its SHA-256. The tarball is also signed: the checksum
+# below was taken after `gpg --verify` of signal-cli-0.14.11-Linux-native.tar.gz.asc against the
+# maintainer key (fingerprint FA10 826A 7490 7F9E C6BB B7FC 2BA2 CD21 B5B0 9570).
+# Release: https://github.com/AsamK/signal-cli/releases/tag/v0.14.11 (2026-12-07).
+# Update: change SIGNAL_CLI_VERSION and SIGNAL_CLI_SHA256 together and read the release notes
+# between the two versions first (docs/reference/LIBRARY_UPDATES.md).
+# Build: docker compose -p hermes build   (from docker/hermes)
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS fetch
+ARG SIGNAL_CLI_VERSION=0.14.11
+ARG SIGNAL_CLI_SHA256=ec27e647a24fc308fa538bdedc5e47bb3029d4736993f3a067e5ffa3b834310a
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL -o /tmp/signal-cli.tar.gz \
+        "https://github.com/AsamK/signal-cli/releases/download/v${SIGNAL_CLI_VERSION}/signal-cli-${SIGNAL_CLI_VERSION}-Linux-native.tar.gz" \
+    && echo "${SIGNAL_CLI_SHA256}  /tmp/signal-cli.tar.gz" | sha256sum -c - \
+    && mkdir /out && tar -xzf /tmp/signal-cli.tar.gz -C /out
+
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+COPY --from=fetch /out/signal-cli /usr/local/bin/signal-cli
+# The account keys live in /data (a named volume). The directory is owned by uid 10001 so that a new
+# named volume inherits the owner. The container runs with a read-only root and no capability.
+RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin signal \
+    && mkdir /data && chown 10001:10001 /data
+USER 10001:10001
+ENV HOME=/data
+ENTRYPOINT ["/usr/local/bin/signal-cli"]

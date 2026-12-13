@@ -1,0 +1,1068 @@
+# ruff: noqa: D103
+"""Guards for the Hermes assistant (FRE-1839): network, Caddy guard, proxy, config and secrets script.
+
+Hermes holds the Docker socket and sits on a network that Caddy joins. These checks read the
+committed files and fail when a change opens a second exit, lets the Hermes subnet reach a Seshat
+listener, or lets the Hermes model controls drift from Seshat's own. Static, except the compose
+renders, which need the Docker CLI but no daemon. The live proof is the runbook in
+docker/hermes/README.md. No phone number appears in this file: the fake numbers are built at run time.
+"""
+
+from __future__ import annotations
+
+import http.server
+import ipaddress
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+import yaml
+
+from personal_agent.config.config_guard import repo_root
+from personal_agent.llm_client.litellm_client import _dialect_params
+from personal_agent.llm_client.models import Dialect, ModeSpec
+
+_ROOT = repo_root()
+_HERMES = _ROOT / "docker" / "hermes"
+_CLOUD = _ROOT / "docker-compose.cloud.yml"
+_CADDYFILE = _ROOT / "config" / "cloud-sim" / "Caddyfile"
+_SQUID = _HERMES / "squid.conf"
+_SCRIPT = _HERMES / "write-env.sh"
+_MODELS = _ROOT / "config" / "models.yaml"
+_NET = "hermes-net"
+_QWEN4 = "qwen4-35b-a3b"
+
+_CLOUD_ENV = {
+    **os.environ,
+    "POSTGRES_PASSWORD": "test",
+    "SESHAT_APP_PASSWORD": "test",
+    "NEO4J_PASSWORD": "test",
+    "AGENT_OWNER_EMAIL": "test@example.com",
+    "GRAFANA_ADMIN_PASSWORD": "test",
+    "GRAFANA_RO_PASSWORD": "test",
+    "CF_ACCESS_TEAM_DOMAIN": "team.example.test",
+    "GRAFANA_CF_ACCESS_AUD": "0" * 64,
+}
+
+# Fake numbers, built from pieces so that no number is written in this file.
+_BOT = "+" + "1555" + "0100001"
+_OWNER = "+" + "1555" + "0100002"
+_PHONE = re.compile(r"\+[1-9][0-9]{6,14}")
+
+
+# The gateway service reads an absolute host path (env_file: /opt/seshat/.env) that a CI runner or a
+# fresh clone does not have, and `docker compose config` then refuses to render. The same override as
+# test_gateway_depends_on.py clears that field; nothing in this file reads it.
+_RENDER_OVERRIDE = "tests/scripts/fixtures/gateway_render_override.yml"
+
+
+def _render(args: list[str], env: dict[str, str]) -> dict[str, object]:
+    result = subprocess.run(
+        ["docker", "compose", *args, "config"],
+        cwd=_ROOT,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    # Show why a render fails (stderr names the missing variable or file), not only the exit status.
+    assert result.returncode == 0, (
+        f"docker compose {' '.join(args)} config failed:\n{result.stderr}"
+    )
+    doc = yaml.safe_load(result.stdout)
+    assert isinstance(doc, dict)
+    return doc
+
+
+@pytest.fixture(scope="module")
+def cloud() -> dict[str, object]:
+    """The Seshat compose file, rendered on its own: the Hermes project does not exist."""
+    return _render(["-f", "docker-compose.cloud.yml", "-f", _RENDER_OVERRIDE], _CLOUD_ENV)
+
+
+@pytest.fixture(scope="module")
+def hermes(tmp_path_factory: pytest.TempPathFactory) -> dict[str, object]:
+    env_file = tmp_path_factory.mktemp("hermes") / "env.hermes"
+    env_file.write_text("SIGNAL_ACCOUNT='x'\n", encoding="utf-8")
+    env = {**os.environ, "HERMES_ENV_FILE": str(env_file)}
+    return _render(["-f", "docker/hermes/docker-compose.yml"], env)
+
+
+def _services(doc: dict[str, object]) -> dict[str, dict[str, object]]:
+    services = doc["services"]
+    assert isinstance(services, dict)
+    return services
+
+
+def _networks_of(service: dict[str, object]) -> set[str]:
+    networks = service.get("networks", {})
+    assert isinstance(networks, (dict, list))
+    return set(networks)
+
+
+# ---------------------------------------------------------------- Seshat compose, without Hermes
+
+
+def test_seshat_compose_renders_without_the_hermes_project(cloud: dict[str, object]) -> None:
+    assert "hermes" not in _services(cloud)
+    assert _NET in _networks_of(_services(cloud)["caddy"])
+
+
+def test_the_hermes_network_is_internal_pinned_and_named(cloud: dict[str, object]) -> None:
+    networks = cloud["networks"]
+    assert isinstance(networks, dict)
+    net = networks[_NET]
+    assert net["name"] == "seshat_hermes_net"
+    assert net["internal"] is True
+    assert [c["subnet"] for c in net["ipam"]["config"]] == ["10.209.0.0/24"]
+
+
+def test_only_caddy_joins_the_hermes_network_from_the_seshat_file(cloud: dict[str, object]) -> None:
+    members = {n for n, svc in _services(cloud).items() if _NET in _networks_of(svc)}
+    assert members == {"caddy"}
+
+
+def test_the_hermes_subnet_overlaps_no_other_seshat_network(cloud: dict[str, object]) -> None:
+    networks = cloud["networks"]
+    assert isinstance(networks, dict)
+    hermes = ipaddress.ip_network(networks[_NET]["ipam"]["config"][0]["subnet"])
+    for name, net in networks.items():
+        if name == _NET:
+            continue
+        for cfg in (net.get("ipam") or {}).get("config", []):
+            assert not hermes.overlaps(ipaddress.ip_network(cfg["subnet"])), name
+
+
+def test_the_hermes_network_has_no_ipv6(cloud: dict[str, object]) -> None:
+    """The Caddy guard names the IPv4 subnet. An IPv6 peer on this network would not match it."""
+    networks = cloud["networks"]
+    assert isinstance(networks, dict)
+    assert not networks[_NET].get("enable_ipv6", False)
+    assert "enable_ipv6: false" in _CLOUD.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- Hermes compose
+
+
+def test_the_hermes_project_renders(hermes: dict[str, object]) -> None:
+    assert set(_services(hermes)) == {"hermes-config", "hermes", "hermes-signal", "hermes-proxy"}
+
+
+def test_hermes_joins_the_shared_network_but_not_the_seshat_one(hermes: dict[str, object]) -> None:
+    services = _services(hermes)
+    assert _networks_of(services["hermes"]) == {_NET, "hermes-private"}
+    for name, svc in services.items():
+        assert "cloud-sim" not in _networks_of(svc), name
+    networks = hermes["networks"]
+    assert isinstance(networks, dict)
+    assert networks[_NET]["external"] is True
+    assert networks[_NET]["name"] == "seshat_hermes_net"
+    assert "cloud-sim" not in networks
+
+
+def test_only_hermes_joins_the_shared_network_from_the_hermes_file(
+    hermes: dict[str, object],
+) -> None:
+    members = {n for n, svc in _services(hermes).items() if _NET in _networks_of(svc)}
+    assert members == {"hermes"}
+
+
+def test_the_private_network_is_internal_and_the_egress_networks_have_one_member_each(
+    hermes: dict[str, object],
+) -> None:
+    networks = hermes["networks"]
+    assert isinstance(networks, dict)
+    assert networks["hermes-private"]["internal"] is True
+    services = _services(hermes)
+    for egress, owner in (
+        ("hermes-proxy-egress", "hermes-proxy"),
+        ("hermes-signal-egress", "hermes-signal"),
+    ):
+        assert not networks[egress].get("internal", False)
+        members = {n for n, svc in services.items() if egress in _networks_of(svc)}
+        assert members == {owner}, egress
+
+
+def test_only_hermes_holds_the_docker_socket(hermes: dict[str, object]) -> None:
+    for name, svc in _services(hermes).items():
+        has_socket = "docker.sock" in yaml.safe_dump(svc.get("volumes", []))
+        assert has_socket is (name == "hermes"), name
+
+
+def test_no_service_publishes_a_port_or_runs_privileged(hermes: dict[str, object]) -> None:
+    for name, svc in _services(hermes).items():
+        assert "ports" not in svc, name
+        assert not svc.get("privileged"), name
+        assert "network_mode" not in svc, name
+
+
+def test_every_service_drops_all_capabilities_and_blocks_new_privileges(
+    hermes: dict[str, object],
+) -> None:
+    for name, svc in _services(hermes).items():
+        assert svc["cap_drop"] == ["ALL"], name
+        assert "no-new-privileges:true" in list(svc["security_opt"]), name  # type: ignore[call-overload]
+
+
+def test_the_gateway_container_adds_back_only_what_the_s6_entrypoint_needs(
+    hermes: dict[str, object],
+) -> None:
+    added = set(_services(hermes)["hermes"]["cap_add"])  # type: ignore[call-overload]
+    assert added == {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"}
+
+
+def test_the_proxy_and_the_signal_daemon_are_read_only_with_no_socket_and_no_extra_caps(
+    hermes: dict[str, object],
+) -> None:
+    for name in ("hermes-proxy", "hermes-signal"):
+        svc = _services(hermes)[name]
+        assert svc["read_only"] is True, name
+        assert "cap_add" not in svc, name
+
+
+def test_only_hermes_gets_the_secrets_file_and_the_signal_daemon_gets_no_env_at_all(
+    hermes: dict[str, object],
+) -> None:
+    """The daemon needs no account in its environment (multi-account mode), and none on its command line."""
+    services = _services(hermes)
+    for name, svc in services.items():
+        has_env = bool(svc.get("env_file")) or bool(svc.get("environment"))
+        assert has_env is (name == "hermes"), name
+    command = " ".join(str(c) for c in services["hermes-signal"]["command"])  # type: ignore[attr-defined]
+    assert "--account" not in command and "-a " not in command
+    assert "daemon --http 0.0.0.0:8080" in command
+
+
+def test_the_hermes_compose_file_uses_no_required_variable_form() -> None:
+    """`${VAR:?}` breaks every compose command and render test when the variable is unset."""
+    lines = (_HERMES / "docker-compose.yml").read_text(encoding="utf-8").splitlines()
+    code = "\n".join(ln for ln in lines if not ln.lstrip().startswith("#"))
+    assert not re.search(r"\$\{[A-Za-z_]+:?\?", code)
+
+
+def test_no_seshat_compose_file_uses_a_required_variable_for_hermes() -> None:
+    assert not re.search(r"\$\{HERMES[A-Z_]*:\?", _CLOUD.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- Caddyfile guard
+
+_GUARD = "hermes_refuse"
+_TUNNEL_SUBNET = "172.25.0.0/16"
+
+
+def _blocks(text: str) -> dict[str, list[str]]:
+    blocks: dict[str, list[str]] = {}
+    address: str | None = None
+    body: list[str] = []
+    for line in text.splitlines():
+        if address is None:
+            if line and not line[0].isspace() and not line.startswith("#") and line.endswith("{"):
+                address, body = line[:-1].strip(), []
+        elif line == "}":
+            blocks[address] = body
+            address = None
+        else:
+            body.append(line)
+    return blocks
+
+
+def _code_lines(body: list[str]) -> list[str]:
+    return [ln.strip() for ln in body if ln.strip() and not ln.strip().startswith("#")]
+
+
+def _caddy_blocks() -> dict[str, list[str]]:
+    return _blocks(_CADDYFILE.read_text(encoding="utf-8"))
+
+
+def test_the_guard_snippet_matches_the_peer_address_of_the_compose_subnet(
+    cloud: dict[str, object],
+) -> None:
+    networks = cloud["networks"]
+    assert isinstance(networks, dict)
+    subnet = networks[_NET]["ipam"]["config"][0]["subnet"]
+    body = "\n".join(_code_lines(_caddy_blocks()[f"({_GUARD})"]))
+    assert f"@hermes_peer remote_ip {subnet}" in body
+    assert "respond" in body
+    assert "403" in body
+    assert "header" not in body.lower(), "the guard must test the TCP peer, not a header"
+
+
+def _unguarded_listeners(caddyfile_text: str) -> list[str]:
+    """List the site blocks that a Hermes peer can reach.
+
+    A block counts as reachable when it is not `:8600`, not a tunnel block, and the guard is not its
+    first line. Caddy listens on every network that it joins, so a new listener is reachable from Hermes
+    until it imports the guard.
+    """
+    unguarded: list[str] = []
+    for address, body in _blocks(caddyfile_text).items():
+        if not address or address.startswith("(") or address == ":8600":
+            continue
+        code = _code_lines(body)
+        text = "\n".join(code)
+        is_tunnel_block = f"remote_ip {_TUNNEL_SUBNET}" in text or "import tunnel_only" in text
+        guarded = bool(code) and code[0] == f"import {_GUARD}"
+        if not (guarded or is_tunnel_block):
+            unguarded.append(address)
+    return unguarded
+
+
+def test_every_listener_refuses_the_hermes_subnet_except_the_model_listener() -> None:
+    unguarded = _unguarded_listeners(_CADDYFILE.read_text(encoding="utf-8"))
+    assert unguarded == [], f"listener(s) that the Hermes subnet can reach: {unguarded}"
+
+
+@pytest.mark.parametrize("address", ["localhost", ":80", ":8601"])
+def test_the_guard_is_the_first_line_of_the_listeners_that_it_names(address: str) -> None:
+    blocks = _caddy_blocks()
+    assert address in blocks
+    assert _code_lines(blocks[address])[0] == f"import {_GUARD}"
+
+
+def test_the_model_listener_is_path_scoped_and_not_guarded() -> None:
+    body = "\n".join(_code_lines(_caddy_blocks()[":8600"]))
+    assert f"import {_GUARD}" not in body
+    assert "v1/(chat/completions" in body
+
+
+def test_the_tunnel_snippet_does_not_allow_the_hermes_subnet() -> None:
+    body = "\n".join(_code_lines(_caddy_blocks()["(tunnel_only)"]))
+    assert "10.209." not in body
+
+
+def test_seeded_negative_the_scan_flags_an_unguarded_listener_and_a_guard_that_is_not_first() -> (
+    None
+):
+    """The scan above must be able to fail. Run it on text that has the two faults."""
+    text = (
+        "(hermes_refuse) {\n\t@p remote_ip 10.209.0.0/24\n}\n"
+        "localhost {\n\timport routing\n\timport hermes_refuse\n}\n"
+        ':8602 {\n\trespond "x" 200\n}\n'
+        ':8601 {\n\timport hermes_refuse\n\trespond "x" 200\n}\n'
+        ':8600 {\n\trespond "x" 200\n}\n'
+    )
+    assert _unguarded_listeners(text) == ["localhost", ":8602"]
+
+
+# ---------------------------------------------------------------- Egress proxy
+
+
+def _squid() -> list[str]:
+    lines = [ln.strip() for ln in _SQUID.read_text(encoding="utf-8").splitlines()]
+    return [ln for ln in lines if ln and not ln.startswith("#")]
+
+
+def test_squid_allows_exactly_four_hosts_by_name() -> None:
+    acl = [ln for ln in _squid() if ln.startswith("acl hermes_hosts ")]
+    assert acl == [
+        "acl hermes_hosts dstdomain -n api.exa.ai api.search.brave.com mcp.linear.app mcp.context7.com"
+    ]
+
+
+def test_squid_access_rules_in_order_and_deny_by_default() -> None:
+    rules = [ln for ln in _squid() if ln.startswith("http_access")]
+    assert rules == [
+        "http_access deny !CONNECT",
+        "http_access deny numeric_authority",
+        "http_access deny !tls_port",
+        "http_access allow hermes_hosts",
+        "http_access deny all",
+    ]
+
+
+def test_squid_ports_and_authorities() -> None:
+    lines = _squid()
+    assert "acl tls_port port 443" in lines
+    assert any(ln.startswith("acl numeric_authority dstdom_regex") for ln in lines)
+    assert not any(ln.startswith(("http_access allow all", "acl .*src")) for ln in lines)
+    assert "cache deny all" in lines
+
+
+def test_the_signal_hosts_are_not_on_the_proxy_list() -> None:
+    assert "signal.org" not in "\n".join(_squid())
+
+
+# ---------------------------------------------------------------- Hermes configuration
+
+
+@pytest.fixture(scope="module")
+def config() -> dict[str, object]:
+    data = yaml.safe_load((_HERMES / "config.yaml").read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def _flatten_wire(params: dict[str, object]) -> dict[str, object]:
+    """The request body that litellm builds: extra_body keys land at the top level."""
+    flat = dict(params)
+    extra = flat.pop("extra_body")
+    assert isinstance(extra, dict)
+    return {**flat, **extra}
+
+
+def _seshat_mode_wire(mode_name: str) -> dict[str, object]:
+    models = yaml.safe_load(_MODELS.read_text(encoding="utf-8"))["models"]
+    mode = ModeSpec(**models[_QWEN4]["modes"][mode_name])
+    return _flatten_wire(_dialect_params(Dialect.LLAMACPP_QWEN4, mode))
+
+
+def _max_tokens() -> int:
+    models = yaml.safe_load(_MODELS.read_text(encoding="utf-8"))["models"]
+    return int(models[_QWEN4]["max_tokens"])
+
+
+def test_the_model_controls_equal_what_seshat_sends_for_its_default_mode(
+    config: dict[str, object],
+) -> None:
+    providers = config["providers"]
+    assert isinstance(providers, dict)
+    assert providers["qwen4"]["extra_body"] == {
+        **_seshat_mode_wire("default"),
+        "max_tokens": _max_tokens(),
+    }
+
+
+def test_the_compression_controls_equal_what_seshat_sends_for_its_worker_mode(
+    config: dict[str, object],
+) -> None:
+    aux = config["auxiliary"]
+    assert isinstance(aux, dict)
+    assert aux["compression"]["extra_body"] == {
+        **_seshat_mode_wire("worker"),
+        "max_tokens": _max_tokens(),
+    }
+
+
+def test_the_model_points_at_the_caddy_egress_listener_with_no_secret(
+    config: dict[str, object],
+) -> None:
+    providers = config["providers"]
+    assert isinstance(providers, dict)
+    qwen = providers["qwen4"]
+    assert qwen["api"] == "http://caddy:8600/v1"
+    assert qwen["context_length"] == 65536
+    assert qwen["api_key"] == "no-key-required"
+    models = yaml.safe_load(_MODELS.read_text(encoding="utf-8"))["models"]
+    assert config["model"]["default"] == models[_QWEN4]["id"]  # type: ignore[index]
+    model = config["model"]
+    assert isinstance(model, dict)
+    assert "max_tokens" not in model, "Hermes v1.0.3 does not read it; the cap is in extra_body"
+
+
+def test_the_reasoning_effort_that_the_template_refuses_is_stripped(
+    config: dict[str, object],
+) -> None:
+    overrides = config["model_overrides"]
+    assert isinstance(overrides, dict)
+    assert overrides["custom"]["unsloth/qwen4-35b-a3b"]["unsupported_params"] == [
+        "reasoning_effort"
+    ]
+    efforts = config["providers"]["qwen4"]["models"]["unsloth/qwen4-35b-a3b"]["reasoning_efforts"]  # type: ignore[index]
+    assert set(efforts) == {"low", "high", "xhigh"}
+
+
+def test_every_enabled_auxiliary_block_is_pinned_to_the_main_model(
+    config: dict[str, object],
+) -> None:
+    aux = config["auxiliary"]
+    assert isinstance(aux, dict)
+    for name in ("compression", "vision", "approval"):
+        assert aux[name]["provider"] == "qwen4", name
+        assert aux[name]["model"] == "unsloth/qwen4-35b-a3b", name
+    assert aux["title_generation"]["enabled"] is False
+    assert aux["background_review"]["enabled"] is False
+    assert aux["free_only"] is True
+
+
+def test_the_toolset_block_holds_no_tool_that_runs_in_the_hermes_process(
+    config: dict[str, object],
+) -> None:
+    toolsets = set(config["platform_toolsets"]["signal"])  # type: ignore[index]
+    assert toolsets == {
+        "web",
+        "terminal",
+        "file",
+        "memory",
+        "session_search",
+        "skills",
+        "todo",
+        "cronjob",
+        "clarify",
+    }
+    for forbidden in (
+        "browser",
+        "code_execution",
+        "delegation",
+        "kanban",
+        "computer_use",
+        "vision",
+    ):
+        assert forbidden not in toolsets
+
+
+# Every toolset that the v1.0.3 image registers a tool for (measured in the image with
+# tools.registry, 2026-12-13). This is a constant. The test below checks config.yaml against it, so it
+# catches an edit of config.yaml. It can NOT see a new Hermes version. On a version bump, run
+# docker/hermes/check-bump.py in the new image (README, "Hermes version bump"): it reads the registry
+# of that image. Then update this constant to the new listing.
+_V103_TOOLSETS = {
+    "a2a", "browser", "browser-cdp", "browser-use", "catalog", "clarify", "code_execution",
+    "computer_use", "connections", "cronjob", "delegation", "desktop_ui", "discord", "discord_admin",
+    "file", "image_gen", "kanban", "memory", "onboarding", "project", "session_search", "skills",
+    "terminal", "todo", "tts", "video", "video_gen", "vision", "web", "x_search",
+}  # fmt: skip
+
+
+def test_a_scheduled_job_cannot_reach_a_tool_that_runs_in_the_hermes_process(
+    config: dict[str, object],
+) -> None:
+    """A cron run uses the platform `cron`, and the model names its toolsets per job. Two controls hold it."""
+    platforms = config["platform_toolsets"]
+    assert isinstance(platforms, dict)
+    cron = set(platforms["cron"])
+    signal = set(platforms["signal"])
+    agent = config["agent"]
+    assert isinstance(agent, dict)
+    disabled = set(agent["disabled_toolsets"])
+    assert cron, (
+        "without a cron list Hermes applies the bundle hermes-cron (browser_exec, execute_code, ...)"
+    )
+    assert cron <= signal, "a cron run gets nothing that the Signal platform lacks"
+    assert "cronjob" not in cron and "clarify" not in cron
+    allowed = signal  # the toolsets that the model may use in the sandbox or through MCP
+    assert disabled.isdisjoint(allowed)
+    unclassified = sorted(_V103_TOOLSETS - allowed - disabled)
+    assert allowed | disabled == _V103_TOOLSETS, (
+        f"toolsets that are neither allowed nor denied: {unclassified}"
+    )
+    for runs_in_the_process in (
+        "browser",
+        "browser-use",
+        "code_execution",
+        "delegation",
+        "computer_use",
+    ):
+        assert runs_in_the_process in disabled
+
+
+def test_every_skill_write_waits_for_the_owner(config: dict[str, object]) -> None:
+    skills = config["skills"]
+    assert isinstance(skills, dict)
+    assert skills["write_approval"] is True
+    assert skills["inline_shell"] is False
+
+
+def test_the_linear_key_has_a_name_that_hermes_never_passes_to_the_sandbox(
+    config: dict[str, object],
+) -> None:
+    """Check the name of the Linear key variable.
+
+    HERMES_PROVIDER_<NAME>_API_KEY is a Hermes-internal secret (terminal_backends/local_env_policy.py).
+    The plain name LINEAR_API_KEY has the category `skill` and a skill can pass it to the sandbox.
+    """
+    servers = config["mcp_servers"]
+    assert isinstance(servers, dict)
+    header = servers["linear"]["headers"]["Authorization"]
+    assert header == "Bearer ${HERMES_PROVIDER_LINEAR_API_KEY}"
+    name = re.search(r"\$\{([A-Z_]+)\}", header)
+    assert name is not None
+    assert name.group(1).startswith("HERMES_PROVIDER_")
+    assert name.group(1).endswith("_API_KEY")
+    text = (_HERMES / "config.yaml").read_text(encoding="utf-8")
+    assert "${LINEAR_API_KEY}" not in text
+
+
+def test_save_issue_is_one_line_in_the_linear_tool_list() -> None:
+    """Owner decision, 2026-12-13: Linear write access stays for now. One line drops it."""
+    lines = (_HERMES / "config.yaml").read_text(encoding="utf-8").splitlines()
+    hits = [ln for ln in lines if ln.strip().startswith("- save_issue")]
+    assert len(hits) == 1
+
+
+def test_the_sandbox_has_no_network_no_host_mount_and_a_pinned_image(
+    config: dict[str, object],
+) -> None:
+    term = config["terminal"]
+    assert isinstance(term, dict)
+    assert term["backend"] == "docker"
+    assert term["docker_network"] is False
+    assert re.fullmatch(r"python@sha256:[0-9a-f]{64}", term["docker_image"])
+    assert term["docker_mount_cwd_to_workspace"] is False
+    assert term["docker_volumes"] == ["seshat_hermes_scratch:/workspace"]
+    for key in ("docker_forward_env", "env_passthrough"):
+        assert term[key] == [], key
+    assert term["docker_env"] == {}
+
+
+def test_the_sandbox_cannot_mount_a_hermes_volume_or_a_host_path(config: dict[str, object]) -> None:
+    for spec in config["terminal"]["docker_volumes"]:  # type: ignore[index]
+        source = spec.split(":", 1)[0]
+        assert not source.startswith("/"), "a host path"
+        assert source == "seshat_hermes_scratch", "only the scratch volume may be mounted"
+
+
+def test_a_sandbox_writes_only_to_size_limited_places(
+    config: dict[str, object], hermes: dict[str, object]
+) -> None:
+    """Disk bound: the host disk is ext4, so Hermes' `container_disk` quota does nothing there."""
+    term = config["terminal"]
+    assert isinstance(term, dict)
+    # No writable layer on the host disk. Hermes puts the extra args last (docker.py:772).
+    assert term["docker_extra_args"] == ["--read-only"]
+    # 0 also skips the probe that creates the unpinned image hello-world (docker.py:859-861).
+    assert term["container_disk"] == 0
+    # The host has no swap: the cgroup limit caps the sum of every tmpfs of the sandbox at 1 GB.
+    assert term["container_memory"] == 1024
+    # /workspace is a tmpfs volume with a size, not a directory on the host disk.
+    volumes = hermes["volumes"]
+    assert isinstance(volumes, dict)
+    scratch = volumes["hermes_scratch"]
+    assert scratch["driver"] == "local"
+    opts = scratch["driver_opts"]
+    assert opts["type"] == "tmpfs" and opts["device"] == "tmpfs"
+    options = dict(item.partition("=")[::2] for item in opts["o"].split(","))
+    assert re.fullmatch(r"[1-9][0-9]*m", options["size"]), "a size in MB is required"
+    # Below the sandbox memory limit, so a write loop gets a clean ENOSPC and not an OOM kill.
+    assert int(options["size"][:-1]) < term["container_memory"]
+    # Scheduled jobs run one at a time (the default is unbounded): each has its own sandbox.
+    assert config["cron"]["max_parallel_jobs"] == 1  # type: ignore[index]
+    assert options["mode"] == "1777"
+    # Compose creates only a volume that a service mounts. If no service did, the first sandbox would
+    # auto-create a plain volume by that name on the host disk, with no size.
+    services = hermes["services"]
+    assert isinstance(services, dict)
+    mounted = [v for svc in services.values() for v in svc.get("volumes", [])]
+    assert any(v.get("source") == "hermes_scratch" for v in mounted if isinstance(v, dict))
+
+
+def test_the_runbook_has_a_version_bump_step_with_the_check_script() -> None:
+    """The toolset list in this file is a constant: a Hermes bump needs the check in the new image."""
+    readme = (_HERMES / "README.md").read_text(encoding="utf-8")
+    assert "## Hermes version bump" in readme
+    assert "check-bump.py" in readme and "_V103_TOOLSETS" in readme
+    assert (_HERMES / "check-bump.py").is_file()
+    assert "## Disk bound" in readme
+
+
+def test_the_scratch_volume_name_matches_the_compose_volume(hermes: dict[str, object]) -> None:
+    volumes = hermes["volumes"]
+    assert isinstance(volumes, dict)
+    assert volumes["hermes_scratch"]["name"] == "seshat_hermes_scratch"
+    # The other two volumes keep the project prefix, so a test project cannot delete their data.
+    for key in ("hermes_data", "hermes_signal_data"):
+        assert volumes[key]["name"] == f"hermes_{key}", key
+
+
+def test_approvals_are_manual_with_the_deny_rules_in_place(config: dict[str, object]) -> None:
+    approvals = config["approvals"]
+    assert isinstance(approvals, dict)
+    assert approvals["mode"] == "manual"
+    deny = approvals["deny"]
+    for needed in ("*docker.sock*", "docker *", "*mkfs*", "rm -rf /", "*| sh", "*|bash"):
+        assert needed in deny, needed
+    for key in ("cron_mode", "single_query_mode", "unattended_mode"):
+        assert approvals[key] == "deny", key
+
+
+def test_web_uses_exa_alone_with_no_keyless_fallback(config: dict[str, object]) -> None:
+    web = config["web"]
+    assert isinstance(web, dict)
+    assert web["search_backend"] == "exa"
+    assert web["extract_backend"] == "exa"
+    assert web["keyless_fallback"] is False
+    assert web["keyless_rescue"] is False
+
+
+def test_only_the_two_allowlisted_mcp_hosts_are_configured_and_linear_has_no_token_in_the_file(
+    config: dict[str, object],
+) -> None:
+    servers = config["mcp_servers"]
+    assert isinstance(servers, dict)
+    assert set(servers) == {"linear", "context7"}
+    hosts = {re.match(r"https://([^/]+)/", s["url"]).group(1) for s in servers.values()}  # type: ignore[union-attr]
+    assert hosts == {"mcp.linear.app", "mcp.context7.com"}
+    assert (
+        servers["linear"]["headers"]["Authorization"] == "Bearer ${HERMES_PROVIDER_LINEAR_API_KEY}"
+    )
+    assert set(servers["linear"]["tools"]["include"]) <= {
+        "list_issues",
+        "get_issue",
+        "list_comments",
+        "list_teams",
+        "list_projects",
+        "list_issue_statuses",
+        "list_issue_labels",
+        "list_users",
+        "save_issue",
+    }
+
+
+def test_every_host_that_the_config_names_is_on_the_proxy_list_or_internal(
+    config: dict[str, object],
+) -> None:
+    squid = "\n".join(_squid())
+    text = yaml.safe_dump(config)
+    for host in re.findall(r"https?://([a-z0-9.-]+)", text):
+        assert host in {"caddy"} or host in squid, host
+
+
+def test_the_features_that_need_another_vendor_or_a_host_process_are_off(
+    config: dict[str, object],
+) -> None:
+    assert config["auth"]["adopt_external_logins"] is False  # type: ignore[index]
+    assert config["telemetry"]["shared_metrics"] == {"enabled": False, "send": False}  # type: ignore[index]
+    assert config["updates"]["check"] is False  # type: ignore[index]
+    assert config["model_catalog"]["enabled"] is False  # type: ignore[index]
+    assert config["curator"]["enabled"] is False  # type: ignore[index]
+    assert config["kanban"]["dispatch_in_gateway"] is False  # type: ignore[index]
+    assert config["skills"]["inline_shell"] is False  # type: ignore[index]
+    assert config["security"]["allow_lazy_installs"] is False  # type: ignore[index]
+    assert config["security"]["allow_private_urls"] is False  # type: ignore[index]
+    assert config["tools"]["connectors"]["enabled"] is False  # type: ignore[index]
+    assert config["unauthorized_dm_behavior"] == "ignore"
+    assert config["quick_commands"] == {}
+    assert config["hooks"] == {}
+
+
+def test_the_images_are_pinned_by_digest_or_checksum() -> None:
+    hermes = (_HERMES / "Dockerfile.hermes").read_text(encoding="utf-8")
+    assert re.search(r"^FROM nousresearch/hermes-agent:v1\.0\.3@sha256:[0-9a-f]{64}$", hermes, re.M)
+    assert "--require-hashes" in hermes
+    exa = (_HERMES / "requirements-exa.txt").read_text(encoding="utf-8")
+    assert re.search(r"^exa-py==\d+\.\d+\.\d+ \\$", exa, re.M)
+    assert len(re.findall(r"--hash=sha256:[0-9a-f]{64}", exa)) >= 1
+    signal = (_HERMES / "Dockerfile.signal-cli").read_text(encoding="utf-8")
+    assert re.search(r"[0-9a-f]{64}", signal), "the signal-cli tarball needs a SHA-256 check"
+    assert "sha256sum" in signal
+    proxy = (_HERMES / "Dockerfile.proxy").read_text(encoding="utf-8")
+    assert re.search(r"^FROM \S+@sha256:[0-9a-f]{64}$", proxy, re.M)
+
+
+# ---------------------------------------------------------------- Secrets script (fake inputs only)
+
+
+def _fake_pass(tmp_path: Path, entries: dict[str, str]) -> Path:
+    script = tmp_path / "fake-pass"
+    cases = "\n".join(f'  "{k}") printf "%s\\n" \'{v}\' ;;' for k, v in entries.items())
+    script.write_text(
+        f'#!/usr/bin/env bash\n[ "$1" = show ] || exit 2\ncase "$2" in\n{cases}\n  *) exit 1 ;;\nesac\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o700)
+    return script
+
+
+def _run_script(
+    tmp_path: Path,
+    *,
+    source: str,
+    entries: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    src = tmp_path / "seshat.env"
+    src.write_text(source, encoding="utf-8")
+    out = tmp_path / "out" / ".env.hermes"
+    out.parent.mkdir()
+    fake = _fake_pass(
+        tmp_path,
+        entries
+        if entries is not None
+        else {"hermes/signal-number": _BOT, "hermes/owner-number": _OWNER},
+    )
+    env = {
+        **os.environ,
+        "PASS_BIN": str(fake),
+        "SESHAT_ENV_FILE": str(src),
+        "HERMES_ENV_FILE": str(out),
+    }
+    proc = subprocess.run(
+        ["bash", str(_SCRIPT)], capture_output=True, text=True, env=env, check=False
+    )
+    return proc, out
+
+
+_GOOD_SOURCE = (
+    '# comment\nAGENT_EXA_API_KEY=exa-fake-1\nexport AGENT_BRAVE_API_KEY="brave-fake-2"\n'
+    "AGENT_LINEAR_API_KEY='linear-fake-3'\nOTHER_SECRET=must-not-appear\n"
+)
+
+
+def test_the_script_writes_a_600_file_with_the_five_variables(tmp_path: Path) -> None:
+    proc, out = _run_script(tmp_path, source=_GOOD_SOURCE)
+    assert proc.returncode == 0, proc.stderr
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    values = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+    assert values == {
+        "SIGNAL_ACCOUNT": f"'{_BOT}'",
+        "SIGNAL_ALLOWED_USERS": f"'{_OWNER}'",
+        "EXA_API_KEY": "'exa-fake-1'",
+        "BRAVE_SEARCH_API_KEY": "'brave-fake-2'",
+        "HERMES_PROVIDER_LINEAR_API_KEY": "'linear-fake-3'",
+    }
+    assert "must-not-appear" not in out.read_text(encoding="utf-8")
+
+
+def test_the_script_prints_no_value(tmp_path: Path) -> None:
+    proc, _ = _run_script(tmp_path, source=_GOOD_SOURCE)
+    shown = proc.stdout + proc.stderr
+    for secret in (_BOT, _OWNER, "exa-fake-1", "brave-fake-2", "linear-fake-3", "must-not-appear"):
+        assert secret not in shown, "a value reached the terminal"
+
+
+_UUID = "123e4567-e89b-42d3-a456-426614174000"
+
+
+def _values(out: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+
+
+def test_the_owner_uuid_is_added_to_the_allowed_users_and_never_printed(tmp_path: Path) -> None:
+    entries = {
+        "hermes/signal-number": _BOT,
+        "hermes/owner-number": _OWNER,
+        "hermes/owner-uuid": _UUID,
+    }
+    proc, out = _run_script(tmp_path, source=_GOOD_SOURCE, entries=entries)
+    assert proc.returncode == 0, proc.stderr
+    assert _values(out)["SIGNAL_ALLOWED_USERS"] == f"'{_OWNER},{_UUID}'"
+    assert _UUID not in proc.stdout + proc.stderr
+
+
+def test_without_an_owner_uuid_the_list_holds_the_number_alone(tmp_path: Path) -> None:
+    proc, out = _run_script(tmp_path, source=_GOOD_SOURCE)
+    assert proc.returncode == 0, proc.stderr
+    assert _values(out)["SIGNAL_ALLOWED_USERS"] == f"'{_OWNER}'"
+
+
+def test_the_last_assignment_wins_as_in_python_dotenv(tmp_path: Path) -> None:
+    source = (
+        "AGENT_EXA_API_KEY=exa-old\nAGENT_EXA_API_KEY=exa-new\n"
+        "AGENT_BRAVE_API_KEY=brave-fake-2\nAGENT_LINEAR_API_KEY=linear-fake-3\n"
+    )
+    proc, out = _run_script(tmp_path, source=source)
+    assert proc.returncode == 0, proc.stderr
+    assert _values(out)["EXA_API_KEY"] == "'exa-new'"
+    assert "exa-old" not in out.read_text(encoding="utf-8")
+
+
+def test_an_unquoted_trailing_comment_is_cut_and_a_hash_inside_quotes_is_kept(
+    tmp_path: Path,
+) -> None:
+    source = (
+        "AGENT_EXA_API_KEY=exa-fake-1   # rotated 2026\n"
+        'AGENT_BRAVE_API_KEY="brave#fake"  # note\n'
+        "AGENT_LINEAR_API_KEY=linear#fake\n"
+    )
+    proc, out = _run_script(tmp_path, source=source)
+    assert proc.returncode == 0, proc.stderr
+    values = _values(out)
+    assert values["EXA_API_KEY"] == "'exa-fake-1'"
+    assert values["BRAVE_SEARCH_API_KEY"] == "'brave#fake'"
+    assert values["HERMES_PROVIDER_LINEAR_API_KEY"] == "'linear#fake'"
+
+
+def test_the_script_leaves_no_temporary_file(tmp_path: Path) -> None:
+    _, out = _run_script(tmp_path, source=_GOOD_SOURCE)
+    assert [p.name for p in out.parent.iterdir()] == [".env.hermes"]
+
+
+@pytest.mark.parametrize(
+    ("source", "entries", "name"),
+    [
+        (_GOOD_SOURCE.replace("AGENT_EXA_API_KEY=exa-fake-1\n", ""), None, "AGENT_EXA_API_KEY"),
+        (_GOOD_SOURCE.replace("brave-fake-2", ""), None, "AGENT_BRAVE_API_KEY"),
+        (_GOOD_SOURCE.replace("'linear-fake-3'", '"bad\'quote"'), None, "AGENT_LINEAR_API_KEY"),
+        (_GOOD_SOURCE, {"hermes/owner-number": _OWNER}, "hermes/signal-number"),
+        (
+            _GOOD_SOURCE,
+            {"hermes/signal-number": "not-a-number", "hermes/owner-number": _OWNER},
+            "E.164",
+        ),
+        (_GOOD_SOURCE, {"hermes/signal-number": _BOT, "hermes/owner-number": _BOT}, "same"),
+        (
+            _GOOD_SOURCE,
+            {
+                "hermes/signal-number": _BOT,
+                "hermes/owner-number": _OWNER,
+                "hermes/owner-uuid": "nope",
+            },
+            "hermes/owner-uuid",
+        ),
+    ],
+)
+def test_the_script_refuses_a_bad_input_and_writes_nothing(
+    tmp_path: Path, source: str, entries: dict[str, str] | None, name: str
+) -> None:
+    proc, out = _run_script(tmp_path, source=source, entries=entries)
+    assert proc.returncode != 0
+    assert name in proc.stderr
+    assert not out.exists()
+    for secret in (_BOT, _OWNER, "exa-fake-1", "linear-fake-3", "bad'quote", "not-a-number"):
+        assert secret not in proc.stdout + proc.stderr
+
+
+def test_the_env_file_is_gitignored_and_never_tracked() -> None:
+    probe = subprocess.run(
+        ["git", "check-ignore", "-q", ".env.hermes"], cwd=_ROOT, capture_output=True, check=False
+    )
+    assert probe.returncode == 0, ".env.hermes must be gitignored"
+    tracked = subprocess.run(
+        ["git", "ls-files", ".env.hermes"], cwd=_ROOT, capture_output=True, text=True, check=True
+    )
+    assert tracked.stdout.strip() == ""
+
+
+# ---------------------------------------------------------------- owner-uuid.py (fake daemon)
+
+
+class _FakeDaemon:
+    """A local JSON-RPC endpoint that answers every request with a fixed `result` and keeps the requests."""
+
+    def __init__(self, statuses: object) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 1, "result": statuses}).encode()
+        self.requests: list[dict[str, object]] = []
+        requests = self.requests
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 - the name is the http.server API
+                requests.append(
+                    json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                )
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, *args: object) -> None:
+                return None
+
+        self._server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self) -> _FakeDaemon:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _run_owner_uuid(
+    statuses: object,
+) -> tuple[subprocess.CompletedProcess[str], list[dict[str, object]]]:
+    with _FakeDaemon(statuses) as daemon:
+        env = {
+            **os.environ,
+            "SIGNAL_HTTP_URL": daemon.url,
+            "SIGNAL_ACCOUNT": _BOT,
+            "SIGNAL_ALLOWED_USERS": f"{_OWNER},{_UUID}",
+        }
+        proc = subprocess.run(
+            [sys.executable, "-I", str(_HERMES / "owner-uuid.py")],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        return proc, list(daemon.requests)
+
+
+_OTHER_UUID = "00000000-0000-4000-8000-000000000001"
+
+
+def _status(recipient: str, uuid_value: str | None, registered: bool = True) -> dict[str, object]:
+    """One entry as signal-cli v0.14.11 `getUserStatus` answers it (JsonUserStatus)."""
+    entry: dict[str, object] = {
+        "recipient": recipient,
+        "number": recipient,
+        "isRegistered": registered,
+    }
+    entry["uuid"] = uuid_value
+    return entry
+
+
+def test_owner_uuid_resolves_the_owner_number_through_the_daemon() -> None:
+    proc, requests = _run_owner_uuid([_status(_OWNER, _UUID)])
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == _UUID
+    assert proc.stderr == ""
+    assert len(requests) == 1
+    assert requests[0]["method"] == "getUserStatus"
+    assert requests[0]["params"] == {"account": _BOT, "recipient": [_OWNER]}
+
+
+def test_owner_uuid_never_takes_a_stranger_from_the_answer() -> None:
+    """An entry for another number must not count, even when it is the only one (the old fallback)."""
+    other = "+" + "1555" + "0100009"
+    for statuses in ([_status(other, _OTHER_UUID)], [{"uuid": _OTHER_UUID}]):
+        proc, _ = _run_owner_uuid(statuses)
+        assert proc.returncode == 1
+        assert proc.stdout == ""
+        assert _OTHER_UUID not in proc.stderr
+        assert _OWNER not in proc.stderr
+
+
+def test_owner_uuid_refuses_when_the_number_is_not_registered_and_prints_nothing() -> None:
+    proc, _ = _run_owner_uuid([_status(_OWNER, None, registered=False)])
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    # A uuid on an entry that is not registered does not count either.
+    proc, _ = _run_owner_uuid([_status(_OWNER, _UUID, registered=False)])
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+
+
+def test_owner_uuid_refuses_two_answers_for_the_owner_number() -> None:
+    proc, _ = _run_owner_uuid([_status(_OWNER, _UUID), _status(_OWNER, _OTHER_UUID)])
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    assert _UUID not in proc.stderr and _OTHER_UUID not in proc.stderr
+
+
+def test_owner_uuid_refuses_an_empty_list_and_a_non_list() -> None:
+    bad_answers: list[object] = [[], {"uuid": _UUID}, None]
+    for statuses in bad_answers:
+        proc, _ = _run_owner_uuid(statuses)
+        assert proc.returncode == 1
+        assert proc.stdout == ""
+
+
+def test_owner_uuid_refuses_an_id_that_is_not_a_uuid() -> None:
+    proc, _ = _run_owner_uuid([_status(_OWNER, "not-a-uuid")])
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+
+
+# ---------------------------------------------------------------- No phone number in the repo files
+
+
+def _owned_files() -> list[Path]:
+    files = [p for p in _HERMES.rglob("*") if p.is_file()]
+    files += [
+        _ROOT / "docs" / "superpowers" / "specs" / "2026-12-13-hermes-signal-qwen-design.md",
+        _CADDYFILE,
+        _CLOUD,
+        Path(__file__),
+    ]
+    return files
+
+
+def test_the_files_of_this_change_hold_no_phone_number() -> None:
+    hits = []
+    for path in _owned_files():
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if _PHONE.search(line):
+                hits.append(f"{path.relative_to(_ROOT)}:{number}")
+    assert hits == []
+
+
+def test_seeded_negative_the_phone_pattern_matches_a_real_looking_number() -> None:
+    assert _PHONE.search("x " + _BOT)
+    assert not _PHONE.search("version 1.0.3 and port 8600")

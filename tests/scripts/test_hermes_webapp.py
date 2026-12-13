@@ -722,13 +722,16 @@ def test_step_five_validates_the_caddyfile_on_the_pinned_image_before_it_removes
     assert step5.index("caddy validate") < step5.index("docker network rm")
     assert step5.index("caddy validate") < step5.index("docker stop cloud-sim-caddy")
     assert "--network none" in step5 and "STOP" in step5
+    assert 'HERMES_WEB_HOST="$HOST"' in step5 and "example.com" not in step5.split("docker stop")[0]
     assert "Valid configuration" in step5
 
 
 def test_step_five_has_an_exact_rollback_to_the_old_files_and_the_old_network() -> None:
     deploy = _deploy_section()
-    assert "OLD=$(git rev-parse HEAD)" in deploy.split("\n4. ", 1)[0]
     rollback = deploy.split("Rollback of this step", 1)[1].split("\n6. ", 1)[0]
+    # Each step runs in its own shell: the old commit is computed again inside the rollback block
+    assert "OLD=" in rollback and "mergeCommit" in rollback and "^1" in rollback
+    assert rollback.index("OLD=") < rollback.index('git checkout "$OLD"')
     assert 'git checkout "$OLD" -- docker-compose.cloud.yml config/cloud-sim/Caddyfile' in rollback
     assert "docker network rm seshat_hermes_net" in rollback
     assert rollback.index("docker network rm") < rollback.index("git checkout")
@@ -740,7 +743,8 @@ def test_the_live_checks_name_the_podman_probes_the_overlay_check_and_the_spoofe
     row = next(r for r in checks.splitlines() if r.startswith("| AC-6a"))
     for probe in ("AC-1", "AC-2", "AC-3", "AC-4", "canary", "AC-10 to AC-12", "net-block"):
         assert probe in row, probe
-    assert "AC-6e" in checks and "hermes-overlay-check" in checks
+    assert "AC-6e" in checks and "AC-7b" in checks and "hermes-overlay-check" in checks
+    assert "| AC-9 | With the token headers" not in checks
     assert "CF-Connecting-IP" in checks
 
 

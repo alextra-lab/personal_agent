@@ -678,8 +678,7 @@ Order (master). Never print a secret.
 1. The Terraform session applies the Cloudflare objects above. From outside, `curl -sI https://<hermes-hostname>/`
    answers a redirect to the Access login and shows no Hermes content.
 2. The owner runs "Webapp: the password" and adds `HERMES_WEB_HOST` to `/opt/seshat/.env`.
-3. Merge. Record the old commit, then pull on the VPS: `cd /opt/seshat && OLD=$(git rev-parse HEAD) && git pull --ff-only`
-   (the rollback of step 5 needs `$OLD`). **Run steps 3 to 8 in one window.** After the merge, `docker-compose.cloud.yml` declares an
+3. Merge. Pull on the VPS: `cd /opt/seshat && git pull --ff-only`. **Run steps 3 to 8 in one window.** After the merge, `docker-compose.cloud.yml` declares an
    `ip_range` that the live network does not have. Measured on Docker Compose v5.5.1 with scratch objects: when another
    project is attached to the network, `up -d` of the changed file stops the service, then fails to recreate the network
    ("network has active endpoints") and leaves the service stopped. So a routine `make deploy`, or a Caddy rebuild, between
@@ -694,9 +693,13 @@ Order (master). Never print a secret.
       ```bash
       cd /opt/seshat
       IMG=$(sed -n 's/^ *image: *\(caddy:[^ ]*\)$/\1/p' docker-compose.cloud.yml)
+      HOST=$(grep -m1 '^HERMES_WEB_HOST=' .env | cut -d= -f2- | tr -d "'\"")
       docker run --rm --network none -v "$PWD/config/cloud-sim/Caddyfile:/etc/caddy/Caddyfile:ro" \
-        -e HERMES_WEB_HOST=hermes.example.com "$IMG" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+        -e HERMES_WEB_HOST="$HOST" "$IMG" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
       ```
+
+      The command passes the real `HERMES_WEB_HOST` of `.env` to the check and prints nothing from `.env`. A malformed value
+      (a scheme, a slash) is the new input that can stop Caddy, so the check must see it.
 
       It must print `Valid configuration` and exit 0. On any error STOP: do not go on to the next sub-step. The running
       Caddy and the network are untouched, so the PWA and the API stay up. (A test runs the same command and also proves that it
@@ -718,6 +721,7 @@ Order (master). Never print a secret.
 
       ```bash
       cd /opt/seshat
+      OLD="$(gh pr view 1547 --json mergeCommit --jq .mergeCommit.oid)^1"   # main before the merge (a new shell has no memory)
       docker rm -f cloud-sim-caddy
       docker network rm seshat_hermes_net          # Hermes is down (step 4), so nothing is attached
       git checkout "$OLD" -- docker-compose.cloud.yml config/cloud-sim/Caddyfile docker/hermes
@@ -757,7 +761,7 @@ Run after the deploy. Replace `<hermes-hostname>` with the real host. A live cha
 | AC-6d | A model `terminal` call from a Webapp chat (**owner's OK**), then `podman ps` as the Podman user and `docker ps` | One new container owned by the Podman user, none in Docker |
 | AC-6e | The overlay check at the start and as a healthcheck (steps 5 to 7 above): `docker ps -a --filter name=hermes-hermes-overlay-check --format '{{.Status}}'` and `docker ps --filter name=hermes-hermes-1 --format '{{.Status}}'`. Do not run `docker inspect` of `hermes` | `Exited (0)` and `healthy`. Offline, the check fails for a bad YAML file, mode 600, a directory and a `local` backend (tests of this PR) |
 | AC-7 | `docker exec hermes-hermes-1 curl -s -o /dev/null -w '%{http_code}' -H 'Host: <hermes-hostname>' http://caddy:80/` (also `:443`, `:8601`). A sibling Origin with the token headers: `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://<sibling-host>' -H 'Content-Type: text/plain' https://<hermes-hostname>/api/mcp/servers`. Then `grep -c` of Caddy's access log for the token id, the password and a `ticket=` value (counts only) | `403` for each request, and `0` hits. A foreign `Origin`, `Origin: null` and `Sec-Fetch-Site: same-site` are refused on `/api/ws`, `/api/host-terminal`, `/api/pty`, `/api/console`, on any Upgrade and on unsafe methods; Hermes Desktop sends none of them (design, section 0, item 11) |
-| AC-9 | With the token headers, `curl -s -o /dev/null -w '%{http_code}' -H 'CF-Connecting-IP: 127.0.0.1' -H 'X-Forwarded-For: 127.0.0.1' https://<hermes-hostname>/api/config` (no cookie) | `401`. Hermes trusts no peer address in sign-in mode (measured offline with spoofed headers on `/api/config`, `/api/webapp/socket-ticket` and the terminal ticket path). The headers reach only the sign-in throttle and the audit log |
+| AC-7b | With the token headers, `curl -s -o /dev/null -w '%{http_code}' -H 'CF-Connecting-IP: 127.0.0.1' -H 'X-Forwarded-For: 127.0.0.1' https://<hermes-hostname>/api/config` (no cookie) | `401`. Hermes trusts no peer address in sign-in mode (measured offline with spoofed headers on `/api/config`, `/api/webapp/socket-ticket` and the terminal ticket path). The headers reach only the sign-in throttle and the audit log |
 | AC-8 | `docker stats --no-stream hermes-hermes-1` with one Webapp session open. `docker logs hermes-hermes-1 2>&1 \| grep -c -i 'cgroup'` | Within the host budget. Offline: the gateway with the Webapp uses about the same as the gateway without it. The bound on sandboxes is FRE-1841 condition 5, not a Hermes setting |
 
 Effective value as a new process reads it (one line, no secret):

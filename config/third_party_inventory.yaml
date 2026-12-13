@@ -503,5 +503,15 @@ components:
     status: "pinned"
     pinned_in:
       - docker/hermes/config.yaml
-    note: "FRE-1839. The image that Hermes starts for each sandbox (terminal.docker_image). It is named in a Hermes config file, not in a compose file or a Dockerfile, so the scanner cannot see it. No release feed. Compare the tag by hand."
+    note: "FRE-1839. The image that Hermes starts for each sandbox (terminal.docker_image). It is named in a Hermes config file, not in a compose file or a Dockerfile, so the scanner cannot see it. No release feed. Compare the tag by hand. Since FRE-1841 the config names the loaded copy (localhost/seshat-hermes-sandbox:python-3.13-slim-trixie-<12 hex of the digest>), and the digest above stays in a config comment. docker/hermes/podman/install-podman.sh tags the Docker image by those 12 hex digits and loads it into the Podman store."
+    last_checked: "2026-12-13"
+  - id: hermes-podman
+    kind: "external"
+    reference: "PKGS=(podman uidmap crun conmon)"
+    version: "podman 5.4.2+ds1-2+b2, crun 1.21, conmon 2.1.12 (Debian trixie)"
+    status: "unpinned"
+    pinned_in:
+      - docker/hermes/podman/install-podman.sh
+    upstream: {github: "containers/podman", track: "v5.4."}
+    note: "FRE-1841. The runtime of the Hermes sandboxes (rootless Podman, one system unit). Debian packages float within trixie; apt takes the security updates. The units depend on behaviour that was measured with 5.4.2: the Docker-compatible API for every flag in check-bump.py, the cgroup wrapper, and the conmon leak of `exec`. After an update of the podman package, restart hermes-podman.service, run the hourly canary (hermes-podman-canary.service) and the probes in docker/hermes/README.md. Release notes 5.4.0 to 5.4.2 read for the build (FRE-1841): no security fix; two breaking changes (Intel Mac support, Quadlet comment characters) that do not apply; no change to rootless cgroups, conmon, tmpfs volumes or image load. The Docker-compatible API changed only for CDI devices, the build `nohosts` parameter and the size report of the df endpoint."
     last_checked: "2026-12-13"

@@ -1,0 +1,8 @@
+[Unit]
+Description=Canary of the Hermes sandbox runtime, every hour (FRE-1841)
+After=hermes-podman-netblock.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/hermes-podman-check full
+TimeoutStartSec=300

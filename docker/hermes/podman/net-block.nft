@@ -1,0 +1,13 @@
+# Every locally generated packet of the sandbox user and of its subuid range is refused (FRE-1841).
+# A dedicated table: never `flush ruleset` (it would delete Docker's tables). Loading the file twice is safe.
+# `reject`, not `drop`: with `drop` every blocked connect waits for its whole time out.
+# The range 300000-365535 is the subuid range of the user (install-podman.sh). A container with `--user N`
+# runs as host uid 300000 + N - 1, so the uid alone is not enough.
+table inet hermes_sandbox_block
+delete table inet hermes_sandbox_block
+table inet hermes_sandbox_block {
+  chain output {
+    type filter hook output priority filter; policy accept;
+    meta skuid { 48500, 300000-365535 } counter reject with icmpx type admin-prohibited
+  }
+}

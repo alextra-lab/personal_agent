@@ -1,0 +1,12 @@
+#!/bin/bash
+# Start wrapper of hermes-podman.service (FRE-1841). Fail closed: every step must work, or the unit fails.
+# cgroup v2: a cgroup that holds a process cannot give controllers to its children. So the wrapper moves
+# itself into a leaf, gives cpu, memory and pids to the unit cgroup, and checks the result. The sandboxes
+# are then children of the unit cgroup, and Podman can apply --memory, --cpus and --pids-limit.
+set -eu
+cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+mkdir -p "$cg/leaf"
+echo $$ > "$cg/leaf/cgroup.procs"
+echo "+cpu +memory +pids" > "$cg/cgroup.subtree_control"
+for c in cpu memory pids; do grep -qw "$c" "$cg/cgroup.subtree_control"; done
+exec "$@"

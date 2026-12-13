@@ -5,7 +5,8 @@
 #   cd /opt/seshat/docker/hermes && docker compose -p hermes up -d --build
 #
 # Networks (design: docs/superpowers/specs/2026-12-13-hermes-signal-qwen-design.md)
-#   seshat_hermes_net     external. Defined in docker-compose.cloud.yml (internal, subnet 10.209.0.0/24).
+#   seshat_hermes_net     external. Defined in docker-compose.cloud.yml (internal, subnet 10.209.0.0/24, pool
+#                         10.209.0.128/25; Caddy is pinned at .2 and `hermes` at .3, FRE-1842).
 #                         Only `hermes` and Seshat's Caddy join it. Caddy refuses this subnet on every
 #                         listener except :8600 (config/cloud-sim/Caddyfile, hermes_refuse).
 #                         Hermes must NOT join seshat_cloud-sim: Elasticsearch there has no authentication.
@@ -99,7 +100,12 @@ services:
       # signal-cli can read a file that Hermes sends only with the same uid. The image remaps its own user
       # at boot (docker/stage2-hook.sh) and re-owns the files of the old uid 10000 once.
       HERMES_UID: *hermes_uid
+      # The Webapp (FRE-1842). HERMES_MANAGED makes PUT /api/config answer 409. It is not the control: the
+      # managed overlay below is, because it is merged over every write path (README, "Webapp").
+      HERMES_MANAGED: "true"
     volumes:
+      # The managed overlay (FRE-1842): terminal.backend, the toolset lists. Read-only, merged over every write.
+      - ./managed-config.yaml:/etc/hermes/config.yaml:ro
       - hermes_data:/opt/data
       # Root on the host. Accepted by the owner on 2026-12-13 so that Hermes can start sandbox
       # containers (config.yaml: terminal.backend docker). No model-driven tool runs in this
@@ -117,8 +123,12 @@ services:
     mem_limit: 3g
     pids_limit: 512
     networks:
-      - hermes-net
-      - hermes-private
+      hermes-net:
+        # Pinned (FRE-1842): config.yaml binds the Webapp to this address (webapp.host) and Caddy's address is
+        # dashboard.trusted_proxies. The network has an ip_range that excludes both pins (docker-compose.cloud.yml),
+        # so no other container takes them. tests/scripts/test_hermes_webapp.py pins the values together.
+        ipv4_address: 10.209.0.3
+      hermes-private: {}
 
   hermes-signal:
     <<: *hardening

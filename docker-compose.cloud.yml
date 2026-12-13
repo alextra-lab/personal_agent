@@ -473,6 +473,9 @@ services:
       # tracked source ships inert placeholders (FRE-895).
       SLM_HOST: ${SLM_HOST:-slm.example.com}
       ARTIFACTS_HOST: ${ARTIFACTS_HOST:-artifacts.example.com}
+      # The Hermes Webapp hostname (FRE-1842). The same variable names the sign-in host in
+      # docker/hermes/write-env.sh (HERMES_WEBAPP_PUBLIC_URL).
+      HERMES_WEB_HOST: ${HERMES_WEB_HOST:-hermes.example.com}
     ports:
       # Inbound listeners, bound to LOOPBACK ONLY (FRE-1664). cloudflared reaches Caddy
       # over the cloud-sim network (http://caddy:80), never through a host port. A bare
@@ -508,11 +511,16 @@ services:
     mem_limit: 64m
     cpus: 0.25
     networks:
-      - cloud-sim
+      cloud-sim: {}
       # The Hermes assistant (docker/hermes, FRE-1839) reaches the model listener here, as
       # http://caddy:8600. The Caddyfile refuses this subnet on every other listener. Caddy owns the
       # network definition, so a missing Hermes project never breaks a Seshat compose command.
-      - hermes-net
+      # Caddy also dials the Hermes Webapp here (hermes:9120, FRE-1842).
+      hermes-net:
+        # Pinned (FRE-1842): the Webapp trusts X-Forwarded-* only from this exact address
+        # (docker/hermes/config.yaml dashboard.trusted_proxies). The network's ip_range below excludes
+        # it, so a container that has no pin never takes it (the FRE-1244 squat cannot happen here).
+        ipv4_address: 10.209.0.2
     restart: unless-stopped
 
   # Filebeat sidecar — ships Caddy's access logs to caddy-access-*
@@ -833,6 +841,10 @@ networks:
     # IPv4 only. The Caddyfile guard (hermes_refuse) matches the IPv4 subnet below. An IPv6 address on
     # this network would reach Caddy as a peer that the guard does not name.
     enable_ipv6: false
+    # Containers with no pin take an address from the upper half only. Caddy (.2) and Hermes (.3) are pinned in
+    # the lower half (FRE-1842). Docker keeps this value in the network, so a network that was created
+    # before this change must be recreated (docker/hermes/README.md, "Webapp: deploy").
     ipam:
       config:
         - subnet: 10.209.0.0/24
+          ip_range: 10.209.0.128/25

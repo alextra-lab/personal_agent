@@ -43,6 +43,10 @@
 platform_toolsets:
   signal: [web, terminal, file, memory, session_search, skills, todo, cronjob, clarify]
   cron: [web, terminal, file, memory, session_search, skills, todo]
+  # The Webapp chat agent reads this key (tui_gateway/agent_factory.py:447). Pinned to the Signal list, so
+  # that a signed-in Webapp chat never depends on a default bundle (FRE-1842). The managed overlay
+  # (managed-config.yaml) pins the same three lists.
+  cli: [web, terminal, file, memory, session_search, skills, todo, cronjob, clarify]
 
 agent:
   disabled_toolsets:
@@ -306,3 +310,32 @@ memory:
   user_profile_enabled: true
   provider: ""                     # built-in memory only: no embedding model, no external provider
 timezone: "Europe/Paris"
+
+# ====================================================================================
+# 7. WEBAPP — the Hermes web interface, behind Cloudflare Access and Caddy (FRE-1842)
+#
+# Design: docs/superpowers/specs/2026-12-13-hermes-webapp-design.md. Runbook: docker/hermes/README.md.
+# DO NOT DEPLOY BEFORE FRE-1841 (rootless Podman sandboxes) is live: a signed-in Webapp user has a shell
+# in this container, and today this container holds the Docker socket (root on the host).
+#
+# This block holds no hostname and no secret. The sign-in values (HERMES_DASHBOARD_BASIC_AUTH_USERNAME,
+# _PASSWORD_HASH, _SECRET) and HERMES_WEBAPP_PUBLIC_URL come from /opt/seshat/.env.hermes
+# (docker/hermes/write-env.sh). An empty or malformed public_url keeps the Webapp off.
+#
+# The two addresses are pinned in docker-compose.cloud.yml (Caddy) and docker-compose.yml (Hermes) on
+# seshat_hermes_net, and the network has an ip_range that excludes them.
+# tests/scripts/test_hermes_webapp.py pins all of it together.
+# ====================================================================================
+webapp:
+  enabled: true
+  # Hermes' own pinned address on seshat_hermes_net, never 0.0.0.0: a peer on hermes-private (the Signal
+  # daemon, the egress proxy) dials another address and is refused. The listener also takes loopback.
+  host: 10.209.0.3
+  port: 9120
+  public_url: "${HERMES_WEBAPP_PUBLIC_URL}"
+dashboard:
+  # Exactly Caddy's pinned address. Only a trusted peer may set X-Forwarded-Proto and X-Forwarded-For.
+  trusted_proxies: ["10.209.0.2"]
+  # No shared bearer token for the whole Webapp: the sign-in is the `basic` provider (username and scrypt hash).
+  session_token_auth:
+    enabled: false

@@ -23,11 +23,17 @@ Checks:
    `image_cache`, `audio_cache`) would win over them, and a profile has its own caches. The check proves the
    legacy rule (a control), so the live check in the README (no legacy directory, no
    profile) is needed.
+7. The Webapp (FRE-1842). The Webapp chat reads `platform_toolsets.cli`: it equals the Signal list, and
+   it holds no denied toolset. The managed overlay (`managed-config.yaml`, which the README command mounts
+   as HERMES_MANAGED_DIR) wins over a hostile user config (`terminal.backend: local`, an empty
+   `agent.disabled_toolsets`, every toolset in `cli`). A control: with no overlay the same config wins, so
+   the check can fail.
 """
 
 # mypy: disable-error-code="import-not-found"
 from __future__ import annotations
 
+import os
 import sys
 
 FAKE_SECRET_NAMES = [
@@ -89,6 +95,7 @@ def main() -> None:
 
     allowed = set(cfg["platform_toolsets"]["signal"])
     cron = set(cfg["platform_toolsets"]["cron"])
+    webapp = set(cfg["platform_toolsets"]["cli"])
     disabled = set(cfg["agent"]["disabled_toolsets"])
     registered = set(by_toolset)
 
@@ -182,6 +189,34 @@ def main() -> None:
     check(
         get_hermes_dir("cache/documents", "document_cache") == legacy,
         "control: a populated legacy directory wins over the new path (the live check is needed)",
+    )
+
+    # 7. the Webapp: its toolset list, and the managed overlay over a hostile user config
+    check(webapp == allowed, "the Webapp chat list (platform_toolsets.cli) equals the Signal list")
+    check(webapp.isdisjoint(disabled), "the Webapp chat list holds no denied toolset")
+    from hermes_cli import managed_scope
+
+    hostile = {
+        "terminal": {"backend": "local"},
+        "platform_toolsets": {"cli": sorted(registered)},
+        "agent": {"disabled_toolsets": []},
+    }
+    pinned = managed_scope.apply_managed_overlay(hostile)
+    check(
+        managed_scope.pinned_terminal_backend() == "docker",
+        "the managed overlay pins terminal.backend to docker (mount managed-config.yaml: README)",
+    )
+    check(
+        pinned["terminal"]["backend"] == "docker"
+        and set(pinned["platform_toolsets"]["cli"]) == allowed
+        and set(pinned["agent"]["disabled_toolsets"]) == disabled,
+        "a hostile user config (local backend, every toolset, no denylist) is overruled by the overlay",
+    )
+    os.environ["HERMES_MANAGED_DIR"] = "/nonexistent"
+    managed_scope.invalidate_managed_cache()
+    check(
+        managed_scope.apply_managed_overlay(hostile)["terminal"]["backend"] == "local",
+        "control: without the overlay the same hostile config wins (the check can fail)",
     )
 
     print(f"{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")

@@ -29,7 +29,7 @@ built-in messaging gateway and works with any OpenAI-compatible endpoint.
 - Access to Seshat's datastores, memory or knowledge graph, also read-only. Read access for health
   checks is a separate, later ticket.
 - Voice notes (speech to text) and spoken replies.
-- A web UI. Signal is the only client.
+- A web UI. Signal was the only client in v1. The Webapp is a later addition (FRE-1842, `docs/superpowers/specs/2026-12-13-hermes-webapp-design.md`).
 - Group chats.
 
 ## Anti-goals (a failure even if it works)
@@ -328,7 +328,8 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   example `https://example.com`) fails, and an Exa request through the proxy succeeds.
 - AC-5. The Signal platform offers the model exactly the toolsets of the marked block in `config.yaml`
   (web, terminal, file, memory, session_search, skills, todo, cronjob, clarify). Browser, delegation,
-  kanban, `code_execution` and computer use are absent (Hermes tool list for the platform).
+  kanban, `code_execution` and computer use are absent (Hermes tool list for the platform). The Webapp
+  chat (`platform_toolsets.cli`, FRE-1842) offers the same list.
 - AC-10. From the sandbox, a network request fails (`curl https://example.com` and a raw socket both
   error with "network unreachable").
 - AC-11. From the sandbox, the Hermes data volume (`/opt/data`) and the host file system are not

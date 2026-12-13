@@ -296,6 +296,92 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 	}
 }
 
+# Cloudflare Tunnel — Hermes Webapp (FRE-1842)
+# {$HERMES_WEB_HOST} (real value from .env; FRE-895) → http://caddy:80, behind Cloudflare Access. Hermes
+# keeps its own sign-in (docker/hermes/README.md, "Webapp"). One upstream, `hermes:9120`, over the
+# hermes-net network: this block reaches the Webapp port and nothing else of Hermes.
+#
+# Order matters (`handle` blocks run in file order):
+#   1. hermes_refuse   the FRE-1839 guard: a Hermes peer gets 403 here, as on every listener but :8600
+#   2. tunnel_only     only cloudflared (172.25.0.0/16) gets through
+#   3. the Origin refusals: a browser page (http or https) of another origin (a sibling host of the zone is same-site, so
+#      the browser sends the Hermes cookies) gets 403 on the four sockets and on every unsafe method. Hermes
+#      has the same gate (Origin and Sec-Fetch-Site). This is the second layer, and it does not depend on
+#      Hermes. Hermes Desktop sends no http(s) page Origin, so it passes.
+#   4. the proxy
+# No `response_header_timeout` and no `flush_interval`: the same two decisions as the :8600 block (a long
+# WebSocket and a long generation must not be cut).
+# The log filter removes every credential: the Access service token (Hermes Desktop sends it on every
+# request), the session cookies, and the one-use socket ticket (query string `ticket` and `token`, or the
+# Sec-WebSocket-Protocol header of a plugin socket). tests/scripts/test_hermes_webapp.py checks all of it.
+{$HERMES_WEB_HOST:hermes.example.com}:80 {
+	import hermes_refuse
+	import tunnel_only
+	@cross_origin_socket {
+		path /api/ws /api/ws/* /api/host-terminal /api/pty /api/console
+		header_regexp cross_origin_socket Origin ^https?://
+		not header Origin https://{http.request.host}
+	}
+	@cross_origin_upgrade {
+		header Upgrade *
+		header_regexp cross_origin_upgrade Origin ^https?://
+		not header Origin https://{http.request.host}
+	}
+	@cross_origin_write {
+		method POST PUT PATCH DELETE
+		header_regexp cross_origin_write Origin ^https?://
+		not header Origin https://{http.request.host}
+	}
+	handle @cross_origin_socket {
+		respond "Forbidden" 403
+	}
+	handle @cross_origin_upgrade {
+		respond "Forbidden" 403
+	}
+	handle @cross_origin_write {
+		respond "Forbidden" 403
+	}
+	handle {
+		reverse_proxy hermes:9120 {
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {http.request.host}
+			transport http {
+				dial_timeout 10s
+			}
+		}
+	}
+	log {
+		output file /var/log/caddy/access.log {
+			mode 644
+			roll_uncompressed
+		}
+		format filter {
+			request>headers>Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Client-Id delete
+			request>headers>Cf-Access-Client-Secret delete
+			request>headers>X-Cf-Access-Jwt-Assertion delete
+			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Sec-Websocket-Protocol delete
+			response>headers>Set-Cookie delete
+			request>uri query {
+				delete ticket
+				delete token
+			}
+			wrap json
+		}
+	}
+	handle_errors {
+		@4xx expression `{http.error.status_code} >= 400 && {http.error.status_code} < 500`
+		@5xx expression `{http.error.status_code} >= 500`
+		respond @4xx "{http.error.status_code} {http.error.status_text}" {http.error.status_code}
+		respond @5xx "Internal Server Error" 500
+	}
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # OUTBOUND EGRESS BLOCKS (ADR-0132 D1, FRE-1144)
 #

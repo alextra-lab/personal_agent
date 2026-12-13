@@ -1,10 +1,49 @@
 # Hermes Webapp behind Cloudflare Access — design (FRE-1842, phase 1)
 
-Date: 2026-12-13 · Status: DRAFT, revised after the `second-opinion` review (findings F1 to F6 applied). Nothing in this document is built.
-Phase 1 is investigation and design only. The build waits for FRE-1841 (sandboxes on rootless Podman) and for
-the review. · Author: builder of FRE-1842, from the ticket and the evidence below.
+Date: 2026-12-13 · Status: BUILT in the same pull request (phase 2), not deployed. The build waits for FRE-1841
+(sandboxes on rootless Podman) to be live: the README has the hard gate. Sections 1 to 8 are the design as reviewed
+(findings F1 to F6 applied). The build notes below say where the build differs from it.
+· Author: builder of FRE-1842, from the ticket and the evidence below.
 
 Related: `docs/superpowers/specs/2026-12-13-hermes-signal-qwen-design.md` (FRE-1839), `docker/hermes/README.md`.
+
+## 0. Build notes (phase 2)
+
+Where the build differs from sections 1 to 8, or measured something that the design left open:
+
+1. **Managed overlay.** It pins three things only: `terminal.backend`, the three `platform_toolsets` lists and
+   `agent.disabled_toolsets` (`docker/hermes/managed-config.yaml`). The design said `terminal.*` and `approvals.*`.
+   The narrower set keeps the sandbox settings that FRE-1841 changes editable in `config.yaml`. Measured on a scratch
+   gateway: `PUT /api/tools/terminal/backend` answers 200 but writes nothing (the save drops a pinned key); a direct edit of
+   `config.yaml` (backend `local`, no denylist, wide `cli` list) and `TERMINAL_ENV=local` in `.env` leave the effective
+   values as pinned; with the overlay not read, the same files win (the seeded negative). `HERMES_MANAGED=true` makes
+   `PUT /api/config`, `PUT /api/env` of `TERMINAL_ENV` and `hermes config set` (also over `cli.exec`) refuse (measured).
+2. **Socket ticket in a header.** The one-use ticket can also travel in `Sec-WebSocket-Protocol`
+   (`hermes_cli/web_server_boundary.py`). The log filter deletes that header too (3.4, F4 addition).
+3. **More sockets than four.** Audio, relay and plugin sockets exist (`/api/audio/*`, `/api/relay/*`, `/api/plugins/*`).
+   The Caddy Origin check therefore refuses a cross-origin request on any request with an `Upgrade` header, as well as on
+   the four named paths and on every unsafe method. The match is any `http://` or `https://` Origin that is not the request host.
+   `Origin: null`, `file:` and `app:` pass (Hermes Desktop). Hermes' own gate was run on a scratch gateway, with and without
+   Caddy: a sibling Origin on `/api/ws`, `/api/host-terminal`, `/api/pty`, `/api/console`, and a `text/plain` POST that
+   would add an MCP server, were refused (403) and created nothing. Same-origin controls were accepted on each.
+4. **`X-Forwarded-Host`.** The design copied `{http.request.header.Host}` from the API block. In Caddy that placeholder is
+   empty (the Host is not in the header map), so the new block uses `{http.request.host}`. The API block has the same fault
+   (not changed here; it is reported on the ticket).
+5. **No `HERMES_DASHBOARD_FILES_ROOT`.** Not built: the default root is `/opt/data`, and an empty root might hide the cache
+   directories that artifacts use. Not measured. It was never a control (the shell reads anything).
+6. **No `hermes-webapp` alias and no health check.** Caddy dials `hermes:9120`. The start period is in the README.
+7. **No `max_concurrent_sessions`.** Measured on a scratch gateway with the cap at 1: two `session.create` calls over the chat
+   socket both succeed. The slot is claimed at the first turn, which needs a model call. So the cap cannot be shown to bound
+   the Webapp, and it is not set. The bound is FRE-1841 condition 5.
+8. **Fail closed.** No password hash: the Webapp does not start ("Refusing to bind dashboard ... no auth providers are
+   registered", measured). An empty `HERMES_WEBAPP_PUBLIC_URL`: the listener starts, every request that carries the public
+   host gets 400 "Invalid Host header", and the sign-in is still required (measured). `${HERMES_WEBAPP_PUBLIC_URL}` expands
+   in the Webapp's own config read (measured: the public host is accepted and the sign-in works).
+9. **The sign-in host.** `write-env.sh` builds `HERMES_WEBAPP_PUBLIC_URL` as `https://` plus `HERMES_WEB_HOST` from Seshat's
+   `.env`, the same variable that Caddy uses for its site block. The compose `env_file` reads the `$` characters of the scrypt
+   hash literally (tested).
+10. **RAM.** Scratch gateway with the Webapp: 366 MiB idle, 450 MiB after sign-ins, sockets, a terminal and `cli.exec`
+    calls (61 processes). Production without the Webapp: 392 MiB (Signal on).
 
 ## 1. Summary
 

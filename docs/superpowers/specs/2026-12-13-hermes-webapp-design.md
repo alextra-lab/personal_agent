@@ -118,7 +118,8 @@ FRE-1841 with its five conditions: only what an unprivileged container can do (s
 The Webapp chat agent reads `platform_toolsets.cli` (`tui_gateway/agent_factory.py:447`), and the production
 `config.yaml` sets only `signal` and `cron`. I resolved it on the image with the production config:
 the enabled toolsets are `clarify, context7, cronjob, file, linear, memory, session_search, skills,
-terminal, todo, web`. That is the Signal list plus the two MCP servers. It is right only because
+terminal, todo, web`. That is the Signal list plus the two MCP servers. (The `linear` entry goes away when the
+separate FRE-1839 change removes the Linear MCP server, by owner decision.) It is right only because
 `agent.disabled_toolsets` removes every other toolset, and `check-bump.py` makes sure that every registered
 toolset is either allowed or denied. **Build step:** set `platform_toolsets.cli` explicitly to the Signal
 list, so that the Webapp does not depend on a default, and extend the test and the bump check to the `cli` key.
@@ -177,7 +178,7 @@ and `auth_providers: ["basic"]`; a wrong password gave 401; the right one gave 2
   fragment. A non-loopback value engages the sign-in gate and names the host that the gate accepts.
   `dashboard.public_url` never applies to the Webapp. The value must not be in git (a deployment hostname):
   set `public_url: "${HERMES_WEBAPP_PUBLIC_URL}"` and put the variable in `.env.hermes`. The config loader
-  expands `${VAR}` (`webapp_listener.py` `_config_document`; `config.yaml` already does it for the Linear key).
+  expands `${VAR}` (`webapp_listener.py` `_config_document`; `config.yaml` already does it for its MCP keys).
   A malformed or empty value keeps the Webapp **off** ("Webapp stays off"), which fails closed. Build step: prove that.
 - `dashboard.trusted_proxies` (`web_server_lifecycle.py:542-590`): a list of exact IPs or bounded CIDRs. It
   feeds uvicorn `forwarded_allow_ips`. `/0` and `*` are dropped. Only a trusted peer can set `X-Forwarded-Proto`
@@ -540,7 +541,7 @@ below does not hold, and the Webapp must not ship.**
 With all five in place, a shell in the container can do the following, and nothing more:
 
 - read and change all Hermes data: memory, sessions, `config.yaml`, skills;
-- read the process environment: the Exa and Brave keys, the Linear key with write access, the Signal account number
+- read the process environment: the Exa and Brave keys, the Signal account number
   and the allow-list;
 - send and read Signal messages as the bot, through `hermes-signal` on `hermes-private` (the daemon has no authentication);
 - start sandboxes (unprivileged, rootless, no network, inside the user limits);
@@ -552,7 +553,7 @@ shell has the reach that the owner already has when working through Signal, plus
 
 **Proposed wording for AC-6 (for the owner and the review to confirm):** "Every command that the model runs goes to the
 sandbox with the shipped configuration. A signed-in Webapp user has a shell in the `hermes` container. That shell controls
-the Signal account, the Linear key and all Hermes data. A container started through the Podman socket reads no Seshat file,
+the Signal account and all Hermes data. A container started through the Podman socket reads no Seshat file,
 opens no connection (loopback or external), and stays inside the memory and disk limits of the Podman user. Each point has
 a probe."
 
@@ -620,10 +621,11 @@ serious. It assumes FRE-1841 with all five conditions.
 | Rank | What the owner accepts | Why it ranks here | Limit |
 |---|---|---|---|
 | 1 | **Control of the Signal account.** Send and read messages as the bot, read the allow-list, and change the Hermes settings that decide who may talk to it | The account is a person's number, so a message is a statement in the owner's name, and it is the only path to the owner's phone | The daemon has no authentication, by FRE-1839 design. The owner is the only user |
-| 2 | **The Linear key.** It is Seshat's own key. It can move tickets to `Approved`, which is the implement gate, so it can start work that the owner did not approve | A move to `Approved` makes the builder process act | The ticket gate and master's review still stand. Consider a Linear key with less scope (a build step to check) |
-| 3 | **Hermes memory, sessions, skills, hooks and MCP servers.** Read all of it, and add code that runs again at each start (a hook, an MCP stdio server, a skill) | Persistence inside the container, and a view of every conversation | Confined to the container and the Podman user limits. A rebuild from the image does not clear the data volume |
-| 4 | **Model inference** through the local model server | Compute and queue time on the owner's Mac, not money | Caddy `:8600` allows inference paths only |
-| 5 | **Exa and Brave cost.** The two search keys are in the process environment | Direct spend, but small and capped by the vendors' plans | Spend alerts at the vendors. The owner confirms the plan limits |
+| 2 | **Hermes memory, sessions, skills, hooks and MCP servers.** Read all of it, and add code that runs again at each start (a hook, an MCP stdio server, a skill) | Persistence inside the container, and a view of every conversation | Confined to the container and the Podman user limits. A rebuild from the image does not clear the data volume |
+| 3 | **Model inference** through the local model server | Compute and queue time on the owner's Mac, not money | Caddy `:8600` allows inference paths only |
+| 4 | **Exa and Brave cost.** The two search keys are in the process environment | Direct spend, but small and capped by the vendors' plans | Spend alerts at the vendors. The owner confirms the plan limits |
+
+**Hermes holds no Linear key** (removed under FRE-1839, owner decision of 2026-12-13: "Don't give Hermes linear for now"), so a Webapp shell cannot move tickets. A restricted key may return later only on the owner's go, and this section must then be reviewed.
 
 What the owner does **not** accept, and the five conditions make sure of: a file of Seshat, a Seshat datastore, a connection
 to the loopback ports or to Docker networks, or root on the host.

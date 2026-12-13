@@ -77,6 +77,16 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "docker"
+    directory: "/docker/hermes"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      docker-hermes-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "docker"
     directory: "/docker/sandbox"
     schedule:
       interval: "weekly"

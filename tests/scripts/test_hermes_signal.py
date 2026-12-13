@@ -56,6 +56,12 @@ _OWNER = "+" + "1555" + "0100002"
 _PHONE = re.compile(r"\+[1-9][0-9]{6,14}")
 
 
+# The gateway service reads an absolute host path (env_file: /opt/seshat/.env) that a CI runner or a
+# fresh clone does not have, and `docker compose config` then refuses to render. The same override as
+# test_gateway_depends_on.py clears that field; nothing in this file reads it.
+_RENDER_OVERRIDE = "tests/scripts/fixtures/gateway_render_override.yml"
+
+
 def _render(args: list[str], env: dict[str, str]) -> dict[str, object]:
     result = subprocess.run(
         ["docker", "compose", *args, "config"],
@@ -63,7 +69,11 @@ def _render(args: list[str], env: dict[str, str]) -> dict[str, object]:
         capture_output=True,
         text=True,
         env=env,
-        check=True,
+        check=False,
+    )
+    # Show why a render fails (stderr names the missing variable or file), not only the exit status.
+    assert result.returncode == 0, (
+        f"docker compose {' '.join(args)} config failed:\n{result.stderr}"
     )
     doc = yaml.safe_load(result.stdout)
     assert isinstance(doc, dict)
@@ -73,7 +83,7 @@ def _render(args: list[str], env: dict[str, str]) -> dict[str, object]:
 @pytest.fixture(scope="module")
 def cloud() -> dict[str, object]:
     """The Seshat compose file, rendered on its own: the Hermes project does not exist."""
-    return _render(["-f", "docker-compose.cloud.yml"], _CLOUD_ENV)
+    return _render(["-f", "docker-compose.cloud.yml", "-f", _RENDER_OVERRIDE], _CLOUD_ENV)
 
 
 @pytest.fixture(scope="module")

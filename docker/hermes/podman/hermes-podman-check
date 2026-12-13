@@ -75,7 +75,7 @@ if [ -r "$UNIT_CG/memory.events" ]; then
   echo "$now" > "$STATE"
 fi
 conmon=$(pgrep -u "$SB_UID" -c -x conmon || true)
-[ "${conmon:-0}" -gt 150 ] && warn "${conmon} conmon processes (the exec leak): they exit after about 280 s"
+[ "${conmon:-0}" -gt 150 ] && warn "${conmon} conmon processes (the exec leak): they exit after 4 to 8 minutes"
 note "conmon processes: ${conmon:-0}"
 
 [ "$mode" = full ] || exit "$rc"

@@ -3,6 +3,7 @@
 #
 #   sudo docker/hermes/podman/install-podman.sh [--dry-run] [--repo-root DIR] [--admin-home DIR]
 #                                               [--image-source DOCKER_IMAGE_ID] [--skip-image]
+#                                               [--unreadable-paths FILE]
 #
 # --dry-run prints every action and changes nothing. It needs no root and no Podman (a test runs it).
 # Before each change to a path that this script did not create, it records the old value in
@@ -16,6 +17,7 @@ SKIP_IMAGE=0
 ADMIN_HOME=""
 REPO=""
 IMAGE_SRC=""
+PATHS_FILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
@@ -23,6 +25,7 @@ while [ $# -gt 0 ]; do
     --repo-root) REPO=$2; shift ;;
     --admin-home) ADMIN_HOME=$2; shift ;;
     --image-source) IMAGE_SRC=$2; shift ;;
+    --unreadable-paths) PATHS_FILE=$2; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -82,7 +85,7 @@ say "repository root: $REPO; admin home: ${ADMIN_HOME:-<none>}; image: $IMAGE"
 run install -d -m 755 "$ETC"
 if [ "$DRY" = 0 ]; then touch "$STATE"; chmod 600 "$STATE"; fi
 
-# --- 1. Directory gates and the one other-readable secret file (before anything else) -----------------------
+# --- 1. Directory gates and the mode of one settings file (before anything else) -----------------------
 say "directory gates"
 for d in "$REPO" "$ADMIN_HOME"; do
   [ -n "$d" ] && [ -d "$d" ] || continue
@@ -251,17 +254,14 @@ SUBID_COUNT=$SUBID_COUNT
 SCRATCH_VOLUME=$SCRATCH_VOLUME
 SCRATCH_OPTS=$SCRATCH_OPTS
 EOF
-  # Paths that must stay unreadable for the sandbox user. This file names real files of this host, so it stays
-  # on the host and never goes into git. The admin adds paths. An existing file is never overwritten.
-  if [ ! -e "$ETC/unreadable-paths" ]; then
-    {
-      echo "# One absolute path per line. The check fails when the sandbox user can read one of them."
-      for p in "$REPO/.env" "$REPO/mcp-secrets.env" "$REPO/docker/mcp/mcp-secrets.env" "$REPO/.env.hermes" \
-               "$REPO/$SEARXNG_FILE" "$ADMIN_HOME/.claude" "$ADMIN_HOME/.bash_history"; do
-        [ -e "$p" ] && echo "$p"
-      done
-    } > "$ETC/unreadable-paths"
-  fi
+  # Paths that must stay unreadable for the sandbox user. The list names real files of this host, so it stays on
+  # the host and never goes into git. The seed holds the two env files that the repository documents; the admin
+  # adds the rest with --unreadable-paths FILE (one path per line) or by editing the file. A line that is already
+  # there is not added again, and no line is ever removed.
+  [ -e "$ETC/unreadable-paths" ] || echo "# One absolute path per line. The check fails when the sandbox user can read one of them." > "$ETC/unreadable-paths"
+  { echo "$REPO/.env"; echo "$REPO/.env.hermes"; [ -z "$PATHS_FILE" ] || cat "$PATHS_FILE"; } | while IFS= read -r p; do
+    [ -n "$p" ] && ! grep -qxF "$p" "$ETC/unreadable-paths" && echo "$p" >> "$ETC/unreadable-paths"
+  done || true
   chmod 600 "$ETC/check.env" "$ETC/unreadable-paths"
   systemctl enable --now hermes-podman-check.timer hermes-podman-canary.timer
 fi

@@ -208,7 +208,7 @@ sudo docker/hermes/podman/install-podman.sh                     # redirect the o
 ```
 
 What it does, in this order: (1) the directory gates `chmod o-rx` on the repository root and `chmod 700` on the admin
-home, and the one other-readable secret file (`docker/searxng/settings.yml`: owner uid 977, group of the admin, mode 660);
+home, and the mode of the settings file of a non-root container (`docker/searxng/settings.yml`: owner uid 977, group of the admin, mode 660);
 (2) the packages (`podman uidmap crun conmon`, `--no-install-recommends`) and the three `netavark` units off;
 (3) the user `hermes-sandbox` (uid 48500, locked, `nologin`, subuid range 300000-365535, in `cron.deny` and `at.deny`);
 (4) the root-owned home and the 4 GB loop file system `/var/lib/hermes-sandbox-store.img` on `/var/lib/hermes-sandbox/data`
@@ -231,9 +231,20 @@ script again (it loads the new image and removes the old sandboxes), then recrea
 
 1. Install (above). `systemctl is-active hermes-podman.socket hermes-podman-netblock.service` prints `active`; `ls -l
    /run/hermes-podman/` shows `podman.sock` owned by 10001, mode 600.
-2. Recreate only `hermes` (the compose file now mounts the socket directory and sets `DOCKER_HOST`):
-   `cd /opt/seshat/docker/hermes && docker compose -p hermes up -d hermes` (it also reruns `hermes-config`). Do not run
-   `docker compose config` or `docker inspect` of `hermes`: they print the secrets.
+2. Switch `hermes` (the compose file now mounts the socket directory and sets `DOCKER_HOST`; `config.yaml` names the new image).
+   `hermes` reads `config.yaml` from the data volume, which only the one-shot `hermes-config` writes, so run it first and
+   check that the volume has the new name, then recreate `hermes`:
+
+   ```bash
+   cd /opt/seshat/docker/hermes
+   docker compose -p hermes up -d hermes-config
+   docker compose -p hermes up -d --force-recreate --no-deps hermes
+   docker exec hermes-hermes-1 grep -c 'docker_image: localhost/' /opt/data/config.yaml     # must print 1
+   # Sandboxes that the old `hermes` started in Docker are invisible to the new one, and nothing reaps them:
+   docker ps -a --filter label=hermes-agent=1 -q | xargs -r docker rm -f
+   ```
+
+   Do not run `docker compose config` or `docker inspect` of `hermes`: they print the secrets.
 3. Admin commands go through the socket, as root:
    `sudo podman --remote --url unix:///run/hermes-podman/podman.sock <ps|images|volume ls|rm -f ...>`. Never run
    `podman` as the user `hermes-sandbox` by hand: it would start a Podman process outside the unit.
@@ -266,8 +277,10 @@ good run.
 | (hourly) A probe with Hermes' limit flags reads `memory.max` 67108864, `pids.max` 32, `cpu.max` 50000 100000 and only `lo` | `crit` |
 | (hourly) Neither the sandbox uid nor a subuid can read a path of `/etc/hermes-podman/unreadable-paths`, and a container with `-v /:/host:ro` cannot either | `crit` |
 
-`unreadable-paths` names real files of this host, so it is created on the host (from the install arguments) and never goes
-into git. Add a path there when a new secret file appears. Run the canary after each change of modes.
+`unreadable-paths` names real files of this host, so it lives on the host and never goes into git. The install script seeds it
+with `.env` and `.env.hermes` of the repository root. Master adds the rest: `--unreadable-paths FILE` (one path per line,
+appended, never removed) or an edit of the file. Add a path when a new secret file appears. Run the canary after each
+change of modes.
 
 ### Reboot and recovery
 
@@ -292,18 +305,20 @@ the API unit; Hermes starts a new one (`No such container` or `is not running`),
 Memory. Two sandboxes at their 1 GB limit fill the 2.5 GB cap of the unit before the API and the `conmon` processes. With a
 Signal turn and a job at the same time the kernel kills the largest process of the unit, and Hermes recovers by starting a new
 sandbox. `memory.events` of the unit (`/sys/fs/cgroup/system.slice/hermes-podman.service/`) shows it. Every `docker exec` through the API leaves two `conmon`
-processes for about 280 s (measured; the cause is in the API): about 2 MB for each pair, in the unit.
+processes for 4 to 8 minutes (measured: 118 after 247 s, 0 after 488 s; the cause is in the API): about 2 MB for each pair, in the unit.
 
 Never write 768 MB in a test while available memory is low: a global OOM killed unrelated user processes in the design spike.
 
 ### Rollback
 
-1. In `docker-compose.yml`, restore the volume line `- /var/run/docker.sock:/var/run/docker.sock`, delete the Podman
-   directory mount and `DOCKER_HOST` (`git revert` of the build commit does it). In `config.yaml`, restore
-   `docker_image: python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7`; `["--read-only"]` is enough
-   for `docker_extra_args`.
-2. `cd /opt/seshat/docker/hermes && docker compose -p hermes up -d hermes`. The Docker volume `seshat_hermes_scratch` is
-   still defined in the compose file, so Docker creates it again.
+1. Restore only the two Hermes files from the commit before the build, so that `docker/hermes/podman/` stays for step 3:
+   `git checkout <commit before the build> -- docker/hermes/docker-compose.yml docker/hermes/config.yaml`. That puts back the
+   volume line `- /var/run/docker.sock:/var/run/docker.sock`, removes the Podman directory mount and `DOCKER_HOST`, and names
+   `python@sha256:168d3a5d...` as the image again (`["--read-only"]` is enough for `docker_extra_args`).
+2. Run the same steps as in the deploy: `docker compose -p hermes up -d hermes-config`, then
+   `docker compose -p hermes up -d --force-recreate --no-deps hermes`, and the `grep -c` check with `docker_image: python@`.
+   The Docker volume `seshat_hermes_scratch` is still defined in the compose file, so Docker creates it again.
+   Remove the sandboxes in the Podman runtime first (`sudo podman --remote --url unix:///run/hermes-podman/podman.sock rm -f -a`).
 3. `sudo docker/hermes/podman/uninstall-podman.sh` (`--dry-run` first). It stops and removes the units and the timers,
    deletes the nft table, unmounts the store, removes the `fstab` line, and puts back the old modes and owners of the
    repository root, the admin home and `docker/searxng/settings.yml`, and the `netavark` units that were enabled. `--purge`

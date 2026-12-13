@@ -1,6 +1,6 @@
 # Hermes Webapp behind Cloudflare Access — design (FRE-1842, phase 1)
 
-Date: 2026-12-13 · Status: DRAFT for the `second-opinion` review. Nothing in this document is built.
+Date: 2026-12-13 · Status: DRAFT, revised after the `second-opinion` review (findings F1 to F6 applied). Nothing in this document is built.
 Phase 1 is investigation and design only. The build waits for FRE-1841 (sandboxes on rootless Podman) and for
 the review. · Author: builder of FRE-1842, from the ticket and the evidence below.
 
@@ -17,27 +17,38 @@ Related: `docs/superpowers/specs/2026-12-13-hermes-signal-qwen-design.md` (FRE-1
    a signed-in caller got an interactive `bash` in the container, started a command through an MCP test, added
    a shell hook, ran `hermes` sub-commands through the chat socket, and switched `terminal.backend` to `local`.
    Today that container holds the Docker socket, which is root on the host.
-   **Therefore: do not ship the Webapp before FRE-1841.** FRE-1841 can remove the host power, but only under
-   conditions that FRE-1841 does not state yet (section 4.1): the Podman user must be dedicated, outside the
-   `docker` group, and unable to read Seshat's files. I found that `/opt/seshat` is world-readable and
-   `/opt/seshat/.env` has mode 664, so a dedicated user could read Seshat's secrets today through a container
-   mount. Without those conditions, a Webapp shell can still reach the host's secrets. With them, the proposed rule
-   is: "a signed-in Webapp user is the owner, with a shell in an unprivileged container with no host power". The
-   decision on the wording is for the owner and the review.
+   **Therefore: do not ship the Webapp before FRE-1841, and only if FRE-1841 meets five conditions** (section 4.1):
+   (1) the Podman user is dedicated; (2) it is outside the `docker` group; (3) it cannot read Seshat's files
+   (`/opt/seshat` is world-readable and `.env` has mode 664 today); (4) a uid-based firewall drop stops every
+   connection that the user's processes open, because a container started through the Podman socket with
+   `--network host` reaches every loopback port (Elasticsearch on 9200 has no authentication; Postgres, Neo4j, Redis,
+   the gateway and Caddy are there too); (5) memory, task and disk limits on the Podman user, because Hermes drops its
+   own per-sandbox limits when cgroups are not delegated. FRE-1841 must add conditions 4 and 5 (review F1, F2).
+   With all five, the AC-6 wording of section 4.1 holds. The owner and the review decide the wording.
 2. **The image holds a built bundle.** `hermes webapp` is a launcher, not a server, and the Webapp needs no
    build step, no Node and no network (section 3.2). The config key `webapp.enabled: true` is enough.
 3. **Sign-in:** use Hermes' `basic` provider (username and scrypt password hash) behind Cloudflare Access. Hermes
    v1.0.3 cannot trust the Cloudflare Access header, and it should not (section 3.3).
 4. **Route:** Caddy to `hermes:9120` over `seshat_hermes_net`. A new Caddy site block that imports `tunnel_only`
    keeps the FRE-1839 guard whole. I tested it on a scratch Caddy (section 3.4). The exact proxy address needs
-   one network change, and that change conflicts with a repo test (FRE-1244). See section 3.3, "Exact proxy
-   address".
+   one network change (pin Caddy at `10.209.0.2`, give the network a live `ip_range`: way A). That change needs a narrow
+   exception to a repo test (FRE-1244). See section 3.3, "Exact proxy address".
 5. **Sessions:** a Signal session is listed and resumable in the Webapp (proved with a seeded session). Whether
    the next Signal turn sees what the Webapp added needs one live check (section 3.5).
 6. **Desktop:** Hermes Desktop has "Extra gateway headers", made for Cloudflare Access service tokens. It signs
    in with the same password (section 3.8).
 7. **RAM:** the gateway with the Webapp on uses about the same as the production gateway (section 3.7). The
-   sandboxes are the cost: each Webapp session can start a 1 GB sandbox, and the host has little free RAM.
+   sandboxes are the cost: each Webapp session can start a 1 GB sandbox, and the host has little free RAM. The
+   per-sandbox flags are not a bound, because Hermes drops them when cgroups are not delegated. The bound is the
+   user-level limit of FRE-1841 condition 5 (section 3.7).
+8. **Cross-site writes (review F3):** Hermes v1.0.3 has an Origin gate for the Webapp: cookie-authenticated writes must
+   be same-origin, and all four terminal and chat sockets check the Origin (section 3.3). It is read from the source,
+   not yet run against a sibling origin. The build proves it with tests, and a small Caddy Origin check is proposed
+   as a second layer.
+9. **AC-1 holds only from the internet (review F5).** Every container on `cloud-sim` passes `tunnel_only` and needs only the
+   password. Peers on `hermes-private` reach port 9120 directly unless the Webapp binds to one address. The design
+   binds it to Hermes' own pinned address (sections 3.3 and 3.4).
+10. **What the owner accepts** is ranked in section 4.4.
 
 ## 2. Method and evidence
 
@@ -100,7 +111,7 @@ turned off." Three facts break that sentence:
 3. The sandbox is the control for **model-driven** commands only. A signed-in person is not model-driven.
 
 So the real control is what the `hermes` container can do. Today: root on the host, through the socket. After
-FRE-1841: only what an unprivileged container can do (section 4.1).
+FRE-1841 with its five conditions: only what an unprivileged container can do (section 4.1).
 
 #### 3.1.2 Model-driven tools in a Webapp chat
 
@@ -120,6 +131,9 @@ list, so that the Webapp does not depend on a default, and extend the test and t
   config. With it I pinned `terminal.backend: docker`. After the `PUT /api/tools/terminal/backend` call that
   answered "ok", the effective config still said `docker`. This protects the one setting that matters for the
   model, and it does not protect against a person who has a shell.
+  The 409 of `PUT /api/config` is **not** the control: it blocks one route only. The overlay is the control,
+  because it is merged over every user write. The build test must try every write path (section 7, AC-6), not
+  only the route that answers 409.
 - **File root.** `HERMES_DASHBOARD_FILES_ROOT` (env) can lock the file browser to an empty directory.
   It does not affect the terminal.
 
@@ -187,15 +201,35 @@ is not guaranteed. Three ways to get an exact address:
 | B. Trust a bounded CIDR, for example `10.209.0.0/29`. | Fits the Hermes rules, breaks AC-2 ("the exact address, not a wide range"). The network has two members, so the range is in fact narrow. |
 | C. No pin, list `10.209.0.2`, and add a start check that fails when Caddy has another address. | A recreate in the wrong order breaks the cookies silently. |
 
-**Recommendation: A**, with a check at deploy time (`docker network inspect` shows Caddy at the pinned
-address) and the test exception. **Do not add a second network for Caddy and Hermes.** `hermes_refuse` matches only
-10.209.0.0/24. A Hermes peer on another subnet would reach Caddy's other listeners with no guard.
+**Decision (review): way A.** Pin Caddy at `10.209.0.2` and Hermes at `10.209.0.3` (the second pin serves the bind
+below). Give `seshat_hermes_net` an `ip_range` of `10.209.0.128/25`, so that containers without a pin never take
+a pinned address. The FRE-1244 test gets a narrow exception for both pins, with a seeded negative.
 
-The Webapp also listens on `0.0.0.0` inside the container by default, so `hermes-signal` and `hermes-proxy` (both on
-`hermes-private`) can reach port 9120 (I saw 200 on `/api/health` from a peer on the same network). They face the
-sign-in only. For a smaller exposure, `webapp.host` can be one literal address (`_specific_address`,
-`webapp_listener.py`), for example Hermes' own pinned address on `seshat_hermes_net`. Then `hermes-private` peers cannot
-connect, and the listener also gets a loopback socket. I did not test a specific bind: it is a build step with a test.
+- **Deploy check.** Read `docker network inspect seshat_hermes_net` and require **both** `IPAM.Config[0].IPRange`
+  equal to `10.209.0.128/25` **and** Caddy at `10.209.0.2`. The address alone proves only the present state. The
+  `IPRange` proves that the network was recreated with a pool that excludes the pinned addresses, so no container can
+  take `.2` after a restart.
+- **Order.** The network is recreated, so Hermes must be stopped first (README "Stop order"), then Caddy, then the
+  network, then both services.
+- **Fallback if the network cannot be recreated:** trust `10.209.0.2/31`. The /31 holds `.2` and `.3`. The network has
+  two members (Caddy and Hermes), and Docker hands out the lowest free address, so Caddy always sits inside it. It also
+  contains Hermes itself, which is harmless: a shell in Hermes needs no forged header. The cost: AC-2 no longer says "the
+  exact address", and the deploy check must also require that the network has exactly two members.
+
+**Do not add a second network for Caddy and Hermes.** `hermes_refuse` matches only 10.209.0.0/24. A Hermes peer on
+another subnet would reach Caddy's other listeners with no guard.
+
+**Who can reach port 9120 (review F5).** With the default bind `0.0.0.0`, `hermes-signal` and `hermes-proxy` (both on
+`hermes-private`) reach port 9120 directly (200 on `/api/health`, measured), and the password is the only layer. The design binds
+the Webapp to one address: `webapp.host: 10.209.0.3`, Hermes' own pinned address on `seshat_hermes_net` (way A pins it).
+A listener on that address takes only connections that are addressed to it, so a peer that dials Hermes' address on
+`hermes-private` is refused. The only other member of `hermes-net` is Caddy. The key takes one literal address
+(`_specific_address`, `gateway/webapp_listener.py`), and the listener also gets a loopback socket for use inside the
+container. Costs: a healthcheck or probe inside the container must use loopback or that address, and the start fails
+if the pinned address is missing, which is the safe way to fail. **Not tested now** (the scratch run used `0.0.0.0`).
+The build proves it with a seeded negative: a connection from `hermes-signal` to Hermes' `hermes-private` address on
+port 9120 must be refused, and one from Caddy must work. After that, only Caddy can reach 9120 (and the cloud-sim
+peers through Caddy: section 3.4).
 
 #### Can Hermes trust the Cloudflare Access identity instead of its password?
 
@@ -205,12 +239,43 @@ headers (service tokens for Hermes' own calls). Building one is a bad idea:
 
 - A header is a bearer claim. Caddy would have to check the signed `Cf-Access-Jwt-Assertion` first, and stock Caddy
   cannot (the PWA gateway does it in Python, FRE-1531).
-- Port 9120 is reachable from `hermes-private` without Caddy (shown above), so a header check at Caddy is bypassable
-  by any container on that network.
+- Port 9120 is reachable from `hermes-private` without Caddy with the default bind (shown above), so a header check at
+  Caddy is bypassable by any container on that network.
 - The docs say never to expose the Webapp without a sign-in provider, and the gate engages by itself.
 
 Two independent layers are the point: Access (identity at the edge) and the password (a second factor that does not
 depend on Cloudflare).
+
+#### Cross-site and sibling-origin requests (review F3)
+
+The session cookies are `SameSite=lax`. A page on a sibling host of the same zone is **same-site**, so the browser sends
+the Hermes cookies with its requests. (The owner's Access session may also cover the sibling hosts, for example the
+PWA, so Access does not stop a script on one of them.) Hermes must refuse such requests itself. What v1.0.3 has,
+from the source (read, **not yet run** against a sibling origin):
+
+- **HTTP writes.** For the `webapp` surface (`own_origin_cookie_writes=True`, `hermes_cli/web_server_surface.py:74`)
+  the sign-in middleware refuses a request that carries the session cookies, with a method other than GET, HEAD, OPTIONS
+  and TRACE, unless `cookie_origin_is_allowed` passes (`dashboard_auth/middleware.py:281-292`,
+  `dashboard_auth/request_utils.py:55-94`). The rule: the Host must be accepted. With no Origin, the request passes only
+  without browser Fetch Metadata (`Sec-Fetch-Site` absent or `none`). With an Origin, `Sec-Fetch-Site: same-origin` is
+  required, and a browser without Fetch Metadata must send an Origin equal to the public URL. A `text/plain` POST to
+  `/api/mcp/servers` from a sibling page carries an Origin and `Sec-Fetch-Site: same-site`, so it gets 403. A few read
+  routes that run git are refused the same way.
+- **WebSockets.** `/api/ws` (`gateway/run_api.py:623-646`), `/api/host-terminal`, `/api/pty` and `/api/console` (through
+  `_ws_gate`, `hermes_cli/web_server_chat.py:151-166`) all call `ws_host_origin_reason` (`web_server_boundary.py:330`). An
+  Origin that is present must name the accepted host (the bound host and the host of `webapp.public_url`), so a sibling
+  Origin gets `origin_mismatch` (close code 4403). Each socket also needs a one-use ticket from
+  `POST /api/webapp/socket-ticket`, which is a cookie write behind the check above.
+- **Gaps.** A request with no Origin and no Fetch Metadata passes. A non-web Origin (`file:`, `app:`, `null`) passes the
+  WebSocket check. A page cannot produce either one, because they are the Desktop and tool paths. So the check does not
+  replace the credential, and it fails open for non-browser clients.
+- **Proposed second layer, in the new Caddy block** (small, testable offline): answer 403 when the request has an `Origin`
+  that starts with `https://` and names a host other than the request host, for every path and every method. Desktop sends
+  no `https://` page Origin, so it is not blocked (the build proves that too). It does not depend on Hermes code.
+- **Build tests (section 6).** With a valid cookie jar and `Origin: https://<sibling>.<zone>` plus `Sec-Fetch-Site:
+  same-site`: an upgrade of each of `/api/ws`, `/api/host-terminal`, `/api/pty` and `/api/console` must fail, and a
+  `text/plain` POST to `/api/mcp/servers` must fail (and must not create a server). Add a same-origin positive control for each,
+  and a seeded negative (remove both layers, the sibling request must then succeed, so the test can fail).
 
 #### Phone, including a home-screen app
 
@@ -255,10 +320,39 @@ placeholder default in git, as for the other hosts):
 			dial_timeout 10s
 		}
 	}
-	log { ...same credential filter as the other tunnel blocks... }
+	log {
+		# output as the other tunnel blocks (the same file and mode)
+		format filter {
+			request>headers>Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Client-Id delete
+			request>headers>Cf-Access-Client-Secret delete
+			request>headers>X-Cf-Access-Jwt-Assertion delete
+			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			response>headers>Set-Cookie delete
+			request>uri query {
+				delete ticket
+				delete token
+			}
+			wrap json
+		}
+	}
 	handle_errors { ...same as the API block... }
 }
 ```
+
+**Log filter (review F4).** The filter is the one of the OTLP block (`config/cloud-sim/Caddyfile`, about lines 250-252)
+and adds three things. (a) `Cf-Access-Client-Id` and `Cf-Access-Client-Secret` are deleted: Hermes Desktop sends them on every
+request (3.8), and the access log is a file of mode 644. (b) The WebSocket ticket: the sockets accept the one-use ticket
+in the query string (`?ticket=`, seen in the scratch run) and a legacy `?token=` (`web_server_chat.py:354`), and the
+access log records the full URI. The `query` filter removes both. A one-use ticket is worth little after the upgrade,
+but the log is not the place for it. (c) `Cookie`, `Authorization` and `Set-Cookie`: Caddy 2 replaces these with
+`REDACTED` by default, and the global options block of the repository does not set `log_credentials`. The explicit
+deletes make that independent of a later option. Build tests: the block names every header and the `query` filter
+(the Caddyfile guard test), and `caddy validate` passes on the pinned image. Then make one request that carries each
+secret and grep the log for the values.
 
 No `response_header_timeout`, no `flush_interval`: the same two decisions as the `:8600` block (a long
 WebSocket and a long generation must not be cut). Caddy forwards `Host` unchanged, so the Webapp sees the public
@@ -289,6 +383,16 @@ that subnet. The route reaches only port 9120: the block names one upstream.
 Extend it: the new block imports `tunnel_only` first, proxies only to `hermes:9120`, and the Hermes subnet never
 passes `tunnel_only`. Add a seeded negative.
 
+**AC-1 holds only from the internet (review F5).** `tunnel_only` admits any peer in 172.25.0.0/16, not only cloudflared.
+Every container on `cloud-sim` (the gateway, the datastores, the PWA, the collector) can send `Host: <hermes-hostname>` to
+`caddy:80` and reach the Hermes sign-in with **no Access check**. For these peers the password is the only layer, and the
+rate limit is weak: Hermes takes the client address from `X-Forwarded-For`, which the block builds from the
+`CF-Connecting-IP` header, and such a peer can set that header to any value, so it can rotate the address. The PWA and API
+blocks trust the same header today. Options: (a) accept: a `cloud-sim` container is already inside the trust zone, and an
+attacker needs a compromised container and the password; (b) pin cloudflared's address with the IPAM technique of
+3.3 and add a `remote_ip` match to this block only. I recommend (a) for now and a note in the runbook. The owner decides.
+Peers on `hermes-private` are closed by the specific bind of 3.3. The AC-1 wording should say "from the internet".
+
 **Cloudflare objects for the owner's Terraform session** (by role and setting; no hostnames, ids or emails here).
 The Terraform lives in the private repo, `infrastructure/terraform-cloudflare`, and a Claude session on the owner's Mac
 applies it.
@@ -308,13 +412,16 @@ applies it.
 5. **Access policy 2, Service Auth, for Hermes Desktop.** A service token named for this use, one policy that
    includes only that token. The token id and secret go to the owner's Mac (Desktop "Extra gateway headers", 3.8).
    Without it, Desktop cannot pass Access (it is not a browser session that Access knows). Scope the token to this
-   application only. Rotate it on a schedule that matches the other service tokens.
+   application only. Set a token lifetime that the owner will keep up (for example six months) and rotate it on that
+   schedule. **Add a `Require` rule for the Mac's egress IP range or the owner's country, if Access allows it on a Service
+   Auth policy.** I could not confirm that from the Cloudflare documentation: the policy page marks the Service Token
+   selectors as needing the Service Auth action and says nothing about combining them with IP or country selectors.
+   The Terraform session must try it, and test a request with the token from an address outside the range (it must be
+   refused). If Access refuses the combination, accept the token alone and rely on the Hermes password.
 6. **Zone settings for the hostname (config or cache rules).** (a) Bypass cache, so that no response is stored.
    The Webapp serves per-user JSON and the static bundle; Access is checked before the cache, but a bypass is
    one line of insurance. (b) Rocket Loader, Auto Minify and Email Obfuscation off (they rewrite HTML and JavaScript,
    and can break the bundle). (c) WebSockets stay on (this is the zone default; the Webapp chat is a WebSocket).
-   (d) Do **not** add a WAF skip or bypass rule. The managed WAF rules may refuse a request body that holds a shell
-   command (for example a terminal or MCP call): that is acceptable and a small extra layer.
 7. **Nothing else.** No gRPC toggle (ADR-0136), no new WARP route (FRE-1244 retired them).
 
 **Check for the master after this:** from outside, `curl -I https://<hermes-hostname>/` must answer a redirect to the
@@ -351,7 +458,8 @@ Access login and show no Hermes content. A request with the service token must r
 - Idle limit: the Hermes source itself says "under the ~100 s tunnel cap" and sets a server ping every 20 s with a 20 s
   timeout on a non-loopback bind (`hermes_cli/config_defaults.py:1000-1001`, `web_server_keepalive.py`). That is inside
   Cloudflare's idle limit. Do not raise `ws_ping_interval` above about 40 s.
-- A bind to 0.0.0.0 inside the container counts as non-loopback, so the ping is on (the scratch run used it).
+- A bind to 0.0.0.0 inside the container counts as non-loopback, so the ping is on (the scratch run used it). A literal
+  non-loopback address counts the same.
 - The upload limit is 16 MiB per file in the Webapp, far below Cloudflare's request size limit.
 - HTTPS and secure contexts: see 3.3, phone. The Webapp needs HTTPS for the microphone, clipboard reads and notifications.
 
@@ -371,10 +479,19 @@ session adds an in-process agent (not measured: it needs a model call) and a PTY
 The larger cost is the sandboxes. `docker/hermes/README.md` ("Worst case for the whole host") counts at most two
 sandboxes (one Signal session, one job), 2 GB. A Webapp chat is one more session and can start its own sandbox
 (1 GB). Then the bound is three sandboxes, 3 GB. At the time of the measurement the host had 520 MB free and about
-1.5 GB available (`free -m`), and no swap. That does not fit three sandboxes. The build must either lower
-`terminal.container_memory`, or cap the concurrent sessions (`max_concurrent_sessions`, `gateway/run.py:3771`, unset
-today; **unknown** whether Webapp sessions count against it), or serialize the sessions. Build step: open three
-sessions that each run a command, count the sandboxes, and then set the bound that holds.
+1.5 GB available (`free -m`), and no swap. That does not fit three sandboxes.
+
+**The per-sandbox flags are not a bound (review F2).** Hermes probes once per process whether `--cpus`, `--memory` and
+`--pids-limit` work. If the probe fails because cgroups are not delegated, it drops all three with a warning
+(`terminal_backends/docker.py:475-515`). Rootless Podman has no cgroup delegation unless the host sets it up. So a
+sandbox could run with no memory limit, and nothing in Hermes would stop it. A shell in the container can also start a
+container with no flags at all. The only bound that holds is a limit on the Podman **user**: FRE-1841 condition 5
+(memory, task and disk limits for that user, for example a systemd slice with `MemoryMax` and `TasksMax` for the user
+and a size limit on its container storage), sized below the host's free RAM. This section and risk R4 rely on that limit,
+not on `terminal.container_memory`. Build checks: the probe warning is absent from the Hermes log (the per-sandbox
+limits are active); a process in a container that allocates past the user limit is killed while the host stays up;
+three Webapp sessions that each run a command stay inside the limit. Optional on top: cap the sessions
+(`max_concurrent_sessions`, `gateway/run.py:3771`, unset today; **unknown** whether Webapp sessions count against it).
 
 ### 3.8 Hermes Desktop on the Mac (question 8)
 
@@ -395,40 +512,49 @@ sessions that each run a command, count the sandboxes, and then set the bound th
 
 ### 4.1 The decision: what "signed in" means
 
-Today the `hermes` container holds `/var/run/docker.sock` (accepted by the owner on 2026-12-13). With it, a signed-in Webapp
-caller has root on the host, through a rail that no setting can turn off. After FRE-1841 the container holds only a
-rootless Podman socket (FRE-1841). **That removes the host power only if the socket belongs to the right user.**
-FRE-1841 says "a dedicated unprivileged user (for example `hermes-sandbox`)" and, in its AC-4, that no Seshat
-container, volume or Docker resource is reachable from that user. It does not say the following, and the Webapp makes
-each point matter, because the Webapp shell can start any container through that socket:
+Today the `hermes` container holds `/var/run/docker.sock` (accepted by the owner on 2026-12-13). With it, a signed-in
+Webapp caller has root on the host, through a rail that no setting can turn off. After FRE-1841 the container holds only a
+rootless Podman socket. **That removes the host power only under five conditions.** The Webapp shell can start any
+container through that socket, with any flag, so the owner of the socket and the limits on that owner are the whole
+boundary. FRE-1841 asks for "a dedicated unprivileged user" and, in its AC-4, that no Seshat container, volume or Docker
+resource is reachable from that user. That is not enough. FRE-1841 must carry these five conditions, and each has a
+probe that runs **through the Podman socket** after FRE-1841:
 
-- The user must be dedicated, and must **not** be in the `docker` group. A member of that group could start a rootless
-  container that mounts `/var/run/docker.sock`: root again.
-- The user must not read Seshat's files. Observed on the host today (modes only, no content): `/opt/seshat` is
-  `drwxr-xr-x`, `/opt/seshat/.env` is `-rw-rw-r--` (world-readable), `.env.hermes` and `.env.caddy` are `-rw-------`.
-  A rootless container started with `-v /opt/seshat:/s` as an unrelated user would read `.env`, which holds Seshat's
-  keys and database passwords. So FRE-1841 needs a requirement: either tighten those modes, or deny the Podman user
-  the path (for example a mode `750` directory with a group that the Podman user is not in).
-- The check is a probe, not a statement: from a container started through the Podman socket, `-v /:/host` and
-  `-v /var/run/docker.sock:/s` must show nothing of value (no `.env`, no `pass` store, no SSH keys, no socket).
+| # | Condition | Why | Probe (must show nothing of value, or a refusal) |
+|---|---|---|---|
+| 1 | The Podman user is dedicated (not the main VPS user) | The main user owns `pass`, SSH keys and the repository | `id` of the user; no shared home with the main user |
+| 2 | It is **not** in the `docker` group | A member could mount `/var/run/docker.sock` into a container: root again | `id` lacks `docker`; a container with `-v /var/run/docker.sock:/s` sees no socket |
+| 3 | It cannot read Seshat's files | Observed today (modes only): `/opt/seshat` is `drwxr-xr-x`, `/opt/seshat/.env` is `-rw-rw-r--` (world-readable), `.env.hermes` and `.env.caddy` are `-rw-------`. A container with `-v /opt/seshat:/s` would read `.env` (Seshat keys and database passwords). Tighten the modes or deny the user the path | A container with `-v /:/host` finds no `.env`, no `pass` store, no SSH keys |
+| 4 | A **uid-based firewall drop** on every connection that the user's processes open (review F1) | With `--network host`, a container shares the host's network. It then reaches every loopback port (Elasticsearch 9200 has no authentication; Postgres, Neo4j, Redis, the gateway, Caddy) and the addresses of all Docker bridges (the `cloud-sim` containers). The sandboxes use `--network none`, so the drop costs them nothing | A container with `--network host` (and one with the default network) cannot connect to `127.0.0.1` on 9200, 5432, 7687, 6379, 9001, 80 and 8600, to a `cloud-sim` container address, to a `hermes-net` address, or to an external address |
+| 5 | **User-level memory, task and disk limits** (review F2) | Hermes drops its per-sandbox limits when cgroups are not delegated (3.7). A shell can also start containers without flags | A container that allocates, forks or writes past the limit is stopped, and the host stays up |
 
-**If FRE-1841 uses the main VPS user, or a user with the `docker` group, the post-FRE-1841 wording of AC-6 does not
-hold, and the Webapp must not ship.** Given those conditions, a shell in the container can do the following, and
-nothing more:
+Notes on condition 4. The rule must match the Podman user's uid **and its sub-uid range** (for example an nftables
+`meta skuid` set), because a process inside a rootless container runs as a sub-uid on the host unless it is the
+container's root. The probe therefore runs as container root and as a non-root container user. A drop also blocks image
+pulls by that user, so the sandbox image must be loaded by an admin step (for example `podman load`). FRE-1841 must add
+conditions 4 and 5 to its text, its acceptance criteria, `docker/hermes/check-bump.py` and its runbook.
+
+**If FRE-1841 uses the main VPS user, a user in the `docker` group, or leaves condition 4 or 5 out, the AC-6 wording
+below does not hold, and the Webapp must not ship.**
+
+With all five in place, a shell in the container can do the following, and nothing more:
 
 - read and change all Hermes data: memory, sessions, `config.yaml`, skills;
 - read the process environment: the Exa and Brave keys, the Linear key with write access, the Signal account number
   and the allow-list;
 - send and read Signal messages as the bot, through `hermes-signal` on `hermes-private` (the daemon has no authentication);
-- start sandboxes (unprivileged, rootless);
+- start sandboxes (unprivileged, rootless, no network, inside the user limits);
 - reach the model through Caddy `:8600` (inference paths only), and the four proxy hosts.
 
-It cannot reach Seshat's datastores (`seshat_cloud-sim` is not attached), nor Caddy's other listeners (guard), nor the
-host. That is the same reach that the owner already has when working through Signal, plus a shell.
+Through Hermes' own networks it cannot reach Seshat's datastores (`seshat_cloud-sim` is not attached), nor Caddy's other
+listeners (guard). Through the Podman socket it **could** (host networking), and condition 4 is what closes that. The
+shell has the reach that the owner already has when working through Signal, plus a shell.
 
-**Proposed wording for AC-6 (for the owner and the review to confirm):** "Every command that the *model* runs goes to the
-sandbox. A signed-in Webapp user can run commands in the `hermes` container, which holds no host power (FRE-1841, with the three conditions above). That is
-accepted, and the Webapp stays behind two sign-ins. No Webapp route reaches the host."
+**Proposed wording for AC-6 (for the owner and the review to confirm):** "Every command that the model runs goes to the
+sandbox with the shipped configuration. A signed-in Webapp user has a shell in the `hermes` container. That shell controls
+the Signal account, the Linear key and all Hermes data. A container started through the Podman socket reads no Seshat file,
+opens no connection (loopback or external), and stays inside the memory and disk limits of the Podman user. Each point has
+a probe."
 
 **If the owner does not accept that**, the options are weaker, not stronger:
 
@@ -450,7 +576,7 @@ phone / Mac --HTTPS--> Cloudflare (Access: owner + service token) --tunnel--> cl
 ```yaml
 webapp:
   enabled: true
-  host: 0.0.0.0                       # or Hermes' pinned hermes-net address (tested in the build)
+  host: 10.209.0.3                    # Hermes' own pinned address on seshat_hermes_net (3.3); not 0.0.0.0
   port: 9120
   public_url: "${HERMES_WEBAPP_PUBLIC_URL}"
 dashboard:
@@ -470,72 +596,100 @@ published.
 is made once with the Hermes function (`plugins.dashboard_auth.basic.hash_password`) in a one-off container. Never print
 the password or the hash. Note that the secret must be stable, or every restart signs the owner out.
 
-`docker-compose.cloud.yml`: the Caddy `ipv4_address` and the network `ip_range` (3.3, way A); `HERMES_WEB_HOST` in the
-Caddy environment. `config/cloud-sim/Caddyfile`: the block of 3.4. Tests as listed in the build plan.
+`docker-compose.cloud.yml`: the Caddy `ipv4_address` (`10.209.0.2`) and the network `ip_range` (`10.209.0.128/25`) of
+`seshat_hermes_net` (3.3, way A); `HERMES_WEB_HOST` in the Caddy environment. `docker/hermes/docker-compose.yml`: the
+`hermes` pin (`10.209.0.3`) on `hermes-net`. `config/cloud-sim/Caddyfile`: the block of 3.4, with the log filter and the
+optional Origin check. Tests as listed in the build plan.
 
 ### 4.3 Hardening that is cheap and kept even though it is not the control
 
 1. `HERMES_MANAGED=true` and the managed overlay (3.1.3): the model's sandbox cannot be switched off from the browser.
 2. `HERMES_DASHBOARD_FILES_ROOT` on an empty tmpfs: the file browser shows nothing of the data volume.
-3. A specific `webapp.host` bind, if it works: the Webapp is not reachable from `hermes-private`.
+3. The specific `webapp.host` bind (3.3): the Webapp is not reachable from `hermes-private`. This is part of the design, and
+   the build proves it.
 4. `platform_toolsets.cli` pinned.
 5. Optional: Caddy refuses `/api/host-terminal`, `/api/pty` and `/api/console` on this host. It removes the rail for the owner
    too. Say so in the PR if it is built, and do not call it a control.
+6. The Caddy Origin check of 3.3: a second layer behind the Hermes Origin gate.
+
+### 4.4 What the owner accepts
+
+A signed-in Webapp user (the owner, or anyone who has both sign-ins) can do the following. The list starts with the most
+serious. It assumes FRE-1841 with all five conditions.
+
+| Rank | What the owner accepts | Why it ranks here | Limit |
+|---|---|---|---|
+| 1 | **Control of the Signal account.** Send and read messages as the bot, read the allow-list, and change the Hermes settings that decide who may talk to it | The account is a person's number, so a message is a statement in the owner's name, and it is the only path to the owner's phone | The daemon has no authentication, by FRE-1839 design. The owner is the only user |
+| 2 | **The Linear key.** It is Seshat's own key. It can move tickets to `Approved`, which is the implement gate, so it can start work that the owner did not approve | A move to `Approved` makes the builder process act | The ticket gate and master's review still stand. Consider a Linear key with less scope (a build step to check) |
+| 3 | **Hermes memory, sessions, skills, hooks and MCP servers.** Read all of it, and add code that runs again at each start (a hook, an MCP stdio server, a skill) | Persistence inside the container, and a view of every conversation | Confined to the container and the Podman user limits. A rebuild from the image does not clear the data volume |
+| 4 | **Model inference** through the local model server | Compute and queue time on the owner's Mac, not money | Caddy `:8600` allows inference paths only |
+| 5 | **Exa and Brave cost.** The two search keys are in the process environment | Direct spend, but small and capped by the vendors' plans | Spend alerts at the vendors. The owner confirms the plan limits |
+
+What the owner does **not** accept, and the five conditions make sure of: a file of Seshat, a Seshat datastore, a connection
+to the loopback ports or to Docker networks, or root on the host.
 
 ## 5. Risks and unknowns
 
 | # | Risk or unknown | Size | What to do |
 |---|---|---|---|
-| R1 | A signed-in Webapp user has a shell in the `hermes` container (root on the host until FRE-1841; after it, only as safe as the Podman user: 4.1) | High before FRE-1841, and after it unless the Podman user is dedicated, outside `docker`, and cannot read Seshat's files | Gate the build on FRE-1841. The review decides the AC-6 wording |
+| R1 | A signed-in Webapp user has a shell in the `hermes` container (root on the host until FRE-1841; after it, only as safe as the Podman user and its firewall and limits: 4.1) | High before FRE-1841, and after it unless all five conditions hold | Gate the build on FRE-1841 with the five conditions and their probes. The review decides the AC-6 wording |
 | R2 | Two sign-in layers, one owner. A stolen phone with an open Access session and a saved password gives a shell | Medium | The access-token life is configurable (`session_ttl_seconds`), the 30 day refresh is fixed. Use the device lock. `hermes webapp --sign-out` rotates the browser credential |
-| R3 | The 10.209.0.2 pin conflicts with the FRE-1244 test, and the network must be recreated | Medium | Way A with a narrow test exception, or way B with the owner's agreement. Recreate in the quiet-time window, Hermes stopped |
-| R4 | Sandbox RAM: three sandboxes do not fit the host | Medium | 3.7: bound the sessions, measure in the build |
+| R3 | The `10.209.0.2` and `10.209.0.3` pins conflict with the FRE-1244 test, and the network must be recreated | Medium | Way A (decided) with a narrow test exception, and a deploy check of `IPAM.Config.IPRange`. Fallback `10.209.0.2/31` if the network cannot be recreated. Recreate in the quiet-time window, Hermes stopped |
+| R4 | Sandbox RAM: three sandboxes do not fit the host, and Hermes drops the per-sandbox limits when cgroups are not delegated | Medium | 3.7: the bound is the user-level limit of FRE-1841 condition 5. Check that the probe warning is absent, and measure in the build |
 | R5 | Home-screen app and Access login (iOS) | Low | Use the browser tab if the app loses the login. The owner tests |
 | R6 | `session.list` empty in my run; no proof for a real Signal session | Low | The live check of 3.5 |
 | R7 | Agent Screen starts a container through the socket, with flags I did not read | Medium before FRE-1841 | Read `bots/desktop/runtime.py` in the build. Same exposure as the shell |
 | R8 | The Webapp is a large surface (444 routes, one owner), reachable only after two sign-ins. A bug before sign-in in Hermes would meet only the Access layer | Medium | Access first, so an anonymous caller never reaches Hermes. Pin the version (already pinned). Watch Hermes' security notes at each bump |
-| R9 | Hermes' own docs say the password provider is "not suitable for direct public-internet exposure" | Low here | It is behind Access. Rate limit needs the real client IP: the trusted proxy and `CF-Connecting-IP` give it |
+| R9 | Hermes' own docs say the password provider is "not suitable for direct public-internet exposure" | Low here | It is behind Access. Rate limit needs the real client IP: the trusted proxy and `CF-Connecting-IP` give it. A `cloud-sim` peer can set that header and rotate the address (3.4) |
 | R10 | Startup of three to four minutes; Caddy shows 502 meanwhile | Low | Document it. Do not restart Hermes when the owner is using it |
 | R11 | `HERMES_MANAGED=true` also disables `hermes update` and other writes | Low | Intended. The image is pinned and updated by rebuild |
 | R12 | `${HERMES_WEBAPP_PUBLIC_URL}` expansion in the Webapp's own config read | Low | Prove in the build; the failure mode is "Webapp off" |
+| R13 | A sibling host of the same zone sends cookie-carrying requests (same-site). The Hermes Origin gate is read from source, not run | Medium | The build tests of 3.3, with a seeded negative, and the Caddy Origin check as a second layer |
+| R14 | `cloud-sim` peers reach the Hermes sign-in with no Access check (AC-1 is "from the internet") | Low to medium | 3.4: accept and document, or pin cloudflared. The owner decides |
+| R15 | The Cloudflare Access service token for Desktop leaks through the log or the Mac | Medium | Log filter (3.4), token lifetime, an IP or country `Require` rule if Access allows it (3.4, item 5) |
 
 ## 6. Build plan (after FRE-1841 and the review)
 
 1. Worktree branch, tests first. Extend `tests/scripts/test_hermes_signal.py`: the new Caddy block (guard first, one
-   upstream, 9120, credential filter), a seeded negative; `platform_toolsets.cli` equals the Signal list; `webapp.public_url`
-   holds no literal host; `trusted_proxies` is one exact address that equals the pinned Caddy address; the managed overlay pins
-   `terminal.backend`; the three new variable names are in `write-env.sh` and never printed. Add the narrow exception to
-   `test_compose_no_hardcoded_container_ips.py`, with a seeded negative.
+   upstream, 9120, the log filter of 3.4 with the `Cf-Access-Client-*` deletes and the `query` filter, the Origin check),
+   a seeded negative; the Origin tests of 3.3 (four upgrades and the `text/plain` POST with a sibling Origin must fail,
+   same-origin controls must pass, a seeded negative); `platform_toolsets.cli` equals the Signal list; `webapp.public_url`
+   holds no literal host; `trusted_proxies` is one exact address that equals the pinned Caddy address, `webapp.host` is the pinned Hermes address and
+   not `0.0.0.0`; the managed overlay pins
+   `terminal.backend`; the three new variable names are in `write-env.sh` and never printed. Add the narrow exception for both pins to
+   `test_compose_no_hardcoded_container_ips.py` (allowed only on a network whose `ip_range` excludes the address), with a
+   seeded negative.
 2. `config.yaml`, `docker-compose.yml`, `docker-compose.cloud.yml`, `Caddyfile`, `write-env.sh`, `check-bump.py` (add the
    `cli` key to check 1 and check 2), README ("Where code runs": add the Webapp rows of 3.1; live checks AC-16 and on),
    `CLOUD_DEPLOYMENT.md` (site blocks: nine). Update the FRE-1839 design doc, "Non-goals" (A web UI) and AC-5.
 3. Rerun the guard test of section 3.4 on the pinned Caddy image (`docker-compose.cloud.yml`), because the scratch
    run used `caddy:2-alpine`. Offline scratch run as in this document (the scripts are short; keep them in the PR description, not in the repo): sign-in,
-   cookies, the specific-bind test, WebSocket through the scratch Caddy, `${HERMES_WEBAPP_PUBLIC_URL}` expansion, the three-session
+   cookies, the specific-bind test (a peer on `hermes-private` is refused), WebSocket through the scratch Caddy, the Origin tests,
+   a log grep for the secrets, `${HERMES_WEBAPP_PUBLIC_URL}` expansion, the three-session
    sandbox count.
 4. PR with the evidence. Master merges.
 5. Deploy order (master): (a) the owner's Terraform session applies the Cloudflare objects of 3.4 (it can go first: until the
-   Caddy block exists the hostname answers 404 behind Access); (b) stop the Hermes project (`down`, not `-v`); (c) recreate Caddy
-   with the network change, at a quiet time (the PWA is down for seconds); (d) run `write-env.sh` after the owner stores the
+   Caddy block exists, the hostname reaches the existing `:80` site, which answers 308, not 404, and only behind Access); (b) stop the Hermes project (`down`, not `-v`); (c) recreate the network with the `ip_range` and the pins, then Caddy, at a quiet time (the PWA is down for seconds), and run the
+   `IPAM.Config.IPRange` check; (d) run `write-env.sh` after the owner stores the
    password hash and secret in `pass`; (e) `up -d`; wait four minutes; (f) the checks below.
 
 ## 7. Acceptance checks
 
 | AC | Check | Evidence now (phase 1) | After the deploy (master) |
 |---|---|---|---|
-| 1. Only through Access | No Access login, no Hermes page | The Caddy block imports `tunnel_only`: a request that does not come from cloudflared gets 403 (scratch test). Port 80 on the host loopback arrives with the bridge gateway as peer and is refused | `curl -I https://<hermes-hostname>/` gives a redirect to the Access login with no Hermes content. From the VPS: `curl -H 'Host: <hermes-hostname>' http://127.0.0.1/` gives 403. With the service token: the Hermes login page |
-| 2. Hermes sign-in, exact proxy | `webapp.public_url` and `dashboard.trusted_proxies` exact | Scratch: gate on, `basic` only, wrong password 401, `Secure` cookies only for the trusted peer | `/api/status` (public) shows `auth_required: true`, `auth_providers: ["basic"]`. The cookie names start with `__Host-`. `docker network inspect` shows Caddy at the pinned address |
+| 1. Only through Access (from the internet) | No Access login, no Hermes page. **Not claimed for `cloud-sim` peers** (3.4) | The Caddy block imports `tunnel_only`: a request that does not come from cloudflared gets 403 (scratch test). Port 80 on the host loopback arrives with the bridge gateway as peer and is refused | `curl -I https://<hermes-hostname>/` gives a redirect to the Access login with no Hermes content. From the VPS: `curl -H 'Host: <hermes-hostname>' http://127.0.0.1/` gives 403. With the service token: the Hermes login page. From `hermes-signal` or `hermes-proxy`: a connection to Hermes' `hermes-private` address on 9120 is refused. From a `cloud-sim` container, the sign-in is reachable: expected and documented |
+| 2. Hermes sign-in, exact proxy | `webapp.public_url` and `dashboard.trusted_proxies` exact | Scratch: gate on, `basic` only, wrong password 401, `Secure` cookies only for the trusted peer | `/api/status` (public) shows `auth_required: true`, `auth_providers: ["basic"]`. The cookie names start with `__Host-`. `docker network inspect seshat_hermes_net` shows Caddy at `10.209.0.2`, Hermes at `10.209.0.3` **and** `IPAM.Config[0].IPRange` equal to `10.209.0.128/25` |
 | 3. Streaming chat, tables, code, tool calls | A live turn | Not possible without a model call. Source: the chat is a WebSocket stream | The owner opens a chat on the phone with a table request and a `terminal` call. **Needs the owner's OK for a live turn** |
 | 4. Signal session continues | Same session in the Webapp | Seeded `signal` session listed, searchable, resumable (3.5) | The live check of 3.5, with the owner |
 | 5. Desktop connects | Machines, Remote, Test passes | Extra headers and password sign-in exist in the source (3.8) | The owner adds the connection with the service token and presses Test (HTTP and WebSocket) |
-| 6. Commands in the sandbox or off | See 4.1 | Model tools: same set as Signal (3.1.2). Webapp features: shell, MCP stdio, hooks, `cli.exec`, config write proven live **in the container**. They cannot be turned off, so the criterion needs the new wording | After FRE-1841: `docker inspect` of `hermes` shows no Docker socket and no root-equivalent mount; the Podman user is dedicated, not in the `docker` group, and reads nothing of `/opt/seshat`, `.env`, `pass` or SSH keys; a container started through the Podman socket with `-v /:/host` and with `-v /var/run/docker.sock:/s` shows nothing of value; a command in the Webapp terminal cannot start a privileged container or reach the host; the host-side sandbox check of the README still passes; `terminal.backend` stays `docker` after a `PUT` (managed overlay) |
-| 7. Caddy guard holds | The new route reaches only the Webapp port | Scratch Caddy table in 3.4: every Hermes-side request except the model path is refused, including the new host | From the Hermes container (`docker exec`, as README AC-4b), `http://caddy:80` with the new Host answers 403 (README AC-4b, add the new host). The updated test file passes in CI |
-| 8. RAM | Measured and within budget | 3.7: the gateway adds about 20 MiB or less. Sandboxes are the issue | Master reads `docker stats` and `free -m` with one Webapp session open, and with the sandbox bound in place |
+| 6. Commands in the sandbox or off | See 4.1 (wording proposed there) | Model tools: same set as Signal (3.1.2). Webapp features: shell, MCP stdio, hooks, `cli.exec`, config write proven live **in the container**. They cannot be turned off, so the criterion needs the new wording | (a) The five FRE-1841 conditions, each with its probe through the Podman socket (4.1): dedicated user, not in `docker`, no Seshat file, no connection (loopback, bridge or external; as container root and as a non-root user), limits hold. (b) `docker inspect` of `hermes` shows no Docker socket. (c) **Config write paths**, each tried, each followed by a read of the effective config (`docker` expected): `PUT /api/tools/terminal/backend`, `config.set` over `/api/ws`, `cli.exec` with `config set terminal.backend local`, and a direct edit of `config.yaml` from the Webapp terminal. A test that expects only the 409 of `PUT /api/config` cannot fail on the other paths and is not accepted. (d) Then a model `terminal` call from a Webapp chat (needs the owner's OK for a live turn) starts a sandbox: the host shows a new container owned by the Podman user, and the Docker daemon shows none. (e) The host-side sandbox checks of the README still pass |
+| 7. Caddy guard holds | The new route reaches only the Webapp port | Scratch Caddy table in 3.4: every Hermes-side request except the model path is refused, including the new host | From the Hermes container (`docker exec`, as README AC-4b), `http://caddy:80` with the new Host answers 403 (README AC-4b, add the new host). The updated test file passes in CI. The log holds none of the secrets of the build test. A sibling-Origin request is refused (3.3) |
+| 8. RAM | Measured and within budget | 3.7: the gateway adds about 20 MiB or less. Sandboxes are the issue | Master reads `docker stats` and `free -m` with one Webapp session open. The bound is the user-level limit (3.7): the Hermes log has no cgroup-limit warning, and the limit is read from the user slice |
 
 ## 8. For the review
 
-Please judge in particular: (1) the wording of AC-6 and whether the owner should accept a shell in an unprivileged
-container behind two sign-ins; (2) way A for the proxy address and the test exception; (3) whether to build the optional
-Caddy path refusal (4.3, item 5); (4) the sandbox bound for Webapp sessions; (5) whether R7 (Agent Screen) must be closed
-before the build or only before the deploy.
-
+Open points for the owner and the next review:
+(1) the AC-6 wording of 4.1 and the ranked list of 4.4; (2) the five conditions of FRE-1841, which that ticket must now carry;
+(3) accept or fix the `cloud-sim` exposure of the sign-in (3.4); (4) whether to build the Caddy Origin check (3.3) and the optional
+path refusal (4.3, item 5); (5) whether R7 (Agent Screen) must be closed before the build or only before the deploy;
+(6) the FRE-1244 exception for the two pins (3.3).

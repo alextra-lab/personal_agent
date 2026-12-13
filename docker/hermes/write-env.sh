@@ -8,12 +8,11 @@
 #   pass show hermes/owner-number    the owner's primary number (E.164), first line
 #   pass show hermes/owner-uuid      OPTIONAL: the owner's Signal account id (UUID). Signal can hide the
 #                                    number, so an envelope may carry only the UUID (README, step 6)
-#   AGENT_EXA_API_KEY, AGENT_BRAVE_API_KEY, AGENT_LINEAR_API_KEY   by name from Seshat's .env
+#   AGENT_EXA_API_KEY, AGENT_BRAVE_API_KEY   by name from Seshat's .env
 # Writes, mode 600, atomically:
 #   SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS (the number, then ",<uuid>" when the entry exists),
-#   EXA_API_KEY, BRAVE_SEARCH_API_KEY, HERMES_PROVIDER_LINEAR_API_KEY
-# The Linear variable has that name on purpose: Hermes strips names of that form from every sandbox
-# (see docker/hermes/config.yaml, mcp_servers.linear).
+#   EXA_API_KEY, BRAVE_SEARCH_API_KEY
+# Hermes has no Linear access (owner, 2026-12-13): the script reads no Linear key and writes none.
 # The output file is gitignored (the `.env.*` rule). Seshat's .env is parsed as text and never sourced.
 #
 # Test hooks (tests/scripts/test_hermes_signal.py runs the script with fake inputs only):
@@ -76,14 +75,12 @@ signal_number="$(pass_value hermes/signal-number)"
 owner_number="$(pass_value hermes/owner-number)"
 exa_key="$(env_value AGENT_EXA_API_KEY)"
 brave_key="$(env_value AGENT_BRAVE_API_KEY)"
-linear_key="$(env_value AGENT_LINEAR_API_KEY)"
 owner_uuid="$(pass_value hermes/owner-uuid)"
 
 check_plain "pass hermes/signal-number" "$signal_number"
 check_plain "pass hermes/owner-number" "$owner_number"
 check_plain "AGENT_EXA_API_KEY" "$exa_key"
 check_plain "AGENT_BRAVE_API_KEY" "$brave_key"
-check_plain "AGENT_LINEAR_API_KEY" "$linear_key"
 
 e164='^\+[1-9][0-9]{6,14}$'
 [[ "$signal_number" =~ $e164 ]] || die "pass hermes/signal-number is not an E.164 number"
@@ -106,8 +103,7 @@ chmod 600 "$tmp"
     printf "SIGNAL_ALLOWED_USERS='%s'\n" "$allowed"
     printf "EXA_API_KEY='%s'\n" "$exa_key"
     printf "BRAVE_SEARCH_API_KEY='%s'\n" "$brave_key"
-    printf "HERMES_PROVIDER_LINEAR_API_KEY='%s'\n" "$linear_key"
 } >"$tmp"
 mv -f "$tmp" "$OUT"
 trap - EXIT
-printf 'write-env: wrote %s (mode %s, 5 variables)\n' "$OUT" "$(stat -c '%a' "$OUT")"
+printf 'write-env: wrote %s (mode %s, 4 variables)\n' "$OUT" "$(stat -c '%a' "$OUT")"

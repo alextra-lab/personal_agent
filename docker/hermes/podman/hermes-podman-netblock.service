@@ -2,6 +2,7 @@
 Description=Block all network of the Hermes sandbox user (FRE-1841)
 DefaultDependencies=no
 After=local-fs.target
+Wants=network-pre.target
 Before=network-pre.target hermes-podman.socket hermes-podman.service
 
 [Service]

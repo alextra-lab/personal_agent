@@ -210,9 +210,11 @@ sudo docker/hermes/podman/install-podman.sh                     # redirect the o
 What it does, in this order: (1) the directory gates `chmod o-rx` on the repository root and `chmod 700` on the admin
 home, and the mode of the settings file of a non-root container (`docker/searxng/settings.yml`: owner uid 977, group of the admin, mode 660);
 (2) the packages (`podman uidmap crun conmon`, `--no-install-recommends`) and the three `netavark` units off;
-(3) the user `hermes-sandbox` (uid 48500, locked, `nologin`, subuid range 300000-365535, in `cron.deny` and `at.deny`);
+(3) the user `hermes-sandbox` (system user, uid 48500, locked, `nologin`, in `cron.deny` and `at.deny`) with exactly one subuid
+range and one subgid range, 300000-365535 (the script removes any other range of the user and stops when the ranges differ from the
+firewall file);
 (4) the root-owned home and the 4 GB loop file system `/var/lib/hermes-sandbox-store.img` on `/var/lib/hermes-sandbox/data`
-(with its `fstab` line); (5) configuration, wrapper, units; (6) the firewall rule, then the socket; (7) the image
+(with its `fstab` line; root writes nothing inside the store, the sandbox user owns it); (5) configuration, wrapper, units; (6) the firewall rule, then the socket; (7) the image
 (`docker tag`, `docker save`, `podman load` through the socket) and the scratch volume (created through the socket, tmpfs,
 768 MB), and the removal of every sandbox when the image or a sandbox setting changed; (8) the settings of the timers.
 
@@ -271,11 +273,12 @@ good run.
 | Check | On failure |
 |-------|-----------|
 | The table `inet hermes_sandbox_block` exists and equals `/etc/hermes-podman/net-block.expected` | `crit`, loads the file again, exit 1 |
+| The user has uid 48500, and `/etc/subuid` and `/etc/subgid` hold exactly one range for it, equal to the range in `net-block.nft`, with no overlap of another user | `crit` |
 | The API answers on the socket | `crit`, starts the socket unit once |
 | The scratch volume has `o=size=768m,mode=1777`, `type=tmpfs`, `device=tmpfs` | `crit`, creates it again when no sandbox uses it |
 | `oom_kill` in `memory.events` of the unit rose; more than 150 `conmon` processes | `warning` |
 | (hourly) A probe with Hermes' limit flags reads `memory.max` 67108864, `pids.max` 32, `cpu.max` 50000 100000 and only `lo` | `crit` |
-| (hourly) Neither the sandbox uid nor a subuid can read a path of `/etc/hermes-podman/unreadable-paths`, and a container with `-v /:/host:ro` cannot either | `crit` |
+| (hourly) Neither the sandbox uid nor a subuid can read a path of `/etc/hermes-podman/unreadable-paths`, and a container with `-v /:/host:ro` cannot either; a listed path that does not exist gives a `warning`, a probe that does not run to its end gives a `crit` | `crit` |
 
 `unreadable-paths` names real files of this host, so it lives on the host and never goes into git. The install script seeds it
 with `.env` and `.env.hermes` of the repository root. Master adds the rest: `--unreadable-paths FILE` (one path per line,
@@ -307,7 +310,7 @@ Signal turn and a job at the same time the kernel kills the largest process of t
 sandbox. `memory.events` of the unit (`/sys/fs/cgroup/system.slice/hermes-podman.service/`) shows it. Every `docker exec` through the API leaves two `conmon`
 processes for 4 to 8 minutes (measured: 118 after 247 s, 0 after 488 s; the cause is in the API): about 2 MB for each pair, in the unit.
 
-Never write 768 MB in a test while available memory is low: a global OOM killed unrelated user processes in the design spike.
+Never write 768 MB in a test while available memory is low.
 
 ### Rollback
 
@@ -322,7 +325,8 @@ Never write 768 MB in a test while available memory is low: a global OOM killed 
 3. `sudo docker/hermes/podman/uninstall-podman.sh` (`--dry-run` first). It stops and removes the units and the timers,
    deletes the nft table, unmounts the store, removes the `fstab` line, and puts back the old modes and owners of the
    repository root, the admin home and `docker/searxng/settings.yml`, and the `netavark` units that were enabled. `--purge`
-   also deletes the store file. The packages and the user remain.
+   also deletes the store file. The packages and the user remain, and so does `/etc/hermes-podman/unreadable-paths`. When the
+   store is busy the script cannot unmount it: it still restores the old values, then exits 1.
 
 ## Deploy order (master)
 

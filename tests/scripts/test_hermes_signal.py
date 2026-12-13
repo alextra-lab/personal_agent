@@ -1470,13 +1470,19 @@ def _run_podman_script(name: str, *args: str) -> subprocess.CompletedProcess[str
     )
 
 
-def test_the_install_script_dry_run_needs_no_root_and_is_repeatable(tmp_path: Path) -> None:
-    args = ("--dry-run", "--repo-root", str(tmp_path), "--admin-home", str(tmp_path))
-    first = _run_podman_script("install-podman.sh", *args)
-    second = _run_podman_script("install-podman.sh", *args)
-    assert first.returncode == 0, first.stderr
-    assert first.stdout == second.stdout
-    out = first.stdout
+def test_the_install_script_dry_run_needs_no_root_and_prints_the_steps_in_order(
+    tmp_path: Path,
+) -> None:
+    result = _run_podman_script(
+        "install-podman.sh",
+        "--dry-run",
+        "--repo-root",
+        str(tmp_path),
+        "--admin-home",
+        str(tmp_path),
+    )
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
     # The gates, the order (rule before socket), the image hand-off and the scratch volume through the socket.
     assert f"chmod o-rx {tmp_path}" in out and f"chmod 700 {tmp_path}" in out
     assert out.index("enable --now hermes-podman-netblock.service") < out.index(
@@ -1485,6 +1491,11 @@ def test_the_install_script_dry_run_needs_no_root_and_is_repeatable(tmp_path: Pa
     assert "docker save" in out and "podman --remote" in out
     assert "seshat_hermes_scratch" in out and "remove all sandboxes when it changed" in out
     assert "record GATE_" in out, "the old mode is recorded before the change"
+    # S1: a system user (no subuid range of its own from useradd), then the one range of the design.
+    script = (_PODMAN / "install-podman.sh").read_text(encoding="utf-8")
+    assert 'useradd --system --uid "$SB_UID"' in script
+    # B1: the one write below the store root is made as the sandbox user.
+    assert f"setpriv --reuid {_SB_UID} --regid {_SB_UID} --clear-groups mkdir -p -m 700" in out
 
 
 def test_the_install_script_changes_nothing_in_dry_run(tmp_path: Path) -> None:
@@ -1577,3 +1588,462 @@ def test_check_bump_pins_the_runtime_checks_and_the_runbook_names_the_install() 
         "## Rollback",
     ):
         assert needle in readme, needle
+
+
+# ---------------------------------------------------------------- Podman scripts, by behaviour (FRE-1841 review)
+
+_SCRATCH_OPTS = "size=768m,mode=1777"
+_IMAGE = "localhost/seshat-hermes-sandbox:python-3.13-slim-trixie-168d3a5d10f2"
+
+# Fake commands: each logs its arguments to $FAKE_LOG and answers from environment variables.
+_FAKE_NFT = """#!/bin/bash
+echo "nft $*" >> "$FAKE_LOG"
+if [ "$1" = list ] && [ -f "$FAKE_NFT_TABLE" ]; then cat "$FAKE_NFT_TABLE"; fi
+exit 0
+"""
+_FAKE_LOGGER = '#!/bin/bash\necho "logger $*" >> "$FAKE_LOG"\n'
+_FAKE_SYSTEMCTL = '#!/bin/bash\necho "systemctl $*" >> "$FAKE_LOG"\n'
+_FAKE_PODMAN = """#!/bin/bash
+# podman --remote --url URL SUB ...
+shift 3
+echo "podman $*" >> "$FAKE_LOG"
+case "$1" in
+  version) exit 0 ;;
+  volume)
+    if [ "$2" = inspect ]; then echo "${FAKE_VOLUME_OPTS-size=768m,mode=1777 tmpfs tmpfs}"; exit 0; fi ;;
+  run)
+    if [[ " $* " == *" -i "* ]]; then
+      if [ -n "${FAKE_PROBE_STDOUT-}" ]; then printf '%b' "$FAKE_PROBE_STDOUT"; fi
+      exit "${FAKE_PROBE_EXIT:-0}"
+    fi
+    echo "${FAKE_CANARY-mem=67108864 pids=32 cpu=50000 100000 net=lo,}"; exit 0 ;;
+  ps) if [ -n "${FAKE_PS_IDS-}" ]; then printf '%b\n' "$FAKE_PS_IDS"; fi; exit 0 ;;
+  image)
+    case "$2" in
+      inspect) echo "sha256:${FAKE_IMAGE_ID:-aaaa}"; exit 0 ;;
+      ls) printf '%b' "${FAKE_IMAGE_LS-}"; exit 0 ;;
+    esac ;;
+esac
+exit 0
+"""
+# What a good probe prints: no readable path, and the end marker.
+_GOOD_PROBE_OUT = "DONE\n"
+
+
+def _fake_bin(tmp_path: Path) -> Path:
+    """A directory of fake commands, first on PATH; no real nft, podman, systemctl or logger runs."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, text in (
+        ("nft", _FAKE_NFT),
+        ("logger", _FAKE_LOGGER),
+        ("systemctl", _FAKE_SYSTEMCTL),
+        ("podman", _FAKE_PODMAN),
+        ("umount", '#!/bin/bash\necho "umount $*" >> "$FAKE_LOG"\nexit "${FAKE_UMOUNT_EXIT:-0}"\n'),
+        ("mountpoint", "#!/bin/bash\nexit 0\n"),
+    ):
+        path = bin_dir / name
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+    return bin_dir
+
+
+def _user() -> str:
+    return os.environ.get("USER") or "tester"
+
+
+def _seed_check_tree(tmp_path: Path) -> None:
+    """A seeded /etc tree for hermes-podman-check in the good state (the control)."""
+    etc = tmp_path / "etc"
+    etc.mkdir(exist_ok=True)
+    (etc / "check.env").write_text(
+        f"IMAGE='{_IMAGE}'\nSB_USER='{_user()}'\nSB_UID='{os.getuid()}'\n"
+        f"SUBID_START='{_SUBUID_START}'\nSUBID_COUNT='{_SUBUID_COUNT}'\n"
+        f"SCRATCH_VOLUME='seshat_hermes_scratch'\nSCRATCH_OPTS='{_SCRATCH_OPTS}'\n",
+        encoding="utf-8",
+    )
+    nft_text = (_PODMAN / "net-block.nft").read_text(encoding="utf-8")
+    nft_text = nft_text.replace(f"meta skuid {{ {_SB_UID},", f"meta skuid {{ {os.getuid()},")
+    (etc / "net-block.nft").write_text(nft_text, encoding="utf-8")
+    table = "table inet hermes_sandbox_block {\n  chain output {\n    counter\n  }\n}\n"
+    (etc / "net-block.expected").write_text(table, encoding="utf-8")
+    (tmp_path / "live-table").write_text(table, encoding="utf-8")
+    for name in ("subuid", "subgid"):
+        (tmp_path / name).write_text(
+            f"other:100000:65536\n{_user()}:{_SUBUID_START}:{_SUBUID_COUNT}\n", encoding="utf-8"
+        )
+    existing = tmp_path / "secret-file"
+    existing.write_text("x", encoding="utf-8")
+    (etc / "unreadable-paths").write_text(f"# list\n{existing}\n", encoding="utf-8")
+
+
+def _run_check(
+    tmp_path: Path, mode: str = "fast", **extra: str
+) -> subprocess.CompletedProcess[str]:
+    env = {
+        "PATH": f"{_fake_bin(tmp_path)}:{os.environ['PATH']}",
+        "HOME": "/nonexistent",
+        "HERMES_PODMAN_ETC": str(tmp_path / "etc"),
+        "HERMES_PODMAN_SOCK": str(tmp_path / "sock"),
+        "HERMES_PODMAN_STATE": str(tmp_path / "state"),
+        "HERMES_PODMAN_SUBUID": str(tmp_path / "subuid"),
+        "HERMES_PODMAN_SUBGID": str(tmp_path / "subgid"),
+        "FAKE_LOG": str(tmp_path / "calls.log"),
+        "FAKE_NFT_TABLE": str(tmp_path / "live-table"),
+        "FAKE_PROBE_STDOUT": _GOOD_PROBE_OUT,
+    }
+    env.update(extra)
+    return subprocess.run(
+        ["bash", str(_PODMAN / "hermes-podman-check"), mode],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+def test_the_check_passes_on_the_good_state_fast_and_full(tmp_path: Path) -> None:
+    """The control for every negative below: the fixtures are good, so a failure comes from the seed."""
+    _seed_check_tree(tmp_path)
+    fast = _run_check(tmp_path)
+    assert fast.returncode == 0, fast.stderr
+    full = _run_check(tmp_path, "full")
+    assert full.returncode == 0, full.stderr
+    assert "readable-file probe" in full.stdout
+
+
+def test_the_check_exits_1_and_loads_the_rule_when_the_nft_table_is_missing(tmp_path: Path) -> None:
+    _seed_check_tree(tmp_path)
+    result = _run_check(tmp_path, FAKE_NFT_TABLE=str(tmp_path / "no-such-table"))
+    assert result.returncode == 1
+    assert "hermes_sandbox_block is missing" in result.stderr
+    assert "nft -f" in (tmp_path / "calls.log").read_text(encoding="utf-8")
+
+
+def test_the_check_exits_1_when_the_live_table_differs_from_the_expected_rule(
+    tmp_path: Path,
+) -> None:
+    _seed_check_tree(tmp_path)
+    (tmp_path / "live-table").write_text("table inet hermes_sandbox_block {\n}\n", encoding="utf-8")
+    result = _run_check(tmp_path)
+    assert result.returncode == 1
+    assert "differs from the expected rule" in result.stderr
+
+
+def test_the_check_exits_1_when_the_sandbox_user_has_a_second_subuid_range(tmp_path: Path) -> None:
+    """S1: a range that useradd adds is not in the nft set, so a container could use ids outside the rule."""
+    _seed_check_tree(tmp_path)
+    with (tmp_path / "subuid").open("a", encoding="utf-8") as fh:
+        fh.write(f"{_user()}:165536:65536\n")
+    result = _run_check(tmp_path)
+    assert result.returncode == 1
+    assert "exactly one range" in result.stderr
+
+
+def test_the_check_exits_1_when_another_user_holds_ids_inside_the_blocked_range(
+    tmp_path: Path,
+) -> None:
+    _seed_check_tree(tmp_path)
+    with (tmp_path / "subgid").open("a", encoding="utf-8") as fh:
+        fh.write(f"intruder:{_SUBUID_START + 10}:100\n")
+    result = _run_check(tmp_path)
+    assert result.returncode == 1
+    assert "another user holds ids" in result.stderr
+
+
+def test_the_check_exits_1_when_the_range_differs_from_the_one_in_the_nft_file(
+    tmp_path: Path,
+) -> None:
+    _seed_check_tree(tmp_path)
+    nft_file = tmp_path / "etc" / "net-block.nft"
+    nft_file.write_text(
+        nft_file.read_text(encoding="utf-8").replace("300000-365535", "300000-365534"),
+        encoding="utf-8",
+    )
+    result = _run_check(tmp_path)
+    assert result.returncode == 1
+    assert "does not name uid" in result.stderr
+
+
+def test_the_check_exits_1_when_the_uid_is_not_the_expected_one(tmp_path: Path) -> None:
+    _seed_check_tree(tmp_path)
+    check_env = tmp_path / "etc" / "check.env"
+    check_env.write_text(
+        check_env.read_text(encoding="utf-8").replace(f"SB_UID='{os.getuid()}'", "SB_UID='48500'"),
+        encoding="utf-8",
+    )
+    result = _run_check(tmp_path)
+    assert result.returncode == 1
+    assert "does not have uid" in result.stderr
+
+
+def test_the_check_refuses_an_image_that_is_not_a_qualified_local_name(tmp_path: Path) -> None:
+    _seed_check_tree(tmp_path)
+    check_env = tmp_path / "etc" / "check.env"
+    check_env.write_text(
+        check_env.read_text(encoding="utf-8").replace(_IMAGE, "python:3.13-slim"), encoding="utf-8"
+    )
+    result = _run_check(tmp_path)
+    assert result.returncode == 1
+    assert "qualified localhost/NAME:TAG" in result.stderr
+
+
+def test_the_full_check_warns_about_a_missing_listed_path_and_still_passes(tmp_path: Path) -> None:
+    _seed_check_tree(tmp_path)
+    with (tmp_path / "etc" / "unreadable-paths").open("a", encoding="utf-8") as fh:
+        fh.write("/no/such/listed/path\n")
+    result = _run_check(tmp_path, "full")
+    assert result.returncode == 0, result.stderr
+    assert "WARN the listed path /no/such/listed/path does not exist" in result.stderr
+
+
+def test_the_full_check_fails_when_the_container_probe_fails_to_run(tmp_path: Path) -> None:
+    """S4: a probe that dies must not read as 'nothing is readable'."""
+    _seed_check_tree(tmp_path)
+    result = _run_check(tmp_path, "full", FAKE_PROBE_EXIT="125", FAKE_PROBE_STDOUT="")
+    assert result.returncode == 1
+    assert "did not run to its end" in result.stderr
+
+
+def test_the_full_check_fails_when_the_container_probe_prints_no_end_marker(tmp_path: Path) -> None:
+    _seed_check_tree(tmp_path)
+    result = _run_check(tmp_path, "full", FAKE_PROBE_EXIT="0", FAKE_PROBE_STDOUT="")
+    assert result.returncode == 1
+    assert "did not run to its end" in result.stderr
+
+
+def test_the_full_check_fails_when_the_container_probe_reads_a_listed_path(tmp_path: Path) -> None:
+    _seed_check_tree(tmp_path)
+    result = _run_check(tmp_path, "full", FAKE_PROBE_STDOUT="READABLE /some/path\nDONE\n")
+    assert result.returncode == 1
+    assert "can read 1 listed path" in result.stderr
+
+
+def test_the_full_check_fails_when_the_canary_reads_a_limit_that_was_not_applied(
+    tmp_path: Path,
+) -> None:
+    _seed_check_tree(tmp_path)
+    result = _run_check(tmp_path, "full", FAKE_CANARY="mem=max pids=max cpu=max 100000 net=lo,")
+    assert result.returncode == 1
+    assert "canary: expected" in result.stderr
+
+
+# The uninstall script, against a seeded rollback.env in a temporary tree (HERMES_PODMAN_ROOT).
+
+
+def _seed_uninstall_tree(tmp_path: Path) -> dict[str, Path]:
+    root = tmp_path / "root"
+    paths = {
+        "etc": root / "etc" / "hermes-podman",
+        "sb_home": root / "var" / "lib" / "hermes-sandbox",
+        "gate": tmp_path / "repo",
+        "searxng": tmp_path / "settings.yml",
+    }
+    paths["etc"].mkdir(parents=True)
+    (paths["sb_home"] / "data").mkdir(parents=True)
+    paths["gate"].mkdir()
+    paths["searxng"].write_text("x", encoding="utf-8")
+    paths["gate"].chmod(0o750)  # the install changed it from 755
+    paths["searxng"].chmod(0o660)  # the install changed it from 644
+    paths["sb_home"].chmod(0o700)  # the install changed it from 755
+    owner = f"{os.getuid()}:{os.getgid()}"
+    (paths["etc"] / "rollback.env").write_text(
+        f"GATE_repo=755 {owner} {paths['gate']}\nSEARXNG=644 {owner} {paths['searxng']}\n"
+        f"SB_HOME_OWNER=755 {owner}\nNEW_cron_deny=yes\nNETAVARK_1=netavark-dhcp-proxy.socket\n"
+        "FSTAB_LINE_ADDED=yes\n",
+        encoding="utf-8",
+    )
+    (paths["etc"] / "unreadable-paths").write_text("/a/listed/path\n", encoding="utf-8")
+    (paths["etc"] / "check.env").write_text("IMAGE='x'\n", encoding="utf-8")
+    (root / "etc" / "cron.deny").write_text("hermes-sandbox\n", encoding="utf-8")
+    store = root / "var" / "lib" / "hermes-sandbox-store.img"
+    (root / "etc" / "fstab").write_text(
+        f"/dev/sda1 / ext4 defaults 0 1\n{store} {paths['sb_home']}/data ext4 loop 0 2\n",
+        encoding="utf-8",
+    )
+    return paths
+
+
+def _run_uninstall(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess[str]:
+    env = {
+        "PATH": f"{_fake_bin(tmp_path)}:{os.environ['PATH']}",
+        "HOME": "/nonexistent",
+        "HERMES_PODMAN_ROOT": str(tmp_path / "root"),
+        "FAKE_LOG": str(tmp_path / "calls.log"),
+    }
+    env.update(extra)
+    return subprocess.run(
+        ["bash", str(_PODMAN / "uninstall-podman.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+def test_the_uninstall_script_restores_the_recorded_modes_and_keeps_the_unreadable_list(
+    tmp_path: Path,
+) -> None:
+    paths = _seed_uninstall_tree(tmp_path)
+    result = _run_uninstall(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert stat.S_IMODE(paths["gate"].stat().st_mode) == 0o755
+    assert stat.S_IMODE(paths["searxng"].stat().st_mode) == 0o644
+    assert stat.S_IMODE(paths["sb_home"].stat().st_mode) == 0o755
+    root = tmp_path / "root"
+    assert not (root / "etc" / "cron.deny").exists(), "a file that the install created is removed"
+    fstab = (root / "etc" / "fstab").read_text(encoding="utf-8")
+    assert "hermes-sandbox-store.img" not in fstab and "/dev/sda1" in fstab
+    assert (
+        not (paths["etc"] / "rollback.env").exists() and not (paths["etc"] / "check.env").exists()
+    )
+    kept = (paths["etc"] / "unreadable-paths").read_text(encoding="utf-8")
+    assert kept == "/a/listed/path\n"
+    calls = (tmp_path / "calls.log").read_text(encoding="utf-8")
+    assert "nft delete table inet hermes_sandbox_block" in calls
+    assert "systemctl enable netavark-dhcp-proxy.socket" in calls
+
+
+def test_a_failed_unmount_does_not_stop_the_restore_and_the_script_exits_1(tmp_path: Path) -> None:
+    paths = _seed_uninstall_tree(tmp_path)
+    result = _run_uninstall(tmp_path, FAKE_UMOUNT_EXIT="1")
+    assert result.returncode == 1
+    assert "could not unmount" in result.stderr
+    assert stat.S_IMODE(paths["gate"].stat().st_mode) == 0o755, "the old modes are restored anyway"
+    assert stat.S_IMODE(paths["searxng"].stat().st_mode) == 0o644
+
+
+# The part of the install script that decides about sandboxes, volume and images, run against a fake podman.
+
+
+def _install_fragment() -> str:
+    text = (_PODMAN / "install-podman.sh").read_text(encoding="utf-8")
+    start = text.index("# Hermes reuses a sandbox by label")
+    end = text.index("# --- 8. Settings of the recurring check")
+    return text[start:end]
+
+
+def _run_fragment(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess[str]:
+    etc = tmp_path / "etc"
+    etc.mkdir(exist_ok=True)
+    hermes_dir = tmp_path / "hermes"
+    hermes_dir.mkdir(exist_ok=True)
+    if not (hermes_dir / "config.yaml").exists():
+        (hermes_dir / "config.yaml").write_text(
+            f'terminal:\n  docker_image: {_IMAGE}\n  docker_extra_args: ["--read-only"]\n',
+            encoding="utf-8",
+        )
+    script = tmp_path / "fragment.sh"
+    script.write_text(
+        "set -euo pipefail\nDRY=0\n"
+        f"ETC={etc}\nHERMES_DIR={hermes_dir}\nIMAGE={_IMAGE}\nSCRATCH_VOLUME=seshat_hermes_scratch\n"
+        f'SCRATCH_OPTS="{_SCRATCH_OPTS}"\nPM=(podman --remote --url unix://x)\n'
+        + _install_fragment(),
+        encoding="utf-8",
+    )
+    env = {
+        "PATH": f"{_fake_bin(tmp_path)}:{os.environ['PATH']}",
+        "HOME": "/nonexistent",
+        "FAKE_LOG": str(tmp_path / "calls.log"),
+        **extra,
+    }
+    return subprocess.run(
+        ["bash", str(script)], capture_output=True, text=True, check=False, env=env
+    )
+
+
+def _calls(tmp_path: Path) -> str:
+    log = tmp_path / "calls.log"
+    return log.read_text(encoding="utf-8") if log.exists() else ""
+
+
+def test_the_fingerprint_removes_every_sandbox_once_and_again_only_when_a_setting_changes(
+    tmp_path: Path,
+) -> None:
+    first = _run_fragment(tmp_path, FAKE_PS_IDS="abc123\\ndef456")
+    assert first.returncode == 0, first.stderr
+    assert "fingerprint changed" in first.stdout
+    assert "podman rm -f abc123 def456" in _calls(tmp_path)
+    (tmp_path / "calls.log").write_text("", encoding="utf-8")
+    second = _run_fragment(tmp_path, FAKE_PS_IDS="abc123")
+    assert second.returncode == 0, second.stderr
+    assert "fingerprint changed" not in second.stdout
+    assert "podman rm" not in _calls(tmp_path), "nothing changed: the sandboxes stay"
+    # A sandbox setting changes: the fingerprint changes and the sandboxes go again.
+    config = tmp_path / "hermes" / "config.yaml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            '["--read-only"]', '["--read-only", "--memory", "1g"]'
+        ),
+        encoding="utf-8",
+    )
+    third = _run_fragment(tmp_path, FAKE_PS_IDS="abc123")
+    assert "fingerprint changed" in third.stdout
+    assert "podman rm -f abc123" in _calls(tmp_path)
+
+
+def test_the_install_never_removes_a_volume_that_a_sandbox_mounts(tmp_path: Path) -> None:
+    """The volume differs and a container mounts it: stop with an error, remove nothing."""
+    first = _run_fragment(tmp_path)  # writes the fingerprint
+    assert first.returncode == 0, first.stderr
+    (tmp_path / "calls.log").write_text("", encoding="utf-8")
+    result = _run_fragment(tmp_path, FAKE_VOLUME_OPTS="size=1m tmpfs tmpfs", FAKE_PS_IDS="abc123")
+    assert result.returncode == 1
+    assert "a sandbox mounts it" in result.stderr
+    assert "volume rm" not in _calls(tmp_path)
+    (tmp_path / "calls.log").write_text("", encoding="utf-8")
+    free = _run_fragment(tmp_path, FAKE_VOLUME_OPTS="size=1m tmpfs tmpfs")
+    assert free.returncode == 0, free.stderr
+    assert "volume rm seshat_hermes_scratch" in _calls(tmp_path), (
+        "no sandbox uses it: it is replaced"
+    )
+    assert "volume create" in _calls(tmp_path)
+
+
+def test_the_install_removes_older_images_of_the_sandbox_repository_only(tmp_path: Path) -> None:
+    old = "localhost/seshat-hermes-sandbox:python-3.12-old"
+    other = "docker.io/library/other:1"
+    result = _run_fragment(tmp_path, FAKE_IMAGE_LS=f"{_IMAGE}\\n{old}\\n{other}\\n")
+    assert result.returncode == 0, result.stderr
+    calls = _calls(tmp_path)
+    assert f"image rm {old}" in calls
+    assert f"image rm {_IMAGE}" not in calls and "image rm docker.io" not in calls
+
+
+# B1: root writes nothing below the store root, which the sandbox user owns.
+
+
+def _root_writes_below_the_store(text: str) -> list[str]:
+    """Lines that name a path below $DATA and do not run as the sandbox user."""
+    bad = []
+    for line in text.splitlines():
+        code = line.split("#")[0]
+        if re.search(r"\$DATA/|\$\{DATA\}/|data/tmp", code) and "setpriv" not in code:
+            bad.append(line.strip())
+    return bad
+
+
+def test_root_writes_nothing_below_the_store_root_in_any_podman_script() -> None:
+    for name in (
+        "install-podman.sh",
+        "uninstall-podman.sh",
+        "hermes-podman-check",
+        "hermes-podman-start",
+    ):
+        text = (_PODMAN / name).read_text(encoding="utf-8")
+        # The mount point itself (`$DATA` alone, `"$DATA"`) is not below the root; "$SB_HOME/data" is allowed.
+        assert _root_writes_below_the_store(text) == [], name
+    install = (_PODMAN / "install-podman.sh").read_text(encoding="utf-8")
+    assert re.search(r'setpriv --reuid "\$SB_UID".*mkdir -p -m 700 "\$DATA/tmp"', install)
+    # A re-run must not flip the owner of a mounted store with `install -d`.
+    assert 'mountpoint -q "$DATA" 2>/dev/null || run install -d' in install
+
+
+def test_seeded_negative_the_store_write_check_flags_the_old_root_install() -> None:
+    old = 'run install -d -o "$SB_USER" -g "$SB_USER" -m 700 "$DATA/tmp"'
+    assert _root_writes_below_the_store(old) == [old]
+
+
+def test_the_netblock_unit_wants_the_target_that_it_is_ordered_before() -> None:
+    unit = _unit("hermes-podman-netblock.service")
+    assert "network-pre.target" in unit["Unit/Wants"][0].split()

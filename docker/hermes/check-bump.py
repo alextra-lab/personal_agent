@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -89,14 +90,14 @@ RO_BIND_SOURCES = {
     "cache/web",
 }
 # What `DockerEnvironment` runs against the CLI for a create (measured with v1.0.3, FRE-1841).
-SUBCOMMANDS = {"version", "run", "image", "exec"}
+SUBCOMMANDS = {"version", "run", "image", "exec", "stop", "rm", "ps", "inspect"}
 PROBE_FLAGS = {"--rm", "--cpus", "--memory", "--pids-limit"}
 SANDBOX_FLAGS = {
     "-d", "--init", "--name", "--label", "-w", "--cap-drop", "--cap-add", "--tmpfs", "--security-opt",
     "--cpus", "--memory", "--pids-limit", "--shm-size", "--network=none", "-v", "--read-only",
 }  # fmt: skip
 SANDBOX_CAPS = {"DAC_OVERRIDE", "CHOWN", "FOWNER", "SETUID", "SETGID"}
-SANDBOX_IMAGE = "localhost/check-bump:probe"
+LIMIT_FLAGS = ("--cpus", "--memory", "--pids-limit")
 # A fake CLI: it logs each call as one JSON line and answers just enough for a create and a cleanup.
 FAKE_CLI = """#!/opt/hermes/.venv/bin/python
 import json, os, sys
@@ -107,8 +108,21 @@ if a[:1] == ["version"]:
     print("26.1.5")
 elif a[:2] == ["image", "inspect"]:
     print("null" if "Entrypoint" in " ".join(a) else "sha256:" + "0" * 64)
-elif a[:1] == ["run"] and "-d" in a:
+elif a[:1] == ["run"] and "-d" not in a:
+    sys.exit(int(os.environ.get("FAKE_PROBE_EXIT", "0")))
+elif a[:1] == ["run"]:
     print("1" * 64)
+elif a[:1] == ["ps"]:
+    if os.environ.get("FAKE_REUSE") == "1":
+        print("1" * 64 + "\\trunning")
+elif a[:1] == ["inspect"]:
+    text = " ".join(a)
+    if "Config.Image" in text:
+        print(os.environ["FAKE_REPORTED_IMAGE"])
+    elif "NetworkMode" in text:
+        print("none")
+    else:
+        print("[]")
 elif a[:1] == ["exec"]:
     sys.exit(1)
 """
@@ -236,79 +250,170 @@ def main() -> None:
     hermes_docker._docker_executable = None
     cli = hermes_docker.find_docker()
     check(cli == "/usr/bin/docker", f"find_docker() returns /usr/bin/docker ({cli})")
-    version = subprocess.run(
-        [str(cli), "--version"], capture_output=True, text=True, check=False
-    ).stdout
+    if cli:
+        version = subprocess.run(
+            [str(cli), "--version"], capture_output=True, text=True, check=False
+        ).stdout
+        check(
+            version.startswith("Docker version 26."),
+            f"the docker CLI is major version 26 ({version.strip()[:20]})",
+        )
+
+    # 9. What DockerEnvironment runs, against a fake CLI that logs each call. The values come from the real
+    #    config.yaml (cfg["terminal"]), not from literals here.
+    term = cfg["terminal"]
+    image = term["docker_image"]
+    extra = [str(x) for x in term["docker_extra_args"]]
+    limits = {f: extra[extra.index(f) + 1] for f in LIMIT_FLAGS if f in extra}
     check(
-        version.startswith("Docker version 26."),
-        f"the docker CLI is major version 26 ({version.strip()[:20]})",
+        set(limits) == set(LIMIT_FLAGS),
+        f"config.yaml repeats the three limit flags ({sorted(limits)})",
+    )
+    check(
+        limits.get("--cpus") == str(term["container_cpu"])
+        and limits.get("--memory") == f"{term['container_memory']}m"
+        and limits.get("--pids-limit") == "2048",
+        f"the repeated limit flags equal container_cpu and container_memory ({limits})",
     )
 
     tmp = tempfile.mkdtemp()
-    fake = os.path.join(tmp, "docker")
-    with open(fake, "w", encoding="utf-8") as fh:
-        fh.write(FAKE_CLI)
-    os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
-    log = os.path.join(tmp, "calls.jsonl")
-    os.environ["HERMES_DOCKER_BINARY"] = fake
-    os.environ["FAKE_CLI_LOG"] = log
-    hermes_docker._docker_executable = None
-    env = hermes_docker.DockerEnvironment(
-        image=SANDBOX_IMAGE,
-        cwd="/workspace",
-        timeout=10,
-        cpu=1,
-        memory=1024,
-        disk=0,
-        persistent_filesystem=False,
-        task_id="check-bump",
-        volumes=["seshat_hermes_scratch:/workspace"],
-        network=False,
-        extra_args=["--read-only", "--cpus", "1", "--memory", "1024m", "--pids-limit", "2048"],
-        persist_across_processes=False,
-    )
-    env.cleanup(force_remove=True)
-    calls = [json.loads(line) for line in open(log, encoding="utf-8")]
-    seen = {c[0] for c in calls}
-    check(
-        seen == SUBCOMMANDS,
-        f"the subcommands are the pinned set (new {sorted(seen - SUBCOMMANDS)}, gone {sorted(SUBCOMMANDS - seen)})",
-    )
-    runs = [c for c in calls if c[0] == "run"]
-    probe = [c for c in runs if "-d" not in c]
-    sandbox = [c for c in runs if "-d" in c]
-    check(
-        len(probe) == 1 and len(sandbox) == 1,
-        f"one limit probe and one sandbox start ({len(probe)}, {len(sandbox)})",
-    )
+    saved = {k: os.environ.get(k) for k in ("HERMES_DOCKER_BINARY", "FAKE_CLI_LOG")}
+    try:
+        fake = os.path.join(tmp, "docker")
+        with open(fake, "w", encoding="utf-8") as fh:
+            fh.write(FAKE_CLI)
+        os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
+        log = os.path.join(tmp, "calls.jsonl")
+        os.environ["HERMES_DOCKER_BINARY"] = fake
+        os.environ["FAKE_CLI_LOG"] = log
+        os.environ["FAKE_REPORTED_IMAGE"] = image
+        all_calls: list[list[str]] = []
 
-    def flags_of(argv: list[str]) -> set[str]:
-        head = argv[: argv.index(SANDBOX_IMAGE)]
-        return {t for t in head if t.startswith("-") and not t.startswith("-v/")}
-
-    if probe and sandbox:
-        check(
-            flags_of(probe[0]) == PROBE_FLAGS,
-            f"the limit probe flags are pinned ({sorted(flags_of(probe[0]))})",
-        )
-        sb = sandbox[0]
-        check(
-            flags_of(sb) == SANDBOX_FLAGS,
-            f"the sandbox flags are pinned (new {sorted(flags_of(sb) - SANDBOX_FLAGS)}, gone {sorted(SANDBOX_FLAGS - flags_of(sb))})",
-        )
-        caps = {sb[i + 1] for i, t in enumerate(sb) if t == "--cap-add"}
-        check(caps == SANDBOX_CAPS, f"the added capabilities are the pinned five ({sorted(caps)})")
-        check(
-            sb[sb.index("--cap-drop") + 1] == "ALL" and "no-new-privileges" in sb,
-            "cap-drop ALL and no-new-privileges are set",
-        )
-        # Hermes' own flags come first and ours last, so the last repeated flag wins (config.yaml).
-        for flag, value in (("--cpus", "1"), ("--memory", "1024m"), ("--pids-limit", "2048")):
-            last = len(sb) - 1 - sb[::-1].index(flag)
-            check(
-                sb[last + 1] == value,
-                f"the last {flag} of the sandbox start is {value} ({sb[last + 1]})",
+        def make(persist: bool, cpu: float, memory: int) -> object:
+            """One DockerEnvironment with the sandbox keys of the real config."""
+            hermes_docker._docker_executable = None
+            return hermes_docker.DockerEnvironment(
+                image=image,
+                cwd="/workspace",
+                timeout=10,
+                cpu=cpu,
+                memory=memory,
+                disk=term["container_disk"],
+                persistent_filesystem=term["container_persistent"],
+                task_id="check-bump",
+                volumes=list(term["docker_volumes"]),
+                forward_env=list(term["docker_forward_env"]),
+                network=term["docker_network"],
+                extra_args=list(term["docker_extra_args"]),
+                persist_across_processes=persist,
+                image_pinned=True,  # config.yaml sets docker_image: Hermes treats the image as pinned
             )
+
+        def run_case(persist: bool, cpu: float, memory: int, **env: str) -> list[list[str]]:
+            """Create one environment, tear it down, join the cleanup thread; return its calls."""
+            for key, value in env.items():
+                os.environ[key] = value
+            if os.path.exists(log):
+                os.remove(log)
+            e = make(persist, cpu, memory)
+            e.cleanup(force_remove=True)  # type: ignore[attr-defined]
+            hermes_docker.DockerEnvironment.wait_for_all_teardowns(30)
+            for key in env:
+                os.environ.pop(key, None)
+            with open(log, encoding="utf-8") as fh:
+                calls = [json.loads(line) for line in fh]
+            all_calls.extend(calls)
+            return calls
+
+        def flags_of(argv: list[str]) -> set[str]:
+            head = argv[: argv.index(image)]
+            return {t for t in head if t.startswith("-") and not t.startswith("-v/")}
+
+        def last_value(argv: list[str], flag: str) -> tuple[str, str]:
+            """(first, last) value of a repeated flag: the last one is what the runtime applies."""
+            idx = [i for i, t in enumerate(argv) if t == flag]
+            return argv[idx[0] + 1], argv[idx[-1] + 1]
+
+        # (a) a create where Hermes' own values differ from the extra args, so that "the last flag wins" can fail
+        calls = run_case(False, cpu=2, memory=4096, FAKE_PROBE_EXIT="0")
+        runs = [c for c in calls if c[0] == "run"]
+        probe = [c for c in runs if "-d" not in c]
+        sandbox = [c for c in runs if "-d" in c]
+        check(
+            len(probe) == 1 and len(sandbox) == 1,
+            f"one limit probe and one sandbox start ({len(probe)}, {len(sandbox)})",
+        )
+        if probe and sandbox:
+            check(
+                flags_of(probe[0]) == PROBE_FLAGS,
+                f"the limit probe flags are pinned ({sorted(flags_of(probe[0]))})",
+            )
+            sb = sandbox[0]
+            check(
+                flags_of(sb) == SANDBOX_FLAGS,
+                f"the sandbox flags are pinned (new {sorted(flags_of(sb) - SANDBOX_FLAGS)}, "
+                f"gone {sorted(SANDBOX_FLAGS - flags_of(sb))})",
+            )
+            caps = {sb[i + 1] for i, t in enumerate(sb) if t == "--cap-add"}
+            check(
+                caps == SANDBOX_CAPS, f"the added capabilities are the pinned five ({sorted(caps)})"
+            )
+            check(
+                sb[sb.index("--cap-drop") + 1] == "ALL" and "no-new-privileges" in sb,
+                "cap-drop ALL and no-new-privileges are set",
+            )
+            for flag, value in limits.items():
+                first, last = last_value(sb, flag)
+                check(
+                    last == value and (first != value or flag == "--pids-limit"),
+                    f"{flag}: Hermes' own value ({first}) comes first, the config value ({last}) last, "
+                    f"and the config says {value} (Hermes' pids limit is the constant 2048)",
+                )
+
+        # (b) the probe fails (the runtime has no cgroup controller): Hermes drops its own limit flags, and the
+        #     config flags must still carry the three limits
+        calls = run_case(False, cpu=2, memory=4096, FAKE_PROBE_EXIT="1")
+        sandbox = [c for c in calls if c[0] == "run" and "-d" in c]
+        check(len(sandbox) == 1, f"a failed limit probe still starts one sandbox ({len(sandbox)})")
+        if sandbox:
+            applied = {f: last_value(sandbox[0], f)[1] for f in LIMIT_FLAGS if f in sandbox[0]}
+            check(applied == limits, f"a failed limit probe leaves the config limits in place ({applied})")
+
+        # (c) reuse: a running sandbox with the configured image is kept (no second `run -d`)
+        calls = run_case(True, cpu=1, memory=1024, FAKE_REUSE="1", FAKE_PROBE_EXIT="0")
+        check(
+            not [c for c in calls if c[0] == "run" and "-d" in c]
+            and any(c[0] == "ps" for c in calls)
+            and any(c[0] == "inspect" for c in calls),
+            "a running sandbox of the configured image is reused (ps and inspect, no new run)",
+        )
+        # (d) control: a runtime that reports a SHORT name for the same image makes Hermes recreate the sandbox
+        short = image.removeprefix("localhost/")
+        calls = run_case(
+            True, cpu=1, memory=1024, FAKE_REUSE="1", FAKE_PROBE_EXIT="0", FAKE_REPORTED_IMAGE=short
+        )
+        check(
+            bool([c for c in calls if c[0] == "run" and "-d" in c])
+            and any(c[0] == "rm" for c in calls),
+            "control: a different image name in Config.Image removes the sandbox and starts a new one",
+        )
+        os.environ["FAKE_REPORTED_IMAGE"] = image
+
+        seen = {c[0] for c in all_calls}
+        check(
+            seen == SUBCOMMANDS,
+            f"the subcommands are the pinned set (new {sorted(seen - SUBCOMMANDS)}, "
+            f"gone {sorted(SUBCOMMANDS - seen)})",
+        )
+    except Exception as exc:  # noqa: BLE001 - a failed run is a failed check, not a crash
+        check(False, f"check 9 did not run to its end ({type(exc).__name__}: {str(exc)[:120]})")
+    finally:
+        for key, old in saved.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+        shutil.rmtree(tmp, ignore_errors=True)
 
     # 6. the directories from which a file can be sent
     from gateway.platforms import base

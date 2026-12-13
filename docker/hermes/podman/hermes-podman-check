@@ -15,6 +15,12 @@ mode=${1:-fast}
 ETC=${HERMES_PODMAN_ETC:-/etc/hermes-podman}
 # shellcheck disable=SC1091
 . "$ETC/check.env"
+case "$IMAGE" in
+  localhost/*:*) ;;
+  *) echo "CRIT check.env: IMAGE is not a qualified localhost/NAME:TAG name" >&2; exit 1 ;;
+esac
+SUBUID=${HERMES_PODMAN_SUBUID:-/etc/subuid}
+SUBGID=${HERMES_PODMAN_SUBGID:-/etc/subgid}
 PM=(podman --remote --url "unix://${HERMES_PODMAN_SOCK:-/run/hermes-podman/podman.sock}")
 UNIT_CG=/sys/fs/cgroup/system.slice/hermes-podman.service
 STATE=${HERMES_PODMAN_STATE:-/run/hermes-podman-check.state}
@@ -30,6 +36,23 @@ warn() {
   echo "WARN $*" >&2
 }
 note() { echo "ok   $*"; }
+
+# 0. The user and its id ranges are exactly the set that the firewall rule names. A second range (for example
+#    from useradd) would map container ids outside the rule, so they would reach the network.
+last=$((SUBID_START + SUBID_COUNT - 1))
+if [ "$(id -u "$SB_USER" 2>/dev/null)" != "$SB_UID" ]; then
+  crit "the user $SB_USER does not have uid $SB_UID"
+fi
+for f in "$SUBUID" "$SUBGID"; do
+  if [ "$(grep -c "^$SB_USER:" "$f" 2>/dev/null)" != 1 ] || ! grep -qx "$SB_USER:$SUBID_START:$SUBID_COUNT" "$f"; then
+    crit "$f must hold exactly one range for $SB_USER: $SUBID_START:$SUBID_COUNT"
+  fi
+  awk -F: -v u="$SB_USER" -v s="$SUBID_START" -v e="$last" \
+    '$1 != u && $2 <= e && $2 + $3 - 1 >= s {bad = 1} END {exit bad}' "$f" 2>/dev/null \
+    || crit "$f: another user holds ids inside $SUBID_START-$last"
+done
+grep -qF "meta skuid { $SB_UID, $SUBID_START-$last }" "$ETC/net-block.nft" \
+  || crit "$ETC/net-block.nft does not name uid $SB_UID and $SUBID_START-$last"
 
 # 1. The firewall table exists and has the expected rule. Counters change, so they are cut out.
 norm() { sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter/'; }
@@ -92,21 +115,28 @@ fi
 
 # 6. The readable-file probe. (a) The host rule: the sandbox user and a subuid must not read any listed path.
 #    This is the control (the unit hides the trees too, but that is the second barrier). (b) Through the
-#    socket: a container with the host root mounted read-only must not read them either.
+#    socket: a container with the host root mounted read-only must not read them either. A listed path that
+#    does not exist is a warning (the list is stale). A probe that fails to run is a failure, never a pass.
 if [ ! -s "$ETC/unreadable-paths" ]; then
   crit "$ETC/unreadable-paths is missing or empty: the readable-file probe has nothing to test"
 else
   while IFS= read -r p; do
     [ -n "$p" ] && [ "${p:0:1}" != "#" ] || continue
-    [ -e "$p" ] || continue
+    [ -e "$p" ] || { warn "the listed path $p does not exist: remove it from $ETC/unreadable-paths"; continue; }
     for id in "$SB_UID" "$SUBID_START" "$((SUBID_START + 999))"; do
       setpriv --reuid="$id" --regid="$id" --clear-groups test -r "$p" 2>/dev/null \
         && crit "uid $id can read $p"
     done
   done < "$ETC/unreadable-paths"
-  hit=$("${PM[@]}" run -i --rm -v /:/host:ro "$IMAGE" sh -c \
-    'while IFS= read -r p; do [ -n "$p" ] && [ -r "/host$p" ] && echo "READABLE $p"; done' \
-    < "$ETC/unreadable-paths" 2>&1 | grep -c '^READABLE' || true)
-  [ "${hit:-0}" = 0 ] && note "readable-file probe" || crit "a container with the host root can read $hit listed path(s)"
+  probe=$("${PM[@]}" run -i --rm -v /:/host:ro "$IMAGE" sh -c \
+    'while IFS= read -r p; do [ -n "$p" ] && [ -r "/host$p" ] && echo "READABLE $p"; done; echo DONE' \
+    < "$ETC/unreadable-paths" 2>&1)
+  prc=$?
+  if [ "$prc" != 0 ] || [ "$(tail -n 1 <<<"$probe")" != DONE ]; then
+    crit "the readable-file probe did not run to its end (exit $prc): ${probe: -200}"
+  else
+    hit=$(grep -c '^READABLE' <<<"$probe")
+    if [ "$hit" = 0 ]; then note "readable-file probe"; else crit "a container with the host root can read $hit listed path(s)"; fi
+  fi
 fi
 exit "$rc"

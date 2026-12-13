@@ -78,7 +78,10 @@ if [ "$DRY" = 0 ] && [ "$(id -u)" != 0 ]; then echo "run as root (or use --dry-r
 
 # The image name and the Docker image it is tagged from come from config.yaml (one source of truth).
 IMAGE=$(sed -n 's/^  docker_image: *//p' "$HERMES_DIR/config.yaml" | head -n 1 | sed 's/ *#.*//')
-case "$IMAGE" in localhost/*) ;; *) echo "terminal.docker_image must be a localhost/ name: $IMAGE" >&2; exit 1 ;; esac
+# The value goes into a file that the check script sources, so it must be a plain qualified name.
+if ! grep -qE '^localhost/[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+$' <<<"$IMAGE"; then
+  echo "terminal.docker_image must be a qualified localhost/NAME:TAG name: $IMAGE" >&2; exit 1
+fi
 [ -n "$IMAGE_SRC" ] || IMAGE_SRC=$(grep -oE '[0-9a-f]{12}$' <<<"$IMAGE" || true)
 
 say "repository root: $REPO; admin home: ${ADMIN_HOME:-<none>}; image: $IMAGE"
@@ -124,12 +127,34 @@ done
 # --- 3. The user ---------------------------------------------------------------------------------------------
 say "user $SB_USER"
 if ! getent passwd "$SB_USER" >/dev/null; then
-  run useradd --uid "$SB_UID" --user-group --no-create-home --home-dir "$SB_HOME" --shell /usr/sbin/nologin "$SB_USER"
+  # --system: useradd then allocates no subuid range of its own. A second range would map container ids
+  # outside the range that the nft file blocks.
+  run useradd --system --uid "$SB_UID" --user-group --no-create-home --home-dir "$SB_HOME" --shell /usr/sbin/nologin "$SB_USER"
 fi
-grep -q "^$SB_USER:$SUBID_START:$SUBID_COUNT$" /etc/subuid 2>/dev/null \
-  || run usermod --add-subuids "$SUBID_START-$((SUBID_START + SUBID_COUNT - 1))" "$SB_USER"
-grep -q "^$SB_USER:$SUBID_START:$SUBID_COUNT$" /etc/subgid 2>/dev/null \
-  || run usermod --add-subgids "$SUBID_START-$((SUBID_START + SUBID_COUNT - 1))" "$SB_USER"
+SUBID_LAST=$((SUBID_START + SUBID_COUNT - 1))
+for pair in "subuid --del-subuids --add-subuids" "subgid --del-subgids --add-subgids"; do
+  read -r f del add <<<"$pair"
+  # Remove every range of this user except the one range of the design (a host that got one from useradd).
+  while IFS=: read -r n s c; do
+    if [ "$n" = "$SB_USER" ] && [ "$s:$c" != "$SUBID_START:$SUBID_COUNT" ]; then
+      run usermod "$del" "$s-$((s + c - 1))" "$SB_USER"
+    fi
+  done < "/etc/$f"
+  grep -q "^$SB_USER:$SUBID_START:$SUBID_COUNT$" "/etc/$f" || run usermod "$add" "$SUBID_START-$SUBID_LAST" "$SB_USER"
+done
+if [ "$DRY" = 0 ]; then
+  # Fail loud: the id ranges of the user must be exactly the set that the firewall rule names.
+  [ "$(id -u "$SB_USER")" = "$SB_UID" ] || { echo "$SB_USER has not uid $SB_UID" >&2; exit 1; }
+  for f in /etc/subuid /etc/subgid; do
+    [ "$(grep -c "^$SB_USER:" "$f")" = 1 ] && grep -qx "$SB_USER:$SUBID_START:$SUBID_COUNT" "$f" \
+      || { echo "$f must hold exactly one range for $SB_USER: $SUBID_START:$SUBID_COUNT" >&2; exit 1; }
+    awk -F: -v u="$SB_USER" -v s="$SUBID_START" -v e="$SUBID_LAST" \
+      '$1 != u && $2 <= e && $2 + $3 - 1 >= s {bad = 1} END {exit bad}' "$f" \
+      || { echo "$f: another user holds ids inside $SUBID_START-$SUBID_LAST" >&2; exit 1; }
+  done
+  grep -qF "meta skuid { $SB_UID, $SUBID_START-$SUBID_LAST }" "$HERE/net-block.nft" \
+    || { echo "net-block.nft does not name uid $SB_UID and $SUBID_START-$SUBID_LAST" >&2; exit 1; }
+fi
 run passwd -l "$SB_USER"
 # No cron job and no at job for this user: both would run outside the mount namespace and the firewall order.
 for f in /etc/cron.deny /etc/at.deny; do
@@ -146,7 +171,9 @@ if [ -d "$SB_HOME" ] && ! mountpoint -q "$DATA" 2>/dev/null; then
     [ -e "$SB_HOME/$e" ] && run rm -rf "${SB_HOME:?}/$e"
   done
 fi
-run install -d -o root -g root -m 755 "$SB_HOME" "$DATA"
+run install -d -o root -g root -m 755 "$SB_HOME"
+# Not on a mounted store: its root belongs to the sandbox user, and a root `install -d` would flip it.
+mountpoint -q "$DATA" 2>/dev/null || run install -d -o root -g root -m 755 "$DATA"
 if [ ! -e "$STORE_IMG" ]; then
   run truncate -s "$STORE_SIZE" "$STORE_IMG"
   run mkfs.ext4 -q -m 0 -L hsstore "$STORE_IMG"
@@ -159,19 +186,29 @@ if ! grep -qxF "$FSTAB_LINE" /etc/fstab 2>/dev/null; then
   have systemctl && run systemctl daemon-reload
 fi
 mountpoint -q "$DATA" 2>/dev/null || run mount "$DATA"
-run chown "$SB_USER:$SB_USER" "$DATA"
-run chmod 700 "$DATA"
-run install -d -o "$SB_USER" -g "$SB_USER" -m 700 "$DATA/tmp"
+# The root of the mounted store is a mount point (never a link). Below it root writes nothing: the sandbox user
+# owns the tree and could plant a link, so everything inside is made as that user.
+if [ "$DRY" = 1 ] || [ "$(stat -c '%U:%a' "$DATA")" != "$SB_USER:700" ]; then
+  run chown "$SB_USER:$SB_USER" "$DATA"
+  run chmod 700 "$DATA"
+fi
+run setpriv --reuid "$SB_UID" --regid "$SB_UID" --clear-groups mkdir -p -m 700 "$DATA/tmp"
 
 # --- 5. Configuration, wrapper, check script and units -------------------------------------------------------
 say "files"
+changed=0
+sock_changed=0
+cmp -s "$HERE/hermes-podman.socket" "$UNITS/hermes-podman.socket" 2>/dev/null || sock_changed=1
+# The API process reads both conf files and the wrapper at its start: a change needs a restart of the unit.
+cmp -s "$HERE/containers.conf" "$ETC/containers.conf" 2>/dev/null || changed=1
+cmp -s "$HERE/storage.conf" "$ETC/storage.conf" 2>/dev/null || changed=1
+cmp -s "$HERE/hermes-podman-start" "$LIBEXEC/hermes-podman-start" 2>/dev/null || changed=1
 run install -m 644 "$HERE/containers.conf" "$ETC/containers.conf"
 run install -m 644 "$HERE/storage.conf" "$ETC/storage.conf"
 run install -m 644 "$HERE/net-block.nft" "$ETC/net-block.nft"
 run install -d -m 755 "$LIBEXEC"
 run install -m 755 -o root -g root "$HERE/hermes-podman-start" "$LIBEXEC/hermes-podman-start"
 run install -m 755 -o root -g root "$HERE/hermes-podman-check" "$LIBEXEC/hermes-podman-check"
-changed=0
 for u in hermes-podman.socket hermes-podman.service hermes-podman-netblock.service \
          hermes-podman-check.service hermes-podman-check.timer \
          hermes-podman-canary.service hermes-podman-canary.timer; do
@@ -193,7 +230,12 @@ fi
 have systemctl && run systemctl reset-failed hermes-podman.socket hermes-podman.service 2>/dev/null || true
 run systemctl enable --now hermes-podman.socket
 # An API process that runs an older unit file keeps it: restart it (this stops every sandbox).
-if [ "$changed" = 1 ] && [ "$DRY" = 0 ] && systemctl is-active --quiet hermes-podman.service; then
+# A socket unit that changed needs a restart of the socket itself. systemd refuses that while the API runs, so
+# stop the API first (the next use of the socket starts it again).
+if [ "$sock_changed" = 1 ] && [ "$DRY" = 0 ] && systemctl is-active --quiet hermes-podman.socket; then
+  run systemctl stop hermes-podman.service
+  run systemctl restart hermes-podman.socket
+elif [ "$changed" = 1 ] && [ "$DRY" = 0 ] && systemctl is-active --quiet hermes-podman.service; then
   run systemctl restart hermes-podman.service
 fi
 if [ "$DRY" = 0 ]; then
@@ -213,22 +255,15 @@ if [ "$SKIP_IMAGE" = 0 ]; then
     docker save "$IMAGE" | "${PM[@]}" load
   fi
 fi
-if [ "$DRY" = 1 ]; then
-  echo "+ create the volume $SCRATCH_VOLUME (tmpfs, $SCRATCH_OPTS) through the socket, when it is missing or differs"
-else
-  cur=$("${PM[@]}" volume inspect --format '{{index .Options "o"}} {{index .Options "type"}} {{index .Options "device"}}' "$SCRATCH_VOLUME" 2>/dev/null || true)
-  if [ "$cur" != "$SCRATCH_OPTS tmpfs tmpfs" ]; then
-    if [ -n "$cur" ]; then "${PM[@]}" volume rm -f "$SCRATCH_VOLUME"; fi
-    "${PM[@]}" volume create --driver local --opt type=tmpfs --opt device=tmpfs \
-      --opt "o=$SCRATCH_OPTS" "$SCRATCH_VOLUME" >/dev/null
-  fi
-fi
 # Hermes reuses a sandbox by label and image NAME only: a reused sandbox keeps its old limits. Remove every
-# sandbox when the image or a sandbox setting changed since the last install.
+# sandbox when the image or a sandbox setting changed since the last install. This comes before the volume
+# step: a sandbox that mounts the old volume would block its removal.
 settings=$(grep -E '^  (docker_image|docker_extra_args|container_cpu|container_memory|docker_network|docker_volumes):' \
   "$HERMES_DIR/config.yaml" | tr -d ' ' || true)
 if [ "$DRY" = 1 ]; then
   echo "+ fingerprint of the image id, the sandbox settings and the scratch options; remove all sandboxes when it changed"
+  echo "+ create the volume $SCRATCH_VOLUME (tmpfs, $SCRATCH_OPTS) through the socket, when it is missing or differs"
+  echo "+ remove the older images of the sandbox repository"
 else
   imgid=$("${PM[@]}" image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null || echo none)
   fp=$(printf '%s\n%s\n%s\n' "$imgid" "$settings" "$SCRATCH_OPTS" | sha256sum | cut -d' ' -f1)
@@ -239,6 +274,24 @@ else
     echo "$fp" > "$ETC/fingerprint"
     echo "fingerprint changed: every sandbox removed (Hermes creates a new one)"
   fi
+  cur=$("${PM[@]}" volume inspect --format '{{index .Options "o"}} {{index .Options "type"}} {{index .Options "device"}}' "$SCRATCH_VOLUME" 2>/dev/null || true)
+  if [ "$cur" != "$SCRATCH_OPTS tmpfs tmpfs" ]; then
+    if [ -n "$cur" ]; then
+      # Guard: never remove a volume that a sandbox still mounts (its data would go).
+      if "${PM[@]}" ps -a --filter "volume=$SCRATCH_VOLUME" -q | grep -q .; then
+        echo "the volume $SCRATCH_VOLUME differs ($cur) and a sandbox mounts it: remove that sandbox, run again" >&2
+        exit 1
+      fi
+      "${PM[@]}" volume rm "$SCRATCH_VOLUME" >/dev/null
+    fi
+    "${PM[@]}" volume create --driver local --opt type=tmpfs --opt device=tmpfs \
+      --opt "o=$SCRATCH_OPTS" "$SCRATCH_VOLUME" >/dev/null
+  fi
+  # An older image of the repository stays in the 4 GB store otherwise. A sandbox that still uses one blocks
+  # its removal: that is not an error here.
+  repo=${IMAGE%:*}
+  "${PM[@]}" image ls --format '{{.Repository}}:{{.Tag}}' | grep -x "$repo:.*" | grep -vxF "$IMAGE" \
+    | while IFS= read -r old; do "${PM[@]}" image rm "$old" >/dev/null 2>&1 || true; done || true
 fi
 
 # --- 8. Settings of the recurring check ---------------------------------------------------------------------
@@ -247,12 +300,13 @@ if [ "$DRY" = 1 ]; then
   echo "+ write $ETC/check.env and $ETC/unreadable-paths; enable hermes-podman-check.timer and hermes-podman-canary.timer"
 else
   cat > "$ETC/check.env" <<EOF
-IMAGE=$IMAGE
-SB_UID=$SB_UID
-SUBID_START=$SUBID_START
-SUBID_COUNT=$SUBID_COUNT
-SCRATCH_VOLUME=$SCRATCH_VOLUME
-SCRATCH_OPTS=$SCRATCH_OPTS
+IMAGE='$IMAGE'
+SB_USER='$SB_USER'
+SB_UID='$SB_UID'
+SUBID_START='$SUBID_START'
+SUBID_COUNT='$SUBID_COUNT'
+SCRATCH_VOLUME='$SCRATCH_VOLUME'
+SCRATCH_OPTS='$SCRATCH_OPTS'
 EOF
   # Paths that must stay unreadable for the sandbox user. The list names real files of this host, so it stays on
   # the host and never goes into git. The seed holds the two env files that the repository documents; the admin

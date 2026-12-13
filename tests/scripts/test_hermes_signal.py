@@ -239,6 +239,132 @@ def test_only_hermes_gets_the_secrets_file_and_the_signal_daemon_gets_no_env_at_
     assert "daemon --http 0.0.0.0:8080" in command
 
 
+# The directories from which Hermes v1.0.3 sends a file to signal-cli, with the reason for each. The adapter
+# (plugins/platforms/signal/adapter.py `_send_file`) hands signal-cli a PATH. Hermes copies a sandbox file into
+# cache/documents (gateway/media_fetch.py), downloads an image URL into cache/images (`cache_image_from_url`),
+# and caches a received document, image or voice note in cache/documents, images and audio. cache/videos,
+# screenshots and generated are fed only by toolsets that config.yaml disables. Received files need no
+# mount: signal-cli returns the bytes in the getAttachment answer (`_fetch_attachment`).
+_SEND_SUBPATHS = {"cache/documents", "cache/images", "cache/audio"}
+_DATA = "/opt/data"
+
+
+def _command_text(service: dict[str, object]) -> str:
+    command = service["command"]
+    assert isinstance(command, list)
+    return " ".join(str(c) for c in command)
+
+
+def _signal_uid() -> str:
+    match = re.search(
+        r"--uid\s+(\d+)", (_HERMES / "Dockerfile.signal-cli").read_text(encoding="utf-8")
+    )
+    assert match, "Dockerfile.signal-cli sets no uid"
+    return match.group(1)
+
+
+def _data_mount_problems(volumes: list[dict[str, object]]) -> list[str]:
+    """What is wrong with the mounts of the Hermes data volume in the signal daemon. Empty is correct."""
+    problems = []
+    seen = set()
+    for vol in volumes:
+        if vol.get("source") != "hermes_data":
+            continue
+        sub = (vol.get("volume") or {}).get("subpath")  # type: ignore[attr-defined]
+        if not sub:
+            problems.append("the whole data volume is mounted")
+            continue
+        seen.add(sub)
+        if vol.get("target") != f"{_DATA}/{sub}":
+            problems.append(f"{sub} is mounted at another path: {vol.get('target')}")
+        if vol.get("read_only") is not True:
+            problems.append(f"{sub} is writable")
+    if seen != _SEND_SUBPATHS:
+        problems.append(f"subpaths {sorted(seen)} differ from {sorted(_SEND_SUBPATHS)}")
+    return problems
+
+
+def test_the_signal_daemon_sees_the_send_directories_read_only_at_the_same_path(
+    hermes: dict[str, object],
+) -> None:
+    volumes = _services(hermes)["hermes-signal"]["volumes"]
+    assert _data_mount_problems(volumes) == []  # type: ignore[arg-type]
+
+
+def test_the_signal_daemon_sees_nothing_else_of_the_hermes_data(hermes: dict[str, object]) -> None:
+    volumes = _services(hermes)["hermes-signal"]["volumes"]
+    assert isinstance(volumes, list)
+    targets = {v["target"]: v for v in volumes}
+    assert set(targets) == {"/data", *(f"{_DATA}/{sub}" for sub in _SEND_SUBPATHS)}
+    assert targets["/data"]["source"] == "hermes_signal_data"
+    assert not any(".." in sub for sub in _SEND_SUBPATHS)
+    for name in ("hermes-proxy",):
+        assert "hermes_data" not in yaml.safe_dump(_services(hermes)[name].get("volumes", [])), name
+
+
+def test_seeded_negative_the_mount_check_flags_a_whole_volume_a_writable_mount_and_a_missing_one() -> (
+    None
+):
+    def vol(sub: str | None, *, ro: bool = True, target: str | None = None) -> dict[str, object]:
+        v: dict[str, object] = {
+            "type": "volume",
+            "source": "hermes_data",
+            "target": target or (f"{_DATA}/{sub}" if sub else _DATA),
+            "read_only": ro,
+        }
+        if sub:
+            v["volume"] = {"subpath": sub}
+        return v
+
+    good = [vol(sub) for sub in sorted(_SEND_SUBPATHS)]
+    assert _data_mount_problems(good) == []
+    assert _data_mount_problems([*good, vol(None)]) == ["the whole data volume is mounted"]
+    assert any(
+        "writable" in p for p in _data_mount_problems([vol("cache/documents", ro=False), *good[1:]])
+    )
+    assert any(
+        "another path" in p
+        for p in _data_mount_problems([vol("cache/images", target="/x"), *good[:1]])
+    )
+    assert any("differ" in p for p in _data_mount_problems(good[:2]))
+
+
+def test_hermes_runs_as_the_uid_of_signal_cli_so_that_it_can_read_a_0600_file(
+    hermes: dict[str, object],
+) -> None:
+    """Hermes caches every file as mode 0600 in a 0700 directory; signal-cli has no capability."""
+    services = _services(hermes)
+    assert services["hermes"]["environment"]["HERMES_UID"] == _signal_uid()  # type: ignore[index]
+    assert "user" not in services["hermes-signal"]  # the image user (Dockerfile.signal-cli) applies
+    command = _command_text(services["hermes-config"])
+    assert f"chown {_signal_uid()}:{_signal_uid()}" in command
+
+
+def test_the_config_job_creates_the_send_directories_before_the_signal_daemon_starts(
+    hermes: dict[str, object],
+) -> None:
+    """A subpath mount fails when the directory is missing, so the one-shot makes them first."""
+    services = _services(hermes)
+    command = _command_text(services["hermes-config"])
+    for sub in _SEND_SUBPATHS:
+        assert f"{_DATA}/{sub}" in command, sub
+    assert "chmod 700" in command
+    cond = services["hermes-signal"]["depends_on"]["hermes-config"]["condition"]  # type: ignore[index]
+    assert cond == "service_completed_successfully"
+
+
+def test_the_signal_daemon_does_not_print_received_messages_but_still_downloads_attachments(
+    hermes: dict[str, object],
+) -> None:
+    """Without --no-receive-stdout signal-cli logs "Envelope from ... Body: ..." for every message."""
+    command = [str(c) for c in _services(hermes)["hermes-signal"]["command"]]  # type: ignore[attr-defined]
+    assert "--no-receive-stdout" in command[command.index("daemon") :]
+    # Hermes fetches a received file with getAttachment: the daemon must still download it.
+    assert "--ignore-attachments" not in command
+    # -v / --verbose raises the log level of the daemon: it would log more, not less.
+    assert not {"-v", "--verbose", "--log-file"} & set(command)
+
+
 def test_the_hermes_compose_file_uses_no_required_variable_form() -> None:
     """`${VAR:?}` breaks every compose command and render test when the variable is unset."""
     lines = (_HERMES / "docker-compose.yml").read_text(encoding="utf-8").splitlines()

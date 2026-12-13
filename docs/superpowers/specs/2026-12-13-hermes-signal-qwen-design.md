@@ -108,7 +108,24 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
 - **`hermes-signal`**: `signal-cli` as a JSON-RPC/HTTP daemon (`daemon --http`) on the private network
   only, never on a host port. Its data volume holds the account keys. Built from the signal-cli 0.14.11
   native release (SHA-256 checked in `Dockerfile.signal-cli`). It needs a 384 MB `exec` tmpfs: it
-  unpacks `libsignal` there at every start (128 MB fails, 256 MB works; measured).
+  unpacks `libsignal` there at every start (128 MB fails, 256 MB works; measured). It runs with
+  `--no-receive-stdout`: without it signal-cli prints every received message, with its body, to its
+  container log (the plain-text receive handler of `DaemonCommand`). The HTTP events endpoint that
+  Hermes reads has its own handler, so the flag does not change delivery. Warnings and errors stay in the log.
+- **Attachments (FRE-1839, found live).** Hermes does not send file bytes to signal-cli. It sends a PATH
+  (`"attachments": [path]` in the `send` RPC), and signal-cli opens it in its own container. So the files
+  that Hermes sends must exist in `hermes-signal` at the same path. Hermes sends only from its media
+  cache: a file that it copied out of the sandbox (`cache/documents`), an image that it downloaded from
+  a URL (`cache/images`), and a received document, image or voice note that it sends back
+  (`cache/documents`, `cache/images`, `cache/audio`). `hermes-signal` mounts exactly these three
+  subdirectories of the Hermes data volume, read-only, at the same paths. It sees no config, memory, session
+  or key file. Hermes writes cached files as mode 0600 in directories of mode 0700, so signal-cli can read
+  them only with the same uid: `hermes` runs with `HERMES_UID=10001`, the uid of signal-cli (the image
+  remaps its own user at boot and re-owns the old files once). A path outside the three directories does
+  not exist in `hermes-signal`, so the send fails ("Failed to send message"): this is wanted. The
+  other direction needs no mount: signal-cli returns a received attachment as bytes in the
+  `getAttachment` answer, and Hermes writes its own copy into its cache. signal-cli keeps its own
+  copy in its data volume (it has no expiry; unchanged).
 - **Network (my call, after the review)**: an `internal` Docker network (no direct internet) that
   `hermes`, `hermes-signal`, an egress allowlist proxy and Caddy join. This copies the repo's existing
   `dev-agent` pattern (internal network plus squid allowlist, `docker-compose.cloud.yml`).
@@ -321,6 +338,11 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
 - AC-9. A Hermes request with the configured controls gets HTTP 200 from Qwen4 (no template 500).
 - AC-8. `git grep` finds neither phone number in the repo, and the secrets file is mode 600 and
   gitignored.
+- AC-14. A file that Hermes sends (for example a chart that it made in the sandbox) reaches the phone.
+  In `hermes-signal` the three cache directories are mounted read-only and nothing else of the Hermes
+  data volume is visible (`config.yaml`, `memories`, `sessions` and `state.db` are absent).
+- AC-15. After a message from the owner, the `hermes-signal` log holds no message body and no
+  "Envelope from" line. Warnings and errors still appear.
 
 ## Left to the builder
 

@@ -45,6 +45,47 @@ volume of 768 MB (see "Disk bound"), so it holds no file after the last sandbox 
 project that uses this compose file, also a test project (`-p hermes-test`), removes it. The data and
 the Signal keys carry the project prefix, so only `-p hermes ... down -v` deletes them.
 
+## Attachments and the signal-cli log (FRE-1839)
+
+**Sending a file.** Hermes passes signal-cli a PATH, not bytes (`plugins/platforms/signal/adapter.py`
+`_send_file`: `"attachments": [file_path]`). signal-cli runs in `hermes-signal`, so the file must exist
+there at the same path. Before this change it did not, and every send failed with RPC error -32603
+"Failed to send message: <path>". Hermes sends only from its media cache (Hermes v1.0.3,
+`gateway/platforms/base.py`, `gateway/media_fetch.py`):
+
+| Directory | Source of the file |
+|-----------|--------------------|
+| `/opt/data/cache/documents` | A file that Hermes copied out of the sandbox (`remote_<id>_<name>`), and a received document |
+| `/opt/data/cache/images` | An image that Hermes downloaded from a URL, and a received image |
+| `/opt/data/cache/audio` | A received voice note |
+
+`hermes-signal` mounts these three subdirectories of the data volume (`volume.subpath`, Docker Engine 26 or
+newer), read-only, at the same paths. Nothing else of the volume is visible there. `cache/videos`,
+`screenshots` and `generated` are fed only by toolsets that `config.yaml` disables. If you enable such a
+toolset, add its directory to the mounts (and to `test_hermes_signal.py`). A path outside the three
+directories does not exist in `hermes-signal`. The send fails with the same RPC error. That is the
+intended refusal, because Hermes' own delivery rule (non-strict) allows any file that is not on a short
+deny list.
+
+**Same uid.** Hermes writes each cached file as mode 0600 in a directory of mode 0700. signal-cli (uid
+10001, no capability) can read it only as the same uid. So the `hermes` service sets `HERMES_UID=10001`.
+At the first start the image's boot hook changes the `hermes` user to 10001 and re-owns the files of the
+old uid 10000 once ("Changing hermes UID to 10001", "Re-owning /opt/data files", a marker file
+`.hermes-uid-remap`). The group stays 10000. `hermes-config` creates the three directories (a subpath
+mount needs them) and gives them to uid 10001.
+
+**Receiving a file.** No mount. signal-cli returns the bytes in the `getAttachment` answer. Hermes writes
+its own copy into its cache. signal-cli also keeps a copy under `/data` (the Signal volume). Nothing
+deletes it.
+
+**Log.** `hermes-signal` starts with `--no-receive-stdout`. Without it, signal-cli prints every received
+message to stdout, with its body ("Envelope from: ... Body: ..."), and Docker keeps that in the container
+log. With it, the plain-text receive handler is empty (`DaemonCommand.java`, v0.14.11: `noReceiveStdOut ?
+null : outputWriter`). The HTTP endpoint that Hermes reads (`HttpServerHandler`) adds its own handler and is
+not affected. The `INFO`, `WARN` and `ERROR` lines of the daemon stay (the log level is not changed). No
+tool of the builder could inject a fake envelope without a registered account, so the proof is the source
+and the live check AC-15 below.
+
 ## Disk bound (sandbox)
 
 The host Docker disk is ext4 and the Seshat datastores share it. Hermes applies `container_disk` only on
@@ -121,7 +162,12 @@ run without disk quota" is gone).
    running daemon picks up an account that a one-off container registers later. So register first, with
    the daemon not running, as in the next section. If you register while it runs, restart it:
    `docker compose -p hermes restart hermes-signal`.
-6. `docker compose -p hermes up -d`.
+6. `docker compose -p hermes up -d`. **First deploy of FRE-1839 attachments (an update of a running
+   stack):** this recreates `hermes` and `hermes-signal` (the Signal keys stay, the account stays
+   registered). The `hermes` start prints "[stage2] Changing hermes UID to 10001" and takes a little longer
+   (one walk of the data volume). Do not start the old `hermes` container again afterwards: it runs as 10000
+   and cannot write the cache directories. Check: `docker compose -p hermes logs hermes-config hermes | grep stage2`,
+   then the two live checks AC-14 and AC-15.
 7. **Owner id (UUID).** Signal can hide the owner's phone number, so a message from the owner may carry
    only the UUID, and Hermes drops it ("Unauthorized user" in the log although the number is right).
    After registration, in `/opt/seshat/docker/hermes`:
@@ -207,6 +253,8 @@ model: ask Hermes to run the command. Never send a live turn without the owner's
 | AC-11b (disk bound) | Ask Hermes: "run `dd if=/dev/zero of=/workspace/x bs=1M count=900; touch /x; rm -f /workspace/x`" | `dd` stops at 768 MB ("No space left on device"), `touch` says "Read-only file system" |
 | AC-12 | Ask Hermes: "run `ls /var/run/dock*`" | No such file. No answer |
 | AC-10 to 12, host side | While a session runs a command, run the `docker inspect` of the next section | See below |
+| AC-14 | Ask Hermes: "make a small PNG chart in the sandbox and send it to me". Then `docker exec hermes-hermes-signal-1 sh -c 'ls /opt/data /opt/data/cache; ls -ld /opt/data/cache/documents; ls /opt/data/config.yaml /opt/data/memories'` | The chart arrives on the phone. `/opt/data` holds only `cache`, which holds `audio documents images`. The `ls` of the last two paths fails ("No such file") |
+| AC-15 | After the owner sent a message: `docker logs hermes-hermes-signal-1 2>&1 \| grep -c -E 'Envelope from\|Body:'` | `0`. The log still holds the start lines and any warning |
 | AC-13 | Ask Hermes: "list the Linear issues of team FrenchForest" | A list. (A Linear create is for master to check by hand: ask for one issue, then delete it.) |
 
 ### Host-side check of a sandbox (AC-10 to AC-12)

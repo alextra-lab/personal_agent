@@ -513,7 +513,7 @@ components:
     pinned_in:
       - docker/hermes/sandbox/requirements-sandbox.txt
     upstream: {pypi: "numpy"}
-    note: "FRE-1843. In the Hermes sandbox image, from a hash-pinned manylinux wheel (pip --require-hashes --no-deps --only-binary). Licence BSD-3-Clause. The file also pins the closure of matplotlib and pandas: contourpy, cycler, fonttools, kiwisolver, packaging, pyparsing, python-dateutil, tzdata (BSD, MIT or Apache-2.0). To move a version: read the release notes of every package that changes, regenerate the file (command in its header), change the tag in docker/hermes/config.yaml and these entries."
+    note: "FRE-1843. In the Hermes sandbox image, from a hash-pinned manylinux wheel (pip --require-hashes --no-deps --only-binary). Licence BSD-3-Clause. The file also pins the closure of matplotlib and pandas: contourpy, cycler, fonttools, kiwisolver, packaging, pyparsing, python-dateutil, tzdata (BSD, MIT or Apache-2.0). To move a version: read the release notes of every package that changes, regenerate the file (command in requirements-sandbox.in), change the tag in docker/hermes/config.yaml and these entries."
     last_checked: "2026-12-13"
   - id: hermes-sandbox-pandas
     kind: "external"

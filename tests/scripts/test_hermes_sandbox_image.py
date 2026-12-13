@@ -15,7 +15,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 from personal_agent.config.config_guard import repo_root
 
@@ -40,6 +40,14 @@ def _inputs_hash(sandbox: Path = _SANDBOX) -> str:
         sandbox / "requirements-sandbox.txt"
     ).read_bytes()
     return hashlib.sha256(data).hexdigest()[:12]
+
+
+def _inputs_sha(sandbox: Path = _SANDBOX) -> str:
+    """The full SHA-256 that the build writes into the image label."""
+    data = (sandbox / "Dockerfile.sandbox").read_bytes() + (
+        sandbox / "requirements-sandbox.txt"
+    ).read_bytes()
+    return hashlib.sha256(data).hexdigest()
 
 
 def _bad_requirements(text: str) -> list[str]:
@@ -169,11 +177,13 @@ _FAKE_DOCKER = """#!/bin/bash
 echo "docker $*" >> "$FAKE_LOG"
 case "$1 $2" in
   "image inspect")
+    case "$*" in *Labels*) echo "${FAKE_LABEL-}"; exit 0 ;; esac
     if [ -f "$FAKE_DIR/has" ] || [ "${FAKE_DOCKER_HAS-0}" = 1 ]; then
-      case "$*" in *Size*) echo "${FAKE_SIZE:-500000000}" ;; esac
+      case "$*" in *Size*) echo "${FAKE_SIZE-500000000}" ;; esac
       exit 0
     fi
     exit 1 ;;
+  "image ls") for i in ${FAKE_IMAGES-}; do echo "$i"; done; exit 0 ;;
 esac
 case "$1" in
   build|tag) touch "$FAKE_DIR/has" ;;
@@ -191,12 +201,12 @@ esac
 [ "$1" = load ] && cat > /dev/null
 exit 0
 """
-_FAKE_DF = '#!/bin/bash\necho Avail\necho "${FAKE_AVAIL:-3800000000}"\n'
+_FAKE_DF = '#!/bin/bash\necho Avail\necho "${FAKE_AVAIL-3800000000}"\n'
 
 
 def _image_fragment() -> str:
     text = (_PODMAN / "install-podman.sh").read_text(encoding="utf-8")
-    start = text.index('if [ "$SKIP_IMAGE" = 0 ]; then')
+    start = text.index("# Refuse a Docker image that does not carry the label")
     end = text.index("# Hermes reuses a sandbox by label")
     return text[start:end]
 
@@ -214,6 +224,7 @@ def _run_image_step(
         "set -euo pipefail\n"
         f"DRY=0\nSKIP_IMAGE=0\nIMAGE={_config_image()}\nIMAGE_SRC={image_src!r}\n"
         f"SANDBOX_DIR={_SANDBOX}\nDATA={tmp_path}\nPM=(podman --remote --url unix://x)\n"
+        f"SANDBOX_SHA={_inputs_sha()}\nSANDBOX_LABEL=org.seshat.hermes-sandbox.inputs-sha256\n"
         + _image_fragment(),
         encoding="utf-8",
     )
@@ -223,6 +234,7 @@ def _run_image_step(
         "FAKE_LOG": str(tmp_path / "calls.log"),
         "FAKE_DIR": str(tmp_path),
         "SANDBOX_BUILD_MIN_KB": "0",
+        "FAKE_LABEL": _inputs_sha(),
         **extra,
     }
     return subprocess.run(
@@ -240,7 +252,10 @@ def test_a_missing_image_is_built_from_the_sandbox_directory_then_loaded(tmp_pat
     assert result.returncode == 0, result.stderr
     calls = _calls(tmp_path)
     image = _config_image()
-    build = f"docker build -t {image} -f {_SANDBOX}/Dockerfile.sandbox {_SANDBOX}"
+    build = (
+        f"docker build --build-arg SANDBOX_INPUTS_SHA256={_inputs_sha()} "
+        f"-t {image} -f {_SANDBOX}/Dockerfile.sandbox {_SANDBOX}"
+    )
     assert build in calls
     # `docker save` and `podman load` are the two ends of one pipe: they start together, so only the build is ordered.
     assert calls.index(build) < min(calls.index(f"docker save {image}"), calls.index("podman load"))
@@ -283,6 +298,74 @@ def test_the_image_is_not_loaded_when_the_store_is_too_small(tmp_path: Path) -> 
     assert not [c for c in _calls(tmp_path) if c.startswith(("docker save", "podman load"))]
     ok = _run_image_step(tmp_path, FAKE_DOCKER_HAS="1", FAKE_AVAIL="800000000")
     assert ok.returncode == 0, ok.stderr
+
+
+def test_the_free_space_check_refuses_a_value_that_is_not_a_number(tmp_path: Path) -> None:
+    # An empty or text value used to make `[ -lt ]` fail inside `if`, which set -e ignores: the load ran.
+    bad_cases = ({"FAKE_AVAIL": ""}, {"FAKE_AVAIL": "abc"}, {"FAKE_SIZE": ""}, {"FAKE_SIZE": "n/a"})
+    for index, bad in enumerate(bad_cases):
+        work = tmp_path / f"bad{index}"
+        work.mkdir()
+        result = _run_image_step(work, FAKE_DOCKER_HAS="1", **bad)
+        assert result.returncode == 1, (bad, result.stderr)
+        assert "cannot read the size" in result.stderr
+        assert not [c for c in _calls(work) if c.startswith(("docker save", "podman load"))]
+    # Control: numbers pass.
+    (tmp_path / "ok").mkdir()
+    assert _run_image_step(tmp_path / "ok", FAKE_DOCKER_HAS="1").returncode == 0
+
+
+def test_a_docker_image_without_the_matching_label_is_refused(tmp_path: Path) -> None:
+    # An image under the tag with no label, or with the hash of other inputs, is not loaded.
+    for name, label in (("none", ""), ("other", "0" * 64)):
+        work = tmp_path / name
+        work.mkdir()
+        result = _run_image_step(work, FAKE_DOCKER_HAS="1", FAKE_LABEL=label)
+        assert result.returncode == 1, result.stderr
+        assert "does not carry the label" in result.stderr
+        assert not [c for c in _calls(work) if c.startswith(("docker save", "podman load"))]
+    # --image-source: an image that was tagged by hand is refused before docker tag runs.
+    src = tmp_path / "src"
+    src.mkdir()
+    result = _run_image_step(src, image_src="abc123def456", FAKE_LABEL="")
+    assert result.returncode == 1
+    assert not [c for c in _calls(src) if c.startswith(("docker tag", "docker save"))]
+    # Control: the same image source with the right label is tagged and loaded.
+    good = tmp_path / "good"
+    good.mkdir()
+    assert _run_image_step(good, image_src="abc123def456").returncode == 0
+    assert "docker save " + _config_image() in _calls(good)
+
+
+def test_the_dockerfile_writes_the_label_from_a_build_argument() -> None:
+    text = (_SANDBOX / "Dockerfile.sandbox").read_text(encoding="utf-8")
+    assert re.search(r"^ARG SANDBOX_INPUTS_SHA256=\s*$", text, re.M)
+    assert 'LABEL org.seshat.hermes-sandbox.inputs-sha256="${SANDBOX_INPUTS_SHA256}"' in text
+
+
+def test_after_a_load_the_other_tags_leave_dockers_store_but_never_the_loaded_one(
+    tmp_path: Path,
+) -> None:
+    image = _config_image()
+    repo = image.rsplit(":", 1)[0]
+    old = f"{repo}:python-3.13-slim-trixie-168d3a5d10f2"
+    older = f"{repo}:python-3.13-sci-aaaaaaaaaaaa"
+    result = _run_image_step(
+        tmp_path,
+        FAKE_DOCKER_HAS="1",
+        FAKE_IMAGES=f"{old} {image} {older} localhost/other:tag python:3.13",
+    )
+    assert result.returncode == 0, result.stderr
+    calls = _calls(tmp_path)
+    removed = [c for c in calls if c.startswith("docker image rm")]
+    assert sorted(removed) == sorted([f"docker image rm {old}", f"docker image rm {older}"])
+    # The cleanup comes after the load, and only the sandbox repository is touched.
+    assert calls.index("podman load") < calls.index(f"docker image rm {old}")
+    # A refused load removes nothing.
+    refused = tmp_path / "refused"
+    refused.mkdir()
+    _run_image_step(refused, FAKE_DOCKER_HAS="1", FAKE_AVAIL="1", FAKE_IMAGES=old)
+    assert not [c for c in _calls(refused) if c.startswith("docker image rm")]
 
 
 def _tree_with_tag(tmp_path: Path, tag: str) -> Path:
@@ -350,7 +433,10 @@ def test_the_dry_run_shows_the_build_and_the_load() -> None:
         env={"PATH": os.environ["PATH"], "HOME": "/nonexistent"},
     )
     assert result.returncode == 0, result.stderr
-    assert "docker build -t " + _config_image() in result.stdout
+    build = f"docker build --build-arg SANDBOX_INPUTS_SHA256={_inputs_sha()} -t " + _config_image()
+    assert build in result.stdout
+    assert f"org.seshat.hermes-sandbox.inputs-sha256={_inputs_sha()}" in result.stdout
+    assert "remove the other localhost/seshat-hermes-sandbox:* tags" in result.stdout
     assert "docker save " + _config_image() in result.stdout
 
 

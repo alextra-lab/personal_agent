@@ -3,6 +3,9 @@
 Python: ``uv.lock`` goes through ``uv export`` and ``pip-audit``. ``pip-audit`` reports no severity,
 so the Python gate is stricter than the npm gate: it fails on any advisory that has a fixed version.
 
+Hash-pinned requirements files that a Dockerfile installs (the Hermes sandbox image, FRE-1843) go through
+``pip-audit`` too, with the same rule.
+
 npm: ``npm audit --json`` for each lock file. The gate fails on an advisory with severity high or
 critical, when the package has a fix.
 
@@ -13,6 +16,7 @@ Usage::
 
     uv run python scripts/check_lock_advisories.py
     uv run python scripts/check_lock_advisories.py --skip-python --npm-dir /path/with/lock
+    uv run python scripts/check_lock_advisories.py --skip-requirements
 
 Exit code: 0 when no advisory fails the gate, 1 when one does, 2 when an audit tool gave no result.
 """
@@ -33,6 +37,8 @@ import yaml  # type: ignore[import-untyped]
 REPO_ROOT = Path(__file__).resolve().parent.parent
 IGNORE_PATH = REPO_ROOT / "config" / "lock_audit_ignore.yaml"
 DEFAULT_NPM_DIRS = ("seshat-pwa", "e2e/artifact-lib")
+# Pinned requirements files outside uv.lock. Each one is a file that a Dockerfile installs with --require-hashes.
+DEFAULT_REQUIREMENTS = ("docker/hermes/sandbox/requirements-sandbox.txt",)
 PIP_AUDIT_COMMAND = ("uv", "tool", "run", "pip-audit@2.10.1")
 FAILING_SEVERITIES = frozenset({"high", "critical"})
 
@@ -210,6 +216,25 @@ def _run_json(command: Sequence[str], cwd: Path, out_file: Path | None = None) -
     return parsed
 
 
+def _pip_audit(requirements: Path, root: Path, out_file: Path) -> dict[str, object]:
+    """Run ``pip-audit`` on a pinned requirements file, without resolving or installing anything."""
+    return _run_json(
+        [
+            *PIP_AUDIT_COMMAND,
+            "-r",
+            str(requirements),
+            "--no-deps",
+            "--disable-pip",
+            "-f",
+            "json",
+            "-o",
+            str(out_file),
+        ],
+        root,
+        out_file,
+    )
+
+
 def audit_python(root: Path) -> list[Finding]:
     """Audit ``uv.lock``, with all extras.
 
@@ -239,22 +264,32 @@ def audit_python(root: Path) -> list[Finding]:
             check=True,
             capture_output=True,
         )
-        report = _run_json(
-            [
-                *PIP_AUDIT_COMMAND,
-                "-r",
-                str(requirements),
-                "--no-deps",
-                "--disable-pip",
-                "-f",
-                "json",
-                "-o",
-                str(out_file),
-            ],
-            root,
-            out_file,
-        )
+        report = _pip_audit(requirements, root, out_file)
     return pip_audit_findings(report)
+
+
+def audit_requirements(root: Path, relative: str) -> list[Finding]:
+    """Audit one pinned requirements file.
+
+    Args:
+        root: The repository root.
+        relative: The path of the file below the root.
+
+    Returns:
+        The advisories, with the path as their source.
+
+    Raises:
+        RuntimeError: If the file is missing, or the report names no dependency (an empty report
+            would pass the gate without an audit).
+    """
+    path = root / relative
+    if not path.is_file():
+        raise RuntimeError(f"requirements file not found: {relative}")
+    with tempfile.TemporaryDirectory() as tmp:
+        report = _pip_audit(path, root, Path(tmp) / "audit.json")
+    if not report.get("dependencies"):
+        raise RuntimeError(f"pip-audit on {relative}: the report names no dependency")
+    return pip_audit_findings(report, source=relative)
 
 
 def audit_npm(directory: Path, label: str) -> list[Finding]:
@@ -285,6 +320,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0] if __doc__ else "")
     parser.add_argument("--skip-python", action="store_true", help="do not audit uv.lock")
     parser.add_argument(
+        "--skip-requirements",
+        action="store_true",
+        help="do not audit the pinned requirements files (the Hermes sandbox image)",
+    )
+    parser.add_argument(
         "--npm-dir",
         action="append",
         help="a directory with package-lock.json (repeatable). Default: the repository lock files.",
@@ -301,6 +341,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if not args.skip_python:
             findings.extend(audit_python(REPO_ROOT))
+        if not args.skip_requirements:
+            for relative in DEFAULT_REQUIREMENTS:
+                findings.extend(audit_requirements(REPO_ROOT, relative))
         for raw in args.npm_dir or DEFAULT_NPM_DIRS:
             directory = Path(raw)
             if not directory.is_absolute():

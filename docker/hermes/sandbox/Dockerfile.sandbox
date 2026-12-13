@@ -3,7 +3,9 @@
 # Hermes starts one sandbox from this image for each session (terminal.docker_image in ../config.yaml). The sandbox has
 # no network, a read-only root and no compiler, so every package is installed here, at build time, from hash-pinned
 # binary wheels. Build and load: docker/hermes/podman/install-podman.sh does both when the image is missing.
-# By hand:  docker build -t <terminal.docker_image> -f Dockerfile.sandbox .   (from this directory)
+# By hand (from this directory), with the hash that install-podman.sh prints in its dry run:
+#   docker build --build-arg SANDBOX_INPUTS_SHA256=<sha256 of this file and requirements-sandbox.txt> \
+#       -t <terminal.docker_image> -f Dockerfile.sandbox .
 #
 # The base is python:3.13-slim-trixie, pinned by digest (2026-12-13). It is the multi-arch index of the tag.
 FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
@@ -24,3 +26,8 @@ RUN pip install --no-cache-dir --disable-pip-version-check --no-deps --only-bina
 # about 0.1 second (a first import takes 1.10 seconds, a second 1.01).
 ENV MPLBACKEND=Agg \
     MPLCONFIGDIR=/tmp/matplotlib
+
+# The hash of this file and requirements-sandbox.txt, passed by install-podman.sh as a build argument. The script loads
+# only an image that carries it: a build by hand without the argument gets an empty label and is refused.
+ARG SANDBOX_INPUTS_SHA256=
+LABEL org.seshat.hermes-sandbox.inputs-sha256="${SANDBOX_INPUTS_SHA256}"

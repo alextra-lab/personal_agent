@@ -85,7 +85,7 @@ terminal:
   # QUALIFIED string that Podman stores in `Config.Image`: Hermes compares the two as strings, and with a short name
   # it removes and recreates the sandbox at every reuse. A `python@sha256:` pin cannot be looked up after a load.
   # Hermes looks the image up in the store first and pulls only when it is missing; `localhost/` has no registry.
-  docker_image: localhost/seshat-hermes-sandbox:python-3.13-sci-6b8fb69de68c
+  docker_image: localhost/seshat-hermes-sandbox:python-3.13-sci-1bb30288dbab
   docker_network: false            # --network=none: a curl from the sandbox fails (AC-10)
   # false: the sandbox keeps /home and /root on tmpfs, and Hermes adds no per-session bind mount of a host
   # directory (true would bind <sandbox dir>/home and /workspace from a HOST path, which the daemon

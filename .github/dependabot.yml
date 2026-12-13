@@ -96,6 +96,16 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
+  - package-ecosystem: "pip"
+    directory: "/docker/hermes/sandbox"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      pip-hermes-sandbox-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
   - package-ecosystem: "docker"
     directory: "/docker/sandbox"
     schedule:

@@ -87,7 +87,11 @@ fi
 # The tag ends with the first 12 hex digits of the SHA-256 of the two build inputs of the image (FRE-1843): a
 # changed input needs a new tag, so a stale image is never reused. A test computes the same value.
 SANDBOX_DIR=$HERMES_DIR/sandbox
-want=$(cat "$SANDBOX_DIR/Dockerfile.sandbox" "$SANDBOX_DIR/requirements-sandbox.txt" | sha256sum | cut -c1-12)
+SANDBOX_SHA=$(cat "$SANDBOX_DIR/Dockerfile.sandbox" "$SANDBOX_DIR/requirements-sandbox.txt" | sha256sum | cut -d' ' -f1)
+want=${SANDBOX_SHA:0:12}
+# The build writes the full hash into this label of the image. Only an image that carries it is loaded: a Docker image
+# that was tagged by hand (--image-source) or built from older files under the same tag is refused.
+SANDBOX_LABEL=org.seshat.hermes-sandbox.inputs-sha256
 if [ "${IMAGE##*-}" != "$want" ]; then
   echo "terminal.docker_image must end with -$want (the hash of sandbox/Dockerfile.sandbox and sandbox/requirements-sandbox.txt): $IMAGE" >&2
   exit 1
@@ -254,13 +258,25 @@ fi
 
 # --- 7. Image, scratch volume, fingerprint -------------------------------------------------------------------
 say "image and scratch volume"
+# Refuse a Docker image that does not carry the label with the hash of the build inputs.
+need_label() {
+  local got
+  got=$(docker image inspect --format "{{index .Config.Labels \"$SANDBOX_LABEL\"}}" "$1" 2>/dev/null || true)
+  if [ "$got" != "$SANDBOX_SHA" ]; then
+    echo "the Docker image $1 does not carry the label $SANDBOX_LABEL=$SANDBOX_SHA (read: '${got:-none}'): it was not built from docker/hermes/sandbox. Remove it (docker rmi) and run again" >&2
+    exit 1
+  fi
+}
 if [ "$SKIP_IMAGE" = 0 ]; then
   if [ "$DRY" = 1 ]; then
-    echo "+ when Docker lacks $IMAGE: docker build -t $IMAGE -f $SANDBOX_DIR/Dockerfile.sandbox $SANDBOX_DIR (or docker tag ${IMAGE_SRC:-<--image-source>} $IMAGE)"
+    echo "+ when Docker lacks $IMAGE: docker build --build-arg SANDBOX_INPUTS_SHA256=$SANDBOX_SHA -t $IMAGE -f $SANDBOX_DIR/Dockerfile.sandbox $SANDBOX_DIR (or docker tag ${IMAGE_SRC:-<--image-source>} $IMAGE)"
+    echo "+ refuse a Docker image that lacks the label $SANDBOX_LABEL=$SANDBOX_SHA"
     echo "+ docker save $IMAGE | ${PM[*]} load   (when the image is missing; first check the free space of the store)"
+    echo "+ after the load: remove the other ${IMAGE%:*}:* tags from Docker (never $IMAGE)"
   elif ! "${PM[@]}" image exists "$IMAGE" 2>/dev/null; then
     if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
       if [ -n "$IMAGE_SRC" ]; then
+        need_label "$IMAGE_SRC"
         docker tag "$IMAGE_SRC" "$IMAGE"
       else
         # The build runs pip: it needs memory, and an earlier build on this host was killed for the lack of it.
@@ -268,19 +284,28 @@ if [ "$SKIP_IMAGE" = 0 ]; then
         if [ "${avail_kb:-0}" -lt "${SANDBOX_BUILD_MIN_KB:-2097152}" ]; then
           echo "less than 2 GiB of memory available (${avail_kb:-0} kB): not building the sandbox image now" >&2; exit 1
         fi
-        docker build -t "$IMAGE" -f "$SANDBOX_DIR/Dockerfile.sandbox" "$SANDBOX_DIR"
+        docker build --build-arg "SANDBOX_INPUTS_SHA256=$SANDBOX_SHA" -t "$IMAGE" -f "$SANDBOX_DIR/Dockerfile.sandbox" "$SANDBOX_DIR"
       fi
     fi
+    need_label "$IMAGE"
     # The store is a 4 GB file system. Podman keeps the layers unpacked, and the older image stays until the
     # fingerprint step below removes it: ask for one and a half times the size of the Docker image.
-    size=$(docker image inspect --format '{{.Size}}' "$IMAGE")
-    avail=$(df --output=avail -B1 "$DATA" | tail -n 1 | tr -d ' ')
+    size=$(docker image inspect --format '{{.Size}}' "$IMAGE" 2>/dev/null || true)
+    avail=$(df --output=avail -B1 "$DATA" 2>/dev/null | tail -n 1 | tr -d ' ' || true)
+    # An empty or non-numeric value would make the test below fail inside `if`, which set -e ignores: the load would run.
+    if ! [[ "$size" =~ ^[0-9]+$ && "$avail" =~ ^[0-9]+$ ]]; then
+      echo "cannot read the size of the image ('$size') or the free space of the store $DATA ('$avail'): not loading it" >&2; exit 1
+    fi
     if [ "$avail" -lt $((size + size / 2)) ]; then
       echo "the store $DATA has $avail bytes free; the image needs $((size + size / 2)): not loading it" >&2; exit 1
     fi
     # The tag in Docker's store gives the loaded image its qualified name. A digest pin cannot be looked up
     # after a load (the load keeps the digest in the record but gives no repository name).
     docker save "$IMAGE" | "${PM[@]}" load
+    # Older tags of the repository (528 MB each) stay in Docker's store otherwise. Untag only the other names: the tag
+    # of the image that was just loaded is never touched, and an image that a container uses is not removed.
+    docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -x "${IMAGE%:*}:.*" | grep -vxF "$IMAGE" \
+      | while IFS= read -r old; do docker image rm "$old" >/dev/null 2>&1 || true; done || true
   fi
 fi
 # Hermes reuses a sandbox by label and image NAME only: a reused sandbox keeps its old limits. Remove every

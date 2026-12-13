@@ -11,9 +11,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import scripts.check_lock_advisories as cla
 import yaml  # type: ignore[import-untyped]
 from scripts.check_lock_advisories import (
+    DEFAULT_REQUIREMENTS,
     IGNORE_PATH,
+    REPO_ROOT,
     Finding,
     apply_policy,
     load_ignore,
@@ -154,3 +157,54 @@ def test_a_bad_ignore_file_exits_2_with_a_message(
     path.write_text(text)
     assert main(["--skip-python", "--npm-dir", str(tmp_path), "--ignore-file", str(path)]) == 2
     assert "ignore" in capsys.readouterr().err.lower()
+
+
+# FRE-1843: the 12 wheels of the Hermes sandbox image are audited like uv.lock.
+
+
+def test_the_sandbox_requirements_file_is_in_the_default_audit() -> None:
+    relative = "docker/hermes/sandbox/requirements-sandbox.txt"
+    assert relative in DEFAULT_REQUIREMENTS
+    assert (REPO_ROOT / relative).is_file()
+
+
+def _seeded_pillow_report(fix: list[str]) -> dict[str, object]:
+    return {
+        "dependencies": [
+            {
+                "name": "pillow",
+                "version": "13.0.0",
+                "vulns": [
+                    {"id": "PYSEC-0000-2", "aliases": ["CVE-0000-0001"], "fix_versions": fix}
+                ],
+            },
+            {"name": "numpy", "version": "2.5.5", "vulns": []},
+        ]
+    }
+
+
+def test_a_seeded_pillow_advisory_in_the_sandbox_file_fails_the_gate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cla, "_pip_audit", lambda *_a, **_k: _seeded_pillow_report(["13.0.1"]))
+    monkeypatch.setattr(cla, "audit_npm", lambda *_a, **_k: [])
+    argv = ["--skip-python", "--npm-dir", str(tmp_path)]
+    assert main(argv) == 1
+    out = capsys.readouterr().out
+    assert "docker/hermes/sandbox/requirements-sandbox.txt" in out and "pillow 13.0.0" in out
+    # Control: the same advisory without a fix passes, and so does a clean report.
+    monkeypatch.setattr(cla, "_pip_audit", lambda *_a, **_k: _seeded_pillow_report([]))
+    assert main(argv) == 0
+    # The flag turns the audit off.
+    monkeypatch.setattr(cla, "_pip_audit", lambda *_a, **_k: _seeded_pillow_report(["13.0.1"]))
+    assert main([*argv, "--skip-requirements"]) == 0
+
+
+def test_an_empty_or_missing_requirements_audit_is_an_error_not_a_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cla, "_pip_audit", lambda *_a, **_k: {"dependencies": []})
+    with pytest.raises(RuntimeError, match="no dependency"):
+        cla.audit_requirements(REPO_ROOT, DEFAULT_REQUIREMENTS[0])
+    with pytest.raises(RuntimeError, match="not found"):
+        cla.audit_requirements(REPO_ROOT, "docker/hermes/sandbox/none.txt")

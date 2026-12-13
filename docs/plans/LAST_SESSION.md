@@ -1,53 +1,49 @@
-# Last session — master, 2026-12-05 to 2026-12-06
+# Last session — master, 2026-12-06 to 2026-12-13
 
 ## Doing / discussing  (≤5 sentences)
-Master took the coding agent (ADR-0159) from its first paid jobs to a set of follow-ups: repo names,
-Markdown render and share links, job telemetry, and Dependabot alerts. All of them are merged and live.
-Three tickets wait only for the owner: FRE-1831 (AC-5, the owner's next coding job in the Grafana
-dashboard "Coding agent jobs"), FRE-1824 and FRE-1821 (short free checks). Each ticket's last
-comment says what master checks next. No worker runs.
+Master took FRE-1837 (planner decline rule on Qwen4) to an end: the prompt shipped, and the owner
+closed the Qwen4 planner gate after a live A/B. FRE-1838 (Needs Approval) holds the 5 open questions.
+The owner asked whether to fine-tune with Unsloth. Master advised no, for now, and the owner gave no
+decision. The last activity was slm_server's Mac tests (Strata engine, new Q8 MTP shard). Master held
+its probes during them. Production came back unchanged on b13000. No worker runs.
 
 ## What was decided and why
-- **Job org CI (owner, option c):** Seshat's own sandbox check stays the only gate for job repos. The
-  org stays on GitHub Free. Each repo gets Dependabot alerts only (no update PRs, no `dependabot.yml`).
-  Master first read "Stay on free" as option (a). The owner corrected it to (c). When a short answer
-  can match more than one option, confirm the option number.
-- **Owner verdict per job: deferred by the owner.** The owner can run the job's script only from the
-  office. Do not build a verdict feature until the owner asks again.
-- **Repo cleanup (owner):** the org keeps only `script-akamai-appsec-inventory-ba429b51`. Deleted ids,
-  restorable by an org owner until about 2027-03-06: probe-83221fba 1449391873, probe-03d758a6
-  1449625312, probe-746994bd 1449625664, page-click-counter-35bf5246 1484966264,
-  script-akamai-threat-scan-6d94d440 1485033962, script-akamai-appsec-configs-deb61752 1485046355.
-- **Open offer, no answer:** `scripts/verify_dev_agent_github.py` keeps the `lib-probe-check-<hex>`
-  repo that it creates, so each run adds one repo to the org. Master offered to make it delete it.
-- **Telemetry label:** the review of PR #1531 found that the shell command label could copy a secret
-  from a heredoc. The fix accepts program names only from an allowlist (`KNOWN_PROGRAMS`). A missing
-  tool shows as `other`. Add names when the dashboard needs them, never relax the allowlist.
-- **Two live checks failed after deploys, and both times the check was out of date, not the feature:**
-  `verify_dev_broker.py` did not know `AGENT_ELASTICSEARCH_URL` (PR #1533), and the share check
-  expected `.html` for a rendered Markdown link (PR #1534). When a feature changes a container's
-  environment or a response header, update its live check in the same PR.
-
-## Corrections from this session
-- Master told the owner "nothing is running" while Claude Code still counted the FRE-1825 builder.
-  `ListAgents` showed it as "completed", but it waited for a message after its report. The
-  `TaskStop` error text lists the agents that still count. Stop each builder after its PR merges.
+- **The expected result was wrong, not the model.** Master called the 2 live healthcheck expansions
+  "misses". The owner asked whether "decline" was even right. Every model with a planner expanded a
+  deep healthcheck (GLM 8/8, Flash-Next 2/2, Qwen4). The only defensible defect is the one-task plan.
+- **Do not read intent from model output.** Master said that a HYBRID plan "meant" SINGLE. The owner
+  rejected this. Memory: `feedback_model_output_shows_no_intent.md`.
+- **The A/B, not D7, decided the gate.** D7 passed 13/13, but live answers were slower and less
+  accurate with the gate open. Memory: `project_qwen4_planner_gate_closed_after_ab.md`. It also holds
+  why a split buys no speed on the local model (sequential fan-out).
+- **Prompt variants were tested and not shipped** (scratchpad batch, 3 draws, Qwen4 thinking off):
+  removing `Strategy: HYBRID` plus a neutral first sentence gave 15/15 fixture declines. The skill-name
+  line (FRE-1617) made both live requests decline 6/6. These numbers are on FRE-1837 and FRE-1838.
+- **The memory digest does not explain the misses** (13/15 against 14/15 declines). Do not re-test it.
+- **Fine-tuning (Unsloth): master advised against it now.** The reasons were too little labelled
+  data, frequent model swaps, and cheaper fixes (FRE-1838 Q1 and FRE-1617). Unsloth support for Qwen4
+  was not checked. The owner did not answer. Treat it as open, not refused.
 
 ## Worktrees — anything special
-- `explore`: uncommitted `docker/searxng/settings.yml.example` and `scripts/eval/fre1517/out/`. The
-  untracked `docker/searxng/` in the main tree is also the owner's. Ask before you remove either.
-- `agent-a1bfa64901a31de38`: one unmerged FRE-1780 commit (2026-11-20). Its PR #1467 is closed,
-  because FRE-1780 is on hold. Keep it until the owner decides FRE-1780.
-- 16 other `agent-*` worktrees and `build`, `build2`, `adrs`, `fre-1826` are merged or idle. Master
-  offered a cleanup of the merged ones, with no answer yet.
+- `agent-a4d7a20b3425218c9` (locked): holds the gitignored D7 run directories of FRE-1837
+  (`telemetry/evaluation/fre1537-planner-probe/20261206-fre1837*`) and a copied gitignored
+  `budget.yaml`. Copy the runs out before you remove it, if the owner wants them kept.
+- `agent-a1bfa64901a31de38`: one unmerged FRE-1780 commit. Its PR #1467 is closed. Keep it until the
+  owner decides FRE-1780.
+- `explore`: uncommitted owner files. The untracked `docker/searxng/` in the main tree is the owner's
+  too. Ask before you remove either.
+- All other worktrees are merged (checked 2026-12-13). Master offered a cleanup on 2026-12-06 with
+  no answer yet.
 
 ## Answers for the fresh start
-- **PR #1511** (Dependabot, `glob` in the PWA) is older than this session and not reviewed.
-- **Grafana API from the VPS answers 401** without credentials. Master checked the dashboard by its
-  file in the container and by a `grafana_ro` read of the views.
-- **Carried from 2026-12-03, not rechecked:** FRE-1780 is on hold (owner, 2026-11-21) although its
-  state is `Approved`. FRE-1776 waits for one owner turn with Stop pressed while a helper runs. Two
-  export faults in `artifact_export.py` have no ticket on purpose. The MTPLX results are with the
-  owner, and the model binding does not change until the owner decides.
-- **Memory:** many notes about seats, streams and dispatch are out of date. The first index line says
-  so. A cleanup is still to propose.
+- **Awaiting Deploy holds 7 tickets that are older than this session** (FRE-1824, FRE-1831,
+  FRE-1821, FRE-1803 and older ones). Master did not work on them in this session. Read each ticket's
+  last comment for the check it waits for.
+- **Open owner decisions:** which FRE-1838 questions to build (Q5, the `level: WARN` count, is small
+  and caused false answers in both A/B arms), and Unsloth fine-tuning.
+- **The healthcheck skill counts warnings with `level: WARN`.** The field value is `WARNING`. Until
+  FRE-1838 Q5 is fixed, a Seshat answer that says "0 warnings" is not to be believed.
+- **Still open from 2026-12-06:** PR #1511 (Dependabot `glob`) is not reviewed. The
+  `verify_dev_agent_github.py` cleanup offer has no answer. FRE-1780 is on hold although `Approved`.
+- **Mac test windows:** slm_server messages master before each window and when production is back.
+  Hold probes and evals in between. Check the first `agent-monitors-slm-health` probe after the window.

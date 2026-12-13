@@ -95,7 +95,7 @@ terminal:
   # Disk bound (FRE-1839). Hermes' `container_disk` (below) applies only on XFS with project quota; this host
   # is ext4, so Hermes logs "will run without disk quota" and ignores it. Therefore: a read-only root
   # file system (no writable layer on the host disk), and a /workspace that is a size-limited tmpfs
-  # volume (docker-compose.yml, 1 GB). Every other writable path is a tmpfs that Hermes sizes itself
+  # volume (docker-compose.yml, 768 MB). Every other writable path is a tmpfs that Hermes sizes itself
   # (/tmp 512 MB, /var/tmp 256 MB, /root and /home 1 GB, /dev/shm 1 GB). All tmpfs pages count against
   # container_memory below. Hermes adds the extra args last (terminal_backends/docker.py:772).
   docker_extra_args: ["--read-only"]
@@ -307,6 +307,9 @@ kanban:
 unauthorized_dm_behavior: ignore
 cron:
   allow_agent_scheduling: false
+  # One scheduled job at a time (cron/scheduler.py:4043-4057 `_resolve_max_parallel_workers`; the default
+  # is unbounded). Every running job has its own sandbox of up to 1 GB RAM, and the host has no swap.
+  max_parallel_jobs: 1
 skills:
   inline_shell: false
   # Every skill_manage write is staged until the owner approves it in Signal (/skills pending,

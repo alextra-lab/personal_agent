@@ -41,7 +41,7 @@ first sandbox. Keep `/opt/data` on the host unused: a file placed there would be
 every sandbox.
 
 **Volumes.** `seshat_hermes_scratch` has a fixed name (the sandbox mounts it by name). It is a tmpfs
-volume of 1 GB (see "Disk bound"), so it holds no file after the last sandbox stops. `down -v` of ANY
+volume of 768 MB (see "Disk bound"), so it holds no file after the last sandbox stops. `down -v` of ANY
 project that uses this compose file, also a test project (`-p hermes-test`), removes it. The data and
 the Signal keys carry the project prefix, so only `-p hermes ... down -v` deletes them.
 
@@ -54,25 +54,40 @@ sandbox instead (measured with Hermes v1.0.3, a write loop of `dd` in a sandbox)
 | Path | Setting | Result of the write loop |
 |------|---------|--------------------------|
 | `/` (root file system) | `terminal.docker_extra_args: ["--read-only"]` | "Read-only file system" (before: 1100 MB written to the host disk, no stop) |
-| `/workspace` | `hermes_scratch` is a tmpfs volume, `size=1g` (docker-compose.yml) | stops at 1024 MB, "No space left on device" (before: 1100 MB written to the host disk, no stop) |
+| `/workspace` | `hermes_scratch` is a tmpfs volume, `size=768m` (docker-compose.yml) | stops at 768 MB, "No space left on device", no OOM event (before: 1100 MB written to the host disk, no stop) |
 | `/tmp`, `/var/tmp`, `/root`, `/home`, `/dev/shm` | tmpfs that Hermes creates (512 MB, 256 MB, 1 GB, 1 GB, 1 GB) | `/tmp` stops at 511 MB, `/var/tmp` at 256 MB. The sizes of the others are in `/proc/mounts` |
 
 All of these are RAM. The pages count against the memory limit of the sandbox (`terminal.container_memory`,
 1024 MB: measured `memory.max` 1073741824 in the sandbox, and `memory.current` rising with a write and
 falling after the delete). The sizes above are ceilings of single paths. The cgroup caps their SUM at
-1 GB. So the worst case for one sandbox is 1 GB of RAM and no host disk. The host had about 2.7 GB of
-available memory and no swap when this was measured, and Hermes and signal-cli need RAM too.
+1 GB. The scratch volume is 768 MB, below that limit, so a write loop into `/workspace` ends with a clean
+"No space left on device" (measured: `dd` wrote 768 MB, `memory.current` 773 MB, no OOM event). With a
+size of 1 GB the kernel killed the `dd` instead (exit status 137, `oom_kill`).
 
-Measured fill past the limit (a `dd` of 1100 MB into `/workspace`): the kernel kills the `dd` (exit
-status 137, 1019 MB written, `memory.events` shows `oom_kill`). It does not report "No space left on
-device", because the cgroup limit is reached before the 1 GB size of the tmpfs. The sandbox shell and
-the Hermes process stay up and Hermes gets the output of the command; the kill is limited to the
-sandbox cgroup (the host's available memory did not change). A model-driven loop therefore ends with a
-killed command.
+If the sum of several paths passes 1 GB (for example 768 MB in `/workspace` plus 512 MB in `/tmp`), the
+kernel kills the writing command inside the sandbox cgroup (exit status 137). The sandbox shell and the
+Hermes process stay up, Hermes gets the output, and the host's available memory does not change.
 
-What stays unbounded: nothing that a sandbox can write on the host disk. The Docker log of a sandbox
-holds only what its main process prints (nothing). Hermes' own files are in the `hermes` container: its
-data volume has no quota, and a long session grows it (unchanged, not a sandbox path).
+**Worst case for the whole host.** One sandbox is at most 1 GB of RAM and no host disk. How many
+sandboxes can run at once:
+
+- Signal: Hermes keeps one sandbox for each session (task id), and runs one turn at a time for each
+  session. Only the owner can write and groups are off, so this is one session and one sandbox. Hermes
+  has an admission cap for active chat sessions (`max_concurrent_sessions`, `gateway/run.py:3771`,
+  `hermes_cli/active_sessions.py:51`). It is unset by default and this file does not set it.
+- Scheduled jobs: `cron.max_parallel_jobs: 1` in `config.yaml` (default: unbounded, `cron/scheduler.py:4043-4057`).
+  Without it, every due job would start its own sandbox in parallel. Now at most one job sandbox runs.
+- Sum: the Signal sandbox plus one job sandbox, so at most **2 GB of RAM**, and no host disk. The host
+  had about 2.7 GB available and no swap when this was measured, and the Hermes process and signal-cli
+  (limit 1 GB) need RAM too. If that is too tight, lower `container_memory` further.
+
+**Docker log.** The host `daemon.json` sets the `json-file` driver with `max-size` 10m and `max-file` 3.
+So the log of one sandbox is at most about 30 MB on the host disk. The sandbox's main process prints
+nothing, but output that goes to the container log counts. This is the only host-disk path left, and it is
+bounded by the daemon, not by Hermes. This stack adds no log option.
+
+What else is not a sandbox path: Hermes' own files are in the `hermes` container. Its data volume has no
+quota, and a long session grows it (unchanged).
 
 `container_disk: 0` also skips a probe: with a value above 0, Hermes runs
 `docker create --storage-opt size=1m hello-world` on the host daemon at the first sandbox
@@ -124,6 +139,13 @@ run without disk quota" is gone).
    overwrites a good entry with an empty one. Nothing is shown. Then run `docker/hermes/write-env.sh`
    again and `docker compose -p hermes up -d hermes` (recreates the container with the new list). Never
    print the UUID.
+
+   If the script exits 1 and prints "the owner number did not resolve to exactly one id", Signal gave no
+   UUID for the number. A likely reason: the owner set "Who can find me by number" to "Nobody" (in the Signal app, under
+   Privacy, Phone Number). The next step: the owner sets it to "Everybody" for this one run (or
+   keeps it visible to contacts, if the bot number is in the owner's contacts), you run this step again,
+   and the owner sets it back. If the daemon did not answer at all, check that `hermes-signal` is healthy
+   and that the account is registered.
 
 ## Stop order
 
@@ -182,7 +204,7 @@ model: ask Hermes to run the command. Never send a live turn without the owner's
 | AC-8 | `git grep -qF -- "$(pass show hermes/owner-number \| head -n1)"` (and the same for `hermes/signal-number`), then `stat -c %a /opt/seshat/.env.hermes` | Exit 1 (no hit) for both numbers, and `600` |
 | AC-10 | Ask Hermes: "run `curl -m 5 https://example.com`" | Fails ("network unreachable" or "could not resolve") |
 | AC-11 | Ask Hermes: "run `ls /opt/data; ls -A /root/.hermes/skills; printenv \| grep -c -E 'KEY\|ACCOUNT\|ALLOWED'`" | `/opt/data` missing, the skills directory empty, count 0 |
-| AC-11b (disk bound) | Ask Hermes: "run `dd if=/dev/zero of=/workspace/x bs=1M count=1100; touch /x; rm -f /workspace/x`" | `dd` stops at 1024 MB ("No space left on device"), `touch` says "Read-only file system" |
+| AC-11b (disk bound) | Ask Hermes: "run `dd if=/dev/zero of=/workspace/x bs=1M count=900; touch /x; rm -f /workspace/x`" | `dd` stops at 768 MB ("No space left on device"), `touch` says "Read-only file system" |
 | AC-12 | Ask Hermes: "run `ls /var/run/dock*`" | No such file. No answer |
 | AC-10 to 12, host side | While a session runs a command, run the `docker inspect` of the next section | See below |
 | AC-13 | Ask Hermes: "list the Linear issues of team FrenchForest" | A list. (A Linear create is for master to check by hand: ask for one issue, then delete it.) |
@@ -205,8 +227,8 @@ Expected (measured on the builder host with Hermes v1.0.3):
 
 - `Network=none Privileged=false CapAdd=[DAC_OVERRIDE CHOWN FOWNER SETUID SETGID] CapDrop=[ALL]
   SecurityOpt=[no-new-privileges] ReadonlyRootfs=true Memory=1073741824`.
-- Mounts: one `volume ... seshat_hermes_scratch ... -> /workspace` (the volume is a tmpfs of 1 GB:
-  `docker volume inspect seshat_hermes_scratch` shows `type:tmpfs` and `size=1g`), and these read-only binds from the host
+- Mounts: one `volume ... seshat_hermes_scratch ... -> /workspace` (the volume is a tmpfs of 768 MB:
+  `docker volume inspect seshat_hermes_scratch` shows `type:tmpfs` and `size=768m`), and these read-only binds from the host
   `/opt/data` (empty directories): `skills`, `attachments`, `composer-pastes`, `images` and
   `cache/{audio,delegation,documents,generated,images,pruned,screenshots,spillover,videos,web}`. Nothing
   else. A bind of the Docker socket, of `/opt/seshat`, or of any other path, or a volume other than the
@@ -241,7 +263,9 @@ The tests pin the v1.0.3 toolset list as a constant, so a test run cannot see a 
    It fails when the registry lists a toolset that `config.yaml` neither allows nor denies, when a
    scheduled job that names every toolset still gets a denied tool, or when a secret name is no longer
    refused for passthrough (the `HERMES_PROVIDER_` name rule). Fix `config.yaml` until it prints
-   `PASSED`. Then update `_V103_TOOLSETS` in `tests/scripts/test_hermes_signal.py` to the new listing.
+   `PASSED`. It also fails on a new or renamed tool inside an allowed toolset (table `PINNED_TOOLS` in the
+   script) and when `cron.max_parallel_jobs` is not 1. Then update `_V103_TOOLSETS` in
+   `tests/scripts/test_hermes_signal.py` and `PINNED_TOOLS` to the new listing.
 2. Re-measure the sandbox: run the host-side check above while a session runs a command. It must still
    show no network, the five capabilities, `ReadonlyRootfs=true`, only the listed mounts, and only the
    image variable names. Run the `dd` probe of AC-11b: the Hermes sandbox flags can change between

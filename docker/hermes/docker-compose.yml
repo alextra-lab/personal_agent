@@ -169,14 +169,15 @@ volumes:
   # cannot fill the host disk, which the Seshat datastores share (ext4: Hermes' `container_disk` works
   # only on XFS with project quota). It lives in RAM: the pages count against the sandbox's own memory
   # limit (`terminal.container_memory`), and the files are gone when the last sandbox stops. Measured
-  # with Hermes v1.0.3: a write loop stops at 1024 MB with "No space left on device".
+  # with Hermes v1.0.3: a write loop stops at 768 MB with "No space left on device", before the 1 GB
+  # memory limit of the sandbox (a larger size let the kernel OOM-kill the writer instead).
   hermes_scratch:
     name: seshat_hermes_scratch
     driver: local
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=1g,mode=1777
+      o: size=768m,mode=1777
 
 networks:
   # Defined by docker-compose.cloud.yml, because Caddy (Seshat) joins it. Created by `make deploy`.

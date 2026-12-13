@@ -617,7 +617,11 @@ def test_a_sandbox_writes_only_to_size_limited_places(
     opts = scratch["driver_opts"]
     assert opts["type"] == "tmpfs" and opts["device"] == "tmpfs"
     options = dict(item.partition("=")[::2] for item in opts["o"].split(","))
-    assert re.fullmatch(r"[1-9][0-9]*[mg]", options["size"]), "a size is required"
+    assert re.fullmatch(r"[1-9][0-9]*m", options["size"]), "a size in MB is required"
+    # Below the sandbox memory limit, so a write loop gets a clean ENOSPC and not an OOM kill.
+    assert int(options["size"][:-1]) < term["container_memory"]
+    # Scheduled jobs run one at a time (the default is unbounded): each has its own sandbox.
+    assert config["cron"]["max_parallel_jobs"] == 1  # type: ignore[index]
     assert options["mode"] == "1777"
     # Compose creates only a volume that a service mounts. If no service did, the first sandbox would
     # auto-create a plain volume by that name on the host disk, with no size.

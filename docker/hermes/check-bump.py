@@ -14,6 +14,9 @@ Checks:
    off in this run, and the memory tool shows that the instrument sees tools.)
 3. The names of the secrets that write-env.sh writes are refused for sandbox passthrough (the name rule
    `HERMES_PROVIDER_*`). A control name must be accepted, or the instrument is broken.
+4. The tools of every allowed toolset are exactly the pinned table `PINNED_TOOLS`. A new or renamed
+   tool fails, and a cron job gets no tool outside the table.
+5. `cron.max_parallel_jobs` resolves to 1 (one scheduled job, so one job sandbox, at a time).
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -28,6 +31,22 @@ FAKE_SECRET_NAMES = [
     "SIGNAL_ACCOUNT",
     "SIGNAL_ALLOWED_USERS",
 ]
+# The tools of every ALLOWED toolset in Hermes v1.0.3 (measured in the image with tools.registry,
+# 2026-12-13). A new or renamed tool fails check 4: a person must read it and decide. Update this
+# table in the same change as `_V103_TOOLSETS` in tests/scripts/test_hermes_signal.py.
+PINNED_TOOLS: dict[str, set[str]] = {
+    "clarify": {"clarify"},
+    "cronjob": {"cronjob_manage"},
+    "file": {"patch", "read_file", "search_files", "write_file"},
+    "memory": {"memory"},
+    "session_search": {"session_search"},
+    "skills": {"skill_manage", "skill_view", "skills_list"},
+    "terminal": {"process_manage", "terminal"},
+    "todo": {"todo_list"},
+    "web": {"web_extract", "web_search"},
+}
+# Tools that Hermes adds to every run outside the toolsets (the lazy MCP tool loader).
+META_TOOLS = {"tool_call", "tool_describe", "tool_search"}
 CONTROL_NAME = "PROBE_PLAIN_VALUE"  # Hermes does not know it: passthrough must accept it
 
 failures: list[str] = []
@@ -43,7 +62,11 @@ def check(ok: bool, text: str) -> None:
 def main() -> None:
     """Run the three checks."""
     import model_tools
-    from cron.scheduler import _resolve_cron_disabled_toolsets, _resolve_cron_enabled_toolsets
+    from cron.scheduler import (
+        _resolve_cron_disabled_toolsets,
+        _resolve_cron_enabled_toolsets,
+        _resolve_max_parallel_workers,
+    )
     from hermes_cli.config import load_config
     from terminal_backends.env_passthrough import register_env_passthrough
     from tools.registry import registry
@@ -99,6 +122,27 @@ def main() -> None:
         bool(control & denied_tools),
         "control: without the denylist the same job does get denied tools",
     )
+
+    # 4. the tools of the allowed toolsets are exactly the pinned ones (no new or renamed tool)
+    check(
+        allowed == set(PINNED_TOOLS),
+        f"the pinned table covers exactly the allowed toolsets ({sorted(allowed ^ set(PINNED_TOOLS))})",
+    )
+    for toolset in sorted(allowed):
+        have = by_toolset.get(toolset, set())
+        want = PINNED_TOOLS.get(toolset, set())
+        check(
+            have == want,
+            f"toolset {toolset}: new {sorted(have - want)}, missing or renamed {sorted(want - have)}",
+        )
+    pinned_all = set().union(*PINNED_TOOLS.values()) | META_TOOLS
+    check(
+        not (got - pinned_all),
+        f"a cron job gets no tool outside the pinned table ({sorted(got - pinned_all)})",
+    )
+
+    # 5. one scheduled job at a time
+    check(_resolve_max_parallel_workers() == 1, "cron.max_parallel_jobs resolves to 1")
 
     # 3. the secret names are not passed to the sandbox
     refused = register_env_passthrough(FAKE_SECRET_NAMES)

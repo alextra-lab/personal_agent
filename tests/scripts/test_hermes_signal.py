@@ -1277,7 +1277,16 @@ def test_hermes_mounts_the_podman_socket_directory_read_only_and_fails_when_it_i
     bind = binds[0]
     assert bind["target"] == _SOCKET_DIR and bind["read_only"] is True
     # The directory, not the socket file: a restart of the socket unit replaces the file.
-    assert bind["bind"] == {"create_host_path": False}
+    # `create_host_path: false` is read from the source file: some Compose versions (CI) drop a false
+    # value from the rendered model (`bind: {}`), while the engine still receives it from the file.
+    raw = yaml.safe_load(Path("docker/hermes/docker-compose.yml").read_text(encoding="utf-8"))
+    raw_binds = [
+        m
+        for m in raw["services"]["hermes"]["volumes"]
+        if isinstance(m, dict) and m.get("source") == _SOCKET_DIR
+    ]
+    assert len(raw_binds) == 1 and raw_binds[0]["bind"] == {"create_host_path": False}
+    assert bind.get("bind", {}) in ({"create_host_path": False}, {})
     env = _services(hermes)["hermes"]["environment"]
     assert env["DOCKER_HOST"] == f"unix://{_SOCKET_DIR}/podman.sock"  # type: ignore[index]
 

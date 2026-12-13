@@ -2,7 +2,7 @@
 #
 # This file holds no secret and no phone number. Secrets reach the container as environment
 # variables from /opt/seshat/.env.hermes (docker/hermes/write-env.sh): EXA_API_KEY,
-# BRAVE_SEARCH_API_KEY, HERMES_PROVIDER_LINEAR_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS. The one-shot
+# BRAVE_SEARCH_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS. The one-shot
 # `hermes-config` service copies this file into the Hermes data volume at every `up`, so this
 # file is the single source of truth. Edit it here, never in the volume.
 #
@@ -13,8 +13,9 @@
 # ====================================================================================
 # 1. TOOLSETS AND TERMINAL — the one block to change when the scope changes (owner, 2026-12-13)
 #
-# Scope: shell and code in a sandbox container; web; memory; skills; cron; Linear and Context7
-# through MCP. Every model-driven execution path runs inside the sandbox container, never in the
+# Scope: shell and code in a sandbox container; web; memory; skills; cron; Context7 through MCP.
+# Linear is not available to Hermes (owner, 2026-12-13).
+# Every model-driven execution path runs inside the sandbox container, never in the
 # Hermes process, because the Hermes container holds the Docker socket (root on the host):
 #   terminal     -> terminal_backends/docker.py (the sandbox)                  [terminal_tool.py]
 #   file tools   -> the same sandbox: only LocalEnvironment sets uses_host_filesystem=True
@@ -251,32 +252,9 @@ security:
   redact_secrets: true
 
 # ====================================================================================
-# 5. MCP — Linear and Context7 over HTTPS, from the Hermes process through the egress proxy
+# 5. MCP — Context7 over HTTPS, from the Hermes process through the egress proxy
 # ====================================================================================
 mcp_servers:
-  linear:
-    url: "https://mcp.linear.app/mcp"
-    headers:
-      # The variable name is chosen so that Hermes never passes it to the sandbox: a name of the form
-      # HERMES_PROVIDER_<NAME>_API_KEY is a Hermes-internal secret, stripped on every spawn path and
-      # refused by env passthrough, also when a skill declares it in required_environment_variables
-      # (terminal_backends/local_env_policy.py:474-496, terminal_backends/env_passthrough.py:71-85).
-      # The plain name LINEAR_API_KEY is category `skill` and is NOT stripped. Proven offline with a
-      # fake key (README, AC-11). Do not rename it without that proof.
-      Authorization: "Bearer ${HERMES_PROVIDER_LINEAR_API_KEY}"
-    tools:
-      include:
-        - list_issues
-        - get_issue
-        - list_comments
-        - list_teams
-        - list_projects
-        - list_issue_statuses
-        - list_issue_labels
-        - list_users
-        - save_issue                # creates and updates; SOUL.md limits it to creating
-      prompts: false
-      resources: false
   context7:
     url: "https://mcp.context7.com/mcp"
     tools:
@@ -314,7 +292,7 @@ skills:
   inline_shell: false
   # Every skill_manage write is staged until the owner approves it in Signal (/skills pending,
   # /skills approve <id>). A skill can declare required_environment_variables, and a name that Hermes
-  # does not strip would then reach the sandbox. See the Linear key below for the second control.
+  # does not strip would then reach the sandbox. Hermes already blocks the Exa, Brave and Signal names.
   write_approval: true
 quick_commands: {}
 hooks: {}

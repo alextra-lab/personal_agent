@@ -514,11 +514,14 @@ def _squid() -> list[str]:
     return [ln for ln in lines if ln and not ln.startswith("#")]
 
 
-def test_squid_allows_exactly_four_hosts_by_name() -> None:
+def test_squid_allows_exactly_three_hosts_by_name() -> None:
     acl = [ln for ln in _squid() if ln.startswith("acl hermes_hosts ")]
-    assert acl == [
-        "acl hermes_hosts dstdomain -n api.exa.ai api.search.brave.com mcp.linear.app mcp.context7.com"
-    ]
+    assert acl == ["acl hermes_hosts dstdomain -n api.exa.ai api.search.brave.com mcp.context7.com"]
+
+
+def test_the_proxy_does_not_allow_linear() -> None:
+    """Owner decision, 2026-12-13: no Linear for Hermes. Comments may say so; a rule may not."""
+    assert not [ln for ln in _squid() if "linear" in ln.lower()]
 
 
 def test_squid_access_rules_in_order_and_deny_by_default() -> None:
@@ -714,31 +717,30 @@ def test_every_skill_write_waits_for_the_owner(config: dict[str, object]) -> Non
     assert skills["inline_shell"] is False
 
 
-def test_the_linear_key_has_a_name_that_hermes_never_passes_to_the_sandbox(
-    config: dict[str, object],
-) -> None:
-    """Check the name of the Linear key variable.
+def _non_comment_lines(path: Path) -> list[str]:
+    """Return the lines of a file that are not comment lines."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [ln for ln in lines if not ln.strip().startswith("#")]
 
-    HERMES_PROVIDER_<NAME>_API_KEY is a Hermes-internal secret (terminal_backends/local_env_policy.py).
-    The plain name LINEAR_API_KEY has the category `skill` and a skill can pass it to the sandbox.
-    """
+
+def test_the_config_has_no_linear_mcp_server_and_no_linear_text(config: dict[str, object]) -> None:
+    """Owner decision, 2026-12-13: "Don't give Hermes linear for now." Linear is absent."""
     servers = config["mcp_servers"]
     assert isinstance(servers, dict)
-    header = servers["linear"]["headers"]["Authorization"]
-    assert header == "Bearer ${HERMES_PROVIDER_LINEAR_API_KEY}"
-    name = re.search(r"\$\{([A-Z_]+)\}", header)
-    assert name is not None
-    assert name.group(1).startswith("HERMES_PROVIDER_")
-    assert name.group(1).endswith("_API_KEY")
-    text = (_HERMES / "config.yaml").read_text(encoding="utf-8")
-    assert "${LINEAR_API_KEY}" not in text
+    assert "linear" not in servers
+    assert "linear" not in yaml.safe_dump(config).lower()
+    assert not [ln for ln in _non_comment_lines(_HERMES / "config.yaml") if "linear" in ln.lower()]
 
 
-def test_save_issue_is_one_line_in_the_linear_tool_list() -> None:
-    """Owner decision, 2026-12-13: Linear write access stays for now. One line drops it."""
-    lines = (_HERMES / "config.yaml").read_text(encoding="utf-8").splitlines()
-    hits = [ln for ln in lines if ln.strip().startswith("- save_issue")]
-    assert len(hits) == 1
+def test_nothing_in_the_hermes_files_reads_or_passes_a_linear_key() -> None:
+    for name in ("write-env.sh", "docker-compose.yml", "check-bump.py", "squid.conf", "SOUL.md"):
+        lines = _non_comment_lines(_HERMES / name)
+        assert not [ln for ln in lines if "linear" in ln.lower()], name
+
+
+def test_the_soul_file_gives_no_linear_rule() -> None:
+    soul = (_HERMES / "SOUL.md").read_text(encoding="utf-8")
+    assert "linear" not in soul.lower()
 
 
 def test_the_sandbox_has_no_network_no_host_mount_and_a_pinned_image(
@@ -835,28 +837,13 @@ def test_web_uses_exa_alone_with_no_keyless_fallback(config: dict[str, object]) 
     assert web["keyless_rescue"] is False
 
 
-def test_only_the_two_allowlisted_mcp_hosts_are_configured_and_linear_has_no_token_in_the_file(
-    config: dict[str, object],
-) -> None:
+def test_only_context7_is_configured_as_an_mcp_server(config: dict[str, object]) -> None:
     servers = config["mcp_servers"]
     assert isinstance(servers, dict)
-    assert set(servers) == {"linear", "context7"}
+    assert set(servers) == {"context7"}
     hosts = {re.match(r"https://([^/]+)/", s["url"]).group(1) for s in servers.values()}  # type: ignore[union-attr]
-    assert hosts == {"mcp.linear.app", "mcp.context7.com"}
-    assert (
-        servers["linear"]["headers"]["Authorization"] == "Bearer ${HERMES_PROVIDER_LINEAR_API_KEY}"
-    )
-    assert set(servers["linear"]["tools"]["include"]) <= {
-        "list_issues",
-        "get_issue",
-        "list_comments",
-        "list_teams",
-        "list_projects",
-        "list_issue_statuses",
-        "list_issue_labels",
-        "list_users",
-        "save_issue",
-    }
+    assert hosts == {"mcp.context7.com"}
+    assert "headers" not in servers["context7"]
 
 
 def test_every_host_that_the_config_names_is_on_the_proxy_list_or_internal(
@@ -944,11 +931,11 @@ def _run_script(
 
 _GOOD_SOURCE = (
     '# comment\nAGENT_EXA_API_KEY=exa-fake-1\nexport AGENT_BRAVE_API_KEY="brave-fake-2"\n'
-    "AGENT_LINEAR_API_KEY='linear-fake-3'\nOTHER_SECRET=must-not-appear\n"
+    "OTHER_SECRET=must-not-appear\n"
 )
 
 
-def test_the_script_writes_a_600_file_with_the_five_variables(tmp_path: Path) -> None:
+def test_the_script_writes_a_600_file_with_the_four_variables(tmp_path: Path) -> None:
     proc, out = _run_script(tmp_path, source=_GOOD_SOURCE)
     assert proc.returncode == 0, proc.stderr
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
@@ -958,15 +945,34 @@ def test_the_script_writes_a_600_file_with_the_five_variables(tmp_path: Path) ->
         "SIGNAL_ALLOWED_USERS": f"'{_OWNER}'",
         "EXA_API_KEY": "'exa-fake-1'",
         "BRAVE_SEARCH_API_KEY": "'brave-fake-2'",
-        "HERMES_PROVIDER_LINEAR_API_KEY": "'linear-fake-3'",
     }
     assert "must-not-appear" not in out.read_text(encoding="utf-8")
+
+
+def test_the_script_writes_no_linear_variable_even_when_the_source_has_a_linear_key(
+    tmp_path: Path,
+) -> None:
+    """Owner decision, 2026-12-13: Hermes gets no Linear key. A key in Seshat's .env is ignored."""
+    source = _GOOD_SOURCE + "AGENT_LINEAR_API_KEY='linear-fake-3'\n"
+    proc, out = _run_script(tmp_path, source=source)
+    assert proc.returncode == 0, proc.stderr
+    written = out.read_text(encoding="utf-8")
+    assert "LINEAR" not in written.upper()
+    assert "linear-fake-3" not in written
+    assert "linear-fake-3" not in proc.stdout + proc.stderr
+
+
+def test_the_script_does_not_need_a_linear_key(tmp_path: Path) -> None:
+    assert "LINEAR" not in _GOOD_SOURCE.upper()
+    proc, out = _run_script(tmp_path, source=_GOOD_SOURCE)
+    assert proc.returncode == 0, proc.stderr
+    assert out.exists()
 
 
 def test_the_script_prints_no_value(tmp_path: Path) -> None:
     proc, _ = _run_script(tmp_path, source=_GOOD_SOURCE)
     shown = proc.stdout + proc.stderr
-    for secret in (_BOT, _OWNER, "exa-fake-1", "brave-fake-2", "linear-fake-3", "must-not-appear"):
+    for secret in (_BOT, _OWNER, "exa-fake-1", "brave-fake-2", "must-not-appear"):
         assert secret not in shown, "a value reached the terminal"
 
 
@@ -997,8 +1003,7 @@ def test_without_an_owner_uuid_the_list_holds_the_number_alone(tmp_path: Path) -
 
 def test_the_last_assignment_wins_as_in_python_dotenv(tmp_path: Path) -> None:
     source = (
-        "AGENT_EXA_API_KEY=exa-old\nAGENT_EXA_API_KEY=exa-new\n"
-        "AGENT_BRAVE_API_KEY=brave-fake-2\nAGENT_LINEAR_API_KEY=linear-fake-3\n"
+        "AGENT_EXA_API_KEY=exa-old\nAGENT_EXA_API_KEY=exa-new\nAGENT_BRAVE_API_KEY=brave-fake-2\n"
     )
     proc, out = _run_script(tmp_path, source=source)
     assert proc.returncode == 0, proc.stderr
@@ -1010,16 +1015,13 @@ def test_an_unquoted_trailing_comment_is_cut_and_a_hash_inside_quotes_is_kept(
     tmp_path: Path,
 ) -> None:
     source = (
-        "AGENT_EXA_API_KEY=exa-fake-1   # rotated 2026\n"
-        'AGENT_BRAVE_API_KEY="brave#fake"  # note\n'
-        "AGENT_LINEAR_API_KEY=linear#fake\n"
+        'AGENT_EXA_API_KEY=exa-fake-1   # rotated 2026\nAGENT_BRAVE_API_KEY="brave#fake"  # note\n'
     )
     proc, out = _run_script(tmp_path, source=source)
     assert proc.returncode == 0, proc.stderr
     values = _values(out)
     assert values["EXA_API_KEY"] == "'exa-fake-1'"
     assert values["BRAVE_SEARCH_API_KEY"] == "'brave#fake'"
-    assert values["HERMES_PROVIDER_LINEAR_API_KEY"] == "'linear#fake'"
 
 
 def test_the_script_leaves_no_temporary_file(tmp_path: Path) -> None:
@@ -1032,7 +1034,7 @@ def test_the_script_leaves_no_temporary_file(tmp_path: Path) -> None:
     [
         (_GOOD_SOURCE.replace("AGENT_EXA_API_KEY=exa-fake-1\n", ""), None, "AGENT_EXA_API_KEY"),
         (_GOOD_SOURCE.replace("brave-fake-2", ""), None, "AGENT_BRAVE_API_KEY"),
-        (_GOOD_SOURCE.replace("'linear-fake-3'", '"bad\'quote"'), None, "AGENT_LINEAR_API_KEY"),
+        (_GOOD_SOURCE.replace("brave-fake-2", "bad'quote"), None, "AGENT_BRAVE_API_KEY"),
         (_GOOD_SOURCE, {"hermes/owner-number": _OWNER}, "hermes/signal-number"),
         (
             _GOOD_SOURCE,
@@ -1058,7 +1060,7 @@ def test_the_script_refuses_a_bad_input_and_writes_nothing(
     assert proc.returncode != 0
     assert name in proc.stderr
     assert not out.exists()
-    for secret in (_BOT, _OWNER, "exa-fake-1", "linear-fake-3", "bad'quote", "not-a-number"):
+    for secret in (_BOT, _OWNER, "exa-fake-1", "bad'quote", "not-a-number"):
         assert secret not in proc.stdout + proc.stderr
 
 

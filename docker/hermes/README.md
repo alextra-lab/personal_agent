@@ -15,7 +15,7 @@ This is a separate Compose project (`-p hermes`). Seshat's compose commands do n
 | `SOUL.md` | Persona and rules. Copied the same way |
 | `Dockerfile.hermes` | Official image (pinned by digest) plus `exa-py` |
 | `Dockerfile.signal-cli` | signal-cli native release, SHA-256 checked |
-| `Dockerfile.proxy`, `squid.conf` | Egress allowlist: four hosts, CONNECT on port 443 only |
+| `Dockerfile.proxy`, `squid.conf` | Egress allowlist: three hosts, CONNECT on port 443 only |
 | `owner-uuid.py`, `check-bump.py` | One-off helpers: resolve the owner UUID (step 7); check a new Hermes image ("Hermes version bump") |
 | `write-env.sh` | Writes `/opt/seshat/.env.hermes` (mode 600) from `pass` and Seshat's `.env` |
 
@@ -173,11 +173,12 @@ run without disk quota" is gone).
    `default-address-pools`); check again if the daemon changed.
 2. Put the secrets in place. Never print them.
    - `pass hermes/signal-number` and `pass hermes/owner-number` exist (first line, E.164 form).
-   - `AGENT_EXA_API_KEY`, `AGENT_BRAVE_API_KEY` and `AGENT_LINEAR_API_KEY` are set in `/opt/seshat/.env`.
+   - `AGENT_EXA_API_KEY` and `AGENT_BRAVE_API_KEY` are set in `/opt/seshat/.env`. Hermes gets no Linear key.
    - `pass hermes/owner-uuid` is optional now. Step 7 creates it.
 3. `cd /opt/seshat && docker/hermes/write-env.sh`. It prints only the file name and the mode. In
    `.env` the last `NAME=` line wins and an unquoted ` # comment` is cut, as python-dotenv does. The
-   Linear key is written as `HERMES_PROVIDER_LINEAR_API_KEY`: that name is stripped from every sandbox.
+   script writes four variables and no Linear variable. Rerun it after the Linear removal (FRE-1839): the
+   old `.env.hermes` still holds `HERMES_PROVIDER_LINEAR_API_KEY` until the script overwrites it.
 4. Build: `cd /opt/seshat/docker/hermes && docker compose -p hermes build`.
 5. **Register the number before the first `up`.** The daemon itself does not need it: measured with
    signal-cli 0.14.11, the multi-account daemon (no `--account`) starts with an empty data volume, logs
@@ -217,6 +218,28 @@ run without disk quota" is gone).
    keeps it visible to contacts, if the bot number is in the owner's contacts), you run this step again,
    and the owner sets it back. If the daemon did not answer at all, check that `hermes-signal` is healthy
    and that the account is registered.
+
+## Linear removal (FRE-1839, owner, 2026-12-13: "Don't give Hermes linear for now")
+
+Hermes has no Linear access: no MCP server, no key, no proxy rule, no `SOUL.md` line. Context7 and Exa stay.
+Seshat's own Linear tool and `AGENT_LINEAR_API_KEY` in `/opt/seshat/.env` are not touched. To deploy this to a
+running stack (master, after the merge; never print a value):
+
+1. `cd /opt/seshat && docker/hermes/write-env.sh`. It overwrites `.env.hermes` with four variables.
+2. `cd /opt/seshat/docker/hermes && docker compose -p hermes build hermes-proxy` (the proxy image holds
+   `squid.conf`).
+3. `docker compose -p hermes up -d`. It reruns `hermes-config` (copies the new `config.yaml` and `SOUL.md`
+   into the volume) and recreates `hermes-proxy` (new image).
+4. `docker compose -p hermes up -d --force-recreate --no-deps hermes`. The container reads `.env.hermes` and
+   `config.yaml` only at start, so it must be recreated. Do not run `docker compose config` or
+   `docker inspect` here: they print the values.
+5. Confirm, counts only (each must print `0`; `grep -c` exits 1 on a zero count, which is fine):
+   - `docker exec hermes-hermes-1 sh -c 'printenv | grep -c LINEAR'` (the old variable is gone)
+   - `docker exec hermes-hermes-1 sh -c 'grep -c -i linear /opt/data/config.yaml /opt/data/SOUL.md'`
+   - `docker exec hermes-hermes-proxy-1 sh -c 'grep -c -i "mcp.linear.app" /etc/squid/squid.conf'`
+   - `grep -c LINEAR /opt/seshat/.env.hermes`
+
+   Then the live check AC-13 and a Context7 question (Context7 must still answer).
 
 ## Stop order
 
@@ -285,7 +308,7 @@ model: ask Hermes to run the command. Never send a live turn without the owner's
 | AC-14 | Ask Hermes: "make a small PNG chart in the sandbox and send it to me". Then `docker exec hermes-hermes-signal-1 sh -c 'ls /opt/data /opt/data/cache; ls -ld /opt/data/cache/documents; ls /opt/data/config.yaml /opt/data/memories'` | The chart arrives on the phone. `/opt/data` holds only `cache`, which holds `audio documents images`. The `ls` of the last two paths fails ("No such file") |
 | AC-14b | `docker exec hermes-hermes-1 sh -c 'ls -d /opt/data/document_cache /opt/data/image_cache /opt/data/audio_cache /opt/data/profiles 2>&1; ls /opt/data/cache'` | The four `ls -d` paths fail ("No such file"). Any that exists is a legacy or profile cache: see the limit in "Attachments" |
 | AC-15 | After the owner sent a message, count only: `docker logs hermes-hermes-signal-1 2>&1 \| grep -c -E 'Envelope from\|Body:\|\+[0-9]{5,}\|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'` (never print the lines) | `0`. The log still holds the start lines and any warning. `+*************12` does not match (the scrub keeps only two digits) |
-| AC-13 | Ask Hermes: "list the Linear issues of team FrenchForest" | A list. (A Linear create is for master to check by hand: ask for one issue, then delete it.) |
+| AC-13 (Linear absent) | `docker exec hermes-hermes-1 sh -c 'printenv \| grep -c LINEAR'` (count only, never print the lines). Then ask Hermes: "list the Linear issues of team FrenchForest" | The count is `0`. Hermes says that it has no Linear tool and makes no network call to Linear. The proxy log shows no `mcp.linear.app` line |
 
 ### Host-side check of a sandbox (AC-10 to AC-12)
 
@@ -340,7 +363,7 @@ The tests pin the v1.0.3 toolset list as a constant, so a test run cannot see a 
 
    It fails when the registry lists a toolset that `config.yaml` neither allows nor denies, when a
    scheduled job that names every toolset still gets a denied tool, or when a secret name is no longer
-   refused for passthrough (the `HERMES_PROVIDER_` name rule). Fix `config.yaml` until it prints
+   refused for passthrough (Hermes' own provider-credential blocklist). Fix `config.yaml` until it prints
    `PASSED`. It also fails on a new or renamed tool inside an allowed toolset (table `PINNED_TOOLS` in the
    script), when `cron.max_parallel_jobs` is not 1, and when the delivery cache subdirectories differ from the
    six that `hermes-signal` was written for (check 6). Then update `_V103_TOOLSETS` in

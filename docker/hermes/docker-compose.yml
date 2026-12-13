@@ -76,7 +76,7 @@ services:
         condition: service_healthy
       hermes-proxy:
         condition: service_healthy
-    # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY, HERMES_PROVIDER_LINEAR_API_KEY.
+    # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY.
     # Only this service reads the file. `docker compose config` and `docker inspect` print the values: never
     # run them in an agent session.
     # Written by docker/hermes/write-env.sh, mode 600, outside git. A missing file stops `up`.

@@ -6,6 +6,8 @@
 #                                               [--unreadable-paths FILE]
 #
 # --dry-run prints every action and changes nothing. It needs no root and no Podman (a test runs it).
+# The sandbox image (terminal.docker_image) is built from docker/hermes/sandbox when Docker lacks it, then loaded
+# into the Podman store (FRE-1843). --image-source ID tags an existing Docker image with that name instead.
 # Before each change to a path that this script did not create, it records the old value in
 # /etc/hermes-podman/rollback.env (once: a second run never overwrites an old value). uninstall-podman.sh
 # reads that file. It never touches Docker's configuration, Docker's nft tables, sshd or a container.
@@ -82,7 +84,14 @@ IMAGE=$(sed -n 's/^  docker_image: *//p' "$HERMES_DIR/config.yaml" | head -n 1 |
 if ! grep -qE '^localhost/[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+$' <<<"$IMAGE"; then
   echo "terminal.docker_image must be a qualified localhost/NAME:TAG name: $IMAGE" >&2; exit 1
 fi
-[ -n "$IMAGE_SRC" ] || IMAGE_SRC=$(grep -oE '[0-9a-f]{12}$' <<<"$IMAGE" || true)
+# The tag ends with the first 12 hex digits of the SHA-256 of the two build inputs of the image (FRE-1843): a
+# changed input needs a new tag, so a stale image is never reused. A test computes the same value.
+SANDBOX_DIR=$HERMES_DIR/sandbox
+want=$(cat "$SANDBOX_DIR/Dockerfile.sandbox" "$SANDBOX_DIR/requirements-sandbox.txt" | sha256sum | cut -c1-12)
+if [ "${IMAGE##*-}" != "$want" ]; then
+  echo "terminal.docker_image must end with -$want (the hash of sandbox/Dockerfile.sandbox and sandbox/requirements-sandbox.txt): $IMAGE" >&2
+  exit 1
+fi
 
 say "repository root: $REPO; admin home: ${ADMIN_HOME:-<none>}; image: $IMAGE"
 run install -d -m 755 "$ETC"
@@ -247,11 +256,30 @@ fi
 say "image and scratch volume"
 if [ "$SKIP_IMAGE" = 0 ]; then
   if [ "$DRY" = 1 ]; then
-    echo "+ docker tag $IMAGE_SRC $IMAGE; docker save $IMAGE | ${PM[*]} load   (when the image is missing)"
+    echo "+ when Docker lacks $IMAGE: docker build -t $IMAGE -f $SANDBOX_DIR/Dockerfile.sandbox $SANDBOX_DIR (or docker tag ${IMAGE_SRC:-<--image-source>} $IMAGE)"
+    echo "+ docker save $IMAGE | ${PM[*]} load   (when the image is missing; first check the free space of the store)"
   elif ! "${PM[@]}" image exists "$IMAGE" 2>/dev/null; then
+    if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+      if [ -n "$IMAGE_SRC" ]; then
+        docker tag "$IMAGE_SRC" "$IMAGE"
+      else
+        # The build runs pip: it needs memory, and an earlier build on this host was killed for the lack of it.
+        avail_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+        if [ "${avail_kb:-0}" -lt "${SANDBOX_BUILD_MIN_KB:-2097152}" ]; then
+          echo "less than 2 GiB of memory available (${avail_kb:-0} kB): not building the sandbox image now" >&2; exit 1
+        fi
+        docker build -t "$IMAGE" -f "$SANDBOX_DIR/Dockerfile.sandbox" "$SANDBOX_DIR"
+      fi
+    fi
+    # The store is a 4 GB file system. Podman keeps the layers unpacked, and the older image stays until the
+    # fingerprint step below removes it: ask for one and a half times the size of the Docker image.
+    size=$(docker image inspect --format '{{.Size}}' "$IMAGE")
+    avail=$(df --output=avail -B1 "$DATA" | tail -n 1 | tr -d ' ')
+    if [ "$avail" -lt $((size + size / 2)) ]; then
+      echo "the store $DATA has $avail bytes free; the image needs $((size + size / 2)): not loading it" >&2; exit 1
+    fi
     # The tag in Docker's store gives the loaded image its qualified name. A digest pin cannot be looked up
     # after a load (the load keeps the digest in the record but gives no repository name).
-    docker tag "$IMAGE_SRC" "$IMAGE"
     docker save "$IMAGE" | "${PM[@]}" load
   fi
 fi

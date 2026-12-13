@@ -37,6 +37,12 @@ Checks:
    `agent.disabled_toolsets`, every toolset in `cli`, and `TERMINAL_ENV=local` in the user `.env`), read through
    Hermes' own `load_hermes_dotenv`, the `terminal.*` bridge and `load_config`. A control: with no overlay the
    same files give a local backend, so the check can fail.
+11. Charts from the sandbox (FRE-1843). On Signal, a `MEDIA:` file in the sandbox is copied out into the document
+   cache that `hermes-signal` mounts (a stub sandbox; a denied path and a missing file are refused). In the
+   Webapp, the same path has no host path with the named scratch volume (a finding, with a control that
+   translates a host mount). The `desktop` prompt hint still offers `MEDIA:` and `::preview{file=...}`, and the
+   widget frame policy still lets a widget run inline scripts and load outside scripts (else a charting library
+   must go into the sandbox image).
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -384,7 +390,10 @@ def main() -> None:
         check(len(sandbox) == 1, f"a failed limit probe still starts one sandbox ({len(sandbox)})")
         if sandbox:
             applied = {f: last_value(sandbox[0], f)[1] for f in LIMIT_FLAGS if f in sandbox[0]}
-            check(applied == limits, f"a failed limit probe leaves the config limits in place ({applied})")
+            check(
+                applied == limits,
+                f"a failed limit probe leaves the config limits in place ({applied})",
+            )
 
         # (c) reuse: a running sandbox with the configured image is kept (no second `run -d`)
         calls = run_case(True, cpu=1, memory=1024, FAKE_REUSE="1", FAKE_PROBE_EXIT="0")
@@ -490,6 +499,95 @@ def main() -> None:
     check(
         terminal_env == "local" and cfg["terminal"]["backend"] == "local",
         "control: without the overlay the same files give a local backend (the check can fail)",
+    )
+
+    # 11. Charts from the sandbox (FRE-1843). Four facts of Hermes that the sandbox image and the README rely on.
+    #     A change in any of them needs a person: the chart paths of Signal and of the Webapp differ.
+    from pathlib import Path
+
+    from agent import prompt_builder
+    from gateway import media_fetch
+    from hermes_cli import webapp_previews
+
+    os.environ["TERMINAL_ENV"] = "docker"
+    os.environ["TERMINAL_DOCKER_VOLUMES"] = json.dumps(term["docker_volumes"])
+    os.environ["TERMINAL_CONTAINER_PERSISTENT"] = str(term["container_persistent"]).lower()
+    sandbox_files = Path(tempfile.mkdtemp())
+    png = b"\x89PNG\r\n\x1a\nfake"
+    (sandbox_files / "chart.png").write_bytes(png)
+
+    class StubSandbox:
+        """What DockerEnvironment gives fetch_remote_media: `/workspace` is a local directory here."""
+
+        _remote_home = None
+
+        def _local(self, remote: str) -> Path:
+            return sandbox_files / Path(remote).relative_to("/workspace")
+
+        def fetch_realpath(self, remote_path: str) -> str | None:
+            return remote_path if self._local(remote_path).is_file() else None
+
+        def fetch_file(self, remote_path: str, local_dest: Path, *, max_bytes: int) -> None:
+            Path(local_dest).write_bytes(self._local(remote_path).read_bytes())
+
+    check(
+        "docker" in prompt_builder._REMOTE_TERMINAL_BACKENDS,
+        "Signal: the docker backend counts as a remote backend, so a MEDIA file is copied out of the sandbox",
+    )
+    real_env = media_fetch._active_remote_env
+    media_fetch._active_remote_env = lambda: StubSandbox()
+    try:
+        copied = base._validated_delivery_path("/workspace/chart.png", "", "MEDIA directive path")
+        check(
+            bool(copied)
+            and Path(copied).parent == Path(base.DOCUMENT_CACHE_DIR)
+            and Path(copied).name.startswith("remote_")
+            and Path(copied).read_bytes() == png,
+            "Signal: /workspace/chart.png lands as remote_* in the document cache (the directory that hermes-signal mounts)",
+        )
+        check(
+            base._validated_delivery_path("/etc/passwd", "", "x") is None
+            and base._validated_delivery_path("/workspace/none.png", "", "x") is None,
+            "control: a denied path and a missing file are not copied",
+        )
+    finally:
+        media_fetch._active_remote_env = real_env
+    check(
+        base._translate_docker_container_media_path(Path("/workspace/chart.png"), quiet=True)
+        is None,
+        "Webapp: /workspace/chart.png has no host path with the named scratch volume, so its file routes answer 404 "
+        "(finding on FRE-1843; a version that fixes this changes the Signal path too: read it)",
+    )
+    saved_volumes = os.environ["TERMINAL_DOCKER_VOLUMES"]
+    os.environ["TERMINAL_DOCKER_VOLUMES"] = json.dumps([f"{sandbox_files}:/workspace"])
+    check(
+        base._translate_docker_container_media_path(Path("/workspace/chart.png"), quiet=True)
+        == sandbox_files / "chart.png",
+        "control: with a host directory at /workspace the same translation finds the file (the check can fail)",
+    )
+    os.environ["TERMINAL_DOCKER_VOLUMES"] = saved_volumes
+    hint = prompt_builder.PLATFORM_HINTS["desktop"]
+    check(
+        "MEDIA:" in hint and "::preview{file=" in hint,
+        "the desktop prompt hint offers MEDIA: and ::preview{file=...} for a chart",
+    )
+
+    def widget_scripts_ok(policy: str) -> bool:
+        """Whether a Content-Security-Policy lets a widget run inline scripts and load outside ones."""
+        script_src = next(
+            (d.split()[1:] for d in policy.split("; ") if d.startswith("script-src ")), []
+        )
+        return "*" in script_src and "'unsafe-inline'" in script_src
+
+    check(
+        widget_scripts_ok(webapp_previews.PREVIEW_POLICY),
+        "the Webapp widget frame runs inline scripts and allows outside scripts; if not, a charting library must go "
+        "into the sandbox image (FRE-1843 item 3)",
+    )
+    check(
+        not widget_scripts_ok("default-src 'none'; script-src 'none'")
+        and not widget_scripts_ok("default-src 'none'; script-src 'self' 'unsafe-inline'"),
+        "control: a closed policy and a same-origin policy fail the script test",
     )
 
     print(f"{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")

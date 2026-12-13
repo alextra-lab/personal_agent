@@ -1,0 +1,26 @@
+# The Hermes sandbox image: the pinned Python base plus numpy, pandas, matplotlib and Pillow (FRE-1843).
+#
+# Hermes starts one sandbox from this image for each session (terminal.docker_image in ../config.yaml). The sandbox has
+# no network, a read-only root and no compiler, so every package is installed here, at build time, from hash-pinned
+# binary wheels. Build and load: docker/hermes/podman/install-podman.sh does both when the image is missing.
+# By hand:  docker build -t <terminal.docker_image> -f Dockerfile.sandbox .   (from this directory)
+#
+# The base is python:3.13-slim-trixie, pinned by digest (2026-12-13). It is the multi-arch index of the tag.
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+COPY requirements-sandbox.txt /tmp/requirements-sandbox.txt
+# --require-hashes with --no-deps: only the released files in the requirements file install, and the list is the whole
+# dependency closure. --only-binary: no build step. `pip check` fails the build on a missing or conflicting dependency.
+RUN pip install --no-cache-dir --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
+        -r /tmp/requirements-sandbox.txt \
+    && pip check \
+    && rm -f /tmp/requirements-sandbox.txt
+
+# matplotlib: the Agg backend (files only, no display), and a cache directory on the /tmp tmpfs of the sandbox.
+# Hermes starts the sandbox with a read-only root. Matplotlib refuses a configuration directory that is not
+# writable: it prints a warning on every start, builds a temporary cache, and ignores the matplotlibrc in that
+# directory (measured: a cache that this build wrote to /opt/matplotlib was not used). So the font cache cannot
+# be built here. It is built at the first import in each sandbox and then stays in /tmp: the measured cost is
+# about 0.1 second (a first import takes 1.10 seconds, a second 1.01).
+ENV MPLBACKEND=Agg \
+    MPLCONFIGDIR=/tmp/matplotlib

@@ -17,6 +17,12 @@ Checks:
 4. The tools of every allowed toolset are exactly the pinned table `PINNED_TOOLS`. A new or renamed
    tool fails, and a cron job gets no tool outside the table.
 5. `cron.max_parallel_jobs` resolves to 1 (one scheduled job, so one job sandbox, at a time).
+6. The directories from which Hermes may send a file (the media delivery cache subdirectories) are
+   the six that docker-compose.yml was written for, and on an empty home the three that `hermes-signal`
+   mounts resolve to `cache/{documents,images,audio}`. A populated legacy directory (`document_cache`,
+   `image_cache`, `audio_cache`) would win over them, and a profile has its own caches. The check proves the
+   legacy rule (a control), so the live check in the README (no legacy directory, no
+   profile) is needed.
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -45,6 +51,10 @@ PINNED_TOOLS: dict[str, set[str]] = {
     "todo": {"todo_list"},
     "web": {"web_extract", "web_search"},
 }
+# The media delivery cache subdirectories of Hermes v1.0.3 (gateway/platforms/base.py
+# _MEDIA_DELIVERY_CACHE_SUBDIRS). A new one fails check 6: add it to the mounts of hermes-signal or disable
+# the toolset that feeds it, and update this set and `_SEND_SUBPATHS` in tests/scripts/test_hermes_signal.py.
+DELIVERY_SUBDIRS = {"images", "audio", "videos", "documents", "screenshots", "generated"}
 # Tools that Hermes adds to every run outside the toolsets (the lazy MCP tool loader).
 META_TOOLS = {"tool_call", "tool_describe", "tool_search"}
 CONTROL_NAME = "PROBE_PLAIN_VALUE"  # Hermes does not know it: passthrough must accept it
@@ -151,6 +161,29 @@ def main() -> None:
         f"passthrough refuses every secret name (accepted: {sorted(set(FAKE_SECRET_NAMES) - set(refused))})",
     )
     check(register_env_passthrough([CONTROL_NAME]) == [], "control: a plain name is accepted")
+
+    # 6. the directories from which a file can be sent
+    from gateway.platforms import base
+    from hermes_constants import get_hermes_dir, get_hermes_home
+
+    check(
+        set(base._MEDIA_DELIVERY_CACHE_SUBDIRS) == DELIVERY_SUBDIRS,
+        f"the delivery cache subdirectories are the pinned six ({sorted(set(base._MEDIA_DELIVERY_CACHE_SUBDIRS) ^ DELIVERY_SUBDIRS)})",
+    )
+    home = get_hermes_home()
+    for new, old in (
+        ("cache/documents", "document_cache"),
+        ("cache/images", "image_cache"),
+        ("cache/audio", "audio_cache"),
+    ):
+        check(get_hermes_dir(new, old) == home / new, f"on an empty home {old} resolves to {new}")
+    legacy = home / "document_cache"
+    legacy.mkdir()
+    (legacy / "x").write_text("x")
+    check(
+        get_hermes_dir("cache/documents", "document_cache") == legacy,
+        "control: a populated legacy directory wins over the new path (the live check is needed)",
+    )
 
     print(f"{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

@@ -17,6 +17,10 @@
 # No `${VAR:?}` here or in any Seshat compose file: it breaks every compose command.
 name: hermes
 
+# One value for the uid that Hermes runs as AND that owns the directories shared with signal-cli
+# (the uid of the user in Dockerfile.signal-cli). tests/scripts/test_hermes_signal.py checks all three.
+x-hermes-uid: &hermes_uid "10001"
+
 x-hardening: &hardening
   restart: unless-stopped
   security_opt:
@@ -34,8 +38,15 @@ services:
     image: seshat-hermes:1.0.3
     restart: "no"
     entrypoint: ["/bin/sh", "-c"]
+    # Only the chown below reads it (the entrypoint of this one-shot is sh, so the image remap does not run).
+    environment:
+      HERMES_UID: *hermes_uid
     command:
-      - cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md
+      - >-
+        cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md
+        && mkdir -p /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
+        && chown "$$HERMES_UID:$$HERMES_UID" /opt/data/cache /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
+        && chmod 700 /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
     volumes:
       - hermes_data:/opt/data
       # Compose creates only a volume that a service mounts. This mount makes it create the scratch volume
@@ -83,6 +94,11 @@ services:
       no_proxy: caddy,hermes-signal,hermes-proxy,localhost,127.0.0.1
       # The file tools write inside the sandbox. The image default (/opt/data) does not exist there.
       HERMES_WRITE_SAFE_ROOT: /workspace
+      # Hermes runs as uid 10001, the uid of signal-cli. Hermes writes every cached file mode 0600 in
+      # directories of mode 0700 (gateway/platforms/base.py _write_cache_file, _secure_media_cache_dir), so
+      # signal-cli can read a file that Hermes sends only with the same uid. The image remaps its own user
+      # at boot (docker/stage2-hook.sh) and re-owns the files of the old uid 10000 once.
+      HERMES_UID: *hermes_uid
     volumes:
       - hermes_data:/opt/data
       # Root on the host. Accepted by the owner on 2026-12-13 so that Hermes can start sandbox
@@ -114,7 +130,16 @@ services:
     # mode (no --account): it serves the one account in /data, and Hermes names the account in every
     # request (plugins/platforms/signal/adapter.py:299 events?account=, :720 RPC params). So this service
     # needs no env file, no secret, and no phone number on its command line (`ps`, `docker inspect`).
-    command: ["--config", "/data", "daemon", "--http", "0.0.0.0:8080"]
+    #
+    # --scrub-log (a top-level option, so it comes before `daemon`): the log lines that remain (INFO, WARN,
+    # ERROR) do not name a phone number or an account id.
+    # --no-receive-stdout: without it signal-cli prints every received message, with its body, to its log
+    # (DaemonCommand.java in v0.14.11: the plain-text receive handler). The HTTP events endpoint that Hermes
+    # reads has its own handler (HttpServerHandler.java) and is not affected. Warnings and errors stay.
+    command: ["--scrub-log", "--config", "/data", "daemon", "--http", "0.0.0.0:8080", "--no-receive-stdout"]
+    depends_on:
+      hermes-config:
+        condition: service_completed_successfully
     read_only: true
     # signal-cli extracts libsignal (about 200 MB, measured: 128m fails, 256m works) into /tmp at every
     # start and loads it from there, so /tmp needs `exec` and room. The memory limit counts it.
@@ -122,6 +147,35 @@ services:
       - /tmp:rw,exec,nosuid,size=384m
     volumes:
       - hermes_signal_data:/data
+      # The files that Hermes sends. Hermes passes signal-cli a PATH (adapter.py _send_file, "attachments":
+      # [file_path]), so the path must exist here, the same path, readable. Three subdirectories of the data
+      # volume, read-only, and nothing else of it: not config, memory, sessions or the key store.
+      #   cache/documents  a file that Hermes copied out of the sandbox (gateway/media_fetch.py), and a
+      #                    received document that Hermes sends back
+      #   cache/images     an image that Hermes downloaded from a URL (cache_image_from_url), and a received image
+      #   cache/audio      a received voice note that Hermes sends back
+      # cache/videos, screenshots and generated are fed only by toolsets that config.yaml disables.
+      # Received attachments need no mount: signal-cli returns the bytes in the getAttachment answer
+      # (adapter.py _fetch_attachment) and Hermes writes its own copy into its cache.
+      # A subpath needs Docker Engine 26 or newer and the directory must exist: hermes-config creates them.
+      - type: volume
+        source: hermes_data
+        target: /opt/data/cache/documents
+        read_only: true
+        volume:
+          subpath: cache/documents
+      - type: volume
+        source: hermes_data
+        target: /opt/data/cache/images
+        read_only: true
+        volume:
+          subpath: cache/images
+      - type: volume
+        source: hermes_data
+        target: /opt/data/cache/audio
+        read_only: true
+        volume:
+          subpath: cache/audio
     mem_limit: 1g
     pids_limit: 256
     healthcheck:

@@ -24,8 +24,8 @@ memory incident) are **not in this public document**. They are in a private comm
    - **`netns = "none"` in `containers.conf`.** The default network (pasta) fails inside the unit
      (`Couldn't open PID file ... Permission denied`), which broke the Hermes limit probe (it has no `--network`
      flag). With `netns = "none"` the probe works and shows only `lo`.
-   - **`XDG_DATA_HOME` on a bounded store.** Podman ignores `rootless_storage_path` of a `storage.conf` here, so the
-     store is put where `XDG_DATA_HOME` points.
+   - **`XDG_DATA_HOME` on a bounded store.** The `rootless_storage_path` key of `storage.conf` did not take effect in the test (the test
+     home still held the store of the first design), so the store is put where `XDG_DATA_HOME` points, which was measured.
 4. Every control of the FRE-1839 sandbox holds: no network, read-only root, `/workspace` tmpfs that stops at its
    size, memory 1 GB, pids 2048, no Hermes data, no secret variables. The processes run as the dedicated user
    (section 4).
@@ -392,8 +392,8 @@ is root-only, and the private directories of the admin account and of root are d
   mode 755, with no skeleton files. The user needs no writable home in S1: the unit sets `HOME` read-only
   (`ProtectSystem=strict`) and `XDG_DATA_HOME` to the store. The test ran with a root-owned home directory; the build also makes the contents root-owned.
 - The account is locked (no password), the shell is `nologin`, no linger, no user manager, no `authorized_keys`.
-- If `cron` or `at` is installed (it is not on this host today), the install script adds the user to `/etc/cron.deny`
-  and `/etc/at.deny`. A user crontab would run outside the unit's mount namespace and outside the firewall order.
+- The install script always writes the user to `/etc/cron.deny` and `/etc/at.deny` (no cron is installed today; the
+  files cost nothing and still work if it is installed later). A user crontab would run outside the unit's mount namespace and outside the firewall order.
 
 ### 7.2 Probes through the socket (as host uid 10001, container started by the API)
 
@@ -413,7 +413,7 @@ namespace does not hide `/etc`, `/var`, `/usr`, `/srv` or `/mnt`, and any new bi
 change would show those. So the file modes stay the control. Required before the build starts:
 
 1. **Directory gates.** `chmod o-rx` on the repository root (`/opt/seshat`) and `chmod 700` on the admin home. One
-   mode change on each directory closes every file below it, including worktrees and telemetry. Master applies them.
+   mode change on each directory closes every file below it. Master applies them.
    Before the change, check host processes of other uids that traverse these paths. Measured here: no process of
    another uid has its cwd, root, exe or an open file under either tree; no systemd unit or cron entry names them
    with another `User=`. Docker bind mounts are resolved by the daemon (root) at start, so a non-root container needs
@@ -488,7 +488,7 @@ Probes ran as the Podman user (the reach does not depend on the socket), the ima
 | A. same, an internet address on 443 | **OPEN** | blocked |
 | A. same, UDP 53 to the resolver stub on loopback | **answered** | blocked |
 | B. `--network host --user 1000` (host uid 300999): same targets | **all OPEN, UDP answered** | all blocked |
-| C. default network (pasta), root: the search container's bridge address (no authentication) | **OPEN** | blocked |
+| C. default network (pasta), root: the search container's bridge address | **OPEN** | blocked |
 | C. same, an internet address on 443 | **OPEN** | blocked |
 | D. default network, `host.containers.internal` | refused (pasta does not map host loopback) | blocked |
 | first run: rule on uid 48500 only, case B | **OPEN** | (not matched: needs the range) |
@@ -607,7 +607,7 @@ install -d -o hermes-sandbox -g hermes-sandbox -m 700 /var/lib/hermes-sandbox/da
 No `noexec`: the overlay layers hold the sandbox binaries. Measured with a 600 MB file system: Podman's overlay store,
 an image load and a container run worked. A write of 900 MB to the container layer stopped at `562M used, 0 free`; the host
 root file system did not change. Podman then logs errors about its database (`cannot rollback - no transaction is active`)
-and the store needs cleanup (`podman system reset` through an admin session, or a new file). The file is sparse; its worst
+and the store needs cleanup. Procedure for S1: stop the unit, create the loop file again (`truncate`, `mkfs.ext4`) or `mkfs` it in place, mount it, start the unit, then load the image and create the scratch volume through the socket. Never run `podman` as the user by hand (5.3). The file is sparse; its worst
 case is its size on the host disk. 4 GB holds the new image (0.5 to 1 GB) and room for a second version. The unit has
 `RequiresMountsFor=` and **`AssertPathIsMountPoint=`**: when the file system is not mounted, the unit does not start,
 and the store can never land on the root file system by mistake. The sandbox root is read-only and `/workspace` is RAM,
@@ -761,7 +761,7 @@ Rollback: restore the compose volume line for `/var/run/docker.sock`, `unset DOC
 | S1 as the review proposed | One system service, `User=hermes-sandbox`, `Delegate=`, `cgroup_manager=cgroupfs`, limits on the unit, no user manager. Adopted. |
 | Added: start wrapper | Needed, or the sandbox limits are silently lost (3.4, item 3). |
 | Added: `netns = "none"` | Needed for the Hermes probe (pasta fails in the unit). |
-| Added: `XDG_DATA_HOME` store | Needed (`rootless_storage_path` of `storage.conf` has no effect here). |
+| Added: `XDG_DATA_HOME` store | Needed (`rootless_storage_path` of `storage.conf` did not take effect in the test). |
 | Added: private tmpfs for the run directory | Instead of `RuntimeDirectory=` (host `/run`): the bound is explicit (64 MB). |
 | Added: `/run/docker.sock`, `/run/containerd` inaccessible | The socket path was visible in the namespace. |
 | Dropped: `ProcSubset=pid` | Breaks Podman. |

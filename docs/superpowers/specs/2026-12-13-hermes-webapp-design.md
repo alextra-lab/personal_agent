@@ -44,6 +44,53 @@ Where the build differs from sections 1 to 8, or measured something that the des
    hash literally (tested).
 10. **RAM.** Scratch gateway with the Webapp: 366 MiB idle, 450 MiB after sign-ins, sockets, a terminal and `cli.exec`
     calls (61 processes). Production without the Webapp: 392 MiB (Signal on).
+11. **Origin and Sec-Fetch rules (review round).** Caddy refuses, with 403, on `/api/ws`, `/api/ws/*`, `/api/host-terminal`,
+    `/api/pty`, `/api/console` and on any request with an `Upgrade` header: a foreign `Origin` (anything with an http or
+    https scheme that is not the public host), `Sec-Fetch-Site: same-site`, and `Origin: null` with `Sec-Fetch-Site` of
+    `same-site` or `cross-site`. On POST, PUT, PATCH and DELETE it refuses a foreign `Origin` and `same-site` or `cross-site`.
+    Evidence for what Hermes Desktop sends, read from `apps/desktop` in the image: its REST calls run in the Electron main
+    process (Node HTTP or `electronNet`), with no `Origin` and with `Sec-Fetch-Site` of `none` or absent. Its renderer opens
+    its own WebSocket from a `file://` page. A Chromium measurement on a scratch server (hosts `*.s.localhost`, because
+    Chromium sends no `Sec-Fetch-*` to plain-http hosts that it does not trust): a WebSocket handshake carries no
+    `Sec-Fetch-*` at all, and its `Origin` is `null` for a `file://` page. A `fetch` POST from a `file://` page or a sandboxed
+    iframe sends `Origin: null` and `Sec-Fetch-Site: cross-site`; a sibling page sends `same-site`; a 307-redirected form POST
+    sends `Origin: null` and `same-site`. So the rules refuse every browser shape that is not the Webapp itself, and let Desktop
+    through. Hermes' own HTTP write gate refuses any `Origin: null`; its WebSocket gate trusts a non-http Origin, and the
+    one-use ticket is the control there. Tests (scratch Caddy) include seeded negatives: with the new rules removed, a sibling
+    `same-site` socket request and an `Origin: null` cross-site request pass.
+12. **The overlay is checked, fail closed.** Hermes ignores an unreadable or unparsable managed overlay with only a warning (it
+    reads it with `strict=False`). A mode 600 file (owned by root, Hermes runs as uid 10001) would turn the pin off silently.
+    So `docker/hermes/check-overlay.py` loads the overlay with `strict=True`, as uid 10001, and checks that the effective
+    `terminal.backend` is `docker` and that the three lists are pinned. It runs as the one-shot `hermes-overlay-check`
+    (`hermes` waits for `service_completed_successfully`) and as the healthcheck of `hermes` (every five minutes, through
+    `setpriv --reuid=10001`). Scratch seeded negatives: bad YAML, mode 600, a directory, a `local` backend, a missing
+    `platform_toolsets.cli` pin: each exits 1 with a `FAILED` line. The overlay mount is the long form with
+    `create_host_path: false`, so a missing host file stops the start, where the short form would create a directory.
+    `HERMES_MANAGED=true` makes Hermes refuse to build a fresh home, so the check removes it from its own environment.
+13. **Address headers.** Measured on a scratch gateway with the overlay and Caddy (no cookie): with `CF-Connecting-IP` and
+    `X-Forwarded-For` set to `127.0.0.1`, `GET /api/config`, `POST /api/webapp/socket-ticket` and the terminal ticket path
+    all answer 401. In the source, in sign-in mode (`auth_required`) `ws_client_reason` returns no reason (there is no
+    peer-address rule), and `loopback_peer_uid` reads the real socket. The forwarded address (`request.client.host`) feeds only
+    the audit log and the password throttle (10 attempts in 60 s per forwarded address). So a caller who can reach the listener
+    can pick the throttle bucket. Behind Access this needs a valid Access login first, and the in-VPS caller on `cloud-sim`
+    is the owner-accepted risk. Caddy overwrites `X-Forwarded-For` with the `CF-Connecting-IP` value.
+14. **The access log.** Caddy's log field for response headers is `resp_headers`, not `response>headers`. The filter now deletes
+    `resp_headers>Set-Cookie` and `resp_headers>Sec-Websocket-Protocol`, the request header `Sec-Websocket-Protocol` and
+    `X-Hermes-Window-Ticket`, and the query values `ticket`, `token`, `relay_ticket` and `display_ticket`. Tests send a marker in
+    each place and read the log; with a filter line removed the marker appears (seeded negative). `caddy validate` passes on
+    the pinned image (test).
+15. **`config.set` over the chat socket.** Measured with the overlay: the method accepts a closed key set (session controls
+    such as `busy`, `verbose`, `yolo`, `show_reasoning`, `service_tier`, and TUI preferences). A global write answers 4001
+    `storage_unavailable` under managed mode. It cannot change `terminal.backend`. Note: `approvals.*` is not in the overlay.
+    That is a finding, not a change of this ticket.
+16. **R7, Agent Screen (`display.start`).** Read in `tui_gateway/methods_display.py:81` and `bots/desktop/runtime.py` (`start`,
+    `_start_in_sandbox`) and `bots/desktop/placement.py`. With `terminal.backend: docker` and `bot_desktop.placement: auto` (the
+    default) the screen is placed in the terminal backend: it runs in the same sandbox, started through the same runtime and
+    with the same flags as a `terminal` call. With the Podman runtime that is a rootless container with no network and the
+    unit limits. If a Webapp user writes `bot_desktop.placement: gateway`, the screen would start on the gateway host (the
+    `hermes` container), but the image has no `Xvnc` and no Xfce (checked: `Xvnc`, `vncserver`, `xfce4-session`, `xfwm4` are
+    absent) and the process cannot install them, so `start` raises an error. The sandbox image also has to hold the desktop
+    stack, or the pane shows a blocker. `auto_start` is off by default. R7 is closed: no new exposure beyond the shell.
 
 ## 1. Summary
 
@@ -58,7 +105,7 @@ Where the build differs from sections 1 to 8, or measured something that the des
    Today that container holds the Docker socket, which is root on the host.
    **Therefore: do not ship the Webapp before FRE-1841, and only if FRE-1841 meets five conditions** (section 4.1):
    (1) the Podman user is dedicated; (2) it is outside the `docker` group; (3) it cannot read Seshat's files
-   (`/opt/seshat` is world-readable and `.env` has mode 664 today); (4) a uid-based firewall drop stops every
+   (the application directory and its `.env` must not be readable by other users); (4) a uid-based firewall drop stops every
    connection that the user's processes open, because a container started through the Podman socket with
    `--network host` reaches every loopback port (Elasticsearch on 9200 has no authentication; Postgres, Neo4j, Redis,
    the gateway and Caddy are there too); (5) memory, task and disk limits on the Podman user, because Hermes drops its
@@ -77,7 +124,7 @@ Where the build differs from sections 1 to 8, or measured something that the des
 6. **Desktop:** Hermes Desktop has "Extra gateway headers", made for Cloudflare Access service tokens. It signs
    in with the same password (section 3.8).
 7. **RAM:** the gateway with the Webapp on uses about the same as the production gateway (section 3.7). The
-   sandboxes are the cost: each Webapp session can start a 1 GB sandbox, and the host has little free RAM. The
+   sandboxes are the cost: each Webapp session can start a 1 GB sandbox, and the host has limited RAM. The
    per-sandbox flags are not a bound, because Hermes drops them when cgroups are not delegated. The bound is the
    user-level limit of FRE-1841 condition 5 (section 3.7).
 8. **Cross-site writes (review F3):** Hermes v1.0.3 has an Origin gate for the Webapp: cookie-authenticated writes must
@@ -126,7 +173,7 @@ the **model** calls the `terminal` tool.
 | **Skills editing** | Writes a file. A skill script later runs through the model's `terminal` tool, so in the sandbox. `skills.write_approval` guards only the model's `skill_manage` | No | as above; `config.yaml` lines on `skills:` |
 | **Git review and worktrees** (`/api/git/*`) | `git` and `gh` as child processes in the container | No | 22 routes in `web_routers/git.py` |
 | **Gateway control** (`/api/gateway/restart`, `/api/hermes/update`, `/api/gateway/migrate`) | s6 and the updater, in the container. A restart takes the Signal bot down | No | 11 routes in `web_routers/actions.py` |
-| **Agent Screen** (`display.start`) | Starts a desktop sandbox through the configured terminal backend, so through the Docker socket from the gateway process | No | `tui_gateway/methods_display.py:81-90`, `bots/desktop/runtime.py:681`. I did not test it. Its container flags are unknown |
+| **Agent Screen** (`display.start`) | Starts a desktop sandbox through the configured terminal backend, so through the Docker socket from the gateway process | No | `tui_gateway/methods_display.py:81-90`, `bots/desktop/runtime.py`. Read in the build (section 0, item 16): it runs in the terminal backend's sandbox, not on the gateway host |
 | **Approvals** (`approval.respond`) | A click that answers the model's own approval prompt | n/a | Not a way to run a command. It is the same as `/approve` in Signal |
 | **Artifacts** | Reads files and URLs that a session produced. A file artifact downloads through the host file routes | n/a | docs; `/api/files/*` above |
 | **Model-driven tools in a Webapp chat** | `terminal`, `file` and `process` run in the **sandbox**, as in Signal. Everything else that runs in the process is off | Yes, by `agent.disabled_toolsets` | Section 3.1.2 |
@@ -518,8 +565,7 @@ session adds an in-process agent (not measured: it needs a model call) and a PTY
 
 The larger cost is the sandboxes. `docker/hermes/README.md` ("Worst case for the whole host") counts at most two
 sandboxes (one Signal session, one job), 2 GB. A Webapp chat is one more session and can start its own sandbox
-(1 GB). Then the bound is three sandboxes, 3 GB. At the time of the measurement the host had 520 MB free and about
-1.5 GB available (`free -m`), and no swap. That does not fit three sandboxes.
+(1 GB). Then the bound is three sandboxes, 3 GB. That is too much for this host without a user-level limit.
 
 **The per-sandbox flags are not a bound (review F2).** Hermes probes once per process whether `--cpus`, `--memory` and
 `--pids-limit` work. If the probe fails because cgroups are not delegated, it drops all three with a warning
@@ -527,7 +573,7 @@ sandboxes (one Signal session, one job), 2 GB. A Webapp chat is one more session
 sandbox could run with no memory limit, and nothing in Hermes would stop it. A shell in the container can also start a
 container with no flags at all. The only bound that holds is a limit on the Podman **user**: FRE-1841 condition 5
 (memory, task and disk limits for that user, for example a systemd slice with `MemoryMax` and `TasksMax` for the user
-and a size limit on its container storage), sized below the host's free RAM. This section and risk R4 rely on that limit,
+and a size limit on its container storage), sized below the RAM that the host can spare. This section and risk R4 rely on that limit,
 not on `terminal.container_memory`. Build checks: the probe warning is absent from the Hermes log (the per-sandbox
 limits are active); a process in a container that allocates past the user limit is killed while the host stays up;
 three Webapp sessions that each run a command stay inside the limit. Optional on top: cap the sessions
@@ -564,7 +610,7 @@ probe that runs **through the Podman socket** after FRE-1841:
 |---|---|---|---|
 | 1 | The Podman user is dedicated (not the main VPS user) | The main user owns `pass`, SSH keys and the repository | `id` of the user; no shared home with the main user |
 | 2 | It is **not** in the `docker` group | A member could mount `/var/run/docker.sock` into a container: root again | `id` lacks `docker`; a container with `-v /var/run/docker.sock:/s` sees no socket |
-| 3 | It cannot read Seshat's files | Observed today (modes only): `/opt/seshat` is `drwxr-xr-x`, `/opt/seshat/.env` is `-rw-rw-r--` (world-readable), `.env.hermes` and `.env.caddy` are `-rw-------`. A container with `-v /opt/seshat:/s` would read `.env` (Seshat keys and database passwords). Tighten the modes or deny the user the path | A container with `-v /:/host` finds no `.env`, no `pass` store, no SSH keys |
+| 3 | It cannot read Seshat's files | The application directory and its `.env` must not be readable by the sandbox user. A container with `-v /opt/seshat:/s` would read `.env` (Seshat keys and database passwords). Tighten the modes or deny the user the path | A container with `-v /:/host` finds no `.env`, no `pass` store, no SSH keys |
 | 4 | A **uid-based firewall drop** on every connection that the user's processes open (review F1) | With `--network host`, a container shares the host's network. It then reaches every loopback port (Elasticsearch 9200 has no authentication; Postgres, Neo4j, Redis, the gateway, Caddy) and the addresses of all Docker bridges (the `cloud-sim` containers). The sandboxes use `--network none`, so the drop costs them nothing | A container with `--network host` (and one with the default network) cannot connect to `127.0.0.1` on 9200, 5432, 7687, 6379, 9001, 80 and 8600, to a `cloud-sim` container address, to a `hermes-net` address, or to an external address |
 | 5 | **User-level memory, task and disk limits** (review F2) | Hermes drops its per-sandbox limits when cgroups are not delegated (3.7). A shell can also start containers without flags | A container that allocates, forks or writes past the limit is stopped, and the host stays up |
 
@@ -679,7 +725,7 @@ to the loopback ports or to Docker networks, or root on the host.
 | R4 | Sandbox RAM: three sandboxes do not fit the host, and Hermes drops the per-sandbox limits when cgroups are not delegated | Medium | 3.7: the bound is the user-level limit of FRE-1841 condition 5. Check that the probe warning is absent, and measure in the build |
 | R5 | Home-screen app and Access login (iOS) | Low | Use the browser tab if the app loses the login. The owner tests |
 | R6 | `session.list` empty in my run; no proof for a real Signal session | Low | The live check of 3.5 |
-| R7 | Agent Screen starts a container through the socket, with flags I did not read | Medium before FRE-1841 | Read `bots/desktop/runtime.py` in the build. Same exposure as the shell |
+| R7 | Agent Screen starts a container through the socket, with flags I did not read | Closed | Read in the build (section 0, item 16): it runs in the same sandbox as a `terminal` call; the gateway placement fails because the image has no Xvnc. Same exposure as the shell |
 | R8 | The Webapp is a large surface (444 routes, one owner), reachable only after two sign-ins. A bug before sign-in in Hermes would meet only the Access layer | Medium | Access first, so an anonymous caller never reaches Hermes. Pin the version (already pinned). Watch Hermes' security notes at each bump |
 | R9 | Hermes' own docs say the password provider is "not suitable for direct public-internet exposure" | Low here | It is behind Access. Rate limit needs the real client IP: the trusted proxy and `CF-Connecting-IP` give it. A `cloud-sim` peer can set that header and rotate the address (3.4) |
 | R10 | Startup of three to four minutes; Caddy shows 500 meanwhile | Low | Document it. Do not restart Hermes when the owner is using it |

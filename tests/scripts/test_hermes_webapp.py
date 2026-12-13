@@ -696,14 +696,75 @@ def test_the_script_refuses_a_missing_or_malformed_webapp_value_and_writes_nothi
 # ---------------------------------------------------------------- the runbook
 
 
-def test_the_runbook_has_the_hard_gate_on_the_podman_change_before_the_deploy_steps() -> None:
+def _deploy_section() -> str:
     assert "## Webapp: deploy" in _README
-    deploy = _README.split("## Webapp: deploy")[1]
-    gate = deploy.find("FRE-1841")
-    assert 0 <= gate < deploy.find("1.")
-    assert "Do not deploy" in deploy[:600] or "DO NOT deploy" in deploy[:600]
-    for condition in ("docker` group", "uid-based", "memory"):
-        assert condition in deploy[:2500], condition
+    return _README.split("## Webapp: deploy", 1)[1].split("\n## ", 1)[0]
+
+
+def test_the_runbook_states_the_podman_gate_and_the_five_conditions_before_the_steps() -> None:
+    deploy = _deploy_section()
+    gate, steps = deploy.find("FRE-1841"), deploy.find("\n0. ")
+    assert 0 <= gate < steps
+    assert "docker.sock" in deploy[:steps]
+    row = next(r for r in _README.splitlines() if r.startswith("| AC-6a"))
+    for condition in ("dedicated user", "docker` group", "no read access", "no network", "limits"):
+        assert condition in row, condition
+
+
+def test_the_first_deploy_step_is_to_merge_only_inside_the_deploy_window() -> None:
+    steps = _deploy_section().split("Order (master). Never print a secret.", 1)[1]
+    first = steps.lstrip().split("\n1. ", 1)[0]
+    assert first.startswith("0. ") and "only inside the deploy window" in first
+
+
+def test_step_five_validates_the_caddyfile_on_the_pinned_image_before_it_removes_anything() -> None:
+    step5 = _deploy_section().split("\n5. ", 1)[1].split("\n6. ", 1)[0]
+    assert step5.index("caddy validate") < step5.index("docker network rm")
+    assert step5.index("caddy validate") < step5.index("docker stop cloud-sim-caddy")
+    assert "--network none" in step5 and "STOP" in step5
+    assert "Valid configuration" in step5
+
+
+def test_step_five_has_an_exact_rollback_to_the_old_files_and_the_old_network() -> None:
+    deploy = _deploy_section()
+    assert "OLD=$(git rev-parse HEAD)" in deploy.split("\n4. ", 1)[0]
+    rollback = deploy.split("Rollback of this step", 1)[1].split("\n6. ", 1)[0]
+    assert 'git checkout "$OLD" -- docker-compose.cloud.yml config/cloud-sim/Caddyfile' in rollback
+    assert "docker network rm seshat_hermes_net" in rollback
+    assert rollback.index("docker network rm") < rollback.index("git checkout")
+    assert "up -d --no-deps caddy" in rollback
+
+
+def test_the_live_checks_name_the_podman_probes_the_overlay_check_and_the_spoofed_address() -> None:
+    checks = _README.split("## Webapp: live checks", 1)[1].split("\n## ", 1)[0]
+    row = next(r for r in checks.splitlines() if r.startswith("| AC-6a"))
+    for probe in ("AC-1", "AC-2", "AC-3", "AC-4", "canary", "AC-10 to AC-12", "net-block"):
+        assert probe in row, probe
+    assert "AC-6e" in checks and "hermes-overlay-check" in checks
+    assert "CF-Connecting-IP" in checks
+
+
+def test_the_public_docs_state_no_env_mode_and_no_free_memory_figure() -> None:
+    design = (_ROOT / "docs/superpowers/specs/2026-12-13-hermes-webapp-design.md").read_text(
+        "utf-8"
+    )
+    for text in (_README.split("# Webapp (FRE-1842)", 1)[1], design):
+        assert "mode 664" not in text and "-rw-rw-r--" not in text
+        assert not re.search(r"\d+ MB free|\d+(\.\d+)? GB available", text)
+
+
+def test_the_docs_say_eight_variables_and_no_doc_says_four() -> None:
+    config = (_HERMES / "config.yaml").read_text(encoding="utf-8")
+    compose = (_HERMES / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "eight variables" in config and "eight variables" in compose
+    assert "writes four variables" not in _README and "with four variables" not in _README
+    assert _README.count("eight variables") >= 2
+
+
+def test_an_empty_public_url_is_documented_as_leaving_the_listener_up() -> None:
+    config = (_HERMES / "config.yaml").read_text(encoding="utf-8")
+    assert "keeps the Webapp off" not in config
+    assert "Only `webapp.enabled: false` turns it off" in config
 
 
 def test_the_runbook_lists_the_cloudflare_objects_with_placeholders_only() -> None:
@@ -726,7 +787,7 @@ def test_the_runbook_lists_the_cloudflare_objects_with_placeholders_only() -> No
 def test_the_runbook_sets_the_password_without_printing_it_and_checks_the_live_acs() -> None:
     assert "## Webapp: the password" in _README
     pw = _README.split("## Webapp: the password")[1].split("\n## ")[0]
-    assert "read -rs" in pw and "pass insert" in pw and "--network none" in pw
+    assert "IFS= read -rs" in pw and "pass insert" in pw and "--network none" in pw
     assert 'echo "$PW"' not in pw
     assert "## Webapp: live checks" in _README
     checks = _README.split("## Webapp: live checks")[1].split("\n## ")[0]

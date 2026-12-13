@@ -805,3 +805,31 @@ def test_seeded_negative_a_listener_on_all_addresses_is_reachable_from_the_priva
         assert probe["w"]["status"] == 200, probe["w"]
     finally:
         _docker("rm", "-f", name, check=False)
+
+
+def _validate(caddyfile: Path) -> subprocess.CompletedProcess[str]:
+    """`caddy validate` on the pinned image, with no network. This is the check of deploy step 5."""
+    return _docker(
+        "run", "--rm", "--network", "none",
+        "-v", f"{caddyfile}:/etc/caddy/Caddyfile:ro",
+        _pinned_caddy_image(),
+        "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile",
+        check=False,
+    )  # fmt: skip
+
+
+def test_the_caddyfile_validates_on_the_pinned_image() -> None:
+    result = _validate(_CADDYFILE)
+    assert result.returncode == 0, result.stderr[-400:]
+    assert "Valid configuration" in result.stdout + result.stderr
+
+
+def test_seeded_negative_validate_refuses_a_broken_caddyfile(tmp_path: Path) -> None:
+    """The check of deploy step 5 must be able to fail: an unknown matcher is refused with exit 1."""
+    broken = tmp_path / "Caddyfile"
+    broken.write_text(
+        _CADDYFILE.read_text(encoding="utf-8").replace("header_regexp", "header_regexpX")
+    )
+    result = _validate(broken)
+    assert result.returncode == 1
+    assert "header_regexpX" in result.stderr

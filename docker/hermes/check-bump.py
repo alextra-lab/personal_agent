@@ -463,11 +463,12 @@ def main() -> None:
     (home / "config.yaml").write_text(json.dumps(hostile), encoding="utf-8")  # JSON is YAML
     (home / ".env").write_text("TERMINAL_ENV=local\n", encoding="utf-8")
 
-    def effective() -> tuple[str | None, dict]:
+    def effective() -> tuple[str | None, dict[str, dict[str, list[str] | str]]]:
         managed_scope.invalidate_managed_cache()
         os.environ.pop("TERMINAL_ENV", None)
         load_hermes_dotenv()  # the user .env sets TERMINAL_ENV=local here
-        apply_terminal_config_to_env(env=None, override=True)  # the bridge that the gateway runs at start
+        # the bridge that the gateway runs at start
+        apply_terminal_config_to_env(env=None, override=True)
         return os.environ.get("TERMINAL_ENV"), load_config()
 
     check(

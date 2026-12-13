@@ -19,6 +19,7 @@ This is a separate Compose project (`-p hermes`). Seshat's compose commands do n
 | `owner-uuid.py`, `check-bump.py` | One-off helpers: resolve the owner UUID (step 7); check a new Hermes image ("Hermes version bump") |
 | `write-env.sh` | Writes `/opt/seshat/.env.hermes` (mode 600) from `pass` and Seshat's `.env` |
 | `managed-config.yaml` | The managed overlay of the Webapp (FRE-1842): pins `terminal.backend` and the toolset lists. Mounted read-only at `/etc/hermes/config.yaml` |
+| `check-overlay.py` | Fail-closed check of the overlay (FRE-1842), run as uid 10001 by the one-shot `hermes-overlay-check` and by the healthcheck of `hermes` |
 | `podman/` | The sandbox runtime (FRE-1841): systemd units, firewall rule, install and uninstall scripts. See "Podman sandbox runtime" |
 
 ## Where code runs (read before you change `config.yaml`)
@@ -349,7 +350,7 @@ Never write 768 MB in a test while available memory is low.
    - `pass hermes/owner-uuid` is optional now. Step 7 creates it.
 3. `cd /opt/seshat && docker/hermes/write-env.sh`. It prints only the file name and the mode. In
    `.env` the last `NAME=` line wins and an unquoted ` # comment` is cut, as python-dotenv does. The
-   script writes four variables and no Linear variable. Rerun it after the Linear removal (FRE-1839): the
+   script writes eight variables (four for Signal and search, four for the Webapp) and no Linear variable. Rerun it after the Linear removal (FRE-1839): the
    old `.env.hermes` still holds `HERMES_PROVIDER_LINEAR_API_KEY` until the script overwrites it.
 4. Build: `cd /opt/seshat/docker/hermes && docker compose -p hermes build`.
 5. **Register the number before the first `up`.** The daemon itself does not need it: measured with
@@ -397,7 +398,7 @@ Hermes has no Linear access: no MCP server, no key, no proxy rule, no `SOUL.md` 
 Seshat's own Linear tool and `AGENT_LINEAR_API_KEY` in `/opt/seshat/.env` are not touched. To deploy this to a
 running stack (master, after the merge; never print a value):
 
-1. `cd /opt/seshat && docker/hermes/write-env.sh`. It overwrites `.env.hermes` with four variables.
+1. `cd /opt/seshat && docker/hermes/write-env.sh`. It overwrites `.env.hermes` with eight variables.
 2. `cd /opt/seshat/docker/hermes && docker compose -p hermes build hermes-proxy` (the proxy image holds
    `squid.conf`).
 3. `docker compose -p hermes up -d`. It reruns `hermes-config` (copies the new `config.yaml` and `SOUL.md`
@@ -591,20 +592,27 @@ them off (measured, design section 3.1). The controls are:
 Without the third control the Webapp must not ship.
 
 **What the build proved offline** (scratch containers, no secret, no model turn):
-`tests/scripts/test_hermes_webapp_caddy.py` (route, guard, Origin, log, bind, address pool),
-`tests/scripts/test_hermes_webapp.py` (the files pinned together), `check-bump.py` check 7 (overlay), and the
-gateway runs in the PR description (sign-in, bind, config writes, Origin gate of Hermes itself, RAM).
+`tests/scripts/test_hermes_webapp_caddy.py` (route, guard, Origin and Sec-Fetch rules, log filter, bind, address pool,
+`caddy validate`), `tests/scripts/test_hermes_webapp.py` (the files pinned together, the overlay check run for real),
+`check-bump.py` check 10 (the overlay, read through the same paths that Hermes uses at a start), and the gateway
+runs in the PR description (sign-in, bind, config writes, Origin gate of Hermes itself, address headers).
+
+**The overlay is checked at every start.** The one-shot service `hermes-overlay-check` runs `check-overlay.py` as
+uid 10001 before `hermes` starts, and `hermes` has a healthcheck that runs it again every five minutes. The check
+fails closed when the file is missing, is not a regular file, cannot be read by uid 10001 (mode 600 does that),
+is not valid YAML, or does not give an effective `terminal.backend` of `docker`. Hermes itself only logs a warning
+and ignores an overlay that it cannot read, so without this check a bad file would turn the pin off silently.
 
 ## Webapp: the password
 
 The owner sets three values in `pass`, once. Nothing is printed, nothing goes to git, and the password is never on
-a command line. `read -rs` puts it in a shell variable without an echo. It goes to a one-off container on its
+a command line. `IFS= read -rs` puts it in a shell variable without an echo and without trimming spaces or backslashes. It goes to a one-off container on its
 standard input (`printf` is a shell built-in, so `ps` does not show it), and only the hash is stored. The container
 has no network.
 
 ```bash
 printf '%s\n' owner | pass insert -m -f hermes/webapp-username
-read -rs -p 'Webapp password: ' PW; echo
+IFS= read -rs -p 'Webapp password: ' PW; echo
 H=$(printf '%s' "$PW" | docker run --rm -i --network none -w /opt/hermes \
   --entrypoint /opt/hermes/.venv/bin/python seshat-hermes:1.0.3 \
   -c 'import sys; from plugins.dashboard_auth.basic import hash_password; print(hash_password(sys.stdin.read()))')
@@ -654,22 +662,24 @@ reaches the existing `:80` site, which answers 308, and only behind Access.
 
 ## Webapp: deploy
 
-**HARD GATE. Do not deploy the Webapp before FRE-1841 (rootless Podman sandboxes) is live and its probes passed.**
-Until then the `hermes` container holds the Docker socket, and a signed-in Webapp user has root on the host
-through a terminal that no setting turns off. FRE-1841 must also meet five conditions, each with a probe through
-the Podman socket: (1) a dedicated Podman user, (2) outside the `docker` group, (3) no read access to Seshat's files
-(`/opt/seshat/.env` had mode 664), (4) a uid-based firewall drop for every connection that the user's processes open
-(a container with `--network host` reaches Elasticsearch on loopback, which has no authentication), (5) memory, task
-and disk limits on that user (Hermes drops its own per-sandbox limits when cgroups are not delegated).
-This branch does not remove the Docker socket: FRE-1841 does. Before step 4, run the mount-source check of AC-6b
-on the running `hermes` service. It must show no `docker.sock`.
+**Gate. FRE-1841 (rootless Podman sandboxes) is live** (merged and deployed before this change). The `hermes`
+service has no Docker socket: the Docker socket is root on the host, and a signed-in Webapp user has a shell in
+this container. `tests/scripts/test_hermes_webapp.py` fails while `webapp.enabled` is true and any service of
+`docker/hermes/docker-compose.yml` mounts `docker.sock`. Before step 7 run the mount-source check of AC-6b on the
+running `hermes` service anyway: it must show no `docker.sock`. The five FRE-1841 conditions are probed by name in
+AC-6a below.
 
 Order (master). Never print a secret.
+
+0. **Merge PR #1547 only inside the deploy window, and only when you are ready to run steps 3 to 8 at once.**
+   The merge makes `docker-compose.cloud.yml` declare an `ip_range` that the live network does not have (step 3). Any
+   deploy or Caddy rebuild between the merge and step 5 stops Caddy while Hermes is attached.
 
 1. The Terraform session applies the Cloudflare objects above. From outside, `curl -sI https://<hermes-hostname>/`
    answers a redirect to the Access login and shows no Hermes content.
 2. The owner runs "Webapp: the password" and adds `HERMES_WEB_HOST` to `/opt/seshat/.env`.
-3. Merge. Pull on the VPS. **Run steps 3 to 8 in one window.** After the merge, `docker-compose.cloud.yml` declares an
+3. Merge. Record the old commit, then pull on the VPS: `cd /opt/seshat && OLD=$(git rev-parse HEAD) && git pull --ff-only`
+   (the rollback of step 5 needs `$OLD`). **Run steps 3 to 8 in one window.** After the merge, `docker-compose.cloud.yml` declares an
    `ip_range` that the live network does not have. Measured on Docker Compose v5.5.1 with scratch objects: when another
    project is attached to the network, `up -d` of the changed file stops the service, then fails to recreate the network
    ("network has active endpoints") and leaves the service stopped. So a routine `make deploy`, or a Caddy rebuild, between
@@ -677,22 +687,56 @@ Order (master). Never print a secret.
    merge `write-env.sh` stops until the owner has done step 2 (also for a Signal key rotation).
 4. Stop Hermes, because the network is recreated: `cd /opt/seshat/docker/hermes && docker compose -p hermes down`
    (not `-v`).
-5. Recreate the network and Caddy at a quiet time (the PWA and the API are down for a few seconds). The old network
-   has no `ip_range`, and Docker keeps that value in the network. So stop and remove Caddy, run
-   `docker network rm seshat_hermes_net`, then `docker compose -f docker-compose.cloud.yml up -d --no-deps caddy`
-   (or `ENV=cloud make rebuild SERVICE=caddy`). **Deploy check:**
-   `docker network inspect seshat_hermes_net --format '{{range .IPAM.Config}}{{.Subnet}} {{.IPRange}}{{end}}'` prints
-   `10.209.0.0/24 10.209.0.128/25`, and
-   `docker inspect --format '{{(index .NetworkSettings.Networks "seshat_hermes_net").IPAddress}}' cloud-sim-caddy`
-   prints `10.209.0.2`. The address alone proves only the present state. The `IPRange` proves that nothing can take it
-   later. If the network cannot be recreated, the fallback is in the design (section 3.3): trust `10.209.0.2/31` and
-   check that the network has two members.
+5. Validate the new Caddyfile, then recreate the network and Caddy at a quiet time (the PWA and the API are down for a few
+   seconds).
+   1. **Validate first. Nothing is removed yet.** The pinned image, no network:
+
+      ```bash
+      cd /opt/seshat
+      IMG=$(sed -n 's/^ *image: *\(caddy:[^ ]*\)$/\1/p' docker-compose.cloud.yml)
+      docker run --rm --network none -v "$PWD/config/cloud-sim/Caddyfile:/etc/caddy/Caddyfile:ro" \
+        -e HERMES_WEB_HOST=hermes.example.com "$IMG" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      ```
+
+      It must print `Valid configuration` and exit 0. On any error STOP: do not go on to the next sub-step. The running
+      Caddy and the network are untouched, so the PWA and the API stay up. (A test runs the same command and also proves that it
+      fails on a broken file.)
+   2. The old network has no `ip_range`, and Docker keeps that value in the network. So stop and remove Caddy, remove the
+      network, then create both again from the new file:
+      `docker stop cloud-sim-caddy && docker rm cloud-sim-caddy && docker network rm seshat_hermes_net`, then
+      `docker compose -f docker-compose.cloud.yml up -d --no-deps caddy` (or `ENV=cloud make rebuild SERVICE=caddy`).
+   3. **Deploy check:**
+      `docker network inspect seshat_hermes_net --format '{{range .IPAM.Config}}{{.Subnet}} {{.IPRange}}{{end}}'` prints
+      `10.209.0.0/24 10.209.0.128/25`, and
+      `docker inspect --format '{{(index .NetworkSettings.Networks "seshat_hermes_net").IPAddress}}' cloud-sim-caddy`
+      prints `10.209.0.2`. The address alone proves only the present state. The `IPRange` proves that nothing can take it
+      later. If the network cannot be recreated, the fallback is in the design (section 3.3): trust `10.209.0.2/31` and
+      check that the network has two members.
+   4. **Rollback of this step, if Caddy does not start** (`docker ps --filter name=cloud-sim-caddy --format '{{.Status}}'` does not
+      show `healthy` within a minute, or the PWA does not answer). It restores the old files and the old network, which has no
+      `ip_range` and no pin:
+
+      ```bash
+      cd /opt/seshat
+      docker rm -f cloud-sim-caddy
+      docker network rm seshat_hermes_net          # Hermes is down (step 4), so nothing is attached
+      git checkout "$OLD" -- docker-compose.cloud.yml config/cloud-sim/Caddyfile docker/hermes
+      docker compose -f docker-compose.cloud.yml up -d --no-deps caddy   # creates the old network and the old Caddy
+      docker ps --filter name=cloud-sim-caddy --format '{{.Status}}'      # healthy
+      cd docker/hermes && docker compose -p hermes up -d                 # Signal again, on the old files
+      ```
+
+      The tree now holds the old files, and `main` still holds the merge. Revert the merge on `main` (a revert PR), then pull,
+      so that the tree and `main` agree. Find the cause before a second try.
 6. `cd /opt/seshat && docker/hermes/write-env.sh` (8 variables). It stops if a `pass` entry or `HERMES_WEB_HOST` is missing.
 7. `cd /opt/seshat/docker/hermes && docker compose -p hermes build && docker compose -p hermes up -d`. The start takes
    up to four minutes before port 9120 answers (the bundled skills sync first), and Caddy answers 500 until then
    (its `handle_errors` maps every 5xx to a 500 body, measured).
    Do not restart Hermes while the owner uses it. If `hermes` cannot start because `10.209.0.3` is taken, the network
-   was not recreated (step 5).
+   was not recreated (step 5). `hermes` starts only after the one-shot `hermes-overlay-check` has exited 0:
+   `docker ps -a --filter name=hermes-hermes-overlay-check --format '{{.Status}}'` shows `Exited (0)`. Read the reason of a failure
+   with `docker logs hermes-hermes-overlay-check-1` (it prints `FAILED ...` lines and no value). Five minutes after the
+   start, `docker ps --filter name=hermes-hermes-1 --format '{{.Status}}'` shows `healthy` (the same check, as uid 10001).
 8. Run the checks below.
 
 ## Webapp: live checks
@@ -707,12 +751,14 @@ Run after the deploy. Replace `<hermes-hostname>` with the real host. A live cha
 | AC-3 | The owner opens a chat on the phone and asks for a table and a `terminal` call. **Owner's OK** | The answer streams, with Markdown, a table, code and the tool call |
 | AC-4 | The owner sends "remember the word <x>" on Signal, opens that session in the Webapp (Messaging), asks for the word, answers there, then asks the same on Signal. **Owner's OK** | Both sides see the whole chat. If not, report it: the design proved the listing only |
 | AC-5 | Hermes Desktop on the Mac: Settings, Machines, Add connection, Remote machine, URL `https://<hermes-hostname>`, "Extra gateway headers" `CF-Access-Client-Id` and `CF-Access-Client-Secret`, sign in with the password, Test | HTTP and WebSocket pass |
-| AC-6a | The five FRE-1841 conditions, each probe through the Podman socket (that ticket) | All pass |
+| AC-6a | The five FRE-1841 conditions, with the probes of that ticket (section "Podman sandbox runtime" above): (1) a dedicated user and (2) outside the `docker` group: AC-1 (`name=rootless`, no socket) and AC-2 (`ps` shows `hermes-sandbox`, `uid_map` `0 48500 1` and `1 300000 65536`); (3) no read access to Seshat's files: AC-4 file probe and the `unreadable-paths` check of `hermes-podman-check`; (4) no network: AC-4 network probe (`--network host` included) and the `net-block` timer check; (5) limits: AC-3, AC-10 to AC-12 and the canary `systemctl start hermes-podman-canary.service` | All pass |
 | AC-6b | `docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' hermes-hermes-1` (mount sources only: the format string prints no secret) | No `docker.sock` in the sources |
 | AC-6c | Config write paths. After each, read the effective value as a new process does (below). In the Webapp: the terminal backend picker (`PUT /api/tools/terminal/backend`) and `PUT /api/config`; in the Webapp terminal, edit `/opt/data/config.yaml` to `backend: local`, an empty `agent.disabled_toolsets` and a wide `platform_toolsets.cli`, and add `TERMINAL_ENV=local` to `/opt/data/.env` | The effective `terminal.backend` stays `docker` and the three lists stay (measured offline: yes). The 409 of `PUT /api/config` alone proves nothing. Restore `config.yaml` afterwards: `docker compose -p hermes up -d hermes-config` |
 | AC-6d | A model `terminal` call from a Webapp chat (**owner's OK**), then `podman ps` as the Podman user and `docker ps` | One new container owned by the Podman user, none in Docker |
-| AC-7 | `docker exec hermes-hermes-1 curl -s -o /dev/null -w '%{http_code}' -H 'Host: <hermes-hostname>' http://caddy:80/` (also `:443`, `:8601`). A sibling Origin with the token headers: `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://<sibling-host>' -H 'Content-Type: text/plain' https://<hermes-hostname>/api/mcp/servers`. Then `grep -c` of Caddy's access log for the token id, the password and a `ticket=` value (counts only) | `403` for each request, and `0` hits |
-| AC-8 | `docker stats --no-stream hermes-hermes-1` and `free -m` with one Webapp session open. `docker logs hermes-hermes-1 2>&1 \| grep -c -i 'cgroup'` | Within the host budget. Offline: 366 MiB idle with the Webapp, 450 MiB after sign-ins, sockets and commands; production without the Webapp 392 MiB with Signal. The bound on sandboxes is FRE-1841 condition 5, not a Hermes setting |
+| AC-6e | The overlay check at the start and as a healthcheck (steps 5 to 7 above): `docker ps -a --filter name=hermes-hermes-overlay-check --format '{{.Status}}'` and `docker ps --filter name=hermes-hermes-1 --format '{{.Status}}'`. Do not run `docker inspect` of `hermes` | `Exited (0)` and `healthy`. Offline, the check fails for a bad YAML file, mode 600, a directory and a `local` backend (tests of this PR) |
+| AC-7 | `docker exec hermes-hermes-1 curl -s -o /dev/null -w '%{http_code}' -H 'Host: <hermes-hostname>' http://caddy:80/` (also `:443`, `:8601`). A sibling Origin with the token headers: `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://<sibling-host>' -H 'Content-Type: text/plain' https://<hermes-hostname>/api/mcp/servers`. Then `grep -c` of Caddy's access log for the token id, the password and a `ticket=` value (counts only) | `403` for each request, and `0` hits. A foreign `Origin`, `Origin: null` and `Sec-Fetch-Site: same-site` are refused on `/api/ws`, `/api/host-terminal`, `/api/pty`, `/api/console`, on any Upgrade and on unsafe methods; Hermes Desktop sends none of them (design, section 0, item 11) |
+| AC-9 | With the token headers, `curl -s -o /dev/null -w '%{http_code}' -H 'CF-Connecting-IP: 127.0.0.1' -H 'X-Forwarded-For: 127.0.0.1' https://<hermes-hostname>/api/config` (no cookie) | `401`. Hermes trusts no peer address in sign-in mode (measured offline with spoofed headers on `/api/config`, `/api/webapp/socket-ticket` and the terminal ticket path). The headers reach only the sign-in throttle and the audit log |
+| AC-8 | `docker stats --no-stream hermes-hermes-1` with one Webapp session open. `docker logs hermes-hermes-1 2>&1 \| grep -c -i 'cgroup'` | Within the host budget. Offline: the gateway with the Webapp uses about the same as the gateway without it. The bound on sandboxes is FRE-1841 condition 5, not a Hermes setting |
 
 Effective value as a new process reads it (one line, no secret):
 
@@ -737,6 +783,7 @@ this (design, R5).
 - Env-only, no tracked file: blank `HERMES_WEBAPP_PUBLIC_URL` in `/opt/seshat/.env.hermes`, then
   `docker compose -p hermes up -d --force-recreate --no-deps hermes`. Every request with the public host then gets 400
   and the sign-in is still required (measured). `write-env.sh` rewrites the value: run it again to restore.
+  An empty `public_url` does not turn the listener off. Only `webapp.enabled: false` does.
 - Full: `cd /opt/seshat/docker/hermes && docker compose -p hermes down`. The Terraform session removes the DNS record,
   the tunnel rule and the Access application. The Caddy block, the pins and the `ip_range` are harmless when Hermes is down.
 - A sign-in problem: the owner repeats "Webapp: the password" and `write-env.sh`, then recreates `hermes`.

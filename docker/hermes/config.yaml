@@ -1,8 +1,9 @@
 # Hermes Agent v1.0.3 configuration for the Seshat owner assistant (FRE-1839).
 #
 # This file holds no secret and no phone number. Secrets reach the container as environment
-# variables from /opt/seshat/.env.hermes (docker/hermes/write-env.sh): EXA_API_KEY,
-# BRAVE_SEARCH_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS. The one-shot
+# variables from /opt/seshat/.env.hermes (docker/hermes/write-env.sh, eight variables): EXA_API_KEY,
+# BRAVE_SEARCH_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS and the four Webapp values
+# (HERMES_WEBAPP_PUBLIC_URL, HERMES_DASHBOARD_BASIC_AUTH_USERNAME, _PASSWORD_HASH, _SECRET). The one-shot
 # `hermes-config` service copies this file into the Hermes data volume at every `up`, so this
 # file is the single source of truth. Edit it here, never in the volume.
 #
@@ -325,12 +326,13 @@ timezone: "Europe/Paris"
 # 7. WEBAPP — the Hermes web interface, behind Cloudflare Access and Caddy (FRE-1842)
 #
 # Design: docs/superpowers/specs/2026-12-13-hermes-webapp-design.md. Runbook: docker/hermes/README.md.
-# DO NOT DEPLOY BEFORE FRE-1841 (rootless Podman sandboxes) is live: a signed-in Webapp user has a shell
-# in this container, and today this container holds the Docker socket (root on the host).
+# FRE-1841 (rootless Podman sandboxes) is live: this container holds no Docker socket. A signed-in Webapp
+# user has a shell in this container, so a test keeps it that way while `webapp.enabled` is true.
 #
 # This block holds no hostname and no secret. The sign-in values (HERMES_DASHBOARD_BASIC_AUTH_USERNAME,
 # _PASSWORD_HASH, _SECRET) and HERMES_WEBAPP_PUBLIC_URL come from /opt/seshat/.env.hermes
-# (docker/hermes/write-env.sh). An empty or malformed public_url keeps the Webapp off.
+# (docker/hermes/write-env.sh). An empty public_url does NOT turn the listener off: it stays up and answers
+# 400 to every request. Only `webapp.enabled: false` turns it off.
 #
 # The two addresses are pinned in docker-compose.cloud.yml (Caddy) and docker-compose.yml (Hermes) on
 # seshat_hermes_net, and the network has an ip_range that excludes them.

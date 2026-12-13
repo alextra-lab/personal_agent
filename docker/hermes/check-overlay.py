@@ -32,6 +32,7 @@ PINNED_KEYS = (
 
 
 def problems() -> list[str]:
+    """Return one line for each fault of the managed overlay (an empty list means it is in force)."""
     # HERMES_MANAGED=true (compose) makes Hermes refuse to initialise a home: this check only reads. The overlay
     # does not depend on that variable.
     os.environ.pop("HERMES_MANAGED", None)
@@ -70,6 +71,7 @@ def problems() -> list[str]:
 
 
 def main() -> None:
+    """Print the faults or the ok line. Exit 1 on any fault, also when the check itself fails."""
     try:
         found = problems()
     except Exception as exc:  # any failure to check is a failure

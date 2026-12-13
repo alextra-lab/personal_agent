@@ -127,7 +127,9 @@ def test_the_ip_range_exception_excuses_a_pin_outside_the_pool_and_nothing_else(
 
     The address must be in the subnet and outside the network's ip_range. Four seeded negatives, one positive.
     """
-    net = {"ipam": {"config": [{"subnet": "10.0.0.0/24", "ip_range": "10.0.0.128/25"}]}}
+    net: dict[str, object] = {
+        "ipam": {"config": [{"subnet": "10.0.0.0/24", "ip_range": "10.0.0.128/25"}]}
+    }
 
     def doc(address: str, network: dict[str, object] | None = net) -> dict[str, object]:
         return {
@@ -142,7 +144,7 @@ def test_the_ip_range_exception_excuses_a_pin_outside_the_pool_and_nothing_else(
     assert _unexcused_pins(doc("10.0.1.2")) == {"s": ["ipv4_address"]}, (
         "a pin outside the subnet is not"
     )
-    no_range = {"ipam": {"config": [{"subnet": "10.0.0.0/24"}]}}
+    no_range: dict[str, object] = {"ipam": {"config": [{"subnet": "10.0.0.0/24"}]}}
     assert _unexcused_pins(doc("10.0.0.2", no_range)) == {"s": ["ipv4_address"]}, (
         "no ip_range, no excuse"
     )

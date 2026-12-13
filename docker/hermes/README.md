@@ -425,11 +425,11 @@ has no network.
 ```bash
 printf '%s\n' owner | pass insert -m -f hermes/webapp-username
 read -rs -p 'Webapp password: ' PW; echo
-printf '%s' "$PW" | docker run --rm -i --network none -w /opt/hermes \
+H=$(printf '%s' "$PW" | docker run --rm -i --network none -w /opt/hermes \
   --entrypoint /opt/hermes/.venv/bin/python seshat-hermes:1.0.3 \
-  -c 'import sys; from plugins.dashboard_auth.basic import hash_password; print(hash_password(sys.stdin.read()))' \
-  | pass insert -m -f hermes/webapp-password-hash
-unset PW
+  -c 'import sys; from plugins.dashboard_auth.basic import hash_password; print(hash_password(sys.stdin.read()))')
+case "$H" in scrypt\$*) printf '%s\n' "$H" | pass insert -m -f hermes/webapp-password-hash ;; *) echo 'hash failed: nothing stored' ;; esac
+unset PW H
 openssl rand -hex 32 | pass insert -m -f hermes/webapp-secret
 ```
 
@@ -489,7 +489,12 @@ Order (master). Never print a secret.
 1. The Terraform session applies the Cloudflare objects above. From outside, `curl -sI https://<hermes-hostname>/`
    answers a redirect to the Access login and shows no Hermes content.
 2. The owner runs "Webapp: the password" and adds `HERMES_WEB_HOST` to `/opt/seshat/.env`.
-3. Merge. Pull on the VPS.
+3. Merge. Pull on the VPS. **Run steps 3 to 8 in one window.** After the merge, `docker-compose.cloud.yml` declares an
+   `ip_range` that the live network does not have. Measured on Docker Compose v5.5.1 with scratch objects: when another
+   project is attached to the network, `up -d` of the changed file stops the service, then fails to recreate the network
+   ("network has active endpoints") and leaves the service stopped. So a routine `make deploy`, or a Caddy rebuild, between
+   the merge and step 5 would stop Caddy (PWA and API down) while Hermes is attached. Do not run one. Also, after the
+   merge `write-env.sh` stops until the owner has done step 2 (also for a Signal key rotation).
 4. Stop Hermes, because the network is recreated: `cd /opt/seshat/docker/hermes && docker compose -p hermes down`
    (not `-v`).
 5. Recreate the network and Caddy at a quiet time (the PWA and the API are down for a few seconds). The old network
@@ -504,7 +509,8 @@ Order (master). Never print a secret.
    check that the network has two members.
 6. `cd /opt/seshat && docker/hermes/write-env.sh` (8 variables). It stops if a `pass` entry or `HERMES_WEB_HOST` is missing.
 7. `cd /opt/seshat/docker/hermes && docker compose -p hermes build && docker compose -p hermes up -d`. The start takes
-   up to four minutes before port 9120 answers (the bundled skills sync first), and Caddy answers 502 until then.
+   up to four minutes before port 9120 answers (the bundled skills sync first), and Caddy answers 500 until then
+   (its `handle_errors` maps every 5xx to a 500 body, measured).
    Do not restart Hermes while the owner uses it. If `hermes` cannot start because `10.209.0.3` is taken, the network
    was not recreated (step 5).
 8. Run the checks below.
@@ -546,7 +552,11 @@ this (design, R5).
 ## Webapp: rollback
 
 - Fast, Signal stays up: set `webapp.enabled: false` in `config.yaml` and nothing else, then
-  `docker compose -p hermes up -d hermes-config hermes`. The Caddy block then answers 502.
+  `docker compose -p hermes up -d hermes-config hermes`. The Caddy block then answers 500. This edits a tracked file
+  in the production tree: revert it with `git checkout docker/hermes/config.yaml` afterwards, or use the env-only way.
+- Env-only, no tracked file: blank `HERMES_WEBAPP_PUBLIC_URL` in `/opt/seshat/.env.hermes`, then
+  `docker compose -p hermes up -d --force-recreate --no-deps hermes`. Every request with the public host then gets 400
+  and the sign-in is still required (measured). `write-env.sh` rewrites the value: run it again to restore.
 - Full: `cd /opt/seshat/docker/hermes && docker compose -p hermes down`. The Terraform session removes the DNS record,
   the tunnel rule and the Access application. The Caddy block, the pins and the `ip_range` are harmless when Hermes is down.
 - A sign-in problem: the owner repeats "Webapp: the password" and `write-env.sh`, then recreates `hermes`.

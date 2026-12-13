@@ -498,3 +498,19 @@ def test_the_runbook_sets_the_password_without_printing_it_and_checks_the_live_a
     for ac in range(1, 9):
         assert f"AC-{ac}" in checks, ac
     assert "## Webapp: rollback" in _README
+
+
+def test_the_runbook_stores_a_hash_only_when_it_has_the_scrypt_shape() -> None:
+    """A failed hash container must never overwrite a good hash in `pass` with an empty one."""
+    section = _README.split("## Webapp: the password", 1)[1].split("## Webapp:", 1)[0]
+    assert "H=$(printf" in section and 'case "$H" in scrypt' in section
+    assert (
+        "docker run --rm -i --network none" in section.split("case", 1)[0]
+    )  # the hash is captured first
+
+
+def test_the_deploy_steps_warn_that_a_routine_deploy_after_the_merge_stops_caddy() -> None:
+    """Measured with scratch objects: a changed ip_range with a peer attached stops the service and fails."""
+    section = _README.split("## Webapp: deploy", 1)[1].split("## Webapp:", 1)[0]
+    assert "steps 3 to 8 in one window" in section
+    assert "active endpoints" in section and "make deploy" in section

@@ -191,7 +191,7 @@ These are worth doing as cheap hardening (build plan). None of them changes the 
   scratch segment. After sign-in, `GET /` answered 200 (4125 bytes of HTML) and `/assets/...` answered 200. Node
   is in the image (`/usr/local/bin/node`), but nothing ran it.
 - **Start time.** The gateway needed about three to four minutes before port 9120 answered (a cold start on a
-  loaded host: the bundled skills are synced first). Caddy answers 502 until then. The build plan adds a start
+  loaded host: the bundled skills are synced first). Caddy answers 500 until then (built: its handle_errors maps 5xx to 500). The build plan adds a start
   period to the checks.
 - **No manifest.** `index.html` has `apple-touch-icon` and `theme-color`, but no web manifest, no
   `apple-mobile-web-app-capable` and no service worker file (`notification-worker.js` only). See 3.3, phone.
@@ -682,7 +682,7 @@ to the loopback ports or to Docker networks, or root on the host.
 | R7 | Agent Screen starts a container through the socket, with flags I did not read | Medium before FRE-1841 | Read `bots/desktop/runtime.py` in the build. Same exposure as the shell |
 | R8 | The Webapp is a large surface (444 routes, one owner), reachable only after two sign-ins. A bug before sign-in in Hermes would meet only the Access layer | Medium | Access first, so an anonymous caller never reaches Hermes. Pin the version (already pinned). Watch Hermes' security notes at each bump |
 | R9 | Hermes' own docs say the password provider is "not suitable for direct public-internet exposure" | Low here | It is behind Access. Rate limit needs the real client IP: the trusted proxy and `CF-Connecting-IP` give it. A `cloud-sim` peer can set that header and rotate the address (3.4) |
-| R10 | Startup of three to four minutes; Caddy shows 502 meanwhile | Low | Document it. Do not restart Hermes when the owner is using it |
+| R10 | Startup of three to four minutes; Caddy shows 500 meanwhile | Low | Document it. Do not restart Hermes when the owner is using it |
 | R11 | `HERMES_MANAGED=true` also disables `hermes update` and other writes | Low | Intended. The image is pinned and updated by rebuild |
 | R12 | `${HERMES_WEBAPP_PUBLIC_URL}` expansion in the Webapp's own config read | Low | Prove in the build; the failure mode is "Webapp off" |
 | R13 | A sibling host of the same zone sends cookie-carrying requests (same-site). The Hermes Origin gate is read from source, not run | Medium | The build tests of 3.3, with a seeded negative, and the Caddy Origin check as a second layer |

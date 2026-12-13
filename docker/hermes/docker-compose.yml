@@ -35,9 +35,11 @@ services:
     restart: "no"
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md && chmod 1777 /scratch
+      - cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md
     volumes:
       - hermes_data:/opt/data
+      # Compose creates only a volume that a service mounts. This mount makes it create the scratch volume
+      # with its tmpfs options. Without it, the first sandbox would auto-create a plain volume on the host disk.
       - hermes_scratch:/scratch
       - ./config.yaml:/seed/config.yaml:ro
       - ./SOUL.md:/seed/SOUL.md:ro
@@ -163,8 +165,18 @@ volumes:
   # production Signal keys or the Hermes data.
   hermes_data: {}
   hermes_signal_data: {}
+  # The scratch volume is a size-limited tmpfs (FRE-1839, disk bound). A sandbox that loops on writes
+  # cannot fill the host disk, which the Seshat datastores share (ext4: Hermes' `container_disk` works
+  # only on XFS with project quota). It lives in RAM: the pages count against the sandbox's own memory
+  # limit (`terminal.container_memory`), and the files are gone when the last sandbox stops. Measured
+  # with Hermes v1.0.3: a write loop stops at 1024 MB with "No space left on device".
   hermes_scratch:
     name: seshat_hermes_scratch
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1g,mode=1777
 
 networks:
   # Defined by docker-compose.cloud.yml, because Caddy (Seshat) joins it. Created by `make deploy`.

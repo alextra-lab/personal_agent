@@ -168,9 +168,19 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   that was replaced by the sandbox below.
   - **Sandbox.** `terminal.backend: docker`. The Hermes container mounts `/var/run/docker.sock` and starts
     one sandbox container per session. The sandbox runs with `--network=none`, none of the Hermes data
-    volume, one dedicated scratch volume at `/workspace`, `cap-drop ALL` (five capabilities added back
+    volume, one dedicated scratch volume at `/workspace` (a 1 GB tmpfs, see "Disk bound"), a read-only root file system, `cap-drop ALL` (five capabilities added back
     by Hermes: `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`), `no-new-privileges`, a pids limit,
     and an image pinned by digest. It receives none of Hermes's environment variables.
+  - **Disk bound (builder finding, v1.0.3).** The host Docker disk is ext4 and shared with the Seshat
+    datastores. Hermes applies `container_disk` only on XFS with project quota, so on this host a
+    sandbox had two unbounded paths on the host disk: the writable layer of its root file system and a
+    plain named scratch volume (measured: a write loop wrote 1100 MB to each and did not stop). Now the
+    root is read-only (`docker_extra_args: ["--read-only"]`, which Hermes passes last) and the scratch
+    volume is a `tmpfs` volume with `size=1g`. A write loop stops at 1024 MB. Every other writable
+    path is a tmpfs, so the total is RAM, and it counts against the sandbox memory limit (2048 MB).
+    The cost: `/workspace` files are gone when the last sandbox stops, and a sandbox can use up to
+    2 GB of RAM (the host had about 2.5 GB available and no swap when measured). `container_disk: 0`
+    also skips a Hermes probe that creates the unpinned image `hello-world` on the host daemon.
   - **Host bind mounts of the sandbox (builder finding, v1.0.3).** The sentence "no bind mount" is
     wrong. Hermes always adds read-only binds of its skills directory and its cache directories
     (`terminal_backends/docker.py:575-598` `_readonly_skill_mount_args`, line 744;
@@ -241,8 +251,9 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
   finding:** Signal can hide a sender's number, and then the envelope carries only the UUID. The
   adapter takes `sourceNumber` or else `sourceUuid` as the sender (`plugins/platforms/signal/adapter.py:423`)
   and compares it with the list (`:973`), so a message without the number is dropped unless the UUID is
-  listed. The runbook gets the UUID from the daemon after the first message (`docker/hermes/owner-uuid.py`)
-  and stores it in `pass` (`hermes/owner-uuid`). `hermes-signal` starts in multi-account mode (no
+  listed. The runbook resolves the owner NUMBER to its UUID through the daemon (`getUserStatus`,
+  `docker/hermes/owner-uuid.py`; it fails and prints nothing unless exactly one registered account
+  answers, and never takes "the only identity") and stores it in `pass` (`hermes/owner-uuid`). `hermes-signal` starts in multi-account mode (no
   `--account`; Hermes names the account in every request, `adapter.py:299`, `:720`), so it needs no
   environment variables, and no number shows in `ps` or `docker inspect`.
 - Persona (`SOUL.md`): short, stating that it is the owner's general assistant on a local model, with
@@ -292,7 +303,7 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
 - AC-10. From the sandbox, a network request fails (`curl https://example.com` and a raw socket both
   error with "network unreachable").
 - AC-11. From the sandbox, the Hermes data volume (`/opt/data`) and the host file system are not
-  visible. Only `/workspace` (the scratch volume) is writable. The read-only skills and cache binds
+  visible. Only `/workspace` (the scratch volume, a tmpfs of 1 GB) and the tmpfs directories that Hermes creates are writable. The root file system is read-only. The read-only skills and cache binds
   are empty. Host side: `docker inspect` of a sandbox shows the mounts listed under "Host bind mounts",
   all `:ro` and empty, and no other bind. A skill that declares a secret name gets nothing of it.
 - AC-12. From the sandbox, `/var/run/docker.sock` does not exist and the Docker API cannot be reached.

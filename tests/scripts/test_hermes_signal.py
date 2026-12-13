@@ -497,8 +497,10 @@ def test_the_toolset_block_holds_no_tool_that_runs_in_the_hermes_process(
 
 
 # Every toolset that the v1.0.3 image registers a tool for (measured in the image with
-# tools.registry, 2026-12-13). A toolset that a new Hermes version adds is not in this set: the test below
-# then fails on the bump and forces a decision.
+# tools.registry, 2026-12-13). This is a constant. The test below checks config.yaml against it, so it
+# catches an edit of config.yaml. It can NOT see a new Hermes version. On a version bump, run
+# docker/hermes/check-bump.py in the new image (README, "Hermes version bump"): it reads the registry
+# of that image. Then update this constant to the new listing.
 _V103_TOOLSETS = {
     "a2a", "browser", "browser-cdp", "browser-use", "catalog", "clarify", "code_execution",
     "computer_use", "connections", "cronjob", "delegation", "desktop_ui", "discord", "discord_admin",
@@ -583,7 +585,7 @@ def test_the_sandbox_has_no_network_no_host_mount_and_a_pinned_image(
     assert re.fullmatch(r"python@sha256:[0-9a-f]{64}", term["docker_image"])
     assert term["docker_mount_cwd_to_workspace"] is False
     assert term["docker_volumes"] == ["seshat_hermes_scratch:/workspace"]
-    for key in ("docker_forward_env", "env_passthrough", "docker_extra_args"):
+    for key in ("docker_forward_env", "env_passthrough"):
         assert term[key] == [], key
     assert term["docker_env"] == {}
 
@@ -593,6 +595,43 @@ def test_the_sandbox_cannot_mount_a_hermes_volume_or_a_host_path(config: dict[st
         source = spec.split(":", 1)[0]
         assert not source.startswith("/"), "a host path"
         assert source == "seshat_hermes_scratch", "only the scratch volume may be mounted"
+
+
+def test_a_sandbox_writes_only_to_size_limited_places(
+    config: dict[str, object], hermes: dict[str, object]
+) -> None:
+    """Disk bound: the host disk is ext4, so Hermes' `container_disk` quota does nothing there."""
+    term = config["terminal"]
+    assert isinstance(term, dict)
+    # No writable layer on the host disk. Hermes puts the extra args last (docker.py:772).
+    assert term["docker_extra_args"] == ["--read-only"]
+    # 0 also skips the probe that creates the unpinned image hello-world (docker.py:859-861).
+    assert term["container_disk"] == 0
+    # /workspace is a tmpfs volume with a size, not a directory on the host disk.
+    volumes = hermes["volumes"]
+    assert isinstance(volumes, dict)
+    scratch = volumes["hermes_scratch"]
+    assert scratch["driver"] == "local"
+    opts = scratch["driver_opts"]
+    assert opts["type"] == "tmpfs" and opts["device"] == "tmpfs"
+    options = dict(item.partition("=")[::2] for item in opts["o"].split(","))
+    assert re.fullmatch(r"[1-9][0-9]*[mg]", options["size"]), "a size is required"
+    assert options["mode"] == "1777"
+    # Compose creates only a volume that a service mounts. If no service did, the first sandbox would
+    # auto-create a plain volume by that name on the host disk, with no size.
+    services = hermes["services"]
+    assert isinstance(services, dict)
+    mounted = [v for svc in services.values() for v in svc.get("volumes", [])]
+    assert any(v.get("source") == "hermes_scratch" for v in mounted if isinstance(v, dict))
+
+
+def test_the_runbook_has_a_version_bump_step_with_the_check_script() -> None:
+    """The toolset list in this file is a constant: a Hermes bump needs the check in the new image."""
+    readme = (_HERMES / "README.md").read_text(encoding="utf-8")
+    assert "## Hermes version bump" in readme
+    assert "check-bump.py" in readme and "_V103_TOOLSETS" in readme
+    assert (_HERMES / "check-bump.py").is_file()
+    assert "## Disk bound" in readme
 
 
 def test_the_scratch_volume_name_matches_the_compose_volume(hermes: dict[str, object]) -> None:
@@ -866,14 +905,18 @@ def test_the_env_file_is_gitignored_and_never_tracked() -> None:
 
 
 class _FakeDaemon:
-    """A local JSON-RPC endpoint that answers `listIdentities` with a fixed list."""
+    """A local JSON-RPC endpoint that answers every request with a fixed `result` and keeps the requests."""
 
-    def __init__(self, identities: list[dict[str, str]]) -> None:
-        reply = json.dumps({"jsonrpc": "2.0", "id": 1, "result": identities}).encode()
+    def __init__(self, statuses: object) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 1, "result": statuses}).encode()
+        self.requests: list[dict[str, object]] = []
+        requests = self.requests
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802 - the name is the http.server API
-                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                requests.append(
+                    json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                )
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(reply)))
                 self.end_headers()
@@ -895,54 +938,88 @@ class _FakeDaemon:
         self._server.server_close()
 
 
-def _run_owner_uuid(identities: list[dict[str, str]]) -> subprocess.CompletedProcess[str]:
-    with _FakeDaemon(identities) as daemon:
+def _run_owner_uuid(
+    statuses: object,
+) -> tuple[subprocess.CompletedProcess[str], list[dict[str, object]]]:
+    with _FakeDaemon(statuses) as daemon:
         env = {
             **os.environ,
             "SIGNAL_HTTP_URL": daemon.url,
             "SIGNAL_ACCOUNT": _BOT,
             "SIGNAL_ALLOWED_USERS": f"{_OWNER},{_UUID}",
         }
-        return subprocess.run(
+        proc = subprocess.run(
             [sys.executable, "-I", str(_HERMES / "owner-uuid.py")],
             capture_output=True,
             text=True,
             env=env,
             check=False,
         )
+        return proc, list(daemon.requests)
 
 
 _OTHER_UUID = "00000000-0000-4000-8000-000000000001"
 
 
-def test_owner_uuid_picks_the_identity_with_the_owner_number() -> None:
-    proc = _run_owner_uuid(
-        [
-            {"number": "+" + "1555" + "0100009", "uuid": _OTHER_UUID},
-            {"number": _OWNER, "uuid": _UUID},
-        ]
-    )
+def _status(recipient: str, uuid_value: str | None, registered: bool = True) -> dict[str, object]:
+    """One entry as signal-cli v0.14.11 `getUserStatus` answers it (JsonUserStatus)."""
+    entry: dict[str, object] = {
+        "recipient": recipient,
+        "number": recipient,
+        "isRegistered": registered,
+    }
+    entry["uuid"] = uuid_value
+    return entry
+
+
+def test_owner_uuid_resolves_the_owner_number_through_the_daemon() -> None:
+    proc, requests = _run_owner_uuid([_status(_OWNER, _UUID)])
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == _UUID
     assert proc.stderr == ""
+    assert len(requests) == 1
+    assert requests[0]["method"] == "getUserStatus"
+    assert requests[0]["params"] == {"account": _BOT, "recipient": [_OWNER]}
 
 
-def test_owner_uuid_takes_the_only_identity_when_the_number_is_hidden() -> None:
-    proc = _run_owner_uuid([{"uuid": _UUID}])
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == _UUID
+def test_owner_uuid_never_takes_a_stranger_from_the_answer() -> None:
+    """An entry for another number must not count, even when it is the only one (the old fallback)."""
+    other = "+" + "1555" + "0100009"
+    for statuses in ([_status(other, _OTHER_UUID)], [{"uuid": _OTHER_UUID}]):
+        proc, _ = _run_owner_uuid(statuses)
+        assert proc.returncode == 1
+        assert proc.stdout == ""
+        assert _OTHER_UUID not in proc.stderr
+        assert _OWNER not in proc.stderr
 
 
-def test_owner_uuid_refuses_several_identities_without_the_number_and_prints_no_id() -> None:
-    proc = _run_owner_uuid([{"uuid": _UUID}, {"uuid": _OTHER_UUID}])
+def test_owner_uuid_refuses_when_the_number_is_not_registered_and_prints_nothing() -> None:
+    proc, _ = _run_owner_uuid([_status(_OWNER, None, registered=False)])
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    # A uuid on an entry that is not registered does not count either.
+    proc, _ = _run_owner_uuid([_status(_OWNER, _UUID, registered=False)])
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+
+
+def test_owner_uuid_refuses_two_answers_for_the_owner_number() -> None:
+    proc, _ = _run_owner_uuid([_status(_OWNER, _UUID), _status(_OWNER, _OTHER_UUID)])
     assert proc.returncode == 1
     assert proc.stdout == ""
     assert _UUID not in proc.stderr and _OTHER_UUID not in proc.stderr
-    assert _OWNER not in proc.stderr
 
 
-def test_owner_uuid_refuses_an_empty_list() -> None:
-    proc = _run_owner_uuid([])
+def test_owner_uuid_refuses_an_empty_list_and_a_non_list() -> None:
+    bad_answers: list[object] = [[], {"uuid": _UUID}, None]
+    for statuses in bad_answers:
+        proc, _ = _run_owner_uuid(statuses)
+        assert proc.returncode == 1
+        assert proc.stdout == ""
+
+
+def test_owner_uuid_refuses_an_id_that_is_not_a_uuid() -> None:
+    proc, _ = _run_owner_uuid([_status(_OWNER, "not-a-uuid")])
     assert proc.returncode == 1
     assert proc.stdout == ""
 

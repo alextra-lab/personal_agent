@@ -76,8 +76,9 @@ terminal:
   # directory (true would bind <sandbox dir>/home and /workspace from a HOST path, which the daemon
   # resolves on the host). /workspace is the one persistent place: the NAMED docker volume below.
   container_persistent: false
-  # The dedicated scratch workspace is a NAMED docker volume (fixed name in docker-compose.yml). A named
-  # volume is not a host path, so it carries none of the host, the Hermes data volume or the socket.
+  # The dedicated scratch workspace is a NAMED docker volume (fixed name in docker-compose.yml), a
+  # size-limited tmpfs. A named volume is not a host path, so it carries none of the host, the Hermes
+  # data volume or the socket.
   # Hermes ALSO adds read-only bind mounts that this key set cannot turn off (terminal_backends/docker.py
   # :575-598 `_readonly_skill_mount_args`, :744; terminal_backends/credential_files.py:265-272,
   # :370-372): its skills directory and its cache directories, as `-v /opt/data/skills:...:ro`,
@@ -91,10 +92,20 @@ terminal:
   docker_forward_env: []           # no Hermes secret goes into the sandbox
   docker_env: {}
   env_passthrough: []
-  docker_extra_args: []
+  # Disk bound (FRE-1839). Hermes' `container_disk` (below) applies only on XFS with project quota; this host
+  # is ext4, so Hermes logs "will run without disk quota" and ignores it. Therefore: a read-only root
+  # file system (no writable layer on the host disk), and a /workspace that is a size-limited tmpfs
+  # volume (docker-compose.yml, 1 GB). Every other writable path is a tmpfs that Hermes sizes itself
+  # (/tmp 512 MB, /var/tmp 256 MB, /root and /home 1 GB, /dev/shm 1 GB). All tmpfs pages count against
+  # container_memory below. Hermes adds the extra args last (terminal_backends/docker.py:772).
+  docker_extra_args: ["--read-only"]
   container_cpu: 1
   container_memory: 2048           # MB
-  container_disk: 5120             # MB
+  # 0 = no disk quota. With a value above 0 Hermes probes the host daemon once per process
+  # (terminal_backends/docker.py:859-861, :1263-1290): `docker create --storage-opt size=1m hello-world`.
+  # That pulls the unpinned image hello-world from the registry if it is not on the host, and the quota is
+  # ignored on ext4 anyway. 0 skips the probe (measured: the "will run without disk quota" warning is gone).
+  container_disk: 0
   timeout: 180
 
 # The hardening flags (cap-drop ALL, no-new-privileges, pids limit, tmpfs /tmp) are fixed in

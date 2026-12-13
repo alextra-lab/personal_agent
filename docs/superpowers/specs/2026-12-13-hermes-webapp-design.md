@@ -17,9 +17,13 @@ Related: `docs/superpowers/specs/2026-12-13-hermes-signal-qwen-design.md` (FRE-1
    a signed-in caller got an interactive `bash` in the container, started a command through an MCP test, added
    a shell hook, ran `hermes` sub-commands through the chat socket, and switched `terminal.backend` to `local`.
    Today that container holds the Docker socket, which is root on the host.
-   **Therefore: do not ship the Webapp before FRE-1841.** After FRE-1841 the same shell has no power over the
-   host. Then the right rule is: "a signed-in Webapp user is the owner, with a shell in an unprivileged
-   container", and the criterion should say that (section 4.1). The decision is for the owner and the review.
+   **Therefore: do not ship the Webapp before FRE-1841.** FRE-1841 can remove the host power, but only under
+   conditions that FRE-1841 does not state yet (section 4.1): the Podman user must be dedicated, outside the
+   `docker` group, and unable to read Seshat's files. I found that `/opt/seshat` is world-readable and
+   `/opt/seshat/.env` has mode 664, so a dedicated user could read Seshat's secrets today through a container
+   mount. Without those conditions, a Webapp shell can still reach the host's secrets. With them, the proposed rule
+   is: "a signed-in Webapp user is the owner, with a shell in an unprivileged container with no host power". The
+   decision on the wording is for the owner and the review.
 2. **The image holds a built bundle.** `hermes webapp` is a launcher, not a server, and the Webapp needs no
    build step, no Node and no network (section 3.2). The config key `webapp.enabled: true` is enough.
 3. **Sign-in:** use Hermes' `basic` provider (username and scrypt password hash) behind Cloudflare Access. Hermes
@@ -44,7 +48,7 @@ Related: `docs/superpowers/specs/2026-12-13-hermes-signal-qwen-design.md` (FRE-1
   connection and security sections, and the Webapp authentication page.
 - Scratch run: one container from the image, with the production `config.yaml` plus a `webapp:` and a
   `dashboard:` block, scratch credentials, on a scratch internal Docker network (no route out), no Docker
-  socket, no secrets file. A second container played the proxy and the client. A scratch Caddy ran the
+  socket, no secrets file. A second container played the proxy and the client. A scratch Caddy (`caddy:2-alpine`, not the pinned image) ran the
   repository `Caddyfile` with the two subnets mapped to scratch subnets, plus the planned new site block.
   Everything was removed afterwards (containers, two networks, one volume). No running Hermes, Seshat,
   Caddy or cloudflared container was touched. No paid call. No Signal message. No secret printed.
@@ -81,7 +85,7 @@ The scratch gateway exposes 444 routes in total. 48 of them belong to a bundled 
 are dashboard routes (route table of the scratch run, counted per module: ops 28, files 23, git 22, profiles 21, dashboard_ui 21,
 status 20, sessions 19, local_models 18, config_env 16, skills 15, cron 14, messaging 13, mcp 13, tools 12, and
 more). Before sign-in, only `/api/health`, `/api/status`, `/api/auth/providers`, `/login` and the static
-bundle answer. Every other route gives 401 or a redirect to `/login`. I checked fourteen of them
+bundle answer. Every other route gives 401 or a redirect to `/login`. I checked ten of them
 without a login.
 
 #### 3.1.1 What this means for the criterion
@@ -393,7 +397,24 @@ sessions that each run a command, count the sandboxes, and then set the bound th
 
 Today the `hermes` container holds `/var/run/docker.sock` (accepted by the owner on 2026-12-13). With it, a signed-in Webapp
 caller has root on the host, through a rail that no setting can turn off. After FRE-1841 the container holds only a
-rootless Podman socket. Then a shell in the container can do the following, and nothing more:
+rootless Podman socket (FRE-1841). **That removes the host power only if the socket belongs to the right user.**
+FRE-1841 says "a dedicated unprivileged user (for example `hermes-sandbox`)" and, in its AC-4, that no Seshat
+container, volume or Docker resource is reachable from that user. It does not say the following, and the Webapp makes
+each point matter, because the Webapp shell can start any container through that socket:
+
+- The user must be dedicated, and must **not** be in the `docker` group. A member of that group could start a rootless
+  container that mounts `/var/run/docker.sock`: root again.
+- The user must not read Seshat's files. Observed on the host today (modes only, no content): `/opt/seshat` is
+  `drwxr-xr-x`, `/opt/seshat/.env` is `-rw-rw-r--` (world-readable), `.env.hermes` and `.env.caddy` are `-rw-------`.
+  A rootless container started with `-v /opt/seshat:/s` as an unrelated user would read `.env`, which holds Seshat's
+  keys and database passwords. So FRE-1841 needs a requirement: either tighten those modes, or deny the Podman user
+  the path (for example a mode `750` directory with a group that the Podman user is not in).
+- The check is a probe, not a statement: from a container started through the Podman socket, `-v /:/host` and
+  `-v /var/run/docker.sock:/s` must show nothing of value (no `.env`, no `pass` store, no SSH keys, no socket).
+
+**If FRE-1841 uses the main VPS user, or a user with the `docker` group, the post-FRE-1841 wording of AC-6 does not
+hold, and the Webapp must not ship.** Given those conditions, a shell in the container can do the following, and
+nothing more:
 
 - read and change all Hermes data: memory, sessions, `config.yaml`, skills;
 - read the process environment: the Exa and Brave keys, the Linear key with write access, the Signal account number
@@ -406,7 +427,7 @@ It cannot reach Seshat's datastores (`seshat_cloud-sim` is not attached), nor Ca
 host. That is the same reach that the owner already has when working through Signal, plus a shell.
 
 **Proposed wording for AC-6 (for the owner and the review to confirm):** "Every command that the *model* runs goes to the
-sandbox. A signed-in Webapp user can run commands in the `hermes` container, which holds no host power (FRE-1841). That is
+sandbox. A signed-in Webapp user can run commands in the `hermes` container, which holds no host power (FRE-1841, with the three conditions above). That is
 accepted, and the Webapp stays behind two sign-ins. No Webapp route reaches the host."
 
 **If the owner does not accept that**, the options are weaker, not stronger:
@@ -465,7 +486,7 @@ Caddy environment. `config/cloud-sim/Caddyfile`: the block of 3.4. Tests as list
 
 | # | Risk or unknown | Size | What to do |
 |---|---|---|---|
-| R1 | A signed-in Webapp user has a shell in the `hermes` container (root on the host until FRE-1841) | High before FRE-1841; accepted after | Gate the build on FRE-1841. The review decides the AC-6 wording |
+| R1 | A signed-in Webapp user has a shell in the `hermes` container (root on the host until FRE-1841; after it, only as safe as the Podman user: 4.1) | High before FRE-1841, and after it unless the Podman user is dedicated, outside `docker`, and cannot read Seshat's files | Gate the build on FRE-1841. The review decides the AC-6 wording |
 | R2 | Two sign-in layers, one owner. A stolen phone with an open Access session and a saved password gives a shell | Medium | The access-token life is configurable (`session_ttl_seconds`), the 30 day refresh is fixed. Use the device lock. `hermes webapp --sign-out` rotates the browser credential |
 | R3 | The 10.209.0.2 pin conflicts with the FRE-1244 test, and the network must be recreated | Medium | Way A with a narrow test exception, or way B with the owner's agreement. Recreate in the quiet-time window, Hermes stopped |
 | R4 | Sandbox RAM: three sandboxes do not fit the host | Medium | 3.7: bound the sessions, measure in the build |
@@ -488,7 +509,8 @@ Caddy environment. `config/cloud-sim/Caddyfile`: the block of 3.4. Tests as list
 2. `config.yaml`, `docker-compose.yml`, `docker-compose.cloud.yml`, `Caddyfile`, `write-env.sh`, `check-bump.py` (add the
    `cli` key to check 1 and check 2), README ("Where code runs": add the Webapp rows of 3.1; live checks AC-16 and on),
    `CLOUD_DEPLOYMENT.md` (site blocks: nine). Update the FRE-1839 design doc, "Non-goals" (A web UI) and AC-5.
-3. Offline scratch run as in this document (the scripts are short; keep them in the PR description, not in the repo): sign-in,
+3. Rerun the guard test of section 3.4 on the pinned Caddy image (`docker-compose.cloud.yml`), because the scratch
+   run used `caddy:2-alpine`. Offline scratch run as in this document (the scripts are short; keep them in the PR description, not in the repo): sign-in,
    cookies, the specific-bind test, WebSocket through the scratch Caddy, `${HERMES_WEBAPP_PUBLIC_URL}` expansion, the three-session
    sandbox count.
 4. PR with the evidence. Master merges.
@@ -506,7 +528,7 @@ Caddy environment. `config/cloud-sim/Caddyfile`: the block of 3.4. Tests as list
 | 3. Streaming chat, tables, code, tool calls | A live turn | Not possible without a model call. Source: the chat is a WebSocket stream | The owner opens a chat on the phone with a table request and a `terminal` call. **Needs the owner's OK for a live turn** |
 | 4. Signal session continues | Same session in the Webapp | Seeded `signal` session listed, searchable, resumable (3.5) | The live check of 3.5, with the owner |
 | 5. Desktop connects | Machines, Remote, Test passes | Extra headers and password sign-in exist in the source (3.8) | The owner adds the connection with the service token and presses Test (HTTP and WebSocket) |
-| 6. Commands in the sandbox or off | See 4.1 | Model tools: same set as Signal (3.1.2). Webapp features: shell, MCP stdio, hooks, `cli.exec`, config write proven live **in the container**. They cannot be turned off, so the criterion needs the new wording | After FRE-1841: `docker inspect` of `hermes` shows no Docker socket and no root-equivalent mount; a command in the Webapp terminal cannot start a privileged container or reach the host; the host-side sandbox check of the README still passes; `terminal.backend` stays `docker` after a `PUT` (managed overlay) |
+| 6. Commands in the sandbox or off | See 4.1 | Model tools: same set as Signal (3.1.2). Webapp features: shell, MCP stdio, hooks, `cli.exec`, config write proven live **in the container**. They cannot be turned off, so the criterion needs the new wording | After FRE-1841: `docker inspect` of `hermes` shows no Docker socket and no root-equivalent mount; the Podman user is dedicated, not in the `docker` group, and reads nothing of `/opt/seshat`, `.env`, `pass` or SSH keys; a container started through the Podman socket with `-v /:/host` and with `-v /var/run/docker.sock:/s` shows nothing of value; a command in the Webapp terminal cannot start a privileged container or reach the host; the host-side sandbox check of the README still passes; `terminal.backend` stays `docker` after a `PUT` (managed overlay) |
 | 7. Caddy guard holds | The new route reaches only the Webapp port | Scratch Caddy table in 3.4: every Hermes-side request except the model path is refused, including the new host | From the Hermes container (`docker exec`, as README AC-4b), `http://caddy:80` with the new Host answers 403 (README AC-4b, add the new host). The updated test file passes in CI |
 | 8. RAM | Measured and within budget | 3.7: the gateway adds about 20 MiB or less. Sandboxes are the issue | Master reads `docker stats` and `free -m` with one Webapp session open, and with the sandbox bound in place |
 

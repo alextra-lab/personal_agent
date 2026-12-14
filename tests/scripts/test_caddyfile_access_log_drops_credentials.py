@@ -61,9 +61,9 @@ def _inbound() -> dict[str, dict]:
     return {name: cfg for name, cfg in _loggers().items() if name not in EGRESS_LOGGERS}
 
 
-def test_the_inbound_loggers_are_the_seven_tunnel_and_local_blocks() -> None:
-    """Routing x2 (localhost and the agent host), graph, es, otlp, api and the Hermes Webapp (FRE-1842)."""
-    assert len(_inbound()) == 7
+def test_the_inbound_loggers_are_the_six_tunnel_and_local_blocks() -> None:
+    """Routing x2 (localhost and the agent host), graph, otlp, api and the Hermes Webapp (FRE-1842)."""
+    assert len(_inbound()) == 6
 
 
 @pytest.mark.parametrize("header", DELETED_HEADERS)

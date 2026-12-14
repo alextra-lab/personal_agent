@@ -59,14 +59,14 @@ def _non_default_writers() -> list[dict]:
     return [cfg["writer"] for name, cfg in logs.items() if name != "default"]
 
 
-def test_nine_access_loggers_are_declared() -> None:
+def test_eight_access_loggers_are_declared() -> None:
     """One writer per site block using the `log` directive.
 
     The `routing` snippet (unnamed `log {}`) is imported by both `localhost` and `{$AGENT_HOST}`,
-    each compiling to its own logger — so 9, not 7: routing x2 + graph + es + otlp + api + hermes web (FRE-1842) +
+    each compiling to its own logger — so 8, not 6: routing x2 + graph + otlp + api + hermes web (FRE-1842) +
     egress_slm + egress_artifacts.
     """
-    assert len(_non_default_writers()) == 9
+    assert len(_non_default_writers()) == 8
 
 
 def test_every_logger_writes_to_the_fixed_file_path() -> None:
@@ -75,14 +75,14 @@ def test_every_logger_writes_to_the_fixed_file_path() -> None:
         assert writer["filename"] == FIXED_LOG_PATH
 
 
-def test_all_nine_writers_are_configured_identically() -> None:
+def test_all_eight_writers_are_configured_identically() -> None:
     """Catches a fat-fingered sub-option silently losing to a sibling logger's writer config.
 
     Caddy pools file writers by filename — a mismatched sub-option on one block would be silently
     discarded in favor of whichever logger's writer config opens first, with no error.
     """
     writers = _non_default_writers()
-    assert len(writers) == 9
+    assert len(writers) == 8
     distinct = {json.dumps(w, sort_keys=True) for w in writers}
     assert len(distinct) == 1, f"writer configs diverge across loggers: {writers}"
 

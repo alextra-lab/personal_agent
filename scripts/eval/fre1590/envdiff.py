@@ -88,7 +88,7 @@ EXPECTED: Mapping[str, str] = {
     "NEO4J_ADVERTISED_ADDRESS": "neo4j service only.",
     "ARTIFACTS_HOST": "Caddy only.",
     "NEXT_PUBLIC_ARTIFACTS_HOST": "PWA build only.",
-    "ES_HOST": "Caddy only.",
+    "ES_HOST": "Caddy read it until FRE-1850; the production .env may still hold it.",
     "GRAPH_HOST": "Caddy only.",
     "OTLP_HOST": "Caddy only.",
     "SLM_HOST": "Caddy only.",

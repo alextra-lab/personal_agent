@@ -1725,6 +1725,20 @@ exit 0
 _GOOD_PROBE_OUT = "DONE\n"
 
 
+# `docker inspect -f ... NAME` answers "true" unless FAKE_DOCKER_RUNNING says otherwise. `docker exec NAME stat -c %d PATH`
+# answers FAKE_CONTAINER_DEV, or (unset) the real device of PATH: the same file system as the host sees.
+_FAKE_DOCKER = """#!/bin/bash
+echo "docker $*" >> "$FAKE_LOG"
+case "$1" in
+  inspect) echo "${FAKE_DOCKER_RUNNING:-true}" ;;
+  exec)
+    if [ -n "${FAKE_CONTAINER_DEV+x}" ]; then echo "$FAKE_CONTAINER_DEV"; else stat -c %d "${@: -1}"; fi
+    ;;
+esac
+exit 0
+"""
+
+
 def _fake_bin(tmp_path: Path) -> Path:
     """A directory of fake commands, first on PATH; no real nft, podman, systemctl or logger runs."""
     bin_dir = tmp_path / "bin"
@@ -1736,6 +1750,7 @@ def _fake_bin(tmp_path: Path) -> Path:
         ("podman", _FAKE_PODMAN),
         ("umount", '#!/bin/bash\necho "umount $*" >> "$FAKE_LOG"\nexit "${FAKE_UMOUNT_EXIT:-0}"\n'),
         ("mountpoint", '#!/bin/bash\nexit "${FAKE_MOUNTPOINT_EXIT:-0}"\n'),
+        ("docker", _FAKE_DOCKER),
     ):
         path = bin_dir / name
         path.write_text(text, encoding="utf-8")
@@ -1755,9 +1770,10 @@ def _seed_check_tree(tmp_path: Path) -> None:
         f"IMAGE='{_IMAGE}'\nSB_USER='{_user()}'\nSB_UID='{os.getuid()}'\n"
         f"SUBID_START='{_SUBUID_START}'\nSUBID_COUNT='{_SUBUID_COUNT}'\n"
         f"SCRATCH_VOLUME='seshat_hermes_scratch'\nSCRATCH_OPTS='{_SCRATCH_OPTS}'\n"
-        "OUTPUT_DIR='/opt/data/output'\n",
+        f"OUTPUT_DIR='{tmp_path / 'out'}'\nOUTPUT_CONTAINERS='fake-hermes fake-signal'\n",
         encoding="utf-8",
     )
+    (tmp_path / "out").mkdir(exist_ok=True)
     nft_text = (_PODMAN / "net-block.nft").read_text(encoding="utf-8")
     nft_text = nft_text.replace(f"meta skuid {{ {_SB_UID},", f"meta skuid {{ {os.getuid()},")
     (etc / "net-block.nft").write_text(nft_text, encoding="utf-8")
@@ -1820,10 +1836,45 @@ def test_the_check_exits_1_when_the_output_folder_is_not_a_mount_point(tmp_path:
     _seed_check_tree(tmp_path)
     result = _run_check(tmp_path, FAKE_MOUNTPOINT_EXIT="1")
     assert result.returncode == 1
-    assert "/opt/data/output is not a mount point" in result.stderr
+    assert f"{tmp_path / 'out'} is not a mount point" in result.stderr
     assert "logger -p daemon.crit" in (tmp_path / "calls.log").read_text(encoding="utf-8")
     full = _run_check(tmp_path, "full", FAKE_MOUNTPOINT_EXIT="1")
     assert full.returncode == 1, "the hourly canary reports it too"
+
+
+def test_the_check_passes_when_each_container_sees_the_same_file_system_as_the_host(
+    tmp_path: Path,
+) -> None:
+    _seed_check_tree(tmp_path)
+    result = _run_check(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "ok   fake-hermes sees the output file system" in result.stdout
+    assert "ok   fake-signal sees the output file system" in result.stdout
+
+
+def test_the_check_exits_1_when_a_container_started_before_the_mount_and_sees_another_device(
+    tmp_path: Path,
+) -> None:
+    """The case of a reboot where Docker starts `hermes` first: the host mount is right, the container holds the plain directory."""
+    _seed_check_tree(tmp_path)
+    result = _run_check(
+        tmp_path, FAKE_CONTAINER_DEV="1"
+    )  # the device of the root disk, not the loop file system
+    assert result.returncode == 1
+    assert "the container fake-hermes sees another file system" in result.stderr
+    assert "recreate it" in result.stderr
+    assert "logger -p daemon.crit" in (tmp_path / "calls.log").read_text(encoding="utf-8")
+
+
+def test_the_check_skips_a_container_that_is_not_running_and_warns_when_it_cannot_read_the_device(
+    tmp_path: Path,
+) -> None:
+    _seed_check_tree(tmp_path)
+    stopped = _run_check(tmp_path, FAKE_DOCKER_RUNNING="false", FAKE_CONTAINER_DEV="1")
+    assert stopped.returncode == 0, "a stopped container binds nothing: nothing to compare"
+    unreadable = _run_check(tmp_path, FAKE_CONTAINER_DEV="")
+    assert unreadable.returncode == 0
+    assert "could not read the device" in unreadable.stderr
 
 
 def test_the_check_uses_the_default_folder_for_a_check_env_from_before_this_change(
@@ -1832,7 +1883,11 @@ def test_the_check_uses_the_default_folder_for_a_check_env_from_before_this_chan
     _seed_check_tree(tmp_path)
     env = tmp_path / "etc" / "check.env"
     env.write_text(
-        env.read_text(encoding="utf-8").replace("OUTPUT_DIR='/opt/data/output'\n", ""),
+        "".join(
+            line
+            for line in env.read_text(encoding="utf-8").splitlines(keepends=True)
+            if not line.startswith("OUTPUT_")
+        ),
         encoding="utf-8",
     )
     assert "OUTPUT_DIR" not in env.read_text(encoding="utf-8")
@@ -2087,6 +2142,21 @@ def test_a_busy_output_folder_does_not_stop_the_restore_and_the_script_exits_1(
     )
     assert "stop hermes and hermes-signal" in result.stderr
     assert stat.S_IMODE(paths["gate"].stat().st_mode) == 0o755
+
+
+def test_purge_keeps_the_output_image_when_the_unmount_failed_and_says_so(tmp_path: Path) -> None:
+    _seed_uninstall_tree(tmp_path)
+    result = _run_uninstall(tmp_path, "--purge", FAKE_UMOUNT_EXIT="1")
+    assert result.returncode == 1
+    assert (tmp_path / "root" / "var" / "lib" / "hermes-output.img").exists()
+    assert "hermes-output.img: " in result.stderr and "still mounted" in result.stderr
+
+
+def test_purge_deletes_the_output_image_when_the_unmount_worked(tmp_path: Path) -> None:
+    _seed_uninstall_tree(tmp_path)
+    result = _run_uninstall(tmp_path, "--purge")
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "root" / "var" / "lib" / "hermes-output.img").exists()
 
 
 def test_a_failed_unmount_does_not_stop_the_restore_and_the_script_exits_1(tmp_path: Path) -> None:

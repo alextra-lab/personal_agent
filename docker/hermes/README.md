@@ -320,7 +320,8 @@ the API unit; Hermes starts a new one (`No such container` or `is not running`),
 | The socket unit is inactive | An admin `stop` of the netblock unit stops the socket and the API with it (`Requires=`). `systemctl start hermes-podman.socket` (the timer check does it within a minute) |
 | Restart the runtime | `systemctl stop hermes-podman.service` first, then `systemctl restart hermes-podman.socket`. A restart of the socket unit while the API runs fails ("already active, refusing"). `systemctl restart hermes-podman.service` alone is enough for most cases; it stops every sandbox (15 s) |
 | A sandbox fails with "making volume mountpoint ... read-only file system" | A new Hermes cache directory: `install -d -m 755 -o root -g root /opt/data/cache/<name>` on the host. A new subdirectory of `/opt/data` is seen without a restart (measured). If `/opt/data` itself was missing at the unit start, restart the unit |
-| `/opt/data/output` is not a mount point (the check shows `crit`, or the runtime does not start: `AssertPathIsMountPoint`) | `mount /opt/data/output` (the `fstab` line is `/var/lib/hermes-output.img /opt/data/output ext4 loop,nodev,nosuid,nofail`); if the image file is gone, run `install-podman.sh` again (it makes a new, empty one). Then `systemctl start hermes-podman.socket` |
+| `/opt/data/output` is not a mount point (the check shows `crit`, or the runtime does not start: `AssertPathIsMountPoint`) | `mount /opt/data/output` (the `fstab` line is `/var/lib/hermes-output.img /opt/data/output ext4 loop,nodev,nosuid,nofail,x-systemd.before=docker.service`); if the image file is gone, run `install-podman.sh` again (it makes a new, empty one). Then `systemctl start hermes-podman.socket`, and **recreate `hermes` and `hermes-signal`** (`docker compose -p hermes up -d --force-recreate --no-deps hermes hermes-signal`): a container that started while the folder was a plain directory may still hold that directory |
+| The check says `crit ... sees another file system at /opt/data/output than the host` (the Webapp answers 404 for a file in `/output`, Signal fails with -32603) | The container started before the loop mount and did not get it. Recreate it: `docker compose -p hermes up -d --force-recreate --no-deps hermes hermes-signal`. By hand: `stat -c %d /opt/data/output` on the host and `docker exec hermes-hermes-1 stat -c %d /opt/data/output` must print the same number |
 | The store is full or damaged (errors about the database, "no space") | `systemctl stop hermes-podman.socket hermes-podman.service`, `umount /var/lib/hermes-sandbox/data`, `mkfs.ext4 -q -m 0 -L hsstore /var/lib/hermes-sandbox-store.img`, then run the install script again (it mounts, loads the image, creates the volume) |
 | The firewall table is missing | The timer check loads it again within a minute and shows a failure. Find why it went (`journalctl -t hermes-podman-check`). Never enable `nftables.service`: `/etc/nftables.conf` starts with `flush ruleset` and would delete Docker's tables |
 | After `apt upgrade` of `podman` | `systemctl restart hermes-podman.service`, then `systemctl start hermes-podman-canary.service` |
@@ -418,11 +419,11 @@ Hermes v1.0.3 names `/output` for it (`gateway/run.py`, `_DOCKER_MEDIA_OUTPUT_CO
 | Host | `/opt/data/output`: a 128 MB ext4 loop file system (`/var/lib/hermes-output.img`, fstab line). Owner `hermes-sandbox`, mode 755 |
 | `config.yaml` | `terminal.docker_volumes: ["seshat_hermes_scratch:/workspace", "/opt/data/output:/output"]` |
 | Sandbox | `/output`, read-write. `/workspace` stays the scratch tmpfs |
-| `hermes` | The same host folder at the same path `/opt/data/output`, read-only, `create_host_path: false` |
+| `hermes` | The same host folder at the same path `/opt/data/output`, read-only, `create_host_path: false`, `propagation: rslave` |
 | `hermes-signal` | The same, read-only (signal-cli gets the path, see below) |
 | `hermes-podman.service` | `ReadWritePaths=/opt/data/output`, `RequiresMountsFor=` and `AssertPathIsMountPoint=` for it. The rest of `/opt/data` stays a read-only bind |
-| `hermes-output-prune.timer` | Daily. Runs as `hermes-sandbox`: `find /opt/data/output -xdev ... -mtime +14`, files and links first, then empty directories. `lost+found` is pruned (the user cannot read it). It is skipped when the folder is not a mount point |
-| `hermes-podman-check` | Every minute: `crit` when `/opt/data/output` is not a mount point |
+| `hermes-output-prune.timer` | Daily. Runs as `hermes-sandbox`: `find /opt/data/output -xdev ... -mtime +13` (14 days or more), files and links first, then every empty directory (no time test: deleting a file sets the mtime of its directory). `lost+found` is pruned (the user cannot read it). It is skipped when the folder is not a mount point |
+| `hermes-podman-check` | Every minute: `crit` when `/opt/data/output` is not a mount point, and `crit` when a running `hermes` or `hermes-signal` container sees another device number at that path than the host (it started before the mount) |
 | `SOUL.md` | One rule: write every file that the owner must see to `/output`, and show it with `MEDIA:/output/<name>` or `::preview{file="/output/<name>"}` |
 
 **Why the same path on three sides.** The Podman service resolves the host side of the volume on the HOST. Hermes (in Docker) turns
@@ -468,38 +469,48 @@ inherited by the sandbox bind (a script in `/output` runs), so the folder is not
   check shows `crit`.
 - **Lifetime.** A file stays after the sandbox is gone (a sandbox is removed at the end of the session). Hermes' 24-hour cache cleanup does not touch
   the folder (it covers only its own cache directories, and `hermes` mounts the folder read-only). The daily timer deletes files older than 14 days,
-  so a chart in an old Webapp chat then shows nothing. The answer keeps the path `/output/...` in the history, so the model never sees a host path.
+  so a chart in an old Webapp chat then shows nothing.
+  The prune runs as `hermes-sandbox`, never as root, and follows no link. A file that a sandbox process made under a subuid (a non-root container user)
+  sits in a folder that `hermes-sandbox` owns, so the user can remove it. A directory that such a process made, with files in it, the user cannot
+  empty: the prune skips it (the `-` in front of `ExecStart` keeps the unit from failing on it, and the second pass runs). It still counts against the 128 MB.
+  The model can delete it from inside a sandbox, or the admin can, as root, by hand. The answer keeps the path `/output/...` in the history, so the model never sees a host path.
 - **The model.** Hermes adds no hint for `/output` (v1.0.3: the word appears only in a start warning and a comment). `SOUL.md` carries the rule.
   Whether Qwen4 follows it needs a live turn (owner check below). When the `/output` volume exists, Hermes' start warning "no explicit
   host-visible output mount" is gone: `docker logs hermes-hermes-1 2>&1 | grep -c 'no explicit host-visible'` prints 0.
 
 ### Deploy order (master)
 
-The host steps need root. The order matters: the folder must be mounted before `hermes` and `hermes-signal` bind it (`create_host_path: false`
-stops the start otherwise), and the unit must allow the write before a sandbox mounts it.
+The host steps need root. The order matters. The folder must be mounted before `hermes` and `hermes-signal` bind it
+(`create_host_path: false` stops the start otherwise), and `hermes` and `hermes-signal` must be stopped while the install script runs: it
+removes the old sandboxes while the running `hermes` still holds the old `config.yaml`, so a sandbox that Hermes creates in that window has no
+`/output`, and Hermes reuses it. After a reboot, `x-systemd.before=docker.service` orders the mount before Docker, and `propagation: rslave` lets a later mount
+reach a running container (measured with a throwaway container: a tmpfs that is mounted after the container started shows up with `rslave`, and does not
+with the default `rprivate`).
 
 1. Merge. `cd /opt/seshat && git pull`.
-2. `sudo docker/hermes/podman/install-podman.sh --dry-run`, read it, then run it (redirect the output). It makes and mounts the file system,
+2. `cd /opt/seshat/docker/hermes && docker compose -p hermes stop hermes hermes-signal` (Hermes and Signal are down from here until step 6).
+3. `sudo docker/hermes/podman/install-podman.sh --dry-run`, read it, then run it (redirect the output). It makes and mounts the file system,
    installs the unit and the prune timer, restarts `hermes-podman.service` (this stops every sandbox) and removes the old sandboxes (the
    volume list is part of the fingerprint). It stops when `/opt/data/output` is a plain directory with files. Check:
    `mountpoint /opt/data/output; stat -c '%U:%a' /opt/data/output` (prints `hermes-sandbox:755`);
    `systemctl is-active hermes-podman.socket`; `sudo systemctl start hermes-podman-check.service; systemctl status hermes-podman-check.service --no-pager | head -3`
    (success); `systemctl list-timers hermes-output-prune.timer`; `sudo systemctl start hermes-output-prune.service` (exit 0).
-3. `cd /opt/seshat/docker/hermes && docker compose -p hermes build hermes-config` (the plugin layers go).
-4. `check-bump.py` in the new image with the command of "Hermes version bump": it prints `PASSED` and the check 12 lines.
-5. `docker compose -p hermes up -d hermes-config`, then `docker compose -p hermes up -d --force-recreate --no-deps hermes hermes-signal`
-   (`hermes-signal` restarts: a short Signal gap).
-6. Check: `docker exec hermes-hermes-1 sh -c 'ls -ld /opt/data/output; touch /opt/data/output/x'` (the touch must fail: read-only);
+4. `docker compose -p hermes build hermes-config` (the plugin layers go).
+5. `check-bump.py` in the new image with the command of "Hermes version bump": it prints `PASSED` and the check 12 lines.
+6. `docker compose -p hermes up -d hermes-config`, then `docker compose -p hermes up -d --force-recreate --no-deps hermes hermes-signal`.
+   The Signal gap is steps 2 to 6.
+7. Check: `sudo systemctl start hermes-podman-check.service` succeeds (it compares the device numbers); `docker exec hermes-hermes-1 sh -c 'ls -ld /opt/data/output; touch /opt/data/output/x'` (the touch must fail: read-only);
    `docker exec hermes-hermes-1 grep -c 'output:/output' /opt/data/config.yaml` prints 1; the warning count above prints 0.
 
 ### Rollback
 
-1. Revert the commit. Run steps 3 and 5 again: `hermes` and `hermes-signal` no longer bind the folder, and the old plugin returns with the
-   old image. Then `sudo docker/hermes/podman/install-podman.sh` from the reverted tree: it installs the old unit (no mount assertion) and
-   restarts the runtime. The folder can stay mounted: nothing binds it.
+1. Revert the commit. Then repeat the deploy order with the reverted tree: stop `hermes` and `hermes-signal` (step 2), run
+   `sudo docker/hermes/podman/install-podman.sh` (it installs the old unit without the mount assertion and restarts the runtime), build
+   (step 4) and recreate (step 6): `hermes` and `hermes-signal` no longer bind the folder, and the old plugin returns with the old image.
+   The folder can stay mounted: nothing binds it.
 2. To remove the folder too (as root): `systemctl disable --now hermes-output-prune.timer; rm /etc/systemd/system/hermes-output-prune.*;
    systemctl daemon-reload; umount /opt/data/output; sed -i '\|^/var/lib/hermes-output.img |d' /etc/fstab; rm /var/lib/hermes-output.img;
-   rmdir /opt/data/output`. `uninstall-podman.sh` (the whole runtime) does the same, and `--purge` also deletes the image file.
+   rmdir /opt/data/output`. `uninstall-podman.sh` (the whole runtime) does the same, and `--purge` also deletes the image file (not when the unmount failed: the script keeps the file and says so).
 
 ### Owner check (a live turn; needs the owner's go)
 

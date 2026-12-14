@@ -69,7 +69,7 @@ if [ "$PURGE" = 1 ]; then run rm -f "$STORE_IMG"; else echo "kept $STORE_IMG (us
 
 # The sandbox output folder (FRE-1848). The same rule: a busy unmount does not stop the restore.
 if [ "$DRY" = 1 ] || mountpoint -q "$OUTPUT_DIR" 2>/dev/null; then
-  run umount "$OUTPUT_DIR" || { echo "could not unmount $OUTPUT_DIR (busy): stop hermes and hermes-signal, unmount it by hand" >&2; umount_failed=1; }
+  run umount "$OUTPUT_DIR" || { echo "could not unmount $OUTPUT_DIR (busy): stop hermes and hermes-signal, unmount it by hand" >&2; umount_failed=1; output_umount_failed=1; }
 fi
 if grep -q "^OUTPUT_FSTAB_LINE_ADDED=yes" "$STATE" 2>/dev/null; then
   run sed -i "\|^$OUTPUT_IMG |d" "$FSTAB"
@@ -78,7 +78,10 @@ fi
 if grep -q "^OUTPUT_DIR_CREATED=yes" "$STATE" 2>/dev/null && ! mountpoint -q "$OUTPUT_DIR" 2>/dev/null; then
   run rmdir "$OUTPUT_DIR" 2>/dev/null || true
 fi
-if [ "$PURGE" = 1 ]; then run rm -f "$OUTPUT_IMG"; else echo "kept $OUTPUT_IMG (use --purge to delete it)"; fi
+if [ "$PURGE" = 1 ] && [ "${output_umount_failed:-0}" = 1 ]; then
+  # The unmount failed: the file system is in use, so keep its image (rm would leave a mounted file system without a name).
+  echo "kept $OUTPUT_IMG: $OUTPUT_DIR is still mounted. Unmount it by hand, then delete the file" >&2
+elif [ "$PURGE" = 1 ]; then run rm -f "$OUTPUT_IMG"; else echo "kept $OUTPUT_IMG (use --purge to delete it)"; fi
 
 # 3. Old values. The state file holds one KEY=value line each. GATE_* and SEARXNG hold "mode uid:gid path".
 if [ -r "$STATE" ]; then

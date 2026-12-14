@@ -234,7 +234,10 @@ if [ ! -e "$OUTPUT_IMG" ]; then
   run mkfs.ext4 -q -m 0 -L hsoutput "$OUTPUT_IMG"
   run chmod 600 "$OUTPUT_IMG"
 fi
-OUTPUT_FSTAB_LINE="$OUTPUT_IMG $OUTPUT_DIR ext4 loop,nodev,nosuid,nofail 0 2"
+# nofail: a damaged image must not stop the boot. x-systemd.before: with nofail alone the mount is not ordered before
+# docker.service, so Docker could start `hermes` first and bind the empty plain directory (the compose binds use rslave
+# as the second line of defense, and hermes-podman-check compares the device numbers).
+OUTPUT_FSTAB_LINE="$OUTPUT_IMG $OUTPUT_DIR ext4 loop,nodev,nosuid,nofail,x-systemd.before=docker.service 0 2"
 if ! grep -qxF "$OUTPUT_FSTAB_LINE" "$FSTAB" 2>/dev/null; then
   record OUTPUT_FSTAB_LINE_ADDED yes
   if [ "$DRY" = 1 ]; then echo "+ append to $FSTAB: $OUTPUT_FSTAB_LINE"; else echo "$OUTPUT_FSTAB_LINE" >> "$FSTAB"; fi
@@ -266,9 +269,13 @@ run install -m 755 -o root -g root "$HERE/hermes-podman-start" "$LIBEXEC/hermes-
 run install -m 755 -o root -g root "$HERE/hermes-podman-check" "$LIBEXEC/hermes-podman-check"
 for u in hermes-podman.socket hermes-podman.service hermes-podman-netblock.service \
          hermes-podman-check.service hermes-podman-check.timer \
-         hermes-podman-canary.service hermes-podman-canary.timer \
-         hermes-output-prune.service hermes-output-prune.timer; do
+         hermes-podman-canary.service hermes-podman-canary.timer; do
   cmp -s "$HERE/$u" "$UNITS/$u" 2>/dev/null || changed=1
+  run install -m 644 "$HERE/$u" "$UNITS/$u"
+done
+# The prune units run on their own: a change to them must not set `changed`, because that restarts hermes-podman.service
+# and kills every sandbox.
+for u in hermes-output-prune.service hermes-output-prune.timer; do
   run install -m 644 "$HERE/$u" "$UNITS/$u"
 done
 have systemctl && run systemctl daemon-reload
@@ -404,6 +411,7 @@ SUBID_COUNT='$SUBID_COUNT'
 SCRATCH_VOLUME='$SCRATCH_VOLUME'
 SCRATCH_OPTS='$SCRATCH_OPTS'
 OUTPUT_DIR='$OUTPUT_DIR'
+OUTPUT_CONTAINERS='hermes-hermes-1 hermes-hermes-signal-1'
 EOF
   # Paths that must stay unreadable for the sandbox user. The list names real files of this host, so it stays on
   # the host and never goes into git. The seed holds the two env files that the repository documents; the admin

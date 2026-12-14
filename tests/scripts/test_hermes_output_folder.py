@@ -21,6 +21,7 @@ import shlex
 import shutil
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -33,7 +34,8 @@ _HERMES = _ROOT / "docker" / "hermes"
 _PODMAN = _HERMES / "podman"
 _OUT = "/opt/data/output"
 _IMG = "/var/lib/hermes-output.img"
-_FSTAB_LINE = f"{_IMG} {_OUT} ext4 loop,nodev,nosuid,nofail 0 2"
+_FSTAB_OPTIONS = "loop,nodev,nosuid,nofail,x-systemd.before=docker.service"
+_FSTAB_LINE = f"{_IMG} {_OUT} ext4 {_FSTAB_OPTIONS} 0 2"
 
 
 def _read(path: Path) -> str:
@@ -72,8 +74,11 @@ def _output_bind_problems(volumes: list[object]) -> list[str]:
         problems.append(f"mounted at {bind.get('target')}: the path must be the same on both sides")
     if bind.get("read_only") is not True:
         problems.append("writable: only the sandbox writes the folder")
-    if bind.get("bind") != {"create_host_path": False}:
+    options = bind.get("bind")
+    if not isinstance(options, dict) or options.get("create_host_path") is not False:
         problems.append("Docker may create a plain directory on the root disk")
+    if not isinstance(options, dict) or options.get("propagation") != "rslave":
+        problems.append("a mount made after the container started must reach it (rslave)")
     return problems
 
 
@@ -100,12 +105,16 @@ def test_seeded_negative_the_bind_check_flags_every_way_to_get_the_folder_wrong(
         "source": _OUT,
         "target": _OUT,
         "read_only": True,
-        "bind": {"create_host_path": False},
+        "bind": {"create_host_path": False, "propagation": "rslave"},
     }
     assert _output_bind_problems([good]) == []  # the control
     assert any("same" in p for p in _output_bind_problems([{**good, "target": "/output"}]))
     assert any("writable" in p for p in _output_bind_problems([{**good, "read_only": False}]))
     assert any("plain directory" in p for p in _output_bind_problems([{**good, "bind": {}}]))
+    private = {**good, "bind": {"create_host_path": False}}
+    assert any("rslave" in p for p in _output_bind_problems([private])), (
+        "the default (rprivate) is the bug"
+    )
     assert _output_bind_problems([]) == [f"0 binds of {_OUT}"]
     assert _output_bind_problems([good, good]) == [f"2 binds of {_OUT}"]
 
@@ -117,9 +126,7 @@ def test_the_config_volume_the_install_script_the_units_and_the_check_name_one_f
     assert re.search(rf"^OUTPUT_DIR={_OUT}$", install, re.M)
     assert re.search(rf"^OUTPUT_IMG={_IMG}$", install, re.M)
     assert re.search(r"^OUTPUT_SIZE=128M$", install, re.M)
-    assert (
-        'OUTPUT_FSTAB_LINE="$OUTPUT_IMG $OUTPUT_DIR ext4 loop,nodev,nosuid,nofail 0 2"' in install
-    )
+    assert f'OUTPUT_FSTAB_LINE="$OUTPUT_IMG $OUTPUT_DIR ext4 {_FSTAB_OPTIONS} 0 2"' in install
     assert f"OUTPUT_DIR=$ROOT{_OUT}" in _read(_PODMAN / "uninstall-podman.sh")
     assert f"OUTPUT_IMG=$ROOT{_IMG}" in _read(_PODMAN / "uninstall-podman.sh")
     assert "OUTPUT_DIR=${OUTPUT_DIR:-" + _OUT + "}" in _read(_PODMAN / "hermes-podman-check")
@@ -207,11 +214,25 @@ def _calls(paths: dict[str, Path]) -> str:
     return _read(paths["log"]) if paths["log"].exists() else ""
 
 
+@pytest.fixture(params=[0o022, 0o002], ids=["umask022", "umask002"])
+def _umask(request: pytest.FixtureRequest) -> Iterator[int]:
+    """The test runs under both common umasks: the folder that the test (or `install -d`) makes differs by it."""
+    old = os.umask(request.param)
+    try:
+        yield int(request.param)
+    finally:
+        os.umask(old)
+
+
+@pytest.mark.usefixtures("_umask")
 def test_the_install_section_makes_a_128_mb_loop_file_system_with_one_fstab_line(
     tmp_path: Path,
 ) -> None:
-    paths = {"out": tmp_path / "opt" / "data" / "output"}
-    paths["out"].mkdir(parents=True)  # an empty plain directory: the mount covers it
+    out = tmp_path / "opt" / "data" / "output"
+    out.mkdir(parents=True)  # an empty plain directory: the mount covers it
+    # A state that forces the chown whatever the umask: mode 700 is not the owner:755 that the script wants. (Under
+    # umask 022 the directory is 755 already and the owner is the test user, so the script would rightly skip the chown.)
+    out.chmod(0o700)
     result, paths = _run_section(tmp_path)
     assert result.returncode == 0, result.stderr
     calls = _calls(paths)
@@ -219,7 +240,10 @@ def test_the_install_section_makes_a_128_mb_loop_file_system_with_one_fstab_line
     assert paths["img"].stat().st_size == 128 * 1024 * 1024
     assert oct(paths["img"].stat().st_mode & 0o777) == "0o600"
     fstab = _read(paths["fstab"]).splitlines()
-    assert fstab == [f"{paths['img']} {paths['out']} ext4 loop,nodev,nosuid,nofail 0 2"]
+    assert fstab == [f"{paths['img']} {paths['out']} ext4 {_FSTAB_OPTIONS} 0 2"]
+    assert "x-systemd.before=docker.service" in fstab[0], (
+        "mounted before Docker starts hermes (nofail does not order it)"
+    )
     assert f"mount {paths['out']}" in calls
     user = os.environ.get("USER") or "tester"
     assert f"chown {user}:{user} {paths['out']}" in calls
@@ -237,6 +261,7 @@ def test_the_install_section_records_a_directory_that_it_created(tmp_path: Path)
     assert "OUTPUT_DIR_CREATED=yes" in _read(paths["state"])
 
 
+@pytest.mark.usefixtures("_umask")
 def test_a_second_run_changes_nothing(tmp_path: Path) -> None:
     first, paths = _run_section(tmp_path)
     assert first.returncode == 0, first.stderr
@@ -292,7 +317,7 @@ def test_the_install_section_in_dry_run_prints_every_step_and_changes_nothing(
         "+ record OUTPUT_IMG_CREATED=yes",
         f"+ truncate -s 128M {paths['img']}",
         f"+ mkfs.ext4 -q -m 0 -L hsoutput {paths['img']}",
-        f"+ append to {paths['fstab']}: {paths['img']} {paths['out']} ext4 loop,nodev,nosuid,nofail 0 2",
+        f"+ append to {paths['fstab']}: {paths['img']} {paths['out']} ext4 {_FSTAB_OPTIONS} 0 2",
         f"+ mount {paths['out']}",
         "+ chown ",
         f"+ chmod 755 {paths['out']}",
@@ -338,6 +363,21 @@ def test_the_prune_units_are_installed_enabled_and_removed_by_the_scripts() -> N
         assert name in uninstall
 
 
+def test_a_change_to_the_prune_units_alone_does_not_restart_the_sandbox_runtime() -> None:
+    """`changed=1` makes the install script restart hermes-podman.service, which stops every sandbox."""
+    install = _read(_PODMAN / "install-podman.sh")
+    runtime_loop = install[
+        install.index("for u in hermes-podman.socket") : install.index(
+            "# The prune units run on their own"
+        )
+    ]
+    assert "hermes-output-prune" not in runtime_loop and "changed=1" in runtime_loop
+    start = install.index("for u in hermes-output-prune.service")
+    prune_loop = install[start : install.index("done", start)]
+    assert "hermes-output-prune.timer" in prune_loop and "changed" not in prune_loop
+    assert "install -m 644" in prune_loop
+
+
 # ---------------------------------------------------------------- the daily prune
 
 
@@ -352,11 +392,22 @@ def _prune_problems(service: dict[str, list[str]], timer: dict[str, list[str]]) 
         problems.append("it may write only the folder")
     if service.get("Unit/ConditionPathIsMountPoint") != [_OUT]:
         problems.append("it must be skipped when the folder is not a mount point")
-    commands = service.get("Service/ExecStart", [])
+    lines = service.get("Service/ExecStart", [])
+    if not lines or any(not c.startswith("-") for c in lines):
+        problems.append(
+            "one entry that the user cannot remove must not fail the unit or skip the second pass (leading -)"
+        )
+    commands = [c.removeprefix("-") for c in lines]
     if not commands or any(f"/usr/bin/find {_OUT} -xdev " not in c for c in commands):
         problems.append("every find needs -xdev")
-    if any("-mtime +14" not in c for c in commands):
-        problems.append("14 days")
+    if len(commands) != 2 or "-mtime +13 " not in commands[0]:
+        problems.append(
+            "the file pass needs -mtime +13: 14 days or more, so that 'older than 14 days' is true"
+        )
+    if len(commands) == 2 and "-mtime" in commands[1]:
+        problems.append(
+            "the directory pass must not test the time: deleting a file sets the mtime of its directory"
+        )
     if any(f"-path {_OUT}/lost+found -prune" not in c for c in commands):
         problems.append("lost+found is not readable by the sandbox user and must be pruned")
     if timer.get("Timer/OnCalendar") != ["daily"]:
@@ -387,6 +438,26 @@ def test_seeded_negative_the_prune_check_flags_root_a_missing_xdev_and_a_weekly_
     no_mount = {k: v for k, v in service.items() if k != "Unit/ConditionPathIsMountPoint"}
     assert any("mount point" in p for p in _prune_problems(no_mount, timer))
     assert "a daily timer" in _prune_problems(service, {**timer, "Timer/OnCalendar": ["weekly"]})
+    no_dash = {
+        **service,
+        "Service/ExecStart": [c.removeprefix("-") for c in service["Service/ExecStart"]],
+    }
+    assert any("leading -" in p for p in _prune_problems(no_dash, timer))
+    fifteen = {
+        **service,
+        "Service/ExecStart": [
+            c.replace("-mtime +13", "-mtime +14") for c in service["Service/ExecStart"]
+        ],
+    }
+    assert any("+13" in p for p in _prune_problems(fifteen, timer))
+    timed_dirs = {
+        **service,
+        "Service/ExecStart": [
+            service["Service/ExecStart"][0],
+            service["Service/ExecStart"][1] + " -mtime +13",
+        ],
+    }
+    assert any("directory pass" in p for p in _prune_problems(timed_dirs, timer))
 
 
 def _age(path: Path, days: float) -> None:
@@ -398,7 +469,8 @@ def _run_prune(folder: Path) -> list[subprocess.CompletedProcess[str]]:
     """Run each ExecStart line of the unit, with the real `find`, against `folder`."""
     results = []
     for line in _unit("hermes-output-prune.service")["Service/ExecStart"]:
-        argv = shlex.split(line.replace(_OUT, str(folder)))
+        # systemd: a leading `-` means "a failure of this line is not a failure of the unit"; the exit code is still returned.
+        argv = shlex.split(line.removeprefix("-").replace(_OUT, str(folder)))
         results.append(subprocess.run(argv, capture_output=True, text=True, check=False))
     return results
 
@@ -418,6 +490,11 @@ def test_the_prune_deletes_old_files_and_links_and_empty_directories_and_keeps_t
     old_dir, kept_dir, new_dir = folder / "old-empty", folder / "has-new-file", folder / "new-empty"
     for d in (old_dir, kept_dir, new_dir):
         d.mkdir()
+    # A directory that held an old file: deleting the file sets its mtime to now. It must go in the same run.
+    emptied = folder / "emptied-today"
+    emptied.mkdir()
+    (emptied / "old.png").write_bytes(b"x")
+    _age(emptied / "old.png", 14.5)
     (kept_dir / "chart.png").write_bytes(b"x")
     # lost+found of a fresh ext4: root-owned, mode 700. The sandbox user cannot read it.
     lost = folder / "lost+found"
@@ -425,7 +502,10 @@ def test_the_prune_deletes_old_files_and_links_and_empty_directories_and_keeps_t
     lost.chmod(0)
     for path in (old_file, old_link, old_dir):
         _age(path, 15)
-    _age(new_file, 13)
+    _age(new_file, 13.5)
+    boundary = folder / "just-over.png"
+    boundary.write_bytes(b"x")
+    _age(boundary, 14.5)
     try:
         results = _run_prune(folder)
         assert [r.returncode for r in results] == [0, 0], [r.stderr for r in results]
@@ -433,12 +513,57 @@ def test_the_prune_deletes_old_files_and_links_and_empty_directories_and_keeps_t
         assert outside.read_text(encoding="utf-8") == "must stay", (
             "a link is removed, never followed"
         )
-        assert not old_dir.exists(), "an old empty directory goes"
-        assert new_file.exists() and kept_dir.exists() and new_dir.exists()
+        assert not boundary.exists(), "a file of 14.5 days is older than 14 days"
+        assert new_file.exists(), "a file of 13.5 days stays"
+        assert not old_dir.exists() and not emptied.exists(), (
+            "an empty directory goes, whatever its mtime"
+        )
+        assert not new_dir.exists(), "an empty directory of today goes too: it holds nothing"
+        assert kept_dir.exists()
         assert (kept_dir / "chart.png").exists()
         assert lost.exists(), "lost+found is never touched, and its mode does not fail the unit"
     finally:
         lost.chmod(0o700)
+
+
+def test_one_directory_that_the_user_cannot_empty_does_not_stop_the_rest_of_the_prune(
+    tmp_path: Path,
+) -> None:
+    """A directory of mode 555, one of mode 0 (or one that a subuid of the sandbox made) makes `find` exit 1."""
+    if os.geteuid() == 0:
+        pytest.skip("root removes a file in a mode 555 directory")
+    folder = tmp_path / "output"
+    folder.mkdir()
+    locked, readonly = folder / "locked", folder / "readonly"
+    locked.mkdir()
+    readonly.mkdir()
+    (readonly / "old.png").write_bytes(b"x")
+    _age(readonly / "old.png", 20)
+    plain_old, later = folder / "a-old.png", folder / "z-old.png"
+    sub = folder / "sub"
+    sub.mkdir()
+    for f in (plain_old, later, sub / "old.png"):
+        f.write_bytes(b"x")
+        _age(f, 20)
+    empty_dir = folder / "zz-empty-dir"
+    empty_dir.mkdir()
+    readonly.chmod(0o555)
+    locked.chmod(0)
+    try:
+        results = _run_prune(folder)
+        assert results[0].returncode == 1, (
+            "the premise: the first pass fails, so a unit without `-` would stop here"
+        )
+        assert not plain_old.exists() and not later.exists() and not (sub / "old.png").exists(), (
+            "find went on after the error: files before and after the bad entry are gone"
+        )
+        assert not empty_dir.exists(), "the second pass ran"
+        assert (readonly / "old.png").exists(), (
+            "what the user may not remove stays (no root, no force)"
+        )
+    finally:
+        readonly.chmod(0o755)
+        locked.chmod(0o755)
 
 
 def test_the_naive_prune_fails_on_lost_and_found_so_that_the_prune_flag_is_needed(
@@ -530,6 +655,20 @@ def test_the_readme_states_the_cost_the_shared_folder_and_the_paths_of_signal_cl
         "Rollback",
     ):
         assert needle in section, needle
+    for needle in (
+        "rslave",
+        "x-systemd.before=docker.service",
+        "sees another file system",
+        "recreate `hermes` and `hermes-signal`",
+    ):
+        assert needle in readme, needle
+    # Deploy order: the stack stops BEFORE the install script runs, so no old-config sandbox is reused, and it comes up after.
+    order = readme[readme.index("### Deploy order (master)") :]
+    order = order[: order.index("### Rollback")]
+    stop = order.index("docker compose -p hermes stop hermes hermes-signal")
+    install = order.index("install-podman.sh --dry-run")
+    recreate = order.index("up -d --force-recreate --no-deps hermes hermes-signal")
+    assert stop < install < recreate
     # The signal-cli table lists the fourth directory, and the old "keep /opt/data unused" text names the exception.
     signal_table = readme[readme.index("## Attachments and the signal-cli log") :]
     assert "| `/opt/data/output` |" in signal_table[: signal_table.index("**Limit: legacy")]

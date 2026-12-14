@@ -268,6 +268,14 @@ security:
   allow_lazy_installs: false       # no pip install at run time
   redact_secrets: true
 
+# The one plugin (FRE-1848): it copies a chart or a widget file out of the sandbox for the Webapp. It is baked into
+# the image (docker/hermes/Dockerfile.hermes, /opt/hermes/plugins/seshat-sandbox-media), because a live install is
+# off, and a plugin is opt-in. The hook runs a copy through the sandbox (`head | base64`), and Hermes' default
+# cap on a hook is 30 s, so the cap is 120 s. A hook that times out leaves the answer as it is (no hold_stream).
+plugins:
+  enabled: [seshat-sandbox-media]
+  hook_callback_timeout: 120
+
 # ====================================================================================
 # 5. MCP — Context7 over HTTPS, from the Hermes process through the egress proxy
 # ====================================================================================

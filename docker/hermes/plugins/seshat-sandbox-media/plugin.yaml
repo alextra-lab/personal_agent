@@ -1,0 +1,6 @@
+name: seshat-sandbox-media
+version: "0.1.0"
+description: "Copies a file that Hermes made in its sandbox to the host cache, so that the Webapp can show it. Rewrites MEDIA:<path> and ::preview{file=...} in the final answer of a Webapp turn (FRE-1848). Remove it when upstream closes the gap."
+author: "Seshat"
+provides_hooks:
+  - transform_llm_output

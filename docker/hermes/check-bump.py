@@ -43,6 +43,12 @@ Checks:
    translates a host mount). The `desktop` prompt hint still offers `MEDIA:` and `::preview{file=...}`, and the
    widget frame policy still lets a widget run inline scripts and load outside scripts (else a charting library
    must go into the sandbox image).
+12. The sandbox media plugin (FRE-1848). The hook `transform_llm_output` exists and the turn finalizer fires it. The Webapp
+   backend sends `response_transformed` and the shipped Webapp bundle reads it. Every Hermes name that the plugin imports
+   exists. The Webapp names its turns `desktop`. The Webapp file routes read `cache/documents`, where
+   `fetch_remote_media` puts its copy. When the plugin is in the image, it loads from the `plugins` block of
+   `config.yaml` and registers the hook without `hold_stream`. A failure here means: read the plugin, or remove it when
+   upstream has closed the gap (README, "Sandbox media plugin (FRE-1848)").
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -163,6 +169,9 @@ def main() -> None:
     from tools.schemas import get_tool_definitions
 
     cfg = load_config()
+    plugins_cfg = dict(
+        cfg.get("plugins") or {}
+    )  # check 10 rewrites the user config: keep this for check 12
     model_tools.get_tool_definitions(enabled_toolsets=["terminal"], quiet_mode=True)  # loads tools
     by_toolset: dict[str, set[str]] = {}
     for name in registry.get_all_tool_names():
@@ -622,6 +631,108 @@ def main() -> None:
             else:
                 os.environ[key] = old
         shutil.rmtree(sandbox_files, ignore_errors=True)
+
+    # 12. The sandbox media plugin (FRE-1848). It rests on these names and facts of Hermes. A change in any of them needs a
+    #     person: the plugin may have to change, or upstream may have closed the gap and the plugin can go. Each fact is
+    #     read from the image (an import or a source text), never from a file of this repository.
+    #     The plugin itself is loaded by tests/scripts/test_hermes_sandbox_media_plugin.py (it is mounted there) and, in
+    #     the built image, by the check at the end of this block.
+    try:
+        import inspect
+
+        from agent import outbound_files, session_source, turn_finalizer
+        from gateway import session_context
+        from gateway.platforms import base as gateway_base
+        from hermes_cli import plugins as hermes_plugins
+        from tui_gateway import prompt_turn
+
+        check(
+            "transform_llm_output" in hermes_plugins.VALID_HOOKS
+            and "transform_llm_output"
+            in inspect.getsource(turn_finalizer.apply_llm_output_transform),
+            "the hook transform_llm_output exists and the turn finalizer fires it on the final answer",
+        )
+        check(
+            "response_transformed" in inspect.getsource(prompt_turn)
+            and any(
+                "response_transformed" in p.read_text(errors="replace")
+                for p in Path("/opt/hermes/apps/desktop/dist-webapp/assets").glob("*.js")
+            ),
+            "the Webapp backend sends response_transformed and the shipped Webapp bundle reads it (the final text replaces "
+            "the streamed text)",
+        )
+        from gateway import media_fetch as media_fetch_12
+
+        check(
+            callable(media_fetch_12.fetch_remote_media)
+            and callable(media_fetch_12._active_remote_env)
+            and callable(media_fetch_12.remote_path_is_denied)
+            and callable(gateway_base._mask_media_scan_text)
+            and callable(outbound_files.scan_outbound_file)
+            and callable(session_context.get_session_env)
+            and callable(session_context.scoped_current_session_id),
+            "the Hermes names that the plugin imports exist (fetch_remote_media, _active_remote_env, remote_path_is_denied, "
+            "_mask_media_scan_text, scan_outbound_file, get_session_env, scoped_current_session_id)",
+        )
+        check(
+            "desktop" in session_source.UI_TRANSPORT_SOURCES
+            and "'desktop'"
+            in "".join(
+                p.read_text(errors="replace")
+                for p in Path(
+                    "/opt/hermes/apps/desktop/src/app/session/hooks/use-prompt-actions"
+                ).glob("*.ts")
+            ),
+            "the Webapp names its turns `desktop`, and `desktop` is a UI transport source (the platform gate of the plugin)",
+        )
+        from gateway.platforms.base import DOCUMENT_CACHE_DIR
+        from hermes_cli.web_routers import files as web_files
+
+        check(
+            any(new == "cache/documents" for new, _old in web_files._HOST_MEDIA_CACHES)
+            and DOCUMENT_CACHE_DIR.parent.name == "cache"
+            and DOCUMENT_CACHE_DIR.name == "documents",
+            "the Webapp file routes read cache/documents as a host file, where fetch_remote_media puts its copy",
+        )
+        plugin_dir = Path("/opt/hermes/plugins/seshat-sandbox-media")
+        if plugin_dir.is_dir():
+            # A fresh home with only the `plugins` block of config.yaml (check 10 rewrote the user config above).
+            plugin_home = Path(tempfile.mkdtemp())
+            (plugin_home / "config.yaml").write_text(
+                json.dumps({"plugins": plugins_cfg}), encoding="utf-8"
+            )
+            load_probe = (
+                "from hermes_cli.plugins import discover_plugins, get_plugin_manager\n"
+                "discover_plugins(force=True)\n"
+                "m = get_plugin_manager()\n"
+                "p = m._plugins.get('seshat-sandbox-media')\n"
+                "print(bool(p and p.enabled and not p.error), "
+                "[cb.__module__ for cb in m._hooks.get('transform_llm_output', [])], m.holds_stream())\n"
+            )
+            env = {k: v for k, v in os.environ.items() if k != "HERMES_MANAGED_DIR"} | {
+                "HERMES_HOME": str(plugin_home)
+            }
+            run = subprocess.run(
+                [sys.executable, "-c", load_probe],
+                capture_output=True,
+                text=True,
+                env=env,
+                cwd="/opt/hermes",
+                timeout=120,
+            )
+            shutil.rmtree(plugin_home, ignore_errors=True)
+            check(
+                run.stdout.strip().endswith("False")
+                and run.stdout.startswith("True ['hermes_plugins.seshat_sandbox_media']"),
+                "the plugin seshat-sandbox-media loads with the plugins block of config.yaml and registers "
+                "transform_llm_output, without hold_stream",
+            )
+        else:
+            print(
+                "note: the plugin directory is not in this image (a base image): the load check is skipped"
+            )
+    except Exception as exc:  # noqa: BLE001 - a renamed private symbol is a failed check, not a crash
+        check(False, f"check 12 did not run to its end ({type(exc).__name__}: {str(exc)[:120]})")
 
     print(f"{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

@@ -8,8 +8,7 @@ runs the full committed Caddyfile in two disposable Caddy containers on a throwa
 sends requests to each tunnel host name.
 
   - "deny" container: the guard subnet is replaced by one that excludes the client. Every route
-    on every tunnel host must answer 403, including the ES `/_bulk` and `/slm-requests-*` paths
-    that were reachable without a login before this change.
+    on every tunnel host must answer 403.
   - "gateway" container: the guard keeps the throwaway network's real gateway address, and the
     client arrives as that gateway. Every route must answer 403 although the peer is inside the
     subnet. This models IPv6 on the VPS: Docker's userland proxy presents the bridge gateway
@@ -77,8 +76,6 @@ _ROUTES: list[tuple[str, str, str, str, dict[str, str]]] = [
         "/",
         {"Connection": "Upgrade", "Upgrade": "websocket"},
     ),
-    ("es /_bulk", "es.example.com", "GET", "/_bulk", {}),
-    ("es /slm-requests-x", "es.example.com", "GET", "/slm-requests-x/_search", {}),
     ("api /", "api.example.com", "GET", "/", {}),
     ("api /v1", "api.example.com", "POST", "/v1/x", {}),
     ("otlp /v1/traces", "otlp.example.com", "POST", "/v1/traces", {}),

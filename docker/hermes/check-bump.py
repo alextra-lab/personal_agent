@@ -37,6 +37,12 @@ Checks:
    `agent.disabled_toolsets`, every toolset in `cli`, and `TERMINAL_ENV=local` in the user `.env`), read through
    Hermes' own `load_hermes_dotenv`, the `terminal.*` bridge and `load_config`. A control: with no overlay the
    same files give a local backend, so the check can fail.
+11. Charts from the sandbox (FRE-1843). On Signal, a `MEDIA:` file in the sandbox is copied out into the document
+   cache that `hermes-signal` mounts (a stub sandbox; a denied path and a missing file are refused). In the
+   Webapp, the same path has no host path with the named scratch volume (a finding, with a control that
+   translates a host mount). The `desktop` prompt hint still offers `MEDIA:` and `::preview{file=...}`, and the
+   widget frame policy still lets a widget run inline scripts and load outside scripts (else a charting library
+   must go into the sandbox image).
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -384,7 +390,10 @@ def main() -> None:
         check(len(sandbox) == 1, f"a failed limit probe still starts one sandbox ({len(sandbox)})")
         if sandbox:
             applied = {f: last_value(sandbox[0], f)[1] for f in LIMIT_FLAGS if f in sandbox[0]}
-            check(applied == limits, f"a failed limit probe leaves the config limits in place ({applied})")
+            check(
+                applied == limits,
+                f"a failed limit probe leaves the config limits in place ({applied})",
+            )
 
         # (c) reuse: a running sandbox with the configured image is kept (no second `run -d`)
         calls = run_case(True, cpu=1, memory=1024, FAKE_REUSE="1", FAKE_PROBE_EXIT="0")
@@ -491,6 +500,128 @@ def main() -> None:
         terminal_env == "local" and cfg["terminal"]["backend"] == "local",
         "control: without the overlay the same files give a local backend (the check can fail)",
     )
+
+    # 11. Charts from the sandbox (FRE-1843). Four facts of Hermes that the sandbox image and the README rely on.
+    #     A change in any of them needs a person: the chart paths of Signal and of the Webapp differ. Like check 9,
+    #     it runs inside try: a renamed private symbol is a failed check, not a traceback.
+    from pathlib import Path
+    from unittest import mock
+
+    env_names = ("TERMINAL_ENV", "TERMINAL_DOCKER_VOLUMES", "TERMINAL_CONTAINER_PERSISTENT")
+    saved_env = {k: os.environ.get(k) for k in env_names}
+    sandbox_files = Path(tempfile.mkdtemp())
+    try:
+        from agent import prompt_builder
+        from gateway import media_fetch
+        from hermes_cli import webapp_previews
+
+        os.environ["TERMINAL_ENV"] = "docker"
+        os.environ["TERMINAL_DOCKER_VOLUMES"] = json.dumps(term["docker_volumes"])
+        os.environ["TERMINAL_CONTAINER_PERSISTENT"] = str(term["container_persistent"]).lower()
+        # The sandbox file system is a directory: /workspace/chart.png and a real /etc/passwd are in it, so that only
+        # Hermes' deny list can refuse the copy of the second one.
+        png = b"\x89PNG\r\n\x1a\nfake"
+        for name, data in (
+            ("workspace/chart.png", png),
+            ("etc/passwd", b"root:x:0:0:fake:/root:/bin/sh\n"),
+        ):
+            (sandbox_files / name).parent.mkdir(parents=True, exist_ok=True)
+            (sandbox_files / name).write_bytes(data)
+        fetched: list[str] = []
+
+        class StubSandbox:
+            """What DockerEnvironment gives fetch_remote_media, over the directory above."""
+
+            _remote_home = None
+
+            def _local(self, remote: str) -> Path:
+                return sandbox_files / remote.lstrip("/")
+
+            def fetch_realpath(self, remote_path: str) -> str | None:
+                return remote_path if self._local(remote_path).is_file() else None
+
+            def fetch_file(self, remote_path: str, local_dest: Path, *, max_bytes: int) -> None:
+                fetched.append(remote_path)
+                Path(local_dest).write_bytes(self._local(remote_path).read_bytes())
+
+        check(
+            "docker" in prompt_builder._REMOTE_TERMINAL_BACKENDS,
+            "Signal: the docker backend counts as a remote backend, so a MEDIA file is copied out of the sandbox",
+        )
+        with mock.patch.object(media_fetch, "_active_remote_env", lambda: StubSandbox()):
+            copied = base._validated_delivery_path(
+                "/workspace/chart.png", "", "MEDIA directive path"
+            )
+            check(
+                bool(copied)
+                and Path(copied).parent == Path(base.DOCUMENT_CACHE_DIR)
+                and Path(copied).name.startswith("remote_")
+                and Path(copied).read_bytes() == png,
+                "Signal: /workspace/chart.png lands as remote_* in the document cache (the directory that hermes-signal mounts)",
+            )
+            fetched.clear()
+            denied = base._validated_delivery_path("/etc/passwd", "", "x")
+            check(
+                denied is None and "/etc/passwd" not in fetched,
+                "control: /etc/passwd exists in the sandbox, and Hermes' deny list refuses to copy it (no byte moved)",
+            )
+            check(
+                base._validated_delivery_path("/workspace/none.png", "", "x") is None,
+                "control: a missing file is not copied",
+            )
+            # Seeded negative: with the deny list off, the same call copies it. The control above can fail.
+            with mock.patch.object(media_fetch, "remote_path_is_denied", lambda *a, **k: False):
+                leaked = base._validated_delivery_path("/etc/passwd", "", "x")
+            check(
+                bool(leaked) and "/etc/passwd" in fetched,
+                "seeded negative: with the deny list switched off the sandbox /etc/passwd is copied (the control above can fail)",
+            )
+        check(
+            base._translate_docker_container_media_path(Path("/workspace/chart.png"), quiet=True)
+            is None,
+            "Webapp: /workspace/chart.png has no host path with the named scratch volume, so its file routes answer 404 "
+            "(finding on FRE-1843; a version that fixes this changes the Signal path too: read it)",
+        )
+        os.environ["TERMINAL_DOCKER_VOLUMES"] = json.dumps(
+            [f"{sandbox_files}/workspace:/workspace"]
+        )
+        check(
+            base._translate_docker_container_media_path(Path("/workspace/chart.png"), quiet=True)
+            == sandbox_files / "workspace" / "chart.png",
+            "control: with a host directory at /workspace the same translation finds the file (the check can fail)",
+        )
+        hint = prompt_builder.PLATFORM_HINTS["desktop"]
+        check(
+            "MEDIA:" in hint and "::preview{file=" in hint,
+            "the desktop prompt hint offers MEDIA: and ::preview{file=...} for a chart",
+        )
+
+        def widget_scripts_ok(policy: str) -> bool:
+            """Whether a Content-Security-Policy lets a widget run inline scripts and load outside ones."""
+            script_src = next(
+                (d.split()[1:] for d in policy.split("; ") if d.startswith("script-src ")), []
+            )
+            return "*" in script_src and "'unsafe-inline'" in script_src
+
+        check(
+            widget_scripts_ok(webapp_previews.PREVIEW_POLICY),
+            "the Webapp widget frame runs inline scripts and allows outside scripts; if not, a charting library must go "
+            "into the sandbox image (FRE-1843 item 3)",
+        )
+        check(
+            not widget_scripts_ok("default-src 'none'; script-src 'none'")
+            and not widget_scripts_ok("default-src 'none'; script-src 'self' 'unsafe-inline'"),
+            "control: a closed policy and a same-origin policy fail the script test",
+        )
+    except Exception as exc:  # noqa: BLE001 - a renamed private symbol is a failed check, not a crash
+        check(False, f"check 11 did not run to its end ({type(exc).__name__}: {str(exc)[:120]})")
+    finally:
+        for key, old in saved_env.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+        shutil.rmtree(sandbox_files, ignore_errors=True)
 
     print(f"{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

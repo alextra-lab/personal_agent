@@ -1,0 +1,15 @@
+# The four packages of the Hermes sandbox image (FRE-1843). requirements-sandbox.txt is generated from this file: it
+# pins the whole closure for CPython 3.13 on manylinux x86_64, binary wheels only (the image has no compiler), with every
+# sha256. The image installs it with `pip --require-hashes --no-deps`.
+#
+# To move a version: read the release notes of every package that changes (breaking changes and security fixes), then run,
+# from this directory:
+#   uv pip compile requirements-sandbox.in --python-version 3.13 --python-platform x86_64-manylinux_2_28 \
+#       --only-binary :all: --generate-hashes -o requirements-sandbox.txt
+# (uv writes the same command into the header of the .txt file; do not add --no-header.) Then put the new 12 hex digits in the
+# tag of terminal.docker_image in ../config.yaml (tests/scripts/test_hermes_sandbox_image.py prints them), and change the
+# versions in config/third_party_inventory.yaml. CI audits the .txt file for advisories (scripts/check_lock_advisories.py).
+numpy
+pandas
+matplotlib
+pillow

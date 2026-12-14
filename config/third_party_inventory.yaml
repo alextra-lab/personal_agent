@@ -497,13 +497,53 @@ components:
     note: "Not a download at build time: GeoNames republishes the file every day, so a checksum of the upstream file would fail on the next build. The repository holds a trimmed copy, src/personal_agent/geo/data/cities500.tsv.gz (name, latitude, longitude, country code), built by scripts/build_geonames_cities500.py. The reference is the SHA-256 of that copy. Upstream cities500.zip had SHA-256 fd3ba9a56760a44244eac00a8be42a833e595a654894880e62b77064a82a6e3d on 2026-12-05. countries.tsv (from countryInfo.txt, upstream SHA-256 79f8f59ea01cbb40438bf1856dd6c2ff201f03f8fc72d0530b2646aaf603ef04) has its own pin in places.py. Licence CC BY 4.0, credit in src/personal_agent/geo/data/README.md. To refresh: run the script, then change both pins, here and in places.py."
     last_checked: "2026-12-05"
   - id: hermes-sandbox-python
-    kind: "external"
-    reference: "python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+    kind: "image"
+    reference: "python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
     version: "python 3.13-slim-trixie (digest of 2026-12-13)"
     status: "pinned"
     pinned_in:
-      - docker/hermes/config.yaml
-    note: "FRE-1839. The image that Hermes starts for each sandbox (terminal.docker_image). It is named in a Hermes config file, not in a compose file or a Dockerfile, so the scanner cannot see it. No release feed. Compare the tag by hand. Since FRE-1841 the config names the loaded copy (localhost/seshat-hermes-sandbox:python-3.13-slim-trixie-<12 hex of the digest>), and the digest above stays in a config comment. docker/hermes/podman/install-podman.sh tags the Docker image by those 12 hex digits and loads it into the Podman store."
+      - docker/hermes/sandbox/Dockerfile.sandbox
+    note: "FRE-1839, FRE-1843. The base of the image that Hermes starts for each sandbox (terminal.docker_image in docker/hermes/config.yaml). The config names a local image, localhost/seshat-hermes-sandbox:python-3.13-sci-<12 hex>: the 12 hex digits are the start of the SHA-256 of docker/hermes/sandbox/Dockerfile.sandbox and requirements-sandbox.txt (a test checks them). docker/hermes/podman/install-podman.sh builds the image when Docker lacks it and loads it into the Podman store. To move the base: change the digest in the Dockerfile, then the tag in the config."
+    last_checked: "2026-12-13"
+  - id: hermes-sandbox-numpy
+    kind: "external"
+    reference: "numpy==2.5.5"
+    version: "2.5.5"
+    status: "pinned"
+    pinned_in:
+      - docker/hermes/sandbox/requirements-sandbox.txt
+    upstream: {pypi: "numpy"}
+    note: "FRE-1843. In the Hermes sandbox image, from a hash-pinned manylinux wheel (pip --require-hashes --no-deps --only-binary). Licence BSD-3-Clause. The file also pins the closure of matplotlib and pandas: contourpy, cycler, fonttools, kiwisolver, packaging, pyparsing, python-dateutil, tzdata (BSD, MIT or Apache-2.0). To move a version: read the release notes of every package that changes, regenerate the file (command in requirements-sandbox.in), change the tag in docker/hermes/config.yaml and these entries."
+    last_checked: "2026-12-13"
+  - id: hermes-sandbox-pandas
+    kind: "external"
+    reference: "pandas==3.1.2"
+    version: "3.1.2"
+    status: "pinned"
+    pinned_in:
+      - docker/hermes/sandbox/requirements-sandbox.txt
+    upstream: {pypi: "pandas"}
+    note: "FRE-1843. In the Hermes sandbox image (see hermes-sandbox-numpy). Licence BSD-3-Clause."
+    last_checked: "2026-12-13"
+  - id: hermes-sandbox-matplotlib
+    kind: "external"
+    reference: "matplotlib==3.11.2"
+    version: "3.11.2"
+    status: "pinned"
+    pinned_in:
+      - docker/hermes/sandbox/requirements-sandbox.txt
+    upstream: {pypi: "matplotlib"}
+    note: "FRE-1843. In the Hermes sandbox image (see hermes-sandbox-numpy). Licence: the Matplotlib licence (PSF-based, permissive). The image sets MPLBACKEND=Agg and MPLCONFIGDIR=/tmp/matplotlib."
+    last_checked: "2026-12-13"
+  - id: hermes-sandbox-pillow
+    kind: "external"
+    reference: "pillow==13.0.0"
+    version: "13.0.0"
+    status: "pinned"
+    pinned_in:
+      - docker/hermes/sandbox/requirements-sandbox.txt
+    upstream: {pypi: "pillow"}
+    note: "FRE-1843. In the Hermes sandbox image (see hermes-sandbox-numpy). Licence MIT-CMU (HPND)."
     last_checked: "2026-12-13"
   - id: hermes-podman
     kind: "external"

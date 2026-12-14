@@ -1596,7 +1596,7 @@ def test_the_image_name_in_the_config_is_the_one_the_install_script_loads() -> N
     term = yaml.safe_load((_HERMES / "config.yaml").read_text(encoding="utf-8"))["terminal"]
     image = term["docker_image"]
     assert image.startswith("localhost/"), "the loaded copy, not the digest pin"
-    # install-podman.sh takes the 12 hex digits at the end as the id of the Docker image to tag and load.
+    # The 12 hex digits at the end are the hash of the sandbox build inputs (FRE-1843): tests/scripts/test_hermes_sandbox_image.py.
     assert re.search(r"-[0-9a-f]{12}$", image)
     script = (_PODMAN / "install-podman.sh").read_text(encoding="utf-8")
     assert "sed -n 's/^  docker_image: *//p'" in script

@@ -42,6 +42,9 @@ The `lock-audit` job runs `scripts/check_lock_advisories.py`. It fails on a high
 advisory that has a fix. `pip-audit` reports no severity, so for Python it fails on any advisory
 that has a fixed version. An advisory that the owner decides to carry goes in
 `config/lock_audit_ignore.yaml`, with id, reason, date and decision.
+The same rule covers the hash-pinned wheels of the Hermes sandbox image
+(`docker/hermes/sandbox/requirements-sandbox.txt`, FRE-1843): the script runs `pip-audit` on that file too, and an
+empty report is an error, not a pass. A new pinned requirements file goes in `DEFAULT_REQUIREMENTS` of the script.
 
 ## Weekly report
 

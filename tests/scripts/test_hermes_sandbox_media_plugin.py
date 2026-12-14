@@ -6,13 +6,15 @@ Two kinds of test:
   copier. They cover the path rules, the text rewrite, the hook's failure mode and the files that pin the plugin.
 - Image tests (`needs_image`). They run `hermes_sandbox_media_probe.py` inside the Hermes image (offline, scratch
   home), with the real plugin discovery, the real hook dispatch and Hermes's own `fetch_remote_media`, over a stub
-  sandbox. They skip when the image is not local (CI has no image).
+  sandbox. They run only with `SESHAT_HERMES_IMAGE_TESTS=1`, Docker and the local image: they start about ten
+  containers, and this server also runs production. CI has no image and skips them.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,7 +23,6 @@ from collections.abc import Callable, Iterator
 from functools import cache
 from pathlib import Path
 from types import ModuleType
-from typing import Any
 
 import pytest
 import yaml
@@ -94,8 +95,12 @@ class _Copier:
         ("/opt/data/cache/documents/remote_01_chart.png", False, None),
         ("~/chart.png", False, None),
         ("chart.png", False, None),
-        ("chart.html", True, "/workspace/chart.html"),
-        ("sub/chart.html", True, "/workspace/sub/chart.html"),
+        # A relative path stays relative: the sandbox resolves it against its own current directory.
+        ("chart.html", True, "chart.html"),
+        ("sub/chart.html", True, "sub/chart.html"),
+        ("./sub//chart.html", True, "sub/chart.html"),
+        (".", True, None),
+        ("-n", True, None),
         ("../chart.html", True, None),
         ("~/chart.html", True, None),
         ("file:///workspace/chart.html", True, None),
@@ -182,6 +187,44 @@ def test_one_answer_copies_at_most_max_files_distinct_files() -> None:
     assert out.count("/workspace/f") == 3
 
 
+def test_a_refused_path_does_not_use_up_a_copy() -> None:
+    """MAX_FILES counts copies, not tries: eight missing paths before a real chart must not hide the chart."""
+    missing = {f"/workspace/none{i}.png" for i in range(plugin.MAX_FILES)}
+    copier = _Copier(refuse=missing)
+    text = " ".join(f"MEDIA:{path}" for path in sorted(missing)) + " MEDIA:/workspace/chart.png"
+    out = plugin.rewrite_reply(text, copier)
+    assert out.endswith(f"MEDIA:{_CACHE}/remote_{plugin.MAX_FILES + 1:02d}_chart.png")
+
+
+def test_the_tries_are_bounded_too() -> None:
+    """Refused paths do not count as copies, so a second bound keeps the hook short."""
+    paths = [f"/workspace/none{i}.png" for i in range(plugin.MAX_PATHS + 5)]
+    copier = _Copier(refuse=set(paths))
+    plugin.rewrite_reply(" ".join(f"MEDIA:{p}" for p in paths), copier)
+    assert len(copier.calls) == plugin.MAX_PATHS
+
+
+def test_a_copy_that_raises_refuses_only_its_own_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second of two files fails inside the copy: the first copy is still used, the second path stays."""
+    seen: list[str] = []
+
+    def copy_one(path: str) -> str | None:
+        seen.append(path)
+        if path.endswith("boom.png"):
+            raise OSError("the sandbox went away")
+        return f"{_CACHE}/remote_01_{path.rsplit('/', 1)[-1]}"
+
+    monkeypatch.setattr(plugin, "_copy_one", copy_one)
+    out = plugin.rewrite_reply(
+        "MEDIA:/workspace/chart.png and MEDIA:/workspace/boom.png and MEDIA:/workspace/b.png",
+        plugin._copy_out,
+    )
+    assert seen == ["/workspace/chart.png", "/workspace/boom.png", "/workspace/b.png"]
+    assert out == (
+        f"MEDIA:{_CACHE}/remote_01_chart.png and MEDIA:/workspace/boom.png and MEDIA:{_CACHE}/remote_01_b.png"
+    )
+
+
 @pytest.mark.parametrize(
     ("text", "written", "sandbox"),
     [
@@ -192,7 +235,7 @@ def test_one_answer_copies_at_most_max_files_distinct_files() -> None:
         ("(MEDIA:/workspace/chart.png), then", "/workspace/chart.png", "/workspace/chart.png"),
         ("MEDIA: /workspace/chart.png", "/workspace/chart.png", "/workspace/chart.png"),
         ("media:/workspace/chart.png", "/workspace/chart.png", "/workspace/chart.png"),
-        ('::preview{file="chart.html"}', "chart.html", "/workspace/chart.html"),
+        ('::preview{file="chart.html"}', "chart.html", "chart.html"),
         ("::preview{file='/workspace/c.html'}", "/workspace/c.html", "/workspace/c.html"),
         (
             '::preview{height="200" file="/workspace/c.html"}',
@@ -208,9 +251,26 @@ def test_the_forms_that_the_webapp_reads_are_found(text: str, written: str, sand
     assert out == text.replace(written, f"{_CACHE}/remote_01_{sandbox.rsplit('/', 1)[-1]}")
 
 
-def test_a_sentence_mark_after_the_path_stays_after_the_copy() -> None:
-    out = plugin.rewrite_reply("see MEDIA:/workspace/chart.png.", _Copier())
-    assert out == f"see MEDIA:{_CACHE}/remote_01_chart.png."
+@pytest.mark.parametrize(
+    ("text", "path", "tail"),
+    [
+        ("see MEDIA:/workspace/chart.png.", "/workspace/chart.png", "."),
+        ("see MEDIA:/workspace/chart.png?!", "/workspace/chart.png", "?!"),
+        ("MEDIA:/workspace/chart.png).", "/workspace/chart.png", ")."),
+        ("(MEDIA:/workspace/plot_(1).png)", "/workspace/plot_(1).png", ")"),
+        ("MEDIA:/workspace/plot_(1).png.", "/workspace/plot_(1).png", "."),
+        # a mark that can be part of a file name stays in the name
+        ("MEDIA:/workspace/chart_", "/workspace/chart_", ""),
+        ("MEDIA:/workspace/a*b_*", "/workspace/a*b_*", ""),
+    ],
+)
+def test_only_a_sentence_mark_or_an_unbalanced_bracket_ends_the_path(
+    text: str, path: str, tail: str
+) -> None:
+    copier = _Copier()
+    out = plugin.rewrite_reply(text, copier)
+    assert copier.calls == [path]
+    assert out.endswith(f"{_CACHE}/remote_01_{path.rsplit('/', 1)[-1]}{tail}")
 
 
 def test_a_masked_span_is_not_read() -> None:
@@ -304,11 +364,20 @@ def test_the_bump_check_pins_the_hook_and_every_hermes_name_that_the_plugin_uses
     for module, names in used:
         for name in (n.strip(" ()") for n in names.split(",")):
             assert name in bump, f"check-bump.py does not pin {module}.{name}"
+    # The import lines above do not show the sandbox method and the session variable that the plugin reads. Each one is
+    # in the plugin source, and check 12 reads each one from the image (the second string of each pair).
+    for in_plugin, in_bump in (
+        ("env.fetch_realpath(", "BaseEnvironment.fetch_realpath"),
+        ('get_session_env("HERMES_SESSION_KEY")', 'get_session_env("HERMES_SESSION_KEY")'),
+    ):
+        assert in_plugin in source, in_plugin
+        assert in_bump in bump, in_bump
     for text in (
         "transform_llm_output",
         "VALID_HOOKS",
         "fetch_remote_media",
         "response_transformed",
+        "readlink -f",
     ):
         assert text in bump, text
 
@@ -335,7 +404,14 @@ def test_the_readme_describes_the_plugin_its_deploy_order_and_the_upstream_gap()
 # ---------------------------------------------------------------- inside the Hermes image (AC-1, AC-2, AC-4)
 
 
+_OPT_IN = "SESHAT_HERMES_IMAGE_TESTS"
+
+
 def _have_image() -> bool:
+    # Opt in by name: about ten throwaway containers load the host (this server also runs production), so a plain
+    # `make test` never starts them, even when the image is local.
+    if os.environ.get(_OPT_IN) != "1":
+        return False
     if shutil.which("docker") is None:
         return False
     try:
@@ -350,12 +426,23 @@ def _have_image() -> bool:
 
 
 needs_image = pytest.mark.skipif(
-    not _have_image(), reason="needs Docker and the Hermes image locally (no pull)"
+    not _have_image(),
+    reason=f"set {_OPT_IN}=1, with Docker and the Hermes image local (no pull), to run the image tests",
 )
 
 
+_Probe = dict[str, object]
+
+
+def _case(probe: _Probe, name: str) -> dict[str, object]:
+    """One case of the probe result, narrowed to its own mapping."""
+    value = probe[name]
+    assert isinstance(value, dict), name
+    return value
+
+
 @cache
-def _probe(seed: str = "") -> dict[str, Any]:
+def _probe(seed: str = "") -> _Probe:
     """Run the probe in a throwaway container: no network, no capability, uid 10001, a scratch home."""
     args = ["--seed", seed] if seed else []
     proc = subprocess.run(
@@ -373,24 +460,26 @@ def _probe(seed: str = "") -> dict[str, Any]:
         capture_output=True, text=True, check=False, timeout=300,
     )  # fmt: skip
     assert proc.returncode == 0, proc.stderr[-800:]
-    result: dict[str, Any] = json.loads(proc.stdout.strip().splitlines()[-1])
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert isinstance(result, dict)
     return result
 
 
 @pytest.fixture(scope="module")
-def probe() -> Iterator[dict[str, Any]]:
+def probe() -> Iterator[_Probe]:
     yield _probe()
 
 
 _LEFT_ALONE = [
     "etc_passwd", "outside_tmp", "dotdot", "dotdot_preview", "missing", "denied_dir", "link_out", "link_passwd",
     "secret", "host_path", "home", "url", "in_code", "no_reference", "signal", "no_context",
+    "relative_not_in_cwd", "relative_link_out", "relative_dash",
 ]  # fmt: skip
 
 
 @needs_image
 def test_the_plugin_loads_through_real_discovery_with_the_real_config_and_does_not_hold_the_stream(
-    probe: dict[str, Any],
+    probe: _Probe,
 ) -> None:
     assert probe["loaded"] is True and probe["load_error"] is None
     assert probe["hooks"] == ["transform_llm_output"]
@@ -399,9 +488,9 @@ def test_the_plugin_loads_through_real_discovery_with_the_real_config_and_does_n
 
 @needs_image
 def test_in_the_image_a_media_path_and_a_preview_path_become_copies_with_equal_bytes(
-    probe: dict[str, Any],
+    probe: _Probe,
 ) -> None:
-    media, preview = probe["media"], probe["preview"]
+    media, preview = _case(probe, "media"), _case(probe, "preview")
     assert media["unchanged"] is False and media["new_files"] == 1 and media["bytes_equal"] is True
     assert re.fullmatch(
         r"Here: MEDIA:<cache>/remote_[0-9a-f]{12}_chart\.png\nDone\.", str(media["result"])
@@ -421,72 +510,98 @@ def test_in_the_image_a_media_path_and_a_preview_path_become_copies_with_equal_b
 
 
 @needs_image
-def test_in_the_image_a_relative_preview_a_quoted_path_and_a_repeat_are_handled(
-    probe: dict[str, Any],
+def test_in_the_image_a_quoted_path_and_a_repeat_are_handled(probe: _Probe) -> None:
+    quoted, twice = _case(probe, "quoted_spaces"), _case(probe, "same_twice")
+    assert quoted["new_files"] == 2 and "/workspace" not in str(quoted["result"])
+    assert twice["new_files"] == 1 and twice["fetched"] == ["/workspace/chart.png"]
+
+
+@needs_image
+def test_in_the_image_a_relative_preview_follows_the_current_directory_of_the_sandbox_shell(
+    probe: _Probe,
 ) -> None:
-    assert probe["preview_relative"]["new_files"] == 1
-    assert probe["quoted_spaces"]["new_files"] == 2 and "/workspace" not in str(
-        probe["quoted_spaces"]["result"]
+    """The stub shell stands in /workspace/sub, not in /workspace: `dir/plot.png` is /workspace/sub/dir/plot.png."""
+    relative = _case(probe, "preview_relative")
+    assert relative["unchanged"] is False and relative["new_files"] == 1
+    assert relative["fetched"] == ["/workspace/sub/dir/plot.png"]
+    assert re.fullmatch(
+        r'::preview\{file="<cache>/remote_[0-9a-f]{12}_plot\.png"\}', str(relative["result"])
     )
-    assert probe["same_twice"]["new_files"] == 1 and probe["same_twice"]["fetched"] == [
-        "/workspace/chart.png"
-    ]
+    # `sub/dir/plot.png` would be right only if the plugin guessed /workspace: it must not.
+    assert _case(probe, "relative_not_in_cwd")["unchanged"] is True
 
 
 @needs_image
 @pytest.mark.parametrize("case", _LEFT_ALONE)
 def test_in_the_image_a_path_that_must_not_move_stays_as_written_and_no_file_is_made(
-    probe: dict[str, Any], case: str
+    probe: _Probe, case: str
 ) -> None:
-    assert probe[case]["unchanged"] is True, case
-    assert probe[case].get("new_files", 0) == 0, case
+    result = _case(probe, case)
+    assert result["unchanged"] is True, case
+    assert result.get("new_files", 0) == 0, case
 
 
 @needs_image
 @pytest.mark.parametrize(
     "case",
     ["etc_passwd", "outside_tmp", "dotdot", "dotdot_preview", "missing", "denied_dir", "link_out", "link_passwd",
-     "host_path", "home", "url", "in_code", "no_reference", "signal"],
+     "host_path", "home", "url", "in_code", "no_reference", "signal", "relative_not_in_cwd", "relative_link_out",
+     "relative_dash"],
 )  # fmt: skip
 def test_in_the_image_no_byte_leaves_the_sandbox_for_a_refused_path(
-    probe: dict[str, Any], case: str
+    probe: _Probe, case: str
 ) -> None:
-    assert probe[case]["fetched"] == [], case
+    assert _case(probe, case)["fetched"] == [], case
 
 
 @needs_image
 def test_in_the_image_a_secret_in_a_workspace_file_is_refused_after_the_copy_and_the_copy_is_removed(
-    probe: dict[str, Any],
+    probe: _Probe,
 ) -> None:
-    assert probe["secret"]["fetched"] == ["/workspace/notes.txt"]
-    assert probe["secret"]["new_files"] == 0
-    assert not any(name.endswith("notes.txt") for name in probe["leftovers"])
+    secret = _case(probe, "secret")
+    leftovers = probe["leftovers"]
+    assert isinstance(leftovers, list)
+    assert secret["fetched"] == ["/workspace/notes.txt"]
+    assert secret["new_files"] == 0
+    assert not any(str(name).endswith("notes.txt") for name in leftovers)
+
+
+@needs_image
+def test_in_the_image_a_copy_that_raises_refuses_its_own_path_and_keeps_the_copy_before_it(
+    probe: _Probe,
+) -> None:
+    raised = _case(probe, "second_raises")
+    assert raised["fetched"] == ["/workspace/chart.png", "/workspace/boom.png"]
+    assert raised["new_files"] == 1
+    assert re.fullmatch(
+        r"MEDIA:<cache>/remote_[0-9a-f]{12}_chart\.png MEDIA:/workspace/boom\.png",
+        str(raised["result"]),
+    )
 
 
 @needs_image
 def test_in_the_image_signal_is_untouched_and_the_sandbox_files_are_not_changed(
-    probe: dict[str, Any],
+    probe: _Probe,
 ) -> None:
-    assert probe["signal"]["unchanged"] is True and probe["signal"]["fetched"] == []
+    signal = _case(probe, "signal")
+    assert signal["unchanged"] is True and signal["fetched"] == []
     assert probe["sources_intact"] is True
 
 
 @needs_image
 def test_in_the_image_the_copy_works_after_the_session_id_has_left_the_session_key(
-    probe: dict[str, Any],
+    probe: _Probe,
 ) -> None:
     """Context compression gives the agent a new session id; the sandbox stays under the session key."""
-    assert (
-        probe["session_id_rotated"]["unchanged"] is False
-        and probe["session_id_rotated"]["new_files"] == 1
-    )
+    rotated = _case(probe, "session_id_rotated")
+    assert rotated["unchanged"] is False and rotated["new_files"] == 1
 
 
 @needs_image
 @pytest.mark.parametrize(
     ("seed", "flipped"),
     [
-        ("gate", ["outside_tmp", "link_out"]),
+        ("gate", ["outside_tmp", "link_out", "relative_link_out"]),
         ("deny", ["denied_dir"]),
         ("guard", ["secret"]),
         ("context", ["session_id_rotated"]),
@@ -499,11 +614,11 @@ def test_seeded_negative_each_rule_flips_its_own_case_when_it_is_switched_off(
     seeded = _probe(seed)
     base = _probe()
     for case in flipped:
-        assert base[case]["unchanged"] is (case != "session_id_rotated"), case
-        assert seeded[case]["unchanged"] is (case == "session_id_rotated"), (seed, case)
+        assert _case(base, case)["unchanged"] is (case != "session_id_rotated"), case
+        assert _case(seeded, case)["unchanged"] is (case == "session_id_rotated"), (seed, case)
     # the other refusals still hold: only the named rule moved
     for case in ("etc_passwd", "dotdot", "missing", "signal", "no_context"):
-        assert seeded[case]["unchanged"] is True, (seed, case)
+        assert _case(seeded, case)["unchanged"] is True, (seed, case)
 
 
 def _run_bump_check(plugin_dir: Path) -> subprocess.CompletedProcess[str]:

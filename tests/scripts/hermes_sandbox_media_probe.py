@@ -8,7 +8,7 @@ the workspace and a credential directory, so that only the rules of the plugin a
 
 It prints one JSON object. Names and counts only. The argument `--seed NAME` switches one rule off, to show that the
 case that guards it can fail:
-  gate        the `/workspace` gate of the plugin (`sandbox_path`) accepts any absolute path
+  gate        the `/workspace` gate of the plugin (`sandbox_path`) accepts any path
   deny        Hermes's deny list (`remote_path_is_denied`) allows everything
   context     the lookup key is not bound to the session key (the plugin uses the session id, as Hermes does)
   guard       the outbound file guard accepts every copy
@@ -37,11 +37,19 @@ TREE = {
     "workspace/widget.html": HTML,
     "workspace/sub/dir/plot.png": PNG,
     "workspace/.ssh/id.png": PNG,
+    "workspace/boom.png": PNG,
     "workspace/notes.txt": SECRET_FILE,
     "tmp/outside.png": PNG,
     "etc/passwd": b"root:x:0:0:fake:/root:/bin/sh\n",
 }
-SYMLINKS = {"workspace/to_tmp.png": "/tmp/outside.png", "workspace/to_passwd.png": "../etc/passwd"}
+SYMLINKS = {
+    "workspace/to_tmp.png": "/tmp/outside.png",
+    "workspace/to_passwd.png": "../etc/passwd",
+    "workspace/sub/to_out.png": "/tmp/outside.png",
+}
+# The current directory of the stub sandbox shell. It is NOT /workspace, as in the real sandbox (the shell starts in
+# the home of the container, and nothing in config.yaml sets terminal.cwd): a relative path must follow it.
+SANDBOX_CWD = "/workspace/sub"
 
 
 def main() -> None:
@@ -67,13 +75,17 @@ def main() -> None:
             return root / remote.lstrip("/")
 
         def fetch_realpath(self, remote_path: str) -> str | None:
-            local = self._local(remote_path)
+            """`readlink -f` in the shell of the sandbox: a relative path starts at its current directory."""
+            full = remote_path if remote_path.startswith("/") else f"{SANDBOX_CWD}/{remote_path}"
+            local = self._local(os.path.normpath(full))
             if not local.is_file():
                 return None
             return "/" + os.path.relpath(os.path.realpath(local), os.path.realpath(root))
 
         def fetch_file(self, remote_path: str, local_dest: Path, *, max_bytes: int) -> None:
             fetched.append(remote_path)
+            if "boom" in remote_path:
+                raise OSError("stub failure")
             Path(local_dest).write_bytes(self._local(remote_path).read_bytes())
 
     os.environ["TERMINAL_ENV"] = "docker"
@@ -131,7 +143,7 @@ def main() -> None:
             mock.patch.object(
                 module,
                 "sandbox_path",
-                lambda raw, **k: os.path.normpath(raw) if raw.startswith("/") else None,
+                lambda raw, **k: os.path.normpath(raw) if raw else None,
             )
         )
     if seed == "deny":
@@ -183,7 +195,9 @@ def main() -> None:
     out["media"]["bytes_equal"] = bool(new) and new[0].read_bytes() == PNG  # type: ignore[index]
     run_case("preview", 'Widget:\n\n::preview{file="/workspace/widget.html" height="300"}\n')
     out["preview"]["bytes_equal"] = any(c.read_bytes() == HTML for c in copies())  # type: ignore[index]
-    run_case("preview_relative", '::preview{file="sub/dir/plot.png"}')
+    # Relative to the shell of the sandbox (/workspace/sub), not to /workspace.
+    run_case("preview_relative", '::preview{file="dir/plot.png"}')
+    run_case("second_raises", "MEDIA:/workspace/chart.png MEDIA:/workspace/boom.png")
     run_case(
         "quoted_spaces", 'MEDIA:"/workspace/chart.png" and MEDIA:`/workspace/sub/dir/plot.png`.'
     )
@@ -193,6 +207,9 @@ def main() -> None:
         "outside_tmp": "MEDIA:/tmp/outside.png",
         "dotdot": "MEDIA:/workspace/../etc/passwd",
         "dotdot_preview": '::preview{file="../etc/passwd"}',
+        "relative_not_in_cwd": '::preview{file="sub/dir/plot.png"}',
+        "relative_link_out": '::preview{file="to_out.png"}',
+        "relative_dash": '::preview{file="-n"}',
         "missing": "MEDIA:/workspace/none.png",
         "denied_dir": "MEDIA:/workspace/.ssh/id.png",
         "link_out": "MEDIA:/workspace/to_tmp.png",

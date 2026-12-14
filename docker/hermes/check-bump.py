@@ -685,6 +685,26 @@ def main() -> None:
             ),
             "the Webapp names its turns `desktop`, and `desktop` is a UI transport source (the platform gate of the plugin)",
         )
+        from terminal_backends.environment import BaseEnvironment
+
+        # The plugin asks the sandbox for the real path of a file (a relative one too, against the current directory of its
+        # shell), and binds the sandbox lookup to the session KEY. Both are read here, not only imported.
+        check(
+            callable(getattr(BaseEnvironment, "fetch_realpath", None))
+            and "readlink -f" in inspect.getsource(BaseEnvironment.fetch_realpath),
+            "the sandbox environment resolves a path with readlink -f in its own shell (fetch_realpath)",
+        )
+        key_tokens = session_context.set_session_vars(
+            session_key="check-bump-key", session_id="check-bump-id", source="desktop", platform=""
+        )
+        try:
+            key_seen = session_context.get_session_env("HERMES_SESSION_KEY")
+        finally:
+            session_context.clear_session_vars(key_tokens)
+        check(
+            key_seen == "check-bump-key",
+            "the session context answers HERMES_SESSION_KEY with the session key of a Webapp turn",
+        )
         from gateway.platforms.base import DOCUMENT_CACHE_DIR
         from hermes_cli.web_routers import files as web_files
 
@@ -706,8 +726,10 @@ def main() -> None:
                 "discover_plugins(force=True)\n"
                 "m = get_plugin_manager()\n"
                 "p = m._plugins.get('seshat-sandbox-media')\n"
-                "print(bool(p and p.enabled and not p.error), "
-                "[cb.__module__ for cb in m._hooks.get('transform_llm_output', [])], m.holds_stream())\n"
+                "import json\n"
+                "print(json.dumps({'loaded': bool(p and p.enabled and not p.error), "
+                "'hooks': [cb.__module__ for cb in m._hooks.get('transform_llm_output', [])], "
+                "'holds_stream': m.holds_stream()}))\n"
             )
             env = {k: v for k, v in os.environ.items() if k != "HERMES_MANAGED_DIR"} | {
                 "HERMES_HOME": str(plugin_home)
@@ -721,9 +743,14 @@ def main() -> None:
                 timeout=120,
             )
             shutil.rmtree(plugin_home, ignore_errors=True)
+            try:
+                loaded = json.loads(run.stdout.strip().splitlines()[-1])
+            except IndexError, ValueError:
+                loaded = {}
             check(
-                run.stdout.strip().endswith("False")
-                and run.stdout.startswith("True ['hermes_plugins.seshat_sandbox_media']"),
+                loaded.get("loaded") is True
+                and "hermes_plugins.seshat_sandbox_media" in loaded.get("hooks", [])
+                and loaded.get("holds_stream") is False,
                 "the plugin seshat-sandbox-media loads with the plugins block of config.yaml and registers "
                 "transform_llm_output, without hold_stream",
             )

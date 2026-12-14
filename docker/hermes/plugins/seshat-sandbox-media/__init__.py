@@ -15,6 +15,8 @@ rewritten final text (`response_transformed`).
 Rules:
 - Only paths under `/workspace` are copied. A path with a `..` part is refused as written, and the real
   path (symlinks resolved in the sandbox) must be under `/workspace` too.
+- A relative `::preview` path is resolved by the sandbox itself, against the current directory of its shell
+  (`readlink -f`). The plugin does not guess that directory. The result must be under `/workspace`.
 - Hermes's own deny list, 50 MB cap and delivery check apply (inside `fetch_remote_media`). The copy then
   passes the outbound file guard (secret scan, executable and type check).
 - Nothing is copied for a path that fails a rule, and the path stays as the model wrote it.
@@ -41,8 +43,10 @@ logger = logging.getLogger(__name__)
 HOOK = "transform_llm_output"
 # The sandbox workspace: the `seshat_hermes_scratch` volume (config.yaml `terminal.docker_volumes`).
 WORKSPACE = "/workspace"
-# Distinct sandbox files that one answer may copy. A chart or two is normal. A bound keeps the hook short.
+# Files that one answer may copy. A chart or two is normal. A refused or missing path does not count.
 MAX_FILES = 8
+# Distinct paths that one answer may try, copied or not. A bound keeps the hook short.
+MAX_PATHS = 32
 
 CopyOut = Callable[[str], str | None]
 Mask = Callable[[str], str]
@@ -52,8 +56,10 @@ _MEDIA_RE = re.compile(
     r"""MEDIA:[ \t]*(?:(?P<q>[`"'])(?P<qpath>[^`"'\n]+)(?P=q)|(?P<path>/[^\s`"']+))""",
     re.IGNORECASE,
 )
-# A sentence mark after an unquoted path is not part of the path.
-_TRAILING_MARKS = ".,;:!?)]}*_"
+# A sentence mark after an unquoted path is not part of the path. A closing bracket is not part of it either, unless
+# the path holds the opening bracket (`/workspace/plot_(1).png`).
+_SENTENCE_MARKS = ".,;:!?"
+_BRACKETS = {")": "(", "]": "[", "}": "{"}
 # `::preview{file="path"}`: a directive starts a word, as the Webapp reads it.
 _PREVIEW_RE = re.compile(r"(?<![^\s])::preview\{(?P<body>[^{}\n]{0,2048})\}")
 _FILE_ATTR_RE = re.compile(r"""(?<![\w-])file\s*=\s*(?P<q>["'])(?P<value>[^"'\n]+)(?P=q)""")
@@ -61,28 +67,40 @@ _URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 def sandbox_path(raw: str, *, allow_relative: bool = False) -> str | None:
-    """The normalized sandbox path for `raw`, or None when it is not a file under `/workspace`.
+    """The normalized path for `raw` to give to the sandbox, or None when it is not acceptable.
 
     Args:
         raw: The path as the model wrote it.
-        allow_relative: Read a relative path as relative to `/workspace` (only for `::preview`, whose
-            prompt hint shows `file="path.html"`).
+        allow_relative: Accept a relative path (only for `::preview`, whose prompt hint shows `file="path.html"`).
+            It is returned relative, and the sandbox resolves it against its own current directory.
 
     Returns:
-        An absolute path that starts with `/workspace/`, or None.
+        An absolute path that starts with `/workspace/`, or a relative path (only with `allow_relative`), or None.
+        The caller must check the real path of a relative one with this function again.
     """
-    if not raw or "\x00" in raw or "\\" in raw:
+    if not raw or "\x00" in raw or "\\" in raw or ".." in raw.split("/"):
         return None
     if raw.startswith("/"):
-        candidate = raw
-    elif allow_relative and not raw.startswith("~") and not _URL_SCHEME_RE.match(raw):
-        candidate = f"{WORKSPACE}/{raw}"
-    else:
+        normal = posixpath.normpath(raw)
+        return normal if normal.startswith(f"{WORKSPACE}/") else None
+    # No `~`, URL or leading `-` (the sandbox runs `readlink -f` on it, and `-` would read as an option).
+    if not allow_relative or raw.startswith(("~", "-")) or _URL_SCHEME_RE.match(raw):
         return None
-    if ".." in candidate.split("/"):
-        return None
-    normal = posixpath.normpath(candidate)
-    return normal if normal.startswith(f"{WORKSPACE}/") else None
+    normal = posixpath.normpath(raw)
+    return None if normal == "." else normal
+
+
+def _trim_path(raw: str) -> str:
+    """`raw` without the sentence marks and the unbalanced closing brackets at its end."""
+    while raw:
+        last = raw[-1]
+        if last in _SENTENCE_MARKS or (
+            last in _BRACKETS and raw.count(last) > raw.count(_BRACKETS[last])
+        ):
+            raw = raw[:-1]
+        else:
+            break
+    return raw
 
 
 def _identity(text: str) -> str:
@@ -98,7 +116,7 @@ def _references(masked: str) -> list[tuple[int, int, str, bool]]:
             found.append((start, end, match.group("qpath"), False))
             continue
         raw = match.group("path")
-        core = raw.rstrip(_TRAILING_MARKS)
+        core = _trim_path(raw)
         if core:
             start = match.start("path")
             found.append((start, start + len(core), core, False))
@@ -123,8 +141,8 @@ def rewrite_reply(text: str, copy_out: CopyOut, *, mask: Mask = _identity) -> st
     Args:
         text: The final answer.
         copy_out: Copies one sandbox path to the host and returns the host path, or None to refuse.
-            It is called only for a path that passes `sandbox_path`, once for each distinct path, and at most
-            `MAX_FILES` times.
+            It is called only for a path that passes `sandbox_path`, once for each distinct path. It stops after
+            `MAX_FILES` copies or `MAX_PATHS` paths.
         mask: Returns `text` with the spans blanked that must not count (code, quotes), the same length as
             its input. The default masks nothing.
 
@@ -141,7 +159,10 @@ def rewrite_reply(text: str, copy_out: CopyOut, *, mask: Mask = _identity) -> st
         if path is None:
             continue
         if path not in results:
-            results[path] = copy_out(path) if len(results) < MAX_FILES else None
+            copied = sum(1 for done in results.values() if done)
+            results[path] = (
+                copy_out(path) if copied < MAX_FILES and len(results) < MAX_PATHS else None
+            )
         host_path = results[path]
         if host_path:
             edits.append((start, end, host_path))
@@ -151,6 +172,15 @@ def rewrite_reply(text: str, copy_out: CopyOut, *, mask: Mask = _identity) -> st
 
 
 def _copy_out(path: str) -> str | None:
+    """Copy one sandbox file to the host cache, or return None. A failure refuses this path and no other."""
+    try:
+        return _copy_one(path)
+    except Exception as exc:  # one broken file must not undo the copies that came before it
+        logger.warning("sandbox media: the copy failed (%s)", type(exc).__name__)
+        return None
+
+
+def _copy_one(path: str) -> str | None:
     """Copy one sandbox file to the host cache with Hermes's own code, or return None."""
     from gateway.media_fetch import _active_remote_env, fetch_remote_media
     from gateway.session_context import get_session_env, scoped_current_session_id
@@ -166,7 +196,7 @@ def _copy_out(path: str) -> str | None:
         resolved = env.fetch_realpath(path)
         if not resolved or sandbox_path(resolved) is None:
             return None
-        copy = fetch_remote_media(resolved)
+        copy: str | None = fetch_remote_media(resolved)
     if not copy:
         return None
     try:

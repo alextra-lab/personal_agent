@@ -660,7 +660,14 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-    # Hermes logs are world-readable (mode 0644 in 0755 directories), so Filebeat needs no capability.
+    # The shipper runs as root with no capability, so root has no DAC_OVERRIDE. Hermes writes agent.log, errors.log
+    # and gateway.log as 0660 owned by 10001:10000 (managed mode), and the usage files 0644. The shipper reads the
+    # logs through the group of the files: gid 10000 is the `hermes` group of the image. `group_add` adds that one
+    # group and no capability (CAP_DAC_READ_SEARCH would read any file the mount shows, whatever its mode). The
+    # read-only `subpath: logs` mount still bounds what it reaches, and a 0600 file in it stays unreadable.
+    # docker/hermes/check-bump.py check 14 pins the gid in the image. A Hermes bump that changes it fails there.
+    group_add:
+      - "10000"
     read_only: true
     tmpfs:
       - /tmp

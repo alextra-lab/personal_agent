@@ -55,6 +55,12 @@ Checks:
    missing script, a timeout and a non-zero exit end the call with no directive; the real script, fed by Hermes'
    own payload serializer, writes one row with the ids and counters and no reply text or base URL, and prints nothing
    and exits 0 on every error. A failure here means: read the README, "Hermes telemetry: logs and usage into Elasticsearch (FRE-1854)".
+14. The group of the log files (FRE-1854). `filebeat-hermes` reads `agent.log` through `group_add: ["10000"]` in
+   docker-compose.cloud.yml (it runs as root with no capability, and Hermes writes the log 0660 in managed mode). The
+   `hermes` group of the image is gid 10000 (the boot hook, docker/stage2-hook.sh, keeps it while HERMES_GID and PGID are
+   unset; tests/scripts/test_filebeat_hermes_compose.py pins that the compose file sets neither), and the real logging code, run as
+   uid 10001 with that group, creates `agent.log`, `errors.log` and `gateway.log` as 0660 with group 10000. A failure
+   here means: change `group_add` and `SHIPPER_LOG_GID` together (README, "Hermes telemetry (FRE-1854)", the row on the scanner warning).
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -67,6 +73,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+
+# The gid that docker-compose.cloud.yml gives to `filebeat-hermes` (`group_add`). tests/scripts/test_filebeat_hermes_compose.py
+# checks that the two numbers are equal.
+SHIPPER_LOG_GID = 10000
 
 FAKE_SECRET_NAMES = [
     "EXA_API_KEY",
@@ -890,6 +900,65 @@ def main() -> None:
         if saved_accept is not None:
             os.environ["HERMES_ACCEPT_HOOKS"] = saved_accept
         shutil.rmtree(scratch13, ignore_errors=True)
+
+    # 14. The group of the log files (FRE-1854). The shipper runs as root with all capabilities dropped, so it reads the
+    # 0660 log files only through a supplementary group. The numbers below are those of the image, not of a guess.
+    scratch14 = Path(tempfile.mkdtemp())
+    try:
+        group = subprocess.run(
+            ["getent", "group", "hermes"], capture_output=True, text=True, check=False
+        ).stdout.split(":")
+        check(
+            len(group) > 2 and group[2] == str(SHIPPER_LOG_GID),
+            f"the hermes group of the image is gid {SHIPPER_LOG_GID} (the value of group_add)",
+        )
+        probe = (
+            "import logging, os, sys\n"
+            "os.environ['HERMES_HOME'] = sys.argv[1]\n"
+            "sys.path.insert(0, '/opt/hermes')\n"
+            "import hermes_logging\n"
+            "hermes_logging.setup_logging(mode='gateway')\n"
+            "logging.getLogger('probe').info('line')\n"
+            "for h in logging.getLogger().handlers:\n"
+            "    h.flush()\n"
+            "for n in ('agent.log', 'errors.log', 'gateway.log'):\n"
+            "    st = os.stat(os.path.join(sys.argv[1], 'logs', n))\n"
+            "    print(n, oct(st.st_mode & 0o777), st.st_gid)\n"
+        )
+        os.chown(scratch14, 10001, SHIPPER_LOG_GID)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HERMES_MANAGED": "true",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        made = subprocess.run(
+            [
+                "setpriv",
+                "--reuid=10001",
+                f"--regid={SHIPPER_LOG_GID}",
+                "--clear-groups",
+                sys.executable,
+                "-c",
+                probe,
+                str(scratch14),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd="/opt/hermes",
+            env=env,
+        )
+        rows = [line.split() for line in made.stdout.splitlines()]
+        check(
+            [r[0] for r in rows] == ["agent.log", "errors.log", "gateway.log"]
+            and all(r[1] == "0o660" and r[2] == str(SHIPPER_LOG_GID) for r in rows),
+            "in managed mode as uid 10001 and the hermes group, the three log files are mode 0660 with group 10000"
+            + ("" if rows else f" (the probe failed: {made.stderr[-120:].strip()})"),
+        )
+    except Exception as exc:  # noqa: BLE001 - a missing tool or a changed module is a failed check
+        check(False, f"check 14 did not run to its end ({type(exc).__name__}: {str(exc)[:120]})")
+    finally:
+        shutil.rmtree(scratch14, ignore_errors=True)
 
     print(f"{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

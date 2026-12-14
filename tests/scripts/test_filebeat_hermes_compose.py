@@ -129,6 +129,40 @@ def test_it_is_hardened_like_the_other_sidecars_or_better() -> None:
     assert service["restart"] == "unless-stopped"
 
 
+def test_it_reads_the_0660_logs_through_a_group_and_has_no_capability_added() -> None:
+    """The logs are 0660 owned by 10001:10000. The shipper is root without DAC_OVERRIDE: it needs the group."""
+    service = _service()
+
+    assert service["group_add"] == ["10000"]
+    assert "cap_add" not in service
+    assert service["cap_drop"] == ["ALL"]
+    assert "user" not in service, (
+        "the shipper stays root: a different uid would not own its registry"
+    )
+
+
+def test_the_group_of_the_shipper_equals_the_pinned_gid_of_check_bump() -> None:
+    """`group_add` and `SHIPPER_LOG_GID` of check-bump.py (check 14, run in the Hermes image) are one number."""
+    bump = (_ROOT / "docker" / "hermes" / "check-bump.py").read_text()
+    pinned = re.search(r"^SHIPPER_LOG_GID = (\d+)$", bump, re.MULTILINE)
+    assert pinned is not None
+
+    assert [pinned.group(1)] == _service()["group_add"]
+
+
+def test_hermes_does_not_set_a_group_id_that_would_move_the_log_group() -> None:
+    """The log files take the `hermes` group of the image.
+
+    The boot hook of the image keeps that group while `HERMES_GID` and its alias `PGID` are unset.
+    check-bump.py check 14 pins the gid of the image. This test pins that the compose file does not move it.
+    """
+    hermes = yaml.safe_load(_HERMES_COMPOSE.read_text())["services"]["hermes"]
+    environment = hermes.get("environment") or {}
+    names = environment if isinstance(environment, dict) else [e.split("=")[0] for e in environment]
+
+    assert {"HERMES_GID", "PGID"}.isdisjoint(names)
+
+
 def test_nothing_enables_the_profile_for_every_command() -> None:
     """COMPOSE_PROFILES in a compose file env or .env.example would start it with every `up` (M23)."""
     for path in (_COMPOSE, _ROOT / ".env.example", _ROOT / "Makefile"):

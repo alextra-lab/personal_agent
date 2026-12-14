@@ -3,7 +3,7 @@
 # Hermes merges this file over the user config (hermes_cli/managed_scope.py apply_managed_overlay: a deep
 # merge per leaf, a list replaces the list below it) on every read of the configuration. A write that a
 # signed-in Webapp user makes, through PUT /api/config, PUT /api/tools/terminal/backend, `config.set` over the
-# chat socket or `cli.exec`, then cannot change the three pinned settings: the effective value stays.
+# chat socket or `cli.exec`, then cannot change the pinned settings: the effective value stays.
 #
 # What this does NOT do: a user with a shell in the container can still edit /opt/data/config.yaml (the
 # overlay wins at read time, so the edit has no effect on these keys), and can still start anything else.
@@ -13,6 +13,11 @@
 #   terminal.backend             the model's `terminal` tool always runs in a sandbox container
 #   platform_toolsets            the three platform lists
 #   agent.disabled_toolsets      every toolset that runs in the Hermes process
+#   memory.write_approval        every write to MEMORY.md and USER.md waits for the owner (FRE-1853)
+#   skills.write_approval        every skill write waits for the owner (FRE-1853)
+# The two approvals are pinned because `/memory approval off`, `/skills approval off` and PUT /api/config write
+# these keys (gateway/slash_commands.py `_write_approval_setter`, tui_gateway/methods_tools.py
+# `_write_approval_mode_setter`). The overlay wins at read time, so the staged-write gate stays on.
 # These copies must equal config.yaml. tests/scripts/test_hermes_webapp.py checks that.
 terminal:
   backend: docker
@@ -43,3 +48,7 @@ agent:
     - video_gen
     - vision
     - x_search
+memory:
+  write_approval: true
+skills:
+  write_approval: true

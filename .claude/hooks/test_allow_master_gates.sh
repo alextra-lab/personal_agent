@@ -151,6 +151,9 @@ assert_decline "second SERVICE" "ENV=cloud make rebuild SERVICE=seshat-gateway S
 assert_decline "second make target" "ENV=cloud make rebuild deploy SERVICE=seshat-gateway"
 assert_decline "make deploy" "ENV=cloud make deploy"
 assert_decline "make build-full" "ENV=cloud make build-full"
+assert_decline "make harness (FRE-1852: the owner's ask rule decides)" "make harness HARNESS=hermes"
+assert_decline "make harness with ENV=cloud" "ENV=cloud make harness HARNESS=seshat"
+assert_decline "the harness script" "bash infrastructure/scripts/harness.sh switch hermes"
 assert_decline "extra make variable" "ENV=cloud make rebuild SERVICE=seshat-gateway FORCE=1"
 
 # --- declined: chaining and shell syntax ----------------------------------------------------

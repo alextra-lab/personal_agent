@@ -1,0 +1,559 @@
+# ruff: noqa: D103
+"""Tests for the harness switch (FRE-1852): Hermes or Seshat runs, the platform stays on.
+
+No test touches Docker. A fake `docker` on PATH records its arguments and answers the two reads that
+the script makes (the busy query and `ps`). So each test proves the command lines that the script
+would run on the VPS. The live proof is the runbook in docs/guides/HARNESS_SWITCH.md.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
+
+import pytest
+import yaml
+
+from personal_agent.config.config_guard import repo_root
+
+_ROOT = repo_root()
+_SCRIPT = _ROOT / "infrastructure" / "scripts" / "harness.sh"
+_DEPLOY = _ROOT / "infrastructure" / "scripts" / "deploy.sh"
+_CLOUD = _ROOT / "docker-compose.cloud.yml"
+_HERMES_COMPOSE = _ROOT / "docker" / "hermes" / "docker-compose.yml"
+
+# The ticket's table, written out. The script's own lists must equal these.
+_PLATFORM = [
+    "postgres",
+    "elasticsearch",
+    "tempo",
+    "otel-collector",
+    "grafana",
+    "caddy",
+    "filebeat",
+    "cloudflared",
+]
+_SESHAT = [
+    "seshat-gateway",
+    "seshat-pwa",
+    "neo4j",
+    "redis",
+    "seshat-dev-broker",
+    "dev-agent-proxy",
+    "dev-fetch-proxy",
+]
+_HERMES = ["hermes", "hermes-signal", "hermes-proxy"]
+_HERMES_ONE_SHOTS = {"hermes-config", "hermes-overlay-check"}
+
+_FAKE_DOCKER = """#!/usr/bin/env bash
+args="$*"
+printf '%s\\n' "${args//$'\\n'/ }" >>"$FAKE_DOCKER_LOG"
+case " $* " in
+  *" psql "*)
+    [ -z "${FAKE_PSQL_FAIL:-}" ] || exit 1
+    echo "${FAKE_PSQL_OUT-0 0}"
+    ;;
+  *" ps --services --status running"*)
+    case " $* " in
+      *" -p hermes "*) printf '%s' "${FAKE_RUNNING_HERMES:-}" ;;
+      *) printf '%s' "${FAKE_RUNNING_CLOUD:-}" ;;
+    esac
+    ;;
+esac
+"""
+_FAKE_SSH = '#!/usr/bin/env bash\nshift\nexec bash -c "$1"\n'
+_FAKE_GIT = '#!/usr/bin/env bash\n[ "$1" = rev-parse ] && echo main\nexit 0\n'
+
+
+def _executable(path: Path, text: str) -> None:
+    path.write_text(text)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+class Harness:
+    """One test's fake Docker, state file and environment."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        """Write the fake commands and the environment under ``tmp_path``."""
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        _executable(self.bin / "docker", _FAKE_DOCKER)
+        _executable(self.bin / "ssh", _FAKE_SSH)
+        _executable(self.bin / "git", _FAKE_GIT)
+        _executable(self.bin / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+        self.log = tmp_path / "docker.log"
+        self.log.write_text("")
+        self.state = tmp_path / "state" / "harness_state"
+        self.env: dict[str, str] = {
+            **os.environ,
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "FAKE_DOCKER_LOG": str(self.log),
+            "HARNESS_STATE_FILE": str(self.state),
+        }
+        for name in ("HARNESS_DRY_RUN", "HARNESS_FORCE"):
+            self.env.pop(name, None)
+
+    def set_state(self, value: str) -> None:
+        """Write the state file."""
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        self.state.write_text(f"{value}\n")
+
+    def script(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        """Run harness.sh with the fake Docker."""
+        return self.run(["bash", str(_SCRIPT), *args], extra=extra)
+
+    def run(
+        self, command: Sequence[str], cwd: Path = _ROOT, extra: Mapping[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a command with the fake Docker on PATH."""
+        return subprocess.run(
+            list(command),
+            cwd=cwd,
+            env={**self.env, **(extra or {})},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def commands(self) -> list[str]:
+        """The recorded Docker commands, with the repository path made short."""
+        text = self.log.read_text().replace(str(_ROOT), "<root>")
+        return [
+            re.sub(r"^compose -f \S*docker-compose\.cloud\.yml", "cloud", line)
+            .replace("compose -p hermes -f <root>/docker/hermes/docker-compose.yml", "hermes")
+            .strip()
+            for line in text.splitlines()
+        ]
+
+    def changing_commands(self) -> list[str]:
+        """Every recorded command except the two reads (the busy query and `ps`)."""
+        return [c for c in self.commands() if " psql " not in f" {c} " and " ps " not in f" {c} "]
+
+
+@pytest.fixture
+def harness(tmp_path: Path) -> Harness:
+    return Harness(tmp_path)
+
+
+def _services(command: str, verb: str) -> list[str]:
+    """The words after `<prefix> <verb> [options]`."""
+    words = command.split()
+    return [w for w in words[words.index(verb) + 1 :] if not w.startswith("-")]
+
+
+# ── AC-1: the lists ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_script_lists_equal_the_ticket_table() -> None:
+    text = _SCRIPT.read_text()
+    for name, expected in (("PLATFORM", _PLATFORM), ("SESHAT", _SESHAT), ("HERMES", _HERMES)):
+        match = re.search(rf"^{name}=\(([^)]*)\)", text, re.MULTILINE)
+        assert match is not None, name
+        assert match.group(1).split() == expected
+
+
+def test_the_lists_cover_both_compose_files_exactly() -> None:
+    cloud = set(yaml.safe_load(_CLOUD.read_text())["services"])
+    hermes = set(yaml.safe_load(_HERMES_COMPOSE.read_text())["services"])
+    assert cloud == set(_PLATFORM) | set(_SESHAT), "a new cloud service needs a list in harness.sh"
+    assert not set(_PLATFORM) & set(_SESHAT)
+    assert hermes == set(_HERMES) | _HERMES_ONE_SHOTS, "a new Hermes service needs a list"
+
+
+def test_every_service_keeps_restart_unless_stopped() -> None:
+    """A service that `stop` stopped stays stopped after a reboot only under this policy."""
+    cloud = yaml.safe_load(_CLOUD.read_text())["services"]
+    hermes = yaml.safe_load(_HERMES_COMPOSE.read_text())["services"]
+    for name in _PLATFORM + _SESHAT:
+        assert cloud[name]["restart"] == "unless-stopped", name
+    for name in _HERMES:
+        assert hermes[name]["restart"] == "unless-stopped", name
+
+
+def _transitive_dependencies(services: Mapping[str, Mapping[str, object]], name: str) -> set[str]:
+    found: set[str] = set()
+    todo = [name]
+    while todo:
+        depends = services[todo.pop()].get("depends_on") or {}
+        for dep in depends:  # type: ignore[attr-defined]
+            if dep not in found:
+                found.add(dep)
+                todo.append(dep)
+    return found
+
+
+def test_the_platform_services_that_pull_in_the_seshat_harness() -> None:
+    """These are the services whose plain `up -d` starts the gateway again (master's measurement)."""
+    cloud = yaml.safe_load(_CLOUD.read_text())["services"]
+    hazard = {n for n in _PLATFORM if _transitive_dependencies(cloud, n) & set(_SESHAT)}
+    assert hazard == {"caddy", "filebeat", "cloudflared"}
+
+
+def test_caddy_health_does_not_probe_the_gateway() -> None:
+    """Caddy stays healthy with the gateway stopped: its check reads Caddy's own admin API."""
+    caddy = yaml.safe_load(_CLOUD.read_text())["services"]["caddy"]
+    probe = " ".join(caddy["healthcheck"]["test"])
+    assert "2019" in probe
+    assert not re.search(r"9001|gateway|pwa|3000", probe)
+
+
+def test_switch_to_hermes_stops_exactly_the_seshat_harness(harness: Harness) -> None:
+    harness.set_state("seshat")
+    result = harness.script("switch", "hermes")
+    assert result.returncode == 0, result.stderr
+    stop, start = harness.changing_commands()
+    assert stop.startswith("cloud stop ")
+    assert sorted(_services(stop, "stop")) == sorted(_SESHAT)
+    assert not set(_services(stop, "stop")) & set(_PLATFORM)
+    assert start == "hermes up -d"
+    assert harness.state.read_text().strip() == "hermes"
+
+
+def test_switch_to_seshat_stops_exactly_the_hermes_services(harness: Harness) -> None:
+    harness.set_state("hermes")
+    result = harness.script("switch", "seshat")
+    assert result.returncode == 0, result.stderr
+    stop, start = harness.changing_commands()
+    assert stop.startswith("hermes stop ")
+    assert sorted(_services(stop, "stop")) == sorted(_HERMES)
+    assert start.startswith("cloud up -d ")
+    assert sorted(_services(start, "up")) == sorted(_SESHAT)
+    assert not set(_services(start, "up")) & set(_PLATFORM)
+    assert harness.state.read_text().strip() == "seshat"
+    assert _HERMES_ONE_SHOTS.isdisjoint(" ".join(harness.commands()).split())
+
+
+@pytest.mark.parametrize("target", ["hermes", "seshat"])
+def test_a_switch_never_removes_anything(harness: Harness, target: str) -> None:
+    result = harness.script("switch", target)
+    assert result.returncode == 0, result.stderr
+    for command in harness.commands():
+        words = command.split()
+        assert not {"down", "rm", "kill", "prune", "network", "volume", "-v", "--volumes"} & set(
+            words
+        ), command
+        assert not any("seshat_hermes_net" in w for w in words)
+
+
+def test_a_switch_stops_the_old_harness_before_it_starts_the_new_one(harness: Harness) -> None:
+    harness.script("switch", "hermes")
+    verbs = [c.split()[1] if c.startswith("cloud") else c.split()[1] for c in harness.commands()]
+    assert verbs[-2:] == ["stop", "up"]
+
+
+@pytest.mark.parametrize("bad", ["", "both", "Hermes", "hermes seshat", "hermes;ls", "-v"])
+def test_an_unknown_target_is_refused(harness: Harness, bad: str) -> None:
+    result = harness.script("switch", bad) if bad else harness.script("switch")
+    assert result.returncode != 0
+    assert harness.commands() == []
+    assert not harness.state.exists()
+
+
+def test_dry_run_prints_the_commands_and_changes_nothing(harness: Harness) -> None:
+    result = harness.script("switch", "hermes", HARNESS_DRY_RUN="1")
+    assert result.returncode == 0, result.stderr
+    assert harness.commands() == []
+    assert not harness.state.exists()
+    printed = [line for line in result.stdout.splitlines() if line.startswith("+ docker")]
+    assert any(" stop seshat-gateway " in line for line in printed)
+    assert any(line.rstrip().endswith("up -d") for line in printed)
+
+
+# ── AC-3: the busy check ────────────────────────────────────────────────────────────────────────
+
+
+def test_it_refuses_while_a_dev_job_is_active(harness: Harness) -> None:
+    harness.set_state("seshat")
+    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="1 0")
+    assert result.returncode != 0
+    assert "dev job" in result.stderr
+    assert harness.changing_commands() == []
+    assert harness.state.read_text().strip() == "seshat"
+
+
+def test_it_refuses_while_a_chat_turn_is_open(harness: Harness) -> None:
+    harness.set_state("seshat")
+    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="0 2")
+    assert result.returncode != 0
+    assert "chat turn" in result.stderr
+    assert harness.changing_commands() == []
+    assert harness.state.read_text().strip() == "seshat"
+
+
+@pytest.mark.parametrize("answer", ["", "garbage", "0", "x 0", "0 y"])
+def test_it_refuses_when_it_cannot_read_the_busy_state(harness: Harness, answer: str) -> None:
+    assert harness.script("switch", "hermes", FAKE_PSQL_OUT=answer).returncode != 0
+    assert harness.changing_commands() == []
+
+
+def test_it_refuses_when_the_busy_query_fails(harness: Harness) -> None:
+    result = harness.script("switch", "hermes", FAKE_PSQL_FAIL="1")
+    assert result.returncode != 0
+    assert harness.changing_commands() == []
+
+
+def test_force_skips_the_busy_check(harness: Harness) -> None:
+    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="1 1", HARNESS_FORCE="1")
+    assert result.returncode == 0, result.stderr
+    assert not any(" psql " in f" {c} " for c in harness.commands())
+    assert harness.changing_commands()[0].startswith("cloud stop ")
+
+
+def test_the_busy_check_reads_the_one_job_slot_and_the_turn_end_events() -> None:
+    """The query names every dev-job state of the one-job index, and the three turn ends."""
+    script = _SCRIPT.read_text()
+    index = (_ROOT / "docker" / "postgres" / "init.sql").read_text()
+    active = re.search(
+        r"dev_jobs_one_active ON dev_jobs \(\(true\)\)\s+WHERE state IN \(([^)]*)\)", index
+    )
+    assert active is not None
+    for state in re.findall(r"'(\w+)'", active.group(1)):
+        assert f"'{state}'" in script, state
+    for event in ("DONE", "CANCELLED", "RUN_ERROR"):
+        assert f"'{event}'" in script
+
+
+def test_switching_to_seshat_does_not_run_the_busy_check(harness: Harness) -> None:
+    harness.script("switch", "seshat")
+    assert not any(" psql " in f" {c} " for c in harness.commands())
+
+
+# ── AC-2: no Seshat service starts while Hermes is active ──────────────────────────────────────
+
+
+def test_a_missing_state_file_means_seshat(harness: Harness) -> None:
+    assert harness.script("up").returncode == 0
+    assert harness.commands() == ["cloud up -d"]
+
+
+@pytest.mark.parametrize("content", ["", "both\n", "HERMES\n", "hermes seshat\n"])
+def test_a_bad_state_file_stops_every_start(harness: Harness, content: str) -> None:
+    harness.state.parent.mkdir(parents=True)
+    harness.state.write_text(content)
+    assert harness.script("up").returncode != 0
+    assert harness.script("up", "caddy").returncode != 0
+    assert harness.script("guard", "seshat-gateway").returncode != 0
+    assert harness.commands() == []
+
+
+def test_while_seshat_is_active_up_is_the_old_command(harness: Harness) -> None:
+    harness.set_state("seshat")
+    harness.script("up")
+    harness.script("up", "seshat-gateway")
+    assert harness.commands() == ["cloud up -d", "cloud up -d seshat-gateway"]
+
+
+def test_while_hermes_is_active_up_starts_the_platform_without_dependencies(
+    harness: Harness,
+) -> None:
+    harness.set_state("hermes")
+    assert harness.script("up").returncode == 0
+    [command] = harness.commands()
+    assert command.startswith("cloud up -d --no-deps ")
+    assert _services(command, "up") == _PLATFORM
+
+
+def test_while_hermes_is_active_a_caddy_recreate_has_no_dependencies(harness: Harness) -> None:
+    harness.set_state("hermes")
+    assert harness.script("up", "caddy").returncode == 0
+    assert harness.commands() == ["cloud up -d --no-deps caddy"]
+
+
+@pytest.mark.parametrize("service", _SESHAT)
+def test_while_hermes_is_active_a_seshat_service_is_not_started(
+    harness: Harness, service: str
+) -> None:
+    harness.set_state("hermes")
+    result = harness.script("up", service)
+    assert result.returncode == 0
+    assert harness.commands() == []
+    assert "not started" in result.stderr
+
+
+def test_while_hermes_is_active_an_unknown_service_is_refused(harness: Harness) -> None:
+    harness.set_state("hermes")
+    assert harness.script("up", "caddy", "something-new").returncode != 0
+    assert harness.commands() == []
+
+
+def _deploy_tree(harness: Harness, tmp_path: Path) -> Path:
+    """A copy of the VPS layout that deploy.sh and harness.sh need, with a state file."""
+    tree = tmp_path / "vps"
+    (tree / "infrastructure" / "scripts").mkdir(parents=True)
+    shutil.copy(_SCRIPT, tree / "infrastructure" / "scripts" / "harness.sh")
+    (tree / ".env").write_text("")
+    (tree / "docker-compose.cloud.yml").write_text("services: {}\n")
+    harness.env["HARNESS_STATE_FILE"] = str(tree / "telemetry" / "harness_state")
+    harness.state = tree / "telemetry" / "harness_state"
+    return tree
+
+
+def _deploy(harness: Harness, tree: Path, *flags: str) -> subprocess.CompletedProcess[str]:
+    return harness.run(
+        ["bash", str(_DEPLOY), *flags],
+        cwd=tree,
+        extra={"VPS_SSH_HOST": "vps-test", "VPS_DEPLOY_PATH": str(tree)},
+    )
+
+
+def _starting_commands(harness: Harness) -> list[str]:
+    return [c for c in harness.commands() if " up " in f" {c} "]
+
+
+@pytest.mark.parametrize("flags", [(), ("--build",), ("--full",)], ids=["deploy", "build", "full"])
+def test_a_deploy_starts_no_seshat_service_while_hermes_is_active(
+    harness: Harness, tmp_path: Path, flags: tuple[str, ...]
+) -> None:
+    tree = _deploy_tree(harness, tmp_path)
+    harness.set_state("hermes")
+    result = _deploy(harness, tree, *flags)
+    assert result.returncode == 0, result.stdout + result.stderr
+    starts = _starting_commands(harness)
+    for command in starts:
+        assert "--no-deps" in command.split(), command
+        assert set(_services(command, "up")) <= set(_PLATFORM), command
+    if not flags or flags == ("--full",):
+        assert starts == [f"cloud up -d --no-deps {' '.join(_PLATFORM)}"]
+    else:  # --build: the image is built, and no service starts
+        assert starts == []
+        assert any(c.endswith("build seshat-gateway") for c in harness.commands())
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ((), "cloud up -d"),
+        (("--build",), "cloud up -d seshat-gateway"),
+        (("--full",), "cloud up -d"),
+    ],
+    ids=["deploy", "build", "full"],
+)
+def test_a_deploy_is_unchanged_while_seshat_is_active(
+    harness: Harness, tmp_path: Path, flags: tuple[str, ...], expected: str
+) -> None:
+    tree = _deploy_tree(harness, tmp_path)
+    harness.set_state("seshat")
+    result = _deploy(harness, tree, *flags)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _starting_commands(harness) == [expected]
+
+
+def test_a_deploy_with_a_bad_state_file_starts_nothing(harness: Harness, tmp_path: Path) -> None:
+    tree = _deploy_tree(harness, tmp_path)
+    harness.state.parent.mkdir(parents=True)
+    harness.state.write_text("garbage\n")
+    assert _deploy(harness, tree).returncode != 0
+    assert _starting_commands(harness) == []
+
+
+def test_deploy_sh_has_no_bare_compose_up() -> None:
+    """Every start in deploy.sh goes through harness.sh."""
+    for line in _DEPLOY.read_text().splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        assert not re.search(r"docker compose .*\bup\b", line), line
+
+
+def _make(harness: Harness, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+    return harness.run(["make", "--no-print-directory", *args], extra=extra)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("rebuild", "ENV=cloud", "SERVICE=seshat-gateway"),
+        ("rebuild", "ENV=cloud", "SERVICE=seshat-pwa"),
+        ("rebuild", "ENV=cloud", "SERVICE=neo4j"),
+        ("rebuild-pwa",),
+        ("up", "ENV=cloud"),
+        ("up", "ENV=cloud", "SERVICE=redis"),
+    ],
+)
+def test_make_refuses_to_start_a_seshat_service_while_hermes_is_active(
+    harness: Harness, args: tuple[str, ...]
+) -> None:
+    harness.set_state("hermes")
+    result = _make(harness, *args)
+    assert result.returncode != 0
+    assert "Hermes is active" in result.stderr
+    assert harness.commands() == []
+
+
+def test_make_rebuild_of_caddy_keeps_no_deps_and_passes_the_guard(harness: Harness) -> None:
+    harness.set_state("hermes")
+    result = _make(harness, "-n", "rebuild", "ENV=cloud", "SERVICE=caddy")
+    assert result.returncode == 0
+    assert "harness.sh guard caddy" in result.stdout
+    assert "up -d --no-deps caddy" in result.stdout
+    assert _make(harness, "-n", "rebuild", "ENV=cloud", "SERVICE=caddy").returncode == 0
+    real = harness.script("guard", "caddy", "filebeat", "grafana")
+    assert real.returncode == 0
+
+
+def test_make_harness_runs_the_script_and_the_status_target_reads(harness: Harness) -> None:
+    dry = _make(harness, "harness", "HARNESS=hermes", HARNESS_DRY_RUN="1")
+    assert dry.returncode == 0, dry.stderr
+    assert "stop seshat-gateway seshat-pwa" in dry.stdout
+    assert harness.commands() == []
+    assert _make(harness, "harness").returncode != 0
+    harness.set_state("hermes")
+    harness.env["FAKE_RUNNING_CLOUD"] = "postgres\ncaddy\n"
+    harness.env["FAKE_RUNNING_HERMES"] = "hermes\nhermes-signal\nhermes-proxy\n"
+    status = _make(harness, "harness-status")
+    assert status.returncode == 0, status.stderr
+    assert "active harness (state file): hermes" in status.stdout
+
+
+# ── status ──────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_status_reports_a_mismatch(harness: Harness) -> None:
+    harness.set_state("hermes")
+    running = "postgres\nseshat-gateway\n"
+    result = harness.script("status", FAKE_RUNNING_CLOUD=running)
+    assert result.returncode != 0
+    assert "MISMATCH" in result.stderr
+    assert "seshat harness running (1/7): seshat-gateway" in result.stdout
+    harness.set_state("seshat")
+    result = harness.script("status", FAKE_RUNNING_HERMES="hermes\n")
+    assert result.returncode != 0
+    assert "MISMATCH" in result.stderr
+
+
+def test_status_is_clean_when_the_state_matches_the_containers(harness: Harness) -> None:
+    harness.set_state("seshat")
+    result = harness.script("status", FAKE_RUNNING_CLOUD="postgres\nneo4j\nseshat-gateway\n")
+    assert result.returncode == 0, result.stderr
+    assert "hermes harness running (0/3): none" in result.stdout
+
+
+# ── AC-4: the permission rules ──────────────────────────────────────────────────────────────────
+
+
+def test_the_ask_rules_cover_the_switch_and_nothing_allows_it() -> None:
+    permissions = json.loads((_ROOT / ".claude" / "settings.json").read_text())["permissions"]
+    assert "Bash(make harness:*)" in permissions["ask"]
+    assert "Bash(bash infrastructure/scripts/harness.sh:*)" in permissions["ask"]
+    assert not [rule for rule in permissions["allow"] if "harness" in rule]
+
+
+def test_the_makefile_lists_the_new_targets_as_phony() -> None:
+    phony = next(
+        line for line in (_ROOT / "Makefile").read_text().splitlines() if line.startswith(".PHONY")
+    )
+    assert " harness " in phony and " harness-status " in phony
+
+
+def _lines(text: str) -> Iterator[str]:
+    yield from (line for line in text.splitlines() if line.strip())
+
+
+def test_the_state_file_is_outside_git() -> None:
+    ignored = set(_lines((_ROOT / ".gitignore").read_text()))
+    assert "telemetry/harness_state" in ignored

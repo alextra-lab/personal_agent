@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+# harness.sh — run Hermes or Seshat, never both (FRE-1852)
+#
+# Run on the VPS, from the repository root:   make harness HARNESS=hermes|seshat
+#                                             make harness-status
+#
+# The platform (Caddy, cloudflared, Postgres, Elasticsearch, Filebeat, OTel collector, Tempo,
+# Grafana) always runs. The Seshat harness and the Hermes harness (the `hermes` Compose project in
+# docker/hermes) take turns. The active one is recorded in one state file outside git. A missing
+# file means `seshat`.
+#
+# Commands:
+#   switch hermes|seshat   stop the other harness, then start this one
+#   status                 print the state and the running services; exit 1 on a mismatch
+#   up [SERVICE...]        `up -d` for a deploy: the same as before while Seshat is active; while
+#                          Hermes is active it starts platform services only, with --no-deps
+#   guard [SERVICE...]     exit 1 if Hermes is active and the command would start a Seshat service
+#
+# Rules that this script keeps:
+#   - It stops with `stop`, never `down`. No container, volume or network is removed. The network
+#     seshat_hermes_net belongs to Caddy and is never touched.
+#   - `restart: unless-stopped` keeps a stopped service stopped after a reboot.
+#   - Before it stops the Seshat harness it refuses if a dev job is active or a chat turn is open.
+#
+# Environment (for tests and for master):
+#   HARNESS_STATE_FILE     state file (default: telemetry/harness_state under the repository)
+#   HARNESS_DRY_RUN=1      print the Docker commands, run none, write no state
+#   HARNESS_FORCE=1        skip the busy check
+# ─────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+STATE_FILE="${HARNESS_STATE_FILE:-$REPO_ROOT/telemetry/harness_state}"
+CLOUD_FILE="$REPO_ROOT/docker-compose.cloud.yml"
+HERMES_FILE="$REPO_ROOT/docker/hermes/docker-compose.yml"
+
+# One list for each part. tests/scripts/test_harness_switch.py pins them to the two compose files:
+# a new service there fails the test until it is put in one list here.
+PLATFORM=(postgres elasticsearch tempo otel-collector grafana caddy filebeat cloudflared)
+SESHAT=(seshat-gateway seshat-pwa neo4j redis seshat-dev-broker dev-agent-proxy dev-fetch-proxy)
+HERMES=(hermes hermes-signal hermes-proxy)
+
+# Open work, read from Postgres in one call: "<active dev jobs> <open chat turns>".
+# - The dev-job states are the ones that hold the one-job slot (dev_jobs_one_active).
+# - The gateway keeps its running turns in process memory and reports none. The durable sign of a
+#   turn is session_events: a turn ends with DONE, CANCELLED or RUN_ERROR. A session whose newest
+#   event (turn_status readings left out) is none of these, and is under 30 minutes old, has a turn
+#   that runs or waits for the owner.
+BUSY_SQL="SELECT
+  (SELECT count(*) FROM dev_jobs
+    WHERE state IN ('queued', 'running', 'awaiting_budget', 'checking', 'delivering')),
+  (SELECT count(*) FROM (
+      SELECT DISTINCT ON (session_id) event_type
+        FROM session_events
+       WHERE event_type <> 'STATE_DELTA' AND created_at > now() - interval '30 minutes'
+       ORDER BY session_id, seq DESC) newest
+    WHERE event_type NOT IN ('DONE', 'CANCELLED', 'RUN_ERROR'))"
+
+die() {
+  echo "harness: $*" >&2
+  exit 1
+}
+
+contains() { # contains NEEDLE ITEM...
+  local needle="$1" item
+  shift
+  for item in "$@"; do
+    [ "$item" = "$needle" ] && return 0
+  done
+  return 1
+}
+
+run() {
+  if [ -n "${HARNESS_DRY_RUN:-}" ]; then
+    printf '+'
+    printf ' %q' "$@"
+    printf '\n'
+  else
+    "$@"
+  fi
+}
+
+cloud() { run docker compose -f "$CLOUD_FILE" "$@"; }
+hermes() { run docker compose -p hermes -f "$HERMES_FILE" "$@"; }
+
+read_state() {
+  local state="seshat"
+  if [ -f "$STATE_FILE" ]; then
+    state="$(head -n 1 "$STATE_FILE" | tr -d '[:space:]')"
+  fi
+  case "$state" in
+    seshat | hermes) printf '%s\n' "$state" ;;
+    *) die "the state file holds '$state', not seshat or hermes. Fix $STATE_FILE" ;;
+  esac
+}
+
+write_state() {
+  [ -n "${HARNESS_DRY_RUN:-}" ] && return 0
+  mkdir -p "$(dirname "$STATE_FILE")"
+  printf '%s\n' "$1" >"$STATE_FILE.tmp"
+  mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
+
+busy_check() {
+  if [ -n "${HARNESS_FORCE:-}" ]; then
+    echo "harness: HARNESS_FORCE is set, so the busy check is skipped" >&2
+    return 0
+  fi
+  if [ -n "${HARNESS_DRY_RUN:-}" ]; then
+    cloud exec -T postgres psql -U agent -d personal_agent -tA -F ' ' -c "$BUSY_SQL"
+    return 0
+  fi
+  local out jobs turns
+  out="$(docker compose -f "$CLOUD_FILE" exec -T postgres psql -U agent -d personal_agent \
+    -tA -F ' ' -c "$BUSY_SQL")" ||
+    die "cannot read the dev jobs and the chat turns. Fix that, or set HARNESS_FORCE=1 to skip the check"
+  read -r jobs turns <<<"$out"
+  [[ "${jobs:-}" =~ ^[0-9]+$ && "${turns:-}" =~ ^[0-9]+$ ]] ||
+    die "the busy check gave an answer that I cannot read. Set HARNESS_FORCE=1 to skip the check"
+  [ "$jobs" -eq 0 ] || die "refusing to stop Seshat: $jobs dev job(s) active. Wait, or cancel the job"
+  [ "$turns" -eq 0 ] || die "refusing to stop Seshat: $turns chat turn(s) open (newest event of the session is not DONE, CANCELLED or RUN_ERROR, under 30 minutes old). Wait, or set HARNESS_FORCE=1"
+}
+
+cmd_switch() {
+  local target="${1:-}"
+  case "$target" in
+    hermes)
+      busy_check
+      write_state hermes
+      cloud stop "${SESHAT[@]}"
+      hermes up -d
+      ;;
+    seshat)
+      write_state seshat
+      hermes stop "${HERMES[@]}"
+      cloud up -d "${SESHAT[@]}"
+      ;;
+    *) die "usage: harness.sh switch hermes|seshat" ;;
+  esac
+  echo "harness: $target is active. Check it with: make harness-status" >&2
+}
+
+running() { # running cloud|hermes -> the running service names, one on a line
+  local file="$CLOUD_FILE" project=()
+  if [ "$1" = hermes ]; then
+    file="$HERMES_FILE"
+    project=(-p hermes)
+  fi
+  docker compose "${project[@]}" -f "$file" ps --services --status running
+}
+
+cmd_status() {
+  local state cloud_running hermes_running name seshat_up=() hermes_up=() platform_up=()
+  state="$(read_state)"
+  cloud_running="$(running cloud)"
+  hermes_running="$(running hermes)"
+  for name in "${SESHAT[@]}"; do
+    grep -qx "$name" <<<"$cloud_running" && seshat_up+=("$name")
+  done
+  for name in "${PLATFORM[@]}"; do
+    grep -qx "$name" <<<"$cloud_running" && platform_up+=("$name")
+  done
+  for name in "${HERMES[@]}"; do
+    grep -qx "$name" <<<"$hermes_running" && hermes_up+=("$name")
+  done
+  echo "active harness (state file): $state"
+  echo "platform running (${#platform_up[@]}/${#PLATFORM[@]}): ${platform_up[*]:-none}"
+  echo "seshat harness running (${#seshat_up[@]}/${#SESHAT[@]}): ${seshat_up[*]:-none}"
+  echo "hermes harness running (${#hermes_up[@]}/${#HERMES[@]}): ${hermes_up[*]:-none}"
+  if [ "$state" = hermes ] && [ "${#seshat_up[@]}" -gt 0 ]; then
+    die "MISMATCH: Hermes is active, but Seshat services run. Run: make harness HARNESS=hermes"
+  fi
+  if [ "$state" = seshat ] && [ "${#hermes_up[@]}" -gt 0 ]; then
+    die "MISMATCH: Seshat is active, but Hermes services run. Run: make harness HARNESS=seshat"
+  fi
+}
+
+cmd_up() {
+  local state service targets=()
+  state="$(read_state)"
+  if [ "$state" = seshat ]; then
+    cloud up -d "$@"
+    return 0
+  fi
+  # Hermes is active. --no-deps stops compose from starting the gateway, which caddy, the PWA and
+  # (through caddy) filebeat and cloudflared depend on.
+  if [ "$#" -eq 0 ]; then
+    targets=("${PLATFORM[@]}")
+  else
+    for service in "$@"; do
+      if contains "$service" "${PLATFORM[@]}"; then
+        targets+=("$service")
+      elif contains "$service" "${SESHAT[@]}"; then
+        echo "harness: Hermes is active, so $service is not started. It starts at: make harness HARNESS=seshat" >&2
+      else
+        die "unknown service '$service': it is in neither the platform nor the Seshat harness"
+      fi
+    done
+  fi
+  [ "${#targets[@]}" -eq 0 ] || cloud up -d --no-deps "${targets[@]}"
+}
+
+cmd_guard() {
+  local service state
+  state="$(read_state)"
+  [ "$state" = hermes ] || return 0
+  [ "$#" -gt 0 ] || die "Hermes is active, and this command would start every service. Use: bash infrastructure/scripts/harness.sh up"
+  for service in "$@"; do
+    if contains "$service" "${SESHAT[@]}"; then
+      die "Hermes is active, and $service belongs to the Seshat harness. Run first: make harness HARNESS=seshat"
+    fi
+  done
+}
+
+command="${1:-}"
+[ "$#" -eq 0 ] || shift
+case "$command" in
+  switch) cmd_switch "$@" ;;
+  status) cmd_status ;;
+  up) cmd_up "$@" ;;
+  guard) cmd_guard "$@" ;;
+  *) die "usage: harness.sh switch hermes|seshat | status | up [SERVICE...] | guard [SERVICE...]" ;;
+esac

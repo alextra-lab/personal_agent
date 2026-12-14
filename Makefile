@@ -49,7 +49,7 @@ else
     CLOUD_EXEC = ssh $(SSH_HOST) "cd $(VPS_DEPLOY_PATH) && docker compose -f docker-compose.cloud.yml"
 endif
 
-.PHONY: help services up down stop restart ps logs rebuild rebuild-pwa shell health tool-failure-coverage \
+.PHONY: help services up down stop restart ps logs rebuild rebuild-pwa harness harness-status shell health tool-failure-coverage \
         infra-up infra-down dev \
         deploy build build-full vps-bootstrap \
         tunnel-up tunnel-down tunnel-status _tunnel-guard \
@@ -76,6 +76,8 @@ help:
 	@echo "  make logs [SERVICE=x]     Tail service logs"
 	@echo "  make rebuild SERVICE=x    Local: build + restart one service"
 	@echo "  make rebuild-pwa          VPS: build + restart the production PWA only"
+	@echo "  make harness HARNESS=hermes|seshat   VPS: stop the other harness, start this one (FRE-1852)"
+	@echo "  make harness-status       VPS: the active harness and the running services"
 	@echo "  make shell SERVICE=x      Exec shell into a service (bash, sh fallback)"
 	@echo "  make health               Ping /health (port 9000 local, 9001 cloud)"
 	@echo ""
@@ -116,6 +118,7 @@ services:
 	@$(COMPOSE) config --services
 
 up:
+	@[ "$(ENV)" != "cloud" ] || bash infrastructure/scripts/harness.sh guard $(SERVICE)
 	@$(COMPOSE) up -d $(SERVICE)
 	@[ -n "$(SERVICE)" ] || [ "$(ENV)" != "local" ] || bash scripts/init-services.sh
 	@# Always (re)apply ES templates after a full-stack up. Idempotent; the
@@ -140,14 +143,25 @@ logs:
 
 rebuild:
 	@[ -n "$(SERVICE)" ] || { echo "Usage: make rebuild SERVICE=<name>  (run 'make services' to list)"; exit 1; }
+	@[ "$(ENV)" != "cloud" ] || bash infrastructure/scripts/harness.sh guard $(SERVICE)
 	@BUILD_FINGERPRINT=$$(uv run python -m scripts.eval.gateway_freshness --print-fingerprint) $(COMPOSE) build $(SERVICE)
 	@BUILD_FINGERPRINT=$$(uv run python -m scripts.eval.gateway_freshness --print-fingerprint) $(COMPOSE) up -d --no-deps $(SERVICE)
 
 # The trust ladder approves a PWA rebuild, so this target runs without a permission prompt (FRE-1798).
 # Keep the compose file and the service fixed. A variable here would open the other services too.
 rebuild-pwa:
+	@bash infrastructure/scripts/harness.sh guard seshat-pwa
 	@docker compose -f docker-compose.cloud.yml build seshat-pwa
 	@docker compose -f docker-compose.cloud.yml up -d --no-deps seshat-pwa
+
+# Harness switch (FRE-1852): Hermes or Seshat runs, never both. Stops with `stop`, never `down`. Run it
+# on the VPS. The ask rule in .claude/settings.json covers it, and the worker hooks block it.
+# HARNESS_DRY_RUN=1 prints the Docker commands and runs none. HARNESS_FORCE=1 skips the busy check.
+harness:
+	@bash infrastructure/scripts/harness.sh switch "$(HARNESS)"
+
+harness-status:
+	@bash infrastructure/scripts/harness.sh status
 
 shell:
 	@[ -n "$(SERVICE)" ] || { echo "Usage: make shell SERVICE=<name>  (run 'make services' to list)"; exit 1; }

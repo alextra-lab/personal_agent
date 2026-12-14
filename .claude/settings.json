@@ -74,6 +74,8 @@
       "Bash(make build:*)",
       "Bash(make build-full:*)",
       "Bash(make rebuild:*)",
+      "Bash(make harness:*)",
+      "Bash(bash infrastructure/scripts/harness.sh:*)",
       "Bash(make up:*)",
       "Bash(make down:*)",
       "Bash(make restart:*)",

@@ -103,14 +103,18 @@ class TestFactory:
 
 class TestCloudRefusal:
     def test_cloud_without_a_password_is_refused_with_the_fixed_message(self) -> None:
-        cfg = _config(deployment_profile="cloud", elasticsearch_username="seshat_gateway")
+        cfg = _config(
+            deployment_profile="cloud",
+            elasticsearch_username="seshat_gateway",
+            elasticsearch_security_enabled=True,
+        )
         with pytest.raises(ElasticsearchCredentialsMissingError) as raised:
             require_es_credentials(cfg)
         assert str(raised.value) == MISSING_CREDENTIALS_MESSAGE
 
     def test_the_refusal_is_not_a_pydantic_error(self) -> None:
         """A ``ValidationError`` prints a tail of the raw settings. Building the config must work."""
-        cfg = _config(deployment_profile="cloud")
+        cfg = _config(deployment_profile="cloud", elasticsearch_security_enabled=True)
         assert cfg.elasticsearch_password is None
         with pytest.raises(ElasticsearchCredentialsMissingError):
             require_es_credentials(cfg)
@@ -119,6 +123,7 @@ class TestCloudRefusal:
         cfg = _config(
             deployment_profile="cloud",
             elasticsearch_username="seshat_gateway",
+            elasticsearch_security_enabled=True,
             neo4j_password="neo4j-secret-value-for-test",  # noqa: S106
         )
         with pytest.raises(ElasticsearchCredentialsMissingError) as raised:
@@ -126,11 +131,28 @@ class TestCloudRefusal:
         assert "neo4j-secret-value-for-test" not in str(raised.value)
         assert "seshat_gateway" not in str(raised.value)
 
+    def test_cloud_without_a_password_starts_while_security_is_off(self) -> None:
+        """A rebuild before the secret exists must not stop the gateway (FRE-361 review)."""
+        from tests._helpers.log_capture import capture_log_records
+
+        cfg = _config(deployment_profile="cloud", elasticsearch_username="seshat_gateway")
+        assert cfg.elasticsearch_security_enabled is False
+        with capture_log_records() as records:
+            require_es_credentials(cfg)
+        warned = [r for r in records if r.get("event") == "elasticsearch_credential_missing_security_off"]
+        assert len(warned) == 1
+        assert warned[0]["setting"] == "AGENT_ELASTICSEARCH_PASSWORD"
+        assert "seshat_gateway" not in str(warned[0])
+
+    def test_security_is_off_unless_the_setting_says_on(self) -> None:
+        assert _config().elasticsearch_security_enabled is False
+
     def test_cloud_with_a_credential_starts(self) -> None:
         cfg = _config(
             deployment_profile="cloud",
             elasticsearch_username="seshat_gateway",
             elasticsearch_password=_PASSWORD,
+            elasticsearch_security_enabled=True,
         )
         require_es_credentials(cfg)
 

@@ -102,7 +102,8 @@ class TestRouteListMirrorsCurlRead:
         document = yaml.safe_load(PERMISSIONS.read_text())
         hosts = {h for e in document["curl_read"] for h in e["hosts"]}
         assert "elasticsearch:9200" not in hosts
-        assert "localhost:9200" not in hosts
+        # `localhost:9200` stays for `make dev` (profile local, no security).
+        assert "localhost:9200" in hosts
         assert _ES_HOST in hosts
 
     @pytest.mark.parametrize(
@@ -247,6 +248,47 @@ class TestBlockGuards:
     def test_a_percent_sign_in_the_path_is_refused(self) -> None:
         block = _caddy_block()
         assert "{http.request.uri}.matches('^[^?]*%')" in block
+
+    def test_an_unclean_path_guard_follows_the_percent_guard_and_precedes_every_route(self) -> None:
+        block = _caddy_block()
+        percent = block.index("@es_read_encoded_path")
+        unclean = block.index("@es_read_unclean_path")
+        assert percent < unclean < block.index("@es_read_get")
+        assert re.search(r"handle @es_read_unclean_path \{\s*respond \"Forbidden\" 403\s*\}", block)
+
+    @pytest.mark.parametrize(
+        ("raw_uri", "refused"),
+        [
+            ("//_search", True),
+            ("/x/../_search", True),
+            ("/_search/scroll/..", True),
+            ("/./_search", True),
+            ("/..", True),
+            ("/.", True),
+            ("/x/./_count", True),
+            ("/x/..?a=b", True),
+            ("/x//_search", True),
+            ("/_search", False),
+            ("/agent-logs-2026.12/_search", False),
+            ("/agent-logs-*/_count?q=a//b", False),
+            ("/_cat/indices?v=..", False),
+            ("/_cat/indices?h=index/./x", False),
+            ("/x/.hidden/_search", False),  # a dot inside a name is not a dot segment
+            ("/x/..y/_search", False),
+        ],
+    )
+    def test_the_unclean_path_guard_matches_the_raw_uri(self, raw_uri: str, refused: bool) -> None:
+        """The expression is RE2 in Caddy. This pattern is the same in Python's `re`."""
+        block = _caddy_block()
+        found = re.search(
+            r"@es_read_unclean_path expression \{http\.request\.uri\}\.matches\('(?P<rx>[^']+)'\)",
+            block,
+        )
+        assert found, "the unclean-path matcher is missing"
+        assert bool(re.search(found["rx"], raw_uri)) is refused
+
+    def test_the_comment_does_not_claim_that_odd_paths_match_no_route(self) -> None:
+        assert "matches no route" not in CADDYFILE.read_text()
 
     def test_everything_else_gets_403(self) -> None:
         block = _caddy_block()

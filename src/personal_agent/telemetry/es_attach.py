@@ -60,11 +60,26 @@ async def retry_es_attach(
     """
     for attempt, delay in enumerate(delays, start=1):
         await sleep(delay)
-        if await handler.connect():
+        try:
+            connected = await handler.connect()
+        except Exception as exc:  # noqa: BLE001 - one failed try must not end the retries
+            # The type only: the text of an error can hold the URL, and a URL can hold a credential.
+            log.warning(
+                "elasticsearch_attach_retry_failed",
+                attempt=attempt,
+                error_type=type(exc).__name__,
+                trace_id=None,
+            )
+            continue
+        if connected:
             try:
                 await on_attached(handler)
-            except Exception:  # noqa: BLE001 - a background task must log, not die unseen
-                log.error("elasticsearch_attach_wiring_failed", trace_id=None, exc_info=True)
+            except Exception as exc:  # noqa: BLE001 - a background task must log, not die unseen
+                log.error(
+                    "elasticsearch_attach_wiring_failed",
+                    error_type=type(exc).__name__,
+                    trace_id=None,
+                )
                 return False
             log.info("elasticsearch_attach_retry_succeeded", attempt=attempt, trace_id=None)
             return True

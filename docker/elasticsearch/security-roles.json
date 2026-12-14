@@ -1,5 +1,5 @@
 {
-  "_comment": "FRE-361: one role per Elasticsearch client, named like its user. scripts/es-security-bootstrap.sh PUTs each entry of roles to /_security/role/<name>. Narrow on purpose: no delete_index, no manage, no ILM, no templates. tests/scripts/test_es_security_bootstrap.py pins this file.",
+  "_comment": "FRE-361: one role per Elasticsearch client, named like its user. scripts/es-security-bootstrap.sh PUTs each entry of roles to /_security/role/<name>. Narrow on purpose: no delete_index, no manage, no ILM, no templates. tests/scripts/test_es_security_static.py pins this file.",
   "roles": {
     "seshat_gateway": {
       "cluster": ["monitor"],

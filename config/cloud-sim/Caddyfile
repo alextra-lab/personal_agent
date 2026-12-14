@@ -526,12 +526,14 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 # it: hermes_refuse, a peer outside the `es-read` subnet, and the bridge gateway address of that subnet
 # (the host, never the gateway container; the same reasoning as tunnel_only).
 #
-# What it allows: only the routes of `curl_read` for `elasticsearch:9200` in
+# What it allows: only the routes of `curl_read` for `es-read:9200` in
 # config/governance/permissions.yaml, as anchored path_regexp. A literal segment matches itself, and `*`
 # is one segment that starts with a letter, a digit, `*`, `,` or `-` (so not `_`, and not `.`). Everything
 # else gets 403, including every /_security/... path, every write and every method but GET and POST.
 # tests/scripts/test_caddyfile_es_read.py derives both regular expressions from `curl_read` and fails when
-# they drift. A path with a percent sign, a double slash or a dot segment matches no route.
+# they drift. The regular expressions see a decoded and cleaned path, but reverse_proxy sends the raw
+# one. So two guards run before the routes and refuse, in the raw URI, a percent sign, an empty segment
+# (`//`) and a `.` or `..` segment. The scratch run of FRE-361 checks them with `curl --path-as-is`.
 #
 # The incoming Authorization and the run-as headers are replaced or deleted, so a client cannot choose
 # who it is. The access log deletes the credential headers too (Caddy already redacts Authorization).
@@ -559,6 +561,14 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 	# route needs a percent sign (curl_read paths hold only letters, digits and . _ * , / -), so refuse it.
 	@es_read_encoded_path expression {http.request.uri}.matches('^[^?]*%')
 	handle @es_read_encoded_path {
+		respond "Forbidden" 403
+	}
+	# path_regexp also sees a cleaned path (measured on Caddy 2.11.2), but reverse_proxy sends the raw
+	# one: `//_search` and `/x/../_search` could match a route here and mean something else to
+	# Elasticsearch. No read route needs an empty segment or a `.` or `..` segment, so refuse them in
+	# the raw URI (path only, up to the first `?`).
+	@es_read_unclean_path expression {http.request.uri}.matches('^[^?]*(//|/[.][.]?(/|[?]|$))')
+	handle @es_read_unclean_path {
 		respond "Forbidden" 403
 	}
 	@es_read_get {

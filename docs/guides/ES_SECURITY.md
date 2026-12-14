@@ -42,19 +42,26 @@ All are on the host, mode 600, outside git.
 - `/opt/seshat/.env.elasticsearch`: `ELASTIC_PASSWORD`. Only the Elasticsearch container and the
   setup scripts read it.
 
-A password must have at least 12 characters and no quote, backslash or space. The bootstrap script
-refuses anything else, and it prints names only.
+A password must have at least 12 characters, and only the characters `A-Z a-z 0-9 . _ ~ + = -`.
+Compose interpolates `$` in `.env`, and Grafana expands `$` in provisioning, so `$` and other shell
+characters are not allowed. The bootstrap script and the host scripts refuse anything else, and they
+print names only. Generate one with `openssl rand -hex 24`.
 
 ## Flip (master, in this order)
 
-1. Write all five secrets (the four passwords, the base64 token, `ELASTIC_PASSWORD`). **Write them
-   before any gateway rebuild.** On the `cloud` profile the gateway refuses to start with an empty
-   `ES_GATEWAY_PASSWORD` (message: "The cloud gateway has no Elasticsearch credential ...").
+1. Write all six secrets (the four passwords, the base64 token, `ELASTIC_PASSWORD`).
+   The compose file hands the flag to the gateway as `AGENT_ELASTICSEARCH_SECURITY_ENABLED`. While
+   security is off, a gateway with an empty `ES_GATEWAY_PASSWORD` starts and logs a warning
+   (`elasticsearch_credential_missing_security_off`), so a rebuild before this step is safe. With
+   security on, the `cloud` gateway refuses to start with an empty password (message: "The cloud
+   gateway has no Elasticsearch credential ...").
 2. Rebuild Filebeat. Its config is baked into the image: `make rebuild SERVICE=filebeat`.
 3. Rebuild and recreate the gateway, Caddy and the broker with the new compose file. Security is
    still off. Every client now sends a credential that Elasticsearch ignores.
 4. Set `ES_SECURITY_ENABLED=true` in `.env`. Run `docker compose -f docker-compose.cloud.yml up -d
-   --no-deps elasticsearch`. It restarts in about 20 seconds. The healthcheck logs in as `elastic`.
+   --no-deps elasticsearch`. It restarts in about 20 seconds. The healthcheck sends no credential
+   and counts a 401 as healthy. Recreate the gateway too (`up -d --no-deps seshat-gateway`), so that
+   it gets `AGENT_ELASTICSEARCH_SECURITY_ENABLED=true`.
 5. Run `bash scripts/es-security-bootstrap.sh`. It creates the roles and the users, and it checks
    that each user can log in. Until it runs, every client gets 401. Filebeat backs off and keeps its
    offset (no loss, no duplicate). The gateway handler drops lines, and counts them.
@@ -76,13 +83,18 @@ credentials, and Elasticsearch ignores them. Data stays. The `.security-7` index
 
 `ELASTIC_PASSWORD` is only the seed of the `elastic` user. After the first start with security on,
 the stored password is the one in effect. To change it, use `POST /_security/user/elastic/_password`
-as `elastic`, and update `.env.elasticsearch` so the healthcheck and the setup scripts keep working.
+as `elastic`, and update `.env.elasticsearch` so the setup scripts keep working. The Elasticsearch
+healthcheck does not use this password, so a rotation of it never makes the container unhealthy, and
+the gateway, Grafana and Filebeat (which wait on that check) keep running.
 
 ## Host scripts
 
 `scripts/setup-elasticsearch.sh`, `scripts/reindex-agent-logs.sh` and `scripts/soak/fre-380-stage1-soak.sh`
 run as `elastic`. They read `ELASTIC_PASSWORD` from the environment or from `.env.elasticsearch`, and
-hand it to curl through a file descriptor. The Python host scripts use `build_es_client()`, so they
+hand it to curl through a file descriptor (`scripts/lib/es_elastic.sh`; the bootstrap script uses the
+same reader). If `.env.elasticsearch` exists but the account cannot read it, the script prints that
+fact (no value) and goes on without a credential, which is right while security is off. The Python
+host scripts use `build_es_client()`, so they
 read `AGENT_ELASTICSEARCH_USERNAME` and `AGENT_ELASTICSEARCH_PASSWORD` (set both, or neither).
 
 ## Behaviours settled in the rehearsal (test stack, :9201)

@@ -183,16 +183,18 @@ allow:
 # The two Elasticsearch entries below are the route list of that proxy. config/cloud-sim/Caddyfile holds
 # the same paths as anchored regular expressions, and tests/scripts/test_caddyfile_es_read.py fails when
 # the two drift. Edit both together. The raw `elasticsearch:9200` is not listed: a curl to it asks, and
-# with security on it gets 401.
+# with security on it gets 401. `localhost:9200` stays for `make dev` (profile local): there the model
+# runs on the developer's machine, where Elasticsearch has no security. In a cloud container nothing
+# listens on it.
 curl_read:
-  - hosts: ["es-read:9200"]
+  - hosts: ["es-read:9200", "localhost:9200"]
     methods: [GET]
     paths: ["/", "/_cat", "/_cat/*", "/_cat/*/*", "/_cluster/health", "/_cluster/health/*",
             "/_mapping", "/*/_mapping", "/_field_caps", "/*/_field_caps"]
     modes: [NORMAL, ALERT, DEGRADED]
     reason: "Elasticsearch reads: cluster health, _cat, mappings, field capabilities."
   # _query is ES|QL, which has no write command (owner, 2026-10-10, FRE-1583 build seat).
-  - hosts: ["es-read:9200"]
+  - hosts: ["es-read:9200", "localhost:9200"]
     methods: [GET, POST]
     paths: ["/_search", "/*/_search", "/_count", "/*/_count", "/_query"]
     body: true

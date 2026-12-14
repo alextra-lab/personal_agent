@@ -123,14 +123,25 @@ def test_ac2_a_telemetry_read_is_allowed(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        "curl -s http://elasticsearch:9200/_cat/indices",
+        "curl -s http://es-read:9200/_cat/indices",
         "curl -s http://localhost:9200/_cat/indices",
+        "curl -s -X POST http://localhost:9200/agent-logs-x/_search -d '{}'",
+    ],
+)
+def test_fre361_the_proxy_and_the_local_dev_host_are_allowed(command: str) -> None:
+    assert _bash(command) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl -s http://elasticsearch:9200/_cat/indices",
         "curl -s http://elasticsearch:9200/_cluster/health",
         "curl -s http://es-read:9200/_security/_authenticate",
         "curl -s -X DELETE http://es-read:9200/agent-logs-x",
     ],
 )
-def test_fre361_only_the_read_proxy_is_a_listed_elasticsearch_host(command: str) -> None:
+def test_fre361_the_raw_cluster_host_asks(command: str) -> None:
     """The raw cluster host asks (with security on it answers 401 to a client with no user)."""
     assert _bash(command) == "ask"
 

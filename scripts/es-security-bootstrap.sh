@@ -44,18 +44,10 @@ fail() {
   failures=$((failures + 1))
 }
 
-# env_value <file> <NAME>: print the value of NAME=value in a file. Never sources the file.
-# A surrounding pair of quotes is removed. Prints nothing when the name is absent or empty.
-env_value() {
-  local file="$1" name="$2" line value
-  [[ -r "$file" ]] || return 0
-  line="$(grep -E "^${name}=" "$file" | tail -n 1 || true)"
-  value="${line#"${name}="}"
-  if [[ "$value" == \"*\" || "$value" == \'*\' ]]; then
-    value="${value:1:${#value}-2}"
-  fi
-  printf '%s' "$value"
-}
+# env_value and es_password_chars_ok come from the shared helper, so the host scripts read and
+# check a password the same way.
+# shellcheck source=lib/es_elastic.sh
+source "$SCRIPT_DIR/lib/es_elastic.sh"
 
 # check_secret <label> <value>: a password must be usable inside a curl config line.
 check_secret() {
@@ -68,8 +60,8 @@ check_secret() {
     fail "$label is shorter than 12 characters"
     return 1
   fi
-  if [[ "$value" == *\"* || "$value" == *\\* || "$value" =~ [[:space:]] ]]; then
-    fail "$label holds a quote, a backslash or a space"
+  if ! es_password_chars_ok "$value"; then
+    fail "$label holds a character outside [A-Za-z0-9._~+=-]"
     return 1
   fi
 }

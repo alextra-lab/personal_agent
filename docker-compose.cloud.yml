@@ -135,6 +135,7 @@ services:
   # on leaves HTTP on in 8.19.25: `http://` answers, `https://` fails.
   # ELASTIC_PASSWORD (the bootstrap password of the `elastic` user) reaches only this container,
   # through its own env file. The gateway imports .env wholesale, so the password is not in .env.
+  # The healthcheck does not use it.
   # required: false, as for .env.caddy: a host without the file still parses.
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.19.25@sha256:5bfdf4313b9bc05c0d46fe219d6e67710eb0c7654ed6c275167bdf9beefc56f0
@@ -153,10 +154,12 @@ services:
       # Localhost only — use SSH tunnel: ssh -L 9200:localhost:9200 <your-vps-ssh-alias>
       - "127.0.0.1:9200:9200"
     healthcheck:
-      # The credential goes to curl on stdin (-K -), never into its argument list. With security off,
-      # Elasticsearch ignores it. With security on and no ELASTIC_PASSWORD, the answer is a 401 and
-      # the container is unhealthy: the check fails closed.
-      test: ["CMD-SHELL", "printf 'user = \"elastic:%s\"\\n' \"$$ELASTIC_PASSWORD\" | curl -s -K - http://localhost:9200/_cluster/health | grep -q 'green\\|yellow'"]
+      # No credential (FRE-361). Healthy means: security off and the cluster green or yellow, or
+      # security on and Elasticsearch answers 401 (it is up, and it asks for a login). A login would
+      # make the check depend on the stored `elastic` password, and the gateway, Grafana and Filebeat
+      # wait on this check, so a rotation of that password would stop them. The cluster state is
+      # not checked with security on; the gateway reports its own writes.
+      test: ["CMD-SHELL", "curl -s -w ' HTTP%{http_code}' http://localhost:9200/_cluster/health | grep -q 'HTTP401\\|green\\|yellow'"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -331,10 +334,12 @@ services:
       AGENT_NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD required — set in .env}
       AGENT_ELASTICSEARCH_URL: http://elasticsearch:9200
       # FRE-361: the gateway's own Elasticsearch user (role seshat_gateway). `:-`, never `:?`. With
-      # security off Elasticsearch ignores the pair. On the `cloud` profile the gateway refuses to
-      # start without a password (personal_agent.telemetry.es_client), so write it before a rebuild.
+      # security off Elasticsearch ignores the pair. The gateway refuses to start without a password
+      # only when security is on (personal_agent.telemetry.es_client). With security off it logs a
+      # warning, so a rebuild before the secret exists does not stop it. Write the secret before the flip.
       AGENT_ELASTICSEARCH_USERNAME: seshat_gateway
       AGENT_ELASTICSEARCH_PASSWORD: ${ES_GATEWAY_PASSWORD:-}
+      AGENT_ELASTICSEARCH_SECURITY_ENABLED: ${ES_SECURITY_ENABLED:-false}
       # env_file imports .env whole. The passwords of the other Elasticsearch clients are in it, and
       # the gateway needs none of them. An empty value here beats the file (see the note above).
       ES_GATEWAY_PASSWORD: ""
@@ -541,7 +546,9 @@ services:
         condition: service_healthy
     healthcheck:
       # Caddy admin API (port 2019) — avoids TLS cert issues in healthcheck
-      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:2019/config/"]
+      # -O /dev/null: the adapted config holds the read-only token of es-read (FRE-361), and a
+      # healthcheck prints its output to the Docker health log.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
       interval: 10s
       timeout: 5s
       retries: 3

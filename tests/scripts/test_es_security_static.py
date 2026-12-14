@@ -151,8 +151,28 @@ class TestBootstrapRefusal:
         )
         out = result.stdout + result.stderr
         assert result.returncode != 0
-        assert "shorter than 12" in out and "quote, a backslash or a space" in out
+        assert "shorter than 12" in out and "outside [A-Za-z0-9._~+=-]" in out
         assert secret_short not in out and secret_space not in out
+
+    @pytest.mark.parametrize(
+        "secret", ["abc$defghijklm1", "abc'defghijklm1", "abc!defghijklm1", "abc#defghijklm1"]
+    )
+    def test_a_dollar_sign_or_other_shell_character_is_refused(
+        self, tmp_path: Path, secret: str
+    ) -> None:
+        """Compose interpolates `$` in .env, and Grafana expands `$` in provisioning."""
+        result = self._run(tmp_path, f"ELASTIC_PASSWORD={secret}\n", "", "")
+        out = result.stdout + result.stderr
+        assert result.returncode != 0
+        assert "ELASTIC_PASSWORD holds a character outside [A-Za-z0-9._~+=-]" in out
+        assert secret not in out
+
+    def test_the_allowed_characters_pass_the_check(self, tmp_path: Path) -> None:
+        good = "Ab1._~+=-Cd2xyz"
+        result = self._run(tmp_path, f'ELASTIC_PASSWORD="{good}"\n', "", "")
+        out = result.stdout + result.stderr
+        assert "ELASTIC_PASSWORD holds" not in out
+        assert "ELASTIC_PASSWORD is" not in out  # not missing, not short
 
 
 class TestCompose:
@@ -179,6 +199,8 @@ class TestCompose:
             assert env[name] == "", name
         assert env["AGENT_ELASTICSEARCH_USERNAME"] == "seshat_gateway"
         assert env["AGENT_ELASTICSEARCH_PASSWORD"] == "${ES_GATEWAY_PASSWORD:-}"
+        # The refusal for an empty password follows the flag, so a rebuild before the flip starts.
+        assert env["AGENT_ELASTICSEARCH_SECURITY_ENABLED"] == "${ES_SECURITY_ENABLED:-false}"
 
     def test_the_dev_broker_has_its_own_user(self) -> None:
         compose = yaml.safe_load(CLOUD.read_text())
@@ -193,13 +215,23 @@ class TestCompose:
         env = yaml.safe_load(CLOUD.read_text())["services"]["filebeat"]["environment"]
         assert env == {"ES_FILEBEAT_PASSWORD": "${ES_FILEBEAT_PASSWORD:-}"}
 
-    def test_the_healthcheck_never_puts_the_password_in_an_argument_list(self) -> None:
+    def test_the_elasticsearch_healthcheck_sends_no_credential_and_accepts_a_401(self) -> None:
+        """The gateway, Grafana and Filebeat wait on this check. A login would tie them to the
+        stored `elastic` password, so a rotation of it would stop them."""
         compose = yaml.safe_load(CLOUD.read_text())
-        test = compose["services"]["elasticsearch"]["healthcheck"]["test"]
-        command = test[-1]
-        assert "-K -" in command
-        assert "-u " not in command and "--user" not in command
-        assert "$$ELASTIC_PASSWORD" in command
+        command = compose["services"]["elasticsearch"]["healthcheck"]["test"][-1]
+        assert "ELASTIC_PASSWORD" not in command
+        assert "-K" not in command and "-u " not in command and "--user" not in command
+        assert "HTTP401" in command
+        assert "green" in command and "yellow" in command
+
+    def test_the_caddy_healthcheck_does_not_print_the_adapted_config(self) -> None:
+        """`wget -O-` printed the whole config, with the es-read token, to the Docker health log."""
+        compose = yaml.safe_load(CLOUD.read_text())
+        test = compose["services"]["caddy"]["healthcheck"]["test"]
+        assert "-O-" not in test and "-qO-" not in test
+        assert test[test.index("-O") + 1] == "/dev/null"
+        assert "-S" not in test and "--server-response" not in test
 
     def test_the_gateway_wait_loop_accepts_a_401(self) -> None:
         text = CLOUD.read_text()
@@ -246,6 +278,7 @@ class TestCompose:
         assert es_env["xpack.security.enabled"] == "false"
         gateway = rendered["services"]["seshat-gateway"]["environment"]
         assert gateway["AGENT_ELASTICSEARCH_PASSWORD"] == ""
+        assert gateway["AGENT_ELASTICSEARCH_SECURITY_ENABLED"] == "false"
         assert gateway["AGENT_ELASTICSEARCH_USERNAME"] == "seshat_gateway"
 
 
@@ -272,3 +305,100 @@ class TestFilebeat:
         output = document["output.elasticsearch"]
         assert output["username"] == "filebeat_caddy"
         assert output["password"] == "${ES_FILEBEAT_PASSWORD:}"
+
+
+_LIB = REPO_ROOT / "scripts" / "lib" / "es_elastic.sh"
+_HOST_SCRIPTS = (
+    "scripts/setup-elasticsearch.sh",
+    "scripts/reindex-agent-logs.sh",
+    "scripts/soak/fre-380-stage1-soak.sh",
+)
+
+
+def _bash(
+    snippet: str, env_file: Path | None, extra: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = {"PATH": os.environ["PATH"], **(extra or {})}
+    if env_file is not None:
+        env["ES_SETUP_ENV_FILE"] = str(env_file)
+    return subprocess.run(
+        ["bash", "-c", f'source "{_LIB}"; {snippet}'],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=30,
+    )
+
+
+class TestHostScriptCredentialHelper:
+    """The three host scripts and the bootstrap read a password the same way (FRE-361 review)."""
+
+    def test_every_host_script_uses_the_shared_helper(self) -> None:
+        for script in _HOST_SCRIPTS:
+            text = (REPO_ROOT / script).read_text()
+            assert "lib/es_elastic.sh" in text, script
+            assert "es_load_elastic_password" in text, script
+            assert "sed -n 's/^ELASTIC_PASSWORD=" not in text, script  # no private reader
+        assert "lib/es_elastic.sh" in BOOTSTRAP.read_text()
+
+    def test_surrounding_quotes_are_stripped(self, tmp_path: Path) -> None:
+        for line in ('ELASTIC_PASSWORD="Abcdefghij1234"', "ELASTIC_PASSWORD='Abcdefghij1234'"):
+            f = tmp_path / "env"
+            f.write_text(line + "\n")
+            result = _bash('es_load_elastic_password; printf "%s" "$_ES_PASSWORD"', f)
+            assert result.returncode == 0
+            assert result.stdout == "Abcdefghij1234"
+
+    def test_an_unsafe_password_is_refused_without_printing_it(self, tmp_path: Path) -> None:
+        f = tmp_path / "env"
+        f.write_text("ELASTIC_PASSWORD=Abcdef$ghij1234\n")
+        result = _bash("es_load_elastic_password; echo reached", f)
+        assert result.returncode != 0
+        assert "reached" not in result.stdout
+        assert "Abcdef$ghij1234" not in result.stdout + result.stderr
+        assert "outside [A-Za-z0-9._~+=-]" in result.stderr
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+    def test_an_unreadable_file_gives_a_clear_message_and_no_value(self, tmp_path: Path) -> None:
+        f = tmp_path / "env"
+        f.write_text("ELASTIC_PASSWORD=Abcdefghij1234\n")
+        f.chmod(0o000)
+        try:
+            result = _bash('es_load_elastic_password; printf "[%s]" "$_ES_PASSWORD"', f)
+        finally:
+            f.chmod(0o600)
+        assert result.returncode == 0  # right with security off: no credential, no stop
+        assert result.stdout == "[]"
+        assert "cannot read it" in result.stderr
+        assert "Abcdefghij1234" not in result.stdout + result.stderr
+
+    def test_a_missing_file_is_silent(self, tmp_path: Path) -> None:
+        result = _bash('es_load_elastic_password; printf "[%s]" "$_ES_PASSWORD"', tmp_path / "none")
+        assert result.stdout == "[]"
+        assert result.stderr == ""
+
+    def test_the_environment_wins_over_the_file(self, tmp_path: Path) -> None:
+        f = tmp_path / "env"
+        f.write_text("ELASTIC_PASSWORD=Fromfile12345\n")
+        result = _bash(
+            'es_load_elastic_password; printf "%s" "$_ES_PASSWORD"',
+            f,
+            {"ELASTIC_PASSWORD": "Fromenv123456"},
+        )
+        assert result.stdout == "Fromenv123456"
+
+    def test_the_credential_is_not_in_the_curl_argument_list(self, tmp_path: Path) -> None:
+        """A stub `curl` prints its arguments. The password must not be among them."""
+        stub = tmp_path / "bin"
+        stub.mkdir()
+        curl = stub / "curl"
+        curl.write_text('#!/bin/bash\nfor a in "$@"; do echo "ARG:$a"; done\n')
+        curl.chmod(0o755)
+        result = _bash(
+            "es_load_elastic_password; es_curl -s http://x/",
+            None,
+            {"ELASTIC_PASSWORD": "Fromenv123456", "PATH": f"{stub}:{os.environ['PATH']}"},
+        )
+        assert "ARG:-K" in result.stdout and "ARG:http://x/" in result.stdout
+        assert "Fromenv123456" not in result.stdout + result.stderr

@@ -25,6 +25,10 @@ _CREDENTIAL_TARGET = (
     "the gateway sends an Elasticsearch credential to this address, so an edit could send it to "
     "another host. Set it in .env"
 )
+_SECURITY_FLAG = (
+    "compose sets this from ES_SECURITY_ENABLED, with the Elasticsearch container, so an edit here "
+    "would not match the cluster"
+)
 _OVERRIDE_STORE = "the override store is in this database, so an override cannot reach it"
 _IMPORT = "the gateway reads this while it imports, before it can read the override store"
 _EARLY_START = (
@@ -388,6 +392,7 @@ READ_ONLY_SETTINGS: Mapping[str, str] = {
     "managed_embedding_token": _SECRET,
     "elasticsearch_password": _SECRET,
     "elasticsearch_username": _SECRET,
+    "elasticsearch_security_enabled": _SECURITY_FLAG,
     "elasticsearch_url": _CREDENTIAL_TARGET,
     "neo4j_password": _SECRET,
     "neo4j_user": _SECRET,

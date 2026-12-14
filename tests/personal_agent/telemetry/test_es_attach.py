@@ -75,6 +75,38 @@ class TestRetry:
         assert ok is False
 
     @pytest.mark.asyncio
+    async def test_a_connect_that_raises_is_logged_by_type_and_the_retries_go_on(self) -> None:
+        """A raised error ends one try, not the task. Its text (it may hold a URL) is not logged."""
+        from tests._helpers.log_capture import capture_log_records
+
+        class _Raising(_Handler):
+            async def connect(self) -> bool:
+                self.connects += 1
+                if self.connects == 1:
+                    raise ConnectionError("http://user:hunter2-secret@es:9200 refused")
+                return True
+
+        handler = _Raising([])
+        wired: list[object] = []
+
+        async def on_attached(h: Any) -> None:
+            wired.append(h)
+
+        with capture_log_records() as records:
+            ok = await retry_es_attach(
+                handler,  # type: ignore[arg-type]
+                on_attached,
+                delays=(1.0, 2.0),
+                sleep=_no_sleep,
+            )
+        assert ok is True
+        assert wired == [handler]
+        failed = [r for r in records if r.get("event") == "elasticsearch_attach_retry_failed"]
+        assert len(failed) == 1
+        assert failed[0]["error_type"] == "ConnectionError"
+        assert "hunter2-secret" not in str(records)
+
+    @pytest.mark.asyncio
     async def test_waits_before_the_first_retry(self) -> None:
         """The caller made the first attempt, so a retry never fires at once."""
         handler = _Handler([True])

@@ -10,15 +10,29 @@ every host script builds its client here, so one place decides how a credential 
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 
 from personal_agent.config.settings import get_settings
 from personal_agent.exceptions import ElasticsearchCredentialsMissingError
+from personal_agent.telemetry import get_logger
 
 if TYPE_CHECKING:
     from elasticsearch import AsyncElasticsearch
 
     from personal_agent.config.settings import AppConfig
+
+log = get_logger(__name__)
+
+
+class _ClientOptions(TypedDict, total=False):
+    """The keyword arguments that ``build_es_client`` passes on, when they are set."""
+
+    request_timeout: float
+    max_retries: int
+    retry_on_timeout: bool
+    connections_per_node: int
+    basic_auth: tuple[str, str]
+
 
 #: The message of the refusal. It is fixed on purpose: it names the settings, never a value.
 MISSING_CREDENTIALS_MESSAGE = (
@@ -77,7 +91,7 @@ def build_es_client(
     from elasticsearch import AsyncElasticsearch as ESClient  # noqa: PLC0415
 
     cfg = config or get_settings()
-    options: dict[str, Any] = {}
+    options: _ClientOptions = {}
     if request_timeout is not None:
         options["request_timeout"] = request_timeout
     if max_retries is not None:
@@ -93,7 +107,10 @@ def build_es_client(
 
 
 def require_es_credentials(config: AppConfig | None = None) -> None:
-    """Refuse to go on when the cloud gateway has no Elasticsearch credential.
+    """Refuse to go on when the cloud gateway has no Elasticsearch credential and security is on.
+
+    With security off, Elasticsearch ignores a credential, so a gateway that starts before the
+    secret exists is harmless. It logs a warning, with names only, and goes on.
 
     This is a plain check that the lifespan calls, not a pydantic validator: the error of a
     validator prints a tail of the raw settings, and the settings hold secrets.
@@ -102,9 +119,17 @@ def require_es_credentials(config: AppConfig | None = None) -> None:
         config: The settings to read. Defaults to ``get_settings()``.
 
     Raises:
-        ElasticsearchCredentialsMissingError: On the ``cloud`` profile with no credential. The
-            message is fixed and holds no value.
+        ElasticsearchCredentialsMissingError: On the ``cloud`` profile with security on and no
+            credential. The message is fixed and holds no value.
     """
     cfg = config or get_settings()
-    if cfg.deployment_profile == "cloud" and es_basic_auth(cfg) is None:
+    if cfg.deployment_profile != "cloud" or es_basic_auth(cfg) is not None:
+        return
+    if cfg.elasticsearch_security_enabled:
         raise ElasticsearchCredentialsMissingError(MISSING_CREDENTIALS_MESSAGE)
+    log.warning(
+        "elasticsearch_credential_missing_security_off",
+        setting="AGENT_ELASTICSEARCH_PASSWORD",
+        source="ES_GATEWAY_PASSWORD",
+        trace_id=None,
+    )

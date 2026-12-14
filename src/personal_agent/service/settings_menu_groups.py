@@ -207,6 +207,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "dev_agent_toolkit_volume",
         "dev_broker_control_url",
         "elasticsearch_index_prefix",
+        "elasticsearch_security_enabled",
         "elasticsearch_url",
         "environment",
         "event_bus_dead_letter_stream",

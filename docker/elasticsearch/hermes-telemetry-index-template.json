@@ -1,0 +1,50 @@
+{
+  "_meta": {
+    "description": "hermes-telemetry-* (FRE-1854): Hermes logs (hermes.kind log) and usage rows (hermes.kind usage) shipped by filebeat-hermes. dynamic strict: a field that the filter did not plan makes Elasticsearch reject the event (HTTP 400), a second net behind the secret and contact-identifier filter. hermes.message.raw is a wildcard sub-field so that a Lucene regexp query can scan the whole message (a text field splits it into tokens). hermes.kind probe is the deploy probe of the post-deploy check. Managed by scripts/setup-elasticsearch.sh only (ADR-0128)."
+  },
+  "index_patterns": ["hermes-telemetry-*"],
+  "priority": 100,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "index.codec": "best_compression",
+      "index.refresh_interval": "5s",
+      "index.lifecycle.name": "hermes-telemetry-policy"
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "hermes": {
+          "properties": {
+            "kind": { "type": "keyword" },
+            "level": { "type": "keyword" },
+            "logger": { "type": "keyword" },
+            "session": { "type": "keyword" },
+            "turn": { "type": "keyword" },
+            "platform": { "type": "keyword" },
+            "model": { "type": "keyword" },
+            "provider": { "type": "keyword" },
+            "finish_reason": { "type": "keyword" },
+            "aux_task": { "type": "keyword" },
+            "message": {
+              "type": "text",
+              "fields": {
+                "raw": { "type": "wildcard" }
+              }
+            },
+            "ts_ms": { "type": "long" },
+            "api_duration": { "type": "float" },
+            "input_tokens": { "type": "integer" },
+            "output_tokens": { "type": "integer" },
+            "cache_read_tokens": { "type": "integer" },
+            "cache_write_tokens": { "type": "integer" },
+            "reasoning_tokens": { "type": "integer" },
+            "api_call_count": { "type": "integer" }
+          }
+        }
+      }
+    }
+  }
+}

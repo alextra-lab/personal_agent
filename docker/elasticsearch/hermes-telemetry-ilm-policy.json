@@ -1,0 +1,30 @@
+{
+  "policy": {
+    "_meta": {
+      "description": "ILM for hermes-telemetry-* (Hermes logs and usage shipped by the filebeat-hermes sidecar, FRE-1854). Monthly client-bucketed indices (FRE-1036 convention), no rollover. Retention 123d (owner rule 2026-10-03: a monthly index keeps the current month plus 3 full months; the longest 4-month run is 123 days). warm forcemerge at min_age 32d (a monthly index is still open at less than 32d, so an earlier min_age would forcemerge a still-written index).",
+      "retention_days": 123,
+      "managed_by": "scripts/setup-elasticsearch.sh"
+    },
+    "phases": {
+      "hot": {
+        "min_age": "0ms",
+        "actions": {
+          "set_priority": { "priority": 100 }
+        }
+      },
+      "warm": {
+        "min_age": "32d",
+        "actions": {
+          "forcemerge": { "max_num_segments": 1 },
+          "set_priority": { "priority": 50 }
+        }
+      },
+      "delete": {
+        "min_age": "123d",
+        "actions": {
+          "delete": {}
+        }
+      }
+    }
+  }
+}

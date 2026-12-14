@@ -508,6 +508,20 @@ put_and_apply_template "Index template: caddy-access-template" \
   "/_index_template/caddy-access-template" \
   "$PROJECT_ROOT/docker/elasticsearch/caddy-access-index-template.json"
 
+# 9. Hermes logs and usage, shipped by the filebeat-hermes sidecar (FRE-1854). Monthly, 123d, strict
+#    mapping (a field that the filter did not plan is rejected), the same shape as step 8. The
+#    template MUST exist before the first write: the shipper's user has auto_configure, so a write
+#    that comes first would create a dynamic index with no strict mapping and no
+#    hermes.message.raw. This script goes on after a failed PUT and exits 1 at the end only, so the
+#    deploy checks both answers by hand before it starts the shipper
+#    (docs/superpowers/specs/2026-12-14-hermes-telemetry-design.md, "Deploy order").
+put_resource "ILM policy: hermes-telemetry-policy" \
+  "/_ilm/policy/hermes-telemetry-policy" \
+  "$PROJECT_ROOT/docker/elasticsearch/hermes-telemetry-ilm-policy.json"
+put_and_apply_template "Index template: hermes-telemetry-template" \
+  "/_index_template/hermes-telemetry-template" \
+  "$PROJECT_ROOT/docker/elasticsearch/hermes-telemetry-index-template.json"
+
 echo ""
 if [[ "$failures" -gt 0 ]]; then
   echo "=== Elasticsearch setup completed with $failures failure(s) ==="

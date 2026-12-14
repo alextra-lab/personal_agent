@@ -611,6 +611,12 @@ ILM_FAMILIES = [
         "caddy-access-index-template.json",
         123,
     ),
+    (
+        "hermes-telemetry-ilm-policy.json",
+        "hermes-telemetry-policy",
+        "hermes-telemetry-index-template.json",
+        123,
+    ),
 ]
 
 
@@ -695,6 +701,86 @@ def test_monthly_policy_keeps_current_month_plus_three(policy_file: str) -> None
     assert policy["_meta"]["retention_days"] == int(min_age[:-1]), (
         f"{policy_file}: _meta.retention_days must match the delete min_age"
     )
+
+
+# --------------------------------------------------------------------------- #
+# hermes-telemetry-* (FRE-1854): strict mapping, a raw wildcard sub-field, one pattern.
+# --------------------------------------------------------------------------- #
+
+_HERMES_KEYWORDS = (
+    "kind",
+    "level",
+    "logger",
+    "session",
+    "turn",
+    "platform",
+    "model",
+    "provider",
+    "finish_reason",
+    "aux_task",
+)
+_HERMES_INTEGERS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "api_call_count",
+)
+
+
+def test_hermes_template_is_strict_and_matches_only_its_own_pattern() -> None:
+    """A field that the filter did not plan makes Elasticsearch reject the event (second net)."""
+    tpl = _load("hermes-telemetry-index-template.json")
+    assert tpl["index_patterns"] == ["hermes-telemetry-*"]
+    assert tpl["template"]["mappings"]["dynamic"] == "strict"
+    assert tpl["template"]["settings"]["index.lifecycle.name"] == "hermes-telemetry-policy"
+
+
+def test_hermes_template_maps_every_planned_field() -> None:
+    hermes = _load("hermes-telemetry-index-template.json")["template"]["mappings"]["properties"][
+        "hermes"
+    ]["properties"]
+    for name in _HERMES_KEYWORDS:
+        assert hermes[name] == {"type": "keyword"}, name
+    for name in _HERMES_INTEGERS:
+        assert hermes[name] == {"type": "integer"}, name
+    assert hermes["ts_ms"] == {"type": "long"}
+    assert hermes["api_duration"] == {"type": "float"}
+
+
+def test_hermes_message_is_text_with_a_wildcard_raw_sub_field() -> None:
+    """The post-deploy leak scan runs a Lucene regexp on `hermes.message.raw` (a text field splits)."""
+    message = _load("hermes-telemetry-index-template.json")["template"]["mappings"]["properties"][
+        "hermes"
+    ]["properties"]["message"]
+    assert message["type"] == "text"
+    assert message["fields"]["raw"] == {"type": "wildcard"}
+
+
+def test_hermes_template_pins_the_names_that_the_shipper_and_the_dashboard_use() -> None:
+    """Every field of the shipper's output and of the Grafana datasource exists in the mapping."""
+    import yaml
+
+    mapped = set(
+        _load("hermes-telemetry-index-template.json")["template"]["mappings"]["properties"][
+            "hermes"
+        ]["properties"]
+    )
+    datasources = yaml.safe_load(
+        (
+            REPO_ROOT
+            / "config"
+            / "grafana"
+            / "provisioning"
+            / "datasources"
+            / "datasources.yaml"
+        ).read_text()
+    )["datasources"]
+    source = next(d for d in datasources if d["uid"] == "es-hermes-telemetry")
+    assert source["jsonData"]["index"] == "hermes-telemetry-*"
+    for key in ("logMessageField", "logLevelField"):
+        assert source["jsonData"][key].removeprefix("hermes.") in mapped, key
 
 
 def test_retired_captains_template_is_torn_down() -> None:

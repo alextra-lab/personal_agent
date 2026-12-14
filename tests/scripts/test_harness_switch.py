@@ -49,6 +49,8 @@ _SESHAT = [
     "dev-fetch-proxy",
 ]
 _HERMES = ["hermes", "hermes-signal", "hermes-proxy"]
+# Cloud services with a Compose profile (FRE-1854): neither platform nor harness.
+_ADDONS = ["filebeat-hermes"]
 _HERMES_ONE_SHOTS = {"hermes-config", "hermes-overlay-check"}
 
 _FAKE_DOCKER = """#!/usr/bin/env bash
@@ -152,7 +154,12 @@ def _services(command: str, verb: str) -> list[str]:
 
 def test_the_script_lists_equal_the_ticket_table() -> None:
     text = _SCRIPT.read_text()
-    for name, expected in (("PLATFORM", _PLATFORM), ("SESHAT", _SESHAT), ("HERMES", _HERMES)):
+    for name, expected in (
+        ("PLATFORM", _PLATFORM),
+        ("SESHAT", _SESHAT),
+        ("HERMES", _HERMES),
+        ("ADDONS", _ADDONS),
+    ):
         match = re.search(rf"^{name}=\(([^)]*)\)", text, re.MULTILINE)
         assert match is not None, name
         assert match.group(1).split() == expected
@@ -161,8 +168,13 @@ def test_the_script_lists_equal_the_ticket_table() -> None:
 def test_the_lists_cover_both_compose_files_exactly() -> None:
     cloud = set(yaml.safe_load(_CLOUD.read_text())["services"])
     hermes = set(yaml.safe_load(_HERMES_COMPOSE.read_text())["services"])
-    assert cloud == set(_PLATFORM) | set(_SESHAT), "a new cloud service needs a list in harness.sh"
+    assert cloud == set(_PLATFORM) | set(_SESHAT) | set(_ADDONS), (
+        "a new cloud service needs a list in harness.sh"
+    )
+    # Every cloud service is in exactly one list.
     assert not set(_PLATFORM) & set(_SESHAT)
+    assert not set(_ADDONS) & (set(_PLATFORM) | set(_SESHAT))
+    assert len(_PLATFORM) + len(_SESHAT) + len(_ADDONS) == len(cloud)
     assert hermes == set(_HERMES) | _HERMES_ONE_SHOTS, "a new Hermes service needs a list"
 
 
@@ -170,7 +182,7 @@ def test_every_service_keeps_restart_unless_stopped() -> None:
     """A service that `stop` stopped stays stopped after a reboot only under this policy."""
     cloud = yaml.safe_load(_CLOUD.read_text())["services"]
     hermes = yaml.safe_load(_HERMES_COMPOSE.read_text())["services"]
-    for name in _PLATFORM + _SESHAT:
+    for name in _PLATFORM + _SESHAT + _ADDONS:
         assert cloud[name]["restart"] == "unless-stopped", name
     for name in _HERMES:
         assert hermes[name]["restart"] == "unless-stopped", name
@@ -207,11 +219,13 @@ def test_switch_to_hermes_stops_exactly_the_seshat_harness(harness: Harness) -> 
     harness.set_state("seshat")
     result = harness.script("switch", "hermes")
     assert result.returncode == 0, result.stderr
-    stop, start = harness.changing_commands()
+    stop, start, addon = harness.changing_commands()
     assert stop.startswith("cloud stop ")
     assert sorted(_services(stop, "stop")) == sorted(_SESHAT)
     assert not set(_services(stop, "stop")) & set(_PLATFORM)
     assert start == "hermes up -d"
+    # The shipper starts after Hermes (the volume exists then), by name, without dependencies.
+    assert addon == "cloud up -d --no-deps filebeat-hermes"
     assert harness.state.read_text().strip() == "hermes"
 
 
@@ -226,6 +240,8 @@ def test_switch_to_seshat_stops_exactly_the_hermes_services(harness: Harness) ->
     assert sorted(_services(start, "up")) == sorted(_SESHAT)
     assert not set(_services(start, "up")) & set(_PLATFORM)
     assert harness.state.read_text().strip() == "seshat"
+    # The shipper keeps running after a switch to Seshat: nothing in the stop list names it.
+    assert "filebeat-hermes" not in " ".join(harness.commands())
     assert _HERMES_ONE_SHOTS.isdisjoint(" ".join(harness.commands()).split())
 
 
@@ -244,7 +260,8 @@ def test_a_switch_never_removes_anything(harness: Harness, target: str) -> None:
 def test_a_switch_stops_the_old_harness_before_it_starts_the_new_one(harness: Harness) -> None:
     harness.script("switch", "hermes")
     verbs = [c.split()[1] for c in harness.commands()]
-    assert verbs[-2:] == ["stop", "up"]
+    assert verbs[-3:] == ["stop", "up", "up"]
+    assert harness.commands()[-1].endswith("filebeat-hermes")
 
 
 @pytest.mark.parametrize("bad", ["", "both", "Hermes", "hermes seshat", "hermes;ls", "-v"])
@@ -409,6 +426,25 @@ def test_while_hermes_is_active_up_starts_the_platform_without_dependencies(
     [command] = harness.commands()
     assert command.startswith("cloud up -d --no-deps ")
     assert _services(command, "up") == _PLATFORM
+
+
+def test_up_with_no_name_never_starts_an_add_on(harness: Harness) -> None:
+    for state in ("seshat", "hermes"):
+        harness.set_state(state)
+        assert harness.script("up").returncode == 0
+    for command in harness.commands():
+        assert "filebeat-hermes" not in command
+
+
+def test_up_starts_an_add_on_by_name_in_either_state(harness: Harness) -> None:
+    harness.set_state("seshat")
+    assert harness.script("up", "filebeat-hermes").returncode == 0
+    harness.set_state("hermes")
+    assert harness.script("up", "filebeat-hermes").returncode == 0
+    assert harness.commands() == [
+        "cloud up -d filebeat-hermes",
+        "cloud up -d --no-deps filebeat-hermes",
+    ]
 
 
 def test_while_hermes_is_active_a_caddy_recreate_has_no_dependencies(harness: Harness) -> None:
@@ -624,6 +660,11 @@ def test_status_is_clean_when_the_state_matches_the_containers(harness: Harness)
     result = harness.script("status", FAKE_RUNNING_CLOUD="postgres\nneo4j\nseshat-gateway\n")
     assert result.returncode == 0, result.stderr
     assert "hermes harness running (0/3): none" in result.stdout
+    assert "add-ons running (0/1): none" in result.stdout
+    running = "postgres\nfilebeat-hermes\n"
+    result = harness.script("status", FAKE_RUNNING_CLOUD=running)
+    assert result.returncode == 0, result.stderr
+    assert "add-ons running (1/1): filebeat-hermes" in result.stdout
 
 
 # ── AC-4: the permission rules ──────────────────────────────────────────────────────────────────

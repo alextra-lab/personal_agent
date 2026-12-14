@@ -51,7 +51,7 @@ else
     HARNESS_EXEC = ssh $(SSH_HOST) "cd $(VPS_DEPLOY_PATH) && bash infrastructure/scripts/harness.sh"
 endif
 
-.PHONY: help services up down stop restart ps logs rebuild rebuild-pwa harness harness-status shell health tool-failure-coverage \
+.PHONY: help services up down stop restart ps logs rebuild rebuild-pwa rebuild-filebeat-hermes check-filebeat-hermes harness harness-status shell health tool-failure-coverage \
         infra-up infra-down dev \
         deploy build build-full vps-bootstrap \
         tunnel-up tunnel-down tunnel-status _tunnel-guard \
@@ -78,6 +78,8 @@ help:
 	@echo "  make logs [SERVICE=x]     Tail service logs"
 	@echo "  make rebuild SERVICE=x    Local: build + restart one service"
 	@echo "  make rebuild-pwa          VPS: build + restart the production PWA only"
+	@echo "  make rebuild-filebeat-hermes  VPS: build + recreate the Hermes log shipper (config hash label)"
+	@echo "  make check-filebeat-hermes    VPS: the running shipper image matches git (exit 1 if not)"
 	@echo "  make harness HARNESS=hermes|seshat   VPS: stop the other harness, start this one (FRE-1852)"
 	@echo "  make harness-status       VPS: the active harness and the running services"
 	@echo "  make shell SERVICE=x      Exec shell into a service (bash, sh fallback)"
@@ -158,6 +160,28 @@ rebuild-pwa:
 	@bash infrastructure/scripts/harness.sh guard seshat-pwa
 	@docker compose -f docker-compose.cloud.yml build seshat-pwa
 	@docker compose -f docker-compose.cloud.yml up -d --no-deps seshat-pwa
+
+# The Hermes log shipper (FRE-1854). The service sits behind a Compose profile and bakes its config into
+# the image, so no other deploy path rebuilds or recreates it. `rebuild-filebeat-hermes` builds with the
+# hash of the baked files as a label, then recreates only this container. `check-filebeat-hermes` compares
+# that label of the running container with the files in git, and exits 1 on a difference.
+# Needs the Hermes data volume (the compose project `hermes` has run once). Never set COMPOSE_PROFILES.
+FILEBEAT_HERMES_FILES := config/filebeat/filebeat-hermes.yml config/filebeat/hermes-redact.js
+
+rebuild-filebeat-hermes:
+	@sha=$$(cat $(FILEBEAT_HERMES_FILES) | sha256sum | cut -d' ' -f1); \
+	HERMES_FILEBEAT_CONFIG_SHA=$$sha docker compose -f docker-compose.cloud.yml build filebeat-hermes \
+	  && HERMES_FILEBEAT_CONFIG_SHA=$$sha docker compose -f docker-compose.cloud.yml up -d --no-deps filebeat-hermes
+
+check-filebeat-hermes:
+	@want=$$(cat $(FILEBEAT_HERMES_FILES) | sha256sum | cut -d' ' -f1); \
+	have=$$(docker inspect --format '{{ index .Config.Labels "seshat.config-sha256" }}' cloud-sim-filebeat-hermes 2> /dev/null); \
+	state=$$(docker inspect --format '{{.State.Status}}' cloud-sim-filebeat-hermes 2> /dev/null); \
+	if [ "$$have" = "$$want" ] && [ "$$state" = "running" ]; then \
+	  echo "filebeat-hermes: running, and the baked config matches git ($$want)"; \
+	else \
+	  echo "filebeat-hermes: state '$${state:-missing}', label '$${have:-none}', git '$$want'. Run: make rebuild-filebeat-hermes" >&2; exit 1; \
+	fi
 
 # Harness switch (FRE-1852): Hermes or Seshat runs, never both. Stops with `stop`, never `down`. Run it
 # on the VPS. The ask rule in .claude/settings.json covers it, and the worker hooks block it.

@@ -32,6 +32,7 @@ PASSWORD_NAMES = (
     "ES_GATEWAY_PASSWORD",
     "ES_DEV_BROKER_PASSWORD",
     "ES_FILEBEAT_PASSWORD",
+    "ES_FILEBEAT_HERMES_PASSWORD",
     "GRAFANA_ES_PASSWORD",
     "ES_TOOLS_RO_BASIC",
     "AGENT_ELASTICSEARCH_PASSWORD",
@@ -41,6 +42,7 @@ CLIENT_USERS = {
     "seshat_gateway",
     "seshat_dev_broker",
     "filebeat_caddy",
+    "filebeat_hermes",
     "grafana_es",
     "seshat_tools_ro",
 }
@@ -90,7 +92,7 @@ class TestRoles:
         for block in role["indices"]:
             assert not {"index", "create_doc", "auto_configure"} & set(block["privileges"]), name
 
-    @pytest.mark.parametrize("name", ["seshat_dev_broker", "filebeat_caddy"])
+    @pytest.mark.parametrize("name", ["seshat_dev_broker", "filebeat_caddy", "filebeat_hermes"])
     def test_ingest_roles_cannot_read_or_overwrite(self, name: str) -> None:
         role = json.loads(ROLES_FILE.read_text())["roles"][name]
         for block in role["indices"]:
@@ -101,6 +103,28 @@ class TestRoles:
         names = [n for block in role["indices"] for n in block["names"]]
         assert "user-turn-ratings-*" in names
         assert not any(n.startswith("caddy") or n == "*" for n in names)
+
+    def test_the_hermes_shipper_role_writes_one_index_family_and_nothing_else(self) -> None:
+        """FRE-1854: one index entry, create_doc and auto_configure only, on hermes-telemetry-*."""
+        role = json.loads(ROLES_FILE.read_text())["roles"]["filebeat_hermes"]
+        assert role["cluster"] == ["monitor"]
+        assert [block["names"] for block in role["indices"]] == [["hermes-telemetry-*"]]
+        assert set(role["indices"][0]["privileges"]) == {"create_doc", "auto_configure"}
+
+    def test_only_the_shipper_writes_and_only_grafana_reads_the_hermes_family(self) -> None:
+        roles = json.loads(ROLES_FILE.read_text())["roles"]
+        touching = {
+            name
+            for name, role in roles.items()
+            for block in role["indices"]
+            for index in block["names"]
+            if index == "*" or "hermes-telemetry-".startswith(index.rstrip("*"))
+        }
+        assert touching == {"filebeat_hermes", "grafana_es"}
+        # No other client reads or writes it: not the gateway, not the model's read user.
+        for name in ("seshat_gateway", "seshat_dev_broker", "filebeat_caddy", "seshat_tools_ro"):
+            names = [n for block in roles[name]["indices"] for n in block["names"]]
+            assert not any("hermes" in n for n in names), name
 
     def test_every_role_is_created_by_the_bootstrap_script(self) -> None:
         text = BOOTSTRAP.read_text()
@@ -167,6 +191,16 @@ class TestBootstrapRefusal:
         assert "ELASTIC_PASSWORD holds a character outside [A-Za-z0-9._~+=-]" in out
         assert secret not in out
 
+    def test_the_hermes_shipper_password_is_checked_by_name(self, tmp_path: Path) -> None:
+        secret = "short-pw"
+        result = self._run(tmp_path, "", f"ES_FILEBEAT_HERMES_PASSWORD={secret}\n", "")
+        out = result.stdout + result.stderr
+        assert result.returncode != 0
+        assert "ES_FILEBEAT_HERMES_PASSWORD is shorter than 12" in out
+        assert secret not in out
+        empty = self._run(tmp_path, "", "", "")
+        assert "ES_FILEBEAT_HERMES_PASSWORD is missing or empty" in empty.stdout + empty.stderr
+
     def test_the_allowed_characters_pass_the_check(self, tmp_path: Path) -> None:
         good = "Ab1._~+=-Cd2xyz"
         result = self._run(tmp_path, f'ELASTIC_PASSWORD="{good}"\n', "", "")
@@ -193,6 +227,7 @@ class TestCompose:
             "ES_GATEWAY_PASSWORD",
             "ES_DEV_BROKER_PASSWORD",
             "ES_FILEBEAT_PASSWORD",
+            "ES_FILEBEAT_HERMES_PASSWORD",
             "GRAFANA_ES_PASSWORD",
             "ELASTIC_PASSWORD",
         ):
@@ -214,6 +249,10 @@ class TestCompose:
     def test_filebeat_gets_only_its_own_password(self) -> None:
         env = yaml.safe_load(CLOUD.read_text())["services"]["filebeat"]["environment"]
         assert env == {"ES_FILEBEAT_PASSWORD": "${ES_FILEBEAT_PASSWORD:-}"}
+
+    def test_the_hermes_shipper_gets_only_its_own_password(self) -> None:
+        env = yaml.safe_load(CLOUD.read_text())["services"]["filebeat-hermes"]["environment"]
+        assert env == {"ES_FILEBEAT_HERMES_PASSWORD": "${ES_FILEBEAT_HERMES_PASSWORD:-}"}
 
     def test_the_elasticsearch_healthcheck_sends_no_credential_and_accepts_a_401(self) -> None:
         """The gateway, Grafana and Filebeat wait on this check. A login would tie them to the
@@ -286,7 +325,7 @@ class TestGrafanaDatasources:
     def test_every_elasticsearch_datasource_logs_in_as_the_read_user(self) -> None:
         document = yaml.safe_load(DATASOURCES.read_text())
         es = [d for d in document["datasources"] if d["type"] == "elasticsearch"]
-        assert len(es) == 8
+        assert len(es) == 9
         for source in es:
             assert source["basicAuth"] is True, source["name"]
             assert source["basicAuthUser"] == "grafana_es", source["name"]
@@ -300,6 +339,12 @@ class TestGrafanaDatasources:
 
 
 class TestFilebeat:
+    def test_the_hermes_shipper_logs_in_as_its_own_user(self) -> None:
+        hermes = REPO_ROOT / "config" / "filebeat" / "filebeat-hermes.yml"
+        output = yaml.safe_load(hermes.read_text())["output.elasticsearch"]
+        assert output["username"] == "filebeat_hermes"
+        assert output["password"] == "${ES_FILEBEAT_HERMES_PASSWORD:}"
+
     def test_filebeat_logs_in_with_an_env_password(self) -> None:
         document = yaml.safe_load(FILEBEAT.read_text())
         output = document["output.elasticsearch"]

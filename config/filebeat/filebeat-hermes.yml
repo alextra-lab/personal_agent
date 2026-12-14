@@ -1,0 +1,274 @@
+# Filebeat config of the Hermes shipper `filebeat-hermes` (FRE-1854; design:
+# docs/superpowers/specs/2026-12-14-hermes-telemetry-design.md).
+#
+# Ships two files of the Hermes logs folder to hermes-telemetry-YYYY-MM:
+#   - agent.log (the Python log of Hermes, INFO and above) as hermes.kind "log";
+#   - usage/usage.jsonl (one row per model call, written by the usage hook) as hermes.kind "usage".
+# The folder arrives through ONE read-only subpath mount (docker-compose.cloud.yml). Nothing else of
+# the Hermes volume is reachable.
+#
+# The rule is the one of Seshat (src/personal_agent/telemetry/redaction.py): remove secrets and
+# contact identifiers, keep ids and free text.
+#   1. contact identifiers: the `replace` blocks below. A phone number in every shape, and a Signal
+#      account identifier by its context (prefix, key, label, session key). Session ids, turn ids
+#      and other UUIDs are NOT touched.
+#   2. secrets: config/filebeat/hermes-redact.js, a port of the 13 detectors of redaction.py.
+#      tests/scripts/test_filebeat_hermes_parity.py fails when the two lists drift.
+#   3. guard: a processor that fails does NOT drop the event in Filebeat 8.19.0 (the original line
+#      goes on, measured in the design as M8 and M20). So the guard drops the event when a processor
+#      failed, and when a contact-identifier shape or a secret shape remains.
+#   4. parse, keep INFO and above, drop every Filebeat field. The mapping of the index is strict.
+#
+# Baked into the image (root-owned, 0644, like config/filebeat/filebeat.yml). A change here needs
+# `make rebuild-filebeat-hermes`. `make check-filebeat-hermes` compares the running image with git.
+#
+# Template and ILM policy (hermes-telemetry-*) are owned by scripts/setup-elasticsearch.sh
+# (ADR-0128). Filebeat's own template and ILM setup is off.
+
+filebeat.inputs:
+  - type: filestream
+    id: hermes-agent-log
+    paths:
+      - /var/log/hermes/agent.log
+      - /var/log/hermes/agent.log.[0-9]
+    # Fingerprint identity of 64 bytes (design M21). The 8.19 default identity reads a small file,
+    # but an explicit fingerprint at its default length of 1024 bytes would not read a usage row
+    # (about 330 bytes). A file below 64 bytes waits until it grows.
+    file_identity.fingerprint: ~
+    prospector.scanner.fingerprint:
+      enabled: true
+      offset: 0
+      length: 64
+    fields:
+      kind: log
+    parsers:
+      # A line of the Python log starts with the date. A traceback line does not, and it joins the
+      # event before it.
+      - multiline:
+          type: pattern
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2} '
+          negate: true
+          match: after
+          max_lines: 200
+          timeout: 5s
+  - type: filestream
+    id: hermes-usage
+    paths:
+      - /var/log/hermes/usage/usage.jsonl
+      - /var/log/hermes/usage/usage.jsonl.[0-9]
+    file_identity.fingerprint: ~
+    prospector.scanner.fingerprint:
+      enabled: true
+      offset: 0
+      length: 64
+    fields:
+      kind: usage
+
+processors:
+  # ---- 1. contact identifiers (RE2, global, on the raw line) ----
+  # `$1` is the group 1 of the pattern. `${1}` would be read as a Filebeat variable.
+  - replace:
+      fields:
+        # ACI: and PNI: service ids, with or without hyphens.
+        - field: message
+          pattern: '(?i)\b(ACI|PNI):[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}'
+          replacement: '$1:<account>'
+        # A Signal username (name.NN) with its prefix.
+        - field: message
+          pattern: '(?i)\bu:[a-z0-9_]{3,32}\.[0-9]{2,}'
+          replacement: 'u:<account>'
+        # The chat id inside a session key: agent:<ns>:signal:dm:<id> and ...:signal:group:group:<id>[:<who>].
+        - field: message
+          pattern: '(?i)(signal:(?:dm|group):)[^\s''",;)\]}]+'
+          replacement: '$1<account>'
+        # signal:<uuid> (a notification target).
+        - field: message
+          pattern: '(?i)(\bsignal:)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+          replacement: '$1<account>'
+        # A value after a label or a key name: "Unauthorized user: <id>", user=<id>, chat=<id>,
+        # and the keys of the signal-cli error dictionary.
+        - field: message
+          pattern: '(?i)(unauthorized user:\s*|\b(?:user|chat|sender|account|recipient|author|participant)(?:_id|_uuid)?\s*=\s*|["'']?(?:uuid|serviceid|sourceuuid|sourcenumber|destinationuuid|destinationnumber|groupid|username|recipient|phone|phonenumber)["'']?\s*[:=]\s*["'']?)[^\s,;)\]}''"]+'
+          replacement: '$1<account>'
+        # A group id after "group:" (44 characters of base64 in a Signal group id).
+        - field: message
+          pattern: '(?i)(\bgroup:)[A-Za-z0-9+/_%-]{20,}'
+          replacement: '$1<account>'
+        # A group id anywhere: 43 base64 characters and the padding, also percent-encoded.
+        - field: message
+          pattern: '(?:[A-Za-z0-9+/_-]|%2[BbFf]){43}(?:=|%3[Dd])'
+          replacement: '<groupid>'
+        # Phone numbers: E.164 with + or %2B, and the partial mask of Hermes (+155****4567).
+        - field: message
+          pattern: '(?i)(\+|%2B)[0-9][0-9*]{5,}'
+          replacement: '<phone>'
+        - field: message
+          pattern: '[0-9]{2,4}\*{4}[0-9]{2,4}'
+          replacement: '<phone>'
+      ignore_missing: false
+      fail_on_error: true
+  # A number without + : a run of 9 or more digits that follows no letter, digit, _ or -. Log lines
+  # only: the usage rows hold an epoch in milliseconds.
+  - replace:
+      when:
+        equals:
+          fields.kind: log
+      fields:
+        - field: message
+          pattern: '(^|[^A-Za-z0-9_-])[0-9]{9,}\b'
+          replacement: '$1<digits>'
+      ignore_missing: false
+      fail_on_error: true
+
+  # ---- 2. secrets (the port of redaction.py) and the UUIDs of signal-cli error text ----
+  - script:
+      lang: javascript
+      file: /usr/share/filebeat/hermes-redact.js
+      timeout: 200ms
+
+  # ---- 3. guard: drop the event when a processor failed, or a shape remains ----
+  - drop_event:
+      when:
+        has_fields: ["error.message"]
+  - drop_event:
+      when:
+        or:
+          # contact identifiers
+          - regexp:
+              message: '(?i)\b(ACI|PNI):[0-9a-f]{8}'
+          - regexp:
+              message: '(?i)signal:(dm|group):[^<\s]'
+          - regexp:
+              message: '(?i)\bu:[a-z0-9_]{3,32}\.[0-9]{2,}'
+          - regexp:
+              message: '(?i)\bsignal:[0-9a-f]{8}-[0-9a-f]{4}-'
+          - regexp:
+              message: '(?i)(unauthorized user:\s*|\b(?:user|chat|sender|account|recipient|author|participant)(?:_id|_uuid)?\s*=\s*|["'']?(?:uuid|serviceid|sourceuuid|sourcenumber|destinationuuid|destinationnumber|groupid|username|recipient|phone|phonenumber)["'']?\s*[:=]\s*["'']?)[^<\s,;)\]}''"]'
+          - regexp:
+              message: '(?i)(\+|%2B)[0-9][0-9*]{5,}'
+          - regexp:
+              message: '[0-9]{2,4}\*{4}[0-9]{2,4}'
+          - regexp:
+              message: '(?:[A-Za-z0-9+/_-]|%2[BbFf]){43}(?:=|%3[Dd])'
+          - regexp:
+              message: '(?i)\bgroup:[A-Za-z0-9+/_%-]{20,}'
+          - regexp:
+              message: '(?is)Signal RPC (error \(|\S+ failed:).*(\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{32}\b)'
+          - and:
+              - equals:
+                  fields.kind: log
+              - regexp:
+                  message: '(^|[^A-Za-z0-9_-])[0-9]{9,}\b'
+          # secrets, one pattern for each detector of redaction.py in its strict form
+          - regexp:
+              message: '-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----(\s|\\[nr])*[A-Za-z0-9+/]{24,}'
+          - regexp:
+              message: '\b(AKIA|ASIA)[0-9A-Z]{16}\b'
+          - regexp:
+              message: 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'
+          - regexp:
+              message: '\bgh[pousr]_[A-Za-z0-9]{20,}\b'
+          - regexp:
+              message: '\bxox[abposr]-[A-Za-z0-9-]{10,}\b'
+          - regexp:
+              message: '\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}\b'
+          - regexp:
+              message: '\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}://[^\s:/@]+:[^\s@/\[<$%{][^\s@/]*@'
+          - regexp:
+              message: '(?i)--[a-z-]{0,40}(password|passwd|secret|api-?key|token|access-?key)[=\s]+[''"]?[^\s''"\[<$%{][^\s''"]{3,}'
+          - regexp:
+              message: '(?i)(password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)\s*[:=]\s*[''"]?[^\s''",;)}\]\[<$%{][^\s''",;)}\]]{3,}'
+          - regexp:
+              message: '(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}'
+          - regexp:
+              message: '(?i)\bbasic\s+[A-Za-z]*[0-9+/][A-Za-z0-9+/]{14,}'
+          - regexp:
+              message: '(?i)(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)([''"]\]?)?\s*[:=]\s*\\?[''"][^''"\[<$%{\\][^''"\\]{7,}[''"]'
+          - regexp:
+              message: '[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+
+  # ---- 4. parse, INFO and above, drop every Filebeat field ----
+  - dissect:
+      when:
+        and:
+          - equals:
+              fields.kind: log
+          - regexp:
+              message: '^[0-9-]+ [0-9:,]+ [A-Z]+ \['
+      tokenizer: "%{hermes.ts} %{+hermes.ts} %{hermes.level} [%{hermes.session}] %{hermes.logger}: %{hermes.message}"
+      target_prefix: ""
+  - dissect:
+      when:
+        and:
+          - equals:
+              fields.kind: log
+          - not:
+              regexp:
+                message: '^[0-9-]+ [0-9:,]+ [A-Z]+ \['
+      tokenizer: "%{hermes.ts} %{+hermes.ts} %{hermes.level} %{hermes.logger}: %{hermes.message}"
+      target_prefix: ""
+  # Only INFO, WARNING, ERROR and CRITICAL leave (also from a backlog written before the shipper).
+  - drop_event:
+      when:
+        and:
+          - equals:
+              fields.kind: log
+          - not:
+              regexp:
+                hermes.level: '^(INFO|WARNING|ERROR|CRITICAL)$'
+  - timestamp:
+      when:
+        equals:
+          fields.kind: log
+      field: hermes.ts
+      layouts: ['2006-01-02 15:04:05,000']
+      timezone: UTC
+  - decode_json_fields:
+      when:
+        equals:
+          fields.kind: usage
+      fields: ["message"]
+      target: "hermes"
+      overwrite_keys: true
+      add_error_key: true
+  - timestamp:
+      when:
+        equals:
+          fields.kind: usage
+      field: hermes.ts_ms
+      layouts: ["UNIX_MS"]
+  - copy_fields:
+      fields:
+        - from: fields.kind
+          to: hermes.kind
+      fail_on_error: true
+  # An event that did not parse has no level (log) or no model (usage row). A parse error too.
+  - drop_event:
+      when:
+        or:
+          - has_fields: ["error.message"]
+          - and:
+              - equals:
+                  hermes.kind: log
+              - not:
+                  has_fields: ["hermes.level"]
+          - and:
+              - equals:
+                  hermes.kind: usage
+              - not:
+                  has_fields: ["hermes.model"]
+  - drop_fields:
+      fields: ["agent", "ecs", "host", "input", "log", "message", "fields", "error", "hermes.ts"]
+      ignore_missing: true
+
+# The password comes from the container environment (ES_FILEBEAT_HERMES_PASSWORD, docker-compose.cloud.yml),
+# never from this file: the image is built from it. An empty value gives a 401 and fails closed:
+# Filebeat keeps its read offset and retries (docs/guides/ES_SECURITY.md).
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  username: "filebeat_hermes"
+  password: "${ES_FILEBEAT_HERMES_PASSWORD:}"
+  index: "hermes-telemetry-%{+yyyy-MM}"
+
+setup.template.enabled: false
+setup.ilm.enabled: false

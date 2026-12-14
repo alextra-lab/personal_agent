@@ -1,10 +1,33 @@
-# Filebeat sidecar shipping Caddy's access logs to caddy-access-*
-# (FRE-1146 / ADR-0132 D3, fixed-path mechanism FRE-1243). Config is baked in
-# at build time (root-owned, 0644) rather than bind-mounted, so Filebeat's
-# --strict.perms check (the default) passes without weakening it.
-FROM docker.elastic.co/beats/filebeat:8.19.0@sha256:9721358afb3b20c9d04f06b7929b5e84f12deb15b9bd46ea1c33131c02a495f3
+# Filebeat sidecars of the cloud stack. One pinned base, two images, each with its own config:
+#   target `caddy`  (the default, the last stage): ships Caddy's access logs to caddy-access-*
+#                   (FRE-1146 / ADR-0132 D3, fixed-path mechanism FRE-1243).
+#   target `hermes`: ships the Hermes logs and usage rows to hermes-telemetry-* (FRE-1854).
+# Config is baked in at build time (root-owned, 0644) rather than bind-mounted, so Filebeat's
+# --strict.perms check (the default) passes without weakening it. Both compose services name their
+# target, so that a change of the stage order cannot swap the images.
+# One FROM line: a version bump (docs/reference/LIBRARY_UPDATES.md) changes tag and digest here only.
+FROM docker.elastic.co/beats/filebeat:8.19.0@sha256:9721358afb3b20c9d04f06b7929b5e84f12deb15b9bd46ea1c33131c02a495f3 AS base
 
 USER root
+
+# The Hermes shipper. A change of its config needs `make rebuild-filebeat-hermes`: the profile of the
+# service hides it from every other deploy path. The label holds the hash of the baked files, so that
+# `make check-filebeat-hermes` can compare the running container with git.
+FROM base AS hermes
+
+ARG HERMES_FILEBEAT_CONFIG_SHA=unset
+LABEL seshat.config-sha256=$HERMES_FILEBEAT_CONFIG_SHA
+
+COPY config/filebeat/filebeat-hermes.yml /usr/share/filebeat/filebeat.yml
+COPY config/filebeat/hermes-redact.js /usr/share/filebeat/hermes-redact.js
+
+RUN chown root:root /usr/share/filebeat/filebeat.yml /usr/share/filebeat/hermes-redact.js \
+    && chmod 0644 /usr/share/filebeat/filebeat.yml /usr/share/filebeat/hermes-redact.js
+
+ENTRYPOINT ["filebeat", "-e", "-c", "/usr/share/filebeat/filebeat.yml"]
+
+# Keep this stage last: a build with no `target` gives the Caddy sidecar, as before FRE-1854.
+FROM base AS caddy
 
 COPY config/filebeat/filebeat.yml /usr/share/filebeat/filebeat.yml
 

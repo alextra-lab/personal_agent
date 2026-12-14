@@ -9,6 +9,7 @@ runbook, so that one cannot drift from the others.
 
 from __future__ import annotations
 
+import ast
 import ipaddress
 import os
 import re
@@ -156,10 +157,38 @@ def test_no_session_cap_is_set_because_it_cannot_be_shown_to_bound_the_webapp() 
 
 
 def test_the_overlay_pins_the_backend_and_the_toolset_lists_and_equals_the_config() -> None:
-    assert set(_OVERLAY) == {"terminal", "platform_toolsets", "agent"}
+    assert set(_OVERLAY) == {"terminal", "platform_toolsets", "agent", "memory", "skills"}
     assert _d(_OVERLAY["terminal"])["backend"] == _d(_CONFIG["terminal"])["backend"] == "docker"
     assert _OVERLAY["platform_toolsets"] == _CONFIG["platform_toolsets"]
     assert _OVERLAY["agent"] == {"disabled_toolsets": _d(_CONFIG["agent"])["disabled_toolsets"]}
+
+
+def test_the_overlay_pins_both_write_approvals_on_and_nothing_else_of_memory_and_skills() -> None:
+    """FRE-1853: a Webapp `PUT /api/config` or `/memory approval off` must not turn an approval off."""
+    for section in ("memory", "skills"):
+        assert _OVERLAY[section] == {"write_approval": True}, section
+        assert _d(_CONFIG[section])["write_approval"] is True, section
+
+
+def _pinned_keys_of_the_check() -> tuple[str, ...]:
+    """Read PINNED_KEYS from check-overlay.py without running it (the script calls main() at import)."""
+    tree = ast.parse((_HERMES / "check-overlay.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and [
+            t.id for t in node.targets if isinstance(t, ast.Name)
+        ] == ["PINNED_KEYS"]:
+            value = ast.literal_eval(node.value)
+            assert isinstance(value, tuple)
+            return value
+    raise AssertionError("PINNED_KEYS not found")
+
+
+def test_the_overlay_check_pins_every_key_that_the_overlay_holds() -> None:
+    keys = _pinned_keys_of_the_check()
+    assert "memory.write_approval" in keys
+    assert "skills.write_approval" in keys
+    held = {f"{section}.{key}" for section, body in _OVERLAY.items() for key in _d(body)}
+    assert held == set(keys)
 
 
 def test_the_overlay_does_not_pin_the_sandbox_settings_that_the_podman_change_edits() -> None:
@@ -324,6 +353,21 @@ def _overlay_file(tmp_path: Path, name: str, text: str, mode: int) -> Path:
     return path
 
 
+def _without_section(text: str, section: str) -> str:
+    """Drop one top-level section (its header and the indented lines below it) from a YAML text."""
+    out: list[str] = []
+    skipping = False
+    for line in text.splitlines():
+        if line.startswith(f"{section}:"):
+            skipping = True
+            continue
+        if skipping and (line.startswith(" ") or not line.strip()):
+            continue
+        skipping = False
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
 @needs_image
 def test_the_overlay_check_passes_for_the_real_overlay_as_uid_10001(tmp_path: Path) -> None:
     good = _overlay_file(
@@ -343,6 +387,10 @@ def test_the_overlay_check_passes_for_the_real_overlay_as_uid_10001(tmp_path: Pa
         ("directory", "not a regular file"),
         ("local_backend", "not docker"),
         ("no_toolset_pin", "does not pin platform_toolsets.cli"),
+        ("no_memory_pin", "does not pin memory.write_approval"),
+        ("no_skills_pin", "does not pin skills.write_approval"),
+        ("memory_approval_off", "effective memory.write_approval is not true"),
+        ("skills_approval_off", "effective skills.write_approval is not true"),
     ],
 )
 def test_seeded_negative_the_overlay_check_fails_closed_on_each_fault(
@@ -363,6 +411,16 @@ def test_seeded_negative_the_overlay_check_fails_closed_on_each_fault(
         overlay = _overlay_file(
             tmp_path, "o.yaml", real.replace("backend: docker", "backend: local"), 0o644
         )
+    elif case in ("no_memory_pin", "no_skills_pin"):
+        section = "memory" if case == "no_memory_pin" else "skills"
+        overlay = _overlay_file(tmp_path, "o.yaml", _without_section(real, section), 0o644)
+    elif case in ("memory_approval_off", "skills_approval_off"):
+        section = "memory" if case == "memory_approval_off" else "skills"
+        text = real.replace(
+            f"{section}:\n  write_approval: true", f"{section}:\n  write_approval: false"
+        )
+        assert text != real
+        overlay = _overlay_file(tmp_path, "o.yaml", text, 0o644)
     else:
         lines = [ln for ln in real.splitlines() if not ln.startswith("  cli:")]
         overlay = _overlay_file(tmp_path, "o.yaml", "\n".join(lines) + "\n", 0o644)

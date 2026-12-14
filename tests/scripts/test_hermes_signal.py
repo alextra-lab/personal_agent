@@ -654,12 +654,111 @@ def test_every_enabled_auxiliary_block_is_pinned_to_the_main_model(
 ) -> None:
     aux = config["auxiliary"]
     assert isinstance(aux, dict)
-    for name in ("compression", "vision", "approval"):
+    for name in ("compression", "vision", "approval", "title_generation", "curator"):
         assert aux[name]["provider"] == "qwen4", name
         assert aux[name]["model"] == "unsloth/qwen4-35b-a3b", name
-    assert aux["title_generation"]["enabled"] is False
-    assert aux["background_review"]["enabled"] is False
     assert aux["free_only"] is True
+
+
+def test_the_title_and_curator_controls_equal_what_seshat_sends_for_its_worker_mode(
+    config: dict[str, object],
+) -> None:
+    """`call_llm` reads `auxiliary.<task>.extra_body` (agent/auxiliary_client.py `_get_task_extra_body`)."""
+    aux = config["auxiliary"]
+    assert isinstance(aux, dict)
+    worker = {**_seshat_mode_wire("worker"), "max_tokens": _max_tokens()}
+    for name in ("compression", "title_generation", "curator"):
+        assert aux[name]["extra_body"] == worker, name
+
+
+def test_session_titles_are_on_and_keep_the_default_model_upgrade(
+    config: dict[str, object],
+) -> None:
+    """FRE-1853. One title call per new session (agent/title_generator.py `maybe_auto_title`)."""
+    title = config["auxiliary"]["title_generation"]  # type: ignore[index]
+    assert title["enabled"] is True
+    assert "model_upgrade_enabled" not in title, (
+        "the default (true) applies: the one call per session"
+    )
+
+
+def test_background_review_is_on_and_reuses_the_main_runtime(config: dict[str, object]) -> None:
+    """Background review rides the parent runtime (FRE-1853).
+
+    `_resolve_review_runtime` (agent/background_review.py) returns the parent runtime and its
+    request body for `provider: auto`, and never reads `auxiliary.background_review.extra_body`. A pin to
+    qwen4 would route a fork with the provider block (thinking on) and a cold prompt cache.
+    """
+    review = config["auxiliary"]["background_review"]  # type: ignore[index]
+    assert review["enabled"] is True
+    assert review["provider"] == "auto"
+    for key in ("model", "base_url", "api_key", "extra_body"):
+        assert not review.get(key), f"{key} would route the fork away from the main runtime"
+
+
+def test_the_curator_runs_its_deterministic_prune_and_never_its_model_merge_pass(
+    config: dict[str, object],
+) -> None:
+    """Both curator keys are explicit (FRE-1853).
+
+    `curator.consolidate` (agent/curator.py `get_consolidate`) is False by default, and the default of
+    `curator.enabled` is True. Both are written out, so a Hermes default change cannot move them.
+    """
+    curator = config["curator"]
+    assert isinstance(curator, dict)
+    assert curator["enabled"] is True
+    assert curator["consolidate"] is False
+
+
+def test_every_memory_file_write_waits_for_the_owner(config: dict[str, object]) -> None:
+    """FRE-1853. `memory.write_approval` (hermes_cli/config_defaults.py, approval/write_approval.py)."""
+    memory = config["memory"]
+    assert isinstance(memory, dict)
+    assert memory["write_approval"] is True
+    assert memory["provider"] == ""
+
+
+def test_each_learning_loop_key_cites_the_source_file_that_reads_it() -> None:
+    """AC-2: the comments name the v1.0.3 file for each key, as the older comments do."""
+    text = (_HERMES / "config.yaml").read_text(encoding="utf-8")
+    for source in (
+        "agent/background_review.py",
+        "agent/title_generator.py",
+        "agent/auxiliary_client.py",
+        "agent/curator.py",
+        "approval/write_approval.py",
+        "hermes_cli/config_defaults.py",
+    ):
+        assert source in text, source
+
+
+def test_the_runbook_describes_the_learning_loops_and_the_approval_commands() -> None:
+    """AC-4: what each loop does, when it calls the model, how the owner approves or rejects."""
+    readme = (_HERMES / "README.md").read_text(encoding="utf-8")
+    assert "## Learning loops (FRE-1853)" in readme
+    section = readme.split("## Learning loops (FRE-1853)")[1].split("\n## ")[0]
+    for needle in (
+        "Background review",
+        "Session titles",
+        "Curator",
+        "/memory pending",
+        "/memory approve",
+        "/memory reject",
+        "/skills pending",
+        "/skills diff",
+        "/skills approve",
+        "/skills reject",
+        "Signal",
+        "Webapp",
+        "memory.nudge_interval",
+        "skills.creation_nudge_interval",
+        "curator.consolidate",
+        "host_feature_enabled",
+        "safe_worker_enabled",
+        'reasoning_effort: "none"',
+        "pending/memory",
+    ):
+        assert needle in section, needle
 
 
 def test_the_toolset_block_holds_no_tool_that_runs_in_the_hermes_process(
@@ -934,7 +1033,6 @@ def test_the_features_that_need_another_vendor_or_a_host_process_are_off(
     assert config["telemetry"]["shared_metrics"] == {"enabled": False, "send": False}  # type: ignore[index]
     assert config["updates"]["check"] is False  # type: ignore[index]
     assert config["model_catalog"]["enabled"] is False  # type: ignore[index]
-    assert config["curator"]["enabled"] is False  # type: ignore[index]
     assert config["kanban"]["dispatch_in_gateway"] is False  # type: ignore[index]
     assert config["skills"]["inline_shell"] is False  # type: ignore[index]
     assert config["security"]["allow_lazy_installs"] is False  # type: ignore[index]

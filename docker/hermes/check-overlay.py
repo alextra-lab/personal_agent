@@ -28,6 +28,8 @@ PINNED_KEYS = (
     "platform_toolsets.cron",
     "platform_toolsets.cli",
     "agent.disabled_toolsets",
+    "memory.write_approval",
+    "skills.write_approval",
 )
 
 
@@ -65,8 +67,12 @@ def problems() -> list[str]:
     apply_terminal_config_to_env(env=None, override=True)
     if os.environ.get("TERMINAL_ENV") != "docker":
         found.append("the effective TERMINAL_ENV is not docker")
-    if load_config().get("terminal", {}).get("backend") != "docker":
+    config = load_config()
+    if config.get("terminal", {}).get("backend") != "docker":
         found.append("the effective terminal.backend is not docker")
+    for section in ("memory", "skills"):
+        if config.get(section, {}).get("write_approval") is not True:
+            found.append(f"the effective {section}.write_approval is not true")
     return found
 
 
@@ -79,7 +85,9 @@ def main() -> None:
     for line in found:
         print(f"FAILED {line}")
     if not found:
-        print("ok the managed overlay is in force (terminal.backend docker)")
+        print(
+            "ok the managed overlay is in force (terminal.backend docker, both write approvals on)"
+        )
     sys.exit(1 if found else 0)
 
 

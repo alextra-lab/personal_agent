@@ -171,7 +171,7 @@ FILEBEAT_HERMES_FILES := config/filebeat/filebeat-hermes.yml config/filebeat/her
 rebuild-filebeat-hermes:
 	@sha=$$(cat $(FILEBEAT_HERMES_FILES) | sha256sum | cut -d' ' -f1); \
 	HERMES_FILEBEAT_CONFIG_SHA=$$sha docker compose -f docker-compose.cloud.yml build filebeat-hermes \
-	  && HERMES_FILEBEAT_CONFIG_SHA=$$sha docker compose -f docker-compose.cloud.yml up -d --no-deps filebeat-hermes
+	  && HERMES_FILEBEAT_CONFIG_SHA=$$sha docker compose -f docker-compose.cloud.yml up -d --no-deps --build filebeat-hermes
 
 check-filebeat-hermes:
 	@want=$$(cat $(FILEBEAT_HERMES_FILES) | sha256sum | cut -d' ' -f1); \

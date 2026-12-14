@@ -30,6 +30,11 @@ PINNED_KEYS = (
     "agent.disabled_toolsets",
     "memory.write_approval",
     "skills.write_approval",
+    # FRE-1854. A shell hook runs only if its (event, command) pair is in the consent file, and the
+    # shipper reads INFO and above. `hooks.*` is NOT here: hermes-config overwrites config.yaml before
+    # this check runs, so a pinned `hooks.*` would stop Hermes from starting after a rollback.
+    "hooks_auto_accept",
+    "logging.level",
 )
 
 
@@ -73,6 +78,10 @@ def problems() -> list[str]:
     for section in ("memory", "skills"):
         if config.get(section, {}).get("write_approval") is not True:
             found.append(f"the effective {section}.write_approval is not true")
+    if config.get("hooks_auto_accept") is not False:
+        found.append("the effective hooks_auto_accept is not false")
+    if str(config.get("logging", {}).get("level", "")).upper() != "INFO":
+        found.append("the effective logging.level is not INFO")
     return found
 
 

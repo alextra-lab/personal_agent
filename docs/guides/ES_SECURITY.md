@@ -16,7 +16,8 @@ No role can delete an index, manage a cluster or change a template.
 | Gateway (`es_handler`, `es_logger`, queries, tools) | `seshat_gateway` | read, index on `agent-*`, `user-turn-ratings-*` | `ES_GATEWAY_PASSWORD` in `.env` |
 | Dev broker | `seshat_dev_broker` | `create_doc` on `agent-logs-*` | `ES_DEV_BROKER_PASSWORD` in `.env` |
 | Filebeat | `filebeat_caddy` | `create_doc` on `caddy-access-*` | `ES_FILEBEAT_PASSWORD` in `.env` |
-| Grafana (8 datasources) | `grafana_es` | read on `agent-*`, `user-turn-ratings-*` | `GRAFANA_ES_PASSWORD` in `.env` |
+| Hermes log shipper (`filebeat-hermes`, FRE-1854) | `filebeat_hermes` | `create_doc` on `hermes-telemetry-*` | `ES_FILEBEAT_HERMES_PASSWORD` in `.env` |
+| Grafana (9 datasources) | `grafana_es` | read on `agent-*`, `user-turn-ratings-*`, `hermes-telemetry-*` | `GRAFANA_ES_PASSWORD` in `.env` |
 | The model (bash `curl`) | `seshat_tools_ro` | read on `agent-*`, `user-turn-ratings-*` | `ES_TOOLS_RO_BASIC` in `.env.caddy` (base64 of `seshat_tools_ro:<password>`) |
 | Setup scripts, the owner | `elastic` | built-in superuser | `ELASTIC_PASSWORD` in `.env.elasticsearch` |
 
@@ -36,7 +37,7 @@ Elasticsearch. The alias is never on `cloud-sim`.
 All are on the host, mode 600, outside git.
 
 - `/opt/seshat/.env`: `ES_SECURITY_ENABLED`, `ES_GATEWAY_PASSWORD`, `ES_DEV_BROKER_PASSWORD`,
-  `ES_FILEBEAT_PASSWORD`, `GRAFANA_ES_PASSWORD`. The gateway imports this file whole, so its compose
+  `ES_FILEBEAT_PASSWORD`, `ES_FILEBEAT_HERMES_PASSWORD`, `GRAFANA_ES_PASSWORD`. The gateway imports this file whole, so its compose
   entry blanks the passwords of the other clients.
 - `/opt/seshat/.env.caddy`: `ES_TOOLS_RO_BASIC`.
 - `/opt/seshat/.env.elasticsearch`: `ELASTIC_PASSWORD`. Only the Elasticsearch container and the
@@ -49,13 +50,16 @@ print names only. Generate one with `openssl rand -hex 24`.
 
 ## Flip (master, in this order)
 
-1. Write all six secrets (the four passwords, the base64 token, `ELASTIC_PASSWORD`).
+1. Write all seven secrets (the five passwords, the base64 token, `ELASTIC_PASSWORD`).
+   `ES_FILEBEAT_HERMES_PASSWORD` is new (FRE-1854). Write it only after the new compose file is on the host:
+   the bootstrap script re-posts the password of every user, and it refuses to run when this name is empty.
    The compose file hands the flag to the gateway as `AGENT_ELASTICSEARCH_SECURITY_ENABLED`. While
    security is off, a gateway with an empty `ES_GATEWAY_PASSWORD` starts and logs a warning
    (`elasticsearch_credential_missing_security_off`), so a rebuild before this step is safe. With
    security on, the `cloud` gateway refuses to start with an empty password (message: "The cloud
    gateway has no Elasticsearch credential ...").
-2. Rebuild Filebeat. Its config is baked into the image: `make rebuild SERVICE=filebeat`.
+2. Rebuild Filebeat. Its config is baked into the image: `make rebuild SERVICE=filebeat`. The Hermes shipper
+   has its own target: `make rebuild-filebeat-hermes`, then `make check-filebeat-hermes`.
 3. Rebuild and recreate the gateway, Caddy and the broker with the new compose file. Security is
    still off. Every client now sends a credential that Elasticsearch ignores.
 4. Set `ES_SECURITY_ENABLED=true` in `.env`. Run `docker compose -f docker-compose.cloud.yml up -d
@@ -65,6 +69,7 @@ print names only. Generate one with `openssl rand -hex 24`.
 5. Run `bash scripts/es-security-bootstrap.sh`. It creates the roles and the users, and it checks
    that each user can log in. Until it runs, every client gets 401. Filebeat backs off and keeps its
    offset (no loss, no duplicate). The gateway handler drops lines, and counts them.
+   Gate (FRE-1854): for 2 minutes after the script, the Caddy Filebeat log shows no 401 and no `security_exception`.
 6. Restart Grafana (it loads provisioning at start only).
 7. Check: criteria 2 to 6 and 8 to 10 of FRE-361.
 

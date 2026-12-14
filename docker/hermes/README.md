@@ -22,8 +22,9 @@ active harness. See `docs/guides/HARNESS_SWITCH.md`.
 | `Dockerfile.proxy`, `squid.conf` | Egress allowlist: three hosts, CONNECT on port 443 only |
 | `owner-uuid.py`, `check-bump.py` | One-off helpers: resolve the owner UUID (step 7); check a new Hermes image ("Hermes version bump") |
 | `write-env.sh` | Writes `/opt/seshat/.env.hermes` (mode 600) from `pass` and Seshat's `.env` |
-| `managed-config.yaml` | The managed overlay of the Webapp (FRE-1842): pins `terminal.backend`, the toolset lists and, since FRE-1853, `memory.write_approval` and `skills.write_approval`. Mounted read-only at `/etc/hermes/config.yaml` |
+| `managed-config.yaml` | The managed overlay of the Webapp (FRE-1842): pins `terminal.backend`, the toolset lists and, since FRE-1853, `memory.write_approval` and `skills.write_approval`, and, since FRE-1854, `hooks_auto_accept` and `logging.level`. Mounted read-only at `/etc/hermes/config.yaml` |
 | `check-overlay.py` | Fail-closed check of the overlay (FRE-1842), run as uid 10001 by the one-shot `hermes-overlay-check` and by the healthcheck of `hermes` |
+| `usage-hook.py`, `shell-hooks-allowlist.json` | The usage hook and its consent file (FRE-1854). See "Hermes telemetry" |
 | `podman/` | The sandbox runtime (FRE-1841): systemd units, firewall rule, install and uninstall scripts. See "Podman sandbox runtime" |
 | `sandbox/` | The sandbox image (FRE-1843): `Dockerfile.sandbox` and the hash-pinned `requirements-sandbox.txt`. See "Sandbox image" |
 
@@ -582,6 +583,49 @@ with the default `rprivate`).
    and the owner sets it back. If the daemon did not answer at all, check that `hermes-signal` is healthy
    and that the account is registered.
 
+## Hermes telemetry: logs and usage into Elasticsearch (FRE-1854)
+
+Design: `docs/superpowers/specs/2026-12-14-hermes-telemetry-design.md`. Hermes logs and one usage row for each
+model call go to the index family `hermes-telemetry-<yyyy-mm>`, through a separate Filebeat (`filebeat-hermes`
+in `docker-compose.cloud.yml`). Seshat does not read them for its own work. Phase 1 has no cost field.
+
+| Part | Where | What it does |
+|------|-------|--------------|
+| Log files | `/opt/data/logs/agent.log` (and `agent.log.1` to `.3`) | Hermes writes them. INFO and above are shipped (`logging.level: INFO` is pinned in the overlay) |
+| Usage hook | `usage-hook.py`, mounted read-only at `/opt/usage-hook.py` | Hermes runs it on `post_api_request` and `post_auxiliary_call`. It appends one JSON line to `/opt/data/logs/usage/usage.jsonl` |
+| Consent file | `shell-hooks-allowlist.json`, copied by `hermes-config` to `/opt/data/shell-hooks-allowlist.json` (mode 600) at every `up` | Hermes runs a hook only if its exact `(event, command)` pair is here |
+| Config | `config.yaml`, keys `hooks`, `hooks_auto_accept: false`, `logging.level` | The command is `/opt/hermes/.venv/bin/python -I -S /opt/usage-hook.py`, timeout 2 s. The same string is in the three places (`config.yaml`, the allowlist, the mount): `tests/scripts/test_hermes_usage_hook.py` checks that |
+| Shipper | `filebeat-hermes` (profile `hermes-telemetry`) | Reads only the `logs` subpath of the data volume, read-only. Removes secrets and contact identifiers, keeps ids and free text (`config/filebeat/filebeat-hermes.yml`, `hermes-redact.js`) |
+
+**What the hook copies.** A fixed list: `ts_ms`, `session`, `turn`, `platform`, `model`, `provider`,
+`api_duration`, `finish_reason`, the five token counters, `api_call_count` and, for an auxiliary call, `aux_task`.
+It never reads `response`, `assistant_message`, `base_url`, `tool_input` or `cwd`. A field that a later Hermes
+version adds is not copied. It prints nothing and exits 0 on every error, because Hermes writes the first 400
+characters of a hook's stderr into `agent.log`.
+
+**The control against another hook.** The consent file is not the control: the Webapp route `/api/ops/hooks` can
+store an approval. The control is the Webapp sign-in and the FRE-1841 boundary. `hooks_auto_accept: false` is
+pinned in the overlay. Do not use `HERMES_ACCEPT_HOOKS` or `--accept-hooks` anywhere. `hooks.*` is **not** pinned: `hermes-config`
+overwrites `config.yaml` before the overlay check runs, so a pinned `hooks.*` would stop Hermes after a rollback.
+
+**Rollback is one revert** of all Hermes-side files together: `docker-compose.yml`, `config.yaml`,
+`managed-config.yaml`, `shell-hooks-allowlist.json`, `usage-hook.py`, `check-overlay.py` and `check-bump.py`.
+Then redeploy Hermes. Stop the shipper with `docker compose -f docker-compose.cloud.yml stop filebeat-hermes`.
+The index and the Elasticsearch user can stay.
+
+**Runbook (master).**
+
+| Symptom | Check |
+|---------|-------|
+| Log rows, but no usage rows, after a Signal turn | The hook does not run. Look in `agent.log` for `shell hook ... not allowlisted`, `shell hook failed` or `timed out`. Then `ls -l /opt/data/shell-hooks-allowlist.json` in the data volume (owner 10001, mode 600) and run `check-bump.py` check 13 |
+| `shell hook timed out after 2` | The disk is slow. The hook delays a model call by at most 2 s. Look at the disk first |
+| Neither log rows nor usage rows | `make check-filebeat-hermes`, then `docker logs cloud-sim-filebeat-hermes` (names and counts only): a 401 means the password of `filebeat_hermes` and the stored one differ; a `mapper_parsing_exception` means the template was not applied first |
+| The volume is missing (`docker compose up` of the shipper names it) | Hermes has not run yet. Start Hermes once (`make harness HARNESS=hermes`), then `make rebuild-filebeat-hermes` |
+| A change of the filter | `make rebuild-filebeat-hermes` (no other deploy path rebuilds the shipper), then `make check-filebeat-hermes` |
+
+The volume name `hermes_hermes_data` is the Compose project name plus the volume key. A change of either breaks the
+shipper. `HERMES_DATA_VOLUME` overrides the name, and a test compares the default with this compose file.
+
 ## Learning loops (FRE-1853)
 
 Hermes learns in three background loops. FRE-1839 turned them off to save model calls. FRE-1853 turns them on
@@ -798,6 +842,7 @@ The tests pin the v1.0.3 toolset list as a constant, so a test run cannot see a 
    ```bash
    docker run --rm --network none --tmpfs /h:rw,mode=755 -v "$PWD/config.yaml:/seed/config.yaml:ro" \
      -v "$PWD/managed-config.yaml:/m/config.yaml:ro" -e HERMES_MANAGED_DIR=/m \
+     -v "$PWD/shell-hooks-allowlist.json:/seed/shell-hooks-allowlist.json:ro" -v "$PWD/usage-hook.py:/opt/usage-hook.py:ro" \
      -v "$PWD/check-bump.py:/check-bump.py:ro" -e HERMES_HOME=/h --entrypoint /bin/sh <new image> \
      -c 'cp /seed/config.yaml /h/config.yaml && cd /opt/hermes && /opt/hermes/.venv/bin/python /check-bump.py'
    ```
@@ -807,7 +852,7 @@ The tests pin the v1.0.3 toolset list as a constant, so a test run cannot see a 
    refused for passthrough (Hermes' own provider-credential blocklist). Fix `config.yaml` until it prints
    `PASSED`. It also fails on a new or renamed tool inside an allowed toolset (table `PINNED_TOOLS` in the
    script), when `cron.max_parallel_jobs` is not 1, and when the delivery cache subdirectories differ from the
-   six that `hermes-signal` was written for (check 6). Then update `_V103_TOOLSETS` in
+   six that `hermes-signal` was written for (check 6). Check 13 (FRE-1854) fails when the usage hooks no longer register, when an unlisted hook is no longer refused, or when the hook script writes reply text. Then update `_V103_TOOLSETS` in
    `tests/scripts/test_hermes_signal.py` and `PINNED_TOOLS` to the new listing.
 2. Re-measure the sandbox: run the host-side check above while a session runs a command (and `check-bump.py` in step 1,
    which now also pins the 14 bind sources, the docker CLI version 26, and every flag of the sandbox start: a new flag must be

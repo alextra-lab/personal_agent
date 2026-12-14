@@ -203,8 +203,9 @@ File: `docker-compose.cloud.yml`
 | `caddy` | caddy:2-alpine | 80/443 | 64 MB | Reverse proxy |
 | `filebeat` | built from `Dockerfile.filebeat` | — | none set | Ships the Caddy access log |
 | `cloudflared` | cloudflare/cloudflared | — | none set | Cloudflare Tunnel |
+| `filebeat-hermes` | built from `Dockerfile.filebeat` (target `hermes`) | — | 256 MB | Ships the Hermes logs and usage rows to `hermes-telemetry-*` (FRE-1854). Profile `hermes-telemetry`: `up -d` with no name never starts it. Start and rebuild: `make rebuild-filebeat-hermes`, `make check-filebeat-hermes`. Not in the total below |
 
-**Total RAM**: the `mem_limit` values add up to 8384 MB. `filebeat` and `cloudflared` set no limit.
+**Total RAM**: the `mem_limit` values add up to 8384 MB, without `filebeat-hermes` (256 MB, only while the add-on runs). `filebeat` and `cloudflared` set no limit.
 
 ### Network
 

@@ -406,7 +406,25 @@ skills:
   # does not strip would then reach the sandbox. Hermes already blocks the Exa, Brave and Signal names.
   write_approval: true
 quick_commands: {}
-hooks: {}
+# Usage export (FRE-1854): one JSON line per model call, appended to /opt/data/logs/usage/usage.jsonl, which
+# the shipper filebeat-hermes reads. The script (docker/hermes/usage-hook.py, mounted read-only at
+# /opt/usage-hook.py) copies a fixed list of fields and never the reply text. It runs with `python -I -S`,
+# prints nothing and exits 0 on every error. Timeout 2 s (the default is 60). Hermes runs a hook only if the
+# exact (event, command) pair is in /opt/data/shell-hooks-allowlist.json, which hermes-config copies from
+# docker/hermes/shell-hooks-allowlist.json at every `up`. The three command strings must be equal:
+# tests/scripts/test_hermes_usage_hook.py checks that, and check-bump.py check 13 registers them.
+hooks:
+  post_api_request:
+    - command: /opt/hermes/.venv/bin/python -I -S /opt/usage-hook.py
+      timeout: 2
+  post_auxiliary_call:
+    - command: /opt/hermes/.venv/bin/python -I -S /opt/usage-hook.py
+      timeout: 2
+# A hook that is not in the allowlist is refused. Never `true`: the consent file is the control that no
+# other hook runs (the managed overlay pins this key).
+hooks_auto_accept: false
+logging:
+  level: INFO   # the shipper expects INFO and above; the managed overlay pins it
 tools:
   connectors:
     enabled: false                 # manage_connections uses the Nous tool gateway

@@ -157,7 +157,15 @@ def test_no_session_cap_is_set_because_it_cannot_be_shown_to_bound_the_webapp() 
 
 
 def test_the_overlay_pins_the_backend_and_the_toolset_lists_and_equals_the_config() -> None:
-    assert set(_OVERLAY) == {"terminal", "platform_toolsets", "agent", "memory", "skills"}
+    assert set(_OVERLAY) == {
+        "terminal",
+        "platform_toolsets",
+        "agent",
+        "memory",
+        "skills",
+        "hooks_auto_accept",
+        "logging",
+    }
     assert _d(_OVERLAY["terminal"])["backend"] == _d(_CONFIG["terminal"])["backend"] == "docker"
     assert _OVERLAY["platform_toolsets"] == _CONFIG["platform_toolsets"]
     assert _OVERLAY["agent"] == {"disabled_toolsets": _d(_CONFIG["agent"])["disabled_toolsets"]}
@@ -187,8 +195,25 @@ def test_the_overlay_check_pins_every_key_that_the_overlay_holds() -> None:
     keys = _pinned_keys_of_the_check()
     assert "memory.write_approval" in keys
     assert "skills.write_approval" in keys
-    held = {f"{section}.{key}" for section, body in _OVERLAY.items() for key in _d(body)}
+    held = {
+        f"{section}.{key}" if isinstance(body, dict) else section
+        for section, body in _OVERLAY.items()
+        for key in (_d(body) if isinstance(body, dict) else [section])
+    }
     assert held == set(keys)
+
+
+def test_the_overlay_pins_the_hook_consent_and_the_log_level_and_not_the_hooks_themselves() -> None:
+    """FRE-1854. `hooks.*` stays out: hermes-config overwrites config.yaml before the overlay check
+    runs, so a pinned `hooks.*` would make a rollback of config.yaml fail closed and stop Hermes."""
+    assert _OVERLAY["hooks_auto_accept"] is False
+    assert _CONFIG["hooks_auto_accept"] is False
+    assert _OVERLAY["logging"] == {"level": "INFO"}
+    assert _d(_CONFIG["logging"])["level"] == "INFO"
+    assert "hooks" not in _OVERLAY
+    keys = _pinned_keys_of_the_check()
+    assert "hooks_auto_accept" in keys and "logging.level" in keys
+    assert not [key for key in keys if key.startswith("hooks.")]
 
 
 def test_the_overlay_does_not_pin_the_sandbox_settings_that_the_podman_change_edits() -> None:

@@ -18,6 +18,10 @@
 # The two approvals are pinned because `/memory approval off`, `/skills approval off` and PUT /api/config write
 # these keys (gateway/slash_commands.py `_write_approval_setter`, tui_gateway/methods_tools.py
 # `_write_approval_mode_setter`). The overlay wins at read time, so the staged-write gate stays on.
+#   hooks_auto_accept            false: a shell hook runs only if its (event, command) pair is in the consent file
+#                                (FRE-1854). `hooks.*` is NOT pinned: a rollback of config.yaml must not stop Hermes
+#                                from starting (check-overlay.py runs after hermes-config has copied the config).
+#   logging.level                INFO: the shipper filebeat-hermes ships INFO and above (FRE-1854)
 # These copies must equal config.yaml. tests/scripts/test_hermes_webapp.py checks that.
 terminal:
   backend: docker
@@ -52,3 +56,6 @@ memory:
   write_approval: true
 skills:
   write_approval: true
+hooks_auto_accept: false
+logging:
+  level: INFO

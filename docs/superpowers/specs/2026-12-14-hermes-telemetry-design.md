@@ -263,13 +263,13 @@ How a person's identifier appears, from the source of the Signal adapter (`plugi
 **Decision.** One datasource and one dashboard.
 
 - **Datasource** in `config/grafana/provisioning/datasources/datasources.yaml`: name `Elasticsearch - hermes-telemetry`, uid `es-hermes-telemetry`, index `hermes-telemetry-*`, `timeField: "@timestamp"`, `logMessageField: "hermes.message"`, `logLevelField: "hermes.level"`, user `grafana_es`, password `$GRAFANA_ES_PASSWORD`. Grafana reads provisioning at start only, so master restarts Grafana after the deploy.
-- **Dashboard** `config/grafana/dashboards/hermes_turns.json`, all panels on the new datasource, **each query filtered on `hermes.kind: (log OR usage)`**:
-  1. Turns over time, by platform: unique count of `hermes.turn`, `hermes.kind: usage`.
-  2. Tokens over time, by model.
-  3. Table per session: `hermes.session`, calls, sum of tokens, last time.
-  4. Logs: WARNING and above.
-  5. Two stats side by side: log rows and usage rows, last 24 h (the zero-usage signal of D4).
-- The build creates and exports the dashboard with the `create-visualization` skill (no hand-written JSON) and runs its create, scrutinize and iterate loop.
+- **Dashboard** `config/grafana/dashboards/hermes_turns.json` (uid `hermes-turns`), all panels on the new datasource, **each query filtered on `hermes.kind`** (`usage` or `log`, so the deploy probe row never shows). Built after the deploy, on real rows. The default time range is 7 days. Five panels, as built:
+  1. Turns by platform: unique count of `hermes.turn`, `hermes.kind: usage`, split by `hermes.platform`.
+  2. Tokens by model: sum of input, output and cache-read tokens for each model, over the dashboard time range. Input means uncached prompt tokens, so the prompt size of a call is input plus cache read.
+  3. Usage per session: session, platform, turns, model calls, the three token sums and the last model call, newest first.
+  4. and 5. Two stats side by side, both with a 24-hour relative time that ignores the dashboard range: usage rows and log rows (the zero-usage signal of D4). Red at 0, green at 1 or more.
+  The "Logs: WARNING and above" panel of the first design is not built: the brief for the build kept the smallest set that answers the decision "Is Hermes used, on which platform, how many tokens does each session and model take, and does the usage hook still run?".
+- The dashboard was created in the Grafana UI with the `create-visualization` skill and exported through the API. Only the uid, the version and the panel positions were set by hand in the export.
 
 **Rejected.** A Postgres panel on `api_costs` (Seshat's ledger). Extending an existing dashboard (they use `agent-*` datasources). A Kibana view.
 
@@ -367,7 +367,7 @@ What the build changed or decided against the text above. The text above stays a
 | Compose | `filebeat-hermes` has `read_only`, `cap_drop ALL`, `no-new-privileges`, `mem_limit 256m`, `pids_limit 256`, a tmpfs for `/tmp`. A scratch run of the baked image with the real mount flags (`volume-subpath=logs,readonly`) read the log, wrote its registry and could not see `sessions/` or write to the mount |
 | Group read (follow-up, after the deploy showed no log row) | In managed mode Hermes' logger creates `agent.log`, `errors.log` and `gateway.log` as mode 0660, owner 10001, group 10000 (`hermes_logging.py`, `_ManagedRotatingFileHandler._chmod_if_managed`, on creation and on every rotation), whatever the umask. The shipper runs as root with `cap_drop: ALL`: root has no `DAC_OVERRIDE`, so it could not open `agent.log` (Filebeat warned `cannot create a file descriptor for an ingest target ... for fingerprinting` on every scan, and no event left). Decision of master: `group_add: ["10000"]` on `filebeat-hermes`. It adds the one group and no capability. The read-only `subpath: logs` mount still bounds the reach. `CAP_DAC_READ_SEARCH` was rejected (it reads any file the mount shows) and so was a `chmod` in `hermes-config` (Hermes re-creates and rotates the file with its own mode). Gid 10000 is the `hermes` group of the image. `check-bump.py` check 14 pins it and the mode of the three files, and a compose test pins that `group_add` equals that number. Proof: `tests/scripts/test_filebeat_hermes_group.py` seeds a scratch volume as 10001:10000 (0660 log, 0600 file, 0644 usage file) and runs the pinned Filebeat with the flags of the service: without the group the scanner warns and no event leaves, with the group the three lines ship, and the 0600 file stays unreadable |
 | Not tested | `docker compose up -d --dry-run` with the volume missing: the worker hook of this environment blocks `compose up`, also with `--dry-run`. M12 measured it in scratch projects; the build tests `config` with and without the profile and with a volume name that does not exist |
-| Dashboard | **Not built (not delivered).** The `create-visualization` skill needs an authoring Grafana on the production network and a gate on real recent data. Neither exists before the deploy: the index has no rows. The datasource `es-hermes-telemetry` is provisioned. The dashboard waits for real rows. Master decides whether it needs a follow-up ticket. The zero-usage signal does not need it: the post-deploy check compares the log-row count and the usage-row count with two count queries on `hermes.kind` |
+| Dashboard | Built after the deploy, on the real rows (D5): `config/grafana/dashboards/hermes_turns.json`. The zero-usage signal is the two 24-hour stats, which compare the log-row count and the usage-row count on `hermes.kind` |
 | Rotation | The bootstrap script now refuses to run while `ES_FILEBEAT_HERMES_PASSWORD` is empty. Write the password before the script runs (deploy order, step 1) |
 
 ## Measurement log

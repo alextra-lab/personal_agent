@@ -244,6 +244,12 @@ docker logs cloud-sim-seshat-gateway --tail 50
 docker logs cloud-sim-caddy --tail 20
 ```
 
+**Hermes or Seshat (FRE-1852).** The Seshat harness (gateway, PWA, Neo4j, Redis, dev broker and the two
+dev proxies) and the Hermes harness do not run at the same time. While Hermes is active, `make deploy`,
+`make build` and `make build-full` start the platform services only, and a plain
+`docker compose ... up -d caddy` starts the gateway again unless it has `--no-deps`. See
+[HARNESS_SWITCH.md](HARNESS_SWITCH.md).
+
 ---
 
 ## 6. Caddy Reverse Proxy

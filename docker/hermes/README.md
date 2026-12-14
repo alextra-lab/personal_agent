@@ -6,6 +6,10 @@ files and sessions. It has no access to Seshat's datastores. Design:
 
 This is a separate Compose project (`-p hermes`). Seshat's compose commands do not depend on it.
 
+Hermes and Seshat do not run at the same time (FRE-1852). `make harness HARNESS=hermes|seshat` stops one
+and starts the other, and the platform stays on. Do not start this project by hand while Seshat is the
+active harness. See `docs/guides/HARNESS_SWITCH.md`.
+
 ## Files
 
 | File | Purpose |
@@ -18,7 +22,7 @@ This is a separate Compose project (`-p hermes`). Seshat's compose commands do n
 | `Dockerfile.proxy`, `squid.conf` | Egress allowlist: three hosts, CONNECT on port 443 only |
 | `owner-uuid.py`, `check-bump.py` | One-off helpers: resolve the owner UUID (step 7); check a new Hermes image ("Hermes version bump") |
 | `write-env.sh` | Writes `/opt/seshat/.env.hermes` (mode 600) from `pass` and Seshat's `.env` |
-| `managed-config.yaml` | The managed overlay of the Webapp (FRE-1842): pins `terminal.backend` and the toolset lists. Mounted read-only at `/etc/hermes/config.yaml` |
+| `managed-config.yaml` | The managed overlay of the Webapp (FRE-1842): pins `terminal.backend`, the toolset lists and, since FRE-1853, `memory.write_approval` and `skills.write_approval`. Mounted read-only at `/etc/hermes/config.yaml` |
 | `check-overlay.py` | Fail-closed check of the overlay (FRE-1842), run as uid 10001 by the one-shot `hermes-overlay-check` and by the healthcheck of `hermes` |
 | `podman/` | The sandbox runtime (FRE-1841): systemd units, firewall rule, install and uninstall scripts. See "Podman sandbox runtime" |
 | `sandbox/` | The sandbox image (FRE-1843): `Dockerfile.sandbox` and the hash-pinned `requirements-sandbox.txt`. See "Sandbox image" |
@@ -577,6 +581,73 @@ with the default `rprivate`).
    keeps it visible to contacts, if the bot number is in the owner's contacts), you run this step again,
    and the owner sets it back. If the daemon did not answer at all, check that `hermes-signal` is healthy
    and that the account is registered.
+
+## Learning loops (FRE-1853)
+
+Hermes learns in three background loops. FRE-1839 turned them off to save model calls. FRE-1853 turns them on
+("Hermes runs as designed", owner, 2026-12-13/14), and every change that they make to the two memory files and to
+the skills comes to the owner as a proposal. All keys are in `config.yaml`, with the v1.0.3 source file and line
+beside each key.
+
+### What each loop does, and when it calls the model
+
+| Loop | What it does | Model call |
+|------|--------------|------------|
+| Background review | After a turn, a forked agent reads the conversation and proposes writes to `MEMORY.md` and `USER.md` and new or changed skills | One request series per review. It fires after the 10th user turn (`memory.nudge_interval`, default 10) and after 10 tool iterations (`skills.creation_nudge_interval`, default 10, `agent/agent_init.py:1195`). It runs on the main runtime (`provider: auto`): the same Caddy listener on `:8600`, the same request body as a turn, and the warm prompt cache. It has no pin and no `extra_body`, because the review code reads neither (`agent/background_review.py:329-373`) |
+| Session titles | The first message gives an instant title with no model call. Then one model call makes a better title | One call per new session, from the first message, on `qwen4` with the `worker` body (thinking off). A session whose title stays a placeholder or fails gets up to two more tries, on its 2nd and 3rd message. `model_upgrade_enabled` stays at its default (true). Set it to false to keep only the instant title and make no call |
+| Curator | About once a week, after two idle hours, it marks agent-made skills stale after 14 unused days and moves them to `skills/.archive/` after 30. It never deletes, and it never touches skills that came with Hermes | None. `curator.consolidate` is false, so only the deterministic prune runs. The model-based merge pass runs only when someone types `hermes curator run --consolidate` in the container. That run reads `auxiliary.curator`, which is pinned to `qwen4` with the `worker` body |
+
+The review loop is the only one that can write. Its writes wait for the owner. The curator moves a skill into
+`.archive/` without asking (a rename; `hermes curator list-archived` shows it and `hermes curator restore <skill>` brings it back).
+
+### Approve or reject a proposal
+
+Both approvals are on: `memory.write_approval` and `skills.write_approval`. A write is staged under
+`pending/memory` or `pending/skills` in the Hermes data volume, and nothing is saved until the owner approves. The commands
+are the same on Signal and in the Webapp chat (send them as a message):
+
+| Command | Effect |
+|---------|--------|
+| `/memory pending` | List the staged memory writes. A review proposal carries the tag `[auto]` |
+| `/memory approve <id>` | Save that write to `MEMORY.md` or `USER.md` |
+| `/memory reject <id>` | Drop it |
+| `/skills pending` | List the staged skill writes |
+| `/skills diff <id>` | Show the change in full. On Signal the text is cut at 3000 characters |
+| `/skills approve <id>` | Apply it |
+| `/skills reject <id>` | Drop it |
+
+The Webapp lets `/skills` run only the subcommands `pending`, `approve`, `reject`, `diff` and `approval`
+(`desktop_subcommands`, `hermes_cli/commands.py:256-257`; `tui_gateway/methods_tools.py`). `/memory` takes `pending`,
+`approve`, `reject` and `approval` (`hermes_cli/commands.py:258`). Memory writes that the model makes in a turn are
+staged as well, because the gateway registers no inline prompt (`approval/write_approval.py:204-220`).
+
+`/memory approval off` and `/skills approval off` write the key into the data volume. In the Webapp container they have no effect,
+because the managed overlay pins both keys and wins at read time (`managed-config.yaml`, `check-overlay.py`). The
+Signal container has no overlay: there, the owner's command turns the gate off until the next `up`, which copies
+`config.yaml` over it again. Only the allowlisted owner can type it.
+
+### Checks after the deploy (master)
+
+Needs the owner's go for a live turn. Never send a turn without it.
+
+1. **Does the review run?** It does not fire "after a few turns". Count 10 user turns in one session. Then look for a second
+   `POST /v1/chat/completions` from the Hermes address on `caddy:8600` after the 10th turn, with no 4xx or 5xx, and no line
+   from the egress proxy. A staged write appears as a file under `pending/memory` or `pending/skills` in the data volume
+   (list the names only), and as an entry in `/memory pending` or `/skills pending`. The command `/refine` forks a review
+   too, but it ignores `enabled`: it proves nothing about the setting.
+2. **Silent skips.** The review does nothing, and logs nothing, in four cases. (a) A hosted scope:
+   `host_feature_enabled("background_review")` is false (`run_agent.py:802-804`). Only `tui_gateway/hosted_room_service.py`
+   binds a hosted scope, and the gateways of this stack do not use it, but this is not proven live. (b) A safe-worker
+   or one-shot run: `safe_worker_enabled()` or `finite_turn_required()` (`agent/background_review.py:313`). (c) The idle
+   queue (`defer: auto`) holds a review only when the runtime is a llama-server that Hermes itself manages, and
+   there is none here (`agent/review_idle_queue.py:45`). (d) A delegated child agent. If the 10th turn brings no second
+   request and no staged file, read the Hermes log around it before you call it a fault.
+3. **Titles.** The title request has `response_format` with a JSON schema and `max_tokens` 16384. It also carries
+   `reasoning_effort: "none"`, a key that no other Hermes request to `qwen4` carries. The Qwen4 template may answer 500
+   for it (see the comment in `config.yaml`). In the Caddy log, find the first request of a new session that has the schema.
+   A 200 and a session title in the Webapp list mean that it works. A 500, with "Title generation failed" in the
+   Hermes log, means: set `auxiliary.title_generation.model_upgrade_enabled: false` and redeploy.
+4. **Refusals.** The proxy log shows no refused call from a loop.
 
 ## Linear removal (FRE-1839, owner, 2026-12-13: "Don't give Hermes linear for now")
 

@@ -26,7 +26,7 @@ make harness HARNESS=seshat           # stop the Hermes harness, start Seshat
 What a switch does, in this order:
 
 1. To Hermes only: the busy check (below). If it refuses, nothing has changed.
-2. It writes the state file `telemetry/harness_state` (outside git; a missing file means `seshat`).
+2. It writes the state file `telemetry/harness_state` (outside git). A missing file means `seshat`, unless Hermes services run: then `up` and `guard` refuse and start nothing, because a re-clone or a `git clean` removed the file. Write it with `make harness HARNESS=...`.
 3. It stops the other harness with `docker compose stop`, in one call. It never uses `down`. No container,
    volume or network is removed, and the network `seshat_hermes_net` is never touched.
 4. It starts the new harness: `docker compose -p hermes -f docker/hermes/docker-compose.yml up -d`, or
@@ -51,7 +51,7 @@ A switch is safe to repeat. After a failure, run the same command again.
 
 **What the check does not see:** a turn that has run for over 60 seconds and has written no event yet
 (for example a long prefill on the local model). Ask the owner to confirm that no turn runs before the
-switch. If the check cannot read Postgres, it refuses. `HARNESS_FORCE=1` skips it; use it only after you
+switch. If the check cannot read Postgres, it refuses. `HARNESS_FORCE=1` skips it (`HARNESS_FORCE` and `HARNESS_DRY_RUN` take `0` or `1` only; any other value stops the script); use it only after you
 looked at the turn yourself (for example a turn that died with the gateway). A crash of the gateway leaves
 a session without `DONE`, and the check refuses for up to 30 minutes. That is the safe direction.
 
@@ -63,12 +63,20 @@ could still start the Seshat harness. Each is closed, except the last:
 | Command | What happens while Hermes is active |
 |---------|-------------------------------------|
 | `make deploy`, `make build`, `make build-full` | `deploy.sh` starts through `harness.sh up`: the platform services only, with `--no-deps`. `make build` builds the gateway image and starts nothing. The Seshat harness starts at the next `make harness HARNESS=seshat`, from the new image |
-| `make rebuild SERVICE=<seshat service>`, `make rebuild-pwa`, `make up ENV=cloud`, `make restart ENV=cloud` (all services or a Seshat service) | The guard refuses before any build or start. `docker compose restart <stopped service>` starts it (measured on a throwaway project on Compose v5.5.1). A restart of a running platform service does not start its stopped dependents (measured the same way) |
+| `make rebuild SERVICE=<seshat service>`, `make rebuild-pwa`, `make up ENV=cloud` (all services or a Seshat service), `make restart ENV=cloud` (all services or a Seshat service) | The guard refuses before any build or start |
+| `make up ENV=cloud SERVICE=caddy` (also `filebeat`, `cloudflared`), `make tunnel-up` | Go through `harness.sh up`, which adds `--no-deps`. `docker compose start cloudflared` starts its stopped dependencies (caddy, the gateway, the PWA), measured on a scratch project on Compose v5.5.1, so `tunnel-up` no longer uses `start` |
+| `make restart ENV=cloud SERVICE=<platform service>` | Allowed and plain. Measured on a scratch project: `restart` starts the named service if it is stopped, and starts no stopped dependency or dependent of it |
 | `make rebuild ENV=cloud SERVICE=caddy` (a Caddy recreate) | Allowed. It uses `--no-deps` |
 | `docker compose -f docker-compose.cloud.yml up -d caddy` (by hand) | **Starts the gateway.** Caddy, the PWA, Filebeat and Cloudflared depend on it. Always add `--no-deps`, or use `bash infrastructure/scripts/harness.sh up caddy` |
 
 Caddy stays healthy without the gateway: its check reads Caddy's own admin API (port 2019). A request to
 the gateway or the PWA through Caddy answers 502 until Seshat is active again.
+
+## First deploy of this change
+
+Today both harnesses run and there is no state file. `make deploy` then refuses (it would read the missing
+file as `seshat` while Hermes runs). Write the state first, on the VPS, before the deploy:
+`mkdir -p telemetry && echo seshat > telemetry/harness_state`. Then deploy, then switch.
 
 ## After a reboot
 

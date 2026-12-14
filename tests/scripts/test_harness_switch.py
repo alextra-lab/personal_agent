@@ -243,7 +243,7 @@ def test_a_switch_never_removes_anything(harness: Harness, target: str) -> None:
 
 def test_a_switch_stops_the_old_harness_before_it_starts_the_new_one(harness: Harness) -> None:
     harness.script("switch", "hermes")
-    verbs = [c.split()[1] if c.startswith("cloud") else c.split()[1] for c in harness.commands()]
+    verbs = [c.split()[1] for c in harness.commands()]
     assert verbs[-2:] == ["stop", "up"]
 
 
@@ -339,7 +339,49 @@ def test_switching_to_seshat_does_not_run_the_busy_check(harness: Harness) -> No
 
 def test_a_missing_state_file_means_seshat(harness: Harness) -> None:
     assert harness.script("up").returncode == 0
-    assert harness.commands() == ["cloud up -d"]
+    assert harness.changing_commands() == ["cloud up -d"]
+
+
+def test_a_missing_state_file_with_hermes_running_stops_every_start(harness: Harness) -> None:
+    """A re-clone or a `git clean` removes the file. Reading it as `seshat` would start the gateway."""
+    running = {"FAKE_RUNNING_HERMES": "hermes\nhermes-signal\nhermes-proxy\n"}
+    for args in (("up",), ("up", "caddy"), ("guard", "caddy"), ("guard",)):
+        result = harness.script(*args, **running)
+        assert result.returncode != 0, args
+        assert "no state file" in result.stderr
+    assert [c for c in harness.commands() if " up " in f" {c} "] == []
+    assert not harness.state.exists()
+    # `status` still reports: the default `seshat` against running Hermes services is a mismatch.
+    status = harness.script("status", **running)
+    assert status.returncode != 0
+    assert "MISMATCH" in status.stderr
+    # With a state file, the same command is allowed.
+    harness.set_state("hermes")
+    assert harness.script("up", "caddy", **running).returncode == 0
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "2", "on", " 1"])
+def test_a_flag_other_than_0_or_1_stops_the_script(harness: Harness, value: str) -> None:
+    for name in ("HARNESS_DRY_RUN", "HARNESS_FORCE"):
+        result = harness.script("switch", "hermes", **{name: value})
+        assert result.returncode != 0
+        assert "must be 0 or 1" in result.stderr
+    assert harness.commands() == []
+    assert not harness.state.exists()
+
+
+def test_force_0_does_not_skip_the_busy_check(harness: Harness) -> None:
+    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="1 0 0", HARNESS_FORCE="0")
+    assert result.returncode != 0
+    assert "dev job" in result.stderr
+    assert harness.changing_commands() == []
+
+
+def test_dry_run_0_runs_for_real(harness: Harness) -> None:
+    result = harness.script("switch", "hermes", HARNESS_DRY_RUN="0")
+    assert result.returncode == 0, result.stderr
+    assert harness.changing_commands()[0].startswith("cloud stop ")
+    assert harness.state.read_text().strip() == "hermes"
 
 
 @pytest.mark.parametrize("content", ["", "both\n", "HERMES\n", "hermes seshat\n"])
@@ -503,9 +545,47 @@ def test_make_rebuild_of_caddy_keeps_no_deps_and_passes_the_guard(harness: Harne
     assert result.returncode == 0
     assert "harness.sh guard caddy" in result.stdout
     assert "up -d --no-deps caddy" in result.stdout
-    assert _make(harness, "-n", "rebuild", "ENV=cloud", "SERVICE=caddy").returncode == 0
     real = harness.script("guard", "caddy", "filebeat", "grafana")
     assert real.returncode == 0
+    assert harness.commands() == []
+
+
+@pytest.mark.parametrize("service", ["caddy", "filebeat", "cloudflared"])
+def test_make_up_of_a_service_that_depends_on_the_gateway_has_no_dependencies(
+    harness: Harness, service: str
+) -> None:
+    """A plain `up -d caddy` would start the gateway and the PWA again through depends_on."""
+    harness.set_state("hermes")
+    result = _make(harness, "up", "ENV=cloud", f"SERVICE={service}")
+    assert result.returncode == 0, result.stderr
+    assert harness.commands() == [f"cloud up -d --no-deps {service}"]
+
+
+def test_make_up_of_a_platform_service_is_unchanged_while_seshat_is_active(
+    harness: Harness,
+) -> None:
+    harness.set_state("seshat")
+    assert _make(harness, "up", "ENV=cloud", "SERVICE=caddy").returncode == 0
+    assert harness.commands() == ["cloud up -d caddy"]
+
+
+def test_make_restart_of_a_platform_service_is_plain(harness: Harness) -> None:
+    """Measured on a scratch project (Compose v5.5.1): `restart <service>` starts no stopped dependency."""
+    harness.set_state("hermes")
+    assert _make(harness, "restart", "ENV=cloud", "SERVICE=caddy").returncode == 0
+    assert harness.commands() == ["cloud restart caddy"]
+
+
+@pytest.mark.parametrize(("state", "expected"), [("hermes", "--no-deps "), ("seshat", "")])
+def test_make_tunnel_up_goes_through_the_harness_script(
+    harness: Harness, state: str, expected: str
+) -> None:
+    """`docker compose start cloudflared` starts stopped dependencies: caddy, the gateway, the PWA."""
+    harness.set_state(state)
+    result = _make(harness, "tunnel-up", f"VPS_DEPLOY_PATH={_ROOT}")
+    assert result.returncode == 0, result.stderr
+    assert harness.commands() == [f"cloud up -d {expected}cloudflared"]
+    assert "CLOUD_EXEC) start" not in (_ROOT / "Makefile").read_text()
 
 
 def test_make_harness_runs_the_script_and_the_status_target_reads(harness: Harness) -> None:

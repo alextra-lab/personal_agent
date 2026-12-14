@@ -45,8 +45,10 @@ _ON_VPS := $(shell test -d $(VPS_DEPLOY_PATH) && echo 1 || echo 0)
 
 ifeq ($(_ON_VPS),1)
     CLOUD_EXEC = docker compose -f $(VPS_DEPLOY_PATH)/docker-compose.cloud.yml
+    HARNESS_EXEC = bash $(VPS_DEPLOY_PATH)/infrastructure/scripts/harness.sh
 else
     CLOUD_EXEC = ssh $(SSH_HOST) "cd $(VPS_DEPLOY_PATH) && docker compose -f docker-compose.cloud.yml"
+    HARNESS_EXEC = ssh $(SSH_HOST) "cd $(VPS_DEPLOY_PATH) && bash infrastructure/scripts/harness.sh"
 endif
 
 .PHONY: help services up down stop restart ps logs rebuild rebuild-pwa harness harness-status shell health tool-failure-coverage \
@@ -117,9 +119,11 @@ help:
 services:
 	@$(COMPOSE) config --services
 
+# Cloud: `harness.sh up` adds --no-deps while Hermes is active. A plain `up -d caddy` would start the
+# gateway and the PWA again through depends_on (FRE-1852).
 up:
 	@[ "$(ENV)" != "cloud" ] || bash infrastructure/scripts/harness.sh guard $(SERVICE)
-	@$(COMPOSE) up -d $(SERVICE)
+	@if [ "$(ENV)" = "cloud" ]; then bash infrastructure/scripts/harness.sh up $(SERVICE); else $(COMPOSE) up -d $(SERVICE); fi
 	@[ -n "$(SERVICE)" ] || [ "$(ENV)" != "local" ] || bash scripts/init-services.sh
 	@# Always (re)apply ES templates after a full-stack up. Idempotent; the
 	@# script has its own readiness wait. Cloud env uses 127.0.0.1:9200 too —
@@ -245,8 +249,11 @@ _tunnel-guard:
 	@[ "$(_ON_VPS)" = "1" ] || [ -n "$(SSH_HOST)" ] || \
 	  { echo "ERROR: VPS_SSH_HOST is not set — required to reach the VPS from this machine"; exit 1; }
 
+# `docker compose start cloudflared` starts its stopped dependencies (caddy, then the gateway and the PWA;
+# measured on a scratch project, FRE-1852). So the start goes through harness.sh, which adds --no-deps
+# while Hermes is active.
 tunnel-up: _tunnel-guard
-	@$(CLOUD_EXEC) start cloudflared
+	@$(HARNESS_EXEC) up cloudflared
 
 tunnel-down: _tunnel-guard
 	@$(CLOUD_EXEC) stop cloudflared

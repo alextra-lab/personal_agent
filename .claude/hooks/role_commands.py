@@ -28,6 +28,8 @@ _PREFIXES = {
 _GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 _PUSH_VALUE_OPTIONS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 _COMPOSE_VALUE_OPTIONS = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file"}
+_SHELLS = {"bash", "sh", "zsh"}
+_SHELL_VALUE_OPTIONS = {"-o", "-O", "--rcfile", "--init-file"}
 _MAKE_VALUE_OPTIONS = {"-C", "--directory", "-f", "--file", "-j", "--jobs"}
 _MAKE_DEPLOY = {
     "rebuild",
@@ -157,9 +159,20 @@ def _classify_docker(words: Sequence[str]) -> str:
 
 
 def _harness_arguments(words: Sequence[str]) -> list[str] | None:
-    """Return the arguments of ``harness.sh``, or None when the command is not that script."""
-    args = _arguments(words[1:], set())
-    rest = args if words[0] in {"bash", "sh", "zsh"} else [words[0], *args]
+    """Return the arguments of ``harness.sh``, or None when the command is not that script.
+
+    The script can run as ``harness.sh``, as ``bash [options] harness.sh``, or sourced with ``source``
+    or ``.``. A shell option can take a value (``bash -o errexit harness.sh``).
+    """
+    if words[0] in _SHELLS:
+        rest = _arguments(words[1:], _SHELL_VALUE_OPTIONS)
+        script_at = words.index(rest[0], 1) if rest else len(words)
+        if "-n" in words[1:script_at]:  # a syntax check: the shell reads the script, runs nothing
+            return None
+    elif words[0] in {"source", "."}:
+        rest = _arguments(words[1:], set())
+    else:
+        rest = [words[0], *_arguments(words[1:], set())]
     if not rest or rest[0].rsplit("/", 1)[-1] != "harness.sh":
         return None
     return rest[1:]

@@ -29,6 +29,7 @@
 #   HARNESS_STATE_FILE     state file (default: telemetry/harness_state under the repository)
 #   HARNESS_DRY_RUN=1      print the Docker commands, run none, write no state
 #   HARNESS_FORCE=1        skip the busy check
+# Both take 0 or 1 only. Any other value stops the script.
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -68,6 +69,19 @@ die() {
   exit 1
 }
 
+# HARNESS_DRY_RUN and HARNESS_FORCE: unset, empty or 0 is off; 1 is on; anything else stops the script.
+# So `HARNESS_DRY_RUN=true` never runs for real, and `HARNESS_FORCE=0` never skips the check.
+flag() { # flag NAME -> exit 0 when the variable NAME is 1
+  case "${!1:-}" in
+    1) return 0 ;;
+    "" | 0) return 1 ;;
+    *) die "$1 must be 0 or 1, not '${!1}'" ;;
+  esac
+}
+for _name in HARNESS_DRY_RUN HARNESS_FORCE; do
+  flag "$_name" || true
+done
+
 contains() { # contains NEEDLE ITEM...
   local needle="$1" item
   shift
@@ -78,7 +92,7 @@ contains() { # contains NEEDLE ITEM...
 }
 
 run() {
-  if [ -n "${HARNESS_DRY_RUN:-}" ]; then
+  if flag HARNESS_DRY_RUN; then
     printf '+'
     printf ' %q' "$@"
     printf '\n'
@@ -101,19 +115,30 @@ read_state() {
   esac
 }
 
+# The state for `up` and `guard`. A missing state file reads as `seshat`, which is wrong when Hermes
+# runs (a re-clone or a `git clean` removed the file). Then the script refuses and starts nothing.
+known_state() {
+  local state
+  state="$(read_state)" || exit 1 # `set -e` does not reach inside a command substitution
+  if [ ! -f "$STATE_FILE" ] && [ -n "$(running hermes)" ]; then
+    die "there is no state file ($STATE_FILE), but Hermes services run. Write the state first: make harness HARNESS=hermes (or seshat)"
+  fi
+  printf '%s\n' "$state"
+}
+
 write_state() {
-  [ -n "${HARNESS_DRY_RUN:-}" ] && return 0
+  ! flag HARNESS_DRY_RUN || return 0
   mkdir -p "$(dirname "$STATE_FILE")"
   printf '%s\n' "$1" >"$STATE_FILE.tmp"
   mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
 busy_check() {
-  if [ -n "${HARNESS_FORCE:-}" ]; then
-    echo "harness: HARNESS_FORCE is set, so the busy check is skipped" >&2
+  if flag HARNESS_FORCE; then
+    echo "harness: HARNESS_FORCE=1, so the busy check is skipped" >&2
     return 0
   fi
-  if [ -n "${HARNESS_DRY_RUN:-}" ]; then
+  if flag HARNESS_DRY_RUN; then
     cloud exec -T postgres psql -U agent -d personal_agent -tA -F ' ' -c "$BUSY_SQL"
     return 0
   fi
@@ -185,7 +210,7 @@ cmd_status() {
 
 cmd_up() {
   local state service targets=()
-  state="$(read_state)"
+  state="$(known_state)"
   if [ "$state" = seshat ]; then
     cloud up -d "$@"
     return 0
@@ -210,7 +235,7 @@ cmd_up() {
 
 cmd_guard() {
   local service state
-  state="$(read_state)"
+  state="$(known_state)"
   [ "$state" = hermes ] || return 0
   [ "$#" -gt 0 ] || die "Hermes is active, and this command would start every service. Use: bash infrastructure/scripts/harness.sh up"
   for service in "$@"; do

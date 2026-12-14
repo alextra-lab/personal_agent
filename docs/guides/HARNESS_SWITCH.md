@@ -18,7 +18,7 @@ Run on the VPS, from `/opt/seshat`. Master runs it, in a time window that the ow
 
 ```bash
 make harness-status                   # the state and the running services; exit 1 on a mismatch
-HARNESS_DRY_RUN=1 make harness HARNESS=hermes   # print the Docker commands, run none, write nothing
+make harness HARNESS=hermes HARNESS_DRY_RUN=1   # print the Docker commands, run none, write nothing
 make harness HARNESS=hermes           # stop the Seshat harness, start Hermes
 make harness HARNESS=seshat           # stop the Hermes harness, start Seshat
 ```
@@ -32,28 +32,38 @@ What a switch does, in this order:
 4. It starts the new harness: `docker compose -p hermes -f docker/hermes/docker-compose.yml up -d`, or
    `up -d` of the seven Seshat services.
 
+Give the options as make variables, **after** the target. A variable before `make` does not match the
+owner's ask rule `Bash(make harness:*)`, and the command would run without a prompt.
+
 A switch is safe to repeat. After a failure, run the same command again.
 
 **Busy check (to Hermes).** The target refuses when:
 
 - a dev job holds the one-job slot (`dev_jobs` in `queued`, `running`, `awaiting_budget`, `checking`,
-  `delivering`); or
+  `delivering`);
 - a chat turn is open. The gateway keeps its running turns in process memory and reports none, so the
-  check reads `session_events`: a session whose newest event (not counting `STATE_DELTA`) is not `DONE`,
-  `CANCELLED` or `RUN_ERROR`, and is under 30 minutes old. A turn that waits for an approval counts.
+  check reads `session_events`. Every turn ends with `DONE` (the `finally` of the stream handler), and
+  a cancel or an error writes `CANCELLED` or `RUN_ERROR` before it. A session whose newest event (not
+  counting `STATE_DELTA`) is none of these, and is under 30 minutes old, has an open turn. A turn that
+  waits for an approval counts; or
+- a session had chat activity in the last 60 seconds (`sessions.last_active_at`). A new turn writes no
+  event until its first phase, but its user message bumps this time at once.
 
-If the check cannot read Postgres, it refuses. `HARNESS_FORCE=1 make harness HARNESS=hermes` skips the
-check. Use it only after you looked at the turn yourself (for example a turn that died with the gateway).
+**What the check does not see:** a turn that has run for over 60 seconds and has written no event yet
+(for example a long prefill on the local model). Ask the owner to confirm that no turn runs before the
+switch. If the check cannot read Postgres, it refuses. `HARNESS_FORCE=1` skips it; use it only after you
+looked at the turn yourself (for example a turn that died with the gateway). A crash of the gateway leaves
+a session without `DONE`, and the check refuses for up to 30 minutes. That is the safe direction.
 
 ## While Hermes is active
 
-`restart: unless-stopped` keeps a stopped service stopped after a reboot, in both projects. Four things
-could still start the Seshat harness. All four are closed:
+`restart: unless-stopped` keeps a stopped service stopped after a reboot, in both projects. These commands
+could still start the Seshat harness. Each is closed, except the last:
 
 | Command | What happens while Hermes is active |
 |---------|-------------------------------------|
 | `make deploy`, `make build`, `make build-full` | `deploy.sh` starts through `harness.sh up`: the platform services only, with `--no-deps`. `make build` builds the gateway image and starts nothing. The Seshat harness starts at the next `make harness HARNESS=seshat`, from the new image |
-| `make rebuild SERVICE=<seshat service>`, `make rebuild-pwa`, `make up ENV=cloud` | The guard refuses before any build |
+| `make rebuild SERVICE=<seshat service>`, `make rebuild-pwa`, `make up ENV=cloud`, `make restart ENV=cloud` (all services or a Seshat service) | The guard refuses before any build or start. `docker compose restart <stopped service>` starts it (measured on a throwaway project on Compose v5.5.1). A restart of a running platform service does not start its stopped dependents (measured the same way) |
 | `make rebuild ENV=cloud SERVICE=caddy` (a Caddy recreate) | Allowed. It uses `--no-deps` |
 | `docker compose -f docker-compose.cloud.yml up -d caddy` (by hand) | **Starts the gateway.** Caddy, the PWA, Filebeat and Cloudflared depend on it. Always add `--no-deps`, or use `bash infrastructure/scripts/harness.sh up caddy` |
 
@@ -84,9 +94,10 @@ Every path that can reach the phone, and the decision for each:
 | `push_to_owner` from `llm_client/role_failure_alerts.py` (a background role fails three times in a row) | Inside the gateway process | None. Counters live in memory; a stopped gateway makes no call. Neo4j and Redis stop in the same `stop` call as the gateway (compose stops the gateway first), so no call fails against a half-stopped store |
 | `push_to_owner` from `transport/agui/transport.py` (a tool approval that has no answer) | A turn waits for approval | None. The busy check refuses while a turn waits |
 | Gateway start (`owner_ntfy_unconfigured`) | Log line only | None |
-| Grafana `Grounding: Uncitable Turn Rate` (`config/grafana/provisioning/alerting/grounding_alerting.yaml`, the only alert file) | `noDataState: Alerting`. Without the gateway there are no `grounding_verification_completed` documents, so the rule reads no data and goes to `Alerting` | **No file change.** The rule sends to the contact point `empty`. Master checks after the deploy that `empty` has no integration (read-only: Grafana contact points API or UI). Grafana loads alerting provisioning only at startup, so a rule change would need a Grafana restart, and a stopped Seshat is the case that ADR-0134 names as worth a signal in the UI |
+| Grafana `Grounding: Uncitable Turn Rate` (`config/grafana/provisioning/alerting/grounding_alerting.yaml`, the only alert file) | `noDataState: Alerting`. Without the gateway there are no `grounding_verification_completed` documents, so the rule reads no data and goes to `Alerting` within a minute | **No file change.** The rule sends to the contact point `empty`. **Before the first live switch**, master checks that `empty` has no integration (read-only: Grafana contact points API or UI). If it has one, stop and ask the owner: the first switch would page the phone. Grafana loads alerting provisioning only at startup, so a rule change needs a Grafana restart. The `Alerting` state in the UI during a Hermes window is expected |
 | `scripts/monitors/*` (joinability, cache erosion, delivery ratio, field drift) | Run by hand or by the gateway scheduler; they write documents, they send no push | None |
-| Systemd timers (`seshat-soak`, `seshat-docker-prune`) | `seshat-soak` reads the gateway container (daily, 09:00 UTC) | No push. During a Hermes window the daily soak file shows the gateway as unreachable. That is expected |
+| Systemd timers (`seshat-soak`, `seshat-docker-prune`, `hermes-podman-check`, `hermes-podman-canary`, `hermes-output-prune`, and the system ones) | `seshat-soak` reads the gateway container (daily, 09:00 UTC) | No push. No unit file in `/etc/systemd/system`, `/etc/cron*`, `/usr/local/bin`, `/usr/local/sbin` or `/usr/local/libexec` names ntfy, the gateway, Neo4j or Redis, except the soak script. During a Hermes window the daily soak file shows the gateway as unreachable. That is expected |
+| The master-stall watcher of FRE-1550 (`gating_watcher.py`, ntfy) | A stalled master session | Not in this repository (the dispatch machinery is retired). It does not probe the gateway, Neo4j or Redis |
 
 If a phone alert does arrive during a switch, stop and record the path on FRE-1852.
 

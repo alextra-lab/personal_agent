@@ -57,7 +57,7 @@ printf '%s\\n' "${args//$'\\n'/ }" >>"$FAKE_DOCKER_LOG"
 case " $* " in
   *" psql "*)
     [ -z "${FAKE_PSQL_FAIL:-}" ] || exit 1
-    echo "${FAKE_PSQL_OUT-0 0}"
+    echo "${FAKE_PSQL_OUT-0 0 0}"
     ;;
   *" ps --services --status running"*)
     case " $* " in
@@ -270,7 +270,7 @@ def test_dry_run_prints_the_commands_and_changes_nothing(harness: Harness) -> No
 
 def test_it_refuses_while_a_dev_job_is_active(harness: Harness) -> None:
     harness.set_state("seshat")
-    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="1 0")
+    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="1 0 0")
     assert result.returncode != 0
     assert "dev job" in result.stderr
     assert harness.changing_commands() == []
@@ -279,14 +279,23 @@ def test_it_refuses_while_a_dev_job_is_active(harness: Harness) -> None:
 
 def test_it_refuses_while_a_chat_turn_is_open(harness: Harness) -> None:
     harness.set_state("seshat")
-    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="0 2")
+    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="0 2 0")
     assert result.returncode != 0
     assert "chat turn" in result.stderr
     assert harness.changing_commands() == []
     assert harness.state.read_text().strip() == "seshat"
 
 
-@pytest.mark.parametrize("answer", ["", "garbage", "0", "x 0", "0 y"])
+def test_it_refuses_while_a_session_was_just_active(harness: Harness) -> None:
+    """A new turn writes no event before its first phase, but its user message bumps the session."""
+    harness.set_state("seshat")
+    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="0 0 1")
+    assert result.returncode != 0
+    assert "last 60 seconds" in result.stderr
+    assert harness.changing_commands() == []
+
+
+@pytest.mark.parametrize("answer", ["", "garbage", "0 0", "x 0 0", "0 y 0", "0 0 z"])
 def test_it_refuses_when_it_cannot_read_the_busy_state(harness: Harness, answer: str) -> None:
     assert harness.script("switch", "hermes", FAKE_PSQL_OUT=answer).returncode != 0
     assert harness.changing_commands() == []
@@ -299,7 +308,7 @@ def test_it_refuses_when_the_busy_query_fails(harness: Harness) -> None:
 
 
 def test_force_skips_the_busy_check(harness: Harness) -> None:
-    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="1 1", HARNESS_FORCE="1")
+    result = harness.script("switch", "hermes", FAKE_PSQL_OUT="1 1 1", HARNESS_FORCE="1")
     assert result.returncode == 0, result.stderr
     assert not any(" psql " in f" {c} " for c in harness.commands())
     assert harness.changing_commands()[0].startswith("cloud stop ")
@@ -317,6 +326,7 @@ def test_the_busy_check_reads_the_one_job_slot_and_the_turn_end_events() -> None
         assert f"'{state}'" in script, state
     for event in ("DONE", "CANCELLED", "RUN_ERROR"):
         assert f"'{event}'" in script
+    assert "last_active_at" in script
 
 
 def test_switching_to_seshat_does_not_run_the_busy_check(harness: Harness) -> None:
@@ -473,6 +483,8 @@ def _make(harness: Harness, *args: str, **extra: str) -> subprocess.CompletedPro
         ("rebuild-pwa",),
         ("up", "ENV=cloud"),
         ("up", "ENV=cloud", "SERVICE=redis"),
+        ("restart", "ENV=cloud"),
+        ("restart", "ENV=cloud", "SERVICE=seshat-gateway"),
     ],
 )
 def test_make_refuses_to_start_a_seshat_service_while_hermes_is_active(
@@ -497,7 +509,8 @@ def test_make_rebuild_of_caddy_keeps_no_deps_and_passes_the_guard(harness: Harne
 
 
 def test_make_harness_runs_the_script_and_the_status_target_reads(harness: Harness) -> None:
-    dry = _make(harness, "harness", "HARNESS=hermes", HARNESS_DRY_RUN="1")
+    # The variables go after the target, as the runbook says: make exports them to the recipe.
+    dry = _make(harness, "harness", "HARNESS=hermes", "HARNESS_DRY_RUN=1")
     assert dry.returncode == 0, dry.stderr
     assert "stop seshat-gateway seshat-pwa" in dry.stdout
     assert harness.commands() == []

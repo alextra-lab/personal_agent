@@ -133,6 +133,7 @@ stop:
 	@$(COMPOSE) stop $(SERVICE)
 
 restart:
+	@[ "$(ENV)" != "cloud" ] || bash infrastructure/scripts/harness.sh guard $(SERVICE)
 	@$(COMPOSE) restart $(SERVICE)
 
 ps:
@@ -156,7 +157,9 @@ rebuild-pwa:
 
 # Harness switch (FRE-1852): Hermes or Seshat runs, never both. Stops with `stop`, never `down`. Run it
 # on the VPS. The ask rule in .claude/settings.json covers it, and the worker hooks block it.
-# HARNESS_DRY_RUN=1 prints the Docker commands and runs none. HARNESS_FORCE=1 skips the busy check.
+# Give the options as make variables, after the target (a variable before `make` misses the ask rule):
+#   make harness HARNESS=hermes HARNESS_DRY_RUN=1   prints the Docker commands and runs none
+#   make harness HARNESS=hermes HARNESS_FORCE=1     skips the busy check
 harness:
 	@bash infrastructure/scripts/harness.sh switch "$(HARNESS)"
 

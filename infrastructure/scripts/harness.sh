@@ -23,7 +23,9 @@
 #   - `restart: unless-stopped` keeps a stopped service stopped after a reboot.
 #   - Before it stops the Seshat harness it refuses if a dev job is active or a chat turn is open.
 #
-# Environment (for tests and for master):
+# Environment (for tests and for master). With make, give these AFTER the target, as make variables:
+# `make harness HARNESS=hermes HARNESS_FORCE=1`. A variable before `make` does not match the owner's
+# ask rule (`Bash(make harness:*)`).
 #   HARNESS_STATE_FILE     state file (default: telemetry/harness_state under the repository)
 #   HARNESS_DRY_RUN=1      print the Docker commands, run none, write no state
 #   HARNESS_FORCE=1        skip the busy check
@@ -41,12 +43,15 @@ PLATFORM=(postgres elasticsearch tempo otel-collector grafana caddy filebeat clo
 SESHAT=(seshat-gateway seshat-pwa neo4j redis seshat-dev-broker dev-agent-proxy dev-fetch-proxy)
 HERMES=(hermes hermes-signal hermes-proxy)
 
-# Open work, read from Postgres in one call: "<active dev jobs> <open chat turns>".
+# Open work, read from Postgres in one call: "<active dev jobs> <open chat turns> <recent sessions>".
 # - The dev-job states are the ones that hold the one-job slot (dev_jobs_one_active).
 # - The gateway keeps its running turns in process memory and reports none. The durable sign of a
-#   turn is session_events: a turn ends with DONE, CANCELLED or RUN_ERROR. A session whose newest
-#   event (turn_status readings left out) is none of these, and is under 30 minutes old, has a turn
-#   that runs or waits for the owner.
+#   turn is session_events: a turn always ends with DONE (the `finally` of the stream handler), or
+#   with CANCELLED or RUN_ERROR before it. A session whose newest event (turn_status readings left
+#   out) is none of these, and is under 30 minutes old, has a turn that runs or waits for the owner.
+# - A new turn writes no event until its first phase. The user message bumps sessions.last_active_at
+#   at once, so a session that was active in the last 60 seconds also counts. Gap that remains: a
+#   turn that has run for over 60 seconds and has written no event yet. The runbook says so.
 BUSY_SQL="SELECT
   (SELECT count(*) FROM dev_jobs
     WHERE state IN ('queued', 'running', 'awaiting_budget', 'checking', 'delivering')),
@@ -55,7 +60,8 @@ BUSY_SQL="SELECT
         FROM session_events
        WHERE event_type <> 'STATE_DELTA' AND created_at > now() - interval '30 minutes'
        ORDER BY session_id, seq DESC) newest
-    WHERE event_type NOT IN ('DONE', 'CANCELLED', 'RUN_ERROR'))"
+    WHERE event_type NOT IN ('DONE', 'CANCELLED', 'RUN_ERROR')),
+  (SELECT count(*) FROM sessions WHERE last_active_at > now() - interval '60 seconds')"
 
 die() {
   echo "harness: $*" >&2
@@ -111,15 +117,16 @@ busy_check() {
     cloud exec -T postgres psql -U agent -d personal_agent -tA -F ' ' -c "$BUSY_SQL"
     return 0
   fi
-  local out jobs turns
+  local out jobs turns recent
   out="$(docker compose -f "$CLOUD_FILE" exec -T postgres psql -U agent -d personal_agent \
     -tA -F ' ' -c "$BUSY_SQL")" ||
     die "cannot read the dev jobs and the chat turns. Fix that, or set HARNESS_FORCE=1 to skip the check"
-  read -r jobs turns <<<"$out"
-  [[ "${jobs:-}" =~ ^[0-9]+$ && "${turns:-}" =~ ^[0-9]+$ ]] ||
+  read -r jobs turns recent <<<"$out"
+  [[ "${jobs:-}" =~ ^[0-9]+$ && "${turns:-}" =~ ^[0-9]+$ && "${recent:-}" =~ ^[0-9]+$ ]] ||
     die "the busy check gave an answer that I cannot read. Set HARNESS_FORCE=1 to skip the check"
   [ "$jobs" -eq 0 ] || die "refusing to stop Seshat: $jobs dev job(s) active. Wait, or cancel the job"
   [ "$turns" -eq 0 ] || die "refusing to stop Seshat: $turns chat turn(s) open (newest event of the session is not DONE, CANCELLED or RUN_ERROR, under 30 minutes old). Wait, or set HARNESS_FORCE=1"
+  [ "$recent" -eq 0 ] || die "refusing to stop Seshat: $recent session(s) had chat activity in the last 60 seconds, and a turn may be starting. Wait a minute, or set HARNESS_FORCE=1"
 }
 
 cmd_switch() {

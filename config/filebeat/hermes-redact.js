@@ -185,12 +185,112 @@ function redactJwt(text) {
 var KEY_BEGIN_SOURCE = "-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----";
 var KEY_END_SOURCE = "-----END [A-Z ]{0,30}PRIVATE KEY-----";
 var KEY_BODY_MAX = 65536;
-var KEY_TAIL = new RegExp(
-  "^(?:\\s|\\\\[nr]|(?:Proc-Type|DEK-Info):[^\\r\\n\\\\]{0,200})*" +
-  "[A-Za-z0-9+/]{24,}={0,2}" +
-  "(?:(?:\\s|\\\\[nr])+[A-Za-z0-9+/]{16,}={0,2})*" +
-  "(?:(?:\\s|\\\\[nr])+[A-Za-z0-9+/]{0,62}={1,2}(?=\\s|\\\\[nr]|$))?"
-);
+
+// Form 3 of the key, read in code and not with one regular expression. The Python source uses
+// possessive loops, and goja has none. A regular expression with a loop in a loop (the header
+// lines inside `(...)*`) backtracks exponentially on a run of `DEK-Info:` (CodeQL js/redos).
+// Here each position is read once, so the time is linear in the length of the text.
+function separatorLength(text, index) {
+  // One unit of `\s|\\[nr]`: a white space character, or a backslash and n or r. 0: none.
+  if (index >= text.length) {
+    return 0;
+  }
+  var ch = text.charAt(index);
+  if (/\s/.test(ch)) {
+    return 1;
+  }
+  if (ch === "\\" && index + 1 < text.length) {
+    var next = text.charAt(index + 1);
+    if (next === "n" || next === "r") {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+function skipSeparators(text, index) {
+  var length = separatorLength(text, index);
+  while (length > 0) {
+    index += length;
+    length = separatorLength(text, index);
+  }
+  return index;
+}
+
+function base64RunEnd(text, index) {
+  while (index < text.length && /[A-Za-z0-9+\/]/.test(text.charAt(index))) {
+    index++;
+  }
+  return index;
+}
+
+function paddingEnd(text, index, most) {
+  var count = 0;
+  while (count < most && index + count < text.length && text.charAt(index + count) === "=") {
+    count++;
+  }
+  return index + count;
+}
+
+function headerEnd(text, index) {
+  // `(?:Proc-Type|DEK-Info):[^\r\n\\]{0,200}`: the end of the header at `index`, or -1.
+  var names = ["Proc-Type:", "DEK-Info:"];
+  for (var n = 0; n < names.length; n++) {
+    if (text.substr(index, names[n].length) === names[n]) {
+      var end = index + names[n].length;
+      var limit = Math.min(text.length, end + 200);
+      while (end < limit && !/[\r\n\\]/.test(text.charAt(end))) {
+        end++;
+      }
+      return end;
+    }
+  }
+  return -1;
+}
+
+// The length of the key text at the start of `text` (header lines, a body of 24 or more base64
+// characters, more lines of 16 or more, a short last line that ends with `=`), or -1.
+function keyTailLength(text) {
+  var at = 0;
+  while (true) {
+    var skipped = skipSeparators(text, at);
+    var header = headerEnd(text, skipped);
+    if (header !== -1) {
+      at = header;
+    } else if (skipped !== at) {
+      at = skipped;
+    } else {
+      break;
+    }
+  }
+  var bodyEnd = base64RunEnd(text, at);
+  if (bodyEnd - at < 24) {
+    return -1;
+  }
+  at = paddingEnd(text, bodyEnd, 2);
+  while (true) {
+    var lineStart = skipSeparators(text, at);
+    if (lineStart === at) {
+      break;
+    }
+    var lineEnd = base64RunEnd(text, lineStart);
+    if (lineEnd - lineStart < 16) {
+      break;
+    }
+    at = paddingEnd(text, lineEnd, 2);
+  }
+  var lastStart = skipSeparators(text, at);
+  if (lastStart !== at) {
+    var lastEnd = base64RunEnd(text, lastStart);
+    if (lastEnd - lastStart <= 62) {
+      var padded = paddingEnd(text, lastEnd, 2);
+      if (padded > lastEnd && (padded === text.length || separatorLength(text, padded) > 0)) {
+        at = padded;
+      }
+    }
+  }
+  return at;
+}
 
 function redactPrivateKey(text) {
   if (text.indexOf("PRIVATE KEY-----") === -1) {
@@ -204,9 +304,8 @@ function redactPrivateKey(text) {
   var from = 0;
   // The searches for the next END and the next BEGIN marker are cached, so that a text with many
   // markers is read once (the Python source bounds each scan; a cache gives the same time here).
-  var endAt = -2;      // index of the cached END marker; -1: none after `endFrom`; -2: nothing cached
+  var endAt = -2;      // index of the cached END marker; -1: none after the body start; -2: nothing cached
   var endLength = 0;
-  var endFrom = 0;
   var beginAt = -2;
   while (true) {
     begin.lastIndex = from;
@@ -228,7 +327,6 @@ function redactPrivateKey(text) {
       var closing = end.exec(text);
       endAt = closing === null ? -1 : closing.index;
       endLength = closing === null ? 0 : closing[0].length;
-      endFrom = bodyStart;
     }
     var matchEnd = -1;
     // Form 1: BEGIN, a body that holds no other BEGIN marker (at most 64 KiB), END (the first END).
@@ -239,10 +337,10 @@ function redactPrivateKey(text) {
       matchEnd = nextBegin;
     } else {
       // Form 3: no END and no later marker: the header and the body (the text after it stays).
-      var tail = KEY_TAIL.exec(text.substring(bodyStart, bodyStart + KEY_BODY_MAX + 4096));
-      if (tail !== null) {
+      var tailLength = keyTailLength(text.substring(bodyStart, bodyStart + KEY_BODY_MAX + 4096));
+      if (tailLength !== -1) {
         out += text.substring(copied, start) + marker("private_key");
-        copied = bodyStart + tail[0].length;
+        copied = bodyStart + tailLength;
         from = copied;
         continue;
       }

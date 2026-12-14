@@ -8,6 +8,7 @@ would run on the VPS. The live proof is the runbook in docs/guides/HARNESS_SWITC
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -56,6 +57,7 @@ _HERMES_ONE_SHOTS = {"hermes-config", "hermes-overlay-check"}
 _FAKE_DOCKER = """#!/usr/bin/env bash
 args="$*"
 printf '%s\\n' "${args//$'\\n'/ }" >>"$FAKE_DOCKER_LOG"
+printf '%s\\n' "${HERMES_FILEBEAT_CONFIG_SHA:-unset}" >>"$FAKE_DOCKER_LOG.sha"
 case " $* " in
   *" psql "*)
     [ -z "${FAKE_PSQL_FAIL:-}" ] || exit 1
@@ -71,6 +73,14 @@ esac
 """
 _FAKE_SSH = '#!/usr/bin/env bash\nshift\nexec bash -c "$1"\n'
 _FAKE_GIT = '#!/usr/bin/env bash\n[ "$1" = rev-parse ] && echo main\nexit 0\n'
+
+
+def _baked_files() -> list[str]:
+    """The files that the Makefile hashes for the shipper (`FILEBEAT_HERMES_FILES`)."""
+    makefile = (_ROOT / "Makefile").read_text()
+    match = re.search(r"^FILEBEAT_HERMES_FILES := (.*)$", makefile, re.MULTILINE)
+    assert match is not None
+    return match.group(1).split()
 
 
 def _executable(path: Path, text: str) -> None:
@@ -219,14 +229,35 @@ def test_switch_to_hermes_stops_exactly_the_seshat_harness(harness: Harness) -> 
     harness.set_state("seshat")
     result = harness.script("switch", "hermes")
     assert result.returncode == 0, result.stderr
-    stop, start, addon = harness.changing_commands()
+    stop, start, build, addon = harness.changing_commands()
     assert stop.startswith("cloud stop ")
     assert sorted(_services(stop, "stop")) == sorted(_SESHAT)
     assert not set(_services(stop, "stop")) & set(_PLATFORM)
     assert start == "hermes up -d"
-    # The shipper starts after Hermes (the volume exists then), by name, without dependencies.
-    assert addon == "cloud up -d --no-deps filebeat-hermes"
+    # The shipper starts after Hermes (the volume exists then). It is built first with the hash of
+    # its baked files (the step of `make rebuild-filebeat-hermes`), then recreated without dependencies.
+    assert build == "cloud build filebeat-hermes"
+    assert addon == "cloud up -d --no-deps --build filebeat-hermes"
     assert harness.state.read_text().strip() == "hermes"
+
+
+def test_switch_to_hermes_builds_the_shipper_with_the_hash_of_the_baked_files(
+    harness: Harness,
+) -> None:
+    """Review item H: the build gets the config hash, so that `check-filebeat-hermes` never reads `unset`."""
+    harness.set_state("seshat")
+    assert harness.script("switch", "hermes").returncode == 0
+    commands = harness.commands()
+    hashes = harness.log.with_name(harness.log.name + ".sha").read_text().splitlines()
+    wanted = hashlib.sha256(
+        b"".join((_ROOT / name).read_bytes() for name in _baked_files())
+    ).hexdigest()
+
+    shipper = [h for c, h in zip(commands, hashes, strict=True) if "filebeat-hermes" in c]
+    assert len(shipper) == 2, "one build and one up"
+    assert shipper == [wanted, wanted], "both calls carry the hash of the files in git"
+    other = [h for c, h in zip(commands, hashes, strict=True) if "filebeat-hermes" not in c]
+    assert set(other) == {"unset"}, "no other call carries a hash"
 
 
 def test_switch_to_seshat_stops_exactly_the_hermes_services(harness: Harness) -> None:
@@ -260,7 +291,7 @@ def test_a_switch_never_removes_anything(harness: Harness, target: str) -> None:
 def test_a_switch_stops_the_old_harness_before_it_starts_the_new_one(harness: Harness) -> None:
     harness.script("switch", "hermes")
     verbs = [c.split()[1] for c in harness.commands()]
-    assert verbs[-3:] == ["stop", "up", "up"]
+    assert verbs[-4:] == ["stop", "up", "build", "up"]
     assert harness.commands()[-1].endswith("filebeat-hermes")
 
 

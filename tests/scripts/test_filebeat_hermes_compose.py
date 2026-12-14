@@ -193,15 +193,21 @@ def test_the_inventory_still_pins_the_one_filebeat_reference_in_the_dockerfile()
     assert entry["reference"] in (_ROOT / "Dockerfile.filebeat").read_text()
 
 
-def test_the_makefile_hashes_exactly_the_baked_files() -> None:
+def test_the_makefile_hashes_exactly_the_baked_files_and_the_dockerfile() -> None:
+    """The hash covers the two baked files and `Dockerfile.filebeat` (a new base digest changes the image)."""
     makefile = (_ROOT / "Makefile").read_text()
     match = re.search(r"^FILEBEAT_HERMES_FILES := (.*)$", makefile, re.MULTILINE)
     assert match is not None
     files = match.group(1).split()
-    assert files == ["config/filebeat/filebeat-hermes.yml", "config/filebeat/hermes-redact.js"]
+    assert files == [
+        "config/filebeat/filebeat-hermes.yml",
+        "config/filebeat/hermes-redact.js",
+        "Dockerfile.filebeat",
+    ]
     dockerfile = (_ROOT / "Dockerfile.filebeat").read_text()
-    for name in files:
+    for name in files[:2]:
         assert f"COPY {name} " in dockerfile
+    assert (_ROOT / files[2]).is_file()
     phony = next(line for line in makefile.splitlines() if line.startswith(".PHONY:"))
     assert "rebuild-filebeat-hermes" in phony and "check-filebeat-hermes" in phony
 
@@ -224,9 +230,12 @@ def test_check_filebeat_hermes_fails_on_a_missing_container(tmp_path: Path) -> N
 
 
 def test_check_filebeat_hermes_passes_only_on_a_matching_label(tmp_path: Path) -> None:
+    listed = re.search(
+        r"^FILEBEAT_HERMES_FILES := (.*)$", (_ROOT / "Makefile").read_text(), re.MULTILINE
+    )
+    assert listed is not None
     sha = subprocess.run(
-        "cat config/filebeat/filebeat-hermes.yml config/filebeat/hermes-redact.js"
-        " | sha256sum | cut -d' ' -f1",
+        f"cat {listed.group(1)} | sha256sum | cut -d' ' -f1",
         shell=True,
         cwd=_ROOT,
         capture_output=True,

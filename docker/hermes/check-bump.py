@@ -54,7 +54,7 @@ Checks:
    allowlist; a hook that is not in the allowlist is refused (a control with `hooks_auto_accept: true` registers it); a
    missing script, a timeout and a non-zero exit end the call with no directive; the real script, fed by Hermes'
    own payload serializer, writes one row with the ids and counters and no reply text or base URL, and prints nothing
-   and exits 0 on every error. A failure here means: read the README, "Usage hook (FRE-1854)".
+   and exits 0 on every error. A failure here means: read the README, "Hermes telemetry: logs and usage into Elasticsearch (FRE-1854)".
 """
 
 # mypy: disable-error-code="import-not-found"

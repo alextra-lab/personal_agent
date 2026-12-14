@@ -7,9 +7,12 @@ so `config/filebeat/hermes-redact.js` is a port of the detectors. Two tests keep
   the same, in the same order. **It fails when `redaction.py` gains a detector that the Filebeat
   list lacks.** A second test needs a seeded sample for every detector name and requires the
   guard of the config to catch it when the script has not run.
-- P2 (real Filebeat 8.19.0): a corpus goes through `redact_text` and through the script in the real
-  Filebeat. The two outputs must be equal. The corpus is the cases of the Seshat redaction tests
-  (one source, imported from their files) and the shapes of unlucky text of FRE-1419 and FRE-1799.
+- P2 (real Filebeat 8.19.0): a corpus goes through `redact_text` and through the pipeline of the
+  config in the real Filebeat (script, contact rules, guard, in the order of the config). The output
+  must be `redact_text` followed by the contact rules. The corpus is the cases of the Seshat
+  redaction tests (one source, imported from their files), the shapes of unlucky text of FRE-1419 and
+  FRE-1799, the secrets that a contact rule in front of the script would hide, and long runs of PEM
+  header words (a time limit: the script has a timeout of 200 ms).
 
 Every secret-shaped value is synthetic. The halves are assembled at import time so that no committed
 line holds a contiguous credential-shaped literal (see `tests/test_telemetry/test_redaction.py`).
@@ -22,6 +25,7 @@ import json
 import re
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -130,6 +134,36 @@ EXTRA_CASES = [
     "nothing secret here, 1234 tokens in 87 ms",
 ]
 
+# Cases that the guard drops although the script keeps them. The script reads left to right and a
+# safe value swallows what stands in it: in `PGPASSWORD=${X_PASSWORD:-postgres}` the value
+# `${X_PASSWORD:-postgres` is safe (it starts with `$`), and the second keyword is part of it. A
+# `regexp` condition has no such position, so it sees `PASSWORD:-postgres` and drops the event. The
+# guard fails closed here. The first 30 characters of each case:
+KNOWN_GUARD_DROPS = ["PGPASSWORD=${POSTGRES_PASSWORD"]
+
+# Secrets that a contact rule would hide from the script if it ran first (review item B). The
+# pipeline must give `redact_text` of each line, with no change by a contact rule.
+BOT_TOKEN = "1234567890" + ":" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+ORDER_CASES = [
+    "AGENT_DATABASE_ADMIN_ROLE_FOR_THE_MIGRATIONS_PASSWORD=hunter2hunter2",
+    f"token={BOT_TOKEN}",
+    f'{{"token": "{BOT_TOKEN}"}}',
+    "api_key=123456789-abcdefghijklmnop",
+    "api_key=None and token=true",
+]
+
+# Long runs of PEM header words (review item A). A regular expression with a loop in a loop takes
+# exponential time on them (CodeQL js/redos). The script reads them in linear time.
+BEGIN = "-----BEGIN RSA PRIVATE KEY-----"
+DEK_RUN_CASES = [
+    BEGIN + "DEK-Info:" * 5_000,
+    BEGIN + "\n" + "DEK-Info: AES-128-CBC,0123456789ABCDEF\n" * 800,
+    BEGIN + "\n" + "Proc-Type:4,ENCRYPTED\n" * 600 + "DEK-Info:" * 100,
+    BEGIN + "DEK-Info:" * 4_000 + "A" * 40,
+    BEGIN + "DEK-Info:A" * 4_000,
+    BEGIN + "Proc-Type:DEK-Info:" * 2_500 + "=",
+]
+
 
 def _corpus() -> list[str]:
     seshat = _load("test_redaction")
@@ -140,20 +174,41 @@ def _corpus() -> list[str]:
     cases += [raw for _kind, raw in records.HITS]
     cases += [raw for _label, raw in records.NEIGHBOURS]
     cases += EXTRA_CASES
+    cases += ORDER_CASES
+    cases += DEK_RUN_CASES
     cases += list(DETECTOR_SAMPLES.values())
     # The unlucky shapes of FRE-1419 and FRE-1799, at a size that the shipper meets in a long traceback.
     cases += [make(20_000) for _shape, make in sorted(records.UNLUCKY.items())]
     return cases
 
 
-def test_p2_the_real_filebeat_gives_the_output_of_redact_text_on_the_seshat_corpus() -> None:
-    """P2: for every case, the message after the script equals `redact_text(case)`.
+def _pipeline_processors(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """The processors that stand before the parse: script, contact rules and guards, in order."""
+    chain: list[dict[str, Any]] = []
+    for processor in config["processors"]:
+        if "dissect" in processor:
+            break
+        chain.append(processor)
+    assert [next(iter(p)) for p in chain] == [
+        "script",
+        "replace",
+        "replace",
+        "drop_event",
+        "drop_event",
+    ]
+    return chain
 
-    The production script processor runs as it is (its `timeout` of 200 ms included): a case that
-    the script cannot finish in time would be dropped by the guard, and the test would miss it.
+
+def test_p2_the_real_filebeat_gives_the_output_of_redact_text_on_the_seshat_corpus() -> None:
+    """P2: for every case, the message after the pipeline is `redact_text(case)` and the contact rules.
+
+    The production processors run as they are, in the order of the config: the script (its `timeout`
+    of 200 ms included), the contact `replace` rules, and the two guards. A case that the script
+    cannot finish in time, or that leaves a shape for the guard, is dropped, and the test fails.
+    The expected text is built in Python in the same order (`fb.pipeline`).
     """
     config = fb.load_config()
-    script = next(p for p in config["processors"] if "script" in p)
+    chain = _pipeline_processors(config)
     cases = _corpus()
     lines = [json.dumps({"message": case, "n": i}) for i, case in enumerate(cases)]
     lines.append(json.dumps({"message": "SENTINEL-CORPUS-DONE", "n": -1}))
@@ -162,6 +217,7 @@ def test_p2_the_real_filebeat_gives_the_output_of_redact_text_on_the_seshat_corp
             "type": "filestream",
             "id": "corpus",
             "paths": ["/var/log/hermes/corpus.ndjson"],
+            "fields": {"kind": "log"},
             "parsers": [
                 {"ndjson": {"target": "", "message_key": "message", "overwrite_keys": True}}
             ],
@@ -170,7 +226,7 @@ def test_p2_the_real_filebeat_gives_the_output_of_redact_text_on_the_seshat_corp
     drop = {
         "drop_fields": {"fields": ["agent", "ecs", "host", "input", "log"], "ignore_missing": True}
     }
-    variant = fb.console_variant(config, inputs, [script, drop])
+    variant = fb.console_variant(config, inputs, [*chain, drop])
 
     events = fb.run_filebeat(
         variant,
@@ -181,16 +237,34 @@ def test_p2_the_real_filebeat_gives_the_output_of_redact_text_on_the_seshat_corp
 
     by_n = {int(str(e["n"])): e for e in events if "n" in e}
     wrong: list[str] = []
+    guard_drops: list[str] = []
     for i, case in enumerate(cases):
         event = by_n.get(i)
-        if event is None or "error" in event:
+        expected = fb.pipeline(case, "log", config)
+        if fb.guard_hits(expected, "log", config):
+            # A shape of the guard stands in the text that the script kept (see KNOWN_GUARD_DROPS).
+            guard_drops.append(case)
+            if event is not None:
+                wrong.append(f"case {i}: the guard should drop {case[:50]!r}")
+        elif event is None or "error" in event:
             wrong.append(
                 f"case {i}: no clean event for {case[:50]!r} ({event and event.get('error')})"
             )
-        elif event["message"] != redact_text(case):
-            wrong.append(f"case {i}: {case[:50]!r} differs from redact_text")
+        elif event["message"] != expected:
+            wrong.append(f"case {i}: {case[:50]!r} differs from the pipeline in Python")
     assert wrong == [], "\n".join(wrong[:10])
+    assert [c[:30] for c in guard_drops] == KNOWN_GUARD_DROPS, "a new case is dropped by the guard"
     assert len(cases) > 100, "the corpus must be the Seshat cases and the unlucky shapes"
+
+    # The secret is gone and the marker of the script stands in its place (item B). A contact rule
+    # may still change the key name (the 43-character rule cuts a long one): that is not a leak.
+    secrets = ["hunter2hunter2", BOT_TOKEN, "AAHdqTcv", "abcdefghijklmnop", "123456789"]
+    for case in ORDER_CASES[:4]:
+        result = str(by_n[cases.index(case)]["message"])
+        assert "[REDACTED:" in result, f"{case!r}: {result!r}"
+        assert not [v for v in secrets if v in result], f"{case!r}: {result!r}"
+    safe_case = ORDER_CASES[4]
+    assert by_n[cases.index(safe_case)]["message"] == redact_text(safe_case) == safe_case
 
 
 def test_p2_the_corpus_has_a_hit_for_every_detector() -> None:

@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from personal_agent.config.config_guard import repo_root
+from personal_agent.telemetry.redaction import redact_text
 
 CONFIG_DIR = "config/filebeat"
 HERMES_CONFIG = "config/filebeat/filebeat-hermes.yml"
@@ -283,6 +284,23 @@ def scrub(text: str, kind: str, config: Mapping[str, object]) -> str:
     for pattern, template in replace_patterns(config, kind):
         text = pattern.sub(template, text)
     return text
+
+
+def pipeline(text: str, kind: str, config: Mapping[str, object]) -> str:
+    """Apply the pipeline of the config in its order, in Python: secrets first, then contact rules.
+
+    `redact_text` stands for the script (the parity test P2 proves that the script gives the same
+    text in the real Filebeat). The order is the one of the config: the script comes first.
+
+    Args:
+        text: The raw line.
+        kind: `log` or `usage`.
+        config: The production config.
+
+    Returns:
+        The text that stands before the guard.
+    """
+    return scrub(redact_text(text), kind, config)
 
 
 def guard_patterns(config: Mapping[str, object], kind: str) -> list[re.Pattern[str]]:

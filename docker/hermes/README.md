@@ -621,7 +621,8 @@ The index and the Elasticsearch user can stay.
 | `shell hook timed out after 2` | The disk is slow. The hook delays a model call by at most 2 s. Look at the disk first |
 | Neither log rows nor usage rows | `make check-filebeat-hermes`, then `docker logs cloud-sim-filebeat-hermes` (names and counts only): a 401 means the password of `filebeat_hermes` and the stored one differ; a `mapper_parsing_exception` means the template was not applied first |
 | The volume is missing (`docker compose up` of the shipper names it) | Hermes has not run yet. Start Hermes once (`make harness HARNESS=hermes`), then `make rebuild-filebeat-hermes` |
-| A change of the filter | `make rebuild-filebeat-hermes` (no other deploy path rebuilds the shipper), then `make check-filebeat-hermes` |
+| A change of the filter | `make rebuild-filebeat-hermes` (no other deploy path rebuilds the shipper), then `make check-filebeat-hermes`. The hash covers `filebeat-hermes.yml`, `hermes-redact.js` and `Dockerfile.filebeat` |
+| `make harness HARNESS=hermes` | It builds the shipper with the hash (it runs `make rebuild-filebeat-hermes`) and starts it. **Do not run it between steps 1 and 4 of the deploy order** (design, "Deploy order"): the shipper writes to Elasticsearch at once, and the template gate must pass first |
 
 The volume name `hermes_hermes_data` is the Compose project name plus the volume key. A change of either breaks the
 shipper. `HERMES_DATA_VOLUME` overrides the name, and a test compares the default with this compose file.

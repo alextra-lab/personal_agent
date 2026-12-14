@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from personal_agent.telemetry.redaction import redact_text
+from tests.scripts import filebeat_hermes_guard_regex as guard_regex
 from tests.scripts import filebeat_hermes_harness as fb
 
 UUID = "123e4567-e89b-42d3-a456-426614174000"
@@ -62,6 +64,52 @@ CONTACT_SEEDS: list[tuple[str, str, list[str]]] = [
     ("group padded", f"left {GROUP} now", [GROUP_BODY]),
     ("group percent", f"GET /groups/{GROUP_ENCODED}/members", [GROUP_BODY]),
     ("group unpadded after label", f"joined group:{GROUP_BODY} ok", [GROUP_BODY]),
+    # A quote after the separator, and the keys of a dictionary or of a JSON envelope (review item C).
+    ("chat_id with a quote", f"Route chat_id='{UUID}' failed", [UUID]),
+    ("user_id in a dict", f"Event {{'user_id': '{UUID}'}} dropped", [UUID]),
+    ("chat_id in json", f'Event {{"chat_id": "{UUID}"}} dropped', [UUID]),
+    ("unauthorized with a quote", f"Unauthorized user: '{UUID}' on signal", [UUID]),
+    (
+        "signal-cli envelope source",
+        f'{{"envelope": {{"source": "{UUID}", "timestamp": 1}}}}',
+        [UUID],
+    ),
+    ("sender in json", f'{{"sender": "{PHONE}", "chat": "{UUID}"}}', [PHONE, UUID]),
+    ("requested chat", f"card sent (requested_chat={UUID}, requested_thread=None)", [UUID]),
+    ("url encoded dm key", f"GET /sessions/signal%3Adm%3A{UUID}/messages HTTP/1.1", [UUID]),
+    (
+        "url encoded group key",
+        f"GET /sessions/signal%3Agroup%3Agroup%3A{GROUP_ENCODED}%3A{UUID} HTTP/1.1",
+        [GROUP_BODY, UUID],
+    ),
+    (
+        "response chunk recipient",
+        f"[Signal] Sending response chunk 1/1 (12 chars) to {UUID}",
+        [UUID],
+    ),
+    (
+        "image recipient cut at 30",
+        f"Signal send_multiple_images: received 2 image(s) for {UUID[:30]} - scheduler state: ok",
+        [UUID[:30]],
+    ),
+    # The digit run: what follows the digits does not matter (review item E).
+    ("digits and a file name", f"Saved {DIGITS}_photo.jpg to disk", [DIGITS]),
+    ("digits and letters", f"got {DIGITS}abc back", [DIGITS]),
+]
+
+# Secrets that a contact rule in front of the script would hide (review item B). Each value is
+# assembled here so that no committed line holds a credential-shaped literal.
+BOT_TOKEN = "1234567890" + ":" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+LONG_KEY_NAME = "AGENT_DATABASE_ADMIN_ROLE_FOR_THE_MIGRATIONS_PASSWORD"
+SECRET_SEEDS: list[tuple[str, str, list[str]]] = [
+    ("key name of 53 characters", f"{LONG_KEY_NAME}=hunter2hunter2", ["hunter2hunter2"]),
+    ("bot token after token=", f"token={BOT_TOKEN}", [BOT_TOKEN, "AAHdqTcv"]),
+    ("bot token in a json pair", f'{{"token": "{BOT_TOKEN}"}}', [BOT_TOKEN, "AAHdqTcv"]),
+    (
+        "api key that starts with digits",
+        "api_key=123456789-abcdefghijklmnop",
+        ["123456789", "abcdefghijklmnop"],
+    ),
 ]
 
 # Ids that Seshat keeps and Hermes keeps too (owner's rule). Each must pass the scrub unchanged
@@ -77,6 +125,18 @@ KEPT_LINES: list[tuple[str, str]] = [
     ("api id", "request api_1797242400_abcd1234 sent"),
     ("cron id", "job cron_abcd1234ef56_20261214_100000 ran"),
     ("counter", "max_tokens=4096 and 1234 tokens in 87 ms"),
+    # A name that goes on a word is not a key (review item D).
+    ("request uuid", f"request_uuid={UUID} accepted"),
+    ("trace uuid", f"trace_uuid={UUID} accepted"),
+    ("request uuid in json", f'{{"request_uuid": "{UUID}"}}'),
+    # Safe values that the script keeps; the guard must keep them too (review item F).
+    ("api key none", "client built with api_key=None"),
+    ("token true", "auth token=true for this call"),
+    ("environment lookup", 'password=os.environ.get("DB_PASSWORD") for the pool'),
+    ("placeholder", "api_key=example-key-here in the sample config"),
+    ("marker", "password=[REDACTED:credential_assignment] logged"),
+    ("bearer without a digit", "Authorization: Bearer abcdefghijklmnopqrstu sent"),
+    ("bearer placeholder", "Authorization: Bearer <your-token-goes-here-123> sent"),
 ]
 
 
@@ -124,6 +184,136 @@ def test_l1_ids_and_counters_are_kept(config: dict[str, Any], label: str, line: 
     assert not fb.guard_hits(out, "log", config), f"{label}: the guard drops the line"
 
 
+@pytest.mark.parametrize(("label", "line", "gone"), SECRET_SEEDS, ids=[s[0] for s in SECRET_SEEDS])
+def test_l1_a_secret_is_redacted_before_the_contact_rules_run(
+    config: dict[str, Any], label: str, line: str, gone: list[str]
+) -> None:
+    """L1 (item B): the script runs first. The line leaves the pipeline with a marker and no value."""
+    out = fb.pipeline(line, "log", config)
+
+    for value in gone:
+        assert value not in out, f"{label}: {value!r} survived in {out!r}"
+    assert "[REDACTED:" in out, f"{label}: no marker in {out!r}"
+    assert not fb.guard_hits(out, "log", config), f"{label}: the guard still matches {out!r}"
+
+
+@pytest.mark.parametrize(("label", "line", "gone"), SECRET_SEEDS, ids=[s[0] for s in SECRET_SEEDS])
+def test_l1_seeded_negative_the_old_order_leaks_each_secret_seed(
+    config: dict[str, Any], label: str, line: str, gone: list[str]
+) -> None:
+    """L1 negative (item B): with the contact rules first, the seed survives. The guard drops it.
+
+    The test can fail: the order of the two stages is what keeps the secret out.
+    """
+    old_order = redact_text(fb.scrub(line, "log", config))
+
+    assert any(v in old_order for v in gone), f"{label}: the old order does not leak: {old_order!r}"
+    assert fb.guard_hits(line, "log", config), f"{label}: the guard misses the raw seed"
+
+
+# Values that `isSafeValue` of the script keeps, and values that it redacts (item F). Each one has
+# 4 characters or more, the shortest value that the detectors read.
+SAFE_VALUES = [
+    "None", "none", "NONE", "null", "true", "False", "changeme", "Redacted", "password", "SECRET",
+    "token", "bearer", "basic", "your_password", "your-password", "$HOME_KEY_1", "{secret_value}",
+    "<the-token-1>", "[REDACTED:credential_assignment", "%(password)s", "os.environ", "os.getenv(",
+    "environ[PASSWORD", "getenv(PASSWORD", "process.env.TOKEN", "example-key-12", "yourtokenhere1",
+    "placeholder1", "dummy-value-1", "sample-12345", "xxxxxxxx",
+]  # fmt: skip
+UNSAFE_VALUES = [
+    "hunter2hunter2", "nonexistent", "truest-value", "tokens1234", "passwords", "exampl123",
+    "s3cr3t-value", "abcd1234efgh", "redacte1234", "bearerx12", "basic1234", "fals-value",
+    "chang-me-1", "Zq8rT5vX2mK9pL4wN7", "nul1-value", "secre-value", "yo-ur-value1",
+]  # fmt: skip
+
+
+def _short(value: str, minimum: int) -> bool:
+    return len(value) >= minimum
+
+
+@pytest.mark.parametrize("value", SAFE_VALUES + UNSAFE_VALUES)
+def test_l1_the_guard_drops_an_assignment_only_when_the_script_redacts_it(
+    config: dict[str, Any], value: str
+) -> None:
+    """L1 (item F): `key=value`, `--key value` and a quoted pair. Guard hit equals script hit.
+
+    `redact_text` is the oracle of the script. For the assignment and the flag form the two agree
+    both ways. For the quoted pair the guard reads 8 characters or more, so it may only drop less.
+    """
+    for line, same in (
+        (f"x password={value} y", True),
+        (f"x --password {value} y", True),
+        (f'x {{"password": "{value}"}} y', False),
+    ):
+        if not _short(value, 8 if not same else 4):
+            continue
+        redacted = redact_text(line) != line
+        dropped = fb.guard_hits(line, "log", config)
+        if same:
+            assert dropped == redacted, f"{line!r}: guard={dropped} script={redacted}"
+        else:
+            assert not dropped or redacted, f"{line!r}: the guard drops what the script keeps"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "abcdefghijklmnopqrstu",
+        "abcdefghijklmnop1",
+        "1abcdefghijklmnop",
+        "abcdefgh1ijklmnop",
+        "abcdefghijklmnopqr1",
+        "abcdefghijklmno",
+        "abcdefghijklmn1",
+        "<abcdefghijklmnop1>",
+        "$abcdefghijklmnop1",
+        "{abcdefghijklmnop1",
+    ],
+)
+def test_l1_the_bearer_guard_needs_16_characters_and_a_digit_as_the_script(
+    config: dict[str, Any], value: str
+) -> None:
+    """L1 (item G): the guard drops a bearer value only when the script redacts it."""
+    line = f"Authorization: Bearer {value} end"
+
+    assert fb.guard_hits(line, "log", config) == (redact_text(line) != line), value
+
+
+def test_l1_seeded_negative_the_guard_still_drops_a_real_secret_shape(
+    config: dict[str, Any],
+) -> None:
+    """L1 negative (item F): the skip of safe values does not blind the guard to a real value."""
+    for line in (
+        "api_key=hunter2hunter2",
+        "--password hunter2hunter2",
+        '{"password": "hunter2hunter2"}',
+        "Authorization: Bearer abcdefghijklmnop1",
+    ):
+        assert fb.guard_hits(line, "log", config), line
+
+
+def test_l1_the_guard_patterns_are_the_output_of_the_generator(config: dict[str, Any]) -> None:
+    """L1 (item F): the long patterns of the config come from `filebeat_hermes_guard_regex`.
+
+    A change of a safe list in `hermes-redact.js` needs a new run of the generator.
+    """
+    wanted = {
+        guard_regex.assignment_pattern(),
+        guard_regex.flag_pattern(),
+        guard_regex.pair_pattern(),
+        guard_regex.bearer_pattern(),
+    }
+    shown = {
+        entry["regexp"]["message"]
+        for processor in fb._processor_list(config)  # noqa: SLF001
+        if "drop_event" in processor
+        for entry in processor["drop_event"]["when"].get("or", [])
+        if "regexp" in entry
+    }
+
+    assert wanted <= shown, "run: uv run python -m tests.scripts.filebeat_hermes_guard_regex"
+
+
 def test_l1_the_digit_run_rule_does_not_touch_a_usage_row(config: dict[str, Any]) -> None:
     """L1: a usage row holds `ts_ms` (13 digits). The digit rule is for log lines only."""
     row = '{"ts_ms":1797242400123,"session":"20261214_100000_abcd1234","model":"m"}'
@@ -152,16 +342,21 @@ def test_l1_a_bare_uuid_in_a_signal_cli_error_is_caught_by_the_guard(
 
 
 def test_l2_the_processors_run_in_the_designed_order(config: dict[str, Any]) -> None:
-    """L2: contact identifiers, secrets, guard, parse, level filter, drop fields."""
+    """L2: secrets (the script) first, contact identifiers, guard, parse, level filter, drop fields.
+
+    The script runs first because a contact rule in front of it could rewrite the key or the value of
+    an assignment and hide the secret (review item B).
+    """
     processors = [next(iter(p)) for p in fb._processor_list(config)]  # noqa: SLF001
 
-    assert processors[:3] == ["replace", "replace", "script"]
-    assert processors[3:5] == ["drop_event", "drop_event"], "two guards after the script"
-    assert processors.index("dissect") > 4
+    assert processors[:3] == ["script", "replace", "replace"]
+    assert processors[3:5] == ["drop_event", "drop_event"], "two guards after the contact rules"
     first_dissect = processors.index("dissect")
-    assert processors.index("script") < first_dissect
+    assert first_dissect > 4
+    assert processors.index("script") == 0
     assert processors[-1] == "drop_fields"
     assert processors.count("replace") == 2
+    assert processors.count("script") == 1
 
 
 def test_l2_nothing_fails_open(config: dict[str, Any]) -> None:
@@ -215,6 +410,17 @@ def test_l2_the_inputs_read_only_the_two_files_with_a_small_fingerprint(
 # L3: the real Filebeat
 # ---------------------------------------------------------------------------
 
+# Every seed of L1 goes through the real pipeline too, one log line each (items B to F).
+SEED_LOG_LINES = [
+    f"2026-12-14 10:00:06,800 INFO seed.{kind}.{n}: {line}"
+    for kind, seeds in (
+        ("contact", [(c[0], c[1]) for c in CONTACT_SEEDS]),
+        ("secret", [(c[0], c[1]) for c in SECRET_SEEDS]),
+        ("kept", KEPT_LINES),
+    )
+    for n, (_label, line) in enumerate(seeds)
+]
+
 LOG_FIXTURE = "\n".join(
     [
         f"2026-12-14 10:00:00,100 INFO [20261214_100000_abcd1234] gateway.run: Unauthorized user: {UUID} on signal",
@@ -227,6 +433,7 @@ LOG_FIXTURE = "\n".join(
         "2026-12-14 10:00:04,500 INFO agent.loop: db_password=hunter2hunter2 and mail susan.example@contoso.com",
         f"2026-12-14 10:00:05,600 INFO plugins.signal: Signal RPC error (send): Unregistered user {UUID}",
         f"2026-12-14 10:00:06,700 INFO agent.loop: trace_id={UUID} session=20261214_100000_abcd1234 max_tokens=4096",
+        *SEED_LOG_LINES,
         "2026-12-14 10:00:07,800 INFO agent.loop: SENTINEL-LOG-DONE",
         "",
     ]
@@ -290,12 +497,42 @@ def test_l3_the_real_filebeat_removes_contact_identifiers_and_secrets_and_keeps_
     # The id of the trace line is kept; the UUID of the other lines (Unauthorized, RPC, DEBUG) is gone.
     logs = {h["message"]: h for h in _logs(l3_events)}
     assert any(f"trace_id={UUID}" in str(m) and "max_tokens=4096" in str(m) for m in logs)
-    assert text.count(UUID) == 1, "the UUID stays only on the trace line"
+    # The UUID stays on the trace line and on the kept lines of the seeds, and nowhere else.
+    kept_messages = [m for m in logs if "seed.kept" in str(logs[m]["logger"])]
+    with_uuid = [m for m in logs if UUID in str(m) and "seed.kept" not in str(logs[m]["logger"])]
+    assert len(with_uuid) == 1 and "trace_id=" in str(with_uuid[0]), with_uuid
+    assert len(kept_messages) == len(KEPT_LINES), "every kept line reaches the output"
     assert any("Unauthorized user: <account>" in str(m) for m in logs)
     assert any("signal:<phone>" in str(m) for m in logs)
     assert any("[REDACTED:credential_assignment]" in str(m) for m in logs)
     assert any("[REDACTED:email]" in str(m) for m in logs)
     assert any("Signal RPC error (send): Unregistered user <account>" in str(m) for m in logs)
+
+
+def test_l3_every_seed_goes_through_the_real_pipeline(
+    l3_events: list[dict[str, object]],
+) -> None:
+    """L3 (items B to G): each contact and secret seed loses its value, each kept line is unchanged."""
+    by_seed: dict[str, str] = {}
+    for event in l3_events:
+        hermes = _hermes(event)
+        if hermes["kind"] == "log" and str(hermes["logger"]).startswith("seed."):
+            by_seed[str(hermes["logger"])] = str(hermes["message"])
+
+    wrong: list[str] = []
+    for kind, seeds in (("contact", CONTACT_SEEDS), ("secret", SECRET_SEEDS)):
+        for n, (label, _line, gone) in enumerate(seeds):
+            out = by_seed.get(f"seed.{kind}.{n}")
+            if out is None:
+                wrong.append(f"{label}: dropped by the guard")
+            elif any(value in out for value in gone):
+                wrong.append(f"{label}: {out!r}")
+            elif kind == "secret" and "[REDACTED:" not in out:
+                wrong.append(f"{label}: no marker in {out!r}")
+    for n, (label, line) in enumerate(KEPT_LINES):
+        if by_seed.get(f"seed.kept.{n}") != line:
+            wrong.append(f"{label}: {by_seed.get(f'seed.kept.{n}')!r}")
+    assert wrong == [], "\n".join(wrong)
 
 
 def test_l3_only_info_and_above_leave_and_a_traceback_is_one_event(
@@ -306,7 +543,8 @@ def test_l3_only_info_and_above_leave_and_a_traceback_is_one_event(
     levels = [h["level"] for h in logs]
 
     assert "DEBUG" not in levels
-    assert levels == ["INFO", "WARNING", "ERROR", "INFO", "INFO", "INFO", "INFO"]
+    assert levels[:3] == ["INFO", "WARNING", "ERROR"]
+    assert set(levels[3:]) == {"INFO"}, "every other line is INFO"
     error = next(h for h in logs if h["level"] == "ERROR")
     assert "Traceback (most recent call last):" in str(error["message"])
     assert "RuntimeError: boom" in str(error["message"])
@@ -363,7 +601,9 @@ def test_l3_seeded_negative_the_guard_alone_drops_every_contact_seed(
 ) -> None:
     """L3 negative: with only the guard (no `replace`, no script), no seeded line reaches the output."""
     guard_only = [p for p in config["processors"] if "drop_event" in p][:2]
-    lines = [f"2026-12-14 10:00:00,100 INFO t.x: {line}" for _, line, _ in CONTACT_SEEDS]
+    lines = [
+        f"2026-12-14 10:00:00,100 INFO t.x: {line}" for _, line, _ in CONTACT_SEEDS + SECRET_SEEDS
+    ]
     lines.append("2026-12-14 10:00:09,000 INFO t.x: SENTINEL-LOG-DONE")
     variant = fb.console_variant(config, [config["filebeat.inputs"][0]], guard_only)
     events = fb.run_filebeat(

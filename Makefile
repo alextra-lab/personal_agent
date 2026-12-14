@@ -163,10 +163,11 @@ rebuild-pwa:
 
 # The Hermes log shipper (FRE-1854). The service sits behind a Compose profile and bakes its config into
 # the image, so no other deploy path rebuilds or recreates it. `rebuild-filebeat-hermes` builds with the
-# hash of the baked files as a label, then recreates only this container. `check-filebeat-hermes` compares
+# hash of the baked files as a label (the two config files and Dockerfile.filebeat: a new base image digest
+# changes the image too), then recreates only this container. `check-filebeat-hermes` compares
 # that label of the running container with the files in git, and exits 1 on a difference.
 # Needs the Hermes data volume (the compose project `hermes` has run once). Never set COMPOSE_PROFILES.
-FILEBEAT_HERMES_FILES := config/filebeat/filebeat-hermes.yml config/filebeat/hermes-redact.js
+FILEBEAT_HERMES_FILES := config/filebeat/filebeat-hermes.yml config/filebeat/hermes-redact.js Dockerfile.filebeat
 
 rebuild-filebeat-hermes:
 	@sha=$$(cat $(FILEBEAT_HERMES_FILES) | sha256sum | cut -d' ' -f1); \

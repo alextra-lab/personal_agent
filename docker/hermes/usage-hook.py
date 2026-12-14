@@ -32,7 +32,8 @@ import json
 import os
 import sys
 import time
-from typing import Any
+
+Row = dict[str, str | int | float]
 
 LOG_DIR = "/opt/data/logs/usage"
 FILE_NAME = "usage.jsonl"
@@ -74,7 +75,7 @@ def _seconds(value: object) -> float | None:
     return round(max(0.0, float(value)), 3)
 
 
-def project(payload: object, now: float | None = None) -> dict[str, Any]:
+def project(payload: object, now: float | None = None) -> Row:
     """Build the row from the allow-listed fields of one hook payload.
 
     Args:
@@ -94,7 +95,7 @@ def project(payload: object, now: float | None = None) -> dict[str, Any]:
         usage = {}
     started = extra.get("started_at")
     seconds = float(started) if isinstance(started, (int, float)) and started > 0 else now
-    row: dict[str, Any] = {"ts_ms": int((time.time() if seconds is None else seconds) * 1000)}
+    row: Row = {"ts_ms": int((time.time() if seconds is None else seconds) * 1000)}
     session = _text(payload.get("session_id") or extra.get("session_id"))
     if session:
         row["session"] = session
@@ -145,7 +146,7 @@ def _rotate(directory: str) -> None:
         os.close(lock)
 
 
-def append(row: dict[str, Any], directory: str = LOG_DIR) -> None:
+def append(row: Row, directory: str = LOG_DIR) -> None:
     """Append one row as one line. Rotates first when the file is over the limit."""
     line = json.dumps(row, separators=(",", ":"), ensure_ascii=True) + "\n"
     data = line.encode("ascii")

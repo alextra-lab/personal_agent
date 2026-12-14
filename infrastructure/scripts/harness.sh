@@ -12,8 +12,10 @@
 #
 # One add-on is neither platform nor harness: `filebeat-hermes` (FRE-1854), the shipper of the Hermes
 # logs. It sits behind a Compose profile (the Hermes volume must exist), so `up` with no name never
-# starts it. `switch hermes` starts it after Hermes. `switch seshat` leaves it running (nothing writes,
-# so it is idle). `up filebeat-hermes` starts it by name. Rebuild it with `make rebuild-filebeat-hermes`.
+# starts it. `switch hermes` builds it (with the hash of its baked config) and starts it after Hermes:
+# it runs `make rebuild-filebeat-hermes`. `switch seshat` leaves it running (nothing writes, so it is
+# idle). `up filebeat-hermes` starts it by name, with no build. Do not run `switch hermes` between
+# steps 1 and 4 of the FRE-1854 deploy (docker/hermes/README.md): the build needs the template first.
 #
 # Commands:
 #   switch hermes|seshat   stop the other harness, then start this one
@@ -170,8 +172,11 @@ cmd_switch() {
       write_state hermes
       cloud stop "${SESHAT[@]}"
       hermes up -d
-      # The shipper needs the Hermes volume, which exists now. A failure here does not undo the switch.
-      cloud up -d --no-deps "${ADDONS[@]}" ||
+      # The shipper needs the Hermes volume, which exists now. It bakes its config into the image, so
+      # it is built with the hash of the baked files, by the same make target as a deploy
+      # (`make rebuild-filebeat-hermes`). A plain `up -d` would keep an old image, and
+      # `make check-filebeat-hermes` would then read no hash. A failure here does not undo the switch.
+      run make -C "$REPO_ROOT" rebuild-filebeat-hermes ||
         echo "harness: the add-on ${ADDONS[*]} did not start. Run: make rebuild-filebeat-hermes" >&2
       ;;
     seshat)

@@ -55,7 +55,7 @@ class TestBashAutoApproveWire:
     ) -> None:
         """All segments in allowlist → PermissionResult(allowed=True) with no approval round-trip."""
         # The real NORMAL allowlist includes curl, grep, wc.
-        arguments = {"command": "curl http://localhost:9200/_cat/indices | grep agent | wc -l"}
+        arguments = {"command": "curl http://es-read:9200/_cat/indices | grep agent | wc -l"}
 
         with patch("personal_agent.tools.executor.settings") as mock_settings:
             mock_settings.approval_ui_enabled = False

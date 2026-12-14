@@ -1,11 +1,15 @@
 # ruff: noqa: D103
-"""FRE-1850 — no Caddy site block proxies to Elasticsearch.
+"""FRE-1850, FRE-361 — the one Caddy block that proxies to Elasticsearch.
 
-Elasticsearch runs with security off (FRE-361). A `_bulk` body names its own target index and can
-hold `delete` actions, so a path allowlist in front of `reverse_proxy elasticsearch:9200` does not
-limit a request to one index. The listener that did this had no user, and FRE-1850 removed it.
+FRE-1850 removed the listener that sent `_bulk` to Elasticsearch, because the cluster had no
+security and a `_bulk` body names its own target index. FRE-361 turns security on and adds one
+listener on purpose: the read proxy `:9200`, which the model reaches as `es-read:9200`. It allows
+a fixed list of read routes, and Caddy adds the read-only credential (tests/scripts/test_caddyfile_es_read.py).
+
 This test reads the committed Caddyfile and fails if any `reverse_proxy` or `to` line, at any
-depth, names an Elasticsearch host or port 9200 (an IP address or a bare `:9200` also counts).
+depth, names an Elasticsearch host or port 9200 (an IP address or a bare `:9200` also counts),
+except the one line in the `(es_read_proxy)` snippet. Any other site block that proxies to
+Elasticsearch is a new open path, and it fails here.
 
 Out of reach: an upstream given only as a `{$VAR}` placeholder, such as `reverse_proxy {$UPSTREAM}`.
 The text holds neither a host name nor a port, so this test cannot tell where it points. A reviewer
@@ -44,9 +48,49 @@ def test_caddyfile_has_blocks_that_proxy() -> None:
     assert any(_REVERSE_PROXY.match(line) for line in lines)
 
 
-def test_no_caddy_block_proxies_to_elasticsearch() -> None:
-    found = _elasticsearch_proxy_lines(CADDYFILE_PATH.read_text())
-    assert found == [], f"Caddy proxies to Elasticsearch, which has no authentication: {found}"
+def _top_level_blocks(text: str) -> dict[str, str]:
+    """Return each top-level block of the Caddyfile: its header line mapped to its body."""
+    blocks: dict[str, str] = {}
+    header: str | None = None
+    body: list[str] = []
+    depth = 0
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        if depth == 0:
+            if line.rstrip().endswith("{") and line.strip():
+                header = line.rstrip()[:-1].strip()
+                body = []
+                depth = 1
+            continue
+        depth += line.count("{") - line.count("}")
+        if depth == 0:
+            assert header is not None
+            blocks[header] = "\n".join(body)
+            header = None
+        else:
+            body.append(line)
+    return blocks
+
+
+def test_only_the_es_read_snippet_proxies_to_elasticsearch() -> None:
+    blocks = _top_level_blocks(CADDYFILE_PATH.read_text())
+    assert "(es_read_proxy)" in blocks
+    offenders = {
+        header: _elasticsearch_proxy_lines(body)
+        for header, body in blocks.items()
+        if header != "(es_read_proxy)" and _elasticsearch_proxy_lines(body)
+    }
+    assert offenders == {}, f"Caddy proxies to Elasticsearch outside the read proxy: {offenders}"
+    assert _elasticsearch_proxy_lines(blocks["(es_read_proxy)"]) == [
+        "reverse_proxy elasticsearch:9200 {"
+    ]
+
+
+def test_the_es_read_snippet_is_imported_by_the_9200_listener_only() -> None:
+    blocks = _top_level_blocks(CADDYFILE_PATH.read_text())
+    importers = [h for h, body in blocks.items() if "import es_read_proxy" in body]
+    assert importers == [":9200"]
 
 
 def test_seeded_negative_a_proxy_inside_a_handle_is_reported() -> None:

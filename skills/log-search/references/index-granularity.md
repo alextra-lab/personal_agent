@@ -3,7 +3,7 @@
 To classify a family, use the tested script:
 
 ```bash
-curl -fsS 'http://elasticsearch:9200/_cat/indices?h=index' \
+curl -fsS 'http://es-read:9200/_cat/indices?h=index' \
   | grep '^agent-monitors-joinability-' \
   | python3 skills/log-search/scripts/es_index_granularity.py agent-monitors-joinability
 ```

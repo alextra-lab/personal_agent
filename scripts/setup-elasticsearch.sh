@@ -33,6 +33,29 @@ ES_URL="${ES_URL:-http://localhost:9200}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
+# FRE-361: with Elasticsearch security on, this script changes templates, ILM policies and mappings,
+# so it runs as `elastic`. The password is ELASTIC_PASSWORD in the environment, or that name in
+# ES_SETUP_ENV_FILE (default /opt/seshat/.env.elasticsearch). The file is read, never sourced. The
+# password goes to curl through a config file descriptor, so it is in no argument list. With security
+# off Elasticsearch ignores the user. A password with a quote or a backslash is refused.
+ES_SETUP_ENV_FILE="${ES_SETUP_ENV_FILE:-/opt/seshat/.env.elasticsearch}"
+_ES_PASSWORD="${ELASTIC_PASSWORD:-}"
+if [[ -z "$_ES_PASSWORD" && -r "$ES_SETUP_ENV_FILE" ]]; then
+  _ES_PASSWORD="$(sed -n 's/^ELASTIC_PASSWORD=//p' "$ES_SETUP_ENV_FILE" | tail -n 1)"
+fi
+if [[ "$_ES_PASSWORD" == *[\"\\]* ]]; then
+  echo "x ELASTIC_PASSWORD holds a quote or a backslash; refused (value not printed)" >&2
+  exit 1
+fi
+
+es_curl() {
+  if [[ -n "$_ES_PASSWORD" ]]; then
+    curl -K <(printf 'user = "elastic:%s"\n' "$_ES_PASSWORD") "$@"
+  else
+    curl "$@"
+  fi
+}
+
 failures=0
 
 put_resource() {
@@ -42,7 +65,7 @@ put_resource() {
   local path="$2"
   local body="$3"
   local resp
-  if ! resp=$(curl -sS -w '\nHTTP_STATUS:%{http_code}' -X PUT "$ES_URL$path" \
+  if ! resp=$(es_curl -sS -w '\nHTTP_STATUS:%{http_code}' -X PUT "$ES_URL$path" \
       -H 'Content-Type: application/json' \
       --data-binary @"$body" 2>&1); then
     echo "  ✗ $label: PUT failed: $resp"
@@ -68,7 +91,7 @@ delete_resource() {
   local label="$1"
   local path="$2"
   local resp
-  resp=$(curl -sS -w '\nHTTP_STATUS:%{http_code}' -X DELETE "$ES_URL$path" 2>&1) || true
+  resp=$(es_curl -sS -w '\nHTTP_STATUS:%{http_code}' -X DELETE "$ES_URL$path" 2>&1) || true
   local http_status="${resp##*HTTP_STATUS:}"
   if [[ "$http_status" =~ ^2[0-9][0-9]$ || "$http_status" == "404" ]]; then
     echo "  ✓ $label"
@@ -96,7 +119,7 @@ apply_live_index_mapping() {
   local resp http_status resp_body live_index mapping_body
 
   # 1. Resolve the live write index for this alias.
-  if ! resp=$(curl -sS -w '\nHTTP_STATUS:%{http_code}' "$ES_URL/_alias/$alias" 2>&1); then
+  if ! resp=$(es_curl -sS -w '\nHTTP_STATUS:%{http_code}' "$ES_URL/_alias/$alias" 2>&1); then
     echo "  ✗ apply_live_index_mapping [$alias]: curl failed: $resp"
     failures=$((failures + 1))
     return 1
@@ -141,7 +164,7 @@ print(json.dumps({'properties': props}))
   # 3. PUT mapping — additive only; ES rejects type conflicts with a 4xx so
   #    they surface here as hard errors (increment failures, don't swallow).
   echo "  → Patching live write index: $live_index"
-  if ! resp=$(curl -sS -w '\nHTTP_STATUS:%{http_code}' -X PUT "$ES_URL/$live_index/_mapping" \
+  if ! resp=$(es_curl -sS -w '\nHTTP_STATUS:%{http_code}' -X PUT "$ES_URL/$live_index/_mapping" \
       -H 'Content-Type: application/json' \
       -d "$mapping_body" 2>&1); then
     echo "  ✗ apply_live_index_mapping [$alias]: PUT /_mapping curl failed: $resp"
@@ -161,7 +184,7 @@ print(json.dumps({'properties': props}))
   # 4. _field_caps assertion — every templated scalar leaf field must resolve
   #    to its declared type. Skip fields absent from _field_caps (no docs yet).
   #    Object/nested containers are excluded; they do not appear as typed leaves.
-  if ! resp=$(curl -sS -w '\nHTTP_STATUS:%{http_code}' \
+  if ! resp=$(es_curl -sS -w '\nHTTP_STATUS:%{http_code}' \
       "$ES_URL/$live_index/_field_caps?fields=*" 2>&1); then
     echo "  ✗ apply_live_index_mapping [$alias]: _field_caps curl failed: $resp"
     failures=$((failures + 1))
@@ -227,7 +250,7 @@ apply_month_index_mapping() {
   local index="${prefix}-$(date -u +%Y-%m)"
   local http_status resp mapping_body
 
-  http_status=$(curl -sS -o /dev/null -w '%{http_code}' -I "$ES_URL/$index" 2>&1) || http_status="000"
+  http_status=$(es_curl -sS -o /dev/null -w '%{http_code}' -I "$ES_URL/$index" 2>&1) || http_status="000"
   if [[ "$http_status" == "404" ]]; then
     echo "  → [$index] not created yet — the template applies when it is"
     return 0
@@ -245,7 +268,7 @@ with open(sys.argv[1]) as f:
 print(json.dumps({'properties': tpl['template']['mappings']['properties']}))
 " "$template_file")
 
-  if ! resp=$(curl -sS -w '\nHTTP_STATUS:%{http_code}' -X PUT "$ES_URL/$index/_mapping" \
+  if ! resp=$(es_curl -sS -w '\nHTTP_STATUS:%{http_code}' -X PUT "$ES_URL/$index/_mapping" \
       -H 'Content-Type: application/json' -d "$mapping_body" 2>&1); then
     echo "  ✗ apply_month_index_mapping [$index]: PUT /_mapping curl failed: $resp"
     failures=$((failures + 1))
@@ -287,7 +310,7 @@ echo "=== Setting up Elasticsearch at $ES_URL ==="
 # Wait for Elasticsearch to be ready (max 60s — fail fast if unreachable).
 echo "Waiting for Elasticsearch..."
 attempts=0
-until curl -fsS "$ES_URL/_cluster/health" > /dev/null 2>&1; do
+until es_curl -fsS "$ES_URL/_cluster/health" > /dev/null 2>&1; do
   attempts=$((attempts + 1))
   if [[ "$attempts" -gt 30 ]]; then
     echo "✗ Elasticsearch did not become reachable in 60 seconds — aborting"

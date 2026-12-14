@@ -343,6 +343,8 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "brave_api_key",
         "dev_agent_github_app_private_key_b64",
         "dev_broker_control_secret",
+        "elasticsearch_password",
+        "elasticsearch_username",
         "exa_api_key",
         "linear_api_key",
         "local_fallback_embedding_token",

@@ -201,7 +201,10 @@ def test_on_a_deployed_gateway_the_child_runs_as_the_script_account_with_only_th
     )
     assert plan.cwd == "/app"
     assert set(plan.env) <= _ENV_NAMES | _CHILD_ENV_EXTRA
-    assert _ENV_NAMES <= set(plan.env)
+    # FRE-361: the gateway's Elasticsearch URL names the raw cluster, which answers 401 to a client with
+    # no user. The child does not get it: the script probes `es-read:9200`, whose proxy adds the credential.
+    assert _ENV_NAMES - {"AGENT_ELASTICSEARCH_URL"} <= set(plan.env)
+    assert "AGENT_ELASTICSEARCH_URL" not in plan.env
     for secret in ("other-gateway-secret-1", "other-gateway-secret-2", "other-gateway-secret-3"):
         assert secret not in json.dumps(plan.env)
     assert "PYTHONPATH" not in plan.env and "LD_PRELOAD" not in plan.env

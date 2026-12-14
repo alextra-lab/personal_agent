@@ -50,6 +50,7 @@ import httpx
 from personal_agent.config import settings
 from personal_agent.security import EgressBlockedError, create_guarded_http_client
 from personal_agent.telemetry import TraceContext, get_logger
+from personal_agent.telemetry.es_client import es_basic_auth
 from personal_agent.tools.contract import ToolError, ToolExecutionError, error_codes
 from personal_agent.tools.types import ToolDefinition, ToolParameter
 
@@ -703,7 +704,9 @@ async def _field_exists(family: str, name: object, *, trace_id: str) -> bool | N
         async with asyncio.timeout(_MAPPING_TIMEOUT_S):
             async with create_guarded_http_client(timeout=_MAPPING_TIMEOUT_S) as client:
                 response = await client.get(
-                    url, params={"ignore_unavailable": "true", "allow_no_indices": "true"}
+                    url,
+                    params={"ignore_unavailable": "true", "allow_no_indices": "true"},
+                    auth=es_basic_auth() or httpx.USE_CLIENT_DEFAULT,
                 )
         exists = None if response.is_error else _mapping_has_field(response.json())
     except (EgressBlockedError, httpx.HTTPError, TimeoutError, ValueError) as exc:
@@ -1708,6 +1711,7 @@ async def search_logs_executor(
                 url,
                 json=body,
                 params={"ignore_unavailable": "true", "allow_no_indices": "true"},
+                auth=es_basic_auth() or httpx.USE_CLIENT_DEFAULT,
             )
     except EgressBlockedError as exc:
         raise TelemetryQueryError(

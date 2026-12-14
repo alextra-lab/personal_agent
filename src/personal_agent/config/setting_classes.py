@@ -21,6 +21,10 @@ from typing import Literal
 ApplyClass = Literal["next_turn", "next_restart", "read_only"]
 
 _SECRET = "this is a secret or a credential, so its value stays hidden. Set it in .env"
+_CREDENTIAL_TARGET = (
+    "the gateway sends an Elasticsearch credential to this address, so an edit could send it to "
+    "another host. Set it in .env"
+)
 _OVERRIDE_STORE = "the override store is in this database, so an override cannot reach it"
 _IMPORT = "the gateway reads this while it imports, before it can read the override store"
 _EARLY_START = (
@@ -293,7 +297,6 @@ NEXT_RESTART_SETTINGS: frozenset[str] = frozenset(
         "dev_agent_toolkit_volume",
         "dev_broker_control_url",
         "elasticsearch_index_prefix",
-        "elasticsearch_url",
         "embedding_dimensions",
         "enable_memory_graph",
         "enable_second_brain",
@@ -383,6 +386,9 @@ READ_ONLY_SETTINGS: Mapping[str, str] = {
     "local_fallback_embedding_token": _SECRET,
     "managed_database_url": _SECRET,
     "managed_embedding_token": _SECRET,
+    "elasticsearch_password": _SECRET,
+    "elasticsearch_username": _SECRET,
+    "elasticsearch_url": _CREDENTIAL_TARGET,
     "neo4j_password": _SECRET,
     "neo4j_user": _SECRET,
     "openai_api_key": _SECRET,

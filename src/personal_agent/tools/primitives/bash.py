@@ -117,6 +117,8 @@ SCRIPT_CHILD_GID = 65533
 SCRIPT_SETPRIV_ARGV = _setpriv_argv(SCRIPT_CHILD_UID, SCRIPT_CHILD_GID)
 
 # FRE-1732: the reviewed skill scripts that need a credential, and the names that each one reads.
+# probe_services.py reads no Elasticsearch name (FRE-361): it probes `es-read:9200`, whose proxy adds
+# the read-only credential, so the script holds none.
 # The process that runs one takes the interpreter, the script and PATH from here, not from the
 # command. It gets no HOME or TMPDIR, because ``nobody`` can write /tmp, and tools read start-up
 # files from those places. A new entry needs a review of the script's arguments.
@@ -133,7 +135,6 @@ _SCRIPT_CREDENTIAL_NAMES: Mapping[str, frozenset[str]] = {
     "skills/service-health/scripts/probe_services.py": frozenset(
         {
             "AGENT_DATABASE_URL",
-            "AGENT_ELASTICSEARCH_URL",
             "AGENT_NEO4J_URI",
             "AGENT_EVENT_BUS_REDIS_URL",
         }
@@ -161,8 +162,9 @@ bash_tool = ToolDefinition(
         "A command runs without asking only when every subcommand is a plain command that an "
         "allow rule covers, such as ls, cat, grep, find, head, tail, wc, sort, jq, ps, df or "
         "free. "
-        "curl runs without asking only for a read of internal telemetry (Elasticsearch and "
-        "Tempo reads, and the health endpoints) at one plain http://host:port/path URL; "
+        "curl runs without asking only for a read of internal telemetry (Elasticsearch reads at "
+        "es-read:9200, Tempo reads, and the health endpoints) at one plain http://host:port/path "
+        "URL; "
         "every other curl asks. "
         "A plain command has literal words only: no $VAR or $(...), no unquoted glob such as "
         "*.py (quote it: '*.py'), no ~, no VAR=x in front, no here-doc, and no redirection "
@@ -182,7 +184,7 @@ bash_tool = ToolDefinition(
         "Do not look for a way around this. "
         "Examples: bash(command=\"grep -rn 'def bash_executor' /app/src/\"), "
         "bash(command=\"find /app/config -name '*.yaml' -type f | wc -l\"), "
-        'bash(command="curl -s http://elasticsearch:9200/_cluster/health | jq .status").'
+        'bash(command="curl -s http://es-read:9200/_cluster/health | jq .status").'
     ),
     category="system_dangerous",
     parameters=[

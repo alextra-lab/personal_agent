@@ -165,9 +165,9 @@ async def fetch_budget_events(trace_id: str) -> dict | None:
     Fetches all events for the trace_id (same strategy as TelemetryChecker),
     then filters in Python to avoid reliance on ES keyword field mappings.
     """
-    from elasticsearch import AsyncElasticsearch
+    from personal_agent.telemetry.es_client import build_es_client
 
-    es = AsyncElasticsearch([ES_URL], request_timeout=10)
+    es = build_es_client(ES_URL, request_timeout=10)
     try:
         for attempt in range(4):
             response = await es.search(
@@ -242,9 +242,9 @@ async def run() -> None:
             sys.exit(1)
 
     try:
-        from elasticsearch import AsyncElasticsearch
+        from personal_agent.telemetry.es_client import build_es_client
 
-        es_test = AsyncElasticsearch([ES_URL], request_timeout=5)
+        es_test = build_es_client(ES_URL, request_timeout=5)
         info = await es_test.info()
         await es_test.close()
         print(f"✓ Elasticsearch reachable (version {info['version']['number']})")

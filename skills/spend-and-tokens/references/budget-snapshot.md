@@ -1,7 +1,7 @@
 # spend-and-tokens — Pattern 3b: the budget snapshot, with curl
 
 ```bash
-curl -fsS -X POST 'http://elasticsearch:9200/agent-logs-*/_search?format=json' \
+curl -fsS -X POST 'http://es-read:9200/agent-logs-*/_search?format=json' \
   -H 'Content-Type: application/json' \
   -d '{
     "size": 0,

@@ -104,11 +104,10 @@ _ABORT_AFTER_CONSECUTIVE_ERRORS = 3
 
 
 async def _es_client() -> Any:
-    from elasticsearch import AsyncElasticsearch
-
     from personal_agent.config.settings import get_settings
+    from personal_agent.telemetry.es_client import build_es_client
 
-    return AsyncElasticsearch(hosts=[get_settings().elasticsearch_url])
+    return build_es_client(get_settings().elasticsearch_url)
 
 
 async def _sessions_with_enough_turns(es: Any, *, limit: int) -> list[str]:

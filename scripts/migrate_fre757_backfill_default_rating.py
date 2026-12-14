@@ -220,13 +220,13 @@ async def run_backfill(*, dry_run: bool) -> int:
         Process exit code (0 success, non-zero on connection failure).
     """
     try:
-        from elasticsearch import AsyncElasticsearch
+        from personal_agent.telemetry.es_client import build_es_client
     except ModuleNotFoundError:
         print("elasticsearch package not installed — run 'uv sync' first.", file=sys.stderr)
         return 1
 
     logs_index = f"{settings.elasticsearch_index_prefix}-*"
-    es = AsyncElasticsearch([settings.elasticsearch_url], request_timeout=60)
+    es = build_es_client(settings.elasticsearch_url, request_timeout=60)
     try:
         info = await es.info()
         print(

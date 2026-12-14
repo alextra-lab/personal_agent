@@ -9,7 +9,8 @@
 #                         10.209.0.128/25; Caddy is pinned at .2 and `hermes` at .3, FRE-1842).
 #                         Only `hermes` and Seshat's Caddy join it. Caddy refuses this subnet on every
 #                         listener except :8600 (config/cloud-sim/Caddyfile, hermes_refuse).
-#                         Hermes must NOT join seshat_cloud-sim: Elasticsearch there has no authentication.
+#                         Hermes must NOT join seshat_cloud-sim: other services there are open to any peer (Elasticsearch has
+#                         authentication only after the flip of FRE-361). Caddy refuses this subnet on :9200 too.
 #   hermes-private        internal. hermes, hermes-signal and hermes-proxy. No route out.
 #   hermes-proxy-egress   the proxy's way out. Only hermes-proxy joins it.
 #   hermes-signal-egress  signal-cli's way out. Only hermes-signal joins it. signal-cli cannot use an

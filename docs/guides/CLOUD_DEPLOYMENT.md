@@ -44,6 +44,7 @@ seshat-gateway dependencies (all on cloud-sim bridge network):
   postgres:5432        (pgvector — sessions, history, metrics)
   neo4j:7687           (knowledge graph — memory)
   elasticsearch:9200   (traces, logs, telemetry)
+  es-read:9200         (read-only proxy of Caddy for the model's curl; docs/guides/ES_SECURITY.md)
   redis:6379           (event bus — Redis Streams)
 
 seshat-gateway external dependencies (managed endpoints):

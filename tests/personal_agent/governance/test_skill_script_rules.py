@@ -58,7 +58,7 @@ def _load(rule: str) -> None:
         f"python3 {_CYPHER} 'MATCH (e:Entity) WHERE toLower(e.name) CONTAINS $q "
         "RETURN e.name AS name LIMIT 10' --param q=memory",
         f'python3 {_CYPHER} --limit 5 "CALL db.labels() YIELD label RETURN label"',
-        "curl -fsS 'http://elasticsearch:9200/_cat/indices?h=index' "
+        "curl -fsS 'http://es-read:9200/_cat/indices?h=index' "
         f"| grep '^agent-monitors-joinability-' | python3 {_CLASSIFIER} agent-monitors-joinability",
         f"python3 {_TIMELINE} 0a1b2c3d-trace",
         f"python3 {_PROBE} --help",
@@ -261,7 +261,7 @@ def in_app(monkeypatch: pytest.MonkeyPatch) -> None:
         f"python3 /app/{_PROBE} all",
         f"python3 /app/{_PROBE} postgres",
         f'python3 /app/{_CYPHER} "MATCH (e:Entity) RETURN count(e) AS n"',
-        "curl -fsS 'http://elasticsearch:9200/_cat/indices?h=index' "
+        "curl -fsS 'http://es-read:9200/_cat/indices?h=index' "
         f"| grep '^agent-monitors-joinability-' "
         f"| python3 /app/{_CLASSIFIER} agent-monitors-joinability",
         f"python3 /app/{_TIMELINE} 0a1b2c3d-trace",

@@ -14,7 +14,8 @@ Environment (the same names as ``config/``; the script is standalone, because im
 ``personal_agent.config`` starts the app configuration and logs to stdout):
 
     AGENT_DATABASE_URL         required for postgres, e.g. postgresql+asyncpg://user:pw@host/db
-    AGENT_ELASTICSEARCH_URL    default http://elasticsearch:9200
+    AGENT_ELASTICSEARCH_URL    default http://es-read:9200, the Caddy read proxy (FRE-361). The script
+                               holds no Elasticsearch credential; the proxy adds the read-only one.
     AGENT_NEO4J_URI            default bolt://neo4j:7687 (the HTTP check uses its host, port 7474)
     AGENT_EVENT_BUS_REDIS_URL  default redis://redis:6379/0
 """
@@ -125,7 +126,7 @@ def probe_elasticsearch(env: Mapping[str, str]) -> tuple[bool, str]:
     Returns:
         ``(ok, detail)``.
     """
-    base = env.get("AGENT_ELASTICSEARCH_URL", "http://elasticsearch:9200").rstrip("/")
+    base = env.get("AGENT_ELASTICSEARCH_URL", "http://es-read:9200").rstrip("/")
     shown = _show(base)
     try:
         status, body = _http_get(f"{base}/_cluster/health")

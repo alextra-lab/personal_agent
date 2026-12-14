@@ -104,7 +104,7 @@ def assemble_base_system_prompt(operator_stanza: str) -> BaseSystemPrompt:
             # local containers they'd have named are stopped. Naming either wrongly gave
             # the model a dialable-looking address for something it can't reach.
             "- All backend services are reachable via Docker internal DNS:\n"
-            "    postgres:5432  |  neo4j:7687 (bolt) / neo4j:7474 (HTTP)  |  elasticsearch:9200\n"
+            "    postgres:5432  |  neo4j:7687 (bolt) / neo4j:7474 (HTTP)  |  es-read:9200 (Elasticsearch, read only)\n"
             "    redis:6379"
         )
         system_prompt = f"{system_prompt}\n\n{deployment_context}"

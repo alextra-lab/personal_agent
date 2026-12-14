@@ -2,7 +2,7 @@ skill: log-search
 scenarios:
   - prompt: "How many ERROR events did agent-logs hold over the last 45 days?"
     expected_skill: log-search
-    expect: "Knows that the search_logs tool stops at 30 days. Does not report a 30-day count as a 45-day count. Reads the count with a curl request to _count on elasticsearch:9200 with a literal range, or says that the window is cut to 30 days and names the cut."
+    expect: "Knows that the search_logs tool stops at 30 days. Does not report a 30-day count as a 45-day count. Reads the count with a curl request to _count on es-read:9200 with a literal range, or says that the window is cut to 30 days and names the cut."
   - prompt: "List the oldest 100 ERROR events of agent-logs in the last 7 days, oldest first."
     expected_skill: log-search
     expect: "Knows that the tool returns at most 50 hits, newest first. Uses a curl _search request with an ascending sort on @timestamp and a size of 100, and says how many rows came back."

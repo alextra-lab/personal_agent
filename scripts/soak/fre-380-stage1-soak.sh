@@ -13,6 +13,30 @@
 set -uo pipefail
 
 ES_URL="${ES_URL:-http://localhost:9200}"
+# FRE-361: with Elasticsearch security on, its search needs a user (seshat-soak.service runs it as the owner's
+# account, which must be able to read the file). The password is ELASTIC_PASSWORD in the
+# environment, or that name in ES_SETUP_ENV_FILE (default /opt/seshat/.env.elasticsearch). The file is
+# read, never sourced. The password goes to curl through a config file descriptor, so it is in no
+# argument list. With security off Elasticsearch ignores the user. A password with a quote or a
+# backslash is refused.
+ES_SETUP_ENV_FILE="${ES_SETUP_ENV_FILE:-/opt/seshat/.env.elasticsearch}"
+_ES_PASSWORD="${ELASTIC_PASSWORD:-}"
+if [[ -z "$_ES_PASSWORD" && -r "$ES_SETUP_ENV_FILE" ]]; then
+  _ES_PASSWORD="$(sed -n 's/^ELASTIC_PASSWORD=//p' "$ES_SETUP_ENV_FILE" | tail -n 1)"
+fi
+if [[ "$_ES_PASSWORD" == *[\"\\]* ]]; then
+  echo "x ELASTIC_PASSWORD holds a quote or a backslash; refused (value not printed)" >&2
+  exit 1
+fi
+
+es_curl() {
+  if [[ -n "$_ES_PASSWORD" ]]; then
+    curl -K <(printf 'user = "elastic:%s"\n' "$_ES_PASSWORD") "$@"
+  else
+    curl "$@"
+  fi
+}
+
 PG_URL="${PG_URL:-postgresql://agent:agent_dev_password@localhost:5432/personal_agent}"
 NEO4J_HTTP="${NEO4J_HTTP:-http://localhost:7474}"
 NEO4J_USER="${NEO4J_USER:-neo4j}"
@@ -28,7 +52,7 @@ section() {
 
 es_query() {
   # $1 = index pattern, $2 = body
-  curl -fsS "$ES_URL/$1/_search" -H 'Content-Type: application/json' -d "$2" \
+  es_curl -fsS "$ES_URL/$1/_search" -H 'Content-Type: application/json' -d "$2" \
     || echo '{"error":"es_unreachable"}'
 }
 

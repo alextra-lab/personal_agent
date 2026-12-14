@@ -127,12 +127,24 @@ services:
   # Purpose: Logs, traces, indexed knowledge, telemetry
   # Resource limit: 2048MB RAM, 1.0 CPU
   # JVM heap: 512MB min, 1GB max
+  #
+  # Security (FRE-361): ES_SECURITY_ENABLED in .env turns it on (`false` when unset, so a merge never
+  # flips it). Master flips and rolls back with an .env edit and `up -d --no-deps elasticsearch`,
+  # then runs scripts/es-security-bootstrap.sh (docs/guides/ES_SECURITY.md). Plain HTTP stays: the
+  # network is internal, and the rehearsal on the test stack (ticket FRE-361) showed that security
+  # on leaves HTTP on in 8.19.25: `http://` answers, `https://` fails.
+  # ELASTIC_PASSWORD (the bootstrap password of the `elastic` user) reaches only this container,
+  # through its own env file. The gateway imports .env wholesale, so the password is not in .env.
+  # required: false, as for .env.caddy: a host without the file still parses.
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.19.25@sha256:5bfdf4313b9bc05c0d46fe219d6e67710eb0c7654ed6c275167bdf9beefc56f0
     container_name: cloud-sim-elasticsearch
+    env_file:
+      - path: /opt/seshat/.env.elasticsearch
+        required: false
     environment:
       - discovery.type=single-node
-      - xpack.security.enabled=false
+      - xpack.security.enabled=${ES_SECURITY_ENABLED:-false}
       # Tight JVM memory constraints for cloud footprint
       - "ES_JAVA_OPTS=-Xms512m -Xmx1g"
     volumes:
@@ -141,7 +153,10 @@ services:
       # Localhost only — use SSH tunnel: ssh -L 9200:localhost:9200 <your-vps-ssh-alias>
       - "127.0.0.1:9200:9200"
     healthcheck:
-      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -q 'green\\|yellow'"]
+      # The credential goes to curl on stdin (-K -), never into its argument list. With security off,
+      # Elasticsearch ignores it. With security on and no ELASTIC_PASSWORD, the answer is a 401 and
+      # the container is unhealthy: the check fails closed.
+      test: ["CMD-SHELL", "printf 'user = \"elastic:%s\"\\n' \"$$ELASTIC_PASSWORD\" | curl -s -K - http://localhost:9200/_cluster/health | grep -q 'green\\|yellow'"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -218,6 +233,12 @@ services:
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD required — set in .env}
       - GF_SERVER_ROUTER_LOGGING=true
       - GRAFANA_RO_PASSWORD=${GRAFANA_RO_PASSWORD:?GRAFANA_RO_PASSWORD required — set in .env}
+      # FRE-361: the password of the `grafana_es` Elasticsearch user, for the eight ES datasources
+      # (config/grafana/provisioning/datasources/datasources.yaml). `:-`, never `:?`: a required
+      # variable would break every compose command until it exists. An empty value gives a 401 on
+      # each ES datasource once security is on. Grafana loads provisioning at start only, so
+      # restart Grafana after a change.
+      - GRAFANA_ES_PASSWORD=${GRAFANA_ES_PASSWORD:-}
     volumes:
       - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./config/grafana/dashboards:/etc/grafana/dashboards:ro
@@ -309,6 +330,18 @@ services:
       AGENT_NEO4J_URI: bolt://neo4j:7687
       AGENT_NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD required — set in .env}
       AGENT_ELASTICSEARCH_URL: http://elasticsearch:9200
+      # FRE-361: the gateway's own Elasticsearch user (role seshat_gateway). `:-`, never `:?`. With
+      # security off Elasticsearch ignores the pair. On the `cloud` profile the gateway refuses to
+      # start without a password (personal_agent.telemetry.es_client), so write it before a rebuild.
+      AGENT_ELASTICSEARCH_USERNAME: seshat_gateway
+      AGENT_ELASTICSEARCH_PASSWORD: ${ES_GATEWAY_PASSWORD:-}
+      # env_file imports .env whole. The passwords of the other Elasticsearch clients are in it, and
+      # the gateway needs none of them. An empty value here beats the file (see the note above).
+      ES_GATEWAY_PASSWORD: ""
+      ES_DEV_BROKER_PASSWORD: ""
+      ES_FILEBEAT_PASSWORD: ""
+      GRAFANA_ES_PASSWORD: ""
+      ELASTIC_PASSWORD: ""
       AGENT_EVENT_BUS_REDIS_URL: redis://redis:6379/0
       AGENT_OTEL_EXPORTER_ENDPOINT: otel-collector:4317
       AGENT_TEMPO_URL: http://tempo:3200
@@ -398,7 +431,10 @@ services:
       - sh
       - -c
       - |
-        until curl -sf http://elasticsearch:9200/_cluster/health -o /dev/null; do
+        # Any HTTP answer means up, a 401 included (FRE-361): with security on, an unauthenticated
+        # request gets 401, and `curl -f` would wait forever. The gateway sends no credential here, so
+        # that none reaches curl's argument list. curl prints 000 when nothing answers.
+        until [ "$$(curl -s -o /dev/null -w '%{http_code}' http://elasticsearch:9200/_cluster/health)" != "000" ]; do
           echo 'waiting for elasticsearch...' && sleep 3
         done
         until curl -sf http://neo4j:7474 -o /dev/null; do
@@ -409,6 +445,9 @@ services:
     cpus: 1.0
     networks:
       - cloud-sim
+      # FRE-361: the way to the read proxy, `es-read:9200` (the Caddy listener). The bash tool
+      # reaches Elasticsearch only there.
+      - es-read
     restart: unless-stopped
 
   # Seshat PWA (Next.js)
@@ -511,6 +550,12 @@ services:
     cpus: 0.25
     networks:
       cloud-sim: {}
+      # FRE-361: the Elasticsearch read proxy. Caddy answers `es-read:9200` on this network, for the
+      # gateway alone. The alias is not on cloud-sim, and no service may put it there: the gateway is on
+      # both networks, and Docker DNS would hand it either address (tests/scripts/test_caddyfile_es_read.py).
+      es-read:
+        aliases:
+          - es-read
       # The Hermes assistant (docker/hermes, FRE-1839) reaches the model listener here, as
       # http://caddy:8600. The Caddyfile refuses this subnet on every other listener. Caddy owns the
       # network definition, so a missing Hermes project never breaks a Seshat compose command.
@@ -535,6 +580,11 @@ services:
       context: .
       dockerfile: Dockerfile.filebeat
     container_name: cloud-sim-filebeat
+    # FRE-361: the password of the `filebeat_caddy` user. The image bakes config/filebeat/filebeat.yml
+    # in, so it needs a rebuild (`make rebuild SERVICE=filebeat`) before the flip. `:-`, never `:?`.
+    # An empty value gives a 401: Filebeat retries and keeps its read offset (docs/guides/ES_SECURITY.md).
+    environment:
+      ES_FILEBEAT_PASSWORD: ${ES_FILEBEAT_PASSWORD:-}
     volumes:
       - caddy_logs_cloud:/var/log/caddy:ro
       - filebeat_registry_cloud:/usr/share/filebeat/data
@@ -695,9 +745,15 @@ services:
       AGENT_URL_GUARD_ALLOWLIST: '["api.scaleway.ai", "api.anthropic.com", "api.openai.com"]'
       AGENT_OTEL_EXPORTER_ENDPOINT: otel-collector:4317
       # FRE-1831: the broker ships its call events (dev_job_model_call and the client's call events)
-      # to Elasticsearch, on cloud-sim. No credential: the cluster has no auth on this network. A
-      # filter (dev_broker/telemetry.py) lets only events of numbers and ids through.
+      # to Elasticsearch, on cloud-sim. A filter (dev_broker/telemetry.py) lets only events of
+      # numbers and ids through.
+      # FRE-361: its own user, `seshat_dev_broker`: create_doc on agent-logs-* and nothing else. `:-`,
+      # never `:?`. With security off Elasticsearch ignores the pair. The broker reads no env_file,
+      # so this is the only place that the password reaches it. An empty password gives a 401, and
+      # the broker keeps retrying the attach (dev_broker/server.py).
       AGENT_ELASTICSEARCH_URL: http://elasticsearch:9200
+      AGENT_ELASTICSEARCH_USERNAME: seshat_dev_broker
+      AGENT_ELASTICSEARCH_PASSWORD: ${ES_DEV_BROKER_PASSWORD:-}
     command: ["/app/.venv/bin/python", "-m", "personal_agent.dev_broker"]
     # A model call can run 150 s. On stop, the broker lets in-flight calls finish and settle.
     stop_grace_period: 3m
@@ -827,6 +883,18 @@ networks:
   # The fetch proxy's way out. Only dev-fetch-proxy joins it.
   dev-fetch-egress:
     driver: bridge
+
+  # The Elasticsearch read proxy's network (FRE-361). Internal: no route out. Caddy and the gateway
+  # join it, and nothing else. Caddy answers `es-read:9200` here, and refuses every peer outside this
+  # subnet (config/cloud-sim/Caddyfile). The subnet is pinned, outside Docker's default pools,
+  # because the Caddyfile must name it. tests/scripts/test_caddyfile_es_read.py pins the two together.
+  es-read:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 10.210.0.0/24
 
   # The Hermes assistant's network (FRE-1839, docker/hermes/docker-compose.yml). Internal: no route to
   # the internet, the data stores or the gateway. Caddy joins it so that Hermes can dial `:8600`.

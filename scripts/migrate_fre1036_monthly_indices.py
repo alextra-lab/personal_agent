@@ -558,9 +558,9 @@ def _resolve_families(name: str) -> list[FamilyConfig]:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    from elasticsearch import AsyncElasticsearch
+    from personal_agent.telemetry.es_client import build_es_client
 
-    es = AsyncElasticsearch([settings.elasticsearch_url], request_timeout=120)
+    es = build_es_client(settings.elasticsearch_url, request_timeout=120)
     try:
         exit_code = 0
         if args.command == "plan":

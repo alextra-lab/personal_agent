@@ -83,6 +83,7 @@ settings = get_settings()
 
 # Global instances (initialized in lifespan)
 es_handler: ElasticsearchHandler | None = None
+es_attach_task: asyncio.Task[bool] | None = None
 memory_service: MemoryService | None = None
 scheduler: BrainstemScheduler | None = None
 metrics_daemon: MetricsDaemon | None = None
@@ -857,11 +858,48 @@ async def _shutdown_es_delivery(handler: ElasticsearchHandler) -> None:
     await detach_elasticsearch_handler(handler)
 
 
+async def _wire_es_handler(app: FastAPI, handler: ElasticsearchHandler) -> None:
+    """Wire a connected Elasticsearch handler into logging and Captain's Log (FRE-361).
+
+    The lifespan calls this after its first attach. The background retry
+    (``telemetry.es_attach.retry_es_attach``) calls it after a later one, so a gateway that
+    started before Elasticsearch accepted it logs to Elasticsearch without a restart.
+
+    Args:
+        app: The application. ``app.state.es_client`` is set for the request handlers.
+        handler: The connected handler.
+    """
+    add_elasticsearch_handler(handler)
+    set_es_indexer(build_es_indexer_from_handler(handler))
+    app.state.es_client = handler.es_logger.client
+    log.info("elasticsearch_logging_enabled")
+
+    # Captain's Log → ES indexing (Phase 2.3): pass handler during lifespan
+    from personal_agent.captains_log.capture import (
+        set_default_es_handler as set_capture_es_handler,
+    )
+    from personal_agent.captains_log.manager import CaptainLogManager
+
+    set_capture_es_handler(handler)
+    CaptainLogManager.set_default_es_handler(handler)
+    log.info("captains_log_es_indexing_enabled")
+
+    # Captain's Log ES backfill (FRE-30): one replay pass on attach
+    try:
+        from personal_agent.captains_log.backfill import run_backfill
+
+        # context=contextvars.Context() — see the cost-gate tasks in the lifespan.
+        asyncio.create_task(run_backfill(handler.es_logger), context=contextvars.Context())
+    except Exception as e:
+        log.warning("captains_log_backfill_startup_failed", error=str(e))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan management."""
     global \
         es_handler, \
+        es_attach_task, \
         memory_service, \
         scheduler, \
         metrics_daemon, \
@@ -878,6 +916,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Startup
     log.info("service_starting")
+
+    # FRE-361: the cloud gateway needs its own Elasticsearch user. Refuse at once, with a fixed
+    # message, before any store is touched. A plain check, not a pydantic validator: the error of a
+    # validator prints a tail of the raw settings.
+    from personal_agent.telemetry.es_client import require_es_credentials
+
+    require_es_credentials(settings)
 
     # FRE-1732: the bash child runs as nobody, and it keeps its workspace.
     from personal_agent.tools.primitives._child_workspace import prepare_workspace
@@ -1068,30 +1113,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             settings.elasticsearch_url, index_prefix=settings.elasticsearch_index_prefix
         )
         if await es_handler.connect():
-            add_elasticsearch_handler(es_handler)
-            set_es_indexer(build_es_indexer_from_handler(es_handler))
-            log.info("elasticsearch_logging_enabled")
+            await _wire_es_handler(app, es_handler)
+        else:
+            # FRE-361: a refusal at this moment (Elasticsearch still starting, or a 401) used to
+            # lose Elasticsearch logging until the next restart. Retry in the background, as the
+            # dev broker does. Startup does not wait for it. Components below that take the client
+            # at start (the brainstem jobs) keep running without it until the next start.
+            from personal_agent.telemetry.es_attach import retry_es_attach
 
-            # Captain's Log → ES indexing (Phase 2.3): pass handler during lifespan
-            from personal_agent.captains_log.capture import (
-                set_default_es_handler as set_capture_es_handler,
+            es_attach_task = asyncio.create_task(
+                retry_es_attach(es_handler, lambda handler: _wire_es_handler(app, handler)),
+                context=contextvars.Context(),
             )
-            from personal_agent.captains_log.manager import CaptainLogManager
-
-            set_capture_es_handler(es_handler)
-            CaptainLogManager.set_default_es_handler(es_handler)
-            log.info("captains_log_es_indexing_enabled")
-
-            # Captain's Log ES backfill (FRE-30): one replay pass on startup
-            try:
-                from personal_agent.captains_log.backfill import run_backfill
-
-                # context=contextvars.Context() — see the cost-gate tasks above.
-                asyncio.create_task(
-                    run_backfill(es_handler.es_logger), context=contextvars.Context()
-                )
-            except Exception as e:
-                log.warning("captains_log_backfill_startup_failed", error=str(e))
+            log.warning("elasticsearch_attach_retrying")
 
         # main_inference silence monitor (FRE-1117): flags a day where a
         # cloud-selected primary session booked nothing to the lane — see
@@ -1890,6 +1924,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # teardown ran first and could not mask anything; swallowing only this
         # call restores that property. A teardown failure on a process that is
         # already exiting is a thing to record, not a thing to escalate.
+        if es_attach_task is not None:
+            es_attach_task.cancel()
+            await asyncio.gather(es_attach_task, return_exceptions=True)
+            es_attach_task = None
         if es_handler is not None:
             try:
                 await _shutdown_es_delivery(es_handler)

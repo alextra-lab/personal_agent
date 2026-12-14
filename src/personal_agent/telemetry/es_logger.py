@@ -39,11 +39,12 @@ class ElasticsearchLogger:
             True if connected successfully
         """
         try:
-            from elasticsearch import AsyncElasticsearch as ESClient
+            from personal_agent.telemetry.es_client import build_es_client
 
-            # Configure connection pool and timeouts to prevent connection exhaustion
-            self.client = ESClient(
-                [self.es_url],
+            # Configure connection pool and timeouts to prevent connection exhaustion.
+            # The factory sends the credential of this process as basic_auth (FRE-361).
+            self.client = build_es_client(
+                self.es_url,
                 request_timeout=30,  # Allow slower local ES under heavy concurrent writes
                 max_retries=2,  # Retry failed requests twice
                 retry_on_timeout=True,
@@ -55,6 +56,9 @@ class ElasticsearchLogger:
             return True
         except Exception as e:
             log.error("elasticsearch_connection_failed", error=str(e))
+            # A failed attach is retried (service/app.py, dev_broker). Close the half-open client,
+            # or each retry leaks one connection pool.
+            await self.disconnect()
             return False
 
     async def disconnect(self) -> None:

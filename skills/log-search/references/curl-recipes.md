@@ -15,7 +15,7 @@ Rules for every recipe here:
 A count by level, with a time bound on the family's own date field:
 
 ```bash
-curl -fsS -X POST 'http://elasticsearch:9200/agent-logs-*/_search?format=json' \
+curl -fsS -X POST 'http://es-read:9200/agent-logs-*/_search?format=json' \
   -H 'Content-Type: application/json' \
   -d '{
     "size": 0,
@@ -29,7 +29,7 @@ curl -fsS -X POST 'http://elasticsearch:9200/agent-logs-*/_search?format=json' \
 The tool returns 50 events, newest first. This returns up to 200 in time order:
 
 ```bash
-curl -fsS -X POST 'http://elasticsearch:9200/agent-logs-*/_search?format=json' \
+curl -fsS -X POST 'http://es-read:9200/agent-logs-*/_search?format=json' \
   -H 'Content-Type: application/json' \
   -d '{
     "size": 200,
@@ -44,7 +44,7 @@ curl -fsS -X POST 'http://elasticsearch:9200/agent-logs-*/_search?format=json' \
 ## Recent error events, with the message text
 
 ```bash
-curl -fsS -X POST 'http://elasticsearch:9200/agent-logs-*/_search?format=json' \
+curl -fsS -X POST 'http://es-read:9200/agent-logs-*/_search?format=json' \
   -H 'Content-Type: application/json' \
   -d '{
     "size": 20,
@@ -60,8 +60,8 @@ curl -fsS -X POST 'http://elasticsearch:9200/agent-logs-*/_search?format=json' \
 ## Schema inspection
 
 ```bash
-curl -fsS 'http://elasticsearch:9200/_cat/indices?format=json&h=index,docs.count,store.size' | jq .
-curl -fsS 'http://elasticsearch:9200/agent-logs-*/_field_caps?fields=trace_id,error,message' | jq '.fields'
+curl -fsS 'http://es-read:9200/_cat/indices?format=json&h=index,docs.count,store.size' | jq .
+curl -fsS 'http://es-read:9200/agent-logs-*/_field_caps?fields=trace_id,error,message' | jq '.fields'
 ```
 
 `_field_caps` lists the type of each field. A field that is absent from the reply does not exist.

@@ -13,7 +13,6 @@ if TYPE_CHECKING:
 else:
     AsyncElasticsearch = Any
 
-from personal_agent.config.settings import get_settings
 from personal_agent.telemetry import get_logger
 
 log = get_logger(__name__)
@@ -68,14 +67,13 @@ class FieldValidator:
     async def _get_client(self) -> AsyncElasticsearch:
         """Get active Elasticsearch client, creating one if needed."""
         if self._es_client is None:
-            settings = get_settings()
             try:
-                from elasticsearch import AsyncElasticsearch as ESClient
+                from personal_agent.telemetry.es_client import build_es_client
             except ModuleNotFoundError as exc:
                 raise RuntimeError(
                     "elasticsearch package is required for field validation"
                 ) from exc
-            self._es_client = ESClient([settings.elasticsearch_url], request_timeout=30)
+            self._es_client = build_es_client(request_timeout=30)
         return self._es_client
 
     async def disconnect(self) -> None:

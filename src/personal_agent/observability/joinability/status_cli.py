@@ -43,12 +43,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def _run(args: argparse.Namespace) -> int:
     settings = get_settings()
     try:
-        from elasticsearch import AsyncElasticsearch as ESClient
+        from personal_agent.telemetry.es_client import build_es_client
     except ModuleNotFoundError:
         sys.stderr.write("elasticsearch package is required for joinability-status\n")
         return 64
 
-    es = ESClient([settings.elasticsearch_url], request_timeout=30)
+    es = build_es_client(settings.elasticsearch_url, request_timeout=30)
     try:
         gate = await compute_seven_day_gate(
             es,

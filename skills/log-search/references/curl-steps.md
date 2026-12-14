@@ -13,6 +13,6 @@ error, for a field that does not exist. A field missing from `fields` in this re
 exist:
 
 ```bash
-curl -fsS 'http://elasticsearch:9200/agent-logs-*/_field_caps?fields=event_type,level'
-curl -fsS 'http://elasticsearch:9200/_cat/indices?format=json&h=index,docs.count'
+curl -fsS 'http://es-read:9200/agent-logs-*/_field_caps?fields=event_type,level'
+curl -fsS 'http://es-read:9200/_cat/indices?format=json&h=index,docs.count'
 ```

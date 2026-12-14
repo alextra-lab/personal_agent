@@ -59,7 +59,10 @@ def _adr_ask_class(tool: str, args: dict[str, object], decision: PermissionDecis
 
 
 def _calls() -> list[dict[str, object]]:
-    return list(json.loads(_FIXTURE.read_text())["calls"])
+    # FRE-361: the recorded curl calls name the old Elasticsearch hosts. The model reads through the
+    # Caddy read proxy now, so the replay names that host and keeps testing what the rules decide.
+    text = _FIXTURE.read_text().replace("elasticsearch:9200", "es-read:9200")
+    return list(json.loads(text.replace("localhost:9200", "es-read:9200"))["calls"])
 
 
 def test_the_fixture_covers_the_four_stage3_runs() -> None:

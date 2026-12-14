@@ -33,9 +33,9 @@ async def _aggregate(days: int) -> dict[str, dict[str, Any]]:
     Returns:
         ``{model: {"samples": n, "misses": n, "undecided": n, "miss_rate": float}}``.
     """
-    from elasticsearch import AsyncElasticsearch
+    from personal_agent.telemetry.es_client import build_es_client
 
-    client = AsyncElasticsearch(settings.elasticsearch_url)
+    client = build_es_client(settings.elasticsearch_url)
     try:
         response = await client.search(
             index=f"{settings.elasticsearch_index_prefix}-*",

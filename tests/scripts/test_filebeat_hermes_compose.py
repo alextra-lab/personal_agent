@@ -151,11 +151,16 @@ def test_the_group_of_the_shipper_equals_the_pinned_gid_of_check_bump() -> None:
 
 
 def test_hermes_does_not_set_a_group_id_that_would_move_the_log_group() -> None:
-    """The log files take the `hermes` group of the image. A `HERMES_GID` would give them another group."""
+    """The log files take the `hermes` group of the image.
+
+    The boot hook of the image keeps that group while `HERMES_GID` and its alias `PGID` are unset.
+    check-bump.py check 14 pins the gid of the image. This test pins that the compose file does not move it.
+    """
     hermes = yaml.safe_load(_HERMES_COMPOSE.read_text())["services"]["hermes"]
     environment = hermes.get("environment") or {}
+    names = environment if isinstance(environment, dict) else [e.split("=")[0] for e in environment]
 
-    assert "HERMES_GID" not in environment
+    assert {"HERMES_GID", "PGID"}.isdisjoint(names)
 
 
 def test_nothing_enables_the_profile_for_every_command() -> None:

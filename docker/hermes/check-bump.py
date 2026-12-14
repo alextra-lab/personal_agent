@@ -57,7 +57,8 @@ Checks:
    and exits 0 on every error. A failure here means: read the README, "Hermes telemetry: logs and usage into Elasticsearch (FRE-1854)".
 14. The group of the log files (FRE-1854). `filebeat-hermes` reads `agent.log` through `group_add: ["10000"]` in
    docker-compose.cloud.yml (it runs as root with no capability, and Hermes writes the log 0660 in managed mode). The
-   `hermes` group of the image is gid 10000, the compose file sets no HERMES_GID, and the real logging code, run as
+   `hermes` group of the image is gid 10000 (the boot hook, docker/stage2-hook.sh, keeps it while HERMES_GID and PGID are
+   unset; tests/scripts/test_filebeat_hermes_compose.py pins that the compose file sets neither), and the real logging code, run as
    uid 10001 with that group, creates `agent.log`, `errors.log` and `gateway.log` as 0660 with group 10000. A failure
    here means: change `group_add` and `SHIPPER_LOG_GID` together (README, "Hermes telemetry (FRE-1854)", the row on the scanner warning).
 """

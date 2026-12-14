@@ -22,17 +22,17 @@ from tests.scripts.filebeat_hermes_harness import require_filebeat
 
 _COMPOSE = repo_root() / "docker-compose.cloud.yml"
 _SEED = """set -eu
-mkdir -p /d/usage
+mkdir -p /d/logs/usage
 for i in 1 2 3; do
-  echo "2026-12-15 10:00:0$i,100 INFO [20261215_100000_abcd1234] gateway.run: group-proof-line-$i with padding" >>/d/agent.log
+  echo "2026-12-15 10:00:0$i,100 INFO [20261215_100000_abcd1234] gateway.run: group-proof-line-$i with padding" >>/d/logs/agent.log
 done
-echo "mode-0600-content" >/d/gateway-shutdown-diag.log
-echo '{"ts_ms":1797242400123}' >/d/usage/usage.jsonl
-chown -R 10001:10000 /d
-chmod 0755 /d /d/usage
-chmod 0660 /d/agent.log
-chmod 0600 /d/gateway-shutdown-diag.log
-chmod 0644 /d/usage/usage.jsonl
+echo "mode-0600-content" >/d/logs/gateway-shutdown-diag.log
+echo '{"ts_ms":1797242400123}' >/d/logs/usage/usage.jsonl
+chown -R 10001:10000 /d/logs
+chmod 0755 /d/logs /d/logs/usage
+chmod 0660 /d/logs/agent.log
+chmod 0600 /d/logs/gateway-shutdown-diag.log
+chmod 0644 /d/logs/usage/usage.jsonl
 """
 _CONFIG = """filebeat.inputs:
   - type: filestream
@@ -87,7 +87,7 @@ def volume(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, str]
 
 
 def _mount(name: str) -> list[str]:
-    return ["--mount", f"type=volume,src={name},dst=/var/log/hermes,readonly"]
+    return ["--mount", f"type=volume,src={name},dst=/var/log/hermes,volume-subpath=logs,readonly"]
 
 
 def _readable(image: str, name: str, group: list[str]) -> dict[str, bool]:

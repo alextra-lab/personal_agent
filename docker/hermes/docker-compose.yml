@@ -46,9 +46,12 @@ services:
     command:
       - >-
         cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md
-        && mkdir -p /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
-        && chown "$$HERMES_UID:$$HERMES_UID" /opt/data/cache /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
+        && cp /seed/shell-hooks-allowlist.json /opt/data/shell-hooks-allowlist.json
+        && chown "$$HERMES_UID:$$HERMES_UID" /opt/data/shell-hooks-allowlist.json && chmod 600 /opt/data/shell-hooks-allowlist.json
+        && mkdir -p /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio /opt/data/logs/usage
+        && chown "$$HERMES_UID:$$HERMES_UID" /opt/data/cache /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio /opt/data/logs /opt/data/logs/usage
         && chmod 700 /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
+        && chmod 755 /opt/data/logs /opt/data/logs/usage
     volumes:
       - hermes_data:/opt/data
       # Compose creates only a volume that a service mounts. This mount makes it create the scratch volume
@@ -56,6 +59,8 @@ services:
       - hermes_scratch:/scratch
       - ./config.yaml:/seed/config.yaml:ro
       - ./SOUL.md:/seed/SOUL.md:ro
+      # The consent file of the usage hook (FRE-1854). Hermes runs a shell hook only if its (event, command) pair is here.
+      - ./shell-hooks-allowlist.json:/seed/shell-hooks-allowlist.json:ro
     networks:
       - hermes-private
     cap_drop:
@@ -151,6 +156,14 @@ services:
         bind:
           create_host_path: false
       - ./check-overlay.py:/opt/check-overlay.py:ro
+      # The usage hook (FRE-1854), read-only. Long form with `create_host_path: false`: a missing file stops the start.
+      # The short form would make Docker create a directory there, and the hook would fail on every model call.
+      - type: bind
+        source: ./usage-hook.py
+        target: /opt/usage-hook.py
+        read_only: true
+        bind:
+          create_host_path: false
       - hermes_data:/opt/data
       # The sandbox runtime (FRE-1841): the Podman API socket of the unprivileged user `hermes-sandbox`, not
       # the Docker socket. A takeover of this process reaches only that user (docker/hermes/podman/,

@@ -148,6 +148,24 @@ datasources:
     secureJsonData:
       basicAuthPassword: $GRAFANA_ES_PASSWORD
 
+  # FRE-1854: Hermes logs (hermes.kind log) and usage rows (hermes.kind usage), shipped by filebeat-hermes.
+  # The grafana_es role reads hermes-telemetry-*. Every panel query filters on hermes.kind, because the
+  # index also holds the deploy probe row (hermes.kind probe).
+  - name: Elasticsearch - hermes-telemetry
+    type: elasticsearch
+    uid: es-hermes-telemetry
+    access: proxy
+    url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_es
+    jsonData:
+      index: "hermes-telemetry-*"
+      timeField: "@timestamp"
+      logMessageField: "hermes.message"
+      logLevelField: "hermes.level"
+    secureJsonData:
+      basicAuthPassword: $GRAFANA_ES_PASSWORD
+
   # FRE-1203 part 2: aggregate cost/ledger truth lives in Postgres, not Elasticsearch (the ES
   # cost event carries neither purpose nor token counts, and drops up to 83% of events on bad
   # days — FRE-1051). Connects as grafana_ro (SELECT-only, docker/postgres/migrations/0025),

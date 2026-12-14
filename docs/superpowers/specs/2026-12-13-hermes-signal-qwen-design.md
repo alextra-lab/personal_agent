@@ -301,7 +301,9 @@ Owner's phone ── Signal ──▶ signal-cli daemon (bot account, 2nd number
 ### Operations
 
 - Restart policy `unless-stopped` for both containers.
-- Hermes logs stay on the VPS. Hermes's model calls are identified in Caddy's `egress_slm` access log
+- Hermes logs stay on the VPS. Since FRE-1854 they also leave Hermes through a read-only subpath of the data volume
+  (`logs` only), through a filter that removes secrets and contact identifiers, into `hermes-telemetry-*`
+  (`docs/superpowers/specs/2026-12-14-hermes-telemetry-design.md`). Hermes's model calls are identified in Caddy's `egress_slm` access log
   by the Hermes source address (Caddy rewrites the User-Agent, so router telemetry cannot tell Hermes
   from Seshat).
 - **Effect on Seshat (my call: measure and report, no guard in v1).** One Hermes context (65,536) plus

@@ -50,6 +50,11 @@ Checks:
    the Signal delivery check on the translated path, the managed read root, and the approval cost (a host path in
    `docker_volumes` makes the sandbox "not isolated", so a dangerous-looking command asks the owner). A failure here means: read
    the README, "Sandbox output folder (FRE-1848)".
+13. The usage hook (FRE-1854). Both usage hooks register from the committed `config.yaml` and the committed
+   allowlist; a hook that is not in the allowlist is refused (a control with `hooks_auto_accept: true` registers it); a
+   missing script, a timeout and a non-zero exit end the call with no directive; the real script, fed by Hermes'
+   own payload serializer, writes one row with the ids and counters and no reply text or base URL, and prints nothing
+   and exits 0 on every error. A failure here means: read the README, "Hermes telemetry: logs and usage into Elasticsearch (FRE-1854)".
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -721,6 +726,170 @@ def main() -> None:
             else:
                 os.environ[key] = old
         shutil.rmtree(out_root, ignore_errors=True)
+
+    # 13. The usage hook (FRE-1854). The README command mounts the script at /opt/usage-hook.py and the consent
+    # file at /seed/shell-hooks-allowlist.json. The hook is Hermes internals (payload keys, consent rules, the
+    # failure paths), so a bump must re-prove them: both usage hooks register from the committed config and
+    # allowlist; a hook that is not in the allowlist is refused (a control with `hooks_auto_accept: true`
+    # registers it, so the instrument can fail); a missing script, a timeout and a non-zero exit do not stop
+    # the call; and the script itself prints nothing and exits 0 on every error and copies no reply text.
+    from pathlib import Path
+
+    scratch13 = Path(tempfile.mkdtemp())
+    saved_home = os.environ.get("HERMES_HOME")
+    saved_accept = os.environ.pop("HERMES_ACCEPT_HOOKS", None)
+    try:
+        from agent import shell_hooks
+        from hermes_cli.config_backend import read_config_doc
+
+        # The committed file itself, read the way Hermes reads it (`cfg` above may be changed by an earlier check).
+        hook_cfg = dict(read_config_doc(Path("/seed/config.yaml")))
+        os.environ["HERMES_HOME"] = str(scratch13)
+        shutil.copy("/seed/shell-hooks-allowlist.json", scratch13 / "shell-hooks-allowlist.json")
+        events = ("post_api_request", "post_auxiliary_call")
+        command = hook_cfg["hooks"]["post_api_request"][0]["command"]
+        check(
+            hook_cfg.get("hooks_auto_accept") is False
+            and all(
+                [(h["command"], h["timeout"]) for h in hook_cfg["hooks"][e]] == [(command, 2)]
+                for e in events
+            ),
+            "config.yaml: hooks_auto_accept is false, and both usage events run one command with timeout 2",
+        )
+        shell_hooks.reset_for_tests()
+        specs = shell_hooks.register_from_config(hook_cfg)
+        check(
+            sorted((s.event, s.command) for s in specs) == sorted((e, command) for e in events),
+            "both usage hooks register from the committed config and the committed allowlist",
+        )
+        control_cfg = {
+            **hook_cfg,
+            "hooks": {
+                **hook_cfg["hooks"],
+                "pre_tool_call": [{"command": "/opt/not-allowlisted.sh", "timeout": 2}],
+            },
+        }
+        shell_hooks.reset_for_tests()
+        specs = shell_hooks.register_from_config(control_cfg)
+        check(
+            "pre_tool_call" not in {s.event for s in specs} and len(specs) == 2,
+            "a hook that is not in the allowlist is refused",
+        )
+        shell_hooks.reset_for_tests()
+        specs = shell_hooks.register_from_config({**control_cfg, "hooks_auto_accept": True})
+        check(
+            "pre_tool_call" in {s.event for s in specs},
+            "seeded negative: with hooks_auto_accept true the same hook registers (the refusal above can fail)",
+        )
+
+        # The failure paths. Each returns None (no block, no raise) and stays inside its timeout.
+        slow = scratch13 / "slow.sh"
+        loud = scratch13 / "loud.sh"
+        slow.write_text("#!/bin/sh\nsleep 30\n")
+        loud.write_text("#!/bin/sh\necho 'STDERR-MARKER' >&2\nexit 3\n")
+        for script in (slow, loud):
+            script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        import time
+
+        outcomes: dict[str, tuple[object, float]] = {}
+        for label, path, seconds in (
+            ("missing script", scratch13 / "missing.sh", 2),
+            ("timeout", slow, 1),
+            ("non-zero exit", loud, 2),
+        ):
+            spec = shell_hooks.ShellHookSpec(
+                event="post_api_request", command=str(path), timeout=seconds
+            )
+            started = time.monotonic()
+            result = shell_hooks._make_callback(spec)(session_id="s1", platform="signal")
+            outcomes[label] = (result, time.monotonic() - started)
+        check(
+            all(result is None for result, _ in outcomes.values()) and outcomes["timeout"][1] < 5,
+            "a missing script, a timeout and a non-zero exit all end the call with no directive and no exception",
+        )
+
+        # The real script, run as Hermes runs it. The payload comes from Hermes' own serializer.
+        hook_dir = scratch13 / "usage"
+        hook_dir.mkdir()
+        payload = shell_hooks._serialize_payload(
+            "post_api_request",
+            {
+                "session_id": "20261214_100000_abcd1234",
+                "turn_id": "20261214_100000_abcd1234:11111111-2222-4333-8444-555555555555:0a1b2c3d",
+                "platform": "signal",
+                "model": "m-test",
+                "provider": "p-test",
+                "base_url": "https://BASE-URL-MARKER.example.test",
+                "api_call_count": 2,
+                "api_duration": 1.25,
+                "started_at": 1756000000.5,
+                "finish_reason": "stop",
+                "response": {"text": "REPLY-TEXT-MARKER"},
+                "assistant_message": "ASSISTANT-MARKER",
+                "usage": {"input_tokens": 11, "output_tokens": 7, "cache_read_tokens": 3},
+            },
+        )
+
+        def run_hook(stdin: str, folder: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-I", "-S", "/opt/usage-hook.py", str(folder)],
+                input=stdin,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+
+        done = run_hook(payload, hook_dir)
+        written = (
+            (hook_dir / "usage.jsonl").read_text() if (hook_dir / "usage.jsonl").exists() else ""
+        )
+        row = json.loads(written) if written.count("\n") == 1 else {}
+        check(
+            done.returncode == 0
+            and done.stdout == ""
+            and done.stderr == ""
+            and row.get("input_tokens") == 11
+            and row.get("output_tokens") == 7
+            and row.get("cache_read_tokens") == 3
+            and row.get("platform") == "signal"
+            and row.get("model") == "m-test"
+            and row.get("api_call_count") == 2
+            and str(row.get("session", "")).startswith("20261214_100000_abcd1234")
+            and str(row.get("turn", "")).endswith(":0a1b2c3d")
+            and row.get("ts_ms") == 1756000000500,
+            "the real payload of Hermes gives one row with the session, turn, platform, model and token counters",
+        )
+        check(
+            all(
+                m not in written
+                for m in ("REPLY-TEXT-MARKER", "ASSISTANT-MARKER", "BASE-URL-MARKER")
+            ),
+            "the row holds no reply text and no base URL",
+        )
+        quiet = [
+            run_hook(text, folder)
+            for text, folder in (
+                ("", hook_dir),
+                ("{not json", hook_dir),
+                ("[]", hook_dir),
+                (payload, scratch13 / "no-such-folder"),
+            )
+        ]
+        check(
+            all(r.returncode == 0 and r.stdout == "" and r.stderr == "" for r in quiet),
+            "the script prints nothing and exits 0 on an empty input, bad JSON, a non-object and an unwritable folder",
+        )
+    except Exception as exc:  # noqa: BLE001 - a renamed private symbol is a failed check, not a crash
+        check(False, f"check 13 did not run to its end ({type(exc).__name__}: {str(exc)[:120]})")
+    finally:
+        if saved_home is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = saved_home
+        if saved_accept is not None:
+            os.environ["HERMES_ACCEPT_HOOKS"] = saved_accept
+        shutil.rmtree(scratch13, ignore_errors=True)
 
     print(f"{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

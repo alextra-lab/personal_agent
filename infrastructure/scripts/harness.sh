@@ -10,6 +10,13 @@
 # docker/hermes) take turns. The active one is recorded in one state file outside git. A missing
 # file means `seshat`.
 #
+# One add-on is neither platform nor harness: `filebeat-hermes` (FRE-1854), the shipper of the Hermes
+# logs. It sits behind a Compose profile (the Hermes volume must exist), so `up` with no name never
+# starts it. `switch hermes` builds it (with the hash of its baked config) and starts it after Hermes:
+# it runs `make rebuild-filebeat-hermes`. `switch seshat` leaves it running (nothing writes, so it is
+# idle). `up filebeat-hermes` starts it by name, with no build. Do not run `switch hermes` between
+# steps 1 and 4 of the FRE-1854 deploy (docker/hermes/README.md): the build needs the template first.
+#
 # Commands:
 #   switch hermes|seshat   stop the other harness, then start this one
 #   status                 print the state and the running services; exit 1 on a mismatch
@@ -43,6 +50,9 @@ HERMES_FILE="$REPO_ROOT/docker/hermes/docker-compose.yml"
 PLATFORM=(postgres elasticsearch tempo otel-collector grafana caddy filebeat cloudflared)
 SESHAT=(seshat-gateway seshat-pwa neo4j redis seshat-dev-broker dev-agent-proxy dev-fetch-proxy)
 HERMES=(hermes hermes-signal hermes-proxy)
+# Services of the cloud file with a Compose profile. `up` with no name never starts them (the Hermes
+# volume may not exist yet), and neither harness owns them.
+ADDONS=(filebeat-hermes)
 
 # Open work, read from Postgres in one call: "<active dev jobs> <open chat turns> <recent sessions>".
 # - The dev-job states are the ones that hold the one-job slot (dev_jobs_one_active).
@@ -162,6 +172,12 @@ cmd_switch() {
       write_state hermes
       cloud stop "${SESHAT[@]}"
       hermes up -d
+      # The shipper needs the Hermes volume, which exists now. It bakes its config into the image, so
+      # it is built with the hash of the baked files, by the same make target as a deploy
+      # (`make rebuild-filebeat-hermes`). A plain `up -d` would keep an old image, and
+      # `make check-filebeat-hermes` would then read no hash. A failure here does not undo the switch.
+      run make -C "$REPO_ROOT" rebuild-filebeat-hermes ||
+        echo "harness: the add-on ${ADDONS[*]} did not start. Run: make rebuild-filebeat-hermes" >&2
       ;;
     seshat)
       write_state seshat
@@ -183,7 +199,7 @@ running() { # running cloud|hermes -> the running service names, one on a line
 }
 
 cmd_status() {
-  local state cloud_running hermes_running name seshat_up=() hermes_up=() platform_up=()
+  local state cloud_running hermes_running name seshat_up=() hermes_up=() platform_up=() addon_up=()
   state="$(read_state)"
   cloud_running="$(running cloud)"
   hermes_running="$(running hermes)"
@@ -196,10 +212,14 @@ cmd_status() {
   for name in "${HERMES[@]}"; do
     grep -qx "$name" <<<"$hermes_running" && hermes_up+=("$name")
   done
+  for name in "${ADDONS[@]}"; do
+    grep -qx "$name" <<<"$cloud_running" && addon_up+=("$name")
+  done
   echo "active harness (state file): $state"
   echo "platform running (${#platform_up[@]}/${#PLATFORM[@]}): ${platform_up[*]:-none}"
   echo "seshat harness running (${#seshat_up[@]}/${#SESHAT[@]}): ${seshat_up[*]:-none}"
   echo "hermes harness running (${#hermes_up[@]}/${#HERMES[@]}): ${hermes_up[*]:-none}"
+  echo "add-ons running (${#addon_up[@]}/${#ADDONS[@]}): ${addon_up[*]:-none}"
   if [ "$state" = hermes ] && [ "${#seshat_up[@]}" -gt 0 ]; then
     die "MISMATCH: Hermes is active, but Seshat services run. Run: make harness HARNESS=hermes"
   fi
@@ -223,10 +243,12 @@ cmd_up() {
     for service in "$@"; do
       if contains "$service" "${PLATFORM[@]}"; then
         targets+=("$service")
+      elif contains "$service" "${ADDONS[@]}"; then
+        targets+=("$service")
       elif contains "$service" "${SESHAT[@]}"; then
         echo "harness: Hermes is active, so $service is not started. It starts at: make harness HARNESS=seshat" >&2
       else
-        die "unknown service '$service': it is in neither the platform nor the Seshat harness"
+        die "unknown service '$service': it is not in the platform, the add-ons or the Seshat harness"
       fi
     done
   fi

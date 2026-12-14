@@ -1040,7 +1040,13 @@ def test_the_features_that_need_another_vendor_or_a_host_process_are_off(
     assert config["tools"]["connectors"]["enabled"] is False  # type: ignore[index]
     assert config["unauthorized_dm_behavior"] == "ignore"
     assert config["quick_commands"] == {}
-    assert config["hooks"] == {}
+    # FRE-1854: the only hooks are the two usage hooks of the shipper, and an unlisted hook is never accepted.
+    command = "/opt/hermes/.venv/bin/python -I -S /opt/usage-hook.py"
+    assert config["hooks"] == {
+        "post_api_request": [{"command": command, "timeout": 2}],
+        "post_auxiliary_call": [{"command": command, "timeout": 2}],
+    }
+    assert config["hooks_auto_accept"] is False
 
 
 def test_the_images_are_pinned_by_digest_or_checksum() -> None:

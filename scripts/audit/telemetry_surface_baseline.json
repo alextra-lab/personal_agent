@@ -52,5 +52,14 @@
     "source": "docker/elasticsearch/captains-captures-index-template.json",
     "note": "ACCEPTED \u2014 reviewed-correct (FRE-1150). Values are the fixed short registry tokens of PROMPT_COMPONENT_TAXONOMY (llm_client/prompt_identity.py) \u2014 longest is 'artifact_builder_planning_note' at 30 chars \u2014 so ignore_above:1024 can never be exceeded, and keyword is the correct type: the field exists to be aggregated on exactly ('which turns carried operator_stanza'). TEXT_TRAP_HINT false-fires on the word 'prompt'. The sibling assembled_context.operator_stanza, which genuinely holds prompt text, is mapped 'text' for this reason.",
     "detail": "long-text field 'assembled_context.prompt_component_ids' is keyword ignore_above:1024; values over the limit are silently dropped from the index"
+  },
+  {
+    "check": "trap-lint",
+    "klass": "numeric-as-long",
+    "family": "docker/elasticsearch/hermes-telemetry-index-template.json",
+    "field": "hermes.ts_ms",
+    "source": "docker/elasticsearch/hermes-telemetry-index-template.json",
+    "note": "REVIEWED-CORRECT (FRE-1854): ts_ms is an epoch timestamp in whole milliseconds, not a duration. docker/hermes/usage-hook.py writes it with int(), and a long holds it exactly. The duration field of the same family, hermes.api_duration, is a float.",
+    "detail": "'hermes.ts_ms' is numeric/duration-named but mapped 'long'; a non-integer value is rejected or truncated (the 0.0\u2192long trap)"
   }
 ]

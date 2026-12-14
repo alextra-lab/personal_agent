@@ -1,0 +1,16 @@
+{
+  "approvals": [
+    {
+      "event": "post_api_request",
+      "command": "/opt/hermes/.venv/bin/python -I -S /opt/usage-hook.py",
+      "approved_at": "2026-12-14T00:00:00Z",
+      "script_mtime_at_approval": null
+    },
+    {
+      "event": "post_auxiliary_call",
+      "command": "/opt/hermes/.venv/bin/python -I -S /opt/usage-hook.py",
+      "approved_at": "2026-12-14T00:00:00Z",
+      "script_mtime_at_approval": null
+    }
+  ]
+}

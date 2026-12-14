@@ -345,6 +345,7 @@ services:
       ES_GATEWAY_PASSWORD: ""
       ES_DEV_BROKER_PASSWORD: ""
       ES_FILEBEAT_PASSWORD: ""
+      ES_FILEBEAT_HERMES_PASSWORD: ""
       GRAFANA_ES_PASSWORD: ""
       ELASTIC_PASSWORD: ""
       AGENT_EVENT_BUS_REDIS_URL: redis://redis:6379/0
@@ -586,6 +587,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.filebeat
+      target: caddy
     container_name: cloud-sim-filebeat
     # FRE-361: the password of the `filebeat_caddy` user. The image bakes config/filebeat/filebeat.yml
     # in, so it needs a rebuild (`make rebuild SERVICE=filebeat`) before the flip. `:-`, never `:?`.
@@ -608,6 +610,66 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    networks:
+      - cloud-sim
+    restart: unless-stopped
+
+  # Hermes log and usage shipper (FRE-1854; design: docs/superpowers/specs/2026-12-14-hermes-telemetry-design.md).
+  # A separate Filebeat, because Filebeat has one output and so one credential: the user `filebeat_hermes`
+  # writes hermes-telemetry-* and nothing else.
+  #
+  # Behind a Compose profile, on purpose. The volume belongs to the compose project `hermes` and does not
+  # exist until Hermes has run once. A service with no profile would make every `docker compose up -d` of this
+  # file fail while the volume is missing (measured, design M12). With the profile, `config` and `up -d` work
+  # without the volume, and `up -d` and `down` leave a running shipper alone (design M22). NEVER set
+  # COMPOSE_PROFILES in .env: it would enable this service for every command (design M23).
+  #
+  # Start and rebuild only by name: `make rebuild-filebeat-hermes` (it also writes the config hash label),
+  # `make check-filebeat-hermes` (compares the running image with git), or `harness.sh switch hermes`.
+  # The image bakes config/filebeat/filebeat-hermes.yml and hermes-redact.js in. A fix of either file reaches
+  # the container only through that target.
+  filebeat-hermes:
+    profiles: ["hermes-telemetry"]
+    build:
+      context: .
+      dockerfile: Dockerfile.filebeat
+      target: hermes
+      args:
+        HERMES_FILEBEAT_CONFIG_SHA: ${HERMES_FILEBEAT_CONFIG_SHA:-unset}
+    container_name: cloud-sim-filebeat-hermes
+    # The password of the `filebeat_hermes` user. `:-`, never `:?` (a required variable breaks every compose
+    # command). An empty value gives a 401: Filebeat retries and keeps its read offset.
+    environment:
+      ES_FILEBEAT_HERMES_PASSWORD: ${ES_FILEBEAT_HERMES_PASSWORD:-}
+    volumes:
+      # The ONE Hermes mount: the logs folder of the data volume, read-only. sessions/ (request dumps), .env,
+      # config.yaml, the key store and cache/ are not reachable. The path is a subpath that hermes-config makes.
+      - type: volume
+        source: hermes_data
+        target: /var/log/hermes
+        read_only: true
+        volume:
+          subpath: logs
+      - filebeat_hermes_registry_cloud:/usr/share/filebeat/data
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q filebeat /proc/1/cmdline"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # Hermes logs are world-readable (mode 0644 in 0755 directories), so Filebeat needs no capability.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 256
     networks:
       - cloud-sim
     restart: unless-stopped
@@ -823,6 +885,18 @@ volumes:
   # caddy-access-* lines aren't re-ingested (AC-c).
   filebeat_registry_cloud:
     driver: local
+
+  # Registry of the Hermes shipper (FRE-1854): read offsets survive a restart.
+  filebeat_hermes_registry_cloud:
+    driver: local
+
+  # The Hermes data volume belongs to the compose project `hermes` (docker/hermes/docker-compose.yml, volume
+  # `hermes_data`, so `hermes_hermes_data`). It is external: this file never creates or removes it, and a
+  # missing volume stops only the profiled service filebeat-hermes. tests/scripts/test_filebeat_hermes_compose.py
+  # pins the default name to the project name and the key of the Hermes compose file.
+  hermes_data:
+    external: true
+    name: ${HERMES_DATA_VOLUME:-hermes_hermes_data}
 
   # FRE-910: parent mount for /app/telemetry — durable-by-default for every writer,
   # not just the ones a human remembered to mount individually. Nested volumes below

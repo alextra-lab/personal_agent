@@ -227,7 +227,8 @@ model_overrides:
 # 3. AUXILIARY CALLS — all on the main model, none to another vendor
 # ====================================================================================
 auxiliary:
-  # Compression is the only auxiliary call that runs in normal use. Its own extra_body REPLACES the
+  # Compression, session titles (below) and background review (below) are the model calls that run in normal
+  # use besides the turn itself. The compression block's own extra_body REPLACES the
   # provider block (measured on the wire with a fake server: no key of the main block survives, so the
   # template never sees thinking on with thinking off). It carries the Seshat `worker` form (mode `worker`
   # of qwen4-35b-a3b): thinking off, no effort key.
@@ -255,10 +256,77 @@ auxiliary:
   approval:
     provider: qwen4
     model: unsloth/qwen4-35b-a3b
+  # Session titles (FRE-1853). ON. agent/title_generator.py `maybe_auto_title` (:906) sets an instant title
+  # from the first message with no model call, then starts one daemon-thread model call, `generate_title`
+  # (:609, `call_llm(task="title_generation")` at :652). That is one call per new session. A session whose
+  # title stays a placeholder or fails gets up to two more tries, on its 2nd and 3rd message
+  # (maybe_auto_title, :931-934). `model_upgrade_enabled` stays at its default (true,
+  # `_model_title_upgrade_enabled` :195): false would keep only the derived title and make no call. Titles go
+  # through `call_llm`, which reads `auxiliary.title_generation.extra_body` (agent/auxiliary_client.py
+  # `_get_task_extra_body` :6132, used at :7204), so this pin works as it does for compression. Pinned to
+  # qwen4 because "auto" can reach OpenRouter and the egress proxy refuses it. The body is the same `worker`
+  # form as compression (thinking off). The title call asks for a JSON-schema reply of a few tokens.
+  # Measured with a fake server in the v1.0.3 image: the wire body is the `worker` form plus the
+  # `response_format`, and `max_tokens` is 16384 (the key in `extra_body` replaces Hermes' own cap of 512,
+  # `TITLE_MAX_TOKENS` :88). While a turn streams, `title_upgrade_must_wait_for_turn` (:205) holds the title
+  # request back when the main provider is `custom` or `custom:<name>`, so two requests do not share the
+  # llama.cpp slot.
+  # The same body also carries a top-level `reasoning_effort: "none"`. Hermes adds it for a thinking-off aux
+  # call (`generate_title` passes `reasoning_config={"enabled": False}` at :668;
+  # plugins/model-providers/custom/__init__.py:76-80), and the `model_overrides` strip above does not apply to
+  # auxiliary calls. Measured on the production model server on 2026-12-14: this exact body (worker form,
+  # json_schema `response_format`, `reasoning_effort: "none"`) answers 200 with valid JSON, as the same body
+  # without the key does. If a later llama.cpp build answers 500 for it, Hermes logs "Title generation
+  # failed" and keeps the derived title. Then set `model_upgrade_enabled: false` in this block.
   title_generation:
-    enabled: false                 # one model call per new session
+    enabled: true
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+    extra_body:
+      cache_prompt: true
+      top_k: 20
+      min_p: 0.0
+      repetition_penalty: 1.0
+      temperature: 0.7
+      top_p: 0.8
+      presence_penalty: 1.5
+      chat_template_kwargs:
+        preserve_thinking: false
+        enable_thinking: false
+      max_tokens: 16384            # the same output cap as the main model (see providers.qwen4)
+  # Background review (FRE-1853). ON, and deliberately on "auto" with no model, no base_url and no
+  # extra_body. The fork reads none of `extra_body`: `_resolve_review_runtime` (agent/background_review.py
+  # :329-373) returns the PARENT runtime and its request body (`request_overrides`, :341) for `provider:
+  # auto`. So the fork talks to Caddy on :8600 like the main turn, with the same request body and a warm
+  # prompt cache, and it has no OpenRouter path. A pin to qwen4 would be worse: a routed fork takes
+  # `providers.qwen4.extra_body` (thinking on) and starts with a cold cache (:353-366). When it runs:
+  # after a turn, when `memory.nudge_interval` turns or `skills.creation_nudge_interval` tool iterations
+  # have passed (agent/review_signals.py, agent/turn_context.py:875-879). Its writes are staged for the
+  # owner (`memory.write_approval` and `skills.write_approval` below). `enabled` is read by
+  # `load_background_review_settings` (:304). The review is skipped inside a hosted scope
+  # (run_agent.py:802-804 `host_feature_enabled("background_review")`); README, "Learning loops".
   background_review:
-    enabled: false                 # a post-turn model call
+    enabled: true
+    provider: auto
+  # Curator (FRE-1853). Only the manual `hermes curator run --consolidate` makes a model call (see
+  # `curator.consolidate` below). That fork reads this block: `_resolve_review_runtime` (agent/curator.py
+  # :1056) takes provider and model when both are set, and `_merge_request_overrides` (:1048) takes the
+  # extra_body, so the pin keeps a manual run on qwen4 with the `worker` form. No automatic run reads it.
+  curator:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+    extra_body:
+      cache_prompt: true
+      top_k: 20
+      min_p: 0.0
+      repetition_penalty: 1.0
+      temperature: 0.7
+      top_p: 0.8
+      presence_penalty: 1.5
+      chat_template_kwargs:
+        preserve_thinking: false
+        enable_thinking: false
+      max_tokens: 16384            # the same output cap as the main model (see providers.qwen4)
   free_only: true
 
 compression:
@@ -293,8 +361,19 @@ mcp_servers:
       resources: false
 
 # ====================================================================================
-# 6. OFF — features that need another model, another vendor or a host process
+# 6. LEARNING LOOPS ON (FRE-1853), then the features that stay OFF
 # ====================================================================================
+# Curator: weekly ageing and archiving of the skills that the agent made (never skills that came with
+# Hermes or from a hub; never a delete: archived skills move to skills/.archive/ and can be restored).
+# `enabled` is on by default in v1.0.3 (hermes_cli/config_defaults.py:1446) and is set here so that a default
+# change cannot turn it off. `consolidate` is the model-based merge pass (umbrella-building, 50 to 100
+# model calls). It is read by agent/curator.py `get_consolidate` (:157-159) and is False by default
+# (hermes_cli/config_defaults.py:1453). With it False, `run_curator_review` (:932) runs the deterministic
+# prune only, with no fork and no model call (:942, :983-986). The key is written out so that a default
+# change cannot start the merge pass. Only `hermes curator run --consolidate` runs it, once, by hand.
+curator:
+  enabled: true
+  consolidate: false
 auth:
   adopt_external_logins: false
 telemetry:
@@ -304,8 +383,6 @@ telemetry:
 updates:
   check: false
 model_catalog:
-  enabled: false
-curator:
   enabled: false
 kanban:
   dispatch_in_gateway: false       # the dispatcher would spawn worker agents inside the Hermes process
@@ -322,8 +399,10 @@ cron:
   max_parallel_jobs: 1
 skills:
   inline_shell: false
-  # Every skill_manage write is staged until the owner approves it in Signal (/skills pending,
-  # /skills approve <id>). A skill can declare required_environment_variables, and a name that Hermes
+  # Every skill_manage write is staged until the owner approves it in Signal or in the Webapp (/skills pending,
+  # /skills approve <id>), from a turn and from the background review alike (hermes_cli/config_defaults.py:1429,
+  # approval/write_approval.py `evaluate_gate`). The managed overlay pins this key too (FRE-1853).
+  # A skill can declare required_environment_variables, and a name that Hermes
   # does not strip would then reach the sandbox. Hermes already blocks the Exa, Brave and Signal names.
   write_approval: true
 quick_commands: {}
@@ -337,6 +416,15 @@ memory:
   memory_enabled: true
   user_profile_enabled: true
   provider: ""                     # built-in memory only: no embedding model, no external provider
+  # Every write to MEMORY.md and USER.md waits for the owner (FRE-1853). hermes_cli/config_defaults.py:1266
+  # (default false); gate: approval/write_approval.py `evaluate_gate` (:204-220). On a chat platform
+  # (Signal, Webapp), in a cron run and in the background review fork the write is STAGED, not saved:
+  # /memory pending, /memory approve <id>, /memory reject <id>. Only the interactive CLI prompts inline: the
+  # inline callback is set in cli.py and in the review fork only (`_prompt_inline_memory_approval` :222-250,
+  # `_no_user_can_answer` in approval/context.py:300). The generic file tools do not consult this gate
+  # (approval/write_approval.py:7-9); they run in the sandbox, which holds no memory file. The managed
+  # overlay pins this key (managed-config.yaml).
+  write_approval: true
 timezone: "Europe/Paris"
 
 # ====================================================================================

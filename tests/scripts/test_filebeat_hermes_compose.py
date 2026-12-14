@@ -260,9 +260,24 @@ def test_check_filebeat_hermes_passes_only_on_a_matching_label(tmp_path: Path) -
 
 @_needs_docker
 def test_config_renders_without_the_volume_and_without_the_profile() -> None:
-    """The external volume does not exist on a CI runner. `config` must still work (M12)."""
-    rendered = yaml.safe_load(_compose("config"))
+    """The external volume does not exist on a CI runner. `config` must still work (M12).
+
+    The test names a volume that exists on no host, so that it also proves the case on the VPS, where
+    the real Hermes volume exists.
+    """
+    missing = {"HERMES_DATA_VOLUME": "fre1854_no_such_volume"}
+    rendered = yaml.safe_load(_compose("config", extra=missing))
     assert _SERVICE not in rendered["services"]
+    # Nothing mounts the external volume, so Compose does not list it: no lookup, no failure.
+    assert "hermes_data" not in rendered.get("volumes", {})
+
+
+@_needs_docker
+def test_config_with_the_profile_works_when_the_volume_is_missing() -> None:
+    """`config` does not look the external volume up, with or without the profile (M12)."""
+    missing = {"HERMES_DATA_VOLUME": "fre1854_no_such_volume"}
+    rendered = yaml.safe_load(_compose("config", profile=True, extra=missing))
+    assert _SERVICE in rendered["services"]
 
 
 @_needs_docker

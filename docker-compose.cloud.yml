@@ -466,7 +466,6 @@ services:
     environment:
       AGENT_HOST: ${AGENT_HOST:-agent.example.com}
       GRAPH_HOST: ${GRAPH_HOST:-graph.example.com}
-      ES_HOST: ${ES_HOST:-es.example.com}
       API_HOST: ${API_HOST:-api.example.com}
       OTLP_HOST: ${OTLP_HOST:-otlp.example.com}
       # Outbound egress upstreams (ADR-0132 D1). Real hosts come from .env;

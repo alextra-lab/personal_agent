@@ -165,55 +165,6 @@ localhost {
 	}
 }
 
-# Cloudflare Tunnel — Elasticsearch write endpoint for slm_server telemetry (FRE-411).
-# slm_server (Mac) posts request_complete docs to {$ES_HOST} (real value from .env;
-# FRE-895); the join with harness logs happens in ES on span_id / trace_id.
-# Path-allowlisted to slm-requests-* indices only so a leaked CF Access token can't
-# touch other indices. Full ES Security (native auth / API keys) is the planned
-# follow-up; this is the interim CF-only gate.
-#
-# STALE AS OF 2026-08-07 — the description above no longer matches reality (master,
-# 2026-09-11, from FRE-1487). slm_server removed its ES writer on 2026-08-07 (its own
-# FRE-1071); `telemetry.py` there reports `elasticsearch_export: False`. No
-# `slm-requests-*` index exists on this VPS and nothing has written one since.
-#
-# The origin's per-request records are NOT lost — they moved to OTLP. slm_server emits
-# one span per completed request to a local collector, which exports to the {$OTLP_HOST}
-# listener below; those spans land in Tempo under service.name `slm-server`, in the SAME
-# trace as ours, joined on trace_id. Read them there (slm.prefill_ms, slm.cache_reuse,
-# slm.prompt_n, slm.ttfb_ms, slm.decode_ms, slm.heartbeat_count), not in ES. Two hours
-# were spent on 2026-09-11 concluding "the origin has no telemetry" from the absent index.
-#
-# One gap worth knowing: the origin router's error handler does not emit a span, so a
-# FAILED request leaves no OTLP record at all. Only successful requests appear in Tempo.
-#
-# This listener is therefore an inbound write path that nothing uses. Removing it is a
-# security improvement and a config change needing a deploy, so it is left in place and
-# flagged rather than deleted here — owner's call.
-http://{$ES_HOST:es.example.com}:80 {
-	import tunnel_only
-	@allowed path_regexp ^/(slm-requests-[^/]+|_bulk)(/.*)?$
-	handle @allowed {
-		reverse_proxy elasticsearch:9200
-	}
-	respond "Forbidden" 403
-	log {
-		output file /var/log/caddy/access.log {
-			mode 644
-			roll_uncompressed
-		}
-		format filter {
-			# Credential headers (FRE-1786). Caddy already redacts Cookie and Authorization.
-			# Cf-Access-Authenticated-User-Email is PII (a user's email address), not a credential.
-			request>headers>Cf-Access-Jwt-Assertion delete
-			request>headers>X-Cf-Access-Jwt-Assertion delete
-			request>headers>X-Internal-Token delete
-			request>headers>Cf-Access-Authenticated-User-Email delete
-			wrap json
-		}
-	}
-}
-
 # Cloudflare Tunnel — OTLP ingress for the Mac-local OTel Collector (FRE-1224), the VPS half
 # of FRE-1223 (FRE-1239). The Mac Collector posts spans to {$OTLP_HOST} (real value from .env;
 # FRE-895) behind Cloudflare Access; cloudflared forwards to this listener from the cloud-sim

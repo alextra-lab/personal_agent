@@ -30,7 +30,6 @@ _IMPORT = re.compile(r"^\s*import\s+(\S+)\s*$")
 _EXPECTED_TUNNEL_HOSTS = {
     "AGENT_HOST",
     "GRAPH_HOST",
-    "ES_HOST",
     "API_HOST",
     "OTLP_HOST",
     "HERMES_WEB_HOST",

@@ -393,6 +393,87 @@ firewall rule blocks the Podman user anyway). `install-podman.sh` puts it in the
   loads (measured in Chromium with the real page and header; the same widget under the policy of the "open as static copy"
   function, `default-src 'none'`, runs nothing). So no charting library is in the image. The check-bump check 11 fails if a
   later version closes the policy.
+- *The fix for the Webapp gap* is the plugin of the next section (FRE-1848).
+
+## Sandbox media plugin (FRE-1848)
+
+A file that Hermes makes in the sandbox (a chart, a widget) did not reach the Webapp (the *Webapp* item above). The plugin
+`plugins/seshat-sandbox-media` closes the gap with the function that Signal already uses. It is small on purpose, and it can
+go when upstream copies sandbox files for the Webapp (upstream has open reports for other surfaces; the draft of the report
+for this gap is on the ticket).
+
+| File | Content |
+|------|---------|
+| `plugins/seshat-sandbox-media/plugin.yaml`, `__init__.py` | The plugin. It imports no Hermes name at module level, so its logic runs in the Seshat test suite without Hermes |
+| `Dockerfile.hermes` | `COPY` into `/opt/hermes/plugins/` (the bundled directory) and `compileall`. A live plugin install is off, and a copy under `/opt/data/plugins` would sit under the data volume |
+| `config.yaml` | `plugins.enabled: [seshat-sandbox-media]` (a plugin is opt-in) and `plugins.hook_callback_timeout: 120` |
+| `check-bump.py` check 12 | Pins every Hermes fact that the plugin rests on |
+| `tests/scripts/test_hermes_sandbox_media_plugin.py`, `hermes_sandbox_media_probe.py` | Host tests, and image tests that run the probe in the Hermes image (`needs_image`: they run only with `SESHAT_HERMES_IMAGE_TESTS=1` and the image local, because they start about ten containers on a host that also runs production. CI skips them. Run them on the host before a merge) |
+
+**What it does.** On the hook `transform_llm_output` (fired by `agent/turn_finalizer.py` on the final answer), for a turn
+whose platform is `desktop` or `tui` (`UI_TRANSPORT_SOURCES`; the Webapp sends `source: 'desktop'`), it finds each
+`MEDIA:<path>` and `::preview{file="<path>"}` (a path in a code span or a quote that Hermes masks is skipped). A relative
+`::preview` path is resolved by the sandbox shell itself (`readlink -f`, against its current directory, which is not
+`/workspace`: the shell starts in the home of the container and `config.yaml` sets no `terminal.cwd`); the plugin never guesses the
+directory. For a path under `/workspace` it calls Hermes' own
+`fetch_remote_media`, and writes the host path of the copy into the answer. The copy is `cache/documents/remote_<id>_<name>`.
+Hermes' file routes treat a file directly in that folder as a host file (`_is_host_file`), so `/api/fs/read-data-url` and
+`/api/fs/read-text` serve it. A turn on Signal is not touched: the Signal path copies at delivery, as before.
+
+**Why the answer changes in the browser.** The Webapp streams the answer. The backend marks the final frame
+`response_transformed`, and the Webapp then replaces the streamed text with the rewritten final text (the Webapp source has a
+test for it, and the shipped bundle reads the flag; check 12 pins both). For the seconds of the stream the reader sees
+the path as the model wrote it. The plugin does not set `hold_stream`: it would stop the stream and the interim messages of
+the whole profile, and a failed or slow hook would then give the fixed text "This reply was withheld". Without it, a
+failure leaves the answer as it was.
+
+**Rules** (tests: host tests and the probe):
+
+- Only a file under `/workspace`. A path with a `..` part is refused as written. The real path (symlinks resolved in the
+  sandbox with `readlink -f`) must be under `/workspace` too. `~`, URLs and every other path stay as written, and no byte moves.
+  A relative path that starts with `-` is refused (it would read as an option of `readlink`).
+- A copy that fails for any reason (the sandbox went away, a read error) refuses its own path only. The copies before it stay in the
+  answer.
+- Inside `fetch_remote_media`: Hermes' deny list (for example a `.ssh` or `.config` folder under `/workspace`), the 50 MB cap
+  and the delivery check of the copy. After the copy the plugin runs `agent/outbound_files.py` `scan_outbound_file` (secret
+  shapes, executable files, a PNG that is not a PNG). A refused copy is deleted.
+- At most eight copies in one answer (`MAX_FILES`; a refused or missing path does not use one up) and at most 32 distinct paths tried
+  (`MAX_PATHS`). One copy for a path that appears twice.
+- An unquoted path ends before the sentence marks `. , ; : ! ?` and before a closing bracket that has no opening bracket in the
+  path. Other marks, such as `_` and `*`, are part of the file name.
+- The lookup of the sandbox is bound to the session key for the call. Hermes looks for the sandbox through
+  `HERMES_SESSION_ID`, and the Webapp registers it under the session key. The two differ after the context has been
+  compressed (the agent then has a new session id). The probe tests both, and it shows that without the binding the second case
+  finds no sandbox (upstream #130875 is the same fault on the messaging lanes).
+
+**The model sees the host path on the next turn.** Hermes stores the rewritten answer, not the original: `apply_llm_output_transform`
+runs before the final row is written, so that the stored text equals the shown text (upstream #44239), and the next turn replays
+that row. The plugin cannot change this: no hook rewrites the history, and a display-only path needs a change in Hermes. So the model
+reads `MEDIA:/opt/data/cache/documents/remote_<id>_chart.png` where it wrote `/workspace/chart.png`. The tool calls of the turn keep the
+original path, so the model still knows its own file. If the model repeats the host path in a later answer, the plugin leaves it
+(it is outside `/workspace`) and the Webapp still reads it, for 24 hours. A command that uses the host path inside the sandbox
+fails (the file is not there). The path of a host directory is visible to the model: it holds no secret. Remove the effect upstream,
+not here (see the upstream issue of FRE-1848).
+
+**Limits.** An unquoted path that contains a space is not found (quote it: `MEDIA:"/workspace/my chart.png"`). Hermes deletes
+files in `cache/documents` after 24 hours, so a chart in a Webapp chat that is older than that does not show on reload (the sandbox
+itself is gone after the session). The Webapp reads at most 16 MB through `read-data-url`. A path that the model writes
+outside `/workspace` (for example `/tmp`) is not copied: the plugin does not widen what Signal may copy. The log of a copy shows
+a Hermes line "Docker MEDIA path ... did not resolve to a host sandbox file" for the copy itself: it is noise from the delivery
+check, and the same line appears on Signal.
+
+**Deploy order (master).** The image changes, so it needs a rebuild:
+(1) merge; (2) `cd /opt/seshat/docker/hermes && docker compose -p hermes build hermes-config` (the exa layer is cached; the new layers
+are the plugin copy and the compile); (3) run `check-bump.py` in the new image with the command of "Hermes version bump": it must
+print `PASSED` and the line "the plugin seshat-sandbox-media loads"; (4) `docker compose -p hermes up -d hermes-config`, then
+`up -d --force-recreate --no-deps hermes` (the config adds the `plugins` block; the sandbox image and `install-podman.sh` do not
+change, so no sandbox is touched); (5) check the load in the running container, which prints `True` and the module name:
+`docker exec hermes-hermes-1 /opt/hermes/.venv/bin/python -c "from hermes_cli.plugins import discover_plugins as d, get_plugin_manager as g; d(force=True); m=g(); p=m._plugins.get('seshat-sandbox-media'); print(bool(p and p.enabled and not p.error), [c.__module__ for c in m._hooks.get('transform_llm_output', [])])"`.
+Roll back by reverting the change and repeating (2) and (4): without the plugin the Webapp shows no file from the sandbox, as before.
+
+**Owner check** (a live turn; needs the owner's go): in a new Webapp chat ask for a chart of three numbers drawn with matplotlib and shown
+with `MEDIA:`: the image shows in the answer. Ask for a small interactive widget (`::preview`): it shows and reacts. Reload the
+page: both still show (within 24 hours). Ask the same chart on Signal: the phone gets the image, as before.
 
 ## Deploy order (master)
 

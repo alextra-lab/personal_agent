@@ -113,7 +113,7 @@ components:
     pinned_in:
       - docker/hermes/Dockerfile.hermes
     upstream: {github: "NousResearch/hermes-agent", track: "v1."}
-    note: "FRE-1839. The digest is the multi-arch index of the tag. To move it: read the release notes, then follow docker/hermes/README.md, section Hermes version bump (check-bump.py, PINNED_TOOLS, _V103_TOOLSETS, the sandbox re-measure)."
+    note: "FRE-1839. The digest is the multi-arch index of the tag. To move it: read the release notes, then follow docker/hermes/README.md, section Hermes version bump (check-bump.py, PINNED_TOOLS, _V103_TOOLSETS, the sandbox re-measure). FRE-1848: the plugin docker/hermes/plugins/seshat-sandbox-media uses private Hermes names; check-bump.py check 12 pins them, so read its result on a bump."
     last_checked: "2026-12-13"
   - id: grafana
     kind: "image"

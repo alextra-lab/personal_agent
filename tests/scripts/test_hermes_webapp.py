@@ -204,8 +204,11 @@ def test_the_overlay_check_pins_every_key_that_the_overlay_holds() -> None:
 
 
 def test_the_overlay_pins_the_hook_consent_and_the_log_level_and_not_the_hooks_themselves() -> None:
-    """FRE-1854. `hooks.*` stays out: hermes-config overwrites config.yaml before the overlay check
-    runs, so a pinned `hooks.*` would make a rollback of config.yaml fail closed and stop Hermes."""
+    """FRE-1854: pin the hook consent and the log level, not `hooks.*`.
+
+    hermes-config overwrites config.yaml before the overlay check runs, so a pinned `hooks.*`
+    would make a rollback of config.yaml fail closed and stop Hermes.
+    """
     assert _OVERLAY["hooks_auto_accept"] is False
     assert _CONFIG["hooks_auto_accept"] is False
     assert _OVERLAY["logging"] == {"level": "INFO"}

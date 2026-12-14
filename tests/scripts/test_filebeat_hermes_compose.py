@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -45,8 +46,9 @@ _needs_docker = pytest.mark.skipif(
 )
 
 
-def _service() -> dict[str, object]:
-    return yaml.safe_load(_COMPOSE.read_text())["services"][_SERVICE]  # type: ignore[no-any-return]
+def _service() -> dict[str, Any]:
+    service: dict[str, Any] = yaml.safe_load(_COMPOSE.read_text())["services"][_SERVICE]
+    return service
 
 
 def _compose(*args: str, profile: bool = False, extra: dict[str, str] | None = None) -> str:
@@ -75,7 +77,7 @@ def test_the_service_is_behind_its_profile() -> None:
 
 def test_the_one_mount_is_the_logs_subpath_read_only() -> None:
     volumes = _service()["volumes"]
-    hermes = [v for v in volumes if isinstance(v, dict) and v.get("source") == "hermes_data"]  # type: ignore[union-attr]
+    hermes = [v for v in volumes if isinstance(v, dict) and v.get("source") == "hermes_data"]
     assert hermes == [
         {
             "type": "volume",
@@ -86,10 +88,7 @@ def test_the_one_mount_is_the_logs_subpath_read_only() -> None:
         }
     ]
     # No other Hermes path: not the volume root, not sessions/, not a bind of the host.
-    assert all(
-        not (isinstance(v, dict) and v.get("type") == "bind")
-        for v in volumes  # type: ignore[union-attr]
-    )
+    assert all(not (isinstance(v, dict) and v.get("type") == "bind") for v in volumes)
 
 
 def test_it_has_no_docker_socket_and_no_host_bind() -> None:
@@ -126,7 +125,7 @@ def test_it_is_hardened_like_the_other_sidecars_or_better() -> None:
     service = _service()
     assert service["read_only"] is True
     assert service["cap_drop"] == ["ALL"]
-    assert "no-new-privileges:true" in service["security_opt"]  # type: ignore[operator]
+    assert "no-new-privileges:true" in service["security_opt"]
     assert service["restart"] == "unless-stopped"
 
 

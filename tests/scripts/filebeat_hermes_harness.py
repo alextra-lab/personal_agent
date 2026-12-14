@@ -21,6 +21,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -76,7 +77,7 @@ def require_filebeat() -> str:
     return image
 
 
-def load_config(path: str = HERMES_CONFIG) -> dict[str, object]:
+def load_config(path: str = HERMES_CONFIG) -> dict[str, Any]:
     """Load a Filebeat YAML file of the repository.
 
     Args:
@@ -225,13 +226,15 @@ def run_filebeat(
             f"Filebeat did not reach the markers {sorted(pending)} in {timeout} s; errors: {errors}"
         )
         return events
+
+
 # ---------------------------------------------------------------------------
 # The same patterns in Python, for the tests that need no Docker (levels L1 and L2).
 # The config is the single source: nothing below holds a pattern of its own.
 # ---------------------------------------------------------------------------
 
 
-def _processor_list(config: Mapping[str, object]) -> list[dict[str, object]]:
+def _processor_list(config: Mapping[str, Any]) -> list[dict[str, Any]]:
     processors = config["processors"]
     assert isinstance(processors, list)
     return [p for p in processors if isinstance(p, dict)]

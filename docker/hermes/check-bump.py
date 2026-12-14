@@ -804,8 +804,7 @@ def main() -> None:
             result = shell_hooks._make_callback(spec)(session_id="s1", platform="signal")
             outcomes[label] = (result, time.monotonic() - started)
         check(
-            all(result is None for result, _ in outcomes.values())
-            and outcomes["timeout"][1] < 5,
+            all(result is None for result, _ in outcomes.values()) and outcomes["timeout"][1] < 5,
             "a missing script, a timeout and a non-zero exit all end the call with no directive and no exception",
         )
 
@@ -842,7 +841,9 @@ def main() -> None:
             )
 
         done = run_hook(payload, hook_dir)
-        written = (hook_dir / "usage.jsonl").read_text() if (hook_dir / "usage.jsonl").exists() else ""
+        written = (
+            (hook_dir / "usage.jsonl").read_text() if (hook_dir / "usage.jsonl").exists() else ""
+        )
         row = json.loads(written) if written.count("\n") == 1 else {}
         check(
             done.returncode == 0
@@ -860,7 +861,10 @@ def main() -> None:
             "the real payload of Hermes gives one row with the session, turn, platform, model and token counters",
         )
         check(
-            all(m not in written for m in ("REPLY-TEXT-MARKER", "ASSISTANT-MARKER", "BASE-URL-MARKER")),
+            all(
+                m not in written
+                for m in ("REPLY-TEXT-MARKER", "ASSISTANT-MARKER", "BASE-URL-MARKER")
+            ),
             "the row holds no reply text and no base URL",
         )
         quiet = [

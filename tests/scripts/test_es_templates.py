@@ -738,6 +738,7 @@ def test_hermes_template_is_strict_and_matches_only_its_own_pattern() -> None:
 
 
 def test_hermes_template_maps_every_planned_field() -> None:
+    """Keyword, integer, long and float fields of the shipper's output are all pinned."""
     hermes = _load("hermes-telemetry-index-template.json")["template"]["mappings"]["properties"][
         "hermes"
     ]["properties"]
@@ -769,12 +770,7 @@ def test_hermes_template_pins_the_names_that_the_shipper_and_the_dashboard_use()
     )
     datasources = yaml.safe_load(
         (
-            REPO_ROOT
-            / "config"
-            / "grafana"
-            / "provisioning"
-            / "datasources"
-            / "datasources.yaml"
+            REPO_ROOT / "config" / "grafana" / "provisioning" / "datasources" / "datasources.yaml"
         ).read_text()
     )["datasources"]
     source = next(d for d in datasources if d["uid"] == "es-hermes-telemetry")

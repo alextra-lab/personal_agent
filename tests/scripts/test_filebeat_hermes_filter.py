@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -80,7 +81,7 @@ KEPT_LINES: list[tuple[str, str]] = [
 
 
 @pytest.fixture(scope="module")
-def config() -> dict[str, object]:
+def config() -> dict[str, Any]:
     """Load the production config once."""
     return fb.load_config()
 
@@ -89,7 +90,7 @@ def config() -> dict[str, object]:
     ("label", "line", "gone"), CONTACT_SEEDS, ids=[s[0] for s in CONTACT_SEEDS]
 )
 def test_l1_a_contact_identifier_is_removed(
-    config: dict[str, object], label: str, line: str, gone: list[str]
+    config: dict[str, Any], label: str, line: str, gone: list[str]
 ) -> None:
     """L1: the `replace` rules remove each seeded value, and the guard finds nothing left."""
     out = fb.scrub(line, "log", config)
@@ -103,7 +104,7 @@ def test_l1_a_contact_identifier_is_removed(
     ("label", "line", "gone"), CONTACT_SEEDS, ids=[s[0] for s in CONTACT_SEEDS]
 )
 def test_l1_seeded_negative_the_guard_alone_catches_every_seed(
-    config: dict[str, object], label: str, line: str, gone: list[str]
+    config: dict[str, Any], label: str, line: str, gone: list[str]
 ) -> None:
     """L1 negative: with the `replace` rules removed, the guard drops the raw seeded line.
 
@@ -115,7 +116,7 @@ def test_l1_seeded_negative_the_guard_alone_catches_every_seed(
 
 
 @pytest.mark.parametrize(("label", "line"), KEPT_LINES, ids=[k[0] for k in KEPT_LINES])
-def test_l1_ids_and_counters_are_kept(config: dict[str, object], label: str, line: str) -> None:
+def test_l1_ids_and_counters_are_kept(config: dict[str, Any], label: str, line: str) -> None:
     """L1: the owner's rule: session, turn, trace and task ids pass the scrub and the guard."""
     out = fb.scrub(line, "log", config)
 
@@ -123,7 +124,7 @@ def test_l1_ids_and_counters_are_kept(config: dict[str, object], label: str, lin
     assert not fb.guard_hits(out, "log", config), f"{label}: the guard drops the line"
 
 
-def test_l1_the_digit_run_rule_does_not_touch_a_usage_row(config: dict[str, object]) -> None:
+def test_l1_the_digit_run_rule_does_not_touch_a_usage_row(config: dict[str, Any]) -> None:
     """L1: a usage row holds `ts_ms` (13 digits). The digit rule is for log lines only."""
     row = '{"ts_ms":1797242400123,"session":"20261214_100000_abcd1234","model":"m"}'
 
@@ -133,7 +134,7 @@ def test_l1_the_digit_run_rule_does_not_touch_a_usage_row(config: dict[str, obje
 
 
 def test_l1_a_bare_uuid_in_a_signal_cli_error_is_caught_by_the_guard(
-    config: dict[str, object],
+    config: dict[str, Any],
 ) -> None:
     """L1: only inside the two RPC error templates a bare UUID is account text (design O8).
 
@@ -150,7 +151,7 @@ def test_l1_a_bare_uuid_in_a_signal_cli_error_is_caught_by_the_guard(
     assert not fb.guard_hits(other, "log", config)
 
 
-def test_l2_the_processors_run_in_the_designed_order(config: dict[str, object]) -> None:
+def test_l2_the_processors_run_in_the_designed_order(config: dict[str, Any]) -> None:
     """L2: contact identifiers, secrets, guard, parse, level filter, drop fields."""
     processors = [next(iter(p)) for p in fb._processor_list(config)]  # noqa: SLF001
 
@@ -163,7 +164,7 @@ def test_l2_the_processors_run_in_the_designed_order(config: dict[str, object]) 
     assert processors.count("replace") == 2
 
 
-def test_l2_nothing_fails_open(config: dict[str, object]) -> None:
+def test_l2_nothing_fails_open(config: dict[str, Any]) -> None:
     """L2: `fail_on_error` on every `replace`, a timeout on the script, the error guard first."""
     plist = fb._processor_list(config)  # noqa: SLF001
     for processor in plist:
@@ -180,7 +181,7 @@ def test_l2_nothing_fails_open(config: dict[str, object]) -> None:
         assert field in last_drop, f"{field} must be dropped before the output"
 
 
-def test_l2_the_output_is_the_hermes_index_with_its_own_user(config: dict[str, object]) -> None:
+def test_l2_the_output_is_the_hermes_index_with_its_own_user(config: dict[str, Any]) -> None:
     """L2: one output, the Hermes index, the `filebeat_hermes` user, a password from the environment."""
     out = config["output.elasticsearch"]
     assert isinstance(out, dict)
@@ -192,7 +193,7 @@ def test_l2_the_output_is_the_hermes_index_with_its_own_user(config: dict[str, o
 
 
 def test_l2_the_inputs_read_only_the_two_files_with_a_small_fingerprint(
-    config: dict[str, object],
+    config: dict[str, Any],
 ) -> None:
     """L2: `agent.log` and `usage.jsonl` (with their backups), fingerprint length 64 (design M21)."""
     inputs = config["filebeat.inputs"]
@@ -264,7 +265,7 @@ def _hermes(event: dict[str, object]) -> dict[str, object]:
 
 
 @pytest.fixture(scope="module")
-def l3_events(config: dict[str, object]) -> list[dict[str, object]]:
+def l3_events(config: dict[str, Any]) -> list[dict[str, object]]:
     """Run the real Filebeat with the production processors on the two fixtures."""
     variant = fb.console_variant(config, config["filebeat.inputs"], config["processors"])
     return fb.run_filebeat(
@@ -344,7 +345,7 @@ def test_l3_a_usage_row_of_100_bytes_is_read_and_keeps_its_ids(
 
 
 def test_l3_control_the_raw_config_without_the_filter_lets_every_seed_through(
-    config: dict[str, object],
+    config: dict[str, Any],
 ) -> None:
     """L3 control: the same fixture with no processors holds the seeded values (the instrument can fail)."""
     variant = fb.console_variant(config, config["filebeat.inputs"], [])
@@ -358,13 +359,13 @@ def test_l3_control_the_raw_config_without_the_filter_lets_every_seed_through(
 
 
 def test_l3_seeded_negative_the_guard_alone_drops_every_contact_seed(
-    config: dict[str, object],
+    config: dict[str, Any],
 ) -> None:
     """L3 negative: with only the guard (no `replace`, no script), no seeded line reaches the output."""
-    guard_only = [p for p in config["processors"] if "drop_event" in p][:2]  # type: ignore[index]
+    guard_only = [p for p in config["processors"] if "drop_event" in p][:2]
     lines = [f"2026-12-14 10:00:00,100 INFO t.x: {line}" for _, line, _ in CONTACT_SEEDS]
     lines.append("2026-12-14 10:00:09,000 INFO t.x: SENTINEL-LOG-DONE")
-    variant = fb.console_variant(config, [config["filebeat.inputs"][0]], guard_only)  # type: ignore[index]
+    variant = fb.console_variant(config, [config["filebeat.inputs"][0]], guard_only)
     events = fb.run_filebeat(
         variant, {"agent.log": "\n".join(lines) + "\n"}, markers=["SENTINEL-LOG-DONE"]
     )
@@ -383,7 +384,7 @@ function process(event) {
 
 
 def test_l3_a_script_that_throws_or_times_out_does_not_leak_the_line(
-    config: dict[str, object],
+    config: dict[str, Any],
 ) -> None:
     """L3 (design M20): a processor failure passes the original line in Filebeat; the guard drops it."""
     lines = [
@@ -393,8 +394,8 @@ def test_l3_a_script_that_throws_or_times_out_does_not_leak_the_line(
         "2026-12-14 10:00:03,100 INFO t.x: SENTINEL-LOG-DONE",
     ]
     # Keep only the script and the two guards: the `replace` rules would hide the failure.
-    chain = [p for p in config["processors"] if "script" in p or "drop_event" in p][:3]  # type: ignore[index]
-    variant = fb.console_variant(config, [config["filebeat.inputs"][0]], chain)  # type: ignore[index]
+    chain = [p for p in config["processors"] if "script" in p or "drop_event" in p][:3]
+    variant = fb.console_variant(config, [config["filebeat.inputs"][0]], chain)
     events = fb.run_filebeat(
         variant,
         {"agent.log": "\n".join(lines) + "\n"},

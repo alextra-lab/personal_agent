@@ -90,13 +90,13 @@ def test_p1_every_detector_has_a_sample_and_a_guard_pattern() -> None:
 def test_p1_the_guard_alone_drops_every_detector_sample_in_the_real_filebeat() -> None:
     """P1 in the real Filebeat: with no script, every sample is dropped by the guard (seeded negative)."""
     config = fb.load_config()
-    guard_only = [p for p in config["processors"] if "drop_event" in p][:2]  # type: ignore[index]
+    guard_only = [p for p in config["processors"] if "drop_event" in p][:2]
     lines = []
     for name, sample in DETECTOR_SAMPLES.items():
         # One event for each sample: the sample may hold newlines, and the multiline parser joins them.
         lines.append(f"2026-12-14 10:00:00,100 INFO t.x: {name} {sample}")
     lines.append("2026-12-14 10:00:09,000 INFO t.x: SENTINEL-LOG-DONE")
-    variant = fb.console_variant(config, [config["filebeat.inputs"][0]], guard_only)  # type: ignore[index]
+    variant = fb.console_variant(config, [config["filebeat.inputs"][0]], guard_only)
 
     events = fb.run_filebeat(
         variant, {"agent.log": "\n".join(lines) + "\n"}, markers=["SENTINEL-LOG-DONE"]
@@ -153,7 +153,7 @@ def test_p2_the_real_filebeat_gives_the_output_of_redact_text_on_the_seshat_corp
     the script cannot finish in time would be dropped by the guard, and the test would miss it.
     """
     config = fb.load_config()
-    script = next(p for p in config["processors"] if "script" in p)  # type: ignore[index,attr-defined]
+    script = next(p for p in config["processors"] if "script" in p)
     cases = _corpus()
     lines = [json.dumps({"message": case, "n": i}) for i, case in enumerate(cases)]
     lines.append(json.dumps({"message": "SENTINEL-CORPUS-DONE", "n": -1}))
@@ -179,7 +179,7 @@ def test_p2_the_real_filebeat_gives_the_output_of_redact_text_on_the_seshat_corp
         timeout=170,
     )
 
-    by_n = {int(e["n"]): e for e in events if "n" in e}  # type: ignore[call-overload]
+    by_n = {int(str(e["n"])): e for e in events if "n" in e}
     wrong: list[str] = []
     for i, case in enumerate(cases):
         event = by_n.get(i)
@@ -213,7 +213,7 @@ def test_p2_the_corpus_has_a_hit_for_every_detector() -> None:
 def test_the_two_rpc_error_templates_lose_their_uuids_in_the_real_filebeat(line: str) -> None:
     """Design O8: a bare UUID inside the two signal-cli RPC error templates is removed, nowhere else."""
     config = fb.load_config()
-    script = next(p for p in config["processors"] if "script" in p)  # type: ignore[index,attr-defined]
+    script = next(p for p in config["processors"] if "script" in p)
     other = "Loaded profile 123e4567-e89b-42d3-a456-426614174000 from cache"
     lines = [json.dumps({"message": m, "n": i}) for i, m in enumerate([line, other])]
     lines.append(json.dumps({"message": "SENTINEL-RPC-DONE", "n": -1}))
@@ -233,6 +233,6 @@ def test_the_two_rpc_error_templates_lose_their_uuids_in_the_real_filebeat(line:
         variant, {"rpc.ndjson": "\n".join(lines) + "\n"}, markers=["SENTINEL-RPC-DONE"]
     )
 
-    by_n = {int(e["n"]): str(e["message"]) for e in events if "n" in e}  # type: ignore[call-overload]
+    by_n = {int(str(e["n"])): str(e["message"]) for e in events if "n" in e}
     assert "123e4567" not in by_n[0] and "<account>" in by_n[0]
     assert by_n[1] == other, "outside the templates the UUID stays"

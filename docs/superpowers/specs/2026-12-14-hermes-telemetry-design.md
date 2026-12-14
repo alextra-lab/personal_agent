@@ -145,7 +145,7 @@ How a person's identifier appears, from the source of the Signal adapter (`plugi
 - **User and role.** User and role `filebeat_hermes`: cluster `monitor`; index `hermes-telemetry-*` with `create_doc` and `auto_configure` only (the pattern of `filebeat_caddy`). The password is `ES_FILEBEAT_HERMES_PASSWORD` in `/opt/seshat/.env`; the compose entry reads it with `${ES_FILEBEAT_HERMES_PASSWORD:-}` (never `:?`).
 - **Read grant.** `grafana_es` gets `read`, `view_index_metadata`, `monitor` on `hermes-telemetry-*`. A static test checks that every other role matches no `hermes-telemetry-*` name (`fnmatch`).
 - **Template before the first write (finding 1).** Nothing in the code enforces this. `setup-elasticsearch.sh` continues after a failed PUT and exits 1 only at the end. With `auto_configure`, a first write then makes a dynamic index with no strict mapping and no `hermes.message.raw`, and a `regexp` on a field that does not exist returns 0 hits, which looks like success. So the deploy has **gates that master checks** (see "Deploy order"):
-  1. `GET _index_template/hermes-telemetry` and `GET _ilm/policy/hermes-telemetry` return 200. Master reads the exit status of the setup script and these two answers. The shipper does not start before both are 200.
+  1. `GET _index_template/hermes-telemetry-template` and `GET _ilm/policy/hermes-telemetry-policy` return 200. Master reads the exit status of the setup script and these two answers. The shipper does not start before both are 200.
   2. **The probe.** With the credential of `filebeat_hermes`, master writes one fixed document of mapped fields only: `{"@timestamp": "<now>", "hermes": {"kind": "probe", "message": "write probe"}}`. 201 is the answer. Then master reads `GET hermes-telemetry-<yyyy-mm>/_mapping` and requires `dynamic: "strict"` and `hermes.message.fields.raw.type: "wildcard"`. If either is missing, master stops, deletes the index (it holds only the probe) and fixes the template.
   3. **The positive control.** A `regexp` query on `hermes.message.raw` with the value `.*probe.*` must return more than 0 hits. A check that cannot return a hit proves nothing.
   4. The panels and the checks filter on `hermes.kind: (log OR usage)`, so the probe document never shows.
@@ -296,7 +296,7 @@ Documents to update: this design, and `docs/superpowers/specs/2026-12-13-hermes-
 Order (each step is idempotent). Steps 1 to 4 can run before any Hermes change.
 
 1. Pull the merged code to the host, so that the new compose file is on the host. **Only then** write `ES_FILEBEAT_HERMES_PASSWORD` to `/opt/seshat/.env` (12 or more characters from `A-Za-z0-9._~+=-`; names only in any output). Reason: `es-security-bootstrap.sh` re-posts every user's password from the env files (`:155-163`). A mismatch gives a running client a 401 while the script stays green.
-2. Run `scripts/setup-elasticsearch.sh`. **Gate 1:** `GET _index_template/hermes-telemetry` and `GET _ilm/policy/hermes-telemetry` return 200. The script continues after a failed PUT, so the exit status alone is not enough.
+2. Run `scripts/setup-elasticsearch.sh`. **Gate 1:** `GET _index_template/hermes-telemetry-template` and `GET _ilm/policy/hermes-telemetry-policy` return 200. The script continues after a failed PUT, so the exit status alone is not enough.
 3. Run `scripts/es-security-bootstrap.sh`. **Gate 2 (finding 8):** for 2 minutes after it, the Caddy Filebeat log shows no 401 and no `security_exception`, and the gateway's ES drop counter does not rise (the handler "drops lines, and counts them", `ES_SECURITY.md`; the build writes the counter name in the runbook).
 4. **The probe and the mapping read-back** (D2): 201; `dynamic: strict`; the `raw` wildcard; the positive control returns more than 0.
 5. Deploy Hermes (`cd /opt/seshat/docker/hermes && docker compose -p hermes up -d --build`, or `make harness HARNESS=hermes`, which also starts `filebeat-hermes` through the ADDONS list). `check-overlay.py` and the registration check of `check-bump.py` must pass.
@@ -325,8 +325,8 @@ Rollback: stop `filebeat-hermes` (`docker compose -f docker-compose.cloud.yml st
 - **O4. Cost.** Decided by master: not shipped.
 - **O5. The volume name.** `hermes_hermes_data` is Compose's project prefix plus the volume key. A change of the project name or of the key breaks the shipper. The `HERMES_DATA_VOLUME` variable and a test that compares the default with `name:` plus the key in the Hermes compose file contain the risk. As designed.
 - **O6. A Hermes upgrade.** The hook payload and the log format are Hermes internals. `check-bump.py` gets the registration and failure-path checks (D4). As designed.
-- **O7. A change to FRE-1852 code.** PR #1557 is merged. The ADDONS list changes `harness.sh` and its test, which belong to FRE-1852. The design asks master to accept that change in this ticket's build. The other way is to put `filebeat-hermes` in HERMES: then `switch seshat` would stop it, `harness.sh up` would still not start it, and no new list is needed. The cost is a shipper that stops while Seshat runs, so the last Hermes lines wait for the next switch.
-- **O8. Bare account UUIDs in signal-cli error text.** Not removable by context (see "Signal identifiers in the logs"). The design accepts it as residual risk, like free text in Seshat. The owner can ask for the stricter rule (drop every `Signal RPC` error line) at the cost of those errors.
+- **O7. (Decided by master: the ADDONS list. Built.)** A change to FRE-1852 code.** PR #1557 is merged. The ADDONS list changes `harness.sh` and its test, which belong to FRE-1852. The design asks master to accept that change in this ticket's build. The other way is to put `filebeat-hermes` in HERMES: then `switch seshat` would stop it, `harness.sh up` would still not start it, and no new list is needed. The cost is a shipper that stops while Seshat runs, so the last Hermes lines wait for the next switch.
+- **O8. (Decided by master: remove the UUIDs inside the two signal-cli RPC error templates only. Built; see "Changes in the build". The text below is the old residual-risk wording.)** Bare account UUIDs in signal-cli error text. Not removable by context (see "Signal identifiers in the logs"). The design accepts it as residual risk, like free text in Seshat. The owner can ask for the stricter rule (drop every `Signal RPC` error line) at the cost of those errors.
 
 ## Changes in revision 2
 
@@ -344,6 +344,24 @@ Rollback: stop `filebeat-hermes` (`docker compose -f docker-compose.cloud.yml st
 | 10. L3 skips without Docker | D3 tests: plain YAML mount test, L3 fails in CI |
 | Minor: sessions merged as `<uuid>` | Removed: ids are kept (owner's rule) |
 | Owner's scope change | Intent; D3 (contact context rules, secret port, parity P1 and P2, guard shapes); D4 (no hash); "Signal identifiers in the logs" (bare UUID report) |
+
+## Changes in the build (step 2)
+
+What the build changed or decided against the text above. The text above stays as the design record.
+
+| Point | Build |
+|-------|-------|
+| Names | Template `hermes-telemetry-template`, ILM policy `hermes-telemetry-policy` (gate 1 reads these two names). Both are PUT by `scripts/setup-elasticsearch.sh` after the Caddy block |
+| O7 | The ADDONS list is in `harness.sh`. `test_harness_switch.py` pins `cloud == PLATFORM | SESHAT | ADDONS`, with no overlap, and tests `up` with no name, `up filebeat-hermes`, `switch hermes` (starts it after Hermes, `--no-deps`), `switch seshat` (does not name it) and `status` |
+| O8 | A UUID is removed only after `Signal RPC error (` and `Signal RPC <method> failed:`, by a script rule that runs before the 13 detectors. No blanket UUID removal. The parity corpus holds this case as removed |
+| The filter | `hermes-redact.js` is a port of the 13 detectors, in order. The private-key and JWT detectors are procedural (a regex there is quadratic in goja). `basic_auth` caps the run at 4096 in code, because the RE2 repeat bound is 1000. A script that throws or times out (200 ms) leaves an `error.message`, and a `drop_event` removes that event (fail closed) |
+| Contact rules | The digit-run rule (9 or more digits) applies to log lines only, not to usage rows. The `group:` rule needs 20 or more base64 characters. The `source=` label is not a rule (it is not a contact label in Hermes). The guard has two more patterns: `signal:<uuid>` and a label followed by anything but `<` |
+| Proof | L1 and L2 (always), L3 and P2 (real Filebeat 8.19.0; in CI a missing Docker or image fails the test, and the pinned image is pulled), P1 (names and order equal `redaction.py`, a sample for each detector, and the guard catches each sample). P2 runs the Seshat corpus (`test_redaction.py`, `test_redaction_records.py`, 53 unlucky shapes of 20,000 characters) through the production script and compares with `redact_text` |
+| Hook | `docker/hermes/usage-hook.py`. The command is `/opt/hermes/.venv/bin/python -I -S /opt/usage-hook.py` (the venv python of the image). `hooks_auto_accept: false` and `logging.level: INFO` are in `config.yaml` and in the overlay, and `check-overlay.py` checks both effective values. `check-bump.py` check 13 ran in the v1.0.3 image: PASSED. `hermes-config` makes `logs/usage` (owner 10001, mode 0755) |
+| Compose | `filebeat-hermes` has `read_only`, `cap_drop ALL`, `no-new-privileges`, `mem_limit 256m`, `pids_limit 256`, a tmpfs for `/tmp`. A scratch run of the baked image with the real mount flags (`volume-subpath=logs,readonly`) read the log, wrote its registry and could not see `sessions/` or write to the mount |
+| Not tested | `docker compose up -d --dry-run` with the volume missing: the worker hook of this environment blocks `compose up`, also with `--dry-run`. M12 measured it in scratch projects; the build tests `config` with and without the profile and with a volume name that does not exist |
+| Dashboard | **Not built.** The `create-visualization` skill needs an authoring Grafana on the production network and a gate on real recent data. Neither exists before the deploy: the index has no rows. The datasource `es-hermes-telemetry` is provisioned. Master builds `hermes_turns.json` after the first Signal turn, with the skill, against real rows. Acceptance criterion 5 is checked live, as before |
+| Rotation | The bootstrap script now refuses to run while `ES_FILEBEAT_HERMES_PASSWORD` is empty. Write the password before the script runs (deploy order, step 1) |
 
 ## Measurement log
 

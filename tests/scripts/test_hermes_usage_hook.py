@@ -16,6 +16,7 @@ import sys
 import threading
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 import yaml
@@ -236,8 +237,9 @@ def test_an_unwritable_folder_is_silent(tmp_path: Path) -> None:
 
 
 def test_a_traceback_cannot_reach_stderr(tmp_path: Path) -> None:
-    """Hermes copies 400 characters of the hook's stderr into agent.log. A folder that is a file
-    makes `os.open` raise inside the script: nothing may come out.
+    """Nothing reaches stderr, which Hermes copies (400 characters) into agent.log.
+
+    A folder that is a file makes `os.open` raise inside the script.
     """
     blocker = tmp_path / "blocker"
     blocker.write_text("not a folder")
@@ -319,16 +321,17 @@ _COMMAND = "/opt/hermes/.venv/bin/python -I -S /opt/usage-hook.py"
 _EVENTS = ("post_api_request", "post_auxiliary_call")
 
 
-def _config() -> dict[str, object]:
-    return yaml.safe_load((_HERMES / "config.yaml").read_text())  # type: ignore[no-any-return]
+def _config() -> dict[str, Any]:
+    config: dict[str, Any] = yaml.safe_load((_HERMES / "config.yaml").read_text())
+    return config
 
 
 def test_the_command_is_equal_in_the_config_the_allowlist_and_the_mount() -> None:
     """Consent is a match of the exact (event, command) pair. One character of drift = no hook."""
     hooks = _config()["hooks"]
-    assert sorted(hooks) == sorted(_EVENTS)  # type: ignore[arg-type]
+    assert sorted(hooks) == sorted(_EVENTS)
     for event in _EVENTS:
-        assert hooks[event] == [{"command": _COMMAND, "timeout": 2}]  # type: ignore[index]
+        assert hooks[event] == [{"command": _COMMAND, "timeout": 2}]
     approvals = json.loads((_HERMES / "shell-hooks-allowlist.json").read_text())["approvals"]
     assert sorted((a["event"], a["command"]) for a in approvals) == sorted(
         (e, _COMMAND) for e in _EVENTS

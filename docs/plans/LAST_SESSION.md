@@ -1,49 +1,57 @@
-# Last session — master, 2026-12-06 to 2026-12-13
+# Last session — master, 2026-12-13 to 2026-12-14
 
 ## Doing / discussing  (≤5 sentences)
-Master took FRE-1837 (planner decline rule on Qwen4) to an end: the prompt shipped, and the owner
-closed the Qwen4 planner gate after a live A/B. FRE-1838 (Needs Approval) holds the 5 open questions.
-The owner asked whether to fine-tune with Unsloth. Master advised no, for now, and the owner gave no
-decision. The last activity was slm_server's Mac tests (Strata engine, new Q8 MTP shard). Master held
-its probes during them. Production came back unchanged on b13000. No worker runs.
+Master worked through the Hermes backlog. FRE-1843 (sandbox plotting image) and FRE-1848 (charts and
+widgets in the Hermes Webapp, through Hermes's own `/output` folder) are Done. The owner's live test of
+FRE-1848 passed on the Webapp and on Signal. The upstream gap report for Hermes is final but NOT posted:
+the owner posts it (see below). The owner then declined more work for now and invoked the reset.
 
 ## What was decided and why
-- **The expected result was wrong, not the model.** Master called the 2 live healthcheck expansions
-  "misses". The owner asked whether "decline" was even right. Every model with a planner expanded a
-  deep healthcheck (GLM 8/8, Flash-Next 2/2, Qwen4). The only defensible defect is the one-task plan.
-- **Do not read intent from model output.** Master said that a HYBRID plan "meant" SINGLE. The owner
-  rejected this. Memory: `feedback_model_output_shows_no_intent.md`.
-- **The A/B, not D7, decided the gate.** D7 passed 13/13, but live answers were slower and less
-  accurate with the gate open. Memory: `project_qwen4_planner_gate_closed_after_ab.md`. It also holds
-  why a split buys no speed on the local model (sequential fan-out).
-- **Prompt variants were tested and not shipped** (scratchpad batch, 3 draws, Qwen4 thinking off):
-  removing `Strategy: HYBRID` plus a neutral first sentence gave 15/15 fixture declines. The skill-name
-  line (FRE-1617) made both live requests decline 6/6. These numbers are on FRE-1837 and FRE-1838.
-- **The memory digest does not explain the misses** (13/15 against 14/15 declines). Do not re-test it.
-- **Fine-tuning (Unsloth): master advised against it now.** The reasons were too little labelled
-  data, frequent model swaps, and cheaper fixes (FRE-1838 Q1 and FRE-1617). Unsloth support for Qwen4
-  was not checked. The owner did not answer. Treat it as open, not refused.
+- **Hermes as designed, not patched.** The first FRE-1848 design was a Hermes plugin that called
+  private Hermes functions. It failed live (no sandbox found in the hook). The owner asked "Are we
+  attempting to modify the default behavior of Hermes". Master switched to Hermes's designed `/output`
+  volume. Rule for the next session: before any Hermes change, look for the feature Hermes already has.
+  Memory: `project_hermes_vs_seshat_comparison.md`.
+- **R2 was rejected for `/output`.** Hermes translates `/output/x` only to a host folder. A bucket
+  adds network and keys, and Hermes cannot read it.
+- **The owner accepted three costs ("All 3")**: approval prompts, one folder that all sandboxes
+  share, and 128 MB with a 14-day prune.
+- **The approval prompts are wider than planned.** Master expected prompts only for `rm -rf` and
+  similar. With any host-path volume, Hermes applies its full command guard in the sandbox, so every
+  `python3 - <<'EOF'` chart script asks too (`approval/gate.py` `_should_skip_container_guards`).
+  The owner saw it on Signal and approved. No ticket yet. File one only if the owner says the prompts
+  get in the way.
+- **Moving the Hermes stack from Docker to Podman** is a separate spike, FRE-1849 (Needs Approval).
+  The owner: "not yet approved".
+- **Multi-user is out of scope** (FRE-1844 canceled). The Hermes Webapp has one owner by design.
+- **The model does not always write to `/output`.** On Signal it wrote to `/workspace`. That still
+  works on Signal, because Signal copies files out of the sandbox. In the Webapp it followed SOUL.md.
+- **Reset timing.** The owner pushed back on a reset at 35% context. Master agreed that the skill's
+  "offer a reset after each batch" is not a reason by itself. The owner then chose to reset anyway.
 
 ## Worktrees — anything special
-- `agent-a4d7a20b3425218c9` (locked): holds the gitignored D7 run directories of FRE-1837
-  (`telemetry/evaluation/fre1537-planner-probe/20261206-fre1837*`) and a copied gitignored
-  `budget.yaml`. Copy the runs out before you remove it, if the owner wants them kept.
-- `agent-a1bfa64901a31de38`: one unmerged FRE-1780 commit. Its PR #1467 is closed. Keep it until the
-  owner decides FRE-1780.
-- `explore`: uncommitted owner files. The untracked `docker/searxng/` in the main tree is the owner's
-  too. Ask before you remove either.
-- All other worktrees are merged (checked 2026-12-13). Master offered a cleanup on 2026-12-06 with
-  no answer yet.
+- Only `build` (fre-1762) and `explore` (owner files) remain as worktrees. The worktrees named in the
+  previous LAST_SESSION are gone. The FRE-1837 D7 run folders lived in one of them and may be lost.
+  The branch `fre-1780-bash-tasks-stay-on-primary` still holds the FRE-1780 commit.
+- The untracked `docker/searxng/` in the main tree is the owner's. Ask before you touch it.
 
 ## Answers for the fresh start
-- **Awaiting Deploy holds 7 tickets that are older than this session** (FRE-1824, FRE-1831,
-  FRE-1821, FRE-1803 and older ones). Master did not work on them in this session. Read each ticket's
-  last comment for the check it waits for.
-- **Open owner decisions:** which FRE-1838 questions to build (Q5, the `level: WARN` count, is small
-  and caused false answers in both A/B arms), and Unsloth fine-tuning.
-- **The healthcheck skill counts warnings with `level: WARN`.** The field value is `WARNING`. Until
-  FRE-1838 Q5 is fixed, a Seshat answer that says "0 warnings" is not to be believed.
-- **Still open from 2026-12-06:** PR #1511 (Dependabot `glob`) is not reviewed. The
-  `verify_dev_agent_github.py` cleanup offer has no answer. FRE-1780 is on hold although `Approved`.
-- **Mac test windows:** slm_server messages master before each window and when production is back.
-  Hold probes and evals in between. Check the first `agent-monitors-slm-health` probe after the window.
+- **Upstream Hermes issue: the owner posts it.** Both GitHub tokens on the VPS answer 403 for another
+  repo (memory: `reference_github_tokens_cannot_post_upstream.md`). The final title and body are FRE-1848
+  comment `1e8875a0`. When the owner sends the issue link, add it to FRE-1848.
+- **Hermes tickets still open:** FRE-1839 and FRE-1842 wait for their last acceptance criteria. Read
+  each ticket's last comment. FRE-1840 is Approved, but the strategy doc proposes closing it (no
+  sharing between Seshat and Hermes). FRE-1845, FRE-1846 and FRE-1847 are Backlog. The strategy doc
+  (link in the Hermes memory note) holds 6 open owner decisions.
+- **Hermes safety rules from the README and memory still apply.** No live Hermes turn without the
+  owner's go. Inspect the image only with `docker run --rm --network none --entrypoint sh`. Never
+  `docker compose -p hermes config` or a full `docker inspect` of the Hermes containers.
+- **Mac model server:** production seen on 2026-12-14 as b13000, UD-Q8_K_XL, MTP depth 1. The test
+  window that day found no gain from llama.cpp master, and DFlash2 was about 2 times slower than MTP.
+  slm_server messages master before each window and when production is back. Hold probes in between.
+- **Carried from 2026-12-13, still open:** the older Awaiting Deploy tickets (FRE-1824, FRE-1831,
+  FRE-1821, FRE-1803 and older). The owner decisions on FRE-1838 and Unsloth fine-tuning. PR #1511
+  (Dependabot `glob`) is not reviewed. The healthcheck skill counts `level: WARN`, but the logs write
+  `WARNING`, so a Seshat answer of "0 warnings" cannot be trusted until FRE-1838 Q5 is fixed.
+- **Local `main` is ahead of `origin`** by the LAST_SESSION commits only. A bare `git push` to main is
+  blocked by a hook. Push them through a docs PR when convenient.

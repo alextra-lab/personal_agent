@@ -45,11 +45,13 @@ _ON_VPS := $(shell test -d $(VPS_DEPLOY_PATH) && echo 1 || echo 0)
 
 ifeq ($(_ON_VPS),1)
     CLOUD_EXEC = docker compose -f $(VPS_DEPLOY_PATH)/docker-compose.cloud.yml
+    HARNESS_EXEC = bash $(VPS_DEPLOY_PATH)/infrastructure/scripts/harness.sh
 else
     CLOUD_EXEC = ssh $(SSH_HOST) "cd $(VPS_DEPLOY_PATH) && docker compose -f docker-compose.cloud.yml"
+    HARNESS_EXEC = ssh $(SSH_HOST) "cd $(VPS_DEPLOY_PATH) && bash infrastructure/scripts/harness.sh"
 endif
 
-.PHONY: help services up down stop restart ps logs rebuild rebuild-pwa shell health tool-failure-coverage \
+.PHONY: help services up down stop restart ps logs rebuild rebuild-pwa harness harness-status shell health tool-failure-coverage \
         infra-up infra-down dev \
         deploy build build-full vps-bootstrap \
         tunnel-up tunnel-down tunnel-status _tunnel-guard \
@@ -76,6 +78,8 @@ help:
 	@echo "  make logs [SERVICE=x]     Tail service logs"
 	@echo "  make rebuild SERVICE=x    Local: build + restart one service"
 	@echo "  make rebuild-pwa          VPS: build + restart the production PWA only"
+	@echo "  make harness HARNESS=hermes|seshat   VPS: stop the other harness, start this one (FRE-1852)"
+	@echo "  make harness-status       VPS: the active harness and the running services"
 	@echo "  make shell SERVICE=x      Exec shell into a service (bash, sh fallback)"
 	@echo "  make health               Ping /health (port 9000 local, 9001 cloud)"
 	@echo ""
@@ -115,8 +119,11 @@ help:
 services:
 	@$(COMPOSE) config --services
 
+# Cloud: `harness.sh up` adds --no-deps while Hermes is active. A plain `up -d caddy` would start the
+# gateway and the PWA again through depends_on (FRE-1852).
 up:
-	@$(COMPOSE) up -d $(SERVICE)
+	@[ "$(ENV)" != "cloud" ] || bash infrastructure/scripts/harness.sh guard $(SERVICE)
+	@if [ "$(ENV)" = "cloud" ]; then bash infrastructure/scripts/harness.sh up $(SERVICE); else $(COMPOSE) up -d $(SERVICE); fi
 	@[ -n "$(SERVICE)" ] || [ "$(ENV)" != "local" ] || bash scripts/init-services.sh
 	@# Always (re)apply ES templates after a full-stack up. Idempotent; the
 	@# script has its own readiness wait. Cloud env uses 127.0.0.1:9200 too —
@@ -130,6 +137,7 @@ stop:
 	@$(COMPOSE) stop $(SERVICE)
 
 restart:
+	@[ "$(ENV)" != "cloud" ] || bash infrastructure/scripts/harness.sh guard $(SERVICE)
 	@$(COMPOSE) restart $(SERVICE)
 
 ps:
@@ -140,14 +148,27 @@ logs:
 
 rebuild:
 	@[ -n "$(SERVICE)" ] || { echo "Usage: make rebuild SERVICE=<name>  (run 'make services' to list)"; exit 1; }
+	@[ "$(ENV)" != "cloud" ] || bash infrastructure/scripts/harness.sh guard $(SERVICE)
 	@BUILD_FINGERPRINT=$$(uv run python -m scripts.eval.gateway_freshness --print-fingerprint) $(COMPOSE) build $(SERVICE)
 	@BUILD_FINGERPRINT=$$(uv run python -m scripts.eval.gateway_freshness --print-fingerprint) $(COMPOSE) up -d --no-deps $(SERVICE)
 
 # The trust ladder approves a PWA rebuild, so this target runs without a permission prompt (FRE-1798).
 # Keep the compose file and the service fixed. A variable here would open the other services too.
 rebuild-pwa:
+	@bash infrastructure/scripts/harness.sh guard seshat-pwa
 	@docker compose -f docker-compose.cloud.yml build seshat-pwa
 	@docker compose -f docker-compose.cloud.yml up -d --no-deps seshat-pwa
+
+# Harness switch (FRE-1852): Hermes or Seshat runs, never both. Stops with `stop`, never `down`. Run it
+# on the VPS. The ask rule in .claude/settings.json covers it, and the worker hooks block it.
+# Give the options as make variables, after the target (a variable before `make` misses the ask rule):
+#   make harness HARNESS=hermes HARNESS_DRY_RUN=1   prints the Docker commands and runs none
+#   make harness HARNESS=hermes HARNESS_FORCE=1     skips the busy check
+harness:
+	@bash infrastructure/scripts/harness.sh switch "$(HARNESS)"
+
+harness-status:
+	@bash infrastructure/scripts/harness.sh status
 
 shell:
 	@[ -n "$(SERVICE)" ] || { echo "Usage: make shell SERVICE=<name>  (run 'make services' to list)"; exit 1; }
@@ -228,8 +249,11 @@ _tunnel-guard:
 	@[ "$(_ON_VPS)" = "1" ] || [ -n "$(SSH_HOST)" ] || \
 	  { echo "ERROR: VPS_SSH_HOST is not set — required to reach the VPS from this machine"; exit 1; }
 
+# `docker compose start cloudflared` starts its stopped dependencies (caddy, then the gateway and the PWA;
+# measured on a scratch project, FRE-1852). So the start goes through harness.sh, which adds --no-deps
+# while Hermes is active.
 tunnel-up: _tunnel-guard
-	@$(CLOUD_EXEC) start cloudflared
+	@$(HARNESS_EXEC) up cloudflared
 
 tunnel-down: _tunnel-guard
 	@$(CLOUD_EXEC) stop cloudflared

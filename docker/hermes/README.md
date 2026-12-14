@@ -6,6 +6,10 @@ files and sessions. It has no access to Seshat's datastores. Design:
 
 This is a separate Compose project (`-p hermes`). Seshat's compose commands do not depend on it.
 
+Hermes and Seshat do not run at the same time (FRE-1852). `make harness HARNESS=hermes|seshat` stops one
+and starts the other, and the platform stays on. Do not start this project by hand while Seshat is the
+active harness. See `docs/guides/HARNESS_SWITCH.md`.
+
 ## Files
 
 | File | Purpose |

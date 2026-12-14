@@ -28,6 +28,8 @@ _PREFIXES = {
 _GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 _PUSH_VALUE_OPTIONS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 _COMPOSE_VALUE_OPTIONS = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file"}
+_SHELLS = {"bash", "sh", "zsh"}
+_SHELL_VALUE_OPTIONS = {"-o", "-O", "--rcfile", "--init-file"}
 _MAKE_VALUE_OPTIONS = {"-C", "--directory", "-f", "--file", "-j", "--jobs"}
 _MAKE_DEPLOY = {
     "rebuild",
@@ -35,10 +37,11 @@ _MAKE_DEPLOY = {
     "deploy",
     "build",
     "build-full",
+    "harness",
     "tunnel-up",
     "tunnel-down",
 }
-_MAKE_READ_ONLY = {"ps", "logs", "services", "health", "help"}
+_MAKE_READ_ONLY = {"ps", "logs", "services", "health", "help", "harness-status"}
 _CONTAINER_VERBS = {"restart", "stop", "start", "rm", "kill", "rename", "update"}
 _COMPOSE_VERBS = {"up", "build", "down", "create", "pull", "push", "run"} | _CONTAINER_VERBS
 
@@ -155,6 +158,26 @@ def _classify_docker(words: Sequence[str]) -> str:
     )
 
 
+def _harness_arguments(words: Sequence[str]) -> list[str] | None:
+    """Return the arguments of ``harness.sh``, or None when the command is not that script.
+
+    The script can run as ``harness.sh``, as ``bash [options] harness.sh``, or sourced with ``source``
+    or ``.``. A shell option can take a value (``bash -o errexit harness.sh``).
+    """
+    if words[0] in _SHELLS:
+        rest = _arguments(words[1:], _SHELL_VALUE_OPTIONS)
+        script_at = words.index(rest[0], 1) if rest else len(words)
+        if "-n" in words[1:script_at]:  # a syntax check: the shell reads the script, runs nothing
+            return None
+    elif words[0] in {"source", "."}:
+        rest = _arguments(words[1:], set())
+    else:
+        rest = [words[0], *_arguments(words[1:], set())]
+    if not rest or rest[0].rsplit("/", 1)[-1] != "harness.sh":
+        return None
+    return rest[1:]
+
+
 def classify_deploy(command: str) -> str:
     """Return DEPLOY, MERGE, EXEC (a command inside a production container) or NONE."""
     found = {"NONE"}
@@ -167,6 +190,10 @@ def classify_deploy(command: str) -> str:
                 found.add("DEPLOY")
         elif words[0] in {"docker", "docker-compose"}:
             found.add(_classify_docker(words))
+        elif (harness := _harness_arguments(words)) is not None:
+            # FRE-1852: the harness switch stops production services. Only `status` is read-only.
+            if harness[:1] != ["status"]:
+                found.add("DEPLOY")
         elif words[0] == "gh":
             args = _arguments(words[1:], {"-R", "--repo", "-X", "--method"})
             api_merge = args[:1] == ["api"] and any(re.search(r"/merge$", a) for a in args)

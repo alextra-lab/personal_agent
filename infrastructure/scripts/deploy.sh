@@ -9,6 +9,10 @@
 #   --build  Pull + rebuild seshat-gateway image + restart (after code changes)
 #   --full   Pull + rebuild ALL images + restart (after dependency changes)
 #
+# While Hermes is the active harness (FRE-1852, infrastructure/scripts/harness.sh), the start step
+# starts the platform services only. A build still builds the image. The Seshat harness starts at the
+# next `make harness HARNESS=seshat`.
+#
 # Prerequisites:
 #   - VPS_SSH_HOST set in environment (required — your SSH alias for the VPS)
 #   - Repo already cloned on VPS at $DEPLOY_PATH
@@ -71,7 +75,7 @@ if $FULL; then
     git pull --ff-only &&
     $PRESERVE_BUDGET_POST &&
     docker compose -f $COMPOSE_FILE build &&
-    docker compose -f $COMPOSE_FILE up -d
+    bash infrastructure/scripts/harness.sh up
   "
   echo "==> Full rebuild + deploy to $SSH_HOST:$DEPLOY_PATH"
 elif $BUILD; then
@@ -82,7 +86,7 @@ elif $BUILD; then
     git pull --ff-only &&
     $PRESERVE_BUDGET_POST &&
     docker compose -f $COMPOSE_FILE build seshat-gateway &&
-    docker compose -f $COMPOSE_FILE up -d seshat-gateway
+    bash infrastructure/scripts/harness.sh up seshat-gateway
   "
   echo "==> Build seshat-gateway + deploy to $SSH_HOST:$DEPLOY_PATH"
 else
@@ -92,7 +96,7 @@ else
     $PRESERVE_BUDGET_PRE &&
     git pull --ff-only &&
     $PRESERVE_BUDGET_POST &&
-    docker compose -f $COMPOSE_FILE up -d
+    bash infrastructure/scripts/harness.sh up
   "
   echo "==> Pull + restart (no rebuild) to $SSH_HOST:$DEPLOY_PATH"
 fi

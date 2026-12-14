@@ -322,7 +322,12 @@ def test_the_signal_daemon_sees_nothing_else_of_the_hermes_data(hermes: dict[str
     volumes = _services(hermes)["hermes-signal"]["volumes"]
     assert isinstance(volumes, list)
     targets = {v["target"]: v for v in volumes}
-    assert set(targets) == {"/data", *(f"{_DATA}/{sub}" for sub in _SEND_SUBPATHS)}
+    # The three cache subpaths of the data volume, and the sandbox output folder (a host bind, FRE-1848).
+    assert set(targets) == {
+        "/data",
+        f"{_DATA}/output",
+        *(f"{_DATA}/{sub}" for sub in _SEND_SUBPATHS),
+    }
     assert targets["/data"]["source"] == "hermes_signal_data"
     for name in ("hermes-proxy",):
         assert "hermes_data" not in yaml.safe_dump(_services(hermes)[name].get("volumes", [])), name
@@ -761,7 +766,7 @@ def test_the_soul_file_gives_no_linear_rule() -> None:
     assert "linear" not in soul.lower()
 
 
-def test_the_sandbox_has_no_network_no_host_mount_and_a_pinned_image(
+def test_the_sandbox_has_no_network_one_host_folder_and_a_pinned_image(
     config: dict[str, object],
 ) -> None:
     term = config["terminal"]
@@ -770,17 +775,59 @@ def test_the_sandbox_has_no_network_no_host_mount_and_a_pinned_image(
     assert term["docker_network"] is False
     assert _QUALIFIED_IMAGE.fullmatch(term["docker_image"]), "a registry part is required"
     assert term["docker_mount_cwd_to_workspace"] is False
-    assert term["docker_volumes"] == ["seshat_hermes_scratch:/workspace"]
+    assert term["docker_volumes"] == _ALLOWED_VOLUMES
     for key in ("docker_forward_env", "env_passthrough"):
         assert term[key] == [], key
     assert term["docker_env"] == {}
 
 
+# The only two volumes of a sandbox (FRE-1848): the scratch volume, and the output folder, the one host path. Hermes
+# translates `/output/x` through the second entry, so the Webapp and Signal can read what the model writes there.
+_ALLOWED_VOLUMES = ["seshat_hermes_scratch:/workspace", "/opt/data/output:/output"]
+
+
+def _volume_problems(specs: list[str]) -> list[str]:
+    """What is wrong with the sandbox volume list: anything but exactly the two volumes above."""
+    problems = []
+    for spec in specs:
+        if spec not in _ALLOWED_VOLUMES:
+            source = spec.split(":", 1)[0]
+            kind = "a host path" if source.startswith(("/", "~", ".")) else "a volume"
+            problems.append(f"{kind} that is not allowed: {spec}")
+    for allowed in _ALLOWED_VOLUMES:
+        if specs.count(allowed) != 1:
+            problems.append(f"{allowed} must be listed exactly once")
+    return problems
+
+
 def test_the_sandbox_cannot_mount_a_hermes_volume_or_a_host_path(config: dict[str, object]) -> None:
-    for spec in config["terminal"]["docker_volumes"]:  # type: ignore[index]
-        source = spec.split(":", 1)[0]
-        assert not source.startswith("/"), "a host path"
-        assert source == "seshat_hermes_scratch", "only the scratch volume may be mounted"
+    """Exactly `/opt/data/output:/output` is allowed as a host path, and with no option: no `:rw`, no other target."""
+    assert _volume_problems(config["terminal"]["docker_volumes"]) == []  # type: ignore[index]
+
+
+def test_seeded_negative_the_volume_check_flags_a_second_host_path_a_hermes_volume_and_a_wider_mount() -> (
+    None
+):
+    good = list(_ALLOWED_VOLUMES)
+    assert _volume_problems(good) == []  # the control: the check passes on the good list
+    for bad in (
+        "/opt/data:/data",  # the Hermes data on the host
+        "/opt/data/output/..:/x",
+        "/var/run/docker.sock:/var/run/docker.sock",
+        "/run/hermes-podman:/run/hermes-podman",
+        "/opt/seshat:/repo:ro",
+        "~/.ssh:/root/.ssh",
+        "/opt/data/output:/output:ro",  # the exact spec only: an option changes what the sandbox can do
+        "/opt/data/output:/elsewhere",
+        "hermes_hermes_data:/data",  # the Hermes data volume
+        "hermes_data:/data",
+    ):
+        problems = _volume_problems([*good, bad])
+        assert len(problems) == 1 and bad in problems[0], bad
+    assert _volume_problems(good[:1]) == ["/opt/data/output:/output must be listed exactly once"]
+    assert _volume_problems([*good, good[1]]) == [
+        "/opt/data/output:/output must be listed exactly once"
+    ]
 
 
 def test_a_sandbox_writes_only_to_size_limited_places(
@@ -1360,7 +1407,12 @@ def test_the_service_unit_runs_as_the_sandbox_user_with_every_limit_set() -> Non
         "else --pid host shows the argv of every process"
     )
     assert unit["Service/ProtectSystem"] == ["strict"]
-    assert unit["Unit/AssertPathIsMountPoint"] == ["/var/lib/hermes-sandbox/data"]
+    # The store and the sandbox output folder (FRE-1848) must both be mounted: a missing mount is a plain directory.
+    assert unit["Unit/AssertPathIsMountPoint"] == [
+        "/var/lib/hermes-sandbox/data",
+        "/opt/data/output",
+    ]
+    assert unit["Unit/RequiresMountsFor"] == ["/var/lib/hermes-sandbox/data", "/opt/data/output"]
     assert unit["Unit/Requires"] == ["hermes-podman-netblock.service"]
     assert unit["Unit/After"] == ["hermes-podman-netblock.service"]
     hidden = " ".join(unit["Service/InaccessiblePaths"])
@@ -1379,7 +1431,9 @@ def test_the_service_unit_runs_as_the_sandbox_user_with_every_limit_set() -> Non
         assert path in tmpfs, path
     for key in ("Service/ProcSubset", "Service/NoNewPrivileges", "Service/ProtectHome"):
         assert key not in unit, f"{key} breaks rootless Podman"
-    assert unit["Service/ReadWritePaths"] == ["/var/lib/hermes-sandbox/data"]
+    # The one place of /opt/data that the sandbox writes: /opt/data itself stays a read-only bind.
+    assert unit["Service/ReadWritePaths"] == ["/var/lib/hermes-sandbox/data", "/opt/data/output"]
+    assert unit["Service/BindReadOnlyPaths"] == ["-/opt/data"]
 
 
 def test_the_netblock_unit_is_enabled_ordered_first_and_never_removes_the_rule() -> None:
@@ -1486,7 +1540,7 @@ def test_the_install_script_and_the_unit_files_agree_on_every_shared_number() ->
     service = (_PODMAN / "hermes-podman.service").read_text(encoding="utf-8")
     assert f"uid={_SB_UID},gid={_SB_UID}" in service
     data = _script_value(script, "SB_HOME") + "/data"
-    assert _unit("hermes-podman.service")["Unit/AssertPathIsMountPoint"] == [data]
+    assert _unit("hermes-podman.service")["Unit/AssertPathIsMountPoint"][0] == data
 
 
 def test_the_scratch_volume_options_of_the_install_script_equal_the_compose_file(
@@ -1681,7 +1735,7 @@ def _fake_bin(tmp_path: Path) -> Path:
         ("systemctl", _FAKE_SYSTEMCTL),
         ("podman", _FAKE_PODMAN),
         ("umount", '#!/bin/bash\necho "umount $*" >> "$FAKE_LOG"\nexit "${FAKE_UMOUNT_EXIT:-0}"\n'),
-        ("mountpoint", "#!/bin/bash\nexit 0\n"),
+        ("mountpoint", '#!/bin/bash\nexit "${FAKE_MOUNTPOINT_EXIT:-0}"\n'),
     ):
         path = bin_dir / name
         path.write_text(text, encoding="utf-8")
@@ -1700,7 +1754,8 @@ def _seed_check_tree(tmp_path: Path) -> None:
     (etc / "check.env").write_text(
         f"IMAGE='{_IMAGE}'\nSB_USER='{_user()}'\nSB_UID='{os.getuid()}'\n"
         f"SUBID_START='{_SUBUID_START}'\nSUBID_COUNT='{_SUBUID_COUNT}'\n"
-        f"SCRATCH_VOLUME='seshat_hermes_scratch'\nSCRATCH_OPTS='{_SCRATCH_OPTS}'\n",
+        f"SCRATCH_VOLUME='seshat_hermes_scratch'\nSCRATCH_OPTS='{_SCRATCH_OPTS}'\n"
+        "OUTPUT_DIR='/opt/data/output'\n",
         encoding="utf-8",
     )
     nft_text = (_PODMAN / "net-block.nft").read_text(encoding="utf-8")
@@ -1751,6 +1806,38 @@ def test_the_check_passes_on_the_good_state_fast_and_full(tmp_path: Path) -> Non
     full = _run_check(tmp_path, "full")
     assert full.returncode == 0, full.stderr
     assert "readable-file probe" in full.stdout
+
+
+def test_the_check_names_the_output_folder_when_it_is_a_mount_point(tmp_path: Path) -> None:
+    _seed_check_tree(tmp_path)
+    result = _run_check(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "ok   output folder is a mount point" in result.stdout
+
+
+def test_the_check_exits_1_when_the_output_folder_is_not_a_mount_point(tmp_path: Path) -> None:
+    """A sandbox would then write to the root disk, and the 128 MB bound would be gone without a message."""
+    _seed_check_tree(tmp_path)
+    result = _run_check(tmp_path, FAKE_MOUNTPOINT_EXIT="1")
+    assert result.returncode == 1
+    assert "/opt/data/output is not a mount point" in result.stderr
+    assert "logger -p daemon.crit" in (tmp_path / "calls.log").read_text(encoding="utf-8")
+    full = _run_check(tmp_path, "full", FAKE_MOUNTPOINT_EXIT="1")
+    assert full.returncode == 1, "the hourly canary reports it too"
+
+
+def test_the_check_uses_the_default_folder_for_a_check_env_from_before_this_change(
+    tmp_path: Path,
+) -> None:
+    _seed_check_tree(tmp_path)
+    env = tmp_path / "etc" / "check.env"
+    env.write_text(
+        env.read_text(encoding="utf-8").replace("OUTPUT_DIR='/opt/data/output'\n", ""),
+        encoding="utf-8",
+    )
+    assert "OUTPUT_DIR" not in env.read_text(encoding="utf-8")
+    assert _run_check(tmp_path).returncode == 0
+    assert _run_check(tmp_path, FAKE_MOUNTPOINT_EXIT="1").returncode == 1
 
 
 def test_the_check_exits_1_and_loads_the_rule_when_the_nft_table_is_missing(tmp_path: Path) -> None:
@@ -1891,21 +1978,26 @@ def _seed_uninstall_tree(tmp_path: Path) -> dict[str, Path]:
     (paths["etc"] / "rollback.env").write_text(
         f"GATE_repo=755 {owner} {paths['gate']}\nSEARXNG=644 {owner} {paths['searxng']}\n"
         f"SB_HOME_OWNER=755 {owner}\nNEW_cron_deny=yes\nNETAVARK_1=netavark-dhcp-proxy.socket\n"
-        "FSTAB_LINE_ADDED=yes\n",
+        "FSTAB_LINE_ADDED=yes\nOUTPUT_DIR_CREATED=yes\nOUTPUT_IMG_CREATED=yes\nOUTPUT_FSTAB_LINE_ADDED=yes\n",
         encoding="utf-8",
     )
+    (root / "opt" / "data" / "output").mkdir(
+        parents=True
+    )  # the mount point that the install created (FRE-1848)
+    (root / "var" / "lib" / "hermes-output.img").write_text("img", encoding="utf-8")
     (paths["etc"] / "unreadable-paths").write_text("/a/listed/path\n", encoding="utf-8")
     (paths["etc"] / "check.env").write_text("IMAGE='x'\n", encoding="utf-8")
     (root / "etc" / "cron.deny").write_text("hermes-sandbox\n", encoding="utf-8")
     store = root / "var" / "lib" / "hermes-sandbox-store.img"
     (root / "etc" / "fstab").write_text(
-        f"/dev/sda1 / ext4 defaults 0 1\n{store} {paths['sb_home']}/data ext4 loop 0 2\n",
+        f"/dev/sda1 / ext4 defaults 0 1\n{store} {paths['sb_home']}/data ext4 loop 0 2\n"
+        f"{root}/var/lib/hermes-output.img {root}/opt/data/output ext4 loop 0 2\n",
         encoding="utf-8",
     )
     return paths
 
 
-def _run_uninstall(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess[str]:
+def _run_uninstall(tmp_path: Path, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
     env = {
         "PATH": f"{_fake_bin(tmp_path)}:{os.environ['PATH']}",
         "HOME": "/nonexistent",
@@ -1914,7 +2006,7 @@ def _run_uninstall(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess[
     }
     env.update(extra)
     return subprocess.run(
-        ["bash", str(_PODMAN / "uninstall-podman.sh")],
+        ["bash", str(_PODMAN / "uninstall-podman.sh"), *args],
         capture_output=True,
         text=True,
         check=False,
@@ -1935,6 +2027,9 @@ def test_the_uninstall_script_restores_the_recorded_modes_and_keeps_the_unreadab
     assert not (root / "etc" / "cron.deny").exists(), "a file that the install created is removed"
     fstab = (root / "etc" / "fstab").read_text(encoding="utf-8")
     assert "hermes-sandbox-store.img" not in fstab and "/dev/sda1" in fstab
+    assert "hermes-output.img" not in fstab, (
+        "the fstab line of the output folder goes too (FRE-1848)"
+    )
     assert (
         not (paths["etc"] / "rollback.env").exists() and not (paths["etc"] / "check.env").exists()
     )
@@ -1943,6 +2038,55 @@ def test_the_uninstall_script_restores_the_recorded_modes_and_keeps_the_unreadab
     calls = (tmp_path / "calls.log").read_text(encoding="utf-8")
     assert "nft delete table inet hermes_sandbox_block" in calls
     assert "systemctl enable netavark-dhcp-proxy.socket" in calls
+    assert f"umount {root}/opt/data/output" in calls
+    assert "systemctl disable --now hermes-output-prune.timer" in calls
+    assert (root / "var" / "lib" / "hermes-output.img").exists(), (
+        "the file system stays without --purge"
+    )
+    assert (root / "opt" / "data" / "output").exists(), (
+        "still mounted (the fake says so): never removed"
+    )
+
+
+def test_the_uninstall_script_purges_the_output_file_system_and_removes_the_directory_that_it_made(
+    tmp_path: Path,
+) -> None:
+    _seed_uninstall_tree(tmp_path)
+    # The fake `mountpoint` now answers "not mounted": nothing to unmount, so the created directory can go.
+    result = _run_uninstall(tmp_path, "--purge", FAKE_MOUNTPOINT_EXIT="1")
+    assert result.returncode == 0, result.stderr
+    root = tmp_path / "root"
+    assert not (root / "var" / "lib" / "hermes-output.img").exists()
+    assert not (root / "opt" / "data" / "output").exists(), (
+        "the install created it, and it is empty"
+    )
+    assert "umount" not in (tmp_path / "calls.log").read_text(encoding="utf-8")
+
+
+def test_the_uninstall_script_keeps_a_mount_point_directory_that_the_install_did_not_make(
+    tmp_path: Path,
+) -> None:
+    _seed_uninstall_tree(tmp_path)
+    state = tmp_path / "root" / "etc" / "hermes-podman" / "rollback.env"
+    state.write_text(
+        state.read_text(encoding="utf-8").replace("OUTPUT_DIR_CREATED=yes\n", ""), encoding="utf-8"
+    )
+    result = _run_uninstall(tmp_path, FAKE_MOUNTPOINT_EXIT="1")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "root" / "opt" / "data" / "output").exists(), "it existed before the install"
+
+
+def test_a_busy_output_folder_does_not_stop_the_restore_and_the_script_exits_1(
+    tmp_path: Path,
+) -> None:
+    paths = _seed_uninstall_tree(tmp_path)
+    result = _run_uninstall(tmp_path, FAKE_UMOUNT_EXIT="1")
+    assert result.returncode == 1
+    assert "hermes-output.img" not in (tmp_path / "root" / "etc" / "fstab").read_text(
+        encoding="utf-8"
+    )
+    assert "stop hermes and hermes-signal" in result.stderr
+    assert stat.S_IMODE(paths["gate"].stat().st_mode) == 0o755
 
 
 def test_a_failed_unmount_does_not_stop_the_restore_and_the_script_exits_1(tmp_path: Path) -> None:

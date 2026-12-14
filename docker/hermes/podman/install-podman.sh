@@ -11,6 +11,7 @@
 # Before each change to a path that this script did not create, it records the old value in
 # /etc/hermes-podman/rollback.env (once: a second run never overwrites an old value). uninstall-podman.sh
 # reads that file. It never touches Docker's configuration, Docker's nft tables, sshd or a container.
+# It also creates the sandbox output folder (a 128 MB loop file system at /opt/data/output, FRE-1848) and the daily prune.
 # Design: docs/superpowers/specs/2026-12-13-hermes-podman-sandbox-design.md. Runbook: docker/hermes/README.md.
 set -euo pipefail
 
@@ -53,6 +54,12 @@ SB_HOME=/var/lib/hermes-sandbox
 DATA=$SB_HOME/data
 STORE_IMG=/var/lib/hermes-sandbox-store.img
 STORE_SIZE=4G
+# The sandbox output folder (FRE-1848): a 128 MB loop file system at the host path that config.yaml names as the host side
+# of `/output` and that docker-compose.yml binds into `hermes` and `hermes-signal` at the same path. A test compares them.
+OUTPUT_DIR=/opt/data/output
+OUTPUT_IMG=/var/lib/hermes-output.img
+OUTPUT_SIZE=128M
+FSTAB=/etc/fstab
 ETC=/etc/hermes-podman
 LIBEXEC=/usr/local/libexec
 UNITS=/etc/systemd/system
@@ -207,6 +214,41 @@ if [ "$DRY" = 1 ] || [ "$(stat -c '%U:%a' "$DATA")" != "$SB_USER:700" ]; then
 fi
 run setpriv --reuid "$SB_UID" --regid "$SB_UID" --clear-groups mkdir -p -m 700 "$DATA/tmp"
 
+# --- 4b. The sandbox output folder: a 128 MB loop file system (FRE-1848) -------------------------------------
+say "output folder $OUTPUT_DIR"
+# A plain directory with files in it would be hidden by the mount, and its files would still be on the root disk:
+# stop and let a person look at it. An empty plain directory is fine (the mount covers it).
+if [ -d "$OUTPUT_DIR" ] && ! mountpoint -q "$OUTPUT_DIR" 2>/dev/null && [ -n "$(ls -A "$OUTPUT_DIR" 2>/dev/null)" ]; then
+  echo "$OUTPUT_DIR exists as a plain directory with files in it, and it is not a mount point: move or delete them, then run again" >&2
+  exit 1
+fi
+# /opt/data holds the (empty, root-owned) directories that Hermes binds read-only into every sandbox. Docker made it.
+[ -d "$OUTPUT_DIR" ] || record OUTPUT_DIR_CREATED yes
+OUTPUT_PARENT=$(dirname "$OUTPUT_DIR")
+[ -d "$OUTPUT_PARENT" ] || run install -d -o root -g root -m 755 "$OUTPUT_PARENT"
+# Not on a mounted folder: its root belongs to the sandbox user, and a root `install -d` would flip it.
+mountpoint -q "$OUTPUT_DIR" 2>/dev/null || run install -d -o root -g root -m 755 "$OUTPUT_DIR"
+if [ ! -e "$OUTPUT_IMG" ]; then
+  record OUTPUT_IMG_CREATED yes
+  run truncate -s "$OUTPUT_SIZE" "$OUTPUT_IMG"
+  run mkfs.ext4 -q -m 0 -L hsoutput "$OUTPUT_IMG"
+  run chmod 600 "$OUTPUT_IMG"
+fi
+OUTPUT_FSTAB_LINE="$OUTPUT_IMG $OUTPUT_DIR ext4 loop,nodev,nosuid,nofail 0 2"
+if ! grep -qxF "$OUTPUT_FSTAB_LINE" "$FSTAB" 2>/dev/null; then
+  record OUTPUT_FSTAB_LINE_ADDED yes
+  if [ "$DRY" = 1 ]; then echo "+ append to $FSTAB: $OUTPUT_FSTAB_LINE"; else echo "$OUTPUT_FSTAB_LINE" >> "$FSTAB"; fi
+  have systemctl && run systemctl daemon-reload
+fi
+mountpoint -q "$OUTPUT_DIR" 2>/dev/null || run mount "$OUTPUT_DIR"
+# The root of the mounted folder belongs to the sandbox user (it writes there). Mode 755: `hermes` and `hermes-signal` run as
+# uid 10001, which is neither the owner nor in a group of it (the image drops supplementary groups), so they read as "other".
+# Root writes nothing below it.
+if [ "$DRY" = 1 ] || [ "$(stat -c '%U:%a' "$OUTPUT_DIR")" != "$SB_USER:755" ]; then
+  run chown "$SB_USER:$SB_USER" "$OUTPUT_DIR"
+  run chmod 755 "$OUTPUT_DIR"
+fi
+
 # --- 5. Configuration, wrapper, check script and units -------------------------------------------------------
 say "files"
 changed=0
@@ -224,7 +266,8 @@ run install -m 755 -o root -g root "$HERE/hermes-podman-start" "$LIBEXEC/hermes-
 run install -m 755 -o root -g root "$HERE/hermes-podman-check" "$LIBEXEC/hermes-podman-check"
 for u in hermes-podman.socket hermes-podman.service hermes-podman-netblock.service \
          hermes-podman-check.service hermes-podman-check.timer \
-         hermes-podman-canary.service hermes-podman-canary.timer; do
+         hermes-podman-canary.service hermes-podman-canary.timer \
+         hermes-output-prune.service hermes-output-prune.timer; do
   cmp -s "$HERE/$u" "$UNITS/$u" 2>/dev/null || changed=1
   run install -m 644 "$HERE/$u" "$UNITS/$u"
 done
@@ -350,7 +393,7 @@ fi
 # --- 8. Settings of the recurring check ---------------------------------------------------------------------
 say "check"
 if [ "$DRY" = 1 ]; then
-  echo "+ write $ETC/check.env and $ETC/unreadable-paths; enable hermes-podman-check.timer and hermes-podman-canary.timer"
+  echo "+ write $ETC/check.env and $ETC/unreadable-paths; enable hermes-podman-check.timer, hermes-podman-canary.timer and hermes-output-prune.timer"
 else
   cat > "$ETC/check.env" <<EOF
 IMAGE='$IMAGE'
@@ -360,6 +403,7 @@ SUBID_START='$SUBID_START'
 SUBID_COUNT='$SUBID_COUNT'
 SCRATCH_VOLUME='$SCRATCH_VOLUME'
 SCRATCH_OPTS='$SCRATCH_OPTS'
+OUTPUT_DIR='$OUTPUT_DIR'
 EOF
   # Paths that must stay unreadable for the sandbox user. The list names real files of this host, so it stays on
   # the host and never goes into git. The seed holds the two env files that the repository documents; the admin
@@ -370,6 +414,6 @@ EOF
     [ -n "$p" ] && ! grep -qxF "$p" "$ETC/unreadable-paths" && echo "$p" >> "$ETC/unreadable-paths"
   done || true
   chmod 600 "$ETC/check.env" "$ETC/unreadable-paths"
-  systemctl enable --now hermes-podman-check.timer hermes-podman-canary.timer
+  systemctl enable --now hermes-podman-check.timer hermes-podman-canary.timer hermes-output-prune.timer
 fi
 say "done. Next: docker/hermes/README.md, section 'Podman sandbox runtime'"

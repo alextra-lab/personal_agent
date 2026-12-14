@@ -4,6 +4,10 @@ Requires=hermes-podman-netblock.service
 After=hermes-podman-netblock.service
 RequiresMountsFor=/var/lib/hermes-sandbox/data
 AssertPathIsMountPoint=/var/lib/hermes-sandbox/data
+# The sandbox output folder (FRE-1848): a 128 MB loop file system, mounted by fstab. Without the mount a sandbox
+# would write into a plain directory on the root disk, so the unit does not start (Hermes then fails closed).
+RequiresMountsFor=/opt/data/output
+AssertPathIsMountPoint=/opt/data/output
 
 [Service]
 Type=exec
@@ -34,6 +38,9 @@ OOMScoreAdjust=500
 TimeoutStopSec=15
 ProtectSystem=strict
 ReadWritePaths=/var/lib/hermes-sandbox/data
+# The one place of /opt/data that the sandbox writes. /opt/data itself stays read-only (BindReadOnlyPaths below), so
+# the sandbox user cannot change anything else there.
+ReadWritePaths=/opt/data/output
 TemporaryFileSystem=/run/hermes-podman-rt:mode=0700,uid=48500,gid=48500,size=64M
 TemporaryFileSystem=/tmp:mode=1777,nosuid,nodev,size=16M
 TemporaryFileSystem=/var/tmp:mode=1777,nosuid,nodev,size=16M

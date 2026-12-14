@@ -46,13 +46,15 @@ session.** Both print the values of the secrets file. Use the format strings in 
 
 **Host path `/opt/data`.** Hermes binds its skills and cache directories read-only into every sandbox,
 as `/opt/data/...` on the HOST. Docker created them as empty root-owned directories; Podman never creates a bind source,
-so they must exist (they do: Docker made them before FRE-1841). Keep `/opt/data` on the host unused: a file placed there would be
+so they must exist (they do: Docker made them before FRE-1841). Keep `/opt/data` on the host unused, except `/opt/data/output` (the
+sandbox output folder, a mounted 128 MB file system: "Sandbox output folder (FRE-1848)"): any other file placed there would be
 visible, read-only, in every sandbox. A new Hermes cache directory needs `install -d` as root (see the recovery table).
 
 **Volumes.** `seshat_hermes_scratch` has a fixed name (the sandbox mounts it by name). It is a tmpfs
 volume of 768 MB (see "Disk bound"), so it holds no file after the last sandbox stops. Since FRE-1841 the volume that the
 sandboxes use is in the Podman store (created by the install script, same options). The Docker volume of the same name is
-unused and stays for the rollback. `down -v` of ANY
+unused and stays for the rollback. `/output` is not a volume: it is the host folder `/opt/data/output`, bound into `hermes` and
+`hermes-signal` too (FRE-1848). `down -v` of ANY
 project that uses this compose file, also a test project (`-p hermes-test`), removes it. The data and
 the Signal keys carry the project prefix, so only `-p hermes ... down -v` deletes them.
 
@@ -69,9 +71,10 @@ there at the same path. Before this change it did not, and every send failed wit
 | `/opt/data/cache/documents` | A file that Hermes copied out of the sandbox (`remote_<id>_<name>`), and a received document |
 | `/opt/data/cache/images` | An image that Hermes downloaded from a URL, and a received image |
 | `/opt/data/cache/audio` | A received voice note |
+| `/opt/data/output` | A file that the sandbox wrote to `/output` (FRE-1848). It is a host folder (a loop file system), not part of the data volume. Hermes sends the translated path `/opt/data/output/<name>`. Without this mount a send fails with the same RPC error |
 
-`hermes-signal` mounts these three subdirectories of the data volume (`volume.subpath`, Docker Engine 26 or
-newer), read-only, at the same paths. Nothing else of the volume is visible there. `cache/videos`,
+`hermes-signal` mounts the first three subdirectories of the data volume (`volume.subpath`, Docker Engine 26 or
+newer), read-only, at the same paths, and the output folder (a host bind, read-only, the same path). Nothing else of the volume is visible there. `cache/videos`,
 `screenshots` and `generated` are fed only by toolsets that `config.yaml` disables. If you enable such a
 toolset, add its directory to the mounts (and to `test_hermes_signal.py`).
 
@@ -83,7 +86,7 @@ neither. On this stack neither exists: the volume is new, and the config uses th
 one appears (an import from another install, a `hermes profile create`), Hermes caches there, the file is
 not in `hermes-signal`, and the send fails with the same RPC error. The live check AC-14 lists both.
 `check-bump.py` (check 6) proves the rule with a control and pins the six delivery subdirectories, so a
-version bump that changes them fails there. A path outside the three
+version bump that changes them fails there. A path outside the four
 directories does not exist in `hermes-signal`. The send fails with the same RPC error. That is the
 intended refusal, because Hermes' own delivery rule (non-strict) allows any file that is not on a short
 deny list.
@@ -132,6 +135,7 @@ sandbox instead (measured with Hermes v1.0.3, a write loop of `dd` in a sandbox)
 |------|---------|--------------------------|
 | `/` (root file system) | `terminal.docker_extra_args: ["--read-only"]` | "Read-only file system" (before: 1100 MB written to the host disk, no stop) |
 | `/workspace` | `hermes_scratch` is a tmpfs volume, `size=768m` (docker-compose.yml) | stops at 768 MB, "No space left on device", no OOM event (before: 1100 MB written to the host disk, no stop) |
+| `/output` | The host folder `/opt/data/output` is a 128 MB loop file system (`install-podman.sh`, FRE-1848). It is on the root disk, not in RAM | Measured on a test file system: a full folder answers "No space left on device", and writing works again after a delete. A daily timer deletes files older than 14 days |
 | `/tmp`, `/var/tmp`, `/root`, `/home`, `/dev/shm` | tmpfs that Hermes creates (512 MB, 256 MB, 1 GB, 1 GB, 1 GB) | `/tmp` stops at 511 MB, `/var/tmp` at 256 MB. The sizes of the others are in `/proc/mounts` |
 
 All of these are RAM. The pages count against the memory limit of the sandbox (`terminal.container_memory`,
@@ -202,6 +206,7 @@ The controls, and the check that proves each:
 | `hermes-podman-start` | `/usr/local/libexec/` (the cgroup wrapper) |
 | `hermes-podman-check`, `hermes-podman-check.{service,timer}`, `hermes-podman-canary.{service,timer}` | the check script, a minute timer and an hour timer |
 | `containers.conf`, `storage.conf` | `/etc/hermes-podman/` |
+| `hermes-output-prune.service`, `hermes-output-prune.timer` | `/etc/systemd/system/`: the daily prune of `/opt/data/output` (FRE-1848), as the sandbox user |
 | `install-podman.sh`, `uninstall-podman.sh` | run by hand, as root |
 
 ### Install (master, as root)
@@ -221,7 +226,9 @@ home, and the mode of the settings file of a non-root container (`docker/searxng
 range and one subgid range, 300000-365535 (the script removes any other range of the user and stops when the ranges differ from the
 firewall file);
 (4) the root-owned home and the 4 GB loop file system `/var/lib/hermes-sandbox-store.img` on `/var/lib/hermes-sandbox/data`
-(with its `fstab` line; root writes nothing inside the store, the sandbox user owns it); (5) configuration, wrapper, units; (6) the firewall rule, then the socket; (7) the image
+(with its `fstab` line; root writes nothing inside the store, the sandbox user owns it); (4b) the sandbox output folder: a 128 MB loop file system
+`/var/lib/hermes-output.img` on `/opt/data/output` (its own `fstab` line, owner `hermes-sandbox`, mode 755). The script stops when
+`/opt/data/output` is a plain directory that is not empty (a mount would hide the files); (5) configuration, wrapper, units; (6) the firewall rule, then the socket; (7) the image
 (`docker tag`, `docker save`, `podman load` through the socket) and the scratch volume (created through the socket, tmpfs,
 768 MB), and the removal of every sandbox when the image or a sandbox setting changed; (8) the settings of the timers.
 
@@ -287,6 +294,7 @@ good run.
 | The user has uid 48500, and `/etc/subuid` and `/etc/subgid` hold exactly one range for it, equal to the range in `net-block.nft`, with no overlap of another user | `crit` |
 | The API answers on the socket | `crit`, starts the socket unit once |
 | The scratch volume has `o=size=768m,mode=1777`, `type=tmpfs`, `device=tmpfs` | `crit`, creates it again when no sandbox uses it |
+| `/opt/data/output` is a mount point (FRE-1848) | `crit`: without it a sandbox writes to the root disk |
 | `oom_kill` in `memory.events` of the unit rose; more than 150 `conmon` processes | `warning` |
 | (hourly) A probe with Hermes' limit flags reads `memory.max` 67108864, `pids.max` 32, `cpu.max` 50000 100000 and only `lo` | `crit` |
 | (hourly) Neither the sandbox uid nor a subuid can read a path of `/etc/hermes-podman/unreadable-paths`, and a container with `-v /:/host:ro` cannot either; a listed path that does not exist gives a `warning`, a probe that does not run to its end gives a `crit` | `crit` |
@@ -312,6 +320,7 @@ the API unit; Hermes starts a new one (`No such container` or `is not running`),
 | The socket unit is inactive | An admin `stop` of the netblock unit stops the socket and the API with it (`Requires=`). `systemctl start hermes-podman.socket` (the timer check does it within a minute) |
 | Restart the runtime | `systemctl stop hermes-podman.service` first, then `systemctl restart hermes-podman.socket`. A restart of the socket unit while the API runs fails ("already active, refusing"). `systemctl restart hermes-podman.service` alone is enough for most cases; it stops every sandbox (15 s) |
 | A sandbox fails with "making volume mountpoint ... read-only file system" | A new Hermes cache directory: `install -d -m 755 -o root -g root /opt/data/cache/<name>` on the host. A new subdirectory of `/opt/data` is seen without a restart (measured). If `/opt/data` itself was missing at the unit start, restart the unit |
+| `/opt/data/output` is not a mount point (the check shows `crit`, or the runtime does not start: `AssertPathIsMountPoint`) | `mount /opt/data/output` (the `fstab` line is `/var/lib/hermes-output.img /opt/data/output ext4 loop,nodev,nosuid,nofail`); if the image file is gone, run `install-podman.sh` again (it makes a new, empty one). Then `systemctl start hermes-podman.socket` |
 | The store is full or damaged (errors about the database, "no space") | `systemctl stop hermes-podman.socket hermes-podman.service`, `umount /var/lib/hermes-sandbox/data`, `mkfs.ext4 -q -m 0 -L hsstore /var/lib/hermes-sandbox-store.img`, then run the install script again (it mounts, loads the image, creates the volume) |
 | The firewall table is missing | The timer check loads it again within a minute and shows a failure. Find why it went (`journalctl -t hermes-podman-check`). Never enable `nftables.service`: `/etc/nftables.conf` starts with `flush ruleset` and would delete Docker's tables |
 | After `apt upgrade` of `podman` | `systemctl restart hermes-podman.service`, then `systemctl start hermes-podman-canary.service` |
@@ -386,94 +395,119 @@ firewall rule blocks the Podman user anyway). `install-podman.sh` puts it in the
 - *Webapp.* The Webapp chat (`tui_gateway`) has no such copy. The browser reads the file through `/api/fs/read-text`,
   `/api/fs/read-data-url` and `/api/files/stream`, which look in the `hermes` container. With a named volume at `/workspace`
   and `container_persistent: false` there is no host path for it, so these routes answer 404 for both an inline image
-  (`MEDIA:`) and a widget file (`::preview{file=...}`). That is a finding of FRE-1843, not fixed there: the obvious fix
-  (a host path that both runtimes see) would break the Signal path and the disk bound of "Disk bound (sandbox)".
+  (`MEDIA:`) and a widget file (`::preview{file=...}`). That is a finding of FRE-1843. A host path that both runtimes see
+  fixes it, but a host path for `/workspace` would break the Signal copy-out and the disk bound of "Disk bound (sandbox)".
+  FRE-1848 uses a second, separate folder for it: `/output` (next section).
 - *Widget frame.* The inline widget (`::preview`) runs in `/assets/webapp-preview.html`, which Hermes serves with
   `script-src * data: blob: 'unsafe-inline' 'unsafe-eval'` and `connect-src *`: an inline script runs and an outside script
   loads (measured in Chromium with the real page and header; the same widget under the policy of the "open as static copy"
   function, `default-src 'none'`, runs nothing). So no charting library is in the image. The check-bump check 11 fails if a
   later version closes the policy.
-- *The fix for the Webapp gap* is the plugin of the next section (FRE-1848).
+- *The fix for the Webapp gap* is the output folder of the next section (FRE-1848). `/workspace` still cannot be read by the Webapp.
 
-## Sandbox media plugin (FRE-1848)
+## Sandbox output folder (FRE-1848)
 
-A file that Hermes makes in the sandbox (a chart, a widget) did not reach the Webapp (the *Webapp* item above). The plugin
-`plugins/seshat-sandbox-media` closes the gap with the function that Signal already uses. It is small on purpose, and it can
-go when upstream copies sandbox files for the Webapp (upstream has open reports for other surfaces; the draft of the report
-for this gap is on the ticket).
+A file that the model writes in `/workspace` does not show in the Webapp (the finding of FRE-1843: the file routes cannot read the
+named scratch volume). The first fix was a plugin that copied the file out. It rested on private Hermes names, so the owner replaced it on 2026-12-14 with
+Hermes's own design: an export mount.
+Hermes v1.0.3 names `/output` for it (`gateway/run.py`, `_DOCKER_MEDIA_OUTPUT_CONTAINER_PATHS`), and `gateway/platforms/base.py`
+`_translate_docker_container_media_path` turns `MEDIA:/output/chart.png` into a host path through the `docker_volumes` list.
 
-| File | Content |
-|------|---------|
-| `plugins/seshat-sandbox-media/plugin.yaml`, `__init__.py` | The plugin. It imports no Hermes name at module level, so its logic runs in the Seshat test suite without Hermes |
-| `Dockerfile.hermes` | `COPY` into `/opt/hermes/plugins/` (the bundled directory) and `compileall`. A live plugin install is off, and a copy under `/opt/data/plugins` would sit under the data volume |
-| `config.yaml` | `plugins.enabled: [seshat-sandbox-media]` (a plugin is opt-in) and `plugins.hook_callback_timeout: 120` |
-| `check-bump.py` check 12 | Pins every Hermes fact that the plugin rests on |
-| `tests/scripts/test_hermes_sandbox_media_plugin.py`, `hermes_sandbox_media_probe.py` | Host tests, and image tests that run the probe in the Hermes image (`needs_image`: they run only with `SESHAT_HERMES_IMAGE_TESTS=1` and the image local, because they start about ten containers on a host that also runs production. CI skips them. Run them on the host before a merge) |
+| Where | What |
+|-------|------|
+| Host | `/opt/data/output`: a 128 MB ext4 loop file system (`/var/lib/hermes-output.img`, fstab line). Owner `hermes-sandbox`, mode 755 |
+| `config.yaml` | `terminal.docker_volumes: ["seshat_hermes_scratch:/workspace", "/opt/data/output:/output"]` |
+| Sandbox | `/output`, read-write. `/workspace` stays the scratch tmpfs |
+| `hermes` | The same host folder at the same path `/opt/data/output`, read-only, `create_host_path: false` |
+| `hermes-signal` | The same, read-only (signal-cli gets the path, see below) |
+| `hermes-podman.service` | `ReadWritePaths=/opt/data/output`, `RequiresMountsFor=` and `AssertPathIsMountPoint=` for it. The rest of `/opt/data` stays a read-only bind |
+| `hermes-output-prune.timer` | Daily. Runs as `hermes-sandbox`: `find /opt/data/output -xdev ... -mtime +14`, files and links first, then empty directories. `lost+found` is pruned (the user cannot read it). It is skipped when the folder is not a mount point |
+| `hermes-podman-check` | Every minute: `crit` when `/opt/data/output` is not a mount point |
+| `SOUL.md` | One rule: write every file that the owner must see to `/output`, and show it with `MEDIA:/output/<name>` or `::preview{file="/output/<name>"}` |
 
-**What it does.** On the hook `transform_llm_output` (fired by `agent/turn_finalizer.py` on the final answer), for a turn
-whose platform is `desktop` or `tui` (`UI_TRANSPORT_SOURCES`; the Webapp sends `source: 'desktop'`), it finds each
-`MEDIA:<path>` and `::preview{file="<path>"}` (a path in a code span or a quote that Hermes masks is skipped). A relative
-`::preview` path is resolved by the sandbox shell itself (`readlink -f`, against its current directory, which is not
-`/workspace`: the shell starts in the home of the container and `config.yaml` sets no `terminal.cwd`); the plugin never guesses the
-directory. For a path under `/workspace` it calls Hermes' own
-`fetch_remote_media`, and writes the host path of the copy into the answer. The copy is `cache/documents/remote_<id>_<name>`.
-Hermes' file routes treat a file directly in that folder as a host file (`_is_host_file`), so `/api/fs/read-data-url` and
-`/api/fs/read-text` serve it. A turn on Signal is not touched: the Signal path copies at delivery, as before.
+**Why the same path on three sides.** The Podman service resolves the host side of the volume on the HOST. Hermes (in Docker) turns
+`/output/chart.png` into `/opt/data/output/chart.png` and reads that path INSIDE its own container. signal-cli (in Docker) gets the same
+path in the send request. A different path on one side gives a 404 (Webapp) or RPC error -32603 (Signal). The path must also stay under
+`/opt/data`: the Webapp file routes lock every read to the managed root `/opt/data` (`_hosted_fs_read_guard`), except a file directly in one
+of the media caches. A dedicated folder under `/opt/data` is read; a folder elsewhere answers 403. The `cache/documents` folder was not
+used: Signal inbound documents and the `remote_*` copies live there.
 
-**Why the answer changes in the browser.** The Webapp streams the answer. The backend marks the final frame
-`response_transformed`, and the Webapp then replaces the streamed text with the rewritten final text (the Webapp source has a
-test for it, and the shipped bundle reads the flag; check 12 pins both). For the seconds of the stream the reader sees
-the path as the model wrote it. The plugin does not set `hold_stream`: it would stop the stream and the interim messages of
-the whole profile, and a failed or slow hook would then give the fixed text "This reply was withheld". Without it, a
-failure leaves the answer as it was.
+**What was measured** (Hermes v1.0.3 image, uid 10001, the real `config.yaml`; `check-bump.py` check 12 repeats the main facts):
+the translation maps `/output/chart.png` to `/opt/data/output/chart.png`; a link in the folder that leaves it is refused (the translator
+resolves with `strict=True` and keeps the result inside the host root); the Webapp file routes accept a file under `/opt/data`; the
+delivery check (`validate_media_delivery_path`) is the Signal-side check; `/workspace/...` stays on the old path (the copy-out of
+`fetch_remote_media`, unchanged).
 
-**Rules** (tests: host tests and the probe):
+### The cost (the owner accepted all three on 2026-12-14)
 
-- Only a file under `/workspace`. A path with a `..` part is refused as written. The real path (symlinks resolved in the
-  sandbox with `readlink -f`) must be under `/workspace` too. `~`, URLs and every other path stay as written, and no byte moves.
-  A relative path that starts with `-` is refused (it would read as an option of `readlink`).
-- A copy that fails for any reason (the sandbox went away, a read error) refuses its own path only. The copies before it stay in the
-  answer.
-- Inside `fetch_remote_media`: Hermes' deny list (for example a `.ssh` or `.config` folder under `/workspace`), the 50 MB cap
-  and the delivery check of the copy. After the copy the plugin runs `agent/outbound_files.py` `scan_outbound_file` (secret
-  shapes, executable files, a PNG that is not a PNG). A refused copy is deleted.
-- At most eight copies in one answer (`MAX_FILES`; a refused or missing path does not use one up) and at most 32 distinct paths tried
-  (`MAX_PATHS`). One copy for a path that appears twice.
-- An unquoted path ends before the sentence marks `. , ; : ! ?` and before a closing bracket that has no opening bracket in the
-  path. Other marks, such as `_` and `*`, are part of the file name.
-- The lookup of the sandbox is bound to the session key for the call. Hermes looks for the sandbox through
-  `HERMES_SESSION_ID`, and the Webapp registers it under the session key. The two differ after the context has been
-  compressed (the agent then has a new session id). The probe tests both, and it shows that without the binding the second case
-  finds no sandbox (upstream #130875 is the same fault on the messaging lanes).
+1. **Approval prompts.** A host path in `docker_volumes` makes Hermes treat the sandbox as not isolated (`tools/terminal_tool.py`
+   `_docker_has_host_access`; `approval/gate.py` `_should_skip_container_guards`). A command that looks dangerous now asks the owner for
+   approval, on Signal or in the Webapp: measured for `rm -rf`, `find ... -delete` and `chmod -R 777`. An ordinary command
+   (`python3 plot.py`) does not ask. A scheduled job gets such a command denied (`approvals.cron_mode: deny`, `unattended_mode:
+   deny`). The named scratch volume alone did not do this. Nothing in Hermes avoids it: the translation and the guard read the same list.
+   `check-bump.py` check 12 pins it. If a Hermes version stops doing this, the note here is out of date.
+2. **The folder is shared by every sandbox.** All sandboxes (the Signal session, the Webapp session, one cron job) see the same
+   `/output`. Measured with two throwaway sandboxes: the second read the first one's file, overwrote it and deleted it. There is one owner
+   and one session at a time, so this is accepted. The model is told to keep nothing private there (`SOUL.md`). No inbound document, no
+   Hermes data and no `remote_*` copy is in the folder.
+3. **The sandbox can plant a file that Hermes then serves and sends.** The model could already make Hermes send any `/workspace` file
+   (through `fetch_remote_media`). Now there is no copy and no 50 MB cap in between: the cap is the 128 MB file system and the limits of the
+   readers (Webapp, signal-cli). Hermes' own checks apply: the deny list of the delivery check, the `.env` name rule, and the refusal
+   of a link that leaves the folder. The outbound upload guard (`agent/outbound_files.py`: secret scan, type check) is not on this path, as it
+   is not on the `/workspace` path. One residual risk: the sandbox could swap the final path component for a link between the check and the
+   read. The managed read root still limits it to a non-sensitive file under `/opt/data` that uid 10001 can read.
 
-**The model sees the host path on the next turn.** Hermes stores the rewritten answer, not the original: `apply_llm_output_transform`
-runs before the final row is written, so that the stored text equals the shown text (upstream #44239), and the next turn replays
-that row. The plugin cannot change this: no hook rewrites the history, and a display-only path needs a change in Hermes. So the model
-reads `MEDIA:/opt/data/cache/documents/remote_<id>_chart.png` where it wrote `/workspace/chart.png`. The tool calls of the turn keep the
-original path, so the model still knows its own file. If the model repeats the host path in a later answer, the plugin leaves it
-(it is outside `/workspace`) and the Webapp still reads it, for 24 hours. A command that uses the host path inside the sandbox
-fails (the file is not there). The path of a host directory is visible to the model: it holds no secret. Remove the effect upstream,
-not here (see the upstream issue of FRE-1848).
+Also: files are mode 644 in a folder of mode 755, because the image drops supplementary groups (`s6-setuidgid`), so uid 10001 reads as "other". A
+file that the model sets to mode 600 is not readable by Hermes (403 "File is not readable"). The `noexec` flag of the host mount is not
+inherited by the sandbox bind (a script in `/output` runs), so the folder is not a boundary for execution.
 
-**Limits.** An unquoted path that contains a space is not found (quote it: `MEDIA:"/workspace/my chart.png"`). Hermes deletes
-files in `cache/documents` after 24 hours, so a chart in a Webapp chat that is older than that does not show on reload (the sandbox
-itself is gone after the session). The Webapp reads at most 16 MB through `read-data-url`. A path that the model writes
-outside `/workspace` (for example `/tmp`) is not copied: the plugin does not widen what Signal may copy. The log of a copy shows
-a Hermes line "Docker MEDIA path ... did not resolve to a host sandbox file" for the copy itself: it is noise from the delivery
-check, and the same line appears on Signal.
+### Disk, lifetime and the model
 
-**Deploy order (master).** The image changes, so it needs a rebuild:
-(1) merge; (2) `cd /opt/seshat/docker/hermes && docker compose -p hermes build hermes-config` (the exa layer is cached; the new layers
-are the plugin copy and the compile); (3) run `check-bump.py` in the new image with the command of "Hermes version bump": it must
-print `PASSED` and the line "the plugin seshat-sandbox-media loads"; (4) `docker compose -p hermes up -d hermes-config`, then
-`up -d --force-recreate --no-deps hermes` (the config adds the `plugins` block; the sandbox image and `install-podman.sh` do not
-change, so no sandbox is touched); (5) check the load in the running container, which prints `True` and the module name:
-`docker exec hermes-hermes-1 /opt/hermes/.venv/bin/python -c "from hermes_cli.plugins import discover_plugins as d, get_plugin_manager as g; d(force=True); m=g(); p=m._plugins.get('seshat-sandbox-media'); print(bool(p and p.enabled and not p.error), [c.__module__ for c in m._hooks.get('transform_llm_output', [])])"`.
-Roll back by reverting the change and repeating (2) and (4): without the plugin the Webapp shows no file from the sandbox, as before.
+- **Bound.** 128 MB, a file system of its own, so a full `/output` cannot touch the Podman store. A write that does not fit fails with
+  "No space left on device"; the model can delete a file and go on. Without the mount the runtime does not start (`AssertPathIsMountPoint`), and the
+  check shows `crit`.
+- **Lifetime.** A file stays after the sandbox is gone (a sandbox is removed at the end of the session). Hermes' 24-hour cache cleanup does not touch
+  the folder (it covers only its own cache directories, and `hermes` mounts the folder read-only). The daily timer deletes files older than 14 days,
+  so a chart in an old Webapp chat then shows nothing. The answer keeps the path `/output/...` in the history, so the model never sees a host path.
+- **The model.** Hermes adds no hint for `/output` (v1.0.3: the word appears only in a start warning and a comment). `SOUL.md` carries the rule.
+  Whether Qwen4 follows it needs a live turn (owner check below). When the `/output` volume exists, Hermes' start warning "no explicit
+  host-visible output mount" is gone: `docker logs hermes-hermes-1 2>&1 | grep -c 'no explicit host-visible'` prints 0.
 
-**Owner check** (a live turn; needs the owner's go): in a new Webapp chat ask for a chart of three numbers drawn with matplotlib and shown
-with `MEDIA:`: the image shows in the answer. Ask for a small interactive widget (`::preview`): it shows and reacts. Reload the
-page: both still show (within 24 hours). Ask the same chart on Signal: the phone gets the image, as before.
+### Deploy order (master)
+
+The host steps need root. The order matters: the folder must be mounted before `hermes` and `hermes-signal` bind it (`create_host_path: false`
+stops the start otherwise), and the unit must allow the write before a sandbox mounts it.
+
+1. Merge. `cd /opt/seshat && git pull`.
+2. `sudo docker/hermes/podman/install-podman.sh --dry-run`, read it, then run it (redirect the output). It makes and mounts the file system,
+   installs the unit and the prune timer, restarts `hermes-podman.service` (this stops every sandbox) and removes the old sandboxes (the
+   volume list is part of the fingerprint). It stops when `/opt/data/output` is a plain directory with files. Check:
+   `mountpoint /opt/data/output; stat -c '%U:%a' /opt/data/output` (prints `hermes-sandbox:755`);
+   `systemctl is-active hermes-podman.socket`; `sudo systemctl start hermes-podman-check.service; systemctl status hermes-podman-check.service --no-pager | head -3`
+   (success); `systemctl list-timers hermes-output-prune.timer`; `sudo systemctl start hermes-output-prune.service` (exit 0).
+3. `cd /opt/seshat/docker/hermes && docker compose -p hermes build hermes-config` (the plugin layers go).
+4. `check-bump.py` in the new image with the command of "Hermes version bump": it prints `PASSED` and the check 12 lines.
+5. `docker compose -p hermes up -d hermes-config`, then `docker compose -p hermes up -d --force-recreate --no-deps hermes hermes-signal`
+   (`hermes-signal` restarts: a short Signal gap).
+6. Check: `docker exec hermes-hermes-1 sh -c 'ls -ld /opt/data/output; touch /opt/data/output/x'` (the touch must fail: read-only);
+   `docker exec hermes-hermes-1 grep -c 'output:/output' /opt/data/config.yaml` prints 1; the warning count above prints 0.
+
+### Rollback
+
+1. Revert the commit. Run steps 3 and 5 again: `hermes` and `hermes-signal` no longer bind the folder, and the old plugin returns with the
+   old image. Then `sudo docker/hermes/podman/install-podman.sh` from the reverted tree: it installs the old unit (no mount assertion) and
+   restarts the runtime. The folder can stay mounted: nothing binds it.
+2. To remove the folder too (as root): `systemctl disable --now hermes-output-prune.timer; rm /etc/systemd/system/hermes-output-prune.*;
+   systemctl daemon-reload; umount /opt/data/output; sed -i '\|^/var/lib/hermes-output.img |d' /etc/fstab; rm /var/lib/hermes-output.img;
+   rmdir /opt/data/output`. `uninstall-podman.sh` (the whole runtime) does the same, and `--purge` also deletes the image file.
+
+### Owner check (a live turn; needs the owner's go)
+
+1. In a new Webapp chat, ask for a chart of three numbers drawn with matplotlib. Check that the model wrote it to `/output` and that the image shows.
+   Ask for a small interactive widget (`::preview`): it shows and reacts. Reload the page: both still show.
+2. Ask the same chart on Signal: the phone gets the image (this proves the `hermes-signal` bind).
+3. Ask the model to delete a folder with `rm -rf`: you get an approval prompt (the accepted cost).
+4. `df /opt/data/output` shows 128 MB.
 
 ## Deploy order (master)
 
@@ -568,7 +602,7 @@ Run each command from `/opt/seshat/docker/hermes`. The `hermes-signal` service h
 number is passed with `-e SIGNAL_ACCOUNT` from a shell variable that nothing prints. The one-off
 container uses the same volume, the same hardening and the same egress network as the daemon.
 There is no `--no-deps` on purpose: `hermes-signal` mounts three subdirectories of the Hermes data
-volume, and on a fresh volume they exist only after the one-shot `hermes-config` has run. `run` starts
+volume (and the host folder `/opt/data/output`, which `install-podman.sh` makes), and on a fresh volume the subdirectories exist only after the one-shot `hermes-config` has run. `run` starts
 that one-shot first (and nothing else: it is the only dependency). With `--no-deps` the container does not
 start ("cannot access path .../cache/documents: no such file or directory"; measured on an empty volume).
 
@@ -653,9 +687,9 @@ Expected (measured with Hermes v1.0.3 and Podman 5.4.2):
 - Mounts: one `volume ... -> /workspace` (a path under the store; the volume is a tmpfs of 768 MB: `PM volume inspect
   seshat_hermes_scratch --format '{{.Options}}'` shows `size=768m`, `mode=1777`, `type:tmpfs`), and these read-only binds from the host
   `/opt/data` (empty directories): `skills`, `attachments`, `composer-pastes`, `images` and
-  `cache/{audio,delegation,documents,generated,images,pruned,screenshots,spillover,videos,web}`. Nothing
-  else. A bind of a socket, of `/opt/seshat`, or of any other path, or a volume other than the
-  scratch volume, is a failure.
+  `cache/{audio,delegation,documents,generated,images,pruned,screenshots,spillover,videos,web}`. Since FRE-1848 also one
+  read-write bind, `/opt/data/output -> /output` (the loop file system). Nothing else. A bind of a socket, of
+  `/opt/seshat`, or of any other path, or a volume other than the scratch volume, is a failure.
 - Variable names: the image variables (`PATH`, `LANG`, `GPG_KEY`, `PYTHON_VERSION`, `PYTHON_SHA256`, and since FRE-1843 `MPLBACKEND`
   and `MPLCONFIGDIR`, which hold no secret) and the three that Podman adds (`container`, `HOME`, `HOSTNAME`).
 - Inside: `memory.max=1073741824 pids.max=2048 cpu.max=100000 100000 interfaces=lo`. Any other value is a failure, also when `inspect` looks right.

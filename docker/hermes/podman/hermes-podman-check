@@ -1,13 +1,13 @@
 #!/bin/bash
 # Recurring check of the Hermes sandbox runtime (FRE-1841). Installed as /usr/local/libexec/hermes-podman-check.
 #   fast  every minute (hermes-podman-check.timer): the firewall table, the socket, the scratch volume,
-#         the memory events of the unit, the count of conmon processes.
+#         the output folder (a mount point), the memory events of the unit, the count of conmon processes.
 #   full  every hour (hermes-podman-canary.timer): fast, plus the limit canary (values read INSIDE a
 #         sandbox, never from `inspect`) and the readable-file probe.
 # Each failure logs at `crit` and the script exits 1, so the unit shows in `systemctl --failed`.
 # It talks to the runtime through the socket only. It never runs `podman` as the sandbox user.
 # Settings come from /etc/hermes-podman/check.env (written by install-podman.sh):
-#   IMAGE (qualified sandbox image), SB_UID, SUBID_START, SUBID_COUNT, SCRATCH_VOLUME, SCRATCH_OPTS.
+#   IMAGE (qualified sandbox image), SB_UID, SUBID_START, SUBID_COUNT, SCRATCH_VOLUME, SCRATCH_OPTS, OUTPUT_DIR.
 # The paths that must be unreadable are in /etc/hermes-podman/unreadable-paths (one per line, root-owned,
 # NOT in git: it names real files of this host).
 set -u
@@ -15,6 +15,7 @@ mode=${1:-fast}
 ETC=${HERMES_PODMAN_ETC:-/etc/hermes-podman}
 # shellcheck disable=SC1091
 . "$ETC/check.env"
+OUTPUT_DIR=${OUTPUT_DIR:-/opt/data/output}   # an install of before FRE-1848 has no value in check.env
 case "$IMAGE" in
   localhost/*:*) ;;
   *) echo "CRIT check.env: IMAGE is not a qualified localhost/NAME:TAG name" >&2; exit 1 ;;
@@ -88,6 +89,15 @@ else
     "${PM[@]}" volume create --driver local --opt type=tmpfs --opt device=tmpfs \
       --opt "o=$SCRATCH_OPTS" "$SCRATCH_VOLUME" >/dev/null || crit "the scratch volume could not be created"
   fi
+fi
+
+# 3b. The sandbox output folder is a mount point (FRE-1848). Without the mount a sandbox (a bind of the plain directory)
+#     writes to the root disk, and the 128 MB bound is gone without a message. The unit refuses to start without the mount
+#     (AssertPathIsMountPoint), but a mount that goes away later is not seen by it.
+if mountpoint -q "$OUTPUT_DIR" 2>/dev/null; then
+  note "output folder is a mount point"
+else
+  crit "the output folder $OUTPUT_DIR is not a mount point: a sandbox would write to the root disk (mount it: fstab line of install-podman.sh)"
 fi
 
 # 4. A rise of oom_kill in the unit, and the count of conmon processes (the exec leak).

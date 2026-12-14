@@ -89,20 +89,34 @@ terminal:
   docker_network: false            # --network=none: a curl from the sandbox fails (AC-10)
   # false: the sandbox keeps /home and /root on tmpfs, and Hermes adds no per-session bind mount of a host
   # directory (true would bind <sandbox dir>/home and /workspace from a HOST path, which the daemon
-  # resolves on the host). /workspace is the one persistent place: the NAMED docker volume below.
+  # resolves on the host). The two places that outlive a command are /workspace and /output, below.
   container_persistent: false
-  # The dedicated scratch workspace is a NAMED docker volume (fixed name in docker-compose.yml), a
-  # size-limited tmpfs. A named volume is not a host path, so it carries none of the host, the Hermes
-  # data volume or the socket.
+  # Two places carry files that the model writes:
+  #   /workspace  the NAMED docker volume (fixed name in docker-compose.yml), a size-limited tmpfs. A named volume is
+  #               not a host path, so it carries none of the host, the Hermes data volume or the socket. Files in it
+  #               are gone when the last sandbox stops. Signal copies a file out of it (media_fetch.py); the Webapp
+  #               cannot read it.
+  #   /output     the one HOST path (FRE-1848): `/opt/data/output` on the host, a 128 MB loop file system that
+  #               install-podman.sh mounts there. It is Hermes' own export mount (gateway/run.py
+  #               `_DOCKER_MEDIA_OUTPUT_CONTAINER_PATHS`): Hermes translates `MEDIA:/output/x.png` and
+  #               `::preview{file="/output/x.html"}` to the host path through this volume list, so the Webapp routes
+  #               and Signal read the file. The `hermes` container and `hermes-signal` bind the same host folder at the
+  #               SAME path (read-only), because the Podman service resolves the path on the host and Hermes resolves
+  #               it in its own container. The path must stay under /opt/data: the Webapp file routes lock reads to it
+  #               (`_hosted_fs_read_guard`). SOUL.md tells the model to write there; Hermes adds no hint of its own.
+  #   COST: a host path in this list makes Hermes treat the sandbox as NOT isolated (`_docker_has_host_access`,
+  #   approval/gate.py `_should_skip_container_guards`). A command such as `rm -rf`, `find -delete` or
+  #   `chmod -R 777` then asks the owner for approval, and a scheduled job is denied it (`approvals.*_mode: deny`).
+  #   All sandboxes share the folder (no isolation per session). docker/hermes/README.md, "Sandbox output folder".
   # Hermes ALSO adds read-only bind mounts that this key set cannot turn off (terminal_backends/docker.py
   # :575-598 `_readonly_skill_mount_args`, :744; terminal_backends/credential_files.py:265-272,
   # :370-372): its skills directory and its cache directories, as `-v /opt/data/skills:...:ro`,
   # `-v /opt/data/cache/<name>:...:ro` and a few more. The HOST daemon resolves those paths on the HOST,
   # where they do not exist, and creates them as empty root-owned directories under /opt/data. The
   # sandbox sees empty read-only directories. No Hermes data reaches it. Keep /opt/data on the host
-  # unused: any file placed there would be mounted read-only into every sandbox. docker/hermes/README.md
-  # (AC-11) shows the host-side check.
-  docker_volumes: ["seshat_hermes_scratch:/workspace"]
+  # unused, except `/opt/data/output` (the mount above): any other file placed there would be mounted
+  # read-only into every sandbox. docker/hermes/README.md (AC-11) shows the host-side check.
+  docker_volumes: ["seshat_hermes_scratch:/workspace", "/opt/data/output:/output"]
   docker_mount_cwd_to_workspace: false
   docker_forward_env: []           # no Hermes secret goes into the sandbox
   docker_env: {}
@@ -267,14 +281,6 @@ security:
   allow_private_urls: false
   allow_lazy_installs: false       # no pip install at run time
   redact_secrets: true
-
-# The one plugin (FRE-1848): it copies a chart or a widget file out of the sandbox for the Webapp. It is baked into
-# the image (docker/hermes/Dockerfile.hermes, /opt/hermes/plugins/seshat-sandbox-media), because a live install is
-# off, and a plugin is opt-in. The hook runs a copy through the sandbox (`head | base64`), and Hermes' default
-# cap on a hook is 30 s, so the cap is 120 s. A hook that times out leaves the answer as it is (no hold_stream).
-plugins:
-  enabled: [seshat-sandbox-media]
-  hook_callback_timeout: 120
 
 # ====================================================================================
 # 5. MCP — Context7 over HTTPS, from the Hermes process through the egress proxy

@@ -1,57 +1,49 @@
-# Last session — master, 2026-12-13 to 2026-12-14
+# Last session — master, 2026-12-14
 
 ## Doing / discussing  (≤5 sentences)
-Master worked through the Hermes backlog. FRE-1843 (sandbox plotting image) and FRE-1848 (charts and
-widgets in the Hermes Webapp, through Hermes's own `/output` folder) are Done. The owner's live test of
-FRE-1848 passed on the Webapp and on Signal. The upstream gap report for Hermes is final but NOT posted:
-the owner posts it (see below). The owner then declined more work for now and invoked the reset.
+Master cleared stale state, then built and deployed FRE-361. Production Elasticsearch has
+authentication on since 14:26 UTC, and all 10 criteria passed live. The evidence is on the ticket. No
+worker runs. The next candidate is FRE-1851 (Approved, filed in this session).
 
 ## What was decided and why
-- **Hermes as designed, not patched.** The first FRE-1848 design was a Hermes plugin that called
-  private Hermes functions. It failed live (no sandbox found in the hook). The owner asked "Are we
-  attempting to modify the default behavior of Hermes". Master switched to Hermes's designed `/output`
-  volume. Rule for the next session: before any Hermes change, look for the feature Hermes already has.
-  Memory: `project_hermes_vs_seshat_comparison.md`.
-- **R2 was rejected for `/output`.** Hermes translates `/output/x` only to a host folder. A bucket
-  adds network and keys, and Hermes cannot read it.
-- **The owner accepted three costs ("All 3")**: approval prompts, one folder that all sandboxes
-  share, and 128 MB with a 14-day prune.
-- **The approval prompts are wider than planned.** Master expected prompts only for `rm -rf` and
-  similar. With any host-path volume, Hermes applies its full command guard in the sandbox, so every
-  `python3 - <<'EOF'` chart script asks too (`approval/gate.py` `_should_skip_container_guards`).
-  The owner saw it on Signal and approved. No ticket yet. File one only if the owner says the prompts
-  get in the way.
-- **Moving the Hermes stack from Docker to Podman** is a separate spike, FRE-1849 (Needs Approval).
-  The owner: "not yet approved".
-- **Multi-user is out of scope** (FRE-1844 canceled). The Hermes Webapp has one owner by design.
-- **The model does not always write to `/output`.** On Signal it wrote to `/workspace`. That still
-  works on Signal, because Signal copies files out of the sandbox. In the Webapp it followed SOUL.md.
-- **Reset timing.** The owner pushed back on a reset at 35% context. Master agreed that the skill's
-  "offer a reset after each batch" is not a reason by itself. The owner then chose to reset anyway.
+- **Owner triage, 2026-12-14:** close FRE-1840 (no sharing between Seshat and Hermes). Park FRE-1780.
+  Close PR #1511 (the reason is in its last comment: a working `glob` update needs Next.js 16). Remove
+  the stale worktrees. Hold the Hermes items ("hold. not a priority"). Close FRE-1776.
+- **The FRE-361 premise changed.** The May 2026 text named an internet `_bulk` path. FRE-1850 removed
+  the Caddy listener behind it, and cc-local-pa removed its Cloudflare route. Then FRE-361 became "one
+  ES user per client, and the model reads through a Caddy read proxy". The rejected designs are in the
+  ticket description.
+- **The flip is an `.env` value, not a merge** (`ES_SECURITY_ENABLED`). A normal deploy cannot turn
+  authentication on or off. Rollback and rotation: `docs/guides/ES_SECURITY.md`.
+- **Accepted gap:** a late ES attach does not reach the brainstem and monitor components. Master
+  filed it as FRE-1851 and did not block the FRE-361 merge on it.
+- **Plan error:** the flip took about 75 s, not 30 to 60 s. Plan for 90 s of log loss next time.
 
 ## Worktrees — anything special
-- Only `build` (fre-1762) and `explore` (owner files) remain as worktrees. The worktrees named in the
-  previous LAST_SESSION are gone. The FRE-1837 D7 run folders lived in one of them and may be lost.
-  The branch `fre-1780-bash-tasks-stay-on-primary` still holds the FRE-1780 commit.
+- None remain except the main tree. The branch `fre-1780-bash-tasks-stay-on-primary` (local and on
+  `origin`) still holds the parked FRE-1780 commit. Keep it.
 - The untracked `docker/searxng/` in the main tree is the owner's. Ask before you touch it.
 
 ## Answers for the fresh start
-- **Upstream Hermes issue: the owner posts it.** Both GitHub tokens on the VPS answer 403 for another
-  repo (memory: `reference_github_tokens_cannot_post_upstream.md`). The final title and body are FRE-1848
-  comment `1e8875a0`. When the owner sends the issue link, add it to FRE-1848.
-- **Hermes tickets still open:** FRE-1839 and FRE-1842 wait for their last acceptance criteria. Read
-  each ticket's last comment. FRE-1840 is Approved, but the strategy doc proposes closing it (no
-  sharing between Seshat and Hermes). FRE-1845, FRE-1846 and FRE-1847 are Backlog. The strategy doc
-  (link in the Hermes memory note) holds 6 open owner decisions.
-- **Hermes safety rules from the README and memory still apply.** No live Hermes turn without the
-  owner's go. Inspect the image only with `docker run --rm --network none --entrypoint sh`. Never
-  `docker compose -p hermes config` or a full `docker inspect` of the Hermes containers.
-- **Mac model server:** production seen on 2026-12-14 as b13000, UD-Q8_K_XL, MTP depth 1. The test
-  window that day found no gain from llama.cpp master, and DFlash2 was about 2 times slower than MTP.
-  slm_server messages master before each window and when production is back. Hold probes in between.
-- **Carried from 2026-12-13, still open:** the older Awaiting Deploy tickets (FRE-1824, FRE-1831,
-  FRE-1821, FRE-1803 and older). The owner decisions on FRE-1838 and Unsloth fine-tuning. PR #1511
-  (Dependabot `glob`) is not reviewed. The healthcheck skill counts `level: WARN`, but the logs write
-  `WARNING`, so a Seshat answer of "0 warnings" cannot be trusted until FRE-1838 Q5 is fixed.
+- **Standing approval, NOT yet recorded.** The owner wrote: "You have a standing approved until hermes
+  is fully in place." Master asked two questions, and the owner did not answer them:
+  1. Scope: master acts on its own proposals and reports after. Paid runs, data deletion, live chat
+     turns and model swaps stay with the owner.
+  2. End condition: FRE-1839 and FRE-1842 reach Done.
+  Master used the approval for the FRE-361 deploy (stated on the ticket). Ask the owner both questions
+  again. Then copy the directive word for word to `OWNER_CONSOLE.md`. Until then, a grant does not
+  exist there (ADR-0131 D3).
+- **ES host reads need a credential now.** Memory:
+  `reference_es_auth_on_host_reads_need_credential.md`. A 401 is not "ES down".
+- **Ad hoc scripts** (`scripts/audit/`, `scripts/eval_04*.py`) need a credential before their next
+  run. The list is in `docs/guides/ES_SECURITY.md`.
+- **The live `.env` still holds a dead `ES_HOST` line** (from the removed Caddy listener). Optional
+  cleanup. Record it in `seshat-config`.
+- **cc-local-pa** merged `personal_agent_secrets` PR #11 on the owner's go, and removed the Cloudflare
+  route for the old ES host. Nothing is pending there.
+- **Hermes is on hold** by the owner. The Hermes safety rules from the README and memory still apply.
+- **Carried, still open:** the older Awaiting Deploy tickets (FRE-1824, FRE-1831, FRE-1821, FRE-1803
+  and older). The owner decisions on FRE-1838 and Unsloth fine-tuning. The healthcheck skill counts
+  `level: WARN`, but the logs write `WARNING` (FRE-1838 Q5).
 - **Local `main` is ahead of `origin`** by the LAST_SESSION commits only. A bare `git push` to main is
-  blocked by a hook. Push them through a docs PR when convenient.
+  blocked by a hook. Push them through a docs PR.

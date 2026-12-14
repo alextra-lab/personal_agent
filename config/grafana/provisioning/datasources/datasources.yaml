@@ -28,6 +28,8 @@ datasources:
     uid: es-agent-logs
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_es
     jsonData:
       index: "agent-logs*"
       timeField: "@timestamp"
@@ -37,16 +39,22 @@ datasources:
         - field: trace_id
           datasourceUid: tempo
           url: '$${__value.raw}'
+    secureJsonData:
+      basicAuthPassword: $GRAFANA_ES_PASSWORD
 
   - name: Elasticsearch - captains-reflections
     type: elasticsearch
     uid: es-captains-reflections
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_es
     jsonData:
       index: "agent-captains-reflections-*"
       timeField: "timestamp"
       logMessageField: "title"
+    secureJsonData:
+      basicAuthPassword: $GRAFANA_ES_PASSWORD
 
   # FRE-1612: the same reflection documents on the time the ticket outcome was first
   # seen. Outcome panels need it: an outcome that lands today on an old proposal sits
@@ -57,10 +65,14 @@ datasources:
     uid: es-captains-reflections-outcomes
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_es
     jsonData:
       index: "agent-captains-reflections-*"
       timeField: "ticket_outcome_at"
       logMessageField: "title"
+    secureJsonData:
+      basicAuthPassword: $GRAFANA_ES_PASSWORD
 
   # FRE-1612: one document per promotion run (`promotion_run`) and per refusal
   # (`throttled_budget`, `misconfigured_project`).
@@ -69,10 +81,14 @@ datasources:
     uid: es-captains-funnel-events
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_es
     jsonData:
       index: "agent-captains-funnel-events-*"
       timeField: "@timestamp"
       logMessageField: "event_type"
+    secureJsonData:
+      basicAuthPassword: $GRAFANA_ES_PASSWORD
 
   # Insights Engine records (FRE-1322): the surface where a missing-skill finding is read.
   - name: Elasticsearch - agent-insights
@@ -80,10 +96,14 @@ datasources:
     uid: es-agent-insights
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_es
     jsonData:
       index: "agent-insights-*"
       timeField: "timestamp"
       logMessageField: "title"
+    secureJsonData:
+      basicAuthPassword: $GRAFANA_ES_PASSWORD
 
   # Used by the monitors_joinability_slm dashboard rebuild (AC-6, F13).
   - name: Elasticsearch - monitors-joinability
@@ -91,30 +111,42 @@ datasources:
     uid: es-monitors-joinability
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_es
     jsonData:
       index: "agent-monitors-joinability-2*"
       timeField: "started_at"
       logMessageField: "outcome"
+    secureJsonData:
+      basicAuthPassword: $GRAFANA_ES_PASSWORD
 
   - name: Elasticsearch - monitors-slm-health
     type: elasticsearch
     uid: es-monitors-slm-health
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_es
     jsonData:
       index: "agent-monitors-slm-health-*"
       timeField: "probed_at"
       logMessageField: "status"
+    secureJsonData:
+      basicAuthPassword: $GRAFANA_ES_PASSWORD
 
   - name: Elasticsearch - monitors-joinability-substrate
     type: elasticsearch
     uid: es-monitors-joinability-substrate
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_es
     jsonData:
       index: "agent-monitors-joinability-substrate-*"
       timeField: "started_at"
       logMessageField: "substrate"
+    secureJsonData:
+      basicAuthPassword: $GRAFANA_ES_PASSWORD
 
   # FRE-1203 part 2: aggregate cost/ledger truth lives in Postgres, not Elasticsearch (the ES
   # cost event carries neither purpose nor token counts, and drops up to 83% of events on bad

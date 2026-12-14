@@ -569,9 +569,9 @@ async def _amain(args: argparse.Namespace) -> int:
 
     es_client: Any | None = None
     try:
-        from elasticsearch import AsyncElasticsearch  # noqa: PLC0415
+        from personal_agent.telemetry.es_client import build_es_client  # noqa: PLC0415
 
-        es_client = AsyncElasticsearch(settings.elasticsearch_url)
+        es_client = build_es_client(settings.elasticsearch_url)
     except Exception as exc:  # noqa: BLE001 — capture resolution degrades to disk-only
         print(
             f"Elasticsearch unavailable, resolving captures from disk only: {exc}", file=sys.stderr

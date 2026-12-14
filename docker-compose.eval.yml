@@ -75,6 +75,9 @@ x-seshat-gateway-eval-base: &seshat-gateway-eval-base
   cpus: 1.0
   networks:
     - cloud-sim
+    # FRE-361: the eval gateways share permissions.yaml, whose `curl_read` names `es-read:9200`. On this
+    # network that name is the eval Elasticsearch, never production's read proxy.
+    - es-read-eval
   # Eval is one-shot; do not mask crashes with silent restarts
   restart: "no"
 
@@ -170,7 +173,13 @@ services:
     mem_limit: 1g
     cpus: 0.5
     networks:
-      - cloud-sim
+      cloud-sim:
+      # FRE-361: this container answers to `es-read` for the eval gateways, and only on this network.
+      # The alias is never on cloud-sim: the production gateway is on cloud-sim too, and Docker DNS
+      # would hand it this address (FRE-375). The eval Elasticsearch stays without security.
+      es-read-eval:
+        aliases:
+          - es-read
     restart: "no"
 
   # Redis (eval) — port 6380 on host, separate instance and volume from
@@ -555,6 +564,12 @@ volumes:
     driver: local
 
 networks:
+  # FRE-361: the eval gateways' way to `es-read:9200`. Internal: no route out. Only the eval
+  # Elasticsearch and the eval gateways join it, and nothing of production does.
+  es-read-eval:
+    driver: bridge
+    internal: true
+
   # Isolated bridge network for cloud simulation
   # Mimics the VPS internal network
   cloud-sim:

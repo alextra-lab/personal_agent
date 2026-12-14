@@ -364,12 +364,12 @@ _NORMAL_USE = [
     "echo a\\;b",
     "ls # a comment",
     "ls -la\n",
-    "curl -s http://localhost:9200/_cat/indices",
+    "curl -s http://es-read:9200/_cat/indices",
     # FRE-1583: curl runs without asking only for a read of internal telemetry.
-    "curl -s -o /dev/stdout -w '\\n--- HTTP %{http_code} ---\\n' http://elasticsearch:9200/",
+    "curl -s -o /dev/stdout -w '\\n--- HTTP %{http_code} ---\\n' http://es-read:9200/",
     "curl -s -o /dev/null http://tempo:3200/ready",
-    "curl -X POST -H 'Content-Type: application/json' -d '{\"a\": 1}' http://localhost:9200/x/_search",
-    "curl -sS http://elasticsearch:9200/_cat/indices | jq .",
+    "curl -X POST -H 'Content-Type: application/json' -d '{\"a\": 1}' http://es-read:9200/x/_search",
+    "curl -sS http://es-read:9200/_cat/indices | jq .",
     "find /app/src -name '*.py'",
     "find . -type f -newer x -print",
     "sort -rn f",
@@ -393,7 +393,7 @@ _NORMAL_USE = [
     "uniq f /tmp/out.txt",
     "find . -fprint /tmp/list.txt",
     "git diff --output-indicator-new='>'",
-    "curl -X POST \\\n  -d '{}' http://localhost:9200/x/_search",
+    "curl -X POST \\\n  -d '{}' http://es-read:9200/x/_search",
 ]
 
 

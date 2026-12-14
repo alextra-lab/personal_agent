@@ -13,6 +13,13 @@
 set -uo pipefail
 
 ES_URL="${ES_URL:-http://localhost:9200}"
+# FRE-361: with Elasticsearch security on, this script runs as `elastic`. The helper reads the
+# password from ELASTIC_PASSWORD or from .env.elasticsearch, and sends it to curl through a file
+# descriptor (scripts/lib/es_elastic.sh).
+# shellcheck source=lib/es_elastic.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/es_elastic.sh"
+es_load_elastic_password
+
 PG_URL="${PG_URL:-postgresql://agent:agent_dev_password@localhost:5432/personal_agent}"
 NEO4J_HTTP="${NEO4J_HTTP:-http://localhost:7474}"
 NEO4J_USER="${NEO4J_USER:-neo4j}"
@@ -28,7 +35,7 @@ section() {
 
 es_query() {
   # $1 = index pattern, $2 = body
-  curl -fsS "$ES_URL/$1/_search" -H 'Content-Type: application/json' -d "$2" \
+  es_curl -fsS "$ES_URL/$1/_search" -H 'Content-Type: application/json' -d "$2" \
     || echo '{"error":"es_unreachable"}'
 }
 

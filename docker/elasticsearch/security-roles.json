@@ -1,0 +1,50 @@
+{
+  "_comment": "FRE-361: one role per Elasticsearch client, named like its user. scripts/es-security-bootstrap.sh PUTs each entry of roles to /_security/role/<name>. Narrow on purpose: no delete_index, no manage, no ILM, no templates. tests/scripts/test_es_security_static.py pins this file.",
+  "roles": {
+    "seshat_gateway": {
+      "cluster": ["monitor"],
+      "indices": [
+        {
+          "names": ["agent-*", "user-turn-ratings-*"],
+          "privileges": ["read", "view_index_metadata", "index", "auto_configure"]
+        }
+      ]
+    },
+    "seshat_dev_broker": {
+      "cluster": ["monitor"],
+      "indices": [
+        {
+          "names": ["agent-logs-*"],
+          "privileges": ["create_doc", "auto_configure"]
+        }
+      ]
+    },
+    "filebeat_caddy": {
+      "cluster": ["monitor"],
+      "indices": [
+        {
+          "names": ["caddy-access-*"],
+          "privileges": ["create_doc", "auto_configure"]
+        }
+      ]
+    },
+    "grafana_es": {
+      "cluster": ["monitor"],
+      "indices": [
+        {
+          "names": ["agent-*", "user-turn-ratings-*"],
+          "privileges": ["read", "view_index_metadata", "monitor"]
+        }
+      ]
+    },
+    "seshat_tools_ro": {
+      "cluster": ["monitor"],
+      "indices": [
+        {
+          "names": ["agent-*", "user-turn-ratings-*"],
+          "privileges": ["read", "view_index_metadata", "monitor"]
+        }
+      ]
+    }
+  }
+}

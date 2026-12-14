@@ -81,9 +81,9 @@ _OUTPUT_ROOT = Path("telemetry/fre994_curve")
 
 
 def _es_client() -> Any:
-    from elasticsearch import AsyncElasticsearch  # noqa: PLC0415
+    from personal_agent.telemetry.es_client import build_es_client  # noqa: PLC0415
 
-    return AsyncElasticsearch([get_settings().elasticsearch_url], request_timeout=30)
+    return build_es_client(get_settings().elasticsearch_url, request_timeout=30)
 
 
 async def _load_sample(

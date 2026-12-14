@@ -176,6 +176,14 @@ class BrokerStartupError(RuntimeError):
     """
 
 
+class ElasticsearchCredentialsMissingError(RuntimeError):
+    """Raised when the cloud gateway has no Elasticsearch credential (FRE-361).
+
+    A plain exception, not a pydantic validator: a ``ValidationError`` prints a tail of the raw
+    settings, and the settings hold secrets. The message is fixed and holds no value.
+    """
+
+
 class InvalidRequest(ValueError):
     """Raised when the dev-agent broker refuses a part of the agent's request (FRE-1808).
 

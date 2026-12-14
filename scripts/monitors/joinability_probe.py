@@ -159,9 +159,9 @@ async def _open_clients() -> tuple[
         )
 
     try:
-        from elasticsearch import AsyncElasticsearch as ESClient
+        from personal_agent.telemetry.es_client import build_es_client
 
-        es = ESClient([settings.elasticsearch_url], request_timeout=30)
+        es = build_es_client(settings.elasticsearch_url, request_timeout=30)
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "joinability_probe_es_open_failed", error=str(exc), trace_id="joinability-probe"

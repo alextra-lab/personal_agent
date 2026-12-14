@@ -100,6 +100,7 @@ Key settings:
 - `AGENT_SERVICE_PORT=9000`
 - `AGENT_DATABASE_URL` — PostgreSQL (asyncpg)
 - `AGENT_ELASTICSEARCH_URL=http://localhost:9200`
+- `AGENT_ELASTICSEARCH_USERNAME` / `AGENT_ELASTICSEARCH_PASSWORD` — the Elasticsearch user of this process; both unset means no credential (security off, FRE-361). Never put them in a URL
 - `AGENT_SLM_BASE_URL` — local model server (llama.cpp); no default, an origin without `/v1`
 
 ### Memory types (`memory/protocol.py`)

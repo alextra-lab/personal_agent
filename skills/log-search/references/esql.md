@@ -13,7 +13,7 @@ ES|QL (`/_query`) can chain `STATS ... BY ...` in one request. It has gotchas th
 A command that returns rows:
 
 ```bash
-curl -fsS -X POST 'http://elasticsearch:9200/_query?format=json' \
+curl -fsS -X POST 'http://es-read:9200/_query?format=json' \
   -H 'Content-Type: application/json' \
   -d '{"query": "FROM agent-logs-* | WHERE @timestamp > NOW() - 3 hours | STATS count=COUNT(*) BY level | SORT count DESC"}' \
   | jq '{columns: [.columns[].name], values}'

@@ -115,7 +115,9 @@ async def _measure(args: argparse.Namespace) -> DeliveryReport | int:
 
     settings = get_settings()
     try:
-        from elasticsearch import AsyncElasticsearch as ESClient
+        import elasticsearch  # noqa: F401
+
+        from personal_agent.telemetry.es_client import build_es_client
     except ModuleNotFoundError:
         sys.stderr.write("elasticsearch package is required\n")
         return _EX_USAGE
@@ -124,7 +126,7 @@ async def _measure(args: argparse.Namespace) -> DeliveryReport | int:
 
     from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
 
-    es = ESClient([settings.elasticsearch_url], request_timeout=60)
+    es = build_es_client(settings.elasticsearch_url, request_timeout=60)
     conn = await asyncpg.connect(_normalize_asyncpg_dsn(settings.database_url))
     try:
         return await collect_report(

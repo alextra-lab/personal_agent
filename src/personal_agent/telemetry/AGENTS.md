@@ -23,6 +23,16 @@ telemetry/
 └── queries.py       # ES analytics for threshold tuning (Phase 2.3, FRE-11)
 ```
 
+## Elasticsearch clients and credentials (FRE-361)
+
+Build every Elasticsearch client with `telemetry/es_client.build_es_client()`. It reads
+`AGENT_ELASTICSEARCH_USERNAME` and `AGENT_ELASTICSEARCH_PASSWORD` (a `SecretStr`) and passes them as
+`basic_auth`. Never put a credential in a URL, a log line or an exception message. On the `cloud`
+profile `require_es_credentials()` stops the gateway at start when the password is empty. A handler
+or a monitor attaches with `telemetry/es_attach.retry_es_attach`, so a 401 or a restart of
+Elasticsearch never blocks the start. The model never holds a credential: it reads through
+`es-read:9200`, the read proxy of Caddy. Full guide: `docs/guides/ES_SECURITY.md`.
+
 ## Get Logger
 
 ```python

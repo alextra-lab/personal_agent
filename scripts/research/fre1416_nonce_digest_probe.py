@@ -400,11 +400,10 @@ def _cmd_generate(_: argparse.Namespace) -> None:
 async def _run_verify(args: argparse.Namespace) -> ProbeVerdict:
     es_client = None
     try:
-        from elasticsearch import AsyncElasticsearch
-
         from personal_agent.config import settings
+        from personal_agent.telemetry.es_client import build_es_client
 
-        es_client = AsyncElasticsearch(hosts=[settings.elasticsearch_url])
+        es_client = build_es_client(settings.elasticsearch_url)
     except Exception as exc:
         log.warning("nonce_probe_es_client_unavailable", error=str(exc))
         es_client = None

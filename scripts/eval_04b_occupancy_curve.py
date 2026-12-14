@@ -680,9 +680,9 @@ async def _send_message(client, agent_url: str, session_id: str, message: str) -
 
 async def _fetch_turn_telemetry(trace_id: str) -> dict:
     """Query ES for context budget + compaction events for a given trace_id."""
-    from elasticsearch import AsyncElasticsearch
+    from personal_agent.telemetry.es_client import build_es_client
 
-    es = AsyncElasticsearch([ES_URL], request_timeout=10)
+    es = build_es_client(ES_URL, request_timeout=10)
     result: dict = {
         "budget_event": None,
         "context_compression_triggered": False,
@@ -998,9 +998,9 @@ async def run(agent_url: str, synthetic_only: bool, live_turns: int | None) -> N
         # Elasticsearch check
         es_ok = False
         try:
-            from elasticsearch import AsyncElasticsearch
+            from personal_agent.telemetry.es_client import build_es_client
 
-            es_check = AsyncElasticsearch([ES_URL], request_timeout=5)
+            es_check = build_es_client(ES_URL, request_timeout=5)
             info = await es_check.info()
             await es_check.close()
             print(f"  ✓ Elasticsearch reachable (v{info['version']['number']})")

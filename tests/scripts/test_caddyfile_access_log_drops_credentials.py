@@ -30,7 +30,7 @@ DELETED_HEADERS = (
     "X-Internal-Token",
     "Cf-Access-Authenticated-User-Email",
 )
-EGRESS_LOGGERS = {"egress_slm", "egress_artifacts"}
+EGRESS_LOGGERS = {"egress_slm", "egress_artifacts", "egress_es_read"}
 
 
 def _loggers() -> dict[str, dict]:

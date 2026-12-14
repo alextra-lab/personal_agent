@@ -31,7 +31,7 @@ service answered, 1 when one did not, and 2 for bad usage. No password is printe
 A plain `GET` of a listed health endpoint runs without asking:
 
 ```bash
-curl -fsS http://elasticsearch:9200/_cluster/health
+curl -fsS http://es-read:9200/_cluster/health
 curl -fsS http://neo4j:7474/
 curl -fsS http://tempo:3200/status
 ```

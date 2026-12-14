@@ -510,3 +510,92 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 		format json
 	}
 }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ELASTICSEARCH READ PROXY (FRE-361)
+#
+# The model reads Elasticsearch with `curl` through the bash tool, and it must never see a credential.
+# This listener is the only place where the read credential exists: Caddy sets the Authorization header
+# of the `seshat_tools_ro` user from {$ES_TOOLS_RO_BASIC} (base64 of "user:password"), which comes
+# from /opt/seshat/.env.caddy, the ADR-0132 custody file that the gateway does not import.
+# An empty value sends "Basic " and Elasticsearch answers 401: the proxy fails closed.
+#
+# Who reaches it: the gateway, as `es-read:9200`, over the `es-read` network (docker-compose.cloud.yml:
+# internal, subnet 10.210.0.0/24, only Caddy and the gateway). Caddy listens on :9200 on every network
+# that it joins, so a peer on `cloud-sim` or `hermes-net` can dial `caddy:9200` too. Three guards refuse
+# it: hermes_refuse, a peer outside the `es-read` subnet, and the bridge gateway address of that subnet
+# (the host, never the gateway container; the same reasoning as tunnel_only).
+#
+# What it allows: only the routes of `curl_read` for `es-read:9200` in
+# config/governance/permissions.yaml, as anchored path_regexp. A literal segment matches itself, and `*`
+# is one segment that starts with a letter, a digit, `*`, `,` or `-` (so not `_`, and not `.`). Everything
+# else gets 403, including every /_security/... path, every write and every method but GET and POST.
+# tests/scripts/test_caddyfile_es_read.py derives both regular expressions from `curl_read` and fails when
+# they drift. The regular expressions see a decoded and cleaned path, but reverse_proxy sends the raw
+# one. So two guards run before the routes and refuse, in the raw URI, a percent sign, an empty segment
+# (`//`) and a `.` or `..` segment. The scratch run of FRE-361 checks them with `curl --path-as-is`.
+#
+# The incoming Authorization and the run-as headers are replaced or deleted, so a client cannot choose
+# who it is. The access log deletes the credential headers too (Caddy already redacts Authorization).
+# ─────────────────────────────────────────────────────────────────────────────
+(es_read_proxy) {
+	reverse_proxy elasticsearch:9200 {
+		header_up Authorization "Basic {$ES_TOOLS_RO_BASIC}"
+		header_up -Es-Security-Runas-User
+		header_up -Es-Secondary-Authorization
+	}
+}
+
+:9200 {
+	import hermes_refuse
+	@not_es_read_peer not remote_ip 10.210.0.0/24
+	@es_read_bridge_gateway remote_ip 10.210.0.1/32
+	handle @not_es_read_peer {
+		respond "Forbidden" 403
+	}
+	handle @es_read_bridge_gateway {
+		respond "Forbidden" 403
+	}
+	# path_regexp sees the decoded path (measured on Caddy 2.11.2: /%5Fsearch matches /_search), but
+	# Elasticsearch decodes it again, and %2F is a slash to one and part of a name to the other. No read
+	# route needs a percent sign (curl_read paths hold only letters, digits and . _ * , / -), so refuse it.
+	@es_read_encoded_path expression {http.request.uri}.matches('^[^?]*%')
+	handle @es_read_encoded_path {
+		respond "Forbidden" 403
+	}
+	# path_regexp also sees a cleaned path (measured on Caddy 2.11.2), but reverse_proxy sends the raw
+	# one: `//_search` and `/x/../_search` could match a route here and mean something else to
+	# Elasticsearch. No read route needs an empty segment or a `.` or `..` segment, so refuse them in
+	# the raw URI (path only, up to the first `?`).
+	@es_read_unclean_path expression {http.request.uri}.matches('^[^?]*(//|/[.][.]?(/|[?]|$))')
+	handle @es_read_unclean_path {
+		respond "Forbidden" 403
+	}
+	@es_read_get {
+		method GET
+		path_regexp es_read_get ^(?:/|/_cat|/_cat/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*|/_cat/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*|/_cluster/health|/_cluster/health/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*|/_mapping|/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/_mapping|/_field_caps|/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/_field_caps)$
+	}
+	@es_read_search {
+		method GET POST
+		path_regexp es_read_search ^(?:/_search|/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/_search|/_count|/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/_count|/_query)$
+	}
+	handle @es_read_get {
+		import es_read_proxy
+	}
+	handle @es_read_search {
+		import es_read_proxy
+	}
+	respond "Forbidden" 403
+	log egress_es_read {
+		output file /var/log/caddy/access.log {
+			mode 644
+			roll_uncompressed
+		}
+		format filter {
+			request>headers>Authorization delete
+			request>headers>Es-Security-Runas-User delete
+			request>headers>Es-Secondary-Authorization delete
+			wrap json
+		}
+	}
+}

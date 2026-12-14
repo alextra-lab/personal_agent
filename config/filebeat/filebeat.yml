@@ -51,8 +51,15 @@ processors:
           regexp:
             caddy.logger: '^http\.log\.access(?:\.|$)'
 
+# FRE-361: Elasticsearch has security on. Filebeat writes as its own user, `filebeat_caddy`
+# (scripts/es-security-bootstrap.sh; role: create_doc and auto_configure on caddy-access-* only).
+# The password comes from the container environment (ES_FILEBEAT_PASSWORD, docker-compose.cloud.yml),
+# never from this file: the image is built from it. An empty value gives a 401 and fails closed.
+# This image bakes the file in, so a change here needs `make rebuild SERVICE=filebeat`.
 output.elasticsearch:
   hosts: ["http://elasticsearch:9200"]
+  username: "filebeat_caddy"
+  password: "${ES_FILEBEAT_PASSWORD:}"
   index: "caddy-access-%{+yyyy-MM}"
 
 setup.template.enabled: false

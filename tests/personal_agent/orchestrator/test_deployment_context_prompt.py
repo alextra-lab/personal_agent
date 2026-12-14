@@ -120,7 +120,7 @@ class TestDeploymentContextDeadServices:
         assert "postgres:5432" in system_prompt
         assert "neo4j:7687" in system_prompt
         assert "neo4j:7474" in system_prompt
-        assert "elasticsearch:9200" in system_prompt
+        assert "es-read:9200" in system_prompt
         assert "redis:6379" in system_prompt
 
 

@@ -23,20 +23,27 @@ set -euo pipefail
 ES_URL="${ES_URL:-http://localhost:9200}"
 PATTERN="${PATTERN:-agent-logs-*}"
 
+# FRE-361: with Elasticsearch security on, this script runs as `elastic`. The helper reads the
+# password from ELASTIC_PASSWORD or from .env.elasticsearch, and sends it to curl through a file
+# descriptor (scripts/lib/es_elastic.sh).
+# shellcheck source=lib/es_elastic.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/es_elastic.sh"
+es_load_elastic_password
+
 echo "=== Reindex run ==="
 echo "ES_URL: $ES_URL"
 echo "Pattern: $PATTERN"
 echo ""
 
 # Wait for cluster to be reachable
-until curl -fsS "$ES_URL/_cluster/health" >/dev/null 2>&1; do
+until es_curl -fsS "$ES_URL/_cluster/health" >/dev/null 2>&1; do
   echo "Waiting for Elasticsearch..."
   sleep 2
 done
 
 # Discover indices, skip already-reindexed ones
 mapfile -t INDICES < <(
-  curl -fsS "$ES_URL/_cat/indices/$PATTERN?h=index" \
+  es_curl -fsS "$ES_URL/_cat/indices/$PATTERN?h=index" \
     | awk '{print $1}' \
     | grep -v -- '-v2$' \
     | sort
@@ -60,36 +67,36 @@ for idx in "${INDICES[@]}"; do
   echo "── $idx → $v2 ──"
 
   # Source doc count
-  src_count=$(curl -fsS "$ES_URL/$idx/_count" | python3 -c "import json,sys;print(json.load(sys.stdin)['count'])")
+  src_count=$(es_curl -fsS "$ES_URL/$idx/_count" | python3 -c "import json,sys;print(json.load(sys.stdin)['count'])")
   echo "  source docs: $src_count"
 
   if [[ "$src_count" -eq 0 ]]; then
     echo "  empty index — deleting in place, no v2 needed"
-    curl -fsS -X DELETE "$ES_URL/$idx" >/dev/null
+    es_curl -fsS -X DELETE "$ES_URL/$idx" >/dev/null
     skipped=$((skipped + 1))
     echo ""
     continue
   fi
 
   # Create destination (inherits template)
-  if curl -fsS -o /dev/null "$ES_URL/$v2"; then
+  if es_curl -fsS -o /dev/null "$ES_URL/$v2"; then
     echo "  $v2 already exists — assuming prior run, will verify count"
   else
-    curl -fsS -X PUT "$ES_URL/$v2" -H 'Content-Type: application/json' \
+    es_curl -fsS -X PUT "$ES_URL/$v2" -H 'Content-Type: application/json' \
       -d '{}' >/dev/null
     echo "  created $v2"
   fi
 
   # Reindex (synchronous, wait_for_completion=true)
   echo "  reindexing..."
-  reindex_resp=$(curl -fsS -X POST "$ES_URL/_reindex?refresh=true" \
+  reindex_resp=$(es_curl -fsS -X POST "$ES_URL/_reindex?refresh=true" \
     -H 'Content-Type: application/json' \
     -d "{\"source\":{\"index\":\"$idx\"},\"dest\":{\"index\":\"$v2\"}}")
   reindex_total=$(echo "$reindex_resp" | python3 -c "import json,sys;print(json.load(sys.stdin).get('total',0))")
   reindex_failures=$(echo "$reindex_resp" | python3 -c "import json,sys;print(len(json.load(sys.stdin).get('failures',[])))")
 
   # Confirm parity before destructive ops
-  v2_count=$(curl -fsS "$ES_URL/$v2/_count" | python3 -c "import json,sys;print(json.load(sys.stdin)['count'])")
+  v2_count=$(es_curl -fsS "$ES_URL/$v2/_count" | python3 -c "import json,sys;print(json.load(sys.stdin)['count'])")
   echo "  reindex total=$reindex_total failures=$reindex_failures dest_count=$v2_count"
 
   if [[ "$reindex_failures" -ne 0 ]] || [[ "$v2_count" -ne "$src_count" ]]; then
@@ -100,8 +107,8 @@ for idx in "${INDICES[@]}"; do
   fi
 
   # Drop the original, swap in the alias
-  curl -fsS -X DELETE "$ES_URL/$idx" >/dev/null
-  curl -fsS -X POST "$ES_URL/_aliases" -H 'Content-Type: application/json' \
+  es_curl -fsS -X DELETE "$ES_URL/$idx" >/dev/null
+  es_curl -fsS -X POST "$ES_URL/_aliases" -H 'Content-Type: application/json' \
     -d "{\"actions\":[{\"add\":{\"index\":\"$v2\",\"alias\":\"$idx\"}}]}" >/dev/null
 
   echo "  ✓ swap complete: $idx is now an alias to $v2"
@@ -116,11 +123,11 @@ echo "  failed: $failed"
 
 # Spot-check on the largest index that was reindexed
 if [[ "$reindexed" -gt 0 ]]; then
-  largest=$(curl -fsS "$ES_URL/_cat/indices/agent-logs-*-v2?h=index,docs.count&s=docs.count:desc" | head -1 | awk '{print $1}')
+  largest=$(es_curl -fsS "$ES_URL/_cat/indices/agent-logs-*-v2?h=index,docs.count&s=docs.count:desc" | head -1 | awk '{print $1}')
   if [[ -n "$largest" ]]; then
     echo ""
     echo "=== Verification — level field type on $largest ==="
-    curl -fsS "$ES_URL/$largest/_mapping/field/level" \
+    es_curl -fsS "$ES_URL/$largest/_mapping/field/level" \
       | python3 -c "
 import json,sys
 d=json.load(sys.stdin)

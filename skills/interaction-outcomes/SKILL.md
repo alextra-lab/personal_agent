@@ -10,7 +10,7 @@ metadata:
 ## Rules
 
 - Cite real rows from a live query. Never describe what the Captain's Log probably holds.
-- Use curl on `elasticsearch:9200`. The `search_logs` tool does not list the captures and reflections families.
+- Use curl on `es-read:9200`. The `search_logs` tool does not list the captures and reflections families.
 - The date field of the captures index is `timestamp`, not `@timestamp`. A range on `@timestamp` returns nothing and no error.
 - Write a number and a time bound as a literal in the command. A shell variable or `$(...)` makes the command ask for approval.
 
@@ -19,7 +19,7 @@ metadata:
 A capture holds `trace_id`, `outcome`, `total_tokens` and `timestamp`.
 
 ```bash
-curl -fsS -X POST 'http://elasticsearch:9200/agent-captains-captures-*/_search?format=json' \
+curl -fsS -X POST 'http://es-read:9200/agent-captains-captures-*/_search?format=json' \
   -H 'Content-Type: application/json' \
   -d '{
     "size": 10,
@@ -31,7 +31,7 @@ curl -fsS -X POST 'http://elasticsearch:9200/agent-captains-captures-*/_search?f
 ## Step 2 — Outcomes over a window
 
 ```bash
-curl -fsS -X POST 'http://elasticsearch:9200/agent-captains-captures-*/_search?format=json' \
+curl -fsS -X POST 'http://es-read:9200/agent-captains-captures-*/_search?format=json' \
   -H 'Content-Type: application/json' \
   -d '{
     "size": 0,

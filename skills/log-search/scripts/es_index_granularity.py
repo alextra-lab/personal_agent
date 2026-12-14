@@ -17,7 +17,7 @@ prefix (e.g. ``agent-captains-captures-subagents-*`` under the
 
 CLI usage — classify a family's live indices without hitting document data:
 
-    curl -fsS 'http://elasticsearch:9200/_cat/indices?h=index' \
+    curl -fsS 'http://es-read:9200/_cat/indices?h=index' \
       | grep '^agent-monitors-joinability-' \
       | python3 skills/log-search/scripts/es_index_granularity.py \
           agent-monitors-joinability

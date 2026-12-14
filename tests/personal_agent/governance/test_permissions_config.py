@@ -49,7 +49,7 @@ def test_ac2_commands_that_can_send_a_file_or_run_a_program_ask(command: str) ->
 
 
 def test_ac2_a_plain_curl_is_allowed() -> None:
-    assert _bash("curl -s http://localhost:9200/_cat/indices") == "allow"
+    assert _bash("curl -s http://es-read:9200/_cat/indices") == "allow"
 
 
 def test_ac2_no_prefix_rule_for_a_program_running_word() -> None:

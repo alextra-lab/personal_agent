@@ -107,11 +107,10 @@ def _run_sample(days: int, min_output_chars: int) -> int:
     from personal_agent.orchestrator.unmeasured_claim import detect_unmeasured_claim
 
     async def _run() -> int:
-        from elasticsearch import AsyncElasticsearch
-
         from personal_agent.config import settings
+        from personal_agent.telemetry.es_client import build_es_client
 
-        es_client = AsyncElasticsearch(hosts=[settings.elasticsearch_url])
+        es_client = build_es_client(settings.elasticsearch_url)
         try:
             since = datetime.now(timezone.utc) - timedelta(days=days)
             docs = await _fetch_zero_tool_captures(es_client, since, min_output_chars)
@@ -138,11 +137,10 @@ def _run_replay(trace_id: str, task_id: str) -> int:
     from personal_agent.orchestrator.unmeasured_claim import detect_unmeasured_claim
 
     async def _run() -> int:
-        from elasticsearch import AsyncElasticsearch
-
         from personal_agent.config import settings
+        from personal_agent.telemetry.es_client import build_es_client
 
-        es_client = AsyncElasticsearch(hosts=[settings.elasticsearch_url])
+        es_client = build_es_client(settings.elasticsearch_url)
         try:
             doc = await _fetch_one_capture(es_client, trace_id, task_id)
             if doc is None:

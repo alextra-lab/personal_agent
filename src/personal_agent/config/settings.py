@@ -1471,6 +1471,29 @@ class AppConfig(BaseSettings):
 
     # Elasticsearch
     elasticsearch_url: str = Field(default="http://localhost:9200", description="Elasticsearch URL")
+    # FRE-361: the Elasticsearch user of this process, one for each client (the gateway, the dev
+    # broker, a host script). Sent as basic_auth by personal_agent.telemetry.es_client, never as
+    # userinfo in the URL. Both unset means no credential (security off, or the eval Elasticsearch).
+    elasticsearch_username: str | None = Field(
+        default=None,
+        description="Elasticsearch user of this process (FRE-361). None sends no credential.",
+    )
+    elasticsearch_password: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Elasticsearch password of this process (FRE-361). None sends no credential. On the "
+            "`cloud` profile with `elasticsearch_security_enabled` the gateway refuses to start without it."
+        ),
+        json_schema_extra={"secret": True},
+    )
+    elasticsearch_security_enabled: bool = Field(
+        default=False,
+        description=(
+            "Whether Elasticsearch security is on (FRE-361). The cloud compose file sets it from "
+            "ES_SECURITY_ENABLED. The cloud gateway refuses to start without a password only when "
+            "this is true, so a rebuild before the flip does not stop it."
+        ),
+    )
     elasticsearch_index_prefix: str = Field(
         default="agent-logs", description="Elasticsearch index prefix"
     )

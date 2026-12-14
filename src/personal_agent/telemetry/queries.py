@@ -192,12 +192,13 @@ class TelemetryQueries:
         if self._es_client is None:
             settings = get_settings()
             try:
-                from elasticsearch import AsyncElasticsearch as ESClient
+                from personal_agent.telemetry.es_client import build_es_client
+
+                self._es_client = build_es_client(settings.elasticsearch_url, request_timeout=30)
             except ModuleNotFoundError as exc:
                 raise RuntimeError(
                     "elasticsearch package is required to create a telemetry query client"
                 ) from exc
-            self._es_client = ESClient([settings.elasticsearch_url], request_timeout=30)
         return self._es_client
 
     async def disconnect(self) -> None:

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 import httpx
 
 from personal_agent.config import settings
+from personal_agent.telemetry.es_client import es_basic_auth
 from personal_agent.tools.telemetry_query import ALLOWED_FIELDS, FAMILY_TIME_FIELD
 
 _TIMEOUT_S = 60.0
@@ -258,7 +259,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def _run(args: argparse.Namespace) -> int:
     base = (args.es_url or settings.elasticsearch_url).rstrip("/")
     families = args.family or list(ALLOWED_FIELDS)
-    async with httpx.AsyncClient(base_url=base, timeout=_TIMEOUT_S) as client:
+    # FRE-361: the user of this process (AGENT_ELASTICSEARCH_USERNAME / _PASSWORD), when both are set.
+    async with httpx.AsyncClient(base_url=base, timeout=_TIMEOUT_S, auth=es_basic_auth()) as client:
         for family in families:
             drift = await measure(client, family, since=args.since, top=args.top)
             sys.stdout.write(render(drift, since=args.since) + "\n\n")

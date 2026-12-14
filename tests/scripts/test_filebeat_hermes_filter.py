@@ -102,7 +102,11 @@ CONTACT_SEEDS: list[tuple[str, str, list[str]]] = [
 BOT_TOKEN = "1234567890" + ":" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
 LONG_KEY_NAME = "AGENT_DATABASE_ADMIN_ROLE_FOR_THE_MIGRATIONS_PASSWORD"
 SECRET_SEEDS: list[tuple[str, str, list[str]]] = [
-    ("key name of 53 characters", f"{LONG_KEY_NAME}=hunter2hunter2", ["hunter2hunter2"]),
+    (
+        "long key name that ends in PASSWORD",
+        f"{LONG_KEY_NAME}=hunter2hunter2",
+        ["hunter2hunter2"],
+    ),
     ("bot token after token=", f"token={BOT_TOKEN}", [BOT_TOKEN, "AAHdqTcv"]),
     ("bot token in a json pair", f'{{"token": "{BOT_TOKEN}"}}', [BOT_TOKEN, "AAHdqTcv"]),
     (
@@ -235,17 +239,22 @@ def _short(value: str, minimum: int) -> bool:
 def test_l1_the_guard_drops_an_assignment_only_when_the_script_redacts_it(
     config: dict[str, Any], value: str
 ) -> None:
-    """L1 (item F): `key=value`, `--key value` and a quoted pair. Guard hit equals script hit.
+    """L1 (item F): `key=value`, `--key value` and a quoted pair. The guard never drops more.
 
     `redact_text` is the oracle of the script. For the assignment and the flag form the two agree
-    both ways. For the quoted pair the guard reads 8 characters or more, so it may only drop less.
+    both ways. For the quoted pair the guard reads 8 characters or more (16 and a digit for
+    `token`), so it may only drop less. Four keywords for each form.
     """
-    for line, same in (
-        (f"x password={value} y", True),
-        (f"x --password {value} y", True),
-        (f'x {{"password": "{value}"}} y', False),
-    ):
-        if not _short(value, 8 if not same else 4):
+    forms = [
+        *((f"x {key}={value} y", True) for key in ("password", "token", "secret", "api_key")),
+        *((f"x --{key} {value} y", True) for key in ("password", "token", "api-key")),
+        *(
+            (f'x {{"{key}": "{value}"}} y', False)
+            for key in ("password", "token", "secret", "api_key")
+        ),
+    ]
+    for line, same in forms:
+        if len(value) < (4 if same else 8):
             continue
         redacted = redact_text(line) != line
         dropped = fb.guard_hits(line, "log", config)
@@ -253,6 +262,34 @@ def test_l1_the_guard_drops_an_assignment_only_when_the_script_redacts_it(
             assert dropped == redacted, f"{line!r}: guard={dropped} script={redacted}"
         else:
             assert not dropped or redacted, f"{line!r}: the guard drops what the script keeps"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "abcdefghij",
+        "abcdefghijklmnopqrstu",
+        "abcdefghijklmnop1",
+        "1abcdefghijklmnop",
+        "abcdefghijklmn1",
+        "<abcdefghijklmnop1>",
+        "$abcdefghijklmnop1",
+        "Zq8rT5vX2mK9pL4wN7",
+    ],
+)
+def test_l1_the_token_pair_guard_needs_16_characters_and_a_digit_as_the_script(
+    config: dict[str, Any], value: str
+) -> None:
+    """L1 (item F): `{"token": "..."}` is read only with 16 characters and a digit.
+
+    Open: a `token` pair or a bearer value of 16 characters and a digit that starts with a placeholder
+    word (`example`, `your`, `placeholder`, `dummy`, `sample`, `xxx`) is kept by the script and
+    dropped by the guard (the safe-prefix tree and the digit rule are not combined). Rare, and the
+    guard fails closed.
+    """
+    line = f'x {{"token": "{value}"}} y'
+
+    assert fb.guard_hits(line, "log", config) == (redact_text(line) != line), value
 
 
 @pytest.mark.parametrize(
@@ -301,6 +338,7 @@ def test_l1_the_guard_patterns_are_the_output_of_the_generator(config: dict[str,
         guard_regex.assignment_pattern(),
         guard_regex.flag_pattern(),
         guard_regex.pair_pattern(),
+        guard_regex.token_pair_pattern(),
         guard_regex.bearer_pattern(),
     }
     shown = {

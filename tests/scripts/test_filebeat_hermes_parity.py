@@ -144,6 +144,10 @@ KNOWN_GUARD_DROPS = ["PGPASSWORD=${POSTGRES_PASSWORD"]
 # Secrets that a contact rule would hide from the script if it ran first (review item B). The
 # pipeline must give `redact_text` of each line, with no change by a contact rule.
 BOT_TOKEN = "1234567890" + ":" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+# The seed of the review, as written there: `PASSWORD` is followed by `_FOR_MIGRATIONS`, so no detector of
+# redaction.py reads it, and the script leaves the value. The pipeline has the parity (no more, no
+# less): the corpus holds it so that a detector of redaction.py that learns this shape shows here.
+REVIEW_SEED_NO_DETECTOR = "AGENT_DATABASE_ADMIN_PASSWORD_FOR_MIGRATIONS=hunter2hunter2"
 ORDER_CASES = [
     "AGENT_DATABASE_ADMIN_ROLE_FOR_THE_MIGRATIONS_PASSWORD=hunter2hunter2",
     f"token={BOT_TOKEN}",
@@ -175,6 +179,7 @@ def _corpus() -> list[str]:
     cases += [raw for _label, raw in records.NEIGHBOURS]
     cases += EXTRA_CASES
     cases += ORDER_CASES
+    cases.append(REVIEW_SEED_NO_DETECTOR)
     cases += DEK_RUN_CASES
     cases += list(DETECTOR_SAMPLES.values())
     # The unlucky shapes of FRE-1419 and FRE-1799, at a size that the shipper meets in a long traceback.

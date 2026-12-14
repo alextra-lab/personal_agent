@@ -128,13 +128,36 @@ def flag_pattern(script: str | None = None) -> str:
 
 
 def pair_pattern(script: str | None = None) -> str:
-    """The guard pattern of a quoted pair (the credential_pair detector), a value of 8 or more."""
+    """The guard pattern of a quoted pair (the credential_pair detector), a value of 8 or more.
+
+    The `token` keyword has its own pattern: the script reads a `token` value only with 16 or more
+    characters and a digit (`pairValueIsSecret`).
+    """
     stop = QUOTES + "\\\\"
     value = unsafe_value(stop, 8, f"[{QUOTES}]", script)
     return (
-        "(?i)(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)"
+        "(?i)(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key)"
         f"([{QUOTES}]\\]?)?\\s*[:=]\\s*\\\\?[{QUOTES}]{value}"
     )
+
+
+def _sixteen_with_digit(stop: str, tail: str) -> str:
+    """RE2 text of a run of 16 or more characters that holds a digit and does not start with `<${`."""
+    first = f"[^{stop}{{$<]"  # `{$`: the pair `${` would be a Filebeat variable
+    rest = f"[^{stop}]"
+    alternatives = [
+        f"{first}{rest}{{{max(i - 1, 0)}}}[0-9]{rest}{{{15 - i}}}" for i in range(1, 16)
+    ]
+    alternatives.insert(0, f"[0-9]{rest}{{15}}")
+    alternatives.append(f"{first}{rest}{{15}}{rest}*[0-9]")
+    return "(?:" + "|".join(f"{alternative}{tail}" for alternative in alternatives) + ")"
+
+
+def token_pair_pattern() -> str:
+    """The guard pattern of a quoted `token` pair: 16 or more characters and a digit (as the script)."""
+    stop = QUOTES + "\\\\"
+    value = _sixteen_with_digit(stop, f"[^{stop}]*[{QUOTES}]")
+    return f"(?i)(token)([{QUOTES}]\\]?)?\\s*[:=]\\s*\\\\?[{QUOTES}]{value}"
 
 
 def bearer_pattern() -> str:
@@ -143,14 +166,7 @@ def bearer_pattern() -> str:
     The value must not start with `<`, `$` or `{` (safe prefixes of the script).
     """
     stop = "\\s" + QUOTES + ",;)}\\[\\]"
-    first = f"[^{stop}{{$<]"  # `{$`: the pair `${` would be a Filebeat variable
-    rest = f"[^{stop}]"
-    alternatives = [
-        f"{first}{rest}{{{max(i - 1, 0)}}}[0-9]{rest}{{{15 - i}}}" for i in range(1, 16)
-    ]
-    alternatives.insert(0, f"[0-9]{rest}{{15}}")
-    alternatives.append(f"{first}{rest}{{15}}{rest}*[0-9]")
-    return "(?i)\\bbearer\\s+(?:" + "|".join(alternatives) + ")"
+    return "(?i)\\bbearer\\s+" + _sixteen_with_digit(stop, "")
 
 
 def main() -> None:
@@ -159,6 +175,7 @@ def main() -> None:
         ("assignment", assignment_pattern()),
         ("flag", flag_pattern()),
         ("pair", pair_pattern()),
+        ("token pair", token_pair_pattern()),
         ("bearer", bearer_pattern()),
     ):
         print(f"{name}: {text}\n")
@@ -174,6 +191,7 @@ __all__ = [
     "flag_pattern",
     "main",
     "pair_pattern",
+    "token_pair_pattern",
     "safe_lists",
     "unsafe_value",
 ]

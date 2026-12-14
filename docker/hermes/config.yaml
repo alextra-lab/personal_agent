@@ -228,7 +228,7 @@ model_overrides:
 # ====================================================================================
 auxiliary:
   # Compression, session titles (below) and background review (below) are the model calls that run in normal
-  # use besides the turn itself. Its own extra_body REPLACES the
+  # use besides the turn itself. The compression block's own extra_body REPLACES the
   # provider block (measured on the wire with a fake server: no key of the main block survives, so the
   # template never sees thinking on with thinking off). It carries the Seshat `worker` form (mode `worker`
   # of qwen4-35b-a3b): thinking off, no effort key.
@@ -271,14 +271,13 @@ auxiliary:
   # `TITLE_MAX_TOKENS` :88). While a turn streams, `title_upgrade_must_wait_for_turn` (:205) holds the title
   # request back when the main provider is `custom` or `custom:<name>`, so two requests do not share the
   # llama.cpp slot.
-  # OPEN RISK, NOT MEASURED ON THE REAL SERVER: the same body also carries a top-level `reasoning_effort:
-  # "none"`. Hermes adds it for a thinking-off aux call (`generate_title` passes `reasoning_config={"enabled":
-  # False}` at :668; plugins/model-providers/custom/__init__.py:76-80), and compression sends no such key.
-  # The `model_overrides` strip above does not apply to auxiliary calls, and the repair rungs retry only a 400
-  # or 422 (agent/auxiliary_client.py:3224-3243). The Qwen4 template accepts the efforts xhigh, high, low and
-  # off, and answers HTTP 500 for any other (config/models.yaml, qwen4-35b-a3b). If it answers 500 for
-  # "none", every title call fails: Hermes logs "Title generation failed", the derived title stays, and one
-  # request is wasted on each of the first three messages. Then set `model_upgrade_enabled: false` in this block.
+  # The same body also carries a top-level `reasoning_effort: "none"`. Hermes adds it for a thinking-off aux
+  # call (`generate_title` passes `reasoning_config={"enabled": False}` at :668;
+  # plugins/model-providers/custom/__init__.py:76-80), and the `model_overrides` strip above does not apply to
+  # auxiliary calls. Measured on the production model server on 2026-12-14: this exact body (worker form,
+  # json_schema `response_format`, `reasoning_effort: "none"`) answers 200 with valid JSON, as the same body
+  # without the key does. If a later llama.cpp build answers 500 for it, Hermes logs "Title generation
+  # failed" and keeps the derived title. Then set `model_upgrade_enabled: false` in this block.
   title_generation:
     enabled: true
     provider: qwen4

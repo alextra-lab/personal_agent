@@ -162,6 +162,21 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # The sandbox output folder (FRE-1848). The host folder `/opt/data/output` is a 128 MB loop file system that
+      # install-podman.sh mounts, and the sandbox writes to it as /output (config.yaml `terminal.docker_volumes`).
+      # Hermes translates `/output/x` to `/opt/data/output/x` and reads it HERE, so the folder is mounted at the same
+      # path, read-only (Hermes never writes it). It nests over the data volume. `create_host_path: false`: a missing
+      # host directory stops the start, instead of Docker creating a plain directory on the root disk.
+      # `propagation: rslave`: a mount made on the host AFTER this container started (a reboot where Docker came up before
+      # the loop mount, or a manual `mount`) shows up here. With the default (rprivate) the container keeps the empty plain
+      # directory, the Webapp answers 404 and hermes-podman-check compares the device numbers to see it (README, recovery).
+      - type: bind
+        source: /opt/data/output
+        target: /opt/data/output
+        read_only: true
+        bind:
+          create_host_path: false
+          propagation: rslave
     # s6-overlay starts as root, remaps the `hermes` user and drops to it (docker/stage2-hook.sh), so these
     # capabilities stay. Nothing else.
     cap_add:
@@ -219,7 +234,8 @@ services:
       - hermes_signal_data:/data
       # The files that Hermes sends. Hermes passes signal-cli a PATH (adapter.py _send_file, "attachments":
       # [file_path]), so the path must exist here, the same path, readable. Three subdirectories of the data
-      # volume, read-only, and nothing else of it: not config, memory, sessions or the key store.
+      # volume and the output folder (below), read-only, and nothing else of the data: not config, memory, sessions
+      # or the key store.
       #   cache/documents  a file that Hermes copied out of the sandbox (gateway/media_fetch.py), and a
       #                    received document that Hermes sends back
       #   cache/images     an image that Hermes downloaded from a URL (cache_image_from_url), and a received image
@@ -246,6 +262,16 @@ services:
         read_only: true
         volume:
           subpath: cache/audio
+      # The sandbox output folder (FRE-1848): Hermes sends `/opt/data/output/x` as the path of the attachment, so
+      # signal-cli needs the same path, read-only. Without it a send from /output fails with RPC error -32603.
+      # rslave: see the same comment at the `hermes` bind.
+      - type: bind
+        source: /opt/data/output
+        target: /opt/data/output
+        read_only: true
+        bind:
+          create_host_path: false
+          propagation: rslave
     mem_limit: 1g
     pids_limit: 256
     healthcheck:

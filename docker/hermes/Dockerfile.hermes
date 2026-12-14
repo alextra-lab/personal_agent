@@ -1,4 +1,4 @@
-# Hermes Agent v1.0.3 with the Exa search client (FRE-1839) and the sandbox media plugin (FRE-1848) baked in.
+# Hermes Agent v1.0.3 with the Exa search client (FRE-1839) baked in.
 #
 # The official image does not ship `exa-py`. Hermes installs it from PyPI at the first Exa call
 # ("lazy install", tools/lazy_deps.py: exa = ["exa-py==2.26.0"]). The Hermes container has no route
@@ -22,11 +22,3 @@ RUN /tmp/uv pip install --python /opt/hermes/.venv/bin/python --no-cache --no-de
         | tee /dev/stderr | grep -q "Would make no changes" \
     && /opt/hermes/.venv/bin/python -c "import exa_py" \
     && rm -f /tmp/uv /tmp/requirements-exa.txt
-
-# The sandbox media plugin (FRE-1848): copies a chart or a widget file out of the sandbox, so that the Webapp can show
-# it. A live plugin install is off, so the plugin is part of the image, in the bundled plugin directory, and
-# config.yaml enables it (`plugins.enabled`). The compile step fails the build on a syntax error and writes the
-# bytecode, because the user that runs Hermes cannot write here. README, "Sandbox media plugin (FRE-1848)".
-COPY plugins/seshat-sandbox-media /opt/hermes/plugins/seshat-sandbox-media
-RUN chmod -R a+rX /opt/hermes/plugins/seshat-sandbox-media \
-    && /opt/hermes/.venv/bin/python -m compileall -q /opt/hermes/plugins/seshat-sandbox-media

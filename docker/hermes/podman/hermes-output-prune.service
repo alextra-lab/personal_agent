@@ -1,0 +1,31 @@
+[Unit]
+Description=Delete files older than 14 days from the Hermes sandbox output folder (FRE-1848)
+# Skipped, not failed, when the loop file system is not mounted: nothing to prune, and `find` must never walk the
+# plain directory of the root disk.
+ConditionPathIsMountPoint=/opt/data/output
+
+[Service]
+Type=oneshot
+# The sandbox user owns the files, so no root is needed, and a link that the sandbox plants can only lead to what this
+# user may write. The unit sees the whole file system read-only except the folder itself.
+User=hermes-sandbox
+Group=hermes-sandbox
+ProtectSystem=strict
+ReadWritePaths=/opt/data/output
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+# -xdev: never leave the loop file system. lost+found (root, mode 700) is pruned: the user cannot read it.
+# -mtime +14: more than 14 days since the last write. Files first, then the directories that are empty by then.
+# -exec rm / rmdir (not -delete): -delete implies -depth, and -depth turns -prune off.
+# -mtime +13: find counts whole days and drops the fraction, so +13 means 14 days or more ("older than 14 days").
+# The directory pass has no -mtime: deleting a file sets the mtime of its directory to now, so a time test would keep an
+# empty directory for another 14 days per level. An empty directory holds nothing; the next pass removes the parent.
+# The leading `-` on ExecStart: one entry that the user cannot remove (a directory of mode 555, a directory that a subuid
+# of the sandbox made) makes find exit 1. The unit must still run the second pass and finish, so that one bad entry does
+# not stop the prune every day. find keeps walking after an error. No root, no link followed: the user can only remove
+# what the folder (owned by it) lets it remove.
+ExecStart=-/usr/bin/find /opt/data/output -xdev -mindepth 1 -path /opt/data/output/lost+found -prune -o ! -type d -mtime +13 -exec /bin/rm -f -- {} +
+ExecStart=-/usr/bin/find /opt/data/output -xdev -mindepth 1 -path /opt/data/output/lost+found -prune -o -type d -empty -exec /bin/rmdir -- {} +

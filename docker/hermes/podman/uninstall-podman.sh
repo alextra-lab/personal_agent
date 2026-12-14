@@ -4,8 +4,10 @@
 #   sudo docker/hermes/podman/uninstall-podman.sh [--dry-run] [--purge]
 #
 # It restores the old values that install-podman.sh recorded in /etc/hermes-podman/rollback.env, stops and
-# removes the units, deletes the nft table of the sandbox user, unmounts the store and removes its fstab line.
-# --purge also deletes the store file (every image and volume of the sandbox runtime).
+# removes the units, deletes the nft table of the sandbox user, unmounts the store and the sandbox output folder
+# (/opt/data/output, FRE-1848) and removes their fstab lines.
+# --purge also deletes the store file (every image and volume of the sandbox runtime) and the output file system
+# (every file that a sandbox left in /output).
 # Not done, on purpose: the packages and the user stay (remove them with apt and userdel when no other use
 # remains). Docker's tables, configuration, sshd and every container are not touched.
 # Before the uninstall, change docker-compose.yml back (README, "Rollback") and recreate `hermes`.
@@ -31,6 +33,8 @@ LIBEXEC=$ROOT/usr/local/libexec
 SB_HOME=$ROOT/var/lib/hermes-sandbox
 DATA=$SB_HOME/data
 STORE_IMG=$ROOT/var/lib/hermes-sandbox-store.img
+OUTPUT_DIR=$ROOT/opt/data/output
+OUTPUT_IMG=$ROOT/var/lib/hermes-output.img
 FSTAB=$ROOT/etc/fstab
 SB_USER=hermes-sandbox
 
@@ -39,13 +43,13 @@ if [ "$DRY" = 0 ] && [ -z "$ROOT" ] && [ "$(id -u)" != 0 ]; then echo "run as ro
 if [ ! -r "$STATE" ]; then echo "no $STATE: nothing was recorded, so no old value can be restored" >&2; fi
 
 # 1. Stop. The API goes first (it stops every sandbox), the check timers before them.
-for u in hermes-podman-check.timer hermes-podman-canary.timer hermes-podman.socket hermes-podman.service \
+for u in hermes-podman-check.timer hermes-podman-canary.timer hermes-output-prune.timer hermes-podman.socket hermes-podman.service \
          hermes-podman-netblock.service; do
   run systemctl disable --now "$u" || true
 done
 run nft delete table inet hermes_sandbox_block || true
 for u in hermes-podman.socket hermes-podman.service hermes-podman-netblock.service hermes-podman-check.service \
-         hermes-podman-check.timer hermes-podman-canary.service hermes-podman-canary.timer; do
+         hermes-podman-check.timer hermes-podman-canary.service hermes-podman-canary.timer hermes-output-prune.service hermes-output-prune.timer; do
   run rm -f "$UNITS/$u"
 done
 run rm -f "$LIBEXEC/hermes-podman-start" "$LIBEXEC/hermes-podman-check"
@@ -62,6 +66,22 @@ if grep -q "^FSTAB_LINE_ADDED=yes" "$STATE" 2>/dev/null; then
   run sed -i "\|^$STORE_IMG |d" "$FSTAB"
 fi
 if [ "$PURGE" = 1 ]; then run rm -f "$STORE_IMG"; else echo "kept $STORE_IMG (use --purge to delete it)"; fi
+
+# The sandbox output folder (FRE-1848). The same rule: a busy unmount does not stop the restore.
+if [ "$DRY" = 1 ] || mountpoint -q "$OUTPUT_DIR" 2>/dev/null; then
+  run umount "$OUTPUT_DIR" || { echo "could not unmount $OUTPUT_DIR (busy): stop hermes and hermes-signal, unmount it by hand" >&2; umount_failed=1; output_umount_failed=1; }
+fi
+if grep -q "^OUTPUT_FSTAB_LINE_ADDED=yes" "$STATE" 2>/dev/null; then
+  run sed -i "\|^$OUTPUT_IMG |d" "$FSTAB"
+fi
+# The mount point directory goes only when the install created it and nothing is in it (rmdir refuses otherwise).
+if grep -q "^OUTPUT_DIR_CREATED=yes" "$STATE" 2>/dev/null && ! mountpoint -q "$OUTPUT_DIR" 2>/dev/null; then
+  run rmdir "$OUTPUT_DIR" 2>/dev/null || true
+fi
+if [ "$PURGE" = 1 ] && [ "${output_umount_failed:-0}" = 1 ]; then
+  # The unmount failed: the file system is in use, so keep its image (rm would leave a mounted file system without a name).
+  echo "kept $OUTPUT_IMG: $OUTPUT_DIR is still mounted. Unmount it by hand, then delete the file" >&2
+elif [ "$PURGE" = 1 ]; then run rm -f "$OUTPUT_IMG"; else echo "kept $OUTPUT_IMG (use --purge to delete it)"; fi
 
 # 3. Old values. The state file holds one KEY=value line each. GATE_* and SEARXNG hold "mode uid:gid path".
 if [ -r "$STATE" ]; then

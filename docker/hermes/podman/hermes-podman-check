@@ -1,13 +1,14 @@
 #!/bin/bash
 # Recurring check of the Hermes sandbox runtime (FRE-1841). Installed as /usr/local/libexec/hermes-podman-check.
 #   fast  every minute (hermes-podman-check.timer): the firewall table, the socket, the scratch volume,
-#         the memory events of the unit, the count of conmon processes.
+#         the output folder (a mount point), the memory events of the unit, the count of conmon processes.
 #   full  every hour (hermes-podman-canary.timer): fast, plus the limit canary (values read INSIDE a
 #         sandbox, never from `inspect`) and the readable-file probe.
 # Each failure logs at `crit` and the script exits 1, so the unit shows in `systemctl --failed`.
 # It talks to the runtime through the socket only. It never runs `podman` as the sandbox user.
 # Settings come from /etc/hermes-podman/check.env (written by install-podman.sh):
-#   IMAGE (qualified sandbox image), SB_UID, SUBID_START, SUBID_COUNT, SCRATCH_VOLUME, SCRATCH_OPTS.
+#   IMAGE (qualified sandbox image), SB_UID, SUBID_START, SUBID_COUNT, SCRATCH_VOLUME, SCRATCH_OPTS, OUTPUT_DIR,
+#   OUTPUT_CONTAINERS (the containers that bind the output folder; the check compares their device number with the host).
 # The paths that must be unreadable are in /etc/hermes-podman/unreadable-paths (one per line, root-owned,
 # NOT in git: it names real files of this host).
 set -u
@@ -15,6 +16,8 @@ mode=${1:-fast}
 ETC=${HERMES_PODMAN_ETC:-/etc/hermes-podman}
 # shellcheck disable=SC1091
 . "$ETC/check.env"
+OUTPUT_DIR=${OUTPUT_DIR:-/opt/data/output}   # an install of before FRE-1848 has no value in check.env
+OUTPUT_CONTAINERS=${OUTPUT_CONTAINERS-hermes-hermes-1 hermes-hermes-signal-1}
 case "$IMAGE" in
   localhost/*:*) ;;
   *) echo "CRIT check.env: IMAGE is not a qualified localhost/NAME:TAG name" >&2; exit 1 ;;
@@ -88,6 +91,34 @@ else
     "${PM[@]}" volume create --driver local --opt type=tmpfs --opt device=tmpfs \
       --opt "o=$SCRATCH_OPTS" "$SCRATCH_VOLUME" >/dev/null || crit "the scratch volume could not be created"
   fi
+fi
+
+# 3b. The sandbox output folder is a mount point (FRE-1848). Without the mount a sandbox (a bind of the plain directory)
+#     writes to the root disk, and the 128 MB bound is gone without a message. The unit refuses to start without the mount
+#     (AssertPathIsMountPoint), but a mount that goes away later is not seen by it.
+if mountpoint -q "$OUTPUT_DIR" 2>/dev/null; then
+  note "output folder is a mount point"
+else
+  crit "the output folder $OUTPUT_DIR is not a mount point: a sandbox would write to the root disk (mount it: fstab line of install-podman.sh)"
+fi
+
+# 3c. Each running container that binds the folder sees the same file system as the host. A container that started before
+#     the loop mount keeps the empty plain directory of the root disk when the bind does not propagate: the Webapp then
+#     answers 404 and Signal fails, while the host mount looks right. The device number differs. Recreate the container.
+if command -v docker >/dev/null 2>&1 && mountpoint -q "$OUTPUT_DIR" 2>/dev/null; then
+  host_dev=$(stat -c %d "$OUTPUT_DIR" 2>/dev/null || true)
+  for c in $OUTPUT_CONTAINERS; do
+    [ -n "$host_dev" ] || break
+    [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || true)" = true ] || continue
+    seen=$(docker exec "$c" stat -c %d "$OUTPUT_DIR" 2>/dev/null || true)
+    if [ -z "$seen" ]; then
+      warn "could not read the device of $OUTPUT_DIR in the container $c"
+    elif [ "$seen" = "$host_dev" ]; then
+      note "$c sees the output file system"
+    else
+      crit "the container $c sees another file system at $OUTPUT_DIR than the host (it started before the mount): recreate it (README, recovery)"
+    fi
+  done
 fi
 
 # 4. A rise of oom_kill in the unit, and the count of conmon processes (the exec leak).

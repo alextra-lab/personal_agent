@@ -43,12 +43,13 @@ Checks:
    translates a host mount). The `desktop` prompt hint still offers `MEDIA:` and `::preview{file=...}`, and the
    widget frame policy still lets a widget run inline scripts and load outside scripts (else a charting library
    must go into the sandbox image).
-12. The sandbox media plugin (FRE-1848). The hook `transform_llm_output` exists and the turn finalizer fires it. The Webapp
-   backend sends `response_transformed` and the shipped Webapp bundle reads it. Every Hermes name that the plugin imports
-   exists. The Webapp names its turns `desktop`. The Webapp file routes read `cache/documents`, where
-   `fetch_remote_media` puts its copy. When the plugin is in the image, it loads from the `plugins` block of
-   `config.yaml` and registers the hook without `hold_stream`. A failure here means: read the plugin, or remove it when
-   upstream has closed the gap (README, "Sandbox media plugin (FRE-1848)").
+12. The sandbox output folder (FRE-1848). Hermes translates `/output/chart.png` to a host file through the `docker_volumes`
+   entry `/opt/data/output:/output` (the export mount of `gateway/run.py`, `_DOCKER_MEDIA_OUTPUT_CONTAINER_PATHS`), and the
+   Webapp file routes read it because it is under the managed root `/opt/data`. The check pins: the constant, the volume in
+   `config.yaml` and the translation through it (a config without the volume fails; a link that leaves the folder is refused),
+   the Signal delivery check on the translated path, the managed read root, and the approval cost (a host path in
+   `docker_volumes` makes the sandbox "not isolated", so a dangerous-looking command asks the owner). A failure here means: read
+   the README, "Sandbox output folder (FRE-1848)".
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -169,9 +170,6 @@ def main() -> None:
     from tools.schemas import get_tool_definitions
 
     cfg = load_config()
-    plugins_cfg = dict(
-        cfg.get("plugins") or {}
-    )  # check 10 rewrites the user config: keep this for check 12
     model_tools.get_tool_definitions(enabled_toolsets=["terminal"], quiet_mode=True)  # loads tools
     by_toolset: dict[str, set[str]] = {}
     for name in registry.get_all_tool_names():
@@ -632,134 +630,97 @@ def main() -> None:
                 os.environ[key] = old
         shutil.rmtree(sandbox_files, ignore_errors=True)
 
-    # 12. The sandbox media plugin (FRE-1848). It rests on these names and facts of Hermes. A change in any of them needs a
-    #     person: the plugin may have to change, or upstream may have closed the gap and the plugin can go. Each fact is
-    #     read from the image (an import or a source text), never from a file of this repository.
-    #     The plugin itself is loaded by tests/scripts/test_hermes_sandbox_media_plugin.py (it is mounted there) and, in
-    #     the built image, by the check at the end of this block.
+    # 12. The sandbox output folder (FRE-1848). Facts of Hermes that the `/output` mount rests on. A change in any of them needs a
+    #     person. Each is read from the image (an import or a source text), never from a file of this repository. The host
+    #     side of the volume is moved into a temporary directory for the translation (the image has no /opt/data/output).
+    import re
+
+    out_env_names = ("TERMINAL_ENV", "TERMINAL_DOCKER_VOLUMES", "TERMINAL_CONTAINER_PERSISTENT")
+    saved_out_env = {k: os.environ.get(k) for k in out_env_names}
+    out_root = Path(tempfile.mkdtemp())
     try:
-        import inspect
+        from approval import gate as approval_gate
+        from hermes_cli import web_server_files
+        from tools import terminal_tool
 
-        from agent import outbound_files, session_source, turn_finalizer
-        from gateway import session_context
-        from gateway.platforms import base as gateway_base
-        from hermes_cli import plugins as hermes_plugins
-        from tui_gateway import prompt_turn
+        host_side = "/opt/data/output"
+        png = b"\x89PNG\r\n\x1a\nfake"
+        (out_root / "output").mkdir()
+        (out_root / "output" / "chart.png").write_bytes(png)
+        (out_root / "output" / "escape.png").symlink_to("/etc/passwd")
+        os.environ["TERMINAL_ENV"] = "docker"
+        os.environ["TERMINAL_CONTAINER_PERSISTENT"] = str(term["container_persistent"]).lower()
 
-        check(
-            "transform_llm_output" in hermes_plugins.VALID_HOOKS
-            and "transform_llm_output"
-            in inspect.getsource(turn_finalizer.apply_llm_output_transform),
-            "the hook transform_llm_output exists and the turn finalizer fires it on the final answer",
-        )
-        check(
-            "response_transformed" in inspect.getsource(prompt_turn)
-            and any(
-                "response_transformed" in p.read_text(errors="replace")
-                for p in Path("/opt/hermes/apps/desktop/dist-webapp/assets").glob("*.js")
-            ),
-            "the Webapp backend sends response_transformed and the shipped Webapp bundle reads it (the final text replaces "
-            "the streamed text)",
-        )
-        from gateway import media_fetch as media_fetch_12
+        def output_translates(volumes: list[str], name: str = "chart.png") -> Path | None:
+            """What Hermes makes of `/output/<name>` with these volumes (the host side moved into the temporary directory)."""
+            moved = [
+                v.replace(host_side + ":", f"{out_root}/output:", 1)
+                if v.startswith(host_side + ":")
+                else v
+                for v in volumes
+            ]
+            os.environ["TERMINAL_DOCKER_VOLUMES"] = json.dumps(moved)
+            return base._translate_docker_container_media_path(Path("/output/" + name), quiet=True)
 
+        gateway_run = Path("/opt/hermes/gateway/run.py").read_text(errors="replace")
         check(
-            callable(media_fetch_12.fetch_remote_media)
-            and callable(media_fetch_12._active_remote_env)
-            and callable(media_fetch_12.remote_path_is_denied)
-            and callable(gateway_base._mask_media_scan_text)
-            and callable(outbound_files.scan_outbound_file)
-            and callable(session_context.get_session_env)
-            and callable(session_context.scoped_current_session_id),
-            "the Hermes names that the plugin imports exist (fetch_remote_media, _active_remote_env, remote_path_is_denied, "
-            "_mask_media_scan_text, scan_outbound_file, get_session_env, scoped_current_session_id)",
+            re.search(r'_DOCKER_MEDIA_OUTPUT_CONTAINER_PATHS\s*=\s*\{[^}]*"/output"', gateway_run)
+            is not None,
+            "Hermes names /output as the export mount of a Docker sandbox (_DOCKER_MEDIA_OUTPUT_CONTAINER_PATHS)",
+        )
+        volumes = list(term["docker_volumes"])
+        check(
+            f"{host_side}:/output" in volumes
+            and [v for v in volumes if v.startswith("/")] == [f"{host_side}:/output"],
+            "config.yaml mounts the host folder /opt/data/output at /output, and no other host path",
         )
         check(
-            "desktop" in session_source.UI_TRANSPORT_SOURCES
-            and "'desktop'"
-            in "".join(
-                p.read_text(errors="replace")
-                for p in Path(
-                    "/opt/hermes/apps/desktop/src/app/session/hooks/use-prompt-actions"
-                ).glob("*.ts")
-            ),
-            "the Webapp names its turns `desktop`, and `desktop` is a UI transport source (the platform gate of the plugin)",
+            output_translates(volumes) == out_root / "output" / "chart.png",
+            "Hermes translates /output/chart.png to the file in the folder through the volume of config.yaml",
         )
-        from terminal_backends.environment import BaseEnvironment
-
-        # The plugin asks the sandbox for the real path of a file (a relative one too, against the current directory of its
-        # shell), and binds the sandbox lookup to the session KEY. Both are read here, not only imported.
         check(
-            callable(getattr(BaseEnvironment, "fetch_realpath", None))
-            and "readlink -f" in inspect.getsource(BaseEnvironment.fetch_realpath),
-            "the sandbox environment resolves a path with readlink -f in its own shell (fetch_realpath)",
+            output_translates([v for v in volumes if not v.endswith(":/output")]) is None,
+            "seeded negative: a config without the /output volume does not translate the path (the check above can fail)",
         )
-        key_tokens = session_context.set_session_vars(
-            session_key="check-bump-key", session_id="check-bump-id", source="desktop", platform=""
-        )
-        try:
-            key_seen = session_context.get_session_env("HERMES_SESSION_KEY")
-        finally:
-            session_context.clear_session_vars(key_tokens)
         check(
-            key_seen == "check-bump-key",
-            "the session context answers HERMES_SESSION_KEY with the session key of a Webapp turn",
+            output_translates(volumes, "escape.png") is None
+            and output_translates(volumes, "../x.png") is None,
+            "a link in the folder that leaves it, and a path with .., are not translated",
         )
-        from gateway.platforms.base import DOCUMENT_CACHE_DIR
-        from hermes_cli.web_routers import files as web_files
-
+        output_translates(volumes)  # leaves TERMINAL_DOCKER_VOLUMES set for the delivery check
         check(
-            any(new == "cache/documents" for new, _old in web_files._HOST_MEDIA_CACHES)
-            and DOCUMENT_CACHE_DIR.parent.name == "cache"
-            and DOCUMENT_CACHE_DIR.name == "documents",
-            "the Webapp file routes read cache/documents as a host file, where fetch_remote_media puts its copy",
+            base.validate_media_delivery_path("/output/chart.png")
+            == str(out_root / "output" / "chart.png"),
+            "Signal: the delivery check accepts the translated path, which is the path that signal-cli gets (hermes-signal mounts the folder)",
         )
-        plugin_dir = Path("/opt/hermes/plugins/seshat-sandbox-media")
-        if plugin_dir.is_dir():
-            # A fresh home with only the `plugins` block of config.yaml (check 10 rewrote the user config above).
-            plugin_home = Path(tempfile.mkdtemp())
-            (plugin_home / "config.yaml").write_text(
-                json.dumps({"plugins": plugins_cfg}), encoding="utf-8"
-            )
-            load_probe = (
-                "from hermes_cli.plugins import discover_plugins, get_plugin_manager\n"
-                "discover_plugins(force=True)\n"
-                "m = get_plugin_manager()\n"
-                "p = m._plugins.get('seshat-sandbox-media')\n"
-                "import json\n"
-                "print(json.dumps({'loaded': bool(p and p.enabled and not p.error), "
-                "'hooks': [cb.__module__ for cb in m._hooks.get('transform_llm_output', [])], "
-                "'holds_stream': m.holds_stream()}))\n"
-            )
-            env = {k: v for k, v in os.environ.items() if k != "HERMES_MANAGED_DIR"} | {
-                "HERMES_HOME": str(plugin_home)
-            }
-            run = subprocess.run(
-                [sys.executable, "-c", load_probe],
-                capture_output=True,
-                text=True,
-                env=env,
-                cwd="/opt/hermes",
-                timeout=120,
-            )
-            shutil.rmtree(plugin_home, ignore_errors=True)
-            try:
-                loaded = json.loads(run.stdout.strip().splitlines()[-1])
-            except IndexError, ValueError:
-                loaded = {}
-            check(
-                loaded.get("loaded") is True
-                and "hermes_plugins.seshat_sandbox_media" in loaded.get("hooks", [])
-                and loaded.get("holds_stream") is False,
-                "the plugin seshat-sandbox-media loads with the plugins block of config.yaml and registers "
-                "transform_llm_output, without hold_stream",
-            )
-        else:
-            print(
-                "note: the plugin directory is not in this image (a base image): the load check is skipped"
-            )
+        root = web_server_files._HOSTED_MANAGED_FILES_ROOT
+        check(
+            root == Path("/opt/data")
+            and web_server_files._hosted_fs_path_allowed(root, Path(host_side) / "chart.png")
+            and not web_server_files._hosted_fs_path_allowed(root, Path("/etc/passwd")),
+            "Webapp: the file routes read under the managed root /opt/data, so the folder /opt/data/output is readable "
+            "and a path outside it is not (a host folder elsewhere would answer 403)",
+        )
+        has_access = lambda vols: terminal_tool._docker_has_host_access(  # noqa: E731
+            {"env_type": "docker", "docker_volumes": vols}
+        )
+        check(
+            has_access(volumes) is True
+            and has_access(["seshat_hermes_scratch:/workspace"]) is False
+            and approval_gate._should_skip_container_guards("docker", has_host_access=True)
+            is False,
+            "a host path in docker_volumes makes the sandbox not isolated: a dangerous-looking command asks the owner "
+            "(the cost that the owner accepted; README, 'Sandbox output folder (FRE-1848)')",
+        )
     except Exception as exc:  # noqa: BLE001 - a renamed private symbol is a failed check, not a crash
         check(False, f"check 12 did not run to its end ({type(exc).__name__}: {str(exc)[:120]})")
+    finally:
+        for key, old in saved_out_env.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+        shutil.rmtree(out_root, ignore_errors=True)
 
     print(f"{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

@@ -1040,14 +1040,21 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
   (`ProtectSystem=strict` does not cover `/dev`). The two backup units have `PrivateDevices=yes` too: the job uses only `/dev/null`,
   and `docker exec` talks to the socket in `/run` with no tty. The folder is not in `unreadable-paths` of Podman: it holds no
   secret, and the sandbox uid cannot write there (root owner, 755).
-  **Forgery through log text.** The shipper reads the heartbeat file AND the files that the Hermes uid (`agent.log`) and the
-  Hindsight uid (`hindsight/hindsight.log`) own. The logger of a log event is parsed from the text of the line, so a line
-  `INFO harness.heartbeat: state=seshat every=5m` in one of those files (with any date, the stamp of the line is the
-  `@timestamp`) would look like a heartbeat. The defence has three parts. (1) The heartbeat input has `fields.source:
-  heartbeat`, which only the config of an input can set. Its events get `hermes.kind: heartbeat`, and the rules match that
-  kind, not `log`. (2) `filebeat-hermes` drops every event of another input whose logger is `harness.heartbeat`, and every
-  event of the heartbeat input with another logger. (3) A test runs forged lines (a future date, both states, in both
-  files) through the real Filebeat and shows that none satisfies a query that the real heartbeat satisfies. Not covered: a process
+  **Forgery through log text and JSON.** The shipper reads the heartbeat file AND the files that the Hermes uid (`agent.log`,
+  `usage/usage.jsonl`) and the Hindsight uid (`hindsight/hindsight.log`) own. The logger of a log event is parsed from the text
+  of the line, and a usage row is JSON that `decode_json_fields` writes under `hermes` with `overwrite_keys`, so a row can
+  set `hermes.kind`, `hermes.logger`, `hermes.message` and `hermes.level` itself. A line `INFO harness.heartbeat:
+  state=seshat every=5m`, or such a row (any date: the stamp is the `@timestamp`), would look like a heartbeat. Trust rests
+  on ONE thing, `fields.source`, which only the config of an input sets (no processor writes to `fields` from data; a test
+  pins this). (1) The heartbeat input has `fields.source: heartbeat`. (2) Any `hermes.kind` that a line or a row set is
+  removed, and the kind comes from the input config: only the heartbeat input gets `hermes.kind: heartbeat`, and the rules
+  match that kind, not `log`. (3) An event WITHOUT `fields.source: heartbeat` whose logger is `harness.heartbeat` or whose
+  kind is `heartbeat` is dropped, and so is an event WITH it whose logger is another one. (4) Tests run forged lines (a
+  future date, both states, in both log files) and forged usage rows (both states, with and without `kind`, a future `ts_ms`)
+  through the real Filebeat, and show that none is shipped and none satisfies a query that the real heartbeat satisfies;
+  normal usage rows still arrive with the kind `usage`. Observed on the previous version of the config: a usage row with the
+  heartbeat logger and no `kind` was shipped as a `usage` event (the rules did not match it), and a row with `kind` made
+  `copy_fields` fail and was dropped only by the error check. Not covered: a process
   that can write the root-owned folder (root only). The stamp of a real heartbeat comes from the host clock.
   `filebeat-hermes` ships it: that shipper runs under BOTH harness states (`harness.sh switch seshat` leaves it running), so
   the line reaches `hermes-telemetry-*` whatever Seshat does. A state file that is missing, empty or odd is written as

@@ -15,6 +15,7 @@ Elasticsearch restart) is in the pull request and in docker/hermes/README.md ("H
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -485,7 +486,7 @@ class _Lucene:
             # A `text` field: the standard analyzer lowercases and splits on non-word characters. Only a phrase is allowed.
             assert raw.startswith('"'), "hermes.message is a text field: use a phrase query"
             want = re.findall(r"\w+", raw.strip('"').lower())
-            have = re.findall(r"\w+", str(h["message"]).lower())
+            have = re.findall(r"\w+", str(h.get("message", "")).lower())
             return any(have[i : i + len(want)] == want for i in range(len(have) - len(want) + 1))
         # keyword fields: the whole value
         return str(h.get(key)) == raw.strip('"')
@@ -906,3 +907,145 @@ def test_the_heartbeat_input_alone_sets_the_trusted_marker() -> None:
     (beat,) = [i for i in config["filebeat.inputs"] if i["id"] == "harness-heartbeat"]
     assert beat["fields"]["source"] == "heartbeat"
     assert all(p.startswith("/var/log/harness-heartbeat/") for p in beat["paths"])
+
+
+# ---------------------------------------------------------------------------------------------------------
+# A forged heartbeat in usage.jsonl (round 5): the JSON of a row is decoded into `hermes` with overwrite
+# ---------------------------------------------------------------------------------------------------------
+
+_FUTURE_MS = 1797379200123  # 2026-12-16, after the fixture time
+_USAGE_NORMAL = {
+    "ts_ms": 1797336000123,
+    "session": "20261215_120000_abcd1234",
+    "platform": "signal",
+    "model": "local-model",
+    "provider": "custom",
+    "input_tokens": 120,
+    "output_tokens": 30,
+}
+_USAGE_FORGED: list[dict[str, Any]] = [
+    {
+        "kind": "heartbeat",
+        "logger": "harness.heartbeat",
+        "message": "state=seshat every=5m",
+        "level": "INFO",
+        "ts_ms": _FUTURE_MS,
+        "model": "m",
+    },
+    {
+        "kind": "heartbeat",
+        "logger": "harness.heartbeat",
+        "message": "state=hermes every=5m",
+        "level": "INFO",
+        "ts_ms": _FUTURE_MS,
+    },
+    {
+        "logger": "harness.heartbeat",
+        "message": "state=seshat every=5m",
+        "level": "INFO",
+        "ts_ms": _FUTURE_MS,
+        "model": "m",
+    },
+    {
+        "kind": "heartbeat",
+        "logger": "harness.heartbeat",
+        "message": "state=seshat every=5m",
+        "ts_ms": _FUTURE_MS,
+        "model": "m",
+        "fields": {"source": "heartbeat"},
+    },
+    {
+        "kind": "heartbeat",
+        "logger": "x",
+        "message": "y",
+        "level": "INFO",
+        "ts_ms": _FUTURE_MS,
+        "model": "m",
+    },
+]
+
+
+def _usage_text() -> str:
+    rows = [*_USAGE_FORGED, _USAGE_NORMAL, {**_USAGE_NORMAL, "model": "SENTINEL-USAGE-FORGED-DONE"}]
+    return "\n".join(json.dumps(r, separators=(",", ":")) for r in rows) + "\n"
+
+
+@pytest.fixture(scope="module")
+def usage_events() -> list[dict[str, Any]]:
+    """Every event of the real Filebeat (the whole event, not only `hermes`) for forged and normal usage rows."""
+    config = fb.load_config()
+    variant = fb.console_variant(config, config["filebeat.inputs"], config["processors"])
+    result = fb.run_filebeat(
+        variant, {"usage/usage.jsonl": _usage_text()}, markers=["SENTINEL-USAGE-FORGED-DONE"]
+    )
+    return [cast("dict[str, Any]", e) for e in result]
+
+
+def test_a_forged_usage_row_satisfies_no_heartbeat_query_and_normal_rows_arrive_unchanged(
+    doc: dict[str, Any], usage_events: list[dict[str, Any]]
+) -> None:
+    hermes_docs = [cast("dict[str, Any]", e["hermes"]) for e in usage_events]
+    queries = _heartbeat_queries(doc)
+    assert len(queries) == 5
+    for name, text in queries:
+        for event in hermes_docs:
+            assert not _Lucene(text).matches(event), (name, event)
+    assert not [h for h in hermes_docs if h.get("kind") == "heartbeat"]
+    assert not [h for h in hermes_docs if h.get("logger") == "harness.heartbeat"]
+    # The normal rows are shipped, with kind `usage` and the fields of the row.
+    normal = [h for h in hermes_docs if h.get("model") == "local-model"]
+    assert len(normal) == 1
+    assert normal[0]["kind"] == "usage"
+    for key, value in _USAGE_NORMAL.items():
+        assert normal[0][key] == value, key
+
+
+def test_a_forged_usage_row_is_not_shipped_at_all(usage_events: list[dict[str, Any]]) -> None:
+    """Every forged usage row that names the heartbeat logger is dropped, whatever other keys it sets.
+
+    Observed on the real Filebeat with the config of 68b77efb: a row that sets `logger`, `message` and `level` but not
+    `kind` was shipped as a `usage` event with the heartbeat logger (the rules did not match it, because the kind was
+    `usage`; a row that also set `kind` made `copy_fields` fail and was dropped only by the error check). The fix does not
+    rely on that: the config drops it on `fields.source`. This test failed on 68b77efb (the seeded negative).
+    """
+    shipped = [cast("dict[str, Any]", e["hermes"]) for e in usage_events]
+    assert not [h for h in shipped if h.get("logger") == "harness.heartbeat"]
+    # The one forged row that is shipped names another logger: `kind` is removed and set from the input, so it is a
+    # plain `usage` event. It is no heartbeat, and no rule reads it.
+    odd = [h for h in shipped if h.get("logger") == "x"]
+    assert len(odd) == 1 and odd[0]["kind"] == "usage"
+    assert [h["model"] for h in shipped if h.get("logger") != "x"] == [
+        "local-model",
+        "SENTINEL-USAGE-FORGED-DONE",
+    ]
+
+
+def test_no_processor_writes_to_fields_from_data() -> None:
+    """`fields.source` is the root of trust. Only an input config sets `fields.*`: no processor may write there."""
+    config = fb.load_config()
+    writes: list[str] = []
+    for processor in config["processors"]:
+        ((name, body),) = processor.items()
+        if name == "dissect":
+            writes += re.findall(r"%\{\+?([\w.]+)\}", body["tokenizer"])
+            assert body.get("target_prefix") == "", (
+                "dissect writes the keys of its tokenizer, no prefix"
+            )
+        elif name == "decode_json_fields":
+            writes.append(body["target"])
+        elif name == "copy_fields":
+            writes += [f["to"] for f in body["fields"]]
+        elif name == "replace":
+            writes += [f["field"] for f in body["fields"]]
+        elif name == "script":
+            text = (_ROOT / "config/filebeat/hermes-redact.js").read_text()
+            assert set(re.findall(r'event\.Put\("([^"]+)"', text)) == {"message"}
+        elif name == "timestamp":
+            assert "target_field" not in body, "the timestamp goes to @timestamp"
+        else:
+            assert name in {"drop_event", "drop_fields"}, (
+                f"a new processor `{name}`: check what it writes"
+            )
+    assert writes, "the parser must see the processors"
+    assert all(w == "message" or w.startswith("hermes") for w in writes), writes
+    assert not [w for w in writes if w == "fields" or w.startswith("fields.")]

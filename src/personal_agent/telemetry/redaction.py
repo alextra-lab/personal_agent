@@ -47,31 +47,60 @@ _MIN_SCAN_LENGTH: Final = 6
 _MARKER: Final = "[REDACTED:{name}]"
 _ERROR_MARKER: Final = "[REDACTED:error]"
 
-#: Suffix words of a key that make a credential rule skip it (FRE-1855). The word before them is
-#: a credential word, but the value is a count, a name, a size or a place, not the secret:
-#: `token_count=1234`, `api_key_name=prod`, `PASSWORD_FILE=/run/secrets/x`. A key with any other
-#: suffix word (`PASSWORD_FOR_MIGRATIONS`, `api_key_for_prod`, `SECRET_KEY_BASE`) is a credential.
-#: The Filebeat filter (`config/filebeat/hermes-redact.js`) holds the same list.
-_NOT_A_SECRET_SUFFIX: Final = (
-    "count|counts|name|names|id|ids|type|kind|file|path|dir|env|length|limit|limits|size|ttl"
-    "|budget|expiry|expires|usage"
-)
+#: The last words of a key that mark a value that is not a secret (FRE-1855). The word before the
+#: suffix is a credential word, but a key that ends in one of these holds a count, a name, a place,
+#: a time, a switch or a derived value, not the secret: `token_count=1234`, `api_key_name=prod`,
+#: `PASSWORD_FILE=/run/secrets/x`, `token_prefix=sk-ab`, `TOKEN_URL=https://...`. Only the LAST word
+#: counts: `PASSWORD_FOR_MIGRATIONS` and `SECRET_KEY_ID_OLD` are credentials, because `migrations`
+#: and `old` are not in the list. The Filebeat filter (`config/filebeat/hermes-redact.js`) holds
+#: the same list, and so does the guard of `filebeat-hermes.yml`.
+_NOT_A_SECRET_SUFFIX: Final[frozenset[str]] = frozenset(
+    {
+        "age", "at", "bound", "budget", "bytes", "cap", "ceiling", "chars", "count", "counts",
+        "days", "description", "digest", "dir", "enabled", "endpoint", "env", "estimate",
+        "expires", "expiry", "file", "fingerprint", "floor", "format", "hash", "header", "host",
+        "hours", "id", "ids", "idx", "index", "interval", "kid", "kind", "label", "length",
+        "limit", "limits", "location", "max", "min", "minutes", "mode", "ms", "name", "names",
+        "num", "number", "path", "policy", "prefix", "rate", "ratio", "ref", "rotation", "scope",
+        "scopes", "score", "sec", "seconds", "secs", "sha", "size", "source", "state", "status",
+        "timeout", "total", "ttl", "type", "uri", "url", "usage", "version",
+    }
+)  # fmt: skip
 
-#: Up to six suffix words after a credential word. Each word starts with `_` or `-` and is not
-#: one of `_NOT_A_SECRET_SUFFIX`. The loop is bounded and possessive, so each position is read once
-#: (FRE-1419). One definition for the three rules that read a key: `_CREDENTIAL_KEY` (the name of a
-#: mapping field), `credential_assignment` and `credential_pair`.
-_SUFFIX_WORDS: Final = r"(?:[_-](?!(?:" + _NOT_A_SECRET_SUFFIX + r")(?![a-z0-9]))[a-z0-9]++){0,6}"
+#: Up to 16 suffix words after a credential word. Each word starts with `_` or `-`. The loop is
+#: bounded and possessive, so each position is read once (FRE-1419). One definition for the three
+#: rules that read a key: `_CREDENTIAL_KEY` (the name of a mapping field), `credential_assignment`
+#: and `credential_pair`. The rules capture the run and ask `_ends_in_a_skip_word` about it,
+#: because a look-behind cannot be of variable width.
+_SUFFIX_RUN: Final = r"(?:[_-][a-z0-9]++){0,16}"
 
-#: Credential-bearing key names. Matched on the whole key, optionally with a
-#: leading ``<word>_`` qualifier and trailing suffix words (`_SUFFIX_WORDS`), so ``db_password`` and
-#: ``api_key_for_prod`` match while ``api_key_name`` and ``token_count`` do not. The key is first
-#: put in snake_case (see :func:`_is_credential_key`), so ``X-API-Key`` and ``accessToken``
-#: match too.
+_SUFFIX_SEPARATOR: Final = re.compile(r"[_-]")
+
+
+def _ends_in_a_skip_word(suffix: str) -> bool:
+    """Return True when the last word of a suffix run marks a value that is not a secret.
+
+    Args:
+        suffix: The suffix run that follows a credential word, such as ``_for_prod``. May be empty.
+
+    Returns:
+        True when the run is not empty and its last word is in ``_NOT_A_SECRET_SUFFIX``.
+    """
+    if not suffix:
+        return False
+    return _SUFFIX_SEPARATOR.split(suffix)[-1].lower() in _NOT_A_SECRET_SUFFIX
+
+
+#: Credential-bearing key names. Matched on the whole key, optionally with a leading
+#: ``<word>_`` qualifier and a trailing suffix run (`_SUFFIX_RUN`, group 1), so ``db_password`` and
+#: ``api_key_for_prod`` match. A key whose last word is a skip word (``api_key_name``,
+#: ``token_count``, ``token_prefix``) does not: :func:`_is_credential_key` checks the run. The key
+#: is first put in snake_case (see :func:`_is_credential_key`), so ``X-API-Key`` and
+#: ``accessToken`` match too.
 _CREDENTIAL_KEY: Final = re.compile(
     r"(?i)^(?:[a-z0-9]+_)*"
     r"(?:password|passwd|pwd|secret|secret_?key|api_?key|apikey|token|access_key|private_key"
-    r"|credential|credentials)" + _SUFFIX_WORDS + r"$"
+    r"|credential|credentials)(" + _SUFFIX_RUN + r")$"
 )
 
 #: The breaks of a camelCase name: a lower-case letter or digit before a capital
@@ -86,9 +115,10 @@ def _is_credential_key(key: str) -> bool:
     when its snake_case form does: a hyphen becomes ``_`` and a camelCase break gets a ``_``.
     So ``X-API-Key``, ``accessToken``, ``clientSecret``, ``APIToken`` and ``api-key`` match,
     while ``tokenCount``, ``max_tokens`` and ``api_key_name`` do not (the keyword must end the
-    name, or only suffix words may follow it, none of them one of ``_NOT_A_SECRET_SUFFIX``:
-    ``api_key_for_prod`` matches). The written form is tried first, because a break can split a
-    word (``PassWord`` gets ``Pass_Word``).
+    name, or suffix words may follow it, and the last of them must not be one of
+    ``_NOT_A_SECRET_SUFFIX``: ``api_key_for_prod`` matches, ``token_prefix`` does not). The
+    written form is tried first, because a break can split a word (``PassWord`` gets
+    ``Pass_Word``).
 
     Args:
         key: The field name.
@@ -96,9 +126,23 @@ def _is_credential_key(key: str) -> bool:
     Returns:
         True when the value under this name must be replaced.
     """
-    if _CREDENTIAL_KEY.match(key):
-        return True
-    return _CREDENTIAL_KEY.match(_CAMEL_BREAK.sub("_", key.replace("-", "_"))) is not None
+    return _is_credential_name(key) or _is_credential_name(
+        _CAMEL_BREAK.sub("_", key.replace("-", "_"))
+    )
+
+
+def _is_credential_name(name: str) -> bool:
+    """Return True when one spelling of a field name ends in a credential word and a kept suffix.
+
+    Args:
+        name: The field name in one spelling.
+
+    Returns:
+        True when the name matches ``_CREDENTIAL_KEY`` and its suffix run does not end in a skip
+        word.
+    """
+    match = _CREDENTIAL_KEY.match(name)
+    return match is not None and not _ends_in_a_skip_word(match.group(1))
 
 
 #: Value prefixes that denote an indirection or a placeholder rather than a
@@ -162,13 +206,20 @@ def _is_safe_value(value: str) -> bool:
     return lowered.startswith(_SAFE_VALUE_EXAMPLE_PREFIXES)
 
 
-def _replace_group(name: str, group: int, accept: Callable[[str], bool] | None = None) -> Replacer:
+def _replace_group(
+    name: str,
+    group: int,
+    accept: Callable[[str], bool] | None = None,
+    suffix_group: int | None = None,
+) -> Replacer:
     """Build a substitution callback that redacts one capture group.
 
     Args:
         name: Detector name, embedded in the emitted marker.
         group: Index of the capture group holding the secret.
         accept: Optional extra test on the captured value; the value stays when it is False.
+        suffix_group: Index of the group that holds the suffix run after the key word, or None.
+            The match stays as it is when the last word of the run is a skip word (FRE-1855).
 
     Returns:
         A callable suitable for :func:`re.sub`.
@@ -176,6 +227,8 @@ def _replace_group(name: str, group: int, accept: Callable[[str], bool] | None =
 
     def _sub(match: re.Match[str]) -> str:
         secret = match.group(group)
+        if suffix_group is not None and _ends_in_a_skip_word(match.group(suffix_group)):
+            return match.group(0)
         if _is_safe_value(secret) or (accept is not None and not accept(secret)):
             return match.group(0)
         start, end = match.span(group)
@@ -322,8 +375,10 @@ def _replace_pair(match: re.Match[str]) -> str:
     Returns:
         The match with its value replaced, or the match as it is.
     """
-    group = 3 if match.group(3) is not None else 5
+    group = 4 if match.group(4) is not None else 6
     value = match.group(group)
+    if _ends_in_a_skip_word(match.group(2)):
+        return match.group(0)
     if _is_safe_value(value) or not _pair_value_is_secret(match.group(1), value):
         return match.group(0)
     start, end = match.span(group)
@@ -430,19 +485,19 @@ _DETECTORS: Final[Detectors] = (
     (
         "credential_assignment",
         re.compile(
-            # No name prefix: only group 2 is replaced, so the match can start at the key
+            # No name prefix: only group 3 is replaced, so the match can start at the key
             # word, and `db_password=x` still keeps `db_`. A `[a-z_]*` prefix rescanned a run
             # of letters from every position (8,000 letters took 3.8 s; a bound of 40 still
             # cost 0.27 s for 50 KiB). FRE-1419.
             r"(?i)(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)"
-            # FRE-1855: up to six suffix words (`PASSWORD_FOR_MIGRATIONS`, `api_key_for_prod`),
-            # but not a counter, a name or a place (`token_count`, `PASSWORD_FILE`): see
-            # `_SUFFIX_WORDS`. `file` stands for the path rule: a path is not in
-            # `_SAFE_VALUE_PREFIXES`.
-            + _SUFFIX_WORDS
-            + r"\s*[:=]\s*(['\"]?)([^\s'\",;)}\]]{4,})\1"
+            # FRE-1855: up to 16 suffix words (`PASSWORD_FOR_MIGRATIONS`, `api_key_for_prod`) in
+            # group 1. The match stays when the last word is a skip word (`token_count`,
+            # `PASSWORD_FILE`, `token_prefix`): see `_SUFFIX_RUN`. `file` stands for the path
+            # rule: a path is not in `_SAFE_VALUE_PREFIXES`.
+            r"(" + _SUFFIX_RUN + r")"
+            r"\s*[:=]\s*(['\"]?)([^\s'\",;)}\]]{4,})\2"
         ),
-        _replace_group("credential_assignment", 2),
+        _replace_group("credential_assignment", 3, suffix_group=1),
     ),
     (
         "bearer_token",
@@ -476,11 +531,11 @@ _DETECTORS: Final[Detectors] = (
         # `_pair_value_is_secret`). FRE-1799.
         re.compile(
             r"(?i)(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)"
-            # FRE-1855: the same suffix words as `credential_assignment` (a non-capturing group,
-            # so the group numbers stay).
-            + _SUFFIX_WORDS
-            + r"(?:(?:['\"]\]?)?\s*[:=]\s*(['\"])((?:\\.|(?!\2)[^\\\n]){4,}+)\2"
-            r"|\\['\"]\]?\s*[:=]\s*\\(['\"])((?:(?!\\\4)[^\n]){4,}+)\\\4)"
+            # FRE-1855: the same suffix run as `credential_assignment`, in group 2. The groups of
+            # the plain form are then 3 (quote) and 4 (value), those of the escaped form 5 and 6.
+            r"(" + _SUFFIX_RUN + r")"
+            r"(?:(?:['\"]\]?)?\s*[:=]\s*(['\"])((?:\\.|(?!\3)[^\\\n]){4,}+)\3"
+            r"|\\['\"]\]?\s*[:=]\s*\\(['\"])((?:(?!\\\5)[^\n]){4,}+)\\\5)"
         ),
         _replace_pair,
     ),

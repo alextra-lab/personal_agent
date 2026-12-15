@@ -134,6 +134,55 @@ POSITIVE_CASES: list[tuple[str, str, str]] = [
     ),
 ]
 
+#: FRE-1855: keys with a credential word and suffix words. The LAST word decides. Each list is used
+#: by the text tests, the quoted tests, the mapping tests and (through POSITIVE_CASES and
+#: NEGATIVE_CASES) by the parity test of the Filebeat filter, so Python and the real Filebeat read
+#: the same keys.
+SUFFIX_REDACTED_KEYS: list[str] = [
+    "api_key_for_prod",
+    "PASSWORD_FOR_MIGRATIONS",
+    "AGENT_DATABASE_ADMIN_PASSWORD_FOR_MIGRATIONS",
+    "X-Api-Key-For-Prod",
+    "SECRET_KEY_BASE",
+    "DB_PASSWORD_FOR_THE_REPLICA_OF_THE_PROD_CLUSTER",
+    "PASSWORD_ENV_PROD",
+    "SECRET_KEY_ID_OLD",
+    "api_key_name_for_prod",
+    "token_file_backup",
+    "client_secret_v2",
+    "PASSWORD_" + "_".join(["w"] * 15),
+]
+SUFFIX_KEPT_KEYS: list[str] = [
+    "token_count",
+    "api_key_name",
+    "PASSWORD_FILE",
+    "AGENT_SECRET_PATH",
+    "token_budget",
+    "PASSWORD_ENV",
+    "token_prefix",
+    "token_hash",
+    "token_source",
+    "first_token_ms",
+    "token_estimate",
+    "TOKEN_URL",
+    "token_endpoint",
+    "password_policy",
+    "api_key_header",
+    "secret_key_id",
+    "token_expires_at",
+    "secret_sauce_description",
+    "DB_PASSWORD_FOR_THE_REPLICA_OF_THE_PROD_CLUSTER_FILE",
+]
+SUFFIX_VALUE = "hunter2" + "hunter2" + "hunter2"
+
+POSITIVE_CASES += [
+    ("credential_assignment", f"cfg {key}={SUFFIX_VALUE} tail", SUFFIX_VALUE)
+    for key in SUFFIX_REDACTED_KEYS
+] + [
+    ("credential_pair", f'{{"{key}": "{SUFFIX_VALUE}", "n": 1}}', SUFFIX_VALUE)
+    for key in SUFFIX_REDACTED_KEYS
+]
+
 
 @pytest.mark.parametrize(("detector", "raw", "secret"), POSITIVE_CASES)
 def test_positive_corpus_secret_is_removed(detector: str, raw: str, secret: str) -> None:
@@ -197,7 +246,21 @@ NEGATIVE_CASES: list[tuple[str, str]] = [
     ("pair_token_count", '{"token_count": "hunter2hunter2", "token_budget": "hunter2hunter2"}'),
     ("pair_api_key_name", '{"api_key_name": "prod-openai-key"}'),
     ("pair_password_file", '{"PASSWORD_FILE": "/run/secrets/x"}'),
+    # FRE-1855 review: a key that holds no secret, with a value that looks like one or like data.
+    ("token_prefix", "token_prefix=sk-abcdef"),
+    ("token_hash", "token_hash=0123abcd4567ef89"),
+    ("token_source", "token_source=request_header"),
+    ("first_token_ms", "first_token_ms=1234.5"),
+    ("token_estimate", "token_estimate=12345"),
+    ("token_url", "TOKEN_URL=https://auth.example.org/oauth/token"),
+    ("token_endpoint", "token_endpoint=https://auth.example.org/oauth/token"),
+    ("password_policy", "password_policy=strict"),
+    ("api_key_header", "api_key_header=X-API-Key"),
 ]
+
+NEGATIVE_CASES += [
+    (f"kept_{key}", f"cfg {key}={SUFFIX_VALUE} tail") for key in SUFFIX_KEPT_KEYS
+] + [(f"kept_pair_{key}", f'{{"{key}": "{SUFFIX_VALUE}", "n": 1}}') for key in SUFFIX_KEPT_KEYS]
 
 
 @pytest.mark.parametrize(("label", "raw"), NEGATIVE_CASES)
@@ -276,33 +339,31 @@ def test_credential_field_name_redacts_a_value_no_detector_would_catch() -> None
     assert result["db_password"] == "[REDACTED:credential_field]"
 
 
-@pytest.mark.parametrize(
-    "key", ["api_key_name", "token_count", "PASSWORD_FILE", "token_budget", "PASSWORD_ENV"]
-)
+@pytest.mark.parametrize("key", SUFFIX_KEPT_KEYS)
 def test_credential_key_rule_does_not_overreach(key: str) -> None:
-    """Keys that merely contain a credential word are not treated as secrets.
+    """A key that ends in a skip word is not treated as a secret (FRE-1855).
 
-    FRE-1855 took ``secret_sauce_description`` out of this list: a key with a credential word and
-    a suffix word that is not in ``_NOT_A_SECRET_SUFFIX`` is a credential, and master accepted
-    ``secret_sauce`` as a false positive.
+    The word before the suffix is a credential word, but the last word (``count``, ``name``,
+    ``prefix``, ``ms``, ``url``, ...) says that the value is a count, a name, a time, a place or a
+    derived value. The same keys are in the text tests and in the Filebeat parity corpus.
     """
-    assert redact_mapping({key: "ordinary value"})[key] == "ordinary value"
+    assert redact_mapping({key: SUFFIX_VALUE})[key] == SUFFIX_VALUE
 
 
-@pytest.mark.parametrize(
-    "key",
-    [
-        "api_key_for_prod",
-        "PASSWORD_FOR_MIGRATIONS",
-        "AGENT_DATABASE_ADMIN_PASSWORD_FOR_MIGRATIONS",
-        "X-Api-Key-For-Prod",
-        "apiKeyForProd",
-        "SECRET_KEY_BASE",
-    ],
-)
+@pytest.mark.parametrize("key", [*SUFFIX_REDACTED_KEYS, "apiKeyForProd"])
 def test_credential_key_rule_reads_the_suffix_words(key: str) -> None:
-    """FRE-1855: a credential word followed by suffix words still names a credential."""
-    assert redact_mapping({key: "hunter2hunter2"})[key] == "[REDACTED:credential_field]"
+    """FRE-1855: a credential word followed by suffix words still names a credential.
+
+    Only the last word decides, so a skip word in the middle (``api_key_name_for_prod``) does not
+    keep the value, and a run of 15 suffix words is read.
+    """
+    assert redact_mapping({key: SUFFIX_VALUE})[key] == "[REDACTED:credential_field]"
+
+
+@pytest.mark.parametrize("key", ["tokenPrefix", "apiKeyHeader", "passwordPolicy", "tokenCount"])
+def test_credential_key_rule_reads_the_last_word_of_a_camel_case_key(key: str) -> None:
+    """FRE-1855: the check of the last word works on the snake_case form too."""
+    assert redact_mapping({key: SUFFIX_VALUE})[key] == SUFFIX_VALUE
 
 
 def test_credential_field_preserves_indirection_values() -> None:

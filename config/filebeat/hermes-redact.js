@@ -78,11 +78,14 @@ function replaceAll(name) {
 
 // The offset of group `index` inside the match: the groups of the detectors below do not repeat
 // inside their own match, except where the caller passes the offset itself.
-function groupDetector(name, index, accept) {
+function groupDetector(name, index, accept, suffixIndex) {
   return function () {
     var a = arguments;
     var whole = a[0];
     var secret = a[index];
+    if (suffixIndex && endsInSkipWord(a[suffixIndex])) {
+      return whole;
+    }
     if (secret === undefined || isSafeValue(secret) || (accept && !accept(secret, a))) {
       return whole;
     }
@@ -126,12 +129,16 @@ function pairValueIsSecret(keyword, value) {
 function credentialPair() {
   var a = arguments;
   var whole = a[0];
-  var value = a[3] !== undefined ? a[3] : a[5];
+  var value = a[4] !== undefined ? a[4] : a[6];
+  if (endsInSkipWord(a[2])) {
+    return whole;
+  }
   if (value === undefined || isSafeValue(value) || !pairValueIsSecret(a[1], value)) {
     return whole;
   }
-  // The value starts after the key word, the optional quote or bracket, the separator and the quote.
-  var at = whole.indexOf(value, a[1].length);
+  // The value starts after the key word, the suffix run, the optional quote or bracket, the
+  // separator and the quote.
+  var at = whole.indexOf(value, a[1].length + a[2].length);
   return replaceGroup("credential_pair", whole, value, at);
 }
 
@@ -356,18 +363,36 @@ function redactPrivateKey(text) {
   return out + text.substring(copied);
 }
 
-// Suffix words that make `credential_assignment` skip a key (FRE-1855). The list of
-// `_NOT_A_SECRET_SUFFIX` in redaction.py, word for word: a counter, a name, a size or a place
-// (`token_count`, `api_key_name`, `PASSWORD_FILE`) is not the secret.
-var NOT_A_SECRET_SUFFIX =
-  "count|counts|name|names|id|ids|type|kind|file|path|dir|env|length|limit|limits|size|ttl" +
-  "|budget|expiry|expires|usage";
+// The last words of a key that mark a value that is not a secret (FRE-1855): the list of
+// `_NOT_A_SECRET_SUFFIX` in redaction.py, word for word. A key that ends in one of them
+// (`token_count`, `api_key_name`, `PASSWORD_FILE`, `token_prefix`) holds a count, a name, a place, a
+// time or a derived value. Only the LAST word counts: `PASSWORD_FOR_MIGRATIONS` is a credential.
+// The guard of filebeat-hermes.yml is generated from this list.
+var NOT_A_SECRET_SUFFIX = [
+  "age", "at", "bound", "budget", "bytes", "cap", "ceiling", "chars", "count", "counts", "days",
+  "description", "digest", "dir", "enabled", "endpoint", "env", "estimate", "expires", "expiry",
+  "file", "fingerprint", "floor", "format", "hash", "header", "host", "hours", "id", "ids",
+  "idx", "index", "interval", "kid", "kind", "label", "length", "limit", "limits", "location",
+  "max", "min", "minutes", "mode", "ms", "name", "names", "num", "number", "path", "policy",
+  "prefix", "rate", "ratio", "ref", "rotation", "scope", "scopes", "score", "sec", "seconds",
+  "secs", "sha", "size", "source", "state", "status", "timeout", "total", "ttl", "type", "uri",
+  "url", "usage", "version"
+];
 
-// Up to six suffix words after a credential word (`_SUFFIX_WORDS` in redaction.py). Each word
-// starts with `_` or `-` and is not one of NOT_A_SECRET_SUFFIX. One definition for
-// `credential_assignment` and `credential_pair`. The mapping rule of redaction.py
-// (`_CREDENTIAL_KEY`) has no part here: the script reads text, not fields.
-var SUFFIX_WORDS = "(?:[_-](?!(?:" + NOT_A_SECRET_SUFFIX + ")(?![a-z0-9]))[a-z0-9]+){0,6}";
+// Up to 16 suffix words after a credential word (`_SUFFIX_RUN` in redaction.py). Each word starts
+// with `_` or `-`. One definition for `credential_assignment` and `credential_pair`, which capture
+// the run and ask `endsInSkipWord` about it (RE2 has no look-behind). The mapping rule of
+// redaction.py (`_CREDENTIAL_KEY`) has no part here: the script reads text, not fields.
+var SUFFIX_RUN = "(?:[_-][a-z0-9]+){0,16}";
+
+// True when the last word of a suffix run is one of NOT_A_SECRET_SUFFIX (the run may be empty).
+function endsInSkipWord(suffix) {
+  if (!suffix) {
+    return false;
+  }
+  var words = suffix.split(/[_-]/);
+  return NOT_A_SECRET_SUFFIX.indexOf(words[words.length - 1].toLowerCase()) !== -1;
+}
 
 // The ordered detector table. The first element of each row is the detector name. The parity test
 // reads the names from here, so keep one name per row at the start of the row. `null` in the
@@ -385,22 +410,23 @@ var DETECTORS = [
     /--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+(['"]?)([^\s'"]{4,})\1/gi,
     groupDetector("credential_flag", 2)],
   ["credential_assignment",
-    // Up to six suffix words, as in redaction.py (FRE-1855): see SUFFIX_WORDS.
+    // The suffix run is group 1, the quote group 2 and the value group 3 (FRE-1855).
     new RegExp(
       "(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)" +
-      SUFFIX_WORDS +
-      "\\s*[:=]\\s*(['\"]?)([^\\s'\",;)}\\]]{4,})\\1", "gi"),
-    groupDetector("credential_assignment", 2)],
+      "(" + SUFFIX_RUN + ")" +
+      "\\s*[:=]\\s*(['\"]?)([^\\s'\",;)}\\]]{4,})\\2", "gi"),
+    groupDetector("credential_assignment", 3, null, 1)],
   ["bearer_token", /\bbearer\s+(?=[^\s'",;)}\[\]]*\d)([^\s'",;)}\[\]]{16,})/gi,
     groupDetector("bearer_token", 1)],
   ["basic_auth", /\bbasic\s+([A-Za-z0-9+\/]{16,})(={0,2})/gi, basicAuth],
   ["credential_pair",
-    // The same suffix words as `credential_assignment` (a non-capturing group: the group numbers stay).
+    // The suffix run is group 2 (FRE-1855). The plain form has the quote in group 3 and the value in
+    // group 4, the escaped form the quote in group 5 and the value in group 6.
     new RegExp(
       "(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)" +
-      SUFFIX_WORDS +
-      "(?:(?:['\"]\\]?)?\\s*[:=]\\s*(['\"])((?:\\\\.|(?!\\2)[^\\\\\\n]){4,})\\2" +
-      "|\\\\['\"]\\]?\\s*[:=]\\s*\\\\(['\"])((?:(?!\\\\\\4)[^\\n]){4,})\\\\\\4)", "gi"),
+      "(" + SUFFIX_RUN + ")" +
+      "(?:(?:['\"]\\]?)?\\s*[:=]\\s*(['\"])((?:\\\\.|(?!\\3)[^\\\\\\n]){4,})\\3" +
+      "|\\\\['\"]\\]?\\s*[:=]\\s*\\\\(['\"])((?:(?!\\\\\\5)[^\\n]){4,})\\\\\\5)", "gi"),
     credentialPair],
   ["email", /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, replaceAll("email")]
 ];

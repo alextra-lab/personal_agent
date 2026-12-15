@@ -173,8 +173,10 @@ def test_the_overlay_pins_the_backend_and_the_toolset_lists_and_equals_the_confi
 
 def test_the_overlay_pins_both_write_approvals_on_and_nothing_else_of_memory_and_skills() -> None:
     """FRE-1853: a Webapp `PUT /api/config` or `/memory approval off` must not turn an approval off."""
+    # FRE-1856 added `memory.provider` to the overlay; tests/scripts/test_hermes_hindsight.py pins its value.
+    assert _OVERLAY["memory"] == {"write_approval": True, "provider": "hindsight"}
+    assert _OVERLAY["skills"] == {"write_approval": True}
     for section in ("memory", "skills"):
-        assert _OVERLAY[section] == {"write_approval": True}, section
         assert _d(_CONFIG[section])["write_approval"] is True, section
 
 
@@ -733,7 +735,7 @@ def test_compose_reads_the_hash_dollar_signs_literally(tmp_path: Path) -> None:
         cwd=_ROOT,
         capture_output=True,
         text=True,
-        env={**os.environ, "HERMES_ENV_FILE": str(out)},
+        env={**os.environ, "HERMES_ENV_FILE": str(out), "HINDSIGHT_ENV_FILE": str(out)},
         check=False,
     )
     assert render.returncode == 0, render.stderr[-300:]

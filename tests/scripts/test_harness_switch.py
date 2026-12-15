@@ -49,7 +49,7 @@ _SESHAT = [
     "dev-agent-proxy",
     "dev-fetch-proxy",
 ]
-_HERMES = ["hermes", "hermes-signal", "hermes-proxy"]
+_HERMES = ["hermes", "hermes-signal", "hermes-proxy", "hindsight", "hindsight-db"]
 # Cloud services with a Compose profile (FRE-1854): neither platform nor harness.
 _ADDONS = ["filebeat-hermes"]
 _HERMES_ONE_SHOTS = {"hermes-config", "hermes-overlay-check"}
@@ -392,7 +392,9 @@ def test_a_missing_state_file_means_seshat(harness: Harness) -> None:
 
 def test_a_missing_state_file_with_hermes_running_stops_every_start(harness: Harness) -> None:
     """A re-clone or a `git clean` removes the file. Reading it as `seshat` would start the gateway."""
-    running = {"FAKE_RUNNING_HERMES": "hermes\nhermes-signal\nhermes-proxy\n"}
+    running = {
+        "FAKE_RUNNING_HERMES": "hermes\nhermes-signal\nhermes-proxy\nhindsight\nhindsight-db\n"
+    }
     for args in (("up",), ("up", "caddy"), ("guard", "caddy"), ("guard",)):
         result = harness.script(*args, **running)
         assert result.returncode != 0, args
@@ -664,7 +666,9 @@ def test_make_harness_runs_the_script_and_the_status_target_reads(harness: Harne
     assert _make(harness, "harness").returncode != 0
     harness.set_state("hermes")
     harness.env["FAKE_RUNNING_CLOUD"] = "postgres\ncaddy\n"
-    harness.env["FAKE_RUNNING_HERMES"] = "hermes\nhermes-signal\nhermes-proxy\n"
+    harness.env["FAKE_RUNNING_HERMES"] = (
+        "hermes\nhermes-signal\nhermes-proxy\nhindsight\nhindsight-db\n"
+    )
     status = _make(harness, "harness-status")
     assert status.returncode == 0, status.stderr
     assert "active harness (state file): hermes" in status.stdout
@@ -690,7 +694,7 @@ def test_status_is_clean_when_the_state_matches_the_containers(harness: Harness)
     harness.set_state("seshat")
     result = harness.script("status", FAKE_RUNNING_CLOUD="postgres\nneo4j\nseshat-gateway\n")
     assert result.returncode == 0, result.stderr
-    assert "hermes harness running (0/3): none" in result.stdout
+    assert "hermes harness running (0/5): none" in result.stdout
     assert "add-ons running (0/1): none" in result.stdout
     running = "postgres\nfilebeat-hermes\n"
     result = harness.script("status", FAKE_RUNNING_CLOUD=running)

@@ -49,7 +49,7 @@ HERMES_FILE="$REPO_ROOT/docker/hermes/docker-compose.yml"
 # a new service there fails the test until it is put in one list here.
 PLATFORM=(postgres elasticsearch tempo otel-collector grafana caddy filebeat cloudflared)
 SESHAT=(seshat-gateway seshat-pwa neo4j redis seshat-dev-broker dev-agent-proxy dev-fetch-proxy)
-HERMES=(hermes hermes-signal hermes-proxy)
+HERMES=(hermes hermes-signal hermes-proxy hindsight hindsight-db)
 # Services of the cloud file with a Compose profile. `up` with no name never starts them (the Hermes
 # volume may not exist yet), and neither harness owns them.
 ADDONS=(filebeat-hermes)

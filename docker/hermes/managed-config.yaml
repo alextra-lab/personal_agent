@@ -15,6 +15,8 @@
 #   agent.disabled_toolsets      every toolset that runs in the Hermes process
 #   memory.write_approval        every write to MEMORY.md and USER.md waits for the owner (FRE-1853)
 #   skills.write_approval        every skill write waits for the owner (FRE-1853)
+#   memory.provider              hindsight (FRE-1856): the memory provider of the trial. A user config that names
+#                                another provider, or none, would take the plugin out of the turn.
 # The two approvals are pinned because `/memory approval off`, `/skills approval off` and PUT /api/config write
 # these keys (gateway/slash_commands.py `_write_approval_setter`, tui_gateway/methods_tools.py
 # `_write_approval_mode_setter`). The overlay wins at read time, so the staged-write gate stays on.
@@ -54,6 +56,7 @@ agent:
     - x_search
 memory:
   write_approval: true
+  provider: hindsight
 skills:
   write_approval: true
 hooks_auto_accept: false

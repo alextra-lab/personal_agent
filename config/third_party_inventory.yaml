@@ -115,6 +115,16 @@ components:
     upstream: {github: "NousResearch/hermes-agent", track: "v1."}
     note: "FRE-1839. The digest is the multi-arch index of the tag. To move it: read the release notes, then follow docker/hermes/README.md, section Hermes version bump (check-bump.py, PINNED_TOOLS, _V103_TOOLSETS, the sandbox re-measure). FRE-1848: the sandbox's /output folder rests on Hermes' translation of a docker_volumes host path; check-bump.py check 12 pins it, so read its result on a bump."
     last_checked: "2026-12-13"
+  - id: hindsight-api
+    kind: "image"
+    reference: "ghcr.io/vectorize-io/hindsight-api:1.3.0-slim@sha256:600ec51eefedd499e357cb84ece860a8f656fef62a22080e854498fb3971bb7e"
+    version: "1.3.0 (slim)"
+    status: "pinned"
+    pinned_in:
+      - docker/hermes/docker-compose.yml
+    upstream: {github: "vectorize-io/hindsight", track: "v1."}
+    note: "FRE-1856. The memory server of the Hermes trial. 1.3.0 is the server that plugin 2.0.0 was released with. Later 1.3.x patches exist: read their release notes before a move, and move the plugin pin, hindsight-client and this image together (docker/hermes/README.md, Hindsight memory trial). The slim image has no local models: the embedder and the reranker are remote."
+    last_checked: "2026-12-15"
   - id: grafana
     kind: "image"
     reference: "grafana/grafana:13.1.10@sha256:467fa061e60b09f4011c6f84620b9ec8805b077f85dfb2b76c5bdbc35b1b1a8f"
@@ -186,6 +196,7 @@ components:
       - docker-compose.eval.yml
       - docker-compose.test.yml
       - docker-compose.yml
+      - docker/hermes/docker-compose.yml
     upstream: {github: "pgvector/pgvector", source: "tags", track: "v0."}
     last_checked: "2026-12-05"
   - id: python-base
@@ -331,6 +342,39 @@ components:
     upstream: {pypi: "exa-py"}
     note: "FRE-1839. Installed with --require-hashes and --no-deps (two sha256 hashes). The pin must equal Hermes' own lazy-install pin (tools/lazy_deps.py). It is `external` because the scanner does not read `-r requirements` installs."
     last_checked: "2026-12-13"
+
+  - id: hermes-hindsight-plugin
+    kind: "external"
+    reference: "0aca9f80ec87237756c445ac27bf9e5affdc67fe"
+    version: "2.0.0"
+    status: "pinned"
+    pinned_in:
+      - docker/hermes/Dockerfile.hermes
+    upstream: {github: "vectorize-io/hindsight", track: "v1."}
+    note: "FRE-1856. The reference is the commit of hindsight-integrations/hermes (plugin 2.0.0, seven files, one sha256 each). The Hermes memory plugin, baked into the image at build time with ADD --checksum, under /opt/hermes/plugins/memory/hindsight. The catalog of Hermes names this sha. Nothing is installed at start (security.allow_lazy_installs is false)."
+    last_checked: "2026-12-15"
+  - id: hermes-hindsight-client
+    kind: "external"
+    reference: "hindsight-client==1.3.0"
+    version: "1.3.0"
+    status: "pinned"
+    pinned_in:
+      - docker/hermes/Dockerfile.hermes
+      - docker/hermes/requirements-hindsight.txt
+    upstream: {pypi: "hindsight-client"}
+    note: "FRE-1856. The client of the plugin. Installed with --require-hashes and --no-deps. It is `external` because the scanner does not read `-r requirements` installs. hindsight-embed is NOT installed (local_embedded mode is unused)."
+    last_checked: "2026-12-15"
+  - id: hermes-aiohttp-retry
+    kind: "external"
+    reference: "aiohttp-retry==2.9.1"
+    version: "2.9.1"
+    status: "pinned"
+    pinned_in:
+      - docker/hermes/Dockerfile.hermes
+      - docker/hermes/requirements-hindsight.txt
+    upstream: {pypi: "aiohttp-retry"}
+    note: "FRE-1856. The one dependency of hindsight-client that the Hermes base image lacks. Installed with --require-hashes and --no-deps."
+    last_checked: "2026-12-15"
 
   # ── GitHub Actions (pinned to a commit SHA; the tag is in the workflow comment) 
   - id: action-checkout

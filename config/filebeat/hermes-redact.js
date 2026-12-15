@@ -363,6 +363,12 @@ var NOT_A_SECRET_SUFFIX =
   "count|counts|name|names|id|ids|type|kind|file|path|dir|env|length|limit|limits|size|ttl" +
   "|budget|expiry|expires|usage";
 
+// Up to six suffix words after a credential word (`_SUFFIX_WORDS` in redaction.py). Each word
+// starts with `_` or `-` and is not one of NOT_A_SECRET_SUFFIX. One definition for
+// `credential_assignment` and `credential_pair`. The mapping rule of redaction.py
+// (`_CREDENTIAL_KEY`) has no part here: the script reads text, not fields.
+var SUFFIX_WORDS = "(?:[_-](?!(?:" + NOT_A_SECRET_SUFFIX + ")(?![a-z0-9]))[a-z0-9]+){0,6}";
+
 // The ordered detector table. The first element of each row is the detector name. The parity test
 // reads the names from here, so keep one name per row at the start of the row. `null` in the
 // second position means that the detector has its own function (listed in `OWN`).
@@ -379,18 +385,22 @@ var DETECTORS = [
     /--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+(['"]?)([^\s'"]{4,})\1/gi,
     groupDetector("credential_flag", 2)],
   ["credential_assignment",
-    // Up to six suffix words, as in redaction.py (FRE-1855). A word of NOT_A_SECRET_SUFFIX ends
-    // the match: the value is a count, a name, a size or a place, not the secret.
+    // Up to six suffix words, as in redaction.py (FRE-1855): see SUFFIX_WORDS.
     new RegExp(
       "(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)" +
-      "(?:[_-](?!(?:" + NOT_A_SECRET_SUFFIX + ")(?![a-z0-9]))[a-z0-9]+){0,6}" +
+      SUFFIX_WORDS +
       "\\s*[:=]\\s*(['\"]?)([^\\s'\",;)}\\]]{4,})\\1", "gi"),
     groupDetector("credential_assignment", 2)],
   ["bearer_token", /\bbearer\s+(?=[^\s'",;)}\[\]]*\d)([^\s'",;)}\[\]]{16,})/gi,
     groupDetector("bearer_token", 1)],
   ["basic_auth", /\bbasic\s+([A-Za-z0-9+\/]{16,})(={0,2})/gi, basicAuth],
   ["credential_pair",
-    /(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)(?:(?:['"]\]?)?\s*[:=]\s*(['"])((?:\\.|(?!\2)[^\\\n]){4,})\2|\\['"]\]?\s*[:=]\s*\\(['"])((?:(?!\\\4)[^\n]){4,})\\\4)/gi,
+    // The same suffix words as `credential_assignment` (a non-capturing group: the group numbers stay).
+    new RegExp(
+      "(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)" +
+      SUFFIX_WORDS +
+      "(?:(?:['\"]\\]?)?\\s*[:=]\\s*(['\"])((?:\\\\.|(?!\\2)[^\\\\\\n]){4,})\\2" +
+      "|\\\\['\"]\\]?\\s*[:=]\\s*\\\\(['\"])((?:(?!\\\\\\4)[^\\n]){4,})\\\\\\4)", "gi"),
     credentialPair],
   ["email", /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, replaceAll("email")]
 ];

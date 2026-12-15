@@ -108,6 +108,16 @@ POSITIVE_CASES: list[tuple[str, str, str]] = [
         "hunter2hunter2",
     ),
     (
+        "credential_pair",
+        '{"api_key_for_prod": "hunter2hunter2", "retries": 3}',
+        "hunter2hunter2",
+    ),
+    (
+        "credential_pair",
+        "env = {'AGENT_DATABASE_ADMIN_PASSWORD_FOR_MIGRATIONS': 'hunter2hunter2'}",
+        "hunter2hunter2",
+    ),
+    (
         "credential_flag",
         "neo4j-admin --password Sup3rS3cretValue dump",
         "Sup3rS3cretValue",
@@ -183,6 +193,10 @@ NEGATIVE_CASES: list[tuple[str, str]] = [
     ("env_password_env", "PASSWORD_ENV=DB_PASSWORD_VARIABLE"),
     ("env_lookup_with_suffix", "DB_PASSWORD_FOR_MIGRATIONS=${MIGRATION_PASSWORD}"),
     ("placeholder_with_suffix", "api_key_for_prod=changeme"),
+    # The quoted (`credential_pair`) form of the same keys.
+    ("pair_token_count", '{"token_count": "hunter2hunter2", "token_budget": "hunter2hunter2"}'),
+    ("pair_api_key_name", '{"api_key_name": "prod-openai-key"}'),
+    ("pair_password_file", '{"PASSWORD_FILE": "/run/secrets/x"}'),
 ]
 
 
@@ -262,10 +276,33 @@ def test_credential_field_name_redacts_a_value_no_detector_would_catch() -> None
     assert result["db_password"] == "[REDACTED:credential_field]"
 
 
-@pytest.mark.parametrize("key", ["api_key_name", "token_count", "secret_sauce_description"])
+@pytest.mark.parametrize(
+    "key", ["api_key_name", "token_count", "PASSWORD_FILE", "token_budget", "PASSWORD_ENV"]
+)
 def test_credential_key_rule_does_not_overreach(key: str) -> None:
-    """Keys that merely contain a credential word are not treated as secrets."""
+    """Keys that merely contain a credential word are not treated as secrets.
+
+    FRE-1855 took ``secret_sauce_description`` out of this list: a key with a credential word and
+    a suffix word that is not in ``_NOT_A_SECRET_SUFFIX`` is a credential, and master accepted
+    ``secret_sauce`` as a false positive.
+    """
     assert redact_mapping({key: "ordinary value"})[key] == "ordinary value"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "api_key_for_prod",
+        "PASSWORD_FOR_MIGRATIONS",
+        "AGENT_DATABASE_ADMIN_PASSWORD_FOR_MIGRATIONS",
+        "X-Api-Key-For-Prod",
+        "apiKeyForProd",
+        "SECRET_KEY_BASE",
+    ],
+)
+def test_credential_key_rule_reads_the_suffix_words(key: str) -> None:
+    """FRE-1855: a credential word followed by suffix words still names a credential."""
+    assert redact_mapping({key: "hunter2hunter2"})[key] == "[REDACTED:credential_field]"
 
 
 def test_credential_field_preserves_indirection_values() -> None:

@@ -1,53 +1,66 @@
-# Last session — master, 2026-12-05 to 2026-12-06
+# Last session — master, 2026-12-15
 
 ## Doing / discussing  (≤5 sentences)
-Master took the coding agent (ADR-0159) from its first paid jobs to a set of follow-ups: repo names,
-Markdown render and share links, job telemetry, and Dependabot alerts. All of them are merged and live.
-Three tickets wait only for the owner: FRE-1831 (AC-5, the owner's next coding job in the Grafana
-dashboard "Coding agent jobs"), FRE-1824 and FRE-1821 (short free checks). Each ticket's last
-comment says what master checks next. No worker runs.
+Master is in the middle of a VPS maintenance window, which the owner ordered: "The vps needs security
+updates and a reboot". The Docker upgrade is done and checked. **The reboot is the next action**, and
+it ends this session. After the reboot, master checks the host, then starts Hindsight (FRE-1856,
+README step 4). **The owner already approved that step:** "2 - after the security updates". No worker runs.
 
 ## What was decided and why
-- **Job org CI (owner, option c):** Seshat's own sandbox check stays the only gate for job repos. The
-  org stays on GitHub Free. Each repo gets Dependabot alerts only (no update PRs, no `dependabot.yml`).
-  Master first read "Stay on free" as option (a). The owner corrected it to (c). When a short answer
-  can match more than one option, confirm the option number.
-- **Owner verdict per job: deferred by the owner.** The owner can run the job's script only from the
-  office. Do not build a verdict feature until the owner asks again.
-- **Repo cleanup (owner):** the org keeps only `script-akamai-appsec-inventory-ba429b51`. Deleted ids,
-  restorable by an org owner until about 2027-03-06: probe-83221fba 1449391873, probe-03d758a6
-  1449625312, probe-746994bd 1449625664, page-click-counter-35bf5246 1484966264,
-  script-akamai-threat-scan-6d94d440 1485033962, script-akamai-appsec-configs-deb61752 1485046355.
-- **Open offer, no answer:** `scripts/verify_dev_agent_github.py` keeps the `lib-probe-check-<hex>`
-  repo that it creates, so each run adds one repo to the org. Master offered to make it delete it.
-- **Telemetry label:** the review of PR #1531 found that the shell command label could copy a secret
-  from a heredoc. The fix accepts program names only from an allowlist (`KNOWN_PROGRAMS`). A missing
-  tool shows as `other`. Add names when the dashboard needs them, never relax the allowlist.
-- **Two live checks failed after deploys, and both times the check was out of date, not the feature:**
-  `verify_dev_broker.py` did not know `AGENT_ELASTICSEARCH_URL` (PR #1533), and the share check
-  expected `.html` for a rendered Markdown link (PR #1534). When a feature changes a container's
-  environment or a response header, update its live check in the same PR.
-
-## Corrections from this session
-- Master told the owner "nothing is running" while Claude Code still counted the FRE-1825 builder.
-  `ListAgents` showed it as "completed", but it waited for a message after its report. The
-  `TaskStop` error text lists the agents that still count. Stop each builder after its PR merges.
+- **The owner stays on Hermes.** Seshat stays stopped. Tickets that need Seshat running are Parked,
+  each with its open check named: "1 park". FRE-1620 is Parked. FRE-1763 was adjudicated: 4 criteria
+  pass, and 3 need gateway calls. FRE-1372 is left as it is.
+- **FRE-1855:** the Hermes half (`hermes-redact.js`) is live and checked. The Python half goes live
+  at the next Seshat start, so the ticket is Parked. Master reversed one review point: `token_prefix`
+  stays readable. It is a diagnostic field, and no secret was found in it.
+- **Hindsight, the owner's answers:**
+  - It retains every turn with no approval: "1 ok".
+  - Its logs keep free text: "2a".
+  - The owner asked how turns get removed. The answer: Hindsight memory is append-only by design.
+    Removal is manual (README "What Hindsight keeps"), and an age limit is FRE-1857's question.
+- **Hindsight network design:** the first build put Hindsight on `seshat_hermes_net`, where it could
+  reach the Hermes Webapp. Review moved it to `hindsight-link` (with Hermes) and
+  `seshat_hindsight_model` (with Caddy :8600 only). `hermes_refuse` blocks 10.214.0.0/24.
+- **`hermes` depends on `hindsight` with `required: false`.** A failed memory trial must not take the
+  assistant down. The cost: every turn then logs "Memory lookup failed".
+- **Paid preflight:** the measured prices are on FRE-1856, at under $0.002 per turn. The owner
+  confirmed credit room: "1 - yes". The paid calls start at step 4, not at step 9.
+- **Docker upgrade in the window:** the release notes show about 20 CVE fixes and no breaking change
+  for this host. containerd 2.4 is a minor upgrade from the 2.3 LTS line, and it was accepted for
+  the security fixes.
 
 ## Worktrees — anything special
-- `explore`: uncommitted `docker/searxng/settings.yml.example` and `scripts/eval/fre1517/out/`. The
-  untracked `docker/searxng/` in the main tree is also the owner's. Ask before you remove either.
-- `agent-a1bfa64901a31de38`: one unmerged FRE-1780 commit (2026-11-20). Its PR #1467 is closed,
-  because FRE-1780 is on hold. Keep it until the owner decides FRE-1780.
-- 16 other `agent-*` worktrees and `build`, `build2`, `adrs`, `fre-1826` are merged or idle. Master
-  offered a cleanup of the merged ones, with no answer yet.
+- None remain except the main tree. The FRE-1855 and FRE-1856 worktrees and branches are removed.
+- The untracked `docker/searxng/` is the owner's. Ask before you touch it.
 
 ## Answers for the fresh start
-- **PR #1511** (Dependabot, `glob` in the PWA) is older than this session and not reviewed.
-- **Grafana API from the VPS answers 401** without credentials. Master checked the dashboard by its
-  file in the container and by a `grafana_ro` read of the views.
-- **Carried from 2026-12-03, not rechecked:** FRE-1780 is on hold (owner, 2026-11-21) although its
-  state is `Approved`. FRE-1776 waits for one owner turn with Stop pressed while a helper runs. Two
-  export faults in `artifact_export.py` have no ticket on purpose. The MTPLX results are with the
-  owner, and the model binding does not change until the owner decides.
-- **Memory:** many notes about seats, streams and dispatch are out of date. The first index line says
-  so. A cleanup is still to propose.
+- **After the reboot, check these first:**
+  1. `uname -r` prints `6.12.121+deb13-cloud-amd64`, and `/var/run/reboot-required` is gone.
+  2. `make harness-status` shows platform 8/8, Hermes 3/5 (the two Hindsight services do not exist
+     yet), Seshat 0/7 and `filebeat-hermes` 1/1. Also run `make check-filebeat-hermes`.
+  3. The cloudflared log shows "Registered tunnel connection". ES health is green (read with the
+     `.env.elasticsearch` credential). Caddy is healthy and on 4 networks, including
+     `seshat_hindsight_model`.
+  4. The 7 test and eval database containers have restart policy `no`, so they stay down. That is
+     expected.
+- **Then FRE-1856 steps 4 to 8** (`docker/hermes/README.md`, "Hindsight memory trial"). Steps 0 to 3
+  are done, and the images are built and pulled.
+  - Step 4 also recreates `hermes-signal`. The running bridge uses an older image ID than the
+    `0.14.11` tag that was built from `main`.
+  - Compose is now 5.8.1. Its release notes changed the `depends_on` wait paths. The worker measured
+    the wait on 5.5.1, so check that `hermes` waits for `hindsight` and that `hindsight` is healthy.
+  - Step 9 is a turn by the owner on Signal: tell a fact in one session, then ask for it in a new one.
+    Read the first Qwen4 retain reply.
+- **Rollback point** of FRE-1856 (Caddy and compose files): `8c9ddc60`. The old images
+  `seshat-hermes:1.0.3` and `seshat-hermes-proxy:0.1` are still on the host.
+- **Found, no ticket yet:** the Docker apt repository is `bookworm`, but the host is Debian 13
+  `trixie`. Master offered to file a ticket. No answer yet.
+- **Waiting for an owner answer:**
+  1. FRE-1857: the dump location and frequency, the alert threshold and the memory age limit.
+  2. A docs PR for the local LAST_SESSION commits (now 5 ahead of `origin`).
+  3. Whether to delete about 70 screenshots in `.playwright-mcp/`.
+  4. The pending Hermes skill change `28cd9b93` (`maps`).
+  5. The scope and end condition of "You have a standing approved until hermes is fully in place".
+     When the owner answers, copy the words to `OWNER_CONSOLE.md`.
+- **Carried, still open:** FRE-1851 (Approved, needs Seshat), the dead `ES_HOST` line in `.env`, and
+  the Caddy `X-Forwarded-Host` bug at `config/cloud-sim/Caddyfile` (no ticket).

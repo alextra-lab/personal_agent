@@ -142,8 +142,11 @@ services:
       # FRE-1856: after a deploy the first turn must find the memory server up. Without this a turn in the first
       # minute fails its recall and stores under a per-process document id. `required: false`: when Hindsight
       # never turns healthy, Hermes still starts (with a warning) and runs on its built-in memory. A memory trial must
-      # not take the assistant down. Measured with Compose: `required: true` makes `up` fail and leaves `hermes` stopped;
-      # `required: false` waits while the dependency is starting, and starts `hermes` when it is unhealthy.
+      # not take the assistant down. Measured with Compose (scratch project, FRE-1856): while the dependency is in its
+      # start period `up` waits and starts `hermes` after the first healthy check; when the dependency turns
+      # unhealthy, `required: false` starts `hermes` with a warning, and `required: true` makes `up` fail and leaves
+      # `hermes` created but not started. Compose also loads the env file of `hindsight` for every `up` that names
+      # `hermes`, with `--no-deps` too (README, "Hindsight memory trial", deploy step 1).
       hindsight:
         condition: service_healthy
         required: false

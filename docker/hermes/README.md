@@ -10,6 +10,14 @@ Hermes and Seshat do not run at the same time (FRE-1852). `make harness HARNESS=
 and starts the other, and the platform stays on. Do not start this project by hand while Seshat is the
 active harness. See `docs/guides/HARNESS_SWITCH.md`.
 
+**Since FRE-1856, every `up` that names `hermes` has two preconditions.** `hermes` depends on `hindsight`, so
+Compose loads the env file of `hindsight` (`/opt/seshat/.env.hindsight`) for that `up`, also with `--no-deps`
+(measured: it stops with "env file not found"), and `hindsight` needs the network `seshat_hindsight_model`, which
+the Seshat file creates ("Hindsight memory trial", deploy steps 0 and 1). Without `--no-deps` the `up` also starts
+`hindsight-db` and `hindsight`, and `hermes` waits for `hindsight` to be healthy. `ps`, `stop`, `start`, `restart`,
+`rm`, `down` and `logs` need neither. The recipes of the sections below that recreate `hermes` keep working once
+the two preconditions hold.
+
 ## Files
 
 | File | Purpose |
@@ -819,18 +827,27 @@ The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
    2. Recreate Caddy: `ENV=cloud make rebuild SERVICE=caddy` or
       `docker compose -f docker-compose.cloud.yml up -d --no-deps caddy`. It creates `seshat_hindsight_model`,
       joins Caddy to it and loads the new guard. The network `seshat_hermes_net` is unchanged, so Hermes can stay
-      up. Do NOT run a bare `make deploy` for this.
+      up. Measured with two scratch projects (a shared network with `ip_range` and a pinned address, as here):
+      adding a second network to a service of project A and running `up -d --no-deps` on it recreates that
+      container only; the shared network keeps its id and creation time, the container of project B stays up and
+      attached, the new network appears, and the pinned address comes back. (The case that stops Caddy is a
+      changed definition of the shared network, "Webapp: deploy", step 3: not this one.) Do NOT run a bare
+      `make deploy` for this.
    3. Check: `docker network inspect seshat_hindsight_model --format '{{.Internal}} {{range .IPAM.Config}}{{.Subnet}}{{end}} {{len .Containers}}'`
       prints `true 10.214.0.0/24 1`, and `docker ps --filter name=cloud-sim-caddy --format '{{.Status}}'` shows `healthy`.
       Rollback of this step: `git checkout <main before the merge> -- docker-compose.cloud.yml config/cloud-sim/Caddyfile`
       and the same recreate. The network stays unused and harmless.
 1. **Before or with the pull of this change:** create `/opt/seshat/.env.hindsight` (mode 600, outside the
    repository, the `.env.*` rule ignores it) from `hindsight/env.example`: both names, empty values. Compose
-   reads the env file of a service when it loads that service. Measured with the file missing: `config`
-   and a plain `up -d` (every service, also the one of `make harness` / `harness.sh switch hermes`) stop with
-   "env file not found" and change nothing; `ps`, `stop`, `down`, `logs` and `up -d hermes` still work. So create
-   the file with the pull, so that no later command fails on it. Do not run `up` until the owner has filled
-   both values. The owner creates the OVH key and the Voyage key for Hermes. Never print a value.
+   reads the env file of a service when it loads that service, and a service that a named service depends on
+   counts. Measured with the file missing (a scratch project name and `--dry-run` on this compose file, and a
+   scratch rig): `config`, a plain `up -d` (also the one of `make harness` / `harness.sh switch hermes`) and every
+   `up` that names `hermes`, `--no-deps` too, stop with "env file not found" and change nothing. `ps`, `stop`,
+   `start`, `restart`, `rm`, `down` and `logs` still work. So create the
+   file with the pull, before ANY other recreate of `hermes` (the recipes of the other sections included).
+   Until the owner has filled both values, a recreate of `hermes` without `--no-deps` also starts `hindsight`
+   with empty keys: not measured, expect it to be unhealthy, and `hermes` still starts after its wait. Use
+   `--no-deps` for such a recreate. The owner creates the OVH key and the Voyage key for Hermes. Never print a value.
 2. Rebuild the shipper, because its config is baked into its image: `make rebuild-filebeat-hermes`.
 3. Build with the new tag: `cd /opt/seshat/docker/hermes && docker compose -p hermes build`. This builds
    `seshat-hermes:1.0.3-hs1` (the plugin download is checked by SHA-256) and `seshat-hermes-proxy:0.2` (`squid.conf`
@@ -903,7 +920,7 @@ generation on the Mac. Look at the Mac load when a long session ends.
 Order matters: a `up -d` of `hermes` starts `hindsight` again, because `hermes` depends on it.
 
 1. Stop and remove the two services first: `docker compose -p hermes rm -sf hindsight hindsight-db`. (`rm`
-   works with no env file.)
+   works with no env file: measured.)
 2. Change the files: set `memory.provider` back to `""` in `config.yaml` and `managed-config.yaml` (and drop the
    check in `check-overlay.py`), put the image tag `seshat-hermes:1.0.3` back, put the proxy tag
    `seshat-hermes-proxy:0.1` back (the old image is still on the host, and it holds the old `squid.conf`), and

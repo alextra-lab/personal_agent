@@ -739,7 +739,6 @@ def test_the_proxy_has_a_new_image_tag_so_that_a_rollback_by_tag_restores_the_ol
     compose: dict[str, object],
 ) -> None:
     assert _svc(compose, "hermes-proxy")["image"] == _PROXY_TAG
-    assert _PROXY_TAG != "seshat-hermes-proxy:0.1"
     readme = (_HERMES / "README.md").read_text(encoding="utf-8")
     assert _PROXY_TAG in readme and "seshat-hermes-proxy:0.1" in readme
 

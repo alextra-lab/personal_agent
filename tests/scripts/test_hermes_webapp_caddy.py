@@ -423,6 +423,7 @@ def test_a_hindsight_peer_gets_403_on_every_listener_but_the_model_listener(
         "webapp_api",
         "port_8601",
         "port_8600_other",
+        "port_9200",
         "tls_localhost",
     ):
         assert got[name]["status"] == 403, (name, got[name])

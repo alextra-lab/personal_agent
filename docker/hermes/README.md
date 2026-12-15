@@ -718,7 +718,7 @@ Seshat. The gate is a later job, and only if Hermes stays.
 |------------------------------|------|-----------------------------|--------------|-------------------|
 | `vendor-anthropic` | `api.anthropic.com` | `claude-sonnet-5`, `claude-sonnet-5-5`, `claude-haiku-4-5-20251001`, `claude-haiku-5-5` | `HERMES_ANTHROPIC_KEY` | A workspace of its own, with a spend limit |
 | `vendor-openai` | `api.openai.com` | `gpt-6.1-sol`, `gpt-6-luna`, `gpt-5.4-mini` | `HERMES_OPENAI_KEY` | A project with an enforced hard limit |
-| `vendor-ovh` | `oai.endpoints.kepler.ai.cloud.ovh.net` | `Qwen3.8-27B` | `HERMES_OVH_KEY` | None exists (accepted). This is the key that Hindsight uses for embeddings (accepted) |
+| `vendor-ovh` | `oai.endpoints.kepler.ai.cloud.ovh.net` | `Qwen3.8-27B` | `HERMES_OVH_KEY` | None exists (accepted). `pass hermes/OVH-API-KEY` is the same key that Hindsight uses for embeddings (accepted): a leak of either costs both |
 | `vendor-scaleway` | `api.scaleway.ai` | `glm-5.3`, `deepseek-v4.1-flash-1017` | `HERMES_SCALEWAY_KEY` | None (accepted). The key belongs to an IAM application with `GenerativeApisModelAccess` only |
 
 `Qwen3.8-Flash-Next` waits until the owner's Mac serves it again. The context windows are those of the catalog
@@ -742,16 +742,31 @@ Seshat. The gate is a later job, and only if Hermes stays.
    `--network none`, fake keys and a counter on every socket connect and name lookup: the Webapp payload
    (`build_models_payload(load_picker_context())`) holds `qwen4` and the four providers with exactly the models above,
    and the only lookup is `models.dev` (the old `config.yaml` makes the same lookup; the proxy refuses it). With
-   `discover_models` set to true in the same run, the picker looks up each of the four vendor hosts. The probe is in the PR.
+   `discover_models` set to true in the same run, the picker looks up each of the four vendor hosts. The probe is `picker-probe.py` in this folder: it prints the rows, checks them against `config.yaml`, checks the context windows and fails if a vendor host is looked up or connected to. The command is in its docstring; run it again after each Hermes version bump.
 3. **Windows and output caps.** Every model has its own `context_length`. The provider value is the smallest window of
    its group. Hermes v1.0.3 reads `extra_body` per provider and not per model. OVH has one model: `max_tokens` 32768 (the
    catalog value). Scaleway has two (16384 and 32768): it takes 16384, because glm-5.3 refuses more
    (`config/models.yaml`, FRE-1692). Anthropic: Hermes sets `max_tokens` itself, from a table that equals the catalog for the
    four models (`agent/anthropic_adapter.py:126-144`). OpenAI: no cap is set, because the three catalog caps differ
    (8,192, 8,192, 128,000) and there is no place for one per model. The project hard limit at the vendor bounds the cost.
-4. **Reasoning efforts.** The two Scaleway models and the OVH model declare the effort set of their catalog domain
-   (`reasoning_efforts`), because Hermes sends `medium` by default and Scaleway answers 400 for it on DeepSeek. Hermes
-   clamps a request to the declared set (`agent/reasoning_effort.py`). Not measured live: the paid check (AC-7) shows it.
+4. **Reasoning efforts.** Hermes sends `medium` for a custom provider when no effort is set (`default_reasoning_config`,
+   `plugins/model-providers/custom/__init__.py:51-58`). The two Scaleway models and the OVH model declare the effort set of their
+   catalog domain (`reasoning_efforts`). The entry clamp of the chat transport (`agent/transports/chat_completions.py:167`,
+   `clamp_chat_reasoning`, `agent/reasoning_effort.py:490-494`) maps a level that is not declared to the nearest WEAKER declared level
+   (`clamp_effort`, :171-201), or to the weakest if none is weaker. Measured in the image (`check-bump.py` check 16):
+   - `deepseek-v4.1-flash-1017` declares `[low, high]`, so an unset effort (`medium`) goes out as `low` (Scaleway answers 400 for `medium`).
+   - `glm-5.3` declares `[low, medium, high]`, so `medium` would go out as `medium`. FRE-1699 saw reasoning use the whole output cap
+     and return no answer, and the catalog default mode is `low`. Dropping `medium` from the declared set would change the
+     catalog domain, so the config keeps the set and sets the default per model: `agent.reasoning_overrides` (`glm-5.3: low`,
+     `deepseek-v4.1-flash-1017: low`; `hermes_constants.py:1475-1546`, read before `agent.reasoning_effort` on every surface).
+     The wire level is `low` for both. A person can raise it per session with `/reasoning`.
+   - The cap is 16,384 for both models in v1.0.3 (`extra_body` is per provider). The catalog runs DeepSeek at `high` with 32,768;
+     at `low` and 16,384 reasoning is short, so `low` is the safer setting. `high` with 16,384 is the case to watch.
+   - `Qwen3.8-27B` (`[low, medium]`) and the OpenAI models keep `medium`. For `claude-haiku-4-5-20251001` the `anthropic_messages`
+     adapter sends no `thinking` and no `output_config`, with an enabled or a disabled config: `_thinking_kwargs` returns `{}` for
+     Haiku through 4.5 (`_is_pre_thinking_haiku`, `agent/anthropic_adapter.py:746-747`), and the other Claude models get adaptive
+     thinking with `output_config.effort` (:749-753). Measured, and pinned by `check-bump.py` check 16 with `claude-sonnet-5` as the control.
+   Not measured live: the paid check shows the wire values.
 5. **Transport.** Anthropic uses `anthropic_messages`. OpenAI sets none: Hermes takes the Responses API for the host
    `api.openai.com` by itself (`hermes_cli/runtime_provider.py:143-160`).
 
@@ -760,7 +775,7 @@ Seshat. The gate is a later job, and only if Hermes stays.
 | Key | Value | Why |
 |-----|-------|-----|
 | `stt.enabled` | `false` | Speech-to-text detects a provider by itself. Closed for good, whatever key names exist |
-| `cron.model`, `cron.model_provider` | `unsloth/qwen4-35b-a3b`, `qwen4` | The order is: the pin of the job, then these two, then `model.default` (`cron/scheduler.py:1538-1567`). A job without a model no longer follows `model.default`, which `/model --global` can set to a paid model. Measured in the image: a job with no model gets qwen4. **Not closed:** the `cronjob` tool takes `model` and `provider` per job (`tools/cronjob_tools.py:746`), and the scheduler lets a per-job pin win over `cron.model_provider` (`cron/scheduler.py:1685`). A job that names a paid `provider` and `model` therefore still runs on that vendor. The key keeps only jobs without a pin off paid models |
+| `cron.model`, `cron.model_provider` | `unsloth/qwen4-35b-a3b`, `qwen4` | The order is: the pin of the job, then these two, then `model.default` (`cron/scheduler.py:1538-1567`). A job without a model no longer follows `model.default`, which `/model --global` can set to a paid model. Measured in the image: a job with no model gets qwen4. The scheduler lets a per-job pin win over `cron.model_provider` (`cron/scheduler.py:1685`), so a job that a user pins (dashboard, `hermes cron create --model`, a hand-edited job) still follows the pin. The model cannot pin a job: the `cronjob` tool forwards no `model`, `provider` or `base_url` (`_HANDLER_FORWARDED_ARGS`, `tools/cronjob_tools.py:1283-1290`, left out on purpose: "the agent must not point unattended spend at a different model") |
 | `auxiliary.background_review` | provider `qwen4`, model `unsloth/qwen4-35b-a3b` | With `auto` the fork takes the parent runtime (`agent/background_review.py:352`). Pinned, it is `routed` (:353-363). Measured in the image: from a parent on `vendor-anthropic` the review gets the Qwen4 model, the Caddy URL and `providers.qwen4.extra_body`. **The block takes no `extra_body`**: the routed branch reads provider, model, base_url and api_key of the block, and the request body of the provider. The one other key that it reads, `reasoning_effort` (`_routed_reasoning_config`, :1005-1020), only adds a top-level `reasoning_effort: "none"` (`plugins/model-providers/custom/__init__.py:76-80`), and the provider block still sends `enable_thinking: true`. So the thinking-off `worker` form that `curator` uses cannot be applied to the review (traced in the source, not probed on the wire); it runs with thinking on and a cold cache (owner accepted, 2026-12-15) |
 | Every other auxiliary task | provider `qwen4`, model `unsloth/qwen4-35b-a3b` | The 19 tasks of `hermes_cli/config_defaults.py:745-800` plus `kanban_estimator` (20 blocks) are all pinned (a test lists them and fails on a new block). These can run in this deployment through a slash command or an MCP server: `goal_judge` (`/goal`), `review` (`/review`), `moa_reference` and `moa_aggregator` (`/moa`), and `mcp` (a sampling request of the Context7 server; `sampling.enabled` defaults to true, `tools/mcp/connection.py:620-623`). The others belong to features that are not enabled (voice, text-to-speech, kanban, profiles, group rooms, the mail monitor, the memory query rewrite: the Hindsight plugin does not call it) |
 
@@ -794,7 +809,7 @@ most three times per user message and only when it costs less than the rewrite t
 - A Webapp sign-in can read the four keys. It already counts as a shell in the container.
 - A shell in the container can use a key at its vendor host for any request, for example an upload to another account at that
   vendor. The sandboxed model cannot: it has no network and no key. The squid list works on host names only.
-- OVH and Scaleway have no cap. A leaked key spends at the vendor rate limit.
+- OVH and Scaleway have no cap. A leaked key spends at the vendor rate limit. The OVH key is also the Hindsight embedding key, so one leak reaches both.
 - A failing qwen4 helper hops to the paid main model during a paid session.
 - A paid session stays near 65K of context.
 
@@ -812,7 +827,24 @@ most three times per user message and only when it costs less than the rewrite t
    - The Webapp model list shows `qwen4` and the four providers with the models above, and nothing else.
    - The four names reach the `hermes` process and not the sandbox (AC-11, "Host-side check of a sandbox").
      Check by name and by a hash of the value, never by printing it.
-   - No Hermes log file holds a key value: compare by hash.
+   - No Hermes log file holds a key value. The loop below runs inside the container, reads each value from the process
+     environment of the shell (it never goes to a command line or to the screen) and prints one count of matching lines per
+     variable and file. A fixed string is matched (`grep -F`), so a key with a `.` or a `+` is no pattern. Each variable
+     also gets a control line: the same count over a stream that holds the value once must print 1, or the instrument is broken.
+     Expected: every `count` is 0 and every `control` is 1.
+
+     ```bash
+     docker exec hermes-hermes-1 bash -c 'for v in HERMES_ANTHROPIC_KEY HERMES_OPENAI_KEY HERMES_OVH_KEY HERMES_SCALEWAY_KEY; do
+       [ -n "${!v}" ] || { echo "$v: not set"; continue; }
+       echo "control $v $(printf "x %s y\n" "${!v}" | grep -cF -f <(printf "%s\n" "${!v}"))"
+       for f in /opt/data/logs/*.log*; do
+         if [ -f "$f" ]; then echo "count $v $(basename "$f") $(grep -cF -f <(printf "%s\n" "${!v}") "$f")"; fi
+       done
+     done'
+     ```
+
+     (Measured offline with fake values, a seeded log and `--network none`: the seeded value counted 2 lines, the other
+     variables 0, the control 1, and no value appeared in the output.)
    - `check-bump.py` in the image: `PASSED`, with `passthrough refuses every secret name`.
 
 ### Rollback
@@ -878,7 +910,7 @@ The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
     (`hermes_refuse` names it with the Hermes subnet), so the server can reach nothing of Seshat but `:8600`.
   - `hindsight-egress` (`10.211.0.0/24`, shared with `hermes-proxy`). The proxy decides by source address
     (`squid.conf`, `hindsight_src`): that subnet reaches the OVH embedding host and `api.voyageai.com` and
-    nothing else. Until FRE-1845 `hermes` got neither host. Since then the OVH host is also a Hermes model vendor (its own key,
+    nothing else. Until FRE-1845 `hermes` got neither host. Since then the OVH host is also a Hermes model vendor (the same key value as the Hindsight embedder, `HERMES_OVH_KEY`;
     "Vendor models"), and `api.voyageai.com` stays refused for `hermes`.
   - `hindsight-db` (`10.212.0.0/24`, shared with its Postgres).
   Both Hermes and Hindsight are on `hindsight-link`, so Hindsight can dial `hermes:<port>` there. The Webapp
@@ -977,7 +1009,7 @@ If one is missing it refuses before the busy check, stops nothing and writes no 
    file with the pull, before ANY other recreate of `hermes` (the recipes of the other sections included).
    Until the owner has filled both values, a recreate of `hermes` without `--no-deps` also starts `hindsight`
    with empty keys: not measured, expect it to be unhealthy, and `hermes` still starts after its wait. Use
-   `--no-deps` for such a recreate. The owner creates the OVH key and the Voyage key for Hermes. Never print a value.
+   `--no-deps` for such a recreate. The owner puts the OVH key and the Voyage key into `.env.hindsight`. The OVH value is the same as `pass hermes/OVH-API-KEY` (FRE-1845). Never print a value.
 2. Rebuild the shipper, because its config is baked into its image: `make rebuild-filebeat-hermes`.
 3. Build with the new tag: `cd /opt/seshat/docker/hermes && docker compose -p hermes build`. This builds
    `seshat-hermes:1.0.3-hs1` (the plugin download is checked by SHA-256) and `seshat-hermes-proxy:0.2` (`squid.conf`

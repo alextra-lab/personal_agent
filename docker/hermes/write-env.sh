@@ -138,6 +138,7 @@ fi
 
 # A vendor key is optional: a missing entry gives a warning and no line, and the provider has no key then.
 # A value that is present must be plain, as above. The messages name the entry, never the value.
+vendor_key_re='^[A-Za-z0-9._~+/=-]+$'
 count=8
 vendor_lines=""
 add_vendor() {
@@ -147,6 +148,9 @@ add_vendor() {
         return 0
     fi
     check_plain "pass $entry" "$value"
+    # An API key is one token. A space, a backslash, a quote, a $ or a `#` is a damaged paste, and compose or the
+    # shell would read it in another way than the vendor does. The message names the entry and never the value.
+    [[ "$value" =~ $vendor_key_re ]] || die "pass $entry is not one plain token (letters, digits and . _ ~ + / = - only)"
     vendor_lines+="${var}='${value}'"$'\n'
     count=$((count + 1))
 }

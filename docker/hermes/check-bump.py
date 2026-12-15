@@ -13,7 +13,8 @@ Checks:
 2. A scheduled job that names every toolset it can still gets no tool from a denied toolset. (No Docker socket here, so the terminal tool is
    off in this run, and the memory tool shows that the instrument sees tools.)
 3. The names of the secrets that write-env.sh writes are refused for sandbox passthrough (Hermes' own
-   name rules; the four vendor key names are refused because config.yaml names them in `key_env`). A control name must be accepted, or the instrument is broken.
+   name rules; the four vendor key names are refused because config.yaml names them in `key_env`). Two control
+   names must be accepted, or the instrument is broken: a plain one and a vendor-key-like one that no `key_env` names.
 4. The tools of every allowed toolset are exactly the pinned table `PINNED_TOOLS`. A new or renamed
    tool fails, and a cron job gets no tool outside the table.
 5. `cron.max_parallel_jobs` resolves to 1 (one scheduled job, so one job sandbox, at a time).
@@ -61,6 +62,12 @@ Checks:
    unset; tests/scripts/test_filebeat_hermes_compose.py pins that the compose file sets neither), and the real logging code, run as
    uid 10001 with that group, creates `agent.log`, `errors.log` and `gateway.log` as 0660 with group 10000. A failure
    here means: change `group_add` and `SHIPPER_LOG_GID` together (README, "Hermes telemetry (FRE-1854)", the row on the scanner warning).
+15. Every dict under `auxiliary` of the merged config (Hermes defaults under `config.yaml`) has provider `qwen4`
+   (FRE-1845), so a version that adds a task block on `auto` fails here, with a seeded negative. A task that a
+   plugin registers at run time is not in the merged config; no bundled plugin registers one in v1.0.3.
+16. Vendor models (FRE-1845). The default effort that reaches the wire for the two Scaleway models is `low` (the entry clamp
+   of the chat transport after `agent.reasoning_overrides`), and the Anthropic adapter sends no thinking and no effort
+   field for the default Anthropic model (Haiku 4.5 has no adaptive thinking), with an adaptive model as control.
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -111,6 +118,10 @@ DELIVERY_SUBDIRS = {"images", "audio", "videos", "documents", "screenshots", "ge
 # Tools that Hermes adds to every run outside the toolsets (the lazy MCP tool loader).
 META_TOOLS = {"tool_call", "tool_describe", "tool_search"}
 CONTROL_NAME = "PROBE_PLAIN_VALUE"  # Hermes does not know it: passthrough must accept it
+# A second control (FRE-1845): a name that looks like a vendor key but that no `key_env` names. It must be ACCEPTED, so
+# the refusal of the four real names is shown to come from `key_env` and not from a pattern on the name.
+CONTROL_KEY_LIKE_NAME = "HERMES_PROBE_KEY"
+AUX_PIN_PROVIDER = "qwen4"  # every auxiliary task runs on the main model (config.yaml, section 3)
 # The 14 read-only bind sources of every sandbox, relative to the Hermes home (= `/opt/data` on the host), as
 # `get_skills_directory_mount()` and `get_cache_directory_mounts()` return them on an empty home (v1.0.3).
 RO_BIND_SOURCES = {
@@ -175,6 +186,23 @@ def check(ok: bool, text: str) -> None:
     print(("ok   " if ok else "FAIL ") + text)
     if not ok:
         failures.append(text)
+
+
+def unpinned_auxiliary(aux: object) -> list[str]:
+    """Names of the auxiliary task blocks whose provider is not the pinned one.
+
+    Args:
+        aux: The `auxiliary` section of the merged config (Hermes defaults under `config.yaml`).
+
+    Returns:
+        The sorted names of the dict entries whose `provider` is not `AUX_PIN_PROVIDER`.
+        Scalar keys such as `free_only` are not task blocks and are skipped.
+    """
+    if not isinstance(aux, dict):
+        return ["<auxiliary is not a mapping>"]
+    return sorted(
+        k for k, v in aux.items() if isinstance(v, dict) and v.get("provider") != AUX_PIN_PROVIDER
+    )
 
 
 def main() -> None:
@@ -270,6 +298,77 @@ def main() -> None:
         f"passthrough refuses every secret name (accepted: {sorted(set(FAKE_SECRET_NAMES) - set(refused))})",
     )
     check(register_env_passthrough([CONTROL_NAME]) == [], "control: a plain name is accepted")
+    check(
+        register_env_passthrough([CONTROL_KEY_LIKE_NAME]) == [],
+        "control: a vendor-key-like name that no key_env names is accepted (the refusal comes from key_env)",
+    )
+
+    # 15. every auxiliary task is pinned (FRE-1845). A task that a Hermes version adds has a default block with
+    # `provider: auto`, which follows the live main model: after a switch it would run on a paid model.
+    unpinned = unpinned_auxiliary(cfg.get("auxiliary"))
+    check(
+        not unpinned,
+        f"every auxiliary task block of the merged config is on {AUX_PIN_PROVIDER} (unpinned: {unpinned})",
+    )
+    aux_blocks = [k for k, v in cfg["auxiliary"].items() if isinstance(v, dict)]
+    check(
+        len(aux_blocks) >= 20,
+        f"the merged config has the 20 pinned task blocks ({len(aux_blocks)} found)",
+    )
+    check(
+        unpinned_auxiliary(
+            {"pinned": {"provider": AUX_PIN_PROVIDER}, "probe_new_task": {"provider": "auto"}}
+        )
+        == ["probe_new_task"],
+        "seeded negative: a new task block on auto is found (the check above can fail)",
+    )
+
+    # 16. Vendor models (FRE-1845): the effort that goes out for the Scaleway models and what the Anthropic adapter sends for
+    # the default Anthropic model. A change in any of these functions fails here and a person reads the README, "Vendor models".
+    from agent.anthropic_adapter import build_anthropic_kwargs
+    from agent.reasoning_effort import clamp_chat_reasoning
+    from hermes_constants import resolve_reasoning_config
+
+    scaleway_url = cfg["providers"]["vendor-scaleway"]["api"]
+    for model in ("glm-5.3", "deepseek-v4.1-flash-1017"):
+        resolved = resolve_reasoning_config(cfg, model)
+        sent = clamp_chat_reasoning(
+            resolved or {"enabled": True, "effort": "medium"}, model, scaleway_url
+        )
+        check(
+            isinstance(sent, dict) and sent.get("effort") == "low",
+            f"{model}: the default effort that reaches the wire is low (output cap {cfg['providers']['vendor-scaleway']['extra_body']['max_tokens']})",
+        )
+    unset_glm = clamp_chat_reasoning({"enabled": True, "effort": "medium"}, "glm-5.3", scaleway_url)
+    check(
+        isinstance(unset_glm, dict) and unset_glm.get("effort") == "medium",
+        "control: without agent.reasoning_overrides glm-5.3 would send medium (the override above does the work)",
+    )
+    ant_default = cfg["providers"]["vendor-anthropic"]["default_model"]
+    ant_kwargs = build_anthropic_kwargs(
+        ant_default,
+        [{"role": "user", "content": "x"}],
+        None,
+        None,
+        {"enabled": True, "effort": "medium"},
+        base_url=cfg["providers"]["vendor-anthropic"]["api"],
+    )
+    check(
+        not {"thinking", "output_config"} & set(ant_kwargs),
+        f"{ant_default}: the Anthropic adapter sends no thinking and no effort field (sent keys: {sorted(ant_kwargs)})",
+    )
+    ant_adaptive = build_anthropic_kwargs(
+        "claude-sonnet-5",
+        [{"role": "user", "content": "x"}],
+        None,
+        None,
+        {"enabled": True, "effort": "medium"},
+        base_url=cfg["providers"]["vendor-anthropic"]["api"],
+    )
+    check(
+        "output_config" in ant_adaptive,
+        "control: an adaptive model (claude-sonnet-5) does get thinking and an effort field (the check above can fail)",
+    )
 
     # 7, 8, 9. the sandbox runtime (Podman): bind sources, CLI, and the calls that Hermes makes
     from hermes_constants import get_hermes_home

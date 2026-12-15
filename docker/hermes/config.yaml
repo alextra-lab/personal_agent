@@ -53,6 +53,25 @@ platform_toolsets:
   cli: [web, terminal, file, memory, session_search, skills, todo, cronjob, clarify]
 
 agent:
+  # Default reasoning effort per model (FRE-1845). `resolve_reasoning_config` (hermes_constants.py:1523-1546) reads
+  # this map before `agent.reasoning_effort`, for every surface (Signal, Webapp, cron, `/model`, fallback), and the key
+  # is spelling-tolerant (`resolve_per_model_reasoning_effort` :1475). An unset effort means `medium` for a custom
+  # provider (`default_reasoning_config`, plugins/model-providers/custom/__init__.py:51-58). On the two Scaleway models
+  # that is wrong, because the entry clamp of the chat transport (agent/transports/chat_completions.py:167) only maps a level
+  # onto the declared set, and the output cap of the provider is 16,384 tokens (`providers.vendor-scaleway`):
+  #   glm-5.3                   `medium` goes to the wire as `medium` (the declared set has it). FRE-1699 saw reasoning use
+  #                             the whole cap and return no answer, and the catalog default mode is `low` for that reason.
+  #   deepseek-v4.1-flash-1017  `medium` is not in the declared set {low, high}; `clamp_effort` (agent/reasoning_effort.py
+  #                             :171-201) returns the nearest WEAKER level, `low`. The catalog runs this model at `high` with a cap of 32,768; here the cap is
+  #                             half of that, so `low` is the safer default.
+  # Measured in the image: route_effort(medium) gives medium for glm-5.3 and low for deepseek; with these two keys
+  # `resolve_reasoning_config` gives {enabled, effort: low} for both. `/reasoning` still raises it per session.
+  # The other models keep the provider default: Anthropic sends no effort for claude-haiku-4-5 at all
+  # (`_thinking_kwargs`, agent/anthropic_adapter.py:733-747: `_is_pre_thinking_haiku` returns {}, for an enabled and a
+  # disabled config alike; measured), and Qwen3.8-27B takes `medium`, which is its catalog default.
+  reasoning_overrides:
+    glm-5.3: low
+    deepseek-v4.1-flash-1017: low
   disabled_toolsets:
     - a2a
     - browser
@@ -308,7 +327,8 @@ providers:
     models:
       glm-5.3:
         context_length: 262144
-        reasoning_efforts: [low, medium, high]   # the catalog `reasoning_effort_domain`
+        # The catalog `reasoning_effort_domain`. The DEFAULT is `low` through `agent.reasoning_overrides` (the `agent:` block above).
+        reasoning_efforts: [low, medium, high]
       deepseek-v4.1-flash-1017:
         context_length: 262144
         # No `medium`: Scaleway answers 400 for it on this model (config/models.yaml, FRE-1699).
@@ -568,7 +588,9 @@ cron:
   # A scheduled job that names no model runs on qwen4 and never on a paid model, whatever model the session that
   # created it used. The order is: the pin of the job, then `cron.model` with `cron.model_provider`, then
   # `model.default` (cron/scheduler.py:1538-1567; the hint at :133). `/model --global` writes `model.default`, and
-  # this key keeps cron off that value (FRE-1845).
+  # this key keeps cron off that value (FRE-1845). Only a person can pin a job to another model (dashboard, `hermes cron
+  # create --model`, a hand-edited job): the `cronjob` tool forwards no model, provider or base_url
+  # (`_HANDLER_FORWARDED_ARGS`, tools/cronjob_tools.py:1283-1290, left out on purpose).
   model: unsloth/qwen4-35b-a3b
   model_provider: qwen4
   # One scheduled job at a time (cron/scheduler.py:4043-4057 `_resolve_max_parallel_workers`; the default

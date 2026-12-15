@@ -887,6 +887,47 @@ def test_the_scaleway_and_ovh_efforts_are_the_catalog_domains(config: dict[str, 
     }
 
 
+def test_the_two_scaleway_models_default_to_low_effort_through_reasoning_overrides(
+    config: dict[str, object],
+) -> None:
+    """Review A1 of FRE-1845: the two Scaleway models default to `low`.
+
+    An unset effort is `medium` for a custom provider, and glm-5.3 declares `medium`, so the clamp keeps it; FRE-1699 saw reasoning eat the 16,384 cap. `agent.reasoning_overrides` is read first on every surface
+    (hermes_constants.resolve_reasoning_config). The wire level is measured by check-bump.py check 16 in the image.
+    """
+    agent = config["agent"]
+    assert isinstance(agent, dict)
+    overrides = agent["reasoning_overrides"]
+    assert overrides == {"glm-5.3": "low", "deepseek-v4.1-flash-1017": "low"}
+    providers = config["providers"]
+    assert isinstance(providers, dict)
+    scaleway = providers["vendor-scaleway"]
+    assert scaleway["extra_body"] == {"max_tokens": 16384}
+    for model, level in overrides.items():
+        assert level in scaleway["models"][model]["reasoning_efforts"], model
+    # Every other vendor model keeps the provider default: no override names it.
+    others = {m for n, p in providers.items() if n.startswith("vendor-") for m in p["models"]}
+    assert set(overrides) <= others
+
+
+def test_the_anthropic_default_model_is_one_that_the_adapter_sends_no_effort_for(
+    config: dict[str, object],
+) -> None:
+    """Review A2 of FRE-1845: Haiku 4.5 gets no effort field.
+
+    The catalog dialect is anthropic_budget (no adaptive thinking, no effort). The Anthropic adapter sends neither field for Haiku through 4.5 (`_is_pre_thinking_haiku`); check-bump.py check 16 measures it.
+    """
+    providers = config["providers"]
+    assert isinstance(providers, dict)
+    anthropic = providers["vendor-anthropic"]
+    assert anthropic["default_model"] == "claude-haiku-4-5-20251001"
+    assert "reasoning_efforts" not in anthropic["models"][anthropic["default_model"]]
+    assert "reasoning_overrides" not in str(anthropic)
+    bump = (_HERMES / "check-bump.py").read_text(encoding="utf-8")
+    assert "build_anthropic_kwargs" in bump
+    assert "the Anthropic adapter sends no thinking and no effort field" in bump
+
+
 def test_speech_to_text_is_off_and_cron_is_pinned_to_qwen4(config: dict[str, object]) -> None:
     """FRE-1845. `stt.enabled` defaults to true and detects a provider (config_defaults.py:1138-1145)."""
     assert config["stt"] == {"enabled": False}
@@ -954,6 +995,32 @@ def test_check_bump_refuses_passthrough_for_the_four_vendor_key_names() -> None:
     names = ns["FAKE_SECRET_NAMES"]
     assert isinstance(names, list)
     assert {v[0] for v in _VENDORS.values()} <= set(names)
+    # Review B5: a second control, a key-like name that no `key_env` names, must be accepted.
+    control = re.search(r'CONTROL_KEY_LIKE_NAME = "([A-Z_]+)"', bump)
+    assert control is not None
+    assert control.group(1) == "HERMES_PROBE_KEY"
+    assert control.group(1) not in names
+    assert control.group(1) not in {v[0] for v in _VENDORS.values()}
+    assert "register_env_passthrough([CONTROL_KEY_LIKE_NAME]) == []" in bump
+    # Review B5: every dict under `auxiliary` must be on qwen4 after the merge, with a seeded negative.
+    assert 'AUX_PIN_PROVIDER = "qwen4"' in bump
+    assert 'unpinned_auxiliary(cfg.get("auxiliary"))' in bump
+    assert "seeded negative: a new task block on auto is found" in bump
+
+
+def test_check_bump_unpinned_auxiliary_finds_a_block_that_is_not_on_qwen4() -> None:
+    """Review B5 of FRE-1845. The function runs here with plain dicts (it imports nothing from Hermes)."""
+    bump = (_HERMES / "check-bump.py").read_text(encoding="utf-8")
+    start = bump.index("def unpinned_auxiliary(")
+    end = bump.index("\ndef main()", start)
+    ns: dict[str, object] = {"AUX_PIN_PROVIDER": "qwen4"}
+    exec(bump[start:end], ns)  # noqa: S102 - a function of a file of this repository
+    fn = ns["unpinned_auxiliary"]
+    assert callable(fn)
+    pinned = {"a": {"provider": "qwen4", "model": "m"}, "free_only": True}
+    assert fn(pinned) == []
+    assert fn({**pinned, "new_task": {"provider": "auto"}, "other": {}}) == ["new_task", "other"]
+    assert fn("auto") == ["<auxiliary is not a mapping>"]
 
 
 # A small model of the http_access rules of squid.conf, to check the expectations of egress-check.py against the
@@ -1561,6 +1628,64 @@ def test_a_vendor_value_with_a_single_quote_stops_the_script_and_names_the_entry
     assert proc.returncode == 1
     assert "pass hermes/OPENAI-API-KEY contains a single quote" in proc.stderr
     assert "oai-fake" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "bad", ["ovh fake 3", "ovh\\fake", 'ovh"fake', "ovh$fake", "ovh#fake", "ovh;fake"]
+)
+def test_a_vendor_value_that_is_not_one_plain_token_stops_the_script_and_names_the_entry_only(
+    tmp_path: Path, bad: str
+) -> None:
+    """Review B7 of FRE-1845. A damaged paste (space, backslash, quote, `$`) is refused, and the message holds no value."""
+    entries = {**_BASE_ENTRIES, **_VENDOR_ENTRIES, "hermes/OVH-API-KEY": bad}
+    proc, out = _run_script(tmp_path, source=_GOOD_SOURCE, entries=entries)
+    assert proc.returncode == 1
+    assert "pass hermes/OVH-API-KEY is not one plain token" in proc.stderr
+    assert bad not in proc.stderr
+    assert "fake" not in proc.stderr
+    assert not out.exists() or "HERMES_OVH_KEY" not in out.read_text(encoding="utf-8")
+
+
+def test_real_key_shapes_pass_the_vendor_shape_check(tmp_path: Path) -> None:
+    """Review B7. Keys use letters, digits and `-`, `_`, `.`, `~`, `+`, `/`, `=` (JWT-like, base64, UUID)."""
+    good = {
+        "hermes/ANTHROPIC-API-KEY": "sk-ant-api03-AbC_dEf-123",
+        "hermes/OPENAI-API-KEY": "sk-proj-AbC_dEf-123",
+        "hermes/OVH-API-KEY": "eyJhbGciOi.eyJzdWIiOiIx.c2ln_na-ture",
+        "hermes/SCALEWAY_SECRET_KEY": "12345678-aaaa-bbbb-cccc-1234567890ab",
+    }
+    proc, out = _run_script(tmp_path, source=_GOOD_SOURCE, entries={**_BASE_ENTRIES, **good})
+    assert proc.returncode == 0, proc.stderr
+    assert "HERMES_OVH_KEY='eyJhbGciOi.eyJzdWIiOiIx.c2ln_na-ture'" in out.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_the_docs_of_fre_1845_review_say_what_the_source_says() -> None:
+    """Review B3, B4, B6 and B8 of FRE-1845: the texts must agree with the source and with each other."""
+    readme = (_HERMES / "README.md").read_text(encoding="utf-8")
+    # B3: the model cannot pin a cron job to a paid provider; only a person can.
+    assert "_HANDLER_FORWARDED_ARGS" in readme
+    assert "tools/cronjob_tools.py:1283-1290" in readme
+    assert "takes `model` and `provider` per job" not in readme
+    assert "still runs on that vendor" not in readme
+    assert "_HANDLER_FORWARDED_ARGS" in (_HERMES / "config.yaml").read_text(encoding="utf-8")
+    # B4: one OVH key for Hindsight and Hermes, said the same way everywhere.
+    squid = (_HERMES / "squid.conf").read_text(encoding="utf-8")
+    env_example = (_HERMES / "hindsight" / "env.example").read_text(encoding="utf-8")
+    assert "the same value as the" in squid
+    assert "with its own key" not in squid
+    assert "hermes/OVH-API-KEY" in env_example
+    assert "same key" in readme
+    assert "The owner creates the OVH key and the Voyage key for Hermes" not in readme
+    # B6: a count inside the container, a fixed string, the value never on a command line.
+    assert "compare by hash" not in readme
+    assert 'grep -cF -f <(printf "%s\\n" "${!v}")' in readme
+    assert "printenv" not in readme.split("No Hermes log file holds a key value")[1][:1500]
+    # B8: the probe is a file of this folder, and the README names it.
+    assert (_HERMES / "picker-probe.py").is_file()
+    assert "The probe is in the PR" not in readme
+    assert "`picker-probe.py`" in readme
 
 
 def test_the_script_writes_no_linear_variable_even_when_the_source_has_a_linear_key(

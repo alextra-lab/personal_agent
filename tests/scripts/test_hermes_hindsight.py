@@ -10,14 +10,17 @@ the compose renders, which need the Docker CLI but no daemon. The wire evidence 
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import ipaddress
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -592,7 +595,7 @@ def test_a_traceback_with_no_line_before_it_gets_one_error_line_first(
     assert out[1:] == ["Traceback (most recent call last):", "  x", "KeyError: 'a'"]
 
 
-def test_an_undated_line_after_the_server_started_gets_a_date_and_the_level_of_its_prefix(
+def test_after_the_first_record_only_a_level_prefix_starts_a_new_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mod = _rotator(monkeypatch)
@@ -600,15 +603,72 @@ def test_an_undated_line_after_the_server_started_gets_a_date_and_the_level_of_i
         "2026-12-15 07:08:41,271 - INFO - hindsight_api.config - up",
         "INFO:     127.0.0.1:5 - GET /health 200",
         "WARNING:  slow",
-        "plain text",
-        "",
     ]
     out = list(mod.convert_stream(feed, lambda: _NOW))
     assert out == [
         "2026-12-15 07:08:41,271 INFO hindsight_api.config: up",
         f"{_NOW} INFO hindsight_api.stdout: 127.0.0.1:5 - GET /health 200",
         f"{_NOW} WARNING hindsight_api.stdout: slow",
-        f"{_NOW} INFO hindsight_api.stdout: plain text",
+    ]
+
+
+_EXCEPTION_GROUP = [
+    "  + Exception Group Traceback (most recent call last):",
+    '  |   File "x.py", line 9, in run',
+    "  | ExceptionGroup: task failed (2 sub-exceptions)",
+    "  +-+---------------- 1 ----------------",
+    "    | ValueError: first",
+    "    +---------------- 2 ----------------",
+    "    | KeyError: 'second'",
+    "    +------------------------------------",
+]
+
+
+def test_every_undated_line_after_a_record_stays_a_raw_continuation_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Code review of FRE-1856: the shipper joins a line with no date to the record before it."""
+    mod = _rotator(monkeypatch)
+    head = "2026-12-15 07:08:41,271 - ERROR - hindsight_api.engine - retain failed"
+    tail = [
+        "second line of the message",
+        "  indented line",
+        "",
+        "+ plus line",
+        "| bar line",
+        "Traceback (most recent call last):",
+        '  File "x.py", line 1, in f',
+        "ValueError: later line of the exception message",
+        "still the message: it has a colon but no level",
+        *_EXCEPTION_GROUP,
+    ]
+    out = list(mod.convert_stream([head, *tail], lambda: _NOW))
+    assert out == ["2026-12-15 07:08:41,271 ERROR hindsight_api.engine: retain failed", *tail]
+
+
+def test_a_logger_outside_hindsight_api_gets_the_ext_prefix_and_the_own_ones_keep_their_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Code review of FRE-1856: a `hindsight_api.*` filter must find every Hindsight line."""
+    mod = _rotator(monkeypatch)
+    stamp = "2026-12-15 07:08:41,271"
+    feed = [
+        f"{stamp} - INFO - httpx - HTTP Request: POST https://example.invalid/v1 200",
+        f"{stamp} - ERROR - uvicorn.error - Exception in ASGI application",
+        f"{stamp} - INFO - alembic.runtime.migration - Running upgrade",
+        f"{stamp} - INFO - hindsight_api.config - own",
+        f"{stamp} - INFO - hindsight_api - bare package",
+        f"{stamp} - INFO - hindsight_apiary - a name that only starts like it",
+    ]
+    out = list(mod.convert_stream(feed, lambda: _NOW))
+    loggers = [ln.split(" ")[3].rstrip(":") for ln in out]
+    assert loggers == [
+        "hindsight_api.ext.httpx",
+        "hindsight_api.ext.uvicorn.error",
+        "hindsight_api.ext.alembic.runtime.migration",
+        "hindsight_api.config",
+        "hindsight_api",
+        "hindsight_api.ext.hindsight_apiary",
     ]
 
 
@@ -684,10 +744,165 @@ def test_the_network_check_expects_what_the_design_promises_and_fails_on_a_wrong
     assert mod.main(["network-check.py"]) == 2
 
 
-def test_the_run_script_keeps_the_server_as_pid_one_and_copies_its_output_to_the_rotator() -> None:
+def _run_script_rig(
+    tmp_path: Path, server_body: str, run_sh: Path | None = None
+) -> tuple[Path, Path]:
+    """Copy run.sh with its four absolute paths moved into `tmp_path`. Return (script, log file).
+
+    The fake server is `server_body` (bash). The rotator is the real log-rotate.py, run with this Python.
+    """
+    server = tmp_path / "start-all.sh"
+    server.write_text("#!/usr/bin/env bash\n" + server_body, encoding="utf-8")
+    server.chmod(0o755)
+    log = tmp_path / "logs" / "hindsight.log"
+    log.parent.mkdir()
+    text = (run_sh or _HERMES / "hindsight" / "run.sh").read_text(encoding="utf-8")
+    for old, new in (
+        ("/app/start-all.sh", str(server)),
+        ("/app/api/.venv/bin/python", sys.executable),
+        ("/opt/hindsight/log-rotate.py", str(_HERMES / "hindsight" / "log-rotate.py")),
+        ("/var/log/hindsight/hindsight.log", str(log)),
+    ):
+        assert old in text, old
+        text = text.replace(old, new)
+    script = tmp_path / "run.sh"
+    script.write_text(text, encoding="utf-8")
+    return script, log
+
+
+def _start(script: Path, tmp_path: Path) -> subprocess.Popen[str]:
+    env = {**os.environ, "TMPDIR": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.Popen(
+        ["bash", str(script)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env
+    )
+
+
+def test_the_run_script_sends_the_server_output_through_a_fifo_to_the_rotator_with_no_exec() -> (
+    None
+):
     text = (_HERMES / "hindsight" / "run.sh").read_text(encoding="utf-8")
-    assert re.search(r"^exec /app/start-all\.sh > >\(exec ", text, re.M)
-    assert "2>&1" in text
+    code = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    assert not [ln for ln in code if ln.startswith("exec ") and "start-all" in ln]
+    assert not [ln for ln in code if ">(" in ln], "no process substitution"
+    assert any(ln.startswith("mkfifo ") for ln in code)
+    assert any("kill -TERM" in ln and "$server" in ln for ln in code), "SIGTERM goes to the server"
+    assert any(ln.startswith("trap ") and "TERM" in ln for ln in code)
+    assert "stop_grace_period" in (_HERMES / "docker-compose.yml").read_text(encoding="utf-8")
+
+
+def test_the_last_line_of_a_crashing_start_reaches_the_file_and_stdout_before_the_script_ends(
+    tmp_path: Path,
+) -> None:
+    """Code review of FRE-1856: the exit of the server must not outrun the rotator."""
+    body = (
+        'for i in $(seq 1 3000); do echo "line $i of the start"; done\n'
+        "echo 'FATAL: the database check failed' >&2\n"
+        "exit 3\n"
+    )
+    script, log = _run_script_rig(tmp_path, body)
+    proc = _start(script, tmp_path)
+    out, _ = proc.communicate(timeout=60)
+    assert proc.returncode == 3, "the status of the server"
+    # Read the file at once: the script must have waited for the rotator to read to EOF.
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert any(ln.endswith("FATAL: the database check failed") for ln in lines)
+    assert sum("of the start" in ln for ln in lines) == 3000
+    assert out.splitlines()[-1] == "FATAL: the database check failed"
+    assert sum("of the start" in ln for ln in out.splitlines()) == 3000
+    assert not list(tmp_path.glob("tmp*")), "the FIFO directory is removed"
+
+
+def test_sigterm_reaches_the_server_which_drains_while_the_rotator_keeps_reading(
+    tmp_path: Path,
+) -> None:
+    """start-all.sh traps SIGTERM and drains for up to 60 s; its last lines must reach the file."""
+    body = (
+        "trap 'echo draining; sleep 1; echo stopped cleanly; exit 0' TERM\n"
+        "echo ready\n"
+        "while true; do sleep 0.1; done\n"
+    )
+    script, log = _run_script_rig(tmp_path, body)
+    proc = _start(script, tmp_path)
+    for _ in range(100):
+        if log.exists() and "ready" in log.read_text(encoding="utf-8"):
+            break
+        time.sleep(0.1)
+    else:
+        proc.kill()
+        raise AssertionError("the server did not start")
+    began = time.monotonic()
+    proc.send_signal(signal.SIGTERM)
+    out, _ = proc.communicate(timeout=30)
+    assert proc.returncode == 0
+    assert time.monotonic() - began >= 1.0, "the script waited for the drain"
+    text = log.read_text(encoding="utf-8")
+    assert "draining" in text and text.rstrip().endswith("stopped cleanly")
+    assert out.splitlines()[-2:] == ["draining", "stopped cleanly"]
+
+
+def test_a_child_that_keeps_the_pipe_open_does_not_hold_the_container_for_ever(
+    tmp_path: Path,
+) -> None:
+    body = "(sleep 60) &\necho 'server done'\nexit 0\n"
+    script, log = _run_script_rig(tmp_path, body)
+    began = time.monotonic()
+    proc = _start(script, tmp_path)
+    try:
+        proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise
+    assert proc.returncode == 0
+    assert time.monotonic() - began < 25, "the wait for the rotator is bounded"
+    assert "server done" in log.read_text(encoding="utf-8")
+
+
+_SCRIPTS = ("log-rotate.py", "egress-check.py", "network-check.py")
+
+
+@pytest.mark.parametrize("name", _SCRIPTS)
+def test_every_public_function_of_the_hindsight_scripts_has_a_google_docstring(name: str) -> None:
+    tree = ast.parse((_HERMES / "hindsight" / name).read_text(encoding="utf-8"))
+    functions = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and (not n.name.startswith("_") or n.name == "__init__")
+    ]
+    assert functions
+    for fn in functions:
+        doc = ast.get_docstring(fn)
+        assert doc, f"{name}: {fn.name} has no docstring"
+        params = [a.arg for a in fn.args.args if a.arg not in ("self", "cls")]
+        if params:
+            assert "Args:" in doc, f"{name}: {fn.name} has no Args"
+        returns = fn.returns is not None and ast.unparse(fn.returns) != "None"
+        if returns and fn.name != "__init__":
+            assert "Returns:" in doc or "Yields:" in doc, f"{name}: {fn.name} has no Returns"
+
+
+@pytest.mark.parametrize("name", ["egress-check.py", "network-check.py"])
+def test_the_check_scripts_say_why_they_use_print(name: str) -> None:
+    text = (_HERMES / "hindsight" / name).read_text(encoding="utf-8")
+    head = text.split("from __future__", 1)[0]
+    assert "print() is used on purpose" in head and "structlog" in head
+
+
+def test_each_network_of_the_cloud_file_has_its_own_comment_directly_above_it() -> None:
+    lines = _CLOUD.read_text(encoding="utf-8").splitlines()
+
+    def comment_above(key: str) -> str:
+        at = lines.index(f"  {key}:")
+        block: list[str] = []
+        for line in reversed(lines[:at]):
+            if not line.strip().startswith("#"):
+                break
+            block.append(line)
+        return "\n".join(reversed(block))
+
+    assert "FRE-1839" in comment_above("hermes-net")
+    assert "Hindsight" not in comment_above("hermes-net")
+    assert "FRE-1856" in comment_above("hindsight-model")
+    assert "Hermes assistant's network" not in comment_above("hindsight-model")
 
 
 # ---------------------------------------------------------------- the harness, the nudge, the first start
@@ -779,6 +994,14 @@ def test_l3_the_real_shipper_reads_a_hindsight_log_removes_identifiers_and_keeps
         "Starting Hindsight: SENTINEL-HS-BOOT",
         f"{stamp} - INFO - hindsight_api.config - LLM: provider=openai, model=unsloth/qwen4-35b-a3b",
         f"{stamp} - WARNING - hindsight_api.engine.retain - slow for bank_id=hermes document=s1 {phone}",
+        f"{stamp} - INFO - httpx - HTTP Request: POST https://embed.invalid/v1/embeddings 200",
+        f"{stamp} - ERROR - uvicorn.error - Exception in ASGI application",
+        "Traceback (most recent call last):",
+        '  File "x.py", line 1, in f',
+        "RuntimeError: first line of a long message",
+        "second line of that exception message",
+        f"{stamp} - ERROR - hindsight_api.engine.retain - retain task failed",
+        *_EXCEPTION_GROUP,
         f"{stamp} - INFO - hindsight_api.worker.poller - SENTINEL-HS-DONE",
     ]
     converted = (
@@ -796,6 +1019,20 @@ def test_l3_the_real_shipper_reads_a_hindsight_log_removes_identifiers_and_keeps
     assert any("SENTINEL-HS-BOOT" in str(h["message"]) for h in hermes)
     assert {h["kind"] for h in hermes} == {"log"}
     assert all(str(h["logger"]).startswith("hindsight_api.") for h in hermes)
+    by_logger = {str(h["logger"]): str(h["message"]) for h in hermes}
+    assert "hindsight_api.ext.httpx" in by_logger
+    assert "hindsight_api.ext.uvicorn.error" in by_logger
+    assert "httpx" not in by_logger and "uvicorn.error" not in by_logger
+    # A multi-line message and an exception message stay in ONE event with the record that they belong to.
+    uvicorn = by_logger["hindsight_api.ext.uvicorn.error"]
+    assert "RuntimeError: first line of a long message" in uvicorn
+    assert "second line of that exception message" in uvicorn
+    # The ExceptionGroup traceback is one event with its record: no line of it became an event of its own.
+    group = by_logger["hindsight_api.engine.retain"]
+    assert "retain task failed" in group
+    for line in _EXCEPTION_GROUP:
+        assert line.strip() in group, line
+    assert len(hermes) == 7, [str(h["logger"]) for h in hermes]
     assert any(
         "bank_id=hermes" in str(h["message"]) and "<phone>" in str(h["message"]) for h in hermes
     )

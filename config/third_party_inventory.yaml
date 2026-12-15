@@ -350,8 +350,8 @@ components:
     status: "pinned"
     pinned_in:
       - docker/hermes/Dockerfile.hermes
-    upstream: {github: "vectorize-io/hindsight", track: "v1."}
-    note: "FRE-1856. The reference is the commit of hindsight-integrations/hermes (plugin 2.0.0, seven files, one sha256 each). The Hermes memory plugin, baked into the image at build time with ADD --checksum, under /opt/hermes/plugins/memory/hindsight. The catalog of Hermes names this sha. Nothing is installed at start (security.allow_lazy_installs is false)."
+    upstream: {github: "vectorize-io/hindsight", source: "tags", track: "integrations/hermes/v"}
+    note: "FRE-1856. The plugin has its own tags, integrations/hermes/vX.Y.Z (v2.0.0 is the commit of the reference). The reference is the commit of hindsight-integrations/hermes (plugin 2.0.0, seven files, one sha256 each). The Hermes memory plugin, baked into the image at build time with ADD --checksum, under /opt/hermes/plugins/memory/hindsight. The catalog of Hermes names this sha. Nothing is installed at start (security.allow_lazy_installs is false)."
     last_checked: "2026-12-15"
   - id: hermes-hindsight-client
     kind: "external"

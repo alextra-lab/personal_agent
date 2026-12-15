@@ -738,7 +738,7 @@ The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
 | `Dockerfile.hermes`, `requirements-hindsight.txt` | The plugin is baked into the image at build time: seven files of the catalog commit `0aca9f80…`, one SHA-256 each, under `/opt/hermes/plugins/memory/hindsight`, and two hash-pinned packages (`hindsight-client`, `aiohttp-retry`). New tag `seshat-hermes:1.0.3-hs1` |
 | `hindsight/config.json` | Seed of `$HERMES_HOME/hindsight/config.json`: mode `local_external`, `api_url` `http://hindsight:8888`, `trusted_project_dirs` empty. `hermes-config` copies it at every `up` |
 | `hindsight/env.example` | The two key names of the env file `/opt/seshat/.env.hindsight`. Only `hindsight` reads that file |
-| `hindsight/run.sh`, `hindsight/log-rotate.py` | The entrypoint of `hindsight` and the copy of its stdout to a rotating file (the shipper reads files) |
+| `hindsight/run.sh`, `hindsight/log-rotate.py` | The entrypoint of `hindsight` (PID 1, FIFO, SIGTERM to the server, waits for the rotator) and the copy of its stdout to a rotating file (the shipper reads files) |
 | `hindsight/egress-check.py` | The proxy check of step 6 |
 | `hindsight/network-check.py` | The network check of step 7: what Caddy and the Hermes Webapp answer on the two Hindsight networks |
 | `../../docker-compose.cloud.yml`, `../../config/cloud-sim/Caddyfile` | The new network `seshat_hindsight_model` (Caddy joins it; subnet `10.214.0.0/24`) and the guard `hermes_refuse`, which now refuses that subnet on every listener but `:8600`. A Caddy recreate is a deploy step (step 0) |
@@ -792,7 +792,14 @@ The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
 - **Logs.** The server writes stdout only. `run.sh` copies it through `log-rotate.py` to
   `logs/hindsight/hindsight.log` (5 MB, three old files) in the Hermes shape, and `filebeat-hermes` reads it
   with the same redaction and guard as `agent.log`. Events have `hermes.kind` `log` and a logger that starts
-  with `hindsight_api.`. The INFO lines of the trial rig name the bank, the document id and counts, and hold no memory text. A line
+  with `hindsight_api.`: the loggers of the server keep their names, a logger outside it (`httpx`, `uvicorn.error`,
+  `alembic.*`) gets the prefix `hindsight_api.ext.`, and a line before the first server line is
+  `hindsight_api.startup`, so a filter on `hindsight_api.*` finds every Hindsight line and none can pass for a
+  Hermes event. A line with no date after a record (a multi-line message, a traceback, an ExceptionGroup
+  traceback) stays in that record; only a `LEVEL:` line starts a new one. `run.sh` is PID 1 and does not `exec`
+  the server: it sends the server output through a FIFO to the rotator, forwards SIGTERM to `start-all.sh` (it
+  drains for up to 60 s; `stop_grace_period` is 75 s), and waits for the rotator to read to the end, so that the last
+  lines of a crashing start reach the file. The INFO lines of the trial rig name the bank, the document id and counts, and hold no memory text. A line
   that did hold free text would be kept (owner decision "2a"). `hermes-redact.js` is not changed.
 - **`memory.nudge_interval`** stays 10 (the Hermes default, now written in `config.yaml`). Hindsight retains
   every turn on its own, so the key only paces the background review of the built-in memory. One change at a time.
@@ -817,6 +824,10 @@ The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
   Hindsight (owner decision "2a": free text is kept). The rejection does not remove it.
 
 ### Deploy (master, in order)
+
+`make harness HARNESS=hermes` (`harness.sh switch hermes`) checks the two preconditions of steps 0 and 1 first: the
+env file (`HINDSIGHT_ENV_FILE`, default `/opt/seshat/.env.hindsight`) and the network `seshat_hindsight_model`.
+If one is missing it refuses before the busy check, stops nothing and writes no state.
 
 0. **Caddy first.** This change adds a network to `docker-compose.cloud.yml` and a subnet to the guard in the
    Caddyfile. Every `docker compose -p hermes` command that creates a container fails until the network

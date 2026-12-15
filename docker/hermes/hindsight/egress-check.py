@@ -11,6 +11,9 @@ by the source address, and the squid log then shows the same lines with that add
   hermes     expects 403 for the two vendor hosts, 200 for the three Hermes hosts, 403 for the rest
 """
 
+# print() is used on purpose: this script runs once, in a throwaway container with no structlog, and its printed
+# lines are the result that master reads.
+
 from __future__ import annotations
 
 import socket
@@ -29,10 +32,17 @@ REFUSED = (
 
 
 def status_of(proxy: str, target: str) -> str:
-    """Return the status code of a CONNECT to target (host:port) through the proxy.
+    """Send one CONNECT through the proxy and read the status line.
 
     A connection error (a timeout, a refused or reset connection, an unknown proxy name) is not raised: it returns
     `error:<ExceptionClass>`, which matches no expected status, so `main` prints FAIL for that line and goes on.
+
+    Args:
+        proxy: The host name of the proxy (port 3128).
+        target: `host:port` for the CONNECT line.
+
+    Returns:
+        The status code as text (`"200"`, `"403"`), or `error:<ExceptionClass>` when there is no answer.
     """
     try:
         with socket.create_connection((proxy, 3128), timeout=30) as sock:
@@ -44,7 +54,14 @@ def status_of(proxy: str, target: str) -> str:
 
 
 def expectations(source: str) -> list[tuple[str, str]]:
-    """Return (target, expected status) pairs for a source network."""
+    """List the CONNECT targets of the check and the status that each must get.
+
+    Args:
+        source: `hindsight` or `hermes`: the network that the check runs on.
+
+    Returns:
+        `(host:port, expected status)` pairs.
+    """
     vendor_ok = "200" if source == "hindsight" else "403"
     hermes_ok = "403" if source == "hindsight" else "200"
     pairs = [(f"{h}:443", vendor_ok) for h in VENDOR]
@@ -55,7 +72,17 @@ def expectations(source: str) -> list[tuple[str, str]]:
 
 
 def main(argv: list[str]) -> int:
-    """Run the checks and print one line each. Return 0 when every status matches."""
+    """Run the checks and print one line each.
+
+    Args:
+        argv: The command line: the script name, `hindsight` or `hermes`, and an optional proxy host.
+
+    Returns:
+        0 when every status matches, 1 when one does not, 2 for a wrong command line.
+
+    Raises:
+        OSError: When this container cannot resolve its own host name (the first line prints its address).
+    """
     if len(argv) < 2 or argv[1] not in ("hindsight", "hermes"):
         print(__doc__)
         return 2

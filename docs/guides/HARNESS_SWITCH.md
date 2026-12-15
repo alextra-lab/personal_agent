@@ -25,6 +25,7 @@ make harness HARNESS=seshat           # stop the Hermes harness, start Seshat
 
 What a switch does, in this order:
 
+0. To Hermes only (FRE-1856): it checks that the Hindsight env file (`HINDSIGHT_ENV_FILE`, default `/opt/seshat/.env.hindsight`) exists and that the Docker network `seshat_hindsight_model` exists (Caddy creates it). `hermes` needs both for every `up`. If one is missing it refuses with a message, before the busy check, and changes nothing. A dry run does the same two reads.
 1. To Hermes only: the busy check (below). If it refuses, nothing has changed.
 2. It writes the state file `telemetry/harness_state` (outside git). A missing file means `seshat`, unless Hermes services run: then `up` and `guard` refuse and start nothing, because a re-clone or a `git clean` removed the file. Write it with `make harness HARNESS=...`.
 3. It stops the other harness with `docker compose stop`, in one call. It never uses `down`. No container,

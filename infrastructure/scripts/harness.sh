@@ -25,6 +25,8 @@
 #   guard [SERVICE...]     exit 1 if Hermes is active and the command would start a Seshat service
 #
 # Rules that this script keeps:
+#   - `switch hermes` first checks that the Hindsight env file and the network `seshat_hindsight_model` exist, and
+#     refuses with no change if one is missing (FRE-1856).
 #   - It stops with `stop`, never `down`. No container, volume or network is removed. The network
 #     seshat_hermes_net belongs to Caddy and is never touched.
 #   - `restart: unless-stopped` keeps a stopped service stopped after a reboot.
@@ -164,10 +166,25 @@ busy_check() {
   [ "$recent" -eq 0 ] || die "refusing to stop Seshat: $recent session(s) had chat activity in the last 60 seconds, and a turn may be starting. Wait a minute, or set HARNESS_FORCE=1"
 }
 
+# FRE-1856: `hermes` depends on `hindsight`, so every `up` that names it loads `.env.hindsight` (also with
+# --no-deps) and needs the network `seshat_hindsight_model`, which the Seshat file creates when Caddy is
+# recreated. Without either, `hermes up -d` fails AFTER the Seshat harness is stopped and the state is written.
+# So the switch checks both first, before the busy check and before any change. These are reads: they also run
+# in a dry run. The variables are the ones that docker/hermes/docker-compose.yml reads.
+hindsight_preflight() {
+  local env_file="${HINDSIGHT_ENV_FILE:-/opt/seshat/.env.hindsight}"
+  local network="${HINDSIGHT_MODEL_NET_NAME:-seshat_hindsight_model}"
+  [ -f "$env_file" ] ||
+    die "the Hindsight env file $env_file does not exist, and 'hermes' needs it for every 'up'. Create it from docker/hermes/hindsight/env.example (docker/hermes/README.md, 'Hindsight memory trial', step 1). Nothing was changed"
+  docker network inspect "$network" >/dev/null 2>&1 ||
+    die "the network $network does not exist, and 'hindsight' needs it. Recreate Caddy first (docker/hermes/README.md, 'Hindsight memory trial', step 0). Nothing was changed"
+}
+
 cmd_switch() {
   local target="${1:-}"
   case "$target" in
     hermes)
+      hindsight_preflight
       busy_check
       write_state hermes
       cloud stop "${SESHAT[@]}"

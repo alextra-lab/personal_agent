@@ -60,7 +60,7 @@ filebeat.inputs:
   # The log of the Hindsight server (FRE-1856). The server writes stdout only; docker/hermes/hindsight/log-rotate.py
   # copies it to this file in the Hermes log shape (`<date> <time> <LEVEL> <logger>: <message>`), so the same
   # parser, redaction and guard below apply, and the events carry hermes.kind "log" and a logger name that starts
-  # with `hindsight_api`. The folder is a subfolder of the logs folder that this shipper already mounts.
+  # with `hindsight_api` (the rotator prefixes a third-party logger with `hindsight_api.ext.`). The folder is a subfolder of the logs folder that this shipper already mounts.
   - type: filestream
     id: hindsight-log
     paths:

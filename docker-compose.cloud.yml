@@ -993,19 +993,6 @@ networks:
   # Hermes joins it from its own compose project (as an external network). The subnet is pinned,
   # outside Docker's default pools, because config/cloud-sim/Caddyfile (hermes_refuse) must match
   # the Hermes peer address. tests/scripts/test_hermes_signal.py pins the two together.
-  # The network of the Hindsight memory server (FRE-1856, docker/hermes/docker-compose.yml). Internal: no route out.
-  # Caddy and `hindsight` join it, and nothing else. Hindsight joins it from its own compose project (as an external
-  # network). The subnet is pinned, outside Docker's default pools, because config/cloud-sim/Caddyfile
-  # (hermes_refuse) must name it. IPv4 only, like hermes-net. tests/scripts/test_hermes_hindsight.py pins the two.
-  hindsight-model:
-    name: seshat_hindsight_model
-    driver: bridge
-    internal: true
-    enable_ipv6: false
-    ipam:
-      config:
-        - subnet: 10.214.0.0/24
-
   hermes-net:
     name: seshat_hermes_net
     driver: bridge
@@ -1020,3 +1007,16 @@ networks:
       config:
         - subnet: 10.209.0.0/24
           ip_range: 10.209.0.128/25
+
+  # The network of the Hindsight memory server (FRE-1856, docker/hermes/docker-compose.yml). Internal: no route out.
+  # Caddy and `hindsight` join it, and nothing else. Hindsight joins it from its own compose project (as an external
+  # network). The subnet is pinned, outside Docker's default pools, because config/cloud-sim/Caddyfile
+  # (hermes_refuse) must name it. IPv4 only, like hermes-net. tests/scripts/test_hermes_hindsight.py pins the two.
+  hindsight-model:
+    name: seshat_hindsight_model
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 10.214.0.0/24

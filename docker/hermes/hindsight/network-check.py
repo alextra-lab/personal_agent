@@ -14,6 +14,9 @@ server (a read, no model call).
          not on it, and the Webapp of Hermes (:9120, bound to its Caddy-facing address only) refuses.
 """
 
+# print() is used on purpose: this script runs once, in a throwaway container with no structlog, and its printed
+# lines are the result that master reads.
+
 from __future__ import annotations
 
 import http.client
@@ -37,7 +40,18 @@ LINK: list[tuple[str, int, str, str]] = [
 
 
 def status_of(host: str, port: int, path: str) -> str:
-    """Return the status code of a GET, or `error:<ExceptionClass>` when there is no answer."""
+    """Send one plain HTTP GET and read the status line.
+
+    A connection error is not raised: it is the answer that an unreachable target gives.
+
+    Args:
+        host: The host name to dial.
+        port: The TCP port.
+        path: The request path.
+
+    Returns:
+        The status code as text (`"200"`, `"403"`), or `error:<ExceptionClass>` when there is no answer.
+    """
     try:
         conn = http.client.HTTPConnection(host, port, timeout=15)
         conn.request("GET", path, headers={"Host": host})
@@ -49,7 +63,15 @@ def status_of(host: str, port: int, path: str) -> str:
 
 
 def matches(expected: str, got: str) -> bool:
-    """Return True when the status `got` meets the expectation."""
+    """Compare an answer with its expectation.
+
+    Args:
+        expected: A status code, `not403` or `unreachable`.
+        got: The result of `status_of`.
+
+    Returns:
+        True when `got` meets `expected`.
+    """
     if expected == "unreachable":
         return got.startswith("error:")
     if expected == "not403":
@@ -58,7 +80,14 @@ def matches(expected: str, got: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
-    """Run the checks and print one line each. Return 0 when every line matches."""
+    """Run the checks of one network and print one line each.
+
+    Args:
+        argv: The command line: the script name, then `model` or `link`.
+
+    Returns:
+        0 when every line matches, 1 when one does not, 2 for a wrong command line.
+    """
     if len(argv) != 2 or argv[1] not in ("model", "link"):
         print(__doc__)
         return 2

@@ -679,6 +679,11 @@ def _run(
         "hermes/webapp-username": "owner",
         "hermes/webapp-password-hash": _HASH,
         "hermes/webapp-secret": _SECRET,
+        # The four vendor keys (FRE-1845); tests/scripts/test_hermes_signal.py tests them in depth.
+        "hermes/ANTHROPIC-API-KEY": "ant-fake",
+        "hermes/OPENAI-API-KEY": "oai-fake",
+        "hermes/OVH-API-KEY": "ovh-fake",
+        "hermes/SCALEWAY_SECRET_KEY": "scw-fake",
     }
     src = tmp_path / "seshat.env"
     src.write_text(
@@ -716,7 +721,7 @@ def test_the_script_writes_the_webapp_values_and_the_public_url_from_the_one_hos
     assert values["HERMES_DASHBOARD_BASIC_AUTH_USERNAME"] == "'owner'"
     assert values["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH"] == f"'{_HASH}'"
     assert values["HERMES_DASHBOARD_BASIC_AUTH_SECRET"] == f"'{_SECRET}'"
-    assert "8 variables" in proc.stdout
+    assert "12 variables" in proc.stdout
 
 
 def test_the_script_prints_no_webapp_value(tmp_path: Path) -> None:
@@ -856,12 +861,20 @@ def test_the_public_docs_state_no_env_mode_and_no_free_memory_figure() -> None:
         assert not re.search(r"\d+ MB free|\d+(\.\d+)? GB available", text)
 
 
-def test_the_docs_say_eight_variables_and_no_doc_says_four() -> None:
+def test_the_docs_say_twelve_variables_and_no_doc_says_eight_or_four() -> None:
+    """FRE-1845 added the four vendor keys to the eight of FRE-1842."""
     config = (_HERMES / "config.yaml").read_text(encoding="utf-8")
     compose = (_HERMES / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "eight variables" in config and "eight variables" in compose
+    script = (_HERMES / "write-env.sh").read_text(encoding="utf-8")
+    assert (
+        "twelve variables" in config
+        and "twelve variables" in compose
+        and "twelve variables" in script
+    )
+    assert "eight variables" not in config + compose + script + _README
+    assert "8 variables" not in script + _README
     assert "writes four variables" not in _README and "with four variables" not in _README
-    assert _README.count("eight variables") >= 2
+    assert _README.count("twelve variables") >= 3
 
 
 def test_an_empty_public_url_is_documented_as_leaving_the_listener_up() -> None:

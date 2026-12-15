@@ -7,8 +7,9 @@ tunnel and sends nothing through it, so there is no API call and no cost. Run it
 the network of the source that you want to test (README, "Hindsight memory trial", step 6): the proxy decides
 by the source address, and the squid log then shows the same lines with that address.
 
-  hindsight  expects 200 for the two vendor hosts, 403 for everything else
-  hermes     expects 403 for the two vendor hosts, 200 for the three Hermes hosts, 403 for the rest
+  hindsight  expects 200 for its two vendor hosts, 403 for everything else (the Hermes hosts included)
+  hermes     expects 200 for the seven Hermes hosts (three tool hosts, four model vendors), 403 for the rest
+             (api.voyageai.com included; the OVH host is a Hermes host since FRE-1845)
 """
 
 # print() is used on purpose: this script runs once, in a throwaway container with no structlog, and its printed
@@ -20,7 +21,17 @@ import socket
 import sys
 
 VENDOR = ("oai.endpoints.kepler.ai.cloud.ovh.net", "api.voyageai.com")
-HERMES = ("api.exa.ai", "api.search.brave.com", "mcp.context7.com")
+# The three tool hosts, then the four model vendors (FRE-1845). The OVH host is also in VENDOR: Hindsight uses it
+# for the embedder, Hermes for its own provider.
+HERMES = (
+    "api.exa.ai",
+    "api.search.brave.com",
+    "mcp.context7.com",
+    "api.anthropic.com",
+    "api.openai.com",
+    "oai.endpoints.kepler.ai.cloud.ovh.net",
+    "api.scaleway.ai",
+)
 REFUSED = (
     "api.hindsight.vectorize.io",
     "github.com",
@@ -62,10 +73,13 @@ def expectations(source: str) -> list[tuple[str, str]]:
     Returns:
         `(host:port, expected status)` pairs.
     """
-    vendor_ok = "200" if source == "hindsight" else "403"
-    hermes_ok = "403" if source == "hindsight" else "200"
-    pairs = [(f"{h}:443", vendor_ok) for h in VENDOR]
-    pairs += [(f"{h}:443", hermes_ok) for h in HERMES]
+    if source == "hindsight":
+        allowed = set(VENDOR)
+    else:
+        allowed = set(HERMES)
+    pairs = [
+        (f"{h}:443", "200" if h in allowed else "403") for h in dict.fromkeys((*VENDOR, *HERMES))
+    ]
     pairs += [(f"{h}:443", "403") for h in REFUSED]
     pairs += [(f"{VENDOR[0]}:8443", "403"), ("10.0.0.5:443", "403")]
     return pairs

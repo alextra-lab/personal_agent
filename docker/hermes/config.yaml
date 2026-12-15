@@ -1,9 +1,11 @@
 # Hermes Agent v1.0.3 configuration for the Seshat owner assistant (FRE-1839).
 #
 # This file holds no secret and no phone number. Secrets reach the container as environment
-# variables from /opt/seshat/.env.hermes (docker/hermes/write-env.sh, eight variables): EXA_API_KEY,
-# BRAVE_SEARCH_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS and the four Webapp values
-# (HERMES_WEBAPP_PUBLIC_URL, HERMES_DASHBOARD_BASIC_AUTH_USERNAME, _PASSWORD_HASH, _SECRET). The one-shot
+# variables from /opt/seshat/.env.hermes (docker/hermes/write-env.sh, twelve variables): EXA_API_KEY,
+# BRAVE_SEARCH_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, the four Webapp values
+# (HERMES_WEBAPP_PUBLIC_URL, HERMES_DASHBOARD_BASIC_AUTH_USERNAME, _PASSWORD_HASH, _SECRET) and the four vendor
+# keys of the model providers below (HERMES_ANTHROPIC_KEY, HERMES_OPENAI_KEY, HERMES_OVH_KEY, HERMES_SCALEWAY_KEY).
+# Only names that Hermes does not scan are used for the vendor keys (FRE-1845). The one-shot
 # `hermes-config` service copies this file into the Hermes data volume at every `up`, so this
 # file is the single source of truth. Edit it here, never in the volume.
 #
@@ -215,6 +217,103 @@ providers:
       # holds a shared llama.cpp slot until the context is full.
       max_tokens: 16384
 
+  # Four vendor providers (FRE-1845): the models of Seshat's catalog (config/models.yaml), selectable in the Webapp
+  # picker and with /model. Qwen4 stays the main model; nothing below is a default for any call.
+  #
+  # Each one is a CUSTOM provider with its own `key_env` name. Hermes scans none of these names: the credential
+  # pool, the speech-to-text detection and the picker all look for the built-in key names of the two vendors
+  # (the `_API_KEY` variables of the Anthropic and OpenAI SDKs), and those names are never set anywhere in Hermes.
+  # A test fails if one appears in a Hermes file or in the rendered env file. The built-in providers `anthropic`
+  # and `openai-api` are NOT used: their key names turn on Whisper speech-to-text by themselves
+  # (speech/transcription/cloud.py:516-529) and fill the picker with the whole vendor catalog.
+  #
+  # `discover_models: false` plus a `context_length` for every model: the picker lists the `default_model` and the
+  # keys of `models:` and nothing else, and neither the picker nor the context lookup sends a GET to /models.
+  #   picker:   hermes_cli/model_switch_providers.py `_discover_flag` (:583) -> `discovery_allowed` False ->
+  #             `probe_live` False and no cache read -> `_discover_endpoint_models` (:608-649) returns (None, False),
+  #             so `_absorb_entry_models` (:527-538) is the only source of the list.
+  #   context:  agent/model_metadata.py `get_model_context_length` step 0 (:2162-2171, `_config_override_context_length`
+  #             :2070) returns `models.<id>.context_length`, else the provider value, before any network step.
+  # The keys, the base URLs and the model ids are not secrets. The values of `key_env` come from
+  # /opt/seshat/.env.hermes. The vendor spending caps are the owner's, at the vendor (Anthropic workspace limit,
+  # OpenAI project hard limit, Scaleway key with `GenerativeApisModelAccess` only; OVH has no cap).
+  # tests/scripts/test_hermes_signal.py pins ids, windows and key names against config/models.yaml.
+  vendor-anthropic:
+    name: Anthropic
+    api: https://api.anthropic.com   # no /v1: the Messages client adds /v1/messages
+    key_env: HERMES_ANTHROPIC_KEY
+    transport: anthropic_messages
+    default_model: claude-haiku-4-5-20251001
+    context_length: 200000           # the smallest window of the four models
+    discover_models: false
+    # The output cap: Hermes sets max_tokens for the Messages API itself, from its own table
+    # (agent/anthropic_adapter.py:126-144). It gives 128,000 for claude-sonnet-5, claude-sonnet-5-5 and (default)
+    # claude-haiku-5-5, and 64,000 for claude-haiku-4-5: the values of the catalog.
+    models:
+      claude-sonnet-5:
+        context_length: 200000
+      claude-sonnet-5-5:
+        context_length: 1000000
+      claude-haiku-4-5-20251001:
+        context_length: 200000
+      claude-haiku-5-5:
+        context_length: 1000000
+  vendor-openai:
+    name: OpenAI
+    api: https://api.openai.com/v1
+    key_env: HERMES_OPENAI_KEY
+    # No `transport`: Hermes takes the Responses API for this host by itself
+    # (hermes_cli/runtime_provider.py `_detect_api_mode_for_url` :143-160, `is_official_openai_host`).
+    default_model: gpt-5.4-mini
+    context_length: 128000           # the smallest window of the three models
+    discover_models: false
+    # No output cap here. Hermes v1.0.3 reads a provider `extra_body`, not one per model, and the catalog caps differ
+    # (gpt-5.4-mini and gpt-6-luna 8,192, gpt-6.1-sol 128,000). The OpenAI project hard limit bounds the cost.
+    models:
+      gpt-6.1-sol:
+        context_length: 1050000
+      gpt-6-luna:
+        context_length: 1050000
+      gpt-5.4-mini:
+        context_length: 128000
+  vendor-ovh:
+    name: OVH
+    api: https://oai.endpoints.kepler.ai.cloud.ovh.net/v1
+    key_env: HERMES_OVH_KEY
+    transport: chat_completions
+    default_model: Qwen3.8-27B
+    context_length: 262144
+    discover_models: false
+    # OVH has no spending cap (accepted, owner 2026-12-15). Output cap of the catalog entry qwen3.8-27b-ovh.
+    extra_body:
+      max_tokens: 32768
+    models:
+      Qwen3.8-27B:
+        context_length: 262144
+        # The catalog domain of this dialect (ovh_qwen) is none, low, medium. `none` is always allowed.
+        reasoning_efforts: [low, medium]
+  vendor-scaleway:
+    name: Scaleway
+    api: https://api.scaleway.ai/v1
+    key_env: HERMES_SCALEWAY_KEY
+    transport: chat_completions
+    default_model: glm-5.3
+    context_length: 262144
+    discover_models: false
+    # One cap for both models: Scaleway refuses max_tokens above 16384 for glm-5.3 (config/models.yaml
+    # glm-5.3-scaleway, FRE-1692), and the catalog allows 32768 for deepseek-v4.1-flash. A provider takes one
+    # `extra_body`, so the lower value applies to both.
+    extra_body:
+      max_tokens: 16384
+    models:
+      glm-5.3:
+        context_length: 262144
+        reasoning_efforts: [low, medium, high]   # the catalog `reasoning_effort_domain`
+      deepseek-v4.1-flash-1017:
+        context_length: 262144
+        # No `medium`: Scaleway answers 400 for it on this model (config/models.yaml, FRE-1699).
+        reasoning_efforts: [low, high]
+
 # Seshat never sends a top-level reasoning_effort for this dialect. Hermes adds one (default
 # `medium`, which the template refuses). The request-compat layer removes it after the merge
 # (agent/request_compat.py unsupported_params, chat_completions.py _finish_kwargs).
@@ -224,7 +323,17 @@ model_overrides:
       unsupported_params: [reasoning_effort]
 
 # ====================================================================================
-# 3. AUXILIARY CALLS — all on the main model, none to another vendor
+# 3. AUXILIARY CALLS — every helper task on Qwen4, none on a paid model (FRE-1845)
+#
+# Qwen4 stays the main model, but a session can switch to a paid model (/model, the Webapp picker). A task on
+# `provider: auto` follows the live main model (agent/auxiliary_client.py:4406-4431), so after a switch it would
+# send the work to the paid model. Every task that has a block in hermes_cli/config_defaults.py:745-800 is therefore
+# pinned to qwen4 below, together with `kanban_estimator` (a task of the kanban dashboard plugin with no default
+# block). The compression window of this pin (65,536) also keeps a paid session near 65K of context
+# (agent/conversation_compression.py:2057-2060). A pin does not make a task unable to reach a paid model: a capacity
+# error (402, 429, connection, timeout, 5xx) of the qwen4 call hops to the main model
+# (agent/auxiliary_error_policy.py:26-31, auxiliary_client.py:4034-4076). In a paid session that is the paid model
+# (accepted, owner 2026-12-15).
 # ====================================================================================
 auxiliary:
   # Compression, session titles (below) and background review (below) are the model calls that run in normal
@@ -294,20 +403,24 @@ auxiliary:
         preserve_thinking: false
         enable_thinking: false
       max_tokens: 16384            # the same output cap as the main model (see providers.qwen4)
-  # Background review (FRE-1853). ON, and deliberately on "auto" with no model, no base_url and no
-  # extra_body. The fork reads none of `extra_body`: `_resolve_review_runtime` (agent/background_review.py
-  # :329-373) returns the PARENT runtime and its request body (`request_overrides`, :341) for `provider:
-  # auto`. So the fork talks to Caddy on :8600 like the main turn, with the same request body and a warm
-  # prompt cache, and it has no OpenRouter path. A pin to qwen4 would be worse: a routed fork takes
-  # `providers.qwen4.extra_body` (thinking on) and starts with a cold cache (:353-366). When it runs:
-  # after a turn, when `memory.nudge_interval` turns or `skills.creation_nudge_interval` tool iterations
-  # have passed (agent/review_signals.py, agent/turn_context.py:875-879). Its writes are staged for the
+  # Background review (FRE-1853, FRE-1845). ON, and pinned to qwen4. With `provider: auto` the fork takes the PARENT
+  # runtime (`_resolve_review_runtime`, agent/background_review.py:329-367, the `return parent` at :352), so after a
+  # switch to a paid model the review would replay the whole conversation on that model. With a pin that names a
+  # provider and a model that differ from the parent's, the fork is `routed` (:353-363): it resolves the runtime of
+  # qwen4 and takes `providers.qwen4.extra_body` (thinking on) and a cold prompt cache. The owner accepted both
+  # (2026-12-15). The block takes NO `extra_body`: the code reads only the keys provider, model, base_url, api_key,
+  # max_input_tokens and reasoning_effort of the task block (`_background_review_task_config`), so the thinking-off
+  # `worker` form of `curator` below cannot be applied here. If the pin cannot be resolved, the fork falls back to
+  # the parent runtime and logs a warning (:364-367, `_warn_review_routing_fallback` :370): the Hermes log shows it.
+  # When it runs: after a turn, when `memory.nudge_interval` turns or `skills.creation_nudge_interval` tool
+  # iterations have passed (agent/review_signals.py, agent/turn_context.py:875-879). Its writes are staged for the
   # owner (`memory.write_approval` and `skills.write_approval` below). `enabled` is read by
   # `load_background_review_settings` (:304). The review is skipped inside a hosted scope
   # (run_agent.py:802-804 `host_feature_enabled("background_review")`); README, "Learning loops".
   background_review:
     enabled: true
-    provider: auto
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
   # Curator (FRE-1853). Only the manual `hermes curator run --consolidate` makes a model call (see
   # `curator.consolidate` below). That fork reads this block: `_resolve_review_runtime` (agent/curator.py
   # :1056) takes provider and model when both are set, and `_merge_request_overrides` (:1048) takes the
@@ -327,7 +440,63 @@ auxiliary:
         preserve_thinking: false
         enable_thinking: false
       max_tokens: 16384            # the same output cap as the main model (see providers.qwen4)
+  # The other tasks of the default list, pinned the same way (FRE-1845), so that no task is left on `auto`. A task
+  # does not need a toolset to run: these hang on a slash command or an MCP server, and the owner can reach them:
+  # `goal_judge` (/goal), `review` (/review), `moa_reference` and `moa_aggregator` (/moa), and `mcp` (a sampling
+  # request of the Context7 MCP server: `sampling.enabled` defaults to true, tools/mcp/connection.py:620-623,
+  # tools/mcp/elicitation.py:591-598). The rest (voice, text-to-speech, the kanban helpers, the profile describer, the
+  # group router, the mail monitor and the memory query rewrite) belong to features that this deployment does not
+  # enable; they are pinned so that no default of `auto` is left. A pin names provider and model only: such a call
+  # takes `providers.qwen4.extra_body` (thinking on), as `vision` and `approval` do above.
+  mcp:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  review:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  goal_judge:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  memory_query_rewrite:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  voice_chat:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  tts_audio_tags:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  triage_specifier:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  kanban_decomposer:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  kanban_estimator:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  profile_describer:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  group_router:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  monitor:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  moa_reference:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
+  moa_aggregator:
+    provider: qwen4
+    model: unsloth/qwen4-35b-a3b
   free_only: true
+
+# Speech-to-text off (FRE-1845). `stt.enabled` defaults to true and detects a provider by itself
+# (hermes_cli/config_defaults.py:1138-1145); the built-in OpenAI key name would turn on OpenAI Whisper
+# (speech/transcription/cloud.py:516-529). That name is never set here, and this key closes the path for good.
+stt:
+  enabled: false
 
 compression:
   enabled: true
@@ -393,6 +562,12 @@ kanban:
 unauthorized_dm_behavior: ignore
 cron:
   allow_agent_scheduling: false
+  # A scheduled job that names no model runs on qwen4 and never on a paid model, whatever model the session that
+  # created it used. The order is: the pin of the job, then `cron.model` with `cron.model_provider`, then
+  # `model.default` (cron/scheduler.py:1538-1567; the hint at :133). `/model --global` writes `model.default`, and
+  # this key keeps cron off that value (FRE-1845).
+  model: unsloth/qwen4-35b-a3b
+  model_provider: qwen4
   # One scheduled job at a time (cron/scheduler.py:4043-4057 `_resolve_max_parallel_workers`; the default
   # is unbounded). Every running job has its own sandbox of up to 1 GB RAM. The host has a 4 GB swap file,
   # and the runtime unit caps all sandboxes together at 2.5 GB.

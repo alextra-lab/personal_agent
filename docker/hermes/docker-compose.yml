@@ -150,8 +150,10 @@ services:
       hindsight:
         condition: service_healthy
         required: false
-    # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY and the four Webapp values
-    # (eight variables in all).
+    # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY, the four Webapp values and the four
+    # vendor keys HERMES_ANTHROPIC_KEY, HERMES_OPENAI_KEY, HERMES_OVH_KEY and HERMES_SCALEWAY_KEY (twelve variables in
+    # all; a vendor key whose `pass` entry is missing is left out, FRE-1845). The built-in key names of Anthropic
+    # and OpenAI are never set: Hermes scans them (speech-to-text, credential pool, picker).
     # Only this service reads the file. `docker compose config` and `docker inspect` print the values: never
     # run them in an agent session.
     # Written by docker/hermes/write-env.sh, mode 600, outside git. A missing file stops `up`.
@@ -343,8 +345,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.proxy
-    # New tag (FRE-1856): squid.conf is baked in, so a rollback by tag restores the old proxy (0.1).
-    image: seshat-hermes-proxy:0.2
+    # New tag (FRE-1845): squid.conf is baked in, so a rollback by tag restores the old proxy (0.2: without the four
+    # model vendors; 0.1: without Hindsight too).
+    image: seshat-hermes-proxy:0.3
     read_only: true
     tmpfs:
       - /tmp:rw,size=16m

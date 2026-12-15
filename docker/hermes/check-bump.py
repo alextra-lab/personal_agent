@@ -13,7 +13,7 @@ Checks:
 2. A scheduled job that names every toolset it can still gets no tool from a denied toolset. (No Docker socket here, so the terminal tool is
    off in this run, and the memory tool shows that the instrument sees tools.)
 3. The names of the secrets that write-env.sh writes are refused for sandbox passthrough (Hermes' own
-   name rules). A control name must be accepted, or the instrument is broken.
+   name rules; the four vendor key names are refused because config.yaml names them in `key_env`). A control name must be accepted, or the instrument is broken.
 4. The tools of every allowed toolset are exactly the pinned table `PINNED_TOOLS`. A new or renamed
    tool fails, and a cron job gets no tool outside the table.
 5. `cron.max_parallel_jobs` resolves to 1 (one scheduled job, so one job sandbox, at a time).
@@ -83,6 +83,12 @@ FAKE_SECRET_NAMES = [
     "BRAVE_SEARCH_API_KEY",
     "SIGNAL_ACCOUNT",
     "SIGNAL_ALLOWED_USERS",
+    # The four vendor keys (FRE-1845). Hermes refuses them for passthrough because config.yaml names them in
+    # `providers.*.key_env` (terminal_backends/local_env_policy.py `_home_declared_key_env`, :268-299).
+    "HERMES_ANTHROPIC_KEY",
+    "HERMES_OPENAI_KEY",
+    "HERMES_OVH_KEY",
+    "HERMES_SCALEWAY_KEY",
 ]
 # The tools of every ALLOWED toolset in Hermes v1.0.3 (measured in the image with tools.registry,
 # 2026-12-13). A new or renamed tool fails check 4: a person must read it and decide. Update this

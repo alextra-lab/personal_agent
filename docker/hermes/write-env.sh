@@ -14,11 +14,18 @@
 #   pass show hermes/webapp-password-hash    the scrypt hash of the Webapp password (README, "Webapp: the password")
 #   pass show hermes/webapp-secret           the token-signing secret (it must stay the same, or each restart
 #                                            signs the owner out)
+#   pass show hermes/ANTHROPIC-API-KEY       OPTIONAL, the four vendor keys of the model providers (FRE-1845). The
+#   pass show hermes/OPENAI-API-KEY          entry names keep their own spelling (hyphen or underscore). An entry
+#   pass show hermes/OVH-API-KEY             that is missing or empty is skipped with a warning (the name of the
+#   pass show hermes/SCALEWAY_SECRET_KEY     entry only), and the script goes on.
 # Writes, mode 600, atomically:
 #   SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS (the number, then ",<uuid>" when the entry exists),
 #   EXA_API_KEY, BRAVE_SEARCH_API_KEY,
 #   HERMES_WEBAPP_PUBLIC_URL (https:// plus HERMES_WEB_HOST), HERMES_DASHBOARD_BASIC_AUTH_USERNAME,
-#   HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH, HERMES_DASHBOARD_BASIC_AUTH_SECRET
+#   HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH, HERMES_DASHBOARD_BASIC_AUTH_SECRET,
+#   HERMES_ANTHROPIC_KEY, HERMES_OPENAI_KEY, HERMES_OVH_KEY, HERMES_SCALEWAY_KEY (twelve variables in all)
+# The vendor keys go out under names that Hermes does not scan. The script never writes the built-in key
+# names of Anthropic and OpenAI: they would turn on speech-to-text and the credential pool of Hermes (config.yaml, `providers`).
 # The Webapp values are required: without them the script stops, and a Hermes that is started from an old file
 # has no Webapp. The hash has `$` characters. Compose reads a single-quoted env_file value literally.
 # Hermes has no Linear access (owner, 2026-12-13): the script reads no Linear key and writes none.
@@ -89,6 +96,10 @@ owner_number="$(pass_value hermes/owner-number)"
 exa_key="$(env_value AGENT_EXA_API_KEY)"
 brave_key="$(env_value AGENT_BRAVE_API_KEY)"
 owner_uuid="$(pass_value hermes/owner-uuid)"
+anthropic_key="$(pass_value hermes/ANTHROPIC-API-KEY)"
+openai_key="$(pass_value hermes/OPENAI-API-KEY)"
+ovh_key="$(pass_value hermes/OVH-API-KEY)"
+scaleway_key="$(pass_value hermes/SCALEWAY_SECRET_KEY)"
 
 check_plain "pass hermes/signal-number" "$signal_number"
 check_plain "pass hermes/owner-number" "$owner_number"
@@ -125,6 +136,25 @@ if [ -n "$owner_uuid" ]; then
     allowed="$owner_number,$owner_uuid"
 fi
 
+# A vendor key is optional: a missing entry gives a warning and no line, and the provider has no key then.
+# A value that is present must be plain, as above. The messages name the entry, never the value.
+count=8
+vendor_lines=""
+add_vendor() {
+    local entry="$1" var="$2" value="$3"
+    if [ -z "$value" ]; then
+        printf 'write-env: warning: pass %s is missing or empty, %s is not written\n' "$entry" "$var" >&2
+        return 0
+    fi
+    check_plain "pass $entry" "$value"
+    vendor_lines+="${var}='${value}'"$'\n'
+    count=$((count + 1))
+}
+add_vendor hermes/ANTHROPIC-API-KEY HERMES_ANTHROPIC_KEY "$anthropic_key"
+add_vendor hermes/OPENAI-API-KEY HERMES_OPENAI_KEY "$openai_key"
+add_vendor hermes/OVH-API-KEY HERMES_OVH_KEY "$ovh_key"
+add_vendor hermes/SCALEWAY_SECRET_KEY HERMES_SCALEWAY_KEY "$scaleway_key"
+
 out_dir="$(dirname "$OUT")"
 tmp="$(mktemp "$out_dir/.env.hermes.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
@@ -138,7 +168,8 @@ chmod 600 "$tmp"
     printf "HERMES_DASHBOARD_BASIC_AUTH_USERNAME='%s'\n" "$web_user"
     printf "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH='%s'\n" "$web_hash"
     printf "HERMES_DASHBOARD_BASIC_AUTH_SECRET='%s'\n" "$web_secret"
+    printf '%s' "$vendor_lines"
 } >"$tmp"
 mv -f "$tmp" "$OUT"
 trap - EXIT
-printf 'write-env: wrote %s (mode %s, 8 variables)\n' "$OUT" "$(stat -c '%a' "$OUT")"
+printf 'write-env: wrote %s (mode %s, %s variables)\n' "$OUT" "$(stat -c '%a' "$OUT")" "$count"

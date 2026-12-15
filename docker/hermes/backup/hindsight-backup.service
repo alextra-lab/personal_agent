@@ -1,0 +1,28 @@
+[Unit]
+Description=Nightly backup of the Hindsight database: local dump, encrypted copy in R2 (FRE-1857)
+Documentation=file:///opt/seshat/docker/hermes/README.md
+After=docker.service
+# One push to the owner's phone when this unit fails. The script never pushes a failure itself, so one failed run
+# gives exactly one push.
+OnFailure=hindsight-backup-failure.service
+
+[Service]
+Type=oneshot
+# Root, because it talks to the Docker socket. It does NOT load /opt/seshat/.env (that file holds every Seshat
+# secret). Two root-only files (mode 600): backup.env holds the R2 key of the backup bucket, ntfy.env holds a copy of
+# the ntfy URL (for the size push). Both have a `-`: a missing file does not stop the unit. The script then names the
+# empty setting and fails, and the failure unit pushes. The failure unit loads ntfy.env ONLY, so a missing or broken
+# backup.env still gives exactly one push.
+EnvironmentFile=-/etc/hindsight-backup/backup.env
+EnvironmentFile=-/etc/hindsight-backup/ntfy.env
+ExecStart=/usr/local/libexec/hindsight-backup
+TimeoutStartSec=45min
+# The run writes only to its own folder (and to its private /tmp). It reads the harness state in /opt/seshat.
+ProtectSystem=strict
+ReadWritePaths=/var/backups/hindsight
+# ProtectSystem=strict does not cover /dev. A private /dev has /dev/null, zero, urandom and tty, which is all the job
+# uses. `docker exec` talks to the socket in /run and needs no tty here, so it works.
+PrivateDevices=yes
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

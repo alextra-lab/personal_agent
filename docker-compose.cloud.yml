@@ -242,6 +242,11 @@ services:
       # each ES datasource once security is on. Grafana loads provisioning at start only, so
       # restart Grafana after a change.
       - GRAFANA_ES_PASSWORD=${GRAFANA_ES_PASSWORD:-}
+      # FRE-1857: the ntfy topic URL of the Hindsight alerts (config/grafana/provisioning/alerting/hindsight_alerting.yaml reads
+      # HINDSIGHT_ALERT_NTFY_URL). The same URL as the gateway uses for its owner pushes. `:-`, never `:?`: unset or empty is
+      # allowed (the pushes then go nowhere, and Grafana still starts: the provisioned URL has a fixed suffix). A new value
+      # needs a recreate of Grafana, not `make restart`: `compose restart` does not read the environment again.
+      - HINDSIGHT_ALERT_NTFY_URL=${AGENT_OWNER_NTFY_URL:-}
     volumes:
       - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./config/grafana/dashboards:/etc/grafana/dashboards:ro
@@ -654,6 +659,17 @@ services:
         read_only: true
         volume:
           subpath: logs
+      # The harness heartbeat (FRE-1857): a ROOT-OWNED host folder, written by a host timer, mounted read-only at its
+      # own path. It is not under /var/log/hermes and not in the Hermes data volume: the Hermes uid owns `logs/` there,
+      # so Hermes could plant a symlink for the root timer or forge `state=seshat` lines. No Hermes, Hindsight or
+      # sandbox mount reaches this folder (tests/scripts/test_harness_heartbeat.py). `create_host_path: true`: with no
+      # folder, Docker makes a root-owned one, and the shipper still starts (the installer makes it first).
+      - type: bind
+        source: /var/log/harness-heartbeat
+        target: /var/log/harness-heartbeat
+        read_only: true
+        bind:
+          create_host_path: true
       - filebeat_hermes_registry_cloud:/usr/share/filebeat/data
     depends_on:
       elasticsearch:

@@ -1,0 +1,12 @@
+[Unit]
+Description=Nightly backup of the Hindsight database at 02:30 UTC (FRE-1857)
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+# A run that the VPS missed (it was off at 02:30) starts at the next boot.
+Persistent=true
+AccuracySec=1min
+Unit=hindsight-backup.service
+
+[Install]
+WantedBy=timers.target

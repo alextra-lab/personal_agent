@@ -1,0 +1,16 @@
+[Unit]
+Description=Push to the owner's phone: the Hindsight backup failed (FRE-1857)
+
+[Service]
+Type=oneshot
+# Only the ntfy URL, in its own root-only file, and with a `-`: the push must not depend on backup.env (the R2 key).
+EnvironmentFile=-/etc/hindsight-backup/ntfy.env
+ExecStart=/usr/local/libexec/hindsight-backup --notify-failure
+TimeoutStartSec=60s
+ProtectSystem=strict
+# ProtectSystem=strict does not cover /dev. A private /dev has /dev/null, zero, urandom and tty, which is all the job
+# uses. `docker exec` talks to the socket in /run and needs no tty here, so it works.
+PrivateDevices=yes
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

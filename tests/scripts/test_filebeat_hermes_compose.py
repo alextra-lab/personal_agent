@@ -30,6 +30,8 @@ _HERMES_COMPOSE = _ROOT / "docker" / "hermes" / "docker-compose.yml"
 _OVERRIDE = "tests/scripts/fixtures/gateway_render_override.yml"
 _SERVICE = "filebeat-hermes"
 _PROFILE = "hermes-telemetry"
+# The host folder of the harness heartbeat (FRE-1857): root-owned, outside every Hermes mount.
+_HEARTBEAT_DIR = "/var/log/harness-heartbeat"
 
 _RENDER_ENV = {
     **{k: v for k, v in os.environ.items() if k not in {"COMPOSE_PROFILES", "HERMES_DATA_VOLUME"}},
@@ -87,15 +89,34 @@ def test_the_one_mount_is_the_logs_subpath_read_only() -> None:
             "volume": {"subpath": "logs"},
         }
     ]
-    # No other Hermes path: not the volume root, not sessions/, not a bind of the host.
-    assert all(not (isinstance(v, dict) and v.get("type") == "bind") for v in volumes)
+    # No other Hermes path: not the volume root, not sessions/. The ONLY host bind is the heartbeat folder (FRE-1857).
+    binds = [v for v in volumes if isinstance(v, dict) and v.get("type") == "bind"]
+    assert [b["source"] for b in binds] == [_HEARTBEAT_DIR]
 
 
-def test_it_has_no_docker_socket_and_no_host_bind() -> None:
+def test_the_heartbeat_folder_is_its_own_read_only_mount_outside_the_hermes_logs_mount() -> None:
+    """FRE-1857 round 3: the heartbeat must not sit where the Hermes process can write.
+
+    `logs/` of the data volume is owned by the Hermes uid, so a file there could be a symlink (a root write through
+    it) or a forged `state=seshat` line. The folder is root-owned on the host and mounted read-only.
+    """
+    binds = [
+        v
+        for v in _service()["volumes"]
+        if isinstance(v, dict) and v.get("source") == _HEARTBEAT_DIR
+    ]
+    assert len(binds) == 1
+    (mount,) = binds
+    assert mount["type"] == "bind" and mount["read_only"] is True
+    assert mount["target"] == _HEARTBEAT_DIR, "its own path, not under /var/log/hermes"
+    assert not mount["target"].startswith("/var/log/hermes")
+
+
+def test_it_has_no_docker_socket_and_no_host_bind_but_the_heartbeat_folder() -> None:
     text = yaml.dump(_service())
     assert "docker.sock" not in text
     assert "/var/lib/docker" not in text
-    assert "type: bind" not in text
+    assert text.count("type: bind") == 1
 
 
 def test_it_joins_cloud_sim_only() -> None:
@@ -330,6 +351,8 @@ def test_config_with_the_profile_renders_the_service_and_the_default_volume_name
     mount = next(v for v in service["volumes"] if v.get("source") == "hermes_data")
     assert mount["volume"]["subpath"] == "logs"
     assert mount["read_only"] is True
+    heartbeat = next(v for v in service["volumes"] if v.get("target") == _HEARTBEAT_DIR)
+    assert heartbeat["type"] == "bind" and heartbeat["read_only"] is True
     assert rendered["volumes"]["hermes_data"]["name"] == "hermes_hermes_data"
     assert rendered["volumes"]["hermes_data"]["external"] is True
 

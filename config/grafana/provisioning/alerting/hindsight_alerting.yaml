@@ -1,0 +1,522 @@
+# FRE-1857: alerts for the Hindsight memory of Hermes. One push to the owner's phone (ntfy) for each incident.
+#
+# Four rules, one contact point. NO notification policy is provisioned here: a provisioned policy replaces the
+# whole policy tree of the instance. Each rule names its receiver itself (`notification_settings.receiver`), as the
+# grounding rule names `empty`. The grounding rule is not touched.
+#
+# Contact point. Grafana has no native ntfy type, so it is a webhook. The URL comes from the environment
+# (HINDSIGHT_ALERT_NTFY_URL; docker-compose.cloud.yml sets it to ${AGENT_OWNER_NTFY_URL:-}). The topic name is the secret
+# of the ntfy server, so it is never written here. The suffix `?template=grafana` selects the predefined ntfy template
+# that turns the Grafana webhook body into a readable message. The suffix also keeps the URL non-empty: Grafana refuses
+# to start when a webhook has an empty `url` (measured on 13.1.10: "required field 'url' is not specified"), and the local
+# compose file (docker-compose.yml) sets no variable. With no URL the push goes nowhere and Grafana still starts.
+# `disableResolveMessage: true`: one push per incident, no "resolved" push.
+#
+# Each query was built from a STORED document of hermes-telemetry-* (docker/hermes/README.md, "Hindsight backup and
+# alerts"): the shipper `filebeat-hermes` drops lines below INFO and every event that its guard rejects, `hermes.message`
+# is a `text` field (phrase queries only), and a Hindsight record can span several lines (RETAIN COMPLETE sits in the
+# record of the retain). The counts use a `filters` bucket, so a quiet period reads 0 and not "no data".
+#
+# The harness state. Rules about Hindsight and the shipper must page only while the harness is `hermes`, and Grafana cannot
+# read telemetry/harness_state. A host timer (docker/hermes/heartbeat/) writes one line every 5 minutes with the state into a
+# file that filebeat-hermes ships (hermes.kind heartbeat, set only by the config of that Filebeat input and never by line text, so a forged line in agent.log or
+# hindsight.log cannot satisfy a rule; logger harness.heartbeat, message state=hermes|seshat|unknown). `hindsight-logs-silent`
+# needs a hermes heartbeat in the last 10 minutes, no seshat heartbeat in the last 15 (a grace period after a switch to hermes), and no worker line for 15 minutes.
+# `hindsight-shipper-silent` needs no heartbeat at all for 15 minutes, and the hour before the gap said hermes and never
+# seshat. Both stay quiet while the state is seshat, whatever Seshat does (down for maintenance, a slow reboot).
+#
+# noDataState OK and execErrState KeepLast: an Elasticsearch restart or a failed query must not push, and must not
+# resolve a firing alert. (The `Error` state would route through the receiver of the rule and push.)
+#
+# Provisioning is read at Grafana start only: a change here needs a recreate of Grafana (harness.sh up grafana).
+apiVersion: 1
+contactPoints:
+- orgId: 1
+  name: hindsight-ntfy
+  receivers:
+  - uid: hindsight-ntfy-webhook
+    type: webhook
+    disableResolveMessage: true
+    settings:
+      url: ${HINDSIGHT_ALERT_NTFY_URL}?template=grafana
+      httpMethod: POST
+groups:
+- orgId: 1
+  name: hindsight-alerts
+  folder: Hermes
+  interval: 1m
+  rules:
+  - uid: hindsight-lookups-failing
+    title: 'Hindsight: memory lookups failing'
+    condition: D
+    data:
+    - refId: A
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"plugins.memory.hindsight" AND hermes.level:WARNING AND (hermes.message:"Hindsight recall failed" OR hermes.message:"hindsight_recall failed" OR hermes.message:"hindsight_reflect failed")
+        queryType: lucene
+        refId: A
+        timeField: '@timestamp'
+    - refId: B
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.level:WARNING AND hermes.message:"Memory provider hindsight"
+        queryType: lucene
+        refId: B
+        timeField: '@timestamp'
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        # One failed turn logs 2 warnings, so 2 pushes at the first failed turn (owner, 2026-12-15).
+        # LOOKUP_FAILURES_THRESHOLD: change the number in the next line (and nowhere else).
+        expression: $A >= 2 || $B >= 1
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: math
+    - refId: D
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params: []
+          reducer:
+            params: []
+            type: avg
+          type: query
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: C
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: D
+        type: threshold
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    annotations:
+      summary: Hermes memory lookups fail.
+      description: 'Hindsight failed several memory lookups in 15 minutes (the number is in the rule), or Hermes warned at start that the Hindsight provider is unavailable. Hermes answers without memory. Check: docker compose -p hermes ps hindsight, then its log (docs: docker/hermes/README.md, Hindsight backup and alerts).'
+    isPaused: false
+    notification_settings:
+      receiver: hindsight-ntfy
+      repeat_interval: 24h
+  - uid: hindsight-no-saves
+    title: 'Hindsight: turns answered, nothing saved'
+    condition: D
+    data:
+    - refId: A
+      queryType: lucene
+      relativeTimeRange:
+        from: 22800
+        to: 1200
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"gateway.run" AND hermes.message:"response ready" AND NOT hermes.message:"platform=cron"
+        queryType: lucene
+        refId: A
+        timeField: '@timestamp'
+    - refId: B
+      queryType: lucene
+      relativeTimeRange:
+        from: 22800
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"hindsight_api.engine.retain.orchestrator" AND hermes.level:INFO AND hermes.message:"RETAIN COMPLETE"
+        queryType: lucene
+        refId: B
+        timeField: '@timestamp'
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: $A > 0 && $B == 0
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: math
+    - refId: D
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params: []
+          reducer:
+            params: []
+            type: avg
+          type: query
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: C
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: D
+        type: threshold
+    noDataState: OK
+    execErrState: KeepLast
+    for: 5m
+    annotations:
+      summary: Hermes answered turns, and Hindsight saved nothing.
+      description: Hermes answered at least one turn in the last 6 hours (ending 20 minutes ago), and Hindsight logged no finished save in the same 6 hours. The memory is not growing. Check the Hindsight log and the model server.
+    isPaused: false
+    notification_settings:
+      receiver: hindsight-ntfy
+      repeat_interval: 24h
+  - uid: hindsight-logs-silent
+    title: 'Hindsight: no worker log lines while Hermes runs'
+    condition: E
+    data:
+    - refId: A
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"hindsight_api.worker.poller" AND hermes.level:INFO AND hermes.message:"WORKER_STATS"
+        queryType: lucene
+        refId: A
+        timeField: '@timestamp'
+    - refId: B
+      queryType: lucene
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=hermes"
+        queryType: lucene
+        refId: B
+        timeField: '@timestamp'
+    - refId: C
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=seshat"
+        queryType: lucene
+        refId: C
+        timeField: '@timestamp'
+    - refId: D
+      datasourceUid: __expr__
+      model:
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: $A == 0 && $B >= 1 && $C == 0
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: D
+        type: math
+    - refId: E
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params: []
+          reducer:
+            params: []
+            type: avg
+          type: query
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: D
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: E
+        type: threshold
+    noDataState: OK
+    execErrState: KeepLast
+    for: 2m
+    annotations:
+      summary: Hindsight wrote no log line for 15 minutes while the harness is hermes.
+      description: 'The harness heartbeat says the state is hermes (a line in the last 10 minutes, and none that says seshat in the last 15, so a start after a switch has a grace period), and the Hindsight worker, whose healthy [WORKER_STATS] line is due every 30 seconds, wrote none for 15 minutes (a worker that only warns, with its database down, counts as silent). Hindsight is stopped or stuck, and Hermes answers without memory. Check: make harness-status, docker compose -p hermes ps hindsight, then its log. It never fires while the state is seshat.'
+    isPaused: false
+    notification_settings:
+      receiver: hindsight-ntfy
+      repeat_interval: 24h
+  - uid: hindsight-shipper-silent
+    title: 'Hermes log shipper: no heartbeat for 15 minutes'
+    condition: E
+    data:
+    - refId: A
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat"
+        queryType: lucene
+        refId: A
+        timeField: '@timestamp'
+    - refId: B
+      queryType: lucene
+      relativeTimeRange:
+        from: 3600
+        to: 900
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=hermes"
+        queryType: lucene
+        refId: B
+        timeField: '@timestamp'
+    - refId: C
+      queryType: lucene
+      relativeTimeRange:
+        from: 3600
+        to: 900
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=seshat"
+        queryType: lucene
+        refId: C
+        timeField: '@timestamp'
+    - refId: D
+      datasourceUid: __expr__
+      model:
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: $A == 0 && $B >= 1 && $C == 0
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: D
+        type: math
+    - refId: E
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params: []
+          reducer:
+            params: []
+            type: avg
+          type: query
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: D
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: E
+        type: threshold
+    noDataState: OK
+    execErrState: KeepLast
+    for: 5m
+    annotations:
+      summary: No harness heartbeat for 15 minutes, and the state before the gap was hermes.
+      description: 'The heartbeat (one line every 5 minutes, written by the host timer harness-heartbeat.timer and shipped by filebeat-hermes) has stopped, and the last state before the gap was hermes (no line that says seshat in the hour before the gap). Hermes may run with no telemetry, and the other Hindsight rules see nothing. Check: docker ps for cloud-sim-filebeat-hermes (make check-filebeat-hermes), then systemctl status harness-heartbeat.timer. It never fires while the state is seshat.'
+    isPaused: false
+    notification_settings:
+      receiver: hindsight-ntfy
+      repeat_interval: 24h

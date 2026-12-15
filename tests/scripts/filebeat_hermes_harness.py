@@ -123,6 +123,7 @@ def run_filebeat(
     markers: Sequence[str],
     timeout: float = 90.0,
     redact_script: str | None = None,
+    heartbeat_files: Mapping[str, str | bytes] | None = None,
 ) -> list[dict[str, object]]:
     """Run Filebeat on fixture files and return its events.
 
@@ -136,6 +137,8 @@ def run_filebeat(
         timeout: Seconds to wait for the markers.
         redact_script: Text of a script to mount in place of `hermes-redact.js` (a variant that
             throws, for the fail-open test). None mounts the file of the repository.
+        heartbeat_files: Relative path under `/var/log/harness-heartbeat` (its own read-only mount,
+            FRE-1857) to the content. None mounts no such folder.
 
     Returns:
         The events in the order that Filebeat wrote them.
@@ -152,6 +155,11 @@ def run_filebeat(
             target.parent.mkdir(parents=True, exist_ok=True)
             data = content.encode("utf-8") if isinstance(content, str) else content
             target.write_bytes(data)
+        beat = root / "heartbeat"
+        beat.mkdir()
+        for name, content in (heartbeat_files or {}).items():
+            data = content.encode("utf-8") if isinstance(content, str) else content
+            (beat / name).write_bytes(data)
         conf = root / "conf"
         conf.mkdir()
         (conf / "filebeat.yml").write_text(yaml.safe_dump(dict(config)), encoding="utf-8")
@@ -159,7 +167,7 @@ def run_filebeat(
             shutil.copy(repo_root() / REDACT_SCRIPT, conf / "hermes-redact.js")
         else:
             (conf / "hermes-redact.js").write_text(redact_script, encoding="utf-8")
-        for path in (root, logs, conf):
+        for path in (root, logs, beat, conf):
             path.chmod(0o755)
         name = f"fre1854-test-{uuid.uuid4().hex[:8]}"
         argv = [
@@ -174,6 +182,8 @@ def run_filebeat(
             "root",
             "-v",
             f"{logs}:/var/log/hermes:ro",
+            "-v",
+            f"{beat}:/var/log/harness-heartbeat:ro",
             "-v",
             f"{conf}/filebeat.yml:/usr/share/filebeat/test.yml:ro",
             "-v",

@@ -361,6 +361,20 @@ def test_every_model_call_of_the_server_is_capped_at_16384_and_runs_one_at_a_tim
     assert int(env["HINDSIGHT_API_LLM_TIMEOUT"]) < 300, "Caddy waits 300 s for the first header"
 
 
+def test_the_query_prefix_holds_a_real_newline_and_the_plugin_url_names_the_catalog_organization(
+    rendered: dict[str, object],
+) -> None:
+    """A literal backslash-n would degrade recall with no error. Compose must hand the server a newline."""
+    prefix = _env(rendered, "hindsight")["HINDSIGHT_API_EMBEDDINGS_QUERY_PREFIX"]
+    assert prefix == "Instruct: Given a query, retrieve relevant entities and passages\nQuery: "
+    assert "\\n" not in prefix
+    # The Hermes catalog, the error text of a failed fetch and the inventory all name vectorize-io.
+    assert (
+        "raw.githubusercontent.com/vectorize-io/hindsight/" + _CATALOG_SHA
+        in _DOCKERFILE.read_text(encoding="utf-8")
+    )
+
+
 def test_the_server_has_a_stable_worker_id_and_no_control_plane(compose: dict[str, object]) -> None:
     env = _env(compose, "hindsight")
     assert env["HINDSIGHT_API_WORKER_ID"] == "hindsight"

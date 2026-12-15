@@ -795,11 +795,13 @@ The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
 
 ### Deploy (master, in order)
 
-1. Merge. The owner creates the OVH key and the Voyage key for Hermes. Write
-   `/opt/seshat/.env.hindsight` (mode 600, outside the repository, the `.env.*` rule ignores it) from
-   `hindsight/env.example`. The file holds exactly the two names. Never print a value. Compose stops at
-   `up` while the file is missing (fail closed), and every compose command of this project needs
-   `HINDSIGHT_ENV_FILE` or that file.
+1. **Before or with the pull of this change:** create `/opt/seshat/.env.hindsight` (mode 600, outside the
+   repository, the `.env.*` rule ignores it) from `hindsight/env.example`: both names, empty values. Compose
+   reads the env file of a service when it loads that service. Measured with the file missing: `config`
+   and a plain `up -d` (every service, also the one of `make harness` / `harness.sh switch hermes`) stop with
+   "env file not found" and change nothing; `ps`, `stop`, `down`, `logs` and `up -d hermes` still work. So create
+   the file with the pull, so that no later command fails on it. Do not run `up` until the owner has filled
+   both values. The owner creates the OVH key and the Voyage key for Hermes. Never print a value.
 2. Rebuild the shipper, because its config is baked into its image: `make rebuild-filebeat-hermes`.
 3. Build with the new tag: `cd /opt/seshat/docker/hermes && docker compose -p hermes build`. This builds
    `seshat-hermes:1.0.3-hs1` (the plugin download is checked by SHA-256) and the proxy image (`squid.conf` is
@@ -826,22 +828,39 @@ The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
    Each line must say `ok`, and the proxy log shows the source address of each request: `10.211.0.x` for the
    first run, a `hermes-private` address for the second. From `hindsight`, the real traffic shows only
    `TCP_TUNNEL/200` to the two vendor hosts. Every `TCP_DENIED` from `10.211.0.x` is a fault: list it and name its cause.
-7. No install at start: after step 4, `docker compose -p hermes logs hermes | grep -i hindsight` has no
-   "could not be installed" line, the file `/opt/data/cache/left-core-hindsight.failed` does not exist, and the proxy
-   log has no `CONNECT github.com` or `CONNECT hermes-agent.nousresearch.com` from the `hermes` address.
+7. The provider loaded, and nothing was installed at start. With `security.allow_lazy_installs: false` the
+   failure stamp `cache/left-core-hindsight.failed` is written ONLY on the lazy path, so "no stamp" proves
+   nothing here. The failure signs under this setting are these warnings in the `hermes` log: any line
+   `Memory provider 'hindsight'` ("is not installed", "reports unavailable", "moved out of core"). Check:
+   `docker compose -p hermes logs hermes | grep -i "memory provider"` prints NOTHING, and
+   `docker compose -p hermes exec hermes /opt/hermes/.venv/bin/hermes memory status` (or the first turn)
+   shows the provider `hindsight` active. The proxy log has no `CONNECT github.com`, `CONNECT
+   codeload.github.com` or `CONNECT hermes-agent.nousresearch.com` from the `hermes` address.
 8. The live trial (a turn: needs the owner's go): tell a fact in one session, ask for it in a new session.
    Check that `/opt/data/hindsight/unsent-retains` is empty or absent, the rerank call reached Voyage with no
-   fallback line in the Hindsight log, `docker stats --no-stream` shows the two new services under 2 GB together,
+   fallback or failure line in the Hindsight log, `docker stats --no-stream` shows the two new services under 2 GB together,
    and the Hindsight lines reach the index `hermes-telemetry-*` (`hermes.logger: hindsight_api.*`) with no
    phone number or account id. Read the first live reply of Qwen4 to a retain: the model must answer with
    one JSON object (the body above sets no thinking), and a reply that is cut at 16384 tokens is a fault.
+
+Reranker strings (hindsight-api 1.3.0, `engine/cross_encoder.py`, `engine/search/reranking.py`). Positive: at
+the first recall the log holds `Reranker: initializing LiteLLM SDK provider with model voyage/rerank-3 at
+https://api.voyageai.com/v1`, and the proxy log holds `CONNECT api.voyageai.com:443` from `10.211.0.x`. Failure:
+no line that matches `Reranking: .* failed` or `Reranker member`, and no `RRF passthrough` line. No fallback
+reranker is configured, so a failed rerank is NOT silent: the recall itself fails, and the plugin then adds
+"Memory lookup failed this turn" to the prompt.
+
+Watch in the live trial: a retain that runs past 280 s is retried by the server, and each retry is a full
+generation on the Mac. Look at the Mac load when a long session ends.
 
 ### Rollback
 
 Set `memory.provider` back to `""` in `config.yaml` and `managed-config.yaml` (and drop the check in
 `check-overlay.py`), put the image tag `seshat-hermes:1.0.3` back, and `docker compose -p hermes up -d`.
 Then `docker compose -p hermes rm -sf hindsight hindsight-db`. The volume `hermes_hindsight_db_data` keeps the
-memories until `docker volume rm` (the owner's call). Hermes works with the built-in memory alone.
+memories until `docker volume rm` (the owner's call). Hermes works with the built-in memory alone. The proxy image keeps the tag `seshat-hermes-proxy:0.1` with new
+content (`squid.conf` is baked in), so a rollback by tag does not restore the old proxy. That is harmless: the
+Hindsight rule matches only the subnet `10.211.0.0/24`, and nothing is on it once Hindsight is gone.
 
 ## Stop order
 

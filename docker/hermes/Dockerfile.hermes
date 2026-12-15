@@ -41,7 +41,7 @@ RUN /tmp/uv pip install --python /opt/hermes/.venv/bin/python --no-cache --no-de
     && rm -f /tmp/uv /tmp/requirements-exa.txt
 
 # Hindsight plugin 2.0.0 (FRE-1856): the seven files, at the pinned sha, each with its SHA-256.
-ARG HINDSIGHT_RAW=https://raw.githubusercontent.com/hindsightai/hindsight/0aca9f80ec87237756c445ac27bf9e5affdc67fe/hindsight-integrations/hermes
+ARG HINDSIGHT_RAW=https://raw.githubusercontent.com/vectorize-io/hindsight/0aca9f80ec87237756c445ac27bf9e5affdc67fe/hindsight-integrations/hermes
 ADD --checksum=sha256:3948887e88b724eb7063dac83cc43eab24e97fa2958679615907972875636d4d ${HINDSIGHT_RAW}/__init__.py /opt/hermes/plugins/memory/hindsight/__init__.py
 ADD --checksum=sha256:4d53c720aa7c129b5640d7c08ce67482ff21ce81c90d7bde1bc052ad90eeed1d ${HINDSIGHT_RAW}/config_schema.py /opt/hermes/plugins/memory/hindsight/config_schema.py
 ADD --checksum=sha256:314300f3af3a9c5d91a9dd570b3ce82625984101ef514932a474daa7fdc920ac ${HINDSIGHT_RAW}/embedded.py /opt/hermes/plugins/memory/hindsight/embedded.py

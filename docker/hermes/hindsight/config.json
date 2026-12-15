@@ -4,5 +4,6 @@
   "bank_id": "hermes",
   "trusted_project_dirs": [],
   "recall_types": "observation,world,experience",
-  "recall_max_tokens": 2048
+  "recall_max_tokens": 2048,
+  "recall_indicator": false
 }

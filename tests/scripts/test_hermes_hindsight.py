@@ -139,6 +139,17 @@ def test_the_seed_config_points_at_the_local_service_and_trusts_no_project_dir()
     assert "api_key" not in seed
 
 
+def test_the_seed_config_turns_off_the_recall_status_line() -> None:
+    """FRE-1859: the owner turned off "Hindsight — recalled N memories" (default on in the plugin).
+
+    The setting covers every platform (the plugin has no per-platform switch), so the Webapp loses
+    the line too. ``retain_indicator`` stays at the plugin default.
+    """
+    seed = json.loads((_HERMES / "hindsight" / "config.json").read_text(encoding="utf-8"))
+    assert seed["recall_indicator"] is False
+    assert "retain_indicator" not in seed
+
+
 def test_the_plugin_is_baked_into_the_image_at_the_pinned_sha_with_a_checksum_each() -> None:
     text = _DOCKERFILE.read_text(encoding="utf-8")
     assert _CATALOG_SHA in text

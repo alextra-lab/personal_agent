@@ -40,13 +40,17 @@ _PYTHON = "/opt/hermes/.venv/bin/python"
 # The second octets are random per run, so that a parallel scratch run (another builder) rarely collides.
 _A = random.randint(100, 200)
 _H, _P, _T = f"10.{_A}.0.", f"10.{_A + 1}.0.", f"10.{_A + 2}."
+_M = f"10.{_A + 3}.0."  # the network of the Hindsight server (FRE-1856)
 _REAL_HERMES = "10.209.0.", _H
+_REAL_MODEL = "10.214.0.", _M
 _REAL_TUNNEL = "172.25.", _T
 _HERMES_SUBNET, _HERMES_RANGE = f"{_H}0/24", f"{_H}128/25"
 _PRIVATE_SUBNET = f"{_P}0/24"
 _TUNNEL_SUBNET = f"{_T}0.0/16"
 _CADDY_HERMES_IP, _STUB_HERMES_IP = f"{_H}2", f"{_H}3"
 _STUB_PRIVATE_IP = f"{_P}3"
+_MODEL_SUBNET = f"{_M}0/24"
+_CADDY_MODEL_IP, _MODEL_CLIENT_IP = f"{_M}2", f"{_M}50"
 _CADDY_TUNNEL_IP = f"{_T}0.5"
 _TUNNEL_CLIENT_IP = f"{_T}0.20"
 _HERMES_CLIENT_IP = f"{_H}50"
@@ -155,8 +159,8 @@ pytestmark = pytest.mark.skipif(
 
 
 def _scratch_caddyfile(text: str) -> str:
-    """The repository Caddyfile with the two real subnets moved to the scratch subnets."""
-    mapped = text.replace(*_REAL_HERMES).replace(*_REAL_TUNNEL)
+    """The repository Caddyfile with the real subnets moved to the scratch subnets."""
+    mapped = text.replace(*_REAL_HERMES).replace(*_REAL_MODEL).replace(*_REAL_TUNNEL)
     assert mapped != text
     return mapped
 
@@ -169,6 +173,7 @@ class _Scratch:
     hermes_net: str
     private_net: str
     tunnel_net: str
+    model_net: str
 
     def run_client(
         self, network: str, ip: str, reqs: list[dict[str, object]], name: str = "client"
@@ -186,6 +191,9 @@ class _Scratch:
 
     def hermes_side(self, reqs: list[dict[str, object]]) -> dict[str, dict[str, object]]:
         return self.run_client(self.hermes_net, _HERMES_CLIENT_IP, reqs)
+
+    def model_side(self, reqs: list[dict[str, object]]) -> dict[str, dict[str, object]]:
+        return self.run_client(self.model_net, _MODEL_CLIENT_IP, reqs)
 
     def hits(self) -> list[dict[str, object]]:
         out = _docker(
@@ -222,6 +230,7 @@ def scratch(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scratch]:
         hermes_net=f"fre1842-hermes-net-{suffix}",
         private_net=f"fre1842-private-{suffix}",
         tunnel_net=f"fre1842-tunnel-{suffix}",
+        model_net=f"fre1856-model-{suffix}",
     )
     caddyfile = tmp_path_factory.mktemp("caddy") / "Caddyfile"
     caddyfile.write_text(
@@ -241,6 +250,7 @@ def scratch(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scratch]:
         )
         _docker("network", "create", "--internal", "--subnet", _PRIVATE_SUBNET, s.private_net)
         _docker("network", "create", "--internal", "--subnet", _TUNNEL_SUBNET, s.tunnel_net)
+        _docker("network", "create", "--internal", "--subnet", _MODEL_SUBNET, s.model_net)
         # The stub plays Hermes: pinned on the Hermes network, a second leg on a private network, and it
         # listens on the pinned address only (webapp.host), never on 0.0.0.0.
         _docker(
@@ -267,6 +277,9 @@ def scratch(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scratch]:
             s.hermes_net,
             s.caddy,
         )
+        _docker(
+            "network", "connect", "--ip", _CADDY_MODEL_IP, "--alias", "caddy", s.model_net, s.caddy
+        )
         _wait_for_caddy(s.caddy)
         for _ in range(30):  # the stub is up when it answers on its pinned address
             probe = _docker("exec", s.stub, _PYTHON, "-I", "-c",
@@ -280,7 +293,7 @@ def scratch(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scratch]:
     finally:
         for name in created:
             _docker("rm", "-f", name, check=False)
-        for net in (s.hermes_net, s.private_net, s.tunnel_net):
+        for net in (s.hermes_net, s.private_net, s.tunnel_net, s.model_net):
             _docker("network", "rm", net, check=False)
 
 
@@ -383,6 +396,40 @@ def test_a_hermes_peer_gets_403_on_the_new_host_and_on_every_other_listener(
     # is the guarded `localhost` site. The redirect itself carries no Hermes content.
     forged = scratch.hermes_side([_req("forged", host="localhost")])["forged"]
     assert forged["status"] == 308 and str(forged["location"]).startswith("https://localhost")
+
+
+def test_a_hindsight_peer_gets_403_on_every_listener_but_the_model_listener(
+    scratch: _Scratch,
+) -> None:
+    """FRE-1856 (code review): the Hindsight server may reach :8600 and nothing else of Caddy."""
+    before = len(scratch.hits())
+    got = scratch.model_side(
+        [
+            _req("new_host"),
+            _req("pwa_host", host="agent.example.com"),
+            _req("default_host", host="caddy"),
+            _req("webapp_api", "/api/ws", headers={"Upgrade": "websocket"}),
+            _req("port_8601", "/lib/x", port=8601, host="caddy"),
+            _req("port_8600_other", "/other", port=8600, host="caddy"),
+            _req("port_9200", "/", port=9200, host="caddy"),
+            _req("tls_localhost", "/", port=443, tls=True, host="localhost"),
+            _req("model_health", "/health", port=8600, host="caddy"),
+        ]
+    )  # fmt: skip
+    for name in (
+        "new_host",
+        "pwa_host",
+        "default_host",
+        "webapp_api",
+        "port_8601",
+        "port_8600_other",
+        "tls_localhost",
+    ):
+        assert got[name]["status"] == 403, (name, got[name])
+    # Positive control: the allowed path of :8600 is NOT refused by the guard. The scratch upstream does not
+    # exist, so Caddy answers a gateway error, never a 403 from the guard.
+    assert got["model_health"]["status"] != 403, got["model_health"]
+    assert len(scratch.hits()) == before, "a Hindsight peer must never reach the Webapp upstream"
 
 
 def test_the_hermes_guard_runs_before_the_tunnel_guard_and_the_proxy(scratch: _Scratch) -> None:

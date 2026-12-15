@@ -7,7 +7,7 @@
 # Networks (design: docs/superpowers/specs/2026-12-13-hermes-signal-qwen-design.md)
 #   seshat_hermes_net     external. Defined in docker-compose.cloud.yml (internal, subnet 10.209.0.0/24, pool
 #                         10.209.0.128/25; Caddy is pinned at .2 and `hermes` at .3, FRE-1842).
-#                         Only `hermes`, `hindsight` (FRE-1856) and Seshat's Caddy join it. Caddy refuses this subnet on every
+#                         Only `hermes` and Seshat's Caddy join it. Caddy refuses this subnet on every
 #                         listener except :8600 (config/cloud-sim/Caddyfile, hermes_refuse).
 #                         Hermes must NOT join seshat_cloud-sim: other services there are open to any peer (Elasticsearch has
 #                         authentication only after the flip of FRE-361). Caddy refuses this subnet on :9200 too.
@@ -18,9 +18,15 @@
 #   hindsight-egress      internal, pinned subnet 10.211.0.0/24 (FRE-1856). `hindsight` and `hermes-proxy`. The
 #                         squid rule for this subnet allows the embedding host and the rerank host and nothing else.
 #   hindsight-db          internal, pinned subnet 10.212.0.0/24. `hindsight` and its Postgres.
+#   hindsight-link        internal, pinned subnet 10.213.0.0/24. `hermes` and `hindsight` only: how Hermes reaches
+#                         hindsight:8888.
+#   seshat_hindsight_model  external. Defined in docker-compose.cloud.yml (internal, subnet 10.214.0.0/24). `hindsight`
+#                         and Seshat's Caddy only. Caddy refuses this subnet on every listener except :8600
+#                         (hermes_refuse names both subnets).
 #
-# Hindsight (FRE-1856): the memory provider of the trial. `hindsight` does NOT join hermes-private: it reaches
-# the model through hermes-net (Caddy :8600) and the two vendor hosts through the proxy.
+# Hindsight (FRE-1856): the memory provider of the trial. `hindsight` joins neither hermes-private nor hermes-net:
+# on hermes-net it would reach the Hermes Webapp (hermes:9120) past Cloudflare Access and Caddy. It reaches the
+# model through seshat_hindsight_model (Caddy :8600) and the two vendor hosts through the proxy.
 #
 # No `${VAR:?}` here or in any Seshat compose file: it breaks every compose command.
 name: hermes
@@ -133,6 +139,14 @@ services:
       # Fail closed (FRE-1842): without a readable, valid managed overlay `hermes` does not start.
       hermes-overlay-check:
         condition: service_completed_successfully
+      # FRE-1856: after a deploy the first turn must find the memory server up. Without this a turn in the first
+      # minute fails its recall and stores under a per-process document id. `required: false`: when Hindsight
+      # never turns healthy, Hermes still starts (with a warning) and runs on its built-in memory. A memory trial must
+      # not take the assistant down. Measured with Compose: `required: true` makes `up` fail and leaves `hermes` stopped;
+      # `required: false` waits while the dependency is starting, and starts `hermes` when it is unhealthy.
+      hindsight:
+        condition: service_healthy
+        required: false
     # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY and the four Webapp values
     # (eight variables in all).
     # Only this service reads the file. `docker compose config` and `docker inspect` print the values: never
@@ -237,6 +251,8 @@ services:
         # so no other container takes them. tests/scripts/test_hermes_webapp.py pins the values together.
         ipv4_address: 10.209.0.3
       hermes-private: {}
+      # FRE-1856: the way to hindsight:8888. Only `hermes` and `hindsight` are on it.
+      hindsight-link: {}
 
   hermes-signal:
     <<: *hardening
@@ -324,7 +340,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.proxy
-    image: seshat-hermes-proxy:0.1
+    # New tag (FRE-1856): squid.conf is baked in, so a rollback by tag restores the old proxy (0.1).
+    image: seshat-hermes-proxy:0.2
     read_only: true
     tmpfs:
       - /tmp:rw,size=16m
@@ -380,6 +397,9 @@ services:
   hindsight:
     <<: *hardening
     image: ghcr.io/vectorize-io/hindsight-api:1.3.0-slim@sha256:600ec51eefedd499e357cb84ece860a8f656fef62a22080e854498fb3971bb7e
+    # start-all.sh traps SIGTERM and waits up to 60 s for the worker tasks to drain (it asks for 75 s itself, in the
+    # comment of its `cleanup`). With the default of 10 s a stop or a recreate would kill a retain in mid-generation.
+    stop_grace_period: 75s
     # run.sh copies the server's stdout to a rotating file in logs/hindsight, which the shipper filebeat-hermes reads.
     entrypoint: ["/bin/bash", "/opt/hindsight/run.sh"]
     depends_on:
@@ -476,7 +496,9 @@ services:
     mem_limit: 1g
     pids_limit: 256
     networks:
-      hermes-net: {}
+      hindsight-link: {}
+      # The model path. NOT hermes-net: there the server could reach the Webapp of Hermes (hermes:9120).
+      hindsight-model: {}
       hindsight-egress: {}
       hindsight-db: {}
 
@@ -510,6 +532,18 @@ networks:
   hermes-net:
     external: true
     name: ${HERMES_NET_NAME:-seshat_hermes_net}
+  # FRE-1856. Defined by docker-compose.cloud.yml, because Caddy joins it. Created with Caddy (README, Hindsight deploy).
+  hindsight-model:
+    external: true
+    name: ${HINDSIGHT_MODEL_NET_NAME:-seshat_hindsight_model}
+  # FRE-1856. `hermes` and `hindsight` only. Pinned subnet and no IPv6, like the other two: a test pins all three.
+  hindsight-link:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 10.213.0.0/24
   hermes-private:
     driver: bridge
     internal: true

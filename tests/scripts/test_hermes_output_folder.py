@@ -621,7 +621,11 @@ def test_nothing_of_the_media_plugin_is_left() -> None:
         assert needle not in text and needle.replace("-", "_") not in text, path.name
     assert "plugins" not in yaml.safe_load(_read(_HERMES / "config.yaml")), "no plugin is enabled"
     # FRE-1856 bakes the Hindsight memory plugin into plugins/memory/hindsight; no other plugin path may appear.
-    assert "plugins/" not in _read(_HERMES / "Dockerfile.hermes").replace("plugins/memory/", "")
+    # Only the folder of that one plugin (and the Hermes loader file that the comment names) may appear.
+    dockerfile = re.sub(
+        r"plugins/memory/(hindsight\b|__init__\.py)", "", _read(_HERMES / "Dockerfile.hermes")
+    )
+    assert "plugins/" not in dockerfile
 
 
 # ---------------------------------------------------------------- the model learns about /output, and the docs

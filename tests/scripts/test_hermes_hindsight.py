@@ -15,11 +15,11 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
 
 import pytest
 import yaml
@@ -36,6 +36,11 @@ _FILEBEAT = _ROOT / "config" / "filebeat" / "filebeat-hermes.yml"
 _HARNESS = _ROOT / "infrastructure" / "scripts" / "harness.sh"
 
 _TAG = "seshat-hermes:1.0.3-hs1"
+_PROXY_TAG = "seshat-hermes-proxy:0.2"
+_CLOUD = _ROOT / "docker-compose.cloud.yml"
+_CADDYFILE = _ROOT / "config" / "cloud-sim" / "Caddyfile"
+_MODEL_SUBNET = "10.214.0.0/24"
+_LINK_SUBNET = "10.213.0.0/24"
 _CATALOG_SHA = "0aca9f80ec87237756c445ac27bf9e5affdc67fe"
 _SERVER_IMAGE = "ghcr.io/vectorize-io/hindsight-api:1.3.0-slim@sha256:600ec51eefedd499e357cb84ece860a8f656fef62a22080e854498fb3971bb7e"
 _DB_IMAGE = "pgvector/pgvector:0.8.2-pg17@sha256:494dff7e67e7bc2c826b94c331364978d145ebb86fd338154138b084223b7f67"
@@ -84,15 +89,23 @@ def compose() -> dict[str, object]:
     return doc
 
 
-def _svc(doc: dict[str, object], name: str) -> dict[str, Any]:
-    services = doc["services"]
-    assert isinstance(services, dict)
-    return cast("dict[str, Any]", services[name])
+def _dict(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
+    return value
+
+
+def _list(value: object) -> list[object]:
+    assert isinstance(value, list)
+    return value
+
+
+def _svc(doc: dict[str, object], name: str) -> dict[str, object]:
+    return _dict(_dict(doc["services"])[name])
 
 
 def _nets(doc: dict[str, object], name: str) -> set[str]:
     nets = _svc(doc, name).get("networks", {})
-    assert isinstance(nets, (dict, list))
+    assert isinstance(nets, dict | list)
     return set(nets)
 
 
@@ -168,11 +181,25 @@ def test_the_project_renders_with_the_two_new_services(rendered: dict[str, objec
     assert {"hindsight", "hindsight-db"} <= set(services)
 
 
-def test_hindsight_joins_the_model_network_the_egress_network_and_its_database_only(
+def test_hindsight_joins_its_own_four_networks_and_neither_hermes_net_nor_hermes_private(
     compose: dict[str, object],
 ) -> None:
-    assert _nets(compose, "hindsight") == {"hermes-net", "hindsight-egress", "hindsight-db"}
+    """Code review of FRE-1856: on hermes-net the server could reach the Hermes Webapp (hermes:9120)."""
+    assert _nets(compose, "hindsight") == {
+        "hindsight-link",
+        "hindsight-model",
+        "hindsight-egress",
+        "hindsight-db",
+    }
+    assert "hermes-net" not in _nets(compose, "hindsight")
     assert "hermes-private" not in _nets(compose, "hindsight")
+    for network, members in {
+        "hindsight-link": {"hermes", "hindsight"},
+        "hindsight-model": {"hindsight"},
+        "hindsight-db": {"hindsight", "hindsight-db"},
+    }.items():
+        joined = {n for n in _dict(compose["services"]) if network in _nets(compose, n)}
+        assert joined == members, network
     assert _nets(compose, "hindsight-db") == {"hindsight-db"}
     assert _nets(compose, "hermes-proxy") == {
         "hermes-private",
@@ -192,11 +219,17 @@ def test_the_two_new_networks_are_internal_pinned_and_without_ipv6(
 ) -> None:
     networks = compose["networks"]
     assert isinstance(networks, dict)
-    for name in ("hindsight-egress", "hindsight-db"):
+    for name in ("hindsight-egress", "hindsight-db", "hindsight-link"):
         assert networks[name]["internal"] is True, name
         assert networks[name]["enable_ipv6"] is False, name
         assert networks[name]["ipam"]["config"][0]["subnet"], name
     assert networks["hindsight-egress"]["ipam"]["config"][0]["subnet"] == _EGRESS_SUBNET
+    assert networks["hindsight-link"]["ipam"]["config"][0]["subnet"] == _LINK_SUBNET
+    # The model network is defined by docker-compose.cloud.yml (Caddy joins it): external here.
+    assert networks["hindsight-model"]["external"] is True
+    assert (
+        networks["hindsight-model"]["name"] == "${HINDSIGHT_MODEL_NET_NAME:-seshat_hindsight_model}"
+    )
 
 
 def test_the_new_subnets_overlap_no_other_subnet_of_the_two_files(
@@ -209,13 +242,17 @@ def test_the_new_subnets_overlap_no_other_subnet_of_the_two_files(
         for cfg in (net or {}).get("ipam", {}).get("config", [])
     ]
     assert others, "the cloud file must name its subnets"
+    own = compose["networks"]
+    assert isinstance(own, dict)
     ours = [
         ipaddress.ip_network(cfg["subnet"])
-        for name in ("hindsight-egress", "hindsight-db")
-        for cfg in cast("dict[str, Any]", compose["networks"])[name]["ipam"]["config"]
+        for name in ("hindsight-egress", "hindsight-db", "hindsight-link")
+        for cfg in own[name]["ipam"]["config"]
     ]
-    assert len(ours) == 2
-    assert not ours[0].overlaps(ours[1])
+    assert len(ours) == 3
+    for i, first in enumerate(ours):
+        for second in ours[i + 1 :]:
+            assert not first.overlaps(second), (first, second)
     for net in ours:
         for other in others:
             assert not net.overlaps(other), (net, other)
@@ -226,12 +263,12 @@ def test_both_services_have_a_memory_limit_and_the_hardening_of_the_other_servic
 ) -> None:
     for name in ("hindsight", "hindsight-db"):
         svc = _svc(rendered, name)
-        assert int(svc["mem_limit"]) <= 1024 * 1024 * 1024, name
-        assert int(svc["pids_limit"]) > 0, name
+        assert int(str(svc["mem_limit"])) <= 1024 * 1024 * 1024, name
+        assert int(str(svc["pids_limit"])) > 0, name
         assert svc["cap_drop"] == ["ALL"], name
-        assert "no-new-privileges:true" in list(svc["security_opt"]), name
+        assert "no-new-privileges:true" in _list(svc["security_opt"]), name
         assert "ports" not in svc and not svc.get("privileged"), name
-    total = sum(int(_svc(rendered, n)["mem_limit"]) for n in ("hindsight", "hindsight-db"))
+    total = sum(int(str(_svc(rendered, n)["mem_limit"])) for n in ("hindsight", "hindsight-db"))
     assert total < 2 * 1024**3, "AC7: the new services stay under 2 GB"
 
 
@@ -442,11 +479,11 @@ def test_no_key_for_the_vendor_cloud_is_named_anywhere_and_the_env_file_is_ignor
 def test_hermes_config_seeds_the_plugin_config_and_the_log_folder(
     compose: dict[str, object],
 ) -> None:
-    command = " ".join(str(c) for c in _svc(compose, "hermes-config")["command"])
+    command = " ".join(str(c) for c in _list(_svc(compose, "hermes-config")["command"]))
     assert "/seed/hindsight/config.json" in command
     assert "/opt/data/hindsight/config.json" in command
     assert "/opt/data/logs/hindsight" in command
-    volumes = " ".join(str(v) for v in _svc(compose, "hermes-config")["volumes"])
+    volumes = " ".join(str(v) for v in _list(_svc(compose, "hermes-config")["volumes"]))
     assert "./hindsight/config.json:/seed/hindsight/config.json:ro" in volumes
 
 
@@ -468,20 +505,23 @@ def test_hindsight_writes_its_log_into_one_subfolder_that_the_shipper_already_re
     assert "/var/log/hermes/hindsight/hindsight.log.[0-9]" in paths
 
 
-def _rotator() -> ModuleType:
-    sys.dont_write_bytecode = True
+def _rotator(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Load log-rotate.py. The flag and the module entry are undone at the end of the test."""
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
     spec = importlib.util.spec_from_file_location(
         "hindsight_log_rotate", _HERMES / "hindsight" / "log-rotate.py"
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    sys.modules["hindsight_log_rotate"] = module
+    monkeypatch.setitem(sys.modules, "hindsight_log_rotate", module)
     spec.loader.exec_module(module)
     return module
 
 
-def test_the_log_rotator_rewrites_a_server_line_into_the_hermes_log_shape() -> None:
-    mod = _rotator()
+def test_the_log_rotator_rewrites_a_server_line_into_the_hermes_log_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _rotator(monkeypatch)
     line = "2026-12-15 07:08:41,271 - INFO - hindsight_api.config - LLM: provider=openai"
     assert (
         mod.convert(line)
@@ -489,20 +529,159 @@ def test_the_log_rotator_rewrites_a_server_line_into_the_hermes_log_shape() -> N
     )
 
 
-def test_the_log_rotator_strips_colour_codes_and_drops_the_banner_but_keeps_a_traceback() -> None:
-    mod = _rotator()
+_NOW = "2026-12-15 07:00:00,000"
+
+
+def test_the_log_rotator_strips_colour_codes_and_drops_banner_art_but_keeps_a_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _rotator(monkeypatch)
     feed = [
-        "\x1b[38;2;9;127;184m▄\x1b[0m banner",
+        "\x1b[38;2;9;127;184m▄▄▄ ▀▀▀\x1b[0m",
         "2026-12-15 07:08:41,271 - ERROR - hindsight_api.x - boom",
         "Traceback (most recent call last):",
         '  File "x.py", line 1, in f',
+        "ValueError: bad",
     ]
-    out = list(mod.convert_stream(feed))
+    out = list(mod.convert_stream(feed, lambda: _NOW))
     assert out == [
         "2026-12-15 07:08:41,271 ERROR hindsight_api.x: boom",
         "Traceback (most recent call last):",
         '  File "x.py", line 1, in f',
+        "ValueError: bad",
     ]
+
+
+def test_a_start_up_failure_before_the_first_server_line_leaves_a_dated_line_in_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Code review of FRE-1856: the old filter dropped every line before the first dated one."""
+    mod = _rotator(monkeypatch)
+    feed = [
+        "\x1b[1mStarting Hindsight\x1b[0m",
+        "ERROR: database check failed: connection refused",
+        "Traceback (most recent call last):",
+        '  File "boot.py", line 3, in main',
+        "RuntimeError: no database",
+    ]
+    out = list(mod.convert_stream(feed, lambda: _NOW))
+    assert out == [
+        f"{_NOW} INFO hindsight_api.startup: Starting Hindsight",
+        f"{_NOW} ERROR hindsight_api.startup: database check failed: connection refused",
+        "Traceback (most recent call last):",
+        '  File "boot.py", line 3, in main',
+        "RuntimeError: no database",
+    ]
+    # Every line that starts an event has a date and a level, so the shipper keeps it.
+    starts = [ln for ln in out if not ln.startswith((" ", "Traceback", "RuntimeError"))]
+    assert all(
+        re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} [A-Z]+ \S+: ", ln) for ln in starts
+    )
+
+
+def test_a_traceback_with_no_line_before_it_gets_one_error_line_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _rotator(monkeypatch)
+    out = list(
+        mod.convert_stream(
+            ["Traceback (most recent call last):", "  x", "KeyError: 'a'"], lambda: _NOW
+        )
+    )
+    assert out[0].startswith(f"{_NOW} ERROR hindsight_api.startup: ")
+    assert out[1:] == ["Traceback (most recent call last):", "  x", "KeyError: 'a'"]
+
+
+def test_an_undated_line_after_the_server_started_gets_a_date_and_the_level_of_its_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _rotator(monkeypatch)
+    feed = [
+        "2026-12-15 07:08:41,271 - INFO - hindsight_api.config - up",
+        "INFO:     127.0.0.1:5 - GET /health 200",
+        "WARNING:  slow",
+        "plain text",
+        "",
+    ]
+    out = list(mod.convert_stream(feed, lambda: _NOW))
+    assert out == [
+        "2026-12-15 07:08:41,271 INFO hindsight_api.config: up",
+        f"{_NOW} INFO hindsight_api.stdout: 127.0.0.1:5 - GET /health 200",
+        f"{_NOW} WARNING hindsight_api.stdout: slow",
+        f"{_NOW} INFO hindsight_api.stdout: plain text",
+    ]
+
+
+def _egress_check(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    spec = importlib.util.spec_from_file_location(
+        "hindsight_egress_check", _HERMES / "hindsight" / "egress-check.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "hindsight_egress_check", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_egress_check_prints_fail_for_a_line_that_cannot_connect_and_goes_on(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Code review of FRE-1856: one dropped connection must not end the run with a traceback."""
+    mod = _egress_check(monkeypatch)
+    calls: list[str] = []
+
+    def refuse(address: tuple[str, int], timeout: float) -> socket.socket:
+        calls.append(address[0])
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(mod.socket, "create_connection", refuse)
+    monkeypatch.setattr(mod.socket, "gethostbyname", lambda _name: "192.0.2.1")
+    code = mod.main(["egress-check.py", "hindsight", "no-such-proxy"])
+    out = capsys.readouterr().out
+    wanted = len(mod.expectations("hindsight"))
+    assert code == 1
+    assert len(calls) == wanted, "every target was tried"
+    assert out.count("FAIL CONNECT") == wanted
+    assert "error:ConnectionRefusedError" in out
+
+
+def test_the_network_check_expects_what_the_design_promises_and_fails_on_a_wrong_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    spec = importlib.util.spec_from_file_location(
+        "hindsight_network_check", _HERMES / "hindsight" / "network-check.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "hindsight_network_check", mod)
+    spec.loader.exec_module(mod)
+    # The model network: every Caddy listener but :8600 refuses; the Webapp of Hermes is not reachable.
+    assert {(h, p) for h, p, _path, e in mod.MODEL if e == "403"} >= {
+        ("caddy", 80),
+        ("caddy", 8601),
+        ("caddy", 9200),
+        ("caddy", 8600),
+    }
+    assert ("hermes", 9120, "/", "unreachable") in mod.MODEL
+    assert ("hermes", 9120, "/", "unreachable") in mod.LINK
+    assert ("caddy", 8600, "/health", "unreachable") in mod.LINK
+    # The truth table of the comparison, with a seeded negative for each kind.
+    assert mod.matches("403", "403") and not mod.matches("403", "200")
+    assert mod.matches("not403", "502") and not mod.matches("not403", "403")
+    assert not mod.matches("not403", "error:TimeoutError")
+    assert mod.matches("unreachable", "error:ConnectionRefusedError")
+    assert not mod.matches("unreachable", "200")
+
+    class _Down:
+        def __init__(self, *_args: object, **_kw: object) -> None:
+            raise ConnectionRefusedError
+
+    monkeypatch.setattr(mod.http.client, "HTTPConnection", _Down)
+    assert mod.status_of("caddy", 80, "/") == "error:ConnectionRefusedError"
+    assert mod.main(["network-check.py", "model"]) == 1, "nothing answers: the 403 lines fail"
+    assert mod.main(["network-check.py"]) == 2
 
 
 def test_the_run_script_keeps_the_server_as_pid_one_and_copies_its_output_to_the_rotator() -> None:
@@ -528,31 +707,84 @@ def test_the_nudge_interval_is_set_on_purpose() -> None:
 def test_hindsight_starts_after_its_database_is_healthy_and_the_folders_exist(
     compose: dict[str, object],
 ) -> None:
-    depends = _svc(compose, "hindsight")["depends_on"]
-    assert depends["hindsight-db"]["condition"] == "service_healthy"
-    assert depends["hermes-config"]["condition"] == "service_completed_successfully"
+    depends = _dict(_svc(compose, "hindsight")["depends_on"])
+    assert _dict(depends["hindsight-db"])["condition"] == "service_healthy"
+    assert _dict(depends["hermes-config"])["condition"] == "service_completed_successfully"
     assert "healthcheck" in _svc(compose, "hindsight")
     assert "healthcheck" in _svc(compose, "hindsight-db")
+
+
+def test_hermes_waits_for_hindsight_to_be_healthy_but_starts_without_it(
+    compose: dict[str, object],
+) -> None:
+    """Code review of FRE-1856: a turn in the first minute after a deploy must find the memory server up.
+
+    `required: false` is on purpose: when Hindsight never turns healthy, Hermes still starts (Compose warns)
+    and runs on its built-in memory. A memory trial must not take the assistant down.
+    """
+    depends = _dict(_svc(compose, "hermes")["depends_on"])
+    assert _dict(depends["hindsight"]) == {"condition": "service_healthy", "required": False}
+    # The overlay check still gates the start (FRE-1842).
+    assert _dict(depends["hermes-overlay-check"])["condition"] == "service_completed_successfully"
+
+
+def test_hindsight_gets_75_seconds_to_stop_because_its_start_script_drains_for_60(
+    compose: dict[str, object],
+) -> None:
+    """start-all.sh traps SIGTERM and waits up to 60 s; Docker's default of 10 s would cut a retain."""
+    assert _svc(compose, "hindsight")["stop_grace_period"] == "75s"
+
+
+def test_the_proxy_has_a_new_image_tag_so_that_a_rollback_by_tag_restores_the_old_proxy(
+    compose: dict[str, object],
+) -> None:
+    assert _svc(compose, "hermes-proxy")["image"] == _PROXY_TAG
+    assert _PROXY_TAG != "seshat-hermes-proxy:0.1"
+    readme = (_HERMES / "README.md").read_text(encoding="utf-8")
+    assert _PROXY_TAG in readme and "seshat-hermes-proxy:0.1" in readme
+
+
+def test_caddy_owns_the_model_network_and_the_guard_refuses_it_on_every_listener_but_8600() -> None:
+    cloud = yaml.safe_load(_CLOUD.read_text(encoding="utf-8"))
+    net = cloud["networks"]["hindsight-model"]
+    assert net["name"] == "seshat_hindsight_model"
+    assert net["internal"] is True and net["enable_ipv6"] is False
+    assert net["ipam"]["config"] == [{"subnet": _MODEL_SUBNET}]
+    joined = [
+        n
+        for n, svc in cloud["services"].items()
+        if "hindsight-model" in (svc.get("networks") or {})
+    ]
+    assert joined == ["caddy"]
+    # The guard names the Hermes network and this one. Every listener but :8600 imports it first, and a test
+    # in test_hermes_signal.py checks that scan (it also checks the Hermes subnet).
+    text = _CADDYFILE.read_text(encoding="utf-8")
+    guard = text.split("(hermes_refuse) {", 1)[1].split("\n}\n", 1)[0]
+    matcher = [ln.split() for ln in guard.splitlines() if ln.strip().startswith("@hermes_peer")]
+    assert matcher == [["@hermes_peer", "remote_ip", "10.209.0.0/24", _MODEL_SUBNET]]
 
 
 # ---------------------------------------------------------------- AC8: the real shipper on a Hindsight log file
 
 
-def test_l3_the_real_shipper_reads_a_hindsight_log_removes_identifiers_and_keeps_the_logger() -> (
-    None
-):
+def test_l3_the_real_shipper_reads_a_hindsight_log_removes_identifiers_and_keeps_the_logger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """AC8: server lines, converted by the rotator, reach the output as kind `log` with no identifier left."""
     from tests.scripts import filebeat_hermes_harness as fb
 
-    mod = _rotator()
+    mod = _rotator(monkeypatch)
     phone = "+" + "1555" + "0100003"
     stamp = "2026-12-15 07:08:41,271"
     server_lines = [
+        "Starting Hindsight: SENTINEL-HS-BOOT",
         f"{stamp} - INFO - hindsight_api.config - LLM: provider=openai, model=unsloth/qwen4-35b-a3b",
         f"{stamp} - WARNING - hindsight_api.engine.retain - slow for bank_id=hermes document=s1 {phone}",
         f"{stamp} - INFO - hindsight_api.worker.poller - SENTINEL-HS-DONE",
     ]
-    converted = "\n".join(mod.convert_stream(server_lines)) + "\n"
+    converted = (
+        "\n".join(mod.convert_stream(server_lines, lambda: "2026-12-15 07:08:40,000")) + "\n"
+    )
     config = yaml.safe_load(_FILEBEAT.read_text(encoding="utf-8"))
     variant = fb.console_variant(config, config["filebeat.inputs"], config["processors"])
     events = fb.run_filebeat(
@@ -560,7 +792,9 @@ def test_l3_the_real_shipper_reads_a_hindsight_log_removes_identifiers_and_keeps
     )
     text = json.dumps(events)
     assert phone not in text and "0100003" not in text
-    hermes = [cast("dict[str, Any]", e["hermes"]) for e in events]
+    hermes = [_dict(e["hermes"]) for e in events]
+    # The line before the first server line (a start-up failure) reaches the output too.
+    assert any("SENTINEL-HS-BOOT" in str(h["message"]) for h in hermes)
     assert {h["kind"] for h in hermes} == {"log"}
     assert all(str(h["logger"]).startswith("hindsight_api.") for h in hermes)
     assert any(

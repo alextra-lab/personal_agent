@@ -29,10 +29,17 @@ REFUSED = (
 
 
 def status_of(proxy: str, target: str) -> str:
-    """Return the status code of a CONNECT to target (host:port) through the proxy."""
-    with socket.create_connection((proxy, 3128), timeout=30) as sock:
-        sock.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
-        line = sock.recv(200).split(b"\r\n")[0].decode(errors="replace")
+    """Return the status code of a CONNECT to target (host:port) through the proxy.
+
+    A connection error (a timeout, a refused or reset connection, an unknown proxy name) is not raised: it returns
+    `error:<ExceptionClass>`, which matches no expected status, so `main` prints FAIL for that line and goes on.
+    """
+    try:
+        with socket.create_connection((proxy, 3128), timeout=30) as sock:
+            sock.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
+            line = sock.recv(200).split(b"\r\n")[0].decode(errors="replace")
+    except OSError as exc:
+        return f"error:{type(exc).__name__}"
     return line.split(" ")[1] if line.count(" ") >= 1 else line
 
 

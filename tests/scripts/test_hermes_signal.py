@@ -164,7 +164,8 @@ def test_the_hermes_project_renders(hermes: dict[str, object]) -> None:
 
 def test_hermes_joins_the_shared_network_but_not_the_seshat_one(hermes: dict[str, object]) -> None:
     services = _services(hermes)
-    assert _networks_of(services["hermes"]) == {_NET, "hermes-private"}
+    # `hindsight-link` (FRE-1856) is shared with Hindsight only; Caddy is not on it.
+    assert _networks_of(services["hermes"]) == {_NET, "hermes-private", "hindsight-link"}
     for name, svc in services.items():
         assert "cloud-sim" not in _networks_of(svc), name
     networks = hermes["networks"]
@@ -178,9 +179,9 @@ def test_only_hermes_joins_the_shared_network_from_the_hermes_file(
     hermes: dict[str, object],
 ) -> None:
     members = {n for n, svc in _services(hermes).items() if _NET in _networks_of(svc)}
-    # FRE-1856: Hindsight reaches the model listener through the same network. tests/scripts/test_hermes_hindsight.py
-    # pins its other networks.
-    assert members == {"hermes", "hindsight"}
+    # Strict (FRE-1856, code review): Hindsight is NOT a member. On this network it could reach the Hermes Webapp.
+    # It has a network of its own for the model listener (tests/scripts/test_hermes_hindsight.py).
+    assert members == {"hermes"}
 
 
 def test_the_private_network_is_internal_and_the_egress_networks_have_one_member_each(

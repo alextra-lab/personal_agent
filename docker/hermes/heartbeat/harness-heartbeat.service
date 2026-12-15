@@ -1,18 +1,20 @@
 [Unit]
 Description=Write the harness heartbeat line for the Hermes log shipper (FRE-1857)
 Documentation=file:///opt/seshat/docker/hermes/README.md
-After=docker.service
 
 [Service]
 Type=oneshot
-# Root, because it reads the Docker volume and writes one file in it. No secret, so no EnvironmentFile. No OnFailure:
+# Root, because the folder is root-owned (nobody of the Hermes stack can write there). No Docker call. No secret, so no
+# EnvironmentFile. No OnFailure:
 # a missing heartbeat is the signal itself, and the Grafana rule "Hermes log shipper: no heartbeat" reads it.
 ExecStart=/usr/local/libexec/harness-heartbeat
 TimeoutStartSec=60s
 ProtectSystem=strict
-# The folder logs/ of the Hermes data volume. The `-` lets the unit start when the volume does not exist yet (the
-# script then fails with a clear message).
-ReadWritePaths=-/var/lib/docker/volumes/hermes_hermes_data/_data/logs
+# Only the root-owned heartbeat folder (the installer makes it). It is NOT in the Hermes data volume: the Hermes uid owns
+# that one, and a symlink or a forged line there would give a root write or silence the alerts. ProtectSystem=strict
+# does not cover /dev, so PrivateDevices=yes: a link to a block device gets no root write.
+ReadWritePaths=/var/log/harness-heartbeat
+PrivateDevices=yes
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes

@@ -659,6 +659,17 @@ services:
         read_only: true
         volume:
           subpath: logs
+      # The harness heartbeat (FRE-1857): a ROOT-OWNED host folder, written by a host timer, mounted read-only at its
+      # own path. It is not under /var/log/hermes and not in the Hermes data volume: the Hermes uid owns `logs/` there,
+      # so Hermes could plant a symlink for the root timer or forge `state=seshat` lines. No Hermes, Hindsight or
+      # sandbox mount reaches this folder (tests/scripts/test_harness_heartbeat.py). `create_host_path: true`: with no
+      # folder, Docker makes a root-owned one, and the shipper still starts (the installer makes it first).
+      - type: bind
+        source: /var/log/harness-heartbeat
+        target: /var/log/harness-heartbeat
+        read_only: true
+        bind:
+          create_host_path: true
       - filebeat_hermes_registry_cloud:/usr/share/filebeat/data
     depends_on:
       elasticsearch:

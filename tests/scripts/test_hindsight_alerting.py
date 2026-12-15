@@ -404,8 +404,8 @@ def events(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]
         {
             "agent.log": _fixture(_AGENT_LINES),
             "hindsight/hindsight.log": _fixture(_HINDSIGHT_LINES),
-            "heartbeat/heartbeat.log": _heartbeat_text(tmp_path_factory.mktemp("hb")),
         },
+        heartbeat_files={"heartbeat.log": _heartbeat_text(tmp_path_factory.mktemp("hb"))},
         markers=["SENTINEL-AGENT-DONE", "SENTINEL-HINDSIGHT-DONE", "SENTINEL-HEARTBEAT-DONE"],
     )
     by_second: dict[str, dict[str, Any]] = {}

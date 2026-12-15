@@ -5,7 +5,8 @@
 #   - agent.log (the Python log of Hermes, INFO and above) as hermes.kind "log";
 #   - usage/usage.jsonl (one row per model call, written by the usage hook) as hermes.kind "usage".
 # (FRE-1856: a third file, hindsight/hindsight.log, the log of the Hindsight server, shipped as hermes.kind "log".)
-# (FRE-1857: a fourth file, heartbeat/heartbeat.log, the harness heartbeat of the host timer, shipped as hermes.kind "log".)
+# (FRE-1857: a fourth file, /var/log/harness-heartbeat/heartbeat.log, the harness heartbeat of the host timer, in a root-owned
+# folder outside the Hermes volume, shipped as hermes.kind "log".)
 # The folder arrives through ONE read-only subpath mount (docker-compose.cloud.yml). Nothing else of
 # the Hermes volume is reachable.
 #
@@ -82,16 +83,17 @@ filebeat.inputs:
           match: after
           max_lines: 200
           timeout: 5s
-  # The harness heartbeat (FRE-1857). A host timer (docker/hermes/heartbeat/) appends one line every 5 minutes into
-  # logs/heartbeat/heartbeat.log of the Hermes data volume: `<date> <time> INFO harness.heartbeat: state=<hermes|seshat|
-  # unknown> every=5m`. It is the one true signal of the harness state that Grafana can read (the Hindsight alert rules),
-  # and its absence says that this shipper or the timer is down. The line has the Hermes log shape, so the same parser,
-  # redaction and guard below apply. The folder is a subfolder of the logs folder that this shipper already mounts.
+  # The harness heartbeat (FRE-1857). A host timer (docker/hermes/heartbeat/) appends one line every 5 minutes to
+  # /var/log/harness-heartbeat/heartbeat.log: `<date> <time> INFO harness.heartbeat: state=<hermes|seshat|unknown>
+  # every=5m`. It is the one true signal of the harness state that Grafana can read (the Hindsight alert rules), and its
+  # absence says that this shipper or the timer is down. The folder is root-owned on the host and mounted read-only at
+  # its own path (docker-compose.cloud.yml), NOT in the Hermes data volume: Hermes owns `logs/` there and could forge the
+  # line or plant a symlink. The line has the Hermes log shape, so the same parser, redaction and guard below apply.
   - type: filestream
     id: harness-heartbeat
     paths:
-      - /var/log/hermes/heartbeat/heartbeat.log
-      - /var/log/hermes/heartbeat/heartbeat.log.[0-9]
+      - /var/log/harness-heartbeat/heartbeat.log
+      - /var/log/harness-heartbeat/heartbeat.log.[0-9]
     file_identity.fingerprint: ~
     prospector.scanner.fingerprint:
       enabled: true

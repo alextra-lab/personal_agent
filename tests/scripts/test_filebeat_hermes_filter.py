@@ -433,10 +433,10 @@ def test_l2_the_inputs_read_only_the_four_files_with_a_small_fingerprint(
     assert isinstance(inputs, list) and len(inputs) == 4
     paths = sorted(p for i in inputs for p in i["paths"])
     assert paths == [
+        "/var/log/harness-heartbeat/heartbeat.log",
+        "/var/log/harness-heartbeat/heartbeat.log.[0-9]",
         "/var/log/hermes/agent.log",
         "/var/log/hermes/agent.log.[0-9]",
-        "/var/log/hermes/heartbeat/heartbeat.log",
-        "/var/log/hermes/heartbeat/heartbeat.log.[0-9]",
         "/var/log/hermes/hindsight/hindsight.log",
         "/var/log/hermes/hindsight/hindsight.log.[0-9]",
         "/var/log/hermes/usage/usage.jsonl",

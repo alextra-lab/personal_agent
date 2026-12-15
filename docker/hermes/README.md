@@ -959,8 +959,8 @@ database has a nightly copy off the VPS. Nothing here changes Seshat's data, Ses
 | `backup/env.example` | The four R2 names of the root-only env file `/etc/hindsight-backup/backup.env`. The ntfy URL has its own root-only file, `/etc/hindsight-backup/ntfy.env` (the installer writes it) |
 | `backup/install-hindsight-backup.sh` | The installer (idempotent; `--dry-run` first) |
 | `backup/restore-check.sh` | AC 3a: restore a local dump into a throwaway container and compare the row count of every table |
-| `heartbeat/harness-heartbeat`, `.service`, `.timer`, `install-harness-heartbeat.sh` | The harness heartbeat: a host timer writes one line every 5 minutes with the harness state into `logs/heartbeat/heartbeat.log` of the Hermes data volume. The alert rules read it (see "Alerts") |
-| `../../config/filebeat/filebeat-hermes.yml` | A fourth input, `harness-heartbeat`, reads that file. A rebuild of the shipper is a deploy step (`make rebuild-filebeat-hermes`) |
+| `heartbeat/harness-heartbeat`, `.service`, `.timer`, `install-harness-heartbeat.sh` | The harness heartbeat: a host timer writes one line every 5 minutes with the harness state into `/var/log/harness-heartbeat/heartbeat.log`, a root-owned host folder that is NOT in the Hermes data volume. The alert rules read it (see "Alerts") |
+| `../../config/filebeat/filebeat-hermes.yml` | A fourth input, `harness-heartbeat`, reads that file. `../../docker-compose.cloud.yml` gives the shipper the folder as its own read-only bind mount, at the same path. A rebuild of the shipper is a deploy step (`make rebuild-filebeat-hermes`) |
 | `../../config/grafana/provisioning/alerting/hindsight_alerting.yaml` | One contact point and four rules (the new file; the grounding rule is untouched) |
 | `../../config/grafana/dashboards/hermes_turns.json` | The row "Hindsight memory": saves, lookups and failures over time |
 | `../../docker-compose.cloud.yml` | The Grafana service gets `HINDSIGHT_ALERT_NTFY_URL=${AGENT_OWNER_NTFY_URL:-}` |
@@ -1031,7 +1031,15 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
   `make down`, a slow reboot). The first version of rule (c) used "no `agent-logs*` line" as a proxy and paged falsely in
   those cases. The true signal is a heartbeat: `harness-heartbeat.timer` (host, every 5 minutes on the clock and 1 minute
   after boot) appends one line `<UTC stamp> INFO harness.heartbeat: state=<hermes|seshat|unknown> every=5m` to
-  `logs/heartbeat/heartbeat.log` of the Hermes data volume (through the mount point of the volume; no `docker compose`).
+  `/var/log/harness-heartbeat/heartbeat.log` (a root-owned folder of the host, mode 755, file 644; the script calls no Docker command).
+  **The folder is deliberately NOT in the Hermes data volume.** Hermes is an LLM agent with tools, and the Hermes uid owns `logs/`
+  of that volume (`hermes-config` chowns it). A heartbeat file there could be replaced by a symlink (the root timer would then
+  write through it, also to a device), and Hermes could append `state=seshat` lines, which would silence every Hindsight rule. Here
+  no Hermes, Hindsight or sandbox mount reaches the folder (`test_the_heartbeat_folder_is_reachable_from_no_mount_of_the_hermes_stack`),
+  and `filebeat-hermes` mounts it read-only. The unit has `ReadWritePaths=/var/log/harness-heartbeat` only and `PrivateDevices=yes`
+  (`ProtectSystem=strict` does not cover `/dev`). The two backup units have `PrivateDevices=yes` too: the job uses only `/dev/null`,
+  and `docker exec` talks to the socket in `/run` with no tty. The folder is not in `unreadable-paths` of Podman: it holds no
+  secret, and the sandbox uid cannot write there (root owner, 755).
   `filebeat-hermes` ships it: that shipper runs under BOTH harness states (`harness.sh switch seshat` leaves it running), so
   the line reaches `hermes-telemetry-*` whatever Seshat does. A state file that is missing, empty or odd is written as
   `unknown`, which pages nobody. The rules:
@@ -1045,7 +1053,7 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
   - **(c) The harness is seshat:** neither rule fires, whatever Seshat does. `tests/scripts/test_hindsight_alerting.py` runs
     the real rules over timelines (healthy, Hindsight down, shipper down, a switch each way, a short gap, a Hindsight
     restart, Seshat down, a state that is unknown).
-  - **Costs and limits.** A heartbeat that stops for another reason (timer stopped, volume missing) pushes as "shipper
+  - **Costs and limits.** A heartbeat that stops for another reason (timer stopped, folder missing) pushes as "shipper
     silent". A reboot that keeps Hermes down more than 15 minutes pushes too (it is true: Hermes is down). A Hindsight that
     needs more than about 15 minutes to start after `switch hermes` pushes.
 - **Rule (b) windows.** The saves window starts at the same time as the turns window, so a save does not age out while its
@@ -1088,13 +1096,18 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
 6. **Enable the timer only after step 5 worked:** `sudo docker/hermes/backup/install-hindsight-backup.sh --enable-timer`. A timer
    that runs without the bucket fails every night and pushes every night.
 7. **The heartbeat, before Grafana** (the alert rules need it):
-   1. Rebuild the shipper, which has a new input: `make rebuild-filebeat-hermes`, then `make check-filebeat-hermes`.
-   2. Install the timer: `sudo docker/hermes/heartbeat/install-harness-heartbeat.sh --dry-run`, then without `--dry-run`, then
-      `sudo docker/hermes/heartbeat/install-harness-heartbeat.sh --enable-timer`.
-   3. Check: `sudo systemctl start harness-heartbeat.service`; the line is in
-      `/var/lib/docker/volumes/hermes_hermes_data/_data/logs/heartbeat/heartbeat.log` (`state=hermes` or `state=seshat`,
-      the same as `cat telemetry/harness_state`); after a minute a document with `hermes.logger: harness.heartbeat` is in
-      `hermes-telemetry-*` (count it with the credential method of FRE-361, names only).
+   1. Install without the timer: `sudo docker/hermes/heartbeat/install-harness-heartbeat.sh --dry-run`, then without `--dry-run`.
+      It makes the root-owned folder `/var/log/harness-heartbeat` (755), the script and the two units.
+   2. Rebuild the shipper, which has a new input and a new read-only mount: `make rebuild-filebeat-hermes`, then
+      `make check-filebeat-hermes`.
+   3. Enable the timer: `sudo docker/hermes/heartbeat/install-harness-heartbeat.sh --enable-timer`.
+   4. Check: `sudo systemctl start harness-heartbeat.service`; `ls -ld /var/log/harness-heartbeat` shows `drwxr-xr-x root root`;
+      the line is in `/var/log/harness-heartbeat/heartbeat.log` (`state=hermes` or `state=seshat`, the same as
+      `cat telemetry/harness_state`); after a minute a document with `hermes.logger: harness.heartbeat` is in
+      `hermes-telemetry-*` (count it with the credential method of FRE-361, names only). Read-only mount: the shipper cannot write
+      there: `docker exec cloud-sim-filebeat-hermes touch /var/log/harness-heartbeat/x` must fail with "Read-only file system". The Hermes container must not see the folder:
+      `docker exec <the hermes container from docker ps> ls /var/log/harness-heartbeat` fails with "No such file".
+   5. Check that `systemctl start hindsight-backup.service` still works with `PrivateDevices=yes` (step 5 above does this).
 8. **Grafana, through the harness** (`make restart` is `compose restart` and does NOT load a new variable; the new variable and
    the new provisioning file need a recreate): first `HARNESS_DRY_RUN=1 bash infrastructure/scripts/harness.sh up grafana`
    and read the commands, then `bash infrastructure/scripts/harness.sh up grafana`. Check `GET /api/health`, the provisioned

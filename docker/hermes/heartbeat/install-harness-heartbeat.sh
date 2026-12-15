@@ -3,7 +3,8 @@
 #
 #   sudo docker/hermes/heartbeat/install-harness-heartbeat.sh [--dry-run] [--enable-timer]
 #
-# What it does: the script to /usr/local/libexec, the two units to /etc/systemd/system, `systemctl daemon-reload`. Only
+# What it does: the root-owned folder /var/log/harness-heartbeat (755; `filebeat-hermes` mounts it read-only; nothing of the
+# Hermes stack reaches it), the script to /usr/local/libexec, the two units to /etc/systemd/system, `systemctl daemon-reload`. Only
 # with --enable-timer: `systemctl enable --now harness-heartbeat.timer`. It never touches Docker, Grafana or Hermes.
 # --dry-run prints each action and changes nothing. --root DIR and --no-systemctl are for the test.
 set -euo pipefail
@@ -37,6 +38,9 @@ if [ "$DRY" = 0 ] && [ -z "$ROOT" ] && [ "$(id -u)" != 0 ]; then
 fi
 
 run install -d -m 755 "$LIBEXEC" "$UNITS"
+# Root-owned, so nobody of the Hermes stack can write in it. The root of a test (--root) is not root-owned: install -d keeps
+# the invoking user there.
+run install -d -m 755 "$ROOT/var/log/harness-heartbeat"
 run install -m 755 "$HERE/harness-heartbeat" "$LIBEXEC/harness-heartbeat"
 for unit in harness-heartbeat.service harness-heartbeat.timer; do
   run install -m 644 "$HERE/$unit" "$UNITS/$unit"

@@ -1,0 +1,175 @@
+#!/bin/bash
+# Install the nightly Hindsight backup on the host (FRE-1857). Idempotent. Run as root, by master, from a checkout.
+#
+#   sudo docker/hermes/backup/install-hindsight-backup.sh [--dry-run] [--public-key FILE [--expect-fingerprint FPR]]
+#                                                          [--ntfy-from-env-file FILE] [--enable-timer]
+#   sudo ... --set-env NAME          read ONE value from standard input into the env file (a secret never goes in argv)
+#
+# What it does: (1) the script to /usr/local/libexec, the units to /etc/systemd/system, `systemctl daemon-reload`;
+# (2) /var/backups/hindsight (mode 700) and /etc/hindsight-backup (mode 700);
+# (3) the env file /etc/hindsight-backup/backup.env (mode 600) from env.example when it does not exist yet, and, with
+#     --ntfy-from-env-file, the copy of AGENT_OWNER_NTFY_URL (the value is never printed);
+# (4) with --public-key, the public key file of the backup, checked (armored PUBLIC key, no private key, can encrypt,
+#     and with --expect-fingerprint the primary fingerprint matches) and copied to /etc/hindsight-backup (mode 600);
+# (5) both folders appended to /etc/hermes-podman/unreadable-paths when that file exists (once);
+# (6) only with --enable-timer: `systemctl enable --now hindsight-backup.timer`. Enable it after the owner prerequisites
+#     exist and one manual run worked. A timer that runs without the bucket fails every night and pushes every night.
+#
+# It never starts the backup, never touches Docker, Grafana or Hermes. --dry-run prints each action and changes nothing.
+# --root DIR and --no-systemctl are for the test: they put everything under DIR and skip systemctl.
+set -euo pipefail
+
+DRY=0
+ROOT=""
+SYSTEMCTL=1
+ENABLE=0
+PUBKEY=""
+EXPECT_FPR=""
+NTFY_FILE=""
+SET_ENV=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --root) ROOT=${2%/}; shift ;;
+    --no-systemctl) SYSTEMCTL=0 ;;
+    --enable-timer) ENABLE=1 ;;
+    --public-key) PUBKEY=$2; shift ;;
+    --expect-fingerprint) EXPECT_FPR=$2; shift ;;
+    --ntfy-from-env-file) NTFY_FILE=$2; shift ;;
+    --set-env) SET_ENV=$2; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+LIBEXEC=$ROOT/usr/local/libexec
+UNITS=$ROOT/etc/systemd/system
+CONF=$ROOT/etc/hindsight-backup
+ENV_FILE=$CONF/backup.env
+KEY_DEST=$CONF/backup-public-key.asc
+DATA=$ROOT/var/backups/hindsight
+UNREADABLE=$ROOT/etc/hermes-podman/unreadable-paths
+SETTINGS=(HINDSIGHT_BACKUP_S3_ENDPOINT HINDSIGHT_BACKUP_S3_BUCKET HINDSIGHT_BACKUP_S3_ACCESS_KEY_ID
+  HINDSIGHT_BACKUP_S3_SECRET_ACCESS_KEY HINDSIGHT_BACKUP_NTFY_URL)
+
+say() { echo "== $*"; }
+run() {
+  if [ "$DRY" = 1 ]; then echo "+ $*"; else "$@"; fi
+}
+fail() { echo "install-hindsight-backup: $*" >&2; exit 1; }
+
+if [ "$DRY" = 0 ] && [ -z "$ROOT" ] && [ "$(id -u)" != 0 ]; then
+  echo "run as root (or use --dry-run)" >&2
+  exit 1
+fi
+
+# Put NAME=VALUE in the env file: replace the line or append it. The value is never printed. Mode stays 600.
+set_env_value() {
+  local name=$1 value=$2 found=0 tmp
+  case " ${SETTINGS[*]} " in *" $name "*) ;; *) fail "not a setting of the backup: $name" ;; esac
+  [ -n "$value" ] || fail "the value of $name is empty"
+  if [[ $value =~ [[:space:]\"\'\\\`] ]]; then fail "the value of $name holds a space, a quote, a backslash or a backtick"; fi
+  if [ "$DRY" = 1 ]; then echo "+ set $name in $ENV_FILE (value not shown)"; return; fi
+  tmp=$(mktemp "$CONF/.env.XXXXXX")
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line == "$name="* ]]; then
+      printf '%s=%s\n' "$name" "$value" >>"$tmp"
+      found=1
+    else
+      printf '%s\n' "$line" >>"$tmp"
+    fi
+  done <"$ENV_FILE"
+  [ "$found" = 1 ] || printf '%s=%s\n' "$name" "$value" >>"$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$ENV_FILE"
+}
+
+umask 077
+
+# ---- --set-env: one value from standard input, then stop ------------------------------------------------
+if [ -n "$SET_ENV" ]; then
+  [ -f "$ENV_FILE" ] || fail "$ENV_FILE does not exist: run the installer without --set-env first"
+  IFS= read -r value || true
+  set_env_value "$SET_ENV" "$value"
+  echo "set $SET_ENV in $ENV_FILE"
+  exit 0
+fi
+
+# ---- the public key is checked before anything is written ------------------------------------------------
+if [ -n "$PUBKEY" ]; then
+  [ -r "$PUBKEY" ] || fail "cannot read the key file $PUBKEY"
+  if grep -q 'PRIVATE KEY BLOCK' "$PUBKEY"; then fail "$PUBKEY holds a private key. Give the PUBLIC key file only"; fi
+  grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$PUBKEY" || fail "$PUBKEY is not an armored public key"
+  if [ "$DRY" = 0 ]; then
+    checkhome=$(mktemp -d)
+    trap 'rm -rf "$checkhome"' EXIT
+    listing=$(gpg --homedir "$checkhome" --batch --no-tty --show-keys --with-colons "$PUBKEY" 2>/dev/null) ||
+      fail "gpg cannot read $PUBKEY"
+    # field 12 = key capabilities: an `e` on the primary key or on a subkey can encrypt
+    grep -E '^(pub|sub):' <<<"$listing" | cut -d: -f12 | grep -qi 'e' || fail "no key in $PUBKEY can encrypt"
+    if [ -n "$EXPECT_FPR" ]; then
+      want=$(tr -d ' ' <<<"$EXPECT_FPR" | tr '[:lower:]' '[:upper:]')
+      have=$(grep '^fpr:' <<<"$listing" | head -n 1 | cut -d: -f10 | tr '[:lower:]' '[:upper:]' || true)
+      [ "$have" = "$want" ] || fail "the primary fingerprint of $PUBKEY is not the expected one"
+    fi
+  fi
+fi
+
+say "files"
+run install -d -m 755 "$LIBEXEC" "$UNITS"
+run install -m 755 "$HERE/hindsight-backup" "$LIBEXEC/hindsight-backup"
+for unit in hindsight-backup.service hindsight-backup-failure.service hindsight-backup.timer; do
+  run install -m 644 "$HERE/$unit" "$UNITS/$unit"
+done
+run install -d -m 700 "$CONF" "$DATA"
+
+say "env file"
+if [ "$DRY" = 1 ]; then
+  echo "+ create $ENV_FILE from env.example when it is missing (mode 600)"
+elif [ ! -f "$ENV_FILE" ]; then
+  grep -v '^#' "$HERE/env.example" | grep -v '^$' >"$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+  echo "created $ENV_FILE (values empty: fill them, see the README)"
+else
+  chmod 600 "$ENV_FILE"
+  echo "$ENV_FILE exists: left as it is"
+fi
+if [ -n "$NTFY_FILE" ]; then
+  [ -r "$NTFY_FILE" ] || fail "cannot read $NTFY_FILE"
+  ntfy=$(grep -m1 '^AGENT_OWNER_NTFY_URL=' "$NTFY_FILE" | cut -d= -f2- || true)
+  ntfy=${ntfy#\"}; ntfy=${ntfy%\"}; ntfy=${ntfy#\'}; ntfy=${ntfy%\'}
+  [ -n "$ntfy" ] || fail "AGENT_OWNER_NTFY_URL is not set in $NTFY_FILE"
+  set_env_value HINDSIGHT_BACKUP_NTFY_URL "$ntfy"
+  echo "copied the ntfy URL from $NTFY_FILE (value not shown)"
+fi
+
+if [ -n "$PUBKEY" ]; then
+  say "public key"
+  run install -m 600 "$PUBKEY" "$KEY_DEST"
+fi
+
+say "unreadable paths of the Podman sandbox"
+if [ -f "$UNREADABLE" ] || [ "$DRY" = 1 ]; then
+  for p in /var/backups/hindsight /etc/hindsight-backup; do
+    if [ "$DRY" = 1 ]; then
+      echo "+ append $p to $UNREADABLE when it is not there yet"
+    elif ! grep -qxF "$p" "$UNREADABLE"; then
+      printf '%s\n' "$p" >>"$UNREADABLE"
+      echo "added $p"
+    fi
+  done
+else
+  echo "no $UNREADABLE yet: add /var/backups/hindsight and /etc/hindsight-backup when the Podman runtime is installed"
+fi
+
+if [ "$SYSTEMCTL" = 1 ]; then
+  say "systemd"
+  run systemctl daemon-reload
+  if [ "$ENABLE" = 1 ]; then
+    run systemctl enable --now hindsight-backup.timer
+  else
+    echo "the timer is NOT enabled. After one good manual run: systemctl enable --now hindsight-backup.timer"
+  fi
+fi
+echo "done"

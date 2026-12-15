@@ -1,0 +1,22 @@
+[Unit]
+Description=Nightly backup of the Hindsight database: local dump, encrypted copy in R2 (FRE-1857)
+Documentation=file:///opt/seshat/docker/hermes/README.md
+After=docker.service
+# One push to the owner's phone when this unit fails. The script never pushes a failure itself, so one failed run
+# gives exactly one push.
+OnFailure=hindsight-backup-failure.service
+
+[Service]
+Type=oneshot
+# Root, because it talks to the Docker socket. It does NOT load /opt/seshat/.env (that file holds every Seshat
+# secret). The one env file below holds the R2 key of the backup bucket and a copy of the ntfy URL: mode 600.
+# Missing file: the unit fails at once (no `-` before the path), and the failure push goes out.
+EnvironmentFile=/etc/hindsight-backup/backup.env
+ExecStart=/usr/local/libexec/hindsight-backup
+TimeoutStartSec=45min
+# The run writes only to its own folder (and to its private /tmp). It reads the harness state in /opt/seshat.
+ProtectSystem=strict
+ReadWritePaths=/var/backups/hindsight
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -1,0 +1,355 @@
+# FRE-1857: alerts for the Hindsight memory of Hermes. One push to the owner's phone (ntfy) for each incident.
+#
+# Three rules, one contact point. NO notification policy is provisioned here: a provisioned policy replaces the
+# whole policy tree of the instance. Each rule names its receiver itself (`notification_settings.receiver`), as the
+# grounding rule names `empty`. The grounding rule is not touched.
+#
+# Contact point. Grafana has no native ntfy type, so it is a webhook. The URL comes from the environment
+# (HINDSIGHT_ALERT_NTFY_URL; docker-compose.cloud.yml sets it to ${AGENT_OWNER_NTFY_URL:-}). The topic name is the secret
+# of the ntfy server, so it is never written here. The suffix `?template=grafana` selects the predefined ntfy template
+# that turns the Grafana webhook body into a readable message. The suffix also keeps the URL non-empty: Grafana refuses
+# to start when a webhook has an empty `url` (measured on 13.1.10: "required field 'url' is not specified"), and the local
+# compose file (docker-compose.yml) sets no variable. With no URL the push goes nowhere and Grafana still starts.
+# `disableResolveMessage: true`: one push per incident, no "resolved" push.
+#
+# Each query was built from a STORED document of hermes-telemetry-* (docker/hermes/README.md, "Hindsight backup and
+# alerts"): the shipper `filebeat-hermes` drops lines below INFO and every event that its guard rejects, `hermes.message`
+# is a `text` field (phrase queries only), and a Hindsight record can span several lines (RETAIN COMPLETE sits in the
+# record of the retain). The counts use a `filters` bucket, so a quiet period reads 0 and not "no data".
+#
+# noDataState OK and execErrState KeepLast: an Elasticsearch restart or a failed query must not push, and must not
+# resolve a firing alert. (The `Error` state would route through the receiver of the rule and push.)
+#
+# Provisioning is read at Grafana start only: a change here needs a recreate of Grafana (harness.sh up grafana).
+apiVersion: 1
+contactPoints:
+- orgId: 1
+  name: hindsight-ntfy
+  receivers:
+  - uid: hindsight-ntfy-webhook
+    type: webhook
+    disableResolveMessage: true
+    settings:
+      url: ${HINDSIGHT_ALERT_NTFY_URL}?template=grafana
+      httpMethod: POST
+groups:
+- orgId: 1
+  name: hindsight-alerts
+  folder: Hermes
+  interval: 1m
+  rules:
+  - uid: hindsight-lookups-failing
+    title: 'Hindsight: memory lookups failing'
+    condition: D
+    data:
+    - refId: A
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"plugins.memory.hindsight" AND hermes.level:WARNING AND (hermes.message:"Hindsight recall failed" OR hermes.message:"hindsight_recall failed" OR hermes.message:"hindsight_reflect failed")
+        queryType: lucene
+        refId: A
+        timeField: '@timestamp'
+    - refId: B
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.level:WARNING AND hermes.message:"Memory provider hindsight"
+        queryType: lucene
+        refId: B
+        timeField: '@timestamp'
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: $A >= 3 || $B >= 1
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: math
+    - refId: D
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params: []
+          reducer:
+            params: []
+            type: avg
+          type: query
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: C
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: D
+        type: threshold
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    annotations:
+      summary: Hermes memory lookups fail.
+      description: 'Hindsight failed 3 or more memory lookups in 15 minutes, or Hermes warned at start that the Hindsight provider is unavailable. Hermes answers without memory. Check: docker compose -p hermes ps hindsight, then its log (docs: docker/hermes/README.md, Hindsight backup and alerts).'
+    isPaused: false
+    notification_settings:
+      receiver: hindsight-ntfy
+      repeat_interval: 24h
+  - uid: hindsight-no-saves
+    title: 'Hindsight: turns answered, nothing saved'
+    condition: D
+    data:
+    - refId: A
+      queryType: lucene
+      relativeTimeRange:
+        from: 22800
+        to: 1200
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"gateway.run" AND hermes.message:"response ready" AND NOT hermes.message:"platform=cron"
+        queryType: lucene
+        refId: A
+        timeField: '@timestamp'
+    - refId: B
+      queryType: lucene
+      relativeTimeRange:
+        from: 22800
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"hindsight_api.engine.retain.orchestrator" AND hermes.level:INFO AND hermes.message:"RETAIN COMPLETE"
+        queryType: lucene
+        refId: B
+        timeField: '@timestamp'
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: $A > 0 && $B == 0
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: math
+    - refId: D
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params: []
+          reducer:
+            params: []
+            type: avg
+          type: query
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: C
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: D
+        type: threshold
+    noDataState: OK
+    execErrState: KeepLast
+    for: 5m
+    annotations:
+      summary: Hermes answered turns, and Hindsight saved nothing.
+      description: Hermes answered at least one turn in the last 6 hours (ending 20 minutes ago), and Hindsight logged no finished save in the same 6 hours. The memory is not growing. Check the Hindsight log and the model server.
+    isPaused: false
+    notification_settings:
+      receiver: hindsight-ntfy
+      repeat_interval: 24h
+  - uid: hindsight-logs-silent
+    title: 'Hindsight: no log lines for 15 minutes'
+    condition: D
+    data:
+    - refId: A
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"hindsight_api.worker.poller"
+        queryType: lucene
+        refId: A
+        timeField: '@timestamp'
+    - refId: B
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-agent-logs
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: '*'
+        queryType: lucene
+        refId: B
+        timeField: '@timestamp'
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: $A == 0 && $B == 0
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: math
+    - refId: D
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params: []
+          reducer:
+            params: []
+            type: avg
+          type: query
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: C
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: D
+        type: threshold
+    noDataState: OK
+    execErrState: KeepLast
+    for: 2m
+    annotations:
+      summary: No log line from Hindsight, and none from the Seshat gateway, for 15 minutes.
+      description: 'The Hindsight worker logs every 30 seconds, and the Seshat gateway logs all the time. Both are silent, so either the Hermes log shipper (filebeat-hermes) is down, or Hindsight is stopped while the Hermes harness runs. Check: make harness-status, docker compose -p hermes ps, docker ps for cloud-sim-filebeat-hermes.'
+    isPaused: false
+    notification_settings:
+      receiver: hindsight-ntfy
+      repeat_interval: 24h

@@ -242,6 +242,11 @@ services:
       # each ES datasource once security is on. Grafana loads provisioning at start only, so
       # restart Grafana after a change.
       - GRAFANA_ES_PASSWORD=${GRAFANA_ES_PASSWORD:-}
+      # FRE-1857: the ntfy topic URL of the Hindsight alerts (config/grafana/provisioning/alerting/hindsight_alerting.yaml reads
+      # HINDSIGHT_ALERT_NTFY_URL). The same URL as the gateway uses for its owner pushes. `:-`, never `:?`: unset or empty is
+      # allowed (the pushes then go nowhere, and Grafana still starts: the provisioned URL has a fixed suffix). A new value
+      # needs a recreate of Grafana, not `make restart`: `compose restart` does not read the environment again.
+      - HINDSIGHT_ALERT_NTFY_URL=${AGENT_OWNER_NTFY_URL:-}
     volumes:
       - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./config/grafana/dashboards:/etc/grafana/dashboards:ro

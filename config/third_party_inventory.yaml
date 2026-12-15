@@ -599,3 +599,23 @@ components:
     upstream: {github: "containers/podman", track: "v5.4."}
     note: "FRE-1841. The runtime of the Hermes sandboxes (rootless Podman, one system unit). Debian packages float within trixie; apt takes the security updates. The units depend on behaviour that was measured with 5.4.2: the Docker-compatible API for every flag in check-bump.py, the cgroup wrapper, and the conmon leak of `exec`. After an update of the podman package, restart hermes-podman.service, run the hourly canary (hermes-podman-canary.service) and the probes in docker/hermes/README.md. Release notes 5.4.0 to 5.4.2 read for the build (FRE-1841): no security fix; two breaking changes (Intel Mac support, Quadlet comment characters) that do not apply; no change to rootless cgroups, conmon, tmpfs volumes or image load. The Docker-compatible API changed only for CDI devices, the build `nohosts` parameter and the size report of the df endpoint."
     last_checked: "2026-12-13"
+  - id: hindsight-backup-curl
+    kind: "external"
+    reference: "aws-sigv4"
+    version: "curl 8.14.1 (Debian trixie 8.14.1-2+deb13u7)"
+    status: "unpinned"
+    pinned_in:
+      - docker/hermes/backup/hindsight-backup
+    upstream: {github: "curl/curl", source: "tags", track: "curl-8_14_"}
+    note: "FRE-1857. The upload tool of the nightly Hindsight backup: host curl with the aws-sigv4 option (set in a curl config on stdin) against the R2 S3 endpoint. Chosen because it is already on the host (no new package, no new image, nothing to pin or update on its own), it signs a request with an explicit x-amz-content-sha256 header, and the R2 key goes to curl on stdin (curl -K -), never in argv. The version is the Debian trixie package; apt takes the security updates. The script needs curl 7.75 or newer for aws-sigv4. Verified against a signature-checking S3 double (a wrong secret gives 403); tests/scripts/test_hindsight_backup.py runs the script against a local double that checks the SigV4 headers."
+    last_checked: "2026-12-15"
+  - id: hindsight-backup-gnupg
+    kind: "external"
+    reference: "--recipient-file"
+    version: "gnupg 2.4.7 (Debian trixie)"
+    status: "unpinned"
+    pinned_in:
+      - docker/hermes/backup/hindsight-backup
+    upstream: {github: "gpg/gnupg", source: "tags", track: "gnupg-2.4."}
+    note: "FRE-1857. The encryption of the off-VPS copy of the Hindsight dump. The script encrypts with --recipient-file and an empty temporary --homedir, so there is no keyring and no trust setup on the host. Only the public key is on the VPS. The version is the Debian trixie package; apt takes the security updates."
+    last_checked: "2026-12-15"

@@ -1,0 +1,12 @@
+[Unit]
+Description=Push to the owner's phone: the Hindsight backup failed (FRE-1857)
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/hindsight-backup/backup.env
+ExecStart=/usr/local/libexec/hindsight-backup --notify-failure
+TimeoutStartSec=60s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

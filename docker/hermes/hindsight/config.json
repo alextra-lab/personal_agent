@@ -1,0 +1,8 @@
+{
+  "mode": "local_external",
+  "api_url": "http://hindsight:8888",
+  "bank_id": "hermes",
+  "trusted_project_dirs": [],
+  "recall_types": "observation,world,experience",
+  "recall_max_tokens": 2048
+}

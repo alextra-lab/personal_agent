@@ -90,7 +90,7 @@ def cloud() -> dict[str, object]:
 def hermes(tmp_path_factory: pytest.TempPathFactory) -> dict[str, object]:
     env_file = tmp_path_factory.mktemp("hermes") / "env.hermes"
     env_file.write_text("SIGNAL_ACCOUNT='x'\n", encoding="utf-8")
-    env = {**os.environ, "HERMES_ENV_FILE": str(env_file)}
+    env = {**os.environ, "HERMES_ENV_FILE": str(env_file), "HINDSIGHT_ENV_FILE": str(env_file)}
     return _render(["-f", "docker/hermes/docker-compose.yml"], env)
 
 
@@ -157,12 +157,15 @@ def test_the_hermes_project_renders(hermes: dict[str, object]) -> None:
         "hermes",
         "hermes-signal",
         "hermes-proxy",
+        "hindsight",
+        "hindsight-db",
     }
 
 
 def test_hermes_joins_the_shared_network_but_not_the_seshat_one(hermes: dict[str, object]) -> None:
     services = _services(hermes)
-    assert _networks_of(services["hermes"]) == {_NET, "hermes-private"}
+    # `hindsight-link` (FRE-1856) is shared with Hindsight only; Caddy is not on it.
+    assert _networks_of(services["hermes"]) == {_NET, "hermes-private", "hindsight-link"}
     for name, svc in services.items():
         assert "cloud-sim" not in _networks_of(svc), name
     networks = hermes["networks"]
@@ -176,6 +179,8 @@ def test_only_hermes_joins_the_shared_network_from_the_hermes_file(
     hermes: dict[str, object],
 ) -> None:
     members = {n for n, svc in _services(hermes).items() if _NET in _networks_of(svc)}
+    # Strict (FRE-1856, code review): Hindsight is NOT a member. On this network it could reach the Hermes Webapp.
+    # It has a network of its own for the model listener (tests/scripts/test_hermes_hindsight.py).
     assert members == {"hermes"}
 
 
@@ -245,10 +250,12 @@ def test_only_hermes_gets_the_secrets_file_and_the_signal_daemon_gets_no_env_at_
     for name, svc in services.items():
         has_env = bool(svc.get("env_file")) or bool(svc.get("environment"))
         # hermes-config holds one plain value, the uid for its chown (test below). It has no secrets file.
-        assert has_env is (name in ("hermes", "hermes-config", "hermes-overlay-check")), name
+        # `hindsight` has its own env file (FRE-1856) and the database has plain environment values (no secret).
+        expected = ("hermes", "hermes-config", "hermes-overlay-check", "hindsight", "hindsight-db")
+        assert has_env is (name in expected), name
     assert not services["hermes-overlay-check"].get("env_file")
     assert set(services["hermes-overlay-check"]["environment"]) == {"HERMES_HOME"}  # type: ignore[call-overload]
-    assert set(services["hermes-config"]["environment"]) == {"HERMES_UID"}  # type: ignore[call-overload]
+    assert set(services["hermes-config"]["environment"]) == {"HERMES_UID", "HINDSIGHT_UID"}  # type: ignore[call-overload]
     command = " ".join(str(c) for c in services["hermes-signal"]["command"])  # type: ignore[attr-defined]
     assert "--account" not in command and "-a " not in command
     assert "daemon --http 0.0.0.0:8080" in command
@@ -553,6 +560,10 @@ def test_squid_access_rules_in_order_and_deny_by_default() -> None:
         "http_access deny !CONNECT",
         "http_access deny numeric_authority",
         "http_access deny !tls_port",
+        # FRE-1856: the subnet of Hindsight gets two hosts and nothing else, before the Hermes rule.
+        # tests/scripts/test_hermes_hindsight.py pins the ACLs.
+        "http_access allow hindsight_src hindsight_hosts",
+        "http_access deny hindsight_src",
         "http_access allow hermes_hosts",
         "http_access deny all",
     ]
@@ -715,7 +726,7 @@ def test_every_memory_file_write_waits_for_the_owner(config: dict[str, object]) 
     memory = config["memory"]
     assert isinstance(memory, dict)
     assert memory["write_approval"] is True
-    assert memory["provider"] == ""
+    assert memory["provider"] == "hindsight"  # FRE-1856: the memory trial; the overlay pins it too
 
 
 def test_each_learning_loop_key_cites_the_source_file_that_reads_it() -> None:
@@ -1399,7 +1410,7 @@ def test_owner_uuid_refuses_an_id_that_is_not_a_uuid() -> None:
 
 
 def _owned_files() -> list[Path]:
-    files = [p for p in _HERMES.rglob("*") if p.is_file()]
+    files = [p for p in _HERMES.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     files += [
         _ROOT / "docs" / "superpowers" / "specs" / "2026-12-13-hermes-signal-qwen-design.md",
         _CADDYFILE,

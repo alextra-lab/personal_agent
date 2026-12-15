@@ -1,11 +1,28 @@
-# Hermes Agent v1.0.3 with the Exa search client (FRE-1839) baked in.
+# Hermes Agent v1.0.3 with the Exa search client (FRE-1839) and the Hindsight memory plugin (FRE-1856) baked in.
 #
 # The official image does not ship `exa-py`. Hermes installs it from PyPI at the first Exa call
 # ("lazy install", tools/lazy_deps.py: exa = ["exa-py==2.26.0"]). The Hermes container has no route
 # to PyPI and runs with security.allow_lazy_installs: false, so the client is installed here, at
 # build time, with the same exact pin. The base is pinned by digest (multi-arch index of the tag
 # v1.0.3, 2026-12-12).
-# Build: docker compose -p hermes build   (from docker/hermes)
+#
+# The Hindsight plugin (FRE-1856). Hermes v1.0.3 moved Hindsight out of core into its plugin catalog
+# (plugin-catalog/hindsight.yaml: sha 0aca9f80ec87237756c445ac27bf9e5affdc67fe, subdir
+# hindsight-integrations/hermes, plugin 2.0.0). With `memory.provider: hindsight` and no plugin on disk,
+# Hermes would try to fetch it from GitHub at start (hermes_cli/memory_provider_migration.py `_LEFT_CORE`) when
+# security.allow_lazy_installs is true; the egress proxy refuses GitHub, and the failure leaves a stamp
+# (cache/left-core-hindsight.failed). With the setting false (ours, measured) it fetches nothing, logs a warning
+# and runs with no provider. Either way the trial would have no memory. So the seven
+# files of the plugin are added here, at the catalog sha, each with its SHA-256 (a changed byte fails the
+# build), into the BUNDLED memory directory. Hermes looks there first (plugins/memory/__init__.py
+# `find_provider_dir`), outside the /opt/data volume, so nothing is installed at run time and a bundled
+# provider needs no `plugins.enabled` entry. The plugin's two Python dependencies are installed below with
+# hash pins. `hindsight-embed` is NOT installed: it belongs to the embedded mode (a daemon that `uvx`
+# downloads), which this deployment never uses (mode `local_external`, docker/hermes/hindsight/config.json).
+# To move the plugin: take the new sha and version from the Hermes catalog, regenerate the seven checksums
+# (`sha256sum` of each file at that sha) and requirements-hindsight.txt, and read the plugin changelog.
+# Build: docker build -t seshat-hermes:1.0.3-hs1 -f docker/hermes/Dockerfile.hermes docker/hermes
+#        (docker compose -p hermes build does the same, from docker/hermes)
 FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
 
 FROM nousresearch/hermes-agent:v1.0.3@sha256:a573bcc2879965f535d2f4be4dae7165df041f162872afde5ad5d87064682761
@@ -22,3 +39,28 @@ RUN /tmp/uv pip install --python /opt/hermes/.venv/bin/python --no-cache --no-de
         | tee /dev/stderr | grep -q "Would make no changes" \
     && /opt/hermes/.venv/bin/python -c "import exa_py" \
     && rm -f /tmp/uv /tmp/requirements-exa.txt
+
+# Hindsight plugin 2.0.0 (FRE-1856): the seven files, at the pinned sha, each with its SHA-256.
+ARG HINDSIGHT_RAW=https://raw.githubusercontent.com/vectorize-io/hindsight/0aca9f80ec87237756c445ac27bf9e5affdc67fe/hindsight-integrations/hermes
+ADD --checksum=sha256:3948887e88b724eb7063dac83cc43eab24e97fa2958679615907972875636d4d ${HINDSIGHT_RAW}/__init__.py /opt/hermes/plugins/memory/hindsight/__init__.py
+ADD --checksum=sha256:4d53c720aa7c129b5640d7c08ce67482ff21ce81c90d7bde1bc052ad90eeed1d ${HINDSIGHT_RAW}/config_schema.py /opt/hermes/plugins/memory/hindsight/config_schema.py
+ADD --checksum=sha256:314300f3af3a9c5d91a9dd570b3ce82625984101ef514932a474daa7fdc920ac ${HINDSIGHT_RAW}/embedded.py /opt/hermes/plugins/memory/hindsight/embedded.py
+ADD --checksum=sha256:ebf4d3c5408a02f3cd6909a03ccdde3c8c01187be0e6bdedd8f3526c99a04534 ${HINDSIGHT_RAW}/plugin.yaml /opt/hermes/plugins/memory/hindsight/plugin.yaml
+ADD --checksum=sha256:8493a8cc30e13ec9ec2f285569d7bb376c79c231b64ba276ec9502dcf0370da9 ${HINDSIGHT_RAW}/settings.py /opt/hermes/plugins/memory/hindsight/settings.py
+ADD --checksum=sha256:134e08a6c7ef2a4e03937c3a266fd4e8ab64d47d2bf5142bebe3a6a654f1ecac ${HINDSIGHT_RAW}/setup.py /opt/hermes/plugins/memory/hindsight/setup.py
+ADD --checksum=sha256:a7a0e7101aa4a8ca54d433bb98bbfc0054511e531cb76695538b11d1d6ddde36 ${HINDSIGHT_RAW}/templates.py /opt/hermes/plugins/memory/hindsight/templates.py
+COPY --from=uv /uv /tmp/uv
+COPY requirements-hindsight.txt /tmp/requirements-hindsight.txt
+# Same method as for exa-py: --require-hashes, --no-deps, then a dry run that fails the build when a
+# dependency is missing or in conflict. hindsight-client 1.3.0 is the client of the pinned server (1.3.0).
+# The plugin asks for `hindsight-client>=0.10.1,<2` (its pyproject.toml). aiohttp-retry is the one
+# dependency that the base image lacks (aiohttp, pydantic, python-dateutil, urllib3, typing-extensions
+# and yarl are there).
+RUN chmod -R a+rX /opt/hermes/plugins/memory/hindsight \
+    && /tmp/uv pip install --python /opt/hermes/.venv/bin/python --no-cache --no-deps --require-hashes \
+        -r /tmp/requirements-hindsight.txt \
+    && /tmp/uv pip install --python /opt/hermes/.venv/bin/python --no-cache --dry-run \
+        "hindsight-client==1.3.0" "aiohttp-retry==2.9.1" 2>&1 \
+        | tee /dev/stderr | grep -q "Would make no changes" \
+    && /opt/hermes/.venv/bin/python -c "import hindsight_client, aiohttp_retry" \
+    && rm -f /tmp/uv /tmp/requirements-hindsight.txt

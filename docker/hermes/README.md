@@ -10,19 +10,27 @@ Hermes and Seshat do not run at the same time (FRE-1852). `make harness HARNESS=
 and starts the other, and the platform stays on. Do not start this project by hand while Seshat is the
 active harness. See `docs/guides/HARNESS_SWITCH.md`.
 
+**Since FRE-1856, every `up` that names `hermes` has two preconditions.** `hermes` depends on `hindsight`, so
+Compose loads the env file of `hindsight` (`/opt/seshat/.env.hindsight`) for that `up`, also with `--no-deps`
+(measured: it stops with "env file not found"), and `hindsight` needs the network `seshat_hindsight_model`, which
+the Seshat file creates ("Hindsight memory trial", deploy steps 0 and 1). Without `--no-deps` the `up` also starts
+`hindsight-db` and `hindsight`, and `hermes` waits for `hindsight` to be healthy. `ps`, `stop`, `start`, `restart`,
+`rm`, `down` and `logs` need neither. The recipes of the sections below that recreate `hermes` keep working once
+the two preconditions hold.
+
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `docker-compose.yml` | Four services: `hermes-config` (one-shot), `hermes`, `hermes-signal`, `hermes-proxy` |
+| `docker-compose.yml` | Seven services: `hermes-config` and `hermes-overlay-check` (one-shots), `hermes`, `hermes-signal`, `hermes-proxy`, and, since FRE-1856, `hindsight` and `hindsight-db` |
 | `config.yaml` | Hermes configuration. No secrets. Copied into the data volume at every `up` |
 | `SOUL.md` | Persona and rules. Copied the same way |
-| `Dockerfile.hermes` | Official image (pinned by digest) plus `exa-py` |
+| `Dockerfile.hermes` | Official image (pinned by digest) plus `exa-py` and, since FRE-1856, the Hindsight plugin (see "Hindsight memory trial") |
 | `Dockerfile.signal-cli` | signal-cli native release, SHA-256 checked |
-| `Dockerfile.proxy`, `squid.conf` | Egress allowlist: three hosts, CONNECT on port 443 only |
+| `Dockerfile.proxy`, `squid.conf` | Egress allowlist: three hosts for Hermes, CONNECT on port 443 only. Since FRE-1856 the subnet of Hindsight has its own two hosts (OVH embeddings, Voyage rerank) |
 | `owner-uuid.py`, `check-bump.py` | One-off helpers: resolve the owner UUID (step 7); check a new Hermes image ("Hermes version bump") |
 | `write-env.sh` | Writes `/opt/seshat/.env.hermes` (mode 600) from `pass` and Seshat's `.env` |
-| `managed-config.yaml` | The managed overlay of the Webapp (FRE-1842): pins `terminal.backend`, the toolset lists and, since FRE-1853, `memory.write_approval` and `skills.write_approval`, and, since FRE-1854, `hooks_auto_accept` and `logging.level`. Mounted read-only at `/etc/hermes/config.yaml` |
+| `managed-config.yaml` | The managed overlay of the Webapp (FRE-1842): pins `terminal.backend`, the toolset lists and, since FRE-1853, `memory.write_approval` and `skills.write_approval`, since FRE-1856 `memory.provider`, and, since FRE-1854, `hooks_auto_accept` and `logging.level`. Mounted read-only at `/etc/hermes/config.yaml` |
 | `check-overlay.py` | Fail-closed check of the overlay (FRE-1842), run as uid 10001 by the one-shot `hermes-overlay-check` and by the healthcheck of `hermes` |
 | `usage-hook.py`, `shell-hooks-allowlist.json` | The usage hook and its consent file (FRE-1854). See "Hermes telemetry" |
 | `podman/` | The sandbox runtime (FRE-1841): systemd units, firewall rule, install and uninstall scripts. See "Podman sandbox runtime" |
@@ -717,10 +725,230 @@ running stack (master, after the merge; never print a value):
 
    Then the live check AC-13 and a Context7 question (Context7 must still answer).
 
+## Hindsight memory trial (FRE-1856)
+
+Phase 2 of the Hermes trial. Hermes keeps its built-in memory (`MEMORY.md`, `USER.md`, owner approval) and gets
+a second memory, the Hindsight provider. Hindsight retains each turn, and it recalls facts into later turns.
+The model is the Qwen4 of Hermes. The embedder is the OVH endpoint of Seshat (Qwen3-Embedding-8B, width 1024).
+The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
+
+| File | Purpose |
+|------|---------|
+| `docker-compose.yml` | Two new services: `hindsight` (the server, `ghcr.io/vectorize-io/hindsight-api:1.3.0-slim`, pinned by digest) and `hindsight-db` (`pgvector/pgvector:0.8.2-pg17`, the pin of Seshat's own Postgres). Each setting of the server has a comment with the file and line of the pinned source |
+| `Dockerfile.hermes`, `requirements-hindsight.txt` | The plugin is baked into the image at build time: seven files of the catalog commit `0aca9f80…`, one SHA-256 each, under `/opt/hermes/plugins/memory/hindsight`, and two hash-pinned packages (`hindsight-client`, `aiohttp-retry`). New tag `seshat-hermes:1.0.3-hs1` |
+| `hindsight/config.json` | Seed of `$HERMES_HOME/hindsight/config.json`: mode `local_external`, `api_url` `http://hindsight:8888`, `trusted_project_dirs` empty. `hermes-config` copies it at every `up` |
+| `hindsight/env.example` | The two key names of the env file `/opt/seshat/.env.hindsight`. Only `hindsight` reads that file |
+| `hindsight/run.sh`, `hindsight/log-rotate.py` | The entrypoint of `hindsight` (PID 1, FIFO, SIGTERM to the server, waits for the rotator) and the copy of its stdout to a rotating file (the shipper reads files) |
+| `hindsight/egress-check.py` | The proxy check of step 6 |
+| `hindsight/network-check.py` | The network check of step 7: what Caddy and the Hermes Webapp answer on the two Hindsight networks |
+| `../../docker-compose.cloud.yml`, `../../config/cloud-sim/Caddyfile` | The new network `seshat_hindsight_model` (Caddy joins it; subnet `10.214.0.0/24`) and the guard `hermes_refuse`, which now refuses that subnet on every listener but `:8600`. A Caddy recreate is a deploy step (step 0) |
+
+### What the trial rests on (all measured with the pinned versions)
+
+- **No install at start.** `memory.provider: hindsight` is in `config.yaml` and in the managed overlay
+  (`check-overlay.py` fails closed). Hermes looks for a memory provider in `/opt/hermes/plugins/memory/<name>` first, and the plugin is there, so
+  nothing is fetched. With `security.allow_lazy_installs: false` (unchanged) Hermes does not fetch a missing plugin: on the
+  OLD image it logs a warning and writes no failure stamp. With the lazy install on, the old image tries
+  `hermes-agent.nousresearch.com` and `github.com` and writes the stamp
+  `cache/left-core-hindsight.failed` (a positive control, in the pull request).
+- **Networks.** `hindsight` is on four internal networks and on no other. It is NOT on `hermes-net` and NOT on
+  `hermes-private`: on `hermes-net` it could reach the Hermes Webapp (`hermes:9120`) past Cloudflare Access and
+  the Origin checks of Caddy (code review of FRE-1856).
+  - `hindsight-link` (`10.213.0.0/24`): `hermes` and `hindsight` only. Hermes reaches `hindsight:8888` here.
+  - `seshat_hindsight_model` (`10.214.0.0/24`, defined by `docker-compose.cloud.yml`): `hindsight` and Caddy only.
+    The server reaches the model at `caddy:8600` here. Caddy refuses this subnet on every other listener
+    (`hermes_refuse` names it with the Hermes subnet), so the server can reach nothing of Seshat but `:8600`.
+  - `hindsight-egress` (`10.211.0.0/24`, shared with `hermes-proxy`). The proxy decides by source address
+    (`squid.conf`, `hindsight_src`): that subnet reaches the OVH embedding host and `api.voyageai.com` and
+    nothing else, and `hermes` gets neither host.
+  - `hindsight-db` (`10.212.0.0/24`, shared with its Postgres).
+  Both Hermes and Hindsight are on `hindsight-link`, so Hindsight can dial `hermes:<port>` there. The Webapp
+  listens on its Caddy-facing address only (`webapp.host`, `10.209.0.3`), so it refuses on the link (step 7
+  measures it). `depends_on` of `hermes` on `hindsight` is `service_healthy` with `required: false`: a turn in the
+  first minute after a deploy finds the memory server up, and when Hindsight never turns healthy Hermes still
+  starts (Compose warns) and runs on its built-in memory. A memory trial must not take the assistant down.
+  Measured with Compose: `required: true` makes `up` fail and leaves `hermes` stopped.
+  `hindsight` has `stop_grace_period: 75s`: its start script drains for up to 60 s on SIGTERM.
+- **Proxy variables.** `hermes` has `hindsight` in `NO_PROXY`. Without it the plugin's version probe and its
+  client would send each call to the proxy (measured: the five calls arrive at the proxy as plain `GET` and
+  `POST` lines). `hindsight` has the proxy variables, and `NO_PROXY` for `caddy` and `hindsight-db`.
+  `LITELLM_LOCAL_MODEL_COST_MAP=True` stops one `CONNECT raw.githubusercontent.com` at each import of litellm.
+- **Width and rerank.** The width 1024 is set before the first start (`…_OPENAI_DIMENSIONS`). The server sends
+  it in every embedding request, and its migration made `memory_units.embedding` and
+  `mental_models.embedding` `vector(1024)`. The reranker is `litellm-sdk` with `voyage/rerank-3`: the
+  Cohere-compatible provider reads `results`, Voyage answers with `data`, and every score is 0 (measured).
+- **Output caps.** Retain, consolidation and reflect are capped at 16384 tokens (the cap of the main model).
+  The server runs one model call at a time (`…_LLM_MAX_CONCURRENT=1`) with a client timeout of 280 s, below the
+  300 s that Caddy waits for the first header. These calls are not streamed. A retain that needs more than
+  280 s fails after the retries of the server.
+- **The model call.** One retain request, as captured on the wire: `POST /v1/chat/completions` with
+  `User-Agent: hindsight/openai-compatible/1.3.0` and the body keys `messages` (system + user), `model`
+  `unsloth/qwen4-35b-a3b`, `max_tokens` 16384, `temperature` 0.1, `response_format` `{"type":"json_object"}`,
+  `cache_prompt` true, `chat_template_kwargs` `{"preserve_thinking":false,"enable_thinking":false}`. No
+  `reasoning_effort`, no `tools`, no `stream`. The consolidation calls have the same keys with `temperature`
+  0.0. The server also sends one small test call at start (`max_tokens` 512, no `response_format`) through
+  `verify_connection`: each start of `hindsight` reaches the Mac once. The reflect call was not captured: it
+  runs only when the model calls the plugin's reflect tool.
+- **Logs.** The server writes stdout only. `run.sh` copies it through `log-rotate.py` to
+  `logs/hindsight/hindsight.log` (5 MB, three old files) in the Hermes shape, and `filebeat-hermes` reads it
+  with the same redaction and guard as `agent.log`. Events have `hermes.kind` `log` and a logger that starts
+  with `hindsight_api.`: the loggers of the server keep their names, a logger outside it (`httpx`, `uvicorn.error`,
+  `alembic.*`) gets the prefix `hindsight_api.ext.`, and a line before the first server line is
+  `hindsight_api.startup`, so a filter on `hindsight_api.*` finds every Hindsight line and none can pass for a
+  Hermes event. A line with no date after a record (a multi-line message, a traceback, an ExceptionGroup
+  traceback) stays in that record; only a `LEVEL:` line starts a new one. `run.sh` is PID 1 and does not `exec`
+  the server: it sends the server output through a FIFO to the rotator, forwards SIGTERM to `start-all.sh` (it
+  drains for up to 60 s; `stop_grace_period` is 75 s), and waits for the rotator to read to the end, so that the last
+  lines of a crashing start reach the file. The INFO lines of the trial rig name the bank, the document id and counts, and hold no memory text. A line
+  that did hold free text would be kept (owner decision "2a"). `hermes-redact.js` is not changed.
+- **`memory.nudge_interval`** stays 10 (the Hermes default, now written in `config.yaml`). Hindsight retains
+  every turn on its own, so the key only paces the background review of the built-in memory. One change at a time.
+- **Not switched on.** `retain_cron` of the plugin is off by default and stays off. No `HINDSIGHT_API_KEY` exists
+  anywhere: the plugin runs in `local_external` mode and the proxy refuses the Vectorize cloud host.
+- **Authentication of the database.** `trust` on `hindsight-db`, an internal network with two members and no
+  published port. The Postgres user is the superuser of that one database because the first migration runs
+  `CREATE EXTENSION vector`.
+
+### What Hindsight keeps, and how to remove it (recorded, no removal job is built)
+
+- The plugin retains each turn into the bank `hermes`. With the server at 1.3.0 (>= 0.5.0) it uses the
+  `document_id` of the Hermes session (the session id itself) with `update_mode: append`, so later turns of the
+  same session add to one document. On an older server it would mint `<session id>-<timestamp>` for each
+  process. Measured: a retain from session `probe-sess-1` made one document with that id.
+- The server has these delete routes (OpenAPI of 1.3.0, prefix `/v1/default/banks/{bank_id}`):
+  `DELETE /documents/{document_id}` (one document), `DELETE /memories` (all memory units),
+  `DELETE /memories/{memory_id}/observations`, `DELETE /observations`, `DELETE ""` (the whole bank), and
+  `PATCH /memories/{memory_id}` (curate one unit). What a document delete does to the observations that were
+  built from it was not measured.
+- A turn that holds text which the owner rejected in `/memory pending` is still in the transcript, and so in
+  Hindsight (owner decision "2a": free text is kept). The rejection does not remove it.
+
+### Deploy (master, in order)
+
+`make harness HARNESS=hermes` (`harness.sh switch hermes`) checks the two preconditions of steps 0 and 1 first: the
+env file (`HINDSIGHT_ENV_FILE`, default `/opt/seshat/.env.hindsight`) and the network `seshat_hindsight_model`.
+If one is missing it refuses before the busy check, stops nothing and writes no state.
+
+0. **Caddy first.** This change adds a network to `docker-compose.cloud.yml` and a subnet to the guard in the
+   Caddyfile. Every `docker compose -p hermes` command that creates a container fails until the network
+   `seshat_hindsight_model` exists ("declared as external, but could not be found"). After the merge and
+   `git pull --ff-only` in `/opt/seshat`, at a quiet time (the PWA and the API are down for a few seconds):
+   1. Validate the Caddyfile first, with the command of "Webapp: deploy", step 5.1. It must print
+      `Valid configuration`. On any error STOP: nothing is changed yet.
+   2. Recreate Caddy: `ENV=cloud make rebuild SERVICE=caddy` or
+      `docker compose -f docker-compose.cloud.yml up -d --no-deps caddy`. It creates `seshat_hindsight_model`,
+      joins Caddy to it and loads the new guard. The network `seshat_hermes_net` is unchanged, so Hermes can stay
+      up. Measured with two scratch projects (a shared network with `ip_range` and a pinned address, as here):
+      adding a second network to a service of project A and running `up -d --no-deps` on it recreates that
+      container only; the shared network keeps its id and creation time, the container of project B stays up and
+      attached, the new network appears, and the pinned address comes back. (The case that stops Caddy is a
+      changed definition of the shared network, "Webapp: deploy", step 3: not this one.) Do NOT run a bare
+      `make deploy` for this.
+   3. Check: `docker network inspect seshat_hindsight_model --format '{{.Internal}} {{range .IPAM.Config}}{{.Subnet}}{{end}} {{len .Containers}}'`
+      prints `true 10.214.0.0/24 1`, and `docker ps --filter name=cloud-sim-caddy --format '{{.Status}}'` shows `healthy`.
+      Rollback of this step: `git checkout <main before the merge> -- docker-compose.cloud.yml config/cloud-sim/Caddyfile`
+      and the same recreate. The network stays unused and harmless.
+1. **Before or with the pull of this change:** create `/opt/seshat/.env.hindsight` (mode 600, outside the
+   repository, the `.env.*` rule ignores it) from `hindsight/env.example`: both names, empty values. Compose
+   reads the env file of a service when it loads that service, and a service that a named service depends on
+   counts. Measured with the file missing (a scratch project name and `--dry-run` on this compose file, and a
+   scratch rig): `config`, a plain `up -d` (also the one of `make harness` / `harness.sh switch hermes`) and every
+   `up` that names `hermes`, `--no-deps` too, stop with "env file not found" and change nothing. `ps`, `stop`,
+   `start`, `restart`, `rm`, `down` and `logs` still work. So create the
+   file with the pull, before ANY other recreate of `hermes` (the recipes of the other sections included).
+   Until the owner has filled both values, a recreate of `hermes` without `--no-deps` also starts `hindsight`
+   with empty keys: not measured, expect it to be unhealthy, and `hermes` still starts after its wait. Use
+   `--no-deps` for such a recreate. The owner creates the OVH key and the Voyage key for Hermes. Never print a value.
+2. Rebuild the shipper, because its config is baked into its image: `make rebuild-filebeat-hermes`.
+3. Build with the new tag: `cd /opt/seshat/docker/hermes && docker compose -p hermes build`. This builds
+   `seshat-hermes:1.0.3-hs1` (the plugin download is checked by SHA-256) and `seshat-hermes-proxy:0.2` (`squid.conf`
+   is baked into it; the tag is new, so the old proxy `seshat-hermes-proxy:0.1` stays). The old tags
+   `seshat-hermes:1.0.3` and `seshat-hermes-proxy:0.1` stay on the host: rollback uses them.
+4. `docker compose -p hermes up -d`. This recreates `hermes-config`, `hermes-overlay-check`, `hermes` (a
+   restart: do it at a quiet time) and `hermes-proxy`, and starts `hindsight-db` and `hindsight`. `hermes`
+   starts after `hindsight` is healthy, so `up` takes up to two minutes longer. The first start of `hindsight`
+   runs its migrations (about 30 s). `docker compose -p hermes ps` shows both new services healthy. If
+   `hindsight` is unhealthy, `hermes` still starts and Compose prints a warning: read `logs hindsight`.
+5. The width: `docker compose -p hermes logs hindsight | grep -i embedding` shows the provider and no width
+   error. Then the stored width: `docker compose -p hermes exec hindsight-db psql -U hindsight -c '\d memory_units'`
+   shows `embedding vector(1024)`.
+6. The egress check. Throwaway containers on the two networks, from any image with Python 3 (for example the
+   Hermes image):
+
+   ```bash
+   cd /opt/seshat/docker/hermes
+   docker run --rm --network hermes_hindsight-egress -v "$PWD/hindsight:/h:ro" --entrypoint /opt/hermes/.venv/bin/python \
+     seshat-hermes:1.0.3-hs1 /h/egress-check.py hindsight
+   docker run --rm --network hermes_hermes-private -v "$PWD/hindsight:/h:ro" --entrypoint /opt/hermes/.venv/bin/python \
+     seshat-hermes:1.0.3-hs1 /h/egress-check.py hermes
+   docker compose -p hermes logs hermes-proxy | grep CONNECT | tail -40
+   ```
+
+   Each line must say `ok`, and the proxy log shows the source address of each request: `10.211.0.x` for the
+   first run, a `hermes-private` address for the second. From `hindsight`, the real traffic shows only
+   `TCP_TUNNEL/200` to the two vendor hosts. Every `TCP_DENIED` from `10.211.0.x` is a fault: list it and name its cause.
+7. The networks. Throwaway containers, as in step 6, on the two networks that are new:
+
+   ```bash
+   docker run --rm --network seshat_hindsight_model -v "$PWD/hindsight:/h:ro" --entrypoint /opt/hermes/.venv/bin/python \
+     seshat-hermes:1.0.3-hs1 /h/network-check.py model
+   docker run --rm --network hermes_hindsight-link -v "$PWD/hindsight:/h:ro" --entrypoint /opt/hermes/.venv/bin/python \
+     seshat-hermes:1.0.3-hs1 /h/network-check.py link
+   docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' hermes-hindsight-1
+   ```
+
+   Each line must say `ok`: Caddy answers 403 on `:80`, `:8601`, `:9200` and on `:8600` for any other path, `GET
+   /health` on `:8600` is not refused, and the Webapp of Hermes is unreachable from both networks. The last
+   command prints the four networks of `hindsight`, with no `seshat_hermes_net` and no `hermes_hermes-private`.
+   Use `docker inspect --format` with this template only: a bare `docker inspect` prints secrets.
+8. The provider loaded, and nothing was installed at start. With `security.allow_lazy_installs: false` the
+   failure stamp `cache/left-core-hindsight.failed` is written ONLY on the lazy path, so "no stamp" proves
+   nothing here. The failure signs under this setting are these warnings in the `hermes` log: any line
+   `Memory provider 'hindsight'` ("is not installed", "reports unavailable", "moved out of core"). Check:
+   `docker compose -p hermes logs hermes | grep -i "memory provider"` prints NOTHING, and
+   `docker compose -p hermes exec hermes /opt/hermes/.venv/bin/hermes memory status` (or the first turn)
+   shows the provider `hindsight` active. The proxy log has no `CONNECT github.com`, `CONNECT
+   codeload.github.com` or `CONNECT hermes-agent.nousresearch.com` from the `hermes` address.
+9. The live trial (a turn: needs the owner's go): tell a fact in one session, ask for it in a new session.
+   Check that `/opt/data/hindsight/unsent-retains` is empty or absent, the rerank call reached Voyage with no
+   fallback or failure line in the Hindsight log, `docker stats --no-stream` shows the two new services under 2 GB together,
+   and the Hindsight lines reach the index `hermes-telemetry-*` (`hermes.logger: hindsight_api.*`) with no
+   phone number or account id. Read the first live reply of Qwen4 to a retain: the model must answer with
+   one JSON object (the body above sets no thinking), and a reply that is cut at 16384 tokens is a fault.
+
+Reranker strings (hindsight-api 1.3.0, `engine/cross_encoder.py`, `engine/search/reranking.py`). Positive: at
+the first recall the log holds `Reranker: initializing LiteLLM SDK provider with model voyage/rerank-3 at
+https://api.voyageai.com/v1`, and the proxy log holds `CONNECT api.voyageai.com:443` from `10.211.0.x`. Failure:
+no line that matches `Reranking: .* failed` or `Reranker member`, and no `RRF passthrough` line. No fallback
+reranker is configured, so a failed rerank is NOT silent: the recall itself fails, and the plugin then adds
+"Memory lookup failed this turn" to the prompt.
+
+Watch in the live trial: a retain that runs past 280 s is retried by the server, and each retry is a full
+generation on the Mac. Look at the Mac load when a long session ends.
+
+### Rollback
+
+Order matters: a `up -d` of `hermes` starts `hindsight` again, because `hermes` depends on it.
+
+1. Stop and remove the two services first: `docker compose -p hermes rm -sf hindsight hindsight-db`. (`rm`
+   works with no env file: measured.)
+2. Change the files: set `memory.provider` back to `""` in `config.yaml` and `managed-config.yaml` (and drop the
+   check in `check-overlay.py`), put the image tag `seshat-hermes:1.0.3` back, put the proxy tag
+   `seshat-hermes-proxy:0.1` back (the old image is still on the host, and it holds the old `squid.conf`), and
+   delete the `hindsight:` entry from `depends_on` of `hermes`. Or revert the whole change in git, which does all
+   of it (the Caddy files go back too, and the next Caddy recreate drops the unused network join).
+3. Start what stays, BY NAME: `docker compose -p hermes up -d hermes hermes-signal hermes-proxy`. Never a bare
+   `up -d` while the two services are still in the compose file: it starts them again. To keep them off, delete
+   the `hindsight` and `hindsight-db` services from the file (a revert does this).
+
+The volume `hermes_hindsight_db_data` keeps the memories until `docker volume rm` (the owner's call). Hermes works
+with the built-in memory alone. The new Caddy network and the guard line stay in place: they are harmless with no
+`hindsight` container.
+
 ## Stop order
 
 `make down` of the Seshat stack fails while Hermes runs, because Hermes is attached to the network
-`seshat_hermes_net` that the Seshat file defines. Stop Hermes first:
+`seshat_hermes_net` that the Seshat file defines (and, since FRE-1856, Hindsight to `seshat_hindsight_model`). Stop Hermes first:
 `cd /opt/seshat/docker/hermes && docker compose -p hermes down`, then `make down`. Start in the other
 order: Seshat first (it creates the network), then Hermes.
 

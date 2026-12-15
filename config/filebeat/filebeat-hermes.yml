@@ -4,6 +4,7 @@
 # Ships two files of the Hermes logs folder to hermes-telemetry-YYYY-MM:
 #   - agent.log (the Python log of Hermes, INFO and above) as hermes.kind "log";
 #   - usage/usage.jsonl (one row per model call, written by the usage hook) as hermes.kind "usage".
+# (FRE-1856: a third file, hindsight/hindsight.log, the log of the Hindsight server, shipped as hermes.kind "log".)
 # The folder arrives through ONE read-only subpath mount (docker-compose.cloud.yml). Nothing else of
 # the Hermes volume is reachable.
 #
@@ -49,6 +50,30 @@ filebeat.inputs:
     parsers:
       # A line of the Python log starts with the date. A traceback line does not, and it joins the
       # event before it.
+      - multiline:
+          type: pattern
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2} '
+          negate: true
+          match: after
+          max_lines: 200
+          timeout: 5s
+  # The log of the Hindsight server (FRE-1856). The server writes stdout only; docker/hermes/hindsight/log-rotate.py
+  # copies it to this file in the Hermes log shape (`<date> <time> <LEVEL> <logger>: <message>`), so the same
+  # parser, redaction and guard below apply, and the events carry hermes.kind "log" and a logger name that starts
+  # with `hindsight_api` (the rotator prefixes a third-party logger with `hindsight_api.ext.`). The folder is a subfolder of the logs folder that this shipper already mounts.
+  - type: filestream
+    id: hindsight-log
+    paths:
+      - /var/log/hermes/hindsight/hindsight.log
+      - /var/log/hermes/hindsight/hindsight.log.[0-9]
+    file_identity.fingerprint: ~
+    prospector.scanner.fingerprint:
+      enabled: true
+      offset: 0
+      length: 64
+    fields:
+      kind: log
+    parsers:
       - multiline:
           type: pattern
           pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2} '

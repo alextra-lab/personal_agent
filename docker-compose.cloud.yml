@@ -573,6 +573,10 @@ services:
         # (docker/hermes/config.yaml dashboard.trusted_proxies). The network's ip_range below excludes
         # it, so a container that has no pin never takes it (the FRE-1244 squat cannot happen here).
         ipv4_address: 10.209.0.2
+      # The Hindsight memory server (docker/hermes, FRE-1856) reaches the model listener here, as http://caddy:8600.
+      # A network of its own, not hermes-net: on hermes-net it could reach the Hermes Webapp (hermes:9120). The
+      # Caddyfile refuses this subnet on every other listener (hermes_refuse names it).
+      hindsight-model: {}
     restart: unless-stopped
 
   # Filebeat sidecar — ships Caddy's access logs to caddy-access-*
@@ -1003,3 +1007,16 @@ networks:
       config:
         - subnet: 10.209.0.0/24
           ip_range: 10.209.0.128/25
+
+  # The network of the Hindsight memory server (FRE-1856, docker/hermes/docker-compose.yml). Internal: no route out.
+  # Caddy and `hindsight` join it, and nothing else. Hindsight joins it from its own compose project (as an external
+  # network). The subnet is pinned, outside Docker's default pools, because config/cloud-sim/Caddyfile
+  # (hermes_refuse) must name it. IPv4 only, like hermes-net. tests/scripts/test_hermes_hindsight.py pins the two.
+  hindsight-model:
+    name: seshat_hindsight_model
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 10.214.0.0/24

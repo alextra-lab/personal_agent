@@ -79,8 +79,9 @@ def test_caddy_is_pinned_on_the_hermes_network_and_hermes_is_pinned_next_to_it()
     assert _d(caddy["hermes-net"])["ipv4_address"] == _CADDY_PIN
     hermes = _d(_d(_d(_HERMES_DOC["services"])["hermes"])["networks"])
     assert _d(hermes["hermes-net"])["ipv4_address"] == _HERMES_PIN
-    assert set(hermes) == {"hermes-net", "hermes-private"}, (
-        "no new network for Hermes (the guard names one subnet)"
+    # `hindsight-link` (FRE-1856) is shared with Hindsight only. Caddy is not on it, so the guard needs no name for it.
+    assert set(hermes) == {"hermes-net", "hermes-private", "hindsight-link"}, (
+        "no other network for Hermes (the guard names the Caddy-facing subnets)"
     )
     assert "cloud-sim" in caddy, "Caddy keeps its tunnel network"
 
@@ -173,8 +174,10 @@ def test_the_overlay_pins_the_backend_and_the_toolset_lists_and_equals_the_confi
 
 def test_the_overlay_pins_both_write_approvals_on_and_nothing_else_of_memory_and_skills() -> None:
     """FRE-1853: a Webapp `PUT /api/config` or `/memory approval off` must not turn an approval off."""
+    # FRE-1856 added `memory.provider` to the overlay; tests/scripts/test_hermes_hindsight.py pins its value.
+    assert _OVERLAY["memory"] == {"write_approval": True, "provider": "hindsight"}
+    assert _OVERLAY["skills"] == {"write_approval": True}
     for section in ("memory", "skills"):
-        assert _OVERLAY[section] == {"write_approval": True}, section
         assert _d(_CONFIG[section])["write_approval"] is True, section
 
 
@@ -419,6 +422,9 @@ def test_the_overlay_check_passes_for_the_real_overlay_as_uid_10001(tmp_path: Pa
         ("no_skills_pin", "does not pin skills.write_approval"),
         ("memory_approval_off", "effective memory.write_approval is not true"),
         ("skills_approval_off", "effective skills.write_approval is not true"),
+        # FRE-1856: the overlay pins the memory provider of the Hindsight trial.
+        ("no_provider_pin", "does not pin memory.provider"),
+        ("other_provider", "effective memory.provider is not hindsight"),
     ],
 )
 def test_seeded_negative_the_overlay_check_fails_closed_on_each_fault(
@@ -442,6 +448,13 @@ def test_seeded_negative_the_overlay_check_fails_closed_on_each_fault(
     elif case in ("no_memory_pin", "no_skills_pin"):
         section = "memory" if case == "no_memory_pin" else "skills"
         overlay = _overlay_file(tmp_path, "o.yaml", _without_section(real, section), 0o644)
+    elif case in ("no_provider_pin", "other_provider"):
+        pinned = "  provider: hindsight\n"
+        assert pinned in real
+        text = real.replace(
+            pinned, "" if case == "no_provider_pin" else "  provider: holographic\n"
+        )
+        overlay = _overlay_file(tmp_path, "o.yaml", text, 0o644)
     elif case in ("memory_approval_off", "skills_approval_off"):
         section = "memory" if case == "memory_approval_off" else "skills"
         text = real.replace(
@@ -733,7 +746,7 @@ def test_compose_reads_the_hash_dollar_signs_literally(tmp_path: Path) -> None:
         cwd=_ROOT,
         capture_output=True,
         text=True,
-        env={**os.environ, "HERMES_ENV_FILE": str(out)},
+        env={**os.environ, "HERMES_ENV_FILE": str(out), "HINDSIGHT_ENV_FILE": str(out)},
         check=False,
     )
     assert render.returncode == 0, render.stderr[-300:]

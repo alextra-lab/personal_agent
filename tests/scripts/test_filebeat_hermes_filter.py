@@ -425,16 +425,18 @@ def test_l2_the_output_is_the_hermes_index_with_its_own_user(config: dict[str, A
     assert config["setup.ilm.enabled"] is False
 
 
-def test_l2_the_inputs_read_only_the_two_files_with_a_small_fingerprint(
+def test_l2_the_inputs_read_only_the_three_files_with_a_small_fingerprint(
     config: dict[str, Any],
 ) -> None:
-    """L2: `agent.log` and `usage.jsonl` (with their backups), fingerprint length 64 (design M21)."""
+    """L2: `agent.log`, `usage.jsonl` (with their backups) and, since FRE-1856, the Hindsight log; fingerprint 64 (M21)."""
     inputs = config["filebeat.inputs"]
-    assert isinstance(inputs, list) and len(inputs) == 2
+    assert isinstance(inputs, list) and len(inputs) == 3
     paths = sorted(p for i in inputs for p in i["paths"])
     assert paths == [
         "/var/log/hermes/agent.log",
         "/var/log/hermes/agent.log.[0-9]",
+        "/var/log/hermes/hindsight/hindsight.log",
+        "/var/log/hermes/hindsight/hindsight.log.[0-9]",
         "/var/log/hermes/usage/usage.jsonl",
         "/var/log/hermes/usage/usage.jsonl.[0-9]",
     ]

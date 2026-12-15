@@ -15,6 +15,18 @@
 #   hermes-proxy-egress   the proxy's way out. Only hermes-proxy joins it.
 #   hermes-signal-egress  signal-cli's way out. Only hermes-signal joins it. signal-cli cannot use an
 #                         HTTP proxy (see squid.conf), so it keeps direct egress, to Signal only.
+#   hindsight-egress      internal, pinned subnet 10.211.0.0/24 (FRE-1856). `hindsight` and `hermes-proxy`. The
+#                         squid rule for this subnet allows the embedding host and the rerank host and nothing else.
+#   hindsight-db          internal, pinned subnet 10.212.0.0/24. `hindsight` and its Postgres.
+#   hindsight-link        internal, pinned subnet 10.213.0.0/24. `hermes` and `hindsight` only: how Hermes reaches
+#                         hindsight:8888.
+#   seshat_hindsight_model  external. Defined in docker-compose.cloud.yml (internal, subnet 10.214.0.0/24). `hindsight`
+#                         and Seshat's Caddy only. Caddy refuses this subnet on every listener except :8600
+#                         (hermes_refuse names both subnets).
+#
+# Hindsight (FRE-1856): the memory provider of the trial. `hindsight` joins neither hermes-private nor hermes-net:
+# on hermes-net it would reach the Hermes Webapp (hermes:9120) past Cloudflare Access and Caddy. It reaches the
+# model through seshat_hindsight_model (Caddy :8600) and the two vendor hosts through the proxy.
 #
 # No `${VAR:?}` here or in any Seshat compose file: it breaks every compose command.
 name: hermes
@@ -22,6 +34,9 @@ name: hermes
 # One value for the uid that Hermes runs as AND that owns the directories shared with signal-cli
 # (the uid of the user in Dockerfile.signal-cli). tests/scripts/test_hermes_signal.py checks all three.
 x-hermes-uid: &hermes_uid "10001"
+
+# The uid of the user in the Hindsight image (`hindsight`, 1000). Only the chown of its log folder reads it.
+x-hindsight-uid: &hindsight_uid "1000"
 
 x-hardening: &hardening
   restart: unless-stopped
@@ -37,12 +52,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.hermes
-    image: seshat-hermes:1.0.3
+    image: seshat-hermes:1.0.3-hs1
     restart: "no"
     entrypoint: ["/bin/sh", "-c"]
     # Only the chown below reads it (the entrypoint of this one-shot is sh, so the image remap does not run).
     environment:
       HERMES_UID: *hermes_uid
+      HINDSIGHT_UID: *hindsight_uid
     command:
       - >-
         cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md
@@ -52,6 +68,10 @@ services:
         && chown "$$HERMES_UID:$$HERMES_UID" /opt/data/cache /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio /opt/data/logs /opt/data/logs/usage
         && chmod 700 /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio
         && chmod 755 /opt/data/logs /opt/data/logs/usage
+        && mkdir -p /opt/data/hindsight /opt/data/logs/hindsight
+        && cp /seed/hindsight/config.json /opt/data/hindsight/config.json
+        && chown "$$HERMES_UID:$$HERMES_UID" /opt/data/hindsight /opt/data/hindsight/config.json && chmod 600 /opt/data/hindsight/config.json
+        && chown "$$HINDSIGHT_UID:$$HINDSIGHT_UID" /opt/data/logs/hindsight && chmod 755 /opt/data/logs/hindsight
     volumes:
       - hermes_data:/opt/data
       # Compose creates only a volume that a service mounts. This mount makes it create the scratch volume
@@ -61,6 +81,9 @@ services:
       - ./SOUL.md:/seed/SOUL.md:ro
       # The consent file of the usage hook (FRE-1854). Hermes runs a shell hook only if its (event, command) pair is here.
       - ./shell-hooks-allowlist.json:/seed/shell-hooks-allowlist.json:ro
+      # The config of the Hindsight plugin (FRE-1856): the file in the repository is the source, copied at every `up`.
+      # logs/hindsight belongs to uid 1000, the user of the Hindsight image: the server writes its log there.
+      - ./hindsight/config.json:/seed/hindsight/config.json:ro
     networks:
       - hermes-private
     cap_drop:
@@ -78,7 +101,7 @@ services:
   # creates its missing home directories on a read, as at every start.
   hermes-overlay-check:
     <<: *hardening
-    image: seshat-hermes:1.0.3
+    image: seshat-hermes:1.0.3-hs1
     restart: "no"
     user: "10001:10001"
     entrypoint: ["/bin/sh", "-c"]
@@ -104,7 +127,7 @@ services:
 
   hermes:
     <<: *hardening
-    image: seshat-hermes:1.0.3
+    image: seshat-hermes:1.0.3-hs1
     command: ["gateway", "run"]
     depends_on:
       hermes-config:
@@ -116,6 +139,17 @@ services:
       # Fail closed (FRE-1842): without a readable, valid managed overlay `hermes` does not start.
       hermes-overlay-check:
         condition: service_completed_successfully
+      # FRE-1856: after a deploy the first turn must find the memory server up. Without this a turn in the first
+      # minute fails its recall and stores under a per-process document id. `required: false`: when Hindsight
+      # never turns healthy, Hermes still starts (with a warning) and runs on its built-in memory. A memory trial must
+      # not take the assistant down. Measured with Compose (scratch project, FRE-1856): while the dependency is in its
+      # start period `up` waits and starts `hermes` after the first healthy check; when the dependency turns
+      # unhealthy, `required: false` starts `hermes` with a warning, and `required: true` makes `up` fail and leaves
+      # `hermes` created but not started. Compose also loads the env file of `hindsight` for every `up` that names
+      # `hermes`, with `--no-deps` too (README, "Hindsight memory trial", deploy step 1).
+      hindsight:
+        condition: service_healthy
+        required: false
     # SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, EXA_API_KEY, BRAVE_SEARCH_API_KEY and the four Webapp values
     # (eight variables in all).
     # Only this service reads the file. `docker compose config` and `docker inspect` print the values: never
@@ -131,8 +165,10 @@ services:
       HTTP_PROXY: http://hermes-proxy:3128
       https_proxy: http://hermes-proxy:3128
       http_proxy: http://hermes-proxy:3128
-      NO_PROXY: caddy,hermes-signal,hermes-proxy,localhost,127.0.0.1
-      no_proxy: caddy,hermes-signal,hermes-proxy,localhost,127.0.0.1
+      # `hindsight` is dialled directly: the proxy refuses it (the plugin's urllib probe and its aiohttp client
+      # both read NO_PROXY, measured in FRE-1856). Without the name every memory call would go to the proxy.
+      NO_PROXY: caddy,hermes-signal,hermes-proxy,hindsight,localhost,127.0.0.1
+      no_proxy: caddy,hermes-signal,hermes-proxy,hindsight,localhost,127.0.0.1
       # The file tools write inside the sandbox. The image default (/opt/data) does not exist there.
       HERMES_WRITE_SAFE_ROOT: /workspace
       # Hermes runs as uid 10001, the uid of signal-cli. Hermes writes every cached file mode 0600 in
@@ -218,6 +254,8 @@ services:
         # so no other container takes them. tests/scripts/test_hermes_webapp.py pins the values together.
         ipv4_address: 10.209.0.3
       hermes-private: {}
+      # FRE-1856: the way to hindsight:8888. Only `hermes` and `hindsight` are on it.
+      hindsight-link: {}
 
   hermes-signal:
     <<: *hardening
@@ -305,7 +343,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.proxy
-    image: seshat-hermes-proxy:0.1
+    # New tag (FRE-1856): squid.conf is baked in, so a rollback by tag restores the old proxy (0.1).
+    image: seshat-hermes-proxy:0.2
     read_only: true
     tmpfs:
       - /tmp:rw,size=16m
@@ -321,6 +360,150 @@ services:
         aliases:
           - hermes-proxy
       hermes-proxy-egress: {}
+      # Hindsight's way to the two vendor hosts. The proxy sees its clients by source address: squid.conf
+      # `hindsight_src` is this subnet.
+      hindsight-egress: {}
+
+  # ---- Hindsight (FRE-1856) ----
+  hindsight-db:
+    <<: *hardening
+    image: pgvector/pgvector:0.8.2-pg17@sha256:494dff7e67e7bc2c826b94c331364978d145ebb86fd338154138b084223b7f67
+    # Runs as the postgres user from the start (no root entrypoint), so no capability is needed. Measured: with
+    # this user, no capability, a read-only root file system and a tmpfs for the socket and /tmp, initdb and the
+    # server start. The data is a named volume (it gets the owner of the image directory, 999, at its first use).
+    user: "999:999"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=16m
+      - /var/run/postgresql:rw,uid=999,gid=999,size=1m
+    # `trust`: the database listens on `hindsight-db`, an internal network with two members (the server and this
+    # database), no published port. A password would sit in the same env file as the vendor keys and protect
+    # against no one who is not already inside the server. The user is the superuser of this one database: the
+    # server's first migration runs CREATE EXTENSION vector.
+    environment:
+      POSTGRES_USER: hindsight
+      POSTGRES_DB: hindsight
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - hindsight_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hindsight -d hindsight"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 512m
+    pids_limit: 128
+    networks:
+      - hindsight-db
+
+  hindsight:
+    <<: *hardening
+    image: ghcr.io/vectorize-io/hindsight-api:1.3.0-slim@sha256:600ec51eefedd499e357cb84ece860a8f656fef62a22080e854498fb3971bb7e
+    # start-all.sh traps SIGTERM and waits up to 60 s for the worker tasks to drain (it asks for 75 s itself, in the
+    # comment of its `cleanup`). With the default of 10 s a stop or a recreate would kill a retain in mid-generation.
+    stop_grace_period: 75s
+    # run.sh copies the server's stdout to a rotating file in logs/hindsight, which the shipper filebeat-hermes reads.
+    entrypoint: ["/bin/bash", "/opt/hindsight/run.sh"]
+    depends_on:
+      hindsight-db:
+        condition: service_healthy
+      # hermes-config creates logs/hindsight (a subpath mount needs the directory) and sets its owner.
+      hermes-config:
+        condition: service_completed_successfully
+    # The two vendor keys, and nothing else: docker/hermes/hindsight/env.example. Only this service reads the file.
+    # `docker compose config` and `docker inspect` print the values: never run them in an agent session.
+    env_file:
+      - ${HINDSIGHT_ENV_FILE:-/opt/seshat/.env.hindsight}
+    # Each key below was read from the pinned source (hindsight-api-slim 1.3.0, the wheel of the image).
+    # Paths are inside the package: hindsight_api/config.py (names and defaults), engine/embeddings.py,
+    # engine/cross_encoder.py, engine/aiohttp_session.py.
+    environment:
+      HINDSIGHT_API_DATABASE_URL: postgresql://hindsight@hindsight-db:5432/hindsight
+      # The model: the same Qwen4 listener as Hermes (Caddy :8600, path-scoped, no key). The `openai` provider
+      # talks to any OpenAI-compatible server. No key exists for this endpoint; the client needs a non-empty string.
+      HINDSIGHT_API_LLM_PROVIDER: openai
+      HINDSIGHT_API_LLM_BASE_URL: http://caddy:8600/v1
+      HINDSIGHT_API_LLM_MODEL: unsloth/qwen4-35b-a3b
+      HINDSIGHT_API_LLM_API_KEY: no-key-required
+      # The "worker form" of Qwen4 without a thinking trace (the aux form of config.yaml, minus the sampling keys
+      # that the server sets itself: it sends temperature 0.1 or 0.0 per call, measured on the wire). config.py:185
+      # reads this JSON and merges it into every body. `max_tokens` is NOT here: the three caps below set it
+      # (a second source would conflict). llama.cpp reads cache_prompt and chat_template_kwargs.
+      HINDSIGHT_API_LLM_EXTRA_BODY: '{"cache_prompt":true,"chat_template_kwargs":{"preserve_thinking":false,"enable_thinking":false}}'
+      # The output cap of every model call, the one of Hermes' main model (config.yaml providers.qwen4): config.py:953
+      # (retain, default 64000), :1076 (consolidation), :1241 (reflect). A full cap on this model is one 16384 token reply.
+      HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS: "16384"
+      HINDSIGHT_API_CONSOLIDATION_MAX_COMPLETION_TOKENS: "16384"
+      HINDSIGHT_API_REFLECT_MAX_COMPLETION_TOKENS: "16384"
+      # One call at a time (config.py:173, default 32). The Mac runs helper calls in sequence, and the same server
+      # answers Hermes' turns. A timeout below the 300 s that Caddy waits for the first header (config.py:177,
+      # default 120): the error then comes from the client, not as a Caddy 502. These calls are not streamed.
+      HINDSIGHT_API_LLM_MAX_CONCURRENT: "1"
+      HINDSIGHT_API_LLM_TIMEOUT: "280"
+      # The embedder: OVH, Qwen3-Embedding-8B, the endpoint and model of Seshat (config/models.yaml). The vector
+      # width is 1024 (config.py:617). The OpenAI client sends it as `dimensions` in every request
+      # (engine/embeddings.py:1165), and the server's migration sizes the vector columns from it
+      # (measured: memory_units.embedding is vector(1024)). It is set here, before the first start: a later
+      # change of width needs a re-embed. The query prefix (config.py:590) is the instruction that Qwen3 expects on
+      # the query side only; passages are stored with none.
+      HINDSIGHT_API_EMBEDDINGS_PROVIDER: openai
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL: https://oai.endpoints.kepler.ai.cloud.ovh.net/v1
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL: Qwen3-Embedding-8B
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_DIMENSIONS: "1024"
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_BATCH_SIZE: "25"
+      HINDSIGHT_API_EMBEDDINGS_QUERY_PREFIX: "Instruct: Given a query, retrieve relevant entities and passages\nQuery: "
+      # The reranker: Voyage rerank-3 through the litellm SDK. NOT the `cohere` provider with a base URL: that
+      # client reads `results` (engine/cross_encoder.py:853, :1723) and Voyage answers with `data`, so every score
+      # is 0 and the order is the input order (measured on 1.3.0). The litellm path
+      # (cross_encoder.py:1731, :1830-1833) reads the Voyage shape (measured: non-zero, ordered scores).
+      HINDSIGHT_API_RERANKER_PROVIDER: litellm-sdk
+      HINDSIGHT_API_RERANKER_LITELLM_SDK_MODEL: voyage/rerank-3
+      HINDSIGHT_API_RERANKER_LITELLM_SDK_API_BASE: https://api.voyageai.com/v1
+      # litellm downloads a model price map from a code host at import unless this is set (measured: one CONNECT to
+      # raw.githubusercontent.com per import, refused by the proxy). The packaged copy is used instead.
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      HINDSIGHT_ENABLE_CP: "false"
+      # One name for the worker that the poller registers, so a restart does not leave a second one behind.
+      HINDSIGHT_API_WORKER_ID: hindsight
+      # Proxy: every request to a vendor host goes through hermes-proxy. aiohttp reads the variables only when one
+      # is set (engine/aiohttp_session.py:36-39); the OpenAI client (httpx) and litellm read them always. The model
+      # listener and the database are dialled directly. Measured with a fake proxy: without these two names the
+      # model call would be sent to the proxy as a plain-HTTP request.
+      HTTPS_PROXY: http://hermes-proxy:3128
+      HTTP_PROXY: http://hermes-proxy:3128
+      https_proxy: http://hermes-proxy:3128
+      http_proxy: http://hermes-proxy:3128
+      NO_PROXY: caddy,hindsight-db,localhost,127.0.0.1
+      no_proxy: caddy,hindsight-db,localhost,127.0.0.1
+    volumes:
+      - ./hindsight/run.sh:/opt/hindsight/run.sh:ro
+      - ./hindsight/log-rotate.py:/opt/hindsight/log-rotate.py:ro
+      # The log folder, and only that folder of the data volume (a subpath needs Docker Engine 26 or newer). The
+      # shipper reads the parent `logs` folder through a read-only mount.
+      - type: volume
+        source: hermes_data
+        target: /var/log/hindsight
+        volume:
+          subpath: logs/hindsight
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    healthcheck:
+      test: ["CMD", "/app/api/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    # Measured: about 480 MB at rest with a retain and a recall done. The two services together stay under 2 GB.
+    mem_limit: 1g
+    pids_limit: 256
+    networks:
+      hindsight-link: {}
+      # The model path. NOT hermes-net: there the server could reach the Webapp of Hermes (hermes:9120).
+      hindsight-model: {}
+      hindsight-egress: {}
+      hindsight-db: {}
 
 volumes:
   # Only the scratch volume has a fixed name: the sandbox containers that Hermes starts through the
@@ -332,6 +515,7 @@ volumes:
   # production Signal keys or the Hermes data.
   hermes_data: {}
   hermes_signal_data: {}
+  hindsight_db_data: {}
   # The scratch volume is a size-limited tmpfs (FRE-1839, disk bound). A sandbox that loops on writes
   # cannot fill the host disk, which the Seshat datastores share (ext4: Hermes' `container_disk` works
   # only on XFS with project quota). It lives in RAM: the pages count against the sandbox's own memory
@@ -351,6 +535,18 @@ networks:
   hermes-net:
     external: true
     name: ${HERMES_NET_NAME:-seshat_hermes_net}
+  # FRE-1856. Defined by docker-compose.cloud.yml, because Caddy joins it. Created with Caddy (README, Hindsight deploy).
+  hindsight-model:
+    external: true
+    name: ${HINDSIGHT_MODEL_NET_NAME:-seshat_hindsight_model}
+  # FRE-1856. `hermes` and `hindsight` only. Pinned subnet and no IPv6, like the other two: a test pins all three.
+  hindsight-link:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 10.213.0.0/24
   hermes-private:
     driver: bridge
     internal: true
@@ -358,3 +554,19 @@ networks:
     driver: bridge
   hermes-signal-egress:
     driver: bridge
+  # FRE-1856. The pinned subnet is what squid.conf names (`hindsight_src`). No IPv6: an IPv6 peer would not match
+  # an IPv4 `src` rule. 10.209.0.0/24 and 10.210.0.0/24 are the networks of docker-compose.cloud.yml.
+  hindsight-egress:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 10.211.0.0/24
+  hindsight-db:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 10.212.0.0/24

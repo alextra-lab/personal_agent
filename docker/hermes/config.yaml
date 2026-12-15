@@ -433,7 +433,14 @@ moa:
 memory:
   memory_enabled: true
   user_profile_enabled: true
-  provider: ""                     # built-in memory only: no embedding model, no external provider
+  # Hindsight (FRE-1856): the memory provider of the trial, a local server in this compose project
+  # (docker/hermes/hindsight/config.json, README "Hindsight memory trial"). The managed overlay pins it, so a write
+  # through the Webapp cannot switch it. The built-in MEMORY.md and USER.md stay on, with the owner's approval.
+  provider: hindsight
+  # Hindsight retains every turn by itself (plugin `retain_every_n_turns` 1). So this key only paces the background
+  # review of the built-in memory (staged writes the owner approves). Left at the default of Hermes, 10, on purpose:
+  # the trial changes one thing, the provider. A change here would change the review and the provider at once.
+  nudge_interval: 10
   # Every write to MEMORY.md and USER.md waits for the owner (FRE-1853). hermes_cli/config_defaults.py:1266
   # (default false); gate: approval/write_approval.py `evaluate_gate` (:204-220). On a chat platform
   # (Signal, Webapp), in a cron run and in the background review fork the write is STAGED, not saved:

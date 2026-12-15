@@ -84,7 +84,9 @@
 # forge. The tunnel blocks refuse this subnet already (tunnel_only allows 172.25.0.0/16 only).
 # tests/scripts/test_hermes_signal.py pins the subnet against the compose file.
 (hermes_refuse) {
-	@hermes_peer remote_ip 10.209.0.0/24
+	# The Hermes network and, since FRE-1856, the network of the Hindsight server (seshat_hindsight_model): the
+	# server may reach `:8600` and nothing else, as Hermes may.
+	@hermes_peer remote_ip 10.209.0.0/24 10.214.0.0/24
 	handle @hermes_peer {
 		respond "Forbidden" 403
 	}

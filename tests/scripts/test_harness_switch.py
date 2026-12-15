@@ -49,7 +49,7 @@ _SESHAT = [
     "dev-agent-proxy",
     "dev-fetch-proxy",
 ]
-_HERMES = ["hermes", "hermes-signal", "hermes-proxy"]
+_HERMES = ["hermes", "hermes-signal", "hermes-proxy", "hindsight", "hindsight-db"]
 # Cloud services with a Compose profile (FRE-1854): neither platform nor harness.
 _ADDONS = ["filebeat-hermes"]
 _HERMES_ONE_SHOTS = {"hermes-config", "hermes-overlay-check"}
@@ -59,6 +59,9 @@ args="$*"
 printf '%s\\n' "${args//$'\\n'/ }" >>"$FAKE_DOCKER_LOG"
 printf '%s\\n' "${HERMES_FILEBEAT_CONFIG_SHA:-unset}" >>"$FAKE_DOCKER_LOG.sha"
 case " $* " in
+  *" network inspect "*)
+    [ -z "${FAKE_NETWORK_FAIL:-}" ] || exit 1
+    ;;
   *" psql "*)
     [ -z "${FAKE_PSQL_FAIL:-}" ] || exit 1
     echo "${FAKE_PSQL_OUT-0 0 0}"
@@ -102,13 +105,17 @@ class Harness:
         self.log = tmp_path / "docker.log"
         self.log.write_text("")
         self.state = tmp_path / "state" / "harness_state"
+        # FRE-1856: `switch hermes` refuses without the Hindsight env file and its network.
+        self.hindsight_env = tmp_path / "env.hindsight"
+        self.hindsight_env.write_text("PLACEHOLDER_NAME=\n")
         self.env: dict[str, str] = {
             **os.environ,
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "FAKE_DOCKER_LOG": str(self.log),
             "HARNESS_STATE_FILE": str(self.state),
+            "HINDSIGHT_ENV_FILE": str(self.hindsight_env),
         }
-        for name in ("HARNESS_DRY_RUN", "HARNESS_FORCE"):
+        for name in ("HARNESS_DRY_RUN", "HARNESS_FORCE", "HINDSIGHT_MODEL_NET_NAME"):
             self.env.pop(name, None)
 
     def set_state(self, value: str) -> None:
@@ -133,9 +140,22 @@ class Harness:
             check=False,
         )
 
+    def network_reads(self) -> list[str]:
+        """The `docker network inspect` reads of the Hindsight preflight (FRE-1856), in order."""
+        return [
+            line.strip()
+            for line in self.log.read_text().splitlines()
+            if line.startswith("network inspect ")
+        ]
+
     def commands(self) -> list[str]:
-        """The recorded Docker commands, with the repository path made short."""
+        """The recorded Docker commands, with the repository path made short.
+
+        The read `network inspect` of the Hindsight preflight is left out: `network_reads` has it.
+        """
         text = self.log.read_text().replace(str(_ROOT), "<root>")
+        lines = [ln for ln in text.splitlines() if not ln.startswith("network inspect ")]
+        text = "\n".join(lines)
         return [
             re.sub(r"^compose -f \S*docker-compose\.cloud\.yml", "cloud", line)
             .replace("compose -p hermes -f <root>/docker/hermes/docker-compose.yml", "hermes")
@@ -145,7 +165,8 @@ class Harness:
 
     def changing_commands(self) -> list[str]:
         """Every recorded command except the two reads (the busy query and `ps`)."""
-        return [c for c in self.commands() if " psql " not in f" {c} " and " ps " not in f" {c} "]
+        reads = (" psql ", " ps ")
+        return [c for c in self.commands() if not any(r in f" {c} " for r in reads)]
 
 
 @pytest.fixture
@@ -248,7 +269,8 @@ def test_switch_to_hermes_builds_the_shipper_with_the_hash_of_the_baked_files(
     harness.set_state("seshat")
     assert harness.script("switch", "hermes").returncode == 0
     commands = harness.commands()
-    hashes = harness.log.with_name(harness.log.name + ".sha").read_text().splitlines()
+    # The first call is the Hindsight preflight read (`network inspect`), which `commands()` leaves out.
+    hashes = harness.log.with_name(harness.log.name + ".sha").read_text().splitlines()[1:]
     wanted = hashlib.sha256(
         b"".join((_ROOT / name).read_bytes() for name in _baked_files())
     ).hexdigest()
@@ -392,7 +414,9 @@ def test_a_missing_state_file_means_seshat(harness: Harness) -> None:
 
 def test_a_missing_state_file_with_hermes_running_stops_every_start(harness: Harness) -> None:
     """A re-clone or a `git clean` removes the file. Reading it as `seshat` would start the gateway."""
-    running = {"FAKE_RUNNING_HERMES": "hermes\nhermes-signal\nhermes-proxy\n"}
+    running = {
+        "FAKE_RUNNING_HERMES": "hermes\nhermes-signal\nhermes-proxy\nhindsight\nhindsight-db\n"
+    }
     for args in (("up",), ("up", "caddy"), ("guard", "caddy"), ("guard",)):
         result = harness.script(*args, **running)
         assert result.returncode != 0, args
@@ -664,7 +688,9 @@ def test_make_harness_runs_the_script_and_the_status_target_reads(harness: Harne
     assert _make(harness, "harness").returncode != 0
     harness.set_state("hermes")
     harness.env["FAKE_RUNNING_CLOUD"] = "postgres\ncaddy\n"
-    harness.env["FAKE_RUNNING_HERMES"] = "hermes\nhermes-signal\nhermes-proxy\n"
+    harness.env["FAKE_RUNNING_HERMES"] = (
+        "hermes\nhermes-signal\nhermes-proxy\nhindsight\nhindsight-db\n"
+    )
     status = _make(harness, "harness-status")
     assert status.returncode == 0, status.stderr
     assert "active harness (state file): hermes" in status.stdout
@@ -690,7 +716,7 @@ def test_status_is_clean_when_the_state_matches_the_containers(harness: Harness)
     harness.set_state("seshat")
     result = harness.script("status", FAKE_RUNNING_CLOUD="postgres\nneo4j\nseshat-gateway\n")
     assert result.returncode == 0, result.stderr
-    assert "hermes harness running (0/3): none" in result.stdout
+    assert "hermes harness running (0/5): none" in result.stdout
     assert "add-ons running (0/1): none" in result.stdout
     running = "postgres\nfilebeat-hermes\n"
     result = harness.script("status", FAKE_RUNNING_CLOUD=running)
@@ -722,3 +748,72 @@ def _lines(text: str) -> Iterator[str]:
 def test_the_state_file_is_outside_git() -> None:
     ignored = set(_lines((_ROOT / ".gitignore").read_text()))
     assert "telemetry/harness_state" in ignored
+
+
+# ── FRE-1856: the Hindsight preconditions of `switch hermes` ────────────────────────────────────
+
+
+def test_switch_to_hermes_checks_the_hindsight_env_file_and_network_before_anything_else(
+    harness: Harness,
+) -> None:
+    harness.set_state("seshat")
+    assert harness.script("switch", "hermes").returncode == 0
+    assert harness.network_reads() == ["network inspect seshat_hindsight_model"]
+    # The read is the first line of the log: before the busy query and before any stop.
+    assert harness.log.read_text().splitlines()[0] == "network inspect seshat_hindsight_model"
+
+
+def test_switch_to_hermes_refuses_without_the_hindsight_env_file_and_changes_nothing(
+    harness: Harness, tmp_path: Path
+) -> None:
+    harness.set_state("seshat")
+    result = harness.script("switch", "hermes", HINDSIGHT_ENV_FILE=str(tmp_path / "missing.env"))
+    assert result.returncode == 1
+    assert "env.hindsight" in result.stderr or "missing.env" in result.stderr
+    assert "Hindsight env file" in result.stderr
+    # No busy query, no stop, no start, and the state file still says seshat.
+    assert harness.commands() == []
+    assert harness.state.read_text().strip() == "seshat"
+
+
+def test_switch_to_hermes_refuses_without_the_hindsight_network_and_changes_nothing(
+    harness: Harness,
+) -> None:
+    harness.set_state("seshat")
+    result = harness.script("switch", "hermes", FAKE_NETWORK_FAIL="1")
+    assert result.returncode == 1
+    assert "seshat_hindsight_model" in result.stderr
+    assert "Caddy" in result.stderr
+    assert harness.network_reads() == ["network inspect seshat_hindsight_model"]
+    assert harness.commands() == []
+    assert harness.state.read_text().strip() == "seshat"
+
+
+def test_the_refusal_comes_before_the_busy_check_and_holds_with_force_and_in_a_dry_run(
+    harness: Harness,
+) -> None:
+    harness.set_state("seshat")
+    forced = harness.script("switch", "hermes", FAKE_NETWORK_FAIL="1", HARNESS_FORCE="1")
+    assert forced.returncode == 1 and "seshat_hindsight_model" in forced.stderr
+    dry = harness.script("switch", "hermes", FAKE_NETWORK_FAIL="1", HARNESS_DRY_RUN="1")
+    assert dry.returncode == 1 and "seshat_hindsight_model" in dry.stderr
+    assert not any(" psql " in f" {c} " for c in harness.commands())
+
+
+def test_the_network_name_follows_the_variable_that_the_compose_file_reads(
+    harness: Harness,
+) -> None:
+    harness.set_state("seshat")
+    result = harness.script("switch", "hermes", HINDSIGHT_MODEL_NET_NAME="other_model_net")
+    assert result.returncode == 0, result.stderr
+    assert harness.network_reads() == ["network inspect other_model_net"]
+
+
+def test_switch_to_seshat_needs_neither_the_env_file_nor_the_network(
+    harness: Harness, tmp_path: Path
+) -> None:
+    harness.set_state("hermes")
+    result = harness.script(
+        "switch", "seshat", HINDSIGHT_ENV_FILE=str(tmp_path / "missing.env"), FAKE_NETWORK_FAIL="1"
+    )
+    assert result.returncode == 0, result.stderr

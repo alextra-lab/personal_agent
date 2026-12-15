@@ -59,6 +59,21 @@ def safe_lists(script: str | None = None) -> tuple[list[str], list[str]]:
     return [w.lower() for w in words], [p.lower() for p in prefixes]
 
 
+def skip_words(script: str | None = None) -> list[str]:
+    """Read the last words that make a credential key skip its value (`NOT_A_SECRET_SUFFIX`).
+
+    Args:
+        script: Text of the script. None reads the file of the repository.
+
+    Returns:
+        The lowercase skip words.
+    """
+    source = script or (repo_root() / REDACT_SCRIPT).read_text(encoding="utf-8")
+    return [
+        w.lower() for w in re.findall(r'"([a-z0-9]+)"', _js_block(source, "NOT_A_SECRET_SUFFIX"))
+    ]
+
+
 def _escape(char: str) -> str:
     return "\\" + char if char in "\\^$.|?*+()[]{}-" else char
 
@@ -110,11 +125,32 @@ def unsafe_value(stop: str, min_len: int, end: str, script: str | None = None) -
     return "(?:" + "|".join(alternatives) + ")"
 
 
+SUFFIX_LIMIT = 16
+
+
+def suffix_pattern(script: str | None = None) -> str:
+    """The RE2 text of the optional suffix run after a credential word (FRE-1855).
+
+    The script keeps a value when the LAST word of the run is a skip word (`token_count`,
+    `token_prefix`). RE2 has no look-behind, so the pattern lists the words that are NOT a skip
+    word, as a tree of "the word leaves the skip words at this character" (as for the safe values).
+    The run is up to `SUFFIX_LIMIT` words: any words, then a last word that is not a skip word.
+
+    Args:
+        script: Text of the script (None: the file of the repository).
+
+    Returns:
+        An optional group, to put after the key word.
+    """
+    word = "(?:" + "|".join(_unsafe(_trie(skip_words(script), []), 0, "\\W_", 1, "")) + ")"
+    return f"(?:(?:[_-][a-z0-9]+){{0,{SUFFIX_LIMIT - 1}}}[_-]{word})?"
+
+
 def assignment_pattern(script: str | None = None) -> str:
     """The guard pattern of `key=value` and `key: value` (the credential_assignment detector)."""
     stop = "\\s" + QUOTES + ",;)}\\]"
     value = unsafe_value(stop, 4, f"(?:[{stop}]|$)", script)
-    return f"(?i)({KEYWORDS})\\s*[:=]\\s*[{QUOTES}]?{value}"
+    return f"(?i)({KEYWORDS}){suffix_pattern(script)}\\s*[:=]\\s*[{QUOTES}]?{value}"
 
 
 def flag_pattern(script: str | None = None) -> str:
@@ -137,7 +173,7 @@ def pair_pattern(script: str | None = None) -> str:
     value = unsafe_value(stop, 8, f"[{QUOTES}]", script)
     return (
         "(?i)(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key)"
-        f"([{QUOTES}]\\]?)?\\s*[:=]\\s*\\\\?[{QUOTES}]{value}"
+        f"{suffix_pattern(script)}([{QUOTES}]\\]?)?\\s*[:=]\\s*\\\\?[{QUOTES}]{value}"
     )
 
 
@@ -153,11 +189,11 @@ def _sixteen_with_digit(stop: str, tail: str) -> str:
     return "(?:" + "|".join(f"{alternative}{tail}" for alternative in alternatives) + ")"
 
 
-def token_pair_pattern() -> str:
+def token_pair_pattern(script: str | None = None) -> str:
     """The guard pattern of a quoted `token` pair: 16 or more characters and a digit (as the script)."""
     stop = QUOTES + "\\\\"
     value = _sixteen_with_digit(stop, f"[^{stop}]*[{QUOTES}]")
-    return f"(?i)(token)([{QUOTES}]\\]?)?\\s*[:=]\\s*\\\\?[{QUOTES}]{value}"
+    return f"(?i)(token){suffix_pattern(script)}([{QUOTES}]\\]?)?\\s*[:=]\\s*\\\\?[{QUOTES}]{value}"
 
 
 def bearer_pattern() -> str:
@@ -193,5 +229,7 @@ __all__ = [
     "pair_pattern",
     "token_pair_pattern",
     "safe_lists",
+    "skip_words",
+    "suffix_pattern",
     "unsafe_value",
 ]

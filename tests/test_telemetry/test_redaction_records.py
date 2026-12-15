@@ -352,7 +352,6 @@ def test_a_credential_key_in_hyphen_or_camel_case_redacts_its_value(key: str) ->
         "api_key_name",
         "maxTokens",
         "token-count",
-        "secretSauce",
         "keyId",
     ],
 )
@@ -494,10 +493,22 @@ def test_a_credential_key_in_any_case_style_loses_its_value(key: str) -> None:
     assert result[key] == "[REDACTED:credential_field]"
 
 
-@pytest.mark.parametrize("key", ["tokenCount", "max_tokens", "api_key_name", "passwordHint"])
+@pytest.mark.parametrize("key", ["tokenCount", "max_tokens", "api_key_name", "PASSWORD_FILE"])
 def test_a_key_that_only_looks_like_a_credential_keeps_its_value(key: str) -> None:
-    """The key word must end the name."""
+    """The key word must end the name, or only suffix words of the skip list may follow it."""
     assert redact_mapping({key: "plainvalue1234"})[key] == "plainvalue1234"
+
+
+@pytest.mark.parametrize("key", ["secretSauce", "passwordHint"])
+def test_a_suffix_word_outside_the_skip_list_names_a_credential(key: str) -> None:
+    """FRE-1855: the accepted false positives of the suffix rule (master, 2026-12-15).
+
+    Before FRE-1855 these names kept their value, because the key word had to end the name. A key
+    whose last word is not in ``_NOT_A_SECRET_SUFFIX`` now counts as a credential, in the same way
+    as in the text detectors. A precision test for a name of this kind must add the word to the
+    list, in redaction.py, in hermes-redact.js (the guard is generated from it).
+    """
+    assert redact_mapping({key: "plainvalue1234"})[key] == "[REDACTED:credential_field]"
 
 
 _PROSE = "Then the text goes on with normal words and a full stop. "

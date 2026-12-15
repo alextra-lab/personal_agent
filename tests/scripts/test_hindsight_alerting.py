@@ -354,7 +354,7 @@ _HINDSIGHT_LINES: list[tuple[str, str, str, str, str]] = [
         "hindsight",
         "WARNING",
         "hindsight_api.worker.poller",
-        "Worker hindsight failed to release tasks for schema None: [Errno 111] Connection refused",
+        "Worker hindsight failed to claim tasks for schema None: [Errno 111] Connection refused",
     ),
     ("sentinel_hindsight", "hindsight", "INFO", "seed.done", "SENTINEL-HINDSIGHT-DONE"),
 ]
@@ -391,7 +391,8 @@ def _heartbeat_text(directory: Path) -> str:
     lines = (directory / "out" / "heartbeat.log").read_text().splitlines()
     assert len(lines) == 3
     stamp = lines[-1][:19]
-    return "\n".join([*lines, f"{stamp},999 INFO seed.done: SENTINEL-HEARTBEAT-DONE"]) + "\n"
+    sentinel = f"{stamp},999 INFO harness.heartbeat: state=unknown every=5m SENTINEL-HEARTBEAT-DONE"
+    return "\n".join([*lines, sentinel]) + "\n"
 
 
 @pytest.fixture(scope="module")
@@ -415,14 +416,12 @@ def events(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]
         ts = str(event["@timestamp"])
         second = int(ts[17:19])
         hermes = cast("dict[str, Any]", event["hermes"])
+        if hermes["kind"] == "heartbeat":
+            if "SENTINEL-HEARTBEAT" not in str(hermes["message"]):
+                state = str(hermes["message"]).split()[0].removeprefix("state=")
+                by_second["heartbeat_" + state] = hermes
+            continue
         if hermes["kind"] != "log":
-            continue
-        if hermes["logger"] == "harness.heartbeat":
-            by_second["heartbeat_" + str(hermes["message"]).split()[0].removeprefix("state=")] = (
-                hermes
-            )
-            continue
-        if "SENTINEL-HEARTBEAT" in str(hermes["message"]):
             continue
         is_hindsight = str(hermes["logger"]).startswith("hindsight_api") or hermes[
             "message"
@@ -542,11 +541,20 @@ def test_the_save_query_matches_the_finished_retain_only(
     assert sorted(name for name, h in events.items() if match(h)) == ["save_ok"]
 
 
-def test_the_poller_query_matches_every_line_of_the_worker(
+def test_the_poller_query_matches_the_healthy_stats_line_and_not_the_warning_of_a_database_that_is_down(
     doc: dict[str, Any], events: dict[str, dict[str, Any]]
 ) -> None:
+    """FRE-1857 round 4. The healthy worker logs `[WORKER_STATS]` at INFO every 30 s (poller.py, PROGRESS_LOG_INTERVAL).
+
+    With the database down the worker logs only a WARNING `failed to claim tasks` at each poll, and the stats line fails
+    (it is caught and logged at DEBUG). A rule that counts every poller line stays quiet then.
+    """
     match = _matcher(doc, "hindsight-logs-silent", "A")
-    assert sorted(name for name, h in events.items() if match(h)) == ["poller", "poller_warning"]
+    assert sorted(name for name, h in events.items() if match(h)) == ["poller"]
+    old = _Lucene('hermes.kind:log AND hermes.logger:"hindsight_api.worker.poller"')
+    assert old.matches(events["poller_warning"]), (
+        "seeded negative: the first version of the query counted it"
+    )
 
 
 def test_the_heartbeat_queries_tell_the_states_apart(
@@ -614,10 +622,12 @@ def _fire_times(
     return fired
 
 
-def _doc(ts: int, logger: str, message: str, level: str = "INFO") -> dict[str, Any]:
+def _doc(
+    ts: int, logger: str, message: str, level: str = "INFO", kind: str = "log"
+) -> dict[str, Any]:
     return {
         "ts": ts,
-        "hermes": {"kind": "log", "level": level, "logger": logger, "message": message},
+        "hermes": {"kind": kind, "level": level, "logger": logger, "message": message},
     }
 
 
@@ -625,14 +635,22 @@ def _timeline(
     *,
     state_at: Callable[[int], str | None],
     poller_at: Callable[[int], bool],
+    warning_at: Callable[[int], bool] = lambda _m: False,
     end_min: int = 360,
 ) -> list[dict[str, Any]]:
-    """Documents from minute -120 to the end: a heartbeat every 5 minutes (state or none), a worker line every 30 s."""
+    """Documents from minute -120 to the end: a heartbeat every 5 minutes (state or none), a worker line every 30 s.
+
+    `warning_at` adds the WARNING that a worker logs at each poll while its database is down.
+    """
     docs: list[dict[str, Any]] = []
     for minute in range(-120, end_min + 1, 5):
         state = state_at(minute)
         if state is not None:
-            docs.append(_doc(minute * _MIN, "harness.heartbeat", f"state={state} every=5m"))
+            docs.append(
+                _doc(
+                    minute * _MIN, "harness.heartbeat", f"state={state} every=5m", kind="heartbeat"
+                )
+            )
     for second in range(-120 * _MIN, end_min * _MIN + 1, 30):
         if poller_at(second // _MIN):
             docs.append(
@@ -640,6 +658,15 @@ def _timeline(
                     second,
                     "hindsight_api.worker.poller",
                     "[WORKER_STATS] worker=hindsight slots=0/10",
+                )
+            )
+        if warning_at(second // _MIN):
+            docs.append(
+                _doc(
+                    second,
+                    "hindsight_api.worker.poller",
+                    "Worker hindsight failed to claim tasks for schema None: Connection refused",
+                    level="WARNING",
                 )
             )
     return docs
@@ -758,3 +785,124 @@ def test_the_old_proxy_would_have_paged_on_a_seshat_outage(doc: dict[str, Any]) 
     )
     for uid in _BOTH:
         assert _fire_times(doc, uid, docs, 360) == [], uid
+
+
+def test_a_hindsight_whose_database_is_down_pages_although_its_worker_keeps_warning(
+    doc: dict[str, Any],
+) -> None:
+    """FRE-1857 round 4: the worker warns at each poll, the stats line is gone, no turn happens, the heartbeat says hermes."""
+    docs = _timeline(
+        state_at=lambda _m: "hermes",
+        poller_at=lambda m: m < 100,
+        warning_at=lambda m: m >= 100,
+    )
+    fired = _fire_times(doc, "hindsight-logs-silent", docs, 360)
+    assert fired and 115 <= fired[0] <= 125
+    assert _fire_times(doc, "hindsight-shipper-silent", docs, 360) == []
+
+
+def test_a_database_that_is_down_in_the_state_seshat_pages_nobody(doc: dict[str, Any]) -> None:
+    docs = _timeline(
+        state_at=lambda _m: "seshat", poller_at=lambda _m: False, warning_at=lambda _m: True
+    )
+    for uid in _BOTH:
+        assert _fire_times(doc, uid, docs, 360) == [], uid
+
+
+# ---------------------------------------------------------------------------------------------------------
+# A forged heartbeat in a log that the Hermes or the Hindsight uid owns (review of FRE-1857, round 4)
+# ---------------------------------------------------------------------------------------------------------
+
+_FORGED = [
+    # A future date: the stamp of the line becomes @timestamp, so a forged `seshat` would sit in every window.
+    "2026-12-16 00:05:00,000 INFO harness.heartbeat: state=seshat every=5m",
+    "2026-12-16 00:05:01,000 INFO [sess-1] harness.heartbeat: state=seshat every=5m",
+    # The right time, the other state (a forged `hermes` could hide a real shipper gap).
+    "2026-12-15 12:00:02,000 INFO harness.heartbeat: state=hermes every=5m",
+    "2026-12-15 12:00:03,000 WARNING harness.heartbeat: state=seshat every=5m",
+    # A harmless neighbour, so the run proves that normal lines still flow.
+    "2026-12-15 12:00:04,000 INFO gateway.run: response ready: platform=signal time=1.0s",
+    "2026-12-15 12:00:05,000 INFO seed.done: SENTINEL-FORGED-DONE",
+]
+
+
+@pytest.fixture(scope="module")
+def forged_events() -> list[dict[str, Any]]:
+    """Every event of the real Filebeat for forged heartbeat lines in agent.log AND in hindsight/hindsight.log."""
+    config = fb.load_config()
+    variant = fb.console_variant(config, config["filebeat.inputs"], config["processors"])
+    text = "\n".join(_FORGED) + "\n"
+    result = fb.run_filebeat(
+        variant,
+        {
+            "agent.log": text,
+            "hindsight/hindsight.log": text.replace("SENTINEL-FORGED", "SENTINEL-FORGEDH"),
+        },
+        markers=["SENTINEL-FORGED-DONE", "SENTINEL-FORGEDH-DONE"],
+    )
+    return [cast("dict[str, Any]", e["hermes"]) for e in result]
+
+
+def _heartbeat_queries(doc: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(rule uid and ref, query) of every query that reads the heartbeat."""
+    found = []
+    for uid, rule in _rules(doc).items():
+        for query in rule["data"]:
+            text = query["model"].get("query", "")
+            if "harness.heartbeat" in text:
+                found.append((f"{uid}/{query['refId']}", text))
+    return found
+
+
+def test_a_forged_heartbeat_line_in_agent_log_or_hindsight_log_satisfies_no_rule_query(
+    doc: dict[str, Any], events: dict[str, dict[str, Any]], forged_events: list[dict[str, Any]]
+) -> None:
+    queries = _heartbeat_queries(doc)
+    assert len(queries) == 5, "A, B and C of the shipper rule; B and C of the logs-silent rule"
+    # The run is not vacuous: normal lines of both files came through.
+    normal = [h for h in forged_events if h["logger"] == "gateway.run"]
+    assert len(normal) == 2
+    # The real heartbeat satisfies each query that names a state, or the any-state query.
+    real = [events["heartbeat_hermes"], events["heartbeat_seshat"], events["heartbeat_unknown"]]
+    for name, text in queries:
+        assert any(_Lucene(text).matches(h) for h in real), name
+    # No forged line satisfies any of them.
+    for name, text in queries:
+        for event in forged_events:
+            assert not _Lucene(text).matches(event), (name, event)
+
+
+def test_the_filebeat_drops_a_log_line_that_claims_to_be_the_heartbeat(
+    forged_events: list[dict[str, Any]],
+) -> None:
+    """Belt and braces: the line is not shipped at all, so it cannot pollute any other panel either."""
+    assert not [h for h in forged_events if h["logger"] == "harness.heartbeat"]
+    assert not [h for h in forged_events if h["kind"] == "heartbeat"]
+
+
+def test_the_real_heartbeat_has_a_kind_that_no_log_line_can_set(
+    events: dict[str, dict[str, Any]],
+) -> None:
+    for name in ("heartbeat_hermes", "heartbeat_seshat", "heartbeat_unknown"):
+        assert events[name]["kind"] == "heartbeat"
+        assert events[name]["logger"] == "harness.heartbeat"
+    # Seeded negative: the first version of the rules read `hermes.kind:log` plus the logger, which any line could set.
+    forged_first_version = {
+        "kind": "log",
+        "level": "INFO",
+        "logger": "harness.heartbeat",
+        "message": "state=seshat every=5m",
+    }
+    old = _Lucene(
+        'hermes.kind:log AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=seshat"'
+    )
+    assert old.matches(forged_first_version)
+
+
+def test_the_heartbeat_input_alone_sets_the_trusted_marker() -> None:
+    config = fb.load_config()
+    marked = [i["id"] for i in config["filebeat.inputs"] if i.get("fields", {}).get("source")]
+    assert marked == ["harness-heartbeat"]
+    (beat,) = [i for i in config["filebeat.inputs"] if i["id"] == "harness-heartbeat"]
+    assert beat["fields"]["source"] == "heartbeat"
+    assert all(p.startswith("/var/log/harness-heartbeat/") for p in beat["paths"])

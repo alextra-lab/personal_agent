@@ -1011,7 +1011,7 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
 |------------|-----------|-------|
 | `hindsight-lookups-failing` | N or more (N is in ONE line of the rule, below) "Hindsight recall failed" / "hindsight_recall failed" / "hindsight_reflect failed" WARNINGs (logger `plugins.memory.hindsight`) in 15 minutes, OR one WARNING "Memory provider 'hindsight' ..." (start: unavailable, failed to load, turned off) | 0s |
 | `hindsight-no-saves` | answered turns (`gateway.run`, "response ready", not `platform=cron`) in `[now-6h20m, now-20m]` and no "RETAIN COMPLETE" record in `[now-6h20m, now]` | 5m |
-| `hindsight-logs-silent` | Hindsight is down while the harness is `hermes`: no `hindsight_api.worker.poller` line for 15 minutes AND a `state=hermes` heartbeat in the last 10 minutes AND no `state=seshat` heartbeat in the last 15 minutes | 2m |
+| `hindsight-logs-silent` | Hindsight is down while the harness is `hermes`: no healthy `hindsight_api.worker.poller` line (INFO, `[WORKER_STATS]`, due every 30 s) for 15 minutes. A worker that only warns "failed to claim tasks" (its database is down) counts as silent; the stats line needs the database AND a `state=hermes` heartbeat in the last 10 minutes AND no `state=seshat` heartbeat in the last 15 minutes | 2m |
 | `hindsight-shipper-silent` | The Hermes log shipper (or the heartbeat timer) is down while the harness is `hermes`: no heartbeat at all for 15 minutes, AND in the hour before that gap (`[now-1h, now-15m]`) a `state=hermes` heartbeat and no `state=seshat` heartbeat | 5m |
 
 - **Counts return 0.** Each query uses a `filters` bucket, so a quiet window is 0, not "no data".
@@ -1040,6 +1040,15 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
   (`ProtectSystem=strict` does not cover `/dev`). The two backup units have `PrivateDevices=yes` too: the job uses only `/dev/null`,
   and `docker exec` talks to the socket in `/run` with no tty. The folder is not in `unreadable-paths` of Podman: it holds no
   secret, and the sandbox uid cannot write there (root owner, 755).
+  **Forgery through log text.** The shipper reads the heartbeat file AND the files that the Hermes uid (`agent.log`) and the
+  Hindsight uid (`hindsight/hindsight.log`) own. The logger of a log event is parsed from the text of the line, so a line
+  `INFO harness.heartbeat: state=seshat every=5m` in one of those files (with any date, the stamp of the line is the
+  `@timestamp`) would look like a heartbeat. The defence has three parts. (1) The heartbeat input has `fields.source:
+  heartbeat`, which only the config of an input can set. Its events get `hermes.kind: heartbeat`, and the rules match that
+  kind, not `log`. (2) `filebeat-hermes` drops every event of another input whose logger is `harness.heartbeat`, and every
+  event of the heartbeat input with another logger. (3) A test runs forged lines (a future date, both states, in both
+  files) through the real Filebeat and shows that none satisfies a query that the real heartbeat satisfies. Not covered: a process
+  that can write the root-owned folder (root only). The stamp of a real heartbeat comes from the host clock.
   `filebeat-hermes` ships it: that shipper runs under BOTH harness states (`harness.sh switch seshat` leaves it running), so
   the line reaches `hermes-telemetry-*` whatever Seshat does. A state file that is missing, empty or odd is written as
   `unknown`, which pages nobody. The rules:
@@ -1070,13 +1079,13 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
 2. **A token** (Object Read and Write, that bucket only), stored in the pass store of the VPS as
    `hermes/R2-BACKUP-ACCESS-KEY-ID` and `hermes/R2-BACKUP-SECRET-ACCESS-KEY`.
 3. **The backup public key** (a file; the private key stays on the owner's Mac with an offline copy). The repository holds
-   neither the key nor its fingerprint. The installer takes the path (`--public-key`) and may check the fingerprint the owner
-   gives (`--expect-fingerprint`).
+   neither the key nor its fingerprint. The installer takes the path (`--public-key`) and REQUIRES the fingerprint the owner
+   gives (`--expect-fingerprint`): the job never checks which key it encrypts to, so this check at install is the only proof (AC 3b).
 
 ### Deploy (master, in order)
 
 0. After the merge and `git pull --ff-only` in `/opt/seshat`. Nothing below starts a Hermes turn.
-1. **Dry run:** `sudo docker/hermes/backup/install-hindsight-backup.sh --dry-run --public-key <key file> --ntfy-from-env-file /opt/seshat/.env`.
+1. **Dry run:** `sudo docker/hermes/backup/install-hindsight-backup.sh --dry-run --public-key <key file> --expect-fingerprint <the primary fingerprint the owner gave> --ntfy-from-env-file /opt/seshat/.env`.
    It prints each action and changes nothing.
 2. **Install:** the same command without `--dry-run`. It installs the script and the units, creates the folders (700) and the env file
    `backup.env` (600), copies the public key to `/etc/hindsight-backup/backup-public-key.asc` (600) after it checked that it is an

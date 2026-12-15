@@ -19,7 +19,8 @@
 #
 # The harness state. Rules about Hindsight and the shipper must page only while the harness is `hermes`, and Grafana cannot
 # read telemetry/harness_state. A host timer (docker/hermes/heartbeat/) writes one line every 5 minutes with the state into a
-# file that filebeat-hermes ships (logger harness.heartbeat, message state=hermes|seshat|unknown). `hindsight-logs-silent`
+# file that filebeat-hermes ships (hermes.kind heartbeat, set only by the config of that Filebeat input and never by line text, so a forged line in agent.log or
+# hindsight.log cannot satisfy a rule; logger harness.heartbeat, message state=hermes|seshat|unknown). `hindsight-logs-silent`
 # needs a hermes heartbeat in the last 10 minutes, no seshat heartbeat in the last 15 (a grace period after a switch to hermes), and no worker line for 15 minutes.
 # `hindsight-shipper-silent` needs no heartbeat at all for 15 minutes, and the hour before the gap said hermes and never
 # seshat. Both stay quiet while the state is seshat, whatever Seshat does (down for maintenance, a slow reboot).
@@ -282,7 +283,7 @@ groups:
         metrics:
         - id: '1'
           type: count
-        query: hermes.kind:log AND hermes.logger:"hindsight_api.worker.poller"
+        query: hermes.kind:log AND hermes.logger:"hindsight_api.worker.poller" AND hermes.level:INFO AND hermes.message:"WORKER_STATS"
         queryType: lucene
         refId: A
         timeField: '@timestamp'
@@ -308,7 +309,7 @@ groups:
         metrics:
         - id: '1'
           type: count
-        query: hermes.kind:log AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=hermes"
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=hermes"
         queryType: lucene
         refId: B
         timeField: '@timestamp'
@@ -334,7 +335,7 @@ groups:
         metrics:
         - id: '1'
           type: count
-        query: hermes.kind:log AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=seshat"
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=seshat"
         queryType: lucene
         refId: C
         timeField: '@timestamp'
@@ -382,7 +383,7 @@ groups:
     for: 2m
     annotations:
       summary: Hindsight wrote no log line for 15 minutes while the harness is hermes.
-      description: 'The harness heartbeat says the state is hermes (a line in the last 10 minutes, and none that says seshat in the last 15, so a start after a switch has a grace period), and the Hindsight worker, which logs every 30 seconds, wrote nothing for 15 minutes. Hindsight is stopped or stuck, and Hermes answers without memory. Check: make harness-status, docker compose -p hermes ps hindsight, then its log. It never fires while the state is seshat.'
+      description: 'The harness heartbeat says the state is hermes (a line in the last 10 minutes, and none that says seshat in the last 15, so a start after a switch has a grace period), and the Hindsight worker, whose healthy [WORKER_STATS] line is due every 30 seconds, wrote none for 15 minutes (a worker that only warns, with its database down, counts as silent). Hindsight is stopped or stuck, and Hermes answers without memory. Check: make harness-status, docker compose -p hermes ps hindsight, then its log. It never fires while the state is seshat.'
     isPaused: false
     notification_settings:
       receiver: hindsight-ntfy
@@ -413,7 +414,7 @@ groups:
         metrics:
         - id: '1'
           type: count
-        query: hermes.kind:log AND hermes.logger:"harness.heartbeat"
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat"
         queryType: lucene
         refId: A
         timeField: '@timestamp'
@@ -439,7 +440,7 @@ groups:
         metrics:
         - id: '1'
           type: count
-        query: hermes.kind:log AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=hermes"
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=hermes"
         queryType: lucene
         refId: B
         timeField: '@timestamp'
@@ -465,7 +466,7 @@ groups:
         metrics:
         - id: '1'
           type: count
-        query: hermes.kind:log AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=seshat"
+        query: hermes.kind:heartbeat AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=seshat"
         queryType: lucene
         refId: C
         timeField: '@timestamp'

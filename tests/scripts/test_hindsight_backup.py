@@ -992,6 +992,17 @@ def _install(
     )
 
 
+def _fingerprint_of(home: Path) -> str:
+    """The primary fingerprint of the throwaway key."""
+    listing = subprocess.run(
+        ["gpg", "--homedir", str(home), "--with-colons", "--fingerprint", "--list-keys"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:"))
+
+
 def test_the_installer_dry_run_changes_nothing(tmp_path: Path) -> None:
     done = _install(tmp_path / "r", "--dry-run")
     assert done.returncode == 0, done.stderr
@@ -1003,11 +1014,19 @@ def test_the_installer_dry_run_changes_nothing(tmp_path: Path) -> None:
 def test_the_installer_puts_files_in_place_with_root_only_modes(
     tmp_path: Path, key_pair: tuple[Path, Path]
 ) -> None:
-    _home, pub = key_pair
+    home, pub = key_pair
     dotenv = tmp_path / "seshat.env"
     dotenv.write_text("OTHER=1\nAGENT_OWNER_NTFY_URL=https://ntfy.example/topic-abc\nMORE=2\n")
     root = tmp_path / "r"
-    done = _install(root, "--public-key", str(pub), "--ntfy-from-env-file", str(dotenv))
+    done = _install(
+        root,
+        "--public-key",
+        str(pub),
+        "--expect-fingerprint",
+        _fingerprint_of(home),
+        "--ntfy-from-env-file",
+        str(dotenv),
+    )
     assert done.returncode == 0, done.stderr
     assert "topic-abc" not in done.stdout + done.stderr, "no value is printed"
     env_file = root / "etc/hindsight-backup/backup.env"
@@ -1039,11 +1058,33 @@ def test_the_installer_refuses_a_private_key_and_a_wrong_fingerprint(
             check=True,
         ).stdout
     )
-    done = _install(tmp_path / "r1", "--public-key", str(secret))
+    done = _install(
+        tmp_path / "r1", "--public-key", str(secret), "--expect-fingerprint", _fingerprint_of(home)
+    )
     assert done.returncode != 0 and "private" in done.stderr
     done = _install(tmp_path / "r2", "--public-key", str(pub), "--expect-fingerprint", "0" * 40)
     assert done.returncode != 0 and "fingerprint" in done.stderr
     assert not (tmp_path / "r2/etc/hindsight-backup/backup-public-key.asc").exists()
+
+
+@requires_tools
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
+def test_the_installer_requires_the_expected_fingerprint_with_a_public_key(
+    tmp_path: Path, key_pair: tuple[Path, Path], extra: list[str]
+) -> None:
+    """The job never checks which key it encrypts to; the fingerprint at install is the only proof (AC 3b)."""
+    _home, pub = key_pair
+    root = tmp_path / "r"
+    done = _install(root, "--public-key", str(pub), *extra)
+    assert done.returncode != 0
+    assert "--expect-fingerprint" in done.stderr
+    assert not (root / "etc/hindsight-backup/backup-public-key.asc").exists()
+    assert not (root / "usr/local/libexec").exists(), "it stops before anything is installed"
+
+
+def test_a_fingerprint_without_a_public_key_is_refused(tmp_path: Path) -> None:
+    done = _install(tmp_path / "r", "--expect-fingerprint", "0" * 40)
+    assert done.returncode != 0 and "--public-key" in done.stderr
 
 
 @requires_tools

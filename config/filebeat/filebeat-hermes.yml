@@ -87,8 +87,14 @@ filebeat.inputs:
   # /var/log/harness-heartbeat/heartbeat.log: `<date> <time> INFO harness.heartbeat: state=<hermes|seshat|unknown>
   # every=5m`. It is the one true signal of the harness state that Grafana can read (the Hindsight alert rules), and its
   # absence says that this shipper or the timer is down. The folder is root-owned on the host and mounted read-only at
-  # its own path (docker-compose.cloud.yml), NOT in the Hermes data volume: Hermes owns `logs/` there and could forge the
-  # line or plant a symlink. The line has the Hermes log shape, so the same parser, redaction and guard below apply.
+  # its own path (docker-compose.cloud.yml), NOT in the Hermes data volume.
+  #
+  # Why `fields.source: heartbeat`. The logger of a line is PARSED FROM ITS TEXT, and the Hermes uid (agent.log) and the
+  # Hindsight uid (hindsight.log) own the files of the other inputs, so a line `INFO harness.heartbeat: state=seshat` in
+  # them is possible, with any date. `fields.*` is set only by the config of an input, never by line text. Only this input
+  # has `fields.source`, and only it becomes `hermes.kind: heartbeat` (below). The alert rules match that kind. A line of
+  # another input with the logger `harness.heartbeat` is dropped. The line otherwise has the Hermes log shape
+  # (`fields.kind: log`), so the same parser, redaction and guard apply.
   - type: filestream
     id: harness-heartbeat
     paths:
@@ -101,6 +107,7 @@ filebeat.inputs:
       length: 64
     fields:
       kind: log
+      source: heartbeat
     parsers:
       - multiline:
           type: pattern
@@ -315,19 +322,54 @@ processors:
           fields.kind: usage
       field: hermes.ts_ms
       layouts: ["UNIX_MS"]
+  # hermes.kind comes from the config of the input, never from line text. The heartbeat input is the only one with
+  # `fields.source`, and its events get the kind `heartbeat` (the index maps `hermes.kind` as a keyword).
   - copy_fields:
+      when:
+        not:
+          equals:
+            fields.source: heartbeat
       fields:
         - from: fields.kind
           to: hermes.kind
       fail_on_error: true
+  - copy_fields:
+      when:
+        equals:
+          fields.source: heartbeat
+      fields:
+        - from: fields.source
+          to: hermes.kind
+      fail_on_error: true
+  # A line of the Hermes log or the Hindsight log that names the logger `harness.heartbeat` is a forgery (or a mistake):
+  # drop it. The real heartbeat has the kind `heartbeat`, so it is not dropped here.
+  - drop_event:
+      when:
+        and:
+          - equals:
+              hermes.kind: log
+          - equals:
+              hermes.logger: harness.heartbeat
+  # A line of the heartbeat file with another logger is not a heartbeat.
+  - drop_event:
+      when:
+        and:
+          - equals:
+              hermes.kind: heartbeat
+          - not:
+              equals:
+                hermes.logger: harness.heartbeat
   # An event that did not parse has no level (log) or no model (usage row). A parse error too.
   - drop_event:
       when:
         or:
           - has_fields: ["error.message"]
           - and:
-              - equals:
-                  hermes.kind: log
+              - or:
+                  - equals:
+                      hermes.kind: log
+                  - equals:
+                      hermes.kind: heartbeat
               - not:
                   has_fields: ["hermes.level"]
           - and:

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Install the nightly Hindsight backup on the host (FRE-1857). Idempotent. Run as root, by master, from a checkout.
 #
-#   sudo docker/hermes/backup/install-hindsight-backup.sh [--dry-run] [--public-key FILE [--expect-fingerprint FPR]]
+#   sudo docker/hermes/backup/install-hindsight-backup.sh [--dry-run] [--public-key FILE --expect-fingerprint FPR]
 #                                                          [--ntfy-from-env-file FILE] [--enable-timer]
 #   sudo ... --set-env NAME          read ONE value from standard input into the env file (a secret never goes in argv);
 #                                    HINDSIGHT_BACKUP_NTFY_URL goes to ntfy.env, the S3 settings to backup.env
@@ -12,7 +12,7 @@
 #     settings), and, with --ntfy-from-env-file, the copy of AGENT_OWNER_NTFY_URL in its OWN file,
 #     /etc/hindsight-backup/ntfy.env (mode 600), which the failure unit loads alone (the value is never printed);
 # (4) with --public-key, the public key file of the backup, checked (armored PUBLIC key, no private key, can encrypt,
-#     and with --expect-fingerprint the primary fingerprint matches) and copied to /etc/hindsight-backup (mode 600);
+#     and the primary fingerprint matches --expect-fingerprint, which is REQUIRED with --public-key) and copied to /etc/hindsight-backup (mode 600);
 # (5) both folders appended to /etc/hermes-podman/unreadable-paths when that file exists (once);
 # (6) only with --enable-timer: `systemctl enable --now hindsight-backup.timer`. Enable it after the owner prerequisites
 #     exist and one manual run worked. A timer that runs without the bucket fails every night and pushes every night.
@@ -104,7 +104,11 @@ if [ -n "$SET_ENV" ]; then
 fi
 
 # ---- the public key is checked before anything is written ------------------------------------------------
+# The job never checks which key it encrypts to. This fingerprint check is the only proof that the dumps go to the
+# owner's key (AC 3b), so a key with no expected fingerprint is refused, also in a dry run.
+[ -z "$EXPECT_FPR" ] || [ -n "$PUBKEY" ] || fail "--expect-fingerprint needs --public-key"
 if [ -n "$PUBKEY" ]; then
+  [ -n "$EXPECT_FPR" ] || fail "--public-key needs --expect-fingerprint FPR (the owner gives the primary fingerprint of the backup key; the job never checks which key it encrypts to)"
   [ -r "$PUBKEY" ] || fail "cannot read the key file $PUBKEY"
   if grep -q 'PRIVATE KEY BLOCK' "$PUBKEY"; then fail "$PUBKEY holds a private key. Give the PUBLIC key file only"; fi
   grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$PUBKEY" || fail "$PUBKEY is not an armored public key"

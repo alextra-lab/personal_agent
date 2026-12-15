@@ -8,7 +8,9 @@
 # log shipper. Grafana cannot read telemetry/harness_state, and nothing that Seshat writes says "the harness is
 # seshat" (Seshat can be down for maintenance). This line is a true signal: it exists in Elasticsearch whatever
 # Seshat does, `filebeat-hermes` runs under both harness states (harness.sh leaves it running at `switch seshat`),
-# and a missing line means that the shipper or this timer is down. docker/hermes/README.md, "Hindsight backup and alerts".
+# and a missing line means that the shipper or this timer is down. The rules trust only events with `hermes.kind:
+# heartbeat`, which the Filebeat input of this file sets (not line text): a forged line in agent.log or hindsight.log has
+# the kind `log` and is dropped (README, "Forgery through log text"). docker/hermes/README.md, "Hindsight backup and alerts".
 #
 # The state. `hermes` and `seshat` only when the file says exactly that. A missing file, an empty file or any other
 # text is written as `unknown`: a guess of `hermes` would page, and a guess of `seshat` would hide a fault. (harness.sh

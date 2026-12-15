@@ -30,7 +30,12 @@ from typing import Any
 import pytest
 
 from personal_agent.config.config_guard import repo_root
-from personal_agent.telemetry.redaction import _DETECTORS, redact_text
+from personal_agent.telemetry.redaction import (
+    _DETECTORS,
+    _NOT_A_SECRET_SUFFIX,
+    _SUFFIX_RUN,
+    redact_text,
+)
 from tests.scripts import filebeat_hermes_harness as fb
 
 
@@ -64,6 +69,14 @@ DETECTOR_SAMPLES: dict[str, str] = {
     "email": "Draft a reply to susan.example@contoso.com about it",
 }
 
+# FRE-1855: a key with suffix words. The guard must catch each sample without the script, as it
+# does for the samples above. The key of a sample is the detector it belongs to.
+SUFFIXED_SAMPLES: dict[str, str] = {
+    "credential_assignment": "DB_PASSWORD_FOR_THE_REPLICA_OF_PROD=hunter2hunter2",
+    "credential_pair": '{"api_key_for_prod": "Zq8rT5vX2mK9pL4wN7"}',
+    "credential_pair (token)": '{"token_for_prod": "Zq8rT5vX2mK9pL4wN7"}',
+}
+
 
 def _js_detector_names() -> list[str]:
     text = (repo_root() / fb.REDACT_SCRIPT).read_text(encoding="utf-8")
@@ -79,13 +92,50 @@ def test_p1_the_detector_names_equal_the_names_of_redaction_py() -> None:
     assert _js_detector_names() == python_names
 
 
+def _js_source() -> str:
+    return (repo_root() / fb.REDACT_SCRIPT).read_text(encoding="utf-8")
+
+
+def test_p1_the_skip_words_of_a_credential_key_equal_those_of_redaction_py() -> None:
+    """P1 (FRE-1855): the list of last words that keep a credential key is one list in two files.
+
+    The guard of `filebeat-hermes.yml` is generated from the list of the script, so a third copy
+    cannot drift either (`test_l1_the_guard_patterns_are_the_output_of_the_generator`).
+    """
+    block = re.search(r"var NOT_A_SECRET_SUFFIX = \[(.*?)\];", _js_source(), flags=re.DOTALL)
+    assert block is not None, "hermes-redact.js has no NOT_A_SECRET_SUFFIX"
+    js_words = re.findall(r'"([^"]+)"', block.group(1))
+
+    assert len(js_words) == len(set(js_words)), "a word stands twice in the list of the script"
+    assert set(js_words) == set(_NOT_A_SECRET_SUFFIX)
+
+
+def test_p1_the_suffix_run_is_built_the_same_way_in_both_files() -> None:
+    """P1 (FRE-1855): separator, word characters and limit of the suffix run are the same text.
+
+    Python reads the words possessively (`++`) and JS cannot (`+`): the two texts are equal when
+    that marker is removed. The check of the last word has the same input in both files: the run,
+    split at `_` and `-`, in lower case. The shared samples of `POSITIVE_CASES` and
+    `NEGATIVE_CASES` run through both engines in the P2 test, positives and negatives.
+    """
+    source = _js_source()
+    match = re.search(r'var SUFFIX_RUN = "(.*?)";', source)
+    assert match is not None, "hermes-redact.js has no SUFFIX_RUN"
+
+    assert match.group(1) == _SUFFIX_RUN.replace("++", "+")
+    assert "{0,16}" in match.group(1)
+    assert "suffix.split(/[_-]/)" in source and ".toLowerCase()" in source, (
+        "the last-word check of the script changed: read the Python side"
+    )
+
+
 def test_p1_every_detector_has_a_sample_and_a_guard_pattern() -> None:
     """P1: a new detector needs a sample here. The guard must catch the sample without the script."""
     python_names = [name for name, _pattern, _replacer in _DETECTORS]
     assert sorted(DETECTOR_SAMPLES) == sorted(python_names), "add a sample for the new detector"
     config = fb.load_config()
 
-    for name, sample in DETECTOR_SAMPLES.items():
+    for name, sample in {**DETECTOR_SAMPLES, **SUFFIXED_SAMPLES}.items():
         assert redact_text(sample) != sample, f"{name}: the sample is not a hit of redaction.py"
         scrubbed = fb.scrub(sample, "log", config)
         assert fb.guard_hits(scrubbed, "log", config), f"{name}: the guard misses the sample"
@@ -96,7 +146,7 @@ def test_p1_the_guard_alone_drops_every_detector_sample_in_the_real_filebeat() -
     config = fb.load_config()
     guard_only = [p for p in config["processors"] if "drop_event" in p][:2]
     lines = []
-    for name, sample in DETECTOR_SAMPLES.items():
+    for name, sample in {**DETECTOR_SAMPLES, **SUFFIXED_SAMPLES}.items():
         # One event for each sample: the sample may hold newlines, and the multiline parser joins them.
         lines.append(f"2026-12-14 10:00:00,100 INFO t.x: {name} {sample}")
     lines.append("2026-12-14 10:00:09,000 INFO t.x: SENTINEL-LOG-DONE")
@@ -144,10 +194,11 @@ KNOWN_GUARD_DROPS = ["PGPASSWORD=${POSTGRES_PASSWORD"]
 # Secrets that a contact rule would hide from the script if it ran first (review item B). The
 # pipeline must give `redact_text` of each line, with no change by a contact rule.
 BOT_TOKEN = "1234567890" + ":" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
-# The seed of the review, as written there: `PASSWORD` is followed by `_FOR_MIGRATIONS`, so no detector of
-# redaction.py reads it, and the script leaves the value. The pipeline has the parity (no more, no
-# less): the corpus holds it so that a detector of redaction.py that learns this shape shows here.
-REVIEW_SEED_NO_DETECTOR = "AGENT_DATABASE_ADMIN_PASSWORD_FOR_MIGRATIONS=hunter2hunter2"
+# The seed of the review, as written there: `PASSWORD` is followed by `_FOR_MIGRATIONS`. Before
+# FRE-1855 no detector read it, and the pipeline kept the value. Now the detector reads the suffix,
+# and the test below requires that the pipeline removes the value. The corpus keeps the case so that
+# a change of the detector shows here.
+REVIEW_SEED_SUFFIX = "AGENT_DATABASE_ADMIN_PASSWORD_FOR_MIGRATIONS=hunter2hunter2"
 ORDER_CASES = [
     "AGENT_DATABASE_ADMIN_ROLE_FOR_THE_MIGRATIONS_PASSWORD=hunter2hunter2",
     f"token={BOT_TOKEN}",
@@ -179,7 +230,7 @@ def _corpus() -> list[str]:
     cases += [raw for _label, raw in records.NEIGHBOURS]
     cases += EXTRA_CASES
     cases += ORDER_CASES
-    cases.append(REVIEW_SEED_NO_DETECTOR)
+    cases.append(REVIEW_SEED_SUFFIX)
     cases += DEK_RUN_CASES
     cases += list(DETECTOR_SAMPLES.values())
     # The unlucky shapes of FRE-1419 and FRE-1799, at a size that the shipper meets in a long traceback.
@@ -268,6 +319,9 @@ def test_p2_the_real_filebeat_gives_the_output_of_redact_text_on_the_seshat_corp
         result = str(by_n[cases.index(case)]["message"])
         assert "[REDACTED:" in result, f"{case!r}: {result!r}"
         assert not [v for v in secrets if v in result], f"{case!r}: {result!r}"
+    # FRE-1855: the suffix case of the review is redacted in the real Filebeat, not only in Python.
+    seed = str(by_n[cases.index(REVIEW_SEED_SUFFIX)]["message"])
+    assert "hunter2hunter2" not in seed and "[REDACTED:credential_assignment]" in seed, seed
     safe_case = ORDER_CASES[4]
     assert by_n[cases.index(safe_case)]["message"] == redact_text(safe_case) == safe_case
 

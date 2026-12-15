@@ -5,6 +5,7 @@
 #   - agent.log (the Python log of Hermes, INFO and above) as hermes.kind "log";
 #   - usage/usage.jsonl (one row per model call, written by the usage hook) as hermes.kind "usage".
 # (FRE-1856: a third file, hindsight/hindsight.log, the log of the Hindsight server, shipped as hermes.kind "log".)
+# (FRE-1857: a fourth file, heartbeat/heartbeat.log, the harness heartbeat of the host timer, shipped as hermes.kind "log".)
 # The folder arrives through ONE read-only subpath mount (docker-compose.cloud.yml). Nothing else of
 # the Hermes volume is reachable.
 #
@@ -66,6 +67,31 @@ filebeat.inputs:
     paths:
       - /var/log/hermes/hindsight/hindsight.log
       - /var/log/hermes/hindsight/hindsight.log.[0-9]
+    file_identity.fingerprint: ~
+    prospector.scanner.fingerprint:
+      enabled: true
+      offset: 0
+      length: 64
+    fields:
+      kind: log
+    parsers:
+      - multiline:
+          type: pattern
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2} '
+          negate: true
+          match: after
+          max_lines: 200
+          timeout: 5s
+  # The harness heartbeat (FRE-1857). A host timer (docker/hermes/heartbeat/) appends one line every 5 minutes into
+  # logs/heartbeat/heartbeat.log of the Hermes data volume: `<date> <time> INFO harness.heartbeat: state=<hermes|seshat|
+  # unknown> every=5m`. It is the one true signal of the harness state that Grafana can read (the Hindsight alert rules),
+  # and its absence says that this shipper or the timer is down. The line has the Hermes log shape, so the same parser,
+  # redaction and guard below apply. The folder is a subfolder of the logs folder that this shipper already mounts.
+  - type: filestream
+    id: harness-heartbeat
+    paths:
+      - /var/log/hermes/heartbeat/heartbeat.log
+      - /var/log/hermes/heartbeat/heartbeat.log.[0-9]
     file_identity.fingerprint: ~
     prospector.scanner.fingerprint:
       enabled: true

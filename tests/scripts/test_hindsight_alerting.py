@@ -15,7 +15,9 @@ Elasticsearch restart) is in the pull request and in docker/hermes/README.md ("H
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
@@ -31,6 +33,9 @@ _ALERTING = _ROOT / "config" / "grafana" / "provisioning" / "alerting"
 _FILE = _ALERTING / "hindsight_alerting.yaml"
 _GROUNDING = _ALERTING / "grounding_alerting.yaml"
 _QUIET = 20 * 60
+_LOOKUP_FAILURE_THRESHOLD = (
+    3  # the owner decides 2 or 3: change it here and in the rule, nowhere else
+)
 _SIX_HOURS = 6 * 3600
 
 
@@ -101,6 +106,7 @@ def test_each_hindsight_rule_names_the_receiver_and_decides_no_data_and_errors(
         "hindsight-lookups-failing",
         "hindsight-no-saves",
         "hindsight-logs-silent",
+        "hindsight-shipper-silent",
     }
     for uid, rule in rules.items():
         assert rule["notification_settings"]["receiver"] == "hindsight-ntfy", uid
@@ -108,7 +114,8 @@ def test_each_hindsight_rule_names_the_receiver_and_decides_no_data_and_errors(
         # A query error (an Elasticsearch restart) must not push and must not resolve: KeepLast. No data is not an incident.
         assert rule["execErrState"] == "KeepLast", uid
         assert rule["noDataState"] == "OK", uid
-        assert rule["condition"] == "D" and _query(rule, "D")["model"]["type"] == "threshold", uid
+        assert _query(rule, rule["condition"])["model"]["type"] == "threshold", uid
+        assert rule["data"][-1]["refId"] == rule["condition"], uid
         assert rule["annotations"]["summary"] and rule["annotations"]["description"], uid
         assert rule["isPaused"] is False, uid
 
@@ -117,10 +124,15 @@ def test_every_count_uses_the_filters_bucket_so_that_a_quiet_period_reads_zero(
     doc: dict[str, Any],
 ) -> None:
     for uid, rule in _rules(doc).items():
-        for ref in ("A", "B"):
-            model = _query(rule, ref)["model"]
-            assert model["bucketAggs"][0]["type"] == "filters", (uid, ref)
-            assert model["metrics"] == [{"id": "1", "type": "count"}], (uid, ref)
+        counts = [d for d in rule["data"] if d["datasourceUid"] != "__expr__"]
+        assert counts, uid
+        for query in counts:
+            model = query["model"]
+            assert model["bucketAggs"][0]["type"] == "filters", (uid, query["refId"])
+            assert model["metrics"] == [{"id": "1", "type": "count"}], (uid, query["refId"])
+            assert query["datasourceUid"] == "es-hermes-telemetry", (
+                "one datasource: the heartbeat is the signal"
+            )
 
 
 def test_the_windows_and_the_for_periods(doc: dict[str, Any]) -> None:
@@ -128,7 +140,9 @@ def test_the_windows_and_the_for_periods(doc: dict[str, Any]) -> None:
     lookups = rules["hindsight-lookups-failing"]
     for ref in ("A", "B"):
         assert _query(lookups, ref)["relativeTimeRange"] == {"from": 900, "to": 0}
-    assert _query(lookups, "C")["model"]["expression"] == "$A >= 3 || $B >= 1"
+    assert _query(lookups, "C")["model"]["expression"] == (
+        f"$A >= {_LOOKUP_FAILURE_THRESHOLD} || $B >= 1"
+    )
     assert lookups["for"] == "0s"
 
     saves = rules["hindsight-no-saves"]
@@ -139,15 +153,37 @@ def test_the_windows_and_the_for_periods(doc: dict[str, Any]) -> None:
     assert _query(saves, "C")["model"]["expression"] == "$A > 0 && $B == 0"
     assert saves["for"] == "5m"
 
+    # Hindsight down while Hermes is active: no worker line for 15 minutes, a hermes heartbeat in the last 10 minutes
+    # (two lines are due) and no seshat heartbeat in the last 15 minutes (the grace period of a start after a switch).
     silent = rules["hindsight-logs-silent"]
-    assert _query(silent, "A")["datasourceUid"] == "es-hermes-telemetry"
-    assert _query(silent, "B")["datasourceUid"] == "es-agent-logs"
-    assert (
-        _query(silent, "A")["relativeTimeRange"]
-        == _query(silent, "B")["relativeTimeRange"]
-        == {"from": 900, "to": 0}
+    assert _query(silent, "A")["relativeTimeRange"] == {"from": 900, "to": 0}
+    assert _query(silent, "B")["relativeTimeRange"] == {"from": 600, "to": 0}
+    assert _query(silent, "C")["relativeTimeRange"] == {"from": 900, "to": 0}, (
+        "a grace period after a switch to hermes"
     )
-    assert _query(silent, "C")["model"]["expression"] == "$A == 0 && $B == 0"
+    assert _query(silent, "D")["model"]["expression"] == "$A == 0 && $B >= 1 && $C == 0"
+    assert silent["for"] == "2m"
+
+    # The shipper (or the heartbeat timer) is down: no heartbeat for 15 minutes, and the hour before the gap said hermes
+    # and never seshat.
+    shipper = rules["hindsight-shipper-silent"]
+    assert _query(shipper, "A")["relativeTimeRange"] == {"from": 900, "to": 0}
+    assert _query(shipper, "B")["relativeTimeRange"] == {"from": 3600, "to": 900}
+    assert _query(shipper, "C")["relativeTimeRange"] == {"from": 3600, "to": 900}
+    assert _query(shipper, "D")["model"]["expression"] == "$A == 0 && $B >= 1 && $C == 0"
+    assert shipper["for"] == "5m"
+
+
+def test_the_lookup_threshold_is_one_value_on_one_line(doc: dict[str, Any]) -> None:
+    """The owner chooses 2 or 3 (one failed turn logs 2 warnings). The change must be one line."""
+    text = _FILE.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    hits = [n for n, line in enumerate(lines) if re.search(r"\$A >= \d+", line)]
+    assert len(hits) == 1, "the number sits in exactly one line of the file"
+    assert "LOOKUP_FAILURES_THRESHOLD" in lines[hits[0] - 1], "and a comment above it says so"
+    assert text.count("LOOKUP_FAILURES_THRESHOLD") == 1
+    description = _rules(doc)["hindsight-lookups-failing"]["annotations"]["description"]
+    assert not re.search(r"\b\d+ or more\b", description), "no second copy of the number in a text"
 
 
 def test_the_cloud_compose_passes_the_ntfy_url_with_an_empty_default() -> None:
@@ -335,8 +371,31 @@ def _fixture(lines: list[tuple[str, str, str, str, str]]) -> str:
     )
 
 
+def _heartbeat_text(directory: Path) -> str:
+    """The lines of the REAL heartbeat script, for each state. The script, not a copy of its format."""
+    script = _ROOT / "docker" / "hermes" / "heartbeat" / "harness-heartbeat"
+    for state in ("hermes", "seshat", "garbage"):
+        state_file = directory / "state"
+        state_file.write_text(f"{state}\n")
+        subprocess.run(  # noqa: S603 - fixed argv
+            ["bash", str(script)],
+            env={
+                "PATH": os.environ["PATH"],
+                "HARNESS_HEARTBEAT_STATE_FILE": str(state_file),
+                "HARNESS_HEARTBEAT_DIR": str(directory / "out"),
+            },
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+    lines = (directory / "out" / "heartbeat.log").read_text().splitlines()
+    assert len(lines) == 3
+    stamp = lines[-1][:19]
+    return "\n".join([*lines, f"{stamp},999 INFO seed.done: SENTINEL-HEARTBEAT-DONE"]) + "\n"
+
+
 @pytest.fixture(scope="module")
-def events() -> dict[str, dict[str, Any]]:
+def events(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]]:
     """The events of the real Filebeat for each named line (None when the guard dropped it)."""
     config = fb.load_config()
     variant = fb.console_variant(config, config["filebeat.inputs"], config["processors"])
@@ -345,8 +404,9 @@ def events() -> dict[str, dict[str, Any]]:
         {
             "agent.log": _fixture(_AGENT_LINES),
             "hindsight/hindsight.log": _fixture(_HINDSIGHT_LINES),
+            "heartbeat/heartbeat.log": _heartbeat_text(tmp_path_factory.mktemp("hb")),
         },
-        markers=["SENTINEL-AGENT-DONE", "SENTINEL-HINDSIGHT-DONE"],
+        markers=["SENTINEL-AGENT-DONE", "SENTINEL-HINDSIGHT-DONE", "SENTINEL-HEARTBEAT-DONE"],
     )
     by_second: dict[str, dict[str, Any]] = {}
     names = {n: e[0] for n, e in enumerate(_AGENT_LINES)}
@@ -356,6 +416,13 @@ def events() -> dict[str, dict[str, Any]]:
         second = int(ts[17:19])
         hermes = cast("dict[str, Any]", event["hermes"])
         if hermes["kind"] != "log":
+            continue
+        if hermes["logger"] == "harness.heartbeat":
+            by_second["heartbeat_" + str(hermes["message"]).split()[0].removeprefix("state=")] = (
+                hermes
+            )
+            continue
+        if "SENTINEL-HEARTBEAT" in str(hermes["message"]):
             continue
         is_hindsight = str(hermes["logger"]).startswith("hindsight_api") or hermes[
             "message"
@@ -432,7 +499,11 @@ def _matcher(doc: Mapping[str, Any], uid: str, ref: str) -> Callable[[Mapping[st
 
 def test_every_fixture_line_survives_the_real_filebeat(events: dict[str, dict[str, Any]]) -> None:
     """The guard drops an event that it does not like. None of the failure shapes may be dropped."""
-    expected = {e[0] for e in _AGENT_LINES + _HINDSIGHT_LINES}
+    expected = {e[0] for e in _AGENT_LINES + _HINDSIGHT_LINES} | {
+        "heartbeat_hermes",
+        "heartbeat_seshat",
+        "heartbeat_unknown",
+    }
     assert set(events) == expected, f"dropped: {sorted(expected - set(events))}"
     assert "Traceback (most recent call last):" in events["recall_failed"]["message"], (
         "one event with its traceback"
@@ -476,3 +547,214 @@ def test_the_poller_query_matches_every_line_of_the_worker(
 ) -> None:
     match = _matcher(doc, "hindsight-logs-silent", "A")
     assert sorted(name for name, h in events.items() if match(h)) == ["poller", "poller_warning"]
+
+
+def test_the_heartbeat_queries_tell_the_states_apart(
+    doc: dict[str, Any], events: dict[str, dict[str, Any]]
+) -> None:
+    rules = _rules(doc)
+    for uid, ref, want in (
+        ("hindsight-logs-silent", "B", ["heartbeat_hermes"]),
+        ("hindsight-logs-silent", "C", ["heartbeat_seshat"]),
+        (
+            "hindsight-shipper-silent",
+            "A",
+            ["heartbeat_hermes", "heartbeat_seshat", "heartbeat_unknown"],
+        ),
+        ("hindsight-shipper-silent", "B", ["heartbeat_hermes"]),
+        ("hindsight-shipper-silent", "C", ["heartbeat_seshat"]),
+    ):
+        match = _matcher(doc, uid, ref)
+        assert sorted(n for n, h in events.items() if match(h)) == want, (uid, ref)
+    assert rules  # the rules exist
+
+
+# ---------------------------------------------------------------------------------------------------------
+# The rules over a timeline: the harness state decides (review finding of FRE-1857)
+# ---------------------------------------------------------------------------------------------------------
+
+_MIN = 60
+
+
+def _fire_times(
+    doc: Mapping[str, Any], uid: str, docs: list[dict[str, Any]], end_min: int
+) -> list[int]:
+    """The minutes (evaluation times, one a minute, from 0) at which the rule is firing.
+
+    The rule is evaluated as Grafana does it: each count is the number of matching documents in its relative window,
+    the math expression combines them, and the rule fires when the condition has been true for its whole `for`.
+    """
+    rule = _rules(doc)[uid]
+    parts = {d["refId"]: d for d in rule["data"]}
+    counts_refs = [r for r, d in parts.items() if d["datasourceUid"] != "__expr__"]
+    math_expr = next(d for d in parts.values() if d["model"].get("type") == "math")["model"][
+        "expression"
+    ]
+    py_expr = (
+        re.sub(r"\$([A-Z])", r'v["\1"]', math_expr).replace("&&", " and ").replace("||", " or ")
+    )
+    stamps: dict[str, list[int]] = {}
+    for ref in counts_refs:
+        match = _Lucene(parts[ref]["model"]["query"]).matches
+        stamps[ref] = sorted(d["ts"] for d in docs if match(d["hermes"]))
+    true_run = 0
+    amount, unit = re.fullmatch(r"(\d+)([sm])", str(rule["for"])).groups()  # type: ignore[union-attr]
+    need = 1 + int(amount) * (60 if unit == "m" else 1) // 60  # one evaluation a minute
+    fired: list[int] = []
+    for minute in range(0, end_min + 1):
+        now = minute * _MIN
+        v = {}
+        for ref in counts_refs:
+            win = parts[ref]["relativeTimeRange"]
+            lo, hi = now - win["from"], now - win["to"]
+            v[ref] = sum(1 for t in stamps[ref] if lo <= t <= hi)
+        true_run = true_run + 1 if eval(py_expr, {"__builtins__": {}}, {"v": v}) else 0  # noqa: S307 - our own rule
+        if true_run >= need:
+            fired.append(minute)
+    return fired
+
+
+def _doc(ts: int, logger: str, message: str, level: str = "INFO") -> dict[str, Any]:
+    return {
+        "ts": ts,
+        "hermes": {"kind": "log", "level": level, "logger": logger, "message": message},
+    }
+
+
+def _timeline(
+    *,
+    state_at: Callable[[int], str | None],
+    poller_at: Callable[[int], bool],
+    end_min: int = 360,
+) -> list[dict[str, Any]]:
+    """Documents from minute -120 to the end: a heartbeat every 5 minutes (state or none), a worker line every 30 s."""
+    docs: list[dict[str, Any]] = []
+    for minute in range(-120, end_min + 1, 5):
+        state = state_at(minute)
+        if state is not None:
+            docs.append(_doc(minute * _MIN, "harness.heartbeat", f"state={state} every=5m"))
+    for second in range(-120 * _MIN, end_min * _MIN + 1, 30):
+        if poller_at(second // _MIN):
+            docs.append(
+                _doc(
+                    second,
+                    "hindsight_api.worker.poller",
+                    "[WORKER_STATS] worker=hindsight slots=0/10",
+                )
+            )
+    return docs
+
+
+_BOTH = ("hindsight-logs-silent", "hindsight-shipper-silent")
+
+
+@pytest.mark.parametrize("shipper_dies_at", [None, 60])
+def test_the_harness_seshat_never_pages_whatever_seshat_does(
+    doc: dict[str, Any], shipper_dies_at: int | None
+) -> None:
+    """(c): Seshat is stopped, no worker line, no Seshat line, state seshat; also with a dead shipper.
+
+    With no heartbeat at all the rules must not guess `hermes`.
+    """
+    docs = _timeline(
+        state_at=lambda m: "seshat" if shipper_dies_at is None or m < shipper_dies_at else None,
+        poller_at=lambda _m: False,
+    )
+    for uid in _BOTH:
+        assert _fire_times(doc, uid, docs, 360) == [], uid
+
+
+def test_a_healthy_hermes_does_not_page(doc: dict[str, Any]) -> None:
+    docs = _timeline(state_at=lambda _m: "hermes", poller_at=lambda _m: True)
+    for uid in _BOTH:
+        assert _fire_times(doc, uid, docs, 360) == [], uid
+
+
+def test_a_stopped_hindsight_pages_while_hermes_runs_and_only_that_rule_fires(
+    doc: dict[str, Any],
+) -> None:
+    """(a): the worker stops at minute 100, the heartbeat keeps coming."""
+    docs = _timeline(state_at=lambda _m: "hermes", poller_at=lambda m: m < 100)
+    fired = _fire_times(doc, "hindsight-logs-silent", docs, 360)
+    assert fired and 115 <= fired[0] <= 125, "15 minutes after the last worker line, plus the `for`"
+    assert _fire_times(doc, "hindsight-shipper-silent", docs, 360) == []
+
+
+def test_a_dead_shipper_pages_while_hermes_runs_and_only_that_rule_fires(
+    doc: dict[str, Any],
+) -> None:
+    """(b): nothing arrives from minute 100 (no heartbeat, no worker line), the last state was hermes."""
+    docs = _timeline(state_at=lambda m: "hermes" if m < 100 else None, poller_at=lambda m: m < 100)
+    fired = _fire_times(doc, "hindsight-shipper-silent", docs, 360)
+    assert fired and 115 <= fired[0] <= 130
+    assert _fire_times(doc, "hindsight-logs-silent", docs, 360) == []
+
+
+def test_a_switch_to_seshat_never_pages(doc: dict[str, Any]) -> None:
+    """The worker and the hermes heartbeats stop at once, and the seshat heartbeats start."""
+    docs = _timeline(
+        state_at=lambda m: "hermes" if m < 100 else "seshat", poller_at=lambda m: m < 100
+    )
+    for uid in _BOTH:
+        assert _fire_times(doc, uid, docs, 360) == [], uid
+
+
+def test_a_switch_to_hermes_does_not_page_while_hindsight_starts(doc: dict[str, Any]) -> None:
+    docs = _timeline(
+        state_at=lambda m: "seshat" if m < 100 else "hermes", poller_at=lambda m: m >= 102
+    )
+    for uid in _BOTH:
+        assert _fire_times(doc, uid, docs, 360) == [], uid
+
+
+def test_a_switch_to_hermes_with_a_hindsight_that_never_starts_pages(doc: dict[str, Any]) -> None:
+    docs = _timeline(
+        state_at=lambda m: "seshat" if m < 100 else "hermes", poller_at=lambda _m: False
+    )
+    fired = _fire_times(doc, "hindsight-logs-silent", docs, 360)
+    assert fired and fired[0] >= 95 + 15 + 2, (
+        "not before the last seshat heartbeat (minute 95) left the 15-minute grace"
+    )
+
+
+@pytest.mark.parametrize(("gap_start", "gap_end"), [(100, 110), (100, 114)])
+def test_a_short_gap_of_the_shipper_does_not_page(
+    doc: dict[str, Any], gap_start: int, gap_end: int
+) -> None:
+    docs = _timeline(
+        state_at=lambda m: None if gap_start <= m < gap_end else "hermes",
+        poller_at=lambda m: not gap_start <= m < gap_end,
+    )
+    for uid in _BOTH:
+        assert _fire_times(doc, uid, docs, 360) == [], uid
+
+
+def test_a_restart_of_hindsight_for_three_minutes_does_not_page(doc: dict[str, Any]) -> None:
+    docs = _timeline(state_at=lambda _m: "hermes", poller_at=lambda m: not 100 <= m < 103)
+    for uid in _BOTH:
+        assert _fire_times(doc, uid, docs, 360) == [], uid
+
+
+def test_an_unknown_state_pages_nobody(doc: dict[str, Any]) -> None:
+    docs = _timeline(state_at=lambda _m: "unknown", poller_at=lambda _m: False)
+    for uid in _BOTH:
+        assert _fire_times(doc, uid, docs, 360) == [], uid
+    gone = _timeline(state_at=lambda m: "unknown" if m < 100 else None, poller_at=lambda _m: False)
+    assert _fire_times(doc, "hindsight-shipper-silent", gone, 360) == []
+
+
+def test_the_old_proxy_would_have_paged_on_a_seshat_outage(doc: dict[str, Any]) -> None:
+    """The seeded negative: the rule of the first version (no worker line AND no Seshat line) pages here."""
+    docs = _timeline(state_at=lambda _m: "seshat", poller_at=lambda _m: False)
+    old_expression_fires = [
+        m
+        for m in range(0, 361)
+        if not any(
+            0 <= m * _MIN - d["ts"] <= 900 for d in docs if "poller" in d["hermes"]["logger"]
+        )
+    ]
+    assert old_expression_fires, (
+        "no worker line for 15 minutes, and no Seshat line: the old rule fired"
+    )
+    for uid in _BOTH:
+        assert _fire_times(doc, uid, docs, 360) == [], uid

@@ -3,12 +3,14 @@
 #
 #   sudo docker/hermes/backup/install-hindsight-backup.sh [--dry-run] [--public-key FILE [--expect-fingerprint FPR]]
 #                                                          [--ntfy-from-env-file FILE] [--enable-timer]
-#   sudo ... --set-env NAME          read ONE value from standard input into the env file (a secret never goes in argv)
+#   sudo ... --set-env NAME          read ONE value from standard input into the env file (a secret never goes in argv);
+#                                    HINDSIGHT_BACKUP_NTFY_URL goes to ntfy.env, the S3 settings to backup.env
 #
 # What it does: (1) the script to /usr/local/libexec, the units to /etc/systemd/system, `systemctl daemon-reload`;
 # (2) /var/backups/hindsight (mode 700) and /etc/hindsight-backup (mode 700);
-# (3) the env file /etc/hindsight-backup/backup.env (mode 600) from env.example when it does not exist yet, and, with
-#     --ntfy-from-env-file, the copy of AGENT_OWNER_NTFY_URL (the value is never printed);
+# (3) the env file /etc/hindsight-backup/backup.env (mode 600) from env.example when it does not exist yet (the R2
+#     settings), and, with --ntfy-from-env-file, the copy of AGENT_OWNER_NTFY_URL in its OWN file,
+#     /etc/hindsight-backup/ntfy.env (mode 600), which the failure unit loads alone (the value is never printed);
 # (4) with --public-key, the public key file of the backup, checked (armored PUBLIC key, no private key, can encrypt,
 #     and with --expect-fingerprint the primary fingerprint matches) and copied to /etc/hindsight-backup (mode 600);
 # (5) both folders appended to /etc/hermes-podman/unreadable-paths when that file exists (once);
@@ -47,11 +49,14 @@ LIBEXEC=$ROOT/usr/local/libexec
 UNITS=$ROOT/etc/systemd/system
 CONF=$ROOT/etc/hindsight-backup
 ENV_FILE=$CONF/backup.env
+NTFY_ENV_FILE=$CONF/ntfy.env
 KEY_DEST=$CONF/backup-public-key.asc
 DATA=$ROOT/var/backups/hindsight
 UNREADABLE=$ROOT/etc/hermes-podman/unreadable-paths
 SETTINGS=(HINDSIGHT_BACKUP_S3_ENDPOINT HINDSIGHT_BACKUP_S3_BUCKET HINDSIGHT_BACKUP_S3_ACCESS_KEY_ID
   HINDSIGHT_BACKUP_S3_SECRET_ACCESS_KEY HINDSIGHT_BACKUP_NTFY_URL)
+# The ntfy URL has its own file (the failure unit loads only that one); every other setting is in backup.env.
+file_of() { if [ "$1" = HINDSIGHT_BACKUP_NTFY_URL ]; then echo "$NTFY_ENV_FILE"; else echo "$ENV_FILE"; fi; }
 
 say() { echo "== $*"; }
 run() {
@@ -64,13 +69,15 @@ if [ "$DRY" = 0 ] && [ -z "$ROOT" ] && [ "$(id -u)" != 0 ]; then
   exit 1
 fi
 
-# Put NAME=VALUE in the env file: replace the line or append it. The value is never printed. Mode stays 600.
+# Put NAME=VALUE in its env file: replace the line or append it. The value is never printed. Mode stays 600.
 set_env_value() {
-  local name=$1 value=$2 found=0 tmp
+  local name=$1 value=$2 found=0 tmp target
+  target=$(file_of "$name")
   case " ${SETTINGS[*]} " in *" $name "*) ;; *) fail "not a setting of the backup: $name" ;; esac
   [ -n "$value" ] || fail "the value of $name is empty"
   if [[ $value =~ [[:space:]\"\'\\\`] ]]; then fail "the value of $name holds a space, a quote, a backslash or a backtick"; fi
-  if [ "$DRY" = 1 ]; then echo "+ set $name in $ENV_FILE (value not shown)"; return; fi
+  if [ "$DRY" = 1 ]; then echo "+ set $name in $target (value not shown)"; return; fi
+  [ -f "$target" ] || install -m 600 /dev/null "$target"
   tmp=$(mktemp "$CONF/.env.XXXXXX")
   while IFS= read -r line || [ -n "$line" ]; do
     if [[ $line == "$name="* ]]; then
@@ -79,20 +86,20 @@ set_env_value() {
     else
       printf '%s\n' "$line" >>"$tmp"
     fi
-  done <"$ENV_FILE"
+  done <"$target"
   [ "$found" = 1 ] || printf '%s=%s\n' "$name" "$value" >>"$tmp"
   chmod 600 "$tmp"
-  mv "$tmp" "$ENV_FILE"
+  mv "$tmp" "$target"
 }
 
 umask 077
 
 # ---- --set-env: one value from standard input, then stop ------------------------------------------------
 if [ -n "$SET_ENV" ]; then
-  [ -f "$ENV_FILE" ] || fail "$ENV_FILE does not exist: run the installer without --set-env first"
+  [ -d "$CONF" ] || fail "$CONF does not exist: run the installer without --set-env first"
   IFS= read -r value || true
   set_env_value "$SET_ENV" "$value"
-  echo "set $SET_ENV in $ENV_FILE"
+  echo "set $SET_ENV in $(file_of "$SET_ENV")"
   exit 0
 fi
 
@@ -141,7 +148,7 @@ if [ -n "$NTFY_FILE" ]; then
   ntfy=${ntfy#\"}; ntfy=${ntfy%\"}; ntfy=${ntfy#\'}; ntfy=${ntfy%\'}
   [ -n "$ntfy" ] || fail "AGENT_OWNER_NTFY_URL is not set in $NTFY_FILE"
   set_env_value HINDSIGHT_BACKUP_NTFY_URL "$ntfy"
-  echo "copied the ntfy URL from $NTFY_FILE (value not shown)"
+  echo "copied the ntfy URL from $NTFY_FILE into $NTFY_ENV_FILE (value not shown)"
 fi
 
 if [ -n "$PUBKEY" ]; then

@@ -1,6 +1,6 @@
 # FRE-1857: alerts for the Hindsight memory of Hermes. One push to the owner's phone (ntfy) for each incident.
 #
-# Three rules, one contact point. NO notification policy is provisioned here: a provisioned policy replaces the
+# Four rules, one contact point. NO notification policy is provisioned here: a provisioned policy replaces the
 # whole policy tree of the instance. Each rule names its receiver itself (`notification_settings.receiver`), as the
 # grounding rule names `empty`. The grounding rule is not touched.
 #
@@ -16,6 +16,13 @@
 # alerts"): the shipper `filebeat-hermes` drops lines below INFO and every event that its guard rejects, `hermes.message`
 # is a `text` field (phrase queries only), and a Hindsight record can span several lines (RETAIN COMPLETE sits in the
 # record of the retain). The counts use a `filters` bucket, so a quiet period reads 0 and not "no data".
+#
+# The harness state. Rules about Hindsight and the shipper must page only while the harness is `hermes`, and Grafana cannot
+# read telemetry/harness_state. A host timer (docker/hermes/heartbeat/) writes one line every 5 minutes with the state into a
+# file that filebeat-hermes ships (logger harness.heartbeat, message state=hermes|seshat|unknown). `hindsight-logs-silent`
+# needs a hermes heartbeat in the last 10 minutes, no seshat heartbeat in the last 15 (a grace period after a switch to hermes), and no worker line for 15 minutes.
+# `hindsight-shipper-silent` needs no heartbeat at all for 15 minutes, and the hour before the gap said hermes and never
+# seshat. Both stay quiet while the state is seshat, whatever Seshat does (down for maintenance, a slow reboot).
 #
 # noDataState OK and execErrState KeepLast: an Elasticsearch restart or a failed query must not push, and must not
 # resolve a firing alert. (The `Error` state would route through the receiver of the rule and push.)
@@ -101,6 +108,7 @@ groups:
           name: Expression
           type: __expr__
           uid: __expr__
+        # LOOKUP_FAILURES_THRESHOLD: change the number in the next line (and nowhere else). One failed turn logs 2 warnings.
         expression: $A >= 3 || $B >= 1
         hide: false
         intervalMs: 1000
@@ -138,7 +146,7 @@ groups:
     for: 0s
     annotations:
       summary: Hermes memory lookups fail.
-      description: 'Hindsight failed 3 or more memory lookups in 15 minutes, or Hermes warned at start that the Hindsight provider is unavailable. Hermes answers without memory. Check: docker compose -p hermes ps hindsight, then its log (docs: docker/hermes/README.md, Hindsight backup and alerts).'
+      description: 'Hindsight failed several memory lookups in 15 minutes (the number is in the rule), or Hermes warned at start that the Hindsight provider is unavailable. Hermes answers without memory. Check: docker compose -p hermes ps hindsight, then its log (docs: docker/hermes/README.md, Hindsight backup and alerts).'
     isPaused: false
     notification_settings:
       receiver: hindsight-ntfy
@@ -249,8 +257,8 @@ groups:
       receiver: hindsight-ntfy
       repeat_interval: 24h
   - uid: hindsight-logs-silent
-    title: 'Hindsight: no log lines for 15 minutes'
-    condition: D
+    title: 'Hindsight: no worker log lines while Hermes runs'
+    condition: E
     data:
     - refId: A
       queryType: lucene
@@ -281,9 +289,9 @@ groups:
     - refId: B
       queryType: lucene
       relativeTimeRange:
-        from: 900
+        from: 600
         to: 0
-      datasourceUid: es-agent-logs
+      datasourceUid: es-hermes-telemetry
       model:
         alias: ''
         bucketAggs:
@@ -300,24 +308,50 @@ groups:
         metrics:
         - id: '1'
           type: count
-        query: '*'
+        query: hermes.kind:log AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=hermes"
         queryType: lucene
         refId: B
         timeField: '@timestamp'
     - refId: C
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=seshat"
+        queryType: lucene
+        refId: C
+        timeField: '@timestamp'
+    - refId: D
       datasourceUid: __expr__
       model:
         datasource:
           name: Expression
           type: __expr__
           uid: __expr__
-        expression: $A == 0 && $B == 0
+        expression: $A == 0 && $B >= 1 && $C == 0
         hide: false
         intervalMs: 1000
         maxDataPoints: 43200
-        refId: C
+        refId: D
         type: math
-    - refId: D
+    - refId: E
       datasourceUid: __expr__
       model:
         conditions:
@@ -337,18 +371,149 @@ groups:
           name: Expression
           type: __expr__
           uid: __expr__
-        expression: C
+        expression: D
         hide: false
         intervalMs: 1000
         maxDataPoints: 43200
-        refId: D
+        refId: E
         type: threshold
     noDataState: OK
     execErrState: KeepLast
     for: 2m
     annotations:
-      summary: No log line from Hindsight, and none from the Seshat gateway, for 15 minutes.
-      description: 'The Hindsight worker logs every 30 seconds, and the Seshat gateway logs all the time. Both are silent, so either the Hermes log shipper (filebeat-hermes) is down, or Hindsight is stopped while the Hermes harness runs. Check: make harness-status, docker compose -p hermes ps, docker ps for cloud-sim-filebeat-hermes.'
+      summary: Hindsight wrote no log line for 15 minutes while the harness is hermes.
+      description: 'The harness heartbeat says the state is hermes (a line in the last 10 minutes, and none that says seshat in the last 15, so a start after a switch has a grace period), and the Hindsight worker, which logs every 30 seconds, wrote nothing for 15 minutes. Hindsight is stopped or stuck, and Hermes answers without memory. Check: make harness-status, docker compose -p hermes ps hindsight, then its log. It never fires while the state is seshat.'
+    isPaused: false
+    notification_settings:
+      receiver: hindsight-ntfy
+      repeat_interval: 24h
+  - uid: hindsight-shipper-silent
+    title: 'Hermes log shipper: no heartbeat for 15 minutes'
+    condition: E
+    data:
+    - refId: A
+      queryType: lucene
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"harness.heartbeat"
+        queryType: lucene
+        refId: A
+        timeField: '@timestamp'
+    - refId: B
+      queryType: lucene
+      relativeTimeRange:
+        from: 3600
+        to: 900
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=hermes"
+        queryType: lucene
+        refId: B
+        timeField: '@timestamp'
+    - refId: C
+      queryType: lucene
+      relativeTimeRange:
+        from: 3600
+        to: 900
+      datasourceUid: es-hermes-telemetry
+      model:
+        alias: ''
+        bucketAggs:
+        - id: '2'
+          settings:
+            filters:
+            - label: ''
+              query: '*'
+          type: filters
+        editorType: builder
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        metrics:
+        - id: '1'
+          type: count
+        query: hermes.kind:log AND hermes.logger:"harness.heartbeat" AND hermes.message:"state=seshat"
+        queryType: lucene
+        refId: C
+        timeField: '@timestamp'
+    - refId: D
+      datasourceUid: __expr__
+      model:
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: $A == 0 && $B >= 1 && $C == 0
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: D
+        type: math
+    - refId: E
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params: []
+          reducer:
+            params: []
+            type: avg
+          type: query
+        datasource:
+          name: Expression
+          type: __expr__
+          uid: __expr__
+        expression: D
+        hide: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: E
+        type: threshold
+    noDataState: OK
+    execErrState: KeepLast
+    for: 5m
+    annotations:
+      summary: No harness heartbeat for 15 minutes, and the state before the gap was hermes.
+      description: 'The heartbeat (one line every 5 minutes, written by the host timer harness-heartbeat.timer and shipped by filebeat-hermes) has stopped, and the last state before the gap was hermes (no line that says seshat in the hour before the gap). Hermes may run with no telemetry, and the other Hindsight rules see nothing. Check: docker ps for cloud-sim-filebeat-hermes (make check-filebeat-hermes), then systemctl status harness-heartbeat.timer. It never fires while the state is seshat.'
     isPaused: false
     notification_settings:
       receiver: hindsight-ntfy

@@ -1,0 +1,65 @@
+#!/bin/bash
+# The harness heartbeat (FRE-1857, review). A host timer runs this every 5 minutes. It appends ONE line with the
+# current harness state to a log file that `filebeat-hermes` already ships:
+#
+#   <UTC date> <UTC time>,<ms> INFO harness.heartbeat: state=<hermes|seshat|unknown> every=5m
+#
+# Why. The Grafana rules about Hindsight must page only while the harness is `hermes`, and they must also notice a dead
+# log shipper. Grafana cannot read telemetry/harness_state, and nothing that Seshat writes says "the harness is
+# seshat" (Seshat can be down for maintenance). This line is a true signal: it exists in Elasticsearch whatever
+# Seshat does, `filebeat-hermes` runs under both harness states (harness.sh leaves it running at `switch seshat`),
+# and a missing line means that the shipper or this timer is down. docker/hermes/README.md, "Hindsight backup and alerts".
+#
+# The state. `hermes` and `seshat` only when the file says exactly that. A missing file, an empty file or any other
+# text is written as `unknown`: a guess of `hermes` would page, and a guess of `seshat` would hide a fault. (harness.sh
+# reads a missing file as `seshat`; this signal does not guess.) A rule that needs a state ignores `unknown`.
+#
+# Where. The file is `logs/heartbeat/heartbeat.log` of the Hermes data volume, written from the host through the
+# mount point of the volume (`docker volume inspect`, never `docker compose`: compose parses every env file of the
+# stack). The shipper mounts the `logs` subpath of that volume read-only, so the file needs no new mount. The folder
+# is mode 755 and the file mode 644: the shipper reads them with no group and no capability. No secret is in it.
+# A file above 64 KiB is renamed to heartbeat.log.1 (one old file; the shipper reads both names, and it tells a
+# renamed file by its fingerprint, so no line is read twice).
+#
+# Settings (environment; a test sets them):
+#   HARNESS_HEARTBEAT_STATE_FILE   default /opt/seshat/telemetry/harness_state
+#   HARNESS_HEARTBEAT_VOLUME       default hermes_hermes_data (the Compose project name plus the volume key)
+#   HARNESS_HEARTBEAT_DIR          default <mount point of the volume>/logs/heartbeat (a test gives a folder: no Docker)
+set -Eeuo pipefail
+umask 022
+
+STATE_FILE=${HARNESS_HEARTBEAT_STATE_FILE:-/opt/seshat/telemetry/harness_state}
+VOLUME=${HARNESS_HEARTBEAT_VOLUME:-hermes_hermes_data}
+DIR=${HARNESS_HEARTBEAT_DIR:-}
+MAX_BYTES=65536
+
+die() {
+  echo "harness-heartbeat: FAILED: $*" >&2
+  exit 1
+}
+
+state=""
+if [ -r "$STATE_FILE" ]; then
+  state=$(head -n 1 "$STATE_FILE" | tr -d '[:space:]') || state=""
+fi
+case "$state" in
+  hermes | seshat) ;;
+  *) state=unknown ;;
+esac
+
+if [ -z "$DIR" ]; then
+  mount=$(docker volume inspect --format '{{.Mountpoint}}' "$VOLUME") || die "the Docker volume $VOLUME does not exist (has Hermes run yet?)"
+  [ -n "$mount" ] && [ -d "$mount" ] || die "the mount point of the volume $VOLUME is not a folder"
+  [ -d "$mount/logs" ] || die "$mount/logs does not exist (hermes-config makes it at the first start of Hermes)"
+  DIR=$mount/logs/heartbeat
+fi
+
+install -d -m 755 "$DIR"
+file=$DIR/heartbeat.log
+if [ -f "$file" ] && [ "$(stat -c %s "$file")" -gt "$MAX_BYTES" ]; then
+  mv -f "$file" "$file.1"
+fi
+stamp=$(date -u '+%Y-%m-%d %H:%M:%S,%3N')
+printf '%s INFO harness.heartbeat: state=%s every=5m\n' "$stamp" "$state" >>"$file"
+chmod 644 "$file"
+echo "harness-heartbeat: state=$state"

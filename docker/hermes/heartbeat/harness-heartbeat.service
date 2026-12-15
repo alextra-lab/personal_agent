@@ -1,0 +1,18 @@
+[Unit]
+Description=Write the harness heartbeat line for the Hermes log shipper (FRE-1857)
+Documentation=file:///opt/seshat/docker/hermes/README.md
+After=docker.service
+
+[Service]
+Type=oneshot
+# Root, because it reads the Docker volume and writes one file in it. No secret, so no EnvironmentFile. No OnFailure:
+# a missing heartbeat is the signal itself, and the Grafana rule "Hermes log shipper: no heartbeat" reads it.
+ExecStart=/usr/local/libexec/harness-heartbeat
+TimeoutStartSec=60s
+ProtectSystem=strict
+# The folder logs/ of the Hermes data volume. The `-` lets the unit start when the volume does not exist yet (the
+# script then fails with a clear message).
+ReadWritePaths=-/var/lib/docker/volumes/hermes_hermes_data/_data/logs
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

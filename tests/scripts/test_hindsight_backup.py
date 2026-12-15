@@ -22,6 +22,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -269,7 +270,16 @@ printf '%s\n' "$*" >>"$SHIM_LOG_DIR/docker.log"
 [ "$1" = compose ] && { echo "the job must not call docker compose" >&2; exit 99; }
 case "$1" in
   ps)
-    [ "${STUB_DB:-up}" = up ] && echo "cid0123456789"
+    n=$(( $(cat "$SHIM_LOG_DIR/ps.count" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" >"$SHIM_LOG_DIR/ps.count"
+    case "${STUB_DB:-up}" in
+      up) echo "cid0123456789" ;;
+      up_after_*) [ "$n" -gt "${STUB_DB#up_after_}" ] && echo "cid0123456789" ;;
+    esac
+    # the harness is switched to seshat while the job waits
+    if [ -n "${STUB_FLIP_STATE_AFTER:-}" ] && [ "$n" -ge "$STUB_FLIP_STATE_AFTER" ]; then
+      echo seshat >"$HINDSIGHT_BACKUP_STATE_FILE"
+    fi
     exit 0 ;;
   exec)
     case " $* " in
@@ -366,6 +376,7 @@ def rig(tmp_path: Path, key_pair: tuple[Path, Path]) -> Iterator[Rig]:
         "HINDSIGHT_BACKUP_S3_SECRET_ACCESS_KEY": _SECRET,
         "HINDSIGHT_BACKUP_NTFY_URL": f"http://127.0.0.1:{port}/{_TOPIC}",
         "HINDSIGHT_BACKUP_TIMESTAMP": "20261215T023000Z",
+        "HINDSIGHT_BACKUP_WAIT_SECONDS": "0",
     }
     yield Rig(tmp_path, s3, ntfy, bin_dir, backup_dir, state_file, pub, home, port, env)
     server.shutdown()
@@ -423,6 +434,69 @@ def test_the_state_hermes_with_the_database_down_fails_and_does_not_look_like_a_
     assert "hindsight-db is not running" in done.stderr
     assert rig.ntfy.posts == [], "the run must not push by itself: the OnFailure unit does it, once"
     assert rig.dumps() == [] and rig.s3.objects == {}
+
+
+def _ps_calls(rig: Rig) -> int:
+    return sum(1 for line in rig.shim_calls() if line.startswith("ps "))
+
+
+@requires_tools
+def test_a_boot_race_waits_for_the_database_and_then_backs_up(rig: Rig) -> None:
+    """`Persistent=true` runs the missed job at boot, maybe before the Hermes stack is up (FRE-1857, review)."""
+    done = rig.run(
+        STUB_DB="up_after_2", HINDSIGHT_BACKUP_WAIT_SECONDS="20", HINDSIGHT_BACKUP_WAIT_INTERVAL="1"
+    )
+    assert done.returncode == 0, done.stderr
+    assert _ps_calls(rig) == 3, "it looked again until the container was there"
+    assert rig.dumps() == ["hindsight-20261215T023000Z.dump"] and rig.remote_dumps()
+    assert "waiting" in done.stdout
+
+
+@requires_tools
+def test_a_database_that_stays_down_still_fails_after_the_wait(rig: Rig) -> None:
+    started = time.monotonic()
+    done = rig.run(
+        STUB_DB="down", HINDSIGHT_BACKUP_WAIT_SECONDS="3", HINDSIGHT_BACKUP_WAIT_INTERVAL="1"
+    )
+    assert done.returncode != 0 and "hindsight-db is not running" in done.stderr
+    assert "skipped" not in done.stdout + done.stderr
+    assert 3 <= time.monotonic() - started < 30, "it waited the bounded time, no longer"
+    assert _ps_calls(rig) >= 3
+    assert rig.dumps() == [] and rig.s3.objects == {}
+
+
+@requires_tools
+def test_the_wait_ends_in_a_skip_when_the_harness_switches_to_seshat(rig: Rig) -> None:
+    done = rig.run(
+        STUB_DB="down",
+        STUB_FLIP_STATE_AFTER="2",
+        HINDSIGHT_BACKUP_WAIT_SECONDS="30",
+        HINDSIGHT_BACKUP_WAIT_INTERVAL="1",
+    )
+    assert done.returncode == 0, done.stderr
+    assert "skipped" in done.stdout
+    assert rig.dumps() == [] and rig.s3.objects == {} and rig.ntfy.posts == []
+
+
+@pytest.mark.parametrize("state", [None, "garbage"])
+@requires_tools
+def test_the_wait_applies_only_to_the_state_hermes(rig: Rig, state: str | None) -> None:
+    """A missing or unknown state is not a boot race: the run fails at once, as before."""
+    if state is None:
+        rig.state_file.unlink()
+    else:
+        rig.state_file.write_text(state)
+    started = time.monotonic()
+    done = rig.run(
+        STUB_DB="down", HINDSIGHT_BACKUP_WAIT_SECONDS="60", HINDSIGHT_BACKUP_WAIT_INTERVAL="1"
+    )
+    assert done.returncode != 0 and time.monotonic() - started < 10
+    assert _ps_calls(rig) == 1
+
+
+def test_the_default_wait_is_ten_minutes_and_fits_the_unit_timeout() -> None:
+    assert "HINDSIGHT_BACKUP_WAIT_SECONDS:-600" in _SCRIPT.read_text()
+    assert re.search(r"^TimeoutStartSec=45min$", _unit("hindsight-backup.service"), re.M)
 
 
 @pytest.mark.parametrize("state", [None, "", "garbage"])
@@ -774,7 +848,10 @@ def test_the_service_runs_the_script_as_root_with_a_failure_unit_and_without_the
 ):
     svc = _unit("hindsight-backup.service")
     assert re.search(r"^OnFailure=hindsight-backup-failure.service$", svc, re.M)
-    assert re.search(r"^EnvironmentFile=/etc/hindsight-backup/backup.env$", svc, re.M)
+    assert _environment_files(svc) == [
+        "-/etc/hindsight-backup/backup.env",
+        "-/etc/hindsight-backup/ntfy.env",
+    ], "optional: the script names the empty setting, and the failure push still goes out"
     assert re.search(r"^ExecStart=/usr/local/libexec/hindsight-backup$", svc, re.M)
     assert re.search(r"^Type=oneshot$", svc, re.M)
     assert "/opt/seshat/.env" not in re.sub(r"(?m)^#.*$", "", svc) and not re.search(
@@ -784,7 +861,99 @@ def test_the_service_runs_the_script_as_root_with_a_failure_unit_and_without_the
     fail = _unit("hindsight-backup-failure.service")
     assert "ExecStart=/usr/local/libexec/hindsight-backup --notify-failure" in fail
     assert "OnFailure" not in fail
-    assert re.search(r"^EnvironmentFile=/etc/hindsight-backup/backup.env$", fail, re.M)
+    assert _environment_files(fail) == ["-/etc/hindsight-backup/ntfy.env"], (
+        "the failure unit needs the ntfy URL only: a missing or broken backup.env must not stop the push"
+    )
+
+
+def _environment_files(unit: str) -> list[str]:
+    """The `EnvironmentFile=` values of a unit, comments left out."""
+    return re.findall(r"^EnvironmentFile=(\S+)$", re.sub(r"(?m)^\s*#.*$", "", unit), re.M)
+
+
+def _systemd_environment(unit: str, files: Mapping[str, str]) -> dict[str, str] | None:
+    """What systemd does with `EnvironmentFile=`: the variables, or None when the unit cannot start.
+
+    A path with no `-` in front that is missing stops the start of the unit. A path with `-` is skipped. A line that is
+    not NAME=value is ignored. This is the documented behaviour (systemd.exec).
+    """
+    env: dict[str, str] = {}
+    for spec in _environment_files(unit):
+        optional = spec.startswith("-")
+        path = spec.lstrip("-")
+        if path not in files:
+            if optional:
+                continue
+            return None
+        for line in files[path].splitlines():
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+            if m:
+                env[m.group(1)] = m.group(2)
+    return env
+
+
+def _script_env(rig: Rig, unit_env: Mapping[str, str]) -> dict[str, str]:
+    """The rig environment without any backup setting, plus what the unit loaded."""
+    base = {k: v for k, v in rig.env.items() if not k.startswith("HINDSIGHT_BACKUP_S3_")}
+    base.pop("HINDSIGHT_BACKUP_NTFY_URL")
+    return {**base, **unit_env}
+
+
+@requires_tools
+def test_a_missing_backup_env_still_gives_exactly_one_push(rig: Rig) -> None:
+    """Review finding: the failure unit loaded backup.env without `-`, so a missing file stopped the push too."""
+    ntfy_env = f"HINDSIGHT_BACKUP_NTFY_URL=http://127.0.0.1:{rig.port}/{_TOPIC}\n"
+    files = {"/etc/hindsight-backup/ntfy.env": ntfy_env}  # backup.env is missing
+    main_env = _systemd_environment(_unit("hindsight-backup.service"), files)
+    assert main_env is not None, "the main unit starts, and the script names the empty setting"
+    ran = subprocess.run(  # noqa: S603 - fixed argv
+        ["bash", str(_SCRIPT)],
+        env=_script_env(rig, main_env),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert ran.returncode != 0 and "HINDSIGHT_BACKUP_S3_ENDPOINT is empty" in ran.stderr
+    assert rig.ntfy.posts == [], "the run itself never pushes"
+    fail_env = _systemd_environment(_unit("hindsight-backup-failure.service"), files)
+    assert fail_env is not None, "the failure unit must start with no backup.env"
+    pushed = subprocess.run(  # noqa: S603 - fixed argv
+        ["bash", str(_SCRIPT), "--notify-failure"],
+        env=_script_env(rig, fail_env),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert pushed.returncode == 0, pushed.stderr
+    assert len(rig.ntfy.posts) == 1
+
+
+@requires_tools
+def test_a_broken_backup_env_does_not_stop_the_failure_push(rig: Rig) -> None:
+    files = {
+        "/etc/hindsight-backup/backup.env": "this is not an env file\n\x00\x01\n=\n",
+        "/etc/hindsight-backup/ntfy.env": f"HINDSIGHT_BACKUP_NTFY_URL=http://127.0.0.1:{rig.port}/{_TOPIC}\n",
+    }
+    fail_env = _systemd_environment(_unit("hindsight-backup-failure.service"), files)
+    assert fail_env == {"HINDSIGHT_BACKUP_NTFY_URL": f"http://127.0.0.1:{rig.port}/{_TOPIC}"}
+    pushed = subprocess.run(  # noqa: S603 - fixed argv
+        ["bash", str(_SCRIPT), "--notify-failure"],
+        env=_script_env(rig, fail_env),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert pushed.returncode == 0 and len(rig.ntfy.posts) == 1
+
+
+def test_the_emulation_of_environmentfile_knows_the_dash() -> None:
+    """The helper must fail on the OLD unit shape (no `-`), or the two tests above prove nothing."""
+    old = "[Service]\nEnvironmentFile=/etc/hindsight-backup/backup.env\n"
+    assert _systemd_environment(old, {}) is None
+    assert _systemd_environment(old.replace("=/", "=-/"), {}) == {}
 
 
 def test_the_env_example_names_every_setting_and_holds_no_value() -> None:
@@ -795,8 +964,7 @@ def test_the_env_example_names_every_setting_and_holds_no_value() -> None:
         "HINDSIGHT_BACKUP_S3_BUCKET",
         "HINDSIGHT_BACKUP_S3_ACCESS_KEY_ID",
         "HINDSIGHT_BACKUP_S3_SECRET_ACCESS_KEY",
-        "HINDSIGHT_BACKUP_NTFY_URL",
-    ]
+    ], "the ntfy URL has its own file (ntfy.env)"
     assert all(
         line.split("=", 1)[1] == "" for line in text.splitlines() if re.match(r"^[A-Z0-9_]+=", line)
     )
@@ -843,8 +1011,11 @@ def test_the_installer_puts_files_in_place_with_root_only_modes(
     assert done.returncode == 0, done.stderr
     assert "topic-abc" not in done.stdout + done.stderr, "no value is printed"
     env_file = root / "etc/hindsight-backup/backup.env"
+    ntfy_file = root / "etc/hindsight-backup/ntfy.env"
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
-    assert "HINDSIGHT_BACKUP_NTFY_URL=https://ntfy.example/topic-abc" in env_file.read_text()
+    assert stat.S_IMODE(ntfy_file.stat().st_mode) == 0o600
+    assert ntfy_file.read_text() == "HINDSIGHT_BACKUP_NTFY_URL=https://ntfy.example/topic-abc\n"
+    assert "NTFY" not in env_file.read_text(), "the URL is in its own file, not in backup.env"
     assert stat.S_IMODE((root / "etc/hindsight-backup").stat().st_mode) == 0o700
     assert stat.S_IMODE((root / "var/backups/hindsight").stat().st_mode) == 0o700
     assert (root / "usr/local/libexec/hindsight-backup").stat().st_mode & stat.S_IXUSR
@@ -926,7 +1097,28 @@ def test_the_installer_accepts_the_right_fingerprint_and_sets_env_values_from_st
         text=True,
         check=False,
     )
-    assert bad.returncode != 0, "only the five settings can be set"
+    assert bad.returncode != 0, "only the settings of the backup can be set"
+    ntfy = subprocess.run(  # noqa: S603 - fixed argv
+        [
+            "bash",
+            str(_BACKUP_DIR / "install-hindsight-backup.sh"),
+            "--root",
+            str(root),
+            "--no-systemctl",
+            "--set-env",
+            "HINDSIGHT_BACKUP_NTFY_URL",
+        ],
+        input="https://ntfy.example/other\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ntfy.returncode == 0, ntfy.stderr
+    assert "other" not in ntfy.stdout + ntfy.stderr
+    assert (root / "etc/hindsight-backup/ntfy.env").read_text() == (
+        "HINDSIGHT_BACKUP_NTFY_URL=https://ntfy.example/other\n"
+    )
+    assert "NTFY" not in (root / "etc/hindsight-backup/backup.env").read_text()
 
 
 def test_the_installer_adds_the_two_paths_to_the_unreadable_list_once(tmp_path: Path) -> None:

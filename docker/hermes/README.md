@@ -956,10 +956,12 @@ database has a nightly copy off the VPS. Nothing here changes Seshat's data, Ses
 |------|---------|
 | `backup/hindsight-backup` | The job. Installed to `/usr/local/libexec/hindsight-backup` |
 | `backup/hindsight-backup.service`, `.timer`, `hindsight-backup-failure.service` | Nightly at 02:30 UTC, `Persistent=true`. `OnFailure=` starts the failure unit, which sends one push |
-| `backup/env.example` | The five names of the root-only env file `/etc/hindsight-backup/backup.env` |
+| `backup/env.example` | The four R2 names of the root-only env file `/etc/hindsight-backup/backup.env`. The ntfy URL has its own root-only file, `/etc/hindsight-backup/ntfy.env` (the installer writes it) |
 | `backup/install-hindsight-backup.sh` | The installer (idempotent; `--dry-run` first) |
 | `backup/restore-check.sh` | AC 3a: restore a local dump into a throwaway container and compare the row count of every table |
-| `../../config/grafana/provisioning/alerting/hindsight_alerting.yaml` | One contact point and three rules (the new file; the grounding rule is untouched) |
+| `heartbeat/harness-heartbeat`, `.service`, `.timer`, `install-harness-heartbeat.sh` | The harness heartbeat: a host timer writes one line every 5 minutes with the harness state into `logs/heartbeat/heartbeat.log` of the Hermes data volume. The alert rules read it (see "Alerts") |
+| `../../config/filebeat/filebeat-hermes.yml` | A fourth input, `harness-heartbeat`, reads that file. A rebuild of the shipper is a deploy step (`make rebuild-filebeat-hermes`) |
+| `../../config/grafana/provisioning/alerting/hindsight_alerting.yaml` | One contact point and four rules (the new file; the grounding rule is untouched) |
 | `../../config/grafana/dashboards/hermes_turns.json` | The row "Hindsight memory": saves, lookups and failures over time |
 | `../../docker-compose.cloud.yml` | The Grafana service gets `HINDSIGHT_ALERT_NTFY_URL=${AGENT_OWNER_NTFY_URL:-}` |
 
@@ -967,7 +969,11 @@ database has a nightly copy off the VPS. Nothing here changes Seshat's data, Ses
 
 1. **Skip only on `seshat`.** The job reads `telemetry/harness_state`. The exact value `seshat` gives "skipped" and exit 0. A
    missing file, an unreadable file or any other content is NOT a skip (`harness.sh` reads a missing file as `seshat`; this job
-   must not, because a lost state file must not hide a crash). With `hindsight-db` stopped the run fails.
+   must not, because a lost state file must not hide a crash). With `hindsight-db` stopped the run fails. **Boot race:** the
+   catch-up run of `Persistent=true` can start at boot before the Hermes stack. With the state `hermes` and no running
+   `hindsight-db`, the job waits and looks again every 15 seconds for up to 10 minutes (`HINDSIGHT_BACKUP_WAIT_SECONDS`,
+   `HINDSIGHT_BACKUP_WAIT_INTERVAL`). If the state turns to `seshat` meanwhile, it ends in a skip. A crash that lasts fails
+   after the wait. A missing or unknown state does not wait.
 2. **No `docker compose`.** The ticket names `docker compose -p hermes exec`. The job finds the running container by its labels
    instead (`docker ps --filter label=com.docker.compose.project=hermes --filter label=com.docker.compose.service=hindsight-db`)
    and runs `docker exec` on it. Reason: compose parses every env file of the stack, and its `config` prints secrets.
@@ -990,9 +996,11 @@ database has a nightly copy off the VPS. Nothing here changes Seshat's data, Ses
    `HINDSIGHT_BACKUP_SIZE_PUSH_BYTES`) sends ONE push at the crossing. A marker file `.size-alert-sent` in the backup folder
    keeps it to one; it is written only after the push worked, and removed when the size falls below the limit.
 8. **Failure push.** Only the `OnFailure=` unit pushes (`hindsight-backup --notify-failure`). The script never pushes its own
-   failure, so one failed run gives exactly one push.
-9. **Secrets.** The unit loads only `/etc/hindsight-backup/backup.env` (root, mode 600), never `/opt/seshat/.env`. The script
-   prints no value and puts none in argv.
+   failure, so one failed run gives exactly one push. The failure unit loads ONLY `/etc/hindsight-backup/ntfy.env`, with a `-`
+   before the path. So a missing or broken `backup.env` (the R2 key) still gives exactly one push: the main unit loads
+   `backup.env` and `ntfy.env` both with a `-`, the script then names the empty R2 setting and fails, and the failure unit pushes.
+9. **Secrets.** The units load only `/etc/hindsight-backup/backup.env` (the R2 key) and `/etc/hindsight-backup/ntfy.env` (the
+   ntfy URL), both root, mode 600, never `/opt/seshat/.env`. The script prints no value and puts none in argv.
 
 ### Alerts: what they do, and each choice
 
@@ -1001,9 +1009,10 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
 
 | Rule (uid) | Fires when | `for` |
 |------------|-----------|-------|
-| `hindsight-lookups-failing` | 3 or more "Hindsight recall failed" / "hindsight_recall failed" / "hindsight_reflect failed" WARNINGs (logger `plugins.memory.hindsight`) in 15 minutes, OR one WARNING "Memory provider 'hindsight' ..." (start: unavailable, failed to load, turned off) | 0s |
+| `hindsight-lookups-failing` | N or more (N is in ONE line of the rule, below) "Hindsight recall failed" / "hindsight_recall failed" / "hindsight_reflect failed" WARNINGs (logger `plugins.memory.hindsight`) in 15 minutes, OR one WARNING "Memory provider 'hindsight' ..." (start: unavailable, failed to load, turned off) | 0s |
 | `hindsight-no-saves` | answered turns (`gateway.run`, "response ready", not `platform=cron`) in `[now-6h20m, now-20m]` and no "RETAIN COMPLETE" record in `[now-6h20m, now]` | 5m |
-| `hindsight-logs-silent` | no `hindsight_api.worker.poller` document for 15 minutes AND no document in `agent-logs*` for 15 minutes (the shipper rule) | 2m |
+| `hindsight-logs-silent` | Hindsight is down while the harness is `hermes`: no `hindsight_api.worker.poller` line for 15 minutes AND a `state=hermes` heartbeat in the last 10 minutes AND no `state=seshat` heartbeat in the last 15 minutes | 2m |
+| `hindsight-shipper-silent` | The Hermes log shipper (or the heartbeat timer) is down while the harness is `hermes`: no heartbeat at all for 15 minutes, AND in the hour before that gap (`[now-1h, now-15m]`) a `state=hermes` heartbeat and no `state=seshat` heartbeat | 5m |
 
 - **Counts return 0.** Each query uses a `filters` bucket, so a quiet window is 0, not "no data".
 - **`noDataState: OK`, `execErrState: KeepLast`.** An Elasticsearch restart makes the query fail. The state `Error` would
@@ -1017,13 +1026,33 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
   no URL the push goes nowhere and Grafana still starts (measured on a scratch Grafana, variable unset and variable empty).
   The topic URL is stored in the Grafana database after the provisioning, and a Grafana admin can read it. The Cloudflare
   Access login of the live Grafana gives only `Viewer`.
-- **Rule (c), "while the harness is hermes".** The ticket leaves open how a rule knows the harness. The rule uses a proxy: the
-  Seshat gateway writes about 65 log lines a minute to `agent-logs*` while it runs, and nothing while the harness is hermes.
-  So "no poller line AND no `agent-logs*` line" means "the shipper or Hindsight is down while Seshat is not running". It
-  also fires when Hindsight itself is stopped and Hermes runs (a good thing), and it fires if `filebeat-hermes` AND Seshat's
-  `filebeat` are both down while Seshat runs (a false positive that needs two faults).
+- **The harness state: a heartbeat.** A rule must page only while the harness is `hermes`, and Grafana cannot read
+  `telemetry/harness_state`. Nothing that Seshat writes says "the harness is seshat" either (Seshat is down for maintenance,
+  `make down`, a slow reboot). The first version of rule (c) used "no `agent-logs*` line" as a proxy and paged falsely in
+  those cases. The true signal is a heartbeat: `harness-heartbeat.timer` (host, every 5 minutes on the clock and 1 minute
+  after boot) appends one line `<UTC stamp> INFO harness.heartbeat: state=<hermes|seshat|unknown> every=5m` to
+  `logs/heartbeat/heartbeat.log` of the Hermes data volume (through the mount point of the volume; no `docker compose`).
+  `filebeat-hermes` ships it: that shipper runs under BOTH harness states (`harness.sh switch seshat` leaves it running), so
+  the line reaches `hermes-telemetry-*` whatever Seshat does. A state file that is missing, empty or odd is written as
+  `unknown`, which pages nobody. The rules:
+  - **(a) Hindsight down while Hermes is active** (`hindsight-logs-silent`): a hermes heartbeat, no seshat heartbeat, no
+    worker line. The 15-minute window for `state=seshat` is a grace period after a switch to hermes, while Hindsight starts.
+  - **(b) The shipper is down while the harness is hermes** (`hindsight-shipper-silent`): no heartbeat at all, and the state
+    before the gap was hermes. With no heartbeat at all, the rule cannot know the state now, so it reads the last state: a
+    dead shipper in the state seshat gives no push, because the hour before the gap shows `seshat`. The rule can fire for
+    about 45 minutes after a gap starts (until the hermes heartbeats leave the one-hour window). The push comes once, at the
+    first firing.
+  - **(c) The harness is seshat:** neither rule fires, whatever Seshat does. `tests/scripts/test_hindsight_alerting.py` runs
+    the real rules over timelines (healthy, Hindsight down, shipper down, a switch each way, a short gap, a Hindsight
+    restart, Seshat down, a state that is unknown).
+  - **Costs and limits.** A heartbeat that stops for another reason (timer stopped, volume missing) pushes as "shipper
+    silent". A reboot that keeps Hermes down more than 15 minutes pushes too (it is true: Hermes is down). A Hindsight that
+    needs more than about 15 minutes to start after `switch hermes` pushes.
 - **Rule (b) windows.** The saves window starts at the same time as the turns window, so a save does not age out while its
   turn is still counted.
+- **The lookup threshold is ONE value.** It is the number in `$A >= 3 || $B >= 1` of `hindsight-lookups-failing`, one line,
+  marked `LOOKUP_FAILURES_THRESHOLD` in a comment above it. One failed owner turn logs 2 warnings, so 3 needs two turns. The
+  owner chooses 2 or 3. The change is that one number (and `_LOOKUP_FAILURE_THRESHOLD` in `tests/scripts/test_hindsight_alerting.py`).
 
 ### Owner prerequisites (they block only the live off-VPS copy)
 
@@ -1042,10 +1071,10 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
 1. **Dry run:** `sudo docker/hermes/backup/install-hindsight-backup.sh --dry-run --public-key <key file> --ntfy-from-env-file /opt/seshat/.env`.
    It prints each action and changes nothing.
 2. **Install:** the same command without `--dry-run`. It installs the script and the units, creates the folders (700) and the env file
-   (600), copies the public key to `/etc/hindsight-backup/backup-public-key.asc` (600) after it checked that it is an
-   armored PUBLIC key that can encrypt, copies `AGENT_OWNER_NTFY_URL` into the env file (the value is never printed), and
+   `backup.env` (600), copies the public key to `/etc/hindsight-backup/backup-public-key.asc` (600) after it checked that it is an
+   armored PUBLIC key that can encrypt, copies `AGENT_OWNER_NTFY_URL` into its own file `/etc/hindsight-backup/ntfy.env` (600; the value is never printed), and
    appends `/var/backups/hindsight` and `/etc/hindsight-backup` to `/etc/hermes-podman/unreadable-paths` once. It does not enable the timer.
-3. **Fill the env file from the pass store.** The value goes through stdin, so it is not in argv and not on the screen:
+3. **Fill `backup.env` from the pass store.** The value goes through stdin, so it is not in argv and not on the screen:
    ```bash
    pass show hermes/R2-BACKUP-ACCESS-KEY-ID        | sudo docker/hermes/backup/install-hindsight-backup.sh --set-env HINDSIGHT_BACKUP_S3_ACCESS_KEY_ID
    pass show hermes/R2-BACKUP-SECRET-ACCESS-KEY    | sudo docker/hermes/backup/install-hindsight-backup.sh --set-env HINDSIGHT_BACKUP_S3_SECRET_ACCESS_KEY
@@ -1058,10 +1087,18 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
    `journalctl -u hindsight-backup -n 30`. Do AC 2 and AC 3 now.
 6. **Enable the timer only after step 5 worked:** `sudo docker/hermes/backup/install-hindsight-backup.sh --enable-timer`. A timer
    that runs without the bucket fails every night and pushes every night.
-7. **Grafana, through the harness** (`make restart` is `compose restart` and does NOT load a new variable; the new variable and
+7. **The heartbeat, before Grafana** (the alert rules need it):
+   1. Rebuild the shipper, which has a new input: `make rebuild-filebeat-hermes`, then `make check-filebeat-hermes`.
+   2. Install the timer: `sudo docker/hermes/heartbeat/install-harness-heartbeat.sh --dry-run`, then without `--dry-run`, then
+      `sudo docker/hermes/heartbeat/install-harness-heartbeat.sh --enable-timer`.
+   3. Check: `sudo systemctl start harness-heartbeat.service`; the line is in
+      `/var/lib/docker/volumes/hermes_hermes_data/_data/logs/heartbeat/heartbeat.log` (`state=hermes` or `state=seshat`,
+      the same as `cat telemetry/harness_state`); after a minute a document with `hermes.logger: harness.heartbeat` is in
+      `hermes-telemetry-*` (count it with the credential method of FRE-361, names only).
+8. **Grafana, through the harness** (`make restart` is `compose restart` and does NOT load a new variable; the new variable and
    the new provisioning file need a recreate): first `HARNESS_DRY_RUN=1 bash infrastructure/scripts/harness.sh up grafana`
    and read the commands, then `bash infrastructure/scripts/harness.sh up grafana`. Check `GET /api/health`, the provisioned
-   rules (the folder "Hermes": three Hindsight rules) and the receiver of the grounding rule (`empty`).
+   rules (the folder "Hermes": four Hindsight rules) and the receiver of the grounding rule (`empty`).
 
 ### Live checks (master and the owner)
 
@@ -1083,7 +1120,10 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
   whether to keep 3 or to lower it to 2 (a one-line change in the rule).
 - **AC 7.** Alert (b): after a quiet period, `hindsight` stopped and one owner turn gives one push after the 20-minute window
   and the 5-minute `for`. No turns gives no push. A turn whose retain finishes gives no push. An Elasticsearch restart gives no push.
-- **AC 8.** `filebeat-hermes` stopped for 15 minutes (and 2 more) gives one push while the harness is hermes.
+- **AC 8.** The shipper rule. With the harness `hermes`, stop `filebeat-hermes` (`docker stop cloud-sim-filebeat-hermes`): after the
+  last heartbeat is 15 minutes old, plus the 5-minute `for`, one push. Start it again (`bash infrastructure/scripts/harness.sh up filebeat-hermes`).
+  **No push in the state seshat:** with the harness `seshat`, stop `filebeat-hermes` and stop the Seshat stack for 30 minutes
+  (or leave Seshat stopped): no push from either rule. Do this check at a quiet time.
 - **AC 9.** `grep -n 'receiver' config/grafana/provisioning/alerting/grounding_alerting.yaml` shows `empty`; the folder
   `config/grafana/provisioning/alerting/` holds no `policies` key.
 - **AC 10.** The backup token is denied on `seshat-artifacts`, Seshat's key is denied on the backup bucket, and the backup bucket has no public domain.

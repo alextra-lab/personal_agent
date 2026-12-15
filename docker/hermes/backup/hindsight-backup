@@ -12,7 +12,9 @@
 #      or any other content is NOT a skip: the run goes on, and with `hindsight-db` stopped it fails. (harness.sh
 #      reads a missing file as `seshat`; this job must not, because a lost state file must not hide a crash.)
 #   2. Find the running container of the compose service `hindsight-db` of the project `hermes`, by its labels. No
-#      `docker compose` call: compose parses every env file of the stack, and `config` prints secrets. Not running: fail.
+#      `docker compose` call: compose parses every env file of the stack, and `config` prints secrets. Not running: with
+#      the state `hermes` it waits up to 10 minutes first (the catch-up run of `Persistent=true` can start before the
+#      Hermes stack at boot), then fails.
 #   3. Read pg_database_size. Above the threshold: ONE push, then a marker file (re-armed when the size falls back).
 #   4. pg_dump -Fc into a temporary name, with pipefail. `pg_restore --list` checks it. Only then it gets its final name.
 #   5. SHA-256 of the plaintext dump. gpg encrypts the dump to the public key FILE (--recipient-file, a throwaway
@@ -25,18 +27,23 @@
 #      A refusal that still happens fails the run. One run deletes at most MAX_PRUNE objects.
 #
 # The script reads no file but the state file and the public key. The secrets arrive as environment variables
-# (EnvironmentFile= of the unit, a root-only file). Nothing secret goes into argv or into a log line: curl gets its
+# (EnvironmentFile= of the unit: backup.env for the R2 key, ntfy.env for the ntfy URL; both root-only, both optional). Nothing secret goes into argv or into a log line: curl gets its
 # credentials and the ntfy URL as a config on standard input.
 #
 # Settings (environment; the unit sets the secret ones, a test sets the paths):
 #   HINDSIGHT_BACKUP_S3_ENDPOINT / _BUCKET / _ACCESS_KEY_ID / _SECRET_ACCESS_KEY   the R2 bucket (S3 API, region auto)
-#   HINDSIGHT_BACKUP_NTFY_URL                 the owner's ntfy topic URL (a copy of AGENT_OWNER_NTFY_URL)
+#   HINDSIGHT_BACKUP_NTFY_URL                 the owner's ntfy topic URL (a copy of AGENT_OWNER_NTFY_URL). It lives in its own
+#                                             root-only file, ntfy.env: the failure unit loads only that file, so a missing or
+#                                             broken backup.env cannot stop the failure push
 #   HINDSIGHT_BACKUP_PUBLIC_KEY_FILE          default /etc/hindsight-backup/backup-public-key.asc
 #   HINDSIGHT_BACKUP_DIR                      default /var/backups/hindsight
 #   HINDSIGHT_BACKUP_STATE_FILE               default /opt/seshat/telemetry/harness_state
 #   HINDSIGHT_BACKUP_KEEP                     default 14
 #   HINDSIGHT_BACKUP_R2_MIN_AGE_HOURS         default 318 (13 days of the lock + 6 hours of clock margin)
 #   HINDSIGHT_BACKUP_MAX_PRUNE                default 5 (R2 objects deleted by one run)
+#   HINDSIGHT_BACKUP_WAIT_SECONDS             default 600: with the state `hermes` and hindsight-db not running yet, wait
+#                                             this long (boot race of Persistent=true), then fail
+#   HINDSIGHT_BACKUP_WAIT_INTERVAL            default 15 (seconds between two looks)
 #   HINDSIGHT_BACKUP_SIZE_PUSH_BYTES          default 1073741824 (1 GiB)
 #   HINDSIGHT_BACKUP_TIMESTAMP                default now (UTC, YYYYMMDDTHHMMSSZ); a test sets it
 #   HINDSIGHT_BACKUP_NOW_EPOCH                default now (seconds); a test sets it
@@ -58,6 +65,10 @@ S3_ENDPOINT=${HINDSIGHT_BACKUP_S3_ENDPOINT:-}
 S3_BUCKET=${HINDSIGHT_BACKUP_S3_BUCKET:-}
 S3_KEY_ID=${HINDSIGHT_BACKUP_S3_ACCESS_KEY_ID:-}
 S3_SECRET=${HINDSIGHT_BACKUP_S3_SECRET_ACCESS_KEY:-}
+WAIT_SECONDS=${HINDSIGHT_BACKUP_WAIT_SECONDS:-600}
+WAIT_INTERVAL=${HINDSIGHT_BACKUP_WAIT_INTERVAL:-15}
+[[ $WAIT_SECONDS =~ ^[0-9]+$ && $WAIT_INTERVAL =~ ^[1-9][0-9]*$ ]] ||
+  { echo "hindsight-backup: FAILED: HINDSIGHT_BACKUP_WAIT_SECONDS and _WAIT_INTERVAL must be whole numbers" >&2; exit 1; }
 SIZE_MARKER=$DIR/.size-alert-sent
 WORK=""
 
@@ -108,16 +119,37 @@ esac
 
 for name in HINDSIGHT_BACKUP_S3_ENDPOINT HINDSIGHT_BACKUP_S3_BUCKET HINDSIGHT_BACKUP_S3_ACCESS_KEY_ID \
   HINDSIGHT_BACKUP_S3_SECRET_ACCESS_KEY; do
-  [ -n "${!name:-}" ] || die "$name is empty (the env file of the unit)"
+  [ -n "${!name:-}" ] || die "$name is empty (the settings of the R2 bucket come from /etc/hindsight-backup/backup.env: is it missing?)"
 done
 [[ $KEEP =~ ^[0-9]+$ && $KEEP -ge 1 ]] || die "HINDSIGHT_BACKUP_KEEP must be a number of 1 or more"
 
 # ---- 2. the database container -----------------------------------------------------------------------------
-cid=$(docker ps -q \
-  --filter "label=com.docker.compose.project=hermes" \
-  --filter "label=com.docker.compose.service=hindsight-db" \
-  --filter "status=running") || die "docker ps failed"
-cid=${cid%%$'\n'*} # the first one (no `head`: under pipefail it can end a pipeline with SIGPIPE)
+find_container() {
+  local found
+  found=$(docker ps -q \
+    --filter "label=com.docker.compose.project=hermes" \
+    --filter "label=com.docker.compose.service=hindsight-db" \
+    --filter "status=running") || die "docker ps failed"
+  cid=${found%%$'\n'*} # the first one (no `head`: under pipefail it can end a pipeline with SIGPIPE)
+}
+cid=""
+find_container
+if [ -z "$cid" ] && [ "$state" = "hermes" ]; then
+  # Boot race: `Persistent=true` runs a missed job right at boot, and the Hermes stack can start a little later. Wait
+  # a bounded time for the container (the state is read again each round: a switch to seshat ends the wait in a skip).
+  # A crash that lasts still fails after the wait.
+  log "waiting up to ${WAIT_SECONDS}s for hindsight-db to start (the harness state is hermes)"
+  waited=0
+  while [ -z "$cid" ] && [ "$waited" -lt "$WAIT_SECONDS" ]; do
+    sleep "$WAIT_INTERVAL"
+    waited=$((waited + WAIT_INTERVAL))
+    if [ -r "$STATE_FILE" ] && [ "$(head -n 1 "$STATE_FILE" | tr -d '[:space:]')" = "seshat" ]; then
+      log "skipped: the harness state changed to seshat while waiting, so Hermes and Hindsight are stopped"
+      exit 0
+    fi
+    find_container
+  done
+fi
 [ -n "$cid" ] || die "hindsight-db is not running (a crash must not look like a skip)"
 
 install -d -m 700 "$DIR"

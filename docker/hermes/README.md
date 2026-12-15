@@ -1074,9 +1074,9 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
     needs more than about 15 minutes to start after `switch hermes` pushes.
 - **Rule (b) windows.** The saves window starts at the same time as the turns window, so a save does not age out while its
   turn is still counted.
-- **The lookup threshold is ONE value.** It is the number in `$A >= 3 || $B >= 1` of `hindsight-lookups-failing`, one line,
-  marked `LOOKUP_FAILURES_THRESHOLD` in a comment above it. One failed owner turn logs 2 warnings, so 3 needs two turns. The
-  owner chooses 2 or 3. The change is that one number (and `_LOOKUP_FAILURE_THRESHOLD` in `tests/scripts/test_hindsight_alerting.py`).
+- **The lookup threshold is ONE value.** It is the number in `$A >= 2 || $B >= 1` of `hindsight-lookups-failing`, one line,
+  marked `LOOKUP_FAILURES_THRESHOLD` in a comment above it. One failed owner turn logs 2 warnings, so the owner chose 2
+  (2026-12-15): the first failed turn pushes. A change is that one number (and `_LOOKUP_FAILURE_THRESHOLD` in `tests/scripts/test_hindsight_alerting.py`).
 
 ### Owner prerequisites (they block only the live off-VPS copy)
 
@@ -1143,10 +1143,10 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
 - **AC 5.** Set a wrong bucket name in the env file for one run: exactly one push. Then put the right name back.
 - **AC 6.** Alert (a): `hindsight` stopped, owner turns, one push within 20 minutes. **Finding:** one owner turn makes **two**
   "Hindsight recall failed" WARNINGs (the prefetch and the after-turn `queue_prefetch`; measured offline in the pinned image,
-  plus one retain-failed WARNING). The value "3 in 15 minutes" therefore needs at least two turns. The second case (Hermes
-  restarted while `hindsight` is down, then one turn) gives 2 lines and NO push under that value. In `local_external` mode
-  `is_available()` does not contact the server, so a stopped `hindsight` does not give the start warning either. Master decides
-  whether to keep 3 or to lower it to 2 (a one-line change in the rule).
+  plus one retain-failed WARNING). The owner therefore chose 2 in 15 minutes (2026-12-15), so one turn pushes. The second case (Hermes
+  restarted while `hindsight` is down, then one turn) gives 2 lines and one push. In `local_external` mode
+  `is_available()` does not contact the server, so a stopped `hindsight` does not give the start warning: the push comes
+  from the two recall warnings.
 - **AC 7.** Alert (b): after a quiet period, `hindsight` stopped and one owner turn gives one push after the 20-minute window
   and the 5-minute `for`. No turns gives no push. A turn whose retain finishes gives no push. An Elasticsearch restart gives no push.
 - **AC 8.** The shipper rule. With the harness `hermes`, stop `filebeat-hermes` (`docker stop cloud-sim-filebeat-hermes`): after the

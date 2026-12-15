@@ -109,8 +109,9 @@ groups:
           name: Expression
           type: __expr__
           uid: __expr__
-        # LOOKUP_FAILURES_THRESHOLD: change the number in the next line (and nowhere else). One failed turn logs 2 warnings.
-        expression: $A >= 3 || $B >= 1
+        # One failed turn logs 2 warnings, so 2 pushes at the first failed turn (owner, 2026-12-15).
+        # LOOKUP_FAILURES_THRESHOLD: change the number in the next line (and nowhere else).
+        expression: $A >= 2 || $B >= 1
         hide: false
         intervalMs: 1000
         maxDataPoints: 43200

@@ -34,9 +34,7 @@ _ALERTING = _ROOT / "config" / "grafana" / "provisioning" / "alerting"
 _FILE = _ALERTING / "hindsight_alerting.yaml"
 _GROUNDING = _ALERTING / "grounding_alerting.yaml"
 _QUIET = 20 * 60
-_LOOKUP_FAILURE_THRESHOLD = (
-    3  # the owner decides 2 or 3: change it here and in the rule, nowhere else
-)
+_LOOKUP_FAILURE_THRESHOLD = 2  # owner, 2026-12-15: change it here and in the rule, nowhere else
 _SIX_HOURS = 6 * 3600
 
 

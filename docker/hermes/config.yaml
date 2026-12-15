@@ -408,9 +408,12 @@ auxiliary:
   # switch to a paid model the review would replay the whole conversation on that model. With a pin that names a
   # provider and a model that differ from the parent's, the fork is `routed` (:353-363): it resolves the runtime of
   # qwen4 and takes `providers.qwen4.extra_body` (thinking on) and a cold prompt cache. The owner accepted both
-  # (2026-12-15). The block takes NO `extra_body`: the code reads only the keys provider, model, base_url, api_key,
-  # max_input_tokens and reasoning_effort of the task block (`_background_review_task_config`), so the thinking-off
-  # `worker` form of `curator` below cannot be applied here. If the pin cannot be resolved, the fork falls back to
+  # (2026-12-15). The block takes NO `extra_body`: the routed branch reads provider, model, base_url and api_key of
+  # the task block, and `max_input_tokens` and `reasoning_effort` elsewhere (`_background_review_task_config`), so
+  # the thinking-off `worker` form of `curator` below cannot be applied here. `reasoning_effort: none` would not
+  # give it either: it adds only a top-level `reasoning_effort: "none"` (`_routed_reasoning_config` :1005-1020,
+  # `_fork_init_kwargs` :1046-1047, plugins/model-providers/custom/__init__.py:76-80), and the provider block still
+  # sends `chat_template_kwargs.enable_thinking: true`. The key is left unset. If the pin cannot be resolved, the fork falls back to
   # the parent runtime and logs a warning (:364-367, `_warn_review_routing_fallback` :370): the Hermes log shows it.
   # When it runs: after a turn, when `memory.nudge_interval` turns or `skills.creation_nudge_interval` tool
   # iterations have passed (agent/review_signals.py, agent/turn_context.py:875-879). Its writes are staged for the

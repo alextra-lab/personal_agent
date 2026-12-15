@@ -57,6 +57,16 @@ _CREDENTIAL_KEY: Final = re.compile(
     r"|credential|credentials)$"
 )
 
+#: Suffix words of a key that make `credential_assignment` skip it (FRE-1855). The word before
+#: them is a credential word, but the value is a count, a name, a size or a place, not the secret:
+#: `token_count=1234`, `api_key_name=prod`, `PASSWORD_FILE=/run/secrets/x`. A key with any other
+#: suffix word (`PASSWORD_FOR_MIGRATIONS`, `api_key_for_prod`, `SECRET_KEY_BASE`) is a credential.
+#: The Filebeat filter (`config/filebeat/hermes-redact.js`) holds the same list.
+_NOT_A_SECRET_SUFFIX: Final = (
+    "count|counts|name|names|id|ids|type|kind|file|path|dir|env|length|limit|limits|size|ttl"
+    "|budget|expiry|expires|usage"
+)
+
 #: The breaks of a camelCase name: a lower-case letter or digit before a capital
 #: (`accessToken`), and the end of an acronym before a word (`APIToken`).
 _CAMEL_BREAK: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -417,6 +427,13 @@ _DETECTORS: Final[Detectors] = (
             # of letters from every position (8,000 letters took 3.8 s; a bound of 40 still
             # cost 0.27 s for 50 KiB). FRE-1419.
             r"(?i)(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)"
+            # FRE-1855: up to six suffix words (`PASSWORD_FOR_MIGRATIONS`, `api_key_for_prod`). A
+            # suffix word that says the value is not the secret ends the match: a counter, a name,
+            # a location or a lookup (`token_count`, `api_key_name`, `PASSWORD_FILE`). The word
+            # `file` stands for the path rule: a path is not in `_SAFE_VALUE_PREFIXES`. Each word
+            # starts with `_` or `-`, and the loop is bounded and possessive, so each position is
+            # read once (see the note above).
+            r"(?:[_-](?!(?:" + _NOT_A_SECRET_SUFFIX + r")(?![a-z0-9]))[a-z0-9]++){0,6}"
             r"\s*[:=]\s*(['\"]?)([^\s'\",;)}\]]{4,})\1"
         ),
         _replace_group("credential_assignment", 2),

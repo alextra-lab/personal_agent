@@ -30,7 +30,7 @@ from typing import Any
 import pytest
 
 from personal_agent.config.config_guard import repo_root
-from personal_agent.telemetry.redaction import _DETECTORS, redact_text
+from personal_agent.telemetry.redaction import _DETECTORS, _NOT_A_SECRET_SUFFIX, redact_text
 from tests.scripts import filebeat_hermes_harness as fb
 
 
@@ -77,6 +77,16 @@ def test_p1_the_detector_names_equal_the_names_of_redaction_py() -> None:
     python_names = [name for name, _pattern, _replacer in _DETECTORS]
 
     assert _js_detector_names() == python_names
+
+
+def test_p1_the_suffix_words_of_credential_assignment_equal_those_of_redaction_py() -> None:
+    """P1 (FRE-1855): the list of suffix words that end a credential key is one list in two files."""
+    text = (repo_root() / fb.REDACT_SCRIPT).read_text(encoding="utf-8")
+    block = re.search(r"var NOT_A_SECRET_SUFFIX =(.*?);", text, flags=re.DOTALL)
+    assert block is not None, "hermes-redact.js has no NOT_A_SECRET_SUFFIX"
+    js_words = "".join(re.findall(r'"([^"]*)"', block.group(1)))
+
+    assert js_words == _NOT_A_SECRET_SUFFIX
 
 
 def test_p1_every_detector_has_a_sample_and_a_guard_pattern() -> None:
@@ -144,9 +154,10 @@ KNOWN_GUARD_DROPS = ["PGPASSWORD=${POSTGRES_PASSWORD"]
 # Secrets that a contact rule would hide from the script if it ran first (review item B). The
 # pipeline must give `redact_text` of each line, with no change by a contact rule.
 BOT_TOKEN = "1234567890" + ":" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
-# The seed of the review, as written there: `PASSWORD` is followed by `_FOR_MIGRATIONS`, so no detector of
-# redaction.py reads it, and the script leaves the value. The pipeline has the parity (no more, no
-# less): the corpus holds it so that a detector of redaction.py that learns this shape shows here.
+# The seed of the review, as written there: `PASSWORD` is followed by `_FOR_MIGRATIONS`. Before
+# FRE-1855 no detector read it, and the pipeline kept the value. Now the detector reads the suffix,
+# and the test below requires that the pipeline removes the value. The corpus keeps the case so that
+# a change of the detector shows here.
 REVIEW_SEED_NO_DETECTOR = "AGENT_DATABASE_ADMIN_PASSWORD_FOR_MIGRATIONS=hunter2hunter2"
 ORDER_CASES = [
     "AGENT_DATABASE_ADMIN_ROLE_FOR_THE_MIGRATIONS_PASSWORD=hunter2hunter2",
@@ -268,6 +279,9 @@ def test_p2_the_real_filebeat_gives_the_output_of_redact_text_on_the_seshat_corp
         result = str(by_n[cases.index(case)]["message"])
         assert "[REDACTED:" in result, f"{case!r}: {result!r}"
         assert not [v for v in secrets if v in result], f"{case!r}: {result!r}"
+    # FRE-1855: the suffix case of the review is redacted in the real Filebeat, not only in Python.
+    seed = str(by_n[cases.index(REVIEW_SEED_NO_DETECTOR)]["message"])
+    assert "hunter2hunter2" not in seed and "[REDACTED:credential_assignment]" in seed, seed
     safe_case = ORDER_CASES[4]
     assert by_n[cases.index(safe_case)]["message"] == redact_text(safe_case) == safe_case
 

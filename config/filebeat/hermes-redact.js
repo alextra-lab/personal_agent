@@ -356,6 +356,13 @@ function redactPrivateKey(text) {
   return out + text.substring(copied);
 }
 
+// Suffix words that make `credential_assignment` skip a key (FRE-1855). The list of
+// `_NOT_A_SECRET_SUFFIX` in redaction.py, word for word: a counter, a name, a size or a place
+// (`token_count`, `api_key_name`, `PASSWORD_FILE`) is not the secret.
+var NOT_A_SECRET_SUFFIX =
+  "count|counts|name|names|id|ids|type|kind|file|path|dir|env|length|limit|limits|size|ttl" +
+  "|budget|expiry|expires|usage";
+
 // The ordered detector table. The first element of each row is the detector name. The parity test
 // reads the names from here, so keep one name per row at the start of the row. `null` in the
 // second position means that the detector has its own function (listed in `OWN`).
@@ -372,7 +379,12 @@ var DETECTORS = [
     /--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+(['"]?)([^\s'"]{4,})\1/gi,
     groupDetector("credential_flag", 2)],
   ["credential_assignment",
-    /(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)\s*[:=]\s*(['"]?)([^\s'",;)}\]]{4,})\1/gi,
+    // Up to six suffix words, as in redaction.py (FRE-1855). A word of NOT_A_SECRET_SUFFIX ends
+    // the match: the value is a count, a name, a size or a place, not the secret.
+    new RegExp(
+      "(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)" +
+      "(?:[_-](?!(?:" + NOT_A_SECRET_SUFFIX + ")(?![a-z0-9]))[a-z0-9]+){0,6}" +
+      "\\s*[:=]\\s*(['\"]?)([^\\s'\",;)}\\]]{4,})\\1", "gi"),
     groupDetector("credential_assignment", 2)],
   ["bearer_token", /\bbearer\s+(?=[^\s'",;)}\[\]]*\d)([^\s'",;)}\[\]]{16,})/gi,
     groupDetector("bearer_token", 1)],

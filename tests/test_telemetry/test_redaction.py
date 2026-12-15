@@ -86,6 +86,27 @@ POSITIVE_CASES: list[tuple[str, str, str]] = [
         "PGPASSWORD=hunter2hunter2 psql -h postgres",
         "hunter2hunter2",
     ),
+    # FRE-1855: a credential word that a suffix follows.
+    (
+        "credential_assignment",
+        "cfg AGENT_DATABASE_ADMIN_PASSWORD_FOR_MIGRATIONS=hunter2hunter2",
+        "hunter2hunter2",
+    ),
+    (
+        "credential_assignment",
+        "api_key_for_prod=hunter2hunter2",
+        "hunter2hunter2",
+    ),
+    (
+        "credential_assignment",
+        "X-Api-Key-For-Prod: hunter2hunter2",
+        "hunter2hunter2",
+    ),
+    (
+        "credential_assignment",
+        "SECRET_KEY_BASE=hunter2hunter2 rails s",
+        "hunter2hunter2",
+    ),
     (
         "credential_flag",
         "neo4j-admin --password Sup3rS3cretValue dump",
@@ -152,6 +173,16 @@ NEGATIVE_CASES: list[tuple[str, str]] = [
     ("event_name", "tool_call_completed"),
     ("json_fragment", '{"event_type": "bash_started", "duration_ms": 12.5}'),
     ("path", "/opt/seshat/telemetry/captains_log/captures/2026-08-04/abc.json"),
+    # FRE-1855: a suffix after the credential word does not make every key a credential. Each
+    # value is long enough to be redacted if the key matched.
+    ("counter_token_count", "token_count=123456 prompt_tokens=7890"),
+    ("name_api_key_name", "api_key_name=prod-openai-key"),
+    ("file_password_file", "PASSWORD_FILE=/run/secrets/x"),
+    ("file_secret_path", "AGENT_SECRET_PATH=/run/secrets/db_secret"),
+    ("budget_token_budget", "token_budget=120000 token_limit=500000"),
+    ("env_password_env", "PASSWORD_ENV=DB_PASSWORD_VARIABLE"),
+    ("env_lookup_with_suffix", "DB_PASSWORD_FOR_MIGRATIONS=${MIGRATION_PASSWORD}"),
+    ("placeholder_with_suffix", "api_key_for_prod=changeme"),
 ]
 
 

@@ -571,6 +571,15 @@ Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. T
 - The repo that existed before this change gets the alerts once, with `scripts/enable_dependabot_alerts_fre1832.py` (a dry run by default; `--apply` acts). Both modes read the state first (`GET` on the same path needs `administration: read`; 204 is on, 404 is off), and `--apply` reads again after the call.
 - No Dependabot security-update pull requests and no `dependabot.yml`: a job repo gets no automatic pull request.
 
+### 2026-12-16 - D5.13 amended: Qwen4 on the owner's Mac is the default build model (FRE-1864)
+**Changed By:** FRE-1864 builder, on the owner's decision of 2026-12-16 ("Seshat also used a dedicated build model - Hermes had success with Qwen4 - we should set Seshat to use Qwen4 as well.")
+**Reason:** Hermes built a tool on Qwen4 in 46 minutes at no cost per call. The job of 2026-12-05 on GLM-5.3 sent 829,819 input tokens and reached its cap. The owner's three paid models and DeepSeek stay on the card.
+
+- **D5.13.** The broker also routes to `qwen4-35b-a3b` on the provider `slm_local`. It is the default and the first model of the card.
+- **D5.2.** The egress guard also allows the host of the model server: `AGENT_SLM_BASE_URL`, the Caddy model listener (`caddy`). Caddy adds the Cloudflare credential, so the broker holds no key for this model. The guard matches a host and not a port, so it cannot tell `:8600` from `:8601`.
+- **D5.8.** A model on a local provider costs 0 per call. The route reserves 0 and settles a known cost of 0, so no cap stops it. A cloud model with no price is still refused. The 3,600 s job limit and the 150 s call limit still apply.
+- The broker does not forward the agent's `temperature` to this model: the catalog mode owns the sampler, as the gateway sends it.
+
 ---
 
 **Template Version:** 1.1

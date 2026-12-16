@@ -7,8 +7,8 @@ The broker refuses to start unless:
   binds ``0.0.0.0``;
 - the control secret and the key of each provider that one of its models names are set
   (Scaleway, Anthropic and OpenAI for the committed config, FRE-1808);
-- the process egress guard allows the host of each of those providers and refuses every other probe
-  host;
+- the process egress guard allows the host of each of those providers (and, for a model on a local
+  provider, the host of the model server: ``AGENT_SLM_BASE_URL``) and refuses every other probe host;
 - the budget role declarations agree (``validate_role_totality``).
 """
 
@@ -45,7 +45,9 @@ log = structlog.get_logger(__name__)
 
 #: Hosts that the broker's egress guard must refuse, whatever its models. A sibling and an unrelated
 #: ``.ai`` host catch an allowlist entry for a parent domain, because the guard also matches parent
-#: domains.
+#: domains. The guard matches a host and not a port. When a model's host is ``caddy`` (the model
+#: server of FRE-1864, port 8600), ``http://caddy:8601`` is allowed with it, and the check drops
+#: that probe (it filters the hosts of the models). Only the base URLs of the providers are dialled.
 _ALWAYS_REFUSED = (
     "https://example.ai",
     "https://registry.npmjs.org",

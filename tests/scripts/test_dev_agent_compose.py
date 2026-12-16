@@ -257,6 +257,7 @@ def test_the_broker_environment_is_an_explicit_allowlist(broker: dict[str, objec
         "AGENT_DEV_BROKER_CONTROL_SECRET",
         "AGENT_URL_GUARD_MODE",
         "AGENT_URL_GUARD_ALLOWLIST",
+        "AGENT_SLM_BASE_URL",  # FRE-1864: the model server, through the Caddy model listener
         "AGENT_OTEL_EXPORTER_ENDPOINT",
         "AGENT_ELASTICSEARCH_URL",
         "AGENT_ELASTICSEARCH_USERNAME",  # FRE-361: its own Elasticsearch user, create_doc only
@@ -268,15 +269,31 @@ def test_the_broker_environment_is_an_explicit_allowlist(broker: dict[str, objec
         "postgresql+asyncpg://seshat_dev_broker:"
     )
     assert environment["AGENT_URL_GUARD_MODE"] == "allowlist"
-    # FRE-1808: the hosts of the three providers of the owner's build models, and no other host.
+    # FRE-1808: the hosts of the three providers of the owner's build models. FRE-1864: and the
+    # host of the model server (Caddy, which holds the Cloudflare credential). No other host.
     assert sorted(yaml.safe_load(str(environment["AGENT_URL_GUARD_ALLOWLIST"]))) == [
         "api.anthropic.com",
         "api.openai.com",
         "api.scaleway.ai",
+        "caddy",
     ]
+    # The same value as the gateway (an origin, no /v1): the broker holds no Cloudflare token.
+    assert environment["AGENT_SLM_BASE_URL"] == "http://caddy:8600"
     # A missing credential must not break a compose command for another service (the `:-` form).
     for container_name, broker_name in _BROKER_KEYS.items():
         assert str(environment[container_name]) == f"${{{broker_name}:-}}", container_name
+
+
+def test_the_broker_shares_a_network_with_the_caddy_that_serves_the_model(
+    compose: dict[str, object], broker: dict[str, object]
+) -> None:
+    """FRE-1864: `http://caddy:8600` resolves for the broker only on a network that Caddy joins."""
+    services = compose["services"]
+    assert isinstance(services, dict)
+    caddy = services["caddy"]
+    assert isinstance(caddy, dict)
+    shared = set(broker["networks"]) & set(caddy["networks"])  # type: ignore[call-overload]
+    assert shared == {"cloud-sim"}
 
 
 # FRE-1811: the broker's keys are its own, apart from the gateway's. Container name -> `.env` name.

@@ -80,6 +80,10 @@ def refuses_temperature(client: LiteLLMClient) -> bool:
     drops it for these models: a refusal would fail every call. The catalog mode owns the sampler.
 
     - ``anthropic_adaptive`` (Sonnet 5) has no sampler at all.
+    - ``llamacpp_qwen`` and ``llamacpp_qwen4`` accept a temperature, but the mode's sampler is the
+      one that the model card names (Qwen4 thinking: temperature 1.0, top_p 0.95), and the gateway
+      sends that. OpenCode can send a temperature of its own (it keeps a default for model ids with
+      ``qwen`` in them; FRE-1864), which would replace the card's value, so the broker drops it.
     - ``openai_gpt5`` accepts one only at reasoning effort ``none``. The decision follows the
       effort that the mode resolves to: any other value, or none declared, drops the temperature.
 
@@ -90,7 +94,7 @@ def refuses_temperature(client: LiteLLMClient) -> bool:
         True when the broker must not forward the agent's temperature.
     """
     dialect = client.dialect_for_role(ModelRole.DEV_AGENT)
-    if dialect is Dialect.ANTHROPIC_ADAPTIVE:
+    if dialect in (Dialect.ANTHROPIC_ADAPTIVE, Dialect.LLAMACPP_QWEN, Dialect.LLAMACPP_QWEN4):
         return True
     if dialect is not Dialect.OPENAI_GPT5:
         return False

@@ -36,21 +36,28 @@ max_request_bytes: 2097152
 # a model here names, and its egress guard allows exactly those hosts (server.py).
 # FRE-1833 (owner, 2026-12-06): DeepSeek is also on the card. qwen3.8-27b on Scaleway is not
 # here: no record holds its Scaleway price.
+# FRE-1864 (owner, 2026-12-16): Qwen4 on the owner's Mac is the build model. It names the provider
+# slm_local, whose host is AGENT_SLM_BASE_URL (the Caddy model listener, which holds the Cloudflare
+# credential: the broker holds none). Its guard entry is that one host. A model on a local provider
+# costs 0 per call: the route reserves 0 and settles 0, so no cap stops it. The 3,600 s job limit and
+# the 150 s call limit still apply.
 models:
+  - qwen4-35b-a3b
   - glm-5.3-scaleway
   - claude_sonnet
   - gpt-6.1-sol
   - deepseek-v4.1-flash-scaleway
-# The cheapest of the three owner models for output tokens, on the provider that the broker already
-# uses, with the limits that FRE-1692 and FRE-1699 measured in its catalog entry. The card selects
-# this model at first, and a card that comes back with no choice runs on it. The tool has no model
-# argument (ADR-0159 Amendment 1, Q2).
-default_model: glm-5.3-scaleway
+# Qwen4 on the owner's Mac: no cost per call (FRE-1864). The card selects this model at first, and a
+# card that comes back with no choice runs on it. The tool has no model argument (ADR-0159
+# Amendment 1, Q2). Before FRE-1864 the default was glm-5.3-scaleway, the cheapest of the three owner
+# models for output tokens; it stays on the card.
+default_model: qwen4-35b-a3b
 # ADR-0159 Amendment 1, Q2 (FRE-1824): the models that the approval card of start_dev_job offers, in
 # the order that the card shows them. The owner chooses one. The label is the card's name for the
 # model. The prices on the card come from the catalog (config/models.yaml). Each entry is in
 # `models`, and default_model is one of them.
 card_models:
+  - {model: qwen4-35b-a3b, label: "Qwen4 35B-A3B (Mac)"}
   - {model: glm-5.3-scaleway, label: "GLM-5.3"}
   - {model: claude_sonnet, label: "Sonnet 5"}
   - {model: gpt-6.1-sol, label: "GPT-6.1 Sol"}

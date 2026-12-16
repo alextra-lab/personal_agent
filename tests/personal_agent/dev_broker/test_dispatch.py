@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from decimal import ROUND_UP, Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -44,7 +45,8 @@ _TOKEN = "job-token-1"
 _NOON = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 _SONNET = "claude_sonnet"
 _SOL = "gpt-6.1-sol"
-_ROUTES = ["glm-5.3-scaleway", "deepseek-v4.1-flash-scaleway", _SONNET, _SOL]
+_QWEN4 = "qwen4-35b-a3b"
+_ROUTES = ["glm-5.3-scaleway", "deepseek-v4.1-flash-scaleway", _SONNET, _SOL, _QWEN4]
 
 _TOOLS = [
     {
@@ -169,18 +171,53 @@ def _responses_answer(*, tool: bool, cached: int = 0, total_in: int = 1000) -> d
     }
 
 
+def _slm_host() -> str:
+    """The host of the model server, as the deployment declares it (``AGENT_SLM_BASE_URL``)."""
+    host = urlsplit(settings.resolved_slm_base_url).hostname
+    assert host
+    return host
+
+
+def _qwen4_stream(*, content: str = "Done.", prompt: int = 1000, completion: int = 100) -> str:
+    """A llama.cpp answer as server-sent events: one content chunk, then the usage chunk."""
+    head = {"id": "chatcmpl-q4", "object": "chat.completion.chunk", "created": 1, "model": "q"}
+    chunks = [
+        {**head, "choices": [{"index": 0, "delta": {"role": "assistant", "content": content}}]},
+        {**head, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {
+            **head,
+            "choices": [],
+            "usage": {
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+                "total_tokens": prompt + completion,
+            },
+        },
+    ]
+    return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+
 @dataclass
 class _Provider:
-    """The fake provider: records each request, answers from ``answers``."""
+    """The fake provider: records each request, answers from ``answers``.
 
-    answers: list[dict[str, object]] = field(default_factory=list)
+    An answer is a JSON object, or a string of server-sent events (the model server streams).
+    """
+
+    answers: list[dict[str, object] | str] = field(default_factory=list)
     requests: list[httpx.Request] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        if request.url.host not in {"api.anthropic.com", "api.openai.com", "api.scaleway.ai"}:
+        hosts = {"api.anthropic.com", "api.openai.com", "api.scaleway.ai", _slm_host()}
+        if request.url.host not in hosts:
             raise AssertionError(f"a request to an unexpected host: {request.url.host}")
-        return httpx.Response(200, json=self.answers.pop(0))
+        answer = self.answers.pop(0)
+        if isinstance(answer, str):
+            return httpx.Response(
+                200, content=answer.encode(), headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(200, json=answer)
 
     def body(self, index: int = -1) -> dict[str, object]:
         body: dict[str, object] = json.loads(self.requests[index].content)
@@ -202,6 +239,7 @@ class _World:
             dispatcher=LiteLLMDispatcher(self.config.models),
             catalog=load_model_config().models,
             clock=FakeClock(_NOON),
+            providers=load_model_config().providers,
         )
         return route, ledger
 
@@ -250,7 +288,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_World]:
     litellm_client_module._guarded_async_http_handlers.clear()
     litellm_client_module._guarded_httpx_clients.clear()
 
-    guard = _allowlist("api.anthropic.com", "api.openai.com", "api.scaleway.ai")
+    guard = _allowlist("api.anthropic.com", "api.openai.com", "api.scaleway.ai", _slm_host())
     monkeypatch.setattr(litellm_client_module, "get_domain_guard", lambda: guard)
     monkeypatch.setattr(settings, "anthropic_api_key", "test-anthropic-key")
     monkeypatch.setattr(settings, "openai_api_key", "test-openai-key")
@@ -335,6 +373,66 @@ def _settled(ledger: FakeLedger, index: int = -1) -> Settled:
     outcome = ledger.settled[index][1]
     assert isinstance(outcome, Settled), outcome
     return outcome
+
+
+class TestQwen4Route:
+    """FRE-1864: a job on the owner's Mac. The wire request, and a call that costs nothing."""
+
+    async def test_the_request_that_leaves_for_the_model_server(self, world: _World) -> None:
+        world.provider.answers = [_qwen4_stream()]
+        response, _ = await world.post(
+            _QWEN4,
+            {
+                "messages": _TURN_ONE,
+                "tools": _TOOLS,
+                "tool_choice": "auto",
+                # What OpenCode sends for a model id with "qwen" in it, and its own effort.
+                "temperature": 0.55,
+                "top_p": 1,
+                "reasoning_effort": "low",
+                "max_tokens": 32_000,
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        [request] = world.provider.requests
+        assert request.url.host == _slm_host()
+        assert request.url.path.endswith("/v1/chat/completions")
+        body = world.provider.body()
+        assert body["model"] == "unsloth/qwen4-35b-a3b"
+        assert at(body, "tools", 0, "function", "name") == "bash"
+        # The catalog's default mode, as the gateway sends it for the standard effort level:
+        # thinking on at effort high, and the sampler of the Qwen thinking card. The agent's
+        # temperature, top_p and reasoning_effort do not change it.
+        assert body["chat_template_kwargs"] == {
+            "preserve_thinking": False,
+            "enable_thinking": True,
+            "reasoning_effort": "high",
+        }
+        assert body["temperature"] == 1.0
+        assert body["top_p"] == 0.95
+        assert body["top_k"] == 20
+        assert "reasoning_effort" not in body
+        assert body["stream"] is True
+        # The one difference from the gateway (16,384): the broker's own clamp (max_output_tokens).
+        assert body["max_tokens"] == 8192
+
+    async def test_a_call_costs_nothing_and_settles_as_a_known_cost_of_zero(
+        self, world: _World
+    ) -> None:
+        world.provider.answers = [_qwen4_stream(prompt=1234, completion=56)]
+        response, ledger = await world.post(
+            _QWEN4,
+            {"messages": _TURN_ONE, "stream": True, "stream_options": {"include_usage": True}},
+        )
+
+        assert response.status_code == 200, response.text
+        [(amount, _bound, max_output, _now)] = ledger.reserved
+        assert amount == Decimal(0)
+        assert max_output == 8192
+        settled = _settled(ledger)
+        assert (settled.cost_usd, settled.input_tokens, settled.output_tokens) == (0, 1234, 56)
+        assert at(_stream(response.text).usage, "prompt_tokens") == 1234
 
 
 class TestSonnetRoute:
@@ -627,12 +725,14 @@ class TestBrokerRulesOnTheNewRoutes:
         ("deepseek-v4.1-flash-scaleway", False),
         (_SONNET, True),
         (_SOL, True),
+        # The catalog mode of Qwen4 owns the sampler, as the gateway sends it (FRE-1864).
+        (_QWEN4, True),
     ],
 )
 def test_only_the_dialects_that_refuse_a_sampler_lose_the_agents_temperature(
     model_key: str, refuses: bool
 ) -> None:
-    """The broker drops the temperature for the Anthropic adaptive and OpenAI GPT-5 dialects."""
+    """The broker drops the temperature for the adaptive, GPT-5 and llama.cpp Qwen4 models."""
     from personal_agent.llm_client.factory import get_llm_client_for_key
 
     client = get_llm_client_for_key(model_key, budget_role="dev_agent")

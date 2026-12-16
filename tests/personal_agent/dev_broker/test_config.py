@@ -12,6 +12,7 @@ from personal_agent.config import load_model_config
 from personal_agent.cost_gate.gate import RESERVATION_TTL_SECONDS
 from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
 from personal_agent.dev_broker.worst_case import worst_case_rates
+from personal_agent.llm_client.models import Placement
 
 
 @pytest.fixture(scope="module")
@@ -40,14 +41,17 @@ class TestCommittedConfig:
     def test_boundary_guard_covers_a_whole_call_and_its_settle(self, config: BrokerConfig) -> None:
         assert config.boundary_guard_seconds >= config.call_timeout_seconds + 10
 
-    def test_default_model_is_glm(self, config: BrokerConfig) -> None:
-        # FRE-1808: the cheapest of the owner's three models for output tokens. DeepSeek stays a
-        # route and is not the default.
-        assert config.default_model == "glm-5.3-scaleway"
+    def test_default_model_is_qwen4_on_the_owners_mac(self, config: BrokerConfig) -> None:
+        # FRE-1864 (owner, 2026-12-16): the build model is Qwen4 on the Mac, at no cost per call.
+        # The paid routes (FRE-1808) stay on the card.
+        assert config.default_model == "qwen4-35b-a3b"
         assert config.default_model in config.models
 
-    def test_the_owners_three_models_and_deepseek_are_routes(self, config: BrokerConfig) -> None:
+    def test_the_owners_three_models_deepseek_and_qwen4_are_routes(
+        self, config: BrokerConfig
+    ) -> None:
         assert set(config.models) == {
+            "qwen4-35b-a3b",
             "glm-5.3-scaleway",
             "claude_sonnet",
             "gpt-6.1-sol",
@@ -57,9 +61,12 @@ class TestCommittedConfig:
     def test_every_model_is_a_priced_catalog_entry_of_a_known_provider(
         self, config: BrokerConfig
     ) -> None:
-        catalog = load_model_config().models
+        """A cloud route has a price. The one local route (Qwen4) has none and costs nothing."""
+        model_config = load_model_config()
+        catalog = model_config.models
         providers = {key: catalog[key].provider for key in config.models}
         assert providers == {
+            "qwen4-35b-a3b": "slm_local",
             "glm-5.3-scaleway": "scaleway",
             "deepseek-v4.1-flash-scaleway": "scaleway",
             "claude_sonnet": "anthropic",
@@ -67,6 +74,9 @@ class TestCommittedConfig:
         }
         for key in config.models:
             entry = catalog[key]
+            if model_config.placement_of(key) is Placement.LOCAL:
+                assert key == "qwen4-35b-a3b"
+                continue
             assert entry.input_cost_per_token and entry.input_cost_per_token > 0, key
             assert entry.output_cost_per_token and entry.output_cost_per_token > 0, key
 
@@ -77,6 +87,8 @@ class TestCommittedConfig:
         catalog = load_model_config().models
         for key in config.models:
             entry = catalog[key]
+            if key == "qwen4-35b-a3b":
+                continue  # no price: its worst case is 0
             input_rate, output_rate = worst_case_rates(entry, config.prompt_overhead_tokens)
             smallest = (
                 Decimal(config.prompt_overhead_tokens) * input_rate
@@ -87,11 +99,12 @@ class TestCommittedConfig:
     def test_listeners_use_two_ports(self, config: BrokerConfig) -> None:
         assert config.model_port != config.control_port
 
-    def test_the_card_offers_the_owners_four_models_with_glm_first(
+    def test_the_card_offers_qwen4_first_and_the_four_paid_models_after_it(
         self, config: BrokerConfig
     ) -> None:
-        """FRE-1824, FRE-1833: the approval card lists the four build models, DeepSeek last."""
+        """FRE-1824, FRE-1833, FRE-1864: Qwen4 is the default, so it is first; the paid ones stay."""
         assert [(c.model, c.label) for c in config.card_models] == [
+            ("qwen4-35b-a3b", "Qwen4 35B-A3B (Mac)"),
             ("glm-5.3-scaleway", "GLM-5.3"),
             ("claude_sonnet", "Sonnet 5"),
             ("gpt-6.1-sol", "GPT-6.1 Sol"),

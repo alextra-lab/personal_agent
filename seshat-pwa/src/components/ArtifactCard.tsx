@@ -40,6 +40,7 @@
  *    the others.
  *
  * 7. A PDF card shows "Open" and no "Expand" (FRE-1794).
+ *    A zip card shows "Download" and no "Expand" and no "Open" (FRE-1872).
  *
  * 8. Unmount before fetch completes (navigate away quickly after send).
  *    Expected: no "Can't perform state update on unmounted component" warning
@@ -52,7 +53,8 @@ import { useEffect, useState } from 'react';
 
 import { getArtifactMetadata, postCardClick } from '@/lib/agui-client';
 import type { ArtifactSummary } from '@/lib/agui-client';
-import { ArtifactViewer, canExpand } from './ArtifactViewer';
+import { ArtifactDownloadButton } from './ArtifactDownloadButton';
+import { ArtifactViewer, canExpand, isDownloadOnly } from './ArtifactViewer';
 import { useShareSheet } from './ShareSheetProvider';
 
 // ---------------------------------------------------------------------------
@@ -190,15 +192,23 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
               Expand
             </button>
           )}
-          <a
-            href={meta.public_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => postCardClick(artifactId, 'standalone', sessionId)}
-            className="flex items-center gap-1 text-xs px-1.5 py-0.5 rounded hover:text-accent hover:bg-line/40 text-ink-muted transition-colors"
-          >
-            Open ↗
-          </a>
+          {isDownloadOnly(meta.content_type) ? (
+            <ArtifactDownloadButton
+              artifactId={artifactId}
+              filename={`${meta.slug ?? artifactId}.zip`}
+              onDownload={() => postCardClick(artifactId, 'standalone', sessionId)}
+            />
+          ) : (
+            <a
+              href={meta.public_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => postCardClick(artifactId, 'standalone', sessionId)}
+              className="flex items-center gap-1 text-xs px-1.5 py-0.5 rounded hover:text-accent hover:bg-line/40 text-ink-muted transition-colors"
+            >
+              Open ↗
+            </a>
+          )}
           {/* ADR-0153 L9: Share only where the gateway says a link works. */}
           {shareSheet && meta.can_share_link === true && (
             <button

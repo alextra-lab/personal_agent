@@ -227,6 +227,7 @@ the live list. Some tools register only when a setting enables them (see the las
 | `read_skill` | `read_skill.py` | — | ADR-0156 D3.3, FRE-1577 | always |
 | `notes_write`, `notes_search` | `notes_tools.py` | — | FRE-227 | when the three `r2_*` credentials are set |
 | `artifact_write`, `artifact_list`, `artifact_read`, `artifact_draft` | `artifact_tools.py` | — | FRE-368, ADR-0077 | when the three `r2_*` credentials are set |
+| `workspace_publish` | `workspace_publish.py` | — | FRE-1872, ADR-0089 Addendum B | with the artifact tools. Publishes a file or folder of `/workspace`: a folder or an executable file as one zip, another single file in its own type |
 | `expand_tool_result` | `tool_result_expand.py` | — | ADR-0085, FRE-475 | when R2 is set and `tool_result_compression_enabled` is true |
 | `get_location` | `location.py` | — | FRE-230 | when `location_enabled` is true |
 | `read`, `write`, `edit`, `bash`, `run_python` | `primitives/` | `read_file`, `list_directory`, `system_metrics_snapshot` (deleted, FRE-265) | FRE-261, ADR-0156 D7.1 | when `primitive_tools_enabled` is true |

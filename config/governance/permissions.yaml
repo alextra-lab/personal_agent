@@ -61,6 +61,9 @@ ask:
   - rule: "artifact_draft"
     modes: [ALERT, DEGRADED]
     reason: "Artifact drafts ask outside NORMAL mode."
+  - rule: "workspace_publish"
+    modes: [ALERT, DEGRADED]
+    reason: "Publishing workspace files asks outside NORMAL mode, as artifact_write does."
   # ADR-0156 migration table: a write to Linear asks.
   - rule: "create_linear_issue"
     reason: "Creates a Linear issue (an external write)."
@@ -98,6 +101,7 @@ allow:
   - rule: "run_python"
   - rule: "artifact_write"
   - rule: "artifact_draft"
+  - rule: "workspace_publish"
 
   # bash: migrated from auto_approve_prefixes (D8.2). Not migrated, because they can run
   # another program, so they ask (owner, 2026-10-10, FRE-1573): env, awk, sed, python3.

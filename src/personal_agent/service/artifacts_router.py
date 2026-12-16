@@ -49,7 +49,11 @@ from personal_agent.service.cf_access_jwt import (
 )
 from personal_agent.service.database import get_db_session
 from personal_agent.service.models import ArtifactModel
-from personal_agent.service.share_link_policy import is_shareable, offers_share_links
+from personal_agent.service.share_link_policy import (
+    is_shareable,
+    media_type,
+    offers_share_links,
+)
 from personal_agent.storage import get_artifact_store
 from personal_agent.storage.artifact_export import (
     ArtifactExportError,
@@ -549,5 +553,98 @@ async def export_artifact(
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-Artifact-Export-Mode": mode,
             "X-Artifact-Export-Note": _EXPORT_NOTE,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# FRE-1872 — download of a zip artifact (ADR-0089 Addendum B4)
+# ---------------------------------------------------------------------------
+
+#: The artifact types that are download-only: never inline, never in a frame.
+_DOWNLOAD_ONLY_TYPES = frozenset({"application/zip"})
+
+
+@router.get(
+    "/api/v1/artifacts/{artifact_id}/download",
+    tags=["artifacts-public"],
+    responses={
+        200: {"content": {"application/zip": {}}, "description": "The zip as an attachment."},
+        400: {"description": "The artifact is not a download-only type."},
+        401: {"description": "Not authenticated via CF Access."},
+        404: {"description": "Artifact not found or not owned by this user."},
+        503: {"description": "Artifact substrate not configured on this deployment."},
+    },
+)
+async def download_artifact(
+    artifact_id: UUID,
+    request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
+    db: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> Response:
+    """Serve a zip artifact as a download, never inline (ADR-0089 Addendum B4).
+
+    The response carries ``Content-Disposition: attachment`` and ``X-Content-Type-Options:
+    nosniff``, so a browser saves the bytes and never opens them. Only a download-only type is
+    served here (a zip); any other type is 400, so this route cannot serve a page.
+
+    Cross-user access returns 404 (existence-hiding per ADR-0064 D3).
+
+    Args:
+        artifact_id: The artifact to download.
+        request_user: The verified request identity.
+        db: The database session.
+
+    Returns:
+        The zip bytes with the download headers.
+
+    Raises:
+        HTTPException: 400, 404 or 503 as listed in the route responses.
+    """
+    ctx = SystemTraceContext.new("artifact_download")
+    result = await db.execute(
+        text(
+            """
+            SELECT id, slug, content_type, r2_key
+            FROM artifacts
+            WHERE id = :artifact_id
+              AND user_id = :user_id
+              AND upload_pending = FALSE
+            """
+        ),
+        {"artifact_id": artifact_id, "user_id": request_user.user_id},
+    )
+    row = result.one_or_none()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+
+    kind = media_type(str(row.content_type))
+    if kind not in _DOWNLOAD_ONLY_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="only a zip artifact is served as a download.",
+        )
+
+    store = get_artifact_store()
+    if store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    body = await store.get(row.r2_key, trace_id=ctx.trace_id)
+    # The slug was validated at write time (letters, digits, '.', '_', '-'), so it is safe in a
+    # header. The fallback covers a row without one.
+    filename = f"{row.slug or artifact_id}.zip"
+    log.info(
+        "artifact_download",
+        trace_id=ctx.trace_id,
+        user_id=str(request_user.user_id),
+        artifact_id=str(artifact_id),
+        size=len(body),
+    )
+    return Response(
+        content=body,
+        media_type=kind,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
         },
     )

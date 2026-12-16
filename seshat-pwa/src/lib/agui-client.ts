@@ -1248,6 +1248,30 @@ export async function fetchArtifactExport(
   return resp.blob();
 }
 
+/**
+ * Fetch a download-only artifact (a zip) from the gateway (FRE-1872, ADR-0089 Addendum B4).
+ *
+ * The gateway serves it with `Content-Disposition: attachment`. The fetch carries `authHeaders()`
+ * only, as the export does. The caller saves the Blob under its own filename.
+ *
+ * @param artifactId - The artifact to download.
+ * @returns The bytes as a Blob.
+ * @throws ArtifactExportError with the HTTP status and the API's text on any non-2xx response.
+ */
+export async function fetchArtifactDownload(artifactId: string): Promise<Blob> {
+  const resp = await fetch(
+    `${SESHAT_API}/api/v1/artifacts/${encodeURIComponent(artifactId)}/download`,
+    { headers: authHeaders() },
+  );
+  if (!resp.ok) {
+    throw new ArtifactExportError(
+      resp.status,
+      (await apiErrorText(resp)) || `Download failed (${resp.status}).`,
+    );
+  }
+  return resp.blob();
+}
+
 // --------------------------------------------------------------------------
 // FRE-1784 — Share links for anyone (ADR-0153 Amendment 1 L9)
 // --------------------------------------------------------------------------

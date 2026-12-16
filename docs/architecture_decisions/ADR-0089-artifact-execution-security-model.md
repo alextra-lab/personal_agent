@@ -1,6 +1,6 @@
 # ADR-0089 — Artifact Execution Security Model (Sandbox the Execution, Don't Sanitize the Output)
 
-**Status:** Implemented — 2026-06-07 (FRE-509 Worker CSP · FRE-510 iframe sandbox flip · FRE-511 sanitizer retirement · FRE-512 envelope-integrity verification; prod-verified `make verify-envelope` exit 0, 12/12 directives exact). **Addendum A (FRE-525, 2026-06-08):** realizes the D2a curated toolkit + the "toolkit contents and versioning policy" open decision — see [Addendum A](#addendum-a--curated-toolkit-realization-fre-525) below.
+**Status:** Implemented — 2026-06-07 (FRE-509 Worker CSP · FRE-510 iframe sandbox flip · FRE-511 sanitizer retirement · FRE-512 envelope-integrity verification; prod-verified `make verify-envelope` exit 0, 12/12 directives exact). **Addendum A (FRE-525, 2026-06-08):** realizes the D2a curated toolkit + the "toolkit contents and versioning policy" open decision — see [Addendum A](#addendum-a--curated-toolkit-realization-fre-525) below. **Addendum B (FRE-1872, 2026-12-16):** `application/zip` becomes an allowed artifact type, download-only — see [Addendum B](#addendum-b--the-zip-artifact-a-download-only-type-fre-1872) below.
 **Deciders:** Project owner
 **Related:** ADR-0070 (Output Channel Model — its **D7 "documents not apps" sandbox posture is superseded here**), ADR-0069 (R2-Backed Artifact Substrate — the Worker origin + serving path this rides on), ADR-0088 (Execution Topology Observability Contract — the **observable-first done-bar this inherits**), ADR-0064 (Inbound User Identity via Cloudflare Access — the auth layer in front of the artifact origin), ADR-0063 (Primitive Tools / Action-Boundary Governance — conservative-by-default posture). **Supersedes:** the FRE-496 *strip-and-deliver* sanitizer (as a security mechanism) and the FRE-500 *flag-the-strip-off* bridge. **Ratifies + reframes:** FRE-397 (the artifact-tier thread). **Depends on (L0):** FRE-506 (gate-decision / envelope-integrity telemetry). **Adjacent (separate ADR):** FRE-497 (self-correcting deterministic gates).
 **Implements:** FRE-504 (thread 5) → the new **Artifact Execution Security** pillar (L2). Spawned by FRE-508.
@@ -396,3 +396,47 @@ Sequenced with dependencies; the build session picks them up after owner approva
 7. **(Separate, A6) PWA toolkit convergence** — align PWA rendering libs with the toolkit (highlight.js-vs-prismjs, mermaid client-vs-server, add KaTeX for chat math); shared *curation*, not shared hosting. *Independent; not blocking the artifact toolkit.*
 
 *Out of scope (named, not built here):* the **D4a model-bridge** for saving work produced inside a running artifact (A5 case 2); public/Access-excluded `/lib/`; per-artifact subdomains; sharing *mechanics* (ADR-0089 D6).
+
+---
+
+## Addendum B — The zip artifact, a download-only type (FRE-1872)
+
+**Approved by the owner, 2026-12-16** (comments on FRE-1872). Trigger: a build in the session workspace (`/workspace`) had no way to reach the owner. `artifact_write` takes content as text from the model, and no allowed type could hold a package of files.
+
+### B1 — `application/zip` is an allowed artifact type
+
+`_ALLOWED_CONTENT_TYPES` gains `application/zip`. The zip is **download-only**:
+
+- It is never rendered in a frame. The PWA card shows a Download button, no Expand and no Open link, and the viewer never receives a zip.
+- It is served as a download: `Content-Disposition: attachment; filename="<slug>.zip"` and `X-Content-Type-Options: nosniff`. A zip is never served inline. D2 (the CSP envelope) governs HTML only. A zip has no document to seal, and `nosniff` plus `attachment` keep the browser from treating the bytes as anything else.
+- It is not shareable (ADR-0153 L5 lists the shareable types, and a zip is not one of them).
+- The size cap is the existing artifact cap: the zip is at most 5 MB.
+
+### B2 — Owner rules for what is delivered, and how
+
+1. An **executable** deliverable is delivered as a zip, never as a bare file. Executable means code, scripts, packages, binaries, or a folder that holds any of them.
+2. A **non-executable** deliverable (a page, a document, CSV, JSON, an image) is delivered as itself, in its own allowed artifact type. It is not zipped.
+
+A folder has no single native type, so a folder is always one zip, also when it holds no code. A single file is a zip when it is executable. The tool decides by: a code or executable extension (for example `.py`, `.sh`, `.js`, `.ts`, `.exe`, `.bin`, `.jar`, `.whl`), the executable permission bit, or the first bytes (a `#!` line, or an ELF, PE or Mach-O header). Any other single file is published in its existing allowed type (HTML, Markdown, CSV, JSON, PNG, SVG). A single file of any other type is refused with a message that says why.
+
+### B3 — Only the gateway builds the zip, from the files
+
+A new tool, `workspace_publish`, takes a path inside `/workspace`, reads the files itself and stores the result as an artifact. The model never copies the bytes. The boundary:
+
+- The path maps through `session_workspace.resolve_path` for the session of the trace context. A path outside the own session folder is refused: another session's folder, `..`, an absolute path elsewhere, a link that points out.
+- The gateway reads as root, so the read opens every part of the path with no symbolic link (`O_NOFOLLOW` from `/`, and from the directory descriptor for each child). Only regular files with one name go in. A symbolic link, a device, a FIFO and a socket are skipped. `__pycache__` folders are skipped.
+- Caps: 2,000 files and 50 MB uncompressed, each bounded further by the workspace limits (`session_workspace_max_files`, `session_workspace_max_mb`). The zip is held in memory, so the caps bound memory. The compressed zip must then pass the 5 MB artifact cap.
+- `artifact_write` refuses `application/zip`. A zip comes only from `workspace_publish`, so no model-written bytes arrive as a zip.
+- The tool is primary-only. No sub-agent receives it. Its approval behavior is that of `artifact_write`.
+
+### B4 — Serving
+
+Two serving paths exist, and both must serve a zip as a download:
+
+1. **The gateway:** `GET /api/v1/artifacts/{id}/download` (the owner only, 404 for another user) returns the bytes with `Content-Type: application/zip`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`. The PWA Download button uses this route. It refuses any type that is not download-only.
+2. **The artifact Worker (public URL):** the object in R2 carries `Content-Disposition: attachment` as object metadata, set at upload. **Cross-repo seam:** the Worker (`personal_agent_secrets`) must pass the stored `Content-Disposition` on and add `nosniff`. Until it does, the PWA does not link to the public URL of a zip.
+
+### B5 — Telemetry and prompt
+
+Each commit still emits `artifact_gate_decision` (`not_applicable` for a zip). After an inline build, the model publishes the result with `workspace_publish` in the same turn, without asking first.
+

@@ -66,6 +66,7 @@ EXPECTED_TOOLS = frozenset(
         "artifact_list",
         "artifact_read",
         "artifact_draft",
+        "workspace_publish",  # FRE-1872
         "get_location",
         "read",
         "write",

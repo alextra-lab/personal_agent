@@ -317,6 +317,7 @@ tools:
     forbidden_in_modes: &write_forbidden_in_modes ["LOCKDOWN"]
     unattended_paths: &write_unattended_paths
       - "/app/agent_workspace/sandbox/**"
+      - "/app/agent_workspace/sessions/**"  # FRE-1862: the session workspace, /workspace
       - "/tmp/**"
     allowed_paths: &write_allowed_paths
       - "/app/**"

@@ -138,15 +138,187 @@ class TestEgressGuard:
             check_egress_guard(guard, _ALL_THREE)
 
 
+class TestTheModelServerHost:
+    """FRE-1864 AC-1: the guard allows the model server host (the deployment's own) and no other."""
+
+    @staticmethod
+    def _slm_url() -> str:
+        from personal_agent.config import settings
+
+        return settings.resolved_slm_base_url
+
+    @staticmethod
+    def _slm_host() -> str:
+        from urllib.parse import urlsplit
+
+        host = urlsplit(TestTheModelServerHost._slm_url()).hostname
+        assert host
+        return host
+
+    def test_the_committed_broker_reaches_the_model_server_at_the_slm_base_url(self) -> None:
+        from urllib.parse import urlsplit
+
+        from personal_agent.dev_broker.server import provider_urls
+
+        urls = provider_urls(load_broker_config(), load_model_config())
+
+        slm = [url for url in urls if url not in _ALL_THREE]
+        assert [urlsplit(url).hostname for url in slm] == [self._slm_host()]
+        assert urlsplit(slm[0]).netloc == urlsplit(self._slm_url()).netloc
+
+    def test_the_four_hosts_pass_and_nothing_else_is_allowed(self) -> None:
+        from personal_agent.dev_broker.server import provider_urls
+
+        urls = provider_urls(load_broker_config(), load_model_config())
+        hosts = {"api.scaleway.ai", "api.anthropic.com", "api.openai.com", self._slm_host()}
+
+        check_egress_guard(DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=frozenset(hosts)), urls)
+
+    @pytest.mark.parametrize("extra", ["github.com", "registry.npmjs.org", "example.ai"])
+    def test_a_host_beyond_the_four_is_refused(self, extra: str) -> None:
+        from personal_agent.dev_broker.server import provider_urls
+
+        urls = provider_urls(load_broker_config(), load_model_config())
+        hosts = {"api.scaleway.ai", "api.anthropic.com", "api.openai.com", self._slm_host(), extra}
+
+        with pytest.raises(BrokerStartupError):
+            check_egress_guard(
+                DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=frozenset(hosts)), urls
+            )
+
+    def test_without_the_model_server_host_the_broker_refuses_to_start(self) -> None:
+        from personal_agent.dev_broker.server import provider_urls
+
+        urls = provider_urls(load_broker_config(), load_model_config())
+        hosts = {"api.scaleway.ai", "api.anthropic.com", "api.openai.com"}
+
+        with pytest.raises(BrokerStartupError, match="refuses the provider"):
+            check_egress_guard(
+                DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=frozenset(hosts)), urls
+            )
+
+    def test_the_guard_checks_the_host_only_so_another_port_of_that_host_is_allowed_too(
+        self,
+    ) -> None:
+        """A known limit, stated so that it is not read as a protection. The guard has no port.
+
+        Before FRE-1864 the probe ``http://caddy:8601`` (the artifact egress, which adds the
+        Cloudflare credential) proved that the guard refused it. When the model server is behind
+        that same host (the Caddy model listener, port 8600), the probe cannot hold: the host is
+        allowed. What stops a call to the other listener is that the broker dials only the base
+        URLs of its providers, and that Caddy answers 403 off the paths of the model listener.
+        """
+        guard = DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=frozenset({"caddy"}))
+
+        assert guard.check_url("http://caddy:8600/v1").allowed
+        assert guard.check_url("http://caddy:8601/lib/x").allowed
+        assert not guard.check_url("http://caddy-other:8601").allowed
+
+    def test_the_compose_environment_passes_the_startup_check(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The broker's own compose values (origin and allowlist) pass the check together."""
+        import json
+        from pathlib import Path
+
+        import yaml
+
+        from personal_agent.config import settings
+        from personal_agent.dev_broker.server import provider_urls
+
+        compose = Path(__file__).resolve().parents[3] / "docker-compose.cloud.yml"
+        environment = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"][
+            "seshat-dev-broker"
+        ]["environment"]
+        monkeypatch.setattr(settings, "slm_base_url", environment["AGENT_SLM_BASE_URL"])
+        guard = DomainGuard(
+            mode=GuardMode.ALLOWLIST,
+            allowlist=frozenset(json.loads(environment["AGENT_URL_GUARD_ALLOWLIST"])),
+        )
+
+        urls = provider_urls(load_broker_config(), load_model_config())
+
+        assert "http://caddy:8600/v1" in urls
+        check_egress_guard(guard, urls)
+
+    def test_a_broker_with_no_model_server_origin_refuses_to_start(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without the origin the catalog keeps its placeholder host, and the guard refuses it."""
+        from personal_agent.config import settings
+        from personal_agent.dev_broker.server import provider_urls
+
+        monkeypatch.setattr(settings, "slm_base_url", None)
+        guard = DomainGuard(
+            mode=GuardMode.ALLOWLIST,
+            allowlist=frozenset(
+                {"api.scaleway.ai", "api.anthropic.com", "api.openai.com", "caddy"}
+            ),
+        )
+
+        urls = provider_urls(load_broker_config(), load_model_config())
+
+        with pytest.raises(BrokerStartupError, match="refuses the provider"):
+            check_egress_guard(guard, urls)
+
+    def test_a_probe_on_the_model_server_host_is_dropped_not_run(self) -> None:
+        """With ``caddy`` allowed, the startup check does not probe ``http://caddy:8601``."""
+        guard = DomainGuard(
+            mode=GuardMode.ALLOWLIST,
+            allowlist=frozenset(
+                {"api.scaleway.ai", "api.anthropic.com", "api.openai.com", "caddy"}
+            ),
+        )
+
+        check_egress_guard(guard, [*_ALL_THREE, "http://caddy:8600/v1"])
+
+    def test_a_dropped_probe_is_logged_not_silent(self) -> None:
+        """FRE-1864 review: the startup check says which probe it could not run."""
+        from structlog.testing import capture_logs
+
+        guard = DomainGuard(
+            mode=GuardMode.ALLOWLIST,
+            allowlist=frozenset(
+                {"api.scaleway.ai", "api.anthropic.com", "api.openai.com", "caddy"}
+            ),
+        )
+
+        with capture_logs() as logs:
+            check_egress_guard(guard, [*_ALL_THREE, "http://caddy:8600/v1"])
+
+        [event] = [e for e in logs if e["event"] == "dev_broker_egress_probes_dropped"]
+        assert "http://caddy:8601" in event["dropped"]
+
+    def test_no_probe_is_dropped_without_a_local_host(self) -> None:
+        from structlog.testing import capture_logs
+
+        guard = DomainGuard(
+            mode=GuardMode.ALLOWLIST,
+            allowlist=frozenset({"api.scaleway.ai", "api.anthropic.com", "api.openai.com"}),
+        )
+
+        with capture_logs() as logs:
+            check_egress_guard(guard, _ALL_THREE)
+
+        assert [e for e in logs if e["event"] == "dev_broker_egress_probes_dropped"] == []
+
+
 class TestProviders:
-    def test_the_committed_broker_names_the_three_providers(self) -> None:
+    def test_the_committed_broker_names_the_three_providers_and_the_model_server(self) -> None:
+        from urllib.parse import urlsplit
+
         from personal_agent.config import load_model_config
         from personal_agent.dev_broker.config import load_broker_config
         from personal_agent.dev_broker.server import provider_urls
 
         urls = provider_urls(load_broker_config(), load_model_config())
 
-        assert sorted(urls) == sorted(_ALL_THREE)
+        assert sorted(url for url in urls if url in _ALL_THREE) == sorted(_ALL_THREE)
+        assert len(urls) == len(_ALL_THREE) + 1
+        from personal_agent.config import settings
+
+        slm_netloc = urlsplit(settings.resolved_slm_base_url).netloc
+        assert [urlsplit(u).netloc for u in urls if u not in _ALL_THREE] == [slm_netloc]
 
     def test_the_urls_follow_the_models_of_the_config(self) -> None:
         from personal_agent.config import load_model_config
@@ -158,6 +330,41 @@ class TestProviders:
         )
 
         assert provider_urls(config, load_model_config()) == [_SCALEWAY]
+
+    def test_a_local_model_is_checked_at_the_url_that_the_client_dials(self) -> None:
+        """FRE-1864 review: the client dials ``endpoint or provider.base_url`` for a local model."""
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import provider_urls
+
+        model_config = load_model_config()
+        entry = model_config.models["qwen4-35b-a3b"]
+        moved = entry.model_copy(update={"endpoint": "http://model-host.test:8600"})
+        model_config = model_config.model_copy(
+            update={"models": {**model_config.models, "qwen4-35b-a3b": moved}}
+        )
+        config = load_broker_config().model_copy(
+            update={"models": ("qwen4-35b-a3b",), "default_model": "qwen4-35b-a3b"}
+        )
+
+        assert provider_urls(config, model_config) == ["http://model-host.test:8600"]
+
+    def test_a_cloud_model_keeps_the_provider_url_whatever_its_endpoint(self) -> None:
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import provider_urls
+
+        model_config = load_model_config()
+        entry = model_config.models["glm-5.3-scaleway"]
+        moved = entry.model_copy(update={"endpoint": "http://elsewhere.test"})
+        model_config = model_config.model_copy(
+            update={"models": {**model_config.models, "glm-5.3-scaleway": moved}}
+        )
+        config = load_broker_config().model_copy(
+            update={"models": ("glm-5.3-scaleway",), "default_model": "glm-5.3-scaleway"}
+        )
+
+        assert provider_urls(config, model_config) == [_SCALEWAY]
 
     def test_a_missing_key_refuses_to_start_and_names_the_setting_not_the_value(self) -> None:
         from types import SimpleNamespace

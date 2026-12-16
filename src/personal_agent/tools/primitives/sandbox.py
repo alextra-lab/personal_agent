@@ -12,6 +12,9 @@ Security model
 * ``/sandbox`` mounted (rw) from a per-trace scratch directory. A gateway that talks to the host
   daemon names a Docker volume (``sandbox_scratch_volume``), so the daemon and the gateway use
   the same directory. Otherwise the directory is bind-mounted by host path (FRE-1736).
+* ``/workspace`` mounted (rw) from the session workspace, when the caller passes one (FRE-1862).
+  It is the working directory, so a script finds the files that ``write`` made. The mount names
+  the volume and the subpath, as the scratch mount does.
 * Network disabled by default (``--network=none``); opt-in via ``network=True``.
 * All Linux capabilities dropped (``--cap-drop=ALL``).
 * Privilege escalation blocked (``--security-opt=no-new-privileges``).
@@ -166,6 +169,8 @@ async def run_in_sandbox(
     cpus: float = 1.0,
     network: bool = False,
     scratch_host_path: Path,
+    workspace_host_path: Path | None = None,
+    workspace_limit_bytes: int | None = None,
     trace_id: str | None = None,
     tool: str = "unknown",
 ) -> SandboxResult:
@@ -187,6 +192,11 @@ async def run_in_sandbox(
             inside ``/app/agent_workspace``, where the gateway mounts that volume, and the
             daemon mounts the same directory by volume and subpath. With no volume set, the
             daemon mounts it by host path, so the host and this process must share the path.
+        workspace_host_path: The session workspace, as this process sees it. It becomes
+            ``/workspace`` (rw) and the working directory. It must exist, and it follows the same
+            rules as ``scratch_host_path``. ``None`` mounts no workspace.
+        workspace_limit_bytes: With a workspace, the largest file that a process in the container
+            can write (``--ulimit fsize``).
         trace_id: Originating request trace_id, threaded onto every sandbox
             lifecycle log for §I3 identity threading. Defaults to ``None`` for
             callers without a request context (e.g. test fixtures).
@@ -210,6 +220,13 @@ async def run_in_sandbox(
     # Name the mount before any side effect: a bad setting must not leave a directory behind.
     try:
         mount_args = _scratch_mount_args(scratch_host_path, settings.sandbox_scratch_volume)
+        if workspace_host_path is not None:
+            mount_args += _mount_args(
+                workspace_host_path, "/workspace", settings.sandbox_scratch_volume
+            )
+            mount_args += ["--workdir", "/workspace"]
+            if workspace_limit_bytes is not None:
+                mount_args += ["--ulimit", f"fsize={workspace_limit_bytes}"]
     except ValueError as exc:
         log.error(
             "sandbox_scratch_mount_invalid",
@@ -421,13 +438,22 @@ async def run_in_sandbox(
 def _scratch_mount_args(scratch: Path, volume: str) -> list[str]:
     """Return the ``docker run`` arguments that mount *scratch* as ``/sandbox``.
 
+    See :func:`_mount_args`.
+    """
+    return _mount_args(scratch, "/sandbox", volume)
+
+
+def _mount_args(scratch: Path, destination: str, volume: str) -> list[str]:
+    """Return the ``docker run`` arguments that mount *scratch* at *destination*.
+
     The gateway reaches the host daemon through a socket. The daemon resolves a ``-v`` source on
     the host, where the gateway's path names another directory (FRE-1736). With a volume set,
     the arguments name the volume and the subpath of *scratch* inside it, and the daemon reads
     the same directory as the gateway.
 
     Args:
-        scratch: The scratch directory, as this process sees it.
+        scratch: The directory, as this process sees it.
+        destination: The path inside the container.
         volume: The Docker volume that the gateway mounts at ``/app/agent_workspace``. Empty
             for a mount by host path.
 
@@ -439,7 +465,7 @@ def _scratch_mount_args(scratch: Path, volume: str) -> list[str]:
             *scratch* is outside the workspace.
     """
     if not volume:
-        return ["-v", f"{scratch}:/sandbox:rw"]
+        return ["-v", f"{scratch}:{destination}:rw"]
     if not _VOLUME_NAME.fullmatch(volume):
         raise ValueError(f"sandbox_scratch_volume {volume!r} is not a Docker volume name")
     try:
@@ -451,7 +477,7 @@ def _scratch_mount_args(scratch: Path, volume: str) -> list[str]:
     if not parts or any(not _SUBPATH_PART.fullmatch(part) or part in {".", ".."} for part in parts):
         raise ValueError(f"{scratch} is not a safe subpath of the volume {volume}")
     subpath = "/".join(parts)
-    return ["--mount", f"type=volume,src={volume},dst=/sandbox,volume-subpath={subpath}"]
+    return ["--mount", f"type=volume,src={volume},dst={destination},volume-subpath={subpath}"]
 
 
 def _give_to_sandbox_user(path: Path) -> None:

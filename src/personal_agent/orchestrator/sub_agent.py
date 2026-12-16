@@ -2759,7 +2759,7 @@ async def run_sub_agent(
 
     # ADR-0156 D9.4: grant time is the task start. The grant is closed in the `finally`
     # below, so it ends with the task on every terminal path.
-    read_grant = ReadGrant.for_task(spec.read_paths, trace_id=trace_id)
+    read_grant = ReadGrant.for_task(spec.read_paths, trace_id=trace_id, session_id=session_id)
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": _system_content},

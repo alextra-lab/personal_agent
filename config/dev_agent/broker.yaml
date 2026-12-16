@@ -30,27 +30,51 @@ prompt_overhead_tokens: 1024
 # 1 MB of text); a larger body is refused before any work on it.
 max_request_bytes: 2097152
 
+# FRE-1864: the limits of a call to a model on a local provider (Qwen4 on the owner's Mac). Such a call
+# costs nothing, so the paid bounds above (8192 output tokens, 150 s) do not fit it. Paid routes keep
+# those bounds.
+# - Output: Qwen4 at effort high used all 16,384 tokens on reasoning twice in a Hermes build on
+#   2026-12-16, so 8192 can end a call with no answer. 16,384 is the cap of its catalog entry.
+# - Deadline: a full 98,304-token prefill (about 1.2 ms per token, 118 s) plus 16,384 output tokens at
+#   about 57 tok/s (287 s) is about 405 s, so 600 s. There is no cost-gate reservation to outlive.
+# - Prompt window: the Mac serves one 131,072-token pool to every caller (`--parallel 3 --kv-unified`).
+#   A prompt above 98,304 tokens (the Hermes window) is refused as context_length_exceeded, so that
+#   OpenCode compacts. The route estimates tokens at 3 bytes each, which leaves the rest of the pool
+#   as margin. opencode.json carries the same window as the model's limit.
+# - Concurrency: the gateway's primary model shares the three server slots, so the broker holds one.
+local_max_output_tokens: 16384
+local_call_timeout_seconds: 600
+local_prompt_window_tokens: 98304
+local_max_concurrent_calls: 1
+
 # D5.13: the models that a job token can name. Catalog keys in config/models.yaml.
 # FRE-1808 (owner, 2026-12-05): the owner's three build models are GLM-5.3, Sonnet 5 and GPT-6.1 Sol.
 # Their providers are Scaleway, Anthropic and OpenAI. The broker holds the key of each provider that
 # a model here names, and its egress guard allows exactly those hosts (server.py).
 # FRE-1833 (owner, 2026-12-06): DeepSeek is also on the card. qwen3.8-27b on Scaleway is not
 # here: no record holds its Scaleway price.
+# FRE-1864 (owner, 2026-12-16): Qwen4 on the owner's Mac is the build model. It names the provider
+# slm_local, whose host is AGENT_SLM_BASE_URL (the Caddy model listener, which holds the Cloudflare
+# credential: the broker holds none). Its guard entry is that one host. A model on a local provider
+# costs 0 per call: the route reserves 0 and settles 0, so no cap stops it. The 3,600 s job limit still
+# applies, and so do the local_* limits below.
 models:
+  - qwen4-35b-a3b
   - glm-5.3-scaleway
   - claude_sonnet
   - gpt-6.1-sol
   - deepseek-v4.1-flash-scaleway
-# The cheapest of the three owner models for output tokens, on the provider that the broker already
-# uses, with the limits that FRE-1692 and FRE-1699 measured in its catalog entry. The card selects
-# this model at first, and a card that comes back with no choice runs on it. The tool has no model
-# argument (ADR-0159 Amendment 1, Q2).
-default_model: glm-5.3-scaleway
+# Qwen4 on the owner's Mac: no cost per call (FRE-1864). The card selects this model at first, and a
+# card that comes back with no choice runs on it. The tool has no model argument (ADR-0159
+# Amendment 1, Q2). Before FRE-1864 the default was glm-5.3-scaleway, the cheapest of the three owner
+# models for output tokens; it stays on the card.
+default_model: qwen4-35b-a3b
 # ADR-0159 Amendment 1, Q2 (FRE-1824): the models that the approval card of start_dev_job offers, in
 # the order that the card shows them. The owner chooses one. The label is the card's name for the
 # model. The prices on the card come from the catalog (config/models.yaml). Each entry is in
 # `models`, and default_model is one of them.
 card_models:
+  - {model: qwen4-35b-a3b, label: "Qwen4 35B-A3B (Mac)"}
   - {model: glm-5.3-scaleway, label: "GLM-5.3"}
   - {model: claude_sonnet, label: "Sonnet 5"}
   - {model: gpt-6.1-sol, label: "GPT-6.1 Sol"}

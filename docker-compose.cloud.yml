@@ -427,6 +427,8 @@ services:
       # The host Docker daemon cannot see this container's /app/agent_workspace: a host path of the
       # same name is another directory (FRE-1736). So the sandbox mounts a subpath of this volume
       # by name (AGENT_SANDBOX_SCRATCH_VOLUME below).
+      # It also holds the per-session workspaces, sessions/<session-uuid> (FRE-1862), which write,
+      # edit, read and run_python share as /workspace.
       - seshat_workspace_cloud:/app/agent_workspace
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9001/health')"]
@@ -838,7 +840,15 @@ services:
       # broker's models, and no other host. The broker refuses to start if the guard allows any
       # other host that it probes, or refuses one of those hosts.
       AGENT_URL_GUARD_MODE: allowlist
-      AGENT_URL_GUARD_ALLOWLIST: '["api.scaleway.ai", "api.anthropic.com", "api.openai.com"]'
+      # FRE-1864 (owner, 2026-12-16): `caddy` is the host of the model server (Qwen4 on the owner's
+      # Mac), reached through the Caddy model listener. The guard matches a host, not a port, so it
+      # cannot tell `caddy:8600` from `caddy:8601`. Caddy does: it answers 403 to the broker's
+      # pinned address (below) on every listener except `:8600` (Caddyfile, `broker_refuse`).
+      AGENT_URL_GUARD_ALLOWLIST: '["api.scaleway.ai", "api.anthropic.com", "api.openai.com", "caddy"]'
+      # The same origin as the gateway (no /v1). Caddy adds the Cloudflare Access credential, which
+      # the broker never holds. Without it the catalog keeps its placeholder host and the broker
+      # refuses to start (the egress guard refuses the host).
+      AGENT_SLM_BASE_URL: http://caddy:8600
       AGENT_OTEL_EXPORTER_ENDPOINT: otel-collector:4317
       # FRE-1831: the broker ships its call events (dev_job_model_call and the client's call events)
       # to Elasticsearch, on cloud-sim. A filter (dev_broker/telemetry.py) lets only events of
@@ -864,6 +874,12 @@ services:
         condition: service_healthy
     networks:
       cloud-sim:
+        # FRE-1864: a fixed address, so that Caddy can refuse the broker on every listener but the
+        # model one (config/cloud-sim/Caddyfile, `broker_refuse`; tests/scripts/test_caddy_broker_refuse.py
+        # pins the two together). The cloud-sim pool hands out addresses in order from .2, so a
+        # container that has no pin does not reach .200. A container that held it would stop the
+        # broker from starting, which is visible, not a silent hole.
+        ipv4_address: 172.25.0.200
         aliases:
           - dev-broker
       dev-agent:

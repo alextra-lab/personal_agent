@@ -231,6 +231,34 @@ the live list. Some tools register only when a setting enables them (see the las
 | `get_location` | `location.py` | — | FRE-230 | when `location_enabled` is true |
 | `read`, `write`, `edit`, `bash`, `run_python` | `primitives/` | `read_file`, `list_directory`, `system_metrics_snapshot` (deleted, FRE-265) | FRE-261, ADR-0156 D7.1 | when `primitive_tools_enabled` is true |
 
+**Session workspace (FRE-1862).** In a chat session, `read`, `write`, `edit` and `run_python` share one folder, which the model
+names `/workspace`. In the gateway it is `<session_workspace_root>/<session-uuid>`
+(`/app/agent_workspace/sessions/<uuid>`). `run_python` mounts it as `/workspace` and starts in it, by the same volume subpath
+as its per-trace `/sandbox` scratch. Rules (`primitives/session_workspace.py`):
+
+- The folder name is the canonical form of the trusted session UUID. A call with no UUID session has no `/workspace`, and
+  `run_python` runs without it. The same holds when the gateway is not root and the profile is not `local`, because the
+  folders could not be kept private from `bash`, and when `session_workspace_root` is not a direct child of the workspace.
+- A path that resolves into another session's folder is refused by `read`, `write` and `edit`. A `/workspace` path that
+  resolves outside the own folder is refused too. A path below the workspace that passes through any other UUID-named
+  directory is refused as well. This covers a sessions root that someone moved.
+- The sessions root and each folder are mode 0700. A folder belongs to the sandbox user (uid 1000), so the `bash` child cannot
+  enter it. On the `local` profile `bash` shares the gateway account, so the folder is private there only from other
+  sessions' tools, not from `bash`; the tool descriptions say so. Use `run_python` to list or run the files. At start the workspace directory is root's and sticky (mode 1777),
+  so `bash` (user `nobody`) cannot rename or replace the root-owned `sessions` and `sandbox` entries.
+- A `run_python(network=true)` call gets no `/workspace`: a module that the model planted there would otherwise run with
+  network access. That call starts in `/sandbox`, as before.
+- `session_workspace_max_mb` (default 200) limits the folder: `write` and `edit` refuse growth past it, and a sandbox process
+  cannot write one file larger than it, in `/workspace` or in `/sandbox`. `session_workspace_max_files` (default 20000)
+  limits the number of entries. The size walk runs in a thread and stops at either limit; a folder whose walk stopped counts as
+  full, so `write` (also in append mode) and `edit` refuse growth. A run can still add files up to its
+  timeout, and its result then carries `workspace_over_limit`, also when the run timed out or ran out of memory.
+- `session_workspace_retention_days` (default 14) removes a folder that no call used for that long. The last use is a marker
+  per session in `sessions/.used/`, in the root-owned root and out of reach of the sandbox, so a changed folder time cannot
+  keep a folder alive. The gateway sweeps once an hour and does not follow a link.
+- The approval rules are unchanged: `run_python` runs without a card, and `run_python(network=true)` asks.
+- The sandbox image has `unittest`; it has no `pytest`.
+
 ---
 
 ## Tier 2: CLI Tools with SKILL.md Documentation

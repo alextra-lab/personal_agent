@@ -13,7 +13,7 @@
 #      reads a missing file as `seshat`; this job must not, because a lost state file must not hide a crash.)
 #   2. Find the running container of the compose service `hindsight-db` of the project `hermes`, by its labels. No
 #      `docker compose` call: compose parses every env file of the stack, and `config` prints secrets. Not running: with
-#      the state `hermes` it waits up to 10 minutes first (the catch-up run of `Persistent=true` can start before the
+#      the state `hermes` or `both` it waits up to 10 minutes first (the catch-up run of `Persistent=true` can start before the
 #      Hermes stack at boot), then fails.
 #   3. Read pg_database_size. Above the threshold: ONE push, then a marker file (re-armed when the size falls back).
 #   4. pg_dump -Fc into a temporary name, with pipefail. `pg_restore --list` checks it. Only then it gets its final name.
@@ -41,7 +41,7 @@
 #   HINDSIGHT_BACKUP_KEEP                     default 14
 #   HINDSIGHT_BACKUP_R2_MIN_AGE_HOURS         default 318 (13 days of the lock + 6 hours of clock margin)
 #   HINDSIGHT_BACKUP_MAX_PRUNE                default 5 (R2 objects deleted by one run)
-#   HINDSIGHT_BACKUP_WAIT_SECONDS             default 600: with the state `hermes` and hindsight-db not running yet, wait
+#   HINDSIGHT_BACKUP_WAIT_SECONDS             default 600: with the state `hermes` or `both` and hindsight-db not running yet, wait
 #                                             this long (boot race of Persistent=true), then fail
 #   HINDSIGHT_BACKUP_WAIT_INTERVAL            default 15 (seconds between two looks)
 #   HINDSIGHT_BACKUP_SIZE_PUSH_BYTES          default 1073741824 (1 GiB)
@@ -112,7 +112,7 @@ if [ "$state" = "seshat" ]; then
   exit 0
 fi
 case "$state" in
-  hermes) ;;
+  hermes | both) ;;
   "") log "warning: the harness state file is missing, unreadable or empty; the run goes on and does not skip" ;;
   *) log "warning: the harness state file holds an unknown value; the run goes on and does not skip" ;;
 esac
@@ -134,11 +134,11 @@ find_container() {
 }
 cid=""
 find_container
-if [ -z "$cid" ] && [ "$state" = "hermes" ]; then
+if [ -z "$cid" ] && { [ "$state" = "hermes" ] || [ "$state" = "both" ]; }; then
   # Boot race: `Persistent=true` runs a missed job right at boot, and the Hermes stack can start a little later. Wait
   # a bounded time for the container (the state is read again each round: a switch to seshat ends the wait in a skip).
   # A crash that lasts still fails after the wait.
-  log "waiting up to ${WAIT_SECONDS}s for hindsight-db to start (the harness state is hermes)"
+  log "waiting up to ${WAIT_SECONDS}s for hindsight-db to start (the harness state is $state)"
   waited=0
   while [ -z "$cid" ] && [ "$waited" -lt "$WAIT_SECONDS" ]; do
     sleep "$WAIT_INTERVAL"

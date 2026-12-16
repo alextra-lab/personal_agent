@@ -1238,7 +1238,7 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
   `telemetry/harness_state`. Nothing that Seshat writes says "the harness is seshat" either (Seshat is down for maintenance,
   `make down`, a slow reboot). The first version of rule (c) used "no `agent-logs*` line" as a proxy and paged falsely in
   those cases. The true signal is a heartbeat: `harness-heartbeat.timer` (host, every 5 minutes on the clock and 1 minute
-  after boot) appends one line `<UTC stamp> INFO harness.heartbeat: state=<hermes|seshat|unknown> every=5m` to
+  after boot) appends one line `<UTC stamp> INFO harness.heartbeat: state=<hermes|seshat|unknown> every=5m` (the state `both` of FRE-1868 is written as `hermes`) to
   `/var/log/harness-heartbeat/heartbeat.log` (a root-owned folder of the host, mode 755, file 644; the script calls no Docker command).
   **The folder is deliberately NOT in the Hermes data volume.** Hermes is an LLM agent with tools, and the Hermes uid owns `logs/`
   of that volume (`hermes-config` chowns it). A heartbeat file there could be replaced by a symlink (the root timer would then

@@ -109,13 +109,20 @@ Docker does not enforce `depends_on` at a daemon restart. If `hermes` started be
 healthy, run `docker compose -p hermes up -d` (see `docker/hermes/README.md`). The Podman sandbox
 runtime of Hermes is a systemd unit and does not depend on the switch.
 
-## The state `both` and the Hindsight alerts
+## The state `both` and the host readers of the state file
 
-The host heartbeat (`docker/hermes/heartbeat/harness-heartbeat`) writes `state=unknown` for any value except
-`hermes` and `seshat`, and the Hindsight Grafana rules trust only `state=hermes`. So while the state file says
-`both`, those rules stay silent, even though Hermes runs. The nightly Hindsight backup treats `both` as an
-unknown value: it logs a warning, and it does not skip. This is a known gap (FRE-1868); the ticket did not
-cover it.
+Two host scripts read `telemetry/harness_state` themselves. Both treat `both` as `hermes`, because Hermes and
+Hindsight run in `both`:
+
+- The heartbeat (`docker/hermes/heartbeat/harness-heartbeat`) writes `state=hermes` when the file says `both`.
+  The Hindsight Grafana rules read only the heartbeat, and they trust `state=hermes`, so they stay active.
+  No rule reads a `both` line, and no rule file changed.
+- The nightly backup (`docker/hermes/backup/hindsight-backup`) does not skip in `both`. It waits for
+  `hindsight-db` at boot, as in `hermes`, and it logs no warning.
+
+Both scripts run from copies on the host (`/usr/local/libexec`). After a change, reinstall them
+(`install-harness-heartbeat.sh` and `install-hindsight-backup.sh`, no options; both are idempotent and enable
+nothing).
 
 ## Alerts: nothing reaches the owner's phone in a switch
 

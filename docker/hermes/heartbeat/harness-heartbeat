@@ -12,7 +12,9 @@
 # heartbeat`, which the Filebeat input of this file sets (not line text): a forged line in agent.log or hindsight.log has
 # the kind `log` and is dropped (README, "Forgery through log text"). docker/hermes/README.md, "Hindsight backup and alerts".
 #
-# The state. `hermes` and `seshat` only when the file says exactly that. A missing file, an empty file or any other
+# The state. `hermes` and `seshat` when the file says exactly that. The state `both` (FRE-1868: Seshat and Hermes run
+# together) is written as `hermes`: Hermes and Hindsight run, so every rule that pages "while the harness is hermes"
+# must stay active, and no rule reads a `both` line. A missing file, an empty file or any other
 # text is written as `unknown`: a guess of `hermes` would page, and a guess of `seshat` would hide a fault. (harness.sh
 # reads a missing file as `seshat`; this signal does not guess.) A rule that needs a state ignores `unknown`.
 #
@@ -45,6 +47,7 @@ if [ -r "$STATE_FILE" ]; then
 fi
 case "$state" in
   hermes | seshat) ;;
+  both) state=hermes ;;
   *) state=unknown ;;
 esac
 

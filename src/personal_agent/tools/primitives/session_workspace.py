@@ -16,12 +16,21 @@ Isolation
   session's real path. A ``/workspace`` path that resolves outside the own folder is refused too.
 * The sessions root and each session folder are mode 0700. The root is root's. A session folder
   is the sandbox user's. The ``bash`` child (``nobody``) cannot list or enter either.
+* The workspace directory (``/app/agent_workspace``) is root's and sticky at startup
+  (``prepare_workspace``), so the child cannot rename or replace the sessions root. As a second
+  barrier, the tools refuse a path below the workspace that holds a UUID-named directory other
+  than the caller's own folder. That is what a renamed sessions root would look like.
+* The workspace needs a process that can keep the folders private: root, or the ``local``
+  profile, where the ``bash`` child shares the gateway's account. Otherwise there is none.
+* The sessions root must be a direct child of the workspace directory. Another place gives none.
 
 Size and retention
 ------------------
-``session_workspace_max_mb`` limits a folder. ``write`` and ``edit`` refuse a change that grows it
-past the limit. ``session_workspace_retention_days`` limits its age: each use renews the folder,
-and :func:`run_session_workspace_reaper` removes the folders that nobody used for longer.
+``session_workspace_max_mb`` and ``session_workspace_max_files`` limit a folder. ``write`` and
+``edit`` refuse a change that grows it past a limit, and the check runs in a thread and stops its
+walk at the limit. ``session_workspace_retention_days`` limits its age. Each use of a folder
+renews a marker that root owns, outside the folder (the sandbox user owns the folder and can set
+its times). :func:`run_session_workspace_reaper` removes the folders whose marker is old.
 """
 
 from __future__ import annotations
@@ -34,12 +43,13 @@ import time
 import uuid
 from collections.abc import Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 import structlog
 
 from personal_agent.config import settings
-from personal_agent.tools.primitives._child_workspace import path_for_root_open
+from personal_agent.tools.primitives._child_workspace import WORKSPACE_ROOT, path_for_root_open
 from personal_agent.tools.primitives._governance import (
     PathRefusalError,
     make_directory_no_symlinks,
@@ -52,8 +62,13 @@ log = structlog.get_logger(__name__)
 #: What the model calls the session folder, in every tool and inside the sandbox container.
 VIRTUAL_ROOT = "/workspace"
 
+#: The directory that holds the sessions root. A tool that is not the gateway cannot move it.
+WORKSPACE_BASE = WORKSPACE_ROOT
+
 _FOLDER_MODE = 0o700
 _REAPER_INTERVAL_SECONDS = 3600.0
+#: The last use of each session, one file per UUID, in the sessions root (root's and private).
+_MARKER_DIRECTORY = ".used"
 
 
 class WorkspaceFullError(Exception):
@@ -90,6 +105,21 @@ def sessions_root() -> Path:
     return Path(settings.session_workspace_root)
 
 
+def workspace_available() -> bool:
+    """Tell whether this process can keep session folders private and in place.
+
+    The sessions root must be a direct child of the workspace directory, where the volume mount
+    and the startup step cover it. The process must be root, or run on the ``local`` profile,
+    where the ``bash`` child is the gateway's own account and no other account exists to keep out.
+
+    Returns:
+        True when session workspaces are given.
+    """
+    if sessions_root().parent != WORKSPACE_BASE:
+        return False
+    return os.geteuid() == 0 or settings.deployment_profile == "local"
+
+
 def session_folder(session_id: str | None) -> Path | None:
     """Return the folder of a session, as the gateway sees it, without creating it.
 
@@ -97,15 +127,22 @@ def session_folder(session_id: str | None) -> Path | None:
         session_id: The session id of the trace context.
 
     Returns:
-        The folder, or ``None`` when the session id is no UUID.
+        The folder, or ``None`` when the session id is no UUID or no workspace is available.
     """
     key = session_key(session_id)
-    return None if key is None else sessions_root() / key
+    if key is None or not workspace_available():
+        return None
+    return sessions_root() / key
 
 
 def limit_bytes() -> int:
     """Return the size limit of one session workspace, in bytes."""
     return int(settings.session_workspace_max_mb) * 1024 * 1024
+
+
+def limit_entries() -> int:
+    """Return the limit of files and folders in one session workspace."""
+    return int(settings.session_workspace_max_files)
 
 
 def _is_within(path: Path, folder: Path) -> bool:
@@ -114,24 +151,41 @@ def _is_within(path: Path, folder: Path) -> bool:
 
 
 def _prepare_directory(path: Path, *, owner: tuple[int, int] | None) -> None:
-    """Set the owner, the mode and the use time of one directory, through a no-link descriptor.
+    """Set the owner and the mode of one directory, through a no-link descriptor.
 
     Args:
         path: The directory, in the form that the no-link open needs.
         owner: The ids to give it. ``None`` leaves the owner alone. A process that is not root
-            cannot give a file away, so it skips the owner and the mode.
+            cannot give a file away, so it skips the owner. It can still make its own directory
+            private.
 
     Raises:
         OSError: The directory cannot open or change.
     """
     fd = open_no_symlinks(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK)
     try:
-        if os.geteuid() == 0:
-            if owner is not None:
-                os.fchown(fd, *owner)
-            os.fchmod(fd, _FOLDER_MODE)
-        with suppress(OSError):
-            os.utime(fd)  # the use renews the retention period
+        if owner is not None and os.geteuid() == 0:
+            os.fchown(fd, *owner)
+        os.fchmod(fd, _FOLDER_MODE)
+    finally:
+        os.close(fd)
+
+
+def _touch_marker(root: Path, key: str) -> None:
+    """Record the use of a session, in a file that root owns and the sandbox cannot reach.
+
+    Args:
+        root: The sessions root, in the form that the no-link open needs.
+        key: The canonical session key.
+
+    Raises:
+        OSError: The marker cannot be written.
+    """
+    markers = root / _MARKER_DIRECTORY
+    make_directory_no_symlinks(markers)
+    fd = open_no_symlinks(markers / key, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        os.utime(fd)
     finally:
         os.close(fd)
 
@@ -139,20 +193,23 @@ def _prepare_directory(path: Path, *, owner: tuple[int, int] | None) -> None:
 def ensure_session_folder(session_id: str | None) -> Path | None:
     """Create the folder of a session, and make it the sandbox user's and private.
 
-    It runs on every use, so a folder that exists is renewed and repaired. The sessions root is
-    root's and private, so the ``bash`` child cannot list the other sessions.
+    It runs on every use, so a folder that exists is repaired, and its use is recorded in a marker
+    outside the folder, for the retention sweep. The sessions root is root's and private, so the
+    ``bash`` child cannot list the other sessions.
 
     Args:
         session_id: The session id of the trace context.
 
     Returns:
-        The folder, or ``None`` when the session id is no UUID.
+        The folder, or ``None`` when the session id is no UUID or no workspace is available.
 
     Raises:
         OSError: The folder cannot be created or given, or a part of its path is a link.
     """
     folder = session_folder(session_id)
     if folder is None:
+        if session_key(session_id) is not None and not workspace_available():
+            log.warning("session_workspace_not_available", session_id=session_id)
         return None
     root = path_for_root_open(sessions_root())
     make_directory_no_symlinks(root)
@@ -160,6 +217,7 @@ def ensure_session_folder(session_id: str | None) -> Path | None:
     own = path_for_root_open(folder)
     make_directory_no_symlinks(own)
     _prepare_directory(own, owner=(_SANDBOX_UID, _SANDBOX_GID))
+    _touch_marker(root, own.name)
     return folder
 
 
@@ -227,7 +285,33 @@ def resolve_path(raw_path: str, session_id: str | None) -> Path:
         return resolved
     if _is_within(resolved, sessions_root()):
         raise _refuse(f"The path {str(resolved)!r} is in the workspace of another session.")
+    if _holds_a_session_folder(resolved):
+        raise _refuse(f"The path {str(resolved)!r} is in a folder of another session.")
     return resolved
+
+
+def _holds_a_session_folder(resolved: Path) -> bool:
+    """Tell whether a path below the workspace directory passes through a UUID-named directory.
+
+    The own folder was handled before this runs. A directory that is named like a session and is
+    not the caller's folder is what a moved sessions root looks like. The ``sessions`` directory
+    cannot move while ``prepare_workspace`` keeps the workspace root's and sticky. This is the
+    second barrier, for a gateway where it did not run.
+
+    Args:
+        resolved: The resolved path.
+
+    Returns:
+        True when the path must be refused.
+    """
+    for base in {WORKSPACE_BASE, WORKSPACE_BASE.resolve()}:
+        if not resolved.is_relative_to(base):
+            continue
+        parts = resolved.relative_to(base).parts
+        directories = parts if resolved.is_dir() else parts[:-1]
+        if any(session_key(part) == part for part in directories):
+            return True
+    return False
 
 
 def to_virtual(resolved: Path, session_id: str | None) -> str:
@@ -304,74 +388,117 @@ def give_to_sandbox_user(
 # ---------------------------------------------------------------------------
 
 
-def usage_bytes(folder: Path, *, stop_above: int | None = None) -> int:
-    """Add up the sizes of the regular files below a folder, and follow no link.
+@dataclass(frozen=True)
+class WorkspaceUsage:
+    """What a bounded walk of a session folder found.
+
+    Attributes:
+        bytes: The sum of the sizes of the regular files seen. A lower bound when ``capped``.
+        entries: The number of files and folders seen. A lower bound when ``capped``.
+        capped: True when the walk stopped at a limit, so the folder counts as full.
+    """
+
+    bytes: int
+    entries: int
+    capped: bool
+
+
+def measure(folder: Path) -> WorkspaceUsage:
+    """Walk a folder, follow no link, and stop at the size or the entry limit.
+
+    The walk is a blocking call. Run it with ``asyncio.to_thread``.
 
     Args:
         folder: The session folder.
-        stop_above: Stop when the sum passes this many bytes. The caller needs only to know that
-            the limit is passed, and a large tree then costs no full walk.
 
     Returns:
-        The sum in bytes. It is at least ``stop_above`` when it stopped early.
+        The usage. It stops as soon as a limit is passed, so a huge tree costs a bounded walk.
     """
+    max_bytes = limit_bytes()
+    max_entries = limit_entries()
     total = 0
+    count = 0
     pending = [path_for_root_open(folder)]
     while pending:
         current = pending.pop()
         try:
-            entries = list(os.scandir(current))
+            iterator = os.scandir(current)
         except OSError:
             continue
-        for entry in entries:
-            try:
-                status = entry.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            if stat.S_ISDIR(status.st_mode):
-                pending.append(Path(entry.path))
-            elif stat.S_ISREG(status.st_mode):
-                total += status.st_size
-                if stop_above is not None and total > stop_above:
-                    return total
-    return total
+        with iterator:
+            for entry in iterator:
+                count += 1
+                try:
+                    status = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(status.st_mode):
+                    pending.append(Path(entry.path))
+                elif stat.S_ISREG(status.st_mode):
+                    total += status.st_size
+                if total > max_bytes or count >= max_entries:
+                    return WorkspaceUsage(total, count, True)
+    return WorkspaceUsage(total, count, False)
 
 
-def check_room(resolved: Path, session_id: str | None, *, new_bytes: int, replaces: bool) -> None:
-    """Refuse a change that would grow the session workspace past its limit.
-
-    A path outside the session folder is not counted. A change that does not grow the folder
-    passes, so the model can always shrink a full workspace.
+def growth_of_write(resolved: Path, *, new_bytes: int, replaces: bool) -> tuple[int, bool]:
+    """Work out how much a write adds to its folder.
 
     Args:
         resolved: The resolved path that the tool will write.
-        session_id: The session id of the trace context.
         new_bytes: The size of the data that the tool writes.
         replaces: Whether the write replaces the file (the old size then leaves the sum), or adds
             to it (append).
 
+    Returns:
+        The change in bytes, and whether the file is new.
+    """
+    try:
+        status = os.lstat(resolved)
+    except OSError:
+        return new_bytes, True
+    old_bytes = status.st_size if replaces and stat.S_ISREG(status.st_mode) else 0
+    return new_bytes - old_bytes, False
+
+
+async def check_room(
+    resolved: Path, session_id: str | None, *, growth: int, new_file: bool
+) -> None:
+    """Refuse a change that would grow the session workspace past a limit.
+
+    A path outside the session folder is not counted. A change that adds no bytes and no file
+    passes, so the model can always shrink a full workspace. The walk runs in a thread and stops
+    at the limit.
+
+    Args:
+        resolved: The resolved path that the tool will write.
+        session_id: The session id of the trace context.
+        growth: The change in bytes (see :func:`growth_of_write`).
+        new_file: Whether the change creates a file.
+
     Raises:
-        WorkspaceFullError: The folder would pass the limit.
+        WorkspaceFullError: The folder would pass the size limit or the entry limit.
     """
     own = session_folder(session_id)
-    if own is None or not _is_within(resolved, own):
+    if own is None or not _is_within(resolved, own) or (growth <= 0 and not new_file):
         return
-    old_bytes = 0
-    if replaces:
-        with suppress(OSError):
-            status = os.lstat(resolved)
-            if stat.S_ISREG(status.st_mode):
-                old_bytes = status.st_size
-    growth = new_bytes - old_bytes
-    if growth <= 0:
-        return
+    used = await asyncio.to_thread(measure, own)
     limit = limit_bytes()
-    used = usage_bytes(own, stop_above=limit)
-    if used + growth > limit:
+    if used.bytes + max(growth, 0) > limit:
         raise WorkspaceFullError(
-            f"The session workspace holds {used} bytes of its {limit} byte limit, "
+            f"The session workspace holds {used.bytes} bytes of its {limit} byte limit, "
             f"and this change adds {growth} bytes."
         )
+    if new_file and used.entries + 1 > limit_entries():
+        raise WorkspaceFullError(
+            f"The session workspace holds {used.entries} files and folders, which is its limit "
+            f"of {limit_entries()}."
+        )
+
+
+def over_limit(used: WorkspaceUsage) -> bool:
+    """Tell whether a measured folder is past a limit."""
+    return used.capped or used.bytes > limit_bytes()
 
 
 # ---------------------------------------------------------------------------
@@ -379,11 +506,24 @@ def check_room(resolved: Path, session_id: str | None, *, new_bytes: int, replac
 # ---------------------------------------------------------------------------
 
 
+def _open_markers(root_fd: int) -> int | None:
+    """Open the marker directory below an open sessions root, or return ``None``."""
+    try:
+        return os.open(
+            _MARKER_DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd
+        )
+    except OSError:
+        return None
+
+
 def sweep_expired(*, now: float | None = None) -> int:
     """Remove the session folders that nobody used for longer than the retention period.
 
-    A link is never followed: an entry that is no plain directory with a UUID name stays. Each
-    use of a folder renews its modification time (:func:`ensure_session_folder`).
+    The use is the time of the marker that root keeps outside the folder, because the sandbox
+    user owns the folder and can set its times. A folder with no marker gets one now, so a
+    missing marker delays the removal and does not hasten it. The sessions root opens with no
+    symbolic link, and each folder goes through that descriptor, so a link in the place of the
+    root, or of a folder, removes nothing outside the root.
 
     Args:
         now: The time to measure from, in epoch seconds. Defaults to the current time.
@@ -393,27 +533,71 @@ def sweep_expired(*, now: float | None = None) -> int:
     """
     current = time.time() if now is None else now
     cutoff = current - int(settings.session_workspace_retention_days) * 86400
-    root = path_for_root_open(sessions_root())
     try:
-        entries = list(os.scandir(root))
+        root_fd = open_no_symlinks(sessions_root(), os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
         return 0
     removed = 0
-    for entry in entries:
-        try:
-            status = entry.stat(follow_symlinks=False)
-            if not stat.S_ISDIR(status.st_mode) or session_key(entry.name) != entry.name:
+    markers_fd = _open_markers(root_fd)
+    try:
+        for name in os.listdir(root_fd):
+            if session_key(name) != name:
                 continue
-            if status.st_mtime >= cutoff:
-                continue
-            shutil.rmtree(entry.path)
-            removed += 1
-            log.info("session_workspace_expired", session_id=entry.name)
-        except OSError as exc:
-            log.warning(
-                "session_workspace_expire_failed", session_id=entry.name, error=type(exc).__name__
-            )
+            try:
+                if not stat.S_ISDIR(os.stat(name, dir_fd=root_fd, follow_symlinks=False).st_mode):
+                    continue
+                last_used = _marker_time(markers_fd, name)
+                if last_used is None:
+                    if markers_fd is None:
+                        os.mkdir(_MARKER_DIRECTORY, 0o700, dir_fd=root_fd)
+                        markers_fd = _open_markers(root_fd)
+                    _mark(markers_fd, name)
+                    continue
+                if last_used >= cutoff:
+                    continue
+                shutil.rmtree(name, dir_fd=root_fd)
+                with suppress(OSError):
+                    if markers_fd is not None:
+                        os.unlink(name, dir_fd=markers_fd)
+                removed += 1
+                log.info("session_workspace_expired", session_id=name)
+            except OSError as exc:
+                log.warning(
+                    "session_workspace_expire_failed", session_id=name, error=type(exc).__name__
+                )
+        if markers_fd is not None:  # a marker whose folder is gone, and is old, goes too
+            folders = set(os.listdir(root_fd))
+            for name in os.listdir(markers_fd):
+                last_used = _marker_time(markers_fd, name)
+                if name not in folders and last_used is not None and last_used < cutoff:
+                    with suppress(OSError):
+                        os.unlink(name, dir_fd=markers_fd)
+    finally:
+        if markers_fd is not None:
+            os.close(markers_fd)
+        os.close(root_fd)
     return removed
+
+
+def _marker_time(markers_fd: int | None, name: str) -> float | None:
+    """Return the time of a session's marker, or ``None`` when it has none."""
+    if markers_fd is None:
+        return None
+    try:
+        return os.stat(name, dir_fd=markers_fd, follow_symlinks=False).st_mtime
+    except OSError:
+        return None
+
+
+def _mark(markers_fd: int | None, name: str) -> None:
+    """Write a marker of the current time for a session folder that has none."""
+    if markers_fd is None:
+        return
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=markers_fd)
+    try:
+        os.utime(fd)
+    finally:
+        os.close(fd)
 
 
 async def run_session_workspace_reaper(

@@ -26,7 +26,8 @@ from personal_agent.tools.primitives.session_workspace import (
     VIRTUAL_ROOT,
     ensure_session_folder,
     limit_bytes,
-    usage_bytes,
+    measure,
+    over_limit,
 )
 from personal_agent.tools.types import ToolDefinition, ToolParameter
 
@@ -71,7 +72,10 @@ run_python_tool = ToolDefinition(
         "session. It is the same folder that write, edit and read use, so a file that you wrote "
         "there is present, and a file that the script creates there stays for the next call and "
         "the next turn. No other session can see it. It has a size limit and is removed some days "
-        "after its last use. To run tests that you wrote with write, use the standard library: "
+        "after its last use. The size limit also caps every single file that the script writes, "
+        "in /workspace and in /sandbox. A call with network=true gets no /workspace, because a "
+        "module planted there would run with network access: such a call starts in /sandbox, as "
+        "before. To run tests that you wrote with write, use the standard library: "
         'run_python(script="import subprocess, sys; '
         "subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-v'], cwd='/workspace')\"); "
         "pytest is not installed, and the network is off, so pip cannot install it. "
@@ -205,11 +209,13 @@ async def run_python_executor(
     # mkdir is handled inside run_in_sandbox; we just pass the path.
 
     # The session workspace (FRE-1862), mounted as /workspace. A call with no session (a CLI turn,
-    # a background task) has none, and runs as it did before.
+    # a background task) has none, and runs as it did before. A run with network=true gets none
+    # either: Python puts the working directory first on sys.path, so a module that write planted
+    # in /workspace would run on the compose network under a card that shows another script.
     workspace: Path | None = None
     workspace_failed = False
     try:
-        workspace = ensure_session_folder(ctx.session_id)
+        workspace = None if network else ensure_session_folder(ctx.session_id)
     except OSError as exc:
         log.warning(
             "run_python_workspace_unavailable",
@@ -257,6 +263,22 @@ async def run_python_executor(
             ),
         )
 
+    # The state of the workspace is read before any outcome is raised, so a timeout or an
+    # out-of-memory error carries the note too.
+    used = await asyncio.to_thread(measure, workspace) if workspace is not None else None
+    workspace_note = ""
+    if used is not None and over_limit(used):
+        log.warning(
+            "run_python_workspace_over_limit",
+            trace_id=trace_id,
+            bytes=used.bytes,
+            entries=used.entries,
+        )
+        workspace_note = (
+            " The workspace is over its size or file limit, so write and edit refuse to grow "
+            "it. Delete files in /workspace with run_python."
+        )
+
     if result.timed_out:
         # Durable, tool-named, turn-named, limit-named record (FRE-1462 AC-4)
         # distinct from the generic per-call info log below.
@@ -302,7 +324,7 @@ async def run_python_executor(
         raise RunPythonError(
             "timeout",
             f"The script did not finish within {timeout_seconds} seconds and was stopped. "
-            f"Output tail: {output_tail}",
+            f"Output tail: {output_tail}{workspace_note}",
             retryable=True,
             next_action=(
                 f"Make the script faster or smaller, or raise timeout_seconds (at most "
@@ -312,7 +334,8 @@ async def run_python_executor(
     if result.oom:
         raise RunPythonError(
             "out_of_memory",
-            f"The sandbox killed the script for using too much memory. Output tail: {output_tail}",
+            "The sandbox killed the script for using too much memory. "
+            f"Output tail: {output_tail}{workspace_note}",
             retryable=False,
             next_action="Process the data in smaller pieces, then call run_python again.",
         )
@@ -331,15 +354,10 @@ async def run_python_executor(
         output["workspace_error"] = (
             "The session workspace could not be prepared, so /workspace is not mounted in this run."
         )
-    if workspace is not None:
-        used = await asyncio.to_thread(usage_bytes, workspace)  # a walk; keep the loop free
+    if workspace is not None and used is not None:
         output["workspace"] = VIRTUAL_ROOT
-        output["workspace_bytes"] = used
+        output["workspace_bytes"] = used.bytes
         output["workspace_limit_bytes"] = limit_bytes()
-        if used > limit_bytes():
-            log.warning("run_python_workspace_over_limit", trace_id=trace_id, bytes=used)
-            output["workspace_over_limit"] = (
-                "The workspace is over its size limit, so write and edit refuse to grow it. "
-                "Delete files in /workspace with run_python."
-            )
+        if workspace_note:
+            output["workspace_over_limit"] = workspace_note.strip()
     return output

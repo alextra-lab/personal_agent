@@ -100,12 +100,17 @@ class ReadGrant:
         self._closed = False
 
     @staticmethod
-    def for_task(paths: Sequence[object], *, trace_id: str) -> ReadGrant:
+    def for_task(
+        paths: Sequence[object], *, trace_id: str, session_id: str | None = None
+    ) -> ReadGrant:
         """Record the regular files that a task's ``read_paths`` names.
 
         Args:
-            paths: The task's ``read_paths`` entries. Only absolute path strings count.
+            paths: The task's ``read_paths`` entries. Only absolute path strings count. A path
+                that starts with ``/workspace`` names a file of the session workspace (FRE-1862).
             trace_id: Request trace identifier, for the drop events.
+            session_id: The session of the task. It maps ``/workspace`` paths to the folder of
+                that session. With none, such a path is dropped.
 
         Returns:
             The grant. It holds no file when no entry names a regular file.
@@ -113,6 +118,8 @@ class ReadGrant:
         files: list[GrantedFile] = []
         for raw in list(paths)[:MAX_GRANTED_FILES]:
             reason = _drop_reason(raw)
+            if reason is None:
+                raw, reason = _map_workspace_path(str(raw), session_id)
             entry = None if reason else _record(str(raw))
             if entry is None:
                 log.warning(
@@ -208,6 +215,28 @@ def _drop_reason(raw: object) -> str | None:
     if not os.path.isabs(raw):
         return "not_absolute"
     return None
+
+
+def _map_workspace_path(raw: str, session_id: str | None) -> tuple[str, str | None]:
+    """Map a ``/workspace`` entry to the real path in the folder of the task's session.
+
+    Args:
+        raw: An absolute path string.
+        session_id: The session of the task.
+
+    Returns:
+        The path to record, and a drop reason (``None`` when the path stays).
+    """
+    if raw != "/workspace" and not raw.startswith("/workspace/"):
+        return raw, None
+    # Imported here: the primitive tools import this package.
+    from personal_agent.tools.primitives._governance import PathRefusalError
+    from personal_agent.tools.primitives.session_workspace import resolve_path
+
+    try:
+        return str(resolve_path(raw, session_id)), None
+    except PathRefusalError:
+        return raw, "no_session_workspace"
 
 
 def _record(path: str) -> GrantedFile | None:

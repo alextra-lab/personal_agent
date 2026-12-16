@@ -225,6 +225,7 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
         "session_summary_retry_backoff_base_seconds",
         "session_summary_retry_backoff_max_seconds",
         "session_summary_sweep_interval_seconds",
+        "session_workspace_max_files",
         "session_workspace_max_mb",
         "session_workspace_retention_days",
         "session_workspace_root",

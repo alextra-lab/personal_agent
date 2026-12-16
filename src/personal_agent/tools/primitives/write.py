@@ -30,6 +30,7 @@ from personal_agent.tools.primitives.session_workspace import (
     WorkspaceFullError,
     check_room,
     give_to_sandbox_user,
+    growth_of_write,
     in_session_workspace,
     resolve_path,
     to_virtual,
@@ -222,16 +223,15 @@ async def write_executor(
     # under /app; only bind-mounted subdirectories survive a restart.
     _check_durability(resolved, tool_name="write", trace_id=trace_id)
 
-    # 3c. Size limit of the session workspace (FRE-1862)
+    # 3c. Size and entry limits of the session workspace (FRE-1862)
+    growth, new_file = growth_of_write(
+        resolved,
+        # errors="replace": the write itself reports a character that cannot encode
+        new_bytes=len(content.encode("utf-8", errors="replace")),
+        replaces=mode == "overwrite",
+    )
     try:
-        check_room(
-            resolved,
-            ctx.session_id,
-            new_bytes=len(
-                content.encode("utf-8", errors="replace")
-            ),  # the write reports a bad char
-            replaces=mode == "overwrite",
-        )
+        await check_room(resolved, ctx.session_id, growth=growth, new_file=new_file)
     except WorkspaceFullError as exc:
         log.warning("write_workspace_full", path=str(resolved), trace_id=trace_id)
         raise WriteError(

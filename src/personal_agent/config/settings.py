@@ -3184,10 +3184,22 @@ class AppConfig(BaseSettings):
         ge=1,
         description=(
             "Size limit of one session workspace, in MB (FRE-1862). write and edit refuse a change "
-            "that grows the folder past it, and a sandbox run cannot write a single file larger "
-            "than it. A run can still add files up to its timeout; the result then reports "
-            "workspace_over_limit. "
+            "that grows the folder past it. It is also the largest single file that a run_python "
+            "call can write, in /workspace and in /sandbox alike (--ulimit fsize binds every file "
+            "of the container), so a larger scratch file fails with 'File too large'. A run can "
+            "still add files up to its timeout; the result then reports workspace_over_limit. "
             "Env var: AGENT_SESSION_WORKSPACE_MAX_MB"
+        ),
+    )
+    session_workspace_max_files: int = Field(
+        default=20000,
+        ge=100,
+        description=(
+            "Limit of files and folders in one session workspace (FRE-1862). write and edit refuse "
+            "a new file past it, and the size check stops its walk there, so a huge tree costs a "
+            "bounded walk. A run can still create more; the result then reports "
+            "workspace_over_limit. "
+            "Env var: AGENT_SESSION_WORKSPACE_MAX_FILES"
         ),
     )
     session_workspace_retention_days: int = Field(
@@ -3195,8 +3207,9 @@ class AppConfig(BaseSettings):
         ge=1,
         description=(
             "Days that a session workspace stays after its last use (FRE-1862). Every use of the "
-            "folder renews it. A sweep in the gateway, once an hour, removes the folders that no "
-            "one used for longer. "
+            "folder renews a marker that root owns outside the folder, because the sandbox can "
+            "set the times of the folder itself. A sweep in the gateway, once an hour, removes "
+            "the folders whose marker is older. "
             "Env var: AGENT_SESSION_WORKSPACE_RETENTION_DAYS"
         ),
     )

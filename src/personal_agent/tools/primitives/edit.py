@@ -281,6 +281,28 @@ async def edit_executor(
             next_action="Call edit with the path of a file, not a directory.",
         )
 
+    # Size and entry limits of the session workspace (FRE-1862). It runs before the read, so no
+    # await lies between the read and the replace below.
+    try:
+        await check_room(
+            resolved,
+            ctx.session_id,
+            growth=len(new_string.encode("utf-8", errors="replace"))
+            - len(old_string.encode("utf-8", errors="replace")),
+            new_file=False,
+        )
+    except WorkspaceFullError as exc:
+        log.warning("edit_workspace_full", path=str(resolved), trace_id=trace_id)
+        raise EditError(
+            "workspace_full",
+            f"The session workspace is full. {exc}",
+            retryable=False,
+            next_action=(
+                "Make the change smaller or remove files you do not need (run_python can "
+                "delete them in /workspace), then call edit again."
+            ),
+        ) from exc
+
     try:
         # The path can change to a link after the checks above, and this process is root.
         with os.fdopen(open_file_no_symlinks(resolved, os.O_RDONLY), "rb") as fh:
@@ -336,19 +358,6 @@ async def edit_executor(
     start = offsets[0]
     updated = text[:start] + new_string + text[start + len(old_string) :]
     data = updated.encode("utf-8")
-    try:
-        check_room(resolved, ctx.session_id, new_bytes=len(data), replaces=True)
-    except WorkspaceFullError as exc:
-        log.warning("edit_workspace_full", path=str(resolved), trace_id=trace_id)
-        raise EditError(
-            "workspace_full",
-            f"The session workspace is full. {exc}",
-            retryable=False,
-            next_action=(
-                "Make the change smaller or remove files you do not need (run_python can "
-                "delete them in /workspace), then call edit again."
-            ),
-        ) from exc
     try:
         _replace_file(resolved, data)
     except PermissionError as exc:

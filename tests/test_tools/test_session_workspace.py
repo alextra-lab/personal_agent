@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import time
 from collections.abc import Iterator
@@ -48,6 +49,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the sessions root at a temporary directory, as the gateway sees it."""
     sessions = tmp_path / "ws" / "sessions"
     monkeypatch.setattr(settings, "session_workspace_root", str(sessions))
+    monkeypatch.setattr(sw, "WORKSPACE_BASE", tmp_path / "ws")
     monkeypatch.setattr(settings, "sandbox_scratch_root", str(tmp_path / "ws" / "sandbox"))
     monkeypatch.setattr(settings, "sandbox_scratch_volume", "")
     return sessions
@@ -295,7 +297,10 @@ async def test_edit_refuses_a_change_that_passes_the_limit(
     assert shrunk["bytes_written"] < 1_000_000
 
 
-def test_a_full_workspace_can_still_shrink(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_a_full_workspace_can_still_shrink(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The check refuses growth only, so the model can delete files to make room."""
     monkeypatch.setattr(settings, "session_workspace_max_mb", 1)
     folder = sw.ensure_session_folder(S1)
@@ -303,9 +308,39 @@ def test_a_full_workspace_can_still_shrink(root: Path, monkeypatch: pytest.Monke
     (folder / "big.bin").write_bytes(b"0" * 2_000_000)  # over the limit already
     target = folder / "big.bin"
 
-    sw.check_room(target, S1, new_bytes=10, replaces=True)  # shrinks
+    await sw.check_room(target, S1, growth=-10, new_file=False)  # shrinks
     with pytest.raises(sw.WorkspaceFullError):
-        sw.check_room(folder / "new.txt", S1, new_bytes=10, replaces=False)
+        await sw.check_room(folder / "new.txt", S1, growth=10, new_file=True)
+
+
+@pytest.mark.asyncio
+async def test_the_file_count_limit_refuses_a_new_file_and_bounds_the_walk(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 6: many empty files cannot fill the inodes, and the walk stops at the limit."""
+    monkeypatch.setattr(settings, "session_workspace_max_files", 100)
+    folder = sw.ensure_session_folder(S1)
+    assert folder is not None
+    for index in range(150):
+        (folder / f"f{index}").write_text("")
+
+    used = sw.measure(folder)
+    assert used.capped and used.entries == 100  # the walk stopped at the limit
+    with pytest.raises(WriteError) as full:
+        await write_executor("/workspace/new.txt", "x", ctx=_ctx(S1))
+    assert full.value.code == "workspace_full"
+    await write_executor("/workspace/f0", "x", ctx=_ctx(S1))  # an existing file is no new entry
+
+
+@pytest.mark.asyncio
+async def test_the_size_check_runs_off_the_event_loop(root: Path) -> None:
+    """Item 6: the walk is a thread call, as run_python's is."""
+    with patch.object(sw.asyncio, "to_thread", wraps=sw.asyncio.to_thread) as threaded:
+        await write_executor("/workspace/a.txt", "x", ctx=_ctx(S1))
+        await edit_executor("/workspace/a.txt", "x", "yy", ctx=_ctx(S1))
+
+    assert threaded.call_count == 2
+    assert all(call.args[0] is sw.measure for call in threaded.call_args_list)
 
 
 def test_usage_follows_no_link(root: Path, tmp_path: Path) -> None:
@@ -319,7 +354,9 @@ def test_usage_follows_no_link(root: Path, tmp_path: Path) -> None:
     (folder / "dir").mkdir()
     (folder / "dir" / "b.bin").write_bytes(b"0" * 500)
 
-    assert sw.usage_bytes(folder) == 1500
+    used = sw.measure(folder)
+    assert used.bytes == 1500
+    assert used.entries == 4  # a.bin, link, dir, dir/b.bin
 
 
 # ---------------------------------------------------------------------------
@@ -327,17 +364,23 @@ def test_usage_follows_no_link(root: Path, tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _age(root: Path, key: str, days: float) -> None:
+    """Set the time of the marker that records the last use of a session."""
+    long_ago = time.time() - days * 86400
+    os.utime(root / ".used" / key, (long_ago, long_ago))
+
+
 def test_the_sweep_removes_only_old_session_folders(
     root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The sweep removes only old session folders."""
+    """The sweep removes the folders whose marker is old, and nothing else."""
     monkeypatch.setattr(settings, "session_workspace_retention_days", 14)
     old = sw.ensure_session_folder(S1)
     fresh = sw.ensure_session_folder(S2)
     assert old is not None and fresh is not None
     (old / "f.txt").write_text("x")
-    long_ago = time.time() - 15 * 86400
-    os.utime(old, (long_ago, long_ago))
+    _age(root, S1, 15)
+    _age(root, S2, 13)
     # Things that are no session folder stay, whatever their age.
     keep_file = root / "11111111-1111-4111-8111-111111111112"
     keep_file.write_text("a file")
@@ -348,27 +391,94 @@ def test_the_sweep_removes_only_old_session_folders(
     (target / "precious").write_text("x")
     link = root / "33333333-3333-4333-8333-333333333333"
     link.symlink_to(target)
+    long_ago = time.time() - 30 * 86400
     for entry in (keep_file, keep_name):
         os.utime(entry, (long_ago, long_ago))
-    os.utime(link, (long_ago, long_ago), follow_symlinks=False)
 
     assert sw.sweep_expired() == 1
 
     assert not old.exists()
+    assert not (root / ".used" / S1).exists()  # the marker goes with its folder
     assert fresh.exists()
     assert keep_file.exists() and keep_name.exists() and link.is_symlink()
     assert (target / "precious").read_text() == "x"
 
 
+def test_the_sandbox_cannot_keep_a_folder_alive_by_setting_its_time(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 9: the sandbox user owns the folder and can set its times. The sweep reads a marker."""
+    monkeypatch.setattr(settings, "session_workspace_retention_days", 14)
+    folder = sw.ensure_session_folder(S1)
+    assert folder is not None
+    _age(root, S1, 20)
+    future = time.time() + 100 * 365 * 86400
+    os.utime(folder, (future, future))  # what a run in the sandbox can do to its own folder
+
+    assert sw.sweep_expired() == 1
+
+    assert not folder.exists()
+
+
+def test_a_folder_with_no_marker_gets_one_and_stays_for_now(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing marker delays the removal. It never hastens it."""
+    monkeypatch.setattr(settings, "session_workspace_retention_days", 14)
+    folder = sw.ensure_session_folder(S1)
+    assert folder is not None
+    (root / ".used" / S1).unlink()
+
+    assert sw.sweep_expired() == 0
+
+    assert folder.exists() and (root / ".used" / S1).exists()
+
+
+def test_a_sessions_root_that_is_a_link_is_not_swept(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 2: with a link in the place of the root, the sweep removes nothing in the target."""
+    monkeypatch.setattr(settings, "session_workspace_retention_days", 14)
+    victims = tmp_path / "victims"
+    (victims / S1).mkdir(parents=True)
+    (victims / S1 / "precious").write_text("x")
+    (victims / ".used").mkdir()
+    (victims / ".used" / S1).write_text("")
+    _age(victims, S1, 99)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    root.symlink_to(victims)
+
+    assert sw.sweep_expired() == 0
+
+    assert (victims / S1 / "precious").read_text() == "x"
+
+
+def test_a_session_folder_that_is_a_link_is_not_followed_by_the_sweep(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 2: a link named like a session, with an old marker, is left alone."""
+    monkeypatch.setattr(settings, "session_workspace_retention_days", 14)
+    sw.ensure_session_folder(S2)
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "precious").write_text("x")
+    (root / S1).symlink_to(target)
+    (root / ".used" / S1).write_text("")
+    _age(root, S1, 99)
+
+    assert sw.sweep_expired() == 0
+
+    assert (target / "precious").read_text() == "x"
+
+
 @pytest.mark.asyncio
 async def test_a_use_renews_the_folder(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A use renews the folder."""
+    """A use renews the marker, so the sweep keeps the folder."""
     monkeypatch.setattr(settings, "session_workspace_retention_days", 14)
     folder = sw.ensure_session_folder(S1)
     assert folder is not None
     (folder / "f.txt").write_text("x")
-    long_ago = time.time() - 20 * 86400
-    os.utime(folder, (long_ago, long_ago))
+    _age(root, S1, 20)
 
     await read_executor("/workspace/f.txt", ctx=_ctx(S1))
 
@@ -432,25 +542,75 @@ async def test_outside_a_session_write_still_gives_to_the_bash_child(
     assert ids["a.txt"] == (65534, 65534)
 
 
-def test_startup_leaves_the_sessions_directory_alone(tmp_path: Path) -> None:
-    """prepare_workspace gives the tree to the child, and skips sessions, as it skips sandbox."""
-    workspace_root = tmp_path / "root"
-    (workspace_root / "project").mkdir(parents=True)
-    (workspace_root / "sessions" / S1 / "pkg").mkdir(parents=True)
-    (workspace_root / "sessions" / S1 / "pkg" / "a.py").write_text("x")
-    calls: list[Path] = []
+def _prepare(workspace_root: Path) -> tuple[list[tuple[Path, int, int]], list[tuple[Path, int]]]:
+    """Run ``prepare_workspace`` as the cloud root, and return its chown and chmod calls."""
+    chowns: list[tuple[Path, int, int]] = []
+    chmods: list[tuple[Path, int]] = []
 
-    def spy(path: Path, uid: int, gid: int, *, follow_symlinks: bool) -> None:
-        calls.append(Path(path))
+    def chown(path: Path, uid: int, gid: int, *, follow_symlinks: bool) -> None:
+        chowns.append((Path(path), uid, gid))
+
+    def chmod(path: Path, mode: int) -> None:
+        chmods.append((Path(path), mode))
 
     with (
         patch.object(child_workspace, "_child_owns_workspace", return_value=True),
-        patch.object(child_workspace.os, "chown", side_effect=spy),
+        patch.object(child_workspace.os, "chown", side_effect=chown),
+        patch.object(child_workspace.os, "chmod", side_effect=chmod),
     ):
         child_workspace.prepare_workspace(workspace_root)
+    return chowns, chmods
 
-    assert workspace_root / "project" in calls
-    assert not any(workspace_root / "sessions" in (path, *path.parents) for path in calls)
+
+def test_startup_leaves_the_sessions_directory_alone(root: Path, tmp_path: Path) -> None:
+    """prepare_workspace gives the tree to the child, and skips sessions, as it skips sandbox."""
+    workspace_root = tmp_path / "ws"
+    (workspace_root / "project").mkdir(parents=True)
+    (workspace_root / "sessions" / S1 / "pkg").mkdir(parents=True)
+    (workspace_root / "sessions" / S1 / "pkg" / "a.py").write_text("x")
+
+    chowns, _ = _prepare(workspace_root)
+
+    given = {path: (uid, gid) for path, uid, gid in chowns}
+    assert given[workspace_root / "project"] == (65534, 65534)
+    sessions = workspace_root / "sessions"
+    assert not any(sessions in path.parents for path in given)  # nothing below it
+    assert given.get(sessions, (0, 0)) == (0, 0)  # the directory itself is root's
+
+
+def test_startup_skips_the_sessions_directory_that_the_setting_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 3: a different name in the setting must not hand every session to nobody."""
+    workspace_root = tmp_path / "ws"
+    other = workspace_root / "my_sessions"
+    (other / S1 / "pkg").mkdir(parents=True)
+    (workspace_root / "project").mkdir()
+    monkeypatch.setattr(settings, "session_workspace_root", str(other))
+
+    chowns, _ = _prepare(workspace_root)
+
+    given = {path: (uid, gid) for path, uid, gid in chowns}
+    assert given[workspace_root / "project"] == (65534, 65534)
+    assert not any(other in path.parents for path in given)
+    assert given.get(other, (0, 0)) == (0, 0)
+
+
+def test_startup_makes_the_workspace_root_s_and_sticky_and_creates_sessions(
+    tmp_path: Path,
+) -> None:
+    """Item 1, the cause: nobody cannot rename or replace an entry that root owns in the workspace."""
+    workspace_root = tmp_path / "ws"
+    workspace_root.mkdir()
+
+    chowns, chmods = _prepare(workspace_root)
+
+    # The directory is made root's. A test run as non-root finds it at the test user's ids, so a
+    # chown call shows; a run as root finds (0, 0) already and needs none.
+    assert {(p, u, g) for p, u, g in chowns if p == workspace_root} <= {(workspace_root, 0, 0)}
+    assert (workspace_root, 0o1777) in chmods  # sticky, like /tmp
+    assert (workspace_root / "sessions").is_dir()  # not left for the child to create
+    assert (workspace_root / "sandbox").is_dir()
 
 
 # ---------------------------------------------------------------------------
@@ -646,7 +806,7 @@ async def test_run_python_reports_a_workspace_over_its_limit(
         result = await run_python_executor("print(1)", ctx=_ctx(S1))
 
     assert result["workspace_bytes"] == 2_000_000
-    assert "over its size limit" in result["workspace_over_limit"]
+    assert "over its size or file limit" in result["workspace_over_limit"]
     with pytest.raises(WriteError):
         await write_executor("/workspace/more.txt", "x", ctx=_ctx(S1))
 
@@ -810,3 +970,220 @@ async def test_ac1_ac2_ac3_a_package_written_then_run_in_the_real_sandbox(
     assert other["stdout"].strip() == "[]"
     with pytest.raises(PathRefusalError):
         await read_executor(str(root / S1 / "calc" / "ops.py"), ctx=_ctx(S2))
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (FRE-1862)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_item1_a_renamed_sessions_root_gives_no_cross_session_read(
+    root: Path, tmp_path: Path
+) -> None:
+    """Item 1: the bash child renames the sessions root. The tools still refuse the victim."""
+    await write_executor("/workspace/secret.txt", "mine", ctx=_ctx(S1))
+    moved = tmp_path / "ws" / "old"
+    root.rename(moved)  # what `bash mv /app/agent_workspace/sessions /app/agent_workspace/old` does
+    victim = moved / S1 / "secret.txt"
+
+    for call in (
+        read_executor(str(victim), ctx=_ctx(S2)),
+        write_executor(str(victim), "overwritten", ctx=_ctx(S2)),
+        edit_executor(str(victim), "mine", "taken", ctx=_ctx(S2)),
+        read_executor(str(moved / S1), ctx=_ctx(S2)),
+    ):
+        with pytest.raises(PathRefusalError) as refused:
+            await call
+        assert refused.value.code == "forbidden_path"
+
+    assert victim.read_text() == "mine"
+
+
+@pytest.mark.asyncio
+async def test_item1_a_path_below_the_workspace_with_no_session_name_is_not_refused(
+    tmp_path: Path, root: Path
+) -> None:
+    """The second barrier is narrow: ordinary workspace files stay readable."""
+    notes = tmp_path / "ws" / "notes" / "plan.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("plan")
+
+    assert (await read_executor(str(notes), ctx=_ctx(S1)))["content"] == "plan"
+
+
+def test_item1_the_workspace_root_is_sticky_so_nobody_cannot_rename_the_sessions_root(
+    tmp_path: Path,
+) -> None:
+    """Item 1: the kernel rule. In a sticky directory only the owner of an entry can rename it."""
+    # The mode is what startup sets. A sticky directory (like /tmp) refuses a rename of an entry
+    # that another account owns, and nobody owns neither the workspace nor ``sessions``.
+    workspace_root = tmp_path / "ws"
+    workspace_root.mkdir()
+    _, chmods = _prepare(workspace_root)
+
+    assert (workspace_root, 0o1777) in chmods
+    assert 0o1777 & stat.S_ISVTX
+
+
+@pytest.mark.asyncio
+async def test_item4_a_network_run_gets_no_workspace(root: Path) -> None:
+    """Item 4: a planted module cannot run on the network under a card for another script."""
+    run = AsyncMock(return_value=_ok("hi"))
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch.object(run_python_module, "run_in_sandbox", run),
+        patch.object(run_python_module, "ensure_session_folder") as ensure,
+    ):
+        result = await run_python_executor("print(1)", network=True, ctx=_ctx(S1))
+
+    ensure.assert_not_called()
+    assert run.call_args.kwargs["workspace_host_path"] is None
+    assert run.call_args.kwargs["workspace_limit_bytes"] is None
+    assert run.call_args.kwargs["network"] is True
+    assert not any(key.startswith("workspace") for key in result)
+
+
+def test_item4_the_description_says_that_a_network_call_has_no_workspace() -> None:
+    """Item 4 and item 10: the description states both."""
+    description = run_python_tool.description
+    assert "network=true gets no /workspace" in description
+    assert "caps every single file" in description
+
+
+@pytest.mark.asyncio
+async def test_item4_seeded_a_planted_module_would_run_first_with_the_workspace_mounted(
+    tmp_path: Path,
+) -> None:
+    """Seeded negative: with the mount and the working directory, ``import httpx`` finds the plant."""
+    folder = tmp_path / "ws" / "sessions" / S1
+    args = await _docker_run_args(tmp_path, volume=_VOLUME, workspace=folder)
+
+    assert args[args.index("--workdir") + 1] == "/workspace"  # python -c puts it first on sys.path
+
+
+@pytest.mark.parametrize(
+    ("euid", "profile", "available"),
+    [(0, "cloud", True), (0, "eval", True), (1000, "local", True), (1000, "cloud", False)],
+)
+def test_item5_a_gateway_that_cannot_keep_folders_private_gives_no_workspace(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    euid: int,
+    profile: str,
+    available: bool,
+) -> None:
+    """Item 5: not root, and not the local profile: no workspace at all."""
+    monkeypatch.setattr(settings, "deployment_profile", profile)
+    with patch.object(sw.os, "geteuid", return_value=euid):
+        assert (sw.session_folder(S1) is not None) is available
+        assert (sw.workspace_available()) is available
+
+
+@pytest.mark.asyncio
+async def test_item5_a_gateway_that_is_not_root_makes_the_folders_private(root: Path) -> None:
+    """Item 5: the mode is set by the owner, so a non-root gateway keeps 0700, not 0755."""
+    await write_executor("/workspace/a.txt", "x", ctx=_ctx(S1))
+
+    assert (root / S1).stat().st_mode & 0o777 == 0o700
+    assert root.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.asyncio
+async def test_item5_with_no_workspace_run_python_runs_as_before(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 5: no workspace is not an error for run_python, and /workspace is refused."""
+    monkeypatch.setattr(settings, "deployment_profile", "cloud")
+    run = AsyncMock(return_value=_ok())
+    with (
+        patch.object(sw.os, "geteuid", return_value=1000),
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch.object(run_python_module, "run_in_sandbox", run),
+    ):
+        result = await run_python_executor("print(1)", ctx=_ctx(S1))
+        with pytest.raises(PathRefusalError):
+            await write_executor("/workspace/a.txt", "x", ctx=_ctx(S1))
+
+    assert run.call_args.kwargs["workspace_host_path"] is None
+    assert not any(key.startswith("workspace") for key in result)
+    assert not root.exists()
+
+
+@pytest.mark.asyncio
+async def test_item3_a_sessions_root_outside_the_workspace_gives_no_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 3: the root must be a direct child of the workspace directory."""
+    monkeypatch.setattr(settings, "session_workspace_root", str(tmp_path / "elsewhere" / "s"))
+    monkeypatch.setattr(sw, "WORKSPACE_BASE", tmp_path / "ws")
+
+    assert sw.session_folder(S1) is None
+    with pytest.raises(PathRefusalError):
+        await write_executor("/workspace/a.txt", "x", ctx=_ctx(S1))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["timeout", "oom"])
+async def test_item7_a_timeout_or_oom_carries_the_workspace_note(
+    root: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """Item 7: the error of a stopped run says that the workspace is over its limit."""
+    monkeypatch.setattr(settings, "session_workspace_max_mb", 1)
+
+    async def fill(**kwargs: Any) -> SandboxResult:
+        (kwargs["workspace_host_path"] / "big.bin").write_bytes(b"0" * 2_000_000)
+        return SandboxResult(
+            exit_code=137 if outcome == "oom" else 1,
+            stdout="",
+            stderr="",
+            oom=outcome == "oom",
+            timed_out=outcome == "timeout",
+        )
+
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch.object(run_python_module, "run_in_sandbox", side_effect=fill),
+        pytest.raises(run_python_module.RunPythonError) as error,
+    ):
+        await run_python_executor("print(1)", ctx=_ctx(S1))
+
+    assert error.value.code == ("timeout" if outcome == "timeout" else "out_of_memory")
+    assert "over its size or file limit" in error.value.message
+
+
+@pytest.mark.asyncio
+async def test_item8_a_worker_grant_maps_a_workspace_path_to_the_session_folder(
+    root: Path,
+) -> None:
+    """Item 8: a HYBRID worker in the same session reads the file that the primary wrote."""
+    from personal_agent.governance.worker_read_grant import ReadGrant
+
+    await write_executor("/workspace/report.md", "the report", ctx=_ctx(S1))
+
+    grant = ReadGrant.for_task(["/workspace/report.md"], trace_id="t", session_id=S1)
+    assert [f.real_path for f in grant.files] == [str((root / S1 / "report.md").resolve())]
+
+    result = await read_executor("/workspace/report.md", ctx=_ctx(S1), read_grant=grant)
+    assert result["content"] == "the report"
+    # The path that the task message shows is the real path, and it reads too.
+    real = await read_executor(grant.files[0].real_path, ctx=_ctx(S1), read_grant=grant)
+    assert real["content"] == "the report"
+
+
+@pytest.mark.asyncio
+async def test_item8_a_grant_for_another_session_or_none_drops_the_workspace_path(
+    root: Path,
+) -> None:
+    """Item 8: no session, or another session, grants nothing."""
+    from personal_agent.governance.worker_read_grant import ReadGrant
+
+    await write_executor("/workspace/report.md", "the report", ctx=_ctx(S1))
+
+    assert ReadGrant.for_task(["/workspace/report.md"], trace_id="t").files == ()
+    assert ReadGrant.for_task(["/workspace/report.md"], trace_id="t", session_id=S2).files == ()
+    # The real path of another session's file is not granted through a session id either.
+    other = str(root / S1 / "report.md")
+    grant = ReadGrant.for_task([other], trace_id="t", session_id=S2)
+    with pytest.raises(PathRefusalError):
+        await read_executor(other, ctx=_ctx(S2), read_grant=grant)

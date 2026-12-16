@@ -101,6 +101,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "session_summary_retry_backoff_base_seconds",
         "session_summary_retry_backoff_max_seconds",
         "session_summary_sweep_interval_seconds",
+        "session_workspace_max_files",
         "session_workspace_max_mb",
         "session_workspace_retention_days",
         "signal_priority_clamp",

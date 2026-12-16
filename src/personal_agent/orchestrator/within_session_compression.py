@@ -27,6 +27,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from personal_agent.config import settings
 from personal_agent.orchestrator.context_compressor import (
+    _TOOL_EXCERPT_CHARS,
+    WITHIN_TURN_SUMMARY_MAX_TOKENS,
     _pre_pass_tool_outputs,
     summarize_middle,
 )
@@ -491,25 +493,66 @@ def _opens_with(content: Any, marker: str) -> bool:
     return False
 
 
-def _find_request_index(messages: list[dict[str, Any]], request_marker: str | None) -> int | None:
+def _find_request_index(messages: list[dict[str, Any]], request_index: int | None) -> int | None:
     """Return the index of this turn's request, or ``None`` when there is no user message.
 
     Args:
         messages: The working list.
-        request_marker: See :func:`compact_turn_in_place`.
+        request_index: The index the executor marked when the turn began
+            (``ExecutionContext.turn_request_index``), or ``None``.
 
     Returns:
-        The index of the last user message that opens with the marker; when none does, or no
-        marker is given, the index of the last user message.
+        ``request_index`` when it names a user message; otherwise the last user message. The
+        harness adds user-role messages after the request (the HYBRID synthesis instruction,
+        the broken-tool-call note, the forced-synthesis prompt), so the fallback is right only
+        before the turn's first call, when nothing has been added yet.
     """
+    if (
+        request_index is not None
+        and 0 <= request_index < len(messages)
+        and messages[request_index].get("role") == "user"
+    ):
+        return request_index
     users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
-    if not users:
-        return None
-    if request_marker is not None:
-        for i in reversed(users):
-            if _opens_with(messages[i].get("content"), request_marker):
-                return i
-    return users[-1]
+    return users[-1] if users else None
+
+
+def turn_has_tool_round(messages: list[dict[str, Any]], request_index: int | None = None) -> bool:
+    """Return True when an assistant message follows this turn's request.
+
+    The assistant message is a tool round of the turn, or a harness tool exchange (recalled
+    memory, worker reports). When none follows, the list ends on the request and the history
+    before it is all there is to compact.
+
+    Args:
+        messages: The working list.
+        request_index: See :func:`_find_request_index`.
+
+    Returns:
+        ``True`` when :func:`compact_turn_in_place` has a round to keep.
+    """
+    request_idx = _find_request_index(messages, request_index)
+    return request_idx is not None and any(
+        m.get("role") == "assistant" for m in messages[request_idx + 1 :]
+    )
+
+
+@dataclass(frozen=True)
+class TurnCompaction:
+    """The result of :func:`compact_turn_in_place`.
+
+    Attributes:
+        messages: The compacted list.
+        record: The telemetry record of the compaction.
+        request_index: Where the turn's request sits in ``messages``.
+        summarised: ``True`` when the summariser produced the summary. ``False`` when it gave
+            nothing (the compressor was down) and the older messages were only shortened.
+    """
+
+    messages: list[dict[str, Any]]
+    record: WithinSessionCompressionRecord
+    request_index: int
+    summarised: bool
 
 
 async def compact_turn_in_place(
@@ -521,8 +564,10 @@ async def compact_turn_in_place(
     tail_tokens: int | None = None,
     pre_pass_threshold_tokens: int | None = None,
     keep_call_ids: frozenset[str] = frozenset(),
-    request_marker: str | None = None,
-) -> tuple[list[dict[str, Any]], WithinSessionCompressionRecord] | None:
+    request_index: int | None = None,
+    target_tokens: int | None = None,
+    overhead_tokens: int = 0,
+) -> TurnCompaction | None:
     """Compact a long turn: summarise the earlier work, keep the request and the newest rounds.
 
     :func:`compress_in_place` anchors its tail on a user message and keeps the first user
@@ -531,7 +576,8 @@ async def compact_turn_in_place(
     assistant-role summary (FRE-1863). This function keeps instead:
 
     * the leading system messages;
-    * the current request (the last user message), verbatim;
+    * the current request, verbatim, and the user-role messages the harness put right after it
+      (the HYBRID synthesis instruction);
     * the exchanges named by ``keep_call_ids``, verbatim;
     * the newest whole tool exchanges, up to ``tail_tokens`` (always at least one).
 
@@ -550,25 +596,33 @@ async def compact_turn_in_place(
             ``within_session_min_tail_ratio x context_window_max_tokens``.
         pre_pass_threshold_tokens: Override of the pre-pass threshold.
         keep_call_ids: Tool-call ids whose exchanges stay verbatim.
-        request_marker: The text that opens this turn's request once the turn context is
-            inlined into it (``<turn_context>``, FRE-1529). When set, the request is the last
-            user message that opens with it. The harness adds user-role messages after the
-            request (the broken-tool-call note, the budget-warning fallback, the forced
-            synthesis prompt), so the last user message is not always the request. ``None``
-            before the first call of the turn, when nothing is inlined yet and the last user
-            message is the request.
+        request_index: The index of the request, as the executor marked it when the turn
+            began. ``None``: the last user message.
+        target_tokens: The prompt size the compaction aims for. The verbatim tail shrinks so
+            that the system messages, the request, the kept exchanges, the summary allowance
+            and ``overhead_tokens`` fit under it, and one compaction leaves room for more
+            rounds. ``None``: the tail budget alone.
+        overhead_tokens: What the prompt carries beyond ``messages`` (the system prompt and
+            the tool definitions); used with ``target_tokens``.
 
     Returns:
-        ``(compacted, record)``, or ``None`` when there is nothing to compact: no request
-        followed by a tool round, or no older message to summarise.
+        The compaction, or ``None`` when there is no tool round after the request
+        (:func:`turn_has_tool_round`). When a round exists but nothing older can be
+        summarised (one large exchange and no history), the result is the list unchanged,
+        and the caller judges the size.
     """
     system_len = 0
     while system_len < len(messages) and messages[system_len].get("role") == "system":
         system_len += 1
-    request_idx = _find_request_index(messages, request_marker)
+    request_idx = _find_request_index(messages, request_index)
     if request_idx is None or request_idx < system_len:
         return None
-    units = _split_turn_units(messages[request_idx + 1 :])
+    after = messages[request_idx + 1 :]
+    preamble_len = 0
+    while preamble_len < len(after) and after[preamble_len].get("role") != "assistant":
+        preamble_len += 1
+    preamble = after[:preamble_len]
+    units = _split_turn_units(after[preamble_len:])
     if not units:
         return None
 
@@ -577,12 +631,38 @@ async def compact_turn_in_place(
         if tail_tokens is not None
         else int(settings.within_session_min_tail_ratio * settings.context_window_max_tokens)
     )
+    if target_tokens is not None:
+        fixed = (
+            estimate_messages_tokens([*messages[:system_len], messages[request_idx], *preamble])
+            + estimate_messages_tokens(
+                _split_kept_exchanges(after[preamble_len:], keep_call_ids)[0]
+            )
+            + WITHIN_TURN_SUMMARY_MAX_TOKENS
+            + max(0, overhead_tokens)
+        )
+        budget = min(budget, max(0, target_tokens - fixed))
     first_kept = _first_kept_unit(units, budget)
     older_units = [m for unit in units[:first_kept] for m in unit]
     tail = [m for unit in units[first_kept:] for m in unit]
     middle = messages[system_len:request_idx] + older_units
     if not middle:
-        return None
+        # One exchange (or the kept ones) and no history: there is nothing to summarise. The
+        # list comes back as it was, so the caller does not fall back to the head-middle-tail
+        # compaction, which would drop this newest result.
+        record = WithinSessionCompressionRecord(
+            trace_id=trace_id,
+            session_id=session_id,
+            trigger="hard",
+            head_tokens=estimate_messages_tokens([*messages[:system_len], messages[request_idx]]),
+            middle_tokens_in=0,
+            middle_tokens_out=0,
+            tail_tokens=estimate_messages_tokens(tail),
+            pre_pass_replacements=0,
+            summariser_called=False,
+            summariser_duration_ms=0,
+            compressed_at=datetime.now(timezone.utc),
+        )
+        return TurnCompaction(list(messages), record, request_idx, summarised=False)
 
     threshold = (
         pre_pass_threshold_tokens
@@ -593,14 +673,21 @@ async def compact_turn_in_place(
     request = messages[request_idx]
     middle_tokens_in = estimate_messages_tokens(middle)
     kept, rest = _split_kept_exchanges(middle, keep_call_ids)
-    pre_passed, replacements = _pre_pass_tool_outputs(rest, threshold_tokens=threshold)
+    # The summariser sees the first and the last part of each large result, not only its shape:
+    # inside a build turn the findings are in those results (FRE-1863).
+    pre_passed, replacements = _pre_pass_tool_outputs(
+        rest, threshold_tokens=threshold, excerpt_chars=_TOOL_EXCERPT_CHARS
+    )
 
     summary: str | None = None
     summariser_duration_ms = 0
     from personal_agent.orchestrator.context_compressor import FALLBACK_MARKER
 
     summary_text, summariser_duration_ms = await summarize_middle(
-        pre_passed, trace_id=trace_id, session_id=session_id
+        pre_passed,
+        trace_id=trace_id,
+        session_id=session_id,
+        max_output_tokens=WITHIN_TURN_SUMMARY_MAX_TOKENS,
     )
     if summary_text and summary_text != FALLBACK_MARKER:
         summary = summary_text
@@ -614,7 +701,8 @@ async def compact_turn_in_place(
             new_tail = lead
         else:
             new_tail = [{"role": SUMMARY_ROLE, "content": text}, *tail]
-        compacted = [*system, request, *kept, *new_tail]
+        compacted = [*system, request, *preamble, *kept, *new_tail]
+        new_request_idx = system_len
         middle_tokens_out = estimate_message_tokens(
             {"role": SUMMARY_ROLE, "content": text}
         ) + estimate_messages_tokens(kept)
@@ -629,22 +717,25 @@ async def compact_turn_in_place(
             original if original.get("tool_call_id") in keep_call_ids else rewritten
             for original, rewritten in zip(older_units, older_light, strict=True)
         ]
+        light = _strip_reasoning(light)
         compacted = [
             *system,
-            *_strip_reasoning(light),
+            *light,
             request,
+            *preamble,
             *_strip_reasoning(older_light),
             *tail,
         ]
+        new_request_idx = system_len + len(light)
         middle_tokens_out = estimate_messages_tokens(
-            compacted[system_len : len(compacted) - len(tail) - 1]
+            compacted[system_len : len(compacted) - len(tail) - 1 - len(preamble)]
         )
 
     record = WithinSessionCompressionRecord(
         trace_id=trace_id,
         session_id=session_id,
         trigger="hard",
-        head_tokens=estimate_messages_tokens([*system, request]),
+        head_tokens=estimate_messages_tokens([*system, request, *preamble]),
         middle_tokens_in=middle_tokens_in,
         middle_tokens_out=middle_tokens_out,
         tail_tokens=estimate_messages_tokens(tail),
@@ -677,7 +768,7 @@ async def compact_turn_in_place(
             session_id=session_id,
             error=str(exc),
         )
-    return compacted, record
+    return TurnCompaction(compacted, record, new_request_idx, summarised=summary is not None)
 
 
 # ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@ from personal_agent.llm_client.models import Dialect
 from personal_agent.orchestrator import executor as ex
 from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.constraint_options import ConstraintDecision
-from personal_agent.orchestrator.types import ExecutionContext, TaskState
+from personal_agent.orchestrator.types import AttachmentRef, ExecutionContext, TaskState
 from personal_agent.telemetry.trace import TraceContext
 
 _LOCAL = "qwen4-35b-a3b"
@@ -82,6 +82,11 @@ def _pause_spy(monkeypatch: pytest.MonkeyPatch, answer: str) -> AsyncMock:
 
 def _constraints(pause: AsyncMock) -> list[str]:
     return [call.kwargs["constraint"] for call in pause.await_args_list]
+
+
+_IMAGE = AttachmentRef(
+    artifact_id="a1", content_type="image/png", title="screenshot.png", r2_key="k"
+)
 
 
 def test_the_bound_primary_is_local_and_its_cap_is_50(select: Any) -> None:
@@ -239,5 +244,44 @@ async def test_the_emits_say_what_the_replaced_mechanisms_no_longer_do(
     events = {e["event"]: e for e in captured}
     assert "spend_threshold_crossed" not in events
     skipped = events["spend_threshold_not_applicable"]
-    assert skipped["reason"] == "primary_deployment_is_local"
+    assert skipped["reason"] == "answering_deployment_is_local"
     assert skipped["asked_user"] is False
+
+
+# --- the deployment that ANSWERS decides, not the primary's (review of PR 1573) -------------
+
+
+def test_a_local_primary_with_an_image_answers_from_the_vision_model_and_has_the_paid_cap(
+    select: Any,
+) -> None:
+    """An image pins the turn to the ``vision`` role (claude_sonnet): a priced model."""
+    select(_LOCAL)
+    assert ex._resolve_max_iterations(_ctx()) == 50
+    image_turn = _ctx(attachments=(_IMAGE,))
+    assert ex._resolve_max_iterations(image_turn) == 25
+    assert ex._answering_is_local(image_turn) is False
+    assert ex._resolve_answering_deployment(image_turn).deployment_key == _PAID  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_a_local_primary_with_an_image_still_asks_at_round_6(
+    monkeypatch: pytest.MonkeyPatch, select: Any
+) -> None:
+    select(_LOCAL)
+    pause = _pause_spy(monkeypatch, "continue_turn")
+    _no_dispatch(monkeypatch)
+    ctx = _ctx(attachments=(_IMAGE,))
+    ctx.tool_iteration_count = 5
+
+    await ex.step_tool_execution(ctx, _session(), TraceContext.new_trace())
+
+    assert _constraints(pause) == ["spend_threshold"]
+
+
+def test_the_key_that_answered_the_last_call_decides_once_it_is_known(select: Any) -> None:
+    select(_PAID)
+    local_answer = _ctx(answering_model_key=_LOCAL)
+    assert ex._resolve_max_iterations(local_answer) == 50
+    select(_LOCAL)
+    paid_answer = _ctx(answering_model_key=_PAID)
+    assert ex._resolve_max_iterations(paid_answer) == 25

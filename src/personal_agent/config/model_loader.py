@@ -789,16 +789,22 @@ class ActiveDeployment:
     max_tokens: int | None
 
 
-def resolve_active_deployment(role: str = "primary") -> ActiveDeployment | None:
+def resolve_active_deployment(
+    role: str = "primary", *, model_key: str | None = None
+) -> ActiveDeployment | None:
     """Return the facts of the deployment serving ``role`` in the current turn (FRE-1863).
 
     Resolves the same way as :func:`resolve_active_context_length`: through the per-turn
-    selection contextvar and the role's binding default. It fails closed: a selection that
-    resolves to no definition, or any resolution error, returns ``None``, and a caller reads
-    that as "paid, window unknown", which keeps the cautious limits.
+    selection contextvar and the role's binding default. When ``model_key`` is given, that
+    deployment is read instead: a turn can answer from a deployment other than its role's
+    (an image or a Tier-2 PDF pins the turn to the ``vision`` role), and its limits are the
+    ones that apply. It fails closed: a key or selection that resolves to no definition, or
+    any resolution error, returns ``None``, and a caller reads that as "paid, window
+    unknown", which keeps the cautious limits.
 
     Args:
         role: Role name to resolve (``"primary"`` for the session's main model).
+        model_key: A deployment key that overrides the role resolution, or ``None``.
 
     Returns:
         The active deployment, or ``None`` when it cannot be resolved.
@@ -807,9 +813,12 @@ def resolve_active_deployment(role: str = "primary") -> ActiveDeployment | None:
         from personal_agent.config.selection import get_current_selection  # noqa: PLC0415
 
         config = load_model_config()
-        key, definition = resolve_role_target(
-            role, model_key=get_current_selection(role), config=config
-        )
+        if model_key is not None:
+            key, definition = model_key, config.models.get(model_key)
+        else:
+            key, definition = resolve_role_target(
+                role, model_key=get_current_selection(role), config=config
+            )
         if definition is None:
             return None
         priced = (definition.input_cost_per_token or 0.0) > 0.0 or (

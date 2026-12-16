@@ -37,6 +37,11 @@ async def test_report_turn_progress_publishes_event(monkeypatch: pytest.MonkeyPa
         topology="hybrid_fanout",
         # FRE-1326: no completed model call yet this turn.
         last_prompt_tokens=0,
+        # FRE-1863: the ceiling reads the deployment that answers the turn.
+        answering_model_key=None,
+        selected_model_role=None,
+        attachments=(),
+        document_effective_model_key=None,
     )
     await executor_mod._report_turn_progress(ctx)  # type: ignore[arg-type]
 
@@ -89,6 +94,11 @@ async def test_report_turn_progress_prefers_last_prompt_tokens_over_estimate(
         messages=[{"role": "user", "content": "hi"}],
         topology="primary",
         last_prompt_tokens=41520,
+        # FRE-1863: the ceiling reads the deployment that answers the turn.
+        answering_model_key=None,
+        selected_model_role=None,
+        attachments=(),
+        document_effective_model_key=None,
     )
     await executor_mod._report_turn_progress(ctx)  # type: ignore[arg-type]
 
@@ -120,6 +130,11 @@ async def test_report_turn_progress_sends_no_reading_before_first_model_call(
         messages=messages,
         topology="primary",
         last_prompt_tokens=0,
+        # FRE-1863: the ceiling reads the deployment that answers the turn.
+        answering_model_key=None,
+        selected_model_role=None,
+        attachments=(),
+        document_effective_model_key=None,
     )
     await executor_mod._report_turn_progress(ctx)  # type: ignore[arg-type]
 

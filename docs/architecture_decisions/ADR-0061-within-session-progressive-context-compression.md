@@ -89,14 +89,30 @@ Both tiers measure `estimate_messages_tokens(messages)` from `orchestrator/conte
 > - **It no longer anchors on a user message inside a turn.** `compress_in_place` keeps the first user
 >   message and a user-anchored tail. Inside one turn no user message follows the request, so it
 >   summarised the request and the newest tool exchange and left the list ending on the summary.
->   `compact_turn_in_place` keeps the leading system messages, the current request, the `read_skill`
->   exchanges and the recalled-memory exchange of the turn, and the newest whole tool exchanges (up to
->   `within_session_min_tail_ratio x window`). It summarises the rest. The summary rides on the first kept
->   assistant message, so a call is never cut from its result. A history with no tool round still uses
->   `compress_in_place`.
-> - **It no longer lets a failed compaction grow the turn.** When the prompt is still at or over the
->   trigger afterwards, the turn answers from what it has (`force_synthesis_from_limit`, no card) and does
->   not compact again on that call. The log event is `within_turn_compaction_insufficient`.
+>   `compact_turn_in_place` keeps the leading system messages, the current request, the user-role
+>   messages the harness put right after it (the HYBRID synthesis instruction), the `read_skill`
+>   exchanges, the recalled-memory exchange and the worker-reports exchange of the turn, and the newest
+>   whole tool exchanges. The request is the message at `ExecutionContext.turn_request_index`, which the
+>   executor marks before the turn's first call (and before a HYBRID turn appends its synthesis
+>   instruction); "the last user message" is not the request, because the harness adds user-role messages
+>   inside a turn. The compaction aims for 75% of the trigger, so one or two more rounds do not fire it
+>   again: the verbatim tail shrinks (it is at most `within_session_min_tail_ratio x window`) until the
+>   system messages, the request, the kept exchanges, a summary allowance and the measured overhead fit.
+>   It summarises the rest. The summary rides on the first kept assistant message, so a call is never cut
+>   from its result. The summary has up to 1,500 tokens (about 900 words), and the summariser sees the
+>   first and the last 400 tokens of each large tool result and not only a descriptor. A history with no
+>   tool round after the request still uses `compress_in_place`. A turn with a tool round never does: it
+>   would drop the newest result.
+> - **It no longer lets a failed compaction grow the turn, and it no longer says the wrong reason.** When
+>   the prompt is still above the target afterwards, the turn answers from what it has
+>   (`force_synthesis_from_context`, no card) and does not compact again on that call. The answering call
+>   says that the working context is full. It does not say that a tool call limit was reached: the turn
+>   may be at round 4 of 50. The log event is `within_turn_compaction_insufficient`. One exception: when
+>   the compressor gave no summary and the prompt is still under the window less a full reply, the turn
+>   goes on with its tools (`within_turn_compaction_degraded`), and the gate waits until the prompt
+>   reaches that size before it tries again.
+> - **It reads the deployment that answers.** An image or a Tier-2 PDF pins the turn to the `vision` role
+>   (a paid model). Its window decides, not the primary's.
 >
 > The compressor role is a separate deployment from the primary (`config/model_roles.yaml`). Its input is
 > bounded to its own window (see `context_compressor.compress_turns`).

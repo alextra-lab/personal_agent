@@ -316,7 +316,7 @@ class AppConfig(BaseSettings):
         default=50,
         ge=0,
         description=(
-            "FRE-1863 (owner, 2026-12-16): the tool-iteration ceiling of a turn whose primary "
+            "FRE-1863 (owner, 2026-12-16): the tool-iteration ceiling of a turn whose answering "
             "deployment is local (local provider, no price in config/models.yaml). Replaces "
             "orchestrator_max_tool_iterations for that turn. A local call costs nothing per "
             "token, and a long build turn needs about 50 rounds. A paid deployment keeps "
@@ -330,7 +330,7 @@ class AppConfig(BaseSettings):
         description=(
             "ADR-0142 D2/D3 (FRE-1393): tool-iteration count that, once reached, raises the "
             "spend_threshold constraint pause -- once per turn -- asking the user whether to "
-            "continue or answer now. Not raised when the primary deployment is local "
+            "continue or answer now. Not raised when the answering deployment is local "
             "(FRE-1863): a local call has no price to review. A count, not a cost estimate: "
             "twenty cheap calls and twenty expensive ones trip it alike (deliberate, per D2). Sized from the ADR's "
             "own measurement: across 504 conversational turns the average was 1.42 iterations "

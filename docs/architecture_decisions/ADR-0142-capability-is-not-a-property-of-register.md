@@ -114,9 +114,11 @@ Four decisions.
 `orchestrator_max_tool_iterations` (25), plus any grant the user has explicitly made.
 
 > **Amendment 2026-12-16 (FRE-1863, owner decision).** "Every turn resolves to 25" no longer holds for a
-> turn whose primary deployment is local. Such a turn resolves to `orchestrator_max_tool_iterations_local`
+> turn answered by a local deployment. Such a turn resolves to `orchestrator_max_tool_iterations_local`
 > (50), plus any grant. "Local" is a fact of the deployment, not a model name: a local provider and no
-> price in `config/models.yaml`. A paid model, also in the same session, keeps 25. The reason is the
+> price in `config/models.yaml`. It is the deployment that answers the turn, which is not always the
+> primary: an image or a Tier-2 PDF pins the turn to the paid `vision` role, and that turn keeps 25. A
+> paid model, also in the same session, keeps 25. The reason is the
 > measurement of 2026-12-16: a Qwen4 build turn used 50 tool calls, and a local call costs nothing per
 > token. The budget warning (ADR-0149 D1) follows the ceiling, so it appears at round 48 on a local turn.
 
@@ -180,8 +182,8 @@ must be right, and it is a count, not an inference.
 ### D3 — Crossing the spend threshold raises a constraint pause; it does not kill and it does not merely log
 
 > **Amendment 2026-12-16 (FRE-1863, owner decision).** The `spend_threshold` pause is not raised when the
-> primary deployment is local: a local round has no price to review, so the card has no purpose there. The
-> crossing logs `spend_threshold_not_applicable` (with `asked_user=false`) instead of `spend_threshold_crossed`,
+> answering deployment is local: a local round has no price to review, so the card has no purpose there. The
+> crossing logs `spend_threshold_not_applicable` (with `asked_user=false`, `reason=answering_deployment_is_local`) instead of `spend_threshold_crossed`,
 > and `spend_pause_raised` stays false. The ceiling (D1) and its `tool_iteration_limit` pause still apply.
 > A paid deployment keeps the pause at the threshold of 6.
 

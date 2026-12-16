@@ -9,6 +9,7 @@ patched in every test.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,7 +19,10 @@ from personal_agent.llm_client.token_counter import estimate_tokens
 from personal_agent.orchestrator.context_compressor import (
     _COMPRESSOR_SYSTEM_PROMPT,
     FALLBACK_MARKER,
+    WITHIN_TURN_SUMMARY_MAX_TOKENS,
+    _compressor_system_prompt,
     _format_messages_for_compression,
+    _pre_pass_tool_outputs,
     compress_turns,
 )
 from personal_agent.orchestrator.within_session_compression import compact_turn_in_place
@@ -114,9 +118,10 @@ async def test_a_qwen4_turn_at_the_trigger_sends_the_compressor_less_than_its_wi
 
     assert result is not None
     assert client.respond.await_count == 1
-    assert _sent_user_tokens(client) + _OUTPUT < _COMPRESSOR_WINDOW
-    # The tool results were replaced by descriptors before the call: the summary call is small.
+    assert _sent_user_tokens(client) + WITHIN_TURN_SUMMARY_MAX_TOKENS < _COMPRESSOR_WINDOW
+    # The tool results were cut to a head and a tail before the call: the summary call is small.
     assert _sent_user_tokens(client) < 30_000
+    assert client.respond.await_args.kwargs["max_tokens"] == WITHIN_TURN_SUMMARY_MAX_TOKENS
 
 
 def test_the_summariser_sees_what_the_assistant_did_not_only_what_came_back() -> None:
@@ -143,3 +148,48 @@ def test_the_summariser_sees_what_the_assistant_did_not_only_what_came_back() ->
 
 def test_the_system_prompt_is_part_of_the_bound() -> None:
     assert estimate_tokens(_COMPRESSOR_SYSTEM_PROMPT) > 1000
+
+
+def test_a_large_result_reaches_the_summariser_as_its_head_and_its_tail() -> None:
+    """FRE-1863 item 7: a descriptor alone loses what a build turn learned."""
+    body = "HEAD-MARK " + _WORDS * 4000 + " TAIL-MARK"
+    middle = [{"role": "tool", "tool_call_id": "c1", "name": "read", "content": body}]
+
+    plain, _ = _pre_pass_tool_outputs(middle, threshold_tokens=800)
+    excerpted, count = _pre_pass_tool_outputs(middle, threshold_tokens=800, excerpt_chars=1600)
+
+    assert "TAIL-MARK" not in plain[0]["content"]  # the default is the descriptor alone
+    assert "head" not in json.loads(plain[0]["content"])
+    assert count == 1
+    assert "HEAD-MARK" in excerpted[0]["content"]
+    assert "TAIL-MARK" in excerpted[0]["content"]
+    assert excerpted[0]["tool_call_id"] == "c1"
+    assert len(excerpted[0]["content"]) < 4000  # about 800 tokens, not the 100k-character body
+
+
+def test_a_within_turn_summary_has_a_larger_output_cap_and_word_limit() -> None:
+    default = _compressor_system_prompt(_OUTPUT)
+    turn = _compressor_system_prompt(WITHIN_TURN_SUMMARY_MAX_TOKENS)
+
+    assert default == _COMPRESSOR_SYSTEM_PROMPT
+    assert "Maximum 200 words total" in default
+    assert "Maximum 900 words total" in turn
+    assert "Maximum 200 words" not in turn
+    assert WITHIN_TURN_SUMMARY_MAX_TOKENS == 1500
+
+
+@pytest.mark.asyncio
+async def test_the_input_bound_counts_the_larger_output_cap() -> None:
+    middle = [
+        {"role": "assistant" if i % 2 else "user", "content": f"m{i} " + _WORDS * 6000}
+        for i in range(12)
+    ]
+    client = _client()
+    with patch(
+        "personal_agent.orchestrator.context_compressor.get_llm_client_for_key",
+        return_value=client,
+    ):
+        await compress_turns(middle, trace_id="t", max_output_tokens=WITHIN_TURN_SUMMARY_MAX_TOKENS)
+
+    assert client.respond.await_args.kwargs["max_tokens"] == WITHIN_TURN_SUMMARY_MAX_TOKENS
+    assert _sent_user_tokens(client) + WITHIN_TURN_SUMMARY_MAX_TOKENS < _COMPRESSOR_WINDOW

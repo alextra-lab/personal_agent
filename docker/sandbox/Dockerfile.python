@@ -49,6 +49,7 @@ WORKDIR /sandbox
 # FRE-1866: -P keeps the working directory off sys.path. /sandbox holds files that an earlier run
 # of the same turn wrote, and a network run (which asks the user) must not import them under a
 # card that shows another script. The flag applies to this interpreter only: a child process
-# (python -m pytest, python -m unittest, node) starts as before, and a run with network never
-# has /workspace.
+# (python -m pytest, python -m unittest, node) starts as before. For a run with network,
+# sandbox.py also sets PYTHONSAFEPATH=1, so a child Python process ignores /sandbox too; that run
+# never has /workspace, so the test commands are not affected.
 ENTRYPOINT ["python", "-P", "-c"]

@@ -267,7 +267,8 @@ as its per-trace `/sandbox` scratch. Rules (`primitives/session_workspace.py`):
 - The approval rules are unchanged: `run_python` runs without a card, and `run_python(network=true)` asks.
 - The sandbox image (`seshat-sandbox-python:0.3`, no npm) has `unittest` and `pytest` (pinned, FRE-1867). Its entrypoint is
   `python -P -c`, so the working directory is not on `sys.path` (FRE-1866); a child process that the script starts is not
-  affected. It also has the Node.js LTS `node` binary (FRE-1875), so a JavaScript test runs with
+  affected, except in a `network=true` run, where `sandbox.py` sets `PYTHONSAFEPATH=1` so that a child Python process also
+  ignores `/sandbox`. It also has the Node.js LTS `node` binary (FRE-1875), so a JavaScript test runs with
   `subprocess.run(['node', 'test.js'], cwd='/workspace')`
   from `run_python`. `bash` runs in the gateway, has no `/workspace`, and is not for build or test work.
 

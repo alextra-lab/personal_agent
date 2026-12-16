@@ -33,7 +33,11 @@ The entrypoint is `python -P -c`. The `-P` flag keeps the working directory off 
 module that a run without network wrote to `/sandbox` cannot run inside a later run with network
 (that run asks the user, and its card shows only its own script). `-P` applies to the entrypoint
 interpreter only. A child process that a script starts, such as `python -m pytest` or
-`python -m unittest discover` with `cwd='/workspace'`, runs as before. The tag moved from `0.2`
+`python -m unittest discover` with `cwd='/workspace'`, runs as before, in a run without network. A run
+with network also gets `PYTHONSAFEPATH=1` (set by `sandbox.py`, not by the image), so a child Python process
+ignores `/sandbox` too. That run has no `/workspace`, so no test command is affected. (A `pytest` child
+still collects a `conftest.py` in its own directory, as pytest does for any directory; the card shows that
+call.) The tag moved from `0.2`
 to `0.3` with this and with `pytest`, so a gateway cannot reuse the old image by accident. After
 a rebuild, a gateway that still names `0.2` in `AGENT_SANDBOX_IMAGE` runs the old image.
 

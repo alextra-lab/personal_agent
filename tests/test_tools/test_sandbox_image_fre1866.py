@@ -14,14 +14,18 @@ import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
 from personal_agent.config import settings
 from personal_agent.telemetry import TraceContext
+from personal_agent.tools.primitives import sandbox as sandbox_module
 from personal_agent.tools.primitives import session_workspace as sw
 from personal_agent.tools.primitives.run_python import run_python_executor, run_python_tool
+from personal_agent.tools.primitives.sandbox import run_in_sandbox
 
 _REPO = Path(__file__).resolve().parents[2]
 _DOCKERFILE = _REPO / "docker" / "sandbox" / "Dockerfile.python"
@@ -311,3 +315,135 @@ async def test_fre1866_a_script_imports_from_workspace_after_sys_path_insert(
     )
     assert inserted["exit_code"] == 0, inserted
     assert inserted["stdout"].strip() == "5"
+
+
+# ---------------------------------------------------------------------------
+# A child Python process of a network run (FRE-1866): PYTHONSAFEPATH=1 for network runs only
+# ---------------------------------------------------------------------------
+
+
+async def _docker_run_args(tmp_path: Path, *, network: bool) -> list[str]:
+    """Run ``run_in_sandbox`` on mocks, and return the ``docker run`` arguments."""
+    run_proc = MagicMock(returncode=0)
+    run_proc.communicate = AsyncMock(return_value=(b"", b""))
+    rm_proc = MagicMock(returncode=0)
+    rm_proc.communicate = AsyncMock(return_value=(b"", b""))
+    captured: list[list[str]] = []
+
+    async def _capture(*args: str, **_kwargs: Any) -> MagicMock:
+        captured.append(list(args))
+        return run_proc if args[1] == "run" else rm_proc
+
+    with (
+        patch("shutil.which", return_value="/usr/bin/docker"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_module, "settings") as mock_settings,
+        patch.object(sandbox_module, "WORKSPACE_ROOT", tmp_path),
+    ):
+        mock_settings.sandbox_network = "net"
+        mock_settings.sandbox_scratch_volume = ""
+        result = await run_in_sandbox(
+            image="img",
+            script="print(1)",
+            timeout_seconds=10,
+            network=network,
+            scratch_host_path=tmp_path / "sandbox" / "trace-a",
+        )
+    assert result.started
+    return [args for args in captured if args[1] == "run"][0]
+
+
+@pytest.mark.asyncio
+async def test_fre1866_a_network_run_carries_pythonsafepath(tmp_path: Path) -> None:
+    """The env variable is set for a network run, before the image name."""
+    args = await _docker_run_args(tmp_path, network=True)
+    assert "PYTHONSAFEPATH=1" in args
+    index = args.index("PYTHONSAFEPATH=1")
+    assert args[index - 1] == "-e"
+    assert index < args.index("img"), "the option must come before the image name"
+
+
+@pytest.mark.asyncio
+async def test_fre1866_a_run_without_network_does_not_carry_pythonsafepath(
+    tmp_path: Path,
+) -> None:
+    """A run without network keeps the old child behaviour, so a child pytest finds /workspace."""
+    args = await _docker_run_args(tmp_path, network=False)
+    assert not any("PYTHONSAFEPATH" in arg for arg in args)
+    assert "-e" not in args
+
+
+@pytest.mark.asyncio
+async def test_fre1866_run_python_gives_a_network_run_no_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reason that PYTHONSAFEPATH is safe: a network run has no /workspace to test in."""
+    seen: dict[str, Any] = {}
+
+    async def _fake(**kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return sandbox_module.SandboxResult(
+            exit_code=0,
+            stdout="",
+            stderr="",
+            oom=False,
+            timed_out=False,
+            scratch_files=[],
+            started=True,
+        )
+
+    monkeypatch.setattr(settings, "session_workspace_root", str(tmp_path / "ws" / "sessions"))
+    monkeypatch.setattr(sw, "WORKSPACE_BASE", tmp_path / "ws")
+    monkeypatch.setattr(settings, "sandbox_scratch_root", str(tmp_path / "ws" / "sandbox"))
+    monkeypatch.setattr(settings, "sandbox_scratch_volume", "")
+    monkeypatch.setattr("personal_agent.tools.primitives.run_python.run_in_sandbox", _fake)
+    ctx = TraceContext(trace_id=_TRACE, session_id=_SESSION)
+
+    await run_python_executor("print(1)", network=True, ctx=ctx)
+    assert seen["network"] is True and seen["workspace_host_path"] is None
+    await run_python_executor("print(1)", network=False, ctx=ctx)
+    assert seen["network"] is False and seen["workspace_host_path"] is not None
+
+
+_CHILD_IMPORT = (
+    "import subprocess, sys; "
+    "subprocess.run([sys.executable, '-c', 'import httpx; print(httpx.__file__)'])"
+)
+
+
+@_needs_image
+@pytest.mark.asyncio
+async def test_fre1866_a_planted_module_does_not_run_in_a_child_of_a_network_run(
+    sandbox: Path,
+) -> None:
+    """A run without network plants a file; a child Python process of a network run ignores it."""
+    ctx = TraceContext(trace_id=_TRACE, session_id=None)
+
+    planted = await run_python_executor(_PLANT, ctx=ctx)
+    assert planted["exit_code"] == 0, planted
+
+    result = await run_python_executor(_CHILD_IMPORT, network=True, ctx=ctx)
+    assert "PLANTED-MODULE-RAN" not in result["stdout"] + result["stderr"], result
+
+
+@_needs_image
+def test_fre1866_a_child_of_the_entrypoint_runs_the_planted_file_without_the_variable(
+    tmp_path: Path,
+) -> None:
+    """The seeded negative: with ``-P`` alone and no variable, the child loads the planted file."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    scratch.chmod(0o777)
+    (scratch / "httpx.py").write_text("print('PLANTED-MODULE-RAN')\n", encoding="utf-8")
+    script = (
+        "import subprocess, sys; "
+        "subprocess.run([sys.executable, '-c', 'import httpx'], cwd='/sandbox')"
+    )
+    run = subprocess.run(
+        ["docker", "run", "--rm", "--network=none", "-v", f"{scratch}:/sandbox:ro", _IMAGE, script],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert "PLANTED-MODULE-RAN" in run.stdout + run.stderr, run

@@ -160,6 +160,26 @@ def _docker_failed_to_run(exit_code: int, stderr: str) -> bool:
     return exit_code in _DOCKER_RUN_FAILED_EXITS and "docker run --help" in stderr
 
 
+def _network_env_args(network: bool) -> list[str]:
+    """Return the ``docker run`` environment arguments that only a network run gets (FRE-1866).
+
+    The image entrypoint runs ``python -P``, which keeps ``/sandbox`` off ``sys.path`` of the script
+    interpreter. A child Python process that the script starts is a new interpreter and would put
+    its working directory (``/sandbox``) first again, so a module that an earlier run without
+    network planted there could run on the network, under a card that shows another script.
+    ``PYTHONSAFEPATH=1`` closes that. Only a network run gets it: ``run_python`` mounts no
+    ``/workspace`` into a network run, so the test commands of a run without network (a child
+    ``python -m pytest`` in ``/workspace``) are not affected.
+
+    Args:
+        network: True when the container is attached to the sandbox network.
+
+    Returns:
+        The ``-e`` arguments, or an empty list for a run without network.
+    """
+    return ["-e", "PYTHONSAFEPATH=1"] if network else []
+
+
 async def run_in_sandbox(
     *,
     image: str,
@@ -307,6 +327,7 @@ async def run_in_sandbox(
         "no-new-privileges",
         "--cap-drop",
         "ALL",
+        *_network_env_args(network),
         image,
         script,
     ]

@@ -34,6 +34,7 @@ from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.sub_agent import run_sub_agent
 from personal_agent.orchestrator.sub_agent_types import SubAgentResult, SubAgentSpec
 from personal_agent.orchestrator.types import ExecutionContext, TaskState
+from personal_agent.orchestrator.within_session_compression import TurnCompaction
 from personal_agent.telemetry.trace import TraceContext
 
 _BROKEN = "<tool_call>service_health_skill_load</tool_call>"
@@ -549,8 +550,16 @@ class TestCompactionRunsOnceAndAsksNothing:
     @contextmanager
     def _compaction() -> Iterator[tuple[AsyncMock, AsyncMock]]:
         pause = AsyncMock(return_value="stop_here")
-        compact = AsyncMock(side_effect=lambda messages, **_: (messages, None))
+        # A real TurnCompaction: a stand-in of another shape would raise in the executor, and the
+        # executor's broad handler would hide it. The target is patched out of reach, so that
+        # the unchanged list counts as a compaction that made room.
+        compact = AsyncMock(
+            side_effect=lambda messages, **_: TurnCompaction(
+                messages, MagicMock(middle_tokens_in=0), request_index=0, summarised=False
+            )
+        )
         with (
+            patch.object(ex, "_COMPACTION_TARGET_RATIO", 1e9),
             patch.object(ex, "_maybe_pause_for_constraint", new=pause),
             patch(
                 "personal_agent.orchestrator.within_session_compression.needs_hard_compression",
@@ -575,6 +584,7 @@ class TestCompactionRunsOnceAndAsksNothing:
         assert ctx.final_reply == _ANSWER
         assert pause.await_count == 0
         assert compact.await_count == 1
+        assert ctx.compaction_gave_up is False  # no hidden error in the compaction path
         messages = client.respond.await_args_list[1].kwargs["messages"]
         assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in messages) == 1
 
@@ -590,6 +600,7 @@ class TestCompactionRunsOnceAndAsksNothing:
         # Both calls of the turn are over the (patched) trigger; each compacts. The old code
         # asked on each of them.
         assert compact.await_count == 2
+        assert ctx.compaction_gave_up is False  # no hidden error in the compaction path
 
 
 # ── The grounding cite-only retry (ADR-0151 D3) ───────────────────────────────────────────

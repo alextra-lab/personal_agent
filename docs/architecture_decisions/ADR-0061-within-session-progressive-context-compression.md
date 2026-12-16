@@ -111,6 +111,8 @@ Both tiers measure `estimate_messages_tokens(messages)` from `orchestrator/conte
 >   the compressor gave no summary and the prompt is still under the window less a full reply, the turn
 >   goes on with its tools (`within_turn_compaction_degraded`), and the gate waits until the prompt
 >   reaches that size before it tries again.
+> - **The summary call is longer.** A within-turn summary has an output cap of 1,500 tokens and a timeout of
+>   60 s (the table above says 320 tokens and 25 s: that is the soft path and the history-only path).
 > - **It reads the deployment that answers.** An image or a Tier-2 PDF pins the turn to the `vision` role
 >   (a paid model). Its window decides, not the primary's.
 >

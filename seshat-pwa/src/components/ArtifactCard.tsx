@@ -44,6 +44,20 @@
  * 8. Unmount before fetch completes (navigate away quickly after send).
  *    Expected: no "Can't perform state update on unmounted component" warning
  *    in the console (AbortController cancels the in-flight request).
+ *
+ * 9. An HTML artifact shows live in the message (FRE-1870). Ask the agent for a page with a
+ *    button that counts clicks.
+ *    Expected: the page shows inside the card with no click, 320 px high on a phone and 384 px
+ *    from md up, and the button works at once. The card keeps Expand, Open ↗ and Share. A page
+ *    taller than the frame scrolls inside the frame.
+ *
+ * 10. Lazy frames (FRE-1870). Open a session with many HTML artifact cards and scroll.
+ *    Expected: DevTools Elements shows an iframe only in the cards near the viewport (within
+ *    600 px). A card far above or below shows an empty box of the same size. A page that was
+ *    far away starts fresh when it comes back.
+ *
+ * 11. Only HTML shows live. A Markdown, CSV, JSON, SVG or image card keeps the compact card,
+ *    with no frame in the message (steps 1-7 hold for it).
  */
 
 'use client';
@@ -52,6 +66,8 @@ import { useEffect, useState } from 'react';
 
 import { getArtifactMetadata, postCardClick } from '@/lib/agui-client';
 import type { ArtifactSummary } from '@/lib/agui-client';
+import { isHtmlArtifact } from './ArtifactFrame';
+import { ArtifactInlinePreview } from './ArtifactInlinePreview';
 import { ArtifactViewer, canExpand } from './ArtifactViewer';
 import { useShareSheet } from './ShareSheetProvider';
 
@@ -150,6 +166,7 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
   }
 
   const label = contentTypeLabel(meta.content_type);
+  const live = isHtmlArtifact(meta.content_type);
 
   const handleExpand = () => {
     postCardClick(artifactId, 'inline', sessionId);
@@ -158,8 +175,12 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
 
   return (
     <>
-      {/* Inline card */}
-      <div className="inline-flex flex-col gap-1 rounded-xl border border-line/60 bg-surface/60 px-3 py-2.5 my-1 w-full max-w-sm">
+      {/* Inline card. An HTML artifact is wider: it shows the live page (FRE-1870). */}
+      <div
+        className={`inline-flex flex-col gap-1 rounded-xl border border-line/60 bg-surface/60 px-3 py-2.5 my-1 w-full ${
+          live ? 'max-w-xl' : 'max-w-sm'
+        }`}
+      >
         {/* Header row: type chip + title */}
         <div className="flex items-center gap-2">
           <span
@@ -178,6 +199,10 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
           <p className="text-xs text-ink-muted leading-relaxed line-clamp-2">
             {meta.summary}
           </p>
+        )}
+
+        {live && (
+          <ArtifactInlinePreview publicUrl={meta.public_url} title={meta.title ?? 'Artifact'} />
         )}
 
         {/* Actions */}

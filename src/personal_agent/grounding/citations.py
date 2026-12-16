@@ -50,14 +50,29 @@ Built from :data:`~personal_agent.grounding.source_registry.IDENTIFIER_DIGEST_CH
 the format and the registry that mints identifiers cannot drift apart. Bracketed text that
 is not a well-formed identifier is ordinary prose, not a malformed citation: treating
 ``[see below]`` as a broken marker would manufacture violations out of normal writing.
+
+**One exception, and only on the delivery path (FRE-1873).** ``[S31@11319d1ee56]`` has the
+shape of an identifier with a hex run of the wrong length, which only a model that copied
+an identifier badly writes. Prose does not look like that. It is a *broken marker*:
+:func:`strip_citation_markers` and :func:`link_citation_markers` remove it, or link it
+when the registry proves which source it meant. This pattern, and so the parse and the
+violation count, still match the exact form only.
 """
 
 _WORD_PATTERN = re.compile(r"\w")
 
+BROKEN_MARKER_HEX_MIN = 4
+BROKEN_MARKER_HEX_MAX = 32
+"""The hex lengths a wrong-length marker may have and still count as a broken marker.
+
+Below the minimum a prefix match proves nothing and ``[S1@ab]`` is likelier to be prose
+(a handle, an address); above the maximum the text is not a mangled identifier.
+"""
+
 _MARKER_WITH_LEADING_SPACE = re.compile(
-    rf"[ \t]?\[(?:S\d+@[0-9a-f]{{{IDENTIFIER_DIGEST_CHARS}}})\]"
+    rf"[ \t]?\[(?:S\d+@[0-9a-f]{{{BROKEN_MARKER_HEX_MIN},{BROKEN_MARKER_HEX_MAX}}})\]"
 )
-"""A marker together with the one space that introduced it.
+"""A marker, exact or broken, together with the one space that introduced it.
 
 Taking the space with the marker is what lets ``residents [S1@…].`` become ``residents.``
 without any global whitespace pass — see :func:`strip_citation_markers` for why a global
@@ -65,9 +80,9 @@ pass is not an option.
 """
 
 _MARKER_WITH_LEADING_SPACE_CAPTURED = re.compile(
-    rf"[ \t]?\[(S\d+@[0-9a-f]{{{IDENTIFIER_DIGEST_CHARS}}})\]"
+    rf"[ \t]?\[(S(\d+)@([0-9a-f]{{{BROKEN_MARKER_HEX_MIN},{BROKEN_MARKER_HEX_MAX}}}))\]"
 )
-""":data:`_MARKER_WITH_LEADING_SPACE`, capturing the identifier for :func:`link_citation_markers`."""
+""":data:`_MARKER_WITH_LEADING_SPACE`, capturing identifier, index and hex for linking."""
 
 
 class CitationViolationKind(StrEnum):
@@ -278,8 +293,9 @@ def strip_citation_markers(text: str) -> str:
         text: Model output, possibly carrying markers.
 
     Returns:
-        The same text with every well-formed marker removed. Bracketed text that is not a
-        well-formed identifier is ordinary prose and is left alone, for the same reason
+        The same text with every well-formed marker removed, and every broken marker too
+        (FRE-1873: ``[S<n>@<hex>]`` with a hex run of the wrong length). Other bracketed
+        text is ordinary prose and is left alone, for the same reason
         :data:`CITATION_MARKER_PATTERN` does not match it.
     """
     return _MARKER_WITH_LEADING_SPACE.sub("", text)
@@ -327,6 +343,68 @@ def _markdown_link(url: str) -> str | None:
     return f"[{label}](<{destination}>)"
 
 
+def _resolve_broken_marker(
+    registry: SourceRegistry, index: str, digest: str
+) -> RegisteredSource | None:
+    """Resolve a wrong-length marker to the one source it provably meant (FRE-1873).
+
+    Both halves must hold: the source's ordinal is ``index`` and one of the two hex runs is
+    a prefix of the other. The index alone is never enough, because a model that mangles the
+    digest may also have the wrong ordinal, and a link to the wrong page is worse than none.
+    ``index`` is compared as text, so ``S031`` does not name source 31.
+
+    Args:
+        registry: This turn's registry.
+        index: The digits after ``S``.
+        digest: The hex run after ``@``, whose length is not :data:`IDENTIFIER_DIGEST_CHARS`.
+
+    Returns:
+        The source, or None when this turn registered none that matches.
+    """
+    prefix = f"S{index}@"
+    for source in registry.sources():
+        if not source.identifier.startswith(prefix):
+            continue
+        minted = source.identifier.removeprefix(prefix)
+        if minted.startswith(digest) or digest.startswith(minted):
+            return source
+        return None
+    return None
+
+
+class MalformedMarker(BaseModel):
+    """A broken marker found in model output (FRE-1873).
+
+    Attributes:
+        text: The marker without brackets. Used to count each marker once; never logged.
+        index: The digits after ``S``.
+        hex_length: Length of the hex run, which is not :data:`IDENTIFIER_DIGEST_CHARS`.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    text: str
+    index: str
+    hex_length: int
+
+
+def find_malformed_markers(text: str) -> tuple[MalformedMarker, ...]:
+    """Return every broken marker in ``text``, in output order.
+
+    Args:
+        text: Model output, markers intact.
+
+    Returns:
+        One entry per occurrence of ``[S<n>@<hex>]`` whose hex run has a length other than
+        :data:`IDENTIFIER_DIGEST_CHARS` and within the broken-marker range.
+    """
+    return tuple(
+        MalformedMarker(text=match.group(1), index=match.group(2), hex_length=len(match.group(3)))
+        for match in _MARKER_WITH_LEADING_SPACE_CAPTURED.finditer(text)
+        if len(match.group(3)) != IDENTIFIER_DIGEST_CHARS
+    )
+
+
 def link_citation_markers(text: str, registry: SourceRegistry) -> str:
     """Turn each marker that resolves to a real web source into a link, and strip the rest.
 
@@ -335,6 +413,9 @@ def link_citation_markers(text: str, registry: SourceRegistry) -> str:
     already applied D2 admissibility, so a resolved source is one the turn really retrieved.
     The link shows where a claim came from. It does not certify the claim: verification
     outcomes are recorded apart and are not consulted here.
+
+    A broken marker (wrong hex length) links only when :func:`_resolve_broken_marker` proves
+    which source it meant (FRE-1873).
 
     Every other marker — one this turn never minted, or one whose source has no referent
     (a memory node, the user's words, a ``web_search`` result set) — is removed exactly as
@@ -351,7 +432,11 @@ def link_citation_markers(text: str, registry: SourceRegistry) -> str:
     """
 
     def _replace(match: re.Match[str]) -> str:
-        source = registry.resolve(match.group(1))
+        identifier, index, digest = match.group(1), match.group(2), match.group(3)
+        if len(digest) == IDENTIFIER_DIGEST_CHARS:
+            source = registry.resolve(identifier)
+        else:
+            source = _resolve_broken_marker(registry, index, digest)
         if source is None or source.referent is None:
             return ""
         link = _markdown_link(source.referent)

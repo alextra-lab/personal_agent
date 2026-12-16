@@ -168,3 +168,43 @@ def test_a_cited_primary_search_entry_renders_a_link_and_an_unminted_marker_is_s
     assert linked == (
         f"Paris has 2.1 million residents ([example.com](<{PAGE}>)). It is the capital."
     )
+
+
+# ── Broken markers: wrong hex length (FRE-1873) ─────────────────────────────────────
+
+
+def test_a_wrong_length_marker_with_a_matching_prefix_links_to_its_source() -> None:
+    """The index names a source of this turn and the hex is a prefix of its digest."""
+    registry, ident = _registry_with(PAGE)
+    index, digest = ident.removeprefix("S").split("@")
+
+    shorter = link_citation_markers(f"Claim [S{index}@{digest[:11]}].", registry)
+    longer = link_citation_markers(f"Claim [S{index}@{digest}{digest[:4]}].", registry)
+
+    expected = f"Claim ([example.com](<{PAGE}>))."
+    assert shorter == expected
+    assert longer == expected
+
+
+def test_a_wrong_length_marker_that_does_not_match_a_source_is_removed() -> None:
+    """The index alone never links: a wrong digest, a wrong index, or no source at all."""
+    registry, ident = _registry_with(PAGE)
+    index, digest = ident.removeprefix("S").split("@")
+    wrong_digest = "0" * 11 if not digest.startswith("0" * 11) else "f" * 11
+
+    for broken in (
+        f"[S{index}@{wrong_digest}]",
+        f"[S9@{digest[:11]}]",
+        f"[S0{index}@{digest[:11]}]",
+        "[S31@11319d1ee56]",
+    ):
+        assert link_citation_markers(f"Claim {broken}.", registry) == "Claim.", broken
+
+
+def test_exact_markers_keep_their_behavior() -> None:
+    """An exact marker still links, and an unminted exact marker is still removed."""
+    registry, ident = _registry_with(PAGE)
+
+    linked = link_citation_markers(f"A [{ident}]. B [S9@0123456789abcdef].", registry)
+
+    assert linked == f"A ([example.com](<{PAGE}>)). B."

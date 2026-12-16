@@ -37,6 +37,7 @@ from personal_agent.config.env_loader import Environment
 from personal_agent.config.governance_loader import LiveGovernanceConfig
 from personal_agent.grounding.citations import (
     count_near_miss_markers,
+    find_malformed_markers,
     link_citation_markers,
     parse_citations,
     strip_citation_markers,
@@ -2787,8 +2788,22 @@ def _strip_markers_from_turn(ctx: ExecutionContext) -> None:
         ctx: Execution context.
     """
     registry = ctx.source_registry
+    logged_malformed: set[str] = set()
 
     def _finish(text: str) -> str:
+        # FRE-1873: a marker with the wrong hex length is removed (or linked when the
+        # registry proves its source) like any other. Each is logged once per turn, by
+        # index and length only, because both surfaces carry the same text.
+        for broken in find_malformed_markers(text):
+            if broken.text in logged_malformed:
+                continue
+            logged_malformed.add(broken.text)
+            log.warning(
+                "citation_marker_malformed",
+                trace_id=ctx.trace_id,
+                marker_index=broken.index[:12],
+                marker_hex_length=broken.hex_length,
+            )
         if registry is None:
             return strip_citation_markers(text)
         return link_citation_markers(text, registry)

@@ -1,66 +1,76 @@
-# Last session — master, 2026-12-15
+# Last session — master, 2026-12-16
 
 ## Doing / discussing  (≤5 sentences)
-Master is in the middle of a VPS maintenance window, which the owner ordered: "The vps needs security
-updates and a reboot". The Docker upgrade is done and checked. **The reboot is the next action**, and
-it ends this session. After the reboot, master checks the host, then starts Hindsight (FRE-1856,
-README step 4). **The owner already approved that step:** "2 - after the security updates". No worker runs.
+FRE-1845 (paid models for Hermes), FRE-1860 (Webapp can save settings) and FRE-1859 (no Hindsight
+"recalled N memories" line) are merged and deployed. Each one waits only for an owner check, and the
+check is written on its ticket. No worker runs. The owner last asked whether Hermes can have projects and
+folders. Master offered a persistent `/projects` sandbox folder (size limit, optional backup). The owner
+has not answered.
 
 ## What was decided and why
-- **The owner stays on Hermes.** Seshat stays stopped. Tickets that need Seshat running are Parked,
-  each with its open check named: "1 park". FRE-1620 is Parked. FRE-1763 was adjudicated: 4 criteria
-  pass, and 3 need gateway calls. FRE-1372 is left as it is.
-- **FRE-1855:** the Hermes half (`hermes-redact.js`) is live and checked. The Python half goes live
-  at the next Seshat start, so the ticket is Parked. Master reversed one review point: `token_prefix`
-  stays readable. It is a diagnostic field, and no secret was found in it.
-- **Hindsight, the owner's answers:**
-  - It retains every turn with no approval: "1 ok".
-  - Its logs keep free text: "2a".
-  - The owner asked how turns get removed. The answer: Hindsight memory is append-only by design.
-    Removal is manual (README "What Hindsight keeps"), and an age limit is FRE-1857's question.
-- **Hindsight network design:** the first build put Hindsight on `seshat_hermes_net`, where it could
-  reach the Hermes Webapp. Review moved it to `hindsight-link` (with Hermes) and
-  `seshat_hindsight_model` (with Caddy :8600 only). `hermes_refuse` blocks 10.214.0.0/24.
-- **`hermes` depends on `hindsight` with `required: false`.** A failed memory trial must not take the
-  assistant down. The cost: every turn then logs "Memory lookup failed".
-- **Paid preflight:** the measured prices are on FRE-1856, at under $0.002 per turn. The owner
-  confirmed credit room: "1 - yes". The paid calls start at step 4, not at step 9.
-- **Docker upgrade in the window:** the release notes show about 20 CVE fixes and no breaking change
-  for this host. containerd 2.4 is a minor upgrade from the 2.3 LTS line, and it was accepted for
-  the security fixes.
+- **FRE-1845 scope.** "Just like seshat" means every catalog model and every vendor now. Master asked
+  about this twice and was wrong to ask. The decided scope:
+  - "Simple" means vendor caps only.
+  - A shared cost gate with Seshat (ADR-0065 code in a platform gateway, on the same Postgres
+    counters) is the follow-up, only if Hermes stays.
+  - Seshat's cost gate cannot serve Hermes today. It runs inside `seshat-gateway`, which is stopped
+    under the Hermes harness.
+- **Custom providers.** All four vendors are custom `vendor-*` providers with `HERMES_*_KEY` names.
+  The built-in names are not used, because in Hermes v1.0.3 `OPENAI_API_KEY` alone turns on OpenAI
+  Whisper speech-to-text, fills the picker with the whole vendor catalog, and feeds the credential pool.
+- **Pins.** Every auxiliary task, cron and background review run on qwen4. The owner accepted the cold
+  cache of the review pin.
+- **Context in paid sessions.** These stay near 65K: compression runs on qwen4, and Hermes lowers the
+  threshold to the window of the compression model. Accepted.
+- **Reasoning effort.** GLM-5.3 and DeepSeek get `agent.reasoning_overrides: low`. Hermes would send
+  `medium`, which used up the 16K cap in FRE-1699. Haiku 4.5 needed nothing.
+- **OVH key.** One OVH key serves Hermes and Hindsight: "Just the ovh key you have".
+- **Cap proof dropped.** The owner said: "Wait, how do you plan to test the cap? Move on".
+- **A second-opinion claim that was wrong.** "The model can pin a cron job to a paid provider." It
+  cannot: `tools/cronjob_tools.py:1283-1290` does not forward model or provider.
+- **Deploy without a go.** The FRE-1845 README asked for an owner go before deploy. Master had told the
+  owner that the deploy and the free checks need none, and deployed. FRE-1860 corrected the README
+  line.
+- **FRE-1860.** The owner called the `HERMES_MANAGED` lock "Overkill. Oversecure". The overlay stays as
+  the control. Finding: at each start, Hermes removes the overlay-pinned keys (`platform_toolsets`,
+  `agent.disabled_toolsets`) from the live file. The effective config is unchanged: `check-overlay.py`
+  and `load_config()` both confirm it.
+- **Owner feedback.** "It has taken hours to configure models for Hermes." This is now memory
+  `feedback_hermes_proportionate_security`.
+- **Scaleway keys.** They are now scoped through an IAM application. Seshat's gateway and dev broker
+  share one new key in `.env`, from `seshat-config` commit `49587b4`. Both keys answered 200 on 1-token
+  chats. The scope-refusal test was not conclusive (memory `reference_scaleway_keys_iam_scoped`).
+- **Hermes API Server.** It is on, bound to 127.0.0.1:8642 inside the container only. Master advised
+  leaving it on.
+- **Eval harness for Hermes** (owner's question). Answer: partly. The question sets and judges carry
+  over through a new driver. The recall evals read Seshat's Neo4j directly. Hermes would need its own
+  eval instance, so that tests do not pollute Hindsight. Master offered a study ticket and did not file
+  it.
+- **CI flake.** `test_a_stale_deadline_yields_to_a_newer_turn_on_the_session` failed once on an
+  unrelated PR and passed on the rerun.
 
 ## Worktrees — anything special
-- None remain except the main tree. The FRE-1855 and FRE-1856 worktrees and branches are removed.
-- The untracked `docker/searxng/` is the owner's. Ask before you touch it.
+- None remain except the main tree. The untracked `docker/searxng/` is the owner's. Ask before you
+  touch it.
 
 ## Answers for the fresh start
-- **After the reboot, check these first:**
-  1. `uname -r` prints `6.12.121+deb13-cloud-amd64`, and `/var/run/reboot-required` is gone.
-  2. `make harness-status` shows platform 8/8, Hermes 3/5 (the two Hindsight services do not exist
-     yet), Seshat 0/7 and `filebeat-hermes` 1/1. Also run `make check-filebeat-hermes`.
-  3. The cloudflared log shows "Registered tunnel connection". ES health is green (read with the
-     `.env.elasticsearch` credential). Caddy is healthy and on 4 networks, including
-     `seshat_hindsight_model`.
-  4. The 7 test and eval database containers have restart policy `no`, so they stay down. That is
-     expected.
-- **Then FRE-1856 steps 4 to 8** (`docker/hermes/README.md`, "Hindsight memory trial"). Steps 0 to 3
-  are done, and the images are built and pulled.
-  - Step 4 also recreates `hermes-signal`. The running bridge uses an older image ID than the
-    `0.14.11` tag that was built from `main`.
-  - Compose is now 5.8.1. Its release notes changed the `depends_on` wait paths. The worker measured
-    the wait on 5.5.1, so check that `hermes` waits for `hindsight` and that `hindsight` is healthy.
-  - Step 9 is a turn by the owner on Signal: tell a fact in one session, then ask for it in a new one.
-    Read the first Qwen4 retain reply.
-- **Rollback point** of FRE-1856 (Caddy and compose files): `8c9ddc60`. The old images
-  `seshat-hermes:1.0.3` and `seshat-hermes-proxy:0.1` are still on the host.
-- **Found, no ticket yet:** the Docker apt repository is `bookworm`, but the host is Debian 13
-  `trixie`. Master offered to file a ticket. No answer yet.
-- **Waiting for an owner answer:**
-  1. FRE-1857: the dump location and frequency, the alert threshold and the memory age limit.
-  2. A docs PR for the local LAST_SESSION commits (now 5 ahead of `origin`).
-  3. Whether to delete about 70 screenshots in `.playwright-mcp/`.
-  4. The pending Hermes skill change `28cd9b93` (`maps`).
-  5. The scope and end condition of "You have a standing approved until hermes is fully in place".
-     When the owner answers, copy the words to `OWNER_CONSOLE.md`.
-- **Carried, still open:** FRE-1851 (Approved, needs Seshat), the dead `ES_HOST` line in `.env`, and
-  the Caddy `X-Forwarded-Host` bug at `config/cloud-sim/Caddyfile` (no ticket).
+- **Owner checks.** These close FRE-1845, FRE-1859 and FRE-1860. Read the newest comment of each.
+  - FRE-1845: one "Say OK" per vendor. Then read the usage rows: provider, model and tokens, with no
+    error.
+  - Do not run a Hermes repo config change with a plain `up`. Since FRE-1860, only
+    `HERMES_CONFIG_RESEED=1` applies it, and a re-apply erases the owner's Webapp saves. Diff
+    `config.yaml.before-reseed` first.
+- **Seshat's next start** is the first live use of the new Scaleway key in the gateway and the dev
+  broker. The owner may delete the old Scaleway keys in the console.
+- **Offers waiting for an owner answer:**
+  1. A persistent `/projects` folder for the Hermes sandbox.
+  2. An eval study ticket for Hermes.
+  3. A ticket to check Seshat's own Anthropic and OpenAI keys for caps and scope.
+  4. An upstream issue draft for the iPhone Webapp problems.
+- **Deferred by the owner:** a backup for Seshat's Neo4j and Postgres, "Once we are further along".
+- **Carried, still open:**
+  - FRE-1851: Approved, and it needs Seshat running.
+  - The dead `ES_HOST` line in `.env`.
+  - The Caddy `X-Forwarded-Host` bug at `config/cloud-sim/Caddyfile`, with no ticket.
+  - A stale entry `/opt/seshat/.claude/worktrees/build/.env` in `/etc/hermes-podman/unreadable-paths`,
+    reported and not touched.

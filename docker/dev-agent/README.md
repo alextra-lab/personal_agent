@@ -153,14 +153,30 @@ container never holds a key.
 gateway (`http://caddy:8600`, no `/v1`). Caddy holds the Cloudflare Access credential and adds it; the broker holds
 none and sends no auth header. Compose sets the variable on the broker and adds `caddy` to its guard allowlist.
 The guard matches a host, not a port, so it cannot tell the model listener (`:8600`) from the artifact listener
-(`:8601`). What keeps the broker off `:8601` is that it dials only the base URLs of its providers, and that Caddy
-answers 403 off the paths of `:8600`. A model on a local provider costs 0 per call: the route reserves 0 and settles
-`Settled(0)`, so the job and month caps never stop it, and a missing price is not an error for it (a cloud model
-with no price still is). The job time limit (3,600 s, the token's expiry) and the 150 s call limit still apply.
+(`:8601`, which adds the Cloudflare credential). Caddy does: the broker has a pinned cloud-sim address
+(`172.25.0.200`), and every Caddy listener except `:8600` imports `broker_refuse` as its first line and answers 403 to
+that address (`config/cloud-sim/Caddyfile`). `tests/scripts/test_caddy_broker_refuse.py` pins the address against
+the compose file and the import against every site, and proves the refusal on a scratch Caddy.
+A model on a local provider costs 0 per call: the route reserves 0 and settles `Settled(0)` (also after an error,
+so that nothing ends the job with `cost_unknown`), the job and month caps never stop it, and a missing price is not an
+error for it (a cloud model with no price still is). The job time limit (3,600 s, the token's expiry) still applies.
+A local call has its own limits (`local_*` in `broker.yaml`), because it costs nothing and the paid ones do not fit it:
+
+| | Paid routes | A local model |
+|---|---|---|
+| Output tokens of a call | 8,192 (`max_output_tokens`) | 16,384 (`local_max_output_tokens`) |
+| Call deadline | 150 s (`call_timeout_seconds`) | 600 s (`local_call_timeout_seconds`): a 98,304-token prefill (about 1.2 ms a token) and 16,384 tokens at about 57 tok/s |
+| Prompt | the worst-case bound prices the reserve | above 98,304 tokens: 400 `context_length_exceeded`, so OpenCode compacts (`local_prompt_window_tokens`; an estimate of 3 bytes a token) |
+| Calls in flight | no limit | 1 for each local provider, `local_max_concurrent_calls`: the gateway's primary model shares the 3 server slots. A call that waits more than 30 s gets 429 `model_busy` (OpenCode retries it) |
+
+`opencode.json` gives the model `limit: {context: 98304, output: 16384}` (measured on the pinned image: OpenCode
+accepts it and sends `max_completion_tokens: 16384`). The stale sweep and the shutdown wait use the longer deadline.
+Compose gives the broker 3 minutes to stop, so a restart during a long local call settles that call as `cancelled`
+at the sweep (0 spent).
 The request is the one that the gateway sends for the standard effort level (`default` mode: thinking on, effort
-`high`, `chat_template_kwargs` and the Qwen thinking sampler), with two differences. `max_tokens` is the broker's
-clamp (`max_output_tokens`, 8,192), not the catalog's 16,384, and the agent's `temperature` is not forwarded (the
-mode owns it). The Mac serves one 131,072-token pool for every caller, so run one harness at a time.
+`high`, `chat_template_kwargs` and the Qwen thinking sampler). OpenCode 2.2.5 sends no `temperature`, `top_p` or
+`reasoning_effort` for this model; the broker would drop a `temperature` (the mode owns it). The Mac serves one
+131,072-token pool for every caller, so run one harness at a time.
 The broker does not forward the agent's `temperature` to `claude_sonnet` and `gpt-6.1-sol`: their dialects
 refuse a sampler, and the catalog mode owns it. `claude_sonnet` runs with adaptive thinking at effort `high`
 and `gpt-6.1-sol` with reasoning effort `medium` (their `default` modes). Thinking and reasoning tokens count

@@ -34,7 +34,7 @@ from personal_agent.dev_broker.model_route import ModelRoute, build_model_app
 from personal_agent.dev_broker.relay import build_control_app, resolve_ipv4
 from personal_agent.dev_broker.telemetry import BrokerEventFilter
 from personal_agent.exceptions import BrokerStartupError
-from personal_agent.llm_client.models import ModelConfig
+from personal_agent.llm_client.models import ModelConfig, Placement
 from personal_agent.llm_client.pricing import price_map_entry
 from personal_agent.security import DomainGuard, GuardMode
 
@@ -46,8 +46,11 @@ log = structlog.get_logger(__name__)
 #: Hosts that the broker's egress guard must refuse, whatever its models. A sibling and an unrelated
 #: ``.ai`` host catch an allowlist entry for a parent domain, because the guard also matches parent
 #: domains. The guard matches a host and not a port. When a model's host is ``caddy`` (the model
-#: server of FRE-1864, port 8600), ``http://caddy:8601`` is allowed with it, and the check drops
-#: that probe (it filters the hosts of the models). Only the base URLs of the providers are dialled.
+#: server of FRE-1864, port 8600), ``http://caddy:8601`` (the artifact egress, which adds the
+#: Cloudflare credential) is allowed with it, and the check cannot probe it: it filters the hosts
+#: of the models, and logs each probe that it drops. What refuses the broker on every Caddy
+#: listener but ``:8600`` is the Caddyfile (``broker_refuse``, the broker's pinned cloud-sim
+#: address). ``tests/scripts/test_caddy_broker_refuse.py`` proves it on a scratch Caddy.
 _ALWAYS_REFUSED = (
     "https://example.ai",
     "https://registry.npmjs.org",
@@ -82,9 +85,12 @@ def _provider_of(model_config: ModelConfig, key: str) -> str:
 
 
 def provider_urls(config: BrokerConfig, model_config: ModelConfig) -> list[str]:
-    """Return the base URL of each provider that a model of the broker names.
+    """Return the URL that the client dials for each model of the broker.
 
-    A provider with no declared base URL takes the host that the client's egress check uses.
+    The client dials the model's own ``endpoint`` for a local provider, and falls back to the
+    provider's base URL (``LiteLLMClient._build_local_request``). It dials the provider's base URL
+    for a cloud provider, or the host of its known default. This function follows the same rule, so
+    the check reads the URL that is dialled.
 
     Args:
         config: The broker config.
@@ -104,6 +110,8 @@ def provider_urls(config: BrokerConfig, model_config: ModelConfig) -> list[str]:
         name = _provider_of(model_config, key)
         provider = model_config.providers.get(name)
         url = None if provider is None else provider.base_url or _KNOWN_DEFAULT_HOSTS.get(name)
+        if provider is not None and provider.placement is Placement.LOCAL:
+            url = model_config.models[key].endpoint or url
         if url is None:
             raise BrokerStartupError(f"the provider {name!r} has no known URL")
         if url not in urls:
@@ -146,7 +154,8 @@ def check_egress_guard(guard: DomainGuard, provider_urls: Sequence[str]) -> None
 
     Args:
         guard: The process egress guard that ``LiteLLMClient`` uses.
-        provider_urls: The base URL of each provider that a model of the broker names.
+        provider_urls: The URL that the client dials for each model of the broker
+            (:func:`provider_urls`).
 
     Raises:
         BrokerStartupError: If the guard is not an allowlist, refuses a provider, or allows any
@@ -165,6 +174,10 @@ def check_egress_guard(guard: DomainGuard, provider_urls: Sequence[str]) -> None
     probes = [
         url for url in (*_ALWAYS_REFUSED, *_VENDOR_HOSTS, *siblings) if _host(url) not in hosts
     ]
+    dropped = [url for url in _ALWAYS_REFUSED if url not in probes]
+    if dropped:
+        # A probe on the host of a model cannot hold: the guard has no port. Say so.
+        log.info("dev_broker_egress_probes_dropped", dropped=dropped, trace_id=None)
     allowed = [url for url in probes if guard.check_url(url).allowed]
     if allowed:
         raise BrokerStartupError(f"the egress guard allows more than the providers: {allowed}")
@@ -410,7 +423,10 @@ async def run(config: BrokerConfig) -> None:
                 access_log=False,
                 log_config=None,
                 # In-flight model calls finish and settle before the process exits.
-                timeout_graceful_shutdown=int(config.call_timeout_seconds) + 10,
+                timeout_graceful_shutdown=int(
+                    max(config.call_timeout_seconds, config.local_call_timeout_seconds)
+                )
+                + 10,
             )
         ),
         _Server(
@@ -447,7 +463,8 @@ async def run(config: BrokerConfig) -> None:
         reconcile_forever(
             ledger,
             clock,
-            older_than_seconds=config.call_timeout_seconds + STALE_MARGIN_SECONDS,
+            older_than_seconds=max(config.call_timeout_seconds, config.local_call_timeout_seconds)
+            + STALE_MARGIN_SECONDS,
             interval_seconds=SWEEP_INTERVAL_SECONDS,
         )
     )

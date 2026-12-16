@@ -296,6 +296,17 @@ def test_the_broker_shares_a_network_with_the_caddy_that_serves_the_model(
     assert shared == {"cloud-sim"}
 
 
+def test_the_broker_has_a_fixed_cloud_sim_address_that_caddy_refuses(
+    broker: dict[str, object],
+) -> None:
+    """FRE-1864 review: `broker_refuse` in the Caddyfile names this address.
+
+    tests/scripts/test_caddy_broker_refuse.py pins the two together.
+    """
+    cloud_sim = broker["networks"]["cloud-sim"]  # type: ignore[index]
+    assert cloud_sim["ipv4_address"] == "172.25.0.200"
+
+
 # FRE-1811: the broker's keys are its own, apart from the gateway's. Container name -> `.env` name.
 _BROKER_KEYS = {
     "AGENT_ANTHROPIC_API_KEY": "DEV_BROKER_ANTHROPIC_API_KEY",

@@ -82,8 +82,9 @@ def refuses_temperature(client: LiteLLMClient) -> bool:
     - ``anthropic_adaptive`` (Sonnet 5) has no sampler at all.
     - ``llamacpp_qwen`` and ``llamacpp_qwen4`` accept a temperature, but the mode's sampler is the
       one that the model card names (Qwen4 thinking: temperature 1.0, top_p 0.95), and the gateway
-      sends that. OpenCode can send a temperature of its own (it keeps a default for model ids with
-      ``qwen`` in them; FRE-1864), which would replace the card's value, so the broker drops it.
+      sends that. OpenCode 2.2.5 sends no temperature for a model id with ``qwen`` in it (measured
+      on the pinned image, FRE-1864). The drop keeps it that way if a later OpenCode sends one,
+      which would replace the card's value.
     - ``openai_gpt5`` accepts one only at reasoning effort ``none``. The decision follows the
       effort that the mode resolves to: any other value, or none declared, drops the temperature.
 

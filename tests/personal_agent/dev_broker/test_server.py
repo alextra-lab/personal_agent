@@ -272,6 +272,36 @@ class TestTheModelServerHost:
 
         check_egress_guard(guard, [*_ALL_THREE, "http://caddy:8600/v1"])
 
+    def test_a_dropped_probe_is_logged_not_silent(self) -> None:
+        """FRE-1864 review: the startup check says which probe it could not run."""
+        from structlog.testing import capture_logs
+
+        guard = DomainGuard(
+            mode=GuardMode.ALLOWLIST,
+            allowlist=frozenset(
+                {"api.scaleway.ai", "api.anthropic.com", "api.openai.com", "caddy"}
+            ),
+        )
+
+        with capture_logs() as logs:
+            check_egress_guard(guard, [*_ALL_THREE, "http://caddy:8600/v1"])
+
+        [event] = [e for e in logs if e["event"] == "dev_broker_egress_probes_dropped"]
+        assert "http://caddy:8601" in event["dropped"]
+
+    def test_no_probe_is_dropped_without_a_local_host(self) -> None:
+        from structlog.testing import capture_logs
+
+        guard = DomainGuard(
+            mode=GuardMode.ALLOWLIST,
+            allowlist=frozenset({"api.scaleway.ai", "api.anthropic.com", "api.openai.com"}),
+        )
+
+        with capture_logs() as logs:
+            check_egress_guard(guard, _ALL_THREE)
+
+        assert [e for e in logs if e["event"] == "dev_broker_egress_probes_dropped"] == []
+
 
 class TestProviders:
     def test_the_committed_broker_names_the_three_providers_and_the_model_server(self) -> None:
@@ -300,6 +330,41 @@ class TestProviders:
         )
 
         assert provider_urls(config, load_model_config()) == [_SCALEWAY]
+
+    def test_a_local_model_is_checked_at_the_url_that_the_client_dials(self) -> None:
+        """FRE-1864 review: the client dials ``endpoint or provider.base_url`` for a local model."""
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import provider_urls
+
+        model_config = load_model_config()
+        entry = model_config.models["qwen4-35b-a3b"]
+        moved = entry.model_copy(update={"endpoint": "http://model-host.test:8600"})
+        model_config = model_config.model_copy(
+            update={"models": {**model_config.models, "qwen4-35b-a3b": moved}}
+        )
+        config = load_broker_config().model_copy(
+            update={"models": ("qwen4-35b-a3b",), "default_model": "qwen4-35b-a3b"}
+        )
+
+        assert provider_urls(config, model_config) == ["http://model-host.test:8600"]
+
+    def test_a_cloud_model_keeps_the_provider_url_whatever_its_endpoint(self) -> None:
+        from personal_agent.config import load_model_config
+        from personal_agent.dev_broker.config import load_broker_config
+        from personal_agent.dev_broker.server import provider_urls
+
+        model_config = load_model_config()
+        entry = model_config.models["glm-5.3-scaleway"]
+        moved = entry.model_copy(update={"endpoint": "http://elsewhere.test"})
+        model_config = model_config.model_copy(
+            update={"models": {**model_config.models, "glm-5.3-scaleway": moved}}
+        )
+        config = load_broker_config().model_copy(
+            update={"models": ("glm-5.3-scaleway",), "default_model": "glm-5.3-scaleway"}
+        )
+
+        assert provider_urls(config, model_config) == [_SCALEWAY]
 
     def test_a_missing_key_refuses_to_start_and_names_the_setting_not_the_value(self) -> None:
         from types import SimpleNamespace

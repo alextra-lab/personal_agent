@@ -386,7 +386,8 @@ class TestQwen4Route:
                 "messages": _TURN_ONE,
                 "tools": _TOOLS,
                 "tool_choice": "auto",
-                # What OpenCode sends for a model id with "qwen" in it, and its own effort.
+                # OpenCode 2.2.5 sends none of these for this model (measured on the pinned
+                # image). A later one might: the mode's sampler must still be the one on the wire.
                 "temperature": 0.55,
                 "top_p": 1,
                 "reasoning_effort": "low",
@@ -414,8 +415,9 @@ class TestQwen4Route:
         assert body["top_k"] == 20
         assert "reasoning_effort" not in body
         assert body["stream"] is True
-        # The one difference from the gateway (16,384): the broker's own clamp (max_output_tokens).
-        assert body["max_tokens"] == 8192
+        # The agent asks for more (32,000): the local clamp (local_max_output_tokens) is the
+        # catalog's 16,384, as on the gateway. The paid models keep 8,192.
+        assert body["max_tokens"] == 16384
 
     async def test_a_call_costs_nothing_and_settles_as_a_known_cost_of_zero(
         self, world: _World
@@ -429,7 +431,7 @@ class TestQwen4Route:
         assert response.status_code == 200, response.text
         [(amount, _bound, max_output, _now)] = ledger.reserved
         assert amount == Decimal(0)
-        assert max_output == 8192
+        assert max_output == 16384
         settled = _settled(ledger)
         assert (settled.cost_usd, settled.input_tokens, settled.output_tokens) == (0, 1234, 56)
         assert at(_stream(response.text).usage, "prompt_tokens") == 1234

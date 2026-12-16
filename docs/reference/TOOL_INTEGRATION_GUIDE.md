@@ -265,8 +265,11 @@ as its per-trace `/sandbox` scratch. Rules (`primitives/session_workspace.py`):
   per session in `sessions/.used/`, in the root-owned root and out of reach of the sandbox, so a changed folder time cannot
   keep a folder alive. The gateway sweeps once an hour and does not follow a link.
 - The approval rules are unchanged: `run_python` runs without a card, and `run_python(network=true)` asks.
-- The sandbox image has `unittest`; it has no `pytest`. It also has the Node.js LTS `node` binary (FRE-1875, image tag
-  `seshat-sandbox-python:0.2`, no npm), so a JavaScript test runs with `subprocess.run(['node', 'test.js'], cwd='/workspace')`
+- The sandbox image (`seshat-sandbox-python:0.3`, no npm) has `unittest` and `pytest` (pinned, FRE-1867). Its entrypoint is
+  `python -P -c`, so the working directory is not on `sys.path` (FRE-1866); a child process that the script starts is not
+  affected, except in a `network=true` run, where `sandbox.py` sets `PYTHONSAFEPATH=1` so that a child Python process also
+  ignores `/sandbox`. It also has the Node.js LTS `node` binary (FRE-1875), so a JavaScript test runs with
+  `subprocess.run(['node', 'test.js'], cwd='/workspace')`
   from `run_python`. `bash` runs in the gateway, has no `/workspace`, and is not for build or test work.
 
 ---

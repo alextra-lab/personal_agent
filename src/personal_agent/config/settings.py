@@ -3158,7 +3158,7 @@ class AppConfig(BaseSettings):
 
     # Docker sandbox (FRE-261 — Step 5: run_python primitive)
     sandbox_image: str = Field(
-        default="seshat-sandbox-python:0.2",
+        default="seshat-sandbox-python:0.3",
         description=(
             "Docker image used by the run_python primitive tool. "
             "Build with: make sandbox-build. "

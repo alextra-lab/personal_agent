@@ -76,10 +76,13 @@ run_python_tool = ToolDefinition(
         "after its last use. The size limit also caps every single file that the script writes, "
         "in /workspace and in /sandbox. A call with network=true gets no /workspace, because a "
         "module planted there would run with network access: such a call starts in /sandbox, as "
-        "before. To run tests that you wrote with write, use the standard library: "
-        'run_python(script="import subprocess, sys; '
+        "before. The working directory is not on sys.path, so a script that imports a module "
+        "from /workspace starts with sys.path.insert(0, '/workspace'). "
+        "To run tests that you wrote with write, start the runner as a child process in "
+        '/workspace: run_python(script="import subprocess, sys; '
         "subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-v'], cwd='/workspace')\"); "
-        "pytest is not installed, and the network is off, so pip cannot install it. "
+        "for pytest (version 9.2.0 is installed) use '-m', 'pytest', '-v' in place of "
+        "'-m', 'unittest', 'discover', '-v'. The network is off, so pip cannot install more. "
         "The sandbox holds Python and Node.js (node, no npm). To test JavaScript, write the files "
         "to /workspace and run node with subprocess from run_python: "
         'run_python(script="import subprocess; '

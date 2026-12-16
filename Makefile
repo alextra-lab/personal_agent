@@ -378,7 +378,7 @@ tool-failure-coverage:
 # ─── Sandbox image ────────────────────────────────────────────────────────────
 
 sandbox-build:  ## Build the Python sandbox image for run_python
-	docker build -t seshat-sandbox-python:0.2 docker/sandbox/ -f docker/sandbox/Dockerfile.python
+	docker build -t seshat-sandbox-python:0.3 docker/sandbox/ -f docker/sandbox/Dockerfile.python
 
 # ─── Development agent images (ADR-0159, FRE-1682) ────────────────────────────
 

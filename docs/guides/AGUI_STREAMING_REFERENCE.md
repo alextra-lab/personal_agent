@@ -138,7 +138,7 @@ Every message is a JSON text frame with a `type` field.
 |--------|--------|---------|
 | `CONNECT` | `last_seq` (integer, default 0), `attach` (boolean) | The first message. `last_seq` is the replay watermark. `attach: true` is for a page that holds nothing in memory. |
 | `PING` | none | Heartbeat. The server answers with `PONG`. |
-| `APPROVAL_DECISION` or `INTERRUPT_RESPONSE` | `request_id`, `decision` | The answer to a tool approval request. An approval of a card that offers a model choice also carries `model`, the `id` that the owner chose. A message with no `model` means the card's default. A `model` that the card did not offer refuses the call. |
+| `APPROVAL_DECISION` or `INTERRUPT_RESPONSE` | `request_id`, `decision` | The answer to a tool approval request. An approval of a card that offers a model choice also carries `model`, the `id` that the owner chose. A message with no `model` means the card's default. A `model` that the card did not offer refuses the call. The answer to the question card of the `ask_owner` tool (FRE-1874) is an approval with `decision` `approve` and `answers`: a list with one `{"selected": [labels], "other": text or null}` object for each question, in order. The tool checks `answers` against the questions of the card. |
 | `CONSTRAINT_DECISION` | `request_id`, `decision`, `remember` (boolean) | The answer to a `CONSTRAINT_PAUSE`. An unknown `decision` is replaced by the default option. |
 | `USER_CANCEL` | none | Stops the running turn. |
 

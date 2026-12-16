@@ -1,13 +1,14 @@
-# Harness switch: Hermes or Seshat (FRE-1852)
+# Harness switch: Hermes, Seshat or both (FRE-1852, FRE-1868)
 
-Hermes and Seshat do not run at the same time. They share the one local model, and the platform stays on.
-The owner decides when to switch. Decision record: the strategy doc, Decided list, 2026-12-13.
+The state is `seshat`, `hermes` or `both`. In `seshat` and `hermes`, one harness runs at a time. In `both`
+(FRE-1868, owner decision 2026-12-16), the two harnesses run together, and tests go to one harness at a time.
+The platform stays on in every state. The owner decides when to switch. Decision record: the strategy doc, Decided list, 2026-12-13.
 
 | Part | Services | Runs |
 |------|----------|------|
 | Platform | `postgres`, `elasticsearch`, `tempo`, `otel-collector`, `grafana`, `caddy`, `filebeat`, `cloudflared` | Always |
-| Seshat harness | `seshat-gateway`, `seshat-pwa`, `neo4j`, `redis`, `seshat-dev-broker`, `dev-agent-proxy`, `dev-fetch-proxy` | When Seshat is active |
-| Hermes harness | `hermes`, `hermes-signal`, `hermes-proxy` (compose project `hermes`; the one-shots `hermes-config` and `hermes-overlay-check` start with it) | When Hermes is active |
+| Seshat harness | `seshat-gateway`, `seshat-pwa`, `neo4j`, `redis`, `seshat-dev-broker`, `dev-agent-proxy`, `dev-fetch-proxy` | When Seshat is active, or in `both` |
+| Hermes harness | `hermes`, `hermes-signal`, `hermes-proxy` (compose project `hermes`; the one-shots `hermes-config` and `hermes-overlay-check` start with it) | When Hermes is active, or in `both` |
 
 The lists are in `infrastructure/scripts/harness.sh`. `tests/scripts/test_harness_switch.py` pins them to
 both compose files, so a new service fails the test until someone puts it in a list.
@@ -21,6 +22,7 @@ make harness-status                   # the state and the running services; exit
 make harness HARNESS=hermes HARNESS_DRY_RUN=1   # print the Docker commands, run none, write nothing
 make harness HARNESS=hermes           # stop the Seshat harness, start Hermes
 make harness HARNESS=seshat           # stop the Hermes harness, start Seshat
+make harness HARNESS=both             # start the harness that is not running; stop nothing
 ```
 
 What a switch does, in this order:
@@ -32,6 +34,20 @@ What a switch does, in this order:
    volume or network is removed, and the network `seshat_hermes_net` is never touched.
 4. It starts the new harness: `docker compose -p hermes -f docker/hermes/docker-compose.yml up -d`, or
    `up -d` of the seven Seshat services.
+
+`switch both` (FRE-1868) starts a harness only when at least one of its services is not running. It starts
+the Seshat harness with `up -d` of the seven Seshat services, and the Hermes harness with the Hindsight
+checks of step 0, `hermes up -d` and the shipper build. A harness that runs in full gets no command, so
+Compose cannot recreate its containers. It stops nothing, so it skips the busy check. It writes the state
+`both` after the Hindsight checks and before the first start. Switching from `both` to `seshat` or `hermes`
+stops the other harness as before, with the busy check for `hermes`.
+
+In the state `both`:
+
+- `guard` allows every service, and `up` acts as in `seshat` (a plain `up -d`; no `--no-deps`).
+- `status` expects every service of both harnesses. If one service of either harness is down, it names the
+  service, prints `MISMATCH` and exits 1.
+- A deploy, `make rebuild SERVICE=seshat-gateway` and the other Seshat targets pass the guard.
 
 Give the options as make variables, **after** the target. A variable before `make` does not match the
 owner's ask rule `Bash(make harness:*)`, and the command would run without a prompt.
@@ -86,12 +102,20 @@ active harness comes back, and the other one stays down. Check it:
 
 ```bash
 make harness-status       # exit 1 and "MISMATCH" if the containers do not match the state file
-make harness HARNESS=$(cat telemetry/harness_state)   # repeat the last switch, if you need it
+make harness HARNESS=$(cat telemetry/harness_state)   # repeat the last switch, if you need it (also for `both`)
 ```
 
 Docker does not enforce `depends_on` at a daemon restart. If `hermes` started before `hermes-signal` was
 healthy, run `docker compose -p hermes up -d` (see `docker/hermes/README.md`). The Podman sandbox
 runtime of Hermes is a systemd unit and does not depend on the switch.
+
+## The state `both` and the Hindsight alerts
+
+The host heartbeat (`docker/hermes/heartbeat/harness-heartbeat`) writes `state=unknown` for any value except
+`hermes` and `seshat`, and the Hindsight Grafana rules trust only `state=hermes`. So while the state file says
+`both`, those rules stay silent, even though Hermes runs. The nightly Hindsight backup treats `both` as an
+unknown value: it logs a warning, and it does not skip. This is a known gap (FRE-1868); the ticket did not
+cover it.
 
 ## Alerts: nothing reaches the owner's phone in a switch
 

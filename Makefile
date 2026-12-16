@@ -80,7 +80,7 @@ help:
 	@echo "  make rebuild-pwa          VPS: build + restart the production PWA only"
 	@echo "  make rebuild-filebeat-hermes  VPS: build + recreate the Hermes log shipper (config hash label)"
 	@echo "  make check-filebeat-hermes    VPS: the running shipper image matches git (exit 1 if not)"
-	@echo "  make harness HARNESS=hermes|seshat   VPS: stop the other harness, start this one (FRE-1852)"
+	@echo "  make harness HARNESS=hermes|seshat|both   VPS: hermes or seshat: stop the other, start this one; both: start the one that is down, stop none (FRE-1852, FRE-1868)"
 	@echo "  make harness-status       VPS: the active harness and the running services"
 	@echo "  make shell SERVICE=x      Exec shell into a service (bash, sh fallback)"
 	@echo "  make health               Ping /health (port 9000 local, 9001 cloud)"
@@ -184,11 +184,12 @@ check-filebeat-hermes:
 	  echo "filebeat-hermes: state '$${state:-missing}', label '$${have:-none}', git '$$want'. Run: make rebuild-filebeat-hermes" >&2; exit 1; \
 	fi
 
-# Harness switch (FRE-1852): Hermes or Seshat runs, never both. Stops with `stop`, never `down`. Run it
+# Harness switch (FRE-1852, FRE-1868): Hermes or Seshat runs, or both (HARNESS=both). Stops with `stop`, never `down`. Run it
 # on the VPS. The ask rule in .claude/settings.json covers it, and the worker hooks block it.
 # Give the options as make variables, after the target (a variable before `make` misses the ask rule):
 #   make harness HARNESS=hermes HARNESS_DRY_RUN=1   prints the Docker commands and runs none
 #   make harness HARNESS=hermes HARNESS_FORCE=1     skips the busy check
+#   make harness HARNESS=both                       starts the harness that is down, stops none
 harness:
 	@bash infrastructure/scripts/harness.sh switch "$(HARNESS)"
 

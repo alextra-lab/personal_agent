@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-# harness.sh — run Hermes or Seshat, never both (FRE-1852)
+# harness.sh — run Hermes, Seshat, or both (FRE-1852, FRE-1868)
 #
 # Run on the VPS, from the repository root:   make harness HARNESS=hermes|seshat
+#                                             make harness HARNESS=both
 #                                             make harness-status
 #
 # The platform (Caddy, cloudflared, Postgres, Elasticsearch, Filebeat, OTel collector, Tempo,
 # Grafana) always runs. The Seshat harness and the Hermes harness (the `hermes` Compose project in
-# docker/hermes) take turns. The active one is recorded in one state file outside git. A missing
-# file means `seshat`.
+# docker/hermes) take turns, or run together (the state `both`, FRE-1868). The state is recorded in
+# one state file outside git. A missing file means `seshat`.
 #
 # One add-on is neither platform nor harness: `filebeat-hermes` (FRE-1854), the shipper of the Hermes
 # logs. It sits behind a Compose profile (the Hermes volume must exist), so `up` with no name never
@@ -19,17 +20,23 @@
 #
 # Commands:
 #   switch hermes|seshat   stop the other harness, then start this one
-#   status                 print the state and the running services; exit 1 on a mismatch
+#   switch both            start the harness that is not running; stop nothing, and skip the busy check
+#   status                 print the state and the running services; exit 1 on a mismatch. The state
+#                          `both` expects every service of both harnesses
 #   up [SERVICE...]        `up -d` for a deploy: the same as before while Seshat is active; while
-#                          Hermes is active it starts platform services only, with --no-deps
-#   guard [SERVICE...]     exit 1 if Hermes is active and the command would start a Seshat service
+#                          Hermes is active it starts platform services only, with --no-deps. The state
+#                          `both` acts like `seshat`
+#   guard [SERVICE...]     exit 1 if Hermes is active and the command would start a Seshat service. The
+#                          state `both` allows every service
 #
 # Rules that this script keeps:
-#   - `switch hermes` first checks that the Hindsight env file and the network `seshat_hindsight_model` exist, and
+#   - `switch hermes` and `switch both` first check that the Hindsight env file and the network `seshat_hindsight_model` exist, and
 #     refuses with no change if one is missing (FRE-1856).
 #   - It stops with `stop`, never `down`. No container, volume or network is removed. The network
 #     seshat_hermes_net belongs to Caddy and is never touched.
 #   - `restart: unless-stopped` keeps a stopped service stopped after a reboot.
+#   - `switch both` starts a harness only when one of its services is not running. A harness that runs
+#     in full gets no command, so the running containers stay untouched.
 #   - Before it stops the Seshat harness it refuses if a dev job is active or a chat turn is open.
 #
 # Environment (for tests and for master). With make, give these AFTER the target, as make variables:
@@ -122,8 +129,8 @@ read_state() {
     state="$(head -n 1 "$STATE_FILE" | tr -d '[:space:]')"
   fi
   case "$state" in
-    seshat | hermes) printf '%s\n' "$state" ;;
-    *) die "the state file holds '$state', not seshat or hermes. Fix $STATE_FILE" ;;
+    seshat | hermes | both) printf '%s\n' "$state" ;;
+    *) die "the state file holds '$state', not seshat, hermes or both. Fix $STATE_FILE" ;;
   esac
 }
 
@@ -180,6 +187,27 @@ hindsight_preflight() {
     die "the network $network does not exist, and 'hindsight' needs it. Recreate Caddy first (docker/hermes/README.md, 'Hindsight memory trial', step 0). Nothing was changed"
 }
 
+# Start the Hermes harness (the `hermes` project and then the shipper). Used by `switch hermes` and `switch both`.
+start_hermes() {
+  hermes up -d
+  # The shipper needs the Hermes volume, which exists now. It bakes its config into the image, so
+  # it is built with the hash of the baked files, by the same make target as a deploy
+  # (`make rebuild-filebeat-hermes`). A plain `up -d` would keep an old image, and
+  # `make check-filebeat-hermes` would then read no hash. A failure here does not undo the switch.
+  run make -C "$REPO_ROOT" rebuild-filebeat-hermes ||
+    echo "harness: the add-on ${ADDONS[*]} did not start. Run: make rebuild-filebeat-hermes" >&2
+}
+
+# True when one service of the list is not running. $1 is the `running` output, the rest is the list.
+any_down() {
+  local running_now="$1" name
+  shift
+  for name in "$@"; do
+    grep -qx "$name" <<<"$running_now" || return 0
+  done
+  return 1
+}
+
 cmd_switch() {
   local target="${1:-}"
   case "$target" in
@@ -188,20 +216,31 @@ cmd_switch() {
       busy_check
       write_state hermes
       cloud stop "${SESHAT[@]}"
-      hermes up -d
-      # The shipper needs the Hermes volume, which exists now. It bakes its config into the image, so
-      # it is built with the hash of the baked files, by the same make target as a deploy
-      # (`make rebuild-filebeat-hermes`). A plain `up -d` would keep an old image, and
-      # `make check-filebeat-hermes` would then read no hash. A failure here does not undo the switch.
-      run make -C "$REPO_ROOT" rebuild-filebeat-hermes ||
-        echo "harness: the add-on ${ADDONS[*]} did not start. Run: make rebuild-filebeat-hermes" >&2
+      start_hermes
       ;;
     seshat)
       write_state seshat
       hermes stop "${HERMES[@]}"
       cloud up -d "${SESHAT[@]}"
       ;;
-    *) die "usage: harness.sh switch hermes|seshat" ;;
+    both)
+      # FRE-1868: start the group that is not running (in full), and stop nothing. No busy check: no
+      # service stops. A group that runs in full gets no command, so `up -d` cannot recreate it.
+      local cloud_running hermes_running
+      cloud_running="$(running cloud)"
+      hermes_running="$(running hermes)"
+      if any_down "$hermes_running" "${HERMES[@]}"; then
+        hindsight_preflight
+      fi
+      write_state both
+      if any_down "$cloud_running" "${SESHAT[@]}"; then
+        cloud up -d "${SESHAT[@]}"
+      fi
+      if any_down "$hermes_running" "${HERMES[@]}"; then
+        start_hermes
+      fi
+      ;;
+    *) die "usage: harness.sh switch hermes|seshat|both" ;;
   esac
   echo "harness: $target is active. Check it with: make harness-status" >&2
 }
@@ -243,12 +282,23 @@ cmd_status() {
   if [ "$state" = seshat ] && [ "${#hermes_up[@]}" -gt 0 ]; then
     die "MISMATCH: Seshat is active, but Hermes services run. Run: make harness HARNESS=seshat"
   fi
+  if [ "$state" = both ]; then
+    local down=()
+    for name in "${SESHAT[@]}"; do
+      grep -qx "$name" <<<"$cloud_running" || down+=("$name")
+    done
+    for name in "${HERMES[@]}"; do
+      grep -qx "$name" <<<"$hermes_running" || down+=("$name")
+    done
+    [ "${#down[@]}" -eq 0 ] ||
+      die "MISMATCH: both harnesses are expected, but these services do not run: ${down[*]}. Run: make harness HARNESS=both"
+  fi
 }
 
 cmd_up() {
   local state service targets=()
   state="$(known_state)"
-  if [ "$state" = seshat ]; then
+  if [ "$state" = seshat ] || [ "$state" = both ]; then
     cloud up -d "$@"
     return 0
   fi
@@ -291,5 +341,5 @@ case "$command" in
   status) cmd_status ;;
   up) cmd_up "$@" ;;
   guard) cmd_guard "$@" ;;
-  *) die "usage: harness.sh switch hermes|seshat | status | up [SERVICE...] | guard [SERVICE...]" ;;
+  *) die "usage: harness.sh switch hermes|seshat|both | status | up [SERVICE...] | guard [SERVICE...]" ;;
 esac

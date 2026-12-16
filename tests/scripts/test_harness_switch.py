@@ -317,7 +317,9 @@ def test_a_switch_stops_the_old_harness_before_it_starts_the_new_one(harness: Ha
     assert harness.commands()[-1].endswith("filebeat-hermes")
 
 
-@pytest.mark.parametrize("bad", ["", "both", "Hermes", "hermes seshat", "hermes;ls", "-v"])
+@pytest.mark.parametrize(
+    "bad", ["", "Both", "both seshat", "Hermes", "hermes seshat", "hermes;ls", "-v"]
+)
 def test_an_unknown_target_is_refused(harness: Harness, bad: str) -> None:
     result = harness.script("switch", bad) if bad else harness.script("switch")
     assert result.returncode != 0
@@ -456,7 +458,7 @@ def test_dry_run_0_runs_for_real(harness: Harness) -> None:
     assert harness.state.read_text().strip() == "hermes"
 
 
-@pytest.mark.parametrize("content", ["", "both\n", "HERMES\n", "hermes seshat\n"])
+@pytest.mark.parametrize("content", ["", "BOTH\n", "HERMES\n", "hermes seshat\n"])
 def test_a_bad_state_file_stops_every_start(harness: Harness, content: str) -> None:
     harness.state.parent.mkdir(parents=True)
     harness.state.write_text(content)
@@ -817,3 +819,211 @@ def test_switch_to_seshat_needs_neither_the_env_file_nor_the_network(
         "switch", "seshat", HINDSIGHT_ENV_FILE=str(tmp_path / "missing.env"), FAKE_NETWORK_FAIL="1"
     )
     assert result.returncode == 0, result.stderr
+
+
+# ── FRE-1868: the state `both` ──────────────────────────────────────────────────────────────────
+
+_ALL_SESHAT = "\n".join(_SESHAT) + "\n"
+_ALL_HERMES = "\n".join(_HERMES) + "\n"
+_PLATFORM_UP = "\n".join(_PLATFORM) + "\n"
+_SHIPPER = ["cloud build filebeat-hermes", "cloud up -d --no-deps --build filebeat-hermes"]
+
+
+def test_switch_both_from_seshat_starts_hermes_and_stops_nothing(harness: Harness) -> None:
+    harness.set_state("seshat")
+    result = harness.script("switch", "both", FAKE_RUNNING_CLOUD=_PLATFORM_UP + _ALL_SESHAT)
+    assert result.returncode == 0, result.stderr
+    assert harness.changing_commands() == ["hermes up -d", *_SHIPPER]
+    assert harness.state.read_text().strip() == "both"
+    assert harness.network_reads() == ["network inspect seshat_hindsight_model"]
+
+
+def test_switch_both_from_hermes_starts_the_seshat_services_and_stops_nothing(
+    harness: Harness,
+) -> None:
+    harness.set_state("hermes")
+    result = harness.script(
+        "switch",
+        "both",
+        FAKE_RUNNING_CLOUD=_PLATFORM_UP,
+        FAKE_RUNNING_HERMES=_ALL_HERMES,
+    )
+    assert result.returncode == 0, result.stderr
+    [start] = harness.changing_commands()
+    assert start.startswith("cloud up -d ")
+    assert sorted(_services(start, "up")) == sorted(_SESHAT)
+    assert not set(_services(start, "up")) & set(_PLATFORM)
+    assert harness.state.read_text().strip() == "both"
+    # Hermes runs in full: no Hindsight read, no Hermes command, no shipper build.
+    assert harness.network_reads() == []
+    assert not any(
+        c.startswith("hermes ") or "filebeat-hermes" in c for c in harness.changing_commands()
+    )
+
+
+def test_switch_both_with_both_running_runs_no_start_command(harness: Harness) -> None:
+    """A group that runs in full gets no `up -d`: Compose could recreate a container with new config."""
+    harness.set_state("both")
+    result = harness.script(
+        "switch",
+        "both",
+        FAKE_RUNNING_CLOUD=_PLATFORM_UP + _ALL_SESHAT,
+        FAKE_RUNNING_HERMES=_ALL_HERMES,
+    )
+    assert result.returncode == 0, result.stderr
+    assert harness.changing_commands() == []
+    assert harness.state.read_text().strip() == "both"
+
+
+def test_switch_both_with_nothing_running_starts_both_groups(harness: Harness) -> None:
+    result = harness.script("switch", "both")
+    assert result.returncode == 0, result.stderr
+    seshat, hermes_up, *shipper = harness.changing_commands()
+    assert sorted(_services(seshat, "up")) == sorted(_SESHAT)
+    assert hermes_up == "hermes up -d"
+    assert shipper == _SHIPPER
+    assert harness.state.read_text().strip() == "both"
+
+
+def test_switch_both_starts_a_group_that_is_only_partly_up(harness: Harness) -> None:
+    result = harness.script(
+        "switch",
+        "both",
+        FAKE_RUNNING_CLOUD=_PLATFORM_UP + "seshat-gateway\n",
+        FAKE_RUNNING_HERMES=_ALL_HERMES,
+    )
+    assert result.returncode == 0, result.stderr
+    [start] = harness.changing_commands()
+    assert sorted(_services(start, "up")) == sorted(_SESHAT)
+
+
+@pytest.mark.parametrize("running", ["", _ALL_SESHAT, _ALL_HERMES, _ALL_SESHAT + _ALL_HERMES])
+def test_switch_both_never_stops_or_removes_anything(harness: Harness, running: str) -> None:
+    result = harness.script(
+        "switch", "both", FAKE_RUNNING_CLOUD=running, FAKE_RUNNING_HERMES=running
+    )
+    assert result.returncode == 0, result.stderr
+    for command in harness.commands():
+        words = set(command.split())
+        assert not {"stop", "down", "rm", "kill", "prune", "network", "volume", "-v"} & words, (
+            command
+        )
+        assert not any("seshat_hermes_net" in w for w in words)
+
+
+def test_switch_both_does_not_run_the_busy_check(harness: Harness) -> None:
+    """Nothing stops, so a dev job or an open turn is no reason to refuse."""
+    result = harness.script("switch", "both", FAKE_PSQL_OUT="1 2 3")
+    assert result.returncode == 0, result.stderr
+    assert not any(" psql " in f" {c} " for c in harness.commands())
+
+
+def test_switch_both_refuses_without_the_hindsight_network_and_changes_nothing(
+    harness: Harness,
+) -> None:
+    harness.set_state("seshat")
+    result = harness.script("switch", "both", FAKE_NETWORK_FAIL="1")
+    assert result.returncode == 1
+    assert "seshat_hindsight_model" in result.stderr
+    assert harness.changing_commands() == []
+    assert harness.state.read_text().strip() == "seshat"
+
+
+def test_switch_both_dry_run_prints_the_commands_and_writes_no_state(harness: Harness) -> None:
+    result = harness.script("switch", "both", HARNESS_DRY_RUN="1")
+    assert result.returncode == 0, result.stderr
+    assert harness.changing_commands() == []
+    assert not harness.state.exists()
+    printed = [line for line in result.stdout.splitlines() if line.startswith("+ docker")]
+    assert any(" up -d seshat-gateway " in line for line in printed)
+    assert not any(" stop " in line for line in printed)
+
+
+def test_guard_allows_every_service_while_both_run(harness: Harness) -> None:
+    harness.set_state("both")
+    for service in _SESHAT + _PLATFORM + _ADDONS:
+        assert harness.script("guard", service).returncode == 0, service
+    assert harness.script("guard", *_SESHAT).returncode == 0
+    assert harness.script("guard").returncode == 0, "no name: every service may start"
+    assert harness.commands() == []
+
+
+def test_guard_still_refuses_a_seshat_service_while_hermes_is_active(harness: Harness) -> None:
+    harness.set_state("hermes")
+    assert harness.script("guard", "seshat-gateway").returncode != 0
+    assert harness.script("guard", "caddy").returncode == 0
+
+
+def test_up_acts_as_in_the_seshat_state_while_both_run(harness: Harness) -> None:
+    harness.set_state("both")
+    assert harness.script("up").returncode == 0
+    assert harness.script("up", "seshat-gateway").returncode == 0
+    assert harness.script("up", "caddy").returncode == 0
+    assert harness.commands() == ["cloud up -d", "cloud up -d seshat-gateway", "cloud up -d caddy"]
+
+
+def test_make_rebuild_of_a_seshat_service_passes_the_guard_while_both_run(
+    harness: Harness,
+) -> None:
+    harness.set_state("both")
+    for service in ("seshat-gateway", "seshat-pwa", "seshat-dev-broker"):
+        result = _make(harness, "-n", "rebuild", "ENV=cloud", f"SERVICE={service}")
+        assert result.returncode == 0, result.stderr
+        assert f"harness.sh guard {service}" in result.stdout
+        assert harness.script("guard", service).returncode == 0
+    assert harness.commands() == []
+
+
+def test_make_harness_both_runs_the_switch(harness: Harness) -> None:
+    dry = _make(harness, "harness", "HARNESS=both", "HARNESS_DRY_RUN=1")
+    assert dry.returncode == 0, dry.stderr
+    assert "up -d seshat-gateway" in dry.stdout
+    assert not harness.state.exists()
+
+
+def test_status_both_is_clean_when_every_service_of_both_groups_runs(harness: Harness) -> None:
+    harness.set_state("both")
+    result = harness.script(
+        "status",
+        FAKE_RUNNING_CLOUD=_PLATFORM_UP + _ALL_SESHAT,
+        FAKE_RUNNING_HERMES=_ALL_HERMES,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "active harness (state file): both" in result.stdout
+    assert "seshat harness running (7/7)" in result.stdout
+    assert "hermes harness running (5/5)" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("cloud", "hermes_running", "missing"),
+    [
+        (_PLATFORM_UP, _ALL_HERMES, _SESHAT),
+        (_PLATFORM_UP + _ALL_SESHAT, "", _HERMES),
+        (_PLATFORM_UP + _ALL_SESHAT, "hermes\nhindsight\n", ["hermes-signal", "hermes-proxy"]),
+        (
+            _PLATFORM_UP + "seshat-gateway\n",
+            _ALL_HERMES,
+            [n for n in _SESHAT if n != "seshat-gateway"],
+        ),
+        ("", "", _SESHAT + _HERMES),
+    ],
+    ids=["seshat-down", "hermes-down", "hermes-partial", "seshat-partial", "both-down"],
+)
+def test_status_both_reports_a_mismatch_when_a_group_is_down(
+    harness: Harness, cloud: str, hermes_running: str, missing: list[str]
+) -> None:
+    harness.set_state("both")
+    result = harness.script("status", FAKE_RUNNING_CLOUD=cloud, FAKE_RUNNING_HERMES=hermes_running)
+    assert result.returncode != 0
+    assert "MISMATCH" in result.stderr
+    for name in missing:
+        assert name in result.stderr
+    assert "HARNESS=both" in result.stderr
+
+
+def test_status_of_seshat_and_hermes_ignores_the_new_check(harness: Harness) -> None:
+    """The old states keep their rule: a group that is down is no mismatch."""
+    harness.set_state("seshat")
+    assert harness.script("status", FAKE_RUNNING_CLOUD=_PLATFORM_UP).returncode == 0
+    harness.set_state("hermes")
+    assert harness.script("status", FAKE_RUNNING_HERMES=_ALL_HERMES).returncode == 0

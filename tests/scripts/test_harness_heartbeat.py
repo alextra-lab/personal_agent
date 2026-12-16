@@ -90,7 +90,20 @@ def test_the_line_carries_the_state_in_the_shape_of_the_hermes_log(
     )
 
 
-@pytest.mark.parametrize("content", [None, "", "garbage", "hermes seshat", "HERMES"])
+def test_the_state_both_is_written_as_hermes_so_the_hindsight_rules_stay_active(
+    rig: dict[str, object],
+) -> None:
+    """FRE-1868: Hermes runs in `both`. `unknown` would silence every rule that needs `state=hermes`."""
+    Path(str(rig["state"])).write_text("both\n")
+    done = _run(rig)
+    assert done.returncode == 0, done.stderr
+    (line,) = _log(rig).read_text().splitlines()
+    match = _LINE.match(line)
+    assert match and match.group(1) == "hermes"
+    assert "both" not in line and "unknown" not in line
+
+
+@pytest.mark.parametrize("content", [None, "", "garbage", "hermes seshat", "HERMES", "BOTH"])
 def test_a_missing_or_unknown_state_is_written_as_unknown_and_never_as_hermes(
     rig: dict[str, object], content: str | None
 ) -> None:

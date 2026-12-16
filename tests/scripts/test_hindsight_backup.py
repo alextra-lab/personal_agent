@@ -478,6 +478,20 @@ def test_the_wait_ends_in_a_skip_when_the_harness_switches_to_seshat(rig: Rig) -
     assert rig.dumps() == [] and rig.s3.objects == {} and rig.ntfy.posts == []
 
 
+@requires_tools
+def test_the_state_both_waits_for_the_database_like_hermes_and_does_not_warn(rig: Rig) -> None:
+    """FRE-1868: Hermes runs in `both`, so a boot race is waited out, and `both` is no unknown value."""
+    rig.state_file.write_text("both\n")
+    done = rig.run(
+        STUB_DB="up_after_2", HINDSIGHT_BACKUP_WAIT_SECONDS="20", HINDSIGHT_BACKUP_WAIT_INTERVAL="1"
+    )
+    assert done.returncode == 0, done.stderr
+    assert _ps_calls(rig) == 3, "it looked again until the container was there"
+    assert rig.dumps() == ["hindsight-20261215T023000Z.dump"] and rig.remote_dumps()
+    assert "waiting" in done.stdout
+    assert "unknown value" not in done.stdout + done.stderr
+
+
 @pytest.mark.parametrize("state", [None, "garbage"])
 @requires_tools
 def test_the_wait_applies_only_to_the_state_hermes(rig: Rig, state: str | None) -> None:

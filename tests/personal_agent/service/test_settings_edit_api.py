@@ -532,7 +532,15 @@ def clean_settings() -> Iterator[None]:
 
 
 def _execution_context() -> SimpleNamespace:
-    return SimpleNamespace(tool_iteration_bonus=0, grounding_retrieval_grant=0)
+    # FRE-1863: the ceiling reads the deployment that answers the turn.
+    return SimpleNamespace(
+        tool_iteration_bonus=0,
+        grounding_retrieval_grant=0,
+        answering_model_key=None,
+        selected_model_role=None,
+        attachments=(),
+        document_effective_model_key=None,
+    )
 
 
 def test_fre1724_ac3_next_turn_an_edit_changes_what_the_reader_gets_and_clear_restores(

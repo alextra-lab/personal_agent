@@ -296,7 +296,7 @@ def _check_durability(
         f"{path_str!r} is under /app but outside a mounted volume, so it lives only in "
         "the container's writable layer and is destroyed on the next rebuild or restart.",
         retryable=False,
-        next_action="Write durable work to /app/agent_workspace/ or /app/telemetry/ instead.",
+        next_action="Write durable work to /workspace/ or /app/telemetry/ instead.",
     )
 
 

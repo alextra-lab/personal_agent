@@ -61,7 +61,7 @@ class TestSandboxDefaults:
 
     def test_sandbox_image_default(self) -> None:
         """sandbox_image default is the expected tag."""
-        assert settings.sandbox_image == "seshat-sandbox-python:0.1"
+        assert settings.sandbox_image == "seshat-sandbox-python:0.2"
 
     def test_sandbox_scratch_root_reads_from_env(
         self, monkeypatch: pytest.MonkeyPatch

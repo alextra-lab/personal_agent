@@ -75,7 +75,7 @@ async def test_sandbox_docker_not_available(tmp_path: Path) -> None:
     """When docker binary is absent, returns a graceful SandboxResult."""
     with patch("shutil.which", return_value=None):
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="print('hello')",
             timeout_seconds=10,
             scratch_host_path=tmp_path / "scratch",
@@ -102,7 +102,7 @@ async def test_sandbox_happy_path(tmp_path: Path) -> None:
         ),
     ):
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="print(42)",
             timeout_seconds=10,
             scratch_host_path=scratch,
@@ -134,7 +134,7 @@ async def test_sandbox_timeout(tmp_path: Path) -> None:
         ),
     ):
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="import time; time.sleep(999)",
             timeout_seconds=1,
             scratch_host_path=scratch,
@@ -160,7 +160,7 @@ async def test_sandbox_oom(tmp_path: Path) -> None:
         ),
     ):
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="x = bytearray(1024**3)",
             timeout_seconds=30,
             scratch_host_path=scratch,
@@ -185,7 +185,7 @@ async def test_sandbox_nonzero_exit(tmp_path: Path) -> None:
         ),
     ):
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="invalid python !!",
             timeout_seconds=10,
             scratch_host_path=scratch,
@@ -215,7 +215,7 @@ async def test_sandbox_scratch_files_listed(tmp_path: Path) -> None:
         ),
     ):
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="open('/sandbox/output.txt', 'w').write('result')",
             timeout_seconds=10,
             scratch_host_path=scratch,
@@ -245,7 +245,7 @@ async def test_sandbox_container_name_and_labels_present(tmp_path: Path) -> None
         patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=_capture)),
     ):
         await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="print('hi')",
             timeout_seconds=10,
             scratch_host_path=scratch,
@@ -291,7 +291,7 @@ async def test_sandbox_force_removes_container_on_timeout(tmp_path: Path) -> Non
         patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=_capture)),
     ):
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="while True: pass",
             timeout_seconds=1,
             scratch_host_path=scratch,
@@ -327,7 +327,7 @@ async def test_sandbox_cleanup_runs_on_cancellation(tmp_path: Path) -> None:
     ):
         with pytest.raises(asyncio.CancelledError):
             await run_in_sandbox(
-                image="seshat-sandbox-python:0.1",
+                image="seshat-sandbox-python:0.2",
                 script="while True: pass",
                 timeout_seconds=10,
                 scratch_host_path=scratch,
@@ -354,7 +354,7 @@ async def test_sandbox_force_remove_treats_already_gone_as_success(tmp_path: Pat
     ):
         # Must not raise, and the happy-path result must be unaffected.
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="print('ok')",
             timeout_seconds=10,
             scratch_host_path=scratch,
@@ -495,7 +495,7 @@ async def test_sandbox_network_name_from_config(tmp_path: Path) -> None:
         mock_settings.sandbox_network = "custom-network-name"
         mock_settings.sandbox_scratch_volume = ""
         await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="print('hi')",
             timeout_seconds=10,
             scratch_host_path=scratch,
@@ -531,7 +531,7 @@ async def test_sandbox_network_none_when_disabled(tmp_path: Path) -> None:
         patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=_capture)),
     ):
         await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="print('hi')",
             timeout_seconds=10,
             scratch_host_path=scratch,
@@ -570,7 +570,7 @@ async def test_sandbox_network_failure_emits_named_event(tmp_path: Path) -> None
         patch("personal_agent.tools.primitives.sandbox.log") as mock_log,
     ):
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="print('hi')",
             timeout_seconds=10,
             scratch_host_path=scratch,
@@ -625,7 +625,7 @@ async def _docker_run_args(
         mock_settings.sandbox_network = "net"
         mock_settings.sandbox_scratch_volume = volume
         result = await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="print(1)",
             timeout_seconds=10,
             scratch_host_path=scratch,
@@ -694,7 +694,7 @@ async def test_the_sandbox_flags_do_not_change(tmp_path: Path, volume: str) -> N
     assert run_args[run_args.index("--security-opt") + 1] == "no-new-privileges"
     assert run_args[run_args.index("--tmpfs") + 1] == "/tmp:rw,size=64m"
     assert "--privileged" not in run_args
-    assert run_args[-2:] == ["seshat-sandbox-python:0.1", "print(1)"]
+    assert run_args[-2:] == ["seshat-sandbox-python:0.2", "print(1)"]
 
 
 @pytest.mark.asyncio
@@ -797,7 +797,7 @@ async def _run_with(tmp_path: Path, **proc_fields: object) -> sandbox.SandboxRes
         patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=[run_proc, rm_proc])),
     ):
         return await run_in_sandbox(
-            image="seshat-sandbox-python:0.1",
+            image="seshat-sandbox-python:0.2",
             script="print(1)",
             timeout_seconds=10,
             scratch_host_path=tmp_path / "scratch",

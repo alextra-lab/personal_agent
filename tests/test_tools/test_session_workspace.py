@@ -279,7 +279,7 @@ async def test_write_refuses_a_change_that_passes_the_limit(
     await write_executor("/workspace/b.txt", "small", ctx=_ctx(S1))
     # The limit is per session, and a path outside the folders is not counted.
     await write_executor("/workspace/a.txt", megabyte[:700_000], ctx=_ctx(S2))
-    await write_executor(str(root.parent / "outside.txt"), megabyte * 2, ctx=_ctx(S1))
+    await write_executor(str(root.parent.parent / "outside.txt"), megabyte * 2, ctx=_ctx(S1))
 
 
 @pytest.mark.asyncio
@@ -884,7 +884,8 @@ def test_write_edit_read_in_the_workspace_need_no_card() -> None:
 def test_the_session_folder_is_an_unattended_write_path() -> None:
     """FRE-1862 names this as a change to tools.yaml: write adds no approval advisory there."""
     assert write_module._is_unattended_path(Path(f"/app/agent_workspace/sessions/{S1}/a.py"))
-    assert write_module._is_unattended_path(Path("/app/agent_workspace/sandbox/t/a"))
+    # FRE-1875: write never reaches the run_python scratch folder, so it is no unattended path.
+    assert not write_module._is_unattended_path(Path("/app/agent_workspace/sandbox/t/a"))
     assert not write_module._is_unattended_path(Path("/app/agent_workspace/notes/a.md"))
 
 
@@ -937,7 +938,7 @@ def test_the_privacy_claim_names_its_condition(tool: Any) -> None:
 # AC-1, AC-2, AC-3 end to end, in the real sandbox image
 # ---------------------------------------------------------------------------
 
-_IMAGE = "seshat-sandbox-python:0.1"
+_IMAGE = "seshat-sandbox-python:0.2"
 
 
 def _sandbox_image_present() -> bool:
@@ -1037,15 +1038,16 @@ async def test_item1_a_renamed_sessions_root_gives_no_cross_session_read(
 
 
 @pytest.mark.asyncio
-async def test_item1_a_path_below_the_workspace_with_no_session_name_is_not_refused(
+async def test_item1_a_path_below_the_workspace_with_no_session_name_is_refused(
     tmp_path: Path, root: Path
 ) -> None:
-    """The second barrier is narrow: ordinary workspace files stay readable."""
+    """FRE-1875 reverses the narrow barrier: any path of the volume outside the own folder fails."""
     notes = tmp_path / "ws" / "notes" / "plan.md"
     notes.parent.mkdir(parents=True)
     notes.write_text("plan")
 
-    assert (await read_executor(str(notes), ctx=_ctx(S1)))["content"] == "plan"
+    with pytest.raises(PathRefusalError):
+        await read_executor(str(notes), ctx=_ctx(S1))
 
 
 def test_item1_the_workspace_root_is_sticky_so_nobody_cannot_rename_the_sessions_root(
@@ -1505,9 +1507,9 @@ async def test_fault2_the_permission_check_reads_the_session_from_the_trace_cont
     recorded: list[str | None] = []
     real_resolve = sw.resolve_path
 
-    def spy(raw_path: str, session_id: str | None) -> Path:
+    def spy(raw_path: str, session_id: str | None, **kwargs: Any) -> Path:
         recorded.append(session_id)
-        return real_resolve(raw_path, session_id)
+        return real_resolve(raw_path, session_id, **kwargs)
 
     monkeypatch.setattr(sw, "resolve_path", spy)
 
@@ -1524,3 +1526,362 @@ async def test_fault2_the_permission_check_reads_the_session_from_the_trace_cont
     assert result.allowed is True
     assert recorded == [S1]
     assert (root / S1).is_dir() and not (root / S2).exists()
+
+
+# ---------------------------------------------------------------------------
+# FRE-1875: no path in the workspace volume outside the own session folder
+# ---------------------------------------------------------------------------
+
+
+def _outside_paths(root: Path) -> list[str]:
+    """The three shapes of the incident: a project folder, another session, the volume root."""
+    base = root.parent
+    return [
+        str(base / "click-counter" / "x"),
+        str(root / S2 / "x"),
+        str(base / "x"),
+    ]
+
+
+async def _call(tool_name: str, path: str, session_id: str | None) -> Any:
+    ctx = _ctx(session_id)
+    if tool_name == "read":
+        return await read_executor(path, ctx=ctx)
+    if tool_name == "write":
+        return await write_executor(path, "y", ctx=ctx)
+    return await edit_executor(path, "x", "y", ctx=ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
+@pytest.mark.parametrize("which", [0, 1, 2])
+async def test_fre1875_a_path_in_the_volume_outside_the_own_folder_is_refused(
+    tool_name: str, which: int, root: Path
+) -> None:
+    """AC-2: write, edit and read refuse the project folder, another session and the volume root.
+
+    The refusal tells the model to use /workspace, and nothing is created.
+    """
+    path = _outside_paths(root)[which]
+    victim = Path(path)
+    victim.parent.mkdir(parents=True, exist_ok=True)
+    victim.write_text("x")
+
+    with pytest.raises(PathRefusalError) as refused:
+        await _call(tool_name, path, S1)
+
+    assert "/workspace" in refused.value.next_action
+    assert victim.read_text() == "x"  # not read into a result, not changed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
+async def test_fre1875_a_new_file_in_a_new_project_folder_is_not_created(
+    tool_name: str, root: Path
+) -> None:
+    """The incident: write made /app/agent_workspace/click-counter/index.html. It must not."""
+    path = str(root.parent / "click-counter" / "index.html")
+
+    with pytest.raises(PathRefusalError):
+        await _call(tool_name, path, S1)
+
+    assert not (root.parent / "click-counter").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
+@pytest.mark.parametrize("session_id", [None, "", "not-a-uuid"])
+async def test_fre1875_a_call_with_no_session_gets_no_path_in_the_volume(
+    tool_name: str, session_id: str | None, root: Path
+) -> None:
+    """With no session there is no own folder: every path in the volume is refused."""
+    target = root.parent / "notes.md"
+    root.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x")
+
+    with pytest.raises(PathRefusalError) as refused:
+        await _call(tool_name, str(target), session_id)
+
+    assert "/workspace" in refused.value.next_action
+
+
+@pytest.mark.asyncio
+async def test_fre1875_a_link_to_the_volume_does_not_get_around_the_rule(
+    tmp_path: Path, root: Path
+) -> None:
+    """A link outside the volume that points into it resolves first, and is refused."""
+    (root.parent / "project").mkdir(parents=True)
+    (root.parent / "project" / "a.txt").write_text("x")
+    link = tmp_path / "elsewhere"
+    link.symlink_to(root.parent / "project")
+
+    with pytest.raises(PathRefusalError):
+        await read_executor(str(link / "a.txt"), ctx=_ctx(S1))
+
+
+@pytest.mark.asyncio
+async def test_fre1875_the_own_folder_and_other_paths_still_work(
+    tmp_path: Path, root: Path
+) -> None:
+    """/workspace, the own real path and a path outside the volume are unchanged."""
+    await write_executor("/workspace/a.txt", "one", ctx=_ctx(S1))
+    own_real = root / S1 / "b.txt"
+    await write_executor(str(own_real), "two", ctx=_ctx(S1))
+    await edit_executor("/workspace/a.txt", "one", "uno", ctx=_ctx(S1))
+    elsewhere = tmp_path / "elsewhere" / "c.txt"
+    await write_executor(str(elsewhere), "three", ctx=_ctx(S1))
+
+    assert (await read_executor("/workspace/a.txt", ctx=_ctx(S1)))["content"] == "uno"
+    assert (await read_executor(str(own_real), ctx=_ctx(S1)))["content"] == "two"
+    assert (await read_executor(str(elsewhere), ctx=_ctx(S1)))["content"] == "three"
+
+
+_OWN_TRACE = "a" * 32  # the trace id that ``_ctx`` gives
+
+
+def _scratch(root: Path, trace_id: str) -> Path:
+    folder = root.parent / "sandbox" / trace_id
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+@pytest.mark.asyncio
+async def test_fre1875_read_opens_the_scratch_folder_of_the_current_trace(root: Path) -> None:
+    """scratch_files names host paths in this turn's scratch folder, and read opens them."""
+    (_scratch(root, _OWN_TRACE) / "out.txt").write_text("result")
+
+    read = await read_executor(str(root.parent / "sandbox" / _OWN_TRACE / "out.txt"), ctx=_ctx(S1))
+
+    assert read["content"] == "result"
+
+
+@pytest.mark.asyncio
+async def test_fre1875_read_refuses_another_trace_and_the_scratch_root(root: Path) -> None:
+    """Another trace's folder, a file in the scratch root, and the root itself stay refused."""
+    (_scratch(root, "b" * 32) / "out.txt").write_text("other")
+    (root.parent / "sandbox" / "loose.txt").write_text("loose")
+
+    for path in (
+        root.parent / "sandbox" / ("b" * 32) / "out.txt",
+        root.parent / "sandbox" / "loose.txt",
+        root.parent / "sandbox",
+        root.parent / "sandbox" / ("b" * 32),
+    ):
+        with pytest.raises(PathRefusalError) as refused:
+            await read_executor(str(path), ctx=_ctx(S1))
+        assert "/workspace" in refused.value.next_action
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["write", "edit"])
+async def test_fre1875_write_and_edit_never_reach_the_scratch_folder(
+    tool_name: str, root: Path
+) -> None:
+    """The scratch exception is for read alone, also for the own trace's folder."""
+    target = _scratch(root, _OWN_TRACE) / "out.txt"
+    target.write_text("x")
+
+    with pytest.raises(PathRefusalError):
+        await _call(tool_name, str(target), S1)
+    with pytest.raises(PathRefusalError):
+        await _call(tool_name, str(target.parent / "new.txt"), S1)
+
+    assert target.read_text() == "x" and not (target.parent / "new.txt").exists()
+
+
+@pytest.mark.parametrize("trace_id", [None, "", ".", "..", "x/y", "../sandbox/" + "b" * 32])
+def test_fre1875_a_call_with_no_usable_trace_id_has_no_scratch_folder(
+    trace_id: str | None, root: Path
+) -> None:
+    """No trace id (or one that is no plain path part) means no scratch folder: refused."""
+    (_scratch(root, "b" * 32) / "out.txt").write_text("other")
+    paths = [
+        root.parent / "sandbox" / ("b" * 32) / "out.txt",
+        root.parent / "sandbox" / _OWN_TRACE / "out.txt",
+    ]
+
+    for path in paths:
+        with pytest.raises(PathRefusalError):
+            sw.resolve_path(str(path), S1, trace_id=trace_id, allow_own_scratch=True)
+
+
+@pytest.mark.asyncio
+async def test_fre1875_a_link_in_the_own_scratch_folder_does_not_lead_out_of_it(
+    root: Path,
+) -> None:
+    """The sandbox user owns the folder and can plant a link: it resolves, then is refused."""
+    await write_executor("/workspace/secret.txt", "mine", ctx=_ctx(S2))
+    (_scratch(root, "b" * 32) / "out.txt").write_text("other")
+    scratch = _scratch(root, _OWN_TRACE)
+    (scratch / "to_other_session").symlink_to(root / S2 / "secret.txt")
+    (scratch / "to_other_trace").symlink_to(root.parent / "sandbox" / ("b" * 32) / "out.txt")
+    (scratch / "to_project").symlink_to(root.parent)
+
+    for name in ("to_other_session", "to_other_trace", "to_project"):
+        with pytest.raises(PathRefusalError):
+            await read_executor(str(scratch / name), ctx=_ctx(S1))
+
+
+def test_fre1875_the_policy_check_gives_read_the_own_scratch_folder_only(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before the permission step: read of own scratch passes the volume rule; the rest does not."""
+    validate, governance = _policy_ctx()
+    own = str(_scratch(root, _OWN_TRACE) / "out.txt")
+    other = str(_scratch(root, "b" * 32) / "out.txt")
+    monkeypatch.setattr(governance.tools["read"], "allowed_paths", [str(root.parent) + "/**"])
+    monkeypatch.setattr(governance.tools["write"], "allowed_paths", [str(root.parent) + "/**"])
+
+    assert validate("read", {"path": own}, governance, S1, _OWN_TRACE).allowed is True
+    assert validate("read", {"path": other}, governance, S1, _OWN_TRACE).allowed is False
+    assert validate("read", {"path": own}, governance, S1).allowed is False  # no trace id
+    refused = validate("write", {"path": own}, governance, S1, _OWN_TRACE)
+    assert refused.allowed is False and "/workspace" in refused.error.next_action
+
+
+def test_fre1875_the_run_python_description_says_that_scratch_does_not_persist() -> None:
+    """Durable files belong in /workspace, and scratch_files are readable in the same turn only."""
+    description = " ".join(run_python_tool.description.split())
+
+    assert "read opens them only in the same turn" in description
+    assert "files that you need later belong in /workspace" in description
+
+
+@pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
+@pytest.mark.parametrize("which", [0, 1, 2])
+def test_fre1875_the_policy_check_refuses_before_an_approval_card(
+    tool_name: str, which: int, root: Path
+) -> None:
+    """The check in front of the permission step refuses the same paths, so no card is shown."""
+    validate, governance = _policy_ctx()
+
+    result = validate(tool_name, {"path": _outside_paths(root)[which]}, governance, S1)
+
+    assert result.allowed is False
+    assert result.error.code == "path_refused"
+    assert "/workspace" in result.error.next_action
+
+
+def test_fre1875_the_policy_check_still_passes_a_path_outside_the_volume(root: Path) -> None:
+    """A path that is not in the volume keeps the old result (here: /tmp is allowed)."""
+    validate, governance = _policy_ctx()
+
+    assert validate("write", {"path": "/tmp/fre1875.txt"}, governance, S1).allowed is True
+    assert validate("write", {"path": "/workspace/a.py"}, governance, S1).allowed is True
+
+
+# ---------------------------------------------------------------------------
+# FRE-1875: the descriptions say where JavaScript and builds run
+# ---------------------------------------------------------------------------
+
+
+def test_fre1875_the_run_python_description_says_that_node_runs_in_the_sandbox() -> None:
+    """The sandbox holds Python and Node.js, and a JavaScript test runs there with subprocess."""
+    description = " ".join(run_python_tool.description.split())
+
+    assert "Python and Node.js" in description
+    assert "write the files to /workspace" in description
+    assert "subprocess" in description and "'node'" in description
+
+
+def test_fre1875_the_run_python_description_puts_programs_on_workspace_in_scope() -> None:
+    """Running node or a test runner on /workspace is in scope; only gateway work goes to bash."""
+    description = " ".join(run_python_tool.description.split())
+
+    assert "Running node, a test runner or another program on files in /workspace" in description
+    assert "through subprocess is in scope" in description
+    assert "shell commands that need the gateway itself" in description
+    assert "Do not use it for shell commands (use bash)" not in description
+
+
+@pytest.mark.asyncio
+async def test_fre1875_a_missing_workspace_file_points_to_run_python_not_bash(root: Path) -> None:
+    """The bash tool has no /workspace, so the hint for a /workspace path names run_python and os.listdir."""
+    with pytest.raises(ReadError) as missing:
+        await read_executor("/workspace/nope.js", ctx=_ctx(S1))
+
+    assert missing.value.code == "not_a_file"
+    assert "run_python" in missing.value.next_action
+    assert "os.listdir" in missing.value.next_action
+    assert "bash ls" not in missing.value.next_action
+
+
+@pytest.mark.asyncio
+async def test_fre1875_a_missing_file_elsewhere_keeps_the_bash_hint(
+    tmp_path: Path, root: Path
+) -> None:
+    """A path outside /workspace keeps the old hint."""
+    with pytest.raises(ReadError) as missing:
+        await read_executor(str(tmp_path / "nope.txt"), ctx=_ctx(S1))
+
+    assert "bash ls or find" in missing.value.next_action
+
+
+def test_fre1875_the_bash_description_says_that_it_is_not_for_build_or_test_work() -> None:
+    """The bash tool runs in the gateway, has no /workspace, and sends build work to run_python."""
+    from personal_agent.tools.primitives.bash import bash_tool
+
+    description = " ".join(bash_tool.description.split())
+
+    assert "runs in the gateway" in description
+    assert "has no /workspace" in description
+    assert "not for build or test work" in description
+    assert "use run_python" in description
+
+
+@pytest.mark.parametrize("tool", [write_tool, edit_tool])
+def test_fre1875_write_and_edit_do_not_offer_the_volume_root_as_a_durable_path(tool: Any) -> None:
+    """The text no longer says that /app/agent_workspace/** is a durable place to write."""
+    description = " ".join(tool.description.split())
+
+    assert "/app/agent_workspace/**" not in description
+    assert "outside /workspace" in description
+
+
+# ---------------------------------------------------------------------------
+# FRE-1875: Node.js in the real sandbox image
+# ---------------------------------------------------------------------------
+
+_NODE_TEST = """\
+const test = require('node:test');
+const assert = require('node:assert');
+function add(a, b) { return a + b; }
+test('add', () => { assert.strictEqual(add(2, 3), 5); });
+"""
+
+_RUN_NODE = (
+    "import subprocess; "
+    "print(subprocess.run(['node', '--version'], capture_output=True, text=True).stdout.strip()); "
+    "subprocess.run(['node', 'add.test.js'], cwd='/workspace')"
+)
+
+
+def test_fre1875_the_default_sandbox_image_is_the_one_with_node() -> None:
+    """The tag moved from 0.1, so a stale image without Node.js cannot be used by default."""
+    assert settings.sandbox_image == "seshat-sandbox-python:0.2"
+    assert _IMAGE == settings.sandbox_image
+
+
+@pytest.mark.skipif(not _sandbox_image_present(), reason="Docker or the sandbox image is missing")
+@pytest.mark.asyncio
+async def test_fre1875_run_python_runs_node_and_a_node_test_from_workspace(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC-1: run_python runs node --version, and a Node.js test that write put in /workspace."""
+    monkeypatch.setattr(settings, "sandbox_image", _IMAGE)
+    await write_executor("/workspace/add.test.js", _NODE_TEST, ctx=_ctx(S1))
+
+    result = await run_python_executor(_RUN_NODE, ctx=_ctx(S1))
+
+    assert result["exit_code"] == 0
+    assert "v26." in result["stdout"], result["stdout"]
+    assert "pass 1" in result["stdout"] and "fail 0" in result["stdout"], result["stdout"]
+    # The sandbox still runs as the unprivileged user, with the network off.
+    check = await run_python_executor(
+        "import os, subprocess; print(os.getuid()); "
+        "print(subprocess.run(['node', '-e', \"fetch('http://1.1.1.1').then("
+        "()=>console.log('net'),()=>console.log('nonet'))\"], capture_output=True, "
+        "text=True).stdout.strip())",
+        ctx=_ctx(S1),
+    )
+    assert check["stdout"].split() == ["1000", "nonet"]

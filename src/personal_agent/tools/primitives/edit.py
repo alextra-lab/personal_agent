@@ -79,10 +79,11 @@ edit_tool = ToolDefinition(
         "Do not use it to create a file or to rewrite a whole file (use write). "
         "/workspace is the workspace folder of this chat session, shared with write, read and "
         "run_python; its files stay for the next call and the next turn. "
-        "Durable paths survive a restart: /app/agent_workspace/** and /app/telemetry/**; any "
+        "Durable paths survive a restart: /workspace and /app/telemetry/**. A path under "
+        "/app/agent_workspace/ outside /workspace is refused: use /workspace/... instead. Any "
         "other path under /app/ is refused, and a path outside the allowed paths is refused. "
         "It returns the line where the new text starts, so you can read that range back. "
-        'Examples: edit(path="/app/agent_workspace/notes/plan.md", old_string="## Step 2\\n'
+        'Examples: edit(path="/workspace/notes/plan.md", old_string="## Step 2\\n'
         'Draft", new_string="## Step 2\\nDone"), edit(path="/tmp/config.yaml", '
         'old_string="retries: 3", new_string="retries: 5").'
     ),
@@ -312,7 +313,7 @@ async def edit_executor(
             "permission_denied",
             f"Cannot read {str(resolved)!r}: {exc}",
             retryable=False,
-            next_action="Do not retry this path. Edit a file under /app/agent_workspace/ or /tmp/.",
+            next_action="Do not retry this path. Edit a file under /workspace/ or /tmp/.",
         ) from exc
     except OSError as exc:
         if exc.errno in PATH_CHANGED_ERRNOS:
@@ -366,7 +367,7 @@ async def edit_executor(
             "permission_denied",
             f"Cannot write {str(resolved)!r}: {exc}",
             retryable=False,
-            next_action="Do not retry this path. Edit a file under /app/agent_workspace/ or /tmp/.",
+            next_action="Do not retry this path. Edit a file under /workspace/ or /tmp/.",
         ) from exc
     except OSError as exc:
         if exc.errno in PATH_CHANGED_ERRNOS:

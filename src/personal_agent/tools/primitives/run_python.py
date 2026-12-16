@@ -80,15 +80,22 @@ run_python_tool = ToolDefinition(
         'run_python(script="import subprocess, sys; '
         "subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-v'], cwd='/workspace')\"); "
         "pytest is not installed, and the network is off, so pip cannot install it. "
+        "The sandbox holds Python and Node.js (node, no npm). To test JavaScript, write the files "
+        "to /workspace and run node with subprocess from run_python: "
+        'run_python(script="import subprocess; '
+        "subprocess.run(['node', 'test.js'], cwd='/workspace')\"). "
         "The app source is not importable (from personal_agent fails), and /proc shows the "
         "sandbox, not the host: use bash free or ps for host metrics. "
-        "Files written to /sandbox come back in scratch_files, but they do not persist; "
-        "files in /workspace persist, and a relative path lands there, not in scratch_files. "
+        "Files written to /sandbox come back in scratch_files, but they do not persist, and "
+        "read opens them only in the same turn; files that you need later belong in "
+        "/workspace, where they persist, and a relative path lands there, not in scratch_files. "
         "The host filesystem is out of reach. "
         "Network is off by default, and network=true always asks the user. "
         "Output is capped at 50 KiB. A non-zero exit_code is a normal result; a timeout "
         "(default 60 s, at most 300 s) or an out-of-memory kill is an error. "
-        "Do not use it for shell commands (use bash) or to read a file (use read). "
+        "Running node, a test runner or another program on files in /workspace through "
+        "subprocess is in scope. Do not use it for shell commands that need the gateway itself "
+        "(logs, services, /app/telemetry: use bash) or to read a file (use read). "
         'Examples: run_python(script="print(2 ** 10)"), '
         "run_python(script=\"import pandas as pd\\nprint(pd.DataFrame({'x': [1, 2]})"
         '.describe())").'

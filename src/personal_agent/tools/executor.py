@@ -293,23 +293,50 @@ _ARTIFACT_READ_HINT = (
 _SESSION_WORKSPACE_TOOLS = frozenset({"read", "write", "edit"})
 
 
+def _names_session_workspace_path(path: str) -> bool:
+    """Tell whether a path is ``/workspace`` or lies in the workspace volume (FRE-1875).
+
+    The first is mapped to the real path of the own folder. The second is refused unless it lies
+    in the own folder, so a path that the tool would refuse gets no approval card.
+
+    Args:
+        path: The ``path`` argument of ``read``, ``write`` or ``edit``.
+
+    Returns:
+        True when :func:`~personal_agent.tools.primitives.session_workspace.resolve_path` must
+        decide the path.
+    """
+    if path == "/workspace" or path.startswith("/workspace/"):
+        return True
+    # Imported here: the primitive tools import this package.
+    from personal_agent.tools.primitives.session_workspace import (  # noqa: PLC0415
+        in_workspace_volume,
+    )
+
+    return in_workspace_volume(_expand_path(path))
+
+
 def _validate_tool_arguments(
     tool_name: str,
     arguments: dict[str, Any],
     governance_config: GovernanceConfig,
     session_id: str | None = None,
+    trace_id: str | None = None,
 ) -> PermissionResult:
     """Validate tool arguments against governance policies.
 
     A ``/workspace`` path of ``read``, ``write`` or ``edit`` is resolved to the real path in the
     session folder first, as the tool does, and the path rules apply to that real path. A path
-    that leaves the folder, or lies in another session's folder, is refused here (FRE-1862).
+    that leaves the folder, or lies in another session's folder, is refused here (FRE-1862). So is
+    any other path in the workspace volume that is outside the own folder (FRE-1875).
 
     Args:
         tool_name: Name of the tool.
         arguments: Tool arguments to validate.
         governance_config: Governance configuration.
         session_id: The session id of the call. It names the folder behind ``/workspace``.
+        trace_id: The trace id of the call. For ``read`` it names the scratch folder of this
+            turn's ``run_python`` call, which stays readable (FRE-1875).
 
     Returns:
         PermissionResult indicating if validation passed.
@@ -330,16 +357,21 @@ def _validate_tool_arguments(
                 retryable=True,
             )
 
-        if tool_name in _SESSION_WORKSPACE_TOOLS and (
-            path == "/workspace" or path.startswith("/workspace/")
-        ):
+        if tool_name in _SESSION_WORKSPACE_TOOLS and _names_session_workspace_path(path):
             # Imported here: the primitive tools import this package.
             from personal_agent.tools.primitives.session_workspace import (  # noqa: PLC0415
                 resolve_path,
             )
 
             try:
-                path = str(resolve_path(_expand_path(path), session_id))
+                path = str(
+                    resolve_path(
+                        _expand_path(path),
+                        session_id,
+                        trace_id=trace_id,
+                        allow_own_scratch=tool_name == "read",
+                    )
+                )
             except ToolError as exc:
                 return _governance_refusal(
                     "path_refused",
@@ -667,7 +699,7 @@ async def _check_permissions(
     # rule refuses anyway.
     # The tool maps ``/workspace`` with the session id of its trace context, so the check does too.
     validation_result = _validate_tool_arguments(
-        tool_name, arguments, governance_config, trace_ctx.session_id
+        tool_name, arguments, governance_config, trace_ctx.session_id, trace_ctx.trace_id
     )
     if isinstance(validation_result, PermissionRefused):
         return validation_result

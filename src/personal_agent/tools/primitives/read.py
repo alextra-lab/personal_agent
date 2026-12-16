@@ -35,7 +35,7 @@ from personal_agent.tools.primitives._governance import (
     is_allowed_pattern_root,
     open_file_no_symlinks,
 )
-from personal_agent.tools.primitives.session_workspace import resolve_path, to_virtual
+from personal_agent.tools.primitives.session_workspace import VIRTUAL_ROOT, resolve_path, to_virtual
 from personal_agent.tools.types import ToolDefinition, ToolParameter
 
 log = structlog.get_logger(__name__)
@@ -436,7 +436,9 @@ async def read_executor(
     # A /workspace path names the folder of this session. A path in another session's folder is
     # refused here (FRE-1862).
     try:
-        resolved = resolve_path(_expand_path(path), session_id)
+        resolved = resolve_path(
+            _expand_path(path), session_id, trace_id=trace_id, allow_own_scratch=True
+        )
     except ToolError as exc:
         log.warning("read_path_rejected", reason=exc.code, trace_id=trace_id, session_id=session_id)
         raise
@@ -479,11 +481,18 @@ async def read_executor(
     if resolved.is_dir():
         raise _folder_error(resolved)
     if not resolved.exists() or not resolved.is_file():
+        # bash has no /workspace (FRE-1875): list that folder with run_python.
+        in_workspace = shown == VIRTUAL_ROOT or shown.startswith(VIRTUAL_ROOT + "/")
         raise ReadError(
             "not_a_file",
             f"Path {shown!r} is not an existing regular file",
             retryable=False,
-            next_action="Check the path with bash ls or find, then read an existing file.",
+            next_action=(
+                "List the folder with run_python (os.listdir on /workspace; bash has no "
+                "/workspace), then read an existing file."
+                if in_workspace
+                else "Check the path with bash ls or find, then read an existing file."
+            ),
         )
 
     tail_cap = max_bytes if max_bytes is not None else LEGACY_TAIL_CAP

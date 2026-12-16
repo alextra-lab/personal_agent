@@ -100,7 +100,7 @@ class ToolPolicy(BaseModel):
         default_factory=list,
         description=(
             "Path globs where 'write' may proceed without interactive approval "
-            "(scratch / sandbox directories, e.g. /tmp/**, /app/agent_workspace/sandbox/**)"
+            "(scratch directories, e.g. /tmp/**, the session folders)"
         ),
     )
     loop_max_per_signature: int = Field(

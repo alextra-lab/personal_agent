@@ -15,6 +15,29 @@ RUN apt-get update -qq && \
       postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
+# FRE-1875: Node.js, so that run_python can run a JavaScript test in the sandbox. Only the node
+# binary is kept (no npm, no corepack): the network is off, and `node --test` is built in. The
+# tarball is the official Node.js LTS (Lithium, v26) build, and the build stops when its SHA-256
+# differs from the pin. To move the version: change the version and both checksums together
+# (the checksums are in https://nodejs.org/dist/v<version>/SHASUMS256.txt), and
+# config/third_party_inventory.yaml (id sandbox-nodejs).
+ARG NODE_VERSION=26.15.0
+ARG NODE_SHA256_X64=a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0
+ARG NODE_SHA256_ARM64=7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) node_arch=x64; node_sha256="${NODE_SHA256_X64}" ;; \
+      arm64) node_arch=arm64; node_sha256="${NODE_SHA256_ARM64}" ;; \
+      *) echo "no Node.js build pinned for this architecture" >&2; exit 1 ;; \
+    esac; \
+    node_tarball="node-v${NODE_VERSION}-linux-${node_arch}.tar.gz"; \
+    curl -fsSL -o "/tmp/${node_tarball}" "https://nodejs.org/dist/v${NODE_VERSION}/${node_tarball}"; \
+    echo "${node_sha256}  /tmp/${node_tarball}" | sha256sum -c -; \
+    tar -xzf "/tmp/${node_tarball}" -C /usr/local/bin --strip-components=2 --no-same-owner \
+      "node-v${NODE_VERSION}-linux-${node_arch}/bin/node"; \
+    rm -f "/tmp/${node_tarball}"; \
+    node --version
+
 RUN groupadd -g 1000 appuser && useradd -u 1000 -g 1000 -m appuser
 RUN pip install --no-cache-dir requests httpx pandas numpy pyyaml psutil
 USER appuser

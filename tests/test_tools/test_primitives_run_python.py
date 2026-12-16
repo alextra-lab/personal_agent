@@ -366,7 +366,7 @@ async def test_run_python_integration() -> None:
     Requires:
     - PERSONAL_AGENT_INTEGRATION=1
     - docker info succeeds
-    - seshat-sandbox-python:0.1 image built (make sandbox-build)
+    - seshat-sandbox-python:0.2 image built (make sandbox-build)
     """
     import os
     import subprocess

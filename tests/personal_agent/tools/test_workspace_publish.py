@@ -492,6 +492,30 @@ async def test_an_absolute_path_outside_the_workspace_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_fre1875_a_path_in_the_volume_outside_the_own_folder_is_refused(
+    root: Path, store: _FakeStore, tmp_path: Path
+) -> None:
+    """FRE-1875: a project folder, another session, and the own scratch folder are not published.
+
+    The scratch exception is for read alone: workspace_publish gets none.
+    """
+    _folder(root)
+    paths = [
+        tmp_path / "ws" / "click-counter" / "index.html",
+        root / "22222222-2222-4222-8222-222222222222" / "x.py",
+        tmp_path / "ws" / "sandbox" / _ctx().trace_id / "out.py",
+    ]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("print(1)\n")
+        with pytest.raises(WorkspacePublishError) as raised:
+            await workspace_publish_executor(str(path), "p", ctx=_ctx())
+        assert raised.value.code == "path_refused"
+
+    assert store.put_calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_symlink_that_points_out_is_refused(
     root: Path, store: _FakeStore, tmp_path: Path
 ) -> None:

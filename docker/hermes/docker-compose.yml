@@ -477,6 +477,26 @@ services:
       # raw.githubusercontent.com per import, refused by the proxy). The packaged copy is used instead.
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
       HINDSIGHT_ENABLE_CP: "false"
+      # What retain may keep (FRE-1877). Measured on the live bank: the Assistant's reply that relays web research
+      # (general information the Assistant looked up) was stored as world facts about the User. An order of
+      # two trips that only the Assistant proposed, and a food rule of another person, also became facts of the
+      # User. The plugin cannot filter this: it never sends a tool output (plugin __init__.py:111-112,
+      # `_tool_call_lines`; the turn is the User line, one line per tool call, the Assistant reply: :2323-2328), and
+      # it has no role filter or mission key. The relayed-content note that it appends to the context (:103-108)
+      # was not enough. The server has the setting: `retain_mission`, read from this variable (config.py:959,
+      # :5944), and prepended to every extraction request as a FOCUS block that "takes priority over the general
+      # guidelines" (engine/retain/fact_extraction.py:1819-1836). The bank `hermes` stores no override of its own
+      # (`GET /v1/default/banks/hermes/config` -> `overrides: {}`), and the bank overrides win only for keys that
+      # they hold (config_resolver.py:253-261), so this value applies. It is a prompt to the extraction model, not
+      # a filter: the proof is the read-only check of the new units after an owner research prompt (FRE-1877, AC 3).
+      # A folded scalar (`>-`): Compose hands the server one line.
+      HINDSIGHT_API_RETAIN_MISSION: >-
+        Keep what the User says about themselves, and what the User plans, decides, prefers or asks the Assistant to do.
+        Do not keep facts that the Assistant found by web search or by reading a page, a file or a tool result
+        (research, news, weather, visa, price or career information), even when the Assistant repeats or summarises
+        them in its reply. Do not keep a guess, an assumption or a question of the Assistant as a fact: an order or a
+        date that only the Assistant proposed is not a fact about the User. Do not turn a rule that belongs to another
+        person (a partner, a friend, a relative) into a preference of the User.
       # One name for the worker that the poller registers, so a restart does not leave a second one behind.
       HINDSIGHT_API_WORKER_ID: hindsight
       # Proxy: every request to a vendor host goes through hermes-proxy. aiohttp reads the variables only when one

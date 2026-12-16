@@ -260,7 +260,7 @@ export function ArtifactsIndex() {
                 </span>
 
                 {/* Actions */}
-                {item.public_url && (
+                {(item.public_url || isDownloadOnly(item.content_type)) && (
                   <div className="flex items-center gap-2 flex-shrink-0">
                     {canExpand(item.content_type) && (
                       <button
@@ -277,7 +277,7 @@ export function ArtifactsIndex() {
                       />
                     ) : (
                       <a
-                        href={item.public_url}
+                        href={item.public_url ?? undefined}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-xs text-ink-muted hover:text-accent transition-colors"

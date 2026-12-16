@@ -97,6 +97,11 @@ interface ArtifactCardProps {
   artifactId: string;
   fallbackHref: string;
   sessionId?: string;
+  /**
+   * True when the card was made from a gateway download link (a zip, FRE-1872). Its fallback is
+   * plain text: a zip has no public URL to link to (ADR-0089 Addendum B).
+   */
+  downloadOnly?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -110,7 +115,12 @@ interface ArtifactCardProps {
  * artifacts host. Fetches metadata asynchronously; falls back to a plain
  * link on any error.
  */
-export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCardProps) {
+export function ArtifactCard({
+  artifactId,
+  fallbackHref,
+  sessionId,
+  downloadOnly = false,
+}: ArtifactCardProps) {
   const [meta, setMeta] = useState<ArtifactSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -137,8 +147,14 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
 
   if (loading) return <CardSkeleton />;
 
+  // A zip has no public URL (the Worker would serve it as a page): it never links there.
+  const isZip = meta ? isDownloadOnly(meta.content_type) : false;
+
   // Fallback — artifact not found or fetch failed
-  if (!meta || !meta.public_url) {
+  if (!meta || (!isZip && !meta.public_url)) {
+    if (downloadOnly) {
+      return <span className="text-xs text-ink-muted">Download unavailable.</span>;
+    }
     return (
       <a
         href={fallbackHref}
@@ -200,7 +216,7 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
             />
           ) : (
             <a
-              href={meta.public_url}
+              href={meta.public_url ?? undefined}
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => postCardClick(artifactId, 'standalone', sessionId)}
@@ -222,7 +238,7 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
       </div>
 
       {/* Viewer overlay — rendered in place so it sits above the chat */}
-      {viewerOpen && (
+      {viewerOpen && meta.public_url && (
         <ArtifactViewer
           artifactId={artifactId}
           publicUrl={meta.public_url}

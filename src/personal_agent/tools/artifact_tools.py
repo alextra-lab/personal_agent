@@ -368,6 +368,15 @@ def _public_url(artifact_id: UUID) -> str | None:
     return f"{base.rstrip('/')}/{artifact_id}"
 
 
+def _download_url(artifact_id: UUID) -> str:
+    """Return the gateway download route of a zip artifact (ADR-0089 Addendum B4).
+
+    A path with no host: the app resolves it against the gateway. It needs the owner's sign-in,
+    and it serves the bytes as an attachment, never as a page.
+    """
+    return f"/api/v1/artifacts/{artifact_id}/download"
+
+
 def _pgvector_literal(values: list[float]) -> str:
     """Render floats as a pgvector text literal ``[v1,v2,...]``.
 
@@ -693,7 +702,7 @@ async def artifact_write_executor(
                 exc_info=True,
             )
 
-    return {
+    result: dict[str, Any] = {
         "artifact_id": str(artifact_id),
         "public_url": public_url,
         "slug": slug,
@@ -702,6 +711,12 @@ async def artifact_write_executor(
         "title": title,
         "summary": summary,
     }
+    if content_type == ZIP_CONTENT_TYPE:
+        # The Worker serves a type it does not know as text/html, so the public URL of a zip
+        # would render the zip bytes as a page. It is never handed out (ADR-0089 Addendum B4).
+        result["public_url"] = None
+        result["download_url"] = _download_url(artifact_id)
+    return result
 
 
 async def artifact_list_executor(
@@ -760,8 +775,9 @@ async def artifact_list_executor(
         )
         rows = result.all()
 
-    results = [
-        {
+    results = []
+    for row in rows:
+        item: dict[str, Any] = {
             "artifact_id": str(row.id),
             "public_url": _public_url(row.id),
             "slug": row.slug,
@@ -771,8 +787,10 @@ async def artifact_list_executor(
             "tags": list(row.tags) if row.tags else [],
             "created_at": row.created_at.isoformat() if row.created_at else None,
         }
-        for row in rows
-    ]
+        if row.content_type == ZIP_CONTENT_TYPE:  # never the public URL of a zip (Addendum B4)
+            item["public_url"] = None
+            item["download_url"] = _download_url(row.id)
+        results.append(item)
 
     log.info(
         "artifact_list_completed",
@@ -892,7 +910,15 @@ async def artifact_read_executor(
     # that the bytes reach the model via the turn's content block, never by URL.
     # Text-like artifacts are out of scope and keep ``public_url`` unchanged.
     public_url = _public_url(row.id)
-    if is_text_like:
+    if row.content_type == ZIP_CONTENT_TYPE:
+        # A zip has no public URL for the model or the owner: the Worker would serve it as a
+        # page (ADR-0089 Addendum B4). Only the gateway download route is named.
+        output["download_url"] = _download_url(row.id)
+        output["note"] = (
+            "Zip artifact — a download only. The bytes are not readable by the agent. "
+            "'download_url' is the app's download route for the owner."
+        )
+    elif is_text_like:
         output["public_url"] = public_url
     else:
         if public_url is not None:

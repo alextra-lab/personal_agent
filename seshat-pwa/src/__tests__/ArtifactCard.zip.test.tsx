@@ -21,6 +21,7 @@ vi.mock('@/lib/agui-client', async () => {
 });
 
 import { ArtifactCard } from '@/components/ArtifactCard';
+import { MarkdownContent } from '@/components/MarkdownContent';
 import { canExpand, isDownloadOnly } from '@/components/ArtifactViewer';
 
 function meta(extra: Partial<ArtifactSummary>): ArtifactSummary {
@@ -55,6 +56,38 @@ describe('zip artifact card', () => {
     expect(screen.queryByRole('button', { name: 'Expand' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Open/ })).not.toBeInTheDocument();
     expect(container.querySelector('iframe')).toBeNull();
+  });
+
+  it('renders a zip card from a summary with no public URL, and no link at all', async () => {
+    getArtifactMetadata.mockResolvedValue(meta({ public_url: null }));
+    render(<ArtifactCard artifactId="z-1" fallbackHref="https://artifacts.example.com/z-1" />);
+
+    expect(await screen.findByRole('button', { name: 'Download' })).toBeInTheDocument();
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
+  });
+
+  it('shows no public link in the fallback of a download card', async () => {
+    getArtifactMetadata.mockRejectedValue(new Error('404'));
+    render(
+      <ArtifactCard
+        artifactId="z-1"
+        fallbackHref="/api/v1/artifacts/z-1/download"
+        downloadOnly
+      />,
+    );
+
+    expect(await screen.findByText('Download unavailable.')).toBeInTheDocument();
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
+  });
+
+  it('makes a download card from a gateway download link in the answer', async () => {
+    const id = '3f2b9c1e-8a4d-4f6e-9b2a-1c7d5e8f0a12';
+    getArtifactMetadata.mockResolvedValue(meta({ artifact_id: id, public_url: null }));
+    render(<MarkdownContent content={`[iban](/api/v1/artifacts/${id}/download)`} />);
+
+    expect(await screen.findByRole('button', { name: 'Download' })).toBeInTheDocument();
+    expect(getArtifactMetadata).toHaveBeenCalledWith(id);
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
   });
 
   it('downloads the bytes from the gateway as <slug>.zip', async () => {

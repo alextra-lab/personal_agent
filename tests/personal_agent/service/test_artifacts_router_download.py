@@ -6,6 +6,7 @@ store faked (FRE-375): no Postgres, no R2.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -111,3 +112,36 @@ def test_no_store_is_503(monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = _client(monkeypatch, _row(), store=None)
 
     assert client.get(f"/api/v1/artifacts/{uuid4()}/download").status_code == 503
+
+
+def test_the_summary_of_a_zip_has_no_public_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The PWA reads this summary: a zip has no public URL, a page keeps its own."""
+    monkeypatch.setattr(router_module.settings, "artifacts_public_base_url", "https://a.test")
+    base = {
+        "id": uuid4(),
+        "slug": "x",
+        "title": None,
+        "summary": None,
+        "tags": [],
+        "type": "artifact",
+    }
+
+    zipped = router_module._row_to_summary(
+        SimpleNamespace(
+            **base,
+            content_type="application/zip",
+            size_bytes=1,
+            created_at=datetime(2026, 12, 16, tzinfo=timezone.utc),
+        )
+    )
+    page = router_module._row_to_summary(
+        SimpleNamespace(
+            **base,
+            content_type="text/html; charset=utf-8",
+            size_bytes=1,
+            created_at=datetime(2026, 12, 16, tzinfo=timezone.utc),
+        )
+    )
+
+    assert zipped.public_url is None
+    assert page.public_url == f"https://a.test/{base['id']}"

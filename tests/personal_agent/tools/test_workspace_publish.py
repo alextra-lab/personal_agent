@@ -146,7 +146,10 @@ async def test_a_folder_is_one_zip_with_the_same_files_and_bytes(
     assert out["content_type"] == "application/zip"
     assert out["files"] == 3
     assert out["source_path"] == "/workspace/iban-validator"
-    assert out["public_url"].startswith("https://artifacts.test/")
+    # A zip has no public URL: the Worker would serve it as a page (ADR-0089 Addendum B4).
+    assert out["public_url"] is None
+    assert out["download_url"] == f"/api/v1/artifacts/{out['artifact_id']}/download"
+    assert "artifacts.test" not in repr(out)
     # The object carries the download header, for a Worker that passes it on (ADR-0089 B4).
     assert store.put_calls[0]["content_disposition"] == 'attachment; filename="iban-validator.zip"'
 
@@ -191,6 +194,84 @@ async def test_names_with_a_backslash_or_a_control_character_are_left_out(
 
     assert _zip_of(store).namelist() == ["pkg/ok.py"]
     assert out["skipped"] == 2
+
+
+@pytest.mark.asyncio
+async def test_the_top_folder_is_the_slug_never_the_folder_name(
+    root: Path, store: _FakeStore
+) -> None:
+    """A folder named by the sandbox does not reach the archive path."""
+    pkg = _folder(root) / "..\\..\\Startup"
+    pkg.mkdir()
+    (pkg / "run.py").write_text("x = 1\n")
+
+    await workspace_publish_executor("/workspace/..\\..\\Startup", "safe-name", ctx=_ctx())
+
+    assert _zip_of(store).namelist() == ["safe-name/run.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_slug_that_is_not_a_slug_is_refused_before_the_zip_is_built(
+    root: Path, store: _FakeStore
+) -> None:
+    """The slug is the top folder, so it must be a slug."""
+    (_folder(root) / "pkg").mkdir()
+    (_folder(root) / "pkg" / "a.py").write_text("x = 1\n")
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/pkg", "../../evil", ctx=_ctx())
+
+    assert raised.value.code == "invalid_slug"
+    assert store.put_calls == []
+
+
+@pytest.mark.asyncio
+async def test_bidi_and_c1_control_names_are_left_out(root: Path, store: _FakeStore) -> None:
+    """Bidi controls and C1 controls in a name can spoof it, so such a name is skipped."""
+    pkg = _folder(root) / "pkg"
+    pkg.mkdir()
+    (pkg / "ok.py").write_text("x = 1\n")
+    (pkg / "evil\u202egpj.py").write_text("x = 2\n")
+    (pkg / "iso\u2066late.py").write_text("x = 3\n")
+    (pkg / "c1\u0085.py").write_text("x = 4\n")
+
+    out = await workspace_publish_executor("/workspace/pkg", "pkg", ctx=_ctx())
+
+    assert _zip_of(store).namelist() == ["pkg/ok.py"]
+    assert out["skipped"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_is_not_utf8_is_left_out(root: Path, store: _FakeStore) -> None:
+    """A name with bytes that are not UTF-8 cannot be a zip entry name: it is skipped, no crash."""
+    pkg = _folder(root) / "pkg"
+    pkg.mkdir()
+    (pkg / "ok.py").write_text("x = 1\n")
+    with open(os.fsencode(pkg) + b"/bad\xff.py", "w") as handle:
+        handle.write("x = 2\n")
+
+    out = await workspace_publish_executor("/workspace/pkg", "pkg", ctx=_ctx())
+
+    assert _zip_of(store).namelist() == ["pkg/ok.py"]
+    assert out["skipped"] == 1
+
+
+@pytest.mark.asyncio
+async def test_file_times_outside_the_zip_range_are_clamped(root: Path, store: _FakeStore) -> None:
+    """A time before 1980 or after 2107 does not fail the zip."""
+    pkg = _folder(root) / "pkg"
+    pkg.mkdir()
+    old, future = pkg / "old.py", pkg / "future.py"
+    old.write_text("x = 1\n")
+    future.write_text("x = 2\n")
+    os.utime(old, (0, 0))
+    os.utime(future, (5_000_000_000, 5_000_000_000))  # the year 2128
+
+    await workspace_publish_executor("/workspace/pkg", "pkg", ctx=_ctx())
+
+    archive = _zip_of(store)
+    assert archive.getinfo("pkg/old.py").date_time[:3] == (1980, 1, 1)
+    assert archive.getinfo("pkg/future.py").date_time[0] == 2107
 
 
 @pytest.mark.asyncio
@@ -456,7 +537,7 @@ async def test_a_folder_over_the_file_count_cap_is_refused(
     root: Path, store: _FakeStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """More files than the cap: refused, nothing stored."""
-    monkeypatch.setattr(wp, "_MAX_FILES", 3)
+    monkeypatch.setattr(wp, "_MAX_ENTRIES", 3)
     pkg = _folder(root) / "many"
     pkg.mkdir()
     for index in range(4):
@@ -464,6 +545,28 @@ async def test_a_folder_over_the_file_count_cap_is_refused(
 
     with pytest.raises(WorkspacePublishError) as raised:
         await workspace_publish_executor("/workspace/many", "many", ctx=_ctx())
+
+    assert raised.value.code == "too_many_files"
+    assert store.put_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["symlinks", "empty_dirs"])
+async def test_entries_that_are_not_files_count_against_the_cap(
+    root: Path, store: _FakeStore, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A folder of links or empty folders only is refused at the entry cap, before any sort."""
+    monkeypatch.setattr(wp, "_MAX_ENTRIES", 5)
+    pkg = _folder(root) / "junk"
+    pkg.mkdir()
+    for index in range(10):
+        if kind == "symlinks":
+            (pkg / f"l{index}").symlink_to("/nonexistent-target")
+        else:
+            (pkg / f"d{index}").mkdir()
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/junk", "junk", ctx=_ctx())
 
     assert raised.value.code == "too_many_files"
     assert store.put_calls == []
@@ -493,7 +596,7 @@ async def test_the_caps_follow_the_workspace_limits_when_they_are_lower(
 ) -> None:
     """The workspace file limit binds the zip when it is lower than the zip cap."""
     monkeypatch.setattr(settings, "session_workspace_max_files", 100)
-    assert wp._Budget().max_files == 100
+    assert wp._Budget().max_entries == 100
     monkeypatch.setattr(settings, "session_workspace_max_mb", 1)
     assert wp._Budget().max_bytes == 1024 * 1024
 

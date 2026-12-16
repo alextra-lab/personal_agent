@@ -72,6 +72,10 @@ settings = get_settings()
 
 router = APIRouter(tags=["artifacts"])
 
+#: The artifact types that are download-only: never inline, never in a frame, and no public URL
+#: (ADR-0089 Addendum B4).
+_DOWNLOAD_ONLY_TYPES = frozenset({"application/zip"})
+
 
 class ArtifactResolveResponse(BaseModel):
     """Metadata block the Worker needs to serve a single artifact."""
@@ -141,7 +145,13 @@ def _row_to_summary(row: object, *, link_creator: bool = False) -> ArtifactSumma
     base = _artifacts_public_base_url()
     raw_id = getattr(row, "id", None)
     artifact_id: UUID = raw_id if isinstance(raw_id, UUID) else UUID(str(raw_id))
-    public_url = f"{base}/{artifact_id}" if base else None
+    content_type = getattr(row, "content_type", "")
+    # A download-only type (a zip) has no public URL: the Worker would serve it as a page.
+    public_url = (
+        f"{base}/{artifact_id}"
+        if base and media_type(str(content_type)) not in _DOWNLOAD_ONLY_TYPES
+        else None
+    )
     return ArtifactSummary(
         artifact_id=artifact_id,
         public_url=public_url,
@@ -560,9 +570,6 @@ async def export_artifact(
 # ---------------------------------------------------------------------------
 # FRE-1872 — download of a zip artifact (ADR-0089 Addendum B4)
 # ---------------------------------------------------------------------------
-
-#: The artifact types that are download-only: never inline, never in a frame.
-_DOWNLOAD_ONLY_TYPES = frozenset({"application/zip"})
 
 
 @router.get(

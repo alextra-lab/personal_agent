@@ -408,7 +408,8 @@ Sequenced with dependencies; the build session picks them up after owner approva
 `_ALLOWED_CONTENT_TYPES` gains `application/zip`. The zip is **download-only**:
 
 - It is never rendered in a frame. The PWA card shows a Download button, no Expand and no Open link, and the viewer never receives a zip.
-- It is served as a download: `Content-Disposition: attachment; filename="<slug>.zip"` and `X-Content-Type-Options: nosniff`. A zip is never served inline. D2 (the CSP envelope) governs HTML only. A zip has no document to seal, and `nosniff` plus `attachment` keep the browser from treating the bytes as anything else.
+- It is served as a download by the gateway: `Content-Disposition: attachment; filename="<slug>.zip"` and `X-Content-Type-Options: nosniff`. The gateway never serves a zip inline. D2 (the CSP envelope) governs HTML only.
+- **Its public artifact URL is never handed out.** The artifact Worker still serves a stored type that it does not know as `text/html` (D2). Opened at `/{id}`, a zip would render as a page, and the file names in a zip header (chosen in the sandbox) would become markup. The Worker is in another repository and this change does not touch it. So no surface that the model or the owner sees carries the public URL of a zip: the `workspace_publish`, `artifact_write` and `artifact_read` results, `artifact_list`, the artifact summary of the PWA, and the card fallback link. They carry the gateway download route (`/api/v1/artifacts/{id}/download`) instead.
 - It is not shareable (ADR-0153 L5 lists the shareable types, and a zip is not one of them).
 - The size cap is the existing artifact cap: the zip is at most 5 MB.
 
@@ -425,7 +426,8 @@ A new tool, `workspace_publish`, takes a path inside `/workspace`, reads the fil
 
 - The path maps through `session_workspace.resolve_path` for the session of the trace context. A path outside the own session folder is refused: another session's folder, `..`, an absolute path elsewhere, a link that points out.
 - The gateway reads as root, so the read opens every part of the path with no symbolic link (`O_NOFOLLOW` from `/`, and from the directory descriptor for each child). Only regular files with one name go in. A symbolic link, a device, a FIFO and a socket are skipped. `__pycache__` folders are skipped.
-- Caps: 2,000 files and 50 MB uncompressed, each bounded further by the workspace limits (`session_workspace_max_files`, `session_workspace_max_mb`). The zip is held in memory, so the caps bound memory. The compressed zip must then pass the 5 MB artifact cap.
+- Caps: 2,000 directory entries (every file, folder, link and special file counts, and the walk stops at the cap before it sorts a listing) and 50 MB uncompressed, each bounded further by the workspace limits (`session_workspace_max_files`, `session_workspace_max_mb`). The zip is held in memory, so the caps bound memory. The compressed zip must then pass the 5 MB artifact cap.
+- The top folder of the archive is always the validated slug, never a name from the sandbox. An entry whose name holds a backslash, a C0 or C1 control character, a bidi control (U+202A to U+202E, U+2066 to U+2069) or bytes that are not UTF-8 is skipped. File times are clamped to 1980 to 2107.
 - `artifact_write` refuses `application/zip`. A zip comes only from `workspace_publish`, so no model-written bytes arrive as a zip.
 - The tool is primary-only. No sub-agent receives it. Its approval behavior is that of `artifact_write`.
 
@@ -434,7 +436,7 @@ A new tool, `workspace_publish`, takes a path inside `/workspace`, reads the fil
 Two serving paths exist, and both must serve a zip as a download:
 
 1. **The gateway:** `GET /api/v1/artifacts/{id}/download` (the owner only, 404 for another user) returns the bytes with `Content-Type: application/zip`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`. The PWA Download button uses this route. It refuses any type that is not download-only.
-2. **The artifact Worker (public URL):** the object in R2 carries `Content-Disposition: attachment` as object metadata, set at upload. **Cross-repo seam:** the Worker (`personal_agent_secrets`) must pass the stored `Content-Disposition` on and add `nosniff`. Until it does, the PWA does not link to the public URL of a zip.
+2. **The artifact Worker (public URL): not served, by design.** The R2 object carries `Content-Disposition: attachment` as object metadata, set at upload, but this is not relied on. The public URL of a zip is never handed out (B1). **Follow-up, not done here:** a Worker change (`personal_agent_secrets`) that serves `application/zip` with `attachment` and `nosniff` and refuses to serve it as HTML, and a zip case in `make verify-envelope`. Until both exist, the public URL of a zip stays unreachable by design, not by policy of the Worker.
 
 ### B5 — Telemetry and prompt
 

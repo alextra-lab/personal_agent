@@ -37,12 +37,14 @@ import errno
 import io
 import os
 import stat
+import struct
 import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+from personal_agent.storage.artifact_store import _SLUG_RE
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools import artifact_tools
 from personal_agent.tools.artifact_tools import (
@@ -64,7 +66,6 @@ from personal_agent.tools.primitives.session_workspace import (
     limit_bytes,
     limit_entries,
     resolve_path,
-    session_folder,
     session_key,
     to_virtual,
 )
@@ -94,8 +95,10 @@ class WorkspacePublishError(ToolError[WorkspacePublishCode]):
 # Limits and classification
 # ---------------------------------------------------------------------------
 
-#: Most files in one zip. Bounded further by ``session_workspace_max_files``.
-_MAX_FILES = 2000
+#: Most entries (files, folders, links, special files, skipped names) that one read looks at.
+#: Bounded further by ``session_workspace_max_files``. Every entry counts, not only the files
+#: that go in, so a folder of a million links or empty folders costs a bounded walk.
+_MAX_ENTRIES = 2000
 #: Most uncompressed bytes in one zip, held in memory. Bounded further by ``session_workspace_max_mb``.
 _MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 _MAX_DEPTH = 64
@@ -156,7 +159,9 @@ workspace_publish_tool = ToolDefinition(
         "not zipped. Any other single file is refused: publish its folder instead. "
         "A zip is capped at 5 MB, 2000 files and 50 MB before compression. "
         "Do not use it for content that you hold as text (use artifact_write or artifact_draft). "
-        "It returns the artifact_id and public_url, shown as a card. "
+        "It returns the artifact_id. A zip comes back with a download_url and no public URL: put "
+        "download_url in your answer as a markdown link, and the app shows it as a download card. "
+        "Any other file comes back with its public_url. "
         'Examples: workspace_publish(path="/workspace/iban-validator", slug="iban-validator", '
         'title="IBAN validator", summary="Python package with 19 tests"), '
         'workspace_publish(path="/workspace/report.csv", slug="report").'
@@ -230,19 +235,20 @@ class _Budget:
     """The counts of one read, checked against the caps as the walk goes."""
 
     def __init__(self) -> None:
-        self.max_files = min(_MAX_FILES, limit_entries())
+        self.max_entries = min(_MAX_ENTRIES, limit_entries())
+        self.entries = 0
         self.max_bytes = min(_MAX_UNCOMPRESSED_BYTES, limit_bytes())
         self.files = 0
         self.bytes = 0
         self.skipped = 0
 
-    def add_file(self) -> None:
-        """Count one more file, or refuse at the cap."""
-        self.files += 1
-        if self.files > self.max_files:
+    def add_entry(self) -> None:
+        """Count one more directory entry of any kind, or refuse at the cap."""
+        self.entries += 1
+        if self.entries > self.max_entries:
             raise WorkspacePublishError(
                 "too_many_files",
-                f"The folder holds more than {self.max_files} files.",
+                f"The folder holds more than {self.max_entries} files and folders.",
                 retryable=False,
                 next_action=(
                     "Publish a smaller folder. Leave out dependency and build folders such as "
@@ -301,16 +307,44 @@ def _open_regular(name: str, dir_fd: int) -> int | None:
 def _is_safe_name(name: str) -> bool:
     """Tell whether an entry name is safe to put in a zip.
 
-    The sandbox chooses the names. A backslash or a control character can turn into a path
-    separator or a hidden part on an extractor of another system, so such a name is skipped.
+    The sandbox chooses the names. A backslash, a control character (C0 or C1), a bidi control
+    or a name that does not encode as UTF-8 can turn into a path separator, a hidden part or a
+    spoofed name on an extractor or a viewer, so such a name is skipped.
     """
-    return not any(ch == "\\" or ord(ch) < 32 or ord(ch) == 127 for ch in name)
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:  # non-UTF-8 bytes in the name arrive as lone surrogates
+        return False
+    return not any(
+        ch == "\\"
+        or ord(ch) < 32
+        or 0x7F <= ord(ch) <= 0x9F
+        or 0x202A <= ord(ch) <= 0x202E
+        or 0x2066 <= ord(ch) <= 0x2069
+        for ch in name
+    )
+
+
+_ZIP_MIN_DATE = (1980, 1, 1, 0, 0, 0)
+_ZIP_MAX_DATE = (2107, 12, 31, 23, 59, 58)
+
+
+def _zip_date(mtime: float) -> tuple[int, int, int, int, int, int]:
+    """Clamp a file time to the range that a zip entry can hold (1980 to 2107)."""
+    try:
+        date = time.localtime(mtime)[:6]
+    except OverflowError, OSError, ValueError:
+        return _ZIP_MIN_DATE
+    if date[0] < 1980:
+        return _ZIP_MIN_DATE
+    if date[0] > 2107:
+        return _ZIP_MAX_DATE
+    return date
 
 
 def _zip_info(arcname: str, info: os.stat_result) -> zipfile.ZipInfo:
     """Build the zip entry of one file: its name, its time, and its executable bit."""
-    date = time.localtime(info.st_mtime)[:6]
-    entry = zipfile.ZipInfo(arcname, date if date[0] >= 1980 else (1980, 1, 1, 0, 0, 0))
+    entry = zipfile.ZipInfo(arcname, _zip_date(info.st_mtime))
     entry.compress_type = zipfile.ZIP_DEFLATED
     permission = 0o755 if info.st_mode & 0o111 else 0o644
     entry.external_attr = (stat.S_IFREG | permission) << 16
@@ -329,7 +363,13 @@ def _add_directory(
         budget: The counts and caps.
         depth: The nesting level, bounded by ``_MAX_DEPTH``.
     """
-    for name in sorted(os.listdir(dir_fd)):
+    # Count every entry before any sort, and stop at the cap, so a huge folder costs a bounded walk.
+    names: list[str] = []
+    with os.scandir(dir_fd) as listing:
+        for entry in listing:
+            budget.add_entry()
+            names.append(entry.name)
+    for name in sorted(names):
         arcname = f"{prefix}/{name}"
         if not _is_safe_name(name):
             budget.skipped += 1
@@ -360,7 +400,7 @@ def _add_directory(
                 budget.skipped += 1
                 continue
             try:
-                budget.add_file()
+                budget.files += 1
                 data = _read_all(fd, budget)
                 archive.writestr(_zip_info(arcname, os.fstat(fd)), data)
             finally:
@@ -390,12 +430,13 @@ def _zip_prepared(archive_bytes: bytes, budget: _Budget) -> _Prepared:
     )
 
 
-def _zip_folder(resolved: Path, root_name: str) -> _Prepared:
+def _zip_folder(resolved: Path, slug: str) -> _Prepared:
     """Zip a folder of the session workspace.
 
     Args:
         resolved: The resolved folder, inside the own session folder.
-        root_name: The top folder inside the zip, so unzipping makes one folder.
+        slug: The artifact slug. It is the top folder inside the zip, so unzipping makes one
+            folder, and a name chosen in the sandbox never reaches the top of an archive path.
 
     Returns:
         The zip, ready to commit.
@@ -409,7 +450,7 @@ def _zip_folder(resolved: Path, root_name: str) -> _Prepared:
     dir_fd = open_no_symlinks(resolved, os.O_RDONLY | os.O_DIRECTORY)
     try:
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            _add_directory(archive, dir_fd, root_name, budget, 0)
+            _add_directory(archive, dir_fd, slug, budget, 0)
     finally:
         os.close(dir_fd)
     if budget.files == 0:
@@ -516,13 +557,12 @@ def _prepare_file(resolved: Path, slug: str) -> _Prepared:
     return _Prepared(content_type, body, 1, len(data), 0)
 
 
-def _prepare(resolved: Path, slug: str, is_session_root: bool) -> _Prepared:
+def _prepare(resolved: Path, slug: str) -> _Prepared:
     """Read a file or folder of the session workspace (blocking; run it in a thread).
 
     Args:
         resolved: The resolved path, inside the own session folder.
         slug: The artifact slug.
-        is_session_root: Whether the path is the whole session folder.
 
     Returns:
         The artifact content to commit.
@@ -532,7 +572,7 @@ def _prepare(resolved: Path, slug: str, is_session_root: bool) -> _Prepared:
     """
     try:
         if resolved.is_dir():
-            return _zip_folder(resolved, slug if is_session_root else resolved.name)
+            return _zip_folder(resolved, slug)
         if not resolved.exists():
             raise WorkspacePublishError(
                 "not_found",
@@ -541,6 +581,15 @@ def _prepare(resolved: Path, slug: str, is_session_root: bool) -> _Prepared:
                 next_action="Check the path with run_python (os.listdir), then publish it.",
             )
         return _prepare_file(resolved, slug)
+    except (ValueError, OverflowError, struct.error, zipfile.LargeZipFile) as exc:
+        # A name or a time that the zip format cannot hold. The walk skips such names and clamps
+        # the times, so this is the last net.
+        raise WorkspacePublishError(
+            "not_publishable",
+            "A file of the folder cannot be stored in a zip.",
+            retryable=False,
+            next_action="Rename or remove the file with the unusual name or time, then publish.",
+        ) from exc
     except OSError as exc:
         if exc.errno in PATH_CHANGED_ERRNOS:
             raise WorkspacePublishError(
@@ -633,9 +682,18 @@ async def workspace_publish_executor(
             next_action=f"Use a path inside {VIRTUAL_ROOT}.",
         )
 
-    own = session_folder(session_id)
-    is_session_root = own is not None and resolved in (own, own.resolve())
-    prepared = await asyncio.to_thread(_prepare, resolved, slug, is_session_root)
+    if not _SLUG_RE.match(slug):
+        # The slug is the top folder of the zip. Check it before it names anything.
+        raise WorkspacePublishError(
+            "invalid_slug",
+            f"slug {slug!r} must match {_SLUG_RE.pattern!r}.",
+            retryable=False,
+            next_action=(
+                "Call again with a slug that starts with a letter or digit and uses only "
+                "letters, digits, '.', '_' or '-' (max 64 chars)."
+            ),
+        )
+    prepared = await asyncio.to_thread(_prepare, resolved, slug)
 
     result = await artifact_write_executor(
         slug=slug,

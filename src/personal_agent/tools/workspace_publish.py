@@ -298,6 +298,15 @@ def _open_regular(name: str, dir_fd: int) -> int | None:
     return fd
 
 
+def _is_safe_name(name: str) -> bool:
+    """Tell whether an entry name is safe to put in a zip.
+
+    The sandbox chooses the names. A backslash or a control character can turn into a path
+    separator or a hidden part on an extractor of another system, so such a name is skipped.
+    """
+    return not any(ch == "\\" or ord(ch) < 32 or ord(ch) == 127 for ch in name)
+
+
 def _zip_info(arcname: str, info: os.stat_result) -> zipfile.ZipInfo:
     """Build the zip entry of one file: its name, its time, and its executable bit."""
     date = time.localtime(info.st_mtime)[:6]
@@ -322,6 +331,9 @@ def _add_directory(
     """
     for name in sorted(os.listdir(dir_fd)):
         arcname = f"{prefix}/{name}"
+        if not _is_safe_name(name):
+            budget.skipped += 1
+            continue
         try:
             info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
         except OSError:
@@ -456,6 +468,8 @@ def _prepare_file(resolved: Path, slug: str) -> _Prepared:
             is not a regular file with one name.
         OSError: A part of the path is a link, or the file cannot open.
     """
+    if not _is_safe_name(resolved.name):
+        raise _refuse_type(resolved.name)
     budget = _Budget()
     fd = open_file_no_symlinks(resolved, os.O_RDONLY)
     try:

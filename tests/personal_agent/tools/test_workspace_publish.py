@@ -177,6 +177,23 @@ async def test_pycache_and_links_are_left_out(
 
 
 @pytest.mark.asyncio
+async def test_names_with_a_backslash_or_a_control_character_are_left_out(
+    root: Path, store: _FakeStore
+) -> None:
+    """The sandbox picks the names: one that is a path separator elsewhere does not go in."""
+    pkg = _folder(root) / "pkg"
+    pkg.mkdir()
+    (pkg / "ok.py").write_text("x = 1\n")
+    (pkg / "..\\evil.py").write_text("x = 2\n")
+    (pkg / "tab\there.py").write_text("x = 3\n")
+
+    out = await workspace_publish_executor("/workspace/pkg", "pkg", ctx=_ctx())
+
+    assert _zip_of(store).namelist() == ["pkg/ok.py"]
+    assert out["skipped"] == 2
+
+
+@pytest.mark.asyncio
 async def test_a_folder_with_no_code_is_still_a_zip(root: Path, store: _FakeStore) -> None:
     """A folder has no native type, so it is a zip also when it holds no code."""
     docs = _folder(root) / "notes"
@@ -553,3 +570,74 @@ def test_no_worker_type_lists_the_tool() -> None:
 
     for worker_type, spec in WORKER_TYPES.items():
         assert "workspace_publish" not in spec.tools, worker_type
+
+
+# ---------------------------------------------------------------------------
+# The live path: the execution layer, the real governance rows and the real permission rules
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_execution_layer_runs_a_workspace_call_to_the_store(
+    root: Path, store: _FakeStore
+) -> None:
+    """A /workspace path passes governance and permission, gets ctx, and reaches the store."""
+    from personal_agent.config import load_governance_config
+    from personal_agent.governance.models import Mode
+    from personal_agent.tools.executor import ToolExecutionLayer
+    from personal_agent.tools.registry import ToolRegistry
+
+    pkg = _folder(root) / "iban-validator"
+    pkg.mkdir()
+    (pkg / "iban.py").write_text("x = 1\n")
+    registry = ToolRegistry()
+    registry.register(wp.workspace_publish_tool, wp.workspace_publish_executor)
+    mode_manager = MagicMock()
+    mode_manager.get_current_mode.return_value = Mode.NORMAL
+    layer = ToolExecutionLayer(
+        registry=registry,
+        governance_config=load_governance_config(),
+        mode_manager=mode_manager,
+    )
+
+    result = await layer.execute_tool(
+        "workspace_publish",
+        {"path": "/workspace/iban-validator", "slug": "iban-validator", "title": "IBAN"},
+        _ctx(),
+        session_id=S1,
+    )
+
+    assert result.success, result.error
+    assert result.output["delivered_as"] == "zip"
+    assert _zip_of(store).namelist() == ["iban-validator/iban.py"]
+
+
+@pytest.mark.asyncio
+async def test_the_execution_layer_does_not_widen_the_path(root: Path, store: _FakeStore) -> None:
+    """The refusal of another session's folder still holds through the execution layer."""
+    from personal_agent.config import load_governance_config
+    from personal_agent.governance.models import Mode
+    from personal_agent.tools.executor import ToolExecutionLayer
+    from personal_agent.tools.registry import ToolRegistry
+
+    _folder(root)
+    (_folder(root, S2) / "x.py").write_text("print(1)\n")
+    registry = ToolRegistry()
+    registry.register(wp.workspace_publish_tool, wp.workspace_publish_executor)
+    mode_manager = MagicMock()
+    mode_manager.get_current_mode.return_value = Mode.NORMAL
+    layer = ToolExecutionLayer(
+        registry=registry,
+        governance_config=load_governance_config(),
+        mode_manager=mode_manager,
+    )
+
+    result = await layer.execute_tool(
+        "workspace_publish",
+        {"path": f"/workspace/../{S2}/x.py", "slug": "x"},
+        _ctx(),
+        session_id=S1,
+    )
+
+    assert not result.success
+    assert store.put_calls == []

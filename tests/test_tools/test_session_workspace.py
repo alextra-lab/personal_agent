@@ -1408,6 +1408,20 @@ async def test_fault2_the_folder_of_another_session_stays_refused_by_the_tool(
             await edit_executor(other, "x", "y", ctx=_ctx(S1))
 
 
+@pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
+@pytest.mark.parametrize("path", ["/workspace/a\u0000b", "/workspace/a\ud800b"])
+def test_fault2_a_path_that_cannot_resolve_is_refused_not_raised(
+    tool_name: str, path: str, root: Path
+) -> None:
+    """A NUL byte or a lone surrogate in a ``/workspace`` path is a refusal, never an exception."""
+    validate, governance = _policy_ctx()
+
+    result = validate(tool_name, {"path": path}, governance, S1)
+
+    assert result.allowed is False
+    assert result.error.code == "path_refused"
+
+
 def test_fault2_a_link_out_of_the_folder_is_refused(root: Path, tmp_path: Path) -> None:
     """A link in the session folder to a file outside it does not pass."""
     validate, governance = _policy_ctx()
@@ -1468,3 +1482,42 @@ async def test_fault2_the_permission_check_passes_the_session_id_on(
     assert (await check("/workspace/a.py", S1)).allowed is True
     assert (await check("/workspace/../../etc/passwd", S1)).allowed is False
     assert (await check("/workspace/../" + S2 + "/a.py", S1)).allowed is False
+
+
+@pytest.mark.asyncio
+async def test_fault2_the_permission_check_reads_the_session_from_the_trace_context(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool maps ``/workspace`` with ``ctx.session_id``, so the check must use that id too.
+
+    The two ids differ here. The file is in the folder of the trace context's session, and the
+    ``session_id`` argument names another session that must not decide.
+    """
+    from personal_agent.config.governance_loader import load_governance_config
+    from personal_agent.governance.models import Mode
+    from personal_agent.tools.executor import _check_permissions
+
+    use_rules(monkeypatch, allow=["write"])
+    governance = load_governance_config()
+    recorded: list[str | None] = []
+    real_resolve = sw.resolve_path
+
+    def spy(raw_path: str, session_id: str | None) -> Path:
+        recorded.append(session_id)
+        return real_resolve(raw_path, session_id)
+
+    monkeypatch.setattr(sw, "resolve_path", spy)
+
+    result = await _check_permissions(
+        tool_name="write",
+        tool_def=write_tool,
+        arguments={"path": "/workspace/a.py", "content": "x"},
+        current_mode=Mode.NORMAL,
+        governance_config=governance,
+        session_id=S2,
+        trace_ctx=_ctx(S1),
+    )
+
+    assert result.allowed is True
+    assert recorded == [S1]
+    assert (root / S1).is_dir() and not (root / S2).exists()

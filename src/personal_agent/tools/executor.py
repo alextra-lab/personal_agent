@@ -336,6 +336,14 @@ def _validate_tool_arguments(
                 path = str(resolve_path(_expand_path(path), session_id))
             except ToolError as exc:
                 return _governance_refusal("path_refused", exc.message, exc.next_action)
+            except OSError, RuntimeError, ValueError:
+                # A NUL byte or a lone surrogate makes the mapping raise ValueError; a link loop
+                # raises OSError or RuntimeError. The policy check refuses, as it did before FRE-1862.
+                return _governance_refusal(
+                    "path_refused",
+                    f"Path {path!r} is not a usable path",  # repr: a lone surrogate cannot encode
+                    "Do not retry this path. Use a path that the path rules allow.",
+                )
 
         # Check forbidden paths first (more restrictive)
         if tool_policy.forbidden_paths:

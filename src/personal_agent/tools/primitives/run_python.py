@@ -93,7 +93,9 @@ run_python_tool = ToolDefinition(
         "Network is off by default, and network=true always asks the user. "
         "Output is capped at 50 KiB. A non-zero exit_code is a normal result; a timeout "
         "(default 60 s, at most 300 s) or an out-of-memory kill is an error. "
-        "Do not use it for shell commands (use bash) or to read a file (use read). "
+        "Running node, a test runner or another program on files in /workspace through "
+        "subprocess is in scope. Do not use it for shell commands that need the gateway itself "
+        "(logs, services, /app/telemetry: use bash) or to read a file (use read). "
         'Examples: run_python(script="print(2 ** 10)"), '
         "run_python(script=\"import pandas as pd\\nprint(pd.DataFrame({'x': [1, 2]})"
         '.describe())").'

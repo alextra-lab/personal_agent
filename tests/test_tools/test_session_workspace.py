@@ -1784,6 +1784,39 @@ def test_fre1875_the_run_python_description_says_that_node_runs_in_the_sandbox()
     assert "subprocess" in description and "'node'" in description
 
 
+def test_fre1875_the_run_python_description_puts_programs_on_workspace_in_scope() -> None:
+    """Running node or a test runner on /workspace is in scope; only gateway work goes to bash."""
+    description = " ".join(run_python_tool.description.split())
+
+    assert "Running node, a test runner or another program on files in /workspace" in description
+    assert "through subprocess is in scope" in description
+    assert "shell commands that need the gateway itself" in description
+    assert "Do not use it for shell commands (use bash)" not in description
+
+
+@pytest.mark.asyncio
+async def test_fre1875_a_missing_workspace_file_points_to_run_python_not_bash(root: Path) -> None:
+    """The bash tool has no /workspace, so the hint for a /workspace path names run_python and os.listdir."""
+    with pytest.raises(ReadError) as missing:
+        await read_executor("/workspace/nope.js", ctx=_ctx(S1))
+
+    assert missing.value.code == "not_a_file"
+    assert "run_python" in missing.value.next_action
+    assert "os.listdir" in missing.value.next_action
+    assert "bash ls" not in missing.value.next_action
+
+
+@pytest.mark.asyncio
+async def test_fre1875_a_missing_file_elsewhere_keeps_the_bash_hint(
+    tmp_path: Path, root: Path
+) -> None:
+    """A path outside /workspace keeps the old hint."""
+    with pytest.raises(ReadError) as missing:
+        await read_executor(str(tmp_path / "nope.txt"), ctx=_ctx(S1))
+
+    assert "bash ls or find" in missing.value.next_action
+
+
 def test_fre1875_the_bash_description_says_that_it_is_not_for_build_or_test_work() -> None:
     """The bash tool runs in the gateway, has no /workspace, and sends build work to run_python."""
     from personal_agent.tools.primitives.bash import bash_tool

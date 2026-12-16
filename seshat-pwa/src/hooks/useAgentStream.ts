@@ -14,6 +14,7 @@ import { submitTurnRating } from '@/lib/submitTurnRating';
 import { generateUUID } from '@/lib/uuid';
 import type {
   AGUIEvent,
+  AnsweredQuestion,
   ChatMessage,
   ClassifiedErrorData,
   DevJobCardData,
@@ -21,10 +22,12 @@ import type {
   ConstraintResolvedData,
   PendingConstraint,
   PendingInterrupt,
+  PendingQuestion,
   PhaseEndData,
   PhaseNode,
   PhaseSnapshotEntry,
   PhaseStartData,
+  QuestionAnswer,
   ResolvedConstraint,
   SeshatEffort,
   ToolApprovalRequestData,
@@ -34,6 +37,7 @@ import type {
   TurnStatus,
   TurnSummary,
 } from '@/lib/types';
+import { ASK_OWNER_TOOL, parseAskOwnerQuestions } from '@/lib/ask-owner';
 import { mergeDevJob, parseDevJobCard } from '@/lib/dev-job';
 import { EFFORT_LEVELS } from '@/lib/effort';
 import { parseModelChoice } from '@/lib/model-choice';
@@ -130,6 +134,17 @@ export interface UseAgentStreamReturn {
     seshatEffort?: SeshatEffort,
   ) => Promise<void>;
   resolveInterrupt: (choice: string) => void;
+  /** Question card of the `ask_owner` tool that waits for the owner (FRE-1874); null when none. */
+  pendingQuestion: PendingQuestion | null;
+  /** Question cards that the owner answered this turn, shown read-only. */
+  answeredQuestions: AnsweredQuestion[];
+  /**
+   * Answer the pending question card, all questions at once. `late` is true when the question
+   * timed out: nothing waits for the answers on the server, so none are sent, and the caller
+   * sends them as a chat message. Returns false, and keeps the card open with a notice, when the
+   * answers did not leave on an open socket.
+   */
+  sendQuestionAnswers: (answers: QuestionAnswer[], late?: boolean) => boolean;
   /** Post an approve/deny decision for the current pendingApproval. */
   handleApprovalDecision: (
     decision: 'approve' | 'approve_session' | 'deny',
@@ -213,6 +228,12 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
   const [cancelled, setCancelled] = useState<boolean>(false);
   const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null);
   const [pendingApproval, setPendingApproval] = useState<ToolApprovalRequestData | null>(null);
+  // FRE-1874: an `ask_owner` approval request is a question card, not the approval modal. It has
+  // its own state: the modal auto-denies at expiry and clears itself on a decision, and the card
+  // must stay on the screen, read-only, after the owner answers.
+  const [pendingQuestion, setPendingQuestion] = useState<PendingQuestion | null>(null);
+  const [answeredQuestions, setAnsweredQuestions] = useState<AnsweredQuestion[]>([]);
+  const answeredQuestionIdsRef = useRef<Set<string>>(new Set());
   const [budgetDenied, setBudgetDenied] = useState<BudgetDeniedError | null>(null);
   const [classifiedError, setClassifiedError] = useState<ClassifiedErrorData | null>(null);
   // FRE-236: true while WS was lost mid-turn and we are waiting to reconnect.
@@ -586,6 +607,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
       case 'CANCELLED': {
         setCancelled(true);
         setPendingConstraints([]);
+        setPendingQuestion(null);
         isStreamingRef.current = false; // FRE-236: keep ref in sync
         setIsStreaming(false);
         // AC-9(a) backstop: resolve any phase still 'running' (its own
@@ -618,6 +640,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         });
         isStreamingRef.current = false; // FRE-236: keep ref in sync
         setIsStreaming(false);
+        // FRE-1874: the turn is over, so nothing waits for the answers of an open question card.
+        setPendingQuestion((p) => (p === null ? p : { ...p, late: true }));
         // Captured before clearing so the collapsed summary still sees the
         // turn's tools (ADR-0123 §7).
         const toolsForSummary = activeToolsRef.current;
@@ -657,6 +681,22 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
       case 'tool_approval_request': {
         // tool_approval_request fields are top-level in the envelope (not under data).
         const e = event as unknown as Record<string, unknown>;
+        const questions =
+          String(e.tool ?? '') === ASK_OWNER_TOOL ? parseAskOwnerQuestions(e.args) : null;
+        if (questions !== null) {
+          const requestId = String(e.request_id ?? '');
+          // A replay after a reconnect can hand over a card that the owner answered already.
+          if (!answeredQuestionIdsRef.current.has(requestId)) {
+            setPendingQuestion({
+              request_id: requestId,
+              expires_at: String(e.expires_at ?? ''),
+              questions,
+              late: false,
+              send_failed: false,
+            });
+          }
+          break;
+        }
         const approvalData: ToolApprovalRequestData = {
           request_id: String(e.request_id ?? ''),
           trace_id: String(e.trace_id ?? ''),
@@ -708,6 +748,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         isStreamingRef.current = false; // FRE-236: keep ref in sync
         setIsStreaming(false);
         setIsReconnecting(false); // FRE-236: clear reconnect banner on turn completion
+        // FRE-1874: the turn is over, so nothing waits for the answers of an open question card.
+        setPendingQuestion((p) => (p === null ? p : { ...p, late: true }));
         // FRE-236: clear any draft persisted during a background-hide event.
         if (currentSessionRef.current) {
           localStorage.removeItem(DRAFT_KEY(currentSessionRef.current));
@@ -828,6 +870,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
       setIsStreaming(true);
       setPendingInterrupt(null);
       setPendingApproval(null);
+      setPendingQuestion(null);
+      setAnsweredQuestions([]);
       setBudgetDenied(null);
       setClassifiedError(null);
       updateTools(() => []);
@@ -947,6 +991,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     updateTools(() => []);
     updatePhases(() => []);
     setPendingApproval(null);
+    setPendingQuestion(null);
+    setAnsweredQuestions([]);
     setPendingInterrupt(null);
     setPendingConstraints([]);
     setMessages([]);
@@ -1025,6 +1071,38 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
       }
     },
     [pendingApproval],
+  );
+
+  /**
+   * Answer the pending question card of `ask_owner` (FRE-1874). One APPROVAL_DECISION holds all
+   * the answers: the tool waits on the approval round trip. The card moves to the answered list,
+   * which shows it read-only.
+   */
+  const sendQuestionAnswers = useCallback(
+    (answers: QuestionAnswer[], late: boolean = false): boolean => {
+      if (pendingQuestion === null) return false;
+      const { request_id, questions } = pendingQuestion;
+      if (!late) {
+        const sent = streamRef.current?.send({
+          type: 'APPROVAL_DECISION',
+          request_id,
+          decision: 'approve',
+          answers,
+        });
+        if (sent !== true) {
+          // The socket is closed: the answers did not leave. The card stays open, with the
+          // owner's choices, and says so. The server keeps its waiter across a socket drop, so
+          // a send after the reconnect still reaches it.
+          setPendingQuestion((p) => (p === null ? p : { ...p, send_failed: true }));
+          return false;
+        }
+      }
+      answeredQuestionIdsRef.current.add(request_id);
+      setPendingQuestion(null);
+      setAnsweredQuestions((prev) => [...prev, { request_id, questions, answers }]);
+      return true;
+    },
+    [pendingQuestion],
   );
 
   /**
@@ -1115,12 +1193,15 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     cancelled,
     pendingInterrupt,
     pendingApproval,
+    pendingQuestion,
+    answeredQuestions,
     budgetDenied,
     classifiedError,
     dismissClassifiedError,
     sendMessage,
     resolveInterrupt,
     handleApprovalDecision,
+    sendQuestionAnswers,
     sendConstraintDecision,
     sendUserCancel,
     sendDevJobBudgetDecision,

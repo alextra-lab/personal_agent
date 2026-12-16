@@ -284,11 +284,15 @@ class ApprovalDecision:
         model: The model that the owner chose on a card that offered a choice (ADR-0159
             Amendment 1, Q2), or ``None`` when the answer names none. A value that is not text
             arrives as its text form, so it matches no offered model.
+        answers: The owner's answers to a question card (FRE-1874), as the client sent them, or
+            ``None``. The waiter does not check them: the tool that asked the questions checks
+            them against the questions it showed.
     """
 
     decision: Literal["approve", "approve_session", "deny", "timeout", "connection_lost"]
     reason: str | None = None
     model: str | None = None
+    answers: object | None = None
 
 
 @dataclass(frozen=True)
@@ -395,6 +399,7 @@ async def register_waiter(
         decision=waiter.payload.get("decision", default_decision),
         reason=waiter.payload.get("reason"),
         model=None if chosen is None else str(chosen)[:200],
+        answers=waiter.payload.get("answers"),
     )
 
 

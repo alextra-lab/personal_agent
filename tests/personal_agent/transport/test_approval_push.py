@@ -353,3 +353,27 @@ class TestAPushFailureNeverTouchesTheApproval:
         decision = await asyncio.wait_for(_ask(), timeout=2.0)
 
         assert decision.decision == "timeout"
+
+
+class TestThePushWordsFollowTheCard:
+    """FRE-1874: the card of ask_owner is a question, so the push does not ask for an approval."""
+
+    def test_an_ask_owner_card_says_a_question_waits(self) -> None:
+        """The line names a question, not an approval, and not the tool."""
+        message = transport_mod._approval_push_message(
+            tool="ask_owner", session_id=SESSION, timeout_seconds=120.0
+        )
+
+        assert message.startswith("Seshat has a question for you.")
+        assert "approval" not in message
+        assert "ask_owner" not in message
+        assert "2 minutes" in message
+        assert f"{ORIGIN}/c/{SESSION}" in message
+
+    def test_any_other_card_still_asks_for_an_approval(self) -> None:
+        """Another tool keeps the approval wording."""
+        message = transport_mod._approval_push_message(
+            tool="start_dev_job", session_id=SESSION, timeout_seconds=120.0
+        )
+
+        assert message.startswith("Seshat needs your approval for start_dev_job.")

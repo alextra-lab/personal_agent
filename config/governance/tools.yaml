@@ -1234,6 +1234,17 @@ tools:
     loop_max_per_signature: 3
     loop_max_consecutive: 5
 
+  # FRE-1872 (ADR-0089 Addendum B): publish a file or folder of the session workspace as an
+  # artifact (a folder or an executable file as one zip). The gateway reads the files itself, so
+  # the path rule is in the tool: it must lie inside the own /workspace. Approval mirrors
+  # artifact_write (permissions.yaml). Primary-only: no worker type lists it.
+  workspace_publish:
+    allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
+    risk_level: "medium"
+    timeout_seconds: 60
+    loop_max_per_signature: 3
+    loop_max_consecutive: 5
+
   # ADR-0077: plan a rich HTML artifact and delegate HTML generation to a
   # sub-agent. Timeout covers sub-agent inference (~60s) + R2 upload + Postgres.
   artifact_draft:

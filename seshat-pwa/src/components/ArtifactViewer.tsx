@@ -106,7 +106,15 @@ function mediaType(contentType: string): string {
  * the sandboxed iframe, and the sandbox must stay (ADR-0089), so a PDF has only Open.
  */
 export function canExpand(contentType: string): boolean {
-  return mediaType(contentType) !== 'application/pdf';
+  return mediaType(contentType) !== 'application/pdf' && !isDownloadOnly(contentType);
+}
+
+/**
+ * Whether the artifact is a download and nothing else (FRE-1872, ADR-0089 Addendum B): a zip.
+ * It has a Download button, no Expand, no frame and no Open link.
+ */
+export function isDownloadOnly(contentType: string): boolean {
+  return mediaType(contentType) === 'application/zip';
 }
 
 // The photo types that the artifact Worker serves as themselves (ADR-0089). Not SVG: it can run

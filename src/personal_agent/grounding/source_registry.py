@@ -55,6 +55,7 @@ The second axis has its own finite boundary: **the store being read.** A typed r
 reads back a store the agent itself writes into does not earn a blanket ``EXTERNAL``. That is
 enumerable because the agent's *write* tools are enumerable (``tools/__init__.py``) — ``write``,
 ``bash``, ``run_python``, ``notes_write``, ``artifact_write``, ``artifact_draft``,
+``workspace_publish`` (FRE-1872: files the agent wrote, stored as an artifact),
 ``create_linear_issue``, ``create_linear_project``, plus the turn and KG writers (episodic
 capture, entity extraction). :data:`AGENT_WRITABLE_STORE_TOOLS` carries the resulting audit,
 one verdict per member.
@@ -866,7 +867,7 @@ retrieval?" but "can this return text the model itself authored?"
 * ``notes_search`` — yes. ``notes_write`` is the store's only writer: durable scratch space for
   the agent (``tools/notes_tools.py``). No external-author half at all.
 * ``artifact_list`` — yes. Queries ``type = 'artifact'`` only, so it lists exactly what
-  ``artifact_write``/``artifact_draft`` produced. No external-author half.
+  ``artifact_write``/``artifact_draft``/``workspace_publish`` produced. No external-author half.
 * ``expand_tool_result`` — yes, and this denial is load-bearing rather than precautionary. It
   replays any digested result verbatim from R2, and the digest pipeline explicitly handles
   ``tool_name == "bash"`` (``orchestrator/tool_result_digest.py``), so

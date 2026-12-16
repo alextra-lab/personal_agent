@@ -110,8 +110,13 @@ _ARTIFACT_TYPE = "artifact"
 _MAX_CONTENT_BYTES = 5 * 1024 * 1024  # 5 MB — matches ticket size cap
 _MAX_INLINE_READ_BYTES = 256 * 1024  # 256 KB — inline for small textual artifacts
 
+#: The zip artifact type (ADR-0089 Addendum B, FRE-1872). Download-only: never rendered in a frame.
+ZIP_CONTENT_TYPE = "application/zip"
+#: The ``_commit_path`` of ``workspace_publish``, the only caller that may store a zip.
+WORKSPACE_PUBLISH_COMMIT_PATH = "workspace_publish"
+
 # Permitted content_types. Expanded only via ADR amendment (ADR-0089
-# supersedes ADR-0070 D7 — one sealed box for every artifact).
+# supersedes ADR-0070 D7 — one sealed box for every artifact; Addendum B adds the zip).
 _ALLOWED_CONTENT_TYPES: frozenset[str] = frozenset(
     {
         "text/html; charset=utf-8",
@@ -120,8 +125,12 @@ _ALLOWED_CONTENT_TYPES: frozenset[str] = frozenset(
         "application/json",
         "image/png",
         "image/svg+xml",
+        ZIP_CONTENT_TYPE,
     }
 )
+
+# Content types whose body arrives as base64 text and is stored as the decoded bytes.
+_BASE64_CONTENT_TYPES: frozenset[str] = frozenset({"image/png", ZIP_CONTENT_TYPE})
 
 # R2 key extension keyed by content_type.
 _EXT_BY_CONTENT_TYPE: dict[str, str] = {
@@ -131,6 +140,7 @@ _EXT_BY_CONTENT_TYPE: dict[str, str] = {
     "application/json": "json",
     "image/png": "png",
     "image/svg+xml": "svg",
+    ZIP_CONTENT_TYPE: "zip",
 }
 
 # Content types that can be returned inline as decoded UTF-8 text.
@@ -362,6 +372,15 @@ def _public_url(artifact_id: UUID) -> str | None:
     return f"{base.rstrip('/')}/{artifact_id}"
 
 
+def _download_url(artifact_id: UUID) -> str:
+    """Return the gateway download route of a zip artifact (ADR-0089 Addendum B4).
+
+    A path with no host: the app resolves it against the gateway. It needs the owner's sign-in,
+    and it serves the bytes as an attachment, never as a page.
+    """
+    return f"/api/v1/artifacts/{artifact_id}/download"
+
+
 def _pgvector_literal(values: list[float]) -> str:
     """Render floats as a pgvector text literal ``[v1,v2,...]``.
 
@@ -377,7 +396,7 @@ def _decode_content(content_type: str, content: str) -> bytes:
     """Decode the string content param to bytes according to content_type.
 
     Text types: UTF-8 encode.
-    Binary types (image/png): base64 decode.
+    Binary types (image/png, application/zip): base64 decode.
 
     Args:
         content_type: An allowed MIME type.
@@ -397,13 +416,13 @@ def _decode_content(content_type: str, content: str) -> bytes:
             next_action="Call artifact_write again with the content to save.",
         )
 
-    if content_type == "image/png":
+    if content_type in _BASE64_CONTENT_TYPES:
         try:
             return base64.b64decode(content, validate=True)
         except Exception as exc:
             raise ArtifactWriteError(
                 "invalid_base64",
-                "image/png content must be base64-encoded bytes.",
+                f"{content_type} content must be base64-encoded bytes.",
                 retryable=False,
                 next_action="Call artifact_write again with the PNG bytes base64-encoded.",
             ) from exc
@@ -449,13 +468,14 @@ async def artifact_write_executor(
     Args:
         slug: Human-readable kebab-case handle (validated by build_r2_key).
         content_type: MIME type from ``_ALLOWED_CONTENT_TYPES``.
-        content: UTF-8 text for text/* / JSON; base64 for image/png.
+        content: UTF-8 text for text/* / JSON; base64 for image/png and application/zip.
         title: Optional display title for inline cards.
         summary: Optional 1-sentence summary for inline cards (ADR-0070 D5).
         tags: Optional list of free-form tags.
         ctx: Orchestrator ``ExecutionContext`` with ``user_id`` / ``session_id`` /
             ``trace_id``.
-        _commit_path: The commit-path label (internal).
+        _commit_path: The commit-path label (internal). ``workspace_publish`` is the only path
+            that may store ``application/zip``.
         _artifact_id: A preallocated artifact id (internal), or ``None`` for a new one.
 
     Returns:
@@ -483,6 +503,19 @@ async def artifact_write_executor(
             f"unsupported content_type {content_type!r}. Allowed: {sorted(_ALLOWED_CONTENT_TYPES)}",
             retryable=False,
             next_action="Call artifact_write again with one of the allowed content types.",
+        )
+
+    if content_type == ZIP_CONTENT_TYPE and _commit_path != WORKSPACE_PUBLISH_COMMIT_PATH:
+        # ADR-0089 Addendum B: a zip comes only from workspace_publish, which builds it from
+        # the session workspace. The model never supplies the bytes of a zip.
+        raise ArtifactWriteError(
+            "unsupported_content_type",
+            "application/zip cannot be written with artifact_write.",
+            retryable=False,
+            next_action=(
+                "To deliver files from /workspace as a download, call workspace_publish "
+                "with the path."
+            ),
         )
 
     payload = _decode_content(content_type, content)
@@ -546,12 +579,20 @@ async def artifact_write_executor(
         size_bytes=size_bytes,
     )
 
+    # A zip is a download: the object carries the attachment header, so a Worker that passes the
+    # stored headers on serves it as a download (ADR-0089 Addendum B4).
+    put_extra: dict[str, str] = (
+        {"content_disposition": f'attachment; filename="{slug}.zip"'}
+        if content_type == ZIP_CONTENT_TYPE
+        else {}
+    )
     await store.put(
         r2_key=r2_key,
         content=payload,
         content_type=content_type,
         metadata={"artifact_id": str(artifact_id)},
         trace_id=trace_id,
+        **put_extra,
     )
 
     # A preallocated id makes the insert a no-op on a retry (ADR-0159 D9.8).
@@ -644,8 +685,10 @@ async def artifact_write_executor(
 
     # FRE-512 (ADR-0089 D5): verify the served envelope with one real GET through
     # the edge. Never load-bearing — the probe swallows its own errors, and this
-    # guard ensures even a buggy probe cannot fail the commit.
-    public_url = _public_url(artifact_id)
+    # guard ensures even a buggy probe cannot fail the commit. A zip has no public URL: the
+    # Worker would serve it as a page, so it is never probed, logged or handed out
+    # (ADR-0089 Addendum B4).
+    public_url = None if content_type == ZIP_CONTENT_TYPE else _public_url(artifact_id)
     if settings.artifact_envelope_probe_enabled and public_url is not None:
         try:
             await probe_served_envelope(
@@ -665,7 +708,7 @@ async def artifact_write_executor(
                 exc_info=True,
             )
 
-    return {
+    result: dict[str, Any] = {
         "artifact_id": str(artifact_id),
         "public_url": public_url,
         "slug": slug,
@@ -674,6 +717,9 @@ async def artifact_write_executor(
         "title": title,
         "summary": summary,
     }
+    if content_type == ZIP_CONTENT_TYPE:
+        result["download_url"] = _download_url(artifact_id)
+    return result
 
 
 async def artifact_list_executor(
@@ -732,8 +778,9 @@ async def artifact_list_executor(
         )
         rows = result.all()
 
-    results = [
-        {
+    results = []
+    for row in rows:
+        item: dict[str, Any] = {
             "artifact_id": str(row.id),
             "public_url": _public_url(row.id),
             "slug": row.slug,
@@ -743,8 +790,10 @@ async def artifact_list_executor(
             "tags": list(row.tags) if row.tags else [],
             "created_at": row.created_at.isoformat() if row.created_at else None,
         }
-        for row in rows
-    ]
+        if row.content_type == ZIP_CONTENT_TYPE:  # never the public URL of a zip (Addendum B4)
+            item["public_url"] = None
+            item["download_url"] = _download_url(row.id)
+        results.append(item)
 
     log.info(
         "artifact_list_completed",
@@ -864,7 +913,15 @@ async def artifact_read_executor(
     # that the bytes reach the model via the turn's content block, never by URL.
     # Text-like artifacts are out of scope and keep ``public_url`` unchanged.
     public_url = _public_url(row.id)
-    if is_text_like:
+    if row.content_type == ZIP_CONTENT_TYPE:
+        # A zip has no public URL for the model or the owner: the Worker would serve it as a
+        # page (ADR-0089 Addendum B4). Only the gateway download route is named.
+        output["download_url"] = _download_url(row.id)
+        output["note"] = (
+            "Zip artifact — a download only. The bytes are not readable by the agent. "
+            "'download_url' is the app's download route for the owner."
+        )
+    elif is_text_like:
         output["public_url"] = public_url
     else:
         if public_url is not None:

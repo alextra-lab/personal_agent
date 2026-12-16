@@ -40,6 +40,7 @@
  *    the others.
  *
  * 7. A PDF card shows "Open" and no "Expand" (FRE-1794).
+ *    A zip card shows "Download" and no "Expand" and no "Open" (FRE-1872).
  *
  * 8. Unmount before fetch completes (navigate away quickly after send).
  *    Expected: no "Can't perform state update on unmounted component" warning
@@ -66,9 +67,10 @@ import { useEffect, useState } from 'react';
 
 import { getArtifactMetadata, postCardClick } from '@/lib/agui-client';
 import type { ArtifactSummary } from '@/lib/agui-client';
+import { ArtifactDownloadButton } from './ArtifactDownloadButton';
 import { isHtmlArtifact } from './ArtifactFrame';
 import { ArtifactInlinePreview } from './ArtifactInlinePreview';
-import { ArtifactViewer, canExpand } from './ArtifactViewer';
+import { ArtifactViewer, canExpand, isDownloadOnly } from './ArtifactViewer';
 import { useShareSheet } from './ShareSheetProvider';
 
 // ---------------------------------------------------------------------------
@@ -111,6 +113,11 @@ interface ArtifactCardProps {
   artifactId: string;
   fallbackHref: string;
   sessionId?: string;
+  /**
+   * True when the card was made from a gateway download link (a zip, FRE-1872). Its fallback is
+   * plain text: a zip has no public URL to link to (ADR-0089 Addendum B).
+   */
+  downloadOnly?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -124,7 +131,12 @@ interface ArtifactCardProps {
  * artifacts host. Fetches metadata asynchronously; falls back to a plain
  * link on any error.
  */
-export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCardProps) {
+export function ArtifactCard({
+  artifactId,
+  fallbackHref,
+  sessionId,
+  downloadOnly = false,
+}: ArtifactCardProps) {
   const [meta, setMeta] = useState<ArtifactSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -151,8 +163,14 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
 
   if (loading) return <CardSkeleton />;
 
+  // A zip has no public URL (the Worker would serve it as a page): it never links there.
+  const isZip = meta ? isDownloadOnly(meta.content_type) : false;
+
   // Fallback — artifact not found or fetch failed
-  if (!meta || !meta.public_url) {
+  if (!meta || (!isZip && !meta.public_url)) {
+    if (downloadOnly) {
+      return <span className="text-xs text-ink-muted">Download unavailable.</span>;
+    }
     return (
       <a
         href={fallbackHref}
@@ -201,7 +219,7 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
           </p>
         )}
 
-        {live && (
+        {live && meta.public_url && (
           <ArtifactInlinePreview publicUrl={meta.public_url} title={meta.title ?? 'Artifact'} />
         )}
 
@@ -215,15 +233,23 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
               Expand
             </button>
           )}
-          <a
-            href={meta.public_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => postCardClick(artifactId, 'standalone', sessionId)}
-            className="flex items-center gap-1 text-xs px-1.5 py-0.5 rounded hover:text-accent hover:bg-line/40 text-ink-muted transition-colors"
-          >
-            Open ↗
-          </a>
+          {isDownloadOnly(meta.content_type) ? (
+            <ArtifactDownloadButton
+              artifactId={artifactId}
+              filename={`${meta.slug ?? artifactId}.zip`}
+              onDownload={() => postCardClick(artifactId, 'standalone', sessionId)}
+            />
+          ) : (
+            <a
+              href={meta.public_url ?? undefined}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => postCardClick(artifactId, 'standalone', sessionId)}
+              className="flex items-center gap-1 text-xs px-1.5 py-0.5 rounded hover:text-accent hover:bg-line/40 text-ink-muted transition-colors"
+            >
+              Open ↗
+            </a>
+          )}
           {/* ADR-0153 L9: Share only where the gateway says a link works. */}
           {shareSheet && meta.can_share_link === true && (
             <button
@@ -237,7 +263,7 @@ export function ArtifactCard({ artifactId, fallbackHref, sessionId }: ArtifactCa
       </div>
 
       {/* Viewer overlay — rendered in place so it sits above the chat */}
-      {viewerOpen && (
+      {viewerOpen && meta.public_url && (
         <ArtifactViewer
           artifactId={artifactId}
           publicUrl={meta.public_url}

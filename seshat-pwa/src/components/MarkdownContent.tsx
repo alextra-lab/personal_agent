@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import type { Components } from 'react-markdown';
+import { SESHAT_API } from '@/lib/agui-client';
 import { ArtifactCard } from './ArtifactCard';
 import { CodeHighlight } from './CodeHighlight';
 import { MermaidBlock } from './MermaidBlock';
@@ -34,6 +35,25 @@ function tryParseArtifactId(href: string | undefined): string | null {
     const u = new URL(href);
     if (u.host !== ARTIFACTS_HOST) return null;
     const m = u.pathname.match(ARTIFACT_UUID_RE);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+// The gateway download route of a zip artifact (FRE-1872). A zip has no public URL, so the model
+// names this route instead. It is a path on the gateway: relative, or on the gateway's own host.
+const DOWNLOAD_PATH_RE =
+  /^\/api\/v1\/artifacts\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/download\/?$/i;
+
+/** Parse an artifact UUID from a gateway download href, or return null. Never throws. */
+function tryParseDownloadId(href: string | undefined): string | null {
+  if (!href) return null;
+  try {
+    const gateway = new URL(SESHAT_API);
+    const u = new URL(href, gateway);
+    if (u.host !== gateway.host) return null;
+    const m = u.pathname.match(DOWNLOAD_PATH_RE);
     return m ? m[1] : null;
   } catch {
     return null;
@@ -163,6 +183,10 @@ const markdownComponents: Components = {
   },
   a({ href, children }) {
     // Tier 3 (ADR-0070): intercept artifact URLs and render an inline card.
+    const downloadId = tryParseDownloadId(href);
+    if (downloadId) {
+      return <ArtifactCard artifactId={downloadId} fallbackHref={href ?? ''} downloadOnly />;
+    }
     const artifactId = tryParseArtifactId(href);
     if (artifactId) {
       return (

@@ -81,6 +81,8 @@ export interface ClientMessage {
   remember?: boolean;
   /** The model chosen on a card that offers a choice (APPROVAL_DECISION, FRE-1824). */
   model?: string;
+  /** The answers to a question card, one for each question in order (APPROVAL_DECISION, FRE-1874). */
+  answers?: QuestionAnswer[];
 }
 
 // --------------------------------------------------------------------------
@@ -330,6 +332,40 @@ export interface ToolApprovalRequestData {
    * a card with no choice; the decision then names no model.
    */
   model_choice?: ModelChoice;
+}
+
+/** One choice of a question (FRE-1874). */
+export interface AskOwnerChoice {
+  label: string;
+  description?: string;
+}
+
+/** One question of an `ask_owner` card. The card always adds a free-text "Other". */
+export interface AskOwnerQuestion {
+  text: string;
+  choices: AskOwnerChoice[];
+  multi_select: boolean;
+}
+
+/** The owner's answer to one question: the chosen labels and the free text. */
+export interface QuestionAnswer {
+  selected: string[];
+  other: string | null;
+}
+
+/** An `ask_owner` card that waits for the owner. */
+export interface PendingQuestion {
+  request_id: string;
+  /** ISO-8601 UTC timestamp after which the backend gives the model a "no answer" result. */
+  expires_at: string;
+  questions: AskOwnerQuestion[];
+}
+
+/** An `ask_owner` card that the owner answered. The card shows it read-only. */
+export interface AnsweredQuestion {
+  request_id: string;
+  questions: AskOwnerQuestion[];
+  answers: QuestionAnswer[];
 }
 
 // --------------------------------------------------------------------------

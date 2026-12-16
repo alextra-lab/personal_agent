@@ -64,6 +64,7 @@ SIDE_EFFECTING = frozenset(
         "notes_write",
         "artifact_write",
         "artifact_draft",
+        "workspace_publish",  # FRE-1872: reads the session workspace as root and stores an artifact
         "create_linear_issue",
         "create_linear_project",
         "perplexity_query",

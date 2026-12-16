@@ -3013,3 +3013,81 @@ async def test_no_preallocated_id_keeps_a_new_id_and_the_plain_insert(
     )
 
     assert "ON CONFLICT" not in _insert_sql(session)
+
+
+# ---------------------------------------------------------------------------
+# FRE-1872 (ADR-0089 Addendum B4): a zip never carries its public URL
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_artifact_read_of_a_zip_names_no_public_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Worker serves an unknown type as a page, so a zip read has no public URL at all."""
+    store = _FakeStore()
+    session = _install_fakes(monkeypatch, store=store)
+    art_id = uuid4()
+    session.enqueue(
+        SimpleNamespace(
+            first=lambda: SimpleNamespace(
+                id=art_id,
+                user_id=uuid4(),
+                slug="pkg",
+                title=None,
+                summary=None,
+                content_type="application/zip",
+                size_bytes=4,
+                r2_key=f"artifact/uid/GLOBAL/{art_id}.zip",
+                tags=[],
+                created_at=datetime(2026, 12, 16, tzinfo=timezone.utc),
+            )
+        )
+    )
+
+    out = await artifact_tools.artifact_read_executor(artifact_id=str(art_id), ctx=_ctx())
+
+    assert "artifacts.test" not in repr(out)
+    assert "public_url" not in out
+    assert "human_display_url" not in out
+    assert out["download_url"] == f"/api/v1/artifacts/{art_id}/download"
+    assert store.get_calls == []
+
+
+@pytest.mark.asyncio
+async def test_artifact_list_gives_a_zip_no_public_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A zip row carries the download route, and a page row keeps its public URL."""
+    session = _install_fakes(monkeypatch, store=_FakeStore())
+    zid, hid = uuid4(), uuid4()
+    session.enqueue(
+        SimpleNamespace(
+            all=lambda: [
+                SimpleNamespace(
+                    id=zid,
+                    slug="pkg",
+                    title=None,
+                    summary=None,
+                    content_type="application/zip",
+                    tags=[],
+                    created_at=None,
+                ),
+                SimpleNamespace(
+                    id=hid,
+                    slug="page",
+                    title=None,
+                    summary=None,
+                    content_type="text/html; charset=utf-8",
+                    tags=[],
+                    created_at=None,
+                ),
+            ]
+        )
+    )
+
+    out = await artifact_tools.artifact_list_executor(ctx=_ctx())
+
+    zip_row, page_row = out["results"]
+    assert zip_row["public_url"] is None
+    assert zip_row["download_url"] == f"/api/v1/artifacts/{zid}/download"
+    assert page_row["public_url"].endswith(str(hid))
+    assert "download_url" not in page_row

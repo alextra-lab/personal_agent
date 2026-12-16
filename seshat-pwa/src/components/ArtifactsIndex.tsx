@@ -33,7 +33,8 @@ import Link from 'next/link';
 
 import { listArtifacts, listShareLinks } from '@/lib/agui-client';
 import type { ArtifactSummary } from '@/lib/agui-client';
-import { ArtifactViewer, canExpand } from './ArtifactViewer';
+import { ArtifactDownloadButton } from './ArtifactDownloadButton';
+import { ArtifactViewer, canExpand, isDownloadOnly } from './ArtifactViewer';
 import { useShareSheet } from './ShareSheetProvider';
 
 // ---------------------------------------------------------------------------
@@ -259,7 +260,7 @@ export function ArtifactsIndex() {
                 </span>
 
                 {/* Actions */}
-                {item.public_url && (
+                {(item.public_url || isDownloadOnly(item.content_type)) && (
                   <div className="flex items-center gap-2 flex-shrink-0">
                     {canExpand(item.content_type) && (
                       <button
@@ -269,14 +270,21 @@ export function ArtifactsIndex() {
                         Expand
                       </button>
                     )}
-                    <a
-                      href={item.public_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs text-ink-muted hover:text-accent transition-colors"
-                    >
-                      Open ↗
-                    </a>
+                    {isDownloadOnly(item.content_type) ? (
+                      <ArtifactDownloadButton
+                        artifactId={item.artifact_id}
+                        filename={`${item.slug ?? item.artifact_id}.zip`}
+                      />
+                    ) : (
+                      <a
+                        href={item.public_url ?? undefined}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-ink-muted hover:text-accent transition-colors"
+                      >
+                        Open ↗
+                      </a>
+                    )}
                   </div>
                 )}
                 {/* A share link does not need the artifact host, so Share does not need public_url. */}

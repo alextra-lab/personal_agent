@@ -74,6 +74,10 @@ from personal_agent.tools.web import (
     web_search_executor,
     web_search_tool,
 )
+from personal_agent.tools.workspace_publish import (
+    workspace_publish_executor,
+    workspace_publish_tool,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -149,6 +153,8 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
         registry.register(artifact_read_tool, artifact_read_executor)
         # ADR-0077 — artifact_draft: plan/generate split via sub-agent.
         registry.register(artifact_draft_tool, artifact_draft_executor)
+        # FRE-1872 (ADR-0089 Addendum B) — deliver a build from /workspace as a download.
+        registry.register(workspace_publish_tool, workspace_publish_executor)
         log.info("artifact_tools_registered", bucket=settings.r2_bucket_name)
         # ADR-0085 / FRE-475 — expand_tool_result is only useful when intra-turn
         # digestion is enabled (no digests exist otherwise), so gate it on the flag.

@@ -190,6 +190,7 @@ class R2ArtifactStore:
         content_type: str,
         metadata: Mapping[str, str] | None = None,
         trace_id: str | None = None,
+        content_disposition: str | None = None,
     ) -> None:
         """Upload bytes to R2 at ``r2_key`` with the given content-type.
 
@@ -200,11 +201,16 @@ class R2ArtifactStore:
             metadata: Optional R2 user metadata to attach.
             trace_id: Originating request trace_id, threaded onto failure logs
                 for §I3 identity threading.
+            content_disposition: Optional ``Content-Disposition`` to store on the object, so a
+                download is served as an attachment (ADR-0089 Addendum B).
 
         Raises:
             ArtifactStoreError: On ``ClientError`` / ``BotoCoreError``.
         """
         client = await self._get_client()
+        extra: dict[str, str] = (
+            {"ContentDisposition": content_disposition} if content_disposition else {}
+        )
         try:
             await client.put_object(
                 Bucket=self._bucket,
@@ -212,6 +218,7 @@ class R2ArtifactStore:
                 Body=content,
                 ContentType=content_type,
                 Metadata=dict(metadata or {}),
+                **extra,
             )
         except (ClientError, BotoCoreError) as exc:
             log.error(

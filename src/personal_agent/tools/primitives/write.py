@@ -68,6 +68,8 @@ write_tool = ToolDefinition(
         "It has a size limit and is removed some days after its last use. "
         "For a small build (a few files and their tests), write the files in /workspace and run "
         "the tests with run_python in the same turn; the development agent is for large builds. "
+        "When the build is done, give it to the user with workspace_publish in the same turn, "
+        "and do not ask first. "
         "Durable paths survive a restart: /workspace and /app/telemetry/**. "
         "A path under /app/agent_workspace/ outside /workspace is refused: use /workspace/... "
         "instead. Any other path under /app/ is refused, because a rebuild destroys it; use /tmp/ "

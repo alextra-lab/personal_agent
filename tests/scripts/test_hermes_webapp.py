@@ -95,7 +95,11 @@ def test_only_caddy_and_hermes_are_pinned_on_the_hermes_network() -> None:
                 isinstance(cfg, dict) and "ipv4_address" in cfg for cfg in networks.values()
             ):
                 pinned.add(name)
-    assert pinned == {"caddy", "hermes"}
+    # `seshat-dev-broker` (FRE-1864) is pinned on cloud-sim for a different reason: Caddy REFUSES its
+    # address (`broker_refuse`) and trusts nothing there. FRE-1244's risk is a container that takes
+    # an address that someone trusts. A squatter on this address gains nothing (it is refused), and
+    # the broker then fails to start, which is visible. See test_compose_no_hardcoded_container_ips.py.
+    assert pinned == {"caddy", "hermes", "seshat-dev-broker"}
 
 
 # ---------------------------------------------------------------- Hermes settings
@@ -632,8 +636,8 @@ def test_seeded_negative_the_block_checks_fail_on_a_block_with_the_faults() -> N
     """Each fault that the tests above look for, put into a copy: the helpers must see it."""
     good = _CADDYFILE.read_text(encoding="utf-8")
     swapped = good.replace(
-        "\timport hermes_refuse\n\timport tunnel_only\n\t@cross_origin_socket",
-        "\timport tunnel_only\n\timport hermes_refuse\n\t@cross_origin_socket",
+        "\timport hermes_refuse\n\timport tunnel_only\n\timport broker_refuse\n\t@cross_origin_socket",
+        "\timport tunnel_only\n\timport hermes_refuse\n\timport broker_refuse\n\t@cross_origin_socket",
     )
     assert swapped != good and _web_block(swapped)[0] != "import hermes_refuse"
     wide = good.replace("reverse_proxy hermes:9120 {", "reverse_proxy hermes:9121 {")

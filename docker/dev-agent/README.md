@@ -154,7 +154,7 @@ gateway (`http://caddy:8600`, no `/v1`). Caddy holds the Cloudflare Access crede
 none and sends no auth header. Compose sets the variable on the broker and adds `caddy` to its guard allowlist.
 The guard matches a host, not a port, so it cannot tell the model listener (`:8600`) from the artifact listener
 (`:8601`, which adds the Cloudflare credential). Caddy does: the broker has a pinned cloud-sim address
-(`172.25.0.200`), and every Caddy listener except `:8600` imports `broker_refuse` as its first line and answers 403 to
+(`172.25.0.200`), and every Caddy listener except `:8600` imports `broker_refuse` before any routing and answers 403 to
 that address (`config/cloud-sim/Caddyfile`). `tests/scripts/test_caddy_broker_refuse.py` pins the address against
 the compose file and the import against every site, and proves the refusal on a scratch Caddy.
 A model on a local provider costs 0 per call: the route reserves 0 and settles `Settled(0)` (also after an error,

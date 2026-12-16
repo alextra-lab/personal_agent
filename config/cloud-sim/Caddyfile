@@ -97,9 +97,11 @@
 # matches a host and not a port, so it cannot keep the broker off the other Caddy listeners: `:8601`
 # adds the Cloudflare Access credential for artifacts, the tunnel blocks accept any cloud-sim peer
 # (`tunnel_only`), and `localhost` and `:80` serve the PWA and the gateway API. The broker must reach
-# `:8600` and NOTHING else, so every other site imports this guard as its FIRST line. `handle` blocks
-# run in file order, so a later handle cannot answer first. remote_ip tests the TCP peer address, which
-# a header cannot forge. Only `:8600` does not import it. tests/scripts/test_caddy_broker_refuse.py
+# `:8600` and NOTHING else, so every other site imports this guard before any routing (after
+# `hermes_refuse` and `tunnel_only` where a site has them: each of those answers 403 to its own peers only,
+# so their order does not change who is refused). `handle` blocks run in file order, so a later handle
+# cannot answer first. remote_ip tests the TCP peer address, which a header cannot forge. Only `:8600`
+# does not import it. tests/scripts/test_caddy_broker_refuse.py
 # pins the address against the compose file and the import against every site, and proves the
 # refusal on a scratch Caddy.
 (broker_refuse) {
@@ -113,8 +115,8 @@
 # from your machine run `ssh -L 8443:127.0.0.1:443 <vps>` and then `curl -k https://localhost:8443/...`.
 # On the VPS itself: `curl -k https://localhost/...`. This site has no tunnel_only filter.
 localhost {
-	import broker_refuse
 	import hermes_refuse
+	import broker_refuse
 	import routing
 }
 
@@ -125,8 +127,8 @@ localhost {
 # A Hermes request that forges `Host: localhost` still gets the automatic 308, but its target
 # `https://localhost` is guarded and answers 403.
 :80 {
-	import broker_refuse
 	import hermes_refuse
+	import broker_refuse
 	handle {
 		redir https://{host}{uri} 308
 	}
@@ -301,9 +303,9 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 # Sec-WebSocket-Protocol header of a plugin socket, `relay_ticket`, `display_ticket`, X-Hermes-Window-Ticket; the
 # response side is `resp_headers`, the name Caddy logs). tests/scripts/test_hermes_webapp.py checks all of it.
 {$HERMES_WEB_HOST:hermes.example.com}:80 {
-	import broker_refuse
 	import hermes_refuse
 	import tunnel_only
+	import broker_refuse
 	@cross_origin_socket {
 		path /api/ws /api/ws/* /api/host-terminal /api/pty /api/console
 		header_regexp cross_origin_socket Origin ^https?://
@@ -507,8 +509,8 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 # Unlike the SLM block this carries no streaming constraint; requests are short
 # asset fetches and header-only envelope probes.
 :8601 {
-	import broker_refuse
 	import hermes_refuse
+	import broker_refuse
 	# Path-scoped in the FRE-411 style (ADR-0132 D1), and load-bearing here: an
 	# unscoped listener would let anything that reaches it read EVERY user's
 	# artifacts with the Access barrier bypassed. Restricted to the two shapes
@@ -574,8 +576,8 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 }
 
 :9200 {
-	import broker_refuse
 	import hermes_refuse
+	import broker_refuse
 	@not_es_read_peer not remote_ip 10.210.0.0/24
 	@es_read_bridge_gateway remote_ip 10.210.0.1/32
 	handle @not_es_read_peer {

@@ -5,12 +5,12 @@ The broker reaches the model server at `http://caddy:8600`. Its egress guard mat
 port, so `caddy` on its allowlist also opens `:8601` (the artifact egress, which adds the Cloudflare
 credential), the tunnel blocks (`tunnel_only` lets any cloud-sim peer through, and the broker is one) and
 the `localhost` and `:80` sites. The Caddyfile closes them: the broker has a pinned cloud-sim address, and
-`broker_refuse` answers 403 to it. Every site except `:8600` imports it as its first line.
+`broker_refuse` answers 403 to it. Every site except `:8600` imports it before any routing.
 
 Two layers:
 
 - Structural, always on: the snippet names the address that compose pins, and every site but `:8600`
-  imports the snippet first. A new site that forgets it fails here.
+  imports the snippet before any routing. A new site that forgets it fails here.
 - Scratch Caddy (the same method as `test_hermes_webapp_caddy.py`): the pinned Caddy image runs the
   repository Caddyfile on a scratch network, and a client with the broker's address asks every listener.
   It skips when Docker or one of the two images is missing locally, and it never pulls.
@@ -40,6 +40,7 @@ _BROKER = "seshat-dev-broker"
 _CLIENT_IMAGE = "python:3.13-slim-trixie"
 _PYTHON = "python"
 _MODEL_SITE = ":8600"
+_OTHER_GUARDS = {"import hermes_refuse", "import tunnel_only"}
 
 
 # ── the Caddyfile, read as text ───────────────────────────────────────────────────────────────────
@@ -107,7 +108,7 @@ def test_the_snippet_refuses_exactly_the_pinned_address() -> None:
     assert re.search(r'respond "Forbidden" 403', body)
 
 
-def test_every_site_but_the_model_listener_imports_the_guard_first() -> None:
+def test_every_site_but_the_model_listener_imports_the_guard_before_any_routing() -> None:
     sites = _sites(_CADDYFILE.read_text(encoding="utf-8"))
     # The ten listeners and sites of the Caddyfile. A new one must decide: import the guard, or be
     # named here as a deliberate exception (only the model listener is).
@@ -118,7 +119,11 @@ def test_every_site_but_the_model_listener_imports_the_guard_first() -> None:
         if label == _MODEL_SITE:
             assert "import broker_refuse" not in directives
             continue
-        assert directives[0] == "import broker_refuse", label
+        # The guard comes before any routing. The other guards may stand before it: each answers 403
+        # to its own peers only, so their order does not change who the broker is refused by.
+        assert "import broker_refuse" in directives, label
+        before = directives[: directives.index("import broker_refuse")]
+        assert set(before) <= _OTHER_GUARDS, (label, before)
 
 
 def test_the_model_listener_is_the_one_that_the_broker_dials() -> None:

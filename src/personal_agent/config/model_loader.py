@@ -11,6 +11,7 @@ All configuration loaders live in the config/ module per ADR-0007.
 import functools
 import json
 from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -765,6 +766,75 @@ def resolve_active_context_length(role: str = "primary", *, fallback: int) -> in
     except Exception as exc:
         log.warning("context_max_resolve_failed", error=str(exc), error_type=type(exc).__name__)
     return fallback
+
+
+@dataclass(frozen=True)
+class ActiveDeployment:
+    """What the turn loop needs to know about the deployment that serves a role (FRE-1863).
+
+    Attributes:
+        deployment_key: The catalog key the role resolves to for the current turn.
+        is_local: ``True`` when the deployment runs on a local provider and declares no
+            positive price. A local entry carries no price field at all (``None`` reads as
+            "free" for it); a cloud entry with an unset price falls back to litellm's
+            registry, so placement is part of the test: an unpriced cloud deployment is
+            never read as free.
+        context_length: The deployment's context window, in tokens.
+        max_tokens: The effective output cap of the role, or ``None`` when none is declared.
+    """
+
+    deployment_key: str
+    is_local: bool
+    context_length: int
+    max_tokens: int | None
+
+
+def resolve_active_deployment(
+    role: str = "primary", *, model_key: str | None = None
+) -> ActiveDeployment | None:
+    """Return the facts of the deployment serving ``role`` in the current turn (FRE-1863).
+
+    Resolves the same way as :func:`resolve_active_context_length`: through the per-turn
+    selection contextvar and the role's binding default. When ``model_key`` is given, that
+    deployment is read instead: a turn can answer from a deployment other than its role's
+    (an image or a Tier-2 PDF pins the turn to the ``vision`` role), and its limits are the
+    ones that apply. It fails closed: a key or selection that resolves to no definition, or
+    any resolution error, returns ``None``, and a caller reads that as "paid, window
+    unknown", which keeps the cautious limits.
+
+    Args:
+        role: Role name to resolve (``"primary"`` for the session's main model).
+        model_key: A deployment key that overrides the role resolution, or ``None``.
+
+    Returns:
+        The active deployment, or ``None`` when it cannot be resolved.
+    """
+    try:
+        from personal_agent.config.selection import get_current_selection  # noqa: PLC0415
+
+        config = load_model_config()
+        if model_key is not None:
+            key, definition = model_key, config.models.get(model_key)
+        else:
+            key, definition = resolve_role_target(
+                role, model_key=get_current_selection(role), config=config
+            )
+        if definition is None:
+            return None
+        priced = (definition.input_cost_per_token or 0.0) > 0.0 or (
+            definition.output_cost_per_token or 0.0
+        ) > 0.0
+        return ActiveDeployment(
+            deployment_key=key,
+            is_local=config.placement_of(key) is Placement.LOCAL and not priced,
+            context_length=definition.context_length,
+            max_tokens=definition.max_tokens,
+        )
+    except Exception as exc:
+        log.warning(
+            "active_deployment_resolve_failed", error=str(exc), error_type=type(exc).__name__
+        )
+        return None
 
 
 def is_selectable_binding(role: str, key: str, config: ModelConfig) -> bool:

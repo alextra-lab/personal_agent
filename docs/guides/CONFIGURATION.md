@@ -126,7 +126,7 @@ AGENT_ORCHESTRATOR_TASK_TIMEOUT_SECONDS=600  # Default: 900
 AGENT_ORCHESTRATOR_MAX_TOOL_ITERATIONS=10    # Default: 25
 ```
 
-The first value is the wall-clock limit for one turn. The second value is the maximum number of tool iterations for one request. Source: `settings.py`, fields `orchestrator_task_timeout_seconds` and `orchestrator_max_tool_iterations`.
+The first value is the wall-clock limit for one turn. The second value is the maximum number of tool iterations for one request. Source: `settings.py`, fields `orchestrator_task_timeout_seconds` and `orchestrator_max_tool_iterations`. A turn answered by a local deployment (local provider, no price in `config/models.yaml`) reads `orchestrator_max_tool_iterations_local` instead (default 50) and raises no spend card at round `orchestrator_spend_threshold` (FRE-1863).
 
 ### MCP gateway
 

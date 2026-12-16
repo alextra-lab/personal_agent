@@ -173,7 +173,8 @@ def _make_mock_llm_client() -> MagicMock:
 
 async def _run_step_llm_call_with_selection(
     primary_key: str, history: list[dict[str, str]], pause_mock: AsyncMock
-) -> None:
+) -> AsyncMock:
+    """Run ``step_llm_call``; return the summariser spy (the compressor is a paid API)."""
     ctx = ExecutionContext(
         session_id="sess-gate",
         trace_id="trace-gate",
@@ -198,39 +199,48 @@ async def _run_step_llm_call_with_selection(
                 "personal_agent.orchestrator.executor._maybe_pause_for_constraint",
                 pause_mock,
             ),
+            patch(
+                "personal_agent.orchestrator.within_session_compression.summarize_middle",
+                summarise := AsyncMock(return_value=("SUMMARY", 1)),
+            ),
+            patch(
+                "personal_agent.orchestrator.within_session_compression.record_compression",
+                AsyncMock(),
+            ),
         ):
             await step_llm_call(ctx, MagicMock(), trace_ctx)
     finally:
         reset_current_selection(token)
+    return summarise
 
 
 @pytest.mark.asyncio
-async def test_sonnet_session_does_not_trigger_consent_popup_below_its_real_window() -> None:
+async def test_sonnet_session_does_not_compact_below_its_real_window() -> None:
     """Sonnet session with history above the small window's hard threshold but below its own.
 
-    ~145K tokens: over gpt-5.4-mini's hard threshold (0.85 * 128,000 = 108.8K),
-    under sonnet's (0.85 * 200,000 = 170K). The old static-96K gate would have
-    fired the popup on either session at this size.
+    ~145K tokens: over gpt-5.4-mini's trigger (0.85 * 128,000 less its output cap), under
+    sonnet's (0.85 * 200,000 less its own). The old static-96K gate would have fired the
+    compaction on either session at this size.
     """
     history = _big_history(turns=16, tokens_per_turn=9000)
     pause_mock = AsyncMock(return_value="compress_and_continue")
 
-    await _run_step_llm_call_with_selection(_SONNET_KEY, history, pause_mock)
+    summarise = await _run_step_llm_call_with_selection(_SONNET_KEY, history, pause_mock)
 
-    assert pause_mock.await_count == 0, (
-        "consent popup fired on a sonnet session below its real 200K window"
-    )
+    assert pause_mock.await_count == 0
+    assert summarise.await_count == 0, "compaction fired on a sonnet session below its real window"
 
 
 @pytest.mark.asyncio
-async def test_small_window_session_still_triggers_consent_popup_at_its_own_threshold() -> None:
-    """A small-window selection on the same history still fires.
+async def test_small_window_session_still_compacts_at_its_own_threshold_without_a_card() -> None:
+    """A small-window selection on the same history still compacts, and asks nobody (FRE-1863).
 
     The gate isn't disabled, it's now correctly scaled per session.
     """
     history = _big_history(turns=16, tokens_per_turn=9000)
     pause_mock = AsyncMock(return_value="compress_and_continue")
 
-    await _run_step_llm_call_with_selection(_SMALL_KEY, history, pause_mock)
+    summarise = await _run_step_llm_call_with_selection(_SMALL_KEY, history, pause_mock)
 
-    assert pause_mock.await_count == 1
+    assert pause_mock.await_count == 0, "within-turn compaction raised a card"
+    assert summarise.await_count == 1

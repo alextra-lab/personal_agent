@@ -340,7 +340,10 @@ async def test_fre1524_the_trigger_follows_the_cap_not_the_number_25(
     """FRE-1863 raises the cap to 50: the countdown stays two rounds from the ceiling."""
     from personal_agent.config import settings
 
+    # The shipped primary is local, so the ceiling is the local setting; the paid one is set
+    # to the same value so the trigger is tested the same way on either.
     monkeypatch.setattr(settings, "orchestrator_max_tool_iterations", cap)
+    monkeypatch.setattr(settings, "orchestrator_max_tool_iterations_local", cap)
     ctx = _ctx()
     await _two_rounds_in(ctx)
     ctx.tool_iteration_count = count

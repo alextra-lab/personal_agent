@@ -42,6 +42,10 @@ CONSTRAINT_OPTIONS: dict[str, list[ConstraintOption]] = {
         ConstraintOption(action_id="continue_10", label="Continue (10 more)"),
         ConstraintOption(action_id="finish_now", label="Finish now"),
     ],
+    # FRE-1863 (owner, 2026-12-16): no call site raises this constraint any more. Within-turn
+    # compaction compacts and continues with no card. The entry stays because the wire literal
+    # (transport/events.py), the PWA labels and stored preferences name it; removing it is a
+    # wire change that belongs to its own ticket.
     "context_compression": [
         ConstraintOption(action_id="compress_continue", label="Compress and continue"),
         ConstraintOption(action_id="stop_here", label="Stop here instead"),

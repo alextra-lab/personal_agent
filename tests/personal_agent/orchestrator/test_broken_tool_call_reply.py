@@ -34,6 +34,7 @@ from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.sub_agent import run_sub_agent
 from personal_agent.orchestrator.sub_agent_types import SubAgentResult, SubAgentSpec
 from personal_agent.orchestrator.types import ExecutionContext, TaskState
+from personal_agent.orchestrator.within_session_compression import TurnCompaction
 from personal_agent.telemetry.trace import TraceContext
 
 _BROKEN = "<tool_call>service_health_skill_load</tool_call>"
@@ -542,56 +543,64 @@ class TestForcedLastAnswer:
         assert third["tool_choice"] is None
 
 
-class TestDeclinedCompressionAsksOnce:
-    """After "Stop here" at the compression question, the forced retry does not ask again."""
+class TestCompactionRunsOnceAndAsksNothing:
+    """FRE-1863: the compaction raises no card, and the forced retry does not compact again."""
 
     @staticmethod
     @contextmanager
-    def _pause(answer: str) -> Iterator[AsyncMock]:
-        pause = AsyncMock(return_value=answer)
-        with patch.object(ex, "_maybe_pause_for_constraint", new=pause):
-            yield pause
-
-    @pytest.mark.asyncio
-    async def test_the_forced_retry_skips_the_question_and_the_limit_stands_once(self) -> None:
-        ctx = _forced_ctx()
-        ctx.force_synthesis_from_limit = False
-        client = _forced_client(Dialect.LLAMACPP_QWEN, _response(_BROKEN), _response(_ANSWER))
-
+    def _compaction() -> Iterator[tuple[AsyncMock, AsyncMock]]:
+        pause = AsyncMock(return_value="stop_here")
+        # A real TurnCompaction: a stand-in of another shape would raise in the executor, and the
+        # executor's broad handler would hide it. The target is patched out of reach, so that
+        # the unchanged list counts as a compaction that made room.
+        compact = AsyncMock(
+            side_effect=lambda messages, **_: TurnCompaction(
+                messages, MagicMock(middle_tokens_in=0), request_index=0, summarised=False
+            )
+        )
         with (
+            patch.object(ex, "_COMPACTION_TARGET_RATIO", 1e9),
+            patch.object(ex, "_maybe_pause_for_constraint", new=pause),
             patch(
                 "personal_agent.orchestrator.within_session_compression.needs_hard_compression",
                 return_value=True,
             ),
-            self._pause("stop_here") as pause,
+            patch(
+                "personal_agent.orchestrator.within_session_compression.compact_turn_in_place",
+                new=compact,
+            ),
         ):
+            yield pause, compact
+
+    @pytest.mark.asyncio
+    async def test_the_forced_retry_does_not_compact_again_and_the_limit_stands_once(self) -> None:
+        ctx = _forced_ctx()
+        client = _forced_client(Dialect.LLAMACPP_QWEN, _response(_BROKEN), _response(_ANSWER))
+
+        with self._compaction() as (pause, compact):
             state = await _run_turn(ctx, client)
 
         assert state is TaskState.SYNTHESIS
         assert ctx.final_reply == _ANSWER
-        assert pause.await_count == 1
+        assert pause.await_count == 0
+        assert compact.await_count == 1
+        assert ctx.compaction_gave_up is False  # no hidden error in the compaction path
         messages = client.respond.await_args_list[1].kwargs["messages"]
         assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in messages) == 1
 
     @pytest.mark.asyncio
-    async def test_a_normal_call_keeps_its_compression_question(self) -> None:
+    async def test_a_normal_call_compacts_without_a_question(self) -> None:
         ctx = _ctx()
         client = _forced_client(Dialect.LLAMACPP_QWEN, _response(_BROKEN), _response(_ANSWER))
 
-        with (
-            patch(
-                "personal_agent.orchestrator.within_session_compression.needs_hard_compression",
-                return_value=True,
-            ),
-            patch(
-                "personal_agent.orchestrator.within_session_compression.compress_in_place",
-                new=AsyncMock(side_effect=lambda messages, **_: (messages, None)),
-            ),
-            self._pause("compress") as pause,
-        ):
+        with self._compaction() as (pause, compact):
             await _run_turn(ctx, client)
 
-        assert pause.await_count == 2
+        assert pause.await_count == 0
+        # Both calls of the turn are over the (patched) trigger; each compacts. The old code
+        # asked on each of them.
+        assert compact.await_count == 2
+        assert ctx.compaction_gave_up is False  # no hidden error in the compaction path
 
 
 # ── The grounding cite-only retry (ADR-0151 D3) ───────────────────────────────────────────

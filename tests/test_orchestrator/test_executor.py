@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -32,6 +33,7 @@ from personal_agent.orchestrator.session import SessionManager
 from personal_agent.orchestrator.types import AttachmentRef, ExecutionContext, TaskState
 from personal_agent.orchestrator.untrusted_channel import is_harness_tool_result
 from personal_agent.telemetry.trace import TraceContext
+from tests._helpers.active_primary import paid_primary
 from tests.test_orchestrator.conftest import configure_mock_llm_client_model_configs
 
 
@@ -890,6 +892,12 @@ class TestForcedSynthesisDrivenTurn:
     tool_choice, driven through the real Orchestrator instead of asserted
     against a literal — AC-1 and AC-3.
     """
+
+    @pytest.fixture(autouse=True)
+    def _paid_primary(self) -> Iterator[None]:
+        """FRE-1863: the countdown of 25 rounds is the paid limit; a local primary has 50."""
+        with paid_primary():
+            yield
 
     @staticmethod
     async def _drive_turn_past_the_cap(mock_client_class, mock_pause, dialect: Dialect):

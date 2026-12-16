@@ -165,6 +165,7 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
         "multiquery_arm_enabled",
         "orchestrator_creditable_pause_limit",
         "orchestrator_max_tool_iterations",
+        "orchestrator_max_tool_iterations_local",
         "orchestrator_spend_threshold",
         "orchestrator_task_timeout_seconds",
         "orchestrator_turn_lifetime_seconds",

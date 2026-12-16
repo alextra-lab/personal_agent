@@ -468,6 +468,30 @@ class ExecutionContext:
     # iterations within a turn; _report_turn_progress prefers this over the pre-call
     # estimate once a call has resolved with real usage.
     last_prompt_tokens: int = 0
+    # FRE-1863: what the last primary call carried beyond ``estimate_messages_tokens`` of its
+    # messages: the system prompt, the tool definitions and the estimator's own error. Set from
+    # the call's real ``prompt_tokens``; the within-turn compaction gate adds it to the estimate
+    # of the current messages, so it stays right after the list is compacted. 0 before the
+    # turn's first call.
+    prompt_overhead_tokens: int = 0
+    # FRE-1863: set when a within-turn compaction left the prompt at or over the trigger and the
+    # turn was sent to its answer. The gate then does not compact again on the answering call.
+    compaction_gave_up: bool = False
+    # FRE-1863: set with ``compaction_gave_up``. The next call is a tool-less answer, and its
+    # prompt says the working context is full. It is not the "tool call limit" message
+    # (``force_synthesis_from_limit``), which would tell the owner a false reason.
+    force_synthesis_from_context: bool = False
+    # FRE-1863: a compaction ran without a summary (the compressor was down) and the prompt is
+    # still under the model's hard window. The turn goes on with its tools. The gate does not try
+    # again until the prompt reaches that window, so a compressor outage does not cost one failed
+    # call per round.
+    compaction_degraded: bool = False
+    # FRE-1863: the index in ``messages`` of the user's request of this turn. Set once, before the
+    # turn's first model call (``_mark_turn_request``) and on a HYBRID turn before the worker
+    # reports are appended, and moved when a compaction rewrites the list. The harness adds
+    # user-role messages after the request (the HYBRID synthesis instruction, the broken-tool-call
+    # note, the forced-synthesis prompt), so "the last user message" is not the request.
+    turn_request_index: int | None = None
 
     # Memory enrichment (Phase 2.2)
     memory_context: list[dict[str, Any]] | None = None  # Retrieved conversations for context

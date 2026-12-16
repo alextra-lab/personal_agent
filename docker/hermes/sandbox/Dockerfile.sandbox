@@ -1,4 +1,5 @@
-# The Hermes sandbox image: the pinned Python base plus numpy, pandas, matplotlib and Pillow (FRE-1843).
+# The Hermes sandbox image: the pinned Python base plus numpy, pandas, matplotlib and Pillow (FRE-1843), and the
+# Node.js runtime of Seshat's own sandbox (FRE-1876), so that a web-page test runs the same JavaScript engine in both.
 #
 # Hermes starts one sandbox from this image for each session (terminal.docker_image in ../config.yaml). The sandbox has
 # no network, a read-only root and no compiler, so every package is installed here, at build time, from hash-pinned
@@ -17,6 +18,36 @@ RUN pip install --no-cache-dir --disable-pip-version-check --no-deps --only-bina
         -r /tmp/requirements-sandbox.txt \
     && pip check \
     && rm -f /tmp/requirements-sandbox.txt
+
+# FRE-1876: Node.js, the same version and the same build as docker/sandbox/Dockerfile.python (FRE-1875). Only the node
+# binary is kept (no npm, no corepack): the sandbox has no network, and `node --test` is built in. The tarball is the
+# official Node.js LTS (Lithium, v26) build, and the build stops when its SHA-256 differs from the pin. The node binary
+# links libatomic.so.1, which the slim base lacks (measured: "error while loading shared libraries"), so the one apt
+# package libatomic1 comes first (no recommends, lists removed; the version is the one of the Debian release of the base).
+# The base has no curl, so Python downloads the file (urllib, from the same URL). To move the version: change the
+# version and both checksums together (they are in https://nodejs.org/dist/v<version>/SHASUMS256.txt), keep the version
+# equal to the one in docker/sandbox/Dockerfile.python, change config/third_party_inventory.yaml (id hermes-sandbox-nodejs)
+# and put the new hash in the tag in ../config.yaml.
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+ARG NODE_VERSION=26.15.0
+ARG NODE_SHA256_X64=a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0
+ARG NODE_SHA256_ARM64=7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) node_arch=x64; node_sha256="${NODE_SHA256_X64}" ;; \
+      arm64) node_arch=arm64; node_sha256="${NODE_SHA256_ARM64}" ;; \
+      *) echo "no Node.js build pinned for this architecture" >&2; exit 1 ;; \
+    esac; \
+    node_tarball="node-v${NODE_VERSION}-linux-${node_arch}.tar.gz"; \
+    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
+      "https://nodejs.org/dist/v${NODE_VERSION}/${node_tarball}" "/tmp/${node_tarball}"; \
+    echo "${node_sha256}  /tmp/${node_tarball}" | sha256sum -c -; \
+    tar -xzf "/tmp/${node_tarball}" -C /usr/local/bin --strip-components=2 --no-same-owner \
+      "node-v${NODE_VERSION}-linux-${node_arch}/bin/node"; \
+    rm -f "/tmp/${node_tarball}"; \
+    node --version
 
 # matplotlib: the Agg backend (files only, no display), and a cache directory on the /tmp tmpfs of the sandbox.
 # Hermes starts the sandbox with a read-only root. Matplotlib refuses a configuration directory that is not

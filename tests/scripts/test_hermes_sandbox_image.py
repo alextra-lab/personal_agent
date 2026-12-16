@@ -25,6 +25,11 @@ _SANDBOX = _HERMES / "sandbox"
 _PODMAN = _HERMES / "podman"
 _PACKAGES = {"numpy", "pandas", "matplotlib", "pillow"}
 _DIGEST = "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+# FRE-1876: the Node.js build of Seshat's own sandbox (docker/sandbox/Dockerfile.python, FRE-1875), from
+# https://nodejs.org/dist/v26.15.0/SHASUMS256.txt.
+_NODE_VERSION = "26.15.0"
+_NODE_SHA256_X64 = "a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0"
+_NODE_SHA256_ARM64 = "7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67"
 
 
 def _config_image() -> str:
@@ -130,10 +135,78 @@ def test_the_dockerfile_installs_only_hash_pinned_binary_wheels_on_the_pinned_ba
     ):
         assert flag in installs[0], flag
     assert "pip check" in code, "the build fails on a missing or conflicting dependency"
-    assert not re.search(r"apt-get|apk |curl|wget|git clone|--index-url|--extra-index-url", code)
+    assert not re.search(r"apk |curl|wget|git clone|--index-url|--extra-index-url", code)
+    # FRE-1876: apt-get is allowed for the one library that the node binary needs, and for nothing else.
+    apt_installs = re.findall(r"apt-get install[^\n]*", code)
+    assert [re.sub(r"\s+\\$", "", line) for line in apt_installs] == [
+        "apt-get install -y --no-install-recommends libatomic1"
+    ]
     assert "USER " not in code and "ENTRYPOINT" not in code, (
         "Hermes starts it with `sleep infinity` as root"
     )
+
+
+def _node_args(text: str) -> dict[str, str]:
+    return dict(re.findall(r"^ARG (NODE_[A-Z0-9_]+)=(\S+)$", text, re.M))
+
+
+def test_the_dockerfile_pins_the_node_version_and_both_checksums() -> None:
+    text = (_SANDBOX / "Dockerfile.sandbox").read_text(encoding="utf-8")
+    assert _node_args(text) == {
+        "NODE_VERSION": _NODE_VERSION,
+        "NODE_SHA256_X64": _NODE_SHA256_X64,
+        "NODE_SHA256_ARM64": _NODE_SHA256_ARM64,
+    }
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    # The checksum is checked before the file is unpacked, and only the node binary is kept, owned by root.
+    assert code.index("sha256sum -c -") < code.index("tar -xzf")
+    assert "--no-same-owner" in code
+    assert re.search(r"/bin/node\"; \\\n\s+rm -f", code), "only bin/node comes out of the tarball"
+    assert "npm" not in code and "corepack" not in code
+    assert "node --version" in code, "the build fails when the binary does not start"
+
+
+def test_the_hermes_node_build_equals_the_one_of_seshats_sandbox() -> None:
+    """A web-page test must run the same engine in both agents (the Hermes and Seshat comparison)."""
+    hermes = _node_args((_SANDBOX / "Dockerfile.sandbox").read_text(encoding="utf-8"))
+    seshat = _node_args(
+        (_ROOT / "docker" / "sandbox" / "Dockerfile.python").read_text(encoding="utf-8")
+    )
+    assert hermes == seshat
+
+
+def test_seeded_negative_a_changed_checksum_or_version_is_caught() -> None:
+    text = (_SANDBOX / "Dockerfile.sandbox").read_text(encoding="utf-8")
+    good = _node_args(text)
+    assert good["NODE_SHA256_X64"] == _NODE_SHA256_X64
+    assert (
+        _node_args(text.replace(_NODE_SHA256_X64, "0" * 64))["NODE_SHA256_X64"] != _NODE_SHA256_X64
+    )
+    assert _node_args(text.replace(_NODE_VERSION, "26.15.1"))["NODE_VERSION"] != _NODE_VERSION
+
+
+def test_the_inventory_lists_the_node_build_in_both_dockerfiles() -> None:
+    inventory = yaml.safe_load(
+        (_ROOT / "config" / "third_party_inventory.yaml").read_text(encoding="utf-8")
+    )
+    entry = {c["id"]: c for c in inventory["components"]}["sandbox-nodejs"]
+    assert entry["reference"] == f"NODE_VERSION={_NODE_VERSION}"
+    assert entry["version"] == _NODE_VERSION
+    assert "docker/hermes/sandbox/Dockerfile.sandbox" in entry["pinned_in"]
+    assert "docker/sandbox/Dockerfile.python" in entry["pinned_in"]
+
+
+def test_the_config_names_node_in_the_comment_above_the_image_and_keeps_the_network_off() -> None:
+    config = yaml.safe_load((_HERMES / "config.yaml").read_text(encoding="utf-8"))
+    assert config["terminal"]["docker_network"] is False
+    text = (_HERMES / "config.yaml").read_text(encoding="utf-8")
+    assert f"Node.js {_NODE_VERSION}" in text
+
+
+def test_the_soul_file_says_that_the_sandbox_holds_python_and_node() -> None:
+    soul = (_HERMES / "SOUL.md").read_text(encoding="utf-8")
+    assert "Python and Node.js" in soul
+    assert "`node`" in soul
 
 
 def test_matplotlib_uses_agg_and_a_cache_directory_on_the_tmp_tmpfs() -> None:

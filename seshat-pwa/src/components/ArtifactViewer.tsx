@@ -19,7 +19,7 @@
  * Prerequisites: at least one artifact written via artifact_write with
  * content_type 'text/html; charset=utf-8'.
  *
- * 1. Expand an ArtifactCard inline.
+ * 1. Expand an ArtifactCard inline (the Expand button, also under the live frame of an HTML card).
  *    Expected: viewer slides in from the right on laptop (width ≤ max-w-3xl),
  *    slides up from the bottom on iPhone (90% of the screen height, rounded top corners).
  *
@@ -65,6 +65,11 @@
  *    browser did not load in the last minute.
  *    Expected: "This photo did not load. Use Open ↗ to see it." After Open and
  *    sign-in, close the viewer and expand again: the photo shows.
+ *
+ * 11. Expand an HTML artifact that the chat already shows live (FRE-1870).
+ *    Expected: the viewer holds the same page in the same sandbox as the chat frame (both come
+ *    from ArtifactFrame). The page in the viewer starts fresh; it does not keep the state of the
+ *    chat frame.
  */
 
 'use client';
@@ -73,6 +78,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { postCardClick } from '@/lib/agui-client';
 import { ArtifactExportMenu } from './ArtifactExportMenu';
+import { ArtifactFrame } from './ArtifactFrame';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -264,10 +270,8 @@ export function ArtifactViewer({
         {/* Sandboxed iframe — opaque origin, scripts only (ADR-0089 D2/D3).
             NEVER add allow-same-origin. */}
         {!isPhoto && (
-          <iframe
+          <ArtifactFrame
             src={publicUrl}
-            sandbox="allow-scripts"
-            referrerPolicy="no-referrer"
             className="flex-1 w-full bg-white"
             title={displayTitle}
           />

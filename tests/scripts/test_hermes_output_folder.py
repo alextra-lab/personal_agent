@@ -643,6 +643,26 @@ def test_the_soul_file_tells_the_model_to_write_shown_files_to_output() -> None:
     assert "keep nothing private" in soul, "every session can read the folder"
 
 
+def test_the_soul_file_puts_the_preview_in_the_final_reply_after_every_tool_call() -> None:
+    """The Webapp folds a settled turn up to its last tool call (FRE-1876, live 2026-12-16).
+
+    A memory call after `::preview` hid a working page in the "Worked for" line
+    (apps/desktop/src/components/assistant-ui/thread/turn-work-fold.tsx:10-23 in the v1.0.3 image).
+    """
+    soul = _read(_HERMES / "SOUL.md")
+    assert "in your final reply, and make no tool call after it, not even a memory call" in soul
+
+
+def test_the_soul_file_sends_the_file_tools_to_workspace_and_copies_to_output() -> None:
+    """`write_file` refuses `/output` (HERMES_WRITE_SAFE_ROOT=/workspace, FRE-1839).
+
+    A direct write to `/output` failed and left a "File-mutation verifier" warning in the reply (live 2026-12-16).
+    """
+    soul = _read(_HERMES / "SOUL.md")
+    assert "may write only in `/workspace`" in soul
+    assert "to `/output` with `cp` in `terminal`" in soul
+
+
 def test_the_readme_states_the_cost_the_shared_folder_and_the_paths_of_signal_cli() -> None:
     readme = _read(_HERMES / "README.md")
     assert "## Sandbox output folder (FRE-1848)" in readme

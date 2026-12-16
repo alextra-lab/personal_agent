@@ -21,8 +21,9 @@ Isolation
   barrier, and as the rule of FRE-1875, the tools refuse every absolute path below the workspace
   directory that is outside the caller's own folder. That covers another session, a folder that
   the ``bash`` child made (``/app/agent_workspace/click-counter``), the sessions root, a renamed
-  sessions root and the workspace directory itself. A call with no session has no own folder, so
-  it gets none of them. The refusal names ``/workspace``, where the files of a session belong.
+  sessions root and the workspace directory itself. The one exception is the ``run_python``
+  scratch root (``sandbox_scratch_root``), whose files ``scratch_files`` names by host path. A
+  call with no session has no own folder, so it gets none of the others. The refusal names ``/workspace``, where the files of a session belong.
 * The workspace needs a process that can keep the folders private: root, or the ``local``
   profile, where the ``bash`` child shares the gateway's account. Otherwise there is none.
 * The sessions root must be a direct child of the workspace directory. Another place gives none.
@@ -245,8 +246,8 @@ def resolve_path(raw_path: str, session_id: str | None) -> Path:
     """Resolve a path from the model, and keep a session out of the folders of the others.
 
     A path that starts with ``/workspace`` names the session folder. The real path of the own
-    folder works too. Any other path in the workspace volume (``/app/agent_workspace``) is refused
-    (FRE-1875). The caller still applies the path rules to the result.
+    folder works too. Any other path in the workspace volume (``/app/agent_workspace``) is refused,
+    except the ``run_python`` scratch root (FRE-1875). The caller still applies the path rules to the result.
 
     Args:
         raw_path: The path argument of the tool, after ``_expand_path``.
@@ -289,7 +290,12 @@ def resolve_path(raw_path: str, session_id: str | None) -> Path:
         return resolved
     if _is_within(resolved, sessions_root()):
         raise _refuse(f"The path {str(resolved)!r} is in the workspace of another session.")
-    if _is_within(resolved, WORKSPACE_BASE):
+    if _is_within(resolved, WORKSPACE_BASE) and not _is_within(
+        resolved, Path(settings.sandbox_scratch_root)
+    ):
+        # The run_python scratch folders stay open as before: scratch_files names them by host
+        # path, and the model reads a file there. A link in one of them resolves first, so it
+        # cannot lead to another folder of the volume.
         raise _refuse(
             f"The path {str(resolved)!r} is in the workspace volume, outside the folder of this "
             "session. Files of this session belong in /workspace (for example /workspace/app/x)."

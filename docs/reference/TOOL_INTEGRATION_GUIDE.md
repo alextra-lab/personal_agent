@@ -244,7 +244,8 @@ as its per-trace `/sandbox` scratch. Rules (`primitives/session_workspace.py`):
   (`/app/agent_workspace/**`) that is outside the own folder, for example a project folder that `bash` made
   (`/app/agent_workspace/click-counter/x`) or the volume root itself, and so is each path there from a call with no session.
   The refusal says to use `/workspace/...`. The policy check in front of the permission step applies the same rule, so no
-  approval card shows for such a path. This also covers a sessions root that someone moved. Other allowed paths (`/tmp`,
+  approval card shows for such a path. This also covers a sessions root that someone moved. The `run_python` scratch root
+  (`sandbox_scratch_root`) stays open, because `scratch_files` names its files by host path. Other allowed paths (`/tmp`,
   `/app/telemetry`, the repository) are unchanged.
 - The sessions root and each folder are mode 0700. A folder belongs to the sandbox user (uid 1000), so the `bash` child cannot
   enter it. On the `local` profile `bash` shares the gateway account, so the folder is private there only from other

@@ -1635,6 +1635,31 @@ async def test_fre1875_the_own_folder_and_other_paths_still_work(
     assert (await read_executor(str(elsewhere), ctx=_ctx(S1)))["content"] == "three"
 
 
+@pytest.mark.asyncio
+async def test_fre1875_the_run_python_scratch_folder_stays_readable(root: Path) -> None:
+    """scratch_files names host paths in the scratch root, and read must still open them."""
+    scratch = root.parent / "sandbox" / ("b" * 32)
+    scratch.mkdir(parents=True)
+    (scratch / "out.txt").write_text("result")
+
+    assert (await read_executor(str(scratch / "out.txt"), ctx=_ctx(S1)))["content"] == "result"
+
+
+@pytest.mark.asyncio
+async def test_fre1875_a_link_in_the_scratch_folder_does_not_lead_out_of_it(root: Path) -> None:
+    """The sandbox user owns a scratch folder and can plant a link: it resolves, then is refused."""
+    await write_executor("/workspace/secret.txt", "mine", ctx=_ctx(S2))
+    scratch = root.parent / "sandbox" / ("c" * 32)
+    scratch.mkdir(parents=True)
+    (scratch / "to_other").symlink_to(root / S2 / "secret.txt")
+    (scratch / "to_project").symlink_to(root.parent)
+
+    with pytest.raises(PathRefusalError):
+        await read_executor(str(scratch / "to_other"), ctx=_ctx(S1))
+    with pytest.raises(PathRefusalError):
+        await read_executor(str(scratch / "to_project"), ctx=_ctx(S1))
+
+
 @pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
 @pytest.mark.parametrize("which", [0, 1, 2])
 def test_fre1875_the_policy_check_refuses_before_an_approval_card(

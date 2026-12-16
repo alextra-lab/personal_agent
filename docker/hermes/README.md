@@ -10,6 +10,12 @@ Hermes and Seshat do not run at the same time (FRE-1852). `make harness HARNESS=
 and starts the other, and the platform stays on. Do not start this project by hand while Seshat is the
 active harness. See `docs/guides/HARNESS_SWITCH.md`.
 
+**Since FRE-1860, `config.yaml` reaches the data volume once, not at every `up`.** The Webapp saves settings into the
+live file, and a copy at every `up` would erase each save. A change of `config.yaml` in git reaches the live file only
+through the re-apply command (section "Webapp: settings and the re-apply command"). Every recipe below that says
+"`up -d hermes-config` copies the new `config.yaml`" now means that command. `SOUL.md`, the consent file and the
+Hindsight config are still copied at every `up`.
+
 **Since FRE-1856, every `up` that names `hermes` has two preconditions.** `hermes` depends on `hindsight`, so
 Compose loads the env file of `hindsight` (`/opt/seshat/.env.hindsight`) for that `up`, also with `--no-deps`
 (measured: it stops with "env file not found"), and `hindsight` needs the network `seshat_hindsight_model`, which
@@ -23,7 +29,7 @@ the two preconditions hold.
 | File | Purpose |
 |------|---------|
 | `docker-compose.yml` | Seven services: `hermes-config` and `hermes-overlay-check` (one-shots), `hermes`, `hermes-signal`, `hermes-proxy`, and, since FRE-1856, `hindsight` and `hindsight-db` |
-| `config.yaml` | Hermes configuration. No secrets. Copied into the data volume at every `up` |
+| `config.yaml` | Hermes configuration. No secrets. The starting point: copied into the data volume only when the volume has none (FRE-1860). The live file is the truth; the re-apply command copies this one again |
 | `SOUL.md` | Persona and rules. Copied the same way |
 | `Dockerfile.hermes` | Official image (pinned by digest) plus `exa-py` and, since FRE-1856, the Hindsight plugin (see "Hindsight memory trial") |
 | `Dockerfile.signal-cli` | signal-cli native release, SHA-256 checked |
@@ -265,12 +271,12 @@ recreate `hermes`.
 1. Install (above). `systemctl is-active hermes-podman.socket hermes-podman-netblock.service` prints `active`; `ls -l
    /run/hermes-podman/` shows `podman.sock` owned by 10001, mode 600.
 2. Switch `hermes` (the compose file now mounts the socket directory and sets `DOCKER_HOST`; `config.yaml` names the new image).
-   `hermes` reads `config.yaml` from the data volume, which only the one-shot `hermes-config` writes, so run it first and
-   check that the volume has the new name, then recreate `hermes`:
+   `hermes` reads `config.yaml` from the data volume. Since FRE-1860 only the re-apply command of the one-shot `hermes-config`
+   replaces a live file, so run it first and check that the volume has the new name, then recreate `hermes`:
 
    ```bash
    cd /opt/seshat/docker/hermes
-   docker compose -p hermes up -d hermes-config
+   docker compose -p hermes run --rm -e HERMES_CONFIG_RESEED=1 hermes-config
    docker compose -p hermes up -d --force-recreate --no-deps hermes
    docker exec hermes-hermes-1 grep -c 'docker_image: localhost/' /opt/data/config.yaml     # must print 1
    # Sandboxes that the old `hermes` started in Docker are invisible to the new one, and nothing reaps them:
@@ -354,7 +360,7 @@ Never write 768 MB in a test while available memory is low.
    `git checkout <commit before the build> -- docker/hermes/docker-compose.yml docker/hermes/config.yaml`. That puts back the
    volume line `- /var/run/docker.sock:/var/run/docker.sock`, removes the Podman directory mount and `DOCKER_HOST`, and names
    `python@sha256:168d3a5d...` as the image again (`["--read-only"]` is enough for `docker_extra_args`).
-2. Run the same steps as in the deploy: `docker compose -p hermes up -d hermes-config`, then
+2. Run the same steps as in the deploy: `docker compose -p hermes run --rm -e HERMES_CONFIG_RESEED=1 hermes-config`, then
    `docker compose -p hermes up -d --force-recreate --no-deps hermes`, and the `grep -c` check with `docker_image: python@`.
    The Docker volume `seshat_hermes_scratch` is still defined in the compose file, so Docker creates it again.
    Remove the sandboxes in the Podman runtime first (`sudo podman --remote --url unix:///run/hermes-podman/podman.sock rm -f -a`).
@@ -396,7 +402,7 @@ firewall rule blocks the Podman user anyway). `install-podman.sh` puts it in the
   reverse order, the new one). The pull cannot succeed: `localhost/` has no registry, and `net-block.nft` rejects every packet
   that the Podman API process (uid 48500) sends, loopback included. Still, avoid it: (1) `docker compose -p hermes stop hermes`;
   (2) `sudo docker/hermes/podman/install-podman.sh` (builds if Docker lacks the image, loads it, removes the old sandboxes and the
-  old image); (3) `docker compose -p hermes up -d hermes-config`, then `up -d --force-recreate --no-deps hermes`; (4) `docker
+  old image); (3) `docker compose -p hermes run --rm -e HERMES_CONFIG_RESEED=1 hermes-config`, then `up -d --force-recreate --no-deps hermes`; (4) `docker
   exec hermes-hermes-1 grep -c 'docker_image: localhost/.*-sci-' /opt/data/config.yaml` prints 1, and
   `docker logs hermes-hermes-1 2>&1 | grep -c -i 'pull'` (a count only) prints 0 after the first sandbox. Roll back by reverting the whole
   change and repeating the same order: the install script refuses a tag that does not match the files in `sandbox/`, so the
@@ -512,7 +518,7 @@ with the default `rprivate`).
    (success); `systemctl list-timers hermes-output-prune.timer`; `sudo systemctl start hermes-output-prune.service` (exit 0).
 4. `docker compose -p hermes build hermes-config` (the plugin layers go).
 5. `check-bump.py` in the new image with the command of "Hermes version bump": it prints `PASSED` and the check 12 lines.
-6. `docker compose -p hermes up -d hermes-config`, then `docker compose -p hermes up -d --force-recreate --no-deps hermes hermes-signal`.
+6. `docker compose -p hermes run --rm -e HERMES_CONFIG_RESEED=1 hermes-config` (only if this change edits `config.yaml`), then `docker compose -p hermes up -d --force-recreate --no-deps hermes hermes-signal`.
    The Signal gap is steps 2 to 6.
 7. Check: `sudo systemctl start hermes-podman-check.service` succeeds (it compares the device numbers); `docker exec hermes-hermes-1 sh -c 'ls -ld /opt/data/output; touch /opt/data/output/x'` (the touch must fail: read-only);
    `docker exec hermes-hermes-1 grep -c 'output:/output' /opt/data/config.yaml` prints 1; the warning count above prints 0.
@@ -615,8 +621,8 @@ characters of a hook's stderr into `agent.log`.
 
 **The control against another hook.** The consent file is not the control: the Webapp route `/api/ops/hooks` can
 store an approval. The control is the Webapp sign-in and the FRE-1841 boundary. `hooks_auto_accept: false` is
-pinned in the overlay. Do not use `HERMES_ACCEPT_HOOKS` or `--accept-hooks` anywhere. `hooks.*` is **not** pinned: `hermes-config`
-overwrites `config.yaml` before the overlay check runs, so a pinned `hooks.*` would stop Hermes after a rollback.
+pinned in the overlay. Do not use `HERMES_ACCEPT_HOOKS` or `--accept-hooks` anywhere. `hooks.*` is **not** pinned: the re-apply
+command of `hermes-config` overwrites `config.yaml` before the overlay check runs, so a pinned `hooks.*` would stop Hermes after a rollback.
 
 **Rollback is one revert** of all Hermes-side files together: `docker-compose.yml`, `config.yaml`,
 `managed-config.yaml`, `shell-hooks-allowlist.json`, `usage-hook.py`, `check-overlay.py` and `check-bump.py`.
@@ -780,8 +786,9 @@ Seshat. The gate is a later job, and only if Hermes stays.
 | Every other auxiliary task | provider `qwen4`, model `unsloth/qwen4-35b-a3b` | The 19 tasks of `hermes_cli/config_defaults.py:745-800` plus `kanban_estimator` (20 blocks) are all pinned (a test lists them and fails on a new block). These can run in this deployment through a slash command or an MCP server: `goal_judge` (`/goal`), `review` (`/review`), `moa_reference` and `moa_aggregator` (`/moa`), and `mcp` (a sampling request of the Context7 server; `sampling.enabled` defaults to true, `tools/mcp/connection.py:620-623`). The others belong to features that are not enabled (voice, text-to-speech, kanban, profiles, group rooms, the mail monitor, the memory query rewrite: the Hindsight plugin does not call it) |
 
 **The pins are not locked.** The Webapp Models page writes `auxiliary.<task>` and can reset every slot to `auto`
-(`hermes_cli/web_server_config.py:886-898`, route `/api/model/set`); neither `HERMES_MANAGED` nor the managed overlay blocks
-it, and the overlay pins none of `auxiliary`, `cron` and `stt`. `hermes-config` writes the file again at every `up`. Pinning
+(`hermes_cli/web_server_config.py:886-898`, route `/api/model/set`); the managed overlay does not block
+it (it pins none of `auxiliary`, `cron` and `stt`), and since FRE-1860 nothing else does either: `hermes-config` no longer writes
+the file at every `up`, so a saved slot stays until master runs the re-apply command. Pinning
 these keys in `managed-config.yaml` is a design change (the overlay wins at read time) and is left to the owner.
 
 A pin does not stop every hop. A capacity error of a qwen4 helper call (402, 429, connection, timeout, 5xx) hops to the live main
@@ -813,14 +820,15 @@ most three times per user message and only when it costs less than the rewrite t
 - A failing qwen4 helper hops to the paid main model during a paid session.
 - A paid session stays near 65K of context.
 
-### Deploy (master, in order; steps 2 to 4 need the owner's go)
+### Deploy (master, in order; only step 4 needs the owner's go)
 
-1. The owner has set the caps at Anthropic and OpenAI (a tiny limit first, for the proof of step 4).
+1. The owner has set the caps at Anthropic and OpenAI. The owner dropped the cap proof on 2026-12-16 ("Move on"): no call runs until a vendor refuses.
 2. `cd /opt/seshat && docker/hermes/write-env.sh`. It prints a warning for each missing entry and "12 variables" when all four exist.
 3. `cd /opt/seshat/docker/hermes && docker compose -p hermes build hermes-proxy`, then `docker compose -p hermes up -d`. This recreates
-   `hermes-config` (new `config.yaml`), `hermes-proxy` (new tag) and `hermes` (it reads `.env.hermes` at start: do it at a quiet time).
-4. Paid checks, one by one, with the owner's go: one 1-token call per vendor through Hermes and its usage row in Grafana; the
-   cap proof at Anthropic and OpenAI (a tiny limit, calls until the vendor refuses, then the limit is raised).
+   `hermes-config` (it copies `SOUL.md` and the other seeds), `hermes-proxy` (new tag) and `hermes` (it reads `.env.hermes` at start: do it at a quiet time).
+   Since FRE-1860 it does not copy `config.yaml`: run the re-apply command before the `up` (it replaces the live file with the repo file).
+4. The paid check, with the owner's go: one 1-token call per vendor through Hermes and its usage row in Grafana.
+   (The cap proof is dropped, see step 1.)
 5. No-cost checks:
    - The egress check of the Hindsight section, step 6, now expects the seven hosts for `hermes`.
    - `/opt/data/config.yaml` in the volume holds `stt.enabled: false`, `cron.model`, `cron.model_provider` and the `background_review` pin.
@@ -862,8 +870,8 @@ running stack (master, after the merge; never print a value):
 1. `cd /opt/seshat && docker/hermes/write-env.sh`. It overwrites `.env.hermes` with twelve variables.
 2. `cd /opt/seshat/docker/hermes && docker compose -p hermes build hermes-proxy` (the proxy image holds
    `squid.conf`).
-3. `docker compose -p hermes up -d`. It reruns `hermes-config` (copies the new `config.yaml` and `SOUL.md`
-   into the volume) and recreates `hermes-proxy` (new image).
+3. `docker compose -p hermes up -d`. It reruns `hermes-config` (copies the new `SOUL.md` into the volume;
+   `config.yaml` only through the re-apply command, FRE-1860) and recreates `hermes-proxy` (new image).
 4. `docker compose -p hermes up -d --force-recreate --no-deps hermes`. The container reads `.env.hermes` and
    `config.yaml` only at start, so it must be recreated. Do not run `docker compose config` or
    `docker inspect` here: they print the values.
@@ -1425,8 +1433,8 @@ Notes:
 - The `approvals.deny` rules refuse `docker *`, any command that names the socket, `mkfs`, `dd` to a
   device, a fork bomb, `rm -rf /`, and pipe-to-shell. A probe that names `docker.sock` is refused by
   design, so the AC-12 command above uses a wildcard (`/var/run/dock*`).
-- To switch search to Brave, set `web.search_backend: brave-free` in `config.yaml` and run
-  `docker compose -p hermes up -d hermes-config hermes`. Brave cannot extract pages.
+- To switch search to Brave, set `web.search_backend: brave-free` in `config.yaml` and run the re-apply command, then
+  `docker compose -p hermes up -d --force-recreate --no-deps hermes`. Brave cannot extract pages.
 - Weather is not built (no Hermes tool can reach a keyless weather API, and the sandbox has no network).
 
 ## Hermes version bump
@@ -1504,6 +1512,39 @@ uid 10001 before `hermes` starts, and `hermes` has a healthcheck that runs it ag
 fails closed when the file is missing, is not a regular file, cannot be read by uid 10001 (mode 600 does that),
 is not valid YAML, or does not give an effective `terminal.backend` of `docker`. Hermes itself only logs a warning
 and ignores an overlay that it cannot read, so without this check a bad file would turn the pin off silently.
+
+## Webapp: settings and the re-apply command
+
+**The Webapp saves settings (FRE-1860).** `HERMES_MANAGED` is not set on `hermes`. With it Hermes answered "Cannot save
+configuration: this Hermes installation is managed by nixos" (`hermes_cli/config.py` `save_config`), and the owner could not change a
+setting. The managed overlay is the control, and it stays: it is merged over every write path, so a save cannot turn the
+sandbox off or widen a toolset list. `hermes-overlay-check` still runs at every start.
+
+**Where the file comes from.** `hermes-config` copies `config.yaml` from git into the data volume only when the volume has
+none. It then sets the owner to the Hermes uid (10001) and the mode to 640. Hermes writes a save as a new file in
+`/opt/data` and renames it over `config.yaml` (`atomic_config_replace`), so the directory must belong to uid 10001: it
+does. At every `up` it still copies `SOUL.md`, `shell-hooks-allowlist.json` and `hindsight/config.json`. A plain `up -d`
+never overwrites a saved setting.
+
+**The re-apply command (master, on purpose).** It replaces the live `config.yaml` with the file in git:
+
+```bash
+cd /opt/seshat/docker/hermes
+docker compose -p hermes run --rm -e HERMES_CONFIG_RESEED=1 hermes-config
+docker compose -p hermes up -d --force-recreate --no-deps hermes     # the gateway reads config.yaml at start
+```
+
+The switch is the exact value `1`, and only the command line sets it: no compose file or `.env` does. The command first
+copies the old live file to `config.yaml.before-reseed` (one copy, overwritten at the next re-apply), so a saved
+setting can be read back. Use it after every merge that changes `docker/hermes/config.yaml`, and to undo a Webapp save.
+
+**Accepted consequences (owner, 2026-12-15).**
+
+- The file in git is the starting point, not the live truth. Read the live file to know what runs.
+- A Webapp save can change or unpin a setting. For example, it can set an auxiliary task back to `auto`, and a helper call
+  can then go to the paid model of a paid session. It is the owner's own action.
+- A change of `config.yaml` in git has no effect until master runs the re-apply command, and the command also removes the
+  owner's saved settings. Compare `config.yaml.before-reseed` with the repo file first when a save may matter.
 
 ## Webapp: the password
 
@@ -1659,7 +1700,7 @@ Run after the deploy. Replace `<hermes-hostname>` with the real host. A live cha
 | AC-5 | Hermes Desktop on the Mac: Settings, Machines, Add connection, Remote machine, URL `https://<hermes-hostname>`, "Extra gateway headers" `CF-Access-Client-Id` and `CF-Access-Client-Secret`, sign in with the password, Test | HTTP and WebSocket pass |
 | AC-6a | The five FRE-1841 conditions, with the probes of that ticket (section "Podman sandbox runtime" above): (1) a dedicated user and (2) outside the `docker` group: AC-1 (`name=rootless`, no socket) and AC-2 (`ps` shows `hermes-sandbox`, `uid_map` `0 48500 1` and `1 300000 65536`); (3) no read access to Seshat's files: AC-4 file probe and the `unreadable-paths` check of `hermes-podman-check`; (4) no network: AC-4 network probe (`--network host` included) and the `net-block` timer check; (5) limits: AC-3, AC-10 to AC-12 and the canary `systemctl start hermes-podman-canary.service` | All pass |
 | AC-6b | `docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' hermes-hermes-1` (mount sources only: the format string prints no secret) | No `docker.sock` in the sources |
-| AC-6c | Config write paths. After each, read the effective value as a new process does (below). In the Webapp: the terminal backend picker (`PUT /api/tools/terminal/backend`) and `PUT /api/config`; in the Webapp terminal, edit `/opt/data/config.yaml` to `backend: local`, an empty `agent.disabled_toolsets` and a wide `platform_toolsets.cli`, and add `TERMINAL_ENV=local` to `/opt/data/.env` | The effective `terminal.backend` stays `docker` and the three lists stay (measured offline: yes). The 409 of `PUT /api/config` alone proves nothing. Restore `config.yaml` afterwards: `docker compose -p hermes up -d hermes-config` |
+| AC-6c | Config write paths. After each, read the effective value as a new process does (below). In the Webapp: the terminal backend picker (`PUT /api/tools/terminal/backend`) and `PUT /api/config`; in the Webapp terminal, edit `/opt/data/config.yaml` to `backend: local`, an empty `agent.disabled_toolsets` and a wide `platform_toolsets.cli`, and add `TERMINAL_ENV=local` to `/opt/data/.env` | The effective `terminal.backend` stays `docker` and the three lists stay (measured offline: yes). The 409 of `PUT /api/config` alone proves nothing. Restore `config.yaml` afterwards with the re-apply command. Since FRE-1860 the 409 is gone (no `HERMES_MANAGED`): `PUT /api/config` saves, and the overlay is what keeps the three values |
 | AC-6d | A model `terminal` call from a Webapp chat (**owner's OK**), then `podman ps` as the Podman user and `docker ps` | One new container owned by the Podman user, none in Docker |
 | AC-6e | The overlay check at the start and as a healthcheck (steps 5 to 7 above): `docker ps -a --filter name=hermes-hermes-overlay-check --format '{{.Status}}'` and `docker ps --filter name=hermes-hermes-1 --format '{{.Status}}'`. Do not run `docker inspect` of `hermes` | `Exited (0)` and `healthy`. Offline, the check fails for a bad YAML file, mode 600, a directory and a `local` backend (tests of this PR) |
 | AC-7 | `docker exec hermes-hermes-1 curl -s -o /dev/null -w '%{http_code}' -H 'Host: <hermes-hostname>' http://caddy:80/` (also `:443`, `:8601`). A sibling Origin with the token headers: `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://<sibling-host>' -H 'Content-Type: text/plain' https://<hermes-hostname>/api/mcp/servers`. Then `grep -c` of Caddy's access log for the token id, the password and a `ticket=` value (counts only) | `403` for each request, and `0` hits. A foreign `Origin`, `Origin: null` and `Sec-Fetch-Site: same-site` are refused on `/api/ws`, `/api/host-terminal`, `/api/pty`, `/api/console`, on any Upgrade and on unsafe methods; Hermes Desktop sends none of them (design, section 0, item 11) |
@@ -1684,8 +1725,9 @@ this (design, R5).
 ## Webapp: rollback
 
 - Fast, Signal stays up: set `webapp.enabled: false` in `config.yaml` and nothing else, then
-  `docker compose -p hermes up -d hermes-config hermes`. The Caddy block then answers 500. This edits a tracked file
-  in the production tree: revert it with `git checkout docker/hermes/config.yaml` afterwards, or use the env-only way.
+  run the re-apply command and `docker compose -p hermes up -d --force-recreate --no-deps hermes`. The Caddy block then answers 500. This edits a tracked file
+  in the production tree: revert it with `git checkout docker/hermes/config.yaml` afterwards and run the re-apply command again, or use the env-only way.
+  A Webapp save of `webapp.enabled` is not an off switch: the next re-apply restores the repo value.
 - Env-only, no tracked file: blank `HERMES_WEBAPP_PUBLIC_URL` in `/opt/seshat/.env.hermes`, then
   `docker compose -p hermes up -d --force-recreate --no-deps hermes`. Every request with the public host then gets 400
   and the sign-in is still required (measured). `write-env.sh` rewrites the value: run it again to restore.

@@ -248,10 +248,12 @@ def _overlay_mount_ok(volumes: object) -> bool:
     return False
 
 
-def test_the_overlay_is_mounted_read_only_where_hermes_reads_it_and_managed_mode_is_on() -> None:
+def test_the_overlay_is_mounted_read_only_where_hermes_reads_it_and_the_lock_is_off() -> None:
+    """FRE-1860: the overlay is the control. `HERMES_MANAGED` made the Webapp refuse every save."""
     services = _services()
     assert _overlay_mount_ok(services["hermes"]["volumes"])
-    assert _d(services["hermes"]["environment"])["HERMES_MANAGED"] == "true"
+    for name, svc in services.items():
+        assert "HERMES_MANAGED" not in _d(svc.get("environment", {})), name
     for name, svc in services.items():
         mounts = [str(v) for v in _l(svc.get("volumes", []))]
         has = any("managed-config" in m for m in mounts)
@@ -926,3 +928,108 @@ def test_the_deploy_steps_warn_that_a_routine_deploy_after_the_merge_stops_caddy
     section = _README.split("## Webapp: deploy", 1)[1].split("## Webapp:", 1)[0]
     assert "steps 3 to 8 in one window" in section
     assert "active endpoints" in section and "make deploy" in section
+
+
+# --- FRE-1860: hermes-config seeds config.yaml once; the Webapp saves into the live file ---
+
+
+def _run_config_job(
+    tmp_path: Path, *, live: str | None, reseed: str | None
+) -> tuple[Path, list[str]]:
+    """Run the real `hermes-config` command string in a shell, on a scratch data and seed directory.
+
+    `/opt/data` and `/seed` are rewritten to scratch paths and `$$` (the compose escape) to `$`. `chown` is a
+    stub that logs its arguments (the test user is not root). Returns the data directory and the chown log.
+    """
+    data, seed, bin_dir = tmp_path / "data", tmp_path / "seed", tmp_path / "bin"
+    for d in (data, seed / "hindsight", bin_dir):
+        d.mkdir(parents=True)
+    (seed / "config.yaml").write_text("repo: config\n", encoding="utf-8")
+    (seed / "SOUL.md").write_text("repo: soul\n", encoding="utf-8")
+    (seed / "shell-hooks-allowlist.json").write_text("{}\n", encoding="utf-8")
+    (seed / "hindsight" / "config.json").write_text("{}\n", encoding="utf-8")
+    if live is not None:
+        (data / "config.yaml").write_text(live, encoding="utf-8")
+    # The three persona and consent seeds may hold an older copy: they must be replaced at every run.
+    (data / "SOUL.md").write_text("old soul\n", encoding="utf-8")
+    log = tmp_path / "chown.log"
+    stub = bin_dir / "chown"
+    stub.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n', encoding="utf-8")
+    stub.chmod(0o755)
+    command = _command_text_of("hermes-config").replace("$$", "$")
+    command = re.sub(
+        r"/opt/data|/seed", lambda m: str(data if m.group() == "/opt/data" else seed), command
+    )
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HERMES_UID": "10001",
+        "HINDSIGHT_UID": "1000",
+    }
+    if reseed is not None:
+        env["HERMES_CONFIG_RESEED"] = reseed
+    result = subprocess.run(
+        ["/bin/sh", "-c", command], env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    return data, log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def _command_text_of(service: str) -> str:
+    command = _d(_services()[service])["command"]
+    return " ".join(str(c) for c in _l(command))
+
+
+def _assert_other_seeds_copied(data: Path) -> None:
+    assert (data / "SOUL.md").read_text(encoding="utf-8") == "repo: soul\n"
+    assert (data / "shell-hooks-allowlist.json").read_text(encoding="utf-8") == "{}\n"
+    assert (data / "hindsight" / "config.json").read_text(encoding="utf-8") == "{}\n"
+    assert stat.S_IMODE((data / "shell-hooks-allowlist.json").stat().st_mode) == 0o600
+    assert stat.S_IMODE((data / "hindsight" / "config.json").stat().st_mode) == 0o600
+
+
+def test_hermes_config_copies_config_yaml_when_the_volume_has_none(tmp_path: Path) -> None:
+    data, chowns = _run_config_job(tmp_path, live=None, reseed=None)
+    assert (data / "config.yaml").read_text(encoding="utf-8") == "repo: config\n"
+    # Hermes (uid 10001) must be able to write it: owner and mode are set, as for the other seeds.
+    assert f"10001:10001 {data}/config.yaml" in chowns
+    assert stat.S_IMODE((data / "config.yaml").stat().st_mode) == 0o640
+    assert not (data / "config.yaml.before-reseed").exists()
+    _assert_other_seeds_copied(data)
+
+
+def test_hermes_config_keeps_a_saved_config_yaml_at_a_plain_up_and_still_copies_the_other_seeds(
+    tmp_path: Path,
+) -> None:
+    """The seeded negative of the old behaviour: `cp` at every `up` would give "repo: config" here."""
+    data, chowns = _run_config_job(tmp_path, live="saved: in the webapp\n", reseed=None)
+    assert (data / "config.yaml").read_text(encoding="utf-8") == "saved: in the webapp\n"
+    assert not (data / "config.yaml.before-reseed").exists()
+    assert not [c for c in chowns if c.endswith("/config.yaml")]
+    _assert_other_seeds_copied(data)
+
+
+@pytest.mark.parametrize("value", ["", "0", "true", "yes", "11"])
+def test_hermes_config_reseed_switch_needs_exactly_one(tmp_path: Path, value: str) -> None:
+    data, _ = _run_config_job(tmp_path, live="saved: in the webapp\n", reseed=value)
+    assert (data / "config.yaml").read_text(encoding="utf-8") == "saved: in the webapp\n"
+
+
+def test_hermes_config_reseed_switch_copies_the_repo_file_again_and_keeps_the_old_one(
+    tmp_path: Path,
+) -> None:
+    data, chowns = _run_config_job(tmp_path, live="saved: in the webapp\n", reseed="1")
+    assert (data / "config.yaml").read_text(encoding="utf-8") == "repo: config\n"
+    assert (data / "config.yaml.before-reseed").read_text(
+        encoding="utf-8"
+    ) == "saved: in the webapp\n"
+    assert f"10001:10001 {data}/config.yaml" in chowns
+    _assert_other_seeds_copied(data)
+
+
+def test_the_reseed_switch_is_not_set_anywhere_in_the_compose_file() -> None:
+    """A plain `up` must never see it: only `run -e` on the command line sets it."""
+    for name, svc in _services().items():
+        assert "HERMES_CONFIG_RESEED" not in _d(svc.get("environment", {})), name
+    source = (_HERMES / "docker-compose.yml").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*HERMES_CONFIG_RESEED\s*:", source, re.M)
+    assert "HERMES_CONFIG_RESEED=1 hermes-config" in _README

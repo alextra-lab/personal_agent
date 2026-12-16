@@ -160,6 +160,10 @@ terminal:
   # ignored on ext4 anyway. 0 skips the probe (measured: the "will run without disk quota" warning is gone).
   container_disk: 0
   timeout: 180
+  # The idle reaper stops a sandbox after this many seconds with no terminal call (Hermes default 300).
+  # /workspace is a tmpfs volume, so a stopped sandbox loses the build. A model that reads web pages
+  # for 5 minutes lost its package on 2026-12-16 (FRE-1871). 3600 s matches Seshat's turn limit.
+  lifetime_seconds: 3600
 
 # The hardening flags (cap-drop ALL, no-new-privileges, pids limit, tmpfs /tmp) are fixed in
 # terminal_backends/docker.py (_BASE_SECURITY_ARGS and resource_args) and are not config keys.

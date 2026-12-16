@@ -219,3 +219,14 @@ def test_the_readme_check_table_reads_the_compaction_line_not_the_init_line() ->
     assert "Pre-API compression: ~N request tokens >= 65,536 threshold" in section
     assert "threshold=73728` is written before the cap takes effect" in section
     assert "config-keypath-diff.py" in section
+
+
+# ---------------------------------------------------------------- FRE-1871: the sandbox idle lifetime
+
+
+def test_the_sandbox_outlives_an_idle_hour_so_the_tmpfs_workspace_keeps_the_build() -> None:
+    """FRE-1871: the 300 s default reaped the sandbox mid-turn and emptied the tmpfs /workspace."""
+    terminal = _d(_config()["terminal"])
+    lifetime = terminal["lifetime_seconds"]
+    assert isinstance(lifetime, int)
+    assert lifetime >= 3600

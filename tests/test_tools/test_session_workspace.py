@@ -329,7 +329,29 @@ async def test_the_file_count_limit_refuses_a_new_file_and_bounds_the_walk(
     with pytest.raises(WriteError) as full:
         await write_executor("/workspace/new.txt", "x", ctx=_ctx(S1))
     assert full.value.code == "workspace_full"
-    await write_executor("/workspace/f0", "x", ctx=_ctx(S1))  # an existing file is no new entry
+    await write_executor("/workspace/f0", "", ctx=_ctx(S1))  # no new entry, no growth
+
+
+@pytest.mark.asyncio
+async def test_a_capped_walk_counts_as_full_for_append_and_edit(root: Path) -> None:
+    """The walk stops at 20,000 entries with a small byte count: growth must still be refused."""
+    folder = sw.ensure_session_folder(S1)
+    assert folder is not None
+    (folder / "log.txt").write_text("MARK start\n")
+    for index in range(settings.session_workspace_max_files + 5):
+        (folder / f"f{index}").write_text("")
+
+    used = sw.measure(folder)
+    assert used.capped and used.bytes < sw.limit_bytes()
+    with pytest.raises(WriteError) as appended:
+        await write_executor("/workspace/log.txt", "more", mode="append", ctx=_ctx(S1))
+    assert appended.value.code == "workspace_full"
+    with pytest.raises(EditError) as edited:
+        await edit_executor("/workspace/log.txt", "MARK", "MARK grown", ctx=_ctx(S1))
+    assert edited.value.code == "workspace_full"
+    assert (folder / "log.txt").read_text() == "MARK start\n"  # nothing was written
+    # A change that adds nothing still passes, so the model can clean up.
+    await edit_executor("/workspace/log.txt", "MARK start", "MARK stop!", ctx=_ctx(S1))
 
 
 @pytest.mark.asyncio
@@ -895,6 +917,17 @@ def test_the_run_python_description_says_what_persists_and_how_to_run_tests() ->
     assert "pytest is not installed" in description
     assert "do not persist" in description  # /sandbox scratch
     assert "use write for a file that must persist" not in description
+
+
+@pytest.mark.parametrize("tool", [write_tool, run_python_tool])
+def test_the_privacy_claim_names_its_condition(tool: Any) -> None:
+    """On a local gateway bash shares the gateway account, so the claim carries that condition."""
+    description = " ".join(tool.description.split())
+    assert (
+        "No other session can see it" in description
+        or "no other session can see them" in description
+    )
+    assert "on a local gateway the bash tool shares the gateway account" in description
 
 
 # ---------------------------------------------------------------------------

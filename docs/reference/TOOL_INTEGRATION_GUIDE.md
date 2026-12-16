@@ -243,13 +243,15 @@ as its per-trace `/sandbox` scratch. Rules (`primitives/session_workspace.py`):
   resolves outside the own folder is refused too. A path below the workspace that passes through any other UUID-named
   directory is refused as well. This covers a sessions root that someone moved.
 - The sessions root and each folder are mode 0700. A folder belongs to the sandbox user (uid 1000), so the `bash` child cannot
-  enter it. Use `run_python` to list or run the files. At start the workspace directory is root's and sticky (mode 1777),
+  enter it. On the `local` profile `bash` shares the gateway account, so the folder is private there only from other
+  sessions' tools, not from `bash`; the tool descriptions say so. Use `run_python` to list or run the files. At start the workspace directory is root's and sticky (mode 1777),
   so `bash` (user `nobody`) cannot rename or replace the root-owned `sessions` and `sandbox` entries.
 - A `run_python(network=true)` call gets no `/workspace`: a module that the model planted there would otherwise run with
   network access. That call starts in `/sandbox`, as before.
 - `session_workspace_max_mb` (default 200) limits the folder: `write` and `edit` refuse growth past it, and a sandbox process
   cannot write one file larger than it, in `/workspace` or in `/sandbox`. `session_workspace_max_files` (default 20000)
-  limits the number of entries. The size walk runs in a thread and stops at either limit. A run can still add files up to its
+  limits the number of entries. The size walk runs in a thread and stops at either limit; a folder whose walk stopped counts as
+  full, so `write` (also in append mode) and `edit` refuse growth. A run can still add files up to its
   timeout, and its result then carries `workspace_over_limit`, also when the run timed out or ran out of memory.
 - `session_workspace_retention_days` (default 14) removes a folder that no call used for that long. The last use is a marker
   per session in `sessions/.used/`, in the root-owned root and out of reach of the sandbox, so a changed folder time cannot

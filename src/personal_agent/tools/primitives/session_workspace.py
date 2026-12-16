@@ -477,13 +477,20 @@ async def check_room(
         new_file: Whether the change creates a file.
 
     Raises:
-        WorkspaceFullError: The folder would pass the size limit or the entry limit.
+        WorkspaceFullError: The folder would pass the size limit or the entry limit, or the walk
+            stopped at a limit (the folder counts as full).
     """
     own = session_folder(session_id)
     if own is None or not _is_within(resolved, own) or (growth <= 0 and not new_file):
         return
     used = await asyncio.to_thread(measure, own)
     limit = limit_bytes()
+    if used.capped:
+        # The walk stopped early, so its byte count is a lower bound: the folder counts as full.
+        raise WorkspaceFullError(
+            f"The session workspace is full: it holds at least {used.entries} files and folders "
+            f"and {used.bytes} bytes (limits {limit_entries()} and {limit})."
+        )
     if used.bytes + max(growth, 0) > limit:
         raise WorkspaceFullError(
             f"The session workspace holds {used.bytes} bytes of its {limit} byte limit, "

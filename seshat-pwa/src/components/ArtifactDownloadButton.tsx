@@ -28,7 +28,8 @@ function saveBlob(blob: Blob, filename: string): void {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  // Safari on iPhone can lose the blob when the URL is revoked at once, so revoke it later.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** Download button for a zip artifact. Shows a short message when the download fails. */

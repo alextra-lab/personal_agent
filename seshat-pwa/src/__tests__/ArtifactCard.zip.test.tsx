@@ -108,6 +108,11 @@ describe('zip artifact card', () => {
 
     await waitFor(() => expect(names).toEqual(['iban-validator.zip']));
     expect(fetchArtifactDownload).toHaveBeenCalledWith('z-1');
+    // Safari on iPhone can lose the blob when the URL is revoked at once: revoke it later.
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:zip'), {
+      timeout: 3000,
+    });
     click.mockRestore();
   });
 

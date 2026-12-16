@@ -168,6 +168,10 @@ artifact_write_tool = ToolDefinition(
         "file. "
         "Do not use it to build a new HTML document (use artifact_draft, which writes the HTML "
         "for you) or for your own durable notes (use notes_write). "
+        "When the owner asks you to build or make a page, that request is the explicit request for "
+        "an artifact: publish the finished page in the same turn, without asking first. "
+        "A page that you built and tested yourself is ready HTML, so artifact_write publishes it. "
+        "For other content, publish only when the owner asks. "
         "content_type must be one of the listed types, and content is capped at 5 MB. "
         'Examples: artifact_write(slug="q3-spend", content_type="text/csv; charset=utf-8", '
         'content="month,spend\\nJul,120", title="Q3 spend"), '
@@ -681,8 +685,10 @@ async def artifact_write_executor(
 
     # FRE-512 (ADR-0089 D5): verify the served envelope with one real GET through
     # the edge. Never load-bearing — the probe swallows its own errors, and this
-    # guard ensures even a buggy probe cannot fail the commit.
-    public_url = _public_url(artifact_id)
+    # guard ensures even a buggy probe cannot fail the commit. A zip has no public URL: the
+    # Worker would serve it as a page, so it is never probed, logged or handed out
+    # (ADR-0089 Addendum B4).
+    public_url = None if content_type == ZIP_CONTENT_TYPE else _public_url(artifact_id)
     if settings.artifact_envelope_probe_enabled and public_url is not None:
         try:
             await probe_served_envelope(
@@ -712,9 +718,6 @@ async def artifact_write_executor(
         "summary": summary,
     }
     if content_type == ZIP_CONTENT_TYPE:
-        # The Worker serves a type it does not know as text/html, so the public URL of a zip
-        # would render the zip bytes as a page. It is never handed out (ADR-0089 Addendum B4).
-        result["public_url"] = None
         result["download_url"] = _download_url(artifact_id)
     return result
 

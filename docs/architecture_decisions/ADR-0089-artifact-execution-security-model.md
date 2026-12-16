@@ -440,5 +440,5 @@ Two serving paths exist, and both must serve a zip as a download:
 
 ### B5 — Telemetry and prompt
 
-Each commit still emits `artifact_gate_decision` (`not_applicable` for a zip). After an inline build, the model publishes the result with `workspace_publish` in the same turn, without asking first.
+Each commit still emits `artifact_gate_decision` (`not_applicable` for a zip). A zip is not probed by the served-envelope probe: the probe GETs the public URL, and a zip has none. After an inline build, the model publishes the result with `workspace_publish` in the same turn, without asking first.
 

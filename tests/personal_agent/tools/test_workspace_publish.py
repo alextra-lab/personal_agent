@@ -155,6 +155,27 @@ async def test_a_folder_is_one_zip_with_the_same_files_and_bytes(
 
 
 @pytest.mark.asyncio
+async def test_a_zip_is_not_probed_when_the_probe_is_on(
+    root: Path, store: _FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probe GETs the public URL, and a zip has none: no probe call, no URL in the result."""
+    monkeypatch.setattr(settings, "artifact_envelope_probe_enabled", True)
+    probe = AsyncMock()
+    monkeypatch.setattr(artifact_tools, "probe_served_envelope", probe)
+    pkg = _folder(root) / "pkg"
+    pkg.mkdir()
+    (pkg / "a.py").write_text("x = 1\n")
+    (_folder(root) / "page.html").write_text("<!doctype html><p>hi</p>")
+
+    await workspace_publish_executor("/workspace/pkg", "pkg", ctx=_ctx())
+    probe.assert_not_called()
+
+    # The probe still runs for a page, so the skip is the zip's alone.
+    await workspace_publish_executor("/workspace/page.html", "page", ctx=_ctx())
+    probe.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_pycache_and_links_are_left_out(
     root: Path, store: _FakeStore, tmp_path: Path
 ) -> None:

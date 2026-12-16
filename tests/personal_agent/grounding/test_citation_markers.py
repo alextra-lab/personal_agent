@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from personal_agent.grounding.citations import (
     CITATION_MARKER_PATTERN,
+    find_malformed_markers,
     parse_citations,
     strip_citation_markers,
 )
@@ -103,3 +104,44 @@ def test_indentation_and_hard_breaks_survive_the_strip() -> None:
     assert "  - nested" in stripped
     assert "line one  \n" in stripped
     assert stripped.startswith("Here is the function:")
+
+
+# ── Broken markers: wrong hex length (FRE-1873) ─────────────────────────────────────
+
+# The marker the owner saw: 11 hex characters where the registry mints 16.
+BROKEN = "[S31@11319d1ee56]"
+
+
+def test_a_wrong_length_marker_is_removed_with_its_leading_space() -> None:
+    """FRE-1873 AC-1: no raw marker reaches the owner, and no double space is left."""
+    text = f"Morning flight (Ryanair 07:40 or the TAP pattern {BROKEN})."
+
+    stripped = strip_citation_markers(text)
+
+    assert stripped == "Morning flight (Ryanair 07:40 or the TAP pattern)."
+    assert "@" not in stripped
+
+    mid = strip_citation_markers(f"Flights {BROKEN} are early.")
+    assert mid == "Flights are early."
+    assert "  " not in mid
+
+
+def test_a_wrong_length_marker_is_found_with_index_and_length() -> None:
+    """The finder reports what the log line needs, and nothing for an exact marker."""
+    ident = _identifier()
+
+    found = find_malformed_markers(f"A {BROKEN}. B [{ident}]. C [S2@abcd].")
+
+    assert [(m.index, m.hex_length) for m in found] == [("31", 11), ("2", 4)]
+
+
+def test_prose_brackets_stay_unchanged() -> None:
+    """FRE-1873 AC-2: ``[see below]``, ``[1]`` and ``[S1]`` are prose, not broken markers."""
+    for text in (
+        "The guidance [see below] was revised.",
+        "As shown in [1] and [S1] earlier.",
+        "A handle [S1@ab] and a long run [S1@" + "a" * 33 + "] stay.",
+        "Upper case [S1@ABCDEF12] stays.",
+    ):
+        assert strip_citation_markers(text) == text
+        assert find_malformed_markers(text) == ()

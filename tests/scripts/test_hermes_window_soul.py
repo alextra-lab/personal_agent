@@ -156,7 +156,7 @@ def test_the_soul_file_holds_the_three_rules_one_per_line() -> None:
     links = [ln for ln in lines if "link of each source" in ln]
     ask = [ln for ln in lines if "invites questions" in ln]
     assert len(masked) == len(links) == len(ask) == 1
-    assert masked[0].startswith("- Never copy `***` from a read-back into a file.")
+    assert masked[0].startswith("- Do not copy `***` from a read-back into a file.")
     assert "Write the file from your own content." in masked[0]
     assert links[0].startswith("- Put the link of each source next to the claim that it supports.")
     assert ask[0].startswith("- When the request invites questions")
@@ -180,10 +180,42 @@ def test_the_readme_deploy_steps_keep_the_owners_saves() -> None:
         "2026-12-16 at 06:45 UTC",
         "The live `config.yaml` is not the file in git",
         "Put the owner's saves back",
-        "threshold=65,536",
+        "65,536 threshold (context=98,304",
     ):
         assert needle in section, needle
     reseed = section.index("run --rm -e HERMES_CONFIG_RESEED=1 hermes-config")
     assert section.index("list the owner's saves") < reseed
     assert reseed < section.index("Put the owner's saves back")
     assert section.index("Put the owner's saves back") < section.index("up -d --force-recreate")
+
+
+def _keypath_diff() -> object:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "config_keypath_diff", _HERMES / "config-keypath-diff.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_keypath_diff_reports_changed_added_and_removed_paths_and_hides_secrets() -> None:
+    diff = _keypath_diff().diff  # type: ignore[attr-defined]
+    first = {"a": {"b": 1, "c": [1, 2]}, "gone": "x", "same": {"k": True}}
+    second = {"a": {"b": 2, "c": [1, 2]}, "new": {"api_key": "secret-value"}, "same": {"k": True}}
+    assert diff(first, second) == [
+        "~ a.b: 1 -> 2",
+        "- gone: 'x'",
+        "+ new.api_key: <hidden>",
+    ]
+    assert diff(first, first) == []
+
+
+def test_the_readme_check_table_reads_the_compaction_line_not_the_init_line() -> None:
+    section = _section("## Compaction window and SOUL rules (FRE-1861)")
+    assert "Pre-API compression: ~N request tokens >= 65,536 threshold" in section
+    assert "threshold=73728` is written before the cap takes effect" in section
+    assert "config-keypath-diff.py" in section

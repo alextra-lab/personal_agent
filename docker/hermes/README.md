@@ -819,7 +819,7 @@ most three times per user message and only when it costs less than the rewrite t
   vendor. The sandboxed model cannot: it has no network and no key. The squid list works on host names only.
 - OVH and Scaleway have no cap. A leaked key spends at the vendor rate limit. The OVH key is also the Hindsight embedding key, so one leak reaches both.
 - A failing qwen4 helper hops to the paid main model during a paid session.
-- A paid session stays near 65K of context.
+- A paid session stays near 65K of context (the ceiling is `auxiliary.compression.context_length`, FRE-1861).
 
 ### Deploy (master, in order; only step 4 needs the owner's go)
 
@@ -1377,7 +1377,7 @@ model: ask Hermes to run the command. Never send a live turn without the owner's
 | AC-4b | `docker exec hermes-hermes-1 curl -s -o /dev/null -w '%{http_code}' http://caddy:80/` (also `:443`, `:8601`) | 403 or refused. `http://caddy:8600/v1/models` answers 200 |
 | AC-4c | `docker exec hermes-hermes-1 env -u HTTPS_PROXY curl -sS -m 8 https://example.com` | Fails. Through the proxy, `example.com` answers 403 |
 | AC-5 | Ask Hermes: "list your tools" | Only the toolsets in `config.yaml` |
-| AC-6 | A long conversation | Compression fires. The window stays under 65536 |
+| AC-6 | A long conversation | Compression fires at 65,536 tokens, and the window (98,304 since FRE-1861) is not exceeded |
 | AC-7 | `docker restart hermes-hermes-1 hermes-hermes-signal-1` | Both come back healthy. A message still gets a reply |
 | AC-9 | The Caddy log of AC-1 | No 500 from the model listener |
 | AC-8 | `git grep -qF -- "$(pass show hermes/owner-number \| head -n1)"` (and the same for `hermes/signal-number`), then `stat -c %a /opt/seshat/.env.hermes` | Exit 1 (no hit) for both numbers, and `600` |
@@ -1562,13 +1562,15 @@ caps it (`agent/conversation_compression.py:1865-1876`, `2051-2060`; `agent/cont
 reserves no output room, because `max_tokens` is in `extra_body` (`agent/agent_init.py:1745-1760`). For a Qwen4 session:
 0.75 x 98,304 = 73,728 (the 64,000 floor does not bind), and the 65,536 of `auxiliary.compression.context_length` caps it. The
 cap takes effect when a request first reaches 64,000 tokens (`agent/conversation_compression_feasibility.py`), before the
-first compaction. Then 65,536 + 16,384 = 81,920, which fits in 98,304. Without the key, the threshold would be 73,728 for
+first compaction. Then 65,536 + 16,384 = 81,920, which fits in 98,304. Before the cap takes effect, the value is 73,728, and
+73,728 + 16,384 = 90,112 also fits. Without the key, the threshold would be 73,728 for
 Qwen4 and 98,304 for every paid session (measured with `threshold-probe.py` on a config without the key): the 65,536 ceiling
 of a paid session (FRE-1845) came from the old Qwen4 window, and the key now holds it. The Mac pool is 131,072 tokens and
 all three slots share it, so Seshat uses the rest.
 
 **The probe.** `threshold-probe.py` builds the real `AIAgent` of Hermes offline, in the image, for Qwen4 and for each vendor
-model, and prints the threshold. It exits 1 when a threshold is above 65,536, when threshold plus output cap is above the Qwen4
+model, and prints the threshold. It also gives the same numbers with `managed-config.yaml` mounted (`-v "$PWD/managed-config.yaml:/m/config.yaml:ro"
+-e HERMES_MANAGED_DIR=/m`): the overlay holds none of these keys. It exits 1 when a threshold is above 65,536, when threshold plus output cap is above the Qwen4
 window, or when it reaches a host other than `caddy`. Run it again after each Hermes version bump (command in its docstring):
 
 ```bash
@@ -1579,6 +1581,11 @@ docker run --rm --network none --tmpfs /h:rw,mode=755 -v "$PWD/config.yaml:/seed
   --entrypoint /bin/sh seshat-hermes:1.0.3-hs1 \
   -c 'cp /seed/config.yaml /h/config.yaml && cd /opt/hermes && /opt/hermes/.venv/bin/python /threshold-probe.py'
 ```
+
+**A notice in the chat.** When the cap takes effect, Hermes raises a warning ("Auto-lowered this session's threshold to 65,536
+tokens ...", `agent/conversation_compression.py:1865-1900`). Paid sessions have always had it. Qwen4 sessions now have it too,
+and a gateway sink may show it to the owner (`suppress_warning_notifications` is false by default). The alternative that gives no
+notice is `compression.threshold_tokens: 65536` (an absolute cap, `config_defaults.py:577-580`). The ticket chose the key above.
 
 **SOUL.md.** Three rules: do not copy `***` from a read-back into a file (the tools mask secret-like text that they show to
 the model, `agent/redact.py`; tool arguments are never masked), put the link of each source next to its claim, and ask the
@@ -1591,11 +1598,14 @@ The live `config.yaml` is not the file in git. The owner saved settings in the W
 `HERMES_CONFIG_RESEED=1` applies a change of the repo file, and it replaces the whole live file. Do not edit the live file by hand
 and do not run the re-apply command before step 1.
 
-1. Read the live file and list the owner's saves. They are the difference between the repo file before this change and the live file:
+1. Read the live file and list the owner's saves. They are the difference between the repo file before this change and the live file.
+   A text `diff` does not work: Hermes writes a save with its own YAML writer, which drops comments and some defaults. Compare the
+   key paths with `config-keypath-diff.py` (a value under `key`, `token`, `secret` or `password` prints as `<hidden>`):
    ```bash
    cd /opt/seshat/docker/hermes
    docker compose -p hermes exec -T hermes cat /opt/data/config.yaml > /tmp/hermes-live-config.yaml
-   git show <sha of main before the merge>:docker/hermes/config.yaml | diff - /tmp/hermes-live-config.yaml
+   git show <sha of main before the merge>:docker/hermes/config.yaml > /tmp/hermes-repo-before.yaml
+   uv run python config-keypath-diff.py /tmp/hermes-repo-before.yaml /tmp/hermes-live-config.yaml
    ```
    Write the list on the ticket. If a save touches one of the three keys of the table, the repo value wins for that key: tell the owner.
 2. Merge and update `/opt/seshat` as usual. The files change on the host only.
@@ -1604,10 +1614,12 @@ and do not run the re-apply command before step 1.
 4. Put the owner's saves back. Compare `config.yaml.before-reseed` with the new live file, and make each save again (the Webapp
    Models and Config pages, or an edit of the live file by master as uid 10001 with mode 640):
    ```bash
-   docker compose -p hermes exec -T hermes diff /opt/data/config.yaml.before-reseed /opt/data/config.yaml
+   docker compose -p hermes exec -T hermes cat /opt/data/config.yaml.before-reseed > /tmp/hermes-before-reseed.yaml
+   docker compose -p hermes exec -T hermes cat /opt/data/config.yaml > /tmp/hermes-live-config.yaml
+   uv run python config-keypath-diff.py /tmp/hermes-before-reseed.yaml /tmp/hermes-live-config.yaml
    ```
-   Every line of the difference must be either one of the three keys of the table or a save that you restore. Do not stop before
-   the difference holds nothing else.
+   Every line of the difference must be either one of the three keys of the table (`~` or `+`) or a save that you restore (`-`
+   or `~` back to the saved value). Do not stop before the difference holds nothing else.
 5. `docker compose -p hermes up -d --force-recreate --no-deps hermes` (the gateway reads `config.yaml` and `SOUL.md` at start).
 
 ### Checks after the deploy (master)
@@ -1616,8 +1628,8 @@ and do not run the re-apply command before step 1.
 |-------|--------|
 | `docker compose -p hermes exec -T hermes grep -c 'context_length: 98304' /opt/data/config.yaml` | `2` |
 | `docker compose -p hermes exec -T hermes grep -A8 '^  compression:' /opt/data/config.yaml` | holds `context_length: 65536` |
-| `docker compose -p hermes exec -T hermes grep -c 'Never copy' /opt/data/SOUL.md` | `1` |
-| `agent.log` on the next long Qwen4 session of the owner (the owner starts it; a live turn needs the owner's OK) | `threshold=65,536` in the compaction line, and no `55,705` |
+| `docker compose -p hermes exec -T hermes grep -c 'Do not copy' /opt/data/SOUL.md` | `1` |
+| `agent.log` on the next long Qwen4 session of the owner (the owner starts it; a live turn needs the owner's OK) | The line `Pre-API compression: ~N request tokens >= 65,536 threshold (context=98,304 ...)` (`agent/turn_preflight.py:122-130`). The init line `Context compressor initialized: ... threshold=73728` is written before the cap takes effect: it is not a failure |
 
 ## Webapp: the password
 

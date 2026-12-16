@@ -7570,13 +7570,16 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
     trigger. The head-middle-tail compaction runs only when no tool round follows the
     request: it would drop the newest result of a turn that has one.
 
-    When the prompt is still above that target afterwards, the turn answers from what it has
-    (``force_synthesis_from_context``, a prompt that says the working context is full), with
-    no card: another tool round would only grow the prompt. It does not compact again on the
-    answering call (``compaction_gave_up``). The one exception is a compaction that ran without
-    a summary because the compressor was down. If the prompt is still under the model's hard
-    window (the window less a full reply), the turn goes on with its tools, and the gate waits
-    until the prompt reaches that window before it tries again (``compaction_degraded``).
+    Success is a prompt below the trigger. A prompt between the target and the trigger
+    continues the turn with its tools (``within_turn_compaction_above_target``); a later round
+    may compact again. When the prompt is still at or over the trigger afterwards, the turn
+    answers from what it has (``force_synthesis_from_context``, a prompt that says the working
+    context is full), with no card: another tool round would only grow the prompt. It does not
+    compact again on the answering call (``compaction_gave_up``). The one exception is a
+    compaction that ran without a summary because the compressor was down. If the prompt is
+    still under the model's hard window (the window less a full reply), the turn goes on with
+    its tools, and the gate waits until the prompt reaches that window before it tries again
+    (``compaction_degraded``).
 
     Not run on the one forced retry of a broken last answer (FRE-1801): the limit already
     forced that answer, and compacting again would drop the context it needs.
@@ -7694,8 +7697,23 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
         )
 
     _after = ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages)
-    if _after <= _target:
+    if _after < _trigger:
+        # Success is "below the trigger". The target is only the aim of the tail shrink. A
+        # compaction that lands between the two continues the turn: a long turn that goes on is
+        # what the owner chose, and a repeat compaction (one compressor call and a re-prefill)
+        # is the price of it.
         ctx.compaction_degraded = False
+        if _after > _target:
+            log.info(
+                "within_turn_compaction_above_target",
+                trace_id=ctx.trace_id,
+                session_id=ctx.session_id,
+                estimated_prompt_tokens=_after,
+                target_tokens=_target,
+                trigger_tokens=_trigger,
+                action="continue_with_tools",
+                asked_user=False,
+            )
         return
     if _summarised is False and _after < _hard_limit:
         # The compressor gave nothing, so only the large results shrank. The model's window

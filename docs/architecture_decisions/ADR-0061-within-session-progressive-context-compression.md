@@ -103,8 +103,11 @@ Both tiers measure `estimate_messages_tokens(messages)` from `orchestrator/conte
 >   first and the last 400 tokens of each large tool result and not only a descriptor. A history with no
 >   tool round after the request still uses `compress_in_place`. A turn with a tool round never does: it
 >   would drop the newest result.
-> - **It no longer lets a failed compaction grow the turn, and it no longer says the wrong reason.** When
->   the prompt is still above the target afterwards, the turn answers from what it has
+> - **It no longer lets a failed compaction grow the turn, and it no longer says the wrong reason.** A
+>   compaction succeeds when the prompt is below the trigger. A prompt between the target (75% of the
+>   trigger, the aim of the tail shrink) and the trigger continues the turn with its tools
+>   (`within_turn_compaction_above_target`); a later round may compact again, at the price of one compressor
+>   call and a re-prefill. When the prompt is still at or over the trigger afterwards, the turn answers from what it has
 >   (`force_synthesis_from_context`, no card) and does not compact again on that call. The answering call
 >   says that the working context is full. It does not say that a tool call limit was reached: the turn
 >   may be at round 4 of 50. The log event is `within_turn_compaction_insufficient`. One exception: when

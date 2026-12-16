@@ -530,8 +530,10 @@ async def test_one_large_result_and_no_history_is_not_sent_to_the_head_middle_ta
 
 
 @pytest.mark.asyncio
-async def test_a_compaction_that_lands_above_the_target_does_not_pass_as_success() -> None:
-    """Item 5: one token under the trigger is not room. Kept exchanges can fill the prompt."""
+async def test_a_compaction_between_the_target_and_the_trigger_continues_with_tools() -> None:
+    """Success is "below the trigger". Kept exchanges can fill the prompt past the target."""
+    import structlog.testing
+
     body = "SKILL BODY " * 25_000
     messages = _turn(rounds=0)
     messages.append({"role": "assistant", "content": "", "tool_calls": [_call("sk", "read_skill")]})
@@ -541,16 +543,23 @@ async def test_a_compaction_that_lands_above_the_target_does_not_pass_as_success
     assert estimate_messages_tokens(messages) > _TRIGGER
     ctx = _ctx(messages, skill_call_ids=["sk"])
 
-    client, pause, summarise = await _run(ctx)
+    with structlog.testing.capture_logs() as captured:
+        client, pause, summarise = await _run(ctx)
     sent = _sent(client)
 
     assert summarise.await_count == 1
     assert pause.await_count == 0
-    # The prompt is below the trigger but above the target: the turn answers, it does not
-    # run on to fire the compaction (a paid call and a full re-prefill) again.
-    assert _TARGET < estimate_messages_tokens(sent[:-1]) < _TRIGGER
-    assert ctx.compaction_gave_up is True
-    assert "working context" in str(sent[-1]["content"])
+    # Below the trigger but above the target: the turn goes on with its tools.
+    assert _TARGET < estimate_messages_tokens(sent) < _TRIGGER
+    assert ctx.compaction_gave_up is False
+    assert ctx.force_synthesis_from_context is False
+    assert "working context" not in str(sent[-1].get("content"))
+    event = next(e for e in captured if e["event"] == "within_turn_compaction_above_target")
+    assert event["target_tokens"] == _TARGET
+    assert event["trigger_tokens"] == _TRIGGER
+    assert _TARGET < event["estimated_prompt_tokens"] < _TRIGGER
+    assert event["asked_user"] is False
+    assert not any(e["event"] == "within_turn_compaction_insufficient" for e in captured)
 
 
 @pytest.mark.asyncio

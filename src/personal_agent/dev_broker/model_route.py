@@ -52,7 +52,12 @@ from personal_agent.dev_broker.tokens import hash_token
 from personal_agent.dev_broker.worst_case import worst_case_rates
 from personal_agent.exceptions import InvalidRequest
 from personal_agent.llm_client.concurrency import InferenceSlotTimeout
-from personal_agent.llm_client.models import Dialect, ModelDefinition, ProviderDefinition
+from personal_agent.llm_client.models import (
+    Dialect,
+    ModelDefinition,
+    Placement,
+    ProviderDefinition,
+)
 from personal_agent.llm_client.types import LLMClientError, LLMResponse
 from personal_agent.security import EgressBlockedError
 from personal_agent.telemetry.trace import TraceContext
@@ -60,6 +65,15 @@ from personal_agent.telemetry.trace import TraceContext
 log = structlog.get_logger(__name__)
 
 _MICRO_USD = Decimal("0.000001")
+
+#: Bytes that the window check counts for one prompt token of a local model. English text and code
+#: run at 3.5 to 4 bytes per token on a Qwen tokenizer; dense JSON and non-Latin text run at about
+#: 2.5. The check is an estimate, not a bound (the worst-case bound counts a byte as a token, and
+#: would refuse a prompt of 96 KB). The window is 75% of the server's pool, which absorbs the error.
+_BYTES_PER_PROMPT_TOKEN = 3
+
+#: The longest wait for the one local slot. A wait that runs out is a 429, which OpenCode retries.
+LOCAL_SLOT_WAIT_SECONDS = 30.0
 
 #: HTTP status for each refusal.
 _REFUSAL_STATUS: dict[str, int] = {
@@ -185,8 +199,21 @@ def prompt_token_bound(
     Returns:
         The bound.
     """
+    return prompt_payload_bytes(messages, tools) + overhead
+
+
+def prompt_payload_bytes(messages: Sequence[JsonObject], tools: Sequence[JsonObject] | None) -> int:
+    """Return the UTF-8 length of a request's messages and tools as JSON.
+
+    Args:
+        messages: The request's messages.
+        tools: The request's tools.
+
+    Returns:
+        The byte length.
+    """
     payload = json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False)
-    return len(payload.encode("utf-8")) + overhead
+    return len(payload.encode("utf-8"))
 
 
 class ModelRoute:
@@ -222,6 +249,9 @@ class ModelRoute:
         self._clock = clock
         self._thinking = thinking if thinking is not None else ThinkingStore()
         self._providers = providers or {}
+        # One semaphore for each local provider, made on first use (the loop is running then).
+        self._local_slots: dict[str, asyncio.Semaphore] = {}
+        self._slot_wait_seconds = LOCAL_SLOT_WAIT_SECONDS
 
     async def complete(self, *, authorization: str | None, body: object) -> RouteResult:
         """Answer one chat-completion request.
@@ -270,11 +300,19 @@ class ModelRoute:
             return self._refused(grant)
 
         entry = self._catalog.get(model_key)
-        if entry is None or not entry.input_cost_per_token or not entry.output_cost_per_token:
+        if entry is None:
+            log.error("dev_broker_model_unpriced", model_key=model_key, trace_id=grant.trace_id.hex)
+            return _error(500, "model_unpriced", "the model has no price; refusing the call")
+        # A model on a local provider (Qwen4 on the owner's Mac, FRE-1864) costs nothing per call:
+        # the placement says so, not an absent price. A cloud model with no price is still refused,
+        # because a zero price would hide real spend.
+        free = self._is_free(entry)
+        if not free and (not entry.input_cost_per_token or not entry.output_cost_per_token):
             log.error("dev_broker_model_unpriced", model_key=model_key, trace_id=grant.trace_id.hex)
             return _error(500, "model_unpriced", "the model has no price; refusing the call")
 
-        limits = [self.config.max_output_tokens]
+        # A local call costs nothing, so it has its own bounds (FRE-1864 review).
+        limits = [self.config.local_max_output_tokens if free else self.config.max_output_tokens]
         if entry.max_tokens:
             limits.append(entry.max_tokens)
         requested = _positive_int(body.get("max_completion_tokens")) or _positive_int(
@@ -293,7 +331,18 @@ class ModelRoute:
         thinking_off = False
         if adaptive:
             prepared, thinking_off = self._thinking.prepare(token_hash, clean)
-        bound = prompt_token_bound(prepared, clean_tool_list, self.config.prompt_overhead_tokens)
+        payload_bytes = prompt_payload_bytes(prepared, clean_tool_list)
+        bound = payload_bytes + self.config.prompt_overhead_tokens
+        window = self.config.local_prompt_window_tokens
+        if free and payload_bytes // _BYTES_PER_PROMPT_TOKEN > window:
+            # The agent can act on this one: OpenCode compacts on context_length_exceeded. A 5xx
+            # would be retried with the same prompt until the job ends.
+            return _error(
+                400,
+                "context_length_exceeded",
+                f"this model's maximum context length is {window} tokens; the prompt is "
+                f"about {payload_bytes // _BYTES_PER_PROMPT_TOKEN} tokens. Shorten or compact it.",
+            )
         # The call's worst case: the highest rates of the price tiers that its prompt bound can
         # reach (FRE-1810), not the highest tier of the model.
         input_rate, output_rate = worst_case_rates(entry, bound)
@@ -320,26 +369,62 @@ class ModelRoute:
             isinstance(stream_options, Mapping) and stream_options.get("include_usage") is True
         )
 
-        await self._hold_before_boundary(grant)
-
-        admitted = await self._ledger.reserve(
-            token_hash=token_hash,
-            model_key=model_key,
-            amount_usd=worst_case,
-            prompt_token_bound=bound,
-            max_output_tokens=max_tokens,
-            now=self._clock.now(),
+        slot = (
+            self._local_slots.setdefault(
+                entry.provider or "", asyncio.Semaphore(self.config.local_max_concurrent_calls)
+            )
+            if free
+            else None
         )
-        if isinstance(admitted, Refusal):
-            return self._refused(admitted)
+        if slot is not None:
+            # The gateway's primary model shares the server's slots: the broker keeps one call in
+            # flight, and the gateway keeps the rest. Wait before the reserve, so that a waiting
+            # call holds no reservation and its deadline has not started.
+            try:
+                async with asyncio.timeout(self._slot_wait_seconds):
+                    await slot.acquire()
+            except TimeoutError:
+                return _error(429, "model_busy", "the model server is busy with another job call")
+        try:
+            await self._hold_before_boundary(grant)
 
-        return await self._dispatch_and_settle(
-            admitted,
-            request,
-            stream=stream,
-            include_usage=include_usage,
-            thinking_key=token_hash if adaptive else None,
-        )
+            admitted = await self._ledger.reserve(
+                token_hash=token_hash,
+                model_key=model_key,
+                amount_usd=worst_case,
+                prompt_token_bound=bound,
+                max_output_tokens=max_tokens,
+                now=self._clock.now(),
+            )
+            if isinstance(admitted, Refusal):
+                return self._refused(admitted)
+
+            return await self._dispatch_and_settle(
+                admitted,
+                request,
+                stream=stream,
+                include_usage=include_usage,
+                thinking_key=token_hash if adaptive else None,
+                free=free,
+            )
+        finally:
+            if slot is not None:
+                slot.release()
+
+    def _is_free(self, entry: ModelDefinition) -> bool:
+        """Return whether the model runs on a local provider, so that a call costs nothing.
+
+        A model whose provider the route does not know is not free: the route then asks for a
+        price, as for any cloud model.
+
+        Args:
+            entry: The catalog entry.
+
+        Returns:
+            ``True`` when the provider's placement is local.
+        """
+        provider = self._providers.get(entry.provider or "")
+        return provider is not None and provider.placement is Placement.LOCAL
 
     async def _hold_before_boundary(self, grant: TokenGrant) -> None:
         """Wait until a call cannot cross a cost-gate window boundary (D5.11)."""
@@ -362,8 +447,21 @@ class ModelRoute:
         stream: bool,
         include_usage: bool,
         thinking_key: str | None,
+        free: bool = False,
     ) -> RouteResult:
-        """Dispatch under the time limit and settle exactly once, on every path."""
+        """Dispatch under the time limit and settle exactly once, on every path.
+
+        Args:
+            admitted: The reserved call.
+            request: The forwarded request.
+            stream: Whether the agent asked for SSE.
+            include_usage: Whether a streamed answer ends with a usage chunk.
+            thinking_key: The key of Sonnet's thinking store, or ``None`` for another model.
+            free: The model costs nothing per call (a local provider).
+
+        Returns:
+            The answer.
+        """
         trace_ctx = TraceContext(
             trace_id=admitted.trace_id.hex, session_id=str(admitted.session_id)
         )
@@ -376,7 +474,9 @@ class ModelRoute:
         bound = structlog.contextvars.bind_contextvars(
             job_id=str(admitted.job_id), call_id=str(admitted.call_id)
         )
-        deadline = asyncio.timeout(self.config.call_timeout_seconds)
+        deadline = asyncio.timeout(
+            self.config.local_call_timeout_seconds if free else self.config.call_timeout_seconds
+        )
         try:
             async with deadline:
                 response = await self._dispatcher.dispatch(request, trace_ctx)
@@ -386,19 +486,19 @@ class ModelRoute:
                 result = _error(504, "timed_out", "the model call reached the broker's time limit")
             else:
                 # Raised inside the call (a database command timeout), not by the deadline.
-                outcome = failure_outcome(exc)
+                outcome = failure_outcome(exc, free=free)
                 self._log_failure(admitted, exc, outcome)
                 result = _error(502, "provider_error", "the model call failed")
         except BudgetDenied:
             outcome = GateDenied()
             result = _error(503, "budget_denied", "the global cost cap refused the call")
         except Exception as exc:  # noqa: BLE001 — classified below; never left unsettled
-            outcome = failure_outcome(exc)
+            outcome = failure_outcome(exc, free=free)
             self._log_failure(admitted, exc, outcome)
             result = _error(502, "provider_error", "the model call failed")
         else:
             reported = response
-            outcome = outcome_of(response)
+            outcome = outcome_of(response, free=free)
             if thinking_key is not None:
                 self._thinking.remember(
                     thinking_key, response, thinking_was_off=request.thinking_off
@@ -496,7 +596,7 @@ _NOT_SENT: tuple[type[BaseException], ...] = (
 )
 
 
-def failure_outcome(exc: Exception) -> Failed | ProviderError | CostUnknown:
+def failure_outcome(exc: Exception, *, free: bool = False) -> Failed | ProviderError | CostUnknown:
     """Return the settle outcome of a call that raised, on the side that keeps the cap (D5.8).
 
     - Not sent (config, egress guard, slot wait, cost-gate database): nothing was billed.
@@ -505,9 +605,12 @@ def failure_outcome(exc: Exception) -> Failed | ProviderError | CostUnknown:
     - Any other ``LLMClientError`` (5xx, timeout, a connection lost while reading the answer):
       the provider may have generated and billed, so the worst case stays spent.
     - Anything else came after the answer (parsing): worst case, and the job stops.
+    - A free call (a local provider) has no cost at risk: the last case is ``Failed``, so that no
+      error ends the job with ``cost_unknown`` (FRE-1864 review).
 
     Args:
         exc: What the dispatch raised.
+        free: The model costs nothing per call.
 
     Returns:
         The outcome.
@@ -523,23 +626,34 @@ def failure_outcome(exc: Exception) -> Failed | ProviderError | CostUnknown:
         if isinstance(status, int) and 400 <= status < 500 and status != 408:
             return Failed()
         return ProviderError()
-    return CostUnknown()
+    return Failed() if free else CostUnknown()
 
 
-def outcome_of(response: LLMResponse) -> Settled | CostUnknown:
+def outcome_of(response: LLMResponse, *, free: bool = False) -> Settled | CostUnknown:
     """Return the settle outcome of a completed call (D5.8).
 
     The cost is known only when the provider reported both token counts and the cost is positive.
+    A free call (a local provider, FRE-1864) has a known cost of 0: ``CostUnknown`` would stop the
+    job's token with ``cost_unknown``, after the first call. Its token counts are the reported ones,
+    or 0 when the server reported none (no cost is at risk, so the job goes on).
 
     Args:
         response: The normalized response.
+        free: The model costs nothing per call.
 
     Returns:
-        ``Settled`` with the reported cost, else ``CostUnknown``.
+        ``Settled`` with the reported cost (0 for a free call), else ``CostUnknown``.
     """
     usage = response.get("usage") or {}
     input_tokens = usage.get("prompt_tokens")
     output_tokens = usage.get("completion_tokens")
+    if free:
+        return Settled(
+            Decimal(0),
+            input_tokens if isinstance(input_tokens, int) else 0,
+            output_tokens if isinstance(output_tokens, int) else 0,
+            cached_tokens_of(response),
+        )
     cost = Decimal(str(response.get("cost_usd") or 0))
     if isinstance(input_tokens, int) and isinstance(output_tokens, int) and cost > 0:
         return Settled(cost, input_tokens, output_tokens, cached_tokens_of(response))

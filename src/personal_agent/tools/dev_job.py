@@ -44,6 +44,7 @@ from personal_agent.dev_agent.jobs import (
 )
 from personal_agent.dev_broker.clock import month_start
 from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
+from personal_agent.llm_client.models import Placement
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.contract import ToolError, error_codes
 from personal_agent.tools.executor import ApprovalGrant
@@ -453,15 +454,18 @@ async def start_dev_job_pre_card_check(
     return {"job_id": str(job_id), "repo": repo}
 
 
-def _per_mtok(price_per_token: float | None) -> str:
+def _per_mtok(price_per_token: float | None, *, free: bool = False) -> str:
     """Return a catalog price per token as USD per million tokens, for the card.
 
     Args:
         price_per_token: USD per token, or ``None`` for an unpriced entry.
+        free: The model runs on a local provider and costs nothing, whatever its catalog entry holds.
 
     Returns:
         The price with two decimals, or ``"unpriced"``.
     """
+    if free:
+        return "0.00"
     if price_per_token is None:
         return "unpriced"
     return f"{(Decimal(str(price_per_token)) * _ONE_MILLION):.2f}"
@@ -484,14 +488,21 @@ async def start_dev_job_model_choice() -> ApprovalModelChoice:
     from personal_agent.config import load_model_config  # noqa: PLC0415
 
     broker = await _broker_config()
-    catalog = (await asyncio.to_thread(load_model_config)).models
+    config = await asyncio.to_thread(load_model_config)
+    catalog = config.models
+    # A local model (Qwen4 on the owner's Mac, FRE-1864) has no catalog price and costs nothing.
+    free = {c.model for c in broker.card_models if config.placement_of(c.model) is Placement.LOCAL}
     return ApprovalModelChoice(
         options=tuple(
             ApprovalModelOption(
                 id=card.model,
                 label=card.label,
-                input_usd_per_mtok=_per_mtok(catalog[card.model].input_cost_per_token),
-                output_usd_per_mtok=_per_mtok(catalog[card.model].output_cost_per_token),
+                input_usd_per_mtok=_per_mtok(
+                    catalog[card.model].input_cost_per_token, free=card.model in free
+                ),
+                output_usd_per_mtok=_per_mtok(
+                    catalog[card.model].output_cost_per_token, free=card.model in free
+                ),
             )
             for card in broker.card_models
         ),

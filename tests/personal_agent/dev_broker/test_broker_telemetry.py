@@ -110,7 +110,12 @@ class TestWhatAShippedEventHolds:
 
     def test_every_literal_broker_event_is_decided(self) -> None:
         """A new ``dev_broker_*`` event is console-only until it is listed: say so here."""
-        console_only = {"dev_broker_es_unavailable", "dev_broker_es_gave_up"}
+        # The probes note (FRE-1864) is a start-up line for the console, before the handler is up.
+        console_only = {
+            "dev_broker_es_unavailable",
+            "dev_broker_es_gave_up",
+            "dev_broker_egress_probes_dropped",
+        }
         literal = {
             name for _, name, _ in _log_calls() if name.startswith(("dev_broker_", "dev_job_"))
         }

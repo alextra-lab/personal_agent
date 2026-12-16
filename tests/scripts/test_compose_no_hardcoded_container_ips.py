@@ -46,6 +46,25 @@ _COMPOSE_FILES = [
 _CADDY_IP_SITE_BLOCK = re.compile(r"^(https?://)?(\d{1,3}\.){3}\d{1,3}(:\d+)?\s*\{")
 
 
+# A pin that Caddy REFUSES is not the FRE-1244 squat vector (FRE-1864). That vector is a container that
+# takes an address that someone TRUSTS. The development broker's address is refused on every Caddy
+# listener except the model one (`broker_refuse`), so a squatter gains nothing, and the broker then
+# fails to start, which is visible. The pin cannot be excused by an `ip_range`: cloud-sim has none, and
+# a new one would recreate the network. Docker hands out the lowest free address, so a dynamic container
+# reaches .200 only after about 190 others (about 15 run today).
+# The exception holds only while the Caddyfile refuses the same address: `test_a_refused_pin_...` checks.
+_REFUSED_PINS: dict[tuple[str, str], str] = {
+    ("docker-compose.cloud.yml", "seshat-dev-broker"): "172.25.0.200",
+}
+
+
+def _caddy_refused_addresses() -> set[str]:
+    """The addresses that `broker_refuse` in the Caddyfile answers 403 to."""
+    text = (repo_root() / "config" / "cloud-sim" / "Caddyfile").read_text()
+    snippet = re.search(r"\(broker_refuse\) \{(.*?)\n\}", text, re.S)
+    return set(re.findall(r"remote_ip (\S+)/32", snippet.group(1))) if snippet else set()
+
+
 def _mapping(value: object) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
 
@@ -101,13 +120,34 @@ def test_no_service_declares_a_fixed_network_address() -> None:
         path = repo_root() / compose_file
         if not path.exists():
             continue
-        pinned = _pinned_addresses(compose_file)
+        pinned = {
+            name: keys
+            for name, keys in _pinned_addresses(compose_file).items()
+            if (compose_file, name) not in _REFUSED_PINS
+        }
         if pinned:
             offenders[compose_file] = pinned
     assert not offenders, (
         f"service(s) declare a fixed network address — this is exactly the FRE-1244 squat vector: "
         f"{offenders}"
     )
+
+
+def test_a_refused_pin_is_the_address_that_the_caddyfile_refuses() -> None:
+    """The exception above holds only for the address that Caddy refuses (FRE-1864)."""
+    refused = _caddy_refused_addresses()
+    for (compose_file, service), address in _REFUSED_PINS.items():
+        doc = yaml.safe_load((repo_root() / compose_file).read_text())
+        networks = _mapping(_mapping(_mapping(doc["services"])[service])["networks"])
+        pins = {
+            str(_mapping(cfg)["ipv4_address"])
+            for cfg in networks.values()
+            if "ipv4_address" in _mapping(cfg)
+        }
+        assert pins == {address}, service
+        assert address in refused, f"{address} is pinned but the Caddyfile does not refuse it"
+    # Any other pin is still an offender: the exception is by name and address, not by file.
+    assert ("docker-compose.cloud.yml", "caddy") not in _REFUSED_PINS
 
 
 def test_caddyfile_has_no_hardcoded_ip_site_block() -> None:

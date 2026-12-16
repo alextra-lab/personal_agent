@@ -7584,6 +7584,7 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
             bus=_bus,
             tail_tokens=int(settings.within_session_min_tail_ratio * _window),
             keep_call_ids=_keep,
+            request_marker=_TURN_CONTEXT_OPEN if ctx.turn_context_inlined else None,
         )
         if _turn is not None:
             ctx.messages = _turn[0]

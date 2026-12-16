@@ -482,6 +482,36 @@ def _strip_reasoning(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _opens_with(content: Any, marker: str) -> bool:
+    """Return True when a message ``content`` (text or blocks) opens with *marker*."""
+    if isinstance(content, str):
+        return content.lstrip().startswith(marker)
+    if isinstance(content, list) and content and isinstance(content[0], dict):
+        return str(content[0].get("text", "")).lstrip().startswith(marker)
+    return False
+
+
+def _find_request_index(messages: list[dict[str, Any]], request_marker: str | None) -> int | None:
+    """Return the index of this turn's request, or ``None`` when there is no user message.
+
+    Args:
+        messages: The working list.
+        request_marker: See :func:`compact_turn_in_place`.
+
+    Returns:
+        The index of the last user message that opens with the marker; when none does, or no
+        marker is given, the index of the last user message.
+    """
+    users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+    if not users:
+        return None
+    if request_marker is not None:
+        for i in reversed(users):
+            if _opens_with(messages[i].get("content"), request_marker):
+                return i
+    return users[-1]
+
+
 async def compact_turn_in_place(
     messages: list[dict[str, Any]],
     *,
@@ -491,6 +521,7 @@ async def compact_turn_in_place(
     tail_tokens: int | None = None,
     pre_pass_threshold_tokens: int | None = None,
     keep_call_ids: frozenset[str] = frozenset(),
+    request_marker: str | None = None,
 ) -> tuple[list[dict[str, Any]], WithinSessionCompressionRecord] | None:
     """Compact a long turn: summarise the earlier work, keep the request and the newest rounds.
 
@@ -519,6 +550,13 @@ async def compact_turn_in_place(
             ``within_session_min_tail_ratio x context_window_max_tokens``.
         pre_pass_threshold_tokens: Override of the pre-pass threshold.
         keep_call_ids: Tool-call ids whose exchanges stay verbatim.
+        request_marker: The text that opens this turn's request once the turn context is
+            inlined into it (``<turn_context>``, FRE-1529). When set, the request is the last
+            user message that opens with it. The harness adds user-role messages after the
+            request (the broken-tool-call note, the budget-warning fallback, the forced
+            synthesis prompt), so the last user message is not always the request. ``None``
+            before the first call of the turn, when nothing is inlined yet and the last user
+            message is the request.
 
     Returns:
         ``(compacted, record)``, or ``None`` when there is nothing to compact: no request
@@ -527,9 +565,7 @@ async def compact_turn_in_place(
     system_len = 0
     while system_len < len(messages) and messages[system_len].get("role") == "system":
         system_len += 1
-    request_idx = next(
-        (i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None
-    )
+    request_idx = _find_request_index(messages, request_marker)
     if request_idx is None or request_idx < system_len:
         return None
     units = _split_turn_units(messages[request_idx + 1 :])

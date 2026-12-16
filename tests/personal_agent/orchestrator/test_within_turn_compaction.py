@@ -32,7 +32,7 @@ from personal_agent.telemetry.trace import TraceContext
 # qwen4-35b-a3b: window 131,072, output cap 16,384, ratio 0.85.
 _TRIGGER = int(131072 * 0.85) - 16384  # 95,027
 _WSC = "personal_agent.orchestrator.within_session_compression"
-_REQUEST = "Build the Akamai page from the spec in the repo."
+_REQUEST = "<turn_context>\nCurrent date: 2026-12-16\n</turn_context>\n\nBuild the Akamai page from the spec."
 _WORDS = "alpha bravo charlie delta echo foxtrot golf hotel india juliet "
 
 
@@ -74,7 +74,10 @@ def _turn(
 ) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": "system prompt"},
-        {"role": "user", "content": "an earlier question"},
+        {
+            "role": "user",
+            "content": "<turn_context>\nCurrent date: 2026-12-15\n</turn_context>\n\nan earlier question",
+        },
         {"role": "assistant", "content": "an earlier answer"},
         {"role": "user", "content": _REQUEST},
     ]
@@ -368,3 +371,39 @@ async def test_the_hard_trigger_emit_states_the_trigger_the_reserve_and_that_nob
     assert "context_compression_declined" not in events
     done = events["within_turn_compaction_completed"]
     assert done["asked_user"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_harness_user_message_is_never_taken_for_the_request() -> None:
+    """The broken-tool-call note is a user-role message inside the turn (FRE-1801)."""
+    from personal_agent.llm_client.tool_call_parser import BROKEN_TOOL_CALL_NOTE
+
+    messages = _turn(rounds=4)
+    messages.append({"role": "user", "content": BROKEN_TOOL_CALL_NOTE})
+    for i in range(4, 15):
+        messages.extend(_round(i, result_words=5000))
+    assert estimate_messages_tokens(messages) > _TRIGGER
+
+    client, pause, summarise = await _run(_ctx(messages))
+    sent = _sent(client)
+
+    assert pause.await_count == 0
+    assert summarise.await_count == 1
+    # The owner's request stays, once, in place; the note was part of the older work.
+    assert sent[1] == {"role": "user", "content": _REQUEST}
+    assert sum(m.get("content") == _REQUEST for m in sent) == 1
+    assert BROKEN_TOOL_CALL_NOTE in str(summarise.await_args.args[0])  # type: ignore[union-attr]
+    assert "an earlier question" not in str(sent)
+    _assert_pairs_whole(sent)
+    assert estimate_messages_tokens(sent) < _TRIGGER
+
+
+@pytest.mark.asyncio
+async def test_before_the_turn_context_is_inlined_the_last_user_message_is_the_request() -> None:
+    messages = _turn(rounds=14)
+    messages[3] = {"role": "user", "content": "plain request, nothing inlined yet"}
+    client, _, _ = await _run(_ctx(messages, turn_context_inlined=False))
+
+    # The turn context is inlined into it after the compaction, on this first call.
+    assert _sent(client)[1]["content"].endswith("plain request, nothing inlined yet")
+    assert sum("plain request" in str(m.get("content")) for m in _sent(client)) == 1

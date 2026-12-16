@@ -211,6 +211,12 @@ class TestOneBlockPerTurn:
                 "the budget warning never fired — the test proves nothing"
             )
             assert len(user_messages) == 1
+        elif injector == "forced_synthesis":
+            # FRE-1865: the prompt rides on the last tool result, like the warning.
+            assert _count(sent[-1]["messages"], "You have reached the tool call limit") == 1, (
+                "the synthesis prompt never fired — the test proves nothing"
+            )
+            assert len(user_messages) == 1
         else:
             assert len(user_messages) >= 2 or injector == "cite_only_retry", (
                 f"{injector} added no user message — the test proves nothing"

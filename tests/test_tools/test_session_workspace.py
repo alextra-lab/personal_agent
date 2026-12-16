@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import time
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from personal_agent.tools.primitives import _child_workspace as child_workspace
 from personal_agent.tools.primitives import edit as edit_module
 from personal_agent.tools.primitives import read as read_module
 from personal_agent.tools.primitives import run_python as run_python_module
+from personal_agent.tools.primitives import sandbox as sandbox_module
 from personal_agent.tools.primitives import session_workspace as sw
 from personal_agent.tools.primitives import write as write_module
 from personal_agent.tools.primitives._governance import PathRefusalError
@@ -34,6 +36,7 @@ from personal_agent.tools.primitives.read import ReadError, read_executor, read_
 from personal_agent.tools.primitives.run_python import run_python_executor, run_python_tool
 from personal_agent.tools.primitives.sandbox import SandboxResult, run_in_sandbox
 from personal_agent.tools.primitives.write import WriteError, write_executor, write_tool
+from tests._helpers.permissions import use_rules
 
 S1 = "11111111-1111-4111-8111-111111111111"
 S2 = "22222222-2222-4222-8222-222222222222"
@@ -686,7 +689,7 @@ def _mounts(run_args: list[str]) -> dict[str, str]:
             source, destination, _mode = run_args[index + 1].rsplit(":", 2)
             found[destination] = f"host:{source}"
         if arg == "--mount":
-            fields = dict(part.split("=", 1) for part in run_args[index + 1].split(","))
+            fields = dict(part.partition("=")[::2] for part in run_args[index + 1].split(","))
             found[fields["dst"]] = f"{fields['src']}:{fields['volume-subpath']}"
     return found
 
@@ -1220,3 +1223,304 @@ async def test_item8_a_grant_for_another_session_or_none_drops_the_workspace_pat
     grant = ReadGrant.for_task([other], trace_id="t", session_id=S2)
     with pytest.raises(PathRefusalError):
         await read_executor(other, ctx=_ctx(S2), read_grant=grant)
+
+
+# ---------------------------------------------------------------------------
+# The live check of FRE-1862 (AC-7): two faults that no earlier test could see
+# ---------------------------------------------------------------------------
+
+
+def _mount_value(run_args: list[str], destination: str) -> str:
+    """Return the exact ``--mount`` value of one destination."""
+    values = [
+        run_args[index + 1]
+        for index, arg in enumerate(run_args)
+        if arg == "--mount" and f"dst={destination}," in run_args[index + 1] + ","
+    ]
+    assert len(values) == 1, run_args
+    return values[0]
+
+
+@pytest.mark.asyncio
+async def test_fault1_the_workspace_volume_mount_does_not_copy_up(tmp_path: Path) -> None:
+    """Fault 1: the daemon copies the image's mount point (root, 0755) onto an empty subpath.
+
+    The sandbox image has no ``/workspace``, so the daemon makes the mount point as root 0755 and,
+    with copy-up, writes that owner and mode onto the session folder. ``volume-nocopy`` stops it.
+    """
+    folder = tmp_path / "ws" / "sessions" / S1
+    args = await _docker_run_args(tmp_path, volume=_VOLUME, workspace=folder)
+
+    assert _mount_value(args, "/workspace") == (
+        f"type=volume,src={_VOLUME},dst=/workspace,volume-subpath=sessions/{S1},volume-nocopy"
+    )
+
+
+@pytest.mark.asyncio
+async def test_fault1_the_scratch_mount_is_unchanged(tmp_path: Path) -> None:
+    """The image has ``/sandbox`` (uid 1000), so copy-up copies the owner that the run needs."""
+    folder = tmp_path / "ws" / "sessions" / S1
+    args = await _docker_run_args(tmp_path, volume=_VOLUME, workspace=folder)
+
+    assert _mount_value(args, "/sandbox") == (
+        f"type=volume,src={_VOLUME},dst=/sandbox,volume-subpath=sandbox/trace-a"
+    )
+
+
+def _docker(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["docker", *args], capture_output=True, text=True, timeout=120, check=False
+    )
+
+
+@pytest.mark.skipif(not _sandbox_image_present(), reason="Docker or the sandbox image is missing")
+@pytest.mark.asyncio
+async def test_fault1_a_real_run_keeps_the_session_folder_owner_and_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 1, live form: a run with the workspace mount and workdir keeps 1000 and 0700.
+
+    A throwaway volume holds an EMPTY session folder (uid 1000, mode 0700): a folder with a file
+    in it hides the fault. The volume is new and is removed at the end. No production volume is
+    touched.
+    """
+    volume = f"fre1862_probe_{uuid.uuid4().hex[:12]}"
+    created = _docker("volume", "create", volume)
+    assert created.returncode == 0, created.stderr
+    try:
+
+        def folder_state() -> str:
+            seen = _docker(
+                "run", "--rm", "--network=none", "-u", "0", "--entrypoint", "stat",
+                "-v", f"{volume}:/v:ro", _IMAGE, "-c", "%u %a", f"/v/sessions/{S1}",
+            )  # fmt: skip
+            assert seen.returncode == 0, seen.stderr
+            return seen.stdout.strip()
+
+        prepared = _docker(
+            "run", "--rm", "--network=none", "-u", "0", "--entrypoint", "sh",
+            "-v", f"{volume}:/v", _IMAGE, "-c",
+            f"mkdir -p /v/sessions/{S1} /v/sandbox/trace-a"
+            f" && chown 1000:1000 /v/sessions/{S1} /v/sandbox/trace-a"
+            f" && chmod 0700 /v/sessions/{S1}",
+        )  # fmt: skip
+        assert prepared.returncode == 0, prepared.stderr
+        assert folder_state() == "1000 700"
+
+        ws_root = tmp_path / "ws"
+        (ws_root / "sessions" / S1).mkdir(parents=True)
+        monkeypatch.setattr(sandbox_module, "WORKSPACE_ROOT", ws_root)
+        monkeypatch.setattr(settings, "sandbox_scratch_volume", volume)
+        result = await run_in_sandbox(
+            image=_IMAGE,
+            script="open('/workspace/x.txt', 'w').write('from uid 1000')",
+            timeout_seconds=60,
+            scratch_host_path=ws_root / "sandbox" / "trace-a",
+            workspace_host_path=ws_root / "sessions" / S1,
+        )
+
+        assert result.exit_code == 0, result.stderr
+        assert folder_state() == "1000 700"
+    finally:
+        _docker("volume", "rm", "-f", volume)
+
+
+# Fault 2: the path check of the executor sees /workspace paths of the own session only.
+
+
+def _policy_ctx() -> tuple[Any, Any]:
+    from personal_agent.config.governance_loader import load_governance_config
+    from personal_agent.tools.executor import _validate_tool_arguments
+
+    return _validate_tool_arguments, load_governance_config()
+
+
+@pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
+def test_fault2_a_workspace_path_of_the_own_session_passes_the_policy_check(
+    tool_name: str, root: Path
+) -> None:
+    """Fault 2: ``/workspace/a.py`` is a path of the session folder, and ``/app/**`` allows that."""
+    validate, governance = _policy_ctx()
+
+    result = validate(tool_name, {"path": "/workspace/a.py"}, governance, S1)
+
+    assert result.allowed is True
+
+
+def test_fault2_the_policy_check_applies_its_rules_to_the_real_path(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rules see ``/app/.../sessions/<id>/a.py``: an allow list that omits it refuses."""
+    validate, governance = _policy_ctx()
+    monkeypatch.setattr(governance.tools["write"], "allowed_paths", ["/nowhere/**"])
+    refused = validate("write", {"path": "/workspace/a.py"}, governance, S1)
+
+    assert refused.allowed is False
+    assert str(root / S1 / "a.py") in refused.reason
+
+    monkeypatch.setattr(governance.tools["write"], "allowed_paths", [str(root / S1) + "/**"])
+    assert validate("write", {"path": "/workspace/a.py"}, governance, S1).allowed is True
+    # The raw name is not what the rule sees: a rule for /workspace/** alone matches nothing.
+    monkeypatch.setattr(governance.tools["write"], "allowed_paths", ["/workspace/**"])
+    assert validate("write", {"path": "/workspace/a.py"}, governance, S1).allowed is False
+
+
+@pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/workspace/../../etc/passwd",
+        "/workspace/../a.py",
+        "/workspace/pkg/../../../x",
+        "/workspace/../" + S2 + "/a.py",
+    ],
+)
+def test_fault2_a_traversal_out_of_the_session_folder_is_refused(
+    tool_name: str, path: str, root: Path
+) -> None:
+    """A ``/workspace/..`` path that leaves the own folder is refused with ``path_refused``."""
+    validate, governance = _policy_ctx()
+
+    result = validate(tool_name, {"path": path}, governance, S1)
+
+    assert result.allowed is False
+    assert result.error.code == "path_refused"
+    # FRE-1678: a refused ``read`` path still points at artifact_read.
+    assert ("artifact_read" in result.error.next_action) is (tool_name == "read")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
+async def test_fault2_the_folder_of_another_session_stays_refused_by_the_tool(
+    tool_name: str, root: Path
+) -> None:
+    """The real path of another session's folder is still refused by ``resolve_path`` in the tool.
+
+    The policy check maps only ``/workspace``. The tool keeps the other-session rule.
+    """
+    await write_executor("/workspace/a.py", "x = 1\n", ctx=_ctx(S2))
+    other = str(root / S2 / "a.py")
+
+    with pytest.raises(PathRefusalError):
+        if tool_name == "read":
+            await read_executor(other, ctx=_ctx(S1))
+        elif tool_name == "write":
+            await write_executor(other, "y", ctx=_ctx(S1))
+        else:
+            await edit_executor(other, "x", "y", ctx=_ctx(S1))
+
+
+@pytest.mark.parametrize("tool_name", ["read", "write", "edit"])
+@pytest.mark.parametrize("path", ["/workspace/a\u0000b", "/workspace/a\ud800b"])
+def test_fault2_a_path_that_cannot_resolve_is_refused_not_raised(
+    tool_name: str, path: str, root: Path
+) -> None:
+    """A NUL byte or a lone surrogate in a ``/workspace`` path is a refusal, never an exception."""
+    validate, governance = _policy_ctx()
+
+    result = validate(tool_name, {"path": path}, governance, S1)
+
+    assert result.allowed is False
+    assert result.error.code == "path_refused"
+    assert ("artifact_read" in result.error.next_action) is (tool_name == "read")
+
+
+def test_fault2_a_link_out_of_the_folder_is_refused(root: Path, tmp_path: Path) -> None:
+    """A link in the session folder to a file outside it does not pass."""
+    validate, governance = _policy_ctx()
+    sw.ensure_session_folder(S1)
+    (root / S1 / "out").symlink_to("/etc")
+
+    result = validate("write", {"path": "/workspace/out/cron.d/x"}, governance, S1)
+
+    assert result.allowed is False
+
+
+@pytest.mark.parametrize("session_id", [None, "not-a-uuid"])
+def test_fault2_a_workspace_path_without_a_session_is_refused(
+    session_id: str | None, root: Path
+) -> None:
+    """With no session there is no ``/workspace``: the call is refused, and nothing is made."""
+    validate, governance = _policy_ctx()
+
+    result = validate("write", {"path": "/workspace/a.py"}, governance, session_id)
+
+    assert result.allowed is False
+    assert not root.exists()
+
+
+def test_fault2_other_paths_keep_their_rules(root: Path) -> None:
+    """Paths outside /workspace are checked as before, with the raw name."""
+    validate, governance = _policy_ctx()
+
+    assert validate("write", {"path": "/tmp/x.py"}, governance, S1).allowed is True
+    assert validate("write", {"path": "/etc/hosts"}, governance, S1).allowed is False
+    assert validate("write", {"path": "/workspacefoo/a.py"}, governance, S1).allowed is False
+    assert validate("read", {"path": "/etc/passwd"}, governance, S1).allowed is False
+
+
+@pytest.mark.asyncio
+async def test_fault2_the_permission_check_passes_the_session_id_on(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through ``_check_permissions``: write to ``/workspace/a.py`` is allowed in a session."""
+    from personal_agent.config.governance_loader import load_governance_config
+    from personal_agent.governance.models import Mode
+    from personal_agent.tools.executor import _check_permissions
+
+    use_rules(monkeypatch, allow=["write"])
+    governance = load_governance_config()
+
+    async def check(path: str, session_id: str) -> Any:
+        return await _check_permissions(
+            tool_name="write",
+            tool_def=write_tool,
+            arguments={"path": path, "content": "x"},
+            current_mode=Mode.NORMAL,
+            governance_config=governance,
+            session_id=session_id,
+            trace_ctx=_ctx(session_id),  # the tool reads the session from this context
+        )
+
+    assert (await check("/workspace/a.py", S1)).allowed is True
+    assert (await check("/workspace/../../etc/passwd", S1)).allowed is False
+    assert (await check("/workspace/../" + S2 + "/a.py", S1)).allowed is False
+
+
+@pytest.mark.asyncio
+async def test_fault2_the_permission_check_reads_the_session_from_the_trace_context(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool maps ``/workspace`` with ``ctx.session_id``, so the check must use that id too.
+
+    The two ids differ here. The file is in the folder of the trace context's session, and the
+    ``session_id`` argument names another session that must not decide.
+    """
+    from personal_agent.config.governance_loader import load_governance_config
+    from personal_agent.governance.models import Mode
+    from personal_agent.tools.executor import _check_permissions
+
+    use_rules(monkeypatch, allow=["write"])
+    governance = load_governance_config()
+    recorded: list[str | None] = []
+    real_resolve = sw.resolve_path
+
+    def spy(raw_path: str, session_id: str | None) -> Path:
+        recorded.append(session_id)
+        return real_resolve(raw_path, session_id)
+
+    monkeypatch.setattr(sw, "resolve_path", spy)
+
+    result = await _check_permissions(
+        tool_name="write",
+        tool_def=write_tool,
+        arguments={"path": "/workspace/a.py", "content": "x"},
+        current_mode=Mode.NORMAL,
+        governance_config=governance,
+        session_id=S2,
+        trace_ctx=_ctx(S1),
+    )
+
+    assert result.allowed is True
+    assert recorded == [S1]
+    assert (root / S1).is_dir() and not (root / S2).exists()

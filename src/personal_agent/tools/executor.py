@@ -283,15 +283,33 @@ def _governance_refusal(
     )
 
 
+# FRE-1678: an artifact has no file path. Without this hint, the model searches the file system
+# for the artifact it was asked about. ``read`` adds it to every path refusal.
+_ARTIFACT_READ_HINT = (
+    " An artifact has no file path. To read an artifact, call artifact_read with its artifact_id."
+)
+
+# The tools whose ``path`` may name ``/workspace``, the folder of the chat session (FRE-1862).
+_SESSION_WORKSPACE_TOOLS = frozenset({"read", "write", "edit"})
+
+
 def _validate_tool_arguments(
-    tool_name: str, arguments: dict[str, Any], governance_config: GovernanceConfig
+    tool_name: str,
+    arguments: dict[str, Any],
+    governance_config: GovernanceConfig,
+    session_id: str | None = None,
 ) -> PermissionResult:
     """Validate tool arguments against governance policies.
+
+    A ``/workspace`` path of ``read``, ``write`` or ``edit`` is resolved to the real path in the
+    session folder first, as the tool does, and the path rules apply to that real path. A path
+    that leaves the folder, or lies in another session's folder, is refused here (FRE-1862).
 
     Args:
         tool_name: Name of the tool.
         arguments: Tool arguments to validate.
         governance_config: Governance configuration.
+        session_id: The session id of the call. It names the folder behind ``/workspace``.
 
     Returns:
         PermissionResult indicating if validation passed.
@@ -312,6 +330,32 @@ def _validate_tool_arguments(
                 retryable=True,
             )
 
+        if tool_name in _SESSION_WORKSPACE_TOOLS and (
+            path == "/workspace" or path.startswith("/workspace/")
+        ):
+            # Imported here: the primitive tools import this package.
+            from personal_agent.tools.primitives.session_workspace import (  # noqa: PLC0415
+                resolve_path,
+            )
+
+            try:
+                path = str(resolve_path(_expand_path(path), session_id))
+            except ToolError as exc:
+                return _governance_refusal(
+                    "path_refused",
+                    exc.message,
+                    exc.next_action + (_ARTIFACT_READ_HINT if tool_name == "read" else ""),
+                )
+            except OSError, RuntimeError, ValueError:
+                # A NUL byte or a lone surrogate makes the mapping raise ValueError; a link loop
+                # raises OSError or RuntimeError. The policy check refuses, as it did before FRE-1862.
+                return _governance_refusal(
+                    "path_refused",
+                    f"Path {path!r} is not a usable path",  # repr: a lone surrogate cannot encode
+                    "Do not retry this path. Use a path that the path rules allow."
+                    + (_ARTIFACT_READ_HINT if tool_name == "read" else ""),
+                )
+
         # Check forbidden paths first (more restrictive)
         if tool_policy.forbidden_paths:
             if _validate_path_against_patterns(path, tool_policy.forbidden_paths):
@@ -326,12 +370,7 @@ def _validate_tool_arguments(
             if not _validate_path_against_patterns(path, tool_policy.allowed_paths):
                 next_action = "Do not retry this path. Use a path that the path rules allow."
                 if tool_name == "read":
-                    # FRE-1678: an artifact has no file path. Without this, the model
-                    # searches the file system for the artifact it was asked about.
-                    next_action += (
-                        " An artifact has no file path. To read an artifact, "
-                        "call artifact_read with its artifact_id."
-                    )
+                    next_action += _ARTIFACT_READ_HINT
                 return _governance_refusal(
                     "path_refused", f"Path {path} is not in allowed paths", next_action
                 )
@@ -626,7 +665,10 @@ async def _check_permissions(
 
     # 2. Argument validation, before the card: never ask the user about a call that a path
     # rule refuses anyway.
-    validation_result = _validate_tool_arguments(tool_name, arguments, governance_config)
+    # The tool maps ``/workspace`` with the session id of its trace context, so the check does too.
+    validation_result = _validate_tool_arguments(
+        tool_name, arguments, governance_config, trace_ctx.session_id
+    )
     if isinstance(validation_result, PermissionRefused):
         return validation_result
 

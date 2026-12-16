@@ -793,7 +793,8 @@ these keys in `managed-config.yaml` is a design change (the overlay wins at read
 
 A pin does not stop every hop. A capacity error of a qwen4 helper call (402, 429, connection, timeout, 5xx) hops to the live main
 model (`agent/auxiliary_error_policy.py:26-31`, `auxiliary_client.py:4034-4076`). In a paid session that is the paid model.
-Compression on qwen4 has a window of 65,536, and Hermes lowers the compression threshold to it
+Compression on qwen4 has a window of 65,536 (`auxiliary.compression.context_length`, FRE-1861; the Qwen4 window itself is
+98,304), and Hermes lowers the compression threshold to it
 (`agent/conversation_compression.py:2057-2060`), so a paid session stays near 65K of context. The prompt-cache keep-alive
 (`agent/prompt_cache_lifecycle`) has no config key: it re-sends the last request of a paid session with `max_tokens` 1, at
 most three times per user message and only when it costs less than the rewrite that it prevents.
@@ -1545,6 +1546,78 @@ setting can be read back. Use it after every merge that changes `docker/hermes/c
   can then go to the paid model of a paid session. It is the owner's own action.
 - A change of `config.yaml` in git has no effect until master runs the re-apply command, and the command also removes the
   owner's saved settings. Compare `config.yaml.before-reseed` with the repo file first when a save may matter.
+
+## Compaction window and SOUL rules (FRE-1861)
+
+**Owner decision, 2026-12-16.** On a long build session, Hermes compacted at 55,705 tokens. With the 16,384-token output cap, one call
+could need 72,089 tokens, more than the 65,536 window.
+
+| Key of `config.yaml` | Before | After |
+|----------------------|--------|-------|
+| `providers.qwen4.context_length` and `providers.qwen4.models.unsloth/qwen4-35b-a3b.context_length` | 65,536 | 98,304 |
+| `auxiliary.compression.context_length` | not set | 65,536 |
+
+**How the threshold comes out.** The threshold follows the window of the main model. The window of the compression model only
+caps it (`agent/conversation_compression.py:1865-1876`, `2051-2060`; `agent/context_compressor.py:2614-2681`). The compressor
+reserves no output room, because `max_tokens` is in `extra_body` (`agent/agent_init.py:1745-1760`). For a Qwen4 session:
+0.75 x 98,304 = 73,728 (the 64,000 floor does not bind), and the 65,536 of `auxiliary.compression.context_length` caps it. The
+cap takes effect when a request first reaches 64,000 tokens (`agent/conversation_compression_feasibility.py`), before the
+first compaction. Then 65,536 + 16,384 = 81,920, which fits in 98,304. Without the key, the threshold would be 73,728 for
+Qwen4 and 98,304 for every paid session (measured with `threshold-probe.py` on a config without the key): the 65,536 ceiling
+of a paid session (FRE-1845) came from the old Qwen4 window, and the key now holds it. The Mac pool is 131,072 tokens and
+all three slots share it, so Seshat uses the rest.
+
+**The probe.** `threshold-probe.py` builds the real `AIAgent` of Hermes offline, in the image, for Qwen4 and for each vendor
+model, and prints the threshold. It exits 1 when a threshold is above 65,536, when threshold plus output cap is above the Qwen4
+window, or when it reaches a host other than `caddy`. Run it again after each Hermes version bump (command in its docstring):
+
+```bash
+cd docker/hermes
+docker run --rm --network none --tmpfs /h:rw,mode=755 -v "$PWD/config.yaml:/seed/config.yaml:ro" \
+  -v "$PWD/threshold-probe.py:/threshold-probe.py:ro" -e HERMES_HOME=/h \
+  -e HERMES_ANTHROPIC_KEY=fake -e HERMES_OPENAI_KEY=fake -e HERMES_OVH_KEY=fake -e HERMES_SCALEWAY_KEY=fake \
+  --entrypoint /bin/sh seshat-hermes:1.0.3-hs1 \
+  -c 'cp /seed/config.yaml /h/config.yaml && cd /opt/hermes && /opt/hermes/.venv/bin/python /threshold-probe.py'
+```
+
+**SOUL.md.** Three rules: do not copy `***` from a read-back into a file (the tools mask secret-like text that they show to
+the model, `agent/redact.py`; tool arguments are never masked), put the link of each source next to its claim, and ask the
+questions before the build when the request invites them. `hermes-config` copies `SOUL.md` at every run (also the re-apply run
+of step 3 below). `up --no-deps hermes` does not run `hermes-config`, so the copy comes from step 3 and not from step 5.
+
+### Deploy (master, in order)
+
+The live `config.yaml` is not the file in git. The owner saved settings in the Webapp on 2026-12-16 at 06:45 UTC, and only
+`HERMES_CONFIG_RESEED=1` applies a change of the repo file, and it replaces the whole live file. Do not edit the live file by hand
+and do not run the re-apply command before step 1.
+
+1. Read the live file and list the owner's saves. They are the difference between the repo file before this change and the live file:
+   ```bash
+   cd /opt/seshat/docker/hermes
+   docker compose -p hermes exec -T hermes cat /opt/data/config.yaml > /tmp/hermes-live-config.yaml
+   git show <sha of main before the merge>:docker/hermes/config.yaml | diff - /tmp/hermes-live-config.yaml
+   ```
+   Write the list on the ticket. If a save touches one of the three keys of the table, the repo value wins for that key: tell the owner.
+2. Merge and update `/opt/seshat` as usual. The files change on the host only.
+3. `docker compose -p hermes run --rm -e HERMES_CONFIG_RESEED=1 hermes-config`. It saves the old live file as
+   `config.yaml.before-reseed` first (one copy: a second re-apply overwrites it).
+4. Put the owner's saves back. Compare `config.yaml.before-reseed` with the new live file, and make each save again (the Webapp
+   Models and Config pages, or an edit of the live file by master as uid 10001 with mode 640):
+   ```bash
+   docker compose -p hermes exec -T hermes diff /opt/data/config.yaml.before-reseed /opt/data/config.yaml
+   ```
+   Every line of the difference must be either one of the three keys of the table or a save that you restore. Do not stop before
+   the difference holds nothing else.
+5. `docker compose -p hermes up -d --force-recreate --no-deps hermes` (the gateway reads `config.yaml` and `SOUL.md` at start).
+
+### Checks after the deploy (master)
+
+| Check | Expect |
+|-------|--------|
+| `docker compose -p hermes exec -T hermes grep -c 'context_length: 98304' /opt/data/config.yaml` | `2` |
+| `docker compose -p hermes exec -T hermes grep -A8 '^  compression:' /opt/data/config.yaml` | holds `context_length: 65536` |
+| `docker compose -p hermes exec -T hermes grep -c 'Never copy' /opt/data/SOUL.md` | `1` |
+| `agent.log` on the next long Qwen4 session of the owner (the owner starts it; a live turn needs the owner's OK) | `threshold=65,536` in the compaction line, and no `55,705` |
 
 ## Webapp: the password
 

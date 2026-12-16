@@ -158,6 +158,10 @@ artifact_write_tool = ToolDefinition(
         "file. "
         "Do not use it to build a new HTML document (use artifact_draft, which writes the HTML "
         "for you) or for your own durable notes (use notes_write). "
+        "When the owner asks you to build or make a page, that request is the explicit request for "
+        "an artifact: publish the finished page in the same turn, without asking first. "
+        "A page that you built and tested yourself is ready HTML, so artifact_write publishes it. "
+        "For other content, publish only when the owner asks. "
         "content_type must be one of the listed types, and content is capped at 5 MB. "
         'Examples: artifact_write(slug="q3-spend", content_type="text/csv; charset=utf-8", '
         'content="month,spend\\nJul,120", title="Q3 spend"), '

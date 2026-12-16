@@ -181,7 +181,14 @@ def _approval_push_message(*, tool: str, session_id: str, timeout_seconds: float
     seconds = max(1, round(timeout_seconds))
     window = f"{seconds // 60} minutes" if seconds >= 120 and seconds % 60 == 0 else f"{seconds} s"
     link = f"{settings.pwa_public_origin.rstrip('/')}/c/{session_id}"
-    return f"Seshat needs your approval for {tool}. The card stays open for {window}. {link}"
+    # FRE-1874: the card of ask_owner is a question, not an approval. The name is a literal:
+    # the tools package imports this module's types, so an import here would be circular.
+    lead = (
+        "Seshat has a question for you."
+        if tool == "ask_owner"
+        else f"Seshat needs your approval for {tool}."
+    )
+    return f"{lead} The card stays open for {window}. {link}"
 
 
 # The wait before the owner push. A module attribute so that a test can drive the clock.

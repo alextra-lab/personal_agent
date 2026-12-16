@@ -306,7 +306,8 @@ class AppConfig(BaseSettings):
         description=(
             "Maximum tool execution iterations per user request (prevents tool loops). "
             "Raised to 25: compound telemetry/analysis tasks can need 15+ sequential calls. "
-            "At max-2, a budget warning is injected. At max+1, a forced LLM synthesis pass "
+            "At max-2, a budget warning is added to the last tool result (FRE-1524). "
+            "At max+1, a forced LLM synthesis pass "
             "runs with tool_choice='none' (retaining tools on cache-enabled backends, dropped "
             "otherwise) so gathered results are never silently discarded."
         ),

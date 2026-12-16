@@ -205,9 +205,16 @@ class TestOneBlockPerTurn:
         sent = await _drive_loop(_make_ctx(), 2, monkeypatch, inject_on_round_two)
 
         user_messages = [m for m in sent[-1]["messages"] if m.get("role") == "user"]
-        assert len(user_messages) >= 2 or injector == "cite_only_retry", (
-            f"{injector} added no user message — the test proves nothing"
-        )
+        if injector == "budget_warning":
+            # FRE-1524: the warning rides on the last tool result, not on a new user message.
+            assert _count(sent[-1]["messages"], "Tool budget") == 1, (
+                "the budget warning never fired — the test proves nothing"
+            )
+            assert len(user_messages) == 1
+        else:
+            assert len(user_messages) >= 2 or injector == "cite_only_retry", (
+                f"{injector} added no user message — the test proves nothing"
+            )
         assert _count(sent[-1]["messages"], _LIBRARY) == 1
 
     @pytest.mark.asyncio

@@ -191,11 +191,8 @@ def _near_the_ceiling(ctx: ExecutionContext) -> None:
 
 
 def _budget_warnings(ctx: ExecutionContext) -> list[dict[str, Any]]:
-    return [
-        m
-        for m in ctx.messages
-        if m.get("role") == "user" and _BUDGET_WARNING in str(m.get("content"))
-    ]
+    """Every message that carries the countdown, whatever its role (FRE-1524 moved it)."""
+    return [m for m in ctx.messages if _BUDGET_WARNING in str(m.get("content"))]
 
 
 @pytest.mark.asyncio
@@ -230,6 +227,127 @@ async def test_a_normal_pass_near_the_ceiling_gets_the_budget_countdown(
     await _call(ctx, _client(_answer_response()))
 
     assert len(_budget_warnings(ctx)) == 1
+
+
+# ── FRE-1524 — the countdown is delivered inside the last tool result ────────────────
+#
+# A `user` message after the tool results is the turn's new last user turn. The Qwen chat
+# templates, with preserve_thinking off, then drop the reasoning of every earlier assistant
+# message, so the whole turn is re-prefilled. The countdown rides on the last tool result
+# instead. Its text and its trigger are unchanged.
+
+
+async def _two_rounds_in(ctx: ExecutionContext) -> None:
+    """Run two real tool rounds, each call carrying a reasoning trace, then stop.
+
+    The first call also does the once-per-turn work (the volatile fence, the memory exchange),
+    so the history that follows is what a real turn holds.
+    """
+    for round_no in (1, 2):
+        response = _tool_call_response()
+        response["reasoning_trace"] = f"I need search {round_no}."
+        response["tool_calls"][0]["id"] = f"c{round_no}"
+        await _call(ctx, _client(response))
+        ctx.tool_iteration_count += 1
+        ctx.messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": f"c{round_no}",
+                "name": "web_search",
+                "content": f"Result {round_no}.",
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_fre1524_the_countdown_is_not_a_user_message_and_the_model_still_gets_it() -> None:
+    """AC-2: no user-role countdown after the tool results, and the text reaches the model."""
+    from personal_agent.orchestrator.executor import _tool_budget_message
+
+    ctx = _ctx()
+    await _two_rounds_in(ctx)
+    _near_the_ceiling(ctx)
+    last_result = ctx.messages[-1]["content"]
+
+    sent = await _call(ctx, _client(_answer_response()))
+
+    assert [m["role"] for m in sent["messages"] if m["role"] == "user"] == ["user"]
+    assert not any(
+        m["role"] == "user" and _BUDGET_WARNING in str(m["content"]) for m in sent["messages"]
+    )
+    # The model receives the unchanged text, on the last tool result.
+    assert sent["messages"][-1]["role"] == "tool"
+    assert sent["messages"][-1]["content"] == f"{last_result}\n\n{_tool_budget_message(2)}"
+
+
+@pytest.mark.asyncio
+async def test_fre1524_every_earlier_message_is_byte_identical() -> None:
+    """The prefix the backend cached stays whole: only the last tool result grows."""
+    ctx = _ctx()
+    await _two_rounds_in(ctx)
+    _near_the_ceiling(ctx)
+    before = [dict(m) for m in ctx.messages]
+
+    sent = await _call(ctx, _client(_answer_response()))
+
+    assert sent["messages"][1:-1] == before[1:-1]
+    assert sent["messages"][-1]["tool_call_id"] == before[-1]["tool_call_id"]
+    # The reasoning of the earlier calls is still on the list, after the user's query.
+    reasoning = [m["reasoning_content"] for m in sent["messages"] if "reasoning_content" in m]
+    assert reasoning == ["I need search 1.", "I need search 2."]
+
+
+@pytest.mark.asyncio
+async def test_fre1524_parallel_results_carry_it_once_on_the_last() -> None:
+    """Two results in one round: the countdown rides on the last of them only."""
+    ctx = _ctx()
+    await _two_rounds_in(ctx)
+    ctx.messages.append(
+        {"role": "tool", "tool_call_id": "c2b", "name": "web_search", "content": "Result 2b."}
+    )
+    last = ctx.messages[-1]
+    _near_the_ceiling(ctx)
+
+    await _call(ctx, _client(_answer_response()))
+
+    carriers = _budget_warnings(ctx)
+    assert len(carriers) == 1
+    assert carriers[0]["tool_call_id"] == "c2b"
+    # The original dict is untouched: the history holds a copy, not an edited shared dict.
+    assert last["content"] == "Result 2b."
+
+
+@pytest.mark.asyncio
+async def test_fre1524_it_still_arrives_when_no_tool_result_ends_the_list() -> None:
+    """No tool result to ride on: the countdown keeps its old form, a user message."""
+    ctx = _ctx()
+    _near_the_ceiling(ctx)
+
+    await _call(ctx, _client(_answer_response()))
+
+    carriers = _budget_warnings(ctx)
+    assert [m["role"] for m in carriers] == ["user"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cap", "count", "fires"),
+    [(25, 22, False), (25, 23, True), (50, 47, False), (50, 48, True)],
+)
+async def test_fre1524_the_trigger_follows_the_cap_not_the_number_25(
+    monkeypatch: pytest.MonkeyPatch, cap: int, count: int, fires: bool
+) -> None:
+    """FRE-1863 raises the cap to 50: the countdown stays two rounds from the ceiling."""
+    from personal_agent.config import settings
+
+    monkeypatch.setattr(settings, "orchestrator_max_tool_iterations", cap)
+    ctx = _ctx()
+    await _two_rounds_in(ctx)
+    ctx.tool_iteration_count = count
+
+    await _call(ctx, _client(_answer_response()))
+
+    assert (len(_budget_warnings(ctx)) == 1) is fires
 
 
 def _tool_call_with_text_response() -> dict[str, Any]:

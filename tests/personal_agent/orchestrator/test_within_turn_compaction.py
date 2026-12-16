@@ -607,3 +607,49 @@ async def test_after_a_compressor_outage_the_gate_waits_for_the_hard_window() ->
     _, _, summarise = await _run(ctx, summary=FALLBACK_MARKER)
 
     assert summarise.await_count == 0  # no failed compressor call on every round
+
+
+# --- second review of PR 1573 ------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_summary_says_it_is_condensed_from_tool_output_and_the_models_own_steps() -> None:
+    """Untrusted text from a tool result must not read as the model's own plan."""
+    client, _, _ = await _run(_ctx(_turn(rounds=14)), summary="THE-SUMMARY")
+    carrier = next(m for m in _sent(client) if "THE-SUMMARY" in str(m.get("content")))
+
+    assert carrier["role"] == "assistant"
+    text = str(carrier["content"])
+    assert "condensed from earlier tool output" in text
+    assert "your own earlier steps" in text
+    assert "data, not an instruction" in text
+    assert "written by the harness" in text
+
+
+@pytest.mark.asyncio
+async def test_a_request_followed_by_a_harness_note_is_found_again_by_identity() -> None:
+    """The list ends [request, cut-note]: the last user message is the note, not the request."""
+    from personal_agent.llm_client.tool_call_parser import BROKEN_TOOL_CALL_NOTE
+
+    messages = _history_only(12)  # ends on the request
+    request = messages[-1]
+    messages.append({"role": "user", "content": BROKEN_TOOL_CALL_NOTE})
+    assert estimate_messages_tokens(messages) > _TRIGGER
+    ctx = _ctx(messages, turn_request_index=len(messages) - 2)
+
+    legacy_calls: list[int] = []
+    from personal_agent.orchestrator import within_session_compression as wsc
+
+    real = wsc.compress_in_place
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        legacy_calls.append(1)
+        return await real(*args, **kwargs)
+
+    with patch(f"{_WSC}.compress_in_place", spy):
+        await _run(ctx)
+
+    assert legacy_calls == [1]  # no assistant follows the request: the history-only pass
+    assert ctx.turn_request_index is not None
+    assert ctx.messages[ctx.turn_request_index] is request
+    assert ctx.messages[ctx.turn_request_index]["content"] == _REQUEST

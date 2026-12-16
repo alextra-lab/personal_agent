@@ -7672,6 +7672,12 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
                 _summarised = _turn.summarised
         elif not turn_has_tool_round(ctx.messages, ctx.turn_request_index):
             # The list ends on the request: only the history before it can be compacted.
+            _request_msg = (
+                ctx.messages[ctx.turn_request_index]
+                if ctx.turn_request_index is not None
+                and 0 <= ctx.turn_request_index < len(ctx.messages)
+                else None
+            )
             ctx.messages, _record = await compress_in_place(
                 ctx.messages,
                 trace_id=ctx.trace_id,
@@ -7680,8 +7686,12 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
                 bus=_bus,
                 keep_call_ids=_keep,
             )
-            ctx.turn_request_index = None
-            _mark_turn_request(ctx)
+            # Find the request again by identity: "the last user message" can be a harness
+            # note that follows it. When the compaction summarised the request away, no mark
+            # is left, and the last user message is the fallback.
+            ctx.turn_request_index = next(
+                (i for i, m in enumerate(ctx.messages) if m is _request_msg), None
+            )
             if _record.middle_tokens_in > 0:
                 _summarised = _record.summariser_called
     except Exception as exc:

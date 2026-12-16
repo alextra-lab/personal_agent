@@ -12,6 +12,15 @@ export interface QuestionCardProps {
    * read-only card. Past it, Send hands the answers over as a chat message.
    */
   expiresAt?: string;
+  /** True once the turn ended: nothing waits for the answers, so Send hands them over as a message. */
+  late?: boolean;
+  /**
+   * True while a late Send must wait: Seshat is still replying, or a decision is open. A message
+   * sent then would start a second turn on the same session.
+   */
+  lateBlocked?: boolean;
+  /** True after a send that did not leave on an open socket. */
+  sendFailed?: boolean;
   /** The answers of a card the owner sent. A card with answers is read-only. */
   answers?: QuestionAnswer[];
   /** Send all answers at once. `late` is true when the time ran out. */
@@ -43,6 +52,9 @@ const EMPTY: QuestionAnswer = { selected: [], other: null };
 export function QuestionCard({
   questions,
   expiresAt,
+  late = false,
+  lateBlocked = false,
+  sendFailed = false,
   answers,
   onSubmit,
   onExpire,
@@ -50,7 +62,8 @@ export function QuestionCard({
   const readOnly = answers !== undefined;
   const [draft, setDraft] = useState<QuestionAnswer[]>(() => questions.map(() => EMPTY));
   const [countdown, setCountdown] = useState(() => secondsRemaining(expiresAt));
-  const expired = !readOnly && countdown <= 0;
+  const expired = !readOnly && (late || countdown <= 0);
+  const blocked = expired && lateBlocked;
 
   useEffect(() => {
     if (readOnly || expiresAt === undefined) return;
@@ -94,7 +107,7 @@ export function QuestionCard({
   const complete = draft.every(isAnswered);
 
   const submit = (): void => {
-    if (!complete || readOnly) return;
+    if (!complete || readOnly || blocked) return;
     onSubmit?.(
       draft.map((a) => ({ selected: a.selected, other: (a.other ?? '').trim() || null })),
       expired,
@@ -175,14 +188,18 @@ export function QuestionCard({
 
       {!readOnly && (
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <p className="text-xs text-ink-muted">
-            {expired
-              ? 'Time ran out. Send now to answer in a new message.'
-              : 'Answer every question, then send all answers at once.'}
+          <p className="text-xs text-ink-muted" role={sendFailed ? 'alert' : undefined}>
+            {blocked
+              ? 'Time ran out. Wait until Seshat finishes its reply, then send your answers as a message.'
+              : expired
+                ? 'Time ran out. Send now to answer in a new message.'
+                : sendFailed
+                  ? 'Not sent: the connection is closed. Try again when it is back.'
+                  : 'Answer every question, then send all answers at once.'}
           </p>
           <button
             type="button"
-            disabled={!complete}
+            disabled={!complete || blocked}
             onClick={submit}
             className="px-4 py-1.5 rounded-lg text-sm font-semibold bg-violet-600 text-white hover:bg-violet-500 disabled:opacity-40 disabled:cursor-not-allowed"
           >

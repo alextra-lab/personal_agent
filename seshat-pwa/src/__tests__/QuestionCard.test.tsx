@@ -24,7 +24,7 @@ vi.mock('next/link', () => ({
 vi.mock('@/lib/agui-client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/agui-client')>()),
   connectWebSocket: vi.fn((sessionId: string, onEvent: (e: unknown) => void) => {
-    const send = vi.fn();
+    const send = vi.fn().mockReturnValue(true);
     connections[sessionId] = { onEvent, send };
     return { send, close: vi.fn() };
   }),
@@ -243,6 +243,11 @@ function questionRequest(expiresAt: string): Record<string, unknown> {
   };
 }
 
+function decisionsSent(): Record<string, unknown>[] {
+  const sends = connections[SESSION].send.mock.calls.map((c) => c[0] as Record<string, unknown>);
+  return sends.filter((m) => m.type === 'APPROVAL_DECISION');
+}
+
 async function startTurn(): Promise<void> {
   render(<StreamingChat sessionId={SESSION} />);
   await act(async () => {
@@ -303,25 +308,92 @@ describe('StreamingChat question card (FRE-1874)', () => {
     expect(screen.getAllByText('When do you travel?')).toHaveLength(1);
   });
 
-  it('after the time ran out, Send posts the answers as a new message and no decision', async () => {
+  it('while Seshat still replies after the time ran out, the late Send waits', async () => {
     const { sendChatMessage } = await import('@/lib/agui-client');
     await startTurn();
+    const before = vi.mocked(sendChatMessage).mock.calls.length;
     deliver(questionRequest('2026-12-16T10:00:02.000Z'));
     act(() => {
       vi.advanceTimersByTime(3000);
     });
-
-    expect(screen.getByTestId('composer')).toHaveAttribute('data-disabled', 'false');
     fireEvent.click(screen.getByRole('button', { name: /January/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Beaches' }));
+
+    const send = screen.getByRole('button', { name: 'Send as message' });
+    expect(send).toBeDisabled();
+    await act(async () => {
+      fireEvent.click(send);
+    });
+
+    expect(vi.mocked(sendChatMessage).mock.calls.length).toBe(before);
+    expect(decisionsSent()).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Send as message' })).toBeInTheDocument();
+  });
+
+  it('after DONE the late Send posts the owner answers only, as a new message', async () => {
+    const { sendChatMessage } = await import('@/lib/agui-client');
+    await startTurn();
+    const before = vi.mocked(sendChatMessage).mock.calls.length;
+    deliver(questionRequest('2026-12-16T10:00:02.000Z'));
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    fireEvent.click(screen.getByRole('button', { name: /January/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Beaches' }));
+    deliver({ type: 'DONE', session_id: SESSION, trace_id: TRACE });
+
+    expect(screen.getByTestId('composer')).toHaveAttribute('data-disabled', 'false');
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Send as message' }));
     });
 
-    const sends = connections[SESSION].send.mock.calls.map((c) => c[0] as Record<string, unknown>);
-    expect(sends.filter((m) => m.type === 'APPROVAL_DECISION')).toEqual([]);
+    expect(decisionsSent()).toEqual([]);
     const calls = vi.mocked(sendChatMessage).mock.calls;
-    expect(calls[calls.length - 1][0].message).toContain('1. When do you travel? January');
-    expect(calls[calls.length - 1][0].message).toContain('Beaches');
+    expect(calls.length).toBe(before + 1);
+    const message = String(calls[calls.length - 1][0].message);
+    expect(message).toBe('Answers to your questions:\n1) January\n2) Beaches');
+    // The model's question text is not in the owner's message.
+    expect(message).not.toContain('When do you travel?');
+  });
+
+  it('treats an open card as late at DONE and at RUN_ERROR', async () => {
+    for (const end of [
+      { type: 'DONE', session_id: SESSION, trace_id: TRACE },
+      {
+        type: 'RUN_ERROR',
+        session_id: SESSION,
+        trace_id: TRACE,
+        data: { category: 'unknown', reason: 'x', next_step: 'y', actions: [], partial: false },
+      },
+    ]) {
+      cleanup();
+      connections = {};
+      await startTurn();
+      deliver(questionRequest('2026-12-16T10:30:00.000Z'));
+      expect(screen.queryByRole('button', { name: 'Send as message' })).toBeNull();
+      deliver(end);
+      fireEvent.click(screen.getByRole('button', { name: /January/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Food' }));
+      expect(screen.getByRole('button', { name: 'Send as message' })).toBeEnabled();
+    }
+  });
+
+  it('keeps the card open and says so when the answers did not leave on a socket', async () => {
+    await startTurn();
+    deliver(questionRequest('2026-12-16T10:03:00.000Z'));
+    connections[SESSION].send.mockReturnValue(false);
+    fireEvent.click(screen.getByRole('button', { name: /February/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Museums' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Not sent');
+    // Not the read-only card: the controls and the owner's choices stay.
+    expect(screen.getByRole('button', { name: /February/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText('Your answers')).toBeNull();
+
+    // The socket is back: the same card sends, and only then turns read-only.
+    connections[SESSION].send.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(screen.getByText('Your answers')).toBeInTheDocument();
   });
 });

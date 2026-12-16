@@ -141,9 +141,10 @@ export interface UseAgentStreamReturn {
   /**
    * Answer the pending question card, all questions at once. `late` is true when the question
    * timed out: nothing waits for the answers on the server, so none are sent, and the caller
-   * sends them as a chat message.
+   * sends them as a chat message. Returns false, and keeps the card open with a notice, when the
+   * answers did not leave on an open socket.
    */
-  sendQuestionAnswers: (answers: QuestionAnswer[], late?: boolean) => void;
+  sendQuestionAnswers: (answers: QuestionAnswer[], late?: boolean) => boolean;
   /** Post an approve/deny decision for the current pendingApproval. */
   handleApprovalDecision: (
     decision: 'approve' | 'approve_session' | 'deny',
@@ -639,6 +640,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         });
         isStreamingRef.current = false; // FRE-236: keep ref in sync
         setIsStreaming(false);
+        // FRE-1874: the turn is over, so nothing waits for the answers of an open question card.
+        setPendingQuestion((p) => (p === null ? p : { ...p, late: true }));
         // Captured before clearing so the collapsed summary still sees the
         // turn's tools (ADR-0123 §7).
         const toolsForSummary = activeToolsRef.current;
@@ -688,6 +691,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
               request_id: requestId,
               expires_at: String(e.expires_at ?? ''),
               questions,
+              late: false,
+              send_failed: false,
             });
           }
           break;
@@ -743,6 +748,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         isStreamingRef.current = false; // FRE-236: keep ref in sync
         setIsStreaming(false);
         setIsReconnecting(false); // FRE-236: clear reconnect banner on turn completion
+        // FRE-1874: the turn is over, so nothing waits for the answers of an open question card.
+        setPendingQuestion((p) => (p === null ? p : { ...p, late: true }));
         // FRE-236: clear any draft persisted during a background-hide event.
         if (currentSessionRef.current) {
           localStorage.removeItem(DRAFT_KEY(currentSessionRef.current));
@@ -1072,20 +1079,28 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
    * which shows it read-only.
    */
   const sendQuestionAnswers = useCallback(
-    (answers: QuestionAnswer[], late: boolean = false): void => {
-      if (pendingQuestion === null) return;
+    (answers: QuestionAnswer[], late: boolean = false): boolean => {
+      if (pendingQuestion === null) return false;
       const { request_id, questions } = pendingQuestion;
-      answeredQuestionIdsRef.current.add(request_id);
-      setPendingQuestion(null);
-      setAnsweredQuestions((prev) => [...prev, { request_id, questions, answers }]);
       if (!late) {
-        streamRef.current?.send({
+        const sent = streamRef.current?.send({
           type: 'APPROVAL_DECISION',
           request_id,
           decision: 'approve',
           answers,
         });
+        if (sent !== true) {
+          // The socket is closed: the answers did not leave. The card stays open, with the
+          // owner's choices, and says so. The server keeps its waiter across a socket drop, so
+          // a send after the reconnect still reaches it.
+          setPendingQuestion((p) => (p === null ? p : { ...p, send_failed: true }));
+          return false;
+        }
       }
+      answeredQuestionIdsRef.current.add(request_id);
+      setPendingQuestion(null);
+      setAnsweredQuestions((prev) => [...prev, { request_id, questions, answers }]);
+      return true;
     },
     [pendingQuestion],
   );

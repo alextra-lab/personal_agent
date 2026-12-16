@@ -359,6 +359,13 @@ export interface PendingQuestion {
   /** ISO-8601 UTC timestamp after which the backend gives the model a "no answer" result. */
   expires_at: string;
   questions: AskOwnerQuestion[];
+  /**
+   * True once nothing waits for the answers on the server: the turn ended (DONE or RUN_ERROR).
+   * The card then sends the answers as a chat message.
+   */
+  late: boolean;
+  /** True after a send that did not leave on an open socket. The card tells the owner. */
+  send_failed: boolean;
 }
 
 /** An `ask_owner` card that the owner answered. The card shows it read-only. */

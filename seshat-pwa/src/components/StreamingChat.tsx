@@ -273,6 +273,11 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   // FRE-1874: the composer waits for a live question card; the card reports its own expiry.
   const [expiredQuestionId, setExpiredQuestionId] = useState<string | null>(null);
 
+  // The composer's own gate, for the question card's late Send (FRE-1874): a message that the
+  // composer could not send now, the card cannot send either.
+  const lateSendBlocked =
+    isStreaming || pendingInterrupt !== null || pendingApproval !== null || !effort.ready;
+
   const handleSend = (text: string, attachments: UploadedAttachment[]) => {
     if (!sessionId) return;
     localStorage.setItem(LAST_SESSION_KEY, sessionId);
@@ -557,12 +562,17 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
             key={pendingQuestion.request_id}
             questions={pendingQuestion.questions}
             expiresAt={pendingQuestion.expires_at}
+            late={pendingQuestion.late}
+            sendFailed={pendingQuestion.send_failed}
+            lateBlocked={lateSendBlocked}
             onExpire={() => setExpiredQuestionId(pendingQuestion.request_id)}
             onSubmit={(answers, late) => {
-              const text = formatAnswersAsMessage(pendingQuestion.questions, answers);
-              sendQuestionAnswers(answers, late);
-              // The turn ended when the time ran out: a new turn carries the answers.
-              if (late) handleSend(text, []);
+              // A late message is a new turn: it waits for the same gate as the composer, or it
+              // would start a second turn on a session whose turn still runs.
+              if (late && lateSendBlocked) return;
+              const taken = sendQuestionAnswers(answers, late);
+              // The turn ended: a new turn carries the answers.
+              if (late && taken) handleSend(formatAnswersAsMessage(answers), []);
             }}
           />
         )}
@@ -616,7 +626,9 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           disabled={
             pendingInterrupt !== null ||
             pendingApproval !== null ||
-            (pendingQuestion !== null && expiredQuestionId !== pendingQuestion.request_id) ||
+            (pendingQuestion !== null &&
+              !pendingQuestion.late &&
+              expiredQuestionId !== pendingQuestion.request_id) ||
             !effort.ready
           }
           isStreaming={isStreaming}

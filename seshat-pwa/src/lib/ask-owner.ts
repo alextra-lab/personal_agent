@@ -53,17 +53,17 @@ export function isAnswered(answer: QuestionAnswer): boolean {
 /**
  * Write the answers as a chat message. The card sends it when the owner answers after the
  * question timed out: the turn is over then, so a new turn carries the answers.
+ *
+ * The message holds the owner's words only, keyed by question number. It never repeats the
+ * question text: the model wrote that text, and a user message is read as the owner's own
+ * statement (FRE-1303).
  */
-export function formatAnswersAsMessage(
-  questions: readonly AskOwnerQuestion[],
-  answers: readonly QuestionAnswer[],
-): string {
-  const lines = questions.map((question, index) => {
-    const answer = answers[index] ?? { selected: [], other: null };
+export function formatAnswersAsMessage(answers: readonly QuestionAnswer[]): string {
+  const lines = answers.map((answer, index) => {
     const parts = [...answer.selected];
     const other = (answer.other ?? '').trim();
     if (other !== '') parts.push(other);
-    return `${index + 1}. ${question.text} ${parts.length > 0 ? parts.join('; ') : '(no answer)'}`;
+    return `${index + 1}) ${parts.length > 0 ? parts.join('; ') : '(no answer)'}`;
   });
-  return `My answers to your questions:\n${lines.join('\n')}`;
+  return `Answers to your questions:\n${lines.join('\n')}`;
 }

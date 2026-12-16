@@ -436,7 +436,9 @@ async def read_executor(
     # A /workspace path names the folder of this session. A path in another session's folder is
     # refused here (FRE-1862).
     try:
-        resolved = resolve_path(_expand_path(path), session_id)
+        resolved = resolve_path(
+            _expand_path(path), session_id, trace_id=trace_id, allow_own_scratch=True
+        )
     except ToolError as exc:
         log.warning("read_path_rejected", reason=exc.code, trace_id=trace_id, session_id=session_id)
         raise

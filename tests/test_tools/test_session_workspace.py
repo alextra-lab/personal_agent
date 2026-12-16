@@ -884,7 +884,8 @@ def test_write_edit_read_in_the_workspace_need_no_card() -> None:
 def test_the_session_folder_is_an_unattended_write_path() -> None:
     """FRE-1862 names this as a change to tools.yaml: write adds no approval advisory there."""
     assert write_module._is_unattended_path(Path(f"/app/agent_workspace/sessions/{S1}/a.py"))
-    assert write_module._is_unattended_path(Path("/app/agent_workspace/sandbox/t/a"))
+    # FRE-1875: write never reaches the run_python scratch folder, so it is no unattended path.
+    assert not write_module._is_unattended_path(Path("/app/agent_workspace/sandbox/t/a"))
     assert not write_module._is_unattended_path(Path("/app/agent_workspace/notes/a.md"))
 
 
@@ -1506,9 +1507,9 @@ async def test_fault2_the_permission_check_reads_the_session_from_the_trace_cont
     recorded: list[str | None] = []
     real_resolve = sw.resolve_path
 
-    def spy(raw_path: str, session_id: str | None) -> Path:
+    def spy(raw_path: str, session_id: str | None, **kwargs: Any) -> Path:
         recorded.append(session_id)
-        return real_resolve(raw_path, session_id)
+        return real_resolve(raw_path, session_id, **kwargs)
 
     monkeypatch.setattr(sw, "resolve_path", spy)
 
@@ -1635,29 +1636,115 @@ async def test_fre1875_the_own_folder_and_other_paths_still_work(
     assert (await read_executor(str(elsewhere), ctx=_ctx(S1)))["content"] == "three"
 
 
+_OWN_TRACE = "a" * 32  # the trace id that ``_ctx`` gives
+
+
+def _scratch(root: Path, trace_id: str) -> Path:
+    folder = root.parent / "sandbox" / trace_id
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
 @pytest.mark.asyncio
-async def test_fre1875_the_run_python_scratch_folder_stays_readable(root: Path) -> None:
-    """scratch_files names host paths in the scratch root, and read must still open them."""
-    scratch = root.parent / "sandbox" / ("b" * 32)
-    scratch.mkdir(parents=True)
-    (scratch / "out.txt").write_text("result")
+async def test_fre1875_read_opens_the_scratch_folder_of_the_current_trace(root: Path) -> None:
+    """scratch_files names host paths in this turn's scratch folder, and read opens them."""
+    (_scratch(root, _OWN_TRACE) / "out.txt").write_text("result")
 
-    assert (await read_executor(str(scratch / "out.txt"), ctx=_ctx(S1)))["content"] == "result"
+    read = await read_executor(str(root.parent / "sandbox" / _OWN_TRACE / "out.txt"), ctx=_ctx(S1))
+
+    assert read["content"] == "result"
 
 
 @pytest.mark.asyncio
-async def test_fre1875_a_link_in_the_scratch_folder_does_not_lead_out_of_it(root: Path) -> None:
-    """The sandbox user owns a scratch folder and can plant a link: it resolves, then is refused."""
+async def test_fre1875_read_refuses_another_trace_and_the_scratch_root(root: Path) -> None:
+    """Another trace's folder, a file in the scratch root, and the root itself stay refused."""
+    (_scratch(root, "b" * 32) / "out.txt").write_text("other")
+    (root.parent / "sandbox" / "loose.txt").write_text("loose")
+
+    for path in (
+        root.parent / "sandbox" / ("b" * 32) / "out.txt",
+        root.parent / "sandbox" / "loose.txt",
+        root.parent / "sandbox",
+        root.parent / "sandbox" / ("b" * 32),
+    ):
+        with pytest.raises(PathRefusalError) as refused:
+            await read_executor(str(path), ctx=_ctx(S1))
+        assert "/workspace" in refused.value.next_action
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["write", "edit"])
+async def test_fre1875_write_and_edit_never_reach_the_scratch_folder(
+    tool_name: str, root: Path
+) -> None:
+    """The scratch exception is for read alone, also for the own trace's folder."""
+    target = _scratch(root, _OWN_TRACE) / "out.txt"
+    target.write_text("x")
+
+    with pytest.raises(PathRefusalError):
+        await _call(tool_name, str(target), S1)
+    with pytest.raises(PathRefusalError):
+        await _call(tool_name, str(target.parent / "new.txt"), S1)
+
+    assert target.read_text() == "x" and not (target.parent / "new.txt").exists()
+
+
+@pytest.mark.parametrize("trace_id", [None, "", ".", "..", "x/y", "../sandbox/" + "b" * 32])
+def test_fre1875_a_call_with_no_usable_trace_id_has_no_scratch_folder(
+    trace_id: str | None, root: Path
+) -> None:
+    """No trace id (or one that is no plain path part) means no scratch folder: refused."""
+    (_scratch(root, "b" * 32) / "out.txt").write_text("other")
+    paths = [
+        root.parent / "sandbox" / ("b" * 32) / "out.txt",
+        root.parent / "sandbox" / _OWN_TRACE / "out.txt",
+    ]
+
+    for path in paths:
+        with pytest.raises(PathRefusalError):
+            sw.resolve_path(str(path), S1, trace_id=trace_id, allow_own_scratch=True)
+
+
+@pytest.mark.asyncio
+async def test_fre1875_a_link_in_the_own_scratch_folder_does_not_lead_out_of_it(
+    root: Path,
+) -> None:
+    """The sandbox user owns the folder and can plant a link: it resolves, then is refused."""
     await write_executor("/workspace/secret.txt", "mine", ctx=_ctx(S2))
-    scratch = root.parent / "sandbox" / ("c" * 32)
-    scratch.mkdir(parents=True)
-    (scratch / "to_other").symlink_to(root / S2 / "secret.txt")
+    (_scratch(root, "b" * 32) / "out.txt").write_text("other")
+    scratch = _scratch(root, _OWN_TRACE)
+    (scratch / "to_other_session").symlink_to(root / S2 / "secret.txt")
+    (scratch / "to_other_trace").symlink_to(root.parent / "sandbox" / ("b" * 32) / "out.txt")
     (scratch / "to_project").symlink_to(root.parent)
 
-    with pytest.raises(PathRefusalError):
-        await read_executor(str(scratch / "to_other"), ctx=_ctx(S1))
-    with pytest.raises(PathRefusalError):
-        await read_executor(str(scratch / "to_project"), ctx=_ctx(S1))
+    for name in ("to_other_session", "to_other_trace", "to_project"):
+        with pytest.raises(PathRefusalError):
+            await read_executor(str(scratch / name), ctx=_ctx(S1))
+
+
+def test_fre1875_the_policy_check_gives_read_the_own_scratch_folder_only(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before the permission step: read of own scratch passes the volume rule; the rest does not."""
+    validate, governance = _policy_ctx()
+    own = str(_scratch(root, _OWN_TRACE) / "out.txt")
+    other = str(_scratch(root, "b" * 32) / "out.txt")
+    monkeypatch.setattr(governance.tools["read"], "allowed_paths", [str(root.parent) + "/**"])
+    monkeypatch.setattr(governance.tools["write"], "allowed_paths", [str(root.parent) + "/**"])
+
+    assert validate("read", {"path": own}, governance, S1, _OWN_TRACE).allowed is True
+    assert validate("read", {"path": other}, governance, S1, _OWN_TRACE).allowed is False
+    assert validate("read", {"path": own}, governance, S1).allowed is False  # no trace id
+    refused = validate("write", {"path": own}, governance, S1, _OWN_TRACE)
+    assert refused.allowed is False and "/workspace" in refused.error.next_action
+
+
+def test_fre1875_the_run_python_description_says_that_scratch_does_not_persist() -> None:
+    """Durable files belong in /workspace, and scratch_files are readable in the same turn only."""
+    description = " ".join(run_python_tool.description.split())
+
+    assert "read opens them only in the same turn" in description
+    assert "files that you need later belong in /workspace" in description
 
 
 @pytest.mark.parametrize("tool_name", ["read", "write", "edit"])

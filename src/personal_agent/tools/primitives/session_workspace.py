@@ -21,9 +21,10 @@ Isolation
   barrier, and as the rule of FRE-1875, the tools refuse every absolute path below the workspace
   directory that is outside the caller's own folder. That covers another session, a folder that
   the ``bash`` child made (``/app/agent_workspace/click-counter``), the sessions root, a renamed
-  sessions root and the workspace directory itself. The one exception is the ``run_python``
-  scratch root (``sandbox_scratch_root``), whose files ``scratch_files`` names by host path. A
-  call with no session has no own folder, so it gets none of the others. The refusal names ``/workspace``, where the files of a session belong.
+  sessions root and the workspace directory itself. The one exception is for ``read`` alone: the
+  ``run_python`` scratch folder of the current trace (``<sandbox_scratch_root>/<trace-id>``),
+  whose files ``scratch_files`` names by host path. A call with no session has no own folder, and
+  a call with no trace id has no scratch folder. The refusal names ``/workspace``, where the files of a session belong.
 * The workspace needs a process that can keep the folders private: root, or the ``local``
   profile, where the ``bash`` child shares the gateway's account. Otherwise there is none.
 * The sessions root must be a direct child of the workspace directory. Another place gives none.
@@ -242,16 +243,43 @@ def _refuse(message: str, code: str = "forbidden_path") -> PathRefusalError:
     )
 
 
-def resolve_path(raw_path: str, session_id: str | None) -> Path:
+def _in_own_scratch(resolved: Path, trace_id: str | None) -> bool:
+    """Tell whether a resolved path lies in the ``run_python`` scratch folder of this trace.
+
+    The folder is named as ``run_python`` names it: ``<sandbox_scratch_root>/<trace_id>``. A trace
+    id that is not one plain path part (empty, ``.``, ``..``, or with a separator) has none.
+
+    Args:
+        resolved: The resolved path.
+        trace_id: The trace id of the call, or ``None``.
+
+    Returns:
+        True when the path is the folder or lies below it.
+    """
+    if not trace_id or trace_id in {".", ".."} or Path(trace_id).name != trace_id:
+        return False
+    return _is_within(resolved, Path(settings.sandbox_scratch_root) / trace_id)
+
+
+def resolve_path(
+    raw_path: str,
+    session_id: str | None,
+    *,
+    trace_id: str | None = None,
+    allow_own_scratch: bool = False,
+) -> Path:
     """Resolve a path from the model, and keep a session out of the folders of the others.
 
     A path that starts with ``/workspace`` names the session folder. The real path of the own
-    folder works too. Any other path in the workspace volume (``/app/agent_workspace``) is refused,
-    except the ``run_python`` scratch root (FRE-1875). The caller still applies the path rules to the result.
+    folder works too. Any other path in the workspace volume (``/app/agent_workspace``) is refused
+    (FRE-1875), except, for a read, a path in the ``run_python`` scratch folder of the current trace. The caller still applies the path rules to the result.
 
     Args:
         raw_path: The path argument of the tool, after ``_expand_path``.
         session_id: The session id of the trace context.
+        trace_id: The trace id of the trace context. It names the own scratch folder.
+        allow_own_scratch: True for ``read``: the scratch folder of ``trace_id`` is allowed. Writes
+            never get it, and no other scratch folder, and not the scratch root.
 
     Returns:
         The resolved absolute path.
@@ -267,7 +295,10 @@ def resolve_path(raw_path: str, session_id: str | None) -> Path:
             folder = ensure_session_folder(session_id)
         except OSError as exc:
             log.error(
-                "session_workspace_prepare_failed", session_id=session_id, error=type(exc).__name__
+                "session_workspace_prepare_failed",
+                session_id=session_id,
+                error=type(exc).__name__,
+                trace_id=trace_id,
             )
             raise _refuse(
                 "The session workspace could not be prepared.", "path_not_allowed"
@@ -290,12 +321,12 @@ def resolve_path(raw_path: str, session_id: str | None) -> Path:
         return resolved
     if _is_within(resolved, sessions_root()):
         raise _refuse(f"The path {str(resolved)!r} is in the workspace of another session.")
-    if _is_within(resolved, WORKSPACE_BASE) and not _is_within(
-        resolved, Path(settings.sandbox_scratch_root)
-    ):
-        # The run_python scratch folders stay open as before: scratch_files names them by host
-        # path, and the model reads a file there. A link in one of them resolves first, so it
-        # cannot lead to another folder of the volume.
+    if _is_within(resolved, WORKSPACE_BASE):
+        # scratch_files names the files of this turn's run_python call by host path, and the model
+        # reads one there. The path is resolved first, so a link in the folder that leads to
+        # another folder of the volume fails this test.
+        if allow_own_scratch and _in_own_scratch(resolved, trace_id):
+            return resolved
         raise _refuse(
             f"The path {str(resolved)!r} is in the workspace volume, outside the folder of this "
             "session. Files of this session belong in /workspace (for example /workspace/app/x)."

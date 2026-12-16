@@ -321,6 +321,7 @@ def _validate_tool_arguments(
     arguments: dict[str, Any],
     governance_config: GovernanceConfig,
     session_id: str | None = None,
+    trace_id: str | None = None,
 ) -> PermissionResult:
     """Validate tool arguments against governance policies.
 
@@ -334,6 +335,8 @@ def _validate_tool_arguments(
         arguments: Tool arguments to validate.
         governance_config: Governance configuration.
         session_id: The session id of the call. It names the folder behind ``/workspace``.
+        trace_id: The trace id of the call. For ``read`` it names the scratch folder of this
+            turn's ``run_python`` call, which stays readable (FRE-1875).
 
     Returns:
         PermissionResult indicating if validation passed.
@@ -361,7 +364,14 @@ def _validate_tool_arguments(
             )
 
             try:
-                path = str(resolve_path(_expand_path(path), session_id))
+                path = str(
+                    resolve_path(
+                        _expand_path(path),
+                        session_id,
+                        trace_id=trace_id,
+                        allow_own_scratch=tool_name == "read",
+                    )
+                )
             except ToolError as exc:
                 return _governance_refusal(
                     "path_refused",
@@ -689,7 +699,7 @@ async def _check_permissions(
     # rule refuses anyway.
     # The tool maps ``/workspace`` with the session id of its trace context, so the check does too.
     validation_result = _validate_tool_arguments(
-        tool_name, arguments, governance_config, trace_ctx.session_id
+        tool_name, arguments, governance_config, trace_ctx.session_id, trace_ctx.trace_id
     )
     if isinstance(validation_result, PermissionRefused):
         return validation_result

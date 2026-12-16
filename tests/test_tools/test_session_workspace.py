@@ -918,7 +918,7 @@ def test_the_run_python_description_says_what_persists_and_how_to_run_tests() ->
     assert "stays for the next call and the next turn" in description
     assert "No other session" in description
     assert "unittest" in description
-    assert "pytest is not installed" in description
+    assert "pytest is not installed" not in description  # FRE-1867
     assert "do not persist" in description  # /sandbox scratch
     assert "use write for a file that must persist" not in description
 
@@ -938,7 +938,7 @@ def test_the_privacy_claim_names_its_condition(tool: Any) -> None:
 # AC-1, AC-2, AC-3 end to end, in the real sandbox image
 # ---------------------------------------------------------------------------
 
-_IMAGE = "seshat-sandbox-python:0.2"
+_IMAGE = "seshat-sandbox-python:0.3"
 
 
 def _sandbox_image_present() -> bool:
@@ -1858,7 +1858,7 @@ _RUN_NODE = (
 
 def test_fre1875_the_default_sandbox_image_is_the_one_with_node() -> None:
     """The tag moved from 0.1, so a stale image without Node.js cannot be used by default."""
-    assert settings.sandbox_image == "seshat-sandbox-python:0.2"
+    assert settings.sandbox_image == "seshat-sandbox-python:0.3"
     assert _IMAGE == settings.sandbox_image
 
 

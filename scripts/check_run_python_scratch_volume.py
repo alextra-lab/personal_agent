@@ -181,7 +181,7 @@ def driver(sandbox_image: str, gateway_image: str, src: Path) -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--inner", action="store_true", help="run inside the container")
-    parser.add_argument("--sandbox-image", default="seshat-sandbox-python:0.2")
+    parser.add_argument("--sandbox-image", default="seshat-sandbox-python:0.3")
     parser.add_argument("--gateway-image", default=GATEWAY_IMAGE)
     parser.add_argument(
         "--src",

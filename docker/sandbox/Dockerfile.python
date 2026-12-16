@@ -39,7 +39,16 @@ RUN set -eu; \
     node --version
 
 RUN groupadd -g 1000 appuser && useradd -u 1000 -g 1000 -m appuser
-RUN pip install --no-cache-dir requests httpx pandas numpy pyyaml psutil
+# FRE-1867: pytest, pinned, so that the usual test command runs in /workspace. The other packages
+# are not pinned (config/third_party_inventory.yaml, ids sandbox-*). To move the version: read
+# the pytest release notes, change the pin, the inventory entry (id sandbox-pytest) and the
+# run_python description together, and bump the image tag.
+RUN pip install --no-cache-dir requests httpx pandas numpy pyyaml psutil pytest==9.2.0
 USER appuser
 WORKDIR /sandbox
-ENTRYPOINT ["python", "-c"]
+# FRE-1866: -P keeps the working directory off sys.path. /sandbox holds files that an earlier run
+# of the same turn wrote, and a network run (which asks the user) must not import them under a
+# card that shows another script. The flag applies to this interpreter only: a child process
+# (python -m pytest, python -m unittest, node) starts as before, and a run with network never
+# has /workspace.
+ENTRYPOINT ["python", "-P", "-c"]

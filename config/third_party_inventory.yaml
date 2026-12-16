@@ -326,6 +326,16 @@ components:
       - docker/sandbox/Dockerfile.python
     upstream: {pypi: "psutil"}
     last_checked: "2026-12-05"
+  - id: sandbox-pytest
+    kind: "pip_package"
+    reference: "pytest==9.2.0"
+    version: "9.2.0"
+    status: "pinned"
+    pinned_in:
+      - docker/sandbox/Dockerfile.python
+    upstream: {pypi: "pytest"}
+    note: "FRE-1867. The only pinned package in the run_python image; the others are unpinned. The version equals the one in uv.lock. pytest brings iniconfig, packaging, pluggy and pygments, unpinned. To move the version: read the release notes, change the pin and the run_python description (it names the version) together, and bump the image tag (setting sandbox_image)."
+    last_checked: "2026-12-16"
   - id: sandbox-pyyaml
     kind: "pip_package"
     reference: "pyyaml"

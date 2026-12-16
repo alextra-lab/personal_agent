@@ -39,7 +39,7 @@ _FILEBEAT = _ROOT / "config" / "filebeat" / "filebeat-hermes.yml"
 _HARNESS = _ROOT / "infrastructure" / "scripts" / "harness.sh"
 
 _TAG = "seshat-hermes:1.0.3-hs1"
-_PROXY_TAG = "seshat-hermes-proxy:0.2"
+_PROXY_TAG = "seshat-hermes-proxy:0.3"
 _CLOUD = _ROOT / "docker-compose.cloud.yml"
 _CADDYFILE = _ROOT / "config" / "cloud-sim" / "Caddyfile"
 _MODEL_SUBNET = "10.214.0.0/24"
@@ -343,9 +343,17 @@ def test_squid_gives_the_hindsight_subnet_two_hosts_and_denies_it_the_rest() -> 
     ]
 
 
-def test_hermes_gets_no_new_host() -> None:
+def test_hindsight_adds_no_host_to_the_hermes_list() -> None:
+    """FRE-1856 added none. FRE-1845 added the four model vendors, for Hermes only.
+
+    The hosts of Hindsight stay in `hindsight_hosts`, and `deny hindsight_src` keeps the Hermes hosts from its subnet.
+    """
     acl = [ln for ln in _squid() if ln.startswith("acl hermes_hosts ")]
-    assert acl == ["acl hermes_hosts dstdomain -n api.exa.ai api.search.brave.com mcp.context7.com"]
+    assert acl == [
+        "acl hermes_hosts dstdomain -n api.exa.ai api.search.brave.com mcp.context7.com "
+        "api.anthropic.com api.openai.com oai.endpoints.kepler.ai.cloud.ovh.net api.scaleway.ai"
+    ]
+    assert f"acl hindsight_hosts dstdomain -n {_EMBED_HOST} {_RERANK_HOST}" in _squid()
 
 
 def test_the_egress_subnet_in_squid_is_the_one_of_the_network(compose: dict[str, object]) -> None:
@@ -966,7 +974,11 @@ def test_the_proxy_has_a_new_image_tag_so_that_a_rollback_by_tag_restores_the_ol
 ) -> None:
     assert _svc(compose, "hermes-proxy")["image"] == _PROXY_TAG
     readme = (_HERMES / "README.md").read_text(encoding="utf-8")
-    assert _PROXY_TAG in readme and "seshat-hermes-proxy:0.1" in readme
+    assert (
+        _PROXY_TAG in readme
+        and "seshat-hermes-proxy:0.2" in readme
+        and "seshat-hermes-proxy:0.1" in readme
+    )
 
 
 def test_caddy_owns_the_model_network_and_the_guard_refuses_it_on_every_listener_but_8600() -> None:

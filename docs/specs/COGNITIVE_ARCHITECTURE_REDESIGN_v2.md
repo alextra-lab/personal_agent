@@ -272,8 +272,9 @@ User message: "I need a new FastAPI endpoint for session export.
 
 > **Live now (FRE-1376):** DELEGATION routes to DELEGATE only when
 > `delegation_enabled` is true. The default is false. Otherwise the request
-> falls back to SINGLE, HYBRID or DECOMPOSE by complexity
-> (`request_gateway/decomposition.py`).
+> stays SINGLE at every complexity, with reason `delegation_no_target_single`
+> (FRE-1869; `request_gateway/decomposition.py`). The primary builds in the
+> session workspace or calls `start_dev_job`.
 
 **Flow 4: Expand -> Contract Cycle**
 
@@ -472,7 +473,7 @@ Decision matrix:
 | ANALYSIS | COMPLEX | DECOMPOSE |
 | PLANNING | SIMPLE | SINGLE |
 | PLANNING | MODERATE+ | HYBRID (agent plans, sub-agents research) |
-| DELEGATION | any | DELEGATE when `delegation_enabled` is true. Otherwise SIMPLE → SINGLE, MODERATE → HYBRID, COMPLEX → DECOMPOSE (FRE-1376) |
+| DELEGATION | any | DELEGATE when `delegation_enabled` is true. Otherwise SINGLE at every complexity, reason `delegation_no_target_single` (FRE-1376, FRE-1869) |
 | SELF_IMPROVE | any | SINGLE (self-referential) |
 | TOOL_USE | any | SINGLE |
 | any | governance denies expansion, expansion budget 0, `expansion_enabled` false, or the session effort level turns expansion off | Force SINGLE (checked before every row above) |

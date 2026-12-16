@@ -688,7 +688,7 @@ class AppConfig(BaseSettings):
         description=(
             "Whether the external delegation route (DecompositionStrategy.DELEGATE) is wired "
             "to a live adapter (see delegation/adapters/). False (default) means "
-            "DELEGATION-classified requests fall back to SINGLE/HYBRID/DECOMPOSE by complexity "
+            "DELEGATION-classified requests stay SINGLE at every complexity (FRE-1869) "
             "instead of composing a DelegationPackage nothing can receive (FRE-1376)."
         ),
     )

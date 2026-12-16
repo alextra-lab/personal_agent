@@ -646,7 +646,7 @@ def test_the_model_points_at_the_caddy_egress_listener_with_no_secret(
     assert isinstance(providers, dict)
     qwen = providers["qwen4"]
     assert qwen["api"] == "http://caddy:8600/v1"
-    assert qwen["context_length"] == 65536
+    assert qwen["context_length"] == 98304  # FRE-1861; tests/scripts/test_hermes_window_soul.py
     assert qwen["api_key"] == "no-key-required"
     models = yaml.safe_load(_MODELS.read_text(encoding="utf-8"))["models"]
     assert config["model"]["default"] == models[_QWEN4]["id"]  # type: ignore[index]

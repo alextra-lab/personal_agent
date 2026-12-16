@@ -207,11 +207,13 @@ providers:
     default_model: unsloth/qwen4-35b-a3b
     api_key: no-key-required       # Caddy adds the Cloudflare Access credential. No secret here.
     transport: chat_completions
-    context_length: 65536          # Hermes refuses a window below 64,000. The pool is shared (131,072).
+    # The window is 98,304 (FRE-1861): compaction fires at 65,536 (`auxiliary.compression.context_length` caps it, below) and
+    # the 16,384-token output cap fits above it (65,536 + 16,384 <= 98,304). The Mac pool is 131,072 and all slots share it.
+    context_length: 98304
     discover_models: false
     models:
       unsloth/qwen4-35b-a3b:
-        context_length: 65536
+        context_length: 98304
         # The Qwen4 template takes only these efforts and answers HTTP 500 for medium and minimal.
         reasoning_efforts: [low, high, xhigh]
     # Seshat sends this for the primary role, mode `default` (config/models.yaml qwen4-35b-a3b,
@@ -349,7 +351,7 @@ model_overrides:
 # `provider: auto` follows the live main model (agent/auxiliary_client.py:4406-4431), so after a switch it would
 # send the work to the paid model. Every task that has a block in hermes_cli/config_defaults.py:745-800 is therefore
 # pinned to qwen4 below, together with `kanban_estimator` (a task of the kanban dashboard plugin with no default
-# block). The compression window of this pin (65,536) also keeps a paid session near 65K of context
+# block). The compression window of this pin (`auxiliary.compression.context_length`, 65,536) also keeps a paid session near 65K of context
 # (agent/conversation_compression.py:2057-2060). A pin does not make a task unable to reach a paid model: a capacity
 # error (402, 429, connection, timeout, 5xx) of the qwen4 call hops to the main model
 # (agent/auxiliary_error_policy.py:26-31, auxiliary_client.py:4034-4076). In a paid session that is the paid model
@@ -365,6 +367,12 @@ auxiliary:
     provider: qwen4
     model: unsloth/qwen4-35b-a3b
     timeout: 300
+    # The ceiling of the threshold (FRE-1861). The threshold follows the window of the MAIN model, and the window of the
+    # compression model only caps it (agent/conversation_compression.py:1865-1876, 2051-2060). The pin is Qwen4, whose
+    # window is now 98,304, so without this key a paid session would lose its 65,536 ceiling (FRE-1845), and a Qwen4
+    # session would compact at 73,728, which leaves no room for the output cap. The key is read first
+    # (conversation_compression.py:1952-1964). `threshold-probe.py` prints the result.
+    context_length: 65536
     extra_body:
       cache_prompt: true
       top_k: 20
@@ -523,7 +531,7 @@ stt:
 
 compression:
   enabled: true
-  threshold: 0.50                  # the floor for windows below 512K is 0.75: it fires near 49,000 tokens
+  threshold: 0.50                  # the floor for windows below 512K is 0.75: 73,728 of 98,304; the 65,536 ceiling of auxiliary.compression lowers it
 
 # ====================================================================================
 # 4. WEB — Exa for search and extract. Brave cannot be a second backend in v1.0.3.

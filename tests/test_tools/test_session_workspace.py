@@ -1385,6 +1385,8 @@ def test_fault2_a_traversal_out_of_the_session_folder_is_refused(
 
     assert result.allowed is False
     assert result.error.code == "path_refused"
+    # FRE-1678: a refused ``read`` path still points at artifact_read.
+    assert ("artifact_read" in result.error.next_action) is (tool_name == "read")
 
 
 @pytest.mark.asyncio
@@ -1420,6 +1422,7 @@ def test_fault2_a_path_that_cannot_resolve_is_refused_not_raised(
 
     assert result.allowed is False
     assert result.error.code == "path_refused"
+    assert ("artifact_read" in result.error.next_action) is (tool_name == "read")
 
 
 def test_fault2_a_link_out_of_the_folder_is_refused(root: Path, tmp_path: Path) -> None:

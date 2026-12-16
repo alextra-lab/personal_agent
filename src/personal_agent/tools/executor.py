@@ -283,6 +283,12 @@ def _governance_refusal(
     )
 
 
+# FRE-1678: an artifact has no file path. Without this hint, the model searches the file system
+# for the artifact it was asked about. ``read`` adds it to every path refusal.
+_ARTIFACT_READ_HINT = (
+    " An artifact has no file path. To read an artifact, call artifact_read with its artifact_id."
+)
+
 # The tools whose ``path`` may name ``/workspace``, the folder of the chat session (FRE-1862).
 _SESSION_WORKSPACE_TOOLS = frozenset({"read", "write", "edit"})
 
@@ -335,14 +341,19 @@ def _validate_tool_arguments(
             try:
                 path = str(resolve_path(_expand_path(path), session_id))
             except ToolError as exc:
-                return _governance_refusal("path_refused", exc.message, exc.next_action)
+                return _governance_refusal(
+                    "path_refused",
+                    exc.message,
+                    exc.next_action + (_ARTIFACT_READ_HINT if tool_name == "read" else ""),
+                )
             except OSError, RuntimeError, ValueError:
                 # A NUL byte or a lone surrogate makes the mapping raise ValueError; a link loop
                 # raises OSError or RuntimeError. The policy check refuses, as it did before FRE-1862.
                 return _governance_refusal(
                     "path_refused",
                     f"Path {path!r} is not a usable path",  # repr: a lone surrogate cannot encode
-                    "Do not retry this path. Use a path that the path rules allow.",
+                    "Do not retry this path. Use a path that the path rules allow."
+                    + (_ARTIFACT_READ_HINT if tool_name == "read" else ""),
                 )
 
         # Check forbidden paths first (more restrictive)
@@ -359,12 +370,7 @@ def _validate_tool_arguments(
             if not _validate_path_against_patterns(path, tool_policy.allowed_paths):
                 next_action = "Do not retry this path. Use a path that the path rules allow."
                 if tool_name == "read":
-                    # FRE-1678: an artifact has no file path. Without this, the model
-                    # searches the file system for the artifact it was asked about.
-                    next_action += (
-                        " An artifact has no file path. To read an artifact, "
-                        "call artifact_read with its artifact_id."
-                    )
+                    next_action += _ARTIFACT_READ_HINT
                 return _governance_refusal(
                     "path_refused", f"Path {path} is not in allowed paths", next_action
                 )

@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+import structlog.testing
 
 import personal_agent.orchestrator.executor as ex
 from personal_agent.captains_log.background import wait_for_background_tasks
@@ -237,6 +238,28 @@ def test_a_marker_resolving_to_a_web_source_becomes_a_link_on_both_surfaces() ->
     expected = f"{CLAIM} ([example.com](<https://example.com/paris>)). Lyon is smaller."
     assert ctx.final_reply == expected
     assert ctx.messages[1]["content"] == expected
+
+
+def test_a_wrong_length_marker_is_removed_on_both_surfaces_and_logged_once() -> None:
+    """FRE-1873: the reply and the history lose the marker, and the log holds one line.
+
+    The log carries the index and the length with the trace id, not the marker text.
+    """
+    registry = SourceRegistry(turn_id="trace-broken")
+    reply = f"{CLAIM} [S31@11319d1ee56]."
+    ctx = _ctx(reply, registry)
+
+    with structlog.testing.capture_logs() as logs:
+        _strip_markers_from_turn(ctx)
+
+    assert ctx.final_reply == f"{CLAIM}."
+    assert ctx.messages[1]["content"] == f"{CLAIM}."
+    events = [entry for entry in logs if entry["event"] == "citation_marker_malformed"]
+    assert len(events) == 1
+    assert events[0]["trace_id"] == "trace-broken"
+    assert events[0]["marker_index"] == "31"
+    assert events[0]["marker_hex_length"] == 11
+    assert "11319d1ee56" not in str(events[0])
 
 
 # ── observe — records everything, blocks nothing ────────────────────────────────────

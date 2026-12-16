@@ -232,6 +232,16 @@ components:
     upstream: {npm: "@opencode/cli"}
     note: "config/dev_agent/container_profiles.yaml (opencode_version) must match."
     last_checked: "2026-12-05"
+  - id: sandbox-nodejs
+    kind: "dockerfile_arg"
+    reference: "NODE_VERSION=26.15.0"
+    version: "26.15.0"
+    status: "pinned"
+    pinned_in:
+      - docker/sandbox/Dockerfile.python
+    upstream: {github: "nodejs/node", track: "v26."}
+    note: "FRE-1875. The official Node.js LTS (Lithium) tarball, as the node binary only (no npm), in the run_python sandbox image. The build checks its SHA-256 per architecture (NODE_SHA256_X64, NODE_SHA256_ARM64). The checksums come from https://nodejs.org/dist/v26.15.0/SHASUMS256.txt. To move the version: read the release notes, change NODE_VERSION and both checksums together, and bump the image tag (setting sandbox_image)."
+    last_checked: "2026-12-16"
   - id: signal-cli
     kind: "dockerfile_arg"
     reference: "SIGNAL_CLI_VERSION=0.14.11"

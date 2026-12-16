@@ -240,8 +240,12 @@ as its per-trace `/sandbox` scratch. Rules (`primitives/session_workspace.py`):
   `run_python` runs without it. The same holds when the gateway is not root and the profile is not `local`, because the
   folders could not be kept private from `bash`, and when `session_workspace_root` is not a direct child of the workspace.
 - A path that resolves into another session's folder is refused by `read`, `write` and `edit`. A `/workspace` path that
-  resolves outside the own folder is refused too. A path below the workspace that passes through any other UUID-named
-  directory is refused as well. This covers a sessions root that someone moved.
+  resolves outside the own folder is refused too. FRE-1875: so is every other absolute path in the workspace volume
+  (`/app/agent_workspace/**`) that is outside the own folder, for example a project folder that `bash` made
+  (`/app/agent_workspace/click-counter/x`) or the volume root itself, and so is each path there from a call with no session.
+  The refusal says to use `/workspace/...`. The policy check in front of the permission step applies the same rule, so no
+  approval card shows for such a path. This also covers a sessions root that someone moved. Other allowed paths (`/tmp`,
+  `/app/telemetry`, the repository) are unchanged.
 - The sessions root and each folder are mode 0700. A folder belongs to the sandbox user (uid 1000), so the `bash` child cannot
   enter it. On the `local` profile `bash` shares the gateway account, so the folder is private there only from other
   sessions' tools, not from `bash`; the tool descriptions say so. Use `run_python` to list or run the files. At start the workspace directory is root's and sticky (mode 1777),
@@ -257,7 +261,9 @@ as its per-trace `/sandbox` scratch. Rules (`primitives/session_workspace.py`):
   per session in `sessions/.used/`, in the root-owned root and out of reach of the sandbox, so a changed folder time cannot
   keep a folder alive. The gateway sweeps once an hour and does not follow a link.
 - The approval rules are unchanged: `run_python` runs without a card, and `run_python(network=true)` asks.
-- The sandbox image has `unittest`; it has no `pytest`.
+- The sandbox image has `unittest`; it has no `pytest`. It also has the Node.js LTS `node` binary (FRE-1875, image tag
+  `seshat-sandbox-python:0.2`, no npm), so a JavaScript test runs with `subprocess.run(['node', 'test.js'], cwd='/workspace')`
+  from `run_python`. `bash` runs in the gateway, has no `/workspace`, and is not for build or test work.
 
 ---
 

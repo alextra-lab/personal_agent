@@ -80,6 +80,10 @@ run_python_tool = ToolDefinition(
         'run_python(script="import subprocess, sys; '
         "subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-v'], cwd='/workspace')\"); "
         "pytest is not installed, and the network is off, so pip cannot install it. "
+        "The sandbox holds Python and Node.js (node, no npm). To test JavaScript, write the files "
+        "to /workspace and run node with subprocess from run_python: "
+        'run_python(script="import subprocess; '
+        "subprocess.run(['node', 'test.js'], cwd='/workspace')\"). "
         "The app source is not importable (from personal_agent fails), and /proc shows the "
         "sandbox, not the host: use bash free or ps for host metrics. "
         "Files written to /sandbox come back in scratch_files, but they do not persist; "

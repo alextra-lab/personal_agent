@@ -293,6 +293,29 @@ _ARTIFACT_READ_HINT = (
 _SESSION_WORKSPACE_TOOLS = frozenset({"read", "write", "edit"})
 
 
+def _names_session_workspace_path(path: str) -> bool:
+    """Tell whether a path is ``/workspace`` or lies in the workspace volume (FRE-1875).
+
+    The first is mapped to the real path of the own folder. The second is refused unless it lies
+    in the own folder, so a path that the tool would refuse gets no approval card.
+
+    Args:
+        path: The ``path`` argument of ``read``, ``write`` or ``edit``.
+
+    Returns:
+        True when :func:`~personal_agent.tools.primitives.session_workspace.resolve_path` must
+        decide the path.
+    """
+    if path == "/workspace" or path.startswith("/workspace/"):
+        return True
+    # Imported here: the primitive tools import this package.
+    from personal_agent.tools.primitives.session_workspace import (  # noqa: PLC0415
+        in_workspace_volume,
+    )
+
+    return in_workspace_volume(_expand_path(path))
+
+
 def _validate_tool_arguments(
     tool_name: str,
     arguments: dict[str, Any],
@@ -303,7 +326,8 @@ def _validate_tool_arguments(
 
     A ``/workspace`` path of ``read``, ``write`` or ``edit`` is resolved to the real path in the
     session folder first, as the tool does, and the path rules apply to that real path. A path
-    that leaves the folder, or lies in another session's folder, is refused here (FRE-1862).
+    that leaves the folder, or lies in another session's folder, is refused here (FRE-1862). So is
+    any other path in the workspace volume that is outside the own folder (FRE-1875).
 
     Args:
         tool_name: Name of the tool.
@@ -330,9 +354,7 @@ def _validate_tool_arguments(
                 retryable=True,
             )
 
-        if tool_name in _SESSION_WORKSPACE_TOOLS and (
-            path == "/workspace" or path.startswith("/workspace/")
-        ):
+        if tool_name in _SESSION_WORKSPACE_TOOLS and _names_session_workspace_path(path):
             # Imported here: the primitive tools import this package.
             from personal_agent.tools.primitives.session_workspace import (  # noqa: PLC0415
                 resolve_path,

@@ -207,7 +207,7 @@ async def test_write_rejects_nonmounted_app_path() -> None:
             )
 
     assert exc_info.value.code == "not_durable"
-    assert "agent_workspace" in exc_info.value.next_action
+    assert "/workspace" in exc_info.value.next_action
 
 
 @pytest.mark.asyncio
@@ -219,7 +219,8 @@ async def test_write_allows_mounted_app_path() -> None:
     mock_config = GovernanceConfig.__new__(GovernanceConfig)
     object.__setattr__(mock_config, "tools", {"write": policy})
 
-    target = "/app/agent_workspace/nfl-predictor/x.py"
+    # FRE-1875: /app/agent_workspace holds /workspace only, so the durable mount here is telemetry.
+    target = "/app/telemetry/nfl-predictor/x.py"
 
     with (
         patch(

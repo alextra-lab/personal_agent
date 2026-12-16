@@ -177,7 +177,7 @@ async def run_in_sandbox(
     """Run *script* inside a Docker container with hard security constraints.
 
     Args:
-        image: Docker image name (e.g. ``seshat-sandbox-python:0.1``).
+        image: Docker image name (e.g. ``seshat-sandbox-python:0.2``).
         script: Python source code string to pass as ``python -c <script>``.
         timeout_seconds: Maximum seconds to wait for the container to finish.
             The container is force-removed as soon as this fires — the bound

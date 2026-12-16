@@ -765,3 +765,136 @@ async def test_the_execution_layer_does_not_widen_the_path(root: Path, store: _F
 
     assert not result.success
     assert store.put_calls == []
+
+
+# ---------------------------------------------------------------------------
+# Failure paths of a single file and of the read (ADR-0156 AC-1: each failure line runs)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_single_file_with_an_unsafe_name_is_refused(root: Path, store: _FakeStore) -> None:
+    """A name with a control character is refused as a single file, as it is skipped in a folder."""
+    (_folder(root) / "tab\there.py").write_text("x = 1\n")
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/tab\there.py", "x", ctx=_ctx())
+
+    assert raised.value.code == "not_publishable"
+    assert store.put_calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_empty_page_has_nothing_to_publish(root: Path, store: _FakeStore) -> None:
+    """An empty file of a native type is refused."""
+    (_folder(root) / "empty.md").write_text("")
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/empty.md", "x", ctx=_ctx())
+
+    assert raised.value.code == "nothing_to_publish"
+
+
+@pytest.mark.asyncio
+async def test_a_page_over_the_artifact_cap_is_refused(
+    root: Path, store: _FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A single file in its own type must pass the 5 MB artifact cap."""
+    monkeypatch.setattr(artifact_tools, "_MAX_CONTENT_BYTES", 10)
+    (_folder(root) / "big.md").write_text("x" * 50)
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/big.md", "x", ctx=_ctx())
+
+    assert raised.value.code == "too_large"
+    assert store.put_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_text_file_that_is_not_utf8_is_refused(root: Path, store: _FakeStore) -> None:
+    """A text type must be UTF-8: the artifact commit takes text."""
+    (_folder(root) / "bad.csv").write_bytes(b"a,b\n\xff\xfe,2\n")
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/bad.csv", "x", ctx=_ctx())
+
+    assert raised.value.code == "not_publishable"
+
+
+@pytest.mark.asyncio
+async def test_a_fifo_is_not_a_plain_file(root: Path, store: _FakeStore) -> None:
+    """A FIFO planted in the workspace is refused, and the read does not block on it."""
+    os.mkfifo(_folder(root) / "pipe.py")
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/pipe.py", "x", ctx=_ctx())
+
+    assert raised.value.code == "path_refused"
+    assert store.put_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (PermissionError(13, "denied"), "not_publishable"),
+        (FileNotFoundError(2, "gone"), "not_found"),
+    ],
+)
+async def test_an_open_failure_is_reported_with_its_cause(
+    root: Path,
+    store: _FakeStore,
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError,
+    code: str,
+) -> None:
+    """A file that cannot open (no right, or removed after the check) gives a clear failure."""
+    (_folder(root) / "a.py").write_text("x = 1\n")
+
+    def _fail(*_args: Any, **_kwargs: Any) -> int:
+        raise error
+
+    monkeypatch.setattr(wp, "open_file_no_symlinks", _fail)
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/a.py", "x", ctx=_ctx())
+
+    assert raised.value.code == code
+
+
+@pytest.mark.asyncio
+async def test_a_value_the_zip_cannot_hold_is_the_last_net(
+    root: Path, store: _FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the zip format refuses a name or a time, the failure is typed, not a crash."""
+    pkg = _folder(root) / "pkg"
+    pkg.mkdir()
+    (pkg / "a.py").write_text("x = 1\n")
+
+    def _overflow(*_args: Any, **_kwargs: Any) -> None:
+        raise OverflowError("date out of range")
+
+    monkeypatch.setattr(wp, "_zip_info", _overflow)
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/pkg", "pkg", ctx=_ctx())
+
+    assert raised.value.code == "not_publishable"
+    assert store.put_calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_unusable_path_is_refused(
+    root: Path, store: _FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A path that makes the mapping raise (a NUL byte, a link loop) is refused, not a crash."""
+
+    def _raise(*_args: Any, **_kwargs: Any) -> Path:
+        raise ValueError("embedded null byte")
+
+    monkeypatch.setattr(wp, "resolve_path", _raise)
+
+    with pytest.raises(WorkspacePublishError) as raised:
+        await workspace_publish_executor("/workspace/a\x00b", "x", ctx=_ctx())
+
+    assert raised.value.code == "path_refused"

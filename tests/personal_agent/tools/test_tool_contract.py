@@ -75,6 +75,7 @@ EXPECTED_TOOLS = frozenset(
         "run_python",
         "read_skill",
         "expand_tool_result",
+        "ask_owner",  # FRE-1874
     }
 )
 

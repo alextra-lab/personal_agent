@@ -19,6 +19,7 @@ from personal_agent.tools.artifact_tools import (
     artifact_write_executor,
     artifact_write_tool,
 )
+from personal_agent.tools.ask_owner import ask_owner_executor, ask_owner_tool
 from personal_agent.tools.context7 import (
     get_library_docs_executor,
     get_library_docs_tool,
@@ -127,6 +128,7 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
     registry.register(get_library_docs_tool, get_library_docs_executor)
     registry.register(fetch_url_tool, fetch_url_executor)  # ADR-0028 Ph3, FRE-1297
     registry.register(weather_tool, weather_executor)  # FRE-1769: Open-Meteo forecast
+    registry.register(ask_owner_tool, ask_owner_executor)  # FRE-1874: question card, primary only
     # FRE-1564, FRE-1596: skill-provided, so the primary sees them after the reveal
     registry.register(search_logs_tool, search_logs_executor)
     registry.register(measure_model_latency_tool, measure_model_latency_executor)

@@ -325,7 +325,8 @@ const STALL_RECOVERY_MS = 3000;
 
 export interface StreamConnection {
   close: () => void;
-  send: (msg: ClientMessage) => void;
+  /** Returns true when the message went out on an open socket, false when it did not. */
+  send: (msg: ClientMessage) => boolean;
 }
 
 /** Optional lifecycle callbacks for connectWebSocket (FRE-236). */
@@ -698,10 +699,12 @@ export function connectWebSocket(
         ws = null;
       }
     },
-    send: (msg: ClientMessage) => {
+    send: (msg: ClientMessage): boolean => {
       if (ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(msg));
+        return true;
       }
+      return false;
     },
   };
 }

@@ -1263,6 +1263,17 @@ tools:
     loop_max_per_signature: 2
     loop_max_consecutive: 2
 
+  # FRE-1874: ask the owner questions in a form with choices. The executor waits on the approval
+  # round trip (ADR-0153 D7), so a call lasts as long as the owner takes, up to
+  # approval_timeout_seconds. permissions.yaml allows it: the question card is the only card.
+  # No sub-agent grant: a worker runs unattended.
+  ask_owner:
+    allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
+    risk_level: "low"
+    timeout_seconds: 300  # above approval_timeout_seconds (180): the call waits for the owner
+    loop_max_per_signature: 2
+    loop_max_consecutive: 2
+
   # FRE-368: read-only listing of the calling user's artifacts. No approval.
   artifact_list:
     allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED", "RECOVERY"]

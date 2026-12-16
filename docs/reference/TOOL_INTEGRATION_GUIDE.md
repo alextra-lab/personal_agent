@@ -231,6 +231,24 @@ the live list. Some tools register only when a setting enables them (see the las
 | `get_location` | `location.py` | — | FRE-230 | when `location_enabled` is true |
 | `read`, `write`, `edit`, `bash`, `run_python` | `primitives/` | `read_file`, `list_directory`, `system_metrics_snapshot` (deleted, FRE-265) | FRE-261, ADR-0156 D7.1 | when `primitive_tools_enabled` is true |
 
+**Session workspace (FRE-1862).** In a chat session, `read`, `write`, `edit` and `run_python` share one folder, which the model
+names `/workspace`. In the gateway it is `<session_workspace_root>/<session-uuid>`
+(`/app/agent_workspace/sessions/<uuid>`). `run_python` mounts it as `/workspace` and starts in it, by the same volume subpath
+as its per-trace `/sandbox` scratch. Rules (`primitives/session_workspace.py`):
+
+- The folder name is the canonical form of the trusted session UUID. A call with no UUID session has no `/workspace`, and
+  `run_python` runs without it.
+- A path that resolves into another session's folder is refused by `read`, `write` and `edit`. A `/workspace` path that
+  resolves outside the own folder is refused too.
+- The sessions root and each folder are mode 0700. A folder belongs to the sandbox user (uid 1000), so the `bash` child cannot
+  enter it. Use `run_python` to list or run the files.
+- `session_workspace_max_mb` (default 200) limits the folder: `write` and `edit` refuse growth past it, and a sandbox process
+  cannot write one file larger than it. A run can still add files up to its timeout, and its result then carries
+  `workspace_over_limit`. `session_workspace_retention_days` (default 14) removes a folder that no call used for that long; the
+  gateway sweeps once an hour.
+- The approval rules are unchanged: `run_python` runs without a card, and `run_python(network=true)` asks.
+- The sandbox image has `unittest`; it has no `pytest`.
+
 ---
 
 ## Tier 2: CLI Tools with SKILL.md Documentation

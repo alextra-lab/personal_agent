@@ -12,6 +12,7 @@ non-zero exit is a normal result, because the script ran.
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 from pathlib import Path
 from typing import Any, Literal
@@ -21,6 +22,12 @@ from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.contract import ToolError, error_codes
 from personal_agent.tools.primitives.bash import _truncate_to_bytes
 from personal_agent.tools.primitives.sandbox import run_in_sandbox
+from personal_agent.tools.primitives.session_workspace import (
+    VIRTUAL_ROOT,
+    ensure_session_folder,
+    limit_bytes,
+    usage_bytes,
+)
 from personal_agent.tools.types import ToolDefinition, ToolParameter
 
 log = get_logger(__name__)
@@ -60,10 +67,19 @@ run_python_tool = ToolDefinition(
         "httpx, pyyaml and psutil installed. "
         "Each call is a fresh container: no variable or import carries over, so put the whole "
         "script in one call. "
+        "In a chat session the container starts in /workspace, the workspace folder of the "
+        "session. It is the same folder that write, edit and read use, so a file that you wrote "
+        "there is present, and a file that the script creates there stays for the next call and "
+        "the next turn. No other session can see it. It has a size limit and is removed some days "
+        "after its last use. To run tests that you wrote with write, use the standard library: "
+        'run_python(script="import subprocess, sys; '
+        "subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-v'], cwd='/workspace')\"); "
+        "pytest is not installed, and the network is off, so pip cannot install it. "
         "The app source is not importable (from personal_agent fails), and /proc shows the "
         "sandbox, not the host: use bash free or ps for host metrics. "
-        "Files written to /sandbox come back in scratch_files; the host filesystem is out of "
-        "reach, so use write for a file that must persist. "
+        "Files written to /sandbox come back in scratch_files, but they do not persist; "
+        "files in /workspace persist, and a relative path lands there, not in scratch_files. "
+        "The host filesystem is out of reach. "
         "Network is off by default, and network=true always asks the user. "
         "Output is capped at 50 KiB. A non-zero exit_code is a normal result; a timeout "
         "(default 60 s, at most 300 s) or an out-of-memory kill is an error. "
@@ -154,6 +170,8 @@ async def run_python_executor(
         - ``stderr`` (str): Captured stderr (possibly truncated to 25 KiB).
         - ``scratch_files`` (list[str]): Paths of files in scratch dir, as the gateway sees them.
         - ``truncated`` (bool): True when output was truncated.
+        - ``workspace``, ``workspace_bytes``, ``workspace_limit_bytes`` (FRE-1862): only with a
+          session workspace. ``workspace_over_limit`` is added when the folder passed its limit.
         - ``original_bytes`` (int): Only when ``truncated``. The UTF-8 size of stdout and
           stderr together before the cut (FRE-1419).
 
@@ -186,6 +204,21 @@ async def run_python_executor(
     scratch_dir = Path(settings.sandbox_scratch_root) / trace_id
     # mkdir is handled inside run_in_sandbox; we just pass the path.
 
+    # The session workspace (FRE-1862), mounted as /workspace. A call with no session (a CLI turn,
+    # a background task) has none, and runs as it did before.
+    workspace: Path | None = None
+    workspace_failed = False
+    try:
+        workspace = ensure_session_folder(ctx.session_id)
+    except OSError as exc:
+        log.warning(
+            "run_python_workspace_unavailable",
+            trace_id=trace_id,
+            session_id=ctx.session_id,
+            error=type(exc).__name__,
+        )
+        workspace_failed = True
+
     log.info(
         "run_python_started",
         trace_id=trace_id,
@@ -204,6 +237,8 @@ async def run_python_executor(
         timeout_seconds=timeout_seconds,
         network=network,
         scratch_host_path=scratch_dir,
+        workspace_host_path=workspace,
+        workspace_limit_bytes=limit_bytes() if workspace is not None else None,
         trace_id=trace_id,
         tool="run_python",
     )
@@ -292,4 +327,19 @@ async def run_python_executor(
     if truncated:
         # FRE-1419: the helper's audit record keeps the true size of a cut output.
         output["original_bytes"] = combined_len
+    if workspace_failed:
+        output["workspace_error"] = (
+            "The session workspace could not be prepared, so /workspace is not mounted in this run."
+        )
+    if workspace is not None:
+        used = await asyncio.to_thread(usage_bytes, workspace)  # a walk; keep the loop free
+        output["workspace"] = VIRTUAL_ROOT
+        output["workspace_bytes"] = used
+        output["workspace_limit_bytes"] = limit_bytes()
+        if used > limit_bytes():
+            log.warning("run_python_workspace_over_limit", trace_id=trace_id, bytes=used)
+            output["workspace_over_limit"] = (
+                "The workspace is over its size limit, so write and edit refuse to grow it. "
+                "Delete files in /workspace with run_python."
+            )
     return output

@@ -427,6 +427,8 @@ services:
       # The host Docker daemon cannot see this container's /app/agent_workspace: a host path of the
       # same name is another directory (FRE-1736). So the sandbox mounts a subpath of this volume
       # by name (AGENT_SANDBOX_SCRATCH_VOLUME below).
+      # It also holds the per-session workspaces, sessions/<session-uuid> (FRE-1862), which write,
+      # edit, read and run_python share as /workspace.
       - seshat_workspace_cloud:/app/agent_workspace
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9001/health')"]

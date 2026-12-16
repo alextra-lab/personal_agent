@@ -31,6 +31,12 @@ from personal_agent.tools.primitives._governance import (
     open_file_no_symlinks,
     open_no_symlinks,
 )
+from personal_agent.tools.primitives.session_workspace import (
+    WorkspaceFullError,
+    check_room,
+    resolve_path,
+    to_virtual,
+)
 from personal_agent.tools.types import ToolDefinition, ToolParameter
 
 log = structlog.get_logger(__name__)
@@ -50,6 +56,7 @@ EditCode = Literal[
     "permission_denied",
     "path_changed",
     "io_error",
+    "workspace_full",
 ]
 
 
@@ -70,6 +77,8 @@ edit_tool = ToolDefinition(
         "Zero matches or more than one match is an error that gives the count and changes "
         "nothing: on more than one, add surrounding lines to old_string until it is unique. "
         "Do not use it to create a file or to rewrite a whole file (use write). "
+        "/workspace is the workspace folder of this chat session, shared with write, read and "
+        "run_python; its files stay for the next call and the next turn. "
         "Durable paths survive a restart: /app/agent_workspace/** and /app/telemetry/**; any "
         "other path under /app/ is refused, and a path outside the allowed paths is refused. "
         "It returns the line where the new text starts, so you can read that range back. "
@@ -249,7 +258,9 @@ async def edit_executor(
             next_action="Call edit with the exact text to replace, or use write for a new file.",
         )
 
-    resolved = Path(_expand_path(path)).expanduser().resolve()
+    # A /workspace path names the folder of this session. A path in another session's folder is
+    # refused here (FRE-1862).
+    resolved = resolve_path(_expand_path(path), ctx.session_id)
     log.debug("edit_executor_called", path=path, resolved=str(resolved), trace_id=trace_id)
 
     _check_path_governance(resolved, tool_name="edit", trace_id=trace_id)
@@ -326,6 +337,19 @@ async def edit_executor(
     updated = text[:start] + new_string + text[start + len(old_string) :]
     data = updated.encode("utf-8")
     try:
+        check_room(resolved, ctx.session_id, new_bytes=len(data), replaces=True)
+    except WorkspaceFullError as exc:
+        log.warning("edit_workspace_full", path=str(resolved), trace_id=trace_id)
+        raise EditError(
+            "workspace_full",
+            f"The session workspace is full. {exc}",
+            retryable=False,
+            next_action=(
+                "Make the change smaller or remove files you do not need (run_python can "
+                "delete them in /workspace), then call edit again."
+            ),
+        ) from exc
+    try:
         _replace_file(resolved, data)
     except PermissionError as exc:
         log.warning("edit_permission_denied", path=str(resolved), error=str(exc), trace_id=trace_id)
@@ -354,4 +378,8 @@ async def edit_executor(
         bytes_written=len(data),
         trace_id=trace_id,
     )
-    return {"path": str(resolved), "line": line, "bytes_written": len(data)}
+    return {
+        "path": to_virtual(resolved, ctx.session_id),
+        "line": line,
+        "bytes_written": len(data),
+    }

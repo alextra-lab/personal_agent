@@ -30,6 +30,9 @@ WORKSPACE_ROOT = Path("/app/agent_workspace")
 # parent of the trace directories (FRE-1736). The child still owns the workspace itself, so this
 # does not stop it from renaming ``sandbox``. It only removes the child's direct ownership.
 SANDBOX_DIRECTORY = "sandbox"
+# The per-session workspaces (FRE-1862) lie beside it. Root owns the root of them, and each session
+# folder belongs to the sandbox user, so the child can neither list nor enter them.
+SESSIONS_DIRECTORY = "sessions"
 ROOT_IDS = (0, 0)
 # A root itself keeps its owner: ``/tmp`` stays root's. ``prepare_workspace`` gives the workspace.
 CHILD_ROOTS: tuple[Path, ...] = (WORKSPACE_ROOT, Path("/tmp"))
@@ -50,7 +53,8 @@ def prepare_workspace(root: Path = WORKSPACE_ROOT) -> None:
     No child runs at that time. A symbolic link is changed itself and is not followed. An entry
     that the child owns already, or a file with a second name, stays as it is. The ``sandbox``
     directory goes to root instead, and the walk does not enter it. A missing ``sandbox``
-    directory is created for root (FRE-1736).
+    directory is created for root (FRE-1736). The ``sessions`` directory is left as it is, and the
+    walk does not enter it: the session workspaces are not the child's (FRE-1862).
 
     Args:
         root: The workspace directory.
@@ -76,13 +80,16 @@ def prepare_workspace(root: Path = WORKSPACE_ROOT) -> None:
             failed += 1  # for example, a file that a run removed in this walk
 
     sandbox = root / SANDBOX_DIRECTORY
+    sessions = root / SESSIONS_DIRECTORY
     give(root)
     for directory, subdirs, files in os.walk(root, followlinks=False):
-        if Path(directory) == sandbox:
-            subdirs.clear()  # the trace directories are not the child's to own
+        if Path(directory) in (sandbox, sessions):
+            subdirs.clear()  # the trace and session directories are not the child's to own
             continue
         for name in (*subdirs, *files):
             entry = Path(directory, name)
+            if entry == sessions:
+                continue  # root's, or not made yet; the session code creates and gives it
             give(entry, ROOT_IDS if entry == sandbox else CHILD_IDS)
     if not os.path.lexists(sandbox):
         # A fresh volume has none. Created later by a child's first write, it would be the child's.

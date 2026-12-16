@@ -80,7 +80,6 @@
       "Bash(make down:*)",
       "Bash(make restart:*)",
       "Bash(ENV=cloud make:*)",
-      "Bash(docker exec:*)",
       "Bash(docker compose down:*)",
       "Bash(docker compose up:*)",
       "Bash(psql:*)",

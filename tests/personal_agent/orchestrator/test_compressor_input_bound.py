@@ -120,7 +120,7 @@ async def test_a_qwen4_turn_at_the_trigger_sends_the_compressor_less_than_its_wi
 
 
 def test_the_summariser_sees_what_the_assistant_did_not_only_what_came_back() -> None:
-    messages = [
+    messages: list[dict[str, Any]] = [
         {
             "role": "assistant",
             "content": "",

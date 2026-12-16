@@ -239,6 +239,7 @@ async def test_a_skill_exchange_of_this_turn_stays_verbatim() -> None:
     sent = _sent(client)
 
     assert any(m.get("tool_call_id") == "sk" and m["content"] == body for m in sent)
+    assert summarise.await_args is not None
     assert body not in str(summarise.await_args.args[0])
     _assert_pairs_whole(sent)
 

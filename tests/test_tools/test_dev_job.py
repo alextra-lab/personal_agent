@@ -288,31 +288,35 @@ def test_the_registry_holds_the_model_choice_provider() -> None:
 
 
 @pytest.mark.asyncio
-class TestTheCardOffersTheBrokersFourModels:
-    """FRE-1824, FRE-1833: the list comes from broker.yaml, the prices from the catalog."""
+class TestTheCardOffersTheBrokersFiveModels:
+    """FRE-1824, FRE-1833, FRE-1864: the list comes from broker.yaml, the prices from the catalog."""
 
-    async def test_four_models_with_glm_as_the_default(self) -> None:
+    async def test_five_models_with_qwen4_as_the_default(self) -> None:
         choice = await start_dev_job_model_choice()
 
         assert [o.id for o in choice.options] == [
+            "qwen4-35b-a3b",
             "glm-5.3-scaleway",
             "claude_sonnet",
             "gpt-6.1-sol",
             "deepseek-v4.1-flash-scaleway",
         ]
         assert [o.label for o in choice.options] == [
+            "Qwen4 35B-A3B (Mac)",
             "GLM-5.3",
             "Sonnet 5",
             "GPT-6.1 Sol",
             "DeepSeek V4.1 Flash",
         ]
-        assert choice.default == "glm-5.3-scaleway"
+        assert choice.default == "qwen4-35b-a3b"
 
     async def test_each_price_is_the_catalog_price_per_million_tokens(self) -> None:
         choice = await start_dev_job_model_choice()
 
         prices = {o.id: (o.input_usd_per_mtok, o.output_usd_per_mtok) for o in choice.options}
         assert prices == {
+            # A local model costs nothing per call. It is not "unpriced".
+            "qwen4-35b-a3b": ("0.00", "0.00"),
             "glm-5.3-scaleway": ("2.12", "6.49"),
             "claude_sonnet": ("2.00", "10.00"),
             "gpt-6.1-sol": ("2.00", "10.00"),
@@ -326,7 +330,7 @@ class TestTheCardOffersTheBrokersFourModels:
         trimmed = base.model_copy(update={"card_models": base.card_models[:2]})
         with patch("personal_agent.tools.dev_job._broker_config", AsyncMock(return_value=trimmed)):
             choice = await start_dev_job_model_choice()
-        assert [o.id for o in choice.options] == ["glm-5.3-scaleway", "claude_sonnet"]
+        assert [o.id for o in choice.options] == ["qwen4-35b-a3b", "glm-5.3-scaleway"]
 
 
 @pytest.mark.asyncio
@@ -339,7 +343,9 @@ class TestTheExecutorUsesTheApprovedModel:
         await _code(**_ARGS, ctx=_ctx(), approval=grant)
         return dict(available.await_args.kwargs)
 
-    @pytest.mark.parametrize("model", ["glm-5.3-scaleway", "claude_sonnet", "gpt-6.1-sol"])
+    @pytest.mark.parametrize(
+        "model", ["qwen4-35b-a3b", "glm-5.3-scaleway", "claude_sonnet", "gpt-6.1-sol"]
+    )
     async def test_the_job_and_the_evidence_name_the_chosen_model(
         self, available: MagicMock, model: str
     ) -> None:
@@ -348,18 +354,18 @@ class TestTheExecutorUsesTheApprovedModel:
         assert kwargs["model_id"] == model
         assert kwargs["approval"].model_id == model
 
-    async def test_no_choice_runs_on_glm_and_the_evidence_names_none(
+    async def test_no_choice_runs_on_qwen4_and_the_evidence_names_none(
         self, available: MagicMock
     ) -> None:
         kwargs = await self._run(available, None)
 
-        assert kwargs["model_id"] == "glm-5.3-scaleway"
+        assert kwargs["model_id"] == "qwen4-35b-a3b"
         assert kwargs["approval"].model_id is None
 
     async def test_a_model_that_the_card_does_not_offer_creates_no_job(
         self, available: MagicMock
     ) -> None:
-        grant = replace(_grant(_ARGS), model="qwen4-35b-a3b")
+        grant = replace(_grant(_ARGS), model="qwen3.8-27b-ovh")
         assert await _code(**_ARGS, ctx=_ctx(), approval=grant) == "invalid_arguments"
         available.assert_not_called()
 

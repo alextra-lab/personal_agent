@@ -129,12 +129,14 @@ Limits and models are in `config/dev_agent/broker.yaml`. The ledger is migration
 
 ### Models and providers (FRE-1808)
 
-The routes are the owner's three build models and DeepSeek. The job's model is `default_model`: the `dev_job`
-tool has no model argument, so a job runs on another route only after that value changes.
+The routes are Qwen4 on the owner's Mac (FRE-1864), the owner's three paid build models and DeepSeek. The job's
+model is the one that the owner picks on the card, and `default_model` when the card names none: the `dev_job` tool
+has no model argument.
 
 | Catalog key | Provider | Prompt cache | Cached price in the settled cost |
 |---|---|---|---|
-| `glm-5.3-scaleway` (default) | Scaleway | None that the broker controls. The catalog records no cache for it. | None. Cached input bills at the full price, so a cached call is over-counted. |
+| `qwen4-35b-a3b` (default) | `slm_local`: the owner's Mac, through the Caddy model listener | The server's own prefix cache (`cache_prompt`). | None: a call costs 0. |
+| `glm-5.3-scaleway` | Scaleway | None that the broker controls. The catalog records no cache for it. | None. Cached input bills at the full price, so a cached call is over-counted. |
 | `claude_sonnet` | Anthropic | The client marks the system prompt, the last tool, and the last message of each call (four breakpoints at most). The tail marker is `cache_tail`, which only the broker asks for. | Read at 0.1x, write at 1.25x of the input price, from litellm's price map. |
 | `gpt-6.1-sol` | OpenAI | Automatic for a stable prefix of 1,024 tokens or more. No marker. | Cached input at 0.05x, from litellm's price map. The tier above 272,000 tokens is in the map too. |
 | `deepseek-v4.1-flash-scaleway` | Scaleway | Not used. | None. |
@@ -144,7 +146,37 @@ The broker holds one key for each provider that a model names: `AGENT_SCALEWAY_S
 the broker's own. Compose maps them from `DEV_BROKER_SCALEWAY_SECRET_KEY`, `DEV_BROKER_ANTHROPIC_API_KEY` and
 `DEV_BROKER_OPENAI_API_KEY` in `.env`, and never from the gateway's `AGENT_*` keys. The broker refuses to start
 if one is empty (it prints the container name and the `.env` name).
-Its egress guard allows the three provider hosts and nothing else. The agent container never holds a key.
+Its egress guard allows the three provider hosts and the host of the model server, and nothing else. The agent
+container never holds a key.
+
+**Qwen4 on the Mac (FRE-1864).** The broker reaches the model server at `AGENT_SLM_BASE_URL`, the same origin as the
+gateway (`http://caddy:8600`, no `/v1`). Caddy holds the Cloudflare Access credential and adds it; the broker holds
+none and sends no auth header. Compose sets the variable on the broker and adds `caddy` to its guard allowlist.
+The guard matches a host, not a port, so it cannot tell the model listener (`:8600`) from the artifact listener
+(`:8601`, which adds the Cloudflare credential). Caddy does: the broker has a pinned cloud-sim address
+(`172.25.0.200`), and every Caddy listener except `:8600` imports `broker_refuse` before any routing and answers 403 to
+that address (`config/cloud-sim/Caddyfile`). `tests/scripts/test_caddy_broker_refuse.py` pins the address against
+the compose file and the import against every site, and proves the refusal on a scratch Caddy.
+A model on a local provider costs 0 per call: the route reserves 0 and settles `Settled(0)` (also after an error,
+so that nothing ends the job with `cost_unknown`), the job and month caps never stop it, and a missing price is not an
+error for it (a cloud model with no price still is). The job time limit (3,600 s, the token's expiry) still applies.
+A local call has its own limits (`local_*` in `broker.yaml`), because it costs nothing and the paid ones do not fit it:
+
+| | Paid routes | A local model |
+|---|---|---|
+| Output tokens of a call | 8,192 (`max_output_tokens`) | 16,384 (`local_max_output_tokens`) |
+| Call deadline | 150 s (`call_timeout_seconds`) | 600 s (`local_call_timeout_seconds`): a 98,304-token prefill (about 1.2 ms a token) and 16,384 tokens at about 57 tok/s |
+| Prompt | the worst-case bound prices the reserve | above 98,304 tokens: 400 `context_length_exceeded`, so OpenCode compacts (`local_prompt_window_tokens`; an estimate of 3 bytes a token) |
+| Calls in flight | no limit | 1 for each local provider, `local_max_concurrent_calls`: the gateway's primary model shares the 3 server slots. A call that waits more than 30 s gets 429 `model_busy` (OpenCode retries it) |
+
+`opencode.json` gives the model `limit: {context: 98304, output: 16384}` (measured on the pinned image: OpenCode
+accepts it and sends `max_completion_tokens: 16384`). The stale sweep and the shutdown wait use the longer deadline.
+Compose gives the broker 3 minutes to stop, so a restart during a long local call settles that call as `cancelled`
+at the sweep (0 spent).
+The request is the one that the gateway sends for the standard effort level (`default` mode: thinking on, effort
+`high`, `chat_template_kwargs` and the Qwen thinking sampler). OpenCode 2.2.5 sends no `temperature`, `top_p` or
+`reasoning_effort` for this model; the broker would drop a `temperature` (the mode owns it). The Mac serves one
+131,072-token pool for every caller, so run one harness at a time.
 The broker does not forward the agent's `temperature` to `claude_sonnet` and `gpt-6.1-sol`: their dialects
 refuse a sampler, and the catalog mode owns it. `claude_sonnet` runs with adaptive thinking at effort `high`
 and `gpt-6.1-sol` with reasoning effort `medium` (their `default` modes). Thinking and reasoning tokens count

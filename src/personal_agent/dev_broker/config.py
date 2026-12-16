@@ -52,6 +52,19 @@ class BrokerConfig(BaseModel):
         max_output_tokens: The most output tokens one call can request.
         prompt_overhead_tokens: Added to the byte length of a request to bound its prompt tokens.
         max_request_bytes: The largest request body that the model route reads.
+        local_max_output_tokens: The most output tokens one call to a model on a local provider
+            can request (FRE-1864). A local call costs nothing, so the paid bound of
+            ``max_output_tokens`` does not apply. Qwen4 at effort ``high`` can use 16,384 tokens
+            on reasoning alone.
+        local_call_timeout_seconds: The longest time a call to a local model can run. It holds a
+            full prompt window of prefill and ``local_max_output_tokens`` of output. There is no
+            cost-gate reservation to outlive, so the TTL rule of ``call_timeout_seconds`` does not
+            apply.
+        local_prompt_window_tokens: The largest prompt that the route sends to a local model. A
+            larger prompt is refused as ``context_length_exceeded``, so that the agent compacts
+            instead of retrying it. The Mac serves one pool for every caller.
+        local_max_concurrent_calls: The most calls to one local provider that the broker has in
+            flight at once. The gateway's own model calls share the same server slots.
         models: The catalog keys that a job token can name.
         default_model: The model of a job whose card named none.
         card_models: The models that the approval card offers, in display order. The owner
@@ -73,6 +86,10 @@ class BrokerConfig(BaseModel):
     max_output_tokens: int = Field(gt=0)
     prompt_overhead_tokens: int = Field(ge=0)
     max_request_bytes: int = Field(gt=0)
+    local_max_output_tokens: int = Field(gt=0)
+    local_call_timeout_seconds: float = Field(gt=0)
+    local_prompt_window_tokens: int = Field(gt=0)
+    local_max_concurrent_calls: int = Field(ge=1)
     models: tuple[str, ...] = Field(min_length=1)
     default_model: str
     card_models: tuple[CardModel, ...] = Field(min_length=1)

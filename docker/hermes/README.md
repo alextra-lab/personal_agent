@@ -1627,7 +1627,7 @@ and do not run the re-apply command before step 1.
 | Check | Expect |
 |-------|--------|
 | `docker compose -p hermes exec -T hermes grep -c 'context_length: 98304' /opt/data/config.yaml` | `2` |
-| `docker compose -p hermes exec -T hermes grep -A8 '^  compression:' /opt/data/config.yaml` | holds `context_length: 65536` |
+| `docker compose -p hermes exec -T hermes grep -A14 '^  compression:' /opt/data/config.yaml` | holds `context_length: 65536` |
 | `docker compose -p hermes exec -T hermes grep -c 'Do not copy' /opt/data/SOUL.md` | `1` |
 | `agent.log` on the next long Qwen4 session of the owner (the owner starts it; a live turn needs the owner's OK) | The line `Pre-API compression: ~N request tokens >= 65,536 threshold (context=98,304 ...)` (`agent/turn_preflight.py:122-130`). The init line `Context compressor initialized: ... threshold=73728` is written before the cap takes effect: it is not a failure |
 

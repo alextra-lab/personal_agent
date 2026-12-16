@@ -222,7 +222,7 @@ async def run_in_sandbox(
         mount_args = _scratch_mount_args(scratch_host_path, settings.sandbox_scratch_volume)
         if workspace_host_path is not None:
             mount_args += _mount_args(
-                workspace_host_path, "/workspace", settings.sandbox_scratch_volume
+                workspace_host_path, "/workspace", settings.sandbox_scratch_volume, copy_up=False
             )
             mount_args += ["--workdir", "/workspace"]
             if workspace_limit_bytes is not None:
@@ -443,7 +443,7 @@ def _scratch_mount_args(scratch: Path, volume: str) -> list[str]:
     return _mount_args(scratch, "/sandbox", volume)
 
 
-def _mount_args(scratch: Path, destination: str, volume: str) -> list[str]:
+def _mount_args(scratch: Path, destination: str, volume: str, *, copy_up: bool = True) -> list[str]:
     """Return the ``docker run`` arguments that mount *scratch* at *destination*.
 
     The gateway reaches the host daemon through a socket. The daemon resolves a ``-v`` source on
@@ -456,6 +456,12 @@ def _mount_args(scratch: Path, destination: str, volume: str) -> list[str]:
         destination: The path inside the container.
         volume: The Docker volume that the gateway mounts at ``/app/agent_workspace``. Empty
             for a mount by host path.
+        copy_up: Whether the daemon copies the image's content at *destination*, with its owner
+            and mode, into an empty volume subpath. ``False`` adds ``volume-nocopy``. The image
+            has no ``/workspace``, so the daemon makes that mount point as root with mode 0755,
+            and the copy-up writes both onto the session folder (FRE-1862). ``/sandbox`` is in the
+            image with the sandbox user as owner, so its copy-up gives the owner that the run
+            needs, and it keeps the default. A mount by host path never copies up.
 
     Returns:
         The mount arguments.
@@ -477,7 +483,11 @@ def _mount_args(scratch: Path, destination: str, volume: str) -> list[str]:
     if not parts or any(not _SUBPATH_PART.fullmatch(part) or part in {".", ".."} for part in parts):
         raise ValueError(f"{scratch} is not a safe subpath of the volume {volume}")
     subpath = "/".join(parts)
-    return ["--mount", f"type=volume,src={volume},dst={destination},volume-subpath={subpath}"]
+    options = "" if copy_up else ",volume-nocopy"
+    return [
+        "--mount",
+        f"type=volume,src={volume},dst={destination},volume-subpath={subpath}{options}",
+    ]
 
 
 def _give_to_sandbox_user(path: Path) -> None:

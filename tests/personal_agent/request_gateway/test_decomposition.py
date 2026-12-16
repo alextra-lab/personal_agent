@@ -173,26 +173,19 @@ class TestDelegationGate:
     complexity-appropriate strategy, mirroring the ANALYSIS matrix shape.
     """
 
-    def test_delegation_without_target_simple_falls_back_to_single(self) -> None:
+    @pytest.mark.parametrize("complexity", list(Complexity))
+    @pytest.mark.parametrize("planner_mode_declared", [False, True])
+    def test_delegation_without_target_is_single_at_every_complexity(
+        self, complexity: Complexity, planner_mode_declared: bool
+    ) -> None:
+        """FRE-1869: no external target, so the primary builds inline. No helper, no planner."""
         result = assess_decomposition(
-            _intent(TaskType.DELEGATION, Complexity.SIMPLE), _governance()
+            _intent(TaskType.DELEGATION, complexity),
+            _governance(),
+            planner_mode_declared=planner_mode_declared,
         )
         assert result.strategy == DecompositionStrategy.SINGLE
-        assert result.reason == "delegation_no_target_fallback_single"
-
-    def test_delegation_without_target_moderate_falls_back_to_hybrid(self) -> None:
-        result = assess_decomposition(
-            _intent(TaskType.DELEGATION, Complexity.MODERATE), _governance()
-        )
-        assert result.strategy == DecompositionStrategy.HYBRID
-        assert result.reason == "delegation_no_target_fallback_hybrid"
-
-    def test_delegation_without_target_complex_falls_back_to_decompose(self) -> None:
-        result = assess_decomposition(
-            _intent(TaskType.DELEGATION, Complexity.COMPLEX), _governance()
-        )
-        assert result.strategy == DecompositionStrategy.DECOMPOSE
-        assert result.reason == "delegation_no_target_fallback_decompose"
+        assert result.reason == "delegation_no_target_single"
 
     def test_delegation_with_target_configured_simple_routes_delegate(self) -> None:
         result = assess_decomposition(

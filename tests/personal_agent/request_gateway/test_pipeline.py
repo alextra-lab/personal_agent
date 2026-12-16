@@ -293,7 +293,7 @@ class TestRunGatewayPipeline:
         )
         assert coding_result.intent.task_type == TaskType.DELEGATION
         assert coding_result.decomposition.strategy != DecompositionStrategy.DELEGATE
-        assert coding_result.decomposition.reason.startswith("delegation_no_target_fallback")
+        assert coding_result.decomposition.reason == "delegation_no_target_single"
 
     @pytest.mark.asyncio
     async def test_decomposition_assessed_reason_telemetry_reflects_gate(
@@ -316,7 +316,7 @@ class TestRunGatewayPipeline:
             )
         events = [e for e in cap_logs if e.get("event") == "decomposition_assessed"]
         assert len(events) >= 1
-        assert all(e["reason"].startswith("delegation_no_target_fallback") for e in events)
+        assert all(e["reason"] == "delegation_no_target_single" for e in events)
         assert all(e["strategy"] != "delegate" for e in events)
 
         monkeypatch.setattr(get_settings(), "delegation_enabled", True)
@@ -532,6 +532,97 @@ class TestRunGatewayPipeline:
         assert "budget_trimmed" in evt
         assert "overflow_action" in evt
         assert "expansion_budget" in evt
+
+
+class TestInlineBuildStaysSingle:
+    """FRE-1869: a coding request with no external target stays SINGLE at every complexity.
+
+    The executor starts the planner and the helpers only for HYBRID and DECOMPOSE, so SINGLE
+    means no planner call and no helper. The primary builds in the session workspace.
+    """
+
+    _INLINE_BUILD = (
+        "Build a small Python command-line tool that converts a CSV file into a Markdown "
+        "table, with unit tests. Write it and run the tests yourself here in the chat. "
+        "Do not hand it to the development agent."
+    )
+    _LONG_COMPLEX_BUILD = (
+        "Implement a Python package that reads a CSV file, validates each column, and "
+        "converts the rows into a Markdown table. Write the parser, refactor the loader, "
+        "test every edge case, and fix any failing test. Then build a command-line entry "
+        "point, write the unit tests, and run them here in the chat."
+    )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("planner_mode_declared", [False, True])
+    async def test_the_measured_prompt_is_single(
+        self, monkeypatch: pytest.MonkeyPatch, planner_mode_declared: bool
+    ) -> None:
+        """AC-1: the prompt of trace 9039982242d3 (delegation, moderate) routes SINGLE."""
+        from personal_agent.config import get_settings
+        from personal_agent.request_gateway.types import Complexity
+
+        monkeypatch.setattr(get_settings(), "delegation_enabled", False)
+        monkeypatch.setattr(
+            "personal_agent.config.model_loader.primary_declares_planner_mode",
+            lambda **_: planner_mode_declared,
+        )
+        result = await run_gateway_pipeline(
+            user_message=self._INLINE_BUILD,
+            session_id="s",
+            session_messages=[],
+            trace_id="t",
+            mode=Mode.NORMAL,
+            memory_adapter=None,
+        )
+        assert result.intent.task_type == TaskType.DELEGATION
+        assert result.intent.complexity == Complexity.MODERATE
+        assert result.decomposition.strategy == DecompositionStrategy.SINGLE
+        assert result.decomposition.reason == "delegation_no_target_single"
+
+    @pytest.mark.asyncio
+    async def test_a_long_complex_coding_prompt_is_single(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-2: the COMPLEX branch no longer decomposes."""
+        from personal_agent.config import get_settings
+        from personal_agent.request_gateway.types import Complexity
+
+        monkeypatch.setattr(get_settings(), "delegation_enabled", False)
+        _close_planner_gate(monkeypatch)
+        result = await run_gateway_pipeline(
+            user_message=self._LONG_COMPLEX_BUILD,
+            session_id="s",
+            session_messages=[],
+            trace_id="t",
+            mode=Mode.NORMAL,
+            memory_adapter=None,
+        )
+        assert result.intent.task_type == TaskType.DELEGATION
+        assert result.intent.complexity == Complexity.COMPLEX
+        assert result.decomposition.strategy == DecompositionStrategy.SINGLE
+        assert result.decomposition.reason == "delegation_no_target_single"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("message", [_INLINE_BUILD, _LONG_COMPLEX_BUILD])
+    async def test_delegation_enabled_still_delegates(
+        self, monkeypatch: pytest.MonkeyPatch, message: str
+    ) -> None:
+        """AC-3: with an external target wired, the route is DELEGATE, unchanged."""
+        from personal_agent.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "delegation_enabled", True)
+        _close_planner_gate(monkeypatch)
+        result = await run_gateway_pipeline(
+            user_message=message,
+            session_id="s",
+            session_messages=[],
+            trace_id="t",
+            mode=Mode.NORMAL,
+            memory_adapter=None,
+        )
+        assert result.decomposition.strategy == DecompositionStrategy.DELEGATE
+        assert result.decomposition.reason == "delegation_route_external"
 
 
 class TestStage7BudgetResolvesActiveSelection:

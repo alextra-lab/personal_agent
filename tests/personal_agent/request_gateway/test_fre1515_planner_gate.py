@@ -63,9 +63,9 @@ TODAY: dict[tuple[TaskType, Complexity], tuple[DecompositionStrategy, str]] = {
 UNCHANGED: dict[tuple[TaskType, Complexity], tuple[DecompositionStrategy, str]] = {
     **{(TaskType.MEMORY_RECALL, c): (S, "memory_recall_always_single") for c in Complexity},
     **{(TaskType.SELF_IMPROVE, c): (S, "self_improve_always_single") for c in Complexity},
-    (TaskType.DELEGATION, Complexity.SIMPLE): (S, "delegation_no_target_fallback_single"),
-    (TaskType.DELEGATION, Complexity.MODERATE): (H, "delegation_no_target_fallback_hybrid"),
-    (TaskType.DELEGATION, Complexity.COMPLEX): (D, "delegation_no_target_fallback_decompose"),
+    (TaskType.DELEGATION, Complexity.SIMPLE): (S, "delegation_no_target_single"),
+    (TaskType.DELEGATION, Complexity.MODERATE): (S, "delegation_no_target_single"),
+    (TaskType.DELEGATION, Complexity.COMPLEX): (S, "delegation_no_target_single"),
 }
 
 

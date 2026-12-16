@@ -54,9 +54,10 @@ def assess_decomposition(
         governance: Governance context from Stage 3.
         delegation_enabled: Whether a delegation adapter is actually wired
             (``settings.delegation_enabled``). When False, TaskType.DELEGATION
-            falls back to a complexity-based strategy instead of DELEGATE —
+            falls back to SINGLE at every complexity instead of DELEGATE —
             DELEGATE would otherwise compose a DelegationPackage nothing can
-            receive (FRE-1376).
+            receive (FRE-1376). The primary then builds in the session
+            workspace or calls ``start_dev_job`` (FRE-1869).
         expansion_enabled: Whether worker expansion is allowed at all
             (``settings.expansion_enabled``). A study switch (FRE-1520), not a
             governance mode — brainstem modes that disable expansion also
@@ -176,22 +177,11 @@ def _apply_matrix(
         case TaskType.DELEGATION:
             if delegation_enabled:
                 return DecompositionStrategy.DELEGATE, "delegation_route_external"
-            match complexity:
-                case Complexity.SIMPLE:
-                    return (
-                        DecompositionStrategy.SINGLE,
-                        "delegation_no_target_fallback_single",
-                    )
-                case Complexity.MODERATE:
-                    return (
-                        DecompositionStrategy.HYBRID,
-                        "delegation_no_target_fallback_hybrid",
-                    )
-                case _:
-                    return (
-                        DecompositionStrategy.DECOMPOSE,
-                        "delegation_no_target_fallback_decompose",
-                    )
+            # FRE-1869: no external target, so the primary builds. It holds the session
+            # workspace tools and ``start_dev_job``; a helper holds neither ``write``,
+            # ``edit`` nor ``start_dev_job``, and the planner and a helper only add time
+            # before the primary builds the same thing again. SINGLE at every complexity.
+            return DecompositionStrategy.SINGLE, "delegation_no_target_single"
 
         case TaskType.TOOL_USE:
             return DecompositionStrategy.SINGLE, "tool_use_single"

@@ -46,8 +46,13 @@ x-hardening: &hardening
     - ALL
 
 services:
-  # One-shot: copies the configuration and the persona from git into the data volume at every `up`.
-  # The file in git stays the source of truth. It runs as root and exits.
+  # One-shot: copies the persona, the consent file and the Hindsight config from git into the data volume at
+  # every `up`. It copies `config.yaml` only when the volume has none (FRE-1860): the Webapp saves settings
+  # into that file, and a copy at every `up` would erase each save. The file in git is the starting point.
+  # To apply it again on purpose (master, README "Webapp: settings and the re-apply command"):
+  #   docker compose -p hermes run --rm -e HERMES_CONFIG_RESEED=1 hermes-config
+  # The switch is not in `environment` below: only the command line of that one run sets it, so a plain
+  # `up` can never see it. The old live file is kept as `config.yaml.before-reseed`. It runs as root and exits.
   hermes-config:
     build:
       context: .
@@ -61,7 +66,11 @@ services:
       HINDSIGHT_UID: *hindsight_uid
     command:
       - >-
-        cp /seed/config.yaml /opt/data/config.yaml && cp /seed/SOUL.md /opt/data/SOUL.md
+        if [ ! -e /opt/data/config.yaml ] || [ "$$HERMES_CONFIG_RESEED" = 1 ]; then
+        { [ ! -e /opt/data/config.yaml ] || cp -p /opt/data/config.yaml /opt/data/config.yaml.before-reseed; }
+        && cp /seed/config.yaml /opt/data/config.yaml
+        && chown "$$HERMES_UID:$$HERMES_UID" /opt/data/config.yaml && chmod 640 /opt/data/config.yaml; fi
+        && cp /seed/SOUL.md /opt/data/SOUL.md
         && cp /seed/shell-hooks-allowlist.json /opt/data/shell-hooks-allowlist.json
         && chown "$$HERMES_UID:$$HERMES_UID" /opt/data/shell-hooks-allowlist.json && chmod 600 /opt/data/shell-hooks-allowlist.json
         && mkdir -p /opt/data/cache/documents /opt/data/cache/images /opt/data/cache/audio /opt/data/logs/usage
@@ -178,9 +187,10 @@ services:
       # signal-cli can read a file that Hermes sends only with the same uid. The image remaps its own user
       # at boot (docker/stage2-hook.sh) and re-owns the files of the old uid 10000 once.
       HERMES_UID: *hermes_uid
-      # The Webapp (FRE-1842). HERMES_MANAGED makes PUT /api/config answer 409. It is not the control: the
-      # managed overlay below is, because it is merged over every write path (README, "Webapp").
-      HERMES_MANAGED: "true"
+      # The Webapp (FRE-1842). There is no HERMES_MANAGED here (FRE-1860): it made PUT /api/config answer 409,
+      # so the owner could not save a setting. It was never the control. The managed overlay below is, because
+      # it is merged over every write path (README, "Webapp"). A save lands in the live config.yaml, which
+      # hermes-config seeds once and does not overwrite.
       # The docker CLI of the image drives the sandboxes through this socket (Podman's Docker-compatible API).
       DOCKER_HOST: unix:///run/hermes-podman/podman.sock
     volumes:

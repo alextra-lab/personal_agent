@@ -118,6 +118,17 @@ def _client(*responses: dict[str, Any]) -> MagicMock:
     return client
 
 
+_NOTE_MESSAGE = {"role": "user", "content": BROKEN_TOOL_CALL_NOTE}
+
+
+def _rides_on_the_last_tool_result(messages: list[dict[str, Any]]) -> bool:
+    """The note ends the last tool result, and no user message follows a tool result (FRE-1865)."""
+    last_tool = max(i for i, m in enumerate(messages) if m["role"] == "tool")
+    return last_tool == len(messages) - 1 and str(messages[-1]["content"]).endswith(
+        f"\n\n{BROKEN_TOOL_CALL_NOTE}"
+    )
+
+
 async def _step(ctx: ExecutionContext, client: MagicMock) -> TaskState:
     session = MagicMock()
     session.add_message = AsyncMock()
@@ -238,7 +249,7 @@ class TestPrimaryReturnsToTheModelOnce:
         await _run_turn(ctx, client)
 
         second_messages = client.respond.await_args_list[1].kwargs["messages"]
-        assert second_messages[-1] == {"role": "user", "content": BROKEN_TOOL_CALL_NOTE}
+        assert _rides_on_the_last_tool_result(second_messages)
         assert all(_BROKEN not in str(m.get("content")) for m in second_messages)
         assert all(_BROKEN not in str(m.get("content")) for m in ctx.messages)
         assert ctx.broken_tool_call_retries == 1
@@ -415,7 +426,11 @@ _LIMIT_MESSAGE = "You have reached the tool call limit"
 
 
 def _forced_ctx() -> ExecutionContext:
-    """A turn over its tool limit: one tool round is in history and the last answer is forced."""
+    """A turn over its tool limit, as the gate leaves it, and the last answer is forced.
+
+    The gate fires after the model wrote its calls and before they run (FRE-1865). So the tail
+    is an assistant message with calls that no result answers, and the gate answers them.
+    """
     ctx = _ctx()
     ctx.messages.extend(
         [
@@ -430,9 +445,9 @@ def _forced_ctx() -> ExecutionContext:
                     }
                 ],
             },
-            {"role": "tool", "tool_call_id": "c1", "name": "web_search", "content": "result"},
         ]
     )
+    ex._answer_pending_calls_at_limit(ctx, limit="tool call limit")
     _with_helper_reports(ctx)
     ctx.force_synthesis_from_limit = True
     return ctx
@@ -442,9 +457,6 @@ def _forced_client(dialect: Dialect, *responses: dict[str, Any]) -> MagicMock:
     client = _client(*responses)
     client.dialect_for_role.return_value = dialect
     return client
-
-
-_NOTE_MESSAGE = {"role": "user", "content": BROKEN_TOOL_CALL_NOTE}
 
 
 @pytest.mark.parametrize("dialect", [Dialect.LLAMACPP_QWEN, Dialect.SCALEWAY])
@@ -481,7 +493,7 @@ class TestForcedLastAnswer:
         )
         assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in first_messages) == 1
         assert sum(_LIMIT_MESSAGE in str(m.get("content")) for m in second_messages) == 1
-        assert second_messages[-1] == _NOTE_MESSAGE
+        assert _rides_on_the_last_tool_result(second_messages)
         assert all(_BROKEN not in str(m.get("content")) for m in second_messages)
 
     @pytest.mark.asyncio
@@ -516,7 +528,7 @@ class TestForcedLastAnswer:
         assert first["tool_choice"] is None
         assert second["tool_choice"] is None
         assert second["tools"] == [_TOOL_DEF]
-        assert second["messages"][-1] == _NOTE_MESSAGE
+        assert _rides_on_the_last_tool_result(second["messages"])
 
     @pytest.mark.asyncio
     async def test_a_normal_pass_after_the_forced_retry_offers_the_tools_again(

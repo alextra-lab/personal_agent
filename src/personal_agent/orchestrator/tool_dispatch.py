@@ -68,6 +68,33 @@ def get_shared_tool_execution_layer() -> "ToolExecutionLayer":
     return _tool_execution_layer
 
 
+def deliver_mid_turn_note(messages: list[dict[str, Any]], note: str) -> None:
+    """Add a harness note to the history without opening a new user turn (FRE-1524, FRE-1865).
+
+    A ``user`` message after the tool results becomes the turn's last user turn. With
+    ``preserve_thinking`` off, the Qwen chat templates then drop the reasoning of every
+    earlier assistant message, so the rendered prefix changes and the backend re-prefills
+    the whole turn. A ``system`` message in the middle is not an option either: the
+    Flash-Next template raises on it. So the note rides on the last tool result: the
+    rendered prefix keeps every earlier byte, and the model reads the note after the result.
+
+    The last message is replaced by a copy, never edited in place, because other holders
+    can share the dict.
+
+    Args:
+        messages: The turn's history. Extended or changed at its tail, in place.
+        note: The note text for the model.
+    """
+    last = messages[-1] if messages else None
+    if last is not None and last.get("role") == "tool" and isinstance(last.get("content"), str):
+        messages[-1] = {**last, "content": f"{last['content']}\n\n{note}"}
+        return
+    # No tool result ends the list. Either no round has run yet, so no earlier assistant
+    # reasoning follows the user's query and there is no cached turn prefix to protect, or the
+    # tail is a user message that already ended the cached prefix. The note keeps its old form.
+    messages.append({"role": "user", "content": note})
+
+
 def not_revealed_error(tool_name: str) -> ToolErrorDetail:
     """Build the refusal of a skill-provided tool that the session has not revealed.
 

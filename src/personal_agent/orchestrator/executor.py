@@ -110,6 +110,7 @@ from personal_agent.orchestrator.routing import is_memory_recall_query
 from personal_agent.orchestrator.session import SessionManager
 from personal_agent.orchestrator.skills import tools_revealed_by
 from personal_agent.orchestrator.tool_dispatch import (
+    deliver_mid_turn_note,
     dispatch_tool_call,
     not_revealed_error,
     undispatched_failure,
@@ -164,7 +165,7 @@ from personal_agent.telemetry.redaction import round_coordinates
 from personal_agent.telemetry.spans import close_step_span, open_step_span
 from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools import ToolExecutionLayer, get_default_registry
-from personal_agent.tools.contract import dispatch_error
+from personal_agent.tools.contract import DispatchCode, dispatch_error
 from personal_agent.tools.executor import argument_length, mode_refusal
 from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.types import ToolErrorDetail
@@ -262,7 +263,7 @@ def _tool_budget_message(remaining: int) -> str:
         remaining: Tool rounds left before the primary loses tool access this turn.
 
     Returns:
-        The warning text. ``_deliver_tool_budget_warning`` adds it to the transcript.
+        The warning text. ``deliver_mid_turn_note`` adds it to the transcript.
     """
     if remaining == 0:
         return (
@@ -274,32 +275,6 @@ def _tool_budget_message(remaining: int) -> str:
         "(a round may hold several parallel calls). Prioritize synthesis — "
         "start another round only if it is strictly necessary to answer the user's question."
     )
-
-
-def _deliver_tool_budget_warning(messages: list[dict[str, Any]], warning: str) -> None:
-    """Add the tool-budget warning to the history without opening a new user turn (FRE-1524).
-
-    A ``user`` message after the tool results becomes the turn's last user turn. With
-    ``preserve_thinking`` off, the Qwen chat templates then drop the reasoning of every
-    earlier assistant message, so the rendered prefix changes and the backend re-prefills
-    the whole turn. A ``system`` message in the middle is not an option either: the
-    Flash-Next template raises on it. So the warning rides on the last tool result: the
-    rendered prefix keeps every earlier byte, and the model reads the unchanged text.
-
-    The last message is replaced by a copy, never edited in place, because other holders
-    can share the dict.
-
-    Args:
-        messages: The turn's history. Extended or changed at its tail, in place.
-        warning: The warning text from ``_tool_budget_message``.
-    """
-    last = messages[-1] if messages else None
-    if last is not None and last.get("role") == "tool" and isinstance(last.get("content"), str):
-        messages[-1] = {**last, "content": f"{last['content']}\n\n{warning}"}
-        return
-    # No tool result ends the list (no round has run yet): there is no cached turn prefix
-    # to protect, so the warning keeps its old form.
-    messages.append({"role": "user", "content": warning})
 
 
 def _turn_deadline_remaining(ctx: "ExecutionContext") -> float:
@@ -4062,7 +4037,7 @@ def _handle_broken_tool_call_reply(
         ctx.broken_tool_call_retries += 1
         if forced_answer:
             ctx.force_synthesis_retry = True
-        ctx.messages.append({"role": "user", "content": BROKEN_TOOL_CALL_NOTE})
+        deliver_mid_turn_note(ctx.messages, BROKEN_TOOL_CALL_NOTE)
         _log_planning_completed(
             ctx, model_role, trace_ctx, span_id, "broken_tool_call_retry", "llm_call"
         )
@@ -4080,6 +4055,84 @@ def _handle_broken_tool_call_reply(
         model_role=model_role,
         trace_ctx=trace_ctx,
         span_id=span_id,
+    )
+
+
+def _answer_calls_not_run(
+    ctx: ExecutionContext,
+    assistant_message: dict[str, Any],
+    *,
+    code: DispatchCode,
+    message: str,
+    next_action: str,
+    retryable: bool,
+    error: str,
+) -> None:
+    """Answer each tool call of an assistant message with a result that says it did not run.
+
+    The assistant message is already in history, so each of its calls needs a result before the
+    model is called again: every cloud API refuses a history with an unanswered call. None of the
+    calls runs. Each answer is recorded as a failed invocation that never reached dispatch, and
+    logs ``executed=False``, so nothing counts it as an executed tool (FRE-947).
+
+    Args:
+        ctx: Execution context. The answers are appended to ``messages``, in call order.
+        assistant_message: The assistant message that carries the calls.
+        code: The failure code of every answer.
+        message: What happened, for the model. ``{name}`` stands for the tool name.
+        next_action: What the model does next. ``{name}`` stands for the tool name.
+        retryable: Whether the same call can succeed later.
+        error: Why the call never ran, for the invocation record.
+    """
+    for call in assistant_message["tool_calls"]:
+        name = call["function"]["name"]
+        ctx.messages.append(
+            {
+                "tool_call_id": call["id"],
+                "role": "tool",
+                "name": name,
+                "content": undispatched_failure(
+                    name,
+                    dispatch_error(
+                        code,
+                        message.format(name=name),
+                        retryable=retryable,
+                        next_action=next_action.format(name=name),
+                    ),
+                    trace_id=ctx.trace_id,
+                ),
+            }
+        )
+        _record_undispatched_invocation(
+            ctx, tool_name=name, arguments=call["function"]["arguments"], error=error
+        )
+
+
+def _answer_pending_calls_at_limit(ctx: ExecutionContext, *, limit: str) -> None:
+    """Answer the tool calls that a limit stopped before they ran (FRE-1865).
+
+    The tool-limit gate and the spend gate fire after the model wrote its calls and before they
+    run, so the last message is an assistant message with unanswered calls. The forced-synthesis
+    prompt then has no tool result to ride on, and a ``user`` message after that assistant message
+    makes the Qwen templates drop its reasoning (FRE-1524). Each call gets a result that says
+    plainly that it did NOT run. The prompt rides on the last of them.
+
+    Args:
+        ctx: Execution context. Unchanged when its last message holds no tool calls.
+        limit: Which limit fired, in words for the model, such as ``"tool call limit"``.
+    """
+    last = ctx.messages[-1] if ctx.messages else None
+    if last is None or last.get("role") != "assistant" or not last.get("tool_calls"):
+        return
+    _answer_calls_not_run(
+        ctx,
+        last,
+        code="limit_reached",
+        message=f"{{name}} did NOT run: the {limit} for this turn was reached before it started. "
+        "This is not a result of {name}.",
+        next_action="Do not call {name} again. Answer from the results already gathered.",
+        retryable=False,
+        error=f"the {limit} was reached before the call ran",
     )
 
 
@@ -4107,33 +4160,16 @@ def _answer_cut_tool_calls(
     Returns:
         ``TaskState.LLM_CALL``.
     """
-    for call in assistant_message["tool_calls"]:
-        name = call["function"]["name"]
-        ctx.messages.append(
-            {
-                "tool_call_id": call["id"],
-                "role": "tool",
-                "name": name,
-                "content": undispatched_failure(
-                    name,
-                    dispatch_error(
-                        "output_cut",
-                        f"Your last response was cut at the output limit while it wrote {name}, "
-                        f"so {name} did not run.",
-                        retryable=True,
-                        next_action=f"Call {name} again. Keep your reasoning short and the "
-                        "arguments small.",
-                    ),
-                    trace_id=ctx.trace_id,
-                ),
-            }
-        )
-        _record_undispatched_invocation(
-            ctx,
-            tool_name=name,
-            arguments=call["function"]["arguments"],
-            error="the response was cut at the output limit",
-        )
+    _answer_calls_not_run(
+        ctx,
+        assistant_message,
+        code="output_cut",
+        message="Your last response was cut at the output limit while it wrote {name}, "
+        "so {name} did not run.",
+        next_action="Call {name} again. Keep your reasoning short and the arguments small.",
+        retryable=True,
+        error="the response was cut at the output limit",
+    )
     log.info(
         STEP_PLANNING_COMPLETED,
         trace_id=ctx.trace_id,
@@ -7417,7 +7453,7 @@ async def _finalize_llm_call_success(
             # cut call dropped from history. A second one ends the turn below.
             if ctx.length_stop_retries == 0:
                 ctx.length_stop_retries += 1
-                ctx.messages.append({"role": "user", "content": _CUT_TOOL_CALL_NOTE})
+                deliver_mid_turn_note(ctx.messages, _CUT_TOOL_CALL_NOTE)
                 log.info(
                     STEP_PLANNING_COMPLETED,
                     trace_id=ctx.trace_id,
@@ -8003,16 +8039,14 @@ async def step_llm_call(
                     reason="working_context_full",
                 )
             if limit_forced and not context_forced and not forced_retry:
-                ctx.messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "You have reached the tool call limit. "
-                            "Do NOT call any more tools. "
-                            "Using only the tool results already in this conversation, "
-                            "synthesize a complete, helpful answer to the user's original request."
-                        ),
-                    }
+                # FRE-1865: the gate answered the pending calls, so a tool result ends the
+                # list and the prompt rides on it.
+                deliver_mid_turn_note(
+                    ctx.messages,
+                    "You have reached the tool call limit. "
+                    "Do NOT call any more tools. "
+                    "Using only the tool results already in this conversation, "
+                    "synthesize a complete, helpful answer to the user's original request.",
                 )
                 log.info(
                     "force_synthesis_injected",
@@ -8029,7 +8063,7 @@ async def step_llm_call(
             _effective_max = _resolve_max_iterations(ctx)
             _budget_remaining = _effective_max - ctx.tool_iteration_count
             budget_message = _tool_budget_message(_budget_remaining)
-            _deliver_tool_budget_warning(ctx.messages, budget_message)
+            deliver_mid_turn_note(ctx.messages, budget_message)
             log.info(
                 "tool_budget_warning_injected",
                 trace_id=ctx.trace_id,
@@ -8200,11 +8234,13 @@ async def step_llm_call(
         # FRE-1529: inlined ONCE per turn, on the turn's first primary call. The owner
         # is that call's last user message: the user's own query, or on an expansion
         # turn the worker-synthesis prompt step_init appends before the call. Later
-        # rounds never inline, because the budget warning, forced synthesis and
-        # cite-only retry each append a user-role message that would otherwise become
-        # the "last user message" and take a full second copy (trace 91b57b5c: four
-        # copies, 154,096 prompt tokens). The owner's bytes never change afterwards, so
-        # the sequence stays a forward extension.
+        # rounds never inline, because the cite-only retry and the context-full prompt
+        # append a user-role message that would otherwise become the "last user
+        # message" and take a full second copy (trace 91b57b5c: four copies, 154,096
+        # prompt tokens). The budget warning, the forced-synthesis prompt and the
+        # broken-call and cut-call notes ride on a tool result (FRE-1524, FRE-1865).
+        # The owner's bytes never change afterwards, so the sequence stays a forward
+        # extension.
         # Fence order (ADR-0081 §D4/§D3): D3 salient highlights → the ADR-0122 §5
         # artifact-builder planning note → current date. Skill bodies left the fence in
         # ADR-0156 D2 (FRE-1577): a body arrives only as a read_skill result.
@@ -8879,6 +8915,7 @@ async def step_tool_execution(
                     },
                 }
             )
+            _answer_pending_calls_at_limit(ctx, limit="spend limit")
             ctx.force_synthesis_from_limit = True
             return TaskState.LLM_CALL
 
@@ -8941,6 +8978,7 @@ async def step_tool_execution(
             )
             # Route back to LLM_CALL with tools disabled so the model synthesizes
             # from all gathered results rather than returning a useless fallback.
+            _answer_pending_calls_at_limit(ctx, limit="tool call limit")
             ctx.force_synthesis_from_limit = True
             return TaskState.LLM_CALL
 

@@ -242,7 +242,7 @@ def _tool_budget_message(remaining: int) -> str:
         remaining: Tool rounds left before the primary loses tool access this turn.
 
     Returns:
-        The user-role message text to inject into the transcript.
+        The warning text. ``_deliver_tool_budget_warning`` adds it to the transcript.
     """
     if remaining == 0:
         return (
@@ -254,6 +254,32 @@ def _tool_budget_message(remaining: int) -> str:
         "(a round may hold several parallel calls). Prioritize synthesis — "
         "start another round only if it is strictly necessary to answer the user's question."
     )
+
+
+def _deliver_tool_budget_warning(messages: list[dict[str, Any]], warning: str) -> None:
+    """Add the tool-budget warning to the history without opening a new user turn (FRE-1524).
+
+    A ``user`` message after the tool results becomes the turn's last user turn. With
+    ``preserve_thinking`` off, the Qwen chat templates then drop the reasoning of every
+    earlier assistant message, so the rendered prefix changes and the backend re-prefills
+    the whole turn. A ``system`` message in the middle is not an option either: the
+    Flash-Next template raises on it. So the warning rides on the last tool result: the
+    rendered prefix keeps every earlier byte, and the model reads the unchanged text.
+
+    The last message is replaced by a copy, never edited in place, because other holders
+    can share the dict.
+
+    Args:
+        messages: The turn's history. Extended or changed at its tail, in place.
+        warning: The warning text from ``_tool_budget_message``.
+    """
+    last = messages[-1] if messages else None
+    if last is not None and last.get("role") == "tool" and isinstance(last.get("content"), str):
+        messages[-1] = {**last, "content": f"{last['content']}\n\n{warning}"}
+        return
+    # No tool result ends the list (no round has run yet): there is no cached turn prefix
+    # to protect, so the warning keeps its old form.
+    messages.append({"role": "user", "content": warning})
 
 
 def _turn_deadline_remaining(ctx: "ExecutionContext") -> float:
@@ -7766,12 +7792,7 @@ async def step_llm_call(
             _effective_max = _resolve_max_iterations(ctx)
             _budget_remaining = _effective_max - ctx.tool_iteration_count
             budget_message = _tool_budget_message(_budget_remaining)
-            ctx.messages.append(
-                {
-                    "role": "user",
-                    "content": budget_message,
-                }
-            )
+            _deliver_tool_budget_warning(ctx.messages, budget_message)
             log.info(
                 "tool_budget_warning_injected",
                 trace_id=ctx.trace_id,

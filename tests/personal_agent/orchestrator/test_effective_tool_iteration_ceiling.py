@@ -8,6 +8,8 @@ fails-if case is a *granted* turn, where the two values diverge.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
 import personal_agent.orchestrator.executor as ex
@@ -26,6 +28,14 @@ from personal_agent.request_gateway.types import (
     IntentResult,
     TaskType,
 )
+from tests._helpers.active_primary import paid_primary
+
+
+@pytest.fixture(autouse=True)
+def _paid_primary() -> Iterator[None]:
+    """FRE-1863: these tests assert the paid limits (25 rounds, the spend card at round 6)."""
+    with paid_primary():
+        yield
 
 
 def _gateway_output(task_type: TaskType) -> GatewayOutput:

@@ -124,7 +124,8 @@ async def test_hit_iteration_limit_bypasses_the_interval(mock_client_class: Magi
     _configure_mock_client(mock_client_class)
     session_manager = SessionManager()
     session_id = session_manager.create_session(Mode.NORMAL, Channel.CHAT)
-    over_limit = settings.orchestrator_max_tool_iterations + 1
+    # The shipped primary is local, so its ceiling is the local one (FRE-1863).
+    over_limit = settings.orchestrator_max_tool_iterations_local + 1
 
     with (
         patch("personal_agent.captains_log.capture.write_capture"),

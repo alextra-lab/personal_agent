@@ -209,11 +209,31 @@ def _get_tool_loop_policy(tool_name: str) -> ToolLoopPolicy:
         return ToolLoopPolicy()
 
 
+def _primary_is_local() -> bool:
+    """Return True when this turn's primary deployment is local and free (FRE-1863).
+
+    A fact of the deployment (local provider, no price in ``config/models.yaml``), never a
+    model name. An unresolvable deployment reads as not local, which keeps the paid limits.
+    """
+    active = _resolve_active_primary()
+    return active is not None and active.is_local
+
+
+def _base_tool_iterations() -> int:
+    """Return the tool-iteration ceiling before any grant: 50 on a local primary, else 25."""
+    if _primary_is_local():
+        return settings.orchestrator_max_tool_iterations_local
+    return settings.orchestrator_max_tool_iterations
+
+
 def _resolve_max_iterations(ctx: "ExecutionContext") -> int:
     """Return the effective max-tool-iterations ceiling for this request.
 
     The base ceiling is ``orchestrator_max_tool_iterations`` for every turn: the
-    task type does not allocate capability (ADR-0142 D1, FRE-1394). Any
+    task type does not allocate capability (ADR-0142 D1, FRE-1394). The one exception is
+    the deployment: a turn whose primary is local (local provider, no price) reads
+    ``orchestrator_max_tool_iterations_local`` instead, because a local round costs
+    nothing per token (FRE-1863). A paid model in the same session keeps the base. Any
     ``tool_iteration_bonus`` granted by a user "Continue" decision at a
     constraint pause (ADR-0076) is added on top, since the user explicitly
     opted to proceed past the original limit.
@@ -222,11 +242,7 @@ def _resolve_max_iterations(ctx: "ExecutionContext") -> int:
     D3 and D5 (FRE-1509) nothing adds to it: the grounding retry cites and cannot call a
     tool, and pre-generation forcing is withdrawn, so it stays 0.
     """
-    resolved = (
-        settings.orchestrator_max_tool_iterations
-        + ctx.tool_iteration_bonus
-        + ctx.grounding_retrieval_grant
-    )
+    resolved = _base_tool_iterations() + ctx.tool_iteration_bonus + ctx.grounding_retrieval_grant
     # ADR-0142 (FRE-1391): stamp the post-grant value actually used, so the route-trace
     # ledger records what ran rather than what was configured (AC-1). Re-stamped on
     # every call — including the reflection-cadence check on a tool-free turn — so the
@@ -454,6 +470,20 @@ def _resolve_context_max() -> int:
     from personal_agent.config.model_loader import resolve_active_context_length  # noqa: PLC0415
 
     return resolve_active_context_length("primary", fallback=settings.context_window_max_tokens)
+
+
+def _resolve_active_primary() -> "ActiveDeployment | None":
+    """Return the facts of the deployment that serves this turn's primary role (FRE-1863).
+
+    Reads the same per-turn selection as :func:`_resolve_context_max`. ``None`` when the
+    deployment cannot be resolved: callers then keep the cautious, paid-model limits.
+
+    Returns:
+        The active deployment, or ``None``.
+    """
+    from personal_agent.config.model_loader import resolve_active_deployment  # noqa: PLC0415
+
+    return resolve_active_deployment("primary")
 
 
 async def _report_turn_progress(ctx: "ExecutionContext") -> None:
@@ -1494,6 +1524,7 @@ _tool_registry: ToolRegistry | None = None
 _tool_execution_layer: ToolExecutionLayer | None = None
 
 if TYPE_CHECKING:  # pragma: no cover
+    from personal_agent.config.model_loader import ActiveDeployment
     from personal_agent.error_classification import ClassifiedError
     from personal_agent.grounding.entailment import ModelEntailmentJudge
     from personal_agent.llm_client.litellm_client import LiteLLMClient
@@ -7294,6 +7325,8 @@ async def _finalize_llm_call_success(
     # usage must not clobber a good prior reading with 0.
     if prompt_tokens:
         ctx.last_prompt_tokens = prompt_tokens
+        # FRE-1863: the part of the real prompt that the message estimate cannot see.
+        ctx.prompt_overhead_tokens = max(0, prompt_tokens - estimate_messages_tokens(ctx.messages))
     await _report_turn_progress(ctx)
 
     log.info(
@@ -7469,6 +7502,127 @@ async def _finalize_llm_call_success(
         return TaskState.SYNTHESIS
 
 
+async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
+    """Compact the turn's history when the next primary call can pass the trigger (FRE-1863).
+
+    The trigger is ``within_session_hard_threshold_ratio`` x the window of the session's
+    model. On a local model it is also less that model's output cap, so the prompt plus the
+    next reply stays within ``ratio x window``. The size is the estimate of ``ctx.messages`` (it counts
+    ``reasoning_content``) plus ``ctx.prompt_overhead_tokens``, which the previous call
+    measured for the system prompt and the tool definitions.
+
+    No card is raised. The compaction keeps the current request and the newest whole tool
+    exchanges, and summarises the rest (:func:`compact_turn_in_place`). When the history has
+    no tool round, the old head-middle-tail compaction runs instead. When the prompt is
+    still at or above the trigger after that, the turn answers from what it has
+    (``force_synthesis_from_limit``), again with no card: another tool round would only
+    grow the prompt. It then does not compact again on the answering call
+    (``compaction_gave_up``).
+
+    Not run on the one forced retry of a broken last answer (FRE-1801): the limit already
+    forced that answer, and compacting again would drop the context it needs.
+
+    Args:
+        ctx: Execution context. ``messages`` is replaced when the compaction runs.
+    """
+    from personal_agent.orchestrator.within_session_compression import (
+        compact_turn_in_place,
+        compress_in_place,
+        hard_compression_trigger,
+        needs_hard_compression,
+    )
+
+    # FRE-972: measure against the session's selected-model window (the same resolver the
+    # turn-status meter uses), not the static local-Qwen budget.
+    _active = _resolve_active_primary()
+    _window = _active.context_length if _active is not None else _resolve_context_max()
+    # The output cap is reserved on a local deployment only: its cap is a runaway bound sized
+    # from the largest real call (config/models.yaml, FRE-1834), so a reply of that size is
+    # plausible. A paid deployment's cap is a provider ceiling (128,000 on a 200,000 window), and
+    # reserving it would compact at about 40% of the window, where FRE-972 found a spurious gate.
+    _reserve = (_active.max_tokens or 0) if _active is not None and _active.is_local else 0
+    if (
+        not ctx.session_id
+        or ctx.force_synthesis_retry
+        or ctx.compaction_gave_up
+        or not needs_hard_compression(
+            ctx.messages,
+            _window,
+            reserve_tokens=_reserve,
+            overhead_tokens=ctx.prompt_overhead_tokens,
+        )
+    ):
+        return
+
+    _trigger = hard_compression_trigger(_window, _reserve)
+    _before = ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages)
+    log.info(
+        "within_session_compression_hard_trigger",
+        trace_id=ctx.trace_id,
+        session_id=ctx.session_id,
+        messages=len(ctx.messages),
+        max_tokens=_window,
+        estimated_prompt_tokens=_before,
+        trigger_tokens=_trigger,
+        output_reserve_tokens=_reserve,
+        asked_user=False,
+    )
+    try:
+        from personal_agent.events.bus import get_event_bus
+
+        _bus = get_event_bus()
+    except Exception:  # event-bus init failure must not block the loop
+        _bus = None
+    _keep = frozenset(ctx.skill_call_ids) | (
+        frozenset({ctx.memory_result_call_id}) if ctx.memory_result_call_id else frozenset()
+    )
+    try:
+        _turn = await compact_turn_in_place(
+            ctx.messages,
+            trace_id=ctx.trace_id,
+            session_id=ctx.session_id,
+            bus=_bus,
+            tail_tokens=int(settings.within_session_min_tail_ratio * _window),
+            keep_call_ids=_keep,
+        )
+        if _turn is not None:
+            ctx.messages = _turn[0]
+        else:
+            ctx.messages, _ = await compress_in_place(
+                ctx.messages,
+                trace_id=ctx.trace_id,
+                session_id=ctx.session_id,
+                trigger="hard",
+                bus=_bus,
+                keep_call_ids=_keep,
+            )
+    except Exception as exc:
+        # Compaction must never crash the orchestrator: the check below ends the turn when
+        # the prompt stays over the trigger, and Stage 7 at the next request boundary
+        # remains the safety net.
+        log.warning(
+            "within_session_compression_hard_failed",
+            trace_id=ctx.trace_id,
+            session_id=ctx.session_id,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+
+    _after = ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages)
+    if _after >= _trigger:
+        log.warning(
+            "within_turn_compaction_insufficient",
+            trace_id=ctx.trace_id,
+            session_id=ctx.session_id,
+            estimated_prompt_tokens=_after,
+            trigger_tokens=_trigger,
+            action="force_synthesis",
+            asked_user=False,
+        )
+        ctx.compaction_gave_up = True
+        ctx.force_synthesis_from_limit = True
+
+
 async def step_llm_call(
     ctx: ExecutionContext, session_manager: SessionManager, trace_ctx: TraceContext
 ) -> TaskState:
@@ -7486,91 +7640,13 @@ async def step_llm_call(
     Returns:
         Next state (TOOL_EXECUTION, SYNTHESIS, or FAILED).
     """
-    # ADR-0061 — within-session hard trigger.  Fires synchronously when the
-    # working messages list crosses the hard threshold (default 0.85 of the
-    # context window).  Layers above Stage 7 (which runs at request entry);
-    # this catches in-flight overflow caused by large tool responses.
-    from personal_agent.orchestrator.within_session_compression import (
-        compress_in_place,
-        needs_hard_compression,
-    )
-
-    # FRE-972: measure against the session's selected-model window (the same
-    # resolver the turn-status meter uses), not the static local-Qwen budget —
-    # else a larger-window cloud primary hits this gate and its consent popup
-    # far below its real window.
-    _effective_max_tokens = _resolve_context_max()
-    # FRE-1801: not on the one forced retry of a broken last answer. The owner already chose
-    # "Stop here" (or the limit already forced the answer), and asking again would add the limit
-    # message a second time.
-    if (
-        ctx.session_id
-        and not ctx.force_synthesis_retry
-        and needs_hard_compression(ctx.messages, _effective_max_tokens)
-    ):
-        # ADR-0076: ask before silently summarising history. "Stop here"
-        # produces a final answer from current context; "Compress and continue"
-        # (the default) runs the existing within-session compression.
-        _max_tokens = _effective_max_tokens
-        _tokens = estimate_messages_tokens(ctx.messages)
-        _pct = (100.0 * _tokens / _max_tokens) if _max_tokens else 0.0
-        _compress_action = await _maybe_pause_for_constraint(
-            session_id=ctx.session_id,
-            trace_id=ctx.trace_id,
-            user_id=ctx.user_id,
-            constraint="context_compression",
-            context=(
-                f"Context is at {_pct:.0f}% of the window "
-                f"({_tokens:,} / {_max_tokens:,} tokens). "
-                "Compressing will summarise older turns."
-            ),
-            ctx=ctx,
-        )
-        # ADR-0142 D4a (FRE-1392): the lifetime cap can bind while this pause is
-        # in flight — stop straight to synthesis rather than compressing or
-        # continuing into another LLM call for a turn that is already ending.
-        if ctx.turn_stopped_early:
-            return TaskState.SYNTHESIS
-        if _compress_action == "stop_here":
-            log.info(
-                "context_compression_declined",
-                trace_id=ctx.trace_id,
-                session_id=ctx.session_id,
-            )
-            ctx.force_synthesis_from_limit = True
-        else:
-            try:
-                from personal_agent.events.bus import get_event_bus
-
-                _bus = get_event_bus()
-            except Exception:  # event-bus init failure must not block the loop
-                _bus = None
-            log.info(
-                "within_session_compression_hard_trigger",
-                trace_id=ctx.trace_id,
-                session_id=ctx.session_id,
-                messages=len(ctx.messages),
-                max_tokens=_effective_max_tokens,
-            )
-            try:
-                ctx.messages, _ = await compress_in_place(
-                    ctx.messages,
-                    trace_id=ctx.trace_id,
-                    session_id=ctx.session_id,
-                    trigger="hard",
-                    bus=_bus,
-                    keep_call_ids=frozenset(ctx.skill_call_ids),
-                )
-            except Exception as exc:
-                # Pre-LLM compression must never crash the orchestrator: Stage 7
-                # at the next request boundary remains the safety net.
-                log.warning(
-                    "within_session_compression_hard_failed",
-                    trace_id=ctx.trace_id,
-                    session_id=ctx.session_id,
-                    error=str(exc),
-                    error_type=type(exc).__name__,
-                )
+    # ADR-0061 — within-session hard trigger.  Fires synchronously when the next call can
+    # pass the trigger: 0.85 x the window, less the output cap of that call (FRE-1863).
+    # Layers above Stage 7 (which runs at request entry); this catches in-flight growth
+    # caused by tool results and reasoning. No card: the owner removed the question for
+    # within-turn compaction on 2026-12-16 (its default, "Stop here", ended an unattended
+    # long turn at the point where compaction was the way to finish it).
+    await _compact_within_turn_if_needed(ctx)
 
     # Determine which model to call
     if ctx.gateway_output is not None and ctx.selected_model_role is None:
@@ -8576,8 +8652,26 @@ async def step_tool_execution(
     # run unchecked to the ceiling with no chance for the user to intervene. The
     # threshold always sits below the ceiling: AppConfig refuses a threshold at or
     # above orchestrator_max_tool_iterations, and a grant only raises the ceiling.
+    # FRE-1863: not on a local primary. A local round has no price to review, so the card
+    # has no purpose there. The turn runs on to the ceiling (50), where the limit pause
+    # still applies.
+    _spend_review_applies = not _primary_is_local()
     if (
-        not ctx.spend_pause_raised
+        not _spend_review_applies
+        and ctx.tool_iteration_count == settings.orchestrator_spend_threshold
+    ):
+        log.info(
+            "spend_threshold_not_applicable",
+            trace_id=ctx.trace_id,
+            session_id=ctx.session_id,
+            iteration=ctx.tool_iteration_count,
+            threshold=settings.orchestrator_spend_threshold,
+            reason="primary_deployment_is_local",
+            asked_user=False,
+        )
+    if (
+        _spend_review_applies
+        and not ctx.spend_pause_raised
         and ctx.tool_iteration_count >= settings.orchestrator_spend_threshold
     ):
         ctx.spend_pause_raised = True

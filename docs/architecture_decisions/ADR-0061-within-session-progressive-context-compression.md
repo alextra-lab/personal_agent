@@ -1,6 +1,6 @@
 # ADR-0061: Within-Session Progressive Context Compression (head-middle-tail)
 
-**Status:** Accepted — Implemented 2026-05-01 (FRE-251); soft trigger retired 2026-07-22 (FRE-941); hard trigger repaired 2026-07-23 (FRE-942 — the tail band had a floor but no ceiling, so a run of large trailing tool results accumulated a verbatim tail up to 2.65× the window and the pass achieved zero net reduction; see §D3 amendment)
+**Status:** Accepted — Implemented 2026-05-01 (FRE-251); **hard trigger amended 2026-12-16 (FRE-1863: no confirmation card, a lower trigger, and a within-turn compaction; see the amendment under §D1)**; soft trigger retired 2026-07-22 (FRE-941); hard trigger repaired 2026-07-23 (FRE-942 — the tail band had a floor but no ceiling, so a run of large trailing tool results accumulated a verbatim tail up to 2.65× the window and the pass achieved zero net reduction; see §D3 amendment)
 **Date:** 2026-05-01
 **Deciders:** Project owner
 **Depends on:** ADR-0038 (Context Compressor Model), ADR-0041 (Event Bus — Redis Streams), ADR-0043 (Three-Layer Architectural Separation), ADR-0047 (Context Management & Observability), ADR-0054 (Feedback Stream Bus Convention)
@@ -69,6 +69,37 @@ Both tiers measure `estimate_messages_tokens(messages)` from `orchestrator/conte
 |------|-----------|------|----------------|
 | Soft | `≥ context_compression_threshold_ratio × max` (default 0.65) | Async, fire-and-forget; compressor LLM runs between turns | None — runs after `REPLY_READY` |
 | Hard | `≥ within_session_hard_threshold_ratio × max` (default 0.85) | **Synchronous mid-orchestration** — blocks `step_llm_call` for ≤ 30 s | One compressor call (≤ 25 s timeout per ADR-0038) |
+
+> **Amendment 2026-12-16 (FRE-1863, owner decision) — what the hard tier no longer does.**
+>
+> - **It no longer asks.** The hard tier raised a `context_compression` card (ADR-0076) whose default
+>   was "Stop here". An unattended long turn ended at the point where compaction was the way to finish
+>   it (a Qwen4 build turn on 2026-12-05 reached 108,595 prompt tokens, 83% of the window, near the
+>   trigger). The hard tier now compacts and continues. The card, and the `context_compression_declined`
+>   emit that went with "Stop here", are gone from this path. Every other constraint card stays.
+> - **On a local model it no longer fires at `0.85 x window`.** The trigger is `0.85 x window` less the
+>   output cap of the next call (`max_tokens` of the primary), so that prompt plus reply stays within
+>   `0.85 x window`. On Qwen4 (window 131,072, cap 16,384) that is 95,027 tokens. The window stays 131,072.
+>   The trigger never falls below half of `0.85 x window`. A paid model keeps `0.85 x window`: its
+>   `max_tokens` is a provider ceiling (128,000 on a 200,000 window), not a plausible reply size.
+> - **It no longer measures the messages alone.** The size is the estimate of the messages plus the
+>   overhead that the previous call measured for the system prompt and the tool definitions
+>   (`ExecutionContext.prompt_overhead_tokens`). The estimate counts an assistant message's
+>   `reasoning_content`, which it did not see before.
+> - **It no longer anchors on a user message inside a turn.** `compress_in_place` keeps the first user
+>   message and a user-anchored tail. Inside one turn no user message follows the request, so it
+>   summarised the request and the newest tool exchange and left the list ending on the summary.
+>   `compact_turn_in_place` keeps the leading system messages, the current request, the `read_skill`
+>   exchanges and the recalled-memory exchange of the turn, and the newest whole tool exchanges (up to
+>   `within_session_min_tail_ratio x window`). It summarises the rest. The summary rides on the first kept
+>   assistant message, so a call is never cut from its result. A history with no tool round still uses
+>   `compress_in_place`.
+> - **It no longer lets a failed compaction grow the turn.** When the prompt is still at or over the
+>   trigger afterwards, the turn answers from what it has (`force_synthesis_from_limit`, no card) and does
+>   not compact again on that call. The log event is `within_turn_compaction_insufficient`.
+>
+> The compressor role is a separate deployment from the primary (`config/model_roles.yaml`). Its input is
+> bounded to its own window (see `context_compressor.compress_turns`).
 
 The soft trigger is the existing path; nothing about it changes except the helpers it calls. The hard trigger is new — fired from inside the orchestrator loop when a fresh tool result pushes the working messages list across the line.
 

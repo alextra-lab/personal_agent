@@ -1,0 +1,369 @@
+"""FRE-1863 AC-1: a long turn compacts without a card, and the next call is below the trigger.
+
+The compaction runs inside ``step_llm_call`` when the next call can pass the trigger
+(0.85 x window - the output cap). It must:
+
+* ask nobody (no ``context_compression`` card);
+* keep the current request verbatim, exactly once, and the last tool exchange whole;
+* never cut a tool call from its tool result;
+* leave a history that the role fixer and the wire sanitiser do not rewrite;
+* count the reasoning trace and the overhead of the system prompt and the tools.
+
+The summariser is mocked in every test: the real compressor role is a paid API.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from personal_agent.config import settings
+from personal_agent.governance.models import Mode
+from personal_agent.llm_client.history_sanitiser import sanitise_messages
+from personal_agent.llm_client.models import Dialect
+from personal_agent.orchestrator import executor as ex
+from personal_agent.orchestrator.channels import Channel
+from personal_agent.orchestrator.context_window import estimate_messages_tokens
+from personal_agent.orchestrator.types import ExecutionContext
+from personal_agent.telemetry.trace import TraceContext
+
+# qwen4-35b-a3b: window 131,072, output cap 16,384, ratio 0.85.
+_TRIGGER = int(131072 * 0.85) - 16384  # 95,027
+_WSC = "personal_agent.orchestrator.within_session_compression"
+_REQUEST = "Build the Akamai page from the spec in the repo."
+_WORDS = "alpha bravo charlie delta echo foxtrot golf hotel india juliet "
+
+
+@pytest.fixture(autouse=True)
+def _restore_executor_tool_globals() -> Any:
+    saved_registry = ex._tool_registry
+    saved_layer = ex._tool_execution_layer
+    yield
+    ex._tool_registry = saved_registry
+    ex._tool_execution_layer = saved_layer
+
+
+def _call(call_id: str, name: str = "read") -> dict[str, Any]:
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}}
+
+
+def _round(i: int, *, result_words: int, reasoning_words: int = 0) -> list[dict[str, Any]]:
+    """One tool round: an assistant message (with its reasoning) and its result."""
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [_call(f"c{i}")],
+    }
+    if reasoning_words:
+        assistant["reasoning_content"] = f"round {i}: " + _WORDS * (reasoning_words // 10)
+    result = {
+        "role": "tool",
+        "tool_call_id": f"c{i}",
+        "name": "read",
+        # Tool results that come back as distinct text per round, under the pre-pass bound
+        # of 800 tokens would stay verbatim; these are large, so the pre-pass stubs them.
+        "content": f"result {i} " + _WORDS * (result_words // 10),
+    }
+    return [assistant, result]
+
+
+def _turn(
+    rounds: int, *, result_words: int = 5000, reasoning_words: int = 0
+) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "an earlier question"},
+        {"role": "assistant", "content": "an earlier answer"},
+        {"role": "user", "content": _REQUEST},
+    ]
+    for i in range(rounds):
+        messages.extend(_round(i, result_words=result_words, reasoning_words=reasoning_words))
+    return messages
+
+
+def _ctx(messages: list[dict[str, Any]], **fields: Any) -> ExecutionContext:
+    ctx = ExecutionContext(
+        session_id="sess-1863",
+        trace_id="trace-1863",
+        user_message=_REQUEST,
+        mode=Mode.NORMAL,
+        channel=Channel.CHAT,
+        messages=list(messages),
+    )
+    # Mid-turn: the first call already inlined the turn context into the request.
+    ctx.turn_context_inlined = True
+    for name, value in fields.items():
+        setattr(ctx, name, value)
+    return ctx
+
+
+def _llm() -> MagicMock:
+    client = MagicMock()
+    client.respond = AsyncMock(
+        return_value={
+            "content": "done",
+            "tool_calls": [],
+            "response_id": None,
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        }
+    )
+    client.model_configs = {}
+    client.dialect_for_role.return_value = Dialect.LLAMACPP_QWEN
+    return client
+
+
+async def _run(
+    ctx: ExecutionContext,
+    *,
+    summary: str = "## Conversation Summary\n- **Facts:** read the spec files.",
+    pause: AsyncMock | None = None,
+) -> tuple[MagicMock, AsyncMock, AsyncMock]:
+    """Run the real ``step_llm_call``; return the client, the pause spy and the summariser."""
+    client = _llm()
+    pause = pause if pause is not None else AsyncMock(return_value="stop_here")
+    summarise = AsyncMock(return_value=(summary, 7))
+    with (
+        patch("personal_agent.orchestrator.skills.assemble_skill_catalog", return_value=""),
+        patch("personal_agent.llm_client.factory.get_llm_client", return_value=client),
+        patch(
+            "personal_agent.orchestrator.executor.get_default_registry",
+            return_value=MagicMock(get_tool_definitions_for_llm=MagicMock(return_value=[])),
+        ),
+        patch.object(ex, "_maybe_pause_for_constraint", pause),
+        patch(f"{_WSC}.summarize_middle", summarise),
+        patch(f"{_WSC}.record_compression", AsyncMock()),
+    ):
+        await ex.step_llm_call(
+            ctx, MagicMock(), TraceContext(trace_id=ctx.trace_id, session_id=ctx.session_id)
+        )
+    return client, pause, summarise
+
+
+def _sent(client: MagicMock) -> list[dict[str, Any]]:
+    return list(client.respond.await_args.kwargs["messages"])
+
+
+def _assert_pairs_whole(messages: list[dict[str, Any]]) -> None:
+    calls = {c["id"] for m in messages for c in (m.get("tool_calls") or [])}
+    results = {m["tool_call_id"] for m in messages if m.get("role") == "tool"}
+    assert calls == results, f"a call and its result were separated: {calls ^ results}"
+    seen: set[str] = set()
+    for m in messages:
+        for c in m.get("tool_calls") or []:
+            seen.add(c["id"])
+        if m.get("role") == "tool":
+            assert m["tool_call_id"] in seen, "a result comes before its call"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_over_the_trigger_compacts_without_a_card_and_the_next_call_is_below_it() -> (
+    None
+):
+    messages = _turn(rounds=14)
+    assert estimate_messages_tokens(messages) > _TRIGGER
+
+    client, pause, summarise = await _run(_ctx(messages))
+
+    assert pause.await_count == 0, "a card was raised for within-turn compaction"
+    assert summarise.await_count == 1
+    sent = _sent(client)
+    assert estimate_messages_tokens(sent) < _TRIGGER
+    # The turn goes on: the call carries tools in the normal way, not a forced synthesis.
+    assert sent[-1]["role"] == "tool"
+    assert sent[-1]["tool_call_id"] == "c13"
+
+
+@pytest.mark.asyncio
+async def test_the_request_stays_once_and_verbatim_and_the_summary_is_present() -> None:
+    client, _, _ = await _run(_ctx(_turn(rounds=14)), summary="THE-SUMMARY")
+    sent = _sent(client)
+
+    assert [m["content"] for m in sent if m["role"] == "user"] == [_REQUEST]
+    assert sum("THE-SUMMARY" in str(m.get("content")) for m in sent) == 1
+    assert sent[0]["role"] == "system"
+    assert sent[1] == {"role": "user", "content": _REQUEST}
+
+
+@pytest.mark.asyncio
+async def test_no_tool_call_is_cut_from_its_result_and_the_history_is_well_formed() -> None:
+    client, _, _ = await _run(_ctx(_turn(rounds=14)))
+    sent = _sent(client)
+
+    _assert_pairs_whole(sent)
+    roles = [m["role"] for m in sent]
+    assert all(a != b for a, b in zip(roles, roles[1:], strict=False) if a == "assistant")
+    fixed = ex._validate_and_fix_conversation_roles(sent)
+    wire, _ = sanitise_messages(fixed, emit_telemetry=False)
+    assert len(wire) == len(sent), "the role fixer or the sanitiser dropped or merged a message"
+    assert estimate_messages_tokens(wire) < _TRIGGER
+
+
+@pytest.mark.asyncio
+async def test_a_parallel_round_stays_whole() -> None:
+    messages = _turn(rounds=14)
+    messages.append(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [_call("p1"), _call("p2"), _call("p3")],
+        }
+    )
+    for pid in ("p1", "p2", "p3"):
+        messages.append(
+            {"role": "tool", "tool_call_id": pid, "name": "read", "content": "small " + pid}
+        )
+    assert estimate_messages_tokens(messages) > _TRIGGER
+    client, pause, summarise = await _run(_ctx(messages))
+    sent = _sent(client)
+
+    assert pause.await_count == 0
+    assert summarise.await_count == 1
+    _assert_pairs_whole(sent)
+    assert [m["tool_call_id"] for m in sent[-3:]] == ["p1", "p2", "p3"]
+    assert sent[-4]["tool_calls"][0]["id"] == "p1"
+
+
+@pytest.mark.asyncio
+async def test_a_skill_exchange_of_this_turn_stays_verbatim() -> None:
+    body = "SKILL BODY " * 500
+    messages = _turn(rounds=0)
+    messages.append({"role": "assistant", "content": "", "tool_calls": [_call("sk", "read_skill")]})
+    messages.append({"role": "tool", "tool_call_id": "sk", "name": "read_skill", "content": body})
+    for i in range(14):
+        messages.extend(_round(i, result_words=5000))
+    ctx = _ctx(messages, skill_call_ids=["sk"])
+
+    client, _, summarise = await _run(ctx)
+    sent = _sent(client)
+
+    assert any(m.get("tool_call_id") == "sk" and m["content"] == body for m in sent)
+    assert body not in str(summarise.await_args.args[0])
+    _assert_pairs_whole(sent)
+
+
+@pytest.mark.asyncio
+async def test_reasoning_alone_brings_the_gate_over_the_trigger() -> None:
+    """AC-2 at the gate: the same turn without its reasoning stays under the trigger."""
+    plain = _turn(rounds=10, result_words=3000)
+    thinking = _turn(rounds=10, result_words=3000, reasoning_words=4000)
+    assert estimate_messages_tokens(plain) < _TRIGGER < estimate_messages_tokens(thinking)
+
+    _, _, plain_summary = await _run(_ctx(plain))
+    _, _, thinking_summary = await _run(_ctx(thinking))
+
+    assert plain_summary.await_count == 0
+    assert thinking_summary.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_the_overhead_of_the_system_prompt_and_tools_counts_toward_the_gate() -> None:
+    """The estimate sees the messages only; the previous call measured the rest."""
+    messages = _turn(rounds=10)
+    assert estimate_messages_tokens(messages) < _TRIGGER
+
+    _, _, without = await _run(_ctx(messages))
+    _, _, with_overhead = await _run(_ctx(messages, prompt_overhead_tokens=25_000))
+
+    assert without.await_count == 0
+    assert with_overhead.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_summary_still_shrinks_the_history_and_leaves_it_well_formed() -> None:
+    from personal_agent.orchestrator.context_compressor import FALLBACK_MARKER
+
+    client, pause, _ = await _run(_ctx(_turn(rounds=14)), summary=FALLBACK_MARKER)
+    sent = _sent(client)
+
+    assert pause.await_count == 0
+    _assert_pairs_whole(sent)
+    assert [m["content"] for m in sent if m["role"] == "user"].count(_REQUEST) == 1
+    assert sent[-1]["tool_call_id"] == "c13"
+    assert estimate_messages_tokens(sent) < _TRIGGER
+
+
+@pytest.mark.asyncio
+async def test_a_compaction_that_cannot_get_below_the_trigger_ends_the_turn_without_a_card() -> (
+    None
+):
+    """One result larger than the trigger: nothing to drop. The turn answers, no card."""
+    messages = _turn(rounds=0)
+    messages.extend(_round(0, result_words=9000))
+    messages.extend(_round(1, result_words=1_000_000 // 10))  # about 100k tokens, in the tail
+    ctx = _ctx(messages)
+
+    client, pause, _ = await _run(ctx)
+
+    assert pause.await_count == 0
+    assert ctx.force_synthesis_from_limit is False  # consumed by the answering call
+    assert ctx.compaction_gave_up is True
+    kwargs = client.respond.await_args.kwargs
+    # The answering call: tools withdrawn or pinned to "none", and the limit note is there.
+    assert kwargs["tool_choice"] == "none" or not kwargs.get("tools")
+    assert "synthesize" in str(kwargs["messages"][-1]["content"])
+
+
+@pytest.mark.asyncio
+async def test_a_history_with_no_tool_round_still_compacts_the_old_way_without_a_card() -> None:
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "system prompt"}]
+    for i in range(12):
+        messages.append({"role": "user", "content": f"q{i} " + _WORDS * 4000})
+        messages.append({"role": "assistant", "content": f"a{i} " + _WORDS * 3000})
+    messages.append({"role": "user", "content": _REQUEST})
+    assert estimate_messages_tokens(messages) > _TRIGGER
+
+    client, pause, summarise = await _run(_ctx(messages))
+
+    assert pause.await_count == 0
+    assert summarise.await_count == 1
+    sent = _sent(client)
+    assert sent[-1] == {"role": "user", "content": _REQUEST}
+    assert estimate_messages_tokens(sent) < _TRIGGER
+
+
+@pytest.mark.asyncio
+async def test_a_turn_below_the_trigger_is_left_alone() -> None:
+    messages = _turn(rounds=3)
+    client, pause, summarise = await _run(_ctx(messages))
+
+    assert summarise.await_count == 0
+    assert pause.await_count == 0
+    assert _sent(client)[-1]["tool_call_id"] == "c2"
+
+
+@pytest.mark.asyncio
+async def test_the_window_stays_131072_and_the_reserve_is_the_output_cap() -> None:
+    from personal_agent.orchestrator.within_session_compression import needs_hard_compression
+
+    near = [{"role": "user", "content": _WORDS * 9000}]
+    assert estimate_messages_tokens(near) > 80_000
+    ratio = settings.within_session_hard_threshold_ratio
+    assert int(131072 * ratio) - 16384 == _TRIGGER
+    assert needs_hard_compression(near, 131072, reserve_tokens=16384) is (
+        estimate_messages_tokens(near) >= _TRIGGER
+    )
+    assert needs_hard_compression([{"role": "user", "content": "x"}], 131072) is False
+
+
+@pytest.mark.asyncio
+async def test_the_hard_trigger_emit_states_the_trigger_the_reserve_and_that_nobody_was_asked() -> (
+    None
+):
+    """AC-4: the emit of the replaced mechanism says what it no longer does."""
+    import structlog.testing
+
+    with structlog.testing.capture_logs() as captured:
+        await _run(_ctx(_turn(rounds=14)))
+
+    events = {e["event"]: e for e in captured}
+    trigger = events["within_session_compression_hard_trigger"]
+    assert trigger["trigger_tokens"] == _TRIGGER
+    assert trigger["output_reserve_tokens"] == 16384
+    assert trigger["max_tokens"] == 131072
+    assert trigger["asked_user"] is False
+    assert trigger["estimated_prompt_tokens"] >= _TRIGGER
+    assert "context_compression_declined" not in events
+    done = events["within_turn_compaction_completed"]
+    assert done["asked_user"] is False

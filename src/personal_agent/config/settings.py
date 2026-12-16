@@ -312,14 +312,27 @@ class AppConfig(BaseSettings):
             "otherwise) so gathered results are never silently discarded."
         ),
     )
+    orchestrator_max_tool_iterations_local: int = Field(
+        default=50,
+        ge=0,
+        description=(
+            "FRE-1863 (owner, 2026-12-16): the tool-iteration ceiling of a turn whose primary "
+            "deployment is local (local provider, no price in config/models.yaml). Replaces "
+            "orchestrator_max_tool_iterations for that turn. A local call costs nothing per "
+            "token, and a long build turn needs about 50 rounds. A paid deployment keeps "
+            "orchestrator_max_tool_iterations. The spend_threshold pause does not apply on a "
+            "local turn."
+        ),
+    )
     orchestrator_spend_threshold: int = Field(
         default=6,
         ge=1,
         description=(
             "ADR-0142 D2/D3 (FRE-1393): tool-iteration count that, once reached, raises the "
             "spend_threshold constraint pause -- once per turn -- asking the user whether to "
-            "continue or answer now. A count, not a cost estimate: twenty cheap calls and "
-            "twenty expensive ones trip it alike (deliberate, per D2). Sized from the ADR's "
+            "continue or answer now. Not raised when the primary deployment is local "
+            "(FRE-1863): a local call has no price to review. A count, not a cost estimate: "
+            "twenty cheap calls and twenty expensive ones trip it alike (deliberate, per D2). Sized from the ADR's "
             "own measurement: across 504 conversational turns the average was 1.42 iterations "
             "and 13 sat at or above 6, so a threshold in that region asks rarely. Must sit "
             "strictly below orchestrator_max_tool_iterations (refused at load otherwise)."
@@ -1286,8 +1299,10 @@ class AppConfig(BaseSettings):
         le=1.0,
         description=(
             "Fire synchronous mid-orchestration compression when estimated "
-            "tokens reach this fraction of context_window_max_tokens "
-            "(ADR-0061 §D1)."
+            "tokens reach this fraction of the model window, less the model's output cap "
+            "(ADR-0061 §D1; FRE-1863: no confirmation card, and the output cap is reserved). "
+            "The estimate counts reasoning_content and the system prompt and tool overhead "
+            "measured on the previous call."
         ),
     )
     within_session_min_tail_ratio: float = Field(

@@ -468,6 +468,15 @@ class ExecutionContext:
     # iterations within a turn; _report_turn_progress prefers this over the pre-call
     # estimate once a call has resolved with real usage.
     last_prompt_tokens: int = 0
+    # FRE-1863: what the last primary call carried beyond ``estimate_messages_tokens`` of its
+    # messages: the system prompt, the tool definitions and the estimator's own error. Set from
+    # the call's real ``prompt_tokens``; the within-turn compaction gate adds it to the estimate
+    # of the current messages, so it stays right after the list is compacted. 0 before the
+    # turn's first call.
+    prompt_overhead_tokens: int = 0
+    # FRE-1863: set when a within-turn compaction left the prompt at or over the trigger and the
+    # turn was sent to its answer. The gate then does not compact again on the answering call.
+    compaction_gave_up: bool = False
 
     # Memory enrichment (Phase 2.2)
     memory_context: list[dict[str, Any]] | None = None  # Retrieved conversations for context

@@ -30,7 +30,7 @@ This is not an isolated incident. It is a symptom of a design pattern: constrain
 
 **Which constraints get user-facing pauses (this ADR):**
 - **`tool_iteration_limit`** (`force_synthesis_from_limit`) — YES, full `CONSTRAINT_PAUSE` with decision card
-- **`context_compression`** (hard sync compression at `executor.py:1429`) — YES, full `CONSTRAINT_PAUSE`
+- **`context_compression`** (hard sync compression at `executor.py:1429`) — ~~YES, full `CONSTRAINT_PAUSE`~~ **No longer raised (FRE-1863, owner, 2026-12-16).** Within-turn compaction compacts and continues with no card; ADR-0061 §D1 holds the amendment. The option set and the PWA labels stay, so a stored preference and a card replayed from `session_events` still resolve, but no call site raises the constraint. Acceptance row 16 below no longer holds.
 - **Soft async compression** (`compression_manager.py:91`) — NO, remains silent. It's a background optimization, not a user-visible decision point.
 - **Stage 7 context truncation** (`context_window.py:54`) — NO, remains silent. It's a safety net that runs before every LLM call; pausing here would block every call.
 
@@ -549,5 +549,5 @@ All constraint governance events are logged via structlog with `trace_id` and `s
 | 13 | No-WS fallback | Trigger constraint via `POST /chat` (no active WS); default applied silently; `constraint_no_ws_default_applied` in structlog; no `CONSTRAINT_PAUSE` in `session_events` |
 | 14 | Waiter race fixed | Automated test: push `CONSTRAINT_PAUSE` and respond with `CONSTRAINT_DECISION` within same event loop tick; verify decision captured (not dropped as unknown waiter) |
 | 15 | Duplicate decision idempotent | Send same `CONSTRAINT_DECISION` twice for same `request_id`; second is silently dropped; executor acts exactly once; single `CONSTRAINT_RESOLVED` in `session_events` |
-| 16 | Compression pause | Fill context to 85%+ (send very long messages); trigger hard sync compression path; verify `CONSTRAINT_PAUSE` with `constraint=context_compression` arrives |
+| 16 | ~~Compression pause~~ **Retired by FRE-1863: no card is raised; the turn compacts and continues** | ~~Fill context to 85%+ (send very long messages); trigger hard sync compression path; verify `CONSTRAINT_PAUSE` with `constraint=context_compression` arrives~~ |
 | 17 | Action ID validation | Send `CONSTRAINT_DECISION` with invalid `action_id`; verify warning logged and `default_option` applied |

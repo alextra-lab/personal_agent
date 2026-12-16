@@ -30,6 +30,9 @@ log = get_logger(__name__)
 
 FALLBACK_MARKER = "[Earlier messages truncated]"
 
+#: Output cap of the summary call: ≤200 words ≈ 260-300 tokens; 320 enforces the prompt cap.
+_COMPRESSOR_MAX_TOKENS = 320
+
 _compressor_role_missing_logged: bool = False
 
 # Cause categories for the compaction fallback path (ADR-0092 observability, FRE-941).
@@ -239,7 +242,7 @@ async def compress_turns(
         _log_role_missing_once(trace_id)
         return FALLBACK_MARKER
 
-    formatted = _format_messages_for_compression(evicted_messages)
+    formatted = _format_within_compressor_window(evicted_messages, compressor_role, trace_id)
 
     try:
         from personal_agent.telemetry.trace import SystemTraceContext, TraceContext
@@ -256,7 +259,7 @@ async def compress_turns(
                 {"role": "system", "content": _COMPRESSOR_SYSTEM_PROMPT},
                 {"role": "user", "content": formatted},
             ],
-            max_tokens=320,  # ≤200 words ≈ 260-300 tokens; 320 enforces the prompt cap (FRE-576 F5)
+            max_tokens=_COMPRESSOR_MAX_TOKENS,  # ≤200 words ≈ 260-300 tokens; 320 enforces the prompt cap (FRE-576 F5)
             temperature=0.2,
             timeout_s=25.0,
             trace_ctx=compress_ctx,
@@ -303,13 +306,54 @@ async def compress_turns(
         return FALLBACK_MARKER
 
 
+_TRUNCATED_MARK = " …[truncated]"
+#: Fraction of the compressor window the call may fill. The token estimate is approximate.
+_COMPRESSOR_WINDOW_FILL = 0.9
+#: The largest part of a tool call's arguments that the compressor sees.
+_TOOL_CALL_ARGS_CHARS = 200
+
+
+def _render_tool_calls(tool_calls: Any) -> str:
+    """Render an assistant message's tool calls as ``name(arguments)`` for the compressor.
+
+    An assistant message that only calls tools has empty content. Without this line the summary
+    holds what came back but not what the assistant did (FRE-1863).
+
+    Args:
+        tool_calls: The ``tool_calls`` field of an assistant message.
+
+    Returns:
+        ``"name(args); name(args)"``, arguments cut to ``_TOOL_CALL_ARGS_CHARS``, or ``""``.
+    """
+    if not isinstance(tool_calls, list):
+        return ""
+    rendered: list[str] = []
+    for call in tool_calls:
+        if not isinstance(call, dict):
+            continue
+        nested = call.get("function")
+        function: dict[str, Any] = nested if isinstance(nested, dict) else call
+        name = str(function.get("name") or "tool")
+        arguments = str(function.get("arguments") or "")
+        if len(arguments) > _TOOL_CALL_ARGS_CHARS:
+            arguments = arguments[:_TOOL_CALL_ARGS_CHARS] + _TRUNCATED_MARK
+        rendered.append(f"{name}({arguments})")
+    return "; ".join(rendered)
+
+
 def _format_messages_for_compression(
     messages: list[dict[str, Any]],
+    *,
+    max_chars_per_message: int | None = None,
 ) -> str:
     """Format messages into a text block for the compressor prompt.
 
+    The ``reasoning_content`` of a message is not formatted: the summary is about decisions
+    and facts, and the reasoning is the largest part of a local model's turn.
+
     Args:
         messages: OpenAI-style message dicts to format.
+        max_chars_per_message: When set, a message text longer than this is cut and marked.
 
     Returns:
         Formatted text block with role labels.
@@ -318,13 +362,81 @@ def _format_messages_for_compression(
     for msg in messages:
         role = msg.get("role", "unknown")
         content = msg.get("content", "")
-        if not content:
+        text = content if isinstance(content, str) else (str(content) if content else "")
+        calls = _render_tool_calls(msg.get("tool_calls")) if role == "assistant" else ""
+        if not text and not calls:
             continue
-        if isinstance(content, str):
-            parts.append(f"[{role}]: {content}")
-        else:
-            parts.append(f"[{role}]: {content!s}")
+        if max_chars_per_message is not None and len(text) > max_chars_per_message:
+            text = text[:max_chars_per_message] + _TRUNCATED_MARK
+        if text:
+            parts.append(f"[{role}]: {text}")
+        if calls:
+            parts.append(f"[{role} called]: {calls}")
     return "\n\n".join(parts)
+
+
+def _format_within_compressor_window(
+    messages: list[dict[str, Any]], compressor_key: str, trace_id: str
+) -> str:
+    """Format *messages* so that the whole summary call fits the compressor's own window.
+
+    The call is the system prompt, this text and ``max_tokens=320`` of output. When the text
+    would pass the compressor deployment's window (the compressor is its own deployment, not
+    the primary), the largest messages are cut first, each to a common cap, until it fits.
+    Every message keeps its line. Only when even a 200-character cap does not fit are the
+    oldest messages dropped (FRE-1863).
+
+    Args:
+        messages: OpenAI-style message dicts to format.
+        compressor_key: The resolved compressor deployment key.
+        trace_id: Request trace identifier for telemetry.
+
+    Returns:
+        The formatted text, bounded to the compressor window when that window is known.
+    """
+    from personal_agent.config.model_loader import load_model_config
+    from personal_agent.llm_client.token_counter import estimate_tokens
+
+    formatted = _format_messages_for_compression(messages)
+    try:
+        definition = load_model_config().models.get(compressor_key)
+    except Exception:  # catalog trouble must not stop a compaction
+        definition = None
+    if definition is None:
+        return formatted
+    budget = (
+        int(definition.context_length * _COMPRESSOR_WINDOW_FILL)
+        - _COMPRESSOR_MAX_TOKENS
+        - estimate_tokens(_COMPRESSOR_SYSTEM_PROMPT)
+    )
+    if estimate_tokens(formatted) <= budget:
+        return formatted
+
+    original_tokens = estimate_tokens(formatted)
+    cap = max(
+        (len(m.get("content") or "") for m in messages if isinstance(m.get("content"), str)),
+        default=0,
+    )
+    kept = list(messages)
+    while True:
+        cap = int(cap * 0.7)
+        formatted = _format_messages_for_compression(kept, max_chars_per_message=max(cap, 200))
+        if estimate_tokens(formatted) <= budget:
+            break
+        if cap <= 200:
+            if len(kept) <= 1:
+                break
+            kept = kept[1:]
+    log.warning(
+        "context_compression_input_bounded",
+        trace_id=trace_id,
+        compressor=compressor_key,
+        compressor_window=definition.context_length,
+        input_tokens_before=original_tokens,
+        input_tokens_after=estimate_tokens(formatted),
+        messages_dropped=len(messages) - len(kept),
+    )
+    return formatted
 
 
 # ---------------------------------------------------------------------------

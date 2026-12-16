@@ -16,9 +16,11 @@ TRUNCATION_MARKER = {"role": "system", "content": "[Earlier messages truncated]"
 def estimate_message_tokens(message: dict[str, Any]) -> int:
     """Estimate token count for one message using a simple heuristic.
 
-    Accounts for both the main ``content`` field and any ``tool_calls``
-    payload (which can be large for tool-heavy turns but is invisible to the
-    naive ``content``-only estimate).
+    Accounts for the main ``content`` field, any ``tool_calls`` payload (which can be
+    large for tool-heavy turns but is invisible to the naive ``content``-only estimate),
+    and an assistant message's ``reasoning_content`` (FRE-1863). A local model's reasoning
+    trace is thousands of tokens per tool round, and inside a turn the chat template
+    renders it back into the prompt, so an estimate that skips it under-counts the prompt.
 
     Args:
         message: OpenAI-style chat message dict.
@@ -34,9 +36,12 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
     # Include tool_calls payload — assistant messages with large argument payloads
     # are not underestimated and accidentally kept when they should be evicted.
     tool_calls = message.get("tool_calls")
+    reasoning = message.get("reasoning_content")
     return max(
         1,
-        count_content_tokens(content) + (estimate_tokens(str(tool_calls)) if tool_calls else 0),
+        count_content_tokens(content)
+        + (estimate_tokens(str(tool_calls)) if tool_calls else 0)
+        + (estimate_tokens(reasoning) if isinstance(reasoning, str) and reasoning else 0),
     )
 
 

@@ -1,0 +1,145 @@
+"""FRE-1863: the compaction summary call must not itself pass the compressor's window.
+
+The compressor role is its own deployment (``config/model_roles.yaml``): on a Qwen4 session it is
+a paid cloud model with a 128,000-token window, not the Mac pool. The call carries a system
+prompt, the formatted middle band and an output cap of 320 tokens. The formatted band is bounded
+to what remains of the window. The real client is never reached: ``get_llm_client_for_key`` is
+patched in every test.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from personal_agent.llm_client.token_counter import estimate_tokens
+from personal_agent.orchestrator.context_compressor import (
+    _COMPRESSOR_SYSTEM_PROMPT,
+    FALLBACK_MARKER,
+    _format_messages_for_compression,
+    compress_turns,
+)
+from personal_agent.orchestrator.within_session_compression import compact_turn_in_place
+
+_WORDS = "alpha bravo charlie delta echo foxtrot golf hotel india juliet "
+_COMPRESSOR_WINDOW = 128_000  # gpt-5.4-mini, config/models.yaml
+_OUTPUT = 320
+
+
+def _client() -> MagicMock:
+    client = MagicMock()
+    client.respond = AsyncMock(
+        return_value={"content": "## Conversation Summary\n- **Facts:** ok", "usage": {}}
+    )
+    return client
+
+
+def _sent_user_tokens(client: MagicMock) -> int:
+    messages = client.respond.await_args.kwargs["messages"]
+    return sum(estimate_tokens(str(m["content"])) for m in messages)
+
+
+@pytest.mark.asyncio
+async def test_a_middle_larger_than_the_compressor_window_is_bounded_to_it() -> None:
+    middle = [
+        {"role": "assistant" if i % 2 else "user", "content": f"m{i} " + _WORDS * 6000}
+        for i in range(12)
+    ]
+    assert sum(estimate_tokens(m["content"]) for m in middle) > 2 * _COMPRESSOR_WINDOW
+    client = _client()
+
+    with patch(
+        "personal_agent.orchestrator.context_compressor.get_llm_client_for_key",
+        return_value=client,
+    ):
+        summary = await compress_turns(middle, trace_id="t")
+
+    assert summary != FALLBACK_MARKER
+    assert _sent_user_tokens(client) + _OUTPUT < _COMPRESSOR_WINDOW
+    # Every message still has a line: the bound shortens the largest, it drops none.
+    sent = client.respond.await_args.kwargs["messages"][1]["content"]
+    assert all(f"m{i} " in sent for i in range(12))
+
+
+@pytest.mark.asyncio
+async def test_a_middle_inside_the_window_is_sent_whole() -> None:
+    middle = [{"role": "user", "content": "short question"}, {"role": "assistant", "content": "ok"}]
+    client = _client()
+    with patch(
+        "personal_agent.orchestrator.context_compressor.get_llm_client_for_key",
+        return_value=client,
+    ):
+        await compress_turns(middle, trace_id="t")
+
+    assert client.respond.await_args.kwargs["messages"][1]["content"] == (
+        _format_messages_for_compression(middle)
+    )
+    assert "truncated" not in client.respond.await_args.kwargs["messages"][1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_qwen4_turn_at_the_trigger_sends_the_compressor_less_than_its_window() -> None:
+    """The whole path, with the real compressor code and a stub client (AC-1, summary call)."""
+
+    def round_(i: int) -> list[dict[str, Any]]:
+        call = {"id": f"c{i}", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        return [
+            {"role": "assistant", "content": f"step {i} " + _WORDS * 50, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": f"c{i}", "name": "read", "content": _WORDS * 5000},
+        ]
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "Build it."},
+    ]
+    for i in range(16):
+        messages.extend(round_(i))
+    client = _client()
+
+    with (
+        patch(
+            "personal_agent.orchestrator.context_compressor.get_llm_client_for_key",
+            return_value=client,
+        ),
+        patch(
+            "personal_agent.orchestrator.within_session_compression.record_compression",
+            AsyncMock(),
+        ),
+    ):
+        result = await compact_turn_in_place(
+            messages, trace_id="t", session_id="s", tail_tokens=30_000
+        )
+
+    assert result is not None
+    assert client.respond.await_count == 1
+    assert _sent_user_tokens(client) + _OUTPUT < _COMPRESSOR_WINDOW
+    # The tool results were replaced by descriptors before the call: the summary call is small.
+    assert _sent_user_tokens(client) < 30_000
+
+
+def test_the_summariser_sees_what_the_assistant_did_not_only_what_came_back() -> None:
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": "private reasoning that is not summarised",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "write_file", "arguments": '{"path": "site/index.html"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "write_file", "content": "ok"},
+    ]
+    text = _format_messages_for_compression(messages)
+    assert "write_file" in text
+    assert "site/index.html" in text
+    assert "private reasoning" not in text
+
+
+def test_the_system_prompt_is_part_of_the_bound() -> None:
+    assert estimate_tokens(_COMPRESSOR_SYSTEM_PROMPT) > 1000

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Iterator
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -23,6 +24,15 @@ from personal_agent.governance.models import Mode
 from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.types import ExecutionContext, TaskState
 from personal_agent.telemetry.trace import TraceContext
+from tests._helpers.active_primary import paid_primary
+
+
+@pytest.fixture(autouse=True)
+def _paid_primary() -> Iterator[None]:
+    """FRE-1863: these tests assert the paid limits (25 rounds, the spend card at round 6)."""
+    with paid_primary():
+        yield
+
 
 _TRANSPORT = "personal_agent.transport.agui.transport"
 

@@ -56,6 +56,7 @@ from personal_agent.service.app import app
 from personal_agent.service.auth import RequestUser, get_request_user
 from personal_agent.service.database import get_db_session
 from personal_agent.service.settings_menu import MenuInputs, build_menu
+from tests._helpers.active_primary import paid_primary
 
 _URL = "/api/v1/settings/overrides"
 _OWNER = "owner@example.com"
@@ -537,6 +538,12 @@ def _execution_context() -> SimpleNamespace:
 def test_fre1724_ac3_next_turn_an_edit_changes_what_the_reader_gets_and_clear_restores(
     store: _Store, clean_settings: None
 ) -> None:
+    # The edited setting is the paid ceiling; a local primary reads its own (FRE-1863).
+    with paid_primary():
+        _next_turn_edit_changes_the_reader()
+
+
+def _next_turn_edit_changes_the_reader() -> None:
     before = _resolve_max_iterations(_execution_context())  # type: ignore[arg-type]
     edited = settings.orchestrator_spend_threshold + 7
 

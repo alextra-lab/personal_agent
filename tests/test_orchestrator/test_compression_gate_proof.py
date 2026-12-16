@@ -296,10 +296,10 @@ class TestEstimatorReconciliation:
         encoding = tiktoken.get_encoding("cl100k_base")
         assert count_content_tokens(text) == len(encoding.encode(text))
 
-    def test_reasoning_content_is_invisible_to_the_estimator(self) -> None:
-        """Quantifies the thinking blind spot: assistant messages carry a
-        ``reasoning_content`` field (executor.py, Qwen3.6 unsloth convention)
-        that estimate_message_tokens never reads.
+    def test_reasoning_content_is_visible_to_the_estimator(self) -> None:
+        """FRE-1863 closed the thinking blind spot this test used to quantify: assistant
+        messages carry a ``reasoning_content`` field (executor.py, Qwen3.6 unsloth
+        convention) and ``estimate_message_tokens`` now counts it.
         """
         encoding = tiktoken.get_encoding("cl100k_base")
         content = "Here is the answer."
@@ -310,11 +310,10 @@ class TestEstimatorReconciliation:
         estimated = estimate_message_tokens(msg)
         real_total = len(encoding.encode(content)) + len(encoding.encode(reasoning))
 
-        assert estimated < real_total
-        gap_ratio = real_total / estimated
-        assert gap_ratio > 1.5, (
-            f"expected the reasoning trace to dominate the real total; "
-            f"got estimated={estimated}, real_total={real_total}, ratio={gap_ratio:.2f}"
+        assert estimated > len(encoding.encode(reasoning)) * 0.6
+        assert real_total / estimated < 1.5, (
+            f"the estimate should follow the reasoning trace; "
+            f"got estimated={estimated}, real_total={real_total}"
         )
 
 

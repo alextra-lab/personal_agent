@@ -1,6 +1,6 @@
 # ADR-0142: Capability Is Not a Property of Register — a Turn Earns Its Budget by Demonstrating Need, and the User Arbitrates
 
-**Status:** Accepted — 2026-09-05 (owner) · **D1's routing half superseded by [ADR-0154](ADR-0154-what-the-planner-sees-and-what-it-decides.md) — 2026-10-03** (the four register types route to the planner on a qualified deployment; D1's cap half is unchanged).
+**Status:** Accepted — 2026-09-05 (owner) · **D1's ceiling and D3's spend pause amended for a local primary 2026-12-16 (FRE-1863)** · **D1's routing half superseded by [ADR-0154](ADR-0154-what-the-planner-sees-and-what-it-decides.md) — 2026-10-03** (the four register types route to the planner on a qualified deployment; D1's cap half is unchanged).
 **Date:** 2026-09-05
 **Deciders:** Owner (architect); adr seat (Opus)
 **Tags:** routing, request-gateway, orchestrator, governance, cost-control, transport
@@ -113,6 +113,13 @@ Four decisions.
 `orchestrator_max_tool_iterations_by_task_type` is deleted. Every turn resolves to
 `orchestrator_max_tool_iterations` (25), plus any grant the user has explicitly made.
 
+> **Amendment 2026-12-16 (FRE-1863, owner decision).** "Every turn resolves to 25" no longer holds for a
+> turn whose primary deployment is local. Such a turn resolves to `orchestrator_max_tool_iterations_local`
+> (50), plus any grant. "Local" is a fact of the deployment, not a model name: a local provider and no
+> price in `config/models.yaml`. A paid model, also in the same session, keeps 25. The reason is the
+> measurement of 2026-12-16: a Qwen4 build turn used 50 tool calls, and a local call costs nothing per
+> token. The budget warning (ADR-0149 D1) follows the ceiling, so it appears at round 48 on a local turn.
+
 `conversational_always_single` is deleted from `decomposition.py`. `CONVERSATIONAL` is assessed
 through the same complexity matrix as every other non-special type. The complexity estimate the
 pipeline already computes, and currently discards for this branch, becomes load-bearing.
@@ -171,6 +178,12 @@ about it degrades the card's usefulness rather than the turn's bound. The spend 
 must be right, and it is a count, not an inference.
 
 ### D3 — Crossing the spend threshold raises a constraint pause; it does not kill and it does not merely log
+
+> **Amendment 2026-12-16 (FRE-1863, owner decision).** The `spend_threshold` pause is not raised when the
+> primary deployment is local: a local round has no price to review, so the card has no purpose there. The
+> crossing logs `spend_threshold_not_applicable` (with `asked_user=false`) instead of `spend_threshold_crossed`,
+> and `spend_pause_raised` stays false. The ceiling (D1) and its `tool_iteration_limit` pause still apply.
+> A paid deployment keeps the pause at the threshold of 6.
 
 A drifting turn and a genuinely hard research turn read identically on every available observable —
 iterations consumed, context growth, elapsed time, distinct searches. No threshold separates them,

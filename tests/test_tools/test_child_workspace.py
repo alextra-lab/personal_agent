@@ -141,7 +141,9 @@ def test_prepare_workspace_changes_the_tree_and_not_a_link_target(tmp_path: Path
     calls: list[tuple[Path, bool]] = []
 
     def spy(path: Path, uid: int, gid: int, *, follow_symlinks: bool) -> None:
-        assert (uid, gid) == (workspace.CHILD_UID, workspace.CHILD_GID)
+        # The workspace directory itself is root's (FRE-1862); everything in it is the child's.
+        expected = (0, 0) if Path(path) == root else (workspace.CHILD_UID, workspace.CHILD_GID)
+        assert (uid, gid) == expected
         calls.append((Path(path), follow_symlinks))
 
     with (
@@ -173,7 +175,9 @@ def test_prepare_workspace_leaves_an_owned_entry_and_a_second_name(tmp_path: Pat
         patch.object(workspace.os, "chown") as chown,
     ):
         workspace.prepare_workspace(tmp_path)
-    assert chown.call_count == 0  # every entry here is the "child's" or has a second name
+    # Every entry here is the "child's" or has a second name. Only the workspace directory itself
+    # changes, to root (FRE-1862).
+    assert [c.args[0] for c in chown.call_args_list if Path(c.args[0]) != tmp_path] == []
 
     with (
         patch.object(workspace, "_child_owns_workspace", return_value=True),

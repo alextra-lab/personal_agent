@@ -3169,6 +3169,50 @@ class AppConfig(BaseSettings):
             "Env var: AGENT_SANDBOX_SCRATCH_VOLUME"
         ),
     )
+    session_workspace_root: str = Field(
+        default="/app/agent_workspace/sessions",
+        description=(
+            "Root of the per-session workspaces (FRE-1862). Each chat session gets one folder, "
+            "named by its session UUID, which the model sees as /workspace in write, edit, read and "
+            "run_python. It must lie inside /app/agent_workspace, so that run_python can mount it by "
+            "volume subpath (see sandbox_scratch_volume). "
+            "Env var: AGENT_SESSION_WORKSPACE_ROOT"
+        ),
+    )
+    session_workspace_max_mb: int = Field(
+        default=200,
+        ge=1,
+        description=(
+            "Size limit of one session workspace, in MB (FRE-1862). write and edit refuse a change "
+            "that grows the folder past it. It is also the largest single file that a run_python "
+            "call can write, in /workspace and in /sandbox alike (--ulimit fsize binds every file "
+            "of the container), so a larger scratch file fails with 'File too large'. A run can "
+            "still add files up to its timeout; the result then reports workspace_over_limit. "
+            "Env var: AGENT_SESSION_WORKSPACE_MAX_MB"
+        ),
+    )
+    session_workspace_max_files: int = Field(
+        default=20000,
+        ge=100,
+        description=(
+            "Limit of files and folders in one session workspace (FRE-1862). write and edit refuse "
+            "a new file past it, and the size check stops its walk there, so a huge tree costs a "
+            "bounded walk. A run can still create more; the result then reports "
+            "workspace_over_limit. "
+            "Env var: AGENT_SESSION_WORKSPACE_MAX_FILES"
+        ),
+    )
+    session_workspace_retention_days: int = Field(
+        default=14,
+        ge=1,
+        description=(
+            "Days that a session workspace stays after its last use (FRE-1862). Every use of the "
+            "folder renews a marker that root owns outside the folder, because the sandbox can "
+            "set the times of the folder itself. A sweep in the gateway, once an hour, removes "
+            "the folders whose marker is older. "
+            "Env var: AGENT_SESSION_WORKSPACE_RETENTION_DAYS"
+        ),
+    )
     sandbox_network: str = Field(
         default="seshat_cloud-sim",
         description=(

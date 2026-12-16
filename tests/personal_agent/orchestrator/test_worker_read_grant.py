@@ -183,8 +183,8 @@ class TestEveryOtherReadOrWriteIsRefused:
         made: list[ReadGrant] = []
         original = ReadGrant.for_task
 
-        def _record(paths: Any, *, trace_id: str) -> ReadGrant:
-            grant = original(paths, trace_id=trace_id)
+        def _record(paths: Any, *, trace_id: str, session_id: str | None = None) -> ReadGrant:
+            grant = original(paths, trace_id=trace_id, session_id=session_id)
             made.append(grant)
             return grant
 

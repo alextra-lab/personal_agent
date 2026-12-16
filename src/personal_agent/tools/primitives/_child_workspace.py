@@ -27,9 +27,13 @@ CHILD_GID = 65534
 CHILD_IDS = (CHILD_UID, CHILD_GID)
 WORKSPACE_ROOT = Path("/app/agent_workspace")
 # The ``run_python`` scratch root, inside the workspace. Root owns it, so the child does not own the
-# parent of the trace directories (FRE-1736). The child still owns the workspace itself, so this
-# does not stop it from renaming ``sandbox``. It only removes the child's direct ownership.
+# parent of the trace directories (FRE-1736). The workspace itself is root's and sticky (FRE-1862),
+# so the child cannot rename ``sandbox`` either.
 SANDBOX_DIRECTORY = "sandbox"
+# The per-session workspaces (FRE-1862) lie beside it. Root owns the root of them, and each session
+# folder belongs to the sandbox user, so the child can neither list nor enter them. The name is the
+# default of ``session_workspace_root``; the setting decides at run time.
+SESSIONS_DIRECTORY = "sessions"
 ROOT_IDS = (0, 0)
 # A root itself keeps its owner: ``/tmp`` stays root's. ``prepare_workspace`` gives the workspace.
 CHILD_ROOTS: tuple[Path, ...] = (WORKSPACE_ROOT, Path("/tmp"))
@@ -50,7 +54,10 @@ def prepare_workspace(root: Path = WORKSPACE_ROOT) -> None:
     No child runs at that time. A symbolic link is changed itself and is not followed. An entry
     that the child owns already, or a file with a second name, stays as it is. The ``sandbox``
     directory goes to root instead, and the walk does not enter it. A missing ``sandbox``
-    directory is created for root (FRE-1736).
+    directory is created for root (FRE-1736). The ``sessions`` directory (the name that
+    ``session_workspace_root`` gives) is treated the same way: root's, not entered, created when
+    missing (FRE-1862). The workspace directory itself becomes root's and sticky (mode 1777), so
+    the child cannot rename or replace ``sandbox`` or ``sessions``.
 
     Args:
         root: The workspace directory.
@@ -76,20 +83,34 @@ def prepare_workspace(root: Path = WORKSPACE_ROOT) -> None:
             failed += 1  # for example, a file that a run removed in this walk
 
     sandbox = root / SANDBOX_DIRECTORY
-    give(root)
+    # The sessions directory is the one that the setting names, so a different name is skipped too
+    # (FRE-1862). A setting that lies outside the root keeps the default name, and the session code
+    # then gives no workspace for it (session_workspace.session_folder).
+    configured = Path(settings.session_workspace_root)
+    sessions = configured if configured.parent == root else root / SESSIONS_DIRECTORY
+    # The workspace itself is root's and sticky, like /tmp: the child can still create entries in
+    # it, but it cannot rename or remove an entry that root owns. That keeps it from moving the
+    # ``sessions`` directory away or planting its own (FRE-1862).
+    give(root, ROOT_IDS)
+    try:
+        os.chmod(root, 0o1777)
+    except OSError:
+        failed += 1
     for directory, subdirs, files in os.walk(root, followlinks=False):
-        if Path(directory) == sandbox:
-            subdirs.clear()  # the trace directories are not the child's to own
+        if Path(directory) in (sandbox, sessions):
+            subdirs.clear()  # the trace and session directories are not the child's to own
             continue
         for name in (*subdirs, *files):
             entry = Path(directory, name)
-            give(entry, ROOT_IDS if entry == sandbox else CHILD_IDS)
-    if not os.path.lexists(sandbox):
-        # A fresh volume has none. Created later by a child's first write, it would be the child's.
-        try:
-            sandbox.mkdir(mode=0o755)
-        except OSError:
-            failed += 1
+            give(entry, ROOT_IDS if entry in (sandbox, sessions) else CHILD_IDS)
+    for missing in (sandbox, sessions):
+        if not os.path.lexists(missing):
+            # A fresh volume has none. Created later by a child's first write, it would be the
+            # child's.
+            try:
+                missing.mkdir(mode=0o700 if missing == sessions else 0o755)
+            except OSError:
+                failed += 1
     log.info("child_workspace_prepared", changed=changed, failed=failed, second_names=second_names)
 
 

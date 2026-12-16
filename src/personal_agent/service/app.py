@@ -95,6 +95,7 @@ cost_gate_reaper_task: asyncio.Task[None] | None = None
 cost_gate_snapshotter_task: asyncio.Task[None] | None = None
 cost_gate_silence_monitor_task: asyncio.Task[None] | None = None
 sandbox_reaper_task: asyncio.Task[None] | None = None
+session_workspace_reaper_task: asyncio.Task[None] | None = None
 model_list_refresh_task: asyncio.Task[None] | None = None
 dev_job_supervisor: "RunningSupervisor | None" = None  # type: ignore  # noqa: F821
 
@@ -911,6 +912,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         cost_gate_snapshotter_task, \
         cost_gate_silence_monitor_task, \
         sandbox_reaper_task, \
+        session_workspace_reaper_task, \
         model_list_refresh_task, \
         dev_job_supervisor
 
@@ -1171,6 +1173,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "sandbox_reaper_startup_failed",
                 error=str(sandbox_reaper_exc),
                 remedy="Orphaned sandbox containers will not be auto-reaped until next restart.",
+                exc_info=True,
+            )
+
+        # Session workspace reaper (FRE-1862): removes the workspace folders that no session used
+        # for session_workspace_retention_days.
+        try:
+            from personal_agent.tools.primitives.session_workspace import (
+                run_session_workspace_reaper,
+            )
+
+            session_workspace_reaper_task = asyncio.create_task(
+                run_session_workspace_reaper(), context=contextvars.Context()
+            )
+        except Exception as workspace_reaper_exc:  # noqa: BLE001
+            log.error(
+                "session_workspace_reaper_startup_failed",
+                error=str(workspace_reaper_exc),
+                remedy="Expired session workspaces will not be removed until next restart.",
                 exc_info=True,
             )
 
@@ -1885,6 +1905,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             except asyncio.CancelledError:
                 pass
             sandbox_reaper_task = None
+        if session_workspace_reaper_task is not None:
+            session_workspace_reaper_task.cancel()
+            try:
+                await session_workspace_reaper_task
+            except asyncio.CancelledError:
+                pass
+            session_workspace_reaper_task = None
         if dev_job_supervisor is not None:
             from personal_agent.dev_agent.gateway import stop_supervisor
 

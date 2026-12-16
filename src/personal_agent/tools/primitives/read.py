@@ -35,6 +35,7 @@ from personal_agent.tools.primitives._governance import (
     is_allowed_pattern_root,
     open_file_no_symlinks,
 )
+from personal_agent.tools.primitives.session_workspace import resolve_path, to_virtual
 from personal_agent.tools.types import ToolDefinition, ToolParameter
 
 log = structlog.get_logger(__name__)
@@ -89,7 +90,11 @@ read_tool = ToolDefinition(
         "offset=<line> limit=60, and repeat until you have every part. "
         "Use tail_lines for the end of a growing log, and max_bytes only for a deliberate "
         "large read. "
-        "Do not use it to list a directory (use bash find) or to change a file (use write). "
+        "/workspace is the workspace folder of this chat session, shared with write, edit and "
+        "run_python; read the files that you wrote there with this tool, and list the folder "
+        "with run_python (os.listdir). "
+        "Do not use it to list a directory (use bash find; in /workspace use run_python) or to "
+        "change a file (use write). "
         "A path outside the allowed paths, or a directory, is refused. "
         'Examples: read(path="/app/config/governance/tools.yaml"), '
         'read(path="/app/src/personal_agent/service/app.py", offset=120, limit=60), '
@@ -428,7 +433,14 @@ async def read_executor(
     session_id = ctx.session_id
 
     # 1. Resolve path
-    resolved = Path(_expand_path(path)).expanduser().resolve()
+    # A /workspace path names the folder of this session. A path in another session's folder is
+    # refused here (FRE-1862).
+    try:
+        resolved = resolve_path(_expand_path(path), session_id)
+    except ToolError as exc:
+        log.warning("read_path_rejected", reason=exc.code, trace_id=trace_id, session_id=session_id)
+        raise
+    shown = to_virtual(resolved, session_id)  # the name the model uses for this file
     log.debug(
         "read_executor_called",
         path=path,
@@ -469,7 +481,7 @@ async def read_executor(
     if not resolved.exists() or not resolved.is_file():
         raise ReadError(
             "not_a_file",
-            f"Path {str(resolved)!r} is not an existing regular file",
+            f"Path {shown!r} is not an existing regular file",
             retryable=False,
             next_action="Check the path with bash ls or find, then read an existing file.",
         )
@@ -553,7 +565,7 @@ async def read_executor(
             session_id=session_id,
         )
         return {
-            "path": str(resolved),
+            "path": shown,
             "size_bytes": actual_size,
             "content": content,
             "truncated": truncated,
@@ -562,7 +574,7 @@ async def read_executor(
 
     start = max(offset, 1)
     marker = (
-        _build_read_marker(start, lines_returned, total_lines, line_clipped, str(resolved))
+        _build_read_marker(start, lines_returned, total_lines, line_clipped, shown)
         if truncated
         else None
     )
@@ -580,7 +592,7 @@ async def read_executor(
         session_id=session_id,
     )
     return {
-        "path": str(resolved),
+        "path": shown,
         "size_bytes": actual_size,
         "content": content,
         "truncated": truncated,

@@ -26,6 +26,15 @@ from personal_agent.tools.primitives._governance import (
     _matches_any,
     open_file_no_symlinks,
 )
+from personal_agent.tools.primitives.session_workspace import (
+    WorkspaceFullError,
+    check_room,
+    give_to_sandbox_user,
+    growth_of_write,
+    in_session_workspace,
+    resolve_path,
+    to_virtual,
+)
 from personal_agent.tools.types import ToolDefinition, ToolParameter
 
 log = structlog.get_logger(__name__)
@@ -34,7 +43,9 @@ log = structlog.get_logger(__name__)
 # Failure codes (ADR-0156 D6.1)
 # ---------------------------------------------------------------------------
 
-WriteCode = Literal[PathCode, "invalid_mode", "permission_denied", "path_changed", "io_error"]
+WriteCode = Literal[
+    PathCode, "invalid_mode", "permission_denied", "path_changed", "io_error", "workspace_full"
+]
 
 
 class WriteError(ToolError[WriteCode]):
@@ -50,14 +61,21 @@ write_tool = ToolDefinition(
     description=(
         "Write text to a file and create its parent directories. "
         "Mode 'overwrite' (the default) replaces the whole file; 'append' adds to its end. "
+        "/workspace is the workspace folder of this chat session. Put code that you will run "
+        "there: run_python sees the same files at /workspace and starts in that folder. Files in "
+        "it stay for the next call and the next turn of the session, and no other session can "
+        "see them (on a local gateway the bash tool shares the gateway account and can). "
+        "It has a size limit and is removed some days after its last use. "
+        "For a small build (a few files and their tests), write the files in /workspace and run "
+        "the tests with run_python in the same turn; the development agent is for large builds. "
         "Durable paths survive a restart: /app/agent_workspace/** and /app/telemetry/**. "
         "Any other path under /app/ is refused, because a rebuild destroys it; use /tmp/ for "
         "scratch work that need not survive. "
         "To change part of an existing file, use edit. "
         "Do not use it to read a file (use read) or to run code (use run_python). "
         "A path outside the allowed paths is refused. "
-        'Examples: write(path="/app/agent_workspace/notes/plan.md", content="# Plan\n...", '
-        'mode="overwrite"), write(path="/tmp/run-log.md", content="\n## Step 2\n...", '
+        'Examples: write(path="/workspace/pkg/calc.py", content="def add(a, b):\\n    '
+        'return a + b\\n"), write(path="/tmp/run-log.md", content="\\n## Step 2\\n...", '
         'mode="append").'
     ),
     category="system_write",
@@ -179,7 +197,13 @@ async def write_executor(
         )
 
     # 2. Resolve path
-    resolved = Path(_expand_path(path)).expanduser().resolve()
+    # A /workspace path names the folder of this session. A path in another session's folder is
+    # refused here (FRE-1862).
+    try:
+        resolved = resolve_path(_expand_path(path), ctx.session_id)
+    except ToolError as exc:
+        log.warning("write_path_rejected", reason=exc.code, trace_id=trace_id)
+        raise
     log.debug(
         "write_executor_called", path=path, resolved=str(resolved), mode=mode, trace_id=trace_id
     )
@@ -199,6 +223,27 @@ async def write_executor(
     # 3b. Durability (FRE-1352) — refuse a write into the ephemeral container layer
     # under /app; only bind-mounted subdirectories survive a restart.
     _check_durability(resolved, tool_name="write", trace_id=trace_id)
+
+    # 3c. Size and entry limits of the session workspace (FRE-1862)
+    growth, new_file = growth_of_write(
+        resolved,
+        # errors="replace": the write itself reports a character that cannot encode
+        new_bytes=len(content.encode("utf-8", errors="replace")),
+        replaces=mode == "overwrite",
+    )
+    try:
+        await check_room(resolved, ctx.session_id, growth=growth, new_file=new_file)
+    except WorkspaceFullError as exc:
+        log.warning("write_workspace_full", path=str(resolved), trace_id=trace_id)
+        raise WriteError(
+            "workspace_full",
+            f"The session workspace is full. {exc}",
+            retryable=False,
+            next_action=(
+                "Make files smaller or remove files you do not need (run_python can delete "
+                "them in /workspace), then write again."
+            ),
+        ) from exc
 
     # 4. Scratch-dir / unattended detection
     unattended = _is_unattended_path(resolved, tool_name="write", trace_id=trace_id)
@@ -221,7 +266,11 @@ async def write_executor(
                 fh.write(content)
         finally:
             # Also after a failure: a retry finds these parts in place, and does not give them.
-            give_to_child(created, trace_id=trace_id)
+            # In the session folder the sandbox user runs the files, so it gets them, not nobody.
+            if in_session_workspace(resolved, ctx.session_id):
+                give_to_sandbox_user(created, session_id=ctx.session_id, trace_id=trace_id)
+            else:
+                give_to_child(created, trace_id=trace_id)
     except PermissionError as exc:
         log.warning(
             "write_permission_denied", path=str(resolved), error=str(exc), trace_id=trace_id
@@ -261,7 +310,7 @@ async def write_executor(
     )
 
     result: dict[str, Any] = {
-        "path": str(resolved),
+        "path": to_virtual(resolved, ctx.session_id),
         "bytes_written": bytes_written,
         "mode": mode,
     }

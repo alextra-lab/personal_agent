@@ -876,7 +876,7 @@ def test_a_child_that_keeps_the_pipe_open_does_not_hold_the_container_for_ever(
     assert "server done" in log.read_text(encoding="utf-8")
 
 
-_SCRIPTS = ("log-rotate.py", "egress-check.py", "network-check.py")
+_SCRIPTS = ("log-rotate.py", "egress-check.py", "network-check.py", "memory-cleanup.py")
 
 
 @pytest.mark.parametrize("name", _SCRIPTS)

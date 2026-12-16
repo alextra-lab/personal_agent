@@ -914,6 +914,7 @@ The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
 | `hindsight/env.example` | The two key names of the env file `/opt/seshat/.env.hindsight`. Only `hindsight` reads that file |
 | `hindsight/run.sh`, `hindsight/log-rotate.py` | The entrypoint of `hindsight` (PID 1, FIFO, SIGTERM to the server, waits for the rotator) and the copy of its stdout to a rotating file (the shipper reads files) |
 | `hindsight/egress-check.py` | The proxy check of step 6 |
+| `hindsight/memory-cleanup.py` | The cleanup of wrong memory units (FRE-1877, section "What Hindsight may keep"). Dry run by default |
 | `hindsight/network-check.py` | The network check of step 7: what Caddy and the Hermes Webapp answer on the two Hindsight networks |
 | `../../docker-compose.cloud.yml`, `../../config/cloud-sim/Caddyfile` | The new network `seshat_hindsight_model` (Caddy joins it; subnet `10.214.0.0/24`) and the guard `hermes_refuse`, which now refuses that subnet on every listener but `:8600`. A Caddy recreate is a deploy step (step 0) |
 
@@ -997,6 +998,40 @@ The reranker is Voyage rerank-3. Nothing of this touches Seshat's own data.
   built from it was not measured.
 - A turn that holds text which the owner rejected in `/memory pending` is still in the transcript, and so in
   Hindsight (owner decision "2a": free text is kept). The rejection does not remove it.
+
+### What Hindsight may keep, and the cleanup of wrong units (FRE-1877)
+
+- **Retain mission.** The `hindsight` service sets `HINDSIGHT_API_RETAIN_MISSION` (compose file, with the source lines
+  in the comment above it). The server puts it in front of every extraction request. It keeps what the User says,
+  plans, decides or prefers. It drops what the Assistant found by web search or by reading a page, file or tool
+  result, also when the Assistant repeats it, and it drops a guess or a question of the Assistant and a rule of
+  another person. The plugin has no setting for this: it never sends a tool output, and the web content reaches
+  Hindsight through the Assistant reply. This is a prompt to the extraction model, not a filter. Check it with the
+  read-only look at the new units after one research prompt.
+- **Apply path.** The variable is in the environment of the server, so only `hindsight` is recreated:
+  `docker compose -p hermes up -d --no-deps hindsight`. No `hermes config set`, no change of `config.yaml` or of the
+  plugin `config.json`, no reseed, no restart of Hermes. A recall or a retain during the 75 s stop of `hindsight`
+  fails soft: do it between owner tests.
+- **First-recall wait.** The plugin 2.0.0 waits 3.0 s for the recall of the first turn of a session
+  (`_PREFETCH_JOIN_SECONDS`, `plugins/memory/hindsight/__init__.py:187`, used at :2270 and :2810). It is a module
+  constant: no config key and no environment variable changes it. Kept as it is (FRE-1877). Revisit if misses recur
+  or if upstream makes it a setting.
+- **Cleanup script.** `hindsight/memory-cleanup.py` lists, and with `--apply` invalidates, the memory units whose text
+  matches the patterns given on the command line. The patterns are not in the repository: each
+  `--match LABEL=REGEX` (repeatable, at least one required, case-insensitive) comes from the operator; without one the
+  script exits with status 2. The script runs inside the container of the server (stdlib only; it dials
+  127.0.0.1:8888 and uses the HTTP API, no SQL):
+
+  ```bash
+  docker exec -i hermes-hindsight-1 python - --match LABEL=REGEX --dry-run < docker/hermes/hindsight/memory-cleanup.py   # GET only
+  docker exec -i hermes-hindsight-1 python - --match LABEL=REGEX --apply   < docker/hermes/hindsight/memory-cleanup.py
+  ```
+
+  `--dry-run` is the default and makes GET calls only. `--apply` sends `PATCH /memories/{id}` with `state:
+  invalidated` and a reason for each matched fact (the server has no delete route for one unit; the move to the archive
+  can be undone with `state: valid`). Observations cannot be curated: they are re-derived from the facts that remain.
+  An observation that also rests on a kept fact is cleared with `DELETE /memories/{id}/observations` of that fact.
+  Near-duplicate units are not handled: the server has no merge route.
 
 ### Deploy (master, in order)
 

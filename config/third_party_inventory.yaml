@@ -239,8 +239,9 @@ components:
     status: "pinned"
     pinned_in:
       - docker/sandbox/Dockerfile.python
+      - docker/hermes/sandbox/Dockerfile.sandbox
     upstream: {github: "nodejs/node", track: "v26."}
-    note: "FRE-1875. The official Node.js LTS (Lithium) tarball, as the node binary only (no npm), in the run_python sandbox image. The build checks its SHA-256 per architecture (NODE_SHA256_X64, NODE_SHA256_ARM64). The checksums come from https://nodejs.org/dist/v26.15.0/SHASUMS256.txt. To move the version: read the release notes, change NODE_VERSION and both checksums together, and bump the image tag (setting sandbox_image)."
+    note: "FRE-1875, FRE-1876. The official Node.js LTS (Lithium) tarball, as the node binary only (no npm), in the run_python sandbox image and in the Hermes sandbox image (FRE-1876), so that a web-page test runs the same engine in both agents (a test checks that both Dockerfiles carry the same version and checksums). The build checks its SHA-256 per architecture (NODE_SHA256_X64, NODE_SHA256_ARM64). The checksums come from https://nodejs.org/dist/v26.15.0/SHASUMS256.txt. The binary needs libatomic1 (an apt package; the Hermes base lacks it, the installed apt packages of the run_python image bring it). To move the version: read the release notes, change NODE_VERSION and both checksums together in both Dockerfiles, bump the image tag (setting sandbox_image) and put the new hash in the tag in docker/hermes/config.yaml."
     last_checked: "2026-12-16"
   - id: signal-cli
     kind: "dockerfile_arg"

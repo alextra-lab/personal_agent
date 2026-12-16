@@ -99,14 +99,15 @@ terminal:
   backend: docker
   # python:3.13-slim-trixie (python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7, 2026-12-13)
   # plus numpy, pandas, matplotlib and Pillow from hash-pinned wheels (FRE-1843; docker/hermes/sandbox/Dockerfile.sandbox
-  # and requirements-sandbox.txt). It has bash and python3, no curl, no wget, no compiler. The 12 hex digits at the end
+  # and requirements-sandbox.txt), plus the node binary of Node.js 26.15.0 (FRE-1876, the same build as the sandbox of
+  # Seshat). It has bash, python3 and node, no curl, no wget, no compiler. The 12 hex digits at the end
   # of the tag are the start of the SHA-256 of those two files: install-podman.sh refuses a tag that does not match,
   # builds the Docker image of that name when Docker lacks it, and loads it into the Podman store (`docker save |
   # podman load`). After a change to either file, put the new value here (a test prints it). The name must be the
   # QUALIFIED string that Podman stores in `Config.Image`: Hermes compares the two as strings, and with a short name
   # it removes and recreates the sandbox at every reuse. A `python@sha256:` pin cannot be looked up after a load.
   # Hermes looks the image up in the store first and pulls only when it is missing; `localhost/` has no registry.
-  docker_image: localhost/seshat-hermes-sandbox:python-3.13-sci-1bb30288dbab
+  docker_image: localhost/seshat-hermes-sandbox:python-3.13-sci-a15179a258cf
   docker_network: false            # --network=none: a curl from the sandbox fails (AC-10)
   # false: the sandbox keeps /home and /root on tmpfs, and Hermes adds no per-session bind mount of a host
   # directory (true would bind <sandbox dir>/home and /workspace from a HOST path, which the daemon

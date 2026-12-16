@@ -26,7 +26,7 @@ RUN pip install --no-cache-dir --disable-pip-version-check --no-deps --only-bina
 # package libatomic1 comes first (no recommends, lists removed; the version is the one of the Debian release of the base).
 # The base has no curl, so Python downloads the file (urllib, from the same URL). To move the version: change the
 # version and both checksums together (they are in https://nodejs.org/dist/v<version>/SHASUMS256.txt), keep the version
-# equal to the one in docker/sandbox/Dockerfile.python, change config/third_party_inventory.yaml (id hermes-sandbox-nodejs)
+# equal to the one in docker/sandbox/Dockerfile.python, change config/third_party_inventory.yaml (id sandbox-nodejs)
 # and put the new hash in the tag in ../config.yaml.
 RUN apt-get update -qq \
     && apt-get install -y --no-install-recommends libatomic1 \

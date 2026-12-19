@@ -211,7 +211,8 @@ def test_a_turn_without_a_position_says_the_place_is_unknown() -> None:
 
     assert "Current time: 08:30:00" in block
     assert "Place: unknown." in block
-    assert "Do not name a place" in block
+    assert "Call get_location" in block
+    assert "Do not call that position the current place" in block
 
 
 def test_no_place_at_all_renders_the_fallback_zone_and_an_unknown_place() -> None:

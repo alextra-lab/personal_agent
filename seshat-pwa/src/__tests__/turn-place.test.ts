@@ -11,6 +11,7 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { sendChatMessage } from '@/lib/agui-client';
 import {
   TURN_POSITION_MAX_AGE_MS,
+  TURN_POSITION_TIMEOUT_MS,
   collectTurnPlace,
   resetTurnPlaceForTests,
   setLocationConsentKnown,
@@ -139,6 +140,36 @@ describe('collectTurnPlace', () => {
     const out = await pending;
 
     expect(out.clientPosition).toBeUndefined();
+  });
+
+  it('does not wait for a device that never answers (a permission prompt)', async () => {
+    setLocationConsentKnown(true);
+    stubGeolocation(() => undefined); // never calls back
+
+    const pending = collectTurnPlace(vi.fn());
+    await vi.advanceTimersByTimeAsync(TURN_POSITION_TIMEOUT_MS);
+    const out = await pending;
+
+    expect(out.clientTimezone).toBe('America/New_York');
+    expect(out.clientPosition).toBeUndefined();
+  });
+
+  it('keeps a late fix for the next turn', async () => {
+    setLocationConsentKnown(true);
+    let finish: (p: unknown) => void = () => undefined;
+    const geo = stubGeolocation((ok) => {
+      finish = ok;
+    });
+
+    const first = collectTurnPlace(vi.fn());
+    await vi.advanceTimersByTimeAsync(TURN_POSITION_TIMEOUT_MS);
+    expect((await first).clientPosition).toBeUndefined();
+    finish(fix(40.7, -74.0, Date.now()));
+    await vi.advanceTimersByTimeAsync(0);
+    const second = await collectTurnPlace(vi.fn());
+
+    expect(second.clientPosition).toBeDefined();
+    expect(geo).toHaveBeenCalledTimes(1);
   });
 
   it('drops the cached fix when consent is turned off', async () => {

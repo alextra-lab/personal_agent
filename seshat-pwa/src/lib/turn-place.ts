@@ -117,16 +117,26 @@ export async function collectTurnPlace(
       return fields;
     }
 
-    const position = await readDevice();
-    // Consent was withdrawn (or changed) while the device acquired the fix: send nothing.
-    if (generation !== started) return fields;
-    lastFix = {
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
-      accuracy: position.coords.accuracy,
-      timestamp: position.timestamp,
-    };
-    fields.clientPosition = serialize(lastFix);
+    // The Geolocation timeout does not count a permission prompt (iOS can show one again), so
+    // the turn has its own timer. A fix that arrives after it fills the cache for the next turn.
+    const device = readDevice().then((position) => {
+      // Consent was withdrawn (or changed) while the device acquired the fix: keep nothing.
+      if (generation !== started) return null;
+      lastFix = {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+        timestamp: position.timestamp,
+      };
+      return lastFix;
+    });
+    device.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const giveUp = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), TURN_POSITION_TIMEOUT_MS);
+    });
+    const fixed = await Promise.race([device, giveUp]).finally(() => clearTimeout(timer));
+    if (fixed && generation === started) fields.clientPosition = serialize(fixed);
   } catch {
     // Denied, timed out or unavailable: the turn goes without a position.
   }

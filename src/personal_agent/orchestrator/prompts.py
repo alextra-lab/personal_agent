@@ -124,9 +124,9 @@ def _render_place_lines(instant: datetime, place: TurnPlace) -> str:
     """
     if not place.position_known:
         return (
-            "Place: unknown. This turn carried no position. Do not name a place for the user "
-            "from memory or from the last stored position: it can be out of date. "
-            "Say that you do not know, or ask."
+            "Place: unknown. This turn carried no position. Call get_location for the last "
+            "stored position and give its date. Do not call that position the current place: "
+            "it can be out of date."
         )
     if place.town is None:
         name = "no town name is available for the position"

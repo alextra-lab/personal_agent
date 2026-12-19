@@ -2663,7 +2663,6 @@ async def chat(
     channel: str = "CHAT",
     seshat_effort: EffortLevel | None = None,
     client_timezone: str | None = None,
-    client_position: str | None = None,
     request_user: RequestUser = Depends(get_request_user),  # noqa: B008
     db: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> dict[str, str]:
@@ -2688,9 +2687,10 @@ async def chat(
         seshat_effort: Optional Seshat effort level (ADR-0157 D2). A new session stores it,
             or ``default_level`` when omitted. An existing session ignores it: the stored level
             wins, and the sole mutator is ``PATCH /api/v1/sessions/{id}/effort``.
-        client_timezone: Optional IANA time zone of the client (FRE-1883).
-        client_position: Optional JSON device position (FRE-1883). Dropped when location
-            consent is off.
+        client_timezone: Optional IANA time zone of the client (FRE-1883). There is no
+            position parameter here: ``/chat`` takes its arguments in the query string, and a
+            position in a URL reaches access logs and spans (FRE-230). The PWA uses
+            ``/chat/stream``, which takes the position in the form body.
         request_user: Resolved user identity (injected by FastAPI)
         db: Database session (injected by FastAPI)
 
@@ -2713,7 +2713,6 @@ async def chat(
             db=db,
             seshat_effort=seshat_effort,
             client_timezone=client_timezone,
-            client_position=client_position,
         )
         # The JSON response is this path's first (and only) user-visible output.
         delivered = True
@@ -2734,7 +2733,6 @@ async def _chat_impl(
     db: AsyncSession,
     seshat_effort: EffortLevel | None = None,
     client_timezone: str | None = None,
-    client_position: str | None = None,
 ) -> dict[str, str]:
     """Process a chat message (implementation body — see ``chat`` for the public entrypoint).
 
@@ -2750,7 +2748,6 @@ async def _chat_impl(
         db: Database session (injected by FastAPI)
         seshat_effort: Optional Seshat effort level — see ``chat``.
         client_timezone: Optional IANA time zone of the client — see ``chat``.
-        client_position: Optional JSON device position — see ``chat``.
 
     Returns:
         Response with assistant message and session_id
@@ -2994,7 +2991,7 @@ async def _chat_impl(
                 user_id=request_user.user_id,
                 trace_id=trace_id,
                 client_timezone=client_timezone,
-                client_position=client_position,
+                client_position=None,
                 memory=memory_service,
             ),
         )

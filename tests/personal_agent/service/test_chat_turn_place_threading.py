@@ -99,3 +99,14 @@ async def test_a_caller_without_a_place_gets_the_unknown_place() -> None:
         )
 
     assert seen["ctx_place"].position_known is False
+
+
+def test_the_query_string_endpoint_takes_the_zone_but_never_a_position() -> None:
+    """A position in a URL reaches access logs and spans, so ``/chat`` has no such parameter."""
+    import inspect
+
+    from personal_agent.service.app import chat
+
+    parameters = inspect.signature(chat).parameters
+    assert "client_timezone" in parameters
+    assert "client_position" not in parameters

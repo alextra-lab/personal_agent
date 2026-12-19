@@ -169,3 +169,102 @@ async def test_same_timestamp_across_two_sequential_calls_in_one_turn() -> None:
     assert first_content == second_content
     assert "2026-06-16" in first_content
     assert "01:30:00" in first_content
+
+
+# ---------------------------------------------------------------------------
+# FRE-1883 — the zone and the place come from the turn, not from a fixed zone.
+# ---------------------------------------------------------------------------
+
+
+def _place(**overrides: object) -> object:
+    from personal_agent.geo.turn_place import TurnPlace
+
+    values: dict[str, object] = {
+        "timezone": "America/New_York",
+        "timezone_source": "request",
+        "town": "Springfield",
+        "country": "Exampleland",
+        "latitude": 40.7128,
+        "longitude": -74.006,
+    }
+    values.update(overrides)
+    return TurnPlace(**values)  # type: ignore[arg-type]
+
+
+def test_the_block_renders_local_time_and_the_place_of_the_turn() -> None:
+    """23:30 UTC in June is 19:30 in America/New_York (EDT), and the place is named."""
+    block = render_current_datetime_block(_FIXED_INSTANT, _place())  # type: ignore[arg-type]
+
+    assert "Current date: 2026-06-15" in block
+    assert "Current time: 19:30:00" in block
+    assert "Timezone: America/New_York (UTC-04:00)" in block
+    assert "Place: Springfield, Exampleland." in block
+    assert "Europe/Paris" not in block
+
+
+def test_a_turn_without_a_position_says_the_place_is_unknown() -> None:
+    from personal_agent.geo.turn_place import TurnPlace
+
+    block = render_current_datetime_block(
+        _FIXED_INSTANT, TurnPlace(timezone="Asia/Tokyo", timezone_source="request")
+    )
+
+    assert "Current time: 08:30:00" in block
+    assert "Place: unknown." in block
+    assert "Do not name a place" in block
+
+
+def test_no_place_at_all_renders_the_fallback_zone_and_an_unknown_place() -> None:
+    block = render_current_datetime_block(_FIXED_INSTANT)
+
+    assert "Timezone: Europe/Paris (UTC+02:00)" in block
+    assert "Place: unknown." in block
+    assert "the request carried none" in block
+
+
+def test_a_town_from_a_table_is_called_near_and_the_fix_age_is_given() -> None:
+    from datetime import timedelta
+
+    place = _place(
+        town_distance_km=12.4,
+        captured_at=_FIXED_INSTANT - timedelta(minutes=7),
+    )
+    block = render_current_datetime_block(_FIXED_INSTANT, place)  # type: ignore[arg-type]
+
+    assert "Place: near Springfield (12 km away), Exampleland." in block
+    assert "The fix is 7 min old." in block
+
+
+def test_a_position_without_a_town_does_not_invent_one() -> None:
+    block = render_current_datetime_block(_FIXED_INSTANT, _place(town=None, country=None))  # type: ignore[arg-type]
+
+    assert "no town name is available" in block
+    assert "Springfield" not in block
+
+
+def test_the_block_never_holds_coordinates() -> None:
+    block = render_current_datetime_block(_FIXED_INSTANT, _place())  # type: ignore[arg-type]
+
+    assert "40.7128" not in block
+    assert "74.006" not in block
+
+
+@pytest.mark.asyncio
+async def test_every_model_call_of_a_turn_renders_the_turn_place_in_the_tail() -> None:
+    ctx = _make_ctx()
+    ctx.turn_place = _place()  # type: ignore[attr-defined]
+    mock_llm = _mock_llm()
+
+    await _drive_step_llm_call(ctx, mock_llm)
+    first = mock_llm.respond.call_args.kwargs
+    await _drive_step_llm_call(ctx, mock_llm)
+    second = mock_llm.respond.call_args.kwargs
+
+    tail_one = _last_user_content(first["messages"])
+    tail_two = _last_user_content(second["messages"])
+    assert "Current time: 19:30:00" in tail_one
+    assert "Place: Springfield, Exampleland." in tail_one
+    assert tail_one == tail_two
+    # The cached prefix does not change with the place (ADR-0081 D1).
+    assert "Springfield" not in (first.get("system_prompt") or "")
+    assert "America/New_York" not in (first.get("system_prompt") or "")

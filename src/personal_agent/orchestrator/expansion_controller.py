@@ -43,6 +43,7 @@ from personal_agent.config.seshat_effort import (
     spec_rounds,
 )
 from personal_agent.exceptions import PlannerInputTooLargeError
+from personal_agent.geo.turn_place import TurnPlace
 from personal_agent.governance.sub_agent_tools import (
     SUB_AGENT_DENIED_MODES,
     SubAgentToolGrant,
@@ -1181,6 +1182,7 @@ class ExpansionController:
         user_id: UUID | None = None,
         authenticated: bool = False,
         turn_started_at: datetime | None = None,
+        turn_place: TurnPlace | None = None,
         expansion_budget: int | None = None,
         memory_digest: PlannerMemoryDigest | None = None,
         planner_may_decline: bool = False,
@@ -1228,6 +1230,8 @@ class ExpansionController:
                 (FRE-229 / FRE-673). Threaded with ``user_id``; the two are read
                 together by the memory visibility filter and separating them
                 would half-open it.
+            turn_place: The turn's place (FRE-1883), set on every dispatched spec beside
+                ``turn_started_at``. ``None`` renders the unknown place.
             turn_started_at: The turn's captured timestamp (ADR-0149 D3 move 2),
                 set on every dispatched spec so the worker is told today's date.
                 The primary has had this since FRE-960's volatile block; the
@@ -1350,6 +1354,7 @@ class ExpansionController:
             user_id=user_id,
             authenticated=authenticated,
             turn_started_at=turn_started_at,
+            turn_place=turn_place,
             expansion_budget=expansion_budget,
         )
         result.sub_agent_results = sub_results
@@ -1836,6 +1841,7 @@ class ExpansionController:
         user_id: UUID | None = None,
         authenticated: bool = False,
         turn_started_at: datetime | None = None,
+        turn_place: TurnPlace | None = None,
         expansion_budget: int | None = None,
     ) -> list[SubAgentResult]:
         """Phase 2: Dispatch sub-agents — serially on the local model, side by side on a cloud one.
@@ -1891,6 +1897,8 @@ class ExpansionController:
                 first attempt and fails on the retry.
             authenticated: Whether the turn carries a verified identity, threaded
                 on the same two paths as ``user_id``.
+            turn_place: The turn's place (FRE-1883), set on every spec beside
+                ``turn_started_at``.
             turn_started_at: The turn's captured timestamp (ADR-0149 D3 move 2),
                 set on every spec this method builds — the per-task specs below
                 and, through ``dataclasses.replace``, the replacement spec in
@@ -1964,6 +1972,7 @@ class ExpansionController:
                 mode=task.mode,
                 denied_tools=grant.denied,
                 turn_started_at=turn_started_at,
+                turn_place=turn_place,
                 worker_type=task.type,
                 thoroughness=task.thoroughness,
                 # ADR-0150 D5: isolation by partition — each worker is told what

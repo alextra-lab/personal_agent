@@ -6517,6 +6517,9 @@ async def step_init(
                 # block renders from, so a worker and its caller never disagree
                 # about what day it is. The worker had no date at all before this.
                 turn_started_at=ctx.turn_started_at,
+                # FRE-1883: the same place, so a worker and its caller never disagree about
+                # where the turn takes place or what the local time is.
+                turn_place=ctx.turn_place,
                 # ADR-0154 D5: the planner's memory digest, from the memory context
                 # already in hand (no recall query). It reaches the planner call only.
                 memory_digest=_build_planner_memory_digest(ctx.memory_context or []),
@@ -8212,7 +8215,7 @@ async def step_llm_call(
         # value. VOLATILE tail only; never spliced above this capture point.
         from personal_agent.orchestrator.prompts import render_current_datetime_block
 
-        _current_datetime_block = render_current_datetime_block(ctx.turn_started_at)
+        _current_datetime_block = render_current_datetime_block(ctx.turn_started_at, ctx.turn_place)
 
         # ADR-0081 §D2 (FRE-434): frozen append-only layout — the sole layout since
         # the cache_frozen_layout_enabled A/B flag was retired (FRE-941; frozen won

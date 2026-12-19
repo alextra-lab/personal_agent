@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from uuid import UUID
 
 from personal_agent.brainstem import get_current_mode
+from personal_agent.geo.turn_place import TurnPlace, current_turn_place
 from personal_agent.governance.models import Mode
 from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.executor import execute_task_safe
@@ -50,6 +51,7 @@ class Orchestrator:
         authenticated: bool = False,
         attachments: Sequence[AttachmentRef] | None = None,
         expansion_budget: int | None = None,
+        turn_place: TurnPlace | None = None,
     ) -> OrchestratorResult:
         """Top-level entrypoint for a single user turn.
 
@@ -82,6 +84,8 @@ class Orchestrator:
                 (ADR-0154 D6, FRE-1512). Carried because ``gateway_output`` is ``None``
                 when the gateway pipeline failed, and the route-trace row records the
                 budget on every turn.
+            turn_place: Where the turn takes place (FRE-1883), built once at request ingress.
+                ``None`` (CLI, eval) leaves the unknown place in the fallback zone.
 
         Returns:
             OrchestratorResult with reply, steps, and trace_id.
@@ -130,7 +134,13 @@ class Orchestrator:
             authenticated=authenticated,
             attachments=tuple(attachments or ()),
             expansion_budget=expansion_budget,
+            turn_place=turn_place if turn_place is not None else TurnPlace(),
         )
 
-        # Execute task
-        return await execute_task_safe(ctx, self.session_manager)
+        # FRE-1883: tools that have no ExecutionContext (get_location) read the turn's place
+        # here. The turn runs in this task, so the value is local to it.
+        place_token = current_turn_place.set(ctx.turn_place)
+        try:
+            return await execute_task_safe(ctx, self.session_manager)
+        finally:
+            current_turn_place.reset(place_token)

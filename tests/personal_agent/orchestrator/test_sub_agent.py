@@ -2332,6 +2332,36 @@ class TestWorkerKnowsTheDate:
         assert "Current date" not in system
 
     @pytest.mark.asyncio
+    async def test_task_message_carries_the_turn_place(self) -> None:
+        """FRE-1883: a worker renders the same local time and place as its caller."""
+        from datetime import datetime, timezone
+
+        from personal_agent.geo.turn_place import TurnPlace
+
+        client = AsyncMock()
+        client.respond = AsyncMock(return_value=_llm_response("done"))
+        place = TurnPlace(
+            timezone="Asia/Tokyo",
+            timezone_source="request",
+            town="Springfield",
+            country="Exampleland",
+            latitude=35.0,
+            longitude=139.0,
+        )
+        spec = replace(
+            _spec(),
+            turn_started_at=datetime(2026, 9, 10, 12, 17, tzinfo=timezone.utc),
+            turn_place=place,
+        )
+
+        await run_sub_agent(spec=spec, llm_client=client, trace_id="t")
+
+        task_message = client.respond.call_args.kwargs["messages"][-1]["content"]
+        assert "Current time: 21:17:00" in task_message
+        assert "Timezone: Asia/Tokyo (UTC+09:00)" in task_message
+        assert "Place: Springfield, Exampleland." in task_message
+
+    @pytest.mark.asyncio
     async def test_no_timestamp_omits_the_block_and_warns(self) -> None:
         """Seeded negative for move 2, and the honest behaviour for a caller
         outside a turn: no date is invented from ``now``.

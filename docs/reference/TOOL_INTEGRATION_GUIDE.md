@@ -229,8 +229,18 @@ the live list. Some tools register only when a setting enables them (see the las
 | `artifact_write`, `artifact_list`, `artifact_read`, `artifact_draft` | `artifact_tools.py` | — | FRE-368, ADR-0077 | when the three `r2_*` credentials are set |
 | `workspace_publish` | `workspace_publish.py` | — | FRE-1872, ADR-0089 Addendum B | with the artifact tools. Publishes a file or folder of `/workspace`: a folder or an executable file as one zip, another single file in its own type |
 | `expand_tool_result` | `tool_result_expand.py` | — | ADR-0085, FRE-475 | when R2 is set and `tool_result_compression_enabled` is true |
-| `get_location` | `location.py` | — | FRE-230 | when `location_enabled` is true |
+| `get_location` | `location.py` | — | FRE-230, FRE-1883 | when `location_enabled` is true. Returns the last stored position with `position_age_seconds`. A note says that the position is probably out of date when the time zone of the request differs from the stored one. The turn's own place is already in the volatile tail (see below) |
 | `read`, `write`, `edit`, `bash`, `run_python` | `primitives/` | `read_file`, `list_directory`, `system_metrics_snapshot` (deleted, FRE-265) | FRE-261, ADR-0156 D7.1 | when `primitive_tools_enabled` is true |
+
+**Where a turn takes place (FRE-1883).** Each PWA chat request carries `client_timezone` (always) and
+`client_position` (only with location consent on) as form fields of `POST /chat/stream` (query parameters of
+`POST /chat`). The gateway builds one frozen `TurnPlace` (`geo/turn_place.py`, `service/turn_place_ingress.py`) at request
+ingress and carries it in `ExecutionContext.turn_place` and in every sub-agent spec, beside `turn_started_at`. The
+"Current Date & Time" block in the volatile tail renders the local time and the place from it. The time zone falls back
+from the request to the stored zone to `Europe/Paris`. A request without a position gives the place `unknown`: the stored
+`CURRENTLY_AT` position is never the current place. The server drops a position when consent is off. The town lookup
+(`geo.api.gouv.fr`, then cities500) runs only when the position moved more than 1 km from the stored one. Coordinates
+stay out of logs and prompts.
 
 **Session workspace (FRE-1862).** In a chat session, `read`, `write`, `edit` and `run_python` share one folder, which the model
 names `/workspace`. In the gateway it is `<session_workspace_root>/<session-uuid>`

@@ -1082,7 +1082,7 @@ def _build_task_message(
             session_id=session_id,
         )
         return body
-    return f"{render_current_datetime_block(spec.turn_started_at)}\n\n{body}"
+    return f"{render_current_datetime_block(spec.turn_started_at, spec.turn_place)}\n\n{body}"
 
 
 def _killed_result(

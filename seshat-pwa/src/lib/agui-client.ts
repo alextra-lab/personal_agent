@@ -22,6 +22,7 @@ import type {
   SettingsMenu,
   SettingValue,
 } from './types';
+import { collectTurnPlace } from './turn-place';
 
 /**
  * Base URL for the Seshat backend.
@@ -248,6 +249,16 @@ export async function sendChatMessage(opts: SendMessageOptions): Promise<void> {
   }
   if (attachments && attachments.length > 0) {
     params['attachments'] = JSON.stringify(attachments);
+  }
+  // FRE-1883: where this turn takes place. The time zone always goes. The position goes only
+  // with consent on, from a fix younger than ten minutes, so the turn does not wait for the GPS.
+  const place = await collectTurnPlace(async () => {
+    const pref = await getLocationPreference();
+    return pref.feature_enabled && pref.location_consent_enabled;
+  });
+  params['client_timezone'] = place.clientTimezone;
+  if (place.clientPosition) {
+    params['client_position'] = place.clientPosition;
   }
 
   const resp = await fetch(`${SESHAT_API}/chat/stream`, {

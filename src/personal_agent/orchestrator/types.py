@@ -23,6 +23,7 @@ from personal_agent.captains_log.turn_evidence import (
     RecallCandidateRecord,
     TurnEvidence,
 )
+from personal_agent.geo.turn_place import TurnPlace
 from personal_agent.governance.models import Mode
 from personal_agent.grounding.enforcement_selection import EnforcementSelection
 from personal_agent.grounding.source_registry import SourceRegistry
@@ -412,6 +413,11 @@ class ExecutionContext:
     # against this same ctx); rendering from this field rather than re-reading the
     # wall clock per call is what keeps the value identical across those calls.
     turn_started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # FRE-1883: where this turn takes place (time zone, town, position), built once at the
+    # same ingress from the request and rendered into every model call of the turn, and
+    # into every sub-agent's task message. The default is the unknown place in the fallback
+    # zone, so a caller without a request (CLI, warm-up) renders no invented place.
+    turn_place: TurnPlace = field(default_factory=TurnPlace)
     # Set True when the iteration limit fires so step_llm_call performs a no-tool synthesis pass
     force_synthesis_from_limit: bool = False
     # FRE-973/FRE-1375: set by _stop_turn_for_deadline / _stop_turn_for_cancel. Tells

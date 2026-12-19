@@ -6,6 +6,7 @@ import {
   getLocationPreference,
   updateLocationPreference,
 } from '@/lib/agui-client';
+import { browserTimezone, setLocationConsentKnown } from '@/lib/turn-place';
 
 /**
  * Geolocation collection state (FRE-230).
@@ -44,15 +45,6 @@ const GEO_OPTIONS: PositionOptions = {
   maximumAge: 0,
 };
 
-/** Resolve the browser's IANA timezone, falling back to UTC. */
-function browserTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
-  }
-}
-
 /**
  * Manage the FRE-230 location consent toggle and iOS/browser location
  * collection.
@@ -80,6 +72,8 @@ export function useLocation(): UseLocationResult {
         if (cancelled) return;
         setFeatureEnabled(pref.feature_enabled);
         setConsentEnabled(pref.location_consent_enabled);
+        // FRE-1883: the chat request reads the same consent to decide on a position.
+        setLocationConsentKnown(pref.feature_enabled && pref.location_consent_enabled);
       })
       .catch(() => {
         // Treat a fetch failure as feature-off so the toggle stays hidden.
@@ -130,12 +124,19 @@ export function useLocation(): UseLocationResult {
       const generation = (generationRef.current += 1);
       const previous = consentEnabled;
       setConsentEnabled(enabled); // optimistic; revert on failure so the switch never lies
+      // FRE-1883: turning consent off stops the chat request from sending a position at once.
+      // Turning it on waits for the server to accept it.
+      if (!enabled) setLocationConsentKnown(false);
       try {
         await updateLocationPreference(enabled);
       } catch {
-        if (generation === generationRef.current) setConsentEnabled(previous);
+        if (generation === generationRef.current) {
+          setConsentEnabled(previous);
+          setLocationConsentKnown(previous);
+        }
         return;
       }
+      if (enabled) setLocationConsentKnown(true);
       if (generation !== generationRef.current) return;
       if (enabled) {
         await collectAndSend(generation);

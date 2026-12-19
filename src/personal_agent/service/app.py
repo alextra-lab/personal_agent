@@ -66,6 +66,7 @@ from personal_agent.service.models import (
 )
 from personal_agent.service.repositories.session_repository import SessionRepository
 from personal_agent.service.request_tasks import current_request_task, get_request_task_registry
+from personal_agent.service.turn_place_ingress import build_turn_place
 from personal_agent.sysgraph import SysgraphRepository, set_default_sysgraph_repo
 from personal_agent.telemetry import add_elasticsearch_handler, get_logger
 from personal_agent.telemetry.es_handler import ElasticsearchHandler
@@ -351,6 +352,8 @@ async def _process_chat_stream_background(
     client_msg_id: str | None = None,
     attachments_json: str | None = None,
     received_monotonic: float | None = None,
+    client_timezone: str | None = None,
+    client_position: str | None = None,
 ) -> None:
     """Run the full orchestrator pipeline and push the result to the WS queue.
 
@@ -383,6 +386,9 @@ async def _process_chat_stream_background(
         received_monotonic: ``time.monotonic()`` reading taken when the endpoint received
             the request (ADR-0154 D6). ``None`` starts the clock here, which omits the
             time spent before this task ran.
+        client_timezone: The browser's IANA time zone (FRE-1883). Validated at ingress.
+        client_position: The device position as JSON (FRE-1883). Dropped when location consent
+            is off.
 
     Raises:
         RequestTaskEntryError: When the running task is not the one the request-task
@@ -602,6 +608,14 @@ async def _process_chat_stream_background(
                     scheduler.notify_request_start()
                     request_started = True
 
+                # FRE-1883: where this turn takes place, built once, here, from the request.
+                turn_place = await build_turn_place(
+                    user_id=user_id,
+                    trace_id=trace_id,
+                    client_timezone=client_timezone,
+                    client_position=client_position,
+                    memory=memory_service,
+                )
                 result = await orchestrator.handle_user_request(
                     session_id=session_id,
                     user_message=message,
@@ -615,6 +629,7 @@ async def _process_chat_stream_background(
                     authenticated=True,
                     attachments=validated_attachments,
                     expansion_budget=expansion_budget,
+                    turn_place=turn_place,
                 )
                 response_content = result.get("reply", "No response generated")
                 # FRE-1697: the orchestrator returns normally when a call spends its whole output
@@ -2647,6 +2662,8 @@ async def chat(
     model: str | None = None,
     channel: str = "CHAT",
     seshat_effort: EffortLevel | None = None,
+    client_timezone: str | None = None,
+    client_position: str | None = None,
     request_user: RequestUser = Depends(get_request_user),  # noqa: B008
     db: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> dict[str, str]:
@@ -2671,6 +2688,9 @@ async def chat(
         seshat_effort: Optional Seshat effort level (ADR-0157 D2). A new session stores it,
             or ``default_level`` when omitted. An existing session ignores it: the stored level
             wins, and the sole mutator is ``PATCH /api/v1/sessions/{id}/effort``.
+        client_timezone: Optional IANA time zone of the client (FRE-1883).
+        client_position: Optional JSON device position (FRE-1883). Dropped when location
+            consent is off.
         request_user: Resolved user identity (injected by FastAPI)
         db: Database session (injected by FastAPI)
 
@@ -2692,6 +2712,8 @@ async def chat(
             request_user=request_user,
             db=db,
             seshat_effort=seshat_effort,
+            client_timezone=client_timezone,
+            client_position=client_position,
         )
         # The JSON response is this path's first (and only) user-visible output.
         delivered = True
@@ -2711,6 +2733,8 @@ async def _chat_impl(
     request_user: RequestUser,
     db: AsyncSession,
     seshat_effort: EffortLevel | None = None,
+    client_timezone: str | None = None,
+    client_position: str | None = None,
 ) -> dict[str, str]:
     """Process a chat message (implementation body — see ``chat`` for the public entrypoint).
 
@@ -2725,6 +2749,8 @@ async def _chat_impl(
         request_user: Resolved user identity (injected by FastAPI)
         db: Database session (injected by FastAPI)
         seshat_effort: Optional Seshat effort level — see ``chat``.
+        client_timezone: Optional IANA time zone of the client — see ``chat``.
+        client_position: Optional JSON device position — see ``chat``.
 
     Returns:
         Response with assistant message and session_id
@@ -2964,6 +2990,13 @@ async def _chat_impl(
             eval_mode=(channel.upper() == "EVAL"),
             authenticated=True,
             expansion_budget=expansion_budget,
+            turn_place=await build_turn_place(
+                user_id=request_user.user_id,
+                trace_id=trace_id,
+                client_timezone=client_timezone,
+                client_position=client_position,
+                memory=memory_service,
+            ),
         )
 
         response_content = result.get("reply", "No response generated")
@@ -3204,6 +3237,8 @@ async def chat_stream_endpoint(
     seshat_effort: EffortLevel | None = Form(default=None),  # noqa: B008
     client_msg_id: str | None = Form(default=None),
     attachments: str | None = Form(default=None),
+    client_timezone: str | None = Form(default=None),
+    client_position: str | None = Form(default=None),
     request_user: RequestUser = Depends(get_request_user),  # noqa: B008
 ) -> dict[str, str]:
     """AG-UI fire-and-forget chat endpoint for the PWA.
@@ -3233,6 +3268,10 @@ async def chat_stream_endpoint(
         attachments: JSON-encoded list of completed upload dicts (FRE-369),
             or ``None``. Forwarded to the background task; injected into the
             orchestrator message after gateway classification.
+        client_timezone: The browser's IANA time zone (FRE-1883). Needs no consent. An invalid
+            or missing value falls back to the stored zone, then to the default.
+        client_position: JSON ``{latitude, longitude, accuracy_m, captured_at}`` of the device
+            (FRE-1883). The gateway drops it when the user's location consent is off.
         request_user: Resolved user identity (injected by FastAPI).
 
     Returns:
@@ -3307,6 +3346,8 @@ async def chat_stream_endpoint(
             client_msg_id=client_msg_id,
             attachments_json=attachments,
             received_monotonic=received_monotonic,
+            client_timezone=client_timezone,
+            client_position=client_position,
         ),
         trace_id=trace_id,
         session_id=session_id,

@@ -95,3 +95,32 @@ async def test_the_debug_event_carries_no_exact_coordinates(
     assert "45.6789012" not in caplog.text
     # The model still sees the exact value: only the log is redacted.
     assert any("12.3456789" in str(m.get("content")) for m in wires[0])
+
+
+@pytest.mark.asyncio
+async def test_a_turn_place_with_a_position_leaves_no_coordinates_in_the_log(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """FRE-1883 criterion 7: the turn's position reaches neither the prompt nor the INFO log.
+
+    The volatile block names the town. The coordinates live on ``ctx.turn_place`` only.
+    """
+    from personal_agent.geo.turn_place import TurnPlace
+
+    caplog.set_level("INFO")
+    ctx = _make_ctx(hybrid=False, memory=None)
+    ctx.turn_place = TurnPlace(
+        timezone="America/New_York",
+        timezone_source="request",
+        town="Springfield",
+        country="Exampleland",
+        latitude=_LAT,
+        longitude=_LON,
+    )
+
+    wires: list[list[dict[str, Any]]] = await _drive_loop(ctx, 1, monkeypatch)
+
+    assert any("Place: Springfield, Exampleland." in str(m.get("content")) for m in wires[0])
+    assert "12.3456789" not in caplog.text
+    assert "45.6789012" not in caplog.text
+    assert not any("12.3456789" in str(m.get("content")) for m in wires[0])

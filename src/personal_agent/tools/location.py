@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from typing import Literal, Protocol, cast
 
 from personal_agent.config import settings
 from personal_agent.geo.places import nearest_local_place
+from personal_agent.geo.turn_place import current_turn_place
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.contract import ToolError, error_codes
 from personal_agent.tools.types import ToolDefinition, ToolParameter
@@ -192,14 +194,19 @@ get_location_tool = ToolDefinition(
         "IANA timezone, the source of the town name, and resolved_at, the date of the stored "
         "position. A town from cities500 comes with distance_km (near that town). "
         "The position is the last stored position of the PWA, not a live reading: the app sends a "
-        "position only when the user turns location on or taps refresh. Give resolved_at when "
-        "you say where the user is, and do not call the position live or current. "
+        "position with each chat turn when location is on, but it can send none (no fix). "
+        "position_age_seconds gives the age. A note says when the time zone of the request "
+        "differs from the stored one: then the position is probably out of date. Give "
+        "resolved_at when you say where the user is, and do not call the position live or "
+        "current. "
         "Do not name a place that this tool did not return: use city and country as returned, "
         "and never guess a town from the coordinates. If city is null, say only that no town "
         "name is available and use the coordinates with a search tool. "
-        "Call it first for anything location-dependent (near me, nearby places, local "
-        "weather, local time or timezone, commute, events) and never ask the user where they "
-        "are. "
+        "The Current Date & Time block of the turn already gives the local time, the time zone "
+        "and, when the app sent a position, the town and country. Do not call this tool to "
+        "learn them. Call it when that block says Place: unknown, or when you need the "
+        "coordinates for a location-dependent request (near me, nearby places, local weather, "
+        "commute, events), and never ask the user where they are before you call it. "
         "It reads a place the user named in session_notes ('I'm in Lisbon today') before the "
         "stored device location. "
         "resolved=false with reason consent_not_given means location sharing is off: tell "
@@ -379,10 +386,56 @@ def _executor_output(resolution: LocationResolution, start_time: float) -> dict[
         "latency_ms": _latency_ms(start_time),
     }
     if resolution.source == "client":
-        output["note"] = (
-            "Last stored position of the PWA, dated by resolved_at. It is not a live reading."
-        )
+        note = "Last stored position of the PWA, dated by resolved_at. It is not a live reading."
+        age = _position_age_seconds(resolution.resolved_at)
+        if age is not None:
+            output["position_age_seconds"] = age
+        mismatch = _timezone_mismatch_note(resolution.timezone)
+        if mismatch is not None:
+            note = f"{note} {mismatch}"
+        output["note"] = note
     return output
+
+
+def _position_age_seconds(resolved_at: str | None) -> int | None:
+    """Return the age of a stored position in whole seconds (FRE-1883).
+
+    Args:
+        resolved_at: ISO text of the stored position. A store may give nanoseconds.
+
+    Returns:
+        The age, or ``None`` when the text is missing or unreadable.
+    """
+    if resolved_at is None:
+        return None
+    text = re.sub(r"(\.\d{6})\d+", r"\1", resolved_at.strip().replace("Z", "+00:00"))
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return max(0, int((datetime.now(UTC) - stamp).total_seconds()))
+
+
+def _timezone_mismatch_note(stored_timezone: str | None) -> str | None:
+    """Say that the stored position is probably out of date when the zones differ (FRE-1883).
+
+    Args:
+        stored_timezone: The IANA zone stored with the position.
+
+    Returns:
+        A sentence, or ``None`` when this turn's request carried no zone or the zones agree.
+    """
+    place = current_turn_place.get()
+    if place is None or place.timezone_source != "request" or stored_timezone is None:
+        return None
+    if place.timezone == stored_timezone:
+        return None
+    return (
+        f"The time zone of this request ({place.timezone}) differs from the time zone of the "
+        f"stored position ({stored_timezone}). The stored position is probably out of date."
+    )
 
 
 def _latency_ms(start_time: float) -> float:

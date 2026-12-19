@@ -15,6 +15,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from personal_agent.geo.turn_place import TurnPlace
+
 if TYPE_CHECKING:
     from uuid import UUID
 
@@ -93,34 +95,100 @@ wrong step you did not take: a manufactured one is confabulation, and showing no
 # system_prompt, which is the cached static prefix. Rendered from a timestamp
 # captured once at request ingress (ExecutionContext.turn_started_at) so a
 # turn making several sequential model calls renders the identical value in
-# every one, rather than redriving the wall clock per call.
+# every one, rather than redriving the wall clock per call. FRE-1883: the zone
+# and the place come from the turn's TurnPlace (ExecutionContext.turn_place),
+# built once at the same ingress from the request.
 # ============================================================================
 
-_OWNER_TIMEZONE = ZoneInfo("Europe/Paris")
+
+def _age_text(seconds: float) -> str:
+    """Render an age in whole minutes, hours or days."""
+    minutes = int(max(seconds, 0) // 60)
+    if minutes < 90:
+        return f"{minutes} min"
+    if minutes < 48 * 60:
+        return f"{minutes // 60} h"
+    return f"{minutes // (24 * 60)} days"
 
 
-def render_current_datetime_block(instant: datetime) -> str:
+def _render_place_lines(instant: datetime, place: TurnPlace, get_location_available: bool) -> str:
+    """Render the place lines of the date/time block (FRE-1883).
+
+    Args:
+        instant: The turn's captured timestamp.
+        place: The turn's place.
+        get_location_available: True when the model has the ``get_location`` tool. Only then
+            does the line point to it.
+
+    Returns:
+        One or two lines. A turn without a position says so, and says that the stored position
+        is not the current place.
+    """
+    if not place.position_known:
+        if get_location_available:
+            return (
+                "Place: unknown. This turn carried no position. Call get_location for the last "
+                "stored position and give its date. Do not call that position the current "
+                "place: it can be out of date."
+            )
+        return (
+            "Place: unknown. This turn carried no position. A stored position, if one is "
+            "mentioned, is not the current place: it can be out of date."
+        )
+    if place.town is None:
+        name = "no town name is available for the position"
+    elif place.town_distance_km is not None:
+        name = f"near {place.town} ({place.town_distance_km:.0f} km away)"
+    else:
+        name = place.town
+    if place.country:
+        name = f"{name}, {place.country}"
+    line = f"Place: {name}. The device sent this position with this turn."
+    if place.captured_at is not None:
+        line += f" The fix is {_age_text((instant - place.captured_at).total_seconds())} old."
+    return line
+
+
+def render_current_datetime_block(
+    instant: datetime,
+    place: TurnPlace | None = None,
+    *,
+    get_location_available: bool = False,
+) -> str:
     """Render the per-turn current-date/time block for the VOLATILE prompt tail.
 
-    ISO-8601 date and time, rendered in the owner's named IANA zone rather than
-    a fixed offset or an abbreviation — the zone name resolves the correct
-    CET/CEST offset for any instant, including across a DST boundary.
+    ISO-8601 date and time, rendered in the turn's named IANA zone rather than a fixed offset
+    or an abbreviation — the zone name resolves the correct offset for any instant, including
+    across a DST boundary. The zone and the place come from the request (FRE-1883).
 
     Args:
         instant: The turn's captured timestamp (``ExecutionContext.turn_started_at``).
             Callers must pass the same value for every model call within one turn.
+        place: The turn's place (``ExecutionContext.turn_place``). ``None`` renders the
+            unknown place in the fallback zone.
+        get_location_available: True when the model has the ``get_location`` tool (it is
+            registered only when ``settings.location_enabled`` is true). Only then does the
+            unknown-place line tell the model to call it.
 
     Returns:
-        A Markdown block naming the current date, time, and timezone.
+        A Markdown block naming the current date, time, timezone and place.
     """
-    local = instant.astimezone(_OWNER_TIMEZONE)
+    place = place if place is not None else TurnPlace()
+    zone = ZoneInfo(place.timezone)
+    local = instant.astimezone(zone)
     raw_offset = local.strftime("%z")  # e.g. "+0200"
     offset = f"{raw_offset[:3]}:{raw_offset[3:]}"
+    zone_note = (
+        "\nThe time zone is a default: the request carried none."
+        if place.timezone_source == "default"
+        else ""
+    )
     return (
         "## Current Date & Time\n"
         f"Current date: {local.date().isoformat()}\n"
         f"Current time: {local.strftime('%H:%M:%S')}\n"
-        f"Timezone: {_OWNER_TIMEZONE.key} (UTC{offset})\n"
+        f"Timezone: {zone.key} (UTC{offset}){zone_note}\n"
+        f"{_render_place_lines(instant, place, get_location_available)}\n"
         "Use this to interpret relative dates in the request — it is not a "
         "guarantee of live status beyond this timestamp."
     )

@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
+from personal_agent.geo.turn_place import TurnPlace
 from personal_agent.grounding.source_registry import RetrievedToolResult
 from personal_agent.llm_client import ModelRole
 from personal_agent.orchestrator.expansion_types import SubAgentMode
@@ -126,6 +127,9 @@ class SubAgentSpec:
             than a date being invented. On 2026-09-10 a worker with no date spent
             all five of its rounds searching 2025 events, which is the defect this
             field closes.
+        turn_place: The parent turn's place (FRE-1883), threaded like ``turn_started_at`` and
+            rendered with it, so the worker's local time and place equal the primary's.
+            ``None`` renders the unknown place in the fallback zone.
         worker_type: The registry type running this task (ADR-0150 D2). Selects
             the prompt block appended to the base system prompt, so every worker
             of one type renders the same system bytes.
@@ -153,6 +157,7 @@ class SubAgentSpec:
     loaded_skills: frozenset[str] = field(default_factory=frozenset)
     denied_tools: tuple[str, ...] = field(default_factory=tuple)
     turn_started_at: datetime | None = None
+    turn_place: TurnPlace | None = None
     worker_type: WorkerType = WorkerType.GENERAL
     thoroughness: Thoroughness = "quick"
     sibling_tasks: tuple[str, ...] = ()

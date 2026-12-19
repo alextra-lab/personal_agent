@@ -2409,6 +2409,38 @@ class TestTurnTimestampReachesEverySpec:
         assert all(spec.turn_started_at == turn_started_at for spec in specs)
 
     @pytest.mark.asyncio
+    async def test_every_dispatched_spec_carries_the_turn_place(self) -> None:
+        """FRE-1883: the place travels beside the timestamp to every sub-agent."""
+        from personal_agent.geo.turn_place import TurnPlace
+        from personal_agent.orchestrator.expansion_controller import ExpansionController
+
+        place = TurnPlace(timezone="Asia/Tokyo", timezone_source="request", town="Springfield")
+        specs: list[Any] = []
+
+        async def _capture(**kwargs: Any) -> Any:
+            specs.append(kwargs["spec"])
+            return _make_sub_agent_result(kwargs["spec"].task)
+
+        client = AsyncMock()
+        client.respond = AsyncMock(return_value="not-json")
+
+        with patch(
+            "personal_agent.orchestrator.expansion_controller.run_sub_agent",
+            side_effect=_capture,
+        ):
+            await ExpansionController().execute(
+                query="what is on this week",
+                strategy="HYBRID",
+                llm_client=client,
+                trace_id="t",
+                messages=[],
+                turn_place=place,
+            )
+
+        assert specs
+        assert all(spec.turn_place is place for spec in specs)
+
+    @pytest.mark.asyncio
     async def test_a_caller_that_passes_none_leaves_the_specs_dateless(self) -> None:
         """Seeded negative, and the honest default for a caller not yet updated."""
         from personal_agent.orchestrator.expansion_controller import ExpansionController

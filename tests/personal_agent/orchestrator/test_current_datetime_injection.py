@@ -211,8 +211,8 @@ def test_a_turn_without_a_position_says_the_place_is_unknown() -> None:
 
     assert "Current time: 08:30:00" in block
     assert "Place: unknown." in block
-    assert "Call get_location" in block
-    assert "Do not call that position the current place" in block
+    assert "Call get_location" not in block  # the tool is not given: the line must not name it
+    assert "is not the current place" in block
 
 
 def test_no_place_at_all_renders_the_fallback_zone_and_an_unknown_place() -> None:
@@ -269,3 +269,34 @@ async def test_every_model_call_of_a_turn_renders_the_turn_place_in_the_tail() -
     # The cached prefix does not change with the place (ADR-0081 D1).
     assert "Springfield" not in (first.get("system_prompt") or "")
     assert "America/New_York" not in (first.get("system_prompt") or "")
+
+
+def test_the_unknown_place_line_names_get_location_only_when_the_tool_exists() -> None:
+    """FRE-1883 review: the tool is registered only with ``location_enabled``."""
+    from personal_agent.geo.turn_place import TurnPlace
+
+    place = TurnPlace(timezone="Asia/Tokyo", timezone_source="request")
+
+    with_tool = render_current_datetime_block(_FIXED_INSTANT, place, get_location_available=True)
+    without_tool = render_current_datetime_block(_FIXED_INSTANT, place)
+
+    assert "Call get_location" in with_tool
+    assert "get_location" not in without_tool
+    assert "Place: unknown." in without_tool
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_the_executor_names_get_location_only_with_location_enabled(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    from personal_agent.config import settings
+
+    monkeypatch.setattr(settings, "location_enabled", enabled)
+    ctx = _make_ctx()
+    mock_llm = _mock_llm()
+
+    await _drive_step_llm_call(ctx, mock_llm)
+
+    tail = _last_user_content(mock_llm.respond.call_args.kwargs["messages"])
+    assert ("Call get_location" in tail) is enabled

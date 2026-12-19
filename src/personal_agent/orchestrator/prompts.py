@@ -111,22 +111,29 @@ def _age_text(seconds: float) -> str:
     return f"{minutes // (24 * 60)} days"
 
 
-def _render_place_lines(instant: datetime, place: TurnPlace) -> str:
+def _render_place_lines(instant: datetime, place: TurnPlace, get_location_available: bool) -> str:
     """Render the place lines of the date/time block (FRE-1883).
 
     Args:
         instant: The turn's captured timestamp.
         place: The turn's place.
+        get_location_available: True when the model has the ``get_location`` tool. Only then
+            does the line point to it.
 
     Returns:
         One or two lines. A turn without a position says so, and says that the stored position
         is not the current place.
     """
     if not place.position_known:
+        if get_location_available:
+            return (
+                "Place: unknown. This turn carried no position. Call get_location for the last "
+                "stored position and give its date. Do not call that position the current "
+                "place: it can be out of date."
+            )
         return (
-            "Place: unknown. This turn carried no position. Call get_location for the last "
-            "stored position and give its date. Do not call that position the current place: "
-            "it can be out of date."
+            "Place: unknown. This turn carried no position. A stored position, if one is "
+            "mentioned, is not the current place: it can be out of date."
         )
     if place.town is None:
         name = "no town name is available for the position"
@@ -142,7 +149,12 @@ def _render_place_lines(instant: datetime, place: TurnPlace) -> str:
     return line
 
 
-def render_current_datetime_block(instant: datetime, place: TurnPlace | None = None) -> str:
+def render_current_datetime_block(
+    instant: datetime,
+    place: TurnPlace | None = None,
+    *,
+    get_location_available: bool = False,
+) -> str:
     """Render the per-turn current-date/time block for the VOLATILE prompt tail.
 
     ISO-8601 date and time, rendered in the turn's named IANA zone rather than a fixed offset
@@ -154,6 +166,9 @@ def render_current_datetime_block(instant: datetime, place: TurnPlace | None = N
             Callers must pass the same value for every model call within one turn.
         place: The turn's place (``ExecutionContext.turn_place``). ``None`` renders the
             unknown place in the fallback zone.
+        get_location_available: True when the model has the ``get_location`` tool (it is
+            registered only when ``settings.location_enabled`` is true). Only then does the
+            unknown-place line tell the model to call it.
 
     Returns:
         A Markdown block naming the current date, time, timezone and place.
@@ -173,7 +188,7 @@ def render_current_datetime_block(instant: datetime, place: TurnPlace | None = N
         f"Current date: {local.date().isoformat()}\n"
         f"Current time: {local.strftime('%H:%M:%S')}\n"
         f"Timezone: {zone.key} (UTC{offset}){zone_note}\n"
-        f"{_render_place_lines(instant, place)}\n"
+        f"{_render_place_lines(instant, place, get_location_available)}\n"
         "Use this to interpret relative dates in the request — it is not a "
         "guarantee of live status beyond this timestamp."
     )

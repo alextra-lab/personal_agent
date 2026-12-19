@@ -136,8 +136,10 @@ export function useLocation(): UseLocationResult {
         }
         return;
       }
-      if (enabled) setLocationConsentKnown(true);
       if (generation !== generationRef.current) return;
+      // FRE-1883: only the latest transition may tell the chat request that consent is on. A
+      // stale PUT that resolves after a later "off" must not switch it back on.
+      if (enabled) setLocationConsentKnown(true);
       if (enabled) {
         await collectAndSend(generation);
       } else {

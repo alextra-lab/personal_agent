@@ -2332,6 +2332,38 @@ class TestWorkerKnowsTheDate:
         assert "Current date" not in system
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("enabled", "tools", "named"),
+        [
+            (True, ["get_location"], True),
+            (True, ["web_search"], False),
+            (False, ["get_location"], False),
+        ],
+    )
+    async def test_the_unknown_place_names_get_location_only_when_the_worker_has_it(
+        self, monkeypatch: pytest.MonkeyPatch, enabled: bool, tools: list[str], named: bool
+    ) -> None:
+        """FRE-1883 review: no instruction to call a tool the worker lacks."""
+        from datetime import datetime, timezone
+
+        from personal_agent.config import settings
+
+        monkeypatch.setattr(settings, "location_enabled", enabled)
+        client = AsyncMock()
+        client.respond = AsyncMock(return_value=_llm_response("done"))
+        spec = replace(
+            _spec(),
+            tools=tools,
+            turn_started_at=datetime(2026, 9, 10, 12, 17, tzinfo=timezone.utc),
+        )
+
+        await run_sub_agent(spec=spec, llm_client=client, trace_id="t")
+
+        task_message = client.respond.call_args.kwargs["messages"][-1]["content"]
+        assert "Place: unknown." in task_message
+        assert ("Call get_location" in task_message) is named
+
+    @pytest.mark.asyncio
     async def test_task_message_carries_the_turn_place(self) -> None:
         """FRE-1883: a worker renders the same local time and place as its caller."""
         from datetime import datetime, timezone

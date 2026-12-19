@@ -8215,7 +8215,13 @@ async def step_llm_call(
         # value. VOLATILE tail only; never spliced above this capture point.
         from personal_agent.orchestrator.prompts import render_current_datetime_block
 
-        _current_datetime_block = render_current_datetime_block(ctx.turn_started_at, ctx.turn_place)
+        _current_datetime_block = render_current_datetime_block(
+            ctx.turn_started_at,
+            ctx.turn_place,
+            # The tool is registered only with location_enabled. A process-wide setting, so
+            # every model call of the turn renders the same line.
+            get_location_available=settings.location_enabled,
+        )
 
         # ADR-0081 §D2 (FRE-434): frozen append-only layout — the sole layout since
         # the cache_frozen_layout_enabled A/B flag was retired (FRE-941; frozen won

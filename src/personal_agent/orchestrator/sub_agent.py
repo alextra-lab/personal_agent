@@ -1082,7 +1082,12 @@ def _build_task_message(
             session_id=session_id,
         )
         return body
-    return f"{render_current_datetime_block(spec.turn_started_at, spec.turn_place)}\n\n{body}"
+    datetime_block = render_current_datetime_block(
+        spec.turn_started_at,
+        spec.turn_place,
+        get_location_available=settings.location_enabled and "get_location" in spec.tools,
+    )
+    return f"{datetime_block}\n\n{body}"
 
 
 def _killed_result(

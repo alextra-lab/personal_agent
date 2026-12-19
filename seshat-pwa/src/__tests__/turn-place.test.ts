@@ -172,6 +172,59 @@ describe('collectTurnPlace', () => {
     expect(geo).toHaveBeenCalledTimes(1);
   });
 
+  it('does not wait for a consent read that never answers', async () => {
+    stubGeolocation((ok) => ok(fix(40.7, -74.0)));
+    const stalled = vi.fn(() => new Promise<boolean>(() => undefined));
+
+    const pending = collectTurnPlace(stalled);
+    await vi.advanceTimersByTimeAsync(TURN_POSITION_TIMEOUT_MS);
+    const out = await pending;
+
+    expect(out.clientTimezone).toBe('America/New_York');
+    expect(out.clientPosition).toBeUndefined();
+  });
+
+  it('gives the consent read and the device read one shared deadline', async () => {
+    stubGeolocation(() => undefined); // never answers
+    const slowConsent = vi.fn(
+      () => new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 3_000)),
+    );
+
+    let settled = false;
+    const pending = collectTurnPlace(slowConsent).then((out) => {
+      settled = true;
+      return out;
+    });
+    await vi.advanceTimersByTimeAsync(TURN_POSITION_TIMEOUT_MS);
+
+    // 3 s of consent plus a device that never answers: done at 4 s, not at 3 s + 4 s.
+    expect(settled).toBe(true);
+    expect((await pending).clientPosition).toBeUndefined();
+  });
+
+  it('uses a known consent at once and refreshes an old one in the background', async () => {
+    setLocationConsentKnown(true);
+    stubGeolocation((ok) => ok(fix(40.7, -74.0)));
+    vi.setSystemTime(NOW + 11 * 60 * 1000);
+    const stalled = vi.fn(() => new Promise<boolean>(() => undefined));
+
+    const out = await collectTurnPlace(stalled);
+
+    expect(out.clientPosition).toBeDefined(); // no wait for the stalled read
+    expect(stalled).toHaveBeenCalledTimes(1);
+  });
+
+  it('a late consent "off" from the background refresh stops the next position', async () => {
+    setLocationConsentKnown(true);
+    stubGeolocation((ok) => ok(fix(40.7, -74.0, NOW + 11 * 60 * 1000)));
+    vi.setSystemTime(NOW + 11 * 60 * 1000);
+
+    await collectTurnPlace(vi.fn().mockResolvedValue(false));
+    const next = await collectTurnPlace(vi.fn());
+
+    expect(next.clientPosition).toBeUndefined();
+  });
+
   it('drops the cached fix when consent is turned off', async () => {
     setLocationConsentKnown(true);
     stubGeolocation((ok) => ok(fix(40.7, -74.0)));

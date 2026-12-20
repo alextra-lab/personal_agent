@@ -21,7 +21,7 @@ from tests.personal_agent.llm_client.test_worker_mode_dispatch_per_dialect impor
     _dispatch_stack,
 )
 
-from personal_agent.config import load_model_config
+from personal_agent.config import get_settings, load_model_config, resolve_role_model_key
 from personal_agent.config.selection import _current_selection
 from personal_agent.second_brain import session_summary as ss
 
@@ -38,14 +38,17 @@ def _isolated() -> Iterator[None]:
 
 async def _dispatch(*, structured_output: bool) -> dict[str, Any]:
     """Run the real ``_call_model`` for the bound role; return the litellm kwargs."""
-    role_name = ss.resolve_role_model_key("session_summary")
+    role_name = resolve_role_model_key("session_summary")
     provider = load_model_config().models[role_name].provider
     captured: dict[str, Any] = {}
     stack = _dispatch_stack(captured, streaming=True)
-    settings = ss.get_settings().model_copy(
+    settings = get_settings().model_copy(
         update={"session_digest_structured_output": structured_output}
     )
-    with _apply(stack), patch.object(ss, "get_settings", return_value=settings):
+    with (
+        _apply(stack),
+        patch("personal_agent.second_brain.session_summary.get_settings", return_value=settings),
+    ):
         await ss._call_model(
             "prompt", role_name=role_name, provider=provider, session_id="sess-fre1907"
         )
@@ -64,12 +67,14 @@ async def test_the_request_turns_thinking_off_with_worker_samplers(
 ) -> None:
     captured = await _dispatch(structured_output=structured_output)
 
-    template = captured["extra_body"]["chat_template_kwargs"]
-    assert template["enable_thinking"] is False
-    assert "reasoning_effort" not in template
+    assert captured["extra_body"]["chat_template_kwargs"] == {
+        "preserve_thinking": False,
+        "enable_thinking": False,
+    }
     worker = load_model_config().models["qwen4-35b-a3b"].modes["worker"]
     assert captured["temperature"] == worker.temperature == 0.7
     assert captured["top_p"] == worker.top_p == 0.8
+    assert worker.presence_penalty == 1.5
 
 
 @pytest.mark.asyncio
@@ -77,7 +82,7 @@ async def test_the_local_branch_also_honours_the_binding_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``provider=None`` takes the second branch; it must not drop the mode either."""
-    role_name = ss.resolve_role_model_key("session_summary")
+    role_name = resolve_role_model_key("session_summary")
     captured: dict[str, Any] = {}
     with _apply(_dispatch_stack(captured, streaming=True)):
         await ss._call_model("prompt", role_name=role_name, provider=None, session_id="s")

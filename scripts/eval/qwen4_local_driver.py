@@ -9,8 +9,9 @@ before a request leaves the process when it does not hold:
    placement LOCAL, dialect ``llamacpp_qwen4``, and the requested mode must be one it can send.
 2. **The mode is the one that the run asks for** (``--mode``): ``worker`` (thinking off) or
    ``fast`` (thinking on, effort low, its own samplers). Every producer in scope calls
-   ``resolve_mode()`` with no name, so a binding's ``mode:`` changes nothing for it. The one
-   lever is the catalog in memory: the loader returns a copy whose ``default_mode`` is the
+   ``resolve_mode()`` with no name, so a binding's ``mode:`` changed nothing for it when this
+   run was measured (FRE-1907 since made ``session_summary`` pass its binding's mode; the
+   driver does not rely on that). The one lever is the catalog in memory: the loader returns a copy whose ``default_mode`` is the
    mode. The files stay as they are. A call whose thinking control on the wire does not match
    the mode is refused. In ``fast`` mode only, a per-call ``max_tokens`` below the deployment's
    own maximum is raised to it, because thinking counts toward ``max_tokens`` and a cap sized

@@ -33,6 +33,7 @@ user pays.
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
@@ -310,22 +311,46 @@ def build_prompt(regions: Sequence[Region], user_message: str | None, *, nonce: 
     return "\n".join(parts)
 
 
+def _whitespace_tolerant(quote: str) -> re.Pattern[str]:
+    """Compile a quote so any run of whitespace matches any other run.
+
+    Real answers are hard-wrapped, and a model returns a space where the source has a
+    line break (FRE-1908). The words must still match exactly: whitespace is the only
+    variance tolerated, so this cannot anchor a different claim. It mirrors the gold
+    side's matching in the FRE-1281 corpus.
+
+    Args:
+        quote: The stripped quote, with at least one non-whitespace character.
+
+    Returns:
+        A pattern matching that text with flexible internal whitespace.
+    """
+    return re.compile(r"\s+".join(re.escape(token) for token in quote.split()))
+
+
 def _anchor_sequentially(
     region: Region, quotes: Sequence[tuple[str, SpanLabel, ExemptRegion | None]]
-) -> tuple[list[Span], int]:
+) -> tuple[list[Span], int, int]:
     """Resolve ordered quotes to offsets within one region.
+
+    Order of attempts for each quote: the exact text after the previous anchor, the exact
+    text from the top, then the whitespace-tolerant form after the previous anchor and
+    from the top. An exact match therefore always wins over a tolerant one.
 
     Args:
         region: The region the quotes came from.
         quotes: ``(quote, label, exempt_region)`` in the order the model returned them.
 
     Returns:
-        ``(spans, unanchored_count)``. An unanchorable quote is skipped; layer 3's
-        coverage rule turns the hole it leaves into a non-exempt span, so dropping it is
-        fail-closed rather than lossy.
+        ``(spans, unanchored_count, fallback_count)``. An unanchorable quote is skipped;
+        layer 3's coverage rule turns the hole it leaves into a non-exempt span, so
+        dropping it is fail-closed rather than lossy. ``fallback_count`` is the number of
+        quotes that anchored only through the whitespace-tolerant match. Their spans carry
+        the region's own characters and offsets, not the model's text.
     """
     spans: list[Span] = []
     unanchored = 0
+    fallback = 0
     cursor = 0
     for quote, label, exempt_region in quotes:
         stripped = quote.strip()
@@ -336,16 +361,24 @@ def _anchor_sequentially(
             # Retry from the top: a model that reorders its segments should cost
             # precision on ordering, not recall on the claim itself.
             found = region.text.find(stripped)
+        length = len(stripped)
+        if found == -1:
+            pattern = _whitespace_tolerant(stripped)
+            match = pattern.search(region.text, cursor) or pattern.search(region.text)
+            if match is not None:
+                found = match.start()
+                length = match.end() - match.start()
+                fallback += 1
         if found == -1:
             unanchored += 1
             continue
         start = region.start + found
-        end = start + len(stripped)
+        end = start + length
         spans.append(
             Span(
                 start=start,
                 end=end,
-                text=stripped,
+                text=region.text[found : found + length],
                 label=label,
                 region=exempt_region if label is SpanLabel.CLAIM_EXEMPT else None,
                 reason=(
@@ -353,8 +386,8 @@ def _anchor_sequentially(
                 ),
             )
         )
-        cursor = found + len(stripped)
-    return spans, unanchored
+        cursor = found + length
+    return spans, unanchored, fallback
 
 
 def parse_segments(
@@ -369,7 +402,10 @@ def parse_segments(
 
     Returns:
         ``(spans, unanchored_count)``. A malformed payload yields no spans, which layer 3
-        converts into full-region coverage gaps — the fail-closed reading.
+        converts into full-region coverage gaps — the fail-closed reading. Two counts
+        that change no verdict go to the ``span_extractor_anchoring`` log event instead:
+        quotes anchored only by the whitespace-tolerant fallback, and exempt segments
+        that named no recognised region (layer 3 pins those non-exempt).
     """
     try:
         parsed = json.loads(payload) if isinstance(payload, str) else payload
@@ -382,6 +418,7 @@ def parse_segments(
         return [], 0
 
     by_region: dict[int, list[tuple[str, SpanLabel, ExemptRegion | None]]] = {}
+    exempt_without_region = 0
     for raw in parsed.get("segments") or []:
         if not isinstance(raw, Mapping):
             continue
@@ -392,6 +429,8 @@ def parse_segments(
             continue
         exempt_region: ExemptRegion | None = None
         if label is SpanLabel.CLAIM_EXEMPT:
+            if str(raw.get("exempt_region", "")) not in _REGION_BY_WIRE:
+                exempt_without_region += 1
             # An exempt verdict naming no recognised region is not a verdict. Routed to
             # AMBIGUOUS so layer 3 pins it non-exempt, rather than being believed.
             exempt_region = _REGION_BY_WIRE.get(
@@ -401,13 +440,23 @@ def parse_segments(
 
     spans: list[Span] = []
     unanchored = 0
+    fallback_anchors = 0
     for index, quotes in by_region.items():
         if not 0 <= index < len(regions):
             unanchored += len(quotes)
             continue
-        region_spans, missed = _anchor_sequentially(regions[index], quotes)
+        region_spans, missed, fallback = _anchor_sequentially(regions[index], quotes)
         spans.extend(region_spans)
         unanchored += missed
+        fallback_anchors += fallback
+    # Counts only, never quote text (the output may hold anything the user saw).
+    log.info(
+        "span_extractor_anchoring",
+        trace_id=trace_id,
+        unanchored=unanchored,
+        whitespace_fallback_anchors=fallback_anchors,
+        exempt_without_region=exempt_without_region,
+    )
     return spans, unanchored
 
 

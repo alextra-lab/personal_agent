@@ -168,6 +168,46 @@ async def test_reads_every_section(es, pg) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_reported_model_and_fingerprint_are_listed_when_the_event_holds_them(
+    es, pg
+) -> None:
+    fake, url = es
+    fake.log_docs = [
+        {
+            "event": "model_call_completed",
+            "trace_id": TRACE_HEX,
+            "role": "primary",
+            "model": "requested-name",
+            "response_model": "served-name",
+            "system_fingerprint": "b1-abc",
+            "input_tokens": 5,
+        },
+        {"event": "model_call_completed", "trace_id": TRACE_HEX, "model": "cloud", "role": "x"},
+    ]
+    doc = await _read(url)
+    assert doc["reported"] == [
+        {
+            "role": "primary",
+            "model": "requested-name",
+            "response_model": "served-name",
+            "system_fingerprint": "b1-abc",
+        },
+        {"role": "x", "model": "cloud"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_no_reported_section_content_when_the_events_are_missing_or_failed(es, pg) -> None:
+    fake, url = es
+    fake.log_docs = []
+    assert (await _read(url))["reported"] == []
+    fake.fail_status = 500
+    doc = await _read(url)
+    assert doc["reported"] == []
+    assert read_back.has_error(doc)
+
+
+@pytest.mark.asyncio
 async def test_elasticsearch_is_read_as_seshat_tools_ro_never_elastic(es, pg) -> None:
     fake, url = es
     await _read(url)

@@ -41,6 +41,11 @@ def test_probe_turn_command_has_no_secret_and_passes_the_message_by_variable() -
         assert word.lower() not in out.lower()
 
 
+def test_probe_turn_passes_timeout_only_when_given() -> None:
+    assert '--timeout "600"' in _dry_run("probe-turn", "MSG=hi", "TIMEOUT=600")
+    assert "--timeout" not in _dry_run("probe-turn", "MSG=hi", "MODEL=m")
+
+
 def test_probe_turn_requires_a_message() -> None:
     done = subprocess.run(
         ["make", "-C", str(ROOT), "probe-turn"], capture_output=True, text=True, check=False

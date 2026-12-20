@@ -3,6 +3,9 @@
 Run it as ``make probe-read TRACE=<trace_id>``. It prints one JSON document:
 
 * ``model_call_completed``: the turn's log events from Elasticsearch (``agent-logs-*``).
+* ``reported``: one entry for each ``model_call_completed`` event, with ``role``, ``model`` (the
+  requested name), ``response_model`` and ``system_fingerprint`` (what the response itself
+  reported). A key that the event does not hold is left out (FRE-1910).
 * ``route_traces``: the turn's row from Postgres, without the message preview.
 * ``api_costs``: the turn's cost rows from Postgres.
 * ``joinability_newest``: the newest result of the hourly joinability probe
@@ -196,6 +199,7 @@ async def read_back(
                 out[key] = docs if many else (docs[0] if docs else None)
             except (aiohttp.ClientError, TimeoutError, RuntimeError, ValueError) as exc:
                 out[key] = {"error": redact(f"{type(exc).__name__}: {exc}")}
+    out["reported"] = reported_models(out.get("model_call_completed"))
     try:
         conn = await asyncpg.connect(
             host=pg_host,
@@ -215,6 +219,28 @@ async def read_back(
         out.setdefault("route_traces", message)
         out.setdefault("api_costs", message)
     return out
+
+
+_REPORTED_KEYS: Final = ("role", "model", "response_model", "system_fingerprint")
+
+
+def reported_models(events: Any) -> list[dict[str, Any]]:
+    """List the model and engine fields of the stored ``model_call_completed`` events.
+
+    Args:
+        events: The ``model_call_completed`` section: a list of events, or an error dict.
+
+    Returns:
+        One dict for each event, with the keys of ``_REPORTED_KEYS`` that the event holds.
+        Empty when the section failed.
+    """
+    if not isinstance(events, list):
+        return []
+    return [
+        {k: event[k] for k in _REPORTED_KEYS if event.get(k) not in (None, "")}
+        for event in events
+        if isinstance(event, dict)
+    ]
 
 
 def has_error(document: dict[str, Any]) -> bool:

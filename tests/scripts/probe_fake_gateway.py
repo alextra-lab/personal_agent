@@ -29,7 +29,13 @@ class FakeGateway:
     known_sessions: set[str] = field(default_factory=set)
     ticket_404_times: int = 0
     chat_status: int = 200
-    chat_body: str = '{"status": "streaming"}'
+    #: A fixed body for ``POST /chat/stream``. ``None`` makes the fake answer like the gateway:
+    #: it echoes ``primary_selection`` and ``selection_provenance``.
+    chat_body: str | None = None
+    #: What the fake reports as ``selection_provenance`` when a model was requested.
+    selection_provenance: str = "adopted"
+    #: When set, the fake reports this key as ``primary_selection`` instead of the requested one.
+    selection_key: str | None = None
     chat_headers: dict[str, str] = field(default_factory=dict)
     ticket_status: int = 200
     ticket_body: str | None = None
@@ -73,11 +79,20 @@ class FakeGateway:
         self.form = {k: str(v) for k, v in (await request.post()).items()}
         if self.chat_status != 200:
             return web.Response(
-                status=self.chat_status, text=self.chat_body, headers=self.chat_headers
+                status=self.chat_status, text=self.chat_body or "", headers=self.chat_headers
             )
         self.known_sessions.add(self.form["session_id"])
         self._posted.set()
-        return web.Response(text=self.chat_body, content_type="application/json")
+        return web.Response(text=self._chat_text(), content_type="application/json")
+
+    def _chat_text(self) -> str:
+        if self.chat_body is not None:
+            return self.chat_body
+        requested = self.form.get("primary_selection")
+        body: dict[str, Any] = {"session_id": self.form["session_id"], "status": "streaming"}
+        body["primary_selection"] = self.selection_key or requested or "default-key"
+        body["selection_provenance"] = self.selection_provenance if requested else "default"
+        return json.dumps(body)
 
     async def ws_ticket(self, request: web.Request) -> web.Response:
         """Handle ``POST /api/ws-ticket``."""

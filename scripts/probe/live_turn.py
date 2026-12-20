@@ -26,8 +26,15 @@ Secrets: the client id and secret travel only in HTTP headers. The WebSocket tic
 URL query. None of them is in argv, in a log line or in an error message. Every message passes
 through :class:`scripts.probe.credentials.Redactor`.
 
-Exit codes: 0 the turn finished; 1 the turn failed (auth, budget, error event, timeout);
-2 bad arguments or credentials.
+Model selection (FRE-1910): the answer of ``POST /chat/stream`` holds the selection that the
+gateway resolved (``primary_selection``) and its provenance (``selection_provenance``: ``adopted``,
+``default`` or ``stored``). The runner reads the model that was adopted from that answer, never from
+what it requested. With ``--model``, a selection that is not adopted, or that names another key,
+ends the run with exit code 1 at once, before the WebSocket opens. The turn is already posted and
+runs on the gateway on the model it chose, so its result is not valid for the requested model.
+
+Exit codes: 0 the turn finished; 1 the turn failed (auth, budget, error event, timeout, model not
+adopted); 2 bad arguments or credentials.
 """
 
 from __future__ import annotations
@@ -112,6 +119,39 @@ class ProbeTurnError(Exception):
         self.trace_id = trace_id
 
 
+class ModelNotAdoptedError(ProbeTurnError):
+    """The gateway did not adopt the requested model. The turn runs on another one.
+
+    Attributes:
+        requested: The key that ``--model`` asked for.
+        adopted: The key that the gateway resolved, or ``None`` when it reported none.
+        provenance: The ``selection_provenance`` of the answer, or ``None``.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        requested: str,
+        adopted: str | None,
+        provenance: str | None,
+        session_id: str | None = None,
+    ) -> None:
+        """Create the error.
+
+        Args:
+            message: What failed. It must hold no secret.
+            requested: The key that ``--model`` asked for.
+            adopted: The key that the gateway resolved, or ``None``.
+            provenance: The ``selection_provenance`` of the answer, or ``None``.
+            session_id: The session of the turn.
+        """
+        super().__init__(message, session_id=session_id)
+        self.requested = requested
+        self.adopted = adopted
+        self.provenance = provenance
+
+
 @dataclass(frozen=True)
 class TurnResult:
     """What one probe turn returned.
@@ -124,6 +164,11 @@ class TurnResult:
         total_time_s: Seconds from the post to ``DONE``.
         ttft_basis: ``client`` for an existing session, ``client+connect`` for a new one.
         notes: Remarks for the reader, for example a pause that the probe could not answer.
+        selection_requested: The ``--model`` key, or ``None`` when none was given.
+        selection_adopted: The ``primary_selection`` that the gateway reported, when a model was
+            requested.
+        selection_provenance: The ``selection_provenance`` that the gateway reported, when a
+            model was requested.
     """
 
     session_id: str
@@ -133,6 +178,9 @@ class TurnResult:
     total_time_s: float
     ttft_basis: str
     notes: tuple[str, ...] = ()
+    selection_requested: str | None = None
+    selection_adopted: str | None = None
+    selection_provenance: str | None = None
 
 
 @dataclass
@@ -151,6 +199,48 @@ class _TurnState:
     #: The newest ``REPLAY_COMPLETE`` frame, for the run loop.
     replay_complete: dict[str, Any] | None = None
     recovered: bool = False
+
+
+def check_selection(
+    answer: dict[str, Any], requested: str, *, session_id: str, redact: Redactor
+) -> tuple[str, str]:
+    """Check that the gateway adopted the requested model.
+
+    The values come from the answer of ``POST /chat/stream``: the selection that the gateway
+    resolved and applies to the turn. A gateway that reports neither is not trusted.
+
+    Args:
+        answer: The JSON answer of the post.
+        requested: The key that ``--model`` asked for.
+        session_id: The session of the turn, for the error.
+        redact: Redactor for the message.
+
+    Returns:
+        ``(adopted_key, provenance)``.
+
+    Raises:
+        ModelNotAdoptedError: The provenance is not ``adopted``, or the key is not the requested one.
+    """
+    adopted = answer.get("primary_selection")
+    provenance = answer.get("selection_provenance")
+    adopted = adopted if isinstance(adopted, str) else None
+    provenance = provenance if isinstance(provenance, str) else None
+    if adopted is None or provenance is None:
+        detail = "the gateway reported no selection"
+    elif provenance != "adopted" or adopted != requested:
+        detail = f"the gateway chose {adopted} (provenance {provenance})"
+    else:
+        return adopted, provenance
+    raise ModelNotAdoptedError(
+        redact(
+            f"model not adopted: requested {requested}; {detail}. The turn runs on another "
+            f"model; its result is not valid for {requested} (session_id={session_id})"
+        ),
+        requested=requested,
+        adopted=redact(adopted) if adopted else None,
+        provenance=redact(provenance) if provenance else None,
+        session_id=session_id,
+    )
 
 
 def parse_position(text: str, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> str:
@@ -289,10 +379,16 @@ class _Gateway:
             excerpt = self._redact(text)[:_BODY_EXCERPT_CHARS].replace("\n", " ")
             raise self.fail(f"{path}: HTTP {status}: {excerpt}")
 
-    async def post_chat(self, form: dict[str, str]) -> None:
-        """Post the turn. It returns at once; the answer comes over the WebSocket."""
+    async def post_chat(self, form: dict[str, str]) -> dict[str, Any]:
+        """Post the turn. It returns at once; the answer comes over the WebSocket.
+
+        Returns:
+            The JSON answer of the post, which holds the selection that the gateway resolved.
+            An empty dict when the answer is not a JSON object.
+        """
         status, parsed, text = await self._request("/chat/stream", data=form)
         self._raise_for_status("/chat/stream", status, parsed, text)
+        return parsed if isinstance(parsed, dict) else {}
 
     async def mint_ticket(self, *, wait_s: float, poll_s: float, clock: Callable[[], float]) -> str:
         """Mint a WebSocket ticket. A new session has no row yet, so retry on 404 up to ``wait_s``."""
@@ -555,6 +651,8 @@ async def run_probe_turn(
         position_json=position_json,
     )
     state = _TurnState(session_id=sid)
+    adopted_key: str | None = None
+    provenance: str | None = None
     _log().info("probe_turn_started", session_id=sid, new_session=is_new, model=model or None)
     async with aiohttp.ClientSession(
         headers=creds.headers(), trace_configs=[_refuse_redirects()]
@@ -563,7 +661,11 @@ async def run_probe_turn(
         if is_new:
             state.started = clock()
             deadline = state.started + timeout_s
-            await gw.post_chat(form)
+            answer = await gw.post_chat(form)
+            if model:
+                adopted_key, provenance = check_selection(
+                    answer, model, session_id=sid, redact=redact
+                )
             ticket = await gw.mint_ticket(
                 wait_s=_TICKET_WAIT_NEW_SESSION_S, poll_s=ticket_poll_s, clock=clock
             )
@@ -618,7 +720,22 @@ async def run_probe_turn(
         total_time_s=total,
         ttft_basis=basis,
         notes=tuple(state.notes),
+        selection_requested=model or None,
+        selection_adopted=adopted_key,
+        selection_provenance=provenance,
     )
+
+
+def _selection_lines(
+    requested: str | None, adopted: str | None, provenance: str | None
+) -> list[str]:
+    """Return the ``model_requested`` and ``model_adopted`` lines, or none when no model was asked."""
+    if requested is None:
+        return []
+    return [
+        f"model_requested: {requested}",
+        f"model_adopted: {adopted or 'none'} ({provenance or 'none'})",
+    ]
 
 
 def format_result(result: TurnResult) -> str:
@@ -636,6 +753,11 @@ def format_result(result: TurnResult) -> str:
         f"trace_id: {result.trace_id or 'none'}",
         f"time_to_first_token_s: {ttft} ({result.ttft_basis})",
         f"total_time_s: {result.total_time_s:.3f}",
+        *(
+            _selection_lines(
+                result.selection_requested, result.selection_adopted, result.selection_provenance
+            )
+        ),
         *(f"note: {note}" for note in result.notes),
         "answer:",
         result.answer,
@@ -652,7 +774,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", help="Deployment key for a new session (primary_selection).")
     parser.add_argument("--timezone", help="IANA time zone for client_timezone.")
     parser.add_argument("--position", help="lat,lon,accuracy_m for client_position.")
-    parser.add_argument("--timeout", type=float, default=DEFAULT_TURN_TIMEOUT_S, help="Seconds.")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TURN_TIMEOUT_S,
+        help="Seconds to wait for the turn after the post (default 240).",
+    )
     parser.add_argument(
         "--credentials", type=Path, default=DEFAULT_CREDENTIALS_PATH, help="Mode 0600 file."
     )
@@ -730,6 +857,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"session_id: {exc.session_id}")
         if exc.trace_id:
             print(f"trace_id: {exc.trace_id}")
+        if isinstance(exc, ModelNotAdoptedError):
+            print("\n".join(_selection_lines(exc.requested, exc.adopted, exc.provenance)))
         print(f"probe-turn: {exc}", file=sys.stderr)
         return 1
     print(format_result(result))

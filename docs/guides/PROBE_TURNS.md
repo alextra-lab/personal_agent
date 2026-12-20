@@ -52,6 +52,7 @@ make probe-turn MSG="Hello" MODEL=<deployment key>
 | `MSG` | `--message` | form field `message` |
 | `SESSION` | `--session` | form field `session_id`. Without it, the runner makes a new UUID. |
 | `MODEL` | `--model` | form field `primary_selection`. New session only. |
+| `TIMEOUT` | `--timeout <s>` | Seconds to wait for the turn after the post. Default 240. A slow local model needs more, for example 600. |
 | `TZ_NAME` | `--timezone` | form field `client_timezone` (FRE-1883) |
 | `POSITION` | `--position lat,lon,accuracy_m` | form field `client_position`, JSON with `captured_at` (FRE-1883) |
 
@@ -70,8 +71,20 @@ answer:
 <text>
 ```
 
+With `MODEL`, the output also holds two lines after `total_time_s`. They come from the answer of
+`POST /chat/stream` (`primary_selection` and `selection_provenance`), not from the request:
+
+```
+model_requested: <key>
+model_adopted: <key> (adopted)
+```
+
 Exit code 0 means the turn finished. Exit code 1 means it failed (authentication, cost cap, an error
-event, a timeout). On a failure, the runner still prints `session_id` and `trace_id` when it knows
+event, a timeout, or a model that was not adopted). The model is not adopted when the provenance is
+not `adopted`, when the key differs from `MODEL`, or when the gateway reports no selection. The
+runner then prints `model_requested` and `model_adopted` and exits at once, before the WebSocket
+opens. The gateway has already accepted the turn and runs it on the model it chose, so the result is
+not valid for `MODEL`. A send script must stop at the first exit code 1. On a failure, the runner still prints `session_id` and `trace_id` when it knows
 them. Exit code 2 means bad arguments or credentials.
 
 ### How the runner talks to the gateway
@@ -117,6 +130,7 @@ The output is one JSON document:
 |---|---|---|
 | `model_call_completed` | Elasticsearch `agent-logs-*` (`trace_id` is 32 hex characters there; the reader converts) | user `seshat_tools_ro` |
 | `joinability_newest` | Elasticsearch `agent-monitors-joinability-2*` with an `outcome`, newest by `started_at` | user `seshat_tools_ro` |
+| `reported` | One entry for each `model_call_completed` event: `role`, `model` (the requested name), `response_model` and `system_fingerprint` (what the response reported). A key the event lacks is left out. | user `seshat_tools_ro` |
 | `route_traces` | Postgres table `route_traces` (without `user_message_preview`) | role `grafana_ro` |
 | `api_costs` | Postgres table `api_costs` | role `grafana_ro` |
 

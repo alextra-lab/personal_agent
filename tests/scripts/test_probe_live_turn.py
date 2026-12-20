@@ -34,10 +34,16 @@ from tests.scripts.probe_fake_gateway import (
 TRACE = "11111111-2222-4333-8444-555555555555"
 
 
-@pytest.fixture(autouse=True)
-def _reset_structlog() -> Iterator[None]:
+@pytest.fixture
+def _isolated_structlog() -> Iterator[None]:
+    """Restore the global structlog configuration after a test that changes it."""
+    was_configured = structlog.is_configured()
+    saved = structlog.get_config()
     yield
-    structlog.reset_defaults()
+    if was_configured:
+        structlog.configure(**saved)
+    else:
+        structlog.reset_defaults()
 
 
 @pytest_asyncio.fixture
@@ -455,8 +461,9 @@ def test_position_is_validated() -> None:
 
 @pytest.mark.asyncio
 async def test_main_prints_five_fields_and_no_secret_anywhere(
-    served, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    served, tmp_path: Path, capsys: pytest.CaptureFixture[str], _isolated_structlog
 ) -> None:
+    live_turn._configure_logging(live_turn._LOG_REDACTOR)  # as the __main__ block does
     gateway, creds = served
     path = _write_credentials(tmp_path / "creds", creds.base_url)
     code = await _run_main(
@@ -480,8 +487,9 @@ async def test_main_prints_five_fields_and_no_secret_anywhere(
 
 @pytest.mark.asyncio
 async def test_main_redacts_a_secret_that_the_server_echoes(
-    served, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    served, tmp_path: Path, capsys: pytest.CaptureFixture[str], _isolated_structlog
 ) -> None:
+    live_turn._configure_logging(live_turn._LOG_REDACTOR)  # as the __main__ block does
     gateway, creds = served
     gateway.chat_status = 500
     gateway.chat_body = f"oops {CLIENT_SECRET} and ticket={TICKET} and {CLIENT_ID}"
@@ -493,6 +501,33 @@ async def test_main_redacts_a_secret_that_the_server_echoes(
     for secret in (CLIENT_ID, CLIENT_SECRET, TICKET):
         assert secret not in out.out
         assert secret not in out.err
+
+
+@pytest.mark.asyncio
+async def test_main_leaves_the_global_logging_unchanged(served, tmp_path: Path) -> None:
+    """Calling ``main()`` in-process must not reconfigure structlog or the stdlib root logger."""
+    import logging
+
+    gateway, creds = served
+    path = _write_credentials(tmp_path / "creds", creds.base_url)
+    root = logging.getLogger()
+    before = (
+        structlog.get_config(),
+        structlog.is_configured(),
+        list(root.handlers),
+        root.level,
+    )
+    assert await _run_main(["--message", "hello", "--credentials", str(path)]) == 0
+    after = (structlog.get_config(), structlog.is_configured(), list(root.handlers), root.level)
+    assert after == before
+    assert after[0]["processors"] is before[0]["processors"]
+
+
+def test_only_the_main_block_configures_logging() -> None:
+    source = Path(live_turn.__file__).read_text()
+    assert source.count("_configure_logging(") == 2  # the definition and the __main__ call
+    tail = source.split('if __name__ == "__main__":')[1]
+    assert "_configure_logging(_LOG_REDACTOR)" in tail
 
 
 @pytest.mark.asyncio
@@ -554,7 +589,7 @@ async def _run_main(argv: list[str]) -> int:
 
 
 def test_log_lines_redact_a_secret_that_reaches_a_field(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], _isolated_structlog
 ) -> None:
     redact = Redactor([CLIENT_SECRET])
     live_turn._configure_logging(redact)

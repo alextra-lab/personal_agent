@@ -659,8 +659,16 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+#: The redactor of the log processor. :func:`main` adds the secrets to it after it has read them.
+_LOG_REDACTOR: Final = Redactor()
+
+
 def _configure_logging(redact: Redactor) -> None:
-    """Send log lines to stderr, with every value redacted."""
+    """Send log lines to stderr, with every value redacted.
+
+    This changes the global structlog configuration. Only the ``__main__`` block calls it, so
+    that importing the module, or calling :func:`main` in-process, changes nothing global.
+    """
 
     def scrub(_: Any, __: str, event_dict: MutableMapping[str, Any]) -> MutableMapping[str, Any]:
         return {k: redact(v) if isinstance(v, str) else v for k, v in event_dict.items()}
@@ -692,8 +700,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ProbeConfigError as exc:
         print(f"probe-turn: {exc}", file=sys.stderr)
         return 2
-    redact = Redactor(creds.secret_values())
-    _configure_logging(redact)
+    redact = _LOG_REDACTOR
+    for secret in creds.secret_values():
+        redact.add(secret)
     try:
         if args.session:
             uuid.UUID(args.session)
@@ -728,4 +737,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    _configure_logging(_LOG_REDACTOR)
     sys.exit(main())

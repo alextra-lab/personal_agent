@@ -300,33 +300,69 @@ def tool_use_rules(tool_names: Collection[str] | None = None) -> str:
 _TOOL_RULES = tool_use_rules()
 
 
-TOOL_USE_NATIVE_PROMPT = f"""You are a tool-using assistant.
+_TOOL_USE_NATIVE_HEAD = """You are a tool-using assistant.
 
 When tools are provided, you may call them to gather facts. Use ONLY the provided tool names and EXACT parameter names.
 
 If you need to call a tool, use native function calling (the tool_calls mechanism). Do NOT embed tool calls as text in your response.
 
-{_TOOL_RULES}
 """
 
-
-TOOL_USE_PROMPT_INJECTED = f"""You are a tool-using assistant.
+_TOOL_USE_INJECTED_HEAD = """You are a tool-using assistant.
 
 You have access to tools listed below. To call a tool, emit exactly this format (one per tool call):
-[TOOL_REQUEST]{{"name":"tool_name","arguments":{{...}}}}[END_TOOL_REQUEST]
+[TOOL_REQUEST]{"name":"tool_name","arguments":{...}}[END_TOOL_REQUEST]
 
 If you call a tool, do NOT answer the user yet — wait for the tool result first.
 
-{_TOOL_RULES}
-
-Examples:
-
-User: "What's the latest version of FastAPI?"
-[TOOL_REQUEST]{{"name": "web_search", "arguments": {{"query": "FastAPI latest version 2026", "categories": "it"}}}}[END_TOOL_REQUEST]
-
-User: "Give me a comprehensive comparison of React vs Svelte with citations"
-[TOOL_REQUEST]{{"name": "perplexity_query", "arguments": {{"query": "comprehensive comparison React vs Svelte 2026 with benchmarks", "mode": "research"}}}}[END_TOOL_REQUEST]
 """
+
+# FRE-1892: one example per tool, shown only when the turn holds that tool.
+_INJECTED_EXAMPLES: tuple[tuple[str, str], ...] = (
+    (
+        "web_search",
+        'User: "What\'s the latest version of FastAPI?"\n'
+        '[TOOL_REQUEST]{"name": "web_search", "arguments": {"query": "FastAPI latest version 2026", '
+        '"categories": "it"}}[END_TOOL_REQUEST]',
+    ),
+    (
+        "perplexity_query",
+        'User: "Give me a comprehensive comparison of React vs Svelte with citations"\n'
+        '[TOOL_REQUEST]{"name": "perplexity_query", "arguments": {"query": "comprehensive '
+        'comparison React vs Svelte 2026 with benchmarks", "mode": "research"}}[END_TOOL_REQUEST]',
+    ),
+)
+
+
+def tool_use_prompt(*, prompt_injected: bool, tool_names: Collection[str] | None = None) -> str:
+    """Return the tool-use prompt for a turn that holds ``tool_names`` (FRE-1892).
+
+    The prompt is built here from its parts, with the rules and the examples of the held tools
+    only. A turn that holds every tool gets ``TOOL_USE_NATIVE_PROMPT`` or
+    ``TOOL_USE_PROMPT_INJECTED`` byte for byte (the constants are built by this function).
+
+    Args:
+        prompt_injected: True for the prompt-injected variant, False for the native one.
+        tool_names: The tools that the turn passes to the model. ``None`` means every tool.
+
+    Returns:
+        The tool-use prompt.
+    """
+    rules = tool_use_rules(tool_names)
+    if not prompt_injected:
+        return f"{_TOOL_USE_NATIVE_HEAD}{rules}\n"
+    examples = [
+        example for name, example in _INJECTED_EXAMPLES if tool_names is None or name in tool_names
+    ]
+    if not examples:
+        return f"{_TOOL_USE_INJECTED_HEAD}{rules}\n"
+    joined = "\n\n".join(examples)
+    return f"{_TOOL_USE_INJECTED_HEAD}{rules}\n\nExamples:\n\n{joined}\n"
+
+
+TOOL_USE_NATIVE_PROMPT = tool_use_prompt(prompt_injected=False)
+
+TOOL_USE_PROMPT_INJECTED = tool_use_prompt(prompt_injected=True)
 
 
 # Keep the old name as an alias for backward compatibility — it maps to the

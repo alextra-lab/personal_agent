@@ -201,23 +201,21 @@ def prepend_tool_prompts(
     """
     from personal_agent.llm_client.models import ToolCallingStrategy  # noqa: PLC0415
     from personal_agent.orchestrator.prompts import (  # noqa: PLC0415
-        _TOOL_RULES,
-        TOOL_USE_NATIVE_PROMPT,
-        TOOL_USE_PROMPT_INJECTED,
         get_tool_awareness_prompt,
-        tool_use_rules,
+        tool_use_prompt,
     )
 
-    # Select the prompt variant that matches the strategy
+    # Select the prompt variant that matches the strategy. FRE-1892: the rules and the examples
+    # are built for the tools of the turn, never cut from a constant, so a turn cannot keep text
+    # that names a tool it does not hold. A turn that holds every tool gets the constant's text.
     if tool_strategy == ToolCallingStrategy.PROMPT_INJECTED:
         # Append the rendered tool definitions after the behavioural prompt
-        tool_prompt = f"{TOOL_USE_PROMPT_INJECTED}\n{prompt_injected_tool_text}"
+        tool_prompt = (
+            f"{tool_use_prompt(prompt_injected=True, tool_names=tool_names)}\n"
+            f"{prompt_injected_tool_text}"
+        )
     else:
-        tool_prompt = TOOL_USE_NATIVE_PROMPT
-
-    # FRE-1892: a turn that holds fewer tools than the registry names fewer in its rules. A turn
-    # that holds every tool keeps the constant, so its prompt start is unchanged (FRE-1815).
-    tool_prompt = tool_prompt.replace(_TOOL_RULES, tool_use_rules(tool_names))
+        tool_prompt = tool_use_prompt(prompt_injected=False, tool_names=tool_names)
 
     # Add tool awareness so agent can answer questions about its capabilities
     tool_awareness = get_tool_awareness_prompt(tool_names)

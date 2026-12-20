@@ -7,6 +7,7 @@ real host.
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -385,6 +386,141 @@ async def test_no_done_frame_times_out(served) -> None:
     gateway.frames = [{"type": "TEXT_DELTA", "data": {"text": "a"}, "seq": 1}]
     with pytest.raises(live_turn.ProbeTurnError, match="timed out"):
         await live_turn.run_probe_turn(creds, message="hi", timeout_s=0.4, ticket_poll_s=0.01)
+
+
+# -- model selection (FRE-1910) ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_adopted_selection_is_reported_with_requested_and_adopted(served) -> None:
+    gateway, creds = served
+    result = await live_turn.run_probe_turn(
+        creds, message="hi", model="deployment-a", ticket_poll_s=0.01
+    )
+    assert result.selection_requested == "deployment-a"
+    assert result.selection_adopted == "deployment-a"
+    assert result.selection_provenance == "adopted"
+    text = live_turn.format_result(result)
+    assert "model_requested: deployment-a" in text
+    assert "model_adopted: deployment-a (adopted)" in text
+
+
+@pytest.mark.asyncio
+async def test_a_refused_selection_raises_before_the_websocket_opens(served) -> None:
+    gateway, creds = served
+    gateway.selection_provenance = "default"
+    gateway.selection_key = "default-key"
+    with pytest.raises(live_turn.ModelNotAdoptedError) as info:
+        await live_turn.run_probe_turn(
+            creds, message="hi", model="deployment-a", ticket_poll_s=0.01
+        )
+    assert info.value.requested == "deployment-a"
+    assert info.value.adopted == "default-key"
+    assert info.value.provenance == "default"
+    assert "deployment-a" in str(info.value) and "default-key" in str(info.value)
+    assert gateway.events == ["post_chat"]  # no ticket, no socket, no wait for a wrong-model turn
+
+
+@pytest.mark.asyncio
+async def test_a_substituted_selection_raises_even_when_provenance_says_adopted(served) -> None:
+    gateway, creds = served
+    gateway.selection_key = "another-deployment"
+    with pytest.raises(live_turn.ModelNotAdoptedError, match="another-deployment"):
+        await live_turn.run_probe_turn(
+            creds, message="hi", model="deployment-a", ticket_poll_s=0.01
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_that_reports_no_selection_is_not_trusted(served) -> None:
+    gateway, creds = served
+    gateway.chat_body = '{"status": "streaming"}'
+    with pytest.raises(live_turn.ModelNotAdoptedError, match="reported no selection"):
+        await live_turn.run_probe_turn(
+            creds, message="hi", model="deployment-a", ticket_poll_s=0.01
+        )
+
+
+@pytest.mark.asyncio
+async def test_without_a_model_the_output_is_unchanged(served) -> None:
+    gateway, creds = served
+    gateway.chat_body = '{"status": "streaming"}'  # no selection fields: nothing to check
+    result = await live_turn.run_probe_turn(creds, message="hi", ticket_poll_s=0.01)
+    assert result.selection_requested is None
+    text = live_turn.format_result(result)
+    assert "model_requested" not in text and "model_adopted" not in text
+    assert [line.split(":")[0] for line in text.splitlines()[:5]] == [
+        "session_id",
+        "trace_id",
+        "time_to_first_token_s",
+        "total_time_s",
+        "answer",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_main_exits_1_on_a_refused_selection_and_prints_requested_and_adopted(
+    served, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gateway, creds = served
+    gateway.selection_provenance = "default"
+    gateway.selection_key = "default-key"
+    path = _write_credentials(tmp_path / "creds", creds.base_url)
+    code = await _run_main(
+        ["--message", "x", "--model", "deployment-a", "--credentials", str(path)]
+    )
+    out = capsys.readouterr()
+    assert code == 1
+    assert "model_requested: deployment-a" in out.out
+    assert "model_adopted: default-key (default)" in out.out
+    assert "not adopted" in out.err
+    assert CLIENT_SECRET not in out.out + out.err
+
+
+@pytest.mark.asyncio
+async def test_main_exits_0_and_prints_both_keys_when_adopted(
+    served, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gateway, creds = served
+    path = _write_credentials(tmp_path / "creds", creds.base_url)
+    code = await _run_main(
+        ["--message", "x", "--model", "deployment-a", "--credentials", str(path)]
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "model_requested: deployment-a" in out
+    assert "model_adopted: deployment-a (adopted)" in out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("argv", "expected"), [([], live_turn.DEFAULT_TURN_TIMEOUT_S), (["--timeout", "600"], 600.0)]
+)
+async def test_the_timeout_reaches_the_turn_runner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, argv: list[str], expected: float
+) -> None:
+    seen: dict[str, float] = {}
+
+    async def fake_run(creds, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        seen["timeout_s"] = kwargs["timeout_s"]
+        return live_turn.TurnResult("s", None, "", None, 0.0, "client")
+
+    monkeypatch.setattr(live_turn, "run_probe_turn", fake_run)
+    path = _write_credentials(tmp_path / "creds", "https://gateway.example.invalid")
+    code = await _run_main(["--message", "x", "--credentials", str(path), *argv])
+    assert code == 0
+    assert seen["timeout_s"] == expected
+    assert live_turn.DEFAULT_TURN_TIMEOUT_S == 240.0
+
+
+@pytest.mark.asyncio
+async def test_the_timeout_sets_how_long_the_websocket_wait_lasts(served) -> None:
+    gateway, creds = served
+    gateway.frames = [{"type": "TEXT_DELTA", "data": {"text": "a"}, "seq": 1}]
+    started = time.monotonic()
+    with pytest.raises(live_turn.ProbeTurnError, match="timed out"):
+        await live_turn.run_probe_turn(creds, message="hi", timeout_s=0.7, ticket_poll_s=0.01)
+    assert 0.6 <= time.monotonic() - started < 5
 
 
 # -- secrets ---------------------------------------------------------------------------------

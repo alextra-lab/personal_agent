@@ -347,11 +347,12 @@ eval-recovery:  ## Run the recovery harness. RUN=<id> required.
 # docs/guides/PROBE_TURNS.md. The credentials of the probe client are in a 0600 file on the host
 # (PROBE_CREDENTIALS, default ~/.config/seshat-probe/credentials). No secret is in argv: the
 # message goes through the environment of the recipe shell, the passwords through stdin.
-probe-turn:  ## Send one probe turn. MSG="..." required; SESSION=<uuid> MODEL=<key> TZ_NAME=<iana> POSITION=lat,lon,acc optional.
+probe-turn:  ## Send one probe turn. MSG="..." required; SESSION=<uuid> MODEL=<key> TIMEOUT=<s, default 240> TZ_NAME=<iana> POSITION=lat,lon,acc optional. Exit 1 when MODEL is not adopted.
 	@if [ -z "$$MSG" ]; then echo 'MSG="..." is required'; exit 2; fi
 	@uv run python -m scripts.probe.live_turn --message="$$MSG" \
 		$(if $(SESSION),--session "$(SESSION)") \
 		$(if $(MODEL),--model "$(MODEL)") \
+		$(if $(TIMEOUT),--timeout "$(TIMEOUT)") \
 		$(if $(TZ_NAME),--timezone "$(TZ_NAME)") \
 		$(if $(POSITION),--position "$(POSITION)") \
 		$(if $(PROBE_CREDENTIALS),--credentials "$(PROBE_CREDENTIALS)")

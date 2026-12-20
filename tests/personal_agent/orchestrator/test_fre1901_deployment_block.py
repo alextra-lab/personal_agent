@@ -61,6 +61,9 @@ _PRODUCTION_DEPLOYMENT_BLOCK = (
     "You are running inside a Docker container on a cloud VPS.\n"
     "- App code is at `/app` — the host's repo mount point is NOT accessible from here\n"
     f"{_READ_HINT}"
+    "- Configuration (models, roles, governance rules, budget) is YAML files under "
+    "`/app/config`, built into the image. Secrets and service endpoints are environment "
+    "variables\n"
     "- Do NOT search for files at host filesystem paths (the host's repo checkout or home "
     "directory) — they do not exist inside the container\n"
     "- These stores are reachable via Docker internal DNS:\n"
@@ -102,16 +105,20 @@ def _block(text: str) -> str:
 # -- criterion 1: no false statement -----------------------------------------------------------
 
 
-def test_the_block_no_longer_says_that_configuration_is_environment_variables(
+def test_the_block_no_longer_says_that_configuration_is_injected_as_environment_variables(
     registry: ToolRegistry,
 ) -> None:
     """B07, B09 and B11: the model read this line and named environment variables as the source."""
     block = _block(_production_base(registry))
-    lowered = block.lower()
-    assert "environment variable" not in lowered
-    assert "injected" not in lowered
-    assert ".env" not in lowered
-    assert "configuration" not in lowered
+    assert "injected" not in block
+    assert "at startup" not in block
+    assert ".env" not in block
+    assert "Configuration is" not in block
+    assert (
+        "- Configuration (models, roles, governance rules, budget) is YAML files under "
+        "`/app/config`, built into the image. Secrets and service endpoints are environment "
+        "variables\n"
+    ) in block
 
 
 def test_the_block_no_longer_says_that_all_backend_services_are_on_docker_dns(
@@ -125,10 +132,9 @@ def test_the_block_no_longer_says_that_all_backend_services_are_on_docker_dns(
 
 
 def test_the_block_names_no_model_server(registry: ToolRegistry) -> None:
-    """The ticket adds no fact about the model server: no address, no host name, no model."""
+    """The ticket adds no fact about the model server: no address, no host name, no URL."""
     block = _block(_production_base(registry))
     assert "llama" not in block.lower()
-    assert "model" not in block.lower()
     assert not re.search(r"https?://", block)
 
 
@@ -142,6 +148,65 @@ def test_app_code_is_at_app_and_src_in_the_gateway_image() -> None:
     assert "COPY src/ src/" in lines
     assert "- App code is at `/app`" in _PRODUCTION_DEPLOYMENT_BLOCK
     assert "`/app/src`" in _PRODUCTION_DEPLOYMENT_BLOCK
+
+
+def test_configuration_yaml_is_copied_to_app_config_in_the_image() -> None:
+    """`/app/config` is the image copy of `config/`: WORKDIR /app and `COPY config/ config/`."""
+    lines = [ln.strip() for ln in _DOCKERFILE.read_text().splitlines()]
+    assert "WORKDIR /app" in lines
+    assert "COPY config/ config/" in lines
+    assert "`/app/config`" in _PRODUCTION_DEPLOYMENT_BLOCK
+    assert "built into the image" in _PRODUCTION_DEPLOYMENT_BLOCK
+
+
+def test_the_model_and_role_files_exist_and_are_read_from_the_package_path() -> None:
+    """Models and roles: the loaders resolve `config/` from the package, which sits at /app/src.
+
+    ``model_loader.py`` is at ``src/personal_agent/config/``, so ``parents[3]`` is the repo root
+    here and ``/app`` in the image (``COPY src/ src/`` under ``WORKDIR /app``). The current
+    directory plays no part.
+    """
+    from personal_agent.config import model_loader
+
+    assert model_loader.CATALOG_PATH == REPO_ROOT / "config" / "models.yaml"
+    assert model_loader.ROLE_BINDINGS_PATH == REPO_ROOT / "config" / "model_roles.yaml"
+    assert model_loader.CATALOG_PATH.is_file()
+    assert model_loader.ROLE_BINDINGS_PATH.is_file()
+    relative = Path(model_loader.__file__).resolve().relative_to(REPO_ROOT)
+    assert relative.parts == ("src", "personal_agent", "config", "model_loader.py")
+    assert "COPY src/ src/" in _DOCKERFILE.read_text()
+
+
+def test_governance_rules_and_budget_are_read_from_config_governance() -> None:
+    """Governance rules and budget: the default directory is `config/governance`, in the image.
+
+    ``budget.yaml`` is gitignored (a runtime file that the build copies in), so this checks its
+    template and the path, not the file.
+    """
+    from personal_agent.config.settings import AppConfig
+
+    assert AppConfig.model_fields["governance_config_path"].default == Path("config/governance")
+    assert (REPO_ROOT / "config" / "governance" / "modes.yaml").is_file()
+    assert (REPO_ROOT / "config" / "governance" / "budget.yaml.example").is_file()
+
+
+def test_secrets_and_endpoints_are_environment_variables_with_the_agent_prefix() -> None:
+    """Settings read `AGENT_` variables. Secrets are `SecretStr` fields, endpoints are compose env."""
+    from pydantic import SecretStr
+
+    from personal_agent.config.settings import AppConfig
+
+    assert AppConfig.model_config["env_prefix"] == "AGENT_"
+    secret_fields = [
+        name
+        for name, field in AppConfig.model_fields.items()
+        if SecretStr in getattr(field.annotation, "__args__", (field.annotation,))
+    ]
+    assert secret_fields
+    env = _compose_services()["seshat-gateway"]["environment"]
+    for endpoint in ("AGENT_NEO4J_URI", "AGENT_ELASTICSEARCH_URL", "AGENT_EVENT_BUS_REDIS_URL"):
+        assert endpoint in env, endpoint
+        assert endpoint.lower().removeprefix("agent_") in AppConfig.model_fields
 
 
 def _compose_services() -> dict[str, Any]:

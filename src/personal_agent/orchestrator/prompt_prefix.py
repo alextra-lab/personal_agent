@@ -231,9 +231,13 @@ def assemble_base_system_prompt(
             "You are running inside a Docker container on a cloud VPS.\n"
             "- App code is at `/app` — the host's repo mount point is NOT accessible from here\n"
             f"{read_code_hint}"
-            # FRE-1901: no line on where the configuration lives. The old line said "injected as
-            # environment variables"; the model settings, limits and budget are YAML files in the
-            # image (config/), and the model then claimed they were environment variables.
+            # FRE-1901: the old line said "injected as environment variables", and the model then
+            # claimed that its model settings, limits and budget were environment variables. They
+            # are YAML files in the image (config/). tests/.../test_fre1901_deployment_block.py
+            # ties each word of this line to the Dockerfile, the loaders and the settings.
+            "- Configuration (models, roles, governance rules, budget) is YAML files under "
+            "`/app/config`, built into the image. Secrets and service endpoints are environment "
+            "variables\n"
             "- Do NOT search for files at host filesystem paths (the host's repo checkout or home directory) — they do not exist inside the container\n"
             # FRE-1165: embeddings/reranker deliberately absent — that substrate is the
             # managed profile now (an external endpoint, not a Docker DNS name), and the

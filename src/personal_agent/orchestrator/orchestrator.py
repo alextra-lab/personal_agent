@@ -14,6 +14,7 @@ from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.executor import execute_task_safe
 from personal_agent.orchestrator.session import SessionManager
 from personal_agent.orchestrator.types import AttachmentRef, ExecutionContext, OrchestratorResult
+from personal_agent.probe_context import bind_probe_turn, is_probe_turn, reset_probe_turn
 from personal_agent.request_gateway.types import GatewayOutput
 from personal_agent.telemetry import get_logger
 from personal_agent.telemetry.trace import TraceContext
@@ -52,6 +53,8 @@ class Orchestrator:
         attachments: Sequence[AttachmentRef] | None = None,
         expansion_budget: int | None = None,
         turn_place: TurnPlace | None = None,
+        *,
+        probe_turn: bool,
     ) -> OrchestratorResult:
         """Top-level entrypoint for a single user turn.
 
@@ -86,10 +89,20 @@ class Orchestrator:
                 budget on every turn.
             turn_place: Where the turn takes place (FRE-1883), built once at request ingress.
                 ``None`` (CLI, eval) leaves the unknown place in the fallback zone.
+            probe_turn: Whether the verified identity is the automated test identity
+                (FRE-1886). Required, with no default: an entry point that forgets it fails
+                at the call, not silently in memory. A probe turn writes no capture, no
+                Captain's Log entry and no location, and holds the probe tool allow-list.
+                A context already marked as a probe turn wins over ``False``.
 
         Returns:
             OrchestratorResult with reply, steps, and trace_id.
         """
+        # FRE-1886: a marked context stays marked, whatever the caller passed.
+        if is_probe_turn() and not probe_turn:
+            log.warning("probe_turn_flag_mismatch", trace_id=trace_id, session_id=session_id)
+            probe_turn = True
+
         # Query current mode from brainstem if not provided
         if mode is None:
             mode = get_current_mode()
@@ -131,6 +144,7 @@ class Orchestrator:
             user_email=user_email,
             user_display_name=user_display_name,
             eval_mode=eval_mode,
+            probe_turn=probe_turn,
             authenticated=authenticated,
             attachments=tuple(attachments or ()),
             expansion_budget=expansion_budget,
@@ -140,7 +154,9 @@ class Orchestrator:
         # FRE-1883: tools that have no ExecutionContext (get_location) read the turn's place
         # here. The turn runs in this task, so the value is local to it.
         place_token = current_turn_place.set(ctx.turn_place)
+        probe_token = bind_probe_turn(probe_turn and not is_probe_turn())
         try:
             return await execute_task_safe(ctx, self.session_manager)
         finally:
             current_turn_place.reset(place_token)
+            reset_probe_turn(probe_token)

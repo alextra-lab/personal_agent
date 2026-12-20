@@ -48,6 +48,7 @@ async def test_scenario_1_basic_multi_turn() -> None:
         user_message="My name is Alex.",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
     assert result1["reply"], "Turn 1 must produce a non-empty reply"
 
@@ -56,6 +57,7 @@ async def test_scenario_1_basic_multi_turn() -> None:
         user_message="What is my name?",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
     assert result2["reply"], "Turn 2 must produce a non-empty reply"
     assert "alex" in result2["reply"].lower(), (
@@ -124,6 +126,7 @@ async def test_scenario_2_context_window_under_pressure() -> None:
         user_message="What is the capital of France? You mentioned it at the start.",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
 
     assert result["reply"], "Must produce a reply even with 30+ message context"
@@ -165,6 +168,7 @@ async def test_scenario_3_new_conversation_isolation() -> None:
         user_message="My name is Alex. Remember this.",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
     assert result_a["reply"], "Session A must produce a reply"
 
@@ -174,6 +178,7 @@ async def test_scenario_3_new_conversation_isolation() -> None:
         user_message="What is my name?",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
     assert result_b["reply"], "Session B must produce a reply"
 
@@ -234,6 +239,7 @@ async def test_scenario_4_session_resumption_after_restart() -> None:
         user_message="My favourite colour is blue.",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
     assert result1["reply"], "Pre-restart turn must produce a reply"
 
@@ -262,6 +268,7 @@ async def test_scenario_4_session_resumption_after_restart() -> None:
         user_message="What is my favourite colour?",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
     assert result2["reply"], "Post-restart turn must produce a reply"
     assert "blue" in result2["reply"].lower(), (
@@ -312,12 +319,14 @@ async def test_scenario_5_memory_graph_enrichment() -> None:
         user_message="I went cycling in Paris last weekend near the Eiffel Tower.",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
     await orchestrator.handle_user_request(
         session_id=session_a,
         user_message="The weather was great and I rode along the Seine river.",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
 
     # Allow background reflection / memory storage to complete.
@@ -331,6 +340,7 @@ async def test_scenario_5_memory_graph_enrichment() -> None:
         user_message="What places in Paris have I been to?",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
     assert result_b["reply"], "Session B must produce a reply"
 

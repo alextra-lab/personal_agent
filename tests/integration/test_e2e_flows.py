@@ -121,6 +121,7 @@ async def test_e2e_simple_chat_query():
             user_message="Hello! How are you?",
             mode=None,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert result["reply"]
@@ -149,6 +150,7 @@ async def test_e2e_complex_chat_primary():
             user_message="What is Python?",
             mode=None,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert result["reply"]
@@ -189,6 +191,7 @@ async def test_e2e_system_health_with_tools():
             user_message="What is my Mac's health?",
             mode=None,
             channel=Channel.SYSTEM_HEALTH,
+            probe_turn=False,
         )
 
         assert result["reply"]
@@ -220,6 +223,7 @@ async def test_e2e_llm_timeout_handling():
             user_message="Hello",
             mode=None,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         # Turn budget exceeded or error message both valid for timeout handling
@@ -269,6 +273,7 @@ async def test_e2e_tool_execution_failure():
             user_message="Read /nonexistent/file.txt",
             mode=None,
             channel=Channel.CODE_TASK,
+            probe_turn=False,
         )
 
         assert result["reply"]
@@ -307,6 +312,7 @@ async def test_e2e_mode_enforcement():
             user_message="Hello",
             mode=None,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert result["reply"]
@@ -337,6 +343,7 @@ async def test_e2e_telemetry_trace_reconstruction():
             user_message="Hello",
             mode=None,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert result["reply"]
@@ -372,6 +379,7 @@ async def test_e2e_simple_query_performance():
             user_message="Hello",
             mode=None,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
         elapsed_ms = (time.time() - start) * 1000
 

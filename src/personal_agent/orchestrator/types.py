@@ -581,6 +581,9 @@ class ExecutionContext:
     gateway_output: GatewayOutput | None = None  # From request_gateway pipeline
 
     eval_mode: bool = False  # True when request came from an eval/benchmark harness channel
+    # FRE-1886: True when the verified identity is the automated test identity. A probe turn
+    # writes no capture, no reflection and no location, and holds the probe tool allow-list.
+    probe_turn: bool = False
 
     # FRE-229: owning user UUID — passed from the authenticated request for TaskCapture
     user_id: UUID | None = None

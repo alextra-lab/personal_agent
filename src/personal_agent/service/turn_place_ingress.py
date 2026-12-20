@@ -30,6 +30,7 @@ from personal_agent.geo.turn_place import (
     parse_client_position,
     valid_timezone,
 )
+from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import get_logger
 
 log = get_logger(__name__)
@@ -135,6 +136,15 @@ async def _build(
     Returns:
         The place.
     """
+    if is_probe_turn():
+        # FRE-1886: a probe turn still gets its place for the prompt, but it reads no consent,
+        # writes no Person position and no VISITED edge, and makes no town lookup. The global
+        # location switch and the missing user still hold: with location off, or with no user,
+        # the turn keeps its zone and carries no coordinates.
+        if user_id is None or not settings.location_enabled:
+            return _from_zones(request_zone, None)
+        return _probe_place(request_zone, position)
+
     needs_store = position is not None or request_zone is None
     if (
         not needs_store
@@ -184,6 +194,31 @@ async def _build(
     )
     log.info("turn_place_built", trace_id=trace_id, **place.log_fields())
     return place
+
+
+def _probe_place(request_zone: str | None, position: ClientPosition | None) -> TurnPlace:
+    """Build the place of a probe turn from the request alone, with no store and no lookup.
+
+    Args:
+        request_zone: The validated zone of the request, or ``None``.
+        position: The parsed position, or ``None``.
+
+    Returns:
+        The place. Without a position it is the unknown place with the first usable zone.
+    """
+    if position is None:
+        return _from_zones(request_zone, None)
+    latitude, longitude = position.latitude, position.longitude
+    if settings.location_precision == "coarse":
+        latitude, longitude = round(latitude, 2), round(longitude, 2)
+    return TurnPlace(
+        timezone=request_zone or TurnPlace().timezone,
+        timezone_source="request" if request_zone else "default",
+        latitude=latitude,
+        longitude=longitude,
+        accuracy_m=position.accuracy_m,
+        captured_at=_not_future(position.captured_at),
+    )
 
 
 def _not_future(captured_at: datetime | None) -> datetime | None:

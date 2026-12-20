@@ -132,6 +132,7 @@ def file_governance_config(config_dir: Path | str | None = None) -> GovernanceCo
         "transition_rules": modes_data.get("transition_rules", {}),
         "tools": tools_data.get("tools", {}),
         "sub_agent_tools": tools_data.get("sub_agent_tools", {}),
+        "probe_tools": tools_data.get("probe_tools", []),
     }
 
     # Validate against Pydantic schema

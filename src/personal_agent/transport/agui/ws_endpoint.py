@@ -707,7 +707,22 @@ def get_event_queue(session_id: str) -> asyncio.Queue[dict[str, Any] | None]:
 
 
 async def _authenticate_ws(websocket: WebSocket, session_id_str: str) -> RequestUser | None:
-    """Authenticate the WebSocket handshake. Returns None on failure."""
+    """Authenticate the WebSocket handshake. Returns None on failure.
+
+    A probe identity (FRE-1886) never holds a socket: it cannot mint a ticket, and a ticket
+    that names it is refused here as a second guard.
+    """
+    user = await _authenticate_ws_identity(websocket, session_id_str)
+    if user is not None and user.is_probe:
+        log.warning("ws.probe_identity_refused", session_id=session_id_str)
+        return None
+    return user
+
+
+async def _authenticate_ws_identity(
+    websocket: WebSocket, session_id_str: str
+) -> RequestUser | None:
+    """Resolve the handshake identity: the owner in dev mode, else the ticket's user."""
     if not settings.gateway_auth_enabled:
         from personal_agent.service.auth import _get_db_session, _get_user_with_display_name
 

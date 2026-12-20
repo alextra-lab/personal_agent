@@ -26,6 +26,7 @@ from personal_agent.captains_log.turn_evidence import (
 )
 from personal_agent.config import get_settings as _get_settings
 from personal_agent.config.settings import Thoroughness
+from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import get_logger
 from personal_agent.telemetry.redaction import redact_mapping
 
@@ -94,6 +95,9 @@ class TaskCapture(BaseModel):
     # eval runs stays traceable (joins with FRE-521/522). Legacy on-disk capture
     # files predate this key — Pydantic defaults it to False on read.
     eval_mode: bool = False
+    # FRE-1886: a probe turn writes no capture, so no file carries this mark in normal operation.
+    # The consolidator skips a capture that does, as a second guard behind the writer's gate.
+    probe_turn: bool = False
     # ADR-0125 D3 (FRE-1004) — the turn evidence contract.
     # item 5: which memory items the turn actually relied on, by identity and score,
     # with the ones trimming or rendering dropped named rather than vanished.
@@ -321,6 +325,10 @@ def write_sub_agent_capture(
         capture: The sub-agent audit record to index.
         es_handler: Optional Elasticsearch handler; falls back to the default.
     """
+    if is_probe_turn():
+        # FRE-1886: a probe turn leaves no capture record of any kind.
+        log.info("sub_agent_capture_skipped_probe_turn", trace_id=capture.trace_id)
+        return
     try:
         month_str = capture.timestamp.strftime("%Y-%m")
         index_name = f"{SUBAGENT_CAPTURES_INDEX_PREFIX}-{month_str}"

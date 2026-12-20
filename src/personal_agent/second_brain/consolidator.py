@@ -312,6 +312,17 @@ class SecondBrainConsolidator:
                         # failure is analysable, not so its (often empty, or partial +
                         # generic-error-suffixed) assistant_response is treated as a real
                         # answer and entity-extracted into the graph.
+                        # FRE-1886: a probe turn's capture never reaches shared memory. The
+                        # writer writes none; this is the second guard.
+                        if capture.probe_turn:
+                            captures_skipped += 1
+                            log.debug(
+                                "consolidation_skipped_probe_turn",
+                                capture_num=i,
+                                capture_trace_id=capture.trace_id,
+                                trace_id=capture.trace_id,
+                            )
+                            continue
                         if capture.outcome == "failed":
                             captures_skipped += 1
                             log.debug(

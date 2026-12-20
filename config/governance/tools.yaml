@@ -241,6 +241,26 @@ sub_agent_tools:
       range; this ceiling reads only from param_ceilings above and never touches
       that policy.
 
+# FRE-1886: the probe principal. A probe turn (the automated test identity) holds only the tools
+# named here, in every mode, for the primary and its sub-agents alike. It is a default deny: a
+# tool that is not listed is refused, and the model is never offered it, so a new tool stays
+# closed to the probe until someone adds it. List only a tool that reads and changes nothing the
+# owner keeps. This list is not a settings-menu row: only this file changes it.
+#
+# A probe turn reads no memory at all: context assembly skips recall, and every memory read
+# returns empty in a probe context. So no memory tool is listed: search_memory and
+# recall_personal_history would show the probe the owner's facts that the visibility filter
+# lets any authenticated user read.
+#
+#   web_search               reads the web. It bills Exa and Brave outside the cost gate, so the
+#                            probe cap does not cover it.
+#   weather                  reads a public forecast.
+#   get_location             reads the position of this turn only. It stores nothing.
+probe_tools:
+  - web_search
+  - weather
+  - get_location
+
 tools:
   # Native web search: paid direct calls to Exa and Brave (FRE-1766)
   web_search:

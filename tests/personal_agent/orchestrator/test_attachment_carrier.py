@@ -70,6 +70,7 @@ class TestHandleUserRequestAttachmentCarrier:
                 session_id=str(uuid4()),
                 user_message=original_message,
                 attachments=[attachment],
+                probe_turn=False,
             )
 
         ctx = captured["ctx"]
@@ -97,6 +98,7 @@ class TestHandleUserRequestAttachmentCarrier:
                 session_id=str(uuid4()),
                 user_message="hi",
                 attachments=[attachment],
+                probe_turn=False,
             )
 
         ctx = captured["ctx"]
@@ -118,6 +120,7 @@ class TestHandleUserRequestAttachmentCarrier:
             await orchestrator.handle_user_request(
                 session_id=str(uuid4()),
                 user_message="hi",
+                probe_turn=False,
             )
 
         ctx = captured["ctx"]

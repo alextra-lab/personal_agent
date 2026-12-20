@@ -46,6 +46,7 @@ from personal_agent.observability.route_trace.types import RouteTraceRow
 from personal_agent.observability.topology.es_projection import project_route_trace_to_es
 from personal_agent.observability.topology.seam import topology_label
 from personal_agent.orchestrator.types import AttachmentRef
+from personal_agent.probe_context import bind_probe_turn, reset_probe_turn
 from personal_agent.request_gateway import run_gateway_pipeline
 from personal_agent.security import sanitize_error_message
 from personal_agent.service.auth import (
@@ -64,6 +65,7 @@ from personal_agent.service.models import (
     SessionUpdate,
     SettingOverrideUpdate,
 )
+from personal_agent.service.probe_cap import refuse_when_probe_cap_spent
 from personal_agent.service.repositories.session_repository import SessionRepository
 from personal_agent.service.request_tasks import current_request_task, get_request_task_registry
 from personal_agent.service.turn_place_ingress import build_turn_place
@@ -354,6 +356,8 @@ async def _process_chat_stream_background(
     received_monotonic: float | None = None,
     client_timezone: str | None = None,
     client_position: str | None = None,
+    *,
+    probe_turn: bool,
 ) -> None:
     """Run the full orchestrator pipeline and push the result to the WS queue.
 
@@ -389,6 +393,9 @@ async def _process_chat_stream_background(
         client_timezone: The browser's IANA time zone (FRE-1883). Validated at ingress.
         client_position: The device position as JSON (FRE-1883). Dropped when location consent
             is off.
+        probe_turn: ``RequestUser.is_probe`` of the request (FRE-1886). Required, with no
+            default. It is bound as the probe context variable here, before the gateway pipeline
+            and ``build_turn_place`` run, and reset in the ``finally``.
 
     Raises:
         RequestTaskEntryError: When the running task is not the one the request-task
@@ -404,6 +411,8 @@ async def _process_chat_stream_background(
     # structlog call made anywhere in this task's call tree (gateway pipeline,
     # orchestrator, executor) inherits these until the `finally` below clears them.
     _bind_request_identity(trace_id=trace_id, session_id=session_id, user_id=user_id)
+    # FRE-1886: the probe mark binds first, so the gateway pipeline and build_turn_place see it.
+    probe_token = bind_probe_turn(probe_turn)
     # FRE-1543: the seq this turn's events follow, once the turn is registered as in flight,
     # and the recorder of the events this turn sends (its call history).
     turn_after_seq: int | None = None
@@ -630,6 +639,7 @@ async def _process_chat_stream_background(
                     attachments=validated_attachments,
                     expansion_budget=expansion_budget,
                     turn_place=turn_place,
+                    probe_turn=probe_turn,
                 )
                 response_content = result.get("reply", "No response generated")
                 # FRE-1697: the orchestrator returns normally when a call spends its whole output
@@ -796,6 +806,7 @@ async def _process_chat_stream_background(
         # without waiting for TTL expiry (FRE-392).
         get_deduplicator().release(session_id, message, client_msg_id=client_msg_id)
         clear_first_token_clock()
+        reset_probe_turn(probe_token)
         structlog.contextvars.clear_contextvars()
 
 
@@ -2697,10 +2708,16 @@ async def chat(
     Returns:
         Response with assistant message and session_id
     """
+    # FRE-1886: a probe turn whose daily cap is spent is refused with 429 before anything starts:
+    # no session row, no dedup entry, no gateway pipeline, no model call.
+    if request_user.is_probe:
+        await refuse_when_probe_cap_spent()
     # ADR-0154 D6: the first-token clock runs from request receipt.
     received = start_first_token_clock()
     trace_id = read_or_mint_trace_id()
     _bind_request_identity(trace_id=trace_id, session_id=session_id, user_id=request_user.user_id)
+    # FRE-1886: the probe mark binds at ingress, before the gateway pipeline and build_turn_place.
+    probe_token = bind_probe_turn(request_user.is_probe)
     delivered = False
     try:
         result = await _chat_impl(
@@ -2720,6 +2737,7 @@ async def chat(
     finally:
         await _record_first_token(trace_id, received, delivered=delivered)
         clear_first_token_clock()
+        reset_probe_turn(probe_token)
         structlog.contextvars.clear_contextvars()
 
 
@@ -2994,6 +3012,7 @@ async def _chat_impl(
                 client_position=None,
                 memory=memory_service,
             ),
+            probe_turn=request_user.is_probe,
         )
 
         response_content = result.get("reply", "No response generated")
@@ -3280,6 +3299,10 @@ async def chat_stream_endpoint(
     Raises:
         HTTPException: 422 if ``session_id`` is not a valid UUID v4.
     """
+    # FRE-1886: a probe turn whose daily cap is spent is refused with 429 before the dedup entry
+    # and the stream task exist.
+    if request_user.is_probe:
+        await refuse_when_probe_cap_spent()
     # ADR-0154 D6: request receipt, for the turn's time to first token.
     received_monotonic = time.monotonic()
     try:
@@ -3345,6 +3368,7 @@ async def chat_stream_endpoint(
             received_monotonic=received_monotonic,
             client_timezone=client_timezone,
             client_position=client_position,
+            probe_turn=request_user.is_probe,
         ),
         trace_id=trace_id,
         session_id=session_id,

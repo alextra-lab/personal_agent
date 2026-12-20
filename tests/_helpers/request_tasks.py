@@ -25,7 +25,7 @@ def spawn_turn(**kwargs: Any) -> RequestTask:
     from personal_agent.service.app import _process_chat_stream_background
 
     return get_request_task_registry().spawn(
-        _process_chat_stream_background(**kwargs),
+        _process_chat_stream_background(**kwargs, probe_turn=False),
         trace_id=kwargs["trace_id"],
         session_id=kwargs["session_id"],
     )

@@ -249,6 +249,17 @@ class GovernanceConfig(BaseModel):
         ),
     )
 
+    probe_tools: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tools a probe turn may use (FRE-1886): the automated test identity gets only "
+            "these, in every mode. Default deny: an empty list, or a tool not named here, is "
+            "refused, and the model is never offered it. Name only a tool that reads and "
+            "changes nothing the owner keeps. A new tool stays closed to the probe until it is "
+            "added here. A sub-agent of a probe turn gets the intersection with its own grants."
+        ),
+    )
+
     def granted_sub_agent_tool_names(self) -> tuple[str, ...]:
         """The tool names a sub-agent may actually use, in declaration order.
 

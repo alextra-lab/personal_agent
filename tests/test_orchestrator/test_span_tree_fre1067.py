@@ -166,6 +166,7 @@ async def test_tool_using_turn_produces_correct_span_tree(
             user_message="Run both test tools",
             mode=Mode.NORMAL,
             channel=Channel.SYSTEM_HEALTH,  # bypass router, matches TestToolUsingFlow convention
+            probe_turn=False,
         )
 
     assert result["reply"]
@@ -276,6 +277,7 @@ async def test_step_span_closes_on_llm_call_failure(
             user_message="Trigger a model-call failure",
             mode=Mode.NORMAL,
             channel=Channel.SYSTEM_HEALTH,
+            probe_turn=False,
         )
 
     # The turn fails gracefully (execute_task_safe never raises to the caller).

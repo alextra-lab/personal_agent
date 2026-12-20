@@ -429,6 +429,7 @@ READ_ONLY_SETTINGS: Mapping[str, str] = {
     "managed_slm_endpoint": _SETTINGS_LOAD,
     "owner_storage_allowlist": _SETTINGS_LOAD,
     "agent_owner_email": _LOCKOUT,
+    "probe_user_email": _LOCKOUT,
     "cf_access_aud": _LOCKOUT,
     "cf_access_main_aud": _LOCKOUT,
     "cf_access_team_domain": _LOCKOUT,

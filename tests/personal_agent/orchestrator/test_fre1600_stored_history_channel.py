@@ -131,6 +131,7 @@ async def _turn(
             channel=Channel.CHAT,
             trace_id=trace_id,
             gateway_output=_gateway(user_message, memory, trace_id),
+            probe_turn=False,
         )
     return str(result.get("reply", "")), wires
 

@@ -559,6 +559,7 @@ class TestToolUsingFlow:
             user_message="Hello",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         # Verify tools were passed to LLM client
@@ -614,6 +615,7 @@ class TestToolUsingFlow:
             user_message="Read /tmp/test.txt",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         # Verify LLM was called twice (PRIMARY with tools, then synthesis after tool execution)
@@ -677,6 +679,7 @@ class TestToolUsingFlow:
             user_message="Get system metrics",
             mode=Mode.NORMAL,
             channel=Channel.SYSTEM_HEALTH,
+            probe_turn=False,
         )
 
         # Verify tool_results were stored
@@ -737,6 +740,7 @@ class TestToolUsingFlow:
             user_message="Read /tmp/file1.txt and /tmp/file2.txt",
             mode=Mode.NORMAL,
             channel=Channel.SYSTEM_HEALTH,  # Bypass router
+            probe_turn=False,
         )
 
         # Verify both tools were executed
@@ -796,6 +800,7 @@ class TestToolUsingFlow:
             user_message="Use nonexistent tool",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         # Should still complete successfully (error handled gracefully)
@@ -867,6 +872,7 @@ class TestToolUsingFlow:
                 user_message="Before answering, check if I've discussed Athens before.",
                 mode=Mode.NORMAL,
                 channel=Channel.SYSTEM_HEALTH,
+                probe_turn=False,
             )
 
         tool_steps = [s for s in result["steps"] if s["type"] == "tool_call"]
@@ -953,6 +959,7 @@ class TestForcedSynthesisDrivenTurn:
                 user_message="Look something up",
                 mode=Mode.NORMAL,
                 channel=Channel.CHAT,
+                probe_turn=False,
             )
         return mock_client, result
 
@@ -1131,6 +1138,7 @@ class TestInferencePhaseEvents:
                 user_message="Read /tmp/x",
                 mode=Mode.NORMAL,
                 channel=Channel.CHAT,
+                probe_turn=False,
             )
 
         phases = [e for e in events if isinstance(e, (PhaseStartEvent, PhaseEndEvent))]
@@ -1226,6 +1234,7 @@ class TestInferencePhaseEvents:
                 user_message="Read two files",
                 mode=Mode.NORMAL,
                 channel=Channel.CHAT,
+                probe_turn=False,
             )
 
         synth_starts = [
@@ -2936,6 +2945,7 @@ class TestPrimaryContextWindowRejectionRecovery:
             user_message="Read a.txt then b.txt",
             mode=Mode.NORMAL,
             channel=Channel.SYSTEM_HEALTH,
+            probe_turn=False,
         )
 
         # Exactly one retry: 2 tool rounds + 1 failed synthesis attempt + 1 retry.
@@ -3015,6 +3025,7 @@ class TestPrimaryContextWindowRejectionRecovery:
                 mode=Mode.NORMAL,
                 channel=Channel.SYSTEM_HEALTH,
                 user_id=uuid4(),
+                probe_turn=False,
             )
 
         # Only one retry attempted — no third call.
@@ -3050,6 +3061,7 @@ class TestPrimaryContextWindowRejectionRecovery:
                 mode=Mode.NORMAL,
                 channel=Channel.CHAT,
                 user_id=uuid4(),
+                probe_turn=False,
             )
 
         assert len(written) == 1
@@ -3146,6 +3158,7 @@ class TestPrimaryContextWindowRejectionRecovery:
             user_message="Read a.txt then b.txt",
             mode=Mode.NORMAL,
             channel=Channel.SYSTEM_HEALTH,
+            probe_turn=False,
         )
 
         assert call_count == 4
@@ -3214,6 +3227,7 @@ class TestPrimaryContextWindowRejectionRecovery:
             user_message="Read a.txt then b.txt",
             mode=Mode.NORMAL,
             channel=Channel.SYSTEM_HEALTH,
+            probe_turn=False,
         )
 
         assert mock_client.respond.call_count == 4
@@ -3297,6 +3311,7 @@ class TestPrimaryContextWindowRejectionRecovery:
             user_message="Read a.txt then b.txt",
             mode=Mode.NORMAL,
             channel=Channel.SYSTEM_HEALTH,
+            probe_turn=False,
         )
 
         assert call_count == 3, "no retry was dispatched — the budget was already gone"

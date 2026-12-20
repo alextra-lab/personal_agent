@@ -36,6 +36,7 @@ from personal_agent.config.calibration import (
 from personal_agent.llm_client.message_content import get_text_content
 from personal_agent.memory.protocol import BroadRecallResult, MemoryProtocol, MemoryRecallQuery
 from personal_agent.memory.relevance_gate import relevance_verdict
+from personal_agent.probe_context import is_probe_turn
 from personal_agent.request_gateway.memory_status import (
     MemoryStatusReport,
     RecallOutcome,
@@ -951,8 +952,14 @@ async def assemble_context(
     # Include session history
     messages.extend(session_messages)
 
+    if memory_adapter is not None and is_probe_turn():
+        # FRE-1886: a probe turn reads no memory. No query runs here, so the owner's facts cannot
+        # reach the prompt. The cause names the skip, and the status composes UNAVAILABLE
+        # (ADR-0148 D3), never "memory holds nothing".
+        logger.info("context_memory_skipped_probe_turn", trace_id=trace_id)
+        recall_report = RecallStageReport(cause="probe_turn")
     # Query memory if adapter is available
-    if memory_adapter is not None:
+    elif memory_adapter is not None:
         (
             memory_context,
             memory_scores,

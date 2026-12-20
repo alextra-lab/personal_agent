@@ -220,6 +220,7 @@ async def _run_turn_calling(tool_name: str, registry: Any) -> list[list[dict[str
             user_message="Run the probe tool",
             mode=Mode.NORMAL,
             channel=Channel.SYSTEM_HEALTH,
+            probe_turn=False,
         )
     assert len(wires) >= 2, "the turn never sent the tool result back to the model"
     return wires

@@ -186,6 +186,7 @@ class TestLLMDelegation:
             user_message="What is the capital of France?",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert mock_client.respond.call_count == 1
@@ -208,6 +209,7 @@ class TestLLMDelegation:
             user_message="What is the weather in Paris today?",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert mock_client.respond.call_count == 1
@@ -231,6 +233,7 @@ class TestLLMDelegation:
             user_message="Prove that sqrt(2) is irrational step-by-step",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert mock_client.respond.call_count == 1
@@ -254,6 +257,7 @@ class TestLLMDelegation:
             user_message="Synthesise recent research on attention mechanisms in deep learning",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert mock_client.respond.call_count == 1
@@ -275,6 +279,7 @@ class TestLLMDelegation:
             user_message="Tell me something interesting",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert mock_client.respond.call_count == 1
@@ -306,6 +311,7 @@ class TestToolPromptAssembly:
             user_message="What CVEs affect OpenSSH this month?",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         primary_call = mock_client.respond.call_args_list[0]
@@ -330,6 +336,7 @@ class TestToolPromptAssembly:
             user_message="Give me a comprehensive survey of zero-trust network access vendors",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         primary_call = mock_client.respond.call_args_list[0]
@@ -352,6 +359,7 @@ class TestToolPromptAssembly:
             user_message="What is Python?",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert mock_client.respond.call_count == 1
@@ -376,6 +384,7 @@ class TestToolPromptAssembly:
             user_message="What is the weather in Paris today?",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         baselines = _load_baselines()
@@ -402,6 +411,7 @@ class TestToolPromptAssembly:
             user_message="What is Python?",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         primary_call = mock_client.respond.call_args_list[0]
@@ -435,6 +445,7 @@ class TestHeuristicBypass:
             user_message="Debug this stack trace and refactor the function",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert mock_client.respond.call_count == 1

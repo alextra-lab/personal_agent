@@ -1,13 +1,14 @@
 """Neo4j memory service for knowledge graph operations."""
 
 import asyncio
+import functools
 import re
 import statistics
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
@@ -75,6 +76,7 @@ from personal_agent.memory.supersession import (
     matching_candidates,
     strongest_blocker,
 )
+from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry.trace import TraceContext
 
 Neo4jAsyncGraphDatabase: Any = None
@@ -775,6 +777,37 @@ def _build_memory_recall_event(
     }
 
 
+def _blind_to_probe[F: Callable[..., Coroutine[Any, Any, Any]]](
+    empty: Callable[[], Any],
+) -> Callable[[F], F]:
+    """Make a memory read return ``empty()`` in a probe context, before any query runs (FRE-1886).
+
+    A probe turn reads no memory: the owner's facts must not reach its prompt, its answer or its
+    session. Every read that a turn can reach carries this decorator, so a new caller of the
+    read cannot forget the gate. The result names the skip as a failed arm where the shape has
+    one, so that no layer above reads the empty result as "memory holds nothing".
+
+    Args:
+        empty: Factory of the empty result, with the same shape as the method's own
+            not-connected result.
+
+    Returns:
+        The decorator. It keeps the signature of the method.
+    """
+
+    def decorate(fn: F) -> F:
+        @functools.wraps(fn)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if is_probe_turn():
+                log.info("memory_read_skipped_probe_turn", method=fn.__name__)
+                return empty()
+            return await fn(*args, **kwargs)
+
+        return cast(F, wrapper)
+
+    return decorate
+
+
 class MemoryService:
     """Neo4j-based memory service for persistent knowledge graph.
 
@@ -882,6 +915,7 @@ class MemoryService:
         """
         return await self.turn_exists(conversation_id)
 
+    @_blind_to_probe(list)
     async def fetch_session_discussed_entity_names(
         self,
         session_id: str,
@@ -929,6 +963,7 @@ class MemoryService:
             )
             return []
 
+    @_blind_to_probe(list)
     async def resolve_message_entity_names(
         self,
         message: str,
@@ -1031,6 +1066,7 @@ class MemoryService:
         )
         return resolved
 
+    @_blind_to_probe(list)
     async def suggest_proactive_raw(
         self,
         query_embedding: list[float],
@@ -3012,6 +3048,7 @@ class MemoryService:
             )
             return ""
 
+    @_blind_to_probe(list)
     async def query_claims(
         self,
         query_text: str,
@@ -3121,6 +3158,7 @@ class MemoryService:
         )
         return [item for _, item in scored[:limit]]
 
+    @_blind_to_probe(list)
     async def query_stance_history(
         self,
         target: str,
@@ -3194,6 +3232,7 @@ class MemoryService:
         )
         return chain
 
+    @_blind_to_probe(list)
     async def query_current_stances(
         self,
         targets: list[str],
@@ -3291,6 +3330,7 @@ class MemoryService:
         )
         return stances
 
+    @_blind_to_probe(list)
     async def query_claims_history(
         self,
         query_text: str,
@@ -3720,6 +3760,7 @@ class MemoryService:
             log.error("owner_bootstrap_failed", error=str(e), exc_info=True)
             return False
 
+    @_blind_to_probe(dict)
     async def get_or_provision_user_person(
         self,
         user_id: UUID,
@@ -3953,6 +3994,10 @@ class MemoryService:
                 saved on the node as ``city``, ``country``, ``place_source`` and
                 ``place_distance_km``. ``None`` leaves any name on the node as it is.
         """
+        if is_probe_turn():
+            # FRE-1886: a probe turn writes no position and no VISITED edge.
+            log.info("person_location_update_skipped_probe_turn", trace_id=trace_id)
+            return
         if not self.connected or not self.driver:
             log.warning(
                 "person_location_update_unavailable",
@@ -4295,6 +4340,7 @@ class MemoryService:
                 out.extend(str(x) for x in raw if x is not None)
         return list(dict.fromkeys(out))
 
+    @_blind_to_probe(lambda: MemoryQueryResult(arms_failed=["probe_turn"]))
     async def query_memory(
         self,
         query: MemoryQuery,
@@ -4749,7 +4795,12 @@ class MemoryService:
                 )
 
                 # Publish memory access event (Phase 4)
-                if settings.freshness_enabled and accessed_entity_ids and trace_id:
+                if (
+                    settings.freshness_enabled
+                    and accessed_entity_ids
+                    and trace_id
+                    and not is_probe_turn()  # FRE-1886: a probe recall leaves freshness alone
+                ):
                     event = MemoryAccessedEvent(
                         entity_ids=accessed_entity_ids,
                         relationship_ids=relationship_element_ids,
@@ -5984,7 +6035,12 @@ class MemoryService:
             trace_id=trace_id,
             session_id=session_id,
         )
-        if settings.freshness_enabled and accessed_entity_ids and trace_id:
+        if (
+            settings.freshness_enabled
+            and accessed_entity_ids
+            and trace_id
+            and not is_probe_turn()  # FRE-1886: a probe recall leaves freshness alone
+        ):
             event = MemoryAccessedEvent(
                 entity_ids=accessed_entity_ids,
                 relationship_ids=[],
@@ -6395,6 +6451,14 @@ class MemoryService:
         )
         return ranked_fused
 
+    @_blind_to_probe(
+        lambda: {
+            "entities": [],
+            "sessions": [],
+            "turns_summary": [],
+            "arms_failed": ("probe_turn",),
+        }
+    )
     async def query_memory_broad(
         self,
         entity_types: list[str] | None = None,
@@ -6642,7 +6706,7 @@ class MemoryService:
                         raw_ids = rel_rec.get("ids") if rel_rec else None
                         if raw_ids:
                             relationship_element_ids = [str(x) for x in raw_ids if x is not None]
-                    if accessed_entity_ids:
+                    if accessed_entity_ids and not is_probe_turn():  # FRE-1886
                         event = MemoryAccessedEvent(
                             entity_ids=accessed_entity_ids,
                             relationship_ids=relationship_element_ids,
@@ -7057,6 +7121,7 @@ class MemoryService:
 
         return scores
 
+    @_blind_to_probe(list)
     async def get_related_conversations(
         self, entity_names: list[str], limit: int = 10
     ) -> list[TurnNode]:
@@ -7073,6 +7138,7 @@ class MemoryService:
         result = await self.query_memory(query)
         return result.conversations
 
+    @_blind_to_probe(list)
     async def get_user_interests(
         self,
         limit: int = 20,

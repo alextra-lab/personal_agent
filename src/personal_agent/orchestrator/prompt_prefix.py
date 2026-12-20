@@ -32,7 +32,10 @@ log = get_logger(__name__)
 
 
 def primary_tool_definitions(
-    registry: ToolRegistry, mode: Mode | None, revealed: Collection[str]
+    registry: ToolRegistry,
+    mode: Mode | None,
+    revealed: Collection[str],
+    probe_tools: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return the primary's tool definitions: the base tools, then the revealed ones.
 
@@ -40,17 +43,25 @@ def primary_tool_definitions(
         registry: The tool registry.
         mode: The operational mode that filters the tools.
         revealed: The skill-provided tools that the session revealed (ADR-0156 A5.8).
+        probe_tools: The probe allow-list (FRE-1886), for a probe turn; ``None`` for any other
+            turn. A probe turn is offered only the tools that it names. An empty collection
+            offers none.
 
     Returns:
         The tool definitions in OpenAI function-calling format. The array of a session with no
         revealed tool is a prefix of the array of any other session in the same mode.
     """
     base = registry.get_tool_definitions_for_llm(mode=mode, revealed=())
-    if not revealed:
+    if revealed:
+        base_names = {tool["function"]["name"] for tool in base}
+        with_revealed = registry.get_tool_definitions_for_llm(mode=mode, revealed=revealed)
+        base = [
+            *base,
+            *(tool for tool in with_revealed if tool["function"]["name"] not in base_names),
+        ]
+    if probe_tools is None:
         return base
-    base_names = {tool["function"]["name"] for tool in base}
-    with_revealed = registry.get_tool_definitions_for_llm(mode=mode, revealed=revealed)
-    return [*base, *(tool for tool in with_revealed if tool["function"]["name"] not in base_names)]
+    return [tool for tool in base if tool["function"]["name"] in set(probe_tools)]
 
 
 @dataclass(frozen=True)

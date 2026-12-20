@@ -23,6 +23,7 @@ from personal_agent.brainstem import ModeManager, get_mode_manager
 from personal_agent.config import load_governance_config, settings
 from personal_agent.config.governance_loader import LiveGovernanceConfig
 from personal_agent.governance.models import GovernanceConfig, Mode
+from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import (
     POLICY_VIOLATION,
     TOOL_CALL_COMPLETED,
@@ -1156,6 +1157,28 @@ class ToolExecutionLayer:
         Returns:
             ToolResult with execution outcome.
         """
+        # 0. FRE-1886: a probe turn holds only the tools of ``probe_tools``. This is the one
+        # call path of the primary and of every sub-agent, so a denied call is refused here
+        # even when the model names a tool it was never offered.
+        if is_probe_turn() and tool_name not in self.governance_config.probe_tools:
+            log.warning(
+                POLICY_VIOLATION,
+                tool_name=tool_name,
+                reason="tool_not_in_probe_allow_list",
+                trace_id=trace_ctx.trace_id,
+                session_id=session_id,
+            )
+            return _failed(
+                tool_name,
+                dispatch_error(
+                    "not_available_to_probe",
+                    f"{tool_name} is not available to this identity.",
+                    retryable=False,
+                    next_action=f"Do not call {tool_name}. Use another tool, or answer without one.",
+                ),
+                trace_ctx=trace_ctx,
+            )
+
         # 1. Retrieve tool
         tool_result = self.registry.get_tool(tool_name)
         if not tool_result:

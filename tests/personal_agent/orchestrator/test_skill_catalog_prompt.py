@@ -91,7 +91,11 @@ async def _first_call(message: str) -> dict[str, Any]:
     tools = [
         {
             "type": "function",
-            "function": {"name": "read_skill", "description": "d", "parameters": {"type": "object"}},
+            "function": {
+                "name": "read_skill",
+                "description": "d",
+                "parameters": {"type": "object"},
+            },
         }
     ]
     with (

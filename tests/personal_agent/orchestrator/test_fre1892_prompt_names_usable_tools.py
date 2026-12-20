@@ -40,11 +40,17 @@ from personal_agent.orchestrator.prompts import (
     REASONING_DISCIPLINE_PROMPT,
     TOOL_USE_NATIVE_PROMPT,
     get_tool_awareness_prompt,
+    tool_use_rules,
 )
 from personal_agent.orchestrator.session import SessionManager
 from personal_agent.orchestrator.skills import assemble_skill_catalog
 from personal_agent.orchestrator.types import ExecutionContext
 from personal_agent.tools.registry import ToolRegistry
+
+# The tool-use rules as they were on main before FRE-1892, copied byte for byte. A change of one
+# character in the rules of the owner's turn must fail here, because FRE-1815 needs that prompt
+# start to stay the same.
+_RULES_BEFORE_FRE_1892 = "Rules:\n- If no tool is needed to answer accurately, respond directly without calling any tool.\n- Do not invent tools or parameters. If no tool fits, say so directly.\n- Never describe the outcome of a system action (database write, file edit, API call, graph upsert) unless an actual tool call in this turn performed it and returned a result. If you have no tool for a requested action, say so plainly — do not narrate success, invent counts, or fabricate payloads you did not produce.\n- Say that something is verified, confirmed or healthy only if a tool result from this turn shows it for that exact thing. An earlier answer, also your own, is a claim to check, not evidence. A helper's report is a source, but make no claim stronger than the report. Say that something does not exist, stopped or did not happen only if your query could have found it. An empty result is not proof: first check that the same query finds a known case, or read the field that holds the value. Otherwise write \"not checked\" or \"my queries did not find it\".\n- Provide ALL required parameters as specified by each tool's schema.\n- PARALLEL CALLS: When a task needs multiple independent tool calls (e.g. checking errors AND checking memory AND checking infra health), issue ALL of them in a SINGLE response as multiple tool_calls entries. Never call them one at a time when they are independent — batching saves iterations.\n- Step budget: Complete most requests in ≤ 6 tool calls. Prefer synthesizing with gathered data over additional lookups. If you have enough information to answer, synthesize immediately.\n- After tool results are returned, synthesize a final natural-language answer. Do NOT request the same tool again unless the path/args must change.\n- Search is not gated on whether the topic \"sounds recent\". Call web_search for quick lookups (paid; the query goes to Exa and Brave) whenever you need to make a factual claim and memory, tool results, or the user's own words so far don't already give you a source for it — current events and CVEs need this exactly as much as any other unsourced claim does, and no more. Pass categories='it' for technical queries, 'science' for research, 'news' for current events.\n- web_search results are directly citable. If snippets are insufficient, use fetch_url to read the full page — its fetched page content is an admissible citation source; the URL you pass is not, and a `bash`/curl fetch of the same page is not admissible at all.\n- For a forecast, call weather (citable).\n- perplexity_query's synthesized output cannot be cited under the grounding contract — reach for it only for background research you will re-verify from a citable source before asserting anything from it, never as the source itself.\n- Do NOT answer from your own knowledge when live information is needed; always search first."
 
 _STANZA = "## Operator\nYou are assisting Test User."
 # Names that are also plain English words: counted as named only inside backticks.
@@ -123,6 +129,27 @@ def test_the_owner_prompt_start_is_byte_identical_to_the_one_before_the_change(
     """Criterion 2: the owner's NORMAL prompt equals the one that every-tool naming built."""
     prompt, _, _ = _build(registry, Mode.NORMAL)
     assert prompt == _legacy_prompt()
+
+
+def test_the_owner_rules_are_the_text_that_main_built_before_the_change(
+    registry: ToolRegistry,
+) -> None:
+    """The rules block, rewritten from bullets, equals the old literal for a turn that holds all."""
+    assert tool_use_rules() == _RULES_BEFORE_FRE_1892
+    names = prompt_tool_names(registry, Mode.NORMAL)
+    assert {"web_search", "fetch_url", "weather", "perplexity_query", "bash"} <= set(names)
+    assert tool_use_rules(names) == _RULES_BEFORE_FRE_1892
+    assert _RULES_BEFORE_FRE_1892 in TOOL_USE_NATIVE_PROMPT
+
+
+def test_a_turn_without_fetch_url_or_bash_names_neither_in_the_rules() -> None:
+    """The rules keep the bullet about web_search results and drop the clauses of absent tools."""
+    rules = tool_use_rules(["web_search", "weather"])
+    assert "web_search results are directly citable." in rules
+    assert "fetch_url" not in rules
+    assert "bash" not in rules
+    assert "perplexity_query" not in rules
+    assert "call weather" in rules
 
 
 def test_the_owner_prompt_start_does_not_change_when_a_skill_tool_is_revealed(

@@ -28,6 +28,9 @@ from types import MappingProxyType
 #: Days of data that the closed-set values and the "value no longer exists" check cover.
 WINDOW_DAYS: int = 30
 
+#: Days of spans that the Tempo tag search covers. Tempo keeps 14 days; a longer window is refused.
+TEMPO_WINDOW_DAYS: int = 7
+
 #: Most distinct values a field may list. Above this, the field keeps its name and type only.
 MAX_CLOSED_SET: int = 60
 

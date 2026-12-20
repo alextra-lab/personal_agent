@@ -25,6 +25,11 @@ from personal_agent.observability.schema_reference.reference import (
 #: Most names or values that one list of the report carries. The counts are always complete.
 MAX_LISTED = 50
 
+#: Kinds of store whose absence proves nothing. Tempo's tag search sees a short, moving window of
+#: a store with 14 days of retention, so a name or value that it no longer returns may still exist.
+#: The check reports only what appeared (add-only) for these kinds.
+ADD_ONLY_KINDS: frozenset[str] = frozenset({"tempo"})
+
 
 def _capped(items: Collection[str]) -> tuple[str, ...]:
     return tuple(sorted(items))[:MAX_LISTED]
@@ -149,6 +154,7 @@ class SchemaDrift(BaseModel):
 def _value_changes(
     committed: SourceSpec, live: SourceSpec
 ) -> tuple[tuple[ValueChange, ...], tuple[ValueChange, ...]]:
+    add_only = live.kind in ADD_ONLY_KINDS
     gone: list[ValueChange] = []
     new: list[ValueChange] = []
     for name, spec in sorted(live.fields.items()):
@@ -162,13 +168,13 @@ def _value_changes(
         removed = old_values - set(spec.values)
         if added:
             new.append(ValueChange(field=name, values=_capped(added), count=len(added)))
-        if removed:
+        if removed and not add_only:
             gone.append(ValueChange(field=name, values=_capped(removed), count=len(removed)))
     return tuple(gone), tuple(new)
 
 
 def _source_drift(source_id: str, committed: SourceSpec, live: SourceSpec) -> SourceDrift | None:
-    missing = set(committed.fields) - set(live.fields)
+    missing = set() if live.kind in ADD_ONLY_KINDS else set(committed.fields) - set(live.fields)
     new = set(live.fields) - set(committed.fields)
     changed = [
         TypeChange(field=name, was=committed.fields[name].type, now=spec.type)
@@ -233,7 +239,9 @@ def compare(
         absent = sorted(names - set(source.fields))
         if absent:
             missing_names.append(AllowlistMissing(family=family, fields=tuple(absent)))
-    sources_missing = tuple(sorted(old.keys() - new.keys()))
+    sources_missing = tuple(
+        sorted(k for k in old.keys() - new.keys() if old[k].kind not in ADD_ONLY_KINDS)
+    )
     sources_new = tuple(sorted(new.keys() - old.keys()))
     drift_count = (
         len(sources_missing)

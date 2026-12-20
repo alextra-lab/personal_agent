@@ -115,7 +115,9 @@ def _header() -> str:
         "",
         f"Window of the values: the last {policy.WINDOW_DAYS} days for agent-logs and agent-topology;",
         "all documents for the other index families (ILM bounds them).",
-        "Postgres and Neo4j values: all rows. Tempo: the recent blocks that its tag search reads.",
+        "Postgres and Neo4j values: all rows.",
+        f"Tempo: the last {policy.TEMPO_WINDOW_DAYS} days (its retention is 14). The check reports new Tempo names",
+        "and values only: the window moves, so a name that Tempo no longer returns proves nothing.",
         "A type with '|' (for example boolean|long) is a type clash: indices disagree.",
     ]
     return "".join(f"# {line}".rstrip() + "\n" for line in lines)

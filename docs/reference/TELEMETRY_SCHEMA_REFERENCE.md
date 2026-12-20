@@ -22,7 +22,7 @@ description, skill or prompt.
 | `elasticsearch/<family>` | `agent-*` mappings, one source per index family (`agent-logs`, `agent-topology`, each monitor, the captures, insights) |
 | `postgres/<table>` | the `public` schema of the application database |
 | `neo4j/node/<Label>`, `neo4j/relationship/<TYPE>` | the schema procedures of Neo4j (read transactions) |
-| `tempo/span` | the tag search of the Tempo query API |
+| `tempo/span` | the tag search of the Tempo query API, over the last 7 days (retention is 14) |
 | `event_names_in_code` | the string constants of `telemetry/events.py` |
 
 ## The closed-set rule
@@ -62,7 +62,8 @@ be read: its sources were not compared.
 
 The document lists:
 
-* sources, fields, types and values that the file holds and the live schema lacks, and the reverse;
+* sources, fields, types and values that the file holds and the live schema lacks, and the reverse.
+  Tempo is add-only: its window moves, so a name that it no longer returns proves nothing;
 * every field with two or more types in one index family (`type_clashes`), at every run;
 * the names of the `search_logs` allow-list (`ALLOWED_FIELDS`) that no live mapping holds.
 

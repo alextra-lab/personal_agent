@@ -124,3 +124,37 @@ def test_long_lists_are_capped_and_the_counts_stay_complete() -> None:
     (source,) = compare(committed, live).sources
     assert len(source.fields_missing) == MAX_LISTED
     assert source.fields_missing_count == MAX_LISTED + 20
+
+
+def _tempo(**fields: FieldSpec) -> SourceSpec:
+    return SourceSpec(kind="tempo", fields=fields)
+
+
+def test_tempo_is_add_only_because_its_window_moves() -> None:
+    """A name or value that Tempo stops returning proves nothing: the check reports no loss."""
+    committed = SchemaReference(
+        sources={
+            "tempo/span": _tempo(
+                gone=FieldSpec(type="string"),
+                kind=FieldSpec(type="string", values=("a", "b")),
+            )
+        }
+    )
+    live = SchemaReference(
+        sources={"tempo/span": _tempo(kind=FieldSpec(type="string", values=("a", "c")))}
+    )
+    drift = compare(committed, live)
+    (source,) = drift.sources
+    assert source.fields_missing == ()
+    assert source.values_missing == ()
+    assert [(v.field, v.values) for v in source.values_new] == [("kind", ("c",))]
+    assert compare(committed, SchemaReference()).sources_missing == ()
+
+
+def test_tempo_reports_what_appeared() -> None:
+    committed = SchemaReference(sources={"tempo/span": _tempo(a=FieldSpec(type="string"))})
+    live = SchemaReference(
+        sources={"tempo/span": _tempo(a=FieldSpec(type="string"), b=FieldSpec(type="int"))}
+    )
+    (source,) = compare(committed, live).sources
+    assert source.fields_new == ("b",)

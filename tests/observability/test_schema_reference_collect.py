@@ -15,6 +15,7 @@ from personal_agent.observability.schema_reference.reference import (
     personal_data_findings,
 )
 from tests.observability.schema_reference_fakes import (
+    TEMPO_REQUESTS,
     FakeEs,
     FakeNeo4j,
     FakePg,
@@ -205,6 +206,15 @@ class TestTempo:
         assert fields["name"].values is None  # span names can hold ids
         assert fields["span.url.full"].values is None
         assert fields["span.http.status_code"].values is None
+
+    @pytest.mark.asyncio
+    async def test_every_read_carries_the_window(self) -> None:
+        """Without ``start`` and ``end`` Tempo reads only its most recent blocks."""
+        TEMPO_REQUESTS.clear()
+        await collect.build_tempo_sources(fake_tempo_get, window_days=7, now=1_000_000_000)
+        assert TEMPO_REQUESTS
+        window = f"start={1_000_000_000 - 7 * 86400}&end=1000000000"
+        assert all(path.endswith(window) for path in TEMPO_REQUESTS)
 
 
 class TestBuildReference:

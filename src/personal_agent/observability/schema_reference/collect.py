@@ -8,6 +8,7 @@ readers only read: a mapping read, a catalog read, a schema procedure, a tag sea
 from __future__ import annotations
 
 import re
+import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
@@ -404,21 +405,30 @@ def tempo_tag_names(tags_reply: Mapping[str, Any]) -> list[str]:
     return sorted(names)
 
 
-async def build_tempo_sources(get: TempoGet) -> dict[str, SourceSpec]:
+async def build_tempo_sources(
+    get: TempoGet, *, window_days: int = policy.TEMPO_WINDOW_DAYS, now: float | None = None
+) -> dict[str, SourceSpec]:
     """Build the Tempo source: the attributes of the spans, with their types.
+
+    Tempo's tag search reads only the recent blocks unless it gets a window, so the reads pass
+    ``start`` and ``end``. The window stays under the retention of the store.
 
     Args:
         get: Reads a path of the Tempo query API.
+        window_days: Days of spans that the tag search covers.
+        now: The clock, in Unix seconds. Defaults to the current time.
 
     Returns:
         ``{"tempo/span": spec}``.
     """
-    names = tempo_tag_names(await get("/api/v2/search/tags"))[:_TEMPO_MAX_TAGS]
+    end = int(now if now is not None else time.time())
+    window = f"start={end - window_days * 86400}&end={end}"
+    names = tempo_tag_names(await get(f"/api/v2/search/tags?{window}"))[:_TEMPO_MAX_TAGS]
     listed = policy.CLOSED_SET_FIELDS.get("tempo/span", frozenset())
     kept, fields_dropped = _screen_names(dict.fromkeys(names, ""))
     fields: dict[str, FieldSpec] = {}
     for name in sorted(kept):
-        reply = await get(f"/api/v2/search/tag/{quote(name, safe='.')}/values")
+        reply = await get(f"/api/v2/search/tag/{quote(name, safe='.')}/values?{window}")
         entries = [e for e in reply.get("tagValues") or [] if isinstance(e, dict)]
         kinds = sorted({str(e.get("type", "")) for e in entries if e.get("type")})
         values = None

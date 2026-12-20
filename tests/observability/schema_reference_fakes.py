@@ -200,7 +200,13 @@ TEMPO_VALUES = {
 }
 
 
+TEMPO_REQUESTS: list[str] = []
+
+
 async def fake_tempo_get(path: str) -> Mapping[str, Any]:
-    if path == "/api/v2/search/tags":
+    """Answer a Tempo path. The query string (the window) is recorded and ignored."""
+    TEMPO_REQUESTS.append(path)
+    route = path.split("?", 1)[0]
+    if route == "/api/v2/search/tags":
         return TEMPO_TAGS
-    return {"tagValues": [{"type": t, "value": v} for t, v in TEMPO_VALUES[path]]}
+    return {"tagValues": [{"type": t, "value": v} for t, v in TEMPO_VALUES[route]]}

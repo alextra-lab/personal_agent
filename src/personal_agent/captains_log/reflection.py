@@ -401,6 +401,22 @@ async def _fetch_trace_events(trace_id: str) -> list[dict[str, Any]]:
         await queries.disconnect()
 
 
+def _binding_mode() -> str | None:
+    """Return the ``captains_log`` binding's ``mode``, or ``None`` when it declares none.
+
+    ``resolve_role_model_key`` returns a deployment key, so the binding's mode does not reach
+    the DSPy call or the factory unless the call site passes it (FRE-1911, as FRE-1907 did for
+    ``session_summary``).
+
+    Returns:
+        The mode name, or ``None``.
+    """
+    from personal_agent.config import load_model_config  # noqa: PLC0415
+
+    binding = load_model_config().roles.get("captains_log")
+    return binding.mode if binding is not None else None
+
+
 async def generate_reflection_entry(
     user_message: str,
     trace_id: str,
@@ -481,6 +497,7 @@ async def generate_reflection_entry(
     from personal_agent.config import resolve_role_model_key
 
     _captains_log_role = resolve_role_model_key("captains_log")
+    _captains_log_mode = _binding_mode()
 
     # Phase 2: failure-path excerpt (ADR-0056 §D6; on by default since FRE-1608)
     failure_excerpt_json = ""
@@ -511,6 +528,7 @@ async def generate_reflection_entry(
                 "telemetry_summary": telemetry_summary,
                 "metrics_summary": metrics_summary,  # ADR-0014: Deterministic extraction
                 "captains_log_role": _captains_log_role,
+                "captains_log_mode": _captains_log_mode,
                 "failure_excerpt_json": failure_excerpt_json,
                 "had_errors": had_errors,
                 "hit_iteration_limit": hit_iteration_limit,
@@ -569,9 +587,24 @@ async def generate_reflection_entry(
                         generate_reflection_dspy, cost_sink=_cost_sink, **_dspy_kwargs
                     )
             else:
-                entry, missing_skill_names = await asyncio.to_thread(
-                    generate_reflection_dspy, **_dspy_kwargs
+                # FRE-1911: DSPy calls the local server directly, so it took no slot and ranked
+                # with owner chat. Take one as BACKGROUND on the deployment, as the client does.
+                from personal_agent.llm_client.concurrency import (
+                    InferencePriority as _SlotPriority,
                 )
+                from personal_agent.llm_client.concurrency import (
+                    get_inference_concurrency_controller,
+                )
+
+                async with get_inference_concurrency_controller().request_slot(
+                    role=_dspy_role,
+                    priority=_SlotPriority.BACKGROUND,
+                    timeout=120.0,
+                    trace_id=trace_id,
+                ):
+                    entry, missing_skill_names = await asyncio.to_thread(
+                        generate_reflection_dspy, **_dspy_kwargs
+                    )
             log.info(
                 "dspy_reflection_succeeded",
                 trace_id=trace_id,
@@ -644,7 +677,9 @@ async def generate_reflection_entry(
         # (ADR-0141 D1) — it could not honour a cloud captains_log binding, and
         # the DSPy fallback that was its only remaining consumer now resolves
         # placement through configure_dspy_lm instead.
-        manual_client = get_llm_client_for_key(_captains_log_role, budget_role="captains_log")
+        manual_client = get_llm_client_for_key(
+            _captains_log_role, budget_role="captains_log", mode=_captains_log_mode
+        )
 
         # Call LLM with manual prompt (reasoning model)
         response = await manual_client.respond(

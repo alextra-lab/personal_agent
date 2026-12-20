@@ -28,6 +28,7 @@ def _model_def(*, provider: str, model_id: str, effort: str | None = None) -> Si
         provider=provider,
         id=model_id,
         endpoint=None,
+        default_timeout=600,
         resolve_mode=lambda: SimpleNamespace(resolved_reasoning_effort=effort),
         resolve_dialect=lambda _provider_def: None,
     )

@@ -315,6 +315,13 @@ Hand-edited. One explicit delta: the pricing cell key ``scaleway/deepseek-v4.1-f
 ``scaleway/deepseek-v4.1-flash-1017``, because Scaleway renamed the model and the catalog id
 follows. The prices, the catalog key and every other cell are unchanged.
 
+**Rebaselined a twenty-third time, deliberately, for FRE-1911 (owner decision, 2026-12-20).**
+Hand-edited, not regenerated, for the same reasons as the fourteenth. One explicit delta: **the
+``binding|captains_log`` cell moves from ``gpt-6.1-sol`` to ``qwen4-35b-a3b``** in its ``default``
+mode (thinking on, effort high). The owner chose it on the FRE-1902 like-for-like arm. **No other
+role binding, concurrency cell or price changed.**
+``test_fre1911_reflection_qwen4_binding.py`` asserts the binding.
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

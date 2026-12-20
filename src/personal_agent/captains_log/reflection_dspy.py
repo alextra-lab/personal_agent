@@ -300,6 +300,7 @@ def generate_reflection_dspy(
     telemetry_summary: str,
     metrics_summary: dict[str, Any] | None = None,
     captains_log_role: str | None = None,
+    captains_log_mode: str | None = None,
     failure_excerpt_json: str = "",
     had_errors: bool = False,
     hit_iteration_limit: bool = False,
@@ -350,6 +351,9 @@ def generate_reflection_dspy(
             configured with this model — supporting both local and cloud
             endpoints. When None, the ``captains_log`` role's own binding
             resolves it.
+        captains_log_mode: The ``captains_log`` binding's ``mode`` (FRE-1911). The caller
+            resolves the role to a deployment key, which drops the binding's mode, so it
+            passes the mode here. ``None`` keeps the catalogue's ``default_mode``.
         failure_excerpt_json: JSON-serialized ``FailureExcerpt`` from
             ``_extract_failure_excerpt()``. Empty string when Phase 2 is
             disabled or no failures were found (ADR-0056 §D6).
@@ -432,7 +436,9 @@ def generate_reflection_dspy(
         # captains_log binding. ``configure_dspy_lm`` resolves placement itself
         # (local becomes ``openai/{model_id}`` + api_base), so the fallback and
         # the named-role path are now the same path.
-        lm = configure_dspy_lm(role=captains_log_role or ModelRole.CAPTAINS_LOG)
+        lm = configure_dspy_lm(
+            role=captains_log_role or ModelRole.CAPTAINS_LOG, mode=captains_log_mode
+        )
 
         log.info(
             "dspy_configured_for_reflection",

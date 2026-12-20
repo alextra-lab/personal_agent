@@ -100,6 +100,7 @@ def configure_dspy_lm(
     role: ModelRole | str,
     base_url: str | None = None,
     timeout_s: int | None = None,
+    mode: str | None = None,
 ) -> Any:
     """Configure and return a DSPy LM instance for the specified model role.
 
@@ -111,7 +112,12 @@ def configure_dspy_lm(
         role: Model role to lookup — either a ModelRole enum or a raw string
             role name (e.g. ``"captains_log_role"`` value from models.yaml).
         base_url: Local LM Studio base URL override. Ignored for cloud models.
-        timeout_s: Timeout in seconds. Defaults to settings.llm_timeout_seconds.
+        timeout_s: Timeout in seconds. Defaults to settings.llm_timeout_seconds for a cloud
+            model, and to the deployment's own ``default_timeout`` for a local one (FRE-1911).
+        mode: A named catalog mode that the call site asks for, as
+            ``get_llm_client_for_key(mode=...)`` takes it (FRE-1911). A caller that passes a
+            deployment key as ``role`` has lost the role binding's ``mode``, and passes it here.
+            ``None`` keeps the catalogue's ``default_mode``.
 
     Returns:
         Configured dspy.LM instance ready to use with dspy.configure().
@@ -141,9 +147,19 @@ def configure_dspy_lm(
     # deployments would be routed through LiteLLM as "slm_local/<id>" with no
     # api_base. See resolve_dspy_target for the check itself.
     _deployment_key, model_def, is_cloud = resolve_dspy_target(role)
+    if mode is not None:
+        from personal_agent.config.model_loader import with_requested_mode  # noqa: PLC0415
+
+        model_def = with_requested_mode(
+            model_def, mode, role=str(role_key), deployment_key=_deployment_key
+        )
 
     model_id = model_def.id
-    effective_timeout = timeout_s or settings.llm_timeout_seconds
+    # FRE-1911: a local deployment states its own request budget (Qwen4: 600 s), as every other
+    # local call reads it. The 120 s cloud default is below a thinking-on reflection's worst case.
+    effective_timeout = timeout_s or (
+        settings.llm_timeout_seconds if is_cloud else model_def.default_timeout
+    )
 
     if is_cloud:
         # ── Cloud model path ─────────────────────────────────────────────────

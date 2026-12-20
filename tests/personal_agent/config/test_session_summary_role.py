@@ -61,7 +61,9 @@ def test_resolved_deployment_stays_claude_sonnet_when_captains_log_moves() -> No
 
     assert matrix["bindings"]["session_summary"]["deployment"] == "claude_sonnet"
     assert resolve_role_model_key("session_summary") == "claude_sonnet"
-    assert resolve_role_model_key("captains_log") == "gpt-6.1-sol"
+    # FRE-1646 bound captains_log to gpt-6.1-sol; FRE-1911 moved it to local Qwen4 (owner).
+    # The summariser keeps its own binding either way.
+    assert resolve_role_model_key("captains_log") == "qwen4-35b-a3b"
 
 
 def test_role_is_pinned_not_user_selectable() -> None:

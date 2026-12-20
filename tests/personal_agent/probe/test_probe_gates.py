@@ -36,7 +36,6 @@ from personal_agent.probe_context import (
     reset_probe_turn,
 )
 from personal_agent.second_brain.consolidator import SecondBrainConsolidator
-from personal_agent.service.auth import RequestUser
 from personal_agent.service.turn_place_ingress import build_turn_place
 from personal_agent.telemetry.context_quality import (
     CompactionQualityIncident,
@@ -44,7 +43,6 @@ from personal_agent.telemetry.context_quality import (
     reset_incident_tracker,
 )
 from personal_agent.telemetry.queries import TelemetryQueries
-from personal_agent.transport.agui import ws_endpoint
 
 
 @pytest.fixture
@@ -406,22 +404,3 @@ async def test_the_error_reader_excludes_log_lines_of_a_probe_turn() -> None:
 
     query = client.search.await_args.kwargs["query"]
     assert {"term": {"probe_turn": True}} in query["bool"]["must_not"]
-
-
-# -- WebSocket --------------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("email", "admitted"), [("probe@example.invalid", False), ("o@example.invalid", True)]
-)
-async def test_a_websocket_ticket_that_names_the_probe_is_refused(
-    email: str, admitted: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A probe never holds a socket, even with a ticket that names it."""
-    monkeypatch.setattr(settings, "probe_user_email", "probe@example.invalid")
-    monkeypatch.setattr(settings, "agent_owner_email", "o@example.invalid")
-    user = RequestUser(user_id=uuid4(), email=email)
-    with patch.object(ws_endpoint, "_authenticate_ws_identity", AsyncMock(return_value=user)):
-        result = await ws_endpoint._authenticate_ws(MagicMock(), str(uuid4()))
-    assert (result is not None) is admitted

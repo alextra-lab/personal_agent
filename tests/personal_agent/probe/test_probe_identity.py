@@ -83,14 +83,18 @@ def test_config_refuses_a_probe_email_equal_to_the_owner_email() -> None:
     """Config refuses a probe email equal to the owner email."""
     with pytest.raises(ValidationError, match="probe_user_email must differ"):
         AppConfig(
-            probe_user_email="Same@Example.invalid", agent_owner_email=" same@example.invalid"
+            probe_user_email="Same@Example.invalid",
+            cf_access_probe_client_id="client.access",
+            agent_owner_email=" same@example.invalid",
         )
 
 
 def test_config_accepts_both_unset_and_different_addresses() -> None:
     """Config accepts both unset and different addresses."""
     assert AppConfig().probe_user_email == ""
-    cfg = AppConfig(probe_user_email=_PROBE, agent_owner_email=_OWNER)
+    cfg = AppConfig(
+        probe_user_email=_PROBE, cf_access_probe_client_id="client.access", agent_owner_email=_OWNER
+    )
     assert cfg.probe_user_email == _PROBE
 
 
@@ -131,7 +135,6 @@ def _gateway_app() -> FastAPI:
 _REFUSED_MAIN_ROUTES = [
     ("POST", "/memory/query"),
     ("GET", "/memory/interests"),
-    ("POST", "/api/ws-ticket"),
     ("GET", "/api/v1/settings"),
     ("GET", "/api/v1/preferences/location"),
 ]

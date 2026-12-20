@@ -709,20 +709,10 @@ def get_event_queue(session_id: str) -> asyncio.Queue[dict[str, Any] | None]:
 async def _authenticate_ws(websocket: WebSocket, session_id_str: str) -> RequestUser | None:
     """Authenticate the WebSocket handshake. Returns None on failure.
 
-    A probe identity (FRE-1886) never holds a socket: it cannot mint a ticket, and a ticket
-    that names it is refused here as a second guard.
+    Resolve the handshake identity: the owner in dev mode, else the ticket's user. A probe
+    identity (FRE-1886) holds a socket for its own session only (FRE-1887): the ticket route
+    mints a ticket only for a session of the caller, and the ticket binds to that session.
     """
-    user = await _authenticate_ws_identity(websocket, session_id_str)
-    if user is not None and user.is_probe:
-        log.warning("ws.probe_identity_refused", session_id=session_id_str)
-        return None
-    return user
-
-
-async def _authenticate_ws_identity(
-    websocket: WebSocket, session_id_str: str
-) -> RequestUser | None:
-    """Resolve the handshake identity: the owner in dev mode, else the ticket's user."""
     if not settings.gateway_auth_enabled:
         from personal_agent.service.auth import _get_db_session, _get_user_with_display_name
 
@@ -1283,6 +1273,11 @@ async def handle_budget_decision(conn: _ConnectionState, msg: dict[str, Any]) ->
     from personal_agent.dev_agent.budget import AnswerRefused, answer_step  # noqa: PLC0415
     from personal_agent.dev_agent.gateway import running_pool  # noqa: PLC0415
     from personal_agent.dev_broker.config import load_broker_config  # noqa: PLC0415
+
+    if conn.user.is_probe:
+        # A budget answer is an owner control, and a probe starts no dev-agent job (FRE-1887).
+        log.warning("ws.budget_decision_refused_for_probe", session_id=conn.session_id)
+        return
 
     step, decision = msg.get("step"), msg.get("decision")
     job_id: UUID | None = None

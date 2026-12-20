@@ -13,11 +13,13 @@ Each refusal test has a seeded negative: the same call outside a probe context r
 from __future__ import annotations
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from personal_agent.config import settings
 from personal_agent.config.governance_loader import load_governance_config
 from personal_agent.governance.models import Mode
 from personal_agent.orchestrator import Channel
@@ -231,3 +233,40 @@ async def test_a_normal_call_to_a_denied_tool_runs(
 
     assert result["success"] is True
     assert recorders[tool].calls == 1
+
+
+@pytest.mark.parametrize(("probe", "asked"), [(True, 0), (False, 1)])
+@pytest.mark.asyncio
+async def test_a_probe_call_to_a_denied_tool_raises_no_approval_card(
+    probe: bool, asked: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FRE-1887: the refusal runs before the permission ask, so a probe never gets a card.
+
+    A probe holds a socket and could answer a card. The card for ``bash`` would let it add a
+    session rule for the tool. Seeded negative: a normal turn raises the card.
+    """
+    use_rules(monkeypatch, ask=["bash"])
+    monkeypatch.setattr(settings, "approval_ui_enabled", True)
+    request = AsyncMock(return_value=SimpleNamespace(decision="deny", model=None, answers=None))
+    monkeypatch.setattr("personal_agent.tools.executor._request_approval", request)
+    recorders = {name: _Recorder() for name in (*_DENIED, "web_search")}
+    layer = _layer(recorders)
+    layer.transport = AsyncMock()
+    token = bind_probe_turn(probe)
+    try:
+        await dispatch_tool_call(
+            tool_call_id="c1",
+            tool_name="bash",
+            arguments={"command": "echo hi"},
+            tool_layer=layer,
+            trace_ctx=TraceContext.new_trace(),
+            trace_id="t",
+            session_id="s1",
+            loaded_skills=set(),
+            principal="primary",
+            worker=None,
+        )
+    finally:
+        reset_probe_turn(token)
+    assert request.await_count == asked
+    assert recorders["bash"].calls == 0

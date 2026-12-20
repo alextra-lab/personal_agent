@@ -431,6 +431,7 @@ READ_ONLY_SETTINGS: Mapping[str, str] = {
     "agent_owner_email": _LOCKOUT,
     "probe_user_email": _LOCKOUT,
     "cf_access_aud": _LOCKOUT,
+    "cf_access_probe_client_id": _LOCKOUT,
     "cf_access_main_aud": _LOCKOUT,
     "cf_access_team_domain": _LOCKOUT,
     "extra_permission_rules_path": _LOCKOUT,

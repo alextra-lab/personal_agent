@@ -2920,6 +2920,18 @@ class AppConfig(BaseSettings):
             "agent_owner_email, or the gateway refuses to start."
         ),
     )
+    cf_access_probe_client_id: str = Field(
+        default="",
+        alias="AGENT_CF_ACCESS_PROBE_CLIENT_ID",
+        description=(
+            "Client id of the Cloudflare Access service token of the automated test identity "
+            "(FRE-1887). The access proxy signs a JWT for that token with no email and with "
+            "this id in the common_name claim. The main-app verifier maps exactly that claim "
+            "set to probe_user_email. The id is not a secret. The token secret never reaches "
+            "this process. Set it together with probe_user_email, or leave both empty: with "
+            "only one set, the gateway refuses to start."
+        ),
+    )
     owner_ntfy_url: str | None = Field(
         default=None,
         alias="AGENT_OWNER_NTFY_URL",
@@ -3485,6 +3497,26 @@ class AppConfig(BaseSettings):
         owner = (self.agent_owner_email or "").strip().lower()
         if probe and probe == owner:
             raise ValueError("probe_user_email must differ from agent_owner_email.")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_probe_settings_come_in_pairs(self) -> "AppConfig":
+        """Refuse a half-configured probe identity (FRE-1887).
+
+        The client id without the email would accept a service token and map it to nobody.
+        The email without the client id would leave the probe identity with no way in, and
+        would still blind the memory of any request that resolves to it.
+
+        Raises:
+            ValueError: When exactly one of ``cf_access_probe_client_id`` and
+                ``probe_user_email`` is set. Blank values count as unset.
+        """
+        client_id = bool(self.cf_access_probe_client_id.strip())
+        email = bool(self.probe_user_email.strip())
+        if client_id != email:
+            raise ValueError(
+                "cf_access_probe_client_id and probe_user_email must be set both or neither."
+            )
         return self
 
     @model_validator(mode="after")

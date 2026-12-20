@@ -5,13 +5,20 @@ identity. It must never reach the memory, the Captain's Log or the location of t
 a daily cost cap. This page states what a probe turn writes, what it skips, and which tools and
 routes it holds.
 
-Stage 1 of 3. Stage 2 (FRE-1887) maps a service token of the access proxy to the probe email.
-Stage 3 (FRE-1888) is the client that sends the turns.
+Stage 1 of 3 (FRE-1886) is the isolation. Stage 2 (FRE-1887) maps a service token of the access
+proxy to the probe email. Stage 3 (FRE-1888) is the client that sends the turns.
 
 ## How a request becomes a probe turn
 
 - The setting `probe_user_email` (`AGENT_PROBE_USER_EMAIL`) names the probe identity. Empty means
   that no probe identity exists.
+- The setting `cf_access_probe_client_id` (`AGENT_CF_ACCESS_PROBE_CLIENT_ID`) is the client id of
+  the service token of the probe. It is not a secret. Set both settings, or neither: with only one
+  set, the gateway refuses to start. The secret of the token is never given to the gateway.
+  Both go into the `.env` file of the deployment, which the gateway reads through `env_file`.
+  Compose has no environment entry for the client id: an interpolated entry would override
+  `env_file` with an empty value when compose runs from another directory, and the pair check
+  would then stop the gateway.
 - A request is a probe turn when its **verified** identity equals that address. The address is the
   email of the verified access token, or, in dev mode, the access email header.
 - `RequestUser.is_probe` is a derived property of the resolved email. It is not a field. No
@@ -26,6 +33,30 @@ Stage 3 (FRE-1888) is the client that sends the turns.
 - `Orchestrator.handle_user_request` has a required keyword `probe_turn`. A call from a marked
   context cannot unmark itself: the orchestrator sets the flag and logs
   `probe_turn_flag_mismatch`.
+
+## How the service token becomes the probe identity (FRE-1887)
+
+The caller sends the client id and the secret of the service token to the public hostname. The
+access proxy checks them and signs a JWT for the main application. That JWT has no `email` claim.
+The main-app verifier (`get_main_app_verifier`) accepts it as the probe only when all of these hold:
+
+- the signature, `exp`, `iat` and the main audience are valid (unchanged);
+- `iss` equals `https://<cf_access_team_domain>` (the team domain, with or without the scheme);
+- there is no `email` claim;
+- `common_name` is a string equal to `cf_access_probe_client_id`, and that setting is not empty;
+- `sub` is the empty string. A missing `sub` is not the probe.
+
+The resolved email is then `probe_user_email`. Every other token without an `email` gets 401. A
+token with an `email` claim is that email, whatever else it carries.
+
+- The `iss` check applies to every token, the owner token included. A token without `iss` gets 401.
+- The probe is an opt-in argument of the verifier class (`probe_client_id`), and only the main-app
+  verifier sets it. The artifact verifier (`get_verifier`) refuses a probe-shaped token.
+- All applications of the team share one JWKS, so the audience keeps the other service tokens out
+  (for example the token of the model link). The `common_name` pin keeps out any other token that
+  a broad policy on the main application lets in.
+- Revocation: delete the service token in the access proxy. The gateway needs no change.
+- A refused token is never logged. The log line holds the error class and the claim names only.
 
 ## What a probe turn writes
 
@@ -51,7 +82,6 @@ Stage 3 (FRE-1888) is the client that sends the turns.
 | The compaction-quality incident file and its Captain's Log handler event | `record_incident` only counts the incident in memory. |
 | Tool-result digest persistence (flag off by default) | Skipped. |
 | Log lines in error monitoring and the insights engine | The log queries exclude `probe_turn=true`. |
-| A WebSocket | A probe identity cannot mint a ticket, and `_authenticate_ws` refuses a ticket that names it. |
 
 `BCOMP` incident files hold metadata only and no consumer reads them. They are unchanged.
 
@@ -86,10 +116,34 @@ template, because the template of a mounted router lacks its prefix.
 | POST | `/sessions` |
 | GET | `/sessions` |
 | GET, PATCH | `/sessions/{id}` |
+| POST | `/api/ws-ticket` |
 
-Refused, among others: `/memory/*`, the feedback routes, the knowledge routes, `/api/ws-ticket`,
+Refused, among others: `/memory/*`, the feedback routes, the knowledge routes,
 the settings routes and the location-consent routes. The `/internal/artifacts` route has its
 own verifier and is not on the list.
+
+## WebSocket (FRE-1887)
+
+`/chat/stream` only starts a turn. The answer comes over `/ws/{session_id}`, after
+`POST /api/ws-ticket`. A probe identity may do both, for its own session only:
+
+- The ticket route mints a ticket only for a session of the caller (`repo.get` with the caller id,
+  404 otherwise). The probe gets 404 for a session of any other user.
+- The ticket binds to that session. `consume_ws_ticket` refuses it on another `/ws/{id}`, and it is
+  single use.
+- `ws_session` checks the ownership of the session once more at the handshake, before it evicts
+  or attaches any connection.
+
+What a client can send over the socket, and what each message acts on:
+
+| Message | Acts on |
+|---|---|
+| `PING` | A `PONG` to the same socket. |
+| `APPROVAL_DECISION`, `INTERRUPT_RESPONSE` | The approval waiter of the socket's own session. A `request_id` of another session finds no waiter. The answer can add a session rule (in memory, keyed by the session) and writes one `tool_approval_decisions` row (keyed by the session). Nothing global. A probe turn raises a card only for a tool of `probe_tools`, because the refusal in `execute_tool` runs before the permission ask. |
+| `CONSTRAINT_DECISION` | The constraint waiter of the socket's own session. `remember` writes a constraint preference under the user id of the turn, which is the probe's own. |
+| `USER_CANCEL` | The cancel event and the waiters of the socket's own session. |
+| `DEV_JOB_BUDGET_DECISION` | A dev-agent job budget. The answer checks the job's user and session. It is also refused for a probe in `handle_budget_decision`, because it is an owner control and a probe starts no job. |
+| any other type | Ignored. |
 
 ## Tools
 
@@ -123,7 +177,11 @@ the memory tools (`search_memory`, `recall_personal_history`) and every other to
 
 1. Add `- {time_window: daily, role: probe, cap_usd: 1.00}` to the production `budget.yaml`
    (the file is not in git; `budget.yaml.example` shows the line).
-2. Set `AGENT_PROBE_USER_EMAIL` when stage 2 is ready. Until it is set, no identity is a probe.
+2. Set `AGENT_PROBE_USER_EMAIL` and `AGENT_CF_ACCESS_PROBE_CLIENT_ID` together, once the service
+   token exists. With only one set, the gateway refuses to start. Until both are set, no identity
+   is a probe and no service token is accepted.
+3. Before the deploy, check that the `iss` claim of a live owner token equals `https://` plus
+   `CF_ACCESS_TEAM_DOMAIN`. Every token must now carry that issuer.
 
 ## Tests
 

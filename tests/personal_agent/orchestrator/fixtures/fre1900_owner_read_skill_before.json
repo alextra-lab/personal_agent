@@ -1,0 +1,48 @@
+{
+  "captured_on": "main 7bc4b5d0, before FRE-1900 follow-up; owner NORMAL, no reveal; enum removed (it is skill_names())",
+  "read_skill": {
+    "function": {
+      "description": "Load the instructions of one skill from the skill catalog in the system prompt. Use it when a task matches a skill's description, before you start that task, and follow the instructions it returns. Without a path it returns the skill body and the list of the skill's files; with a path it returns that one listed file, for example a reference or a script. Do not use it to read any other file (use read), or to load a skill again in the same turn. Examples: read_skill(name=\"log-search\"), read_skill(name=\"model-latency\", path=\"references/<file>.md\").",
+      "name": "read_skill",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The skill name, exactly as the catalog lists it.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Optional. One file of the skill, exactly as the file list of an earlier read_skill call gives it (for example 'references/guide.md').",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "type": "function"
+  },
+  "tool_names": [
+    "search_memory",
+    "recall_personal_history",
+    "web_search",
+    "perplexity_query",
+    "get_library_docs",
+    "fetch_url",
+    "weather",
+    "ask_owner",
+    "create_linear_issue",
+    "find_linear_issues",
+    "list_linear_projects",
+    "create_linear_project",
+    "get_location",
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "run_python",
+    "read_skill"
+  ]
+}

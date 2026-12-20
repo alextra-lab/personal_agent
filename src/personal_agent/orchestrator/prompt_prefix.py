@@ -108,7 +108,13 @@ def primary_tool_definitions(
         return base
     probe = [tool for tool in base if tool["function"]["name"] in set(probe_tools)]
     # FRE-1900: a probe turn is not told to use a tool that it does not hold.
-    return _without_unheld_cross_references(probe, {t["function"]["name"] for t in probe})
+    probe = _without_unheld_cross_references(probe, {t["function"]["name"] for t in probe})
+    # FRE-1900: read_skill offers the skills of the probe catalog, and no other.
+    from personal_agent.orchestrator.skills import skills_for_tools  # noqa: PLC0415
+    from personal_agent.tools.read_skill import narrow_read_skill_definition  # noqa: PLC0415
+
+    visible = skills_for_tools(catalog_tool_names(registry, mode, probe_tools) or ())
+    return [narrow_read_skill_definition(tool, visible) for tool in probe]
 
 
 def prompt_tool_names(

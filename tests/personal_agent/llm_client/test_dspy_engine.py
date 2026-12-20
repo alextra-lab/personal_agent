@@ -18,7 +18,9 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from personal_agent.config import load_model_config
 from personal_agent.llm_client import dspy_adapter
+from personal_agent.llm_client.models import ModelDefinition
 
 
 def _model_def(*, provider: str, model_id: str, effort: str | None = None) -> SimpleNamespace:
@@ -27,6 +29,7 @@ def _model_def(*, provider: str, model_id: str, effort: str | None = None) -> Si
         id=model_id,
         endpoint=None,
         resolve_mode=lambda: SimpleNamespace(resolved_reasoning_effort=effort),
+        resolve_dialect=lambda _provider_def: None,
     )
 
 
@@ -105,3 +108,117 @@ def test_local_job_uses_litellm_at_the_local_endpoint(wire: list[httpx.Request])
 
     assert [str(r.url) for r in wire] == ["http://slm.invalid/v1/chat/completions"]
     assert json.loads(wire[0].content)["model"] == "local-model"
+
+
+def _catalog_target(key: str, mode: str | None = None) -> ModelDefinition:
+    """The real catalog entry of ``key``, optionally with ``mode`` as its default mode."""
+    definition = load_model_config().models[key]
+    if mode is not None:
+        definition = definition.model_copy(update={"default_mode": mode})
+    return definition
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("worker", {"preserve_thinking": False, "enable_thinking": False}),
+        (
+            "default",
+            {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": "high"},
+        ),
+        (
+            "fast",
+            {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": "low"},
+        ),
+    ],
+)
+def test_local_qwen4_job_sends_its_thinking_control(
+    wire: list[httpx.Request], mode: str, expected: dict[str, bool | str]
+) -> None:
+    """FRE-1902: the Qwen4 template refuses a body with no ``chat_template_kwargs`` (FRE-1804).
+
+    The DSPy path used to send none, so a Qwen4 binding on a DSPy job fell to the manual
+    fallback. The block must be the one that every other local call sends, at the top level
+    of the request body.
+    """
+    target = _catalog_target("qwen4-35b-a3b", mode)
+
+    _run(target, is_cloud=False, prompt="qwen4")
+
+    assert json.loads(wire[0].content)["chat_template_kwargs"] == expected
+
+
+def test_local_thinking_on_job_on_the_plain_dialect_sends_no_block(
+    wire: list[httpx.Request],
+) -> None:
+    """``llamacpp_qwen`` sends the block only to turn thinking off, so a thinking-on mode is unchanged."""
+    target = _catalog_target("qwen3.8-flash-next")
+    assert target.resolve_mode().enable_thinking is True
+
+    _run(target, is_cloud=False, prompt="plain")
+
+    assert "chat_template_kwargs" not in json.loads(wire[0].content)
+
+
+@pytest.mark.parametrize(
+    ("mode", "sampler"),
+    [
+        (
+            "worker",
+            {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+        ),
+        (
+            "default",
+            {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0},
+        ),
+        (
+            "fast",
+            {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0},
+        ),
+    ],
+)
+def test_local_qwen4_job_sends_the_declared_sampler_of_its_mode(
+    wire: list[httpx.Request], mode: str, sampler: dict[str, float]
+) -> None:
+    """FRE-1902: a local DSPy call runs as the deployment is configured, not at DSPy's defaults.
+
+    The sampler comes from the builder that the local client uses, so the two cannot drift.
+    """
+    _run(_catalog_target("qwen4-35b-a3b", mode), is_cloud=False, prompt="sampler")
+
+    body = json.loads(wire[0].content)
+    assert {k: body[k] for k in sampler} == sampler
+
+
+def test_the_dspy_sampler_is_the_clients_own_block() -> None:
+    """The DSPy path adds no value that the client's builder would not send."""
+    from personal_agent.llm_client.litellm_client import _dialect_params
+
+    definition = _catalog_target("qwen4-35b-a3b", "worker")
+    dialect = definition.resolve_dialect(load_model_config().providers["slm_local"])
+    assert dialect is not None
+    declared = _dialect_params(dialect, definition.resolve_mode())
+
+    with patch.object(
+        dspy_adapter, "resolve_dspy_target", return_value=("deployment", definition, False)
+    ):
+        lm = dspy_adapter.configure_dspy_lm("captains_log", base_url="http://slm.invalid")
+
+    assert lm.kwargs["extra_body"] == declared["extra_body"]
+    for name in ("temperature", "top_p", "presence_penalty"):
+        assert lm.kwargs[name] == declared[name]
+
+
+def test_local_thinking_on_job_on_the_plain_dialect_sends_its_sampler(
+    wire: list[httpx.Request],
+) -> None:
+    """The plain dialect keeps its own sampler, and still sends no thinking block."""
+    target = _catalog_target("qwen3.8-flash-next")
+    mode = target.resolve_mode()
+
+    _run(target, is_cloud=False, prompt="plain sampler")
+
+    body = json.loads(wire[0].content)
+    assert body["temperature"] == mode.temperature
+    assert body["top_p"] == mode.top_p
+    assert "chat_template_kwargs" not in body

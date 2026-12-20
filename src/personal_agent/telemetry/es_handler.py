@@ -86,6 +86,7 @@ _SELF_DIAGNOSTIC_LOGGERS = (
     "personal_agent.telemetry.es_handler",
     "personal_agent.telemetry.es_logger",
     "personal_agent.telemetry.es_write_failures",
+    "personal_agent.observability.es_write_failures",
 )
 """Loggers whose records are never queued.
 

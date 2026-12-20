@@ -37,10 +37,36 @@ def _bad_request(reason: str, error_type: str = "document_parsing_exception") ->
 
 
 def _mapping_error() -> BadRequestError:
-    return _bad_request(
+    """A type-clash rejection in the shape of an Elasticsearch 8.x response.
+
+    The shape is the documented one (``root_cause``, ``reason``, ``caused_by``), written
+    from the product documentation, not captured from the live cluster. The rejected
+    value appears in all three places, which is why none of them may be recorded.
+    """
+    reason = (
         "[1:77] failed to parse field [reply_count] of type [long] in document with id 'x'. "
         f"Preview of field's value: '{SECRET}'"
     )
+    meta = ApiResponseMeta(
+        status=400,
+        http_version="1.1",
+        headers=HttpHeaders(),
+        duration=0.1,
+        node=NodeConfig("http", "localhost", 9200),
+    )
+    body = {
+        "error": {
+            "root_cause": [{"type": "document_parsing_exception", "reason": reason}],
+            "type": "document_parsing_exception",
+            "reason": reason,
+            "caused_by": {
+                "type": "illegal_argument_exception",
+                "reason": f'For input string: "{SECRET}"',
+            },
+        },
+        "status": 400,
+    }
+    return BadRequestError("document_parsing_exception", meta, body)
 
 
 class _Clock:
@@ -196,8 +222,17 @@ async def test_an_exception_that_leaves_log_event_is_recorded_by_the_handler(
 
 
 @pytest.mark.asyncio
-async def test_the_failure_line_never_reaches_the_elasticsearch_handler() -> None:
-    """The failure line never reaches the elasticsearch handler."""
+async def test_neither_failure_line_reaches_the_elasticsearch_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real handler on the root logger sees no record from the recorder or the summary.
+
+    No log object is mocked, so this checks the logger names that structlog really
+    stamps on the records, and it covers a failed summary write (criterion 2).
+    """
+    reg = wf.WriteFailureRegistry()
+    monkeypatch.setattr(es_logger_module, "write_failures", reg)
+    monkeypatch.setattr(es_handler_module, "write_failure_registry", reg)
     handler = ElasticsearchHandler(queue_maxsize=10)
     es = cast(Any, handler.es_logger)
     es.connect = AsyncMock(return_value=True)
@@ -205,25 +240,30 @@ async def test_the_failure_line_never_reaches_the_elasticsearch_handler() -> Non
     es.client = object()
     es.log_event = AsyncMock(return_value="doc-1")
     assert await handler.connect() is True
+    seen: list[str] = []
+    probe = logging.Handler()
+    probe.emit = lambda record: seen.append(record.name)  # type: ignore[method-assign]
+    root = logging.getLogger()
+    old_level = root.level
+    root.setLevel(logging.DEBUG)
+    root.addHandler(handler)
+    root.addHandler(probe)
+    try:
+        reg.record("permission_decision", _mapping_error())
+        client = AsyncMock()
+        client.index = AsyncMock(side_effect=_mapping_error())
+        await summary.run_scheduled_write_failure_summary(es_client=client, reg=reg)
+        assert await handler.drain(timeout=2.0) is True
+    finally:
+        root.removeHandler(handler)
+        root.removeHandler(probe)
+        root.setLevel(old_level)
 
-    record = logging.LogRecord(
-        name=wf.__name__,  # get_logger(__name__) is the name the line carries
-        level=logging.ERROR,
-        pathname=__file__,
-        lineno=1,
-        msg={"event": "elasticsearch_write_rejected"},
-        args=(),
-        exc_info=None,
-    )
-    handler.emit(record)
-    assert await handler.drain(timeout=2.0) is True
+    # The probe proves both lines were emitted at all. Without it, 0 would prove nothing.
+    assert wf.__name__ in seen
+    assert summary.__name__ in seen
     assert handler.stats().enqueued == 0
     await handler.disconnect()
-
-
-def test_the_registry_logs_under_a_name_the_handler_excludes() -> None:
-    """The registry logs under a name the handler excludes."""
-    assert wf.__name__.startswith(es_handler_module._SELF_DIAGNOSTIC_LOGGERS)
 
 
 # --- rate limit -------------------------------------------------------------------------

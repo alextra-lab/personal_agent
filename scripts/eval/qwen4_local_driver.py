@@ -36,7 +36,7 @@ is recorded.
     uv run python -m scripts.eval.qwen4_local_driver span --mode worker --run-id R --samples 3
     uv run python -m scripts.eval.qwen4_local_driver entity --mode worker --run-id R --samples 3
     uv run python -m scripts.eval.qwen4_local_driver session --mode worker --run-id R --set ac12
-    uv run python -m scripts.eval.qwen4_local_driver captains-log --mode worker --run-id R --inputs P
+    uv run python -m scripts.eval.qwen4_local_driver captains-log --mode fast --run-id R --inputs P
 
 The captains_log subcommand runs ``generate`` only. ``pull`` reads production Elasticsearch and
 overwrites the stored inputs, and ``judge`` calls the paid FRE-1598 panel; the driver exposes

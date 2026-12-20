@@ -502,3 +502,38 @@ async def test_a_failed_latency_write_logs_no_reason_text(monkeypatch: pytest.Mo
     assert SECRET not in repr(mock_log.mock_calls)
     for call in mock_log.warning.call_args_list:
         assert call.kwargs["error_type"] == "document_parsing_exception"
+
+
+def test_no_es_log_call_logs_the_text_of_an_elasticsearch_error() -> None:
+    """The text of a rejected write holds the rejected value: log the error type instead.
+
+    Narrow on purpose: only the two Elasticsearch modules. The connect failure is exempt,
+    because it runs before any document exists.
+    """
+    import ast
+    from pathlib import Path
+
+    levels = {"debug", "info", "warning", "error", "exception", "critical"}
+    exempt = {"elasticsearch_connection_failed"}
+    offenders: list[str] = []
+    for module in (es_logger_module, es_handler_module):
+        path = Path(module.__file__ or "")
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in levels
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value not in exempt
+            ):
+                continue
+            for kw in node.keywords:
+                if (
+                    kw.arg in {"error", "reason", "message"}
+                    and isinstance(kw.value, ast.Call)
+                    and isinstance(kw.value.func, ast.Name)
+                    and kw.value.func.id == "str"
+                ):
+                    offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == []

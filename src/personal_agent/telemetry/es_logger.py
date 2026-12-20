@@ -165,7 +165,11 @@ class ElasticsearchLogger:
             result = await self.client.index(**kwargs)
             return str(result["_id"])
         except Exception as e:
-            log.warning("elasticsearch_index_failed", index=index_name, error=str(e))
+            log.warning(
+                "elasticsearch_index_failed",
+                index=index_name,
+                error_type=classify(e).error_type,
+            )
             return None
 
     async def update_by_query(
@@ -202,7 +206,11 @@ class ElasticsearchLogger:
             )
             return int(result.get("updated", 0))
         except Exception as e:
-            log.warning("elasticsearch_update_by_query_failed", index=index_pattern, error=str(e))
+            log.warning(
+                "elasticsearch_update_by_query_failed",
+                index=index_pattern,
+                error_type=classify(e).error_type,
+            )
             return 0
 
     async def log_event(
@@ -316,7 +324,7 @@ class ElasticsearchLogger:
             return success
         except Exception as e:
             log.error(  # trace-allow: batch-level sink failure, no single trace_id for the bulk
-                "elasticsearch_bulk_failed", error=str(e)
+                "elasticsearch_bulk_failed", error_type=classify(e).error_type
             )
             return 0
 
@@ -374,7 +382,7 @@ class ElasticsearchLogger:
         except Exception as e:
             log.error(
                 "elasticsearch_search_failed",
-                error=str(e),
+                error_type=classify(e).error_type,
                 trace_id=str(trace_id) if trace_id else None,
             )
             return []

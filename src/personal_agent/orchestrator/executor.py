@@ -108,7 +108,7 @@ from personal_agent.orchestrator.loop_gate import (
 )
 from personal_agent.orchestrator.routing import is_memory_recall_query
 from personal_agent.orchestrator.session import SessionManager
-from personal_agent.orchestrator.skills import tools_revealed_by
+from personal_agent.orchestrator.skills import skills_for_tools, tools_revealed_by
 from personal_agent.orchestrator.tool_dispatch import (
     deliver_mid_turn_note,
     dispatch_tool_call,
@@ -1031,6 +1031,49 @@ def _skill_provided_refusal(ctx: ExecutionContext, tool_name: str) -> ToolErrorD
         session_id=ctx.session_id,
     )
     return detail
+
+
+def _read_skill_refusal(
+    ctx: ExecutionContext, tool_name: str, arguments: object
+) -> ToolErrorDetail | None:
+    """Refuse a probe turn's ``read_skill`` call for a skill outside the turn's set (FRE-1900).
+
+    The set is the one of the turn's catalog and of its ``read_skill`` enum. The refusal reads as
+    an unknown name and lists no skill, so it leaks no name that the turn does not hold. Any other
+    turn serves every skill, as before.
+
+    Args:
+        ctx: The turn's execution context.
+        tool_name: The called tool.
+        arguments: The parsed arguments of the call.
+
+    Returns:
+        The model-facing failure, or ``None`` when the call may go on.
+    """
+    if tool_name != "read_skill" or not isinstance(arguments, dict):
+        return None
+    # Imported here: tools.read_skill imports orchestrator.skills, which runs this module's
+    # package __init__, so a top-level import is a cycle when tools.read_skill loads first.
+    from personal_agent.tools.read_skill import ReadSkillError  # noqa: PLC0415
+
+    held = _catalog_tool_names(ctx)
+    if held is None:
+        return None
+    requested = str(arguments.get("name", ""))
+    if requested in skills_for_tools(held):
+        return None
+    log.info(
+        "read_skill_refused_outside_turn_set",
+        requested_name=requested[:80],
+        trace_id=ctx.trace_id,
+        session_id=ctx.session_id,
+    )
+    return ReadSkillError(
+        "unknown_skill",
+        f"Unknown skill '{requested[:80]}'.",
+        retryable=False,
+        next_action="Go on without it, or load a skill that the skill catalog lists.",
+    ).detail
 
 
 async def _save_pending_cloud_confirmation(
@@ -9214,6 +9257,28 @@ async def step_tool_execution(
                 tool_name=tool_name,
                 arguments=arguments,
                 error=f"refused before the loop gate: {_skill_refusal.code}",
+            )
+            continue
+
+        # FRE-1900: a probe turn loads only the skills of its own catalog. Refused before the
+        # loop gate, like the unrevealed tool above.
+        _skill_name_refusal = _read_skill_refusal(ctx, tool_name, arguments)
+        if _skill_name_refusal is not None:
+            tool_results.append(
+                {
+                    "tool_call_id": tool_call_id,
+                    "role": "tool",
+                    "name": tool_name,
+                    "content": undispatched_failure(
+                        tool_name, _skill_name_refusal, trace_id=ctx.trace_id
+                    ),
+                }
+            )
+            _record_undispatched_invocation(
+                ctx,
+                tool_name=tool_name,
+                arguments=arguments,
+                error=f"refused before the loop gate: {_skill_name_refusal.code}",
             )
             continue
 

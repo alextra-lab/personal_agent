@@ -6,11 +6,14 @@ and the list of the skill's other files, without reading them (S2). ``read_skill
 returns one listed file. Any other path is refused.
 
 The tool reads no private data and needs no filesystem access, so it works for the primary and
-for every worker type (D3.3). Dedup of a repeated body read happens in ``dispatch_tool_call``.
+for every worker type (D3.3). A turn that sees only some skills (a probe turn, a worker) gets the
+definition from ``narrow_read_skill_definition``: its ``name`` enum and its examples name those
+skills only (D9.1, FRE-1900). Dedup of a repeated body read happens in ``dispatch_tool_call``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any, Literal
 
 import structlog
@@ -40,6 +43,56 @@ class ReadSkillError(ToolError[ReadSkillCode]):
 # ---------------------------------------------------------------------------
 
 
+# The examples of the full definition. ``narrow_read_skill_definition`` swaps them for a turn that
+# sees a subset of the skills, so the description names no skill that the turn lacks (FRE-1900).
+_EXAMPLES_ALL = (
+    'Examples: read_skill(name="log-search"), '
+    'read_skill(name="model-latency", path="references/<file>.md").'
+)
+
+
+def narrow_read_skill_definition(
+    definition: dict[str, Any], names: Collection[str]
+) -> dict[str, Any]:
+    """Return the LLM-format ``read_skill`` definition for a turn that sees only ``names``.
+
+    The ``name`` enum lists exactly these skills, and the examples of the description name none
+    other. With every skill visible the definition is returned as it is. The first example uses
+    the first visible skill; the second one uses a placeholder, so a small set names no skill
+    twice and a set of none names no skill at all.
+
+    Args:
+        definition: One entry of the tool list, in OpenAI function-calling format. Not mutated.
+        names: The skills that the turn sees (``skills_for_tools`` of the tools it can get).
+
+    Returns:
+        ``definition`` itself for any other tool, or when ``names`` holds every skill; otherwise a
+        narrowed copy.
+    """
+    function = definition.get("function", {})
+    if function.get("name") != "read_skill":
+        return definition
+    visible = sorted(set(names))
+    if visible == list(skill_names()):
+        return definition
+    lead = f'read_skill(name="{visible[0]}")' if visible else 'read_skill(name="<name>")'
+    examples = f'Examples: {lead}, read_skill(name="<name>", path="references/<file>.md").'
+    params = function.get("parameters", {})
+    properties = dict(params.get("properties", {}))
+    name_schema = {k: v for k, v in properties.get("name", {}).items() if k != "enum"}
+    if visible:
+        name_schema["enum"] = visible
+    properties["name"] = name_schema
+    return {
+        **definition,
+        "function": {
+            **function,
+            "description": function.get("description", "").replace(_EXAMPLES_ALL, examples),
+            "parameters": {**params, "properties": properties},
+        },
+    }
+
+
 def build_read_skill_tool() -> ToolDefinition:
     """Build the ``read_skill`` definition, with ``name`` as an enum of the skill names (D2.2).
 
@@ -57,8 +110,7 @@ def build_read_skill_tool() -> ToolDefinition:
             "a path it returns that one listed file, for example a reference or a script. "
             "Do not use it to read any other file (use read), or to load a skill again in the "
             "same turn. "
-            'Examples: read_skill(name="log-search"), '
-            'read_skill(name="model-latency", path="references/<file>.md").'
+            f"{_EXAMPLES_ALL}"
         ),
         category="read_only",
         parameters=[

@@ -119,7 +119,7 @@ from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import BROKEN_TOOL_CALL_REPLY
 from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools.contract import dispatch_error
-from personal_agent.tools.read_skill import ReadSkillError
+from personal_agent.tools.read_skill import ReadSkillError, narrow_read_skill_definition
 
 logger = structlog.get_logger(__name__)
 
@@ -327,25 +327,12 @@ def _visible_skill_names(tool_names: list[str]) -> list[str]:
 
 
 def _with_visible_skills(definition: dict[str, Any], tool_names: list[str]) -> dict[str, Any]:
-    """Return ``definition`` with ``read_skill``'s ``name`` enum narrowed to the visible skills.
+    """Return ``definition`` with ``read_skill`` narrowed to the visible skills (FRE-1900).
 
-    Every other definition is returned unchanged. The registry's definition is copied, never
-    mutated.
+    Its ``name`` enum and the examples of its description name only those skills. Every other
+    definition is returned unchanged. The registry's definition is copied, never mutated.
     """
-    function = definition.get("function", {})
-    if function.get("name") != "read_skill":
-        return definition
-    names = _visible_skill_names(tool_names)
-    params = function.get("parameters", {})
-    properties = dict(params.get("properties", {}))
-    name_schema = {k: v for k, v in properties.get("name", {}).items() if k != "enum"}
-    if names:
-        name_schema["enum"] = names
-    properties["name"] = name_schema
-    return {
-        **definition,
-        "function": {**function, "parameters": {**params, "properties": properties}},
-    }
+    return narrow_read_skill_definition(definition, _visible_skill_names(tool_names))
 
 
 def _normalize_tool_calls(

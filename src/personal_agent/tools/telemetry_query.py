@@ -1634,7 +1634,7 @@ async def measure_model_latency_executor(
         trace_id=ctx.trace_id,
         session_id=ctx.session_id,
         span=request.span,
-        since=request.window,
+        since_window=request.window,
         limit=request.limit,
     )
     data = await _read_tempo(request, trace_id=ctx.trace_id, session_id=ctx.session_id)

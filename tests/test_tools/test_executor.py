@@ -447,7 +447,8 @@ async def test_approval_ui_disabled_denies_an_ask(governance_config, monkeypatch
     call_args = mock_log.warning.call_args
     assert call_args.args[0] == "approval_ui_disabled_denied"
     assert call_args.kwargs["tool_name"] == "bash"
-    assert call_args.kwargs["refused"] == "ls"
+    assert call_args.kwargs["refused_subject"] == "ls"
+    assert "refused" not in call_args.kwargs
     assert "trace_id" in call_args.kwargs
     assert result.error is not None
     assert result.error.code == "approval_unavailable"

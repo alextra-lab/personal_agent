@@ -608,7 +608,7 @@ class TestConsolidationCloudPath:
         """_emit_consolidation_health logs a consolidation_health line only when counters move."""
         import structlog
 
-        scheduler._started_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+        scheduler._created_at = datetime.now(timezone.utc) - timedelta(seconds=30)
         now = datetime.now(timezone.utc)
 
         with structlog.testing.capture_logs() as cap1:
@@ -1373,14 +1373,14 @@ class TestSchemaReferenceCheckScheduling:
         self, scheduler
     ):
         scheduler._lifecycle_es_client = MagicMock()
-        scheduler._started_at = (
+        scheduler._created_at = (
             datetime.now(timezone.utc) - self._START_DELAY - timedelta(seconds=5)
         )
         mock_runner = AsyncMock(return_value=MagicMock())
         await self._tick(scheduler, mock_runner, newest=None)
         mock_runner.assert_not_awaited()
         assert scheduler._schema_reference_check_task is None
-        assert scheduler._schema_reference_next_run == scheduler._started_at + self._START_DELAY
+        assert scheduler._schema_reference_next_run == scheduler._created_at + self._START_DELAY
         await self._tick(scheduler, mock_runner, newest=None)  # the delay has passed
         mock_runner.assert_awaited_once()
 
@@ -1407,7 +1407,7 @@ class TestSchemaReferenceCheckScheduling:
         mock_runner = AsyncMock(return_value=MagicMock())
         await self._tick(scheduler, mock_runner, newest=report)
         mock_runner.assert_not_awaited()
-        assert scheduler._schema_reference_next_run == scheduler._started_at + self._START_DELAY
+        assert scheduler._schema_reference_next_run == scheduler._created_at + self._START_DELAY
 
     async def test_a_failed_read_falls_back_to_start_plus_interval(self, scheduler):
         scheduler._lifecycle_es_client = MagicMock()
@@ -1416,7 +1416,7 @@ class TestSchemaReferenceCheckScheduling:
         await self._tick(scheduler, mock_runner, newest_error=RuntimeError("es down"))
         mock_runner.assert_not_awaited()
         interval = timedelta(seconds=scheduler.schema_reference_check_interval_seconds)
-        assert scheduler._schema_reference_next_run == scheduler._started_at + interval
+        assert scheduler._schema_reference_next_run == scheduler._created_at + interval
 
     def test_the_first_run_rule_at_the_edge(self):
         now = datetime.now(timezone.utc)

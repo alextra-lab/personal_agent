@@ -275,7 +275,7 @@ class BrainstemScheduler:
         # Schema-reference check (FRE-1897)
         # When the next check is due. ``None`` until the first lifecycle tick reads the newest
         # result doc: that tick decides the time and never runs the check itself.
-        self._started_at: datetime = datetime.now(timezone.utc)
+        self._created_at: datetime = datetime.now(timezone.utc)
         self._schema_reference_next_run: datetime | None = None
         self._schema_reference_check_task: asyncio.Task[None] | None = None
         self.schema_reference_check_enabled = getattr(
@@ -412,7 +412,7 @@ class BrainstemScheduler:
 
         interval = self.schema_reference_check_interval_seconds
         if self._lifecycle_es_client is None:
-            return self._started_at + timedelta(seconds=interval)
+            return self._created_at + timedelta(seconds=interval)
         try:
             async with asyncio.timeout(SCHEMA_REFERENCE_LAST_RUN_READ_TIMEOUT_SECONDS):
                 newest = await newest_run_at(
@@ -425,10 +425,10 @@ class BrainstemScheduler:
                 error=type(read_err).__name__,
                 trace_id=trace_id,
             )
-            return self._started_at + timedelta(seconds=interval)
+            return self._created_at + timedelta(seconds=interval)
         return schema_reference_first_run(
             newest_run_at=newest,
-            started_at=self._started_at,
+            started_at=self._created_at,
             now=now,
             interval_seconds=interval,
         )

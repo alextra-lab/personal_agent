@@ -414,6 +414,14 @@ put_and_apply_template "Index template: agent-monitors-cache-erosion-template" \
   "/_index_template/agent-monitors-cache-erosion-template" \
   "$PROJECT_ROOT/docker/elasticsearch/monitors-cache-erosion-index-template.json"
 
+# 5c2. Rejected-write summary ILM policy + index template (FRE-1899). Keyword fields only.
+put_resource "ILM policy: agent-monitors-es-write-failures-policy" \
+  "/_ilm/policy/agent-monitors-es-write-failures-policy" \
+  "$PROJECT_ROOT/docker/elasticsearch/monitors-es-write-failures-ilm-policy.json"
+put_and_apply_template "Index template: agent-monitors-es-write-failures-template" \
+  "/_index_template/agent-monitors-es-write-failures-template" \
+  "$PROJECT_ROOT/docker/elasticsearch/monitors-es-write-failures-index-template.json"
+
 # 5d. Delivery-ratio probe ILM policy + index template (FRE-1051 / FRE-1189). Same
 #     scheduling treatment as 5c — previously a manual CLI writing no result document.
 put_resource "ILM policy: agent-monitors-delivery-ratio-policy" \

@@ -11,6 +11,8 @@ else:
     AsyncElasticsearch = Any  # noqa: A001
 
 from personal_agent.telemetry import get_logger
+from personal_agent.telemetry.es_write_failures import classify
+from personal_agent.telemetry.es_write_failures import registry as write_failures
 from personal_agent.telemetry.redaction import redact_mapping
 from personal_agent.telemetry.vocabulary import validate_document
 
@@ -163,7 +165,11 @@ class ElasticsearchLogger:
             result = await self.client.index(**kwargs)
             return str(result["_id"])
         except Exception as e:
-            log.warning("elasticsearch_index_failed", index=index_name, error=str(e))
+            log.warning(
+                "elasticsearch_index_failed",
+                index=index_name,
+                error_type=classify(e).error_type,
+            )
             return None
 
     async def update_by_query(
@@ -200,7 +206,11 @@ class ElasticsearchLogger:
             )
             return int(result.get("updated", 0))
         except Exception as e:
-            log.warning("elasticsearch_update_by_query_failed", index=index_pattern, error=str(e))
+            log.warning(
+                "elasticsearch_update_by_query_failed",
+                index=index_pattern,
+                error_type=classify(e).error_type,
+            )
             return 0
 
     async def log_event(
@@ -261,7 +271,7 @@ class ElasticsearchLogger:
         if not self.client:
             log.warning(
                 "elasticsearch_not_connected",
-                event=event_type,
+                failed_event=event_type,
                 trace_id=str(trace_id) if trace_id else None,
             )
             return None
@@ -269,12 +279,12 @@ class ElasticsearchLogger:
         try:
             return await self._index_agent_log(doc, index=index)
         except Exception as e:
-            log.error(
-                "elasticsearch_log_failed",
-                event=event_type,
-                error=str(e),
-                trace_id=str(trace_id) if trace_id else None,
-            )
+            # FRE-1899: this call used to pass ``event=`` next to the event name,
+            # which structlog rejects with a TypeError. The TypeError left this
+            # block, and the handler counted an anonymous write failure. The
+            # registry keeps the event name, the error type and the field name,
+            # and never the reason text, which can hold the rejected value.
+            write_failures.record(event_type, e, trace_id=str(trace_id) if trace_id else None)
             return None
 
     async def log_batch(self, events: list[tuple[str, dict[str, Any], UUID | None]]) -> int:
@@ -314,7 +324,7 @@ class ElasticsearchLogger:
             return success
         except Exception as e:
             log.error(  # trace-allow: batch-level sink failure, no single trace_id for the bulk
-                "elasticsearch_bulk_failed", error=str(e)
+                "elasticsearch_bulk_failed", error_type=classify(e).error_type
             )
             return 0
 
@@ -372,7 +382,7 @@ class ElasticsearchLogger:
         except Exception as e:
             log.error(
                 "elasticsearch_search_failed",
-                error=str(e),
+                error_type=classify(e).error_type,
                 trace_id=str(trace_id) if trace_id else None,
             )
             return []
@@ -402,7 +412,7 @@ class ElasticsearchLogger:
         if not self.client:
             log.warning(
                 "elasticsearch_not_connected",
-                event="request_latency_breakdown",
+                failed_event="request_latency_breakdown",
                 trace_id=trace_id,
             )
             return None
@@ -464,9 +474,9 @@ class ElasticsearchLogger:
                     log.warning(
                         "elasticsearch_index_failed",
                         index=index_name,
-                        event="request_latency_phase",
+                        failed_event="request_latency_phase",
                         phase=phase_name,
-                        error=str(flat_e),
+                        error_type=classify(flat_e).error_type,
                         trace_id=trace_id,
                     )
 
@@ -475,8 +485,8 @@ class ElasticsearchLogger:
             log.warning(
                 "elasticsearch_index_failed",
                 index=index_name,
-                event="request_latency_breakdown",
-                error=str(e),
+                failed_event="request_latency_breakdown",
+                error_type=classify(e).error_type,
                 trace_id=trace_id,
             )
             return None

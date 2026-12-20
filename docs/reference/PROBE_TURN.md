@@ -94,9 +94,13 @@ its prompt, its answer and its stored session. Two gates stop this:
 - Stage 6 (`assemble_context`) runs no recall query. The memory status of the turn is
   unavailable (cause `probe_turn`), never "memory holds nothing". The prompt line for this cause
   is "Memory: not read on this turn by design (test identity).", not the "could not be reached"
-  line of a real failure (FRE-1895, `memory_state_line`). It rides the `memory_recall` tool
-  result after the current user turn, so it is in the volatile tail and not in the cached
-  prompt start. The turn-evidence record keeps the state `unavailable` and the cause `probe_turn`.
+  line of a real failure (FRE-1895, `memory_state_line`). It is plain text in the
+  `<turn_context>` fence of the current user turn, so it is in the volatile tail and not in the
+  cached prompt start. A probe turn gets no `memory_recall` tool result (FRE-1900): the turn read
+  no memory, and a tool result made the model say that it had tried a recall. A profile or a
+  recalled item would still ride a tool result, because graph content is untrusted (ADR-0140 T2),
+  and the line would then ride that result, once. The turn-evidence record keeps the state
+  `unavailable` and the cause `probe_turn`.
 - Each memory read of `MemoryService` that a turn can reach returns an empty result in a probe
   context, before any query (`_blind_to_probe`): `query_memory`, `query_memory_broad`,
   `suggest_proactive_raw`, `resolve_message_entity_names`, `fetch_session_discussed_entity_names`,
@@ -168,6 +172,17 @@ tools that it names, in every mode, for the primary and its sub-agents.
   prompt start is stable like the owner's, because the list comes from the config file only. A test
   (`test_fre1892_prompt_names_usable_tools.py`) fails if the prompt names a tool that the turn does
   not pass. A skill description names tools in free text, and the test does not check it.
+- The skill catalogue of a probe turn lists only the skills whose tools the turn can get, also
+  after a reveal (FRE-1900, `catalog_tool_names`, the rule of `skills_for_tools`): every tool in a
+  skill's `provides-tools` and in its `requires-tools` must be on the allow-list and open in the
+  mode. A skill with neither field stays. With the shipped list only `sequential-thinking` stays.
+  An owner turn lists every skill, as before (FRE-1815).
+- A sentence of a tool description that names a tool which the probe does not hold is cut from the
+  probe's tool definitions (`_CROSS_REFERENCES` in `prompt_prefix.py`): in `web_search` the
+  sentence for `search_memory` and `recall_personal_history`, and the sentence for `fetch_url`. A
+  test fails if a probe tool definition names a registered tool that the probe does not hold. An
+  owner turn gets the description as registered. An owner turn in ALERT mode, which does not hold
+  `fetch_url`, still reads that sentence: a known gap.
 
 Shipped list: `web_search`, `weather`, `get_location`, `read_skill`. `bash`, `notes_write`, `artifact_write`,
 the memory tools (`search_memory`, `recall_personal_history`) and every other tool are refused. A new tool stays closed to the probe until someone adds it to the list.

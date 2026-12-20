@@ -262,7 +262,7 @@ class ElasticsearchLogger:
         if not self.client:
             log.warning(
                 "elasticsearch_not_connected",
-                event=event_type,
+                failed_event=event_type,
                 trace_id=str(trace_id) if trace_id else None,
             )
             return None
@@ -403,7 +403,7 @@ class ElasticsearchLogger:
         if not self.client:
             log.warning(
                 "elasticsearch_not_connected",
-                event="request_latency_breakdown",
+                failed_event="request_latency_breakdown",
                 trace_id=trace_id,
             )
             return None
@@ -465,7 +465,7 @@ class ElasticsearchLogger:
                     log.warning(
                         "elasticsearch_index_failed",
                         index=index_name,
-                        event="request_latency_phase",
+                        failed_event="request_latency_phase",
                         phase=phase_name,
                         error=str(flat_e),
                         trace_id=trace_id,
@@ -476,7 +476,7 @@ class ElasticsearchLogger:
             log.warning(
                 "elasticsearch_index_failed",
                 index=index_name,
-                event="request_latency_breakdown",
+                failed_event="request_latency_breakdown",
                 error=str(e),
                 trace_id=trace_id,
             )

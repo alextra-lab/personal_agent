@@ -378,3 +378,57 @@ async def test_a_failed_summary_write_does_not_recurse(
     summary_log.warning.assert_called_once()
     assert summary_log.warning.call_args.kwargs["error_type"] == "BadRequestError"
     assert SECRET not in repr(summary_log.mock_calls)
+
+
+# --- the same ``event=`` collision in the other log calls of es_logger ------------------
+
+
+@pytest.mark.asyncio
+async def test_log_event_without_a_client_returns_none() -> None:
+    """The not-connected warning must not raise (it passed ``event=`` next to the name)."""
+    es_logger = ElasticsearchLogger("http://localhost:9201")
+    es_logger.client = None
+    assert await es_logger.log_event("some_event", {"component": "x"}, "t") is None
+
+
+@pytest.mark.asyncio
+async def test_latency_breakdown_without_a_client_returns_none() -> None:
+    """The not-connected warning of the latency breakdown must not raise."""
+    es_logger = ElasticsearchLogger("http://localhost:9201")
+    es_logger.client = None
+    assert await es_logger.index_latency_breakdown("t", [{"phase": "p"}]) is None
+
+
+@pytest.mark.asyncio
+async def test_latency_breakdown_write_failures_do_not_raise() -> None:
+    """A failed breakdown write and a failed phase write are logged, not raised."""
+    es_logger = ElasticsearchLogger("http://localhost:9201")
+    client = AsyncMock()
+    es_logger.client = client
+    rows = [{"phase": "init"}]
+
+    client.index = AsyncMock(side_effect=_mapping_error())
+    assert await es_logger.index_latency_breakdown("t1", rows) is None
+
+    client.index = AsyncMock(side_effect=[{"_id": "t2"}, _mapping_error()])
+    assert await es_logger.index_latency_breakdown("t2", rows) == "t2"
+
+
+def test_no_log_call_in_src_passes_event_next_to_the_event_name() -> None:
+    """A log call with ``event=`` next to the name raises a TypeError in structlog: none may exist in src."""
+    import ast
+    from pathlib import Path
+
+    levels = {"debug", "info", "warning", "error", "exception", "critical"}
+    offenders: list[str] = []
+    for path in Path(es_logger_module.__file__).parents[1].rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in levels
+                and node.args
+                and any(k.arg == "event" for k in node.keywords)
+            ):
+                offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == []

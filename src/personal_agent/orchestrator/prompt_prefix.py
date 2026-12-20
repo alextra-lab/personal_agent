@@ -32,6 +32,48 @@ log = get_logger(__name__)
 
 READ_SKILL_TOOL = "read_skill"
 
+# FRE-1900: sentences of a tool description that send the model to another tool. A probe turn
+# holds a short allow-list, so a sentence is cut when the turn does not hold a tool that it names.
+# The text must match the description of the tool word for word; a test pins that, and a test
+# checks that no probe tool definition names a registered tool that the probe does not hold.
+_CROSS_REFERENCES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "web_search",
+        "A question about the world goes here, not to search_memory (what this system already "
+        "knows) or recall_personal_history (the user's own past conversations). ",
+        ("search_memory", "recall_personal_history"),
+    ),
+    ("web_search", "To read a page whose URL you have, use fetch_url. ", ("fetch_url",)),
+)
+
+
+def _without_unheld_cross_references(
+    definitions: list[dict[str, Any]], held: Collection[str]
+) -> list[dict[str, Any]]:
+    """Cut the sentences that name a tool which the turn does not hold (FRE-1900).
+
+    Args:
+        definitions: The tool definitions of the turn. Not mutated.
+        held: The names of the tools in ``definitions``.
+
+    Returns:
+        The definitions. A definition that needed no cut is the same object.
+    """
+    out: list[dict[str, Any]] = []
+    for definition in definitions:
+        name = definition["function"]["name"]
+        description = definition["function"]["description"]
+        for tool, sentence, named in _CROSS_REFERENCES:
+            if tool == name and not set(named) <= set(held):
+                description = description.replace(sentence, "")
+        if description != definition["function"]["description"]:
+            definition = {
+                **definition,
+                "function": {**definition["function"], "description": description},
+            }
+        out.append(definition)
+    return out
+
 
 def primary_tool_definitions(
     registry: ToolRegistry,
@@ -47,7 +89,8 @@ def primary_tool_definitions(
         revealed: The skill-provided tools that the session revealed (ADR-0156 A5.8).
         probe_tools: The probe allow-list (FRE-1886), for a probe turn; ``None`` for any other
             turn. A probe turn is offered only the tools that it names. An empty collection
-            offers none.
+            offers none. A probe description loses a sentence that names a tool the probe does
+            not hold (FRE-1900); every other turn keeps the description as registered.
 
     Returns:
         The tool definitions in OpenAI function-calling format. The array of a session with no
@@ -63,7 +106,9 @@ def primary_tool_definitions(
         ]
     if probe_tools is None:
         return base
-    return [tool for tool in base if tool["function"]["name"] in set(probe_tools)]
+    probe = [tool for tool in base if tool["function"]["name"] in set(probe_tools)]
+    # FRE-1900: a probe turn is not told to use a tool that it does not hold.
+    return _without_unheld_cross_references(probe, {t["function"]["name"] for t in probe})
 
 
 def prompt_tool_names(
@@ -93,6 +138,34 @@ def prompt_tool_names(
     )
 
 
+def catalog_tool_names(
+    registry: ToolRegistry, mode: Mode | None, probe_tools: Collection[str] | None
+) -> frozenset[str] | None:
+    """Return the tools that a probe turn can hold, also after a skill reveal (FRE-1900).
+
+    The skill catalog of a probe turn lists only the skills whose tools the turn can get. A
+    skill-provided tool counts when the mode and the probe allow-list let it through, because
+    loading the skill would reveal it.
+
+    Args:
+        registry: The tool registry.
+        mode: The operational mode that filters the tools.
+        probe_tools: The probe allow-list, for a probe turn; ``None`` for any other turn.
+
+    Returns:
+        The tool names, or ``None`` for a turn that is not a probe turn: its catalog lists every
+        skill, as before (FRE-1815).
+    """
+    if probe_tools is None:
+        return None
+    allowed = set(probe_tools)
+    return frozenset(
+        tool["function"]["name"]
+        for tool in registry.get_tool_definitions_for_llm(mode=mode, revealed=None)
+        if tool["function"]["name"] in allowed
+    )
+
+
 @dataclass(frozen=True)
 class BaseSystemPrompt:
     """The static system prompt before the tool blocks.
@@ -109,7 +182,9 @@ class BaseSystemPrompt:
 
 
 def assemble_base_system_prompt(
-    operator_stanza: str, tool_names: Collection[str]
+    operator_stanza: str,
+    tool_names: Collection[str],
+    catalog_tools: Collection[str] | None = None,
 ) -> BaseSystemPrompt:
     """Assemble the static system prompt, before the tool blocks (ADR-0138, ADR-0156 D2).
 
@@ -118,6 +193,9 @@ def assemble_base_system_prompt(
         tool_names: The tools that the turn holds, from :func:`prompt_tool_names` (FRE-1892).
             The skill catalog is added only with ``read_skill``, and the hint to read the code
             with ``read`` only with ``read``. A prompt does not name what the turn cannot call.
+        catalog_tools: The tools that the turn can hold after a reveal, from
+            :func:`catalog_tool_names`, for a probe turn (FRE-1900). The catalog then lists only
+            the skills whose tools these include. ``None`` lists every skill.
 
     Returns:
         The prompt and its skill catalog.
@@ -174,7 +252,7 @@ def assemble_base_system_prompt(
     # the cached prefix. It depends only on the skill files, never on the request.
     # FRE-1892: the catalog tells the model to call read_skill, so a turn without read_skill
     # does not get it.
-    skill_catalog = assemble_skill_catalog() if READ_SKILL_TOOL in tool_names else ""
+    skill_catalog = assemble_skill_catalog(catalog_tools) if READ_SKILL_TOOL in tool_names else ""
     if skill_catalog:
         system_prompt = f"{system_prompt}\n\n{skill_catalog}"
     return BaseSystemPrompt(text=system_prompt, skill_catalog=skill_catalog)

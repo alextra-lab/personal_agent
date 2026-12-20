@@ -431,6 +431,15 @@ put_and_apply_template "Index template: agent-monitors-delivery-ratio-template" 
   "/_index_template/agent-monitors-delivery-ratio-template" \
   "$PROJECT_ROOT/docker/elasticsearch/monitors-delivery-ratio-index-template.json"
 
+# 5e. Schema-reference check ILM policy + index template (FRE-1897). A daily check of the
+#     committed telemetry schema reference against the live schema, run by BrainstemScheduler.
+put_resource "ILM policy: agent-monitors-schema-reference-policy" \
+  "/_ilm/policy/agent-monitors-schema-reference-policy" \
+  "$PROJECT_ROOT/docker/elasticsearch/monitors-schema-reference-ilm-policy.json"
+put_and_apply_template "Index template: agent-monitors-schema-reference-template" \
+  "/_index_template/agent-monitors-schema-reference-template" \
+  "$PROJECT_ROOT/docker/elasticsearch/monitors-schema-reference-index-template.json"
+
 # 6. SLM request telemetry ILM policy (FRE-1106). Mirror the application-log
 #    policy (hot at zero, delete at 30d, no warm phase). PUT the policy before
 #    the template so new indices bind on creation.

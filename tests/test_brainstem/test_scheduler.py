@@ -1,6 +1,7 @@
 """Tests for brainstem scheduler."""
 
 import asyncio
+import inspect
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -607,7 +608,7 @@ class TestConsolidationCloudPath:
         """_emit_consolidation_health logs a consolidation_health line only when counters move."""
         import structlog
 
-        scheduler._started_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+        scheduler._created_at = datetime.now(timezone.utc) - timedelta(seconds=30)
         now = datetime.now(timezone.utc)
 
         with structlog.testing.capture_logs() as cap1:
@@ -1070,6 +1071,7 @@ class TestCacheErosionCompressedInterval:
         # below, so disable/pre-satisfy each of them rather than let noise into the
         # measurement.
         scheduler.delivery_ratio_probe_enabled = False
+        scheduler.schema_reference_check_enabled = False
         scheduler.joinability_probe_enabled = False
         scheduler.slm_health_probe_enabled = False
         scheduler._last_domain_guard_warm_run = datetime.now(timezone.utc)
@@ -1138,6 +1140,7 @@ class TestDeliveryRatioCompressedInterval:
         scheduler.cache_erosion_probe_enabled = False
         scheduler.joinability_probe_enabled = False
         scheduler.slm_health_probe_enabled = False
+        scheduler.schema_reference_check_enabled = False
         scheduler._last_domain_guard_warm_run = datetime.now(timezone.utc)
         scheduler._lifecycle_es_client = AsyncMock()
 
@@ -1218,6 +1221,7 @@ class TestSchedulerRootSpans:
         scheduler.slm_health_probe_enabled = False
         scheduler.cache_erosion_probe_enabled = False
         scheduler.delivery_ratio_probe_enabled = False
+        scheduler.schema_reference_check_enabled = False
         scheduler._last_domain_guard_warm_run = now
         scheduler._last_freshness_review_week = now.isocalendar()[:2]
         scheduler._last_kg_stats_projection_date = now.date()
@@ -1320,3 +1324,198 @@ class TestSchedulerRootSpans:
             assert record.get("trace_id") == expected_trace_id
             assert record.get("span_id") == expected_span_id
             assert record.get("kind") == "system:scheduler.session_summary"
+
+
+@pytest.mark.asyncio
+class TestSchemaReferenceCheckScheduling:
+    """FRE-1897: the daily schema-reference check runs in the background, not in the tick."""
+
+    _RUNNER = (
+        "personal_agent.observability.schema_reference.scheduler_runner."
+        "run_scheduled_schema_reference_check"
+    )
+    _NEWEST = "personal_agent.observability.schema_reference.sink.newest_run_at"
+    _START_DELAY = timedelta(seconds=scheduler_module.SCHEMA_REFERENCE_START_DELAY_SECONDS)
+
+    async def _tick(self, scheduler, mock_runner, *, newest=None, newest_error=None, wait=True):
+        """Run one lifecycle tick.
+
+        ``newest`` is what the read of the newest result doc returns, ``newest_error`` makes
+        that read fail. ``wait`` lets a started check finish while the patches hold.
+        """
+        scheduler.running = True
+        scheduler._backfill_es_logger = None
+        scheduler._last_disk_check = datetime.now(timezone.utc)
+
+        async def stop_after_first_sleep(_: float) -> None:
+            scheduler.running = False
+
+        with (
+            patch("personal_agent.brainstem.scheduler.asyncio.sleep", new=stop_after_first_sleep),
+            patch("personal_agent.brainstem.scheduler.settings") as mock_settings,
+            patch(self._RUNNER, new=mock_runner),
+            patch(self._NEWEST, new=AsyncMock(return_value=newest, side_effect=newest_error)),
+        ):
+            mock_settings.data_lifecycle_enabled = False
+            mock_settings.insights_enabled = False
+            await asyncio.wait_for(scheduler._lifecycle_loop(), timeout=5)
+            task = scheduler._schema_reference_check_task
+            if wait and task is not None:
+                await asyncio.wait_for(task, timeout=5)
+
+    @staticmethod
+    def _due(scheduler) -> None:
+        scheduler._schema_reference_next_run = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+    # -- when the first check is due (the newest result doc decides) --------------------------
+
+    async def test_no_prior_report_runs_after_the_start_delay_not_on_the_first_tick(
+        self, scheduler
+    ):
+        scheduler._lifecycle_es_client = MagicMock()
+        scheduler._created_at = (
+            datetime.now(timezone.utc) - self._START_DELAY - timedelta(seconds=5)
+        )
+        mock_runner = AsyncMock(return_value=MagicMock())
+        await self._tick(scheduler, mock_runner, newest=None)
+        mock_runner.assert_not_awaited()
+        assert scheduler._schema_reference_check_task is None
+        assert scheduler._schema_reference_next_run == scheduler._created_at + self._START_DELAY
+        await self._tick(scheduler, mock_runner, newest=None)  # the delay has passed
+        mock_runner.assert_awaited_once()
+
+    async def test_a_new_start_waits_for_the_start_delay(self, scheduler):
+        scheduler._lifecycle_es_client = MagicMock()
+        mock_runner = AsyncMock(return_value=MagicMock())
+        await self._tick(scheduler, mock_runner, newest=None)
+        await self._tick(scheduler, mock_runner, newest=None)
+        mock_runner.assert_not_awaited()  # started just now: the delay has not passed
+
+    async def test_a_report_two_hours_old_runs_at_report_plus_interval(self, scheduler):
+        scheduler._lifecycle_es_client = MagicMock()
+        report = datetime.now(timezone.utc) - timedelta(hours=2)
+        mock_runner = AsyncMock(return_value=MagicMock())
+        await self._tick(scheduler, mock_runner, newest=report)
+        await self._tick(scheduler, mock_runner, newest=report)
+        mock_runner.assert_not_awaited()
+        interval = timedelta(seconds=scheduler.schema_reference_check_interval_seconds)
+        assert scheduler._schema_reference_next_run == report + interval
+
+    async def test_a_report_thirty_hours_old_runs_after_the_start_delay(self, scheduler):
+        scheduler._lifecycle_es_client = MagicMock()
+        report = datetime.now(timezone.utc) - timedelta(hours=30)
+        mock_runner = AsyncMock(return_value=MagicMock())
+        await self._tick(scheduler, mock_runner, newest=report)
+        mock_runner.assert_not_awaited()
+        assert scheduler._schema_reference_next_run == scheduler._created_at + self._START_DELAY
+
+    async def test_a_failed_read_falls_back_to_start_plus_interval(self, scheduler):
+        scheduler._lifecycle_es_client = MagicMock()
+        mock_runner = AsyncMock(return_value=MagicMock())
+        await self._tick(scheduler, mock_runner, newest_error=RuntimeError("es down"))
+        await self._tick(scheduler, mock_runner, newest_error=RuntimeError("es down"))
+        mock_runner.assert_not_awaited()
+        interval = timedelta(seconds=scheduler.schema_reference_check_interval_seconds)
+        assert scheduler._schema_reference_next_run == scheduler._created_at + interval
+
+    def test_the_first_run_rule_at_the_edge(self):
+        now = datetime.now(timezone.utc)
+        started = now - timedelta(minutes=1)
+        interval = 86400.0
+        edge = scheduler_module.schema_reference_first_run(
+            newest_run_at=now - timedelta(seconds=interval),
+            started_at=started,
+            now=now,
+            interval_seconds=interval,
+        )
+        assert edge == started + self._START_DELAY  # exactly one interval old is overdue
+
+    # -- the scan itself ---------------------------------------------------------------------
+
+    async def test_the_first_tick_after_start_does_not_run_it(self, scheduler):
+        mock_runner = AsyncMock(return_value=MagicMock())
+        await self._tick(scheduler, mock_runner)
+        mock_runner.assert_not_awaited()
+        assert scheduler._schema_reference_check_task is None
+
+    async def test_runs_when_due_and_schedules_the_next_run_one_interval_on(self, scheduler):
+        mock_runner = AsyncMock(return_value=MagicMock())
+        self._due(scheduler)
+        await self._tick(scheduler, mock_runner)
+        mock_runner.assert_awaited_once()
+        wait = (scheduler._schema_reference_next_run - datetime.now(timezone.utc)).total_seconds()
+        assert wait == pytest.approx(scheduler.schema_reference_check_interval_seconds, abs=60)
+
+    async def test_skips_before_it_is_due(self, scheduler):
+        mock_runner = AsyncMock(return_value=MagicMock())
+        scheduler._schema_reference_next_run = datetime.now(timezone.utc) + timedelta(minutes=5)
+        await self._tick(scheduler, mock_runner)
+        mock_runner.assert_not_awaited()
+
+    async def test_a_hanging_scan_does_not_hold_up_the_tick(self, scheduler):
+        async def hang(**_: object) -> None:
+            await asyncio.Event().wait()
+
+        self._due(scheduler)
+        # The tick returns while the scan still runs.
+        await self._tick(scheduler, hang, wait=False)
+        task = scheduler._schema_reference_check_task
+        assert task is not None and not task.done()
+        await scheduler.stop()
+        assert task.cancelled()
+
+    async def test_a_scan_that_runs_past_its_limit_is_stopped(self, scheduler):
+        async def hang(**_: object) -> None:
+            await asyncio.Event().wait()
+
+        self._due(scheduler)
+        with patch.object(scheduler_module, "SCHEMA_REFERENCE_CHECK_TIMEOUT_SECONDS", 0.05):
+            await self._tick(scheduler, hang)
+        # No doc: the retry comes after SCHEMA_REFERENCE_RETRY_SECONDS, not on the next tick.
+        wait = (scheduler._schema_reference_next_run - datetime.now(timezone.utc)).total_seconds()
+        assert wait == pytest.approx(scheduler_module.SCHEMA_REFERENCE_RETRY_SECONDS, abs=60)
+
+    async def test_a_runner_exception_does_not_stop_the_loop_and_retries_later(self, scheduler):
+        mock_runner = AsyncMock(side_effect=RuntimeError("store down"))
+        self._due(scheduler)
+        await self._tick(scheduler, mock_runner)  # must not raise
+        mock_runner.assert_awaited_once()
+        wait = (scheduler._schema_reference_next_run - datetime.now(timezone.utc)).total_seconds()
+        assert wait == pytest.approx(scheduler_module.SCHEMA_REFERENCE_RETRY_SECONDS, abs=60)
+
+    async def test_a_none_return_retries_later(self, scheduler):
+        mock_runner = AsyncMock(return_value=None)
+        self._due(scheduler)
+        await self._tick(scheduler, mock_runner)
+        mock_runner.assert_awaited_once()
+        wait = (scheduler._schema_reference_next_run - datetime.now(timezone.utc)).total_seconds()
+        assert wait == pytest.approx(scheduler_module.SCHEMA_REFERENCE_RETRY_SECONDS, abs=60)
+
+    async def test_a_disabled_check_is_not_called(self, scheduler):
+        scheduler.schema_reference_check_enabled = False
+        mock_runner = AsyncMock(return_value=MagicMock())
+        self._due(scheduler)
+        await self._tick(scheduler, mock_runner)
+        mock_runner.assert_not_awaited()
+
+    async def test_the_check_comes_after_the_domain_guard_warm(self):
+        source = inspect.getsource(BrainstemScheduler._lifecycle_loop)
+        assert source.index("_last_domain_guard_warm_run") < source.index(
+            "_run_schema_reference_check"
+        )
+
+
+@pytest.mark.asyncio
+class TestSchemaReferenceSettingsWiring:
+    async def test_enabled_and_interval_come_from_settings(self):
+        with (
+            patch.object(scheduler_module.settings, "schema_reference_check_enabled", False),
+            patch.object(
+                scheduler_module.settings, "schema_reference_check_interval_seconds", 7200
+            ),
+        ):
+            sched = BrainstemScheduler()
+            assert sched.schema_reference_check_enabled is False
+            assert sched.schema_reference_check_interval_seconds == 7200
+            if sched.running:
+                await sched.stop()

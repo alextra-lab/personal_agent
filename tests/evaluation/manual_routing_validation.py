@@ -200,6 +200,7 @@ async def run_validation() -> dict[str, Any]:
                 user_message=query,
                 mode=Mode.NORMAL,
                 channel=Channel.CHAT,
+                probe_turn=False,
             )
 
             duration_ms = int((time.time() - start_time) * 1000)

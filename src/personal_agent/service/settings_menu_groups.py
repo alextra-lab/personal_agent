@@ -242,6 +242,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "otel_exporter_endpoint",
         "owner_storage_allowlist",
         "perplexity_base_url",
+        "probe_user_email",
         "project_name",
         "pwa_public_origin",
         "r2_bucket_name",

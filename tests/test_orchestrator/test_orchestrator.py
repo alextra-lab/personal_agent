@@ -18,6 +18,7 @@ async def test_handle_user_request() -> None:
         user_message="Hello, how are you?",
         mode=Mode.NORMAL,
         channel=Channel.CHAT,
+        probe_turn=False,
     )
 
     # Verify result structure
@@ -45,6 +46,7 @@ async def test_handle_user_request_creates_session() -> None:
         user_message="Test message",
         mode=Mode.NORMAL,
         channel=Channel.CODE_TASK,
+        probe_turn=False,
     )
 
     # Verify session was created
@@ -72,6 +74,7 @@ async def test_handle_user_request_uses_existing_session() -> None:
         user_message="Another message",
         mode=Mode.ALERT,  # Should use existing session's mode
         channel=Channel.SYSTEM_HEALTH,
+        probe_turn=False,
     )
 
     # Verify session exists and was used

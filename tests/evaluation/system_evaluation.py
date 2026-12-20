@@ -126,6 +126,7 @@ async def run_scenario(scenario: dict[str, Any]) -> dict[str, Any]:
             user_message=scenario["query"],
             channel=scenario["channel"],
             mode=None,  # Let orchestrator query brainstem
+            probe_turn=False,
         )
 
         elapsed_ms = int((time.time() - start_time) * 1000)

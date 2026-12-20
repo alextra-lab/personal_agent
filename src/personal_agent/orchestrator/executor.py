@@ -131,6 +131,7 @@ from personal_agent.orchestrator.untrusted_channel import (
     is_harness_tool_result,
     recalled_memory_result,
 )
+from personal_agent.probe_context import is_probe_turn
 from personal_agent.request_gateway.budget import estimate_tokens
 from personal_agent.request_gateway.memory_status import (
     MEMORY_STATE_LINES,
@@ -941,7 +942,13 @@ def _primary_tool_definitions(ctx: ExecutionContext) -> list[dict[str, Any]]:
         _tool_registry = get_default_registry()
     from personal_agent.orchestrator.prompt_prefix import primary_tool_definitions
 
-    return primary_tool_definitions(_tool_registry, ctx.mode, ctx.revealed_tools)
+    # FRE-1886: a probe turn is offered only the tools of the probe allow-list.
+    probe_tools = (
+        _get_cached_governance_config().probe_tools  # type: ignore[attr-defined]
+        if ctx.probe_turn
+        else None
+    )
+    return primary_tool_definitions(_tool_registry, ctx.mode, ctx.revealed_tools, probe_tools)
 
 
 def _skill_provided_refusal(ctx: ExecutionContext, tool_name: str) -> ToolErrorDetail | None:
@@ -3450,6 +3457,16 @@ def _write_task_capture(ctx: ExecutionContext, *, outcome: str) -> None:
         ctx: Execution context describing the finished (or failed) turn.
         outcome: ``TaskCapture.outcome`` — ``"completed"`` or ``"failed"``.
     """
+    if ctx.probe_turn or is_probe_turn():
+        # FRE-1886: a probe turn writes no capture. The consolidator reads capture files by
+        # date, not by event, so a file that exists reaches shared memory.
+        log.info(
+            "task_capture_skipped_probe_turn",
+            trace_id=ctx.trace_id,
+            session_id=ctx.session_id,
+            outcome=outcome,
+        )
+        return
     try:
         from personal_agent.captains_log.capture import TaskCapture, write_capture
 
@@ -5162,6 +5179,8 @@ async def _trigger_captains_log_reflection(ctx: ExecutionContext) -> None:
     Args:
         ctx: Execution context with task details.
     """
+    if ctx.probe_turn or is_probe_turn():
+        return  # FRE-1886: the caller gates too; this is the second guard.
     try:
         from personal_agent.captains_log import CaptainLogManager
         from personal_agent.captains_log.reflection import generate_reflection_entry
@@ -5440,31 +5459,33 @@ async def execute_task(ctx: ExecutionContext, session_manager: SessionManager) -
                 # Fast capture (Phase 2.2): Write structured capture immediately (no LLM)
                 _write_task_capture(ctx, outcome="completed")
 
-                # Publish request.captured event (ADR-0041)
-                try:
-                    from personal_agent.captains_log.background import (
-                        run_in_background as _run_bg,
-                    )
-                    from personal_agent.events.bus import get_event_bus
-                    from personal_agent.events.models import (
-                        STREAM_REQUEST_CAPTURED,
-                        RequestCapturedEvent,
-                    )
+                # Publish request.captured event (ADR-0041). A probe turn wrote no capture, so
+                # the event would start a consolidation pass for nothing (FRE-1886).
+                if not ctx.probe_turn:
+                    try:
+                        from personal_agent.captains_log.background import (
+                            run_in_background as _run_bg,
+                        )
+                        from personal_agent.events.bus import get_event_bus
+                        from personal_agent.events.models import (
+                            STREAM_REQUEST_CAPTURED,
+                            RequestCapturedEvent,
+                        )
 
-                    event = RequestCapturedEvent(
-                        trace_id=ctx.trace_id,
-                        session_id=ctx.session_id,
-                        source_component="orchestrator.executor",
-                    )
-                    _run_bg(get_event_bus().publish(STREAM_REQUEST_CAPTURED, event))
-                except Exception as e:
-                    # Don't fail task if the event publish fails
-                    log.warning(
-                        "request_captured_event_publish_failed",
-                        trace_id=ctx.trace_id,
-                        error=str(e),
-                        exc_info=True,
-                    )
+                        event = RequestCapturedEvent(
+                            trace_id=ctx.trace_id,
+                            session_id=ctx.session_id,
+                            source_component="orchestrator.executor",
+                        )
+                        _run_bg(get_event_bus().publish(STREAM_REQUEST_CAPTURED, event))
+                    except Exception as e:
+                        # Don't fail task if the event publish fails
+                        log.warning(
+                            "request_captured_event_publish_failed",
+                            trace_id=ctx.trace_id,
+                            error=str(e),
+                            exc_info=True,
+                        )
 
                 # Trigger Captain's Log reflection (LLM-based, background), gated to a coarser
                 # per-session cadence (FRE-710) rather than every turn. FRE-990:
@@ -5481,15 +5502,27 @@ async def execute_task(ctx: ExecutionContext, session_manager: SessionManager) -
                 )
 
                 hit_iteration_limit = ctx.tool_iteration_count > _resolve_max_iterations(ctx)
-                should_reflect = settings.captains_log_reflection_enabled and (
-                    ctx.eval_mode
-                    or not settings.captains_log_reflection_cadence_enabled
-                    or get_reflection_cadence_gate().should_reflect(
-                        ctx.session_id, hit_iteration_limit=hit_iteration_limit
+                # FRE-1886: a probe turn never reflects. The check comes first, so the eval_mode
+                # bypass and the cadence gate (which counts the turn) never see a probe turn.
+                should_reflect = (
+                    not ctx.probe_turn
+                    and settings.captains_log_reflection_enabled
+                    and (
+                        ctx.eval_mode
+                        or not settings.captains_log_reflection_cadence_enabled
+                        or get_reflection_cadence_gate().should_reflect(
+                            ctx.session_id, hit_iteration_limit=hit_iteration_limit
+                        )
                     )
                 )
                 if should_reflect:
                     run_in_background(_trigger_captains_log_reflection(ctx))
+                elif ctx.probe_turn:
+                    log.debug(
+                        "captains_log_reflection_skipped_probe_turn",
+                        trace_id=ctx.trace_id,
+                        session_id=ctx.session_id,
+                    )
                 elif not settings.captains_log_reflection_enabled:
                     log.debug(
                         "captains_log_reflection_skipped_disabled",
@@ -9366,7 +9399,8 @@ async def step_tool_execution(
     # Runs on the fresh `tool_results` batch BEFORE the extend below, so the verbatim
     # bytes of a digested result never enter ctx.messages (no cached-prefix
     # invalidation). Flag-off (default) ⇒ skipped entirely ⇒ zero behaviour change.
-    if settings.tool_result_compression_enabled:
+    # FRE-1886: a probe turn keeps its results verbatim, so it writes no object to the store.
+    if settings.tool_result_compression_enabled and not ctx.probe_turn:
         from personal_agent.orchestrator.tool_result_digest import (  # noqa: PLC0415
             apply_intra_turn_digest,
         )

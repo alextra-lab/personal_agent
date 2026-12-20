@@ -92,6 +92,12 @@ class MissingSkillRequest:
     host: str | None
 
 
+#: FRE-1886: a probe turn tags every log event with ``probe_turn=true``. The queries that feed
+#: the error monitor and the insights engine leave those events out, so an automated test turn
+#: cannot raise a Captain's Log proposal. On an index where the field is not mapped yet, the
+#: clause matches nothing and the query is unchanged.
+_NOT_PROBE_TURN: dict[str, Any] = {"term": {"probe_turn": True}}
+
 # The optional userinfo group keeps ``https://<token>@host`` from reading the token
 # as the host (a credential must never reach an insight title). ``?`` and ``#`` end
 # the authority, so an ``@`` in a query string is not userinfo.
@@ -542,6 +548,7 @@ class TelemetryQueries:
             index=f"{self._logs_index_prefix}-*",
             query={
                 "bool": {
+                    "must_not": [_NOT_PROBE_TURN],
                     "filter": [
                         {
                             "range": {
@@ -552,7 +559,7 @@ class TelemetryQueries:
                             }
                         },
                         {"term": {"event": "delegation_outcome_recorded"}},
-                    ]
+                    ],
                 }
             },
             size=0,
@@ -607,6 +614,7 @@ class TelemetryQueries:
             index=f"{self._logs_index_prefix}-*",
             query={
                 "bool": {
+                    "must_not": [_NOT_PROBE_TURN],
                     "filter": [
                         {
                             "range": {
@@ -617,7 +625,7 @@ class TelemetryQueries:
                             }
                         },
                         {"term": {"event_type": "missing_skill_requested"}},
-                    ]
+                    ],
                 }
             },
             size=0,
@@ -667,6 +675,7 @@ class TelemetryQueries:
             index=f"{self._logs_index_prefix}-*",
             query={
                 "bool": {
+                    "must_not": [_NOT_PROBE_TURN],
                     "filter": [
                         {
                             "range": {
@@ -677,7 +686,7 @@ class TelemetryQueries:
                             }
                         },
                         {"term": {"event_type": "missing_skill_requested"}},
-                    ]
+                    ],
                 }
             },
             size=_MISSING_SKILL_REQUEST_CAP,
@@ -707,10 +716,11 @@ class TelemetryQueries:
                 index=f"{self._logs_index_prefix}-*",
                 query={
                     "bool": {
+                        "must_not": [_NOT_PROBE_TURN],
                         "filter": [
                             {"terms": {"trace_id": chunk}},
                             {"terms": {"event_type": ["bash_started"]}},
-                        ]
+                        ],
                     }
                 },
                 size=_MISSING_SKILL_TOOL_EVENT_CAP,
@@ -764,6 +774,7 @@ class TelemetryQueries:
             index=f"{self._logs_index_prefix}-*",
             query={
                 "bool": {
+                    "must_not": [_NOT_PROBE_TURN],
                     "filter": [
                         {"terms": {"level": list(level_filter)}},
                         {
@@ -774,7 +785,7 @@ class TelemetryQueries:
                                 }
                             }
                         },
-                    ]
+                    ],
                 }
             },
             size=1000,
@@ -1121,6 +1132,7 @@ class TelemetryQueries:
             index=f"{self._logs_index_prefix}-*",
             query={
                 "bool": {
+                    "must_not": [_NOT_PROBE_TURN],
                     "filter": [
                         {
                             "range": {

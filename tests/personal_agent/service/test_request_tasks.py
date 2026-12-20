@@ -233,7 +233,11 @@ async def test_bare_create_task_raises_entry_error_before_any_side_effect(
     with capture_log_records() as records:
         task = asyncio.create_task(
             _process_chat_stream_background(
-                session_id=_SESSION_ID, message="m", user_id=_USER_ID, trace_id="bypass-1"
+                session_id=_SESSION_ID,
+                message="m",
+                user_id=_USER_ID,
+                trace_id="bypass-1",
+                probe_turn=False,
             )
         )
         with pytest.raises(Exception) as excinfo:  # noqa: PT011 - the class is new on this branch
@@ -260,7 +264,11 @@ async def test_a_child_task_inside_a_registered_turn_cannot_run_the_body(
     async def parent() -> None:
         child = asyncio.create_task(
             _process_chat_stream_background(
-                session_id=_SESSION_ID, message="m", user_id=_USER_ID, trace_id="parent-1"
+                session_id=_SESSION_ID,
+                message="m",
+                user_id=_USER_ID,
+                trace_id="parent-1",
+                probe_turn=False,
             )
         )
         with pytest.raises(RequestTaskEntryError):

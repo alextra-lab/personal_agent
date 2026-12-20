@@ -75,6 +75,7 @@ from personal_agent.memory.supersession import (
     matching_candidates,
     strongest_blocker,
 )
+from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry.trace import TraceContext
 
 Neo4jAsyncGraphDatabase: Any = None
@@ -3953,6 +3954,10 @@ class MemoryService:
                 saved on the node as ``city``, ``country``, ``place_source`` and
                 ``place_distance_km``. ``None`` leaves any name on the node as it is.
         """
+        if is_probe_turn():
+            # FRE-1886: a probe turn writes no position and no VISITED edge.
+            log.info("person_location_update_skipped_probe_turn", trace_id=trace_id)
+            return
         if not self.connected or not self.driver:
             log.warning(
                 "person_location_update_unavailable",
@@ -4749,7 +4754,12 @@ class MemoryService:
                 )
 
                 # Publish memory access event (Phase 4)
-                if settings.freshness_enabled and accessed_entity_ids and trace_id:
+                if (
+                    settings.freshness_enabled
+                    and accessed_entity_ids
+                    and trace_id
+                    and not is_probe_turn()  # FRE-1886: a probe recall leaves freshness alone
+                ):
                     event = MemoryAccessedEvent(
                         entity_ids=accessed_entity_ids,
                         relationship_ids=relationship_element_ids,
@@ -5984,7 +5994,12 @@ class MemoryService:
             trace_id=trace_id,
             session_id=session_id,
         )
-        if settings.freshness_enabled and accessed_entity_ids and trace_id:
+        if (
+            settings.freshness_enabled
+            and accessed_entity_ids
+            and trace_id
+            and not is_probe_turn()  # FRE-1886: a probe recall leaves freshness alone
+        ):
             event = MemoryAccessedEvent(
                 entity_ids=accessed_entity_ids,
                 relationship_ids=[],
@@ -6642,7 +6657,7 @@ class MemoryService:
                         raw_ids = rel_rec.get("ids") if rel_rec else None
                         if raw_ids:
                             relationship_element_ids = [str(x) for x in raw_ids if x is not None]
-                    if accessed_entity_ids:
+                    if accessed_entity_ids and not is_probe_turn():  # FRE-1886
                         event = MemoryAccessedEvent(
                             entity_ids=accessed_entity_ids,
                             relationship_ids=relationship_element_ids,

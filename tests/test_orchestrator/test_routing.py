@@ -146,6 +146,7 @@ class TestRoutingFlow:
             user_message="What is Python?",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         # Single LLM call — no router step
@@ -178,6 +179,7 @@ class TestRoutingFlow:
             user_message="hello",
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
+            probe_turn=False,
         )
 
         assert mock_client.respond.call_count == 1

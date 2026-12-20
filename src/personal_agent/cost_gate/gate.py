@@ -38,12 +38,14 @@ from personal_agent.cost_gate.policy import apply_budget_overrides, read_stored_
 from personal_agent.cost_gate.types import (
     BudgetConfig,
     BudgetDenied,
+    CapEntry,
     DenialReason,
     ReservationId,
     ReservationStatus,
     TimeWindow,
 )
 from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
+from personal_agent.probe_context import is_probe_turn
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -57,6 +59,11 @@ log = structlog.get_logger(__name__)
 # charged: ``commit()`` settles an ``expired`` reservation by adding the full
 # actual cost (FRE-1681).
 RESERVATION_TTL_SECONDS = 180
+
+#: The cap role of the automated test identity (FRE-1886). It is a cap-only role: it is not in
+#: ``budget.yaml``'s ``roles`` and not in the role map, because no caller bills a lane with it.
+#: Every reservation made in a probe context counts against it, besides the caller's own lane.
+PROBE_CAP_ROLE = "probe"
 
 
 class CostGate:
@@ -182,6 +189,11 @@ class CostGate:
             raise ValueError(f"reservation amount must be non-negative, got {amount}")
 
         caps = self.config.caps_for(role)
+        if is_probe_turn():
+            # FRE-1886: the probe cap is a hard reservation on every model call made in a probe
+            # context, a background or sub-agent call included. It sits here, in the one place
+            # that reserves, so a new call site cannot forget it.
+            caps = [*caps, *self._probe_caps_or_deny(provider)]
         if not caps:
             log.debug(
                 "cost_gate_reserve_no_caps", role=role, trace_id=str(trace_id) if trace_id else None
@@ -295,6 +307,71 @@ class CostGate:
             cap_count=len(counters),
         )
         return reservation_id
+
+    def _probe_caps_or_deny(self, provider: str | None) -> list[CapEntry]:
+        """Return the probe caps, or deny when none is configured (FRE-1886).
+
+        A missing cap must close the door, not open it: without a ``probe`` cap in the deployed
+        ``budget.yaml`` (a gitignored file), no cap would mean no limit.
+
+        Args:
+            provider: Provider scope for the denial payload.
+
+        Returns:
+            The cap entries of the ``probe`` role.
+
+        Raises:
+            BudgetDenied: When ``budget.yaml`` holds no ``probe`` cap.
+        """
+        probe_caps = [cap for cap in self.config.caps if cap.role == PROBE_CAP_ROLE]
+        if not probe_caps:
+            log.error("cost_gate_probe_cap_missing")
+            raise BudgetDenied(
+                role=PROBE_CAP_ROLE,
+                time_window=TimeWindow.DAILY.value,
+                current_spend=Decimal(0),
+                cap=Decimal(0),
+                window_resets_at=_window_resets_at(TimeWindow.DAILY.value),
+                denial_reason=DenialReason.POLICY_VIOLATION.value,
+                provider=provider,
+            )
+        return probe_caps
+
+    async def probe_cap_spent(self) -> bool:
+        """Return whether a probe turn may not start: a probe cap is spent or missing (FRE-1886).
+
+        Read-only: it takes no lock and reserves nothing. A turn that starts below the cap can
+        still be refused later, on a model call whose reservation would pass the cap.
+
+        Returns:
+            ``True`` when no ``probe`` cap exists, or any probe counter has reached its cap.
+
+        Raises:
+            RuntimeError: If ``connect()`` was not called first.
+        """
+        if self.pool is None:
+            raise RuntimeError("CostGate.connect() must be called before probe_cap_spent()")
+        caps = [cap for cap in self.config.caps if cap.role == PROBE_CAP_ROLE]
+        if not caps:
+            return True
+        async with self.pool.acquire() as conn:
+            for cap in caps:
+                running_total = await conn.fetchval(
+                    """
+                    SELECT running_total FROM budget_counters
+                     WHERE user_id IS NULL
+                       AND time_window = $1
+                       AND provider IS NULL
+                       AND role = $2
+                       AND window_start = $3
+                    """,
+                    cap.time_window,
+                    cap.role,
+                    _window_start(cap.time_window),
+                )
+                if (running_total or Decimal(0)) >= cap.cap_usd:
+                    return True
+        return False
 
     async def commit(
         self,

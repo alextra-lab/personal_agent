@@ -39,6 +39,7 @@ from personal_agent.events.models import (
     STREAM_CONTEXT_COMPACTION_QUALITY_POOR,
     CompactionQualityIncidentEvent,
 )
+from personal_agent.probe_context import is_probe_turn
 
 if TYPE_CHECKING:
     from personal_agent.events.bus import EventBus
@@ -158,6 +159,17 @@ async def record_incident(
         output_dir: Override for the JSONL output directory.  Defaults to
             ``telemetry/context_quality``.
     """
+    if is_probe_turn():
+        # FRE-1886: the incident names words of the probe's own text. It must reach neither the
+        # durable file nor the Captain's Log handler on the bus. The in-memory session counter
+        # still counts it, so the probe's own governance behaves as a normal session's does.
+        get_incident_tracker().register(incident.session_id, incident.detected_at)
+        log.info(
+            "context_quality_incident_skipped_probe_turn",
+            fingerprint=incident.fingerprint,
+            trace_id=incident.trace_id,
+        )
+        return
     target_dir = output_dir or _default_output_dir()
     try:
         path = _append_durable(incident, target_dir)

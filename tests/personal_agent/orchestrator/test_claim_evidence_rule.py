@@ -107,6 +107,7 @@ class TestMainModelRule:
                 user_message=message,
                 mode=Mode.NORMAL,
                 channel=Channel.CHAT,
+                probe_turn=False,
             )
             call = mock_client.respond.call_args_list[0]
             prompts.append(call.kwargs.get("system_prompt") or "")

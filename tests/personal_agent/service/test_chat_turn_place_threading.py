@@ -74,7 +74,11 @@ async def test_the_orchestrator_puts_the_place_on_the_context_and_on_the_tool_co
 
     with patch("personal_agent.orchestrator.orchestrator.execute_task_safe", new=_fake_execute):
         await Orchestrator().handle_user_request(
-            session_id="s", user_message="hi", mode=Mode.NORMAL, turn_place=place
+            session_id="s",
+            user_message="hi",
+            mode=Mode.NORMAL,
+            turn_place=place,
+            probe_turn=False,
         )
 
     assert seen["ctx_place"] is place
@@ -95,7 +99,10 @@ async def test_a_caller_without_a_place_gets_the_unknown_place() -> None:
 
     with patch("personal_agent.orchestrator.orchestrator.execute_task_safe", new=_fake_execute):
         await Orchestrator().handle_user_request(
-            session_id="s", user_message="hi", mode=Mode.NORMAL
+            session_id="s",
+            user_message="hi",
+            mode=Mode.NORMAL,
+            probe_turn=False,
         )
 
     assert seen["ctx_place"].position_known is False

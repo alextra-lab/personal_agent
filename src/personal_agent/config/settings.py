@@ -2908,6 +2908,18 @@ class AppConfig(BaseSettings):
             "gateway_auth_enabled=False and no CF Access header is present."
         ),
     )
+    probe_user_email: str = Field(
+        default="",
+        alias="AGENT_PROBE_USER_EMAIL",
+        description=(
+            "Email of the automated test identity (FRE-1886). A request whose verified "
+            "identity equals this address is a probe turn: its chat turns write no capture, "
+            "no Captain's Log entry and no location, it holds a short tool allow-list and a "
+            "daily cost cap, and it may call only /chat, /chat/stream and its own /sessions. "
+            "Empty (the default) means no probe identity exists. It must differ from "
+            "agent_owner_email, or the gateway refuses to start."
+        ),
+    )
     owner_ntfy_url: str | None = Field(
         default=None,
         alias="AGENT_OWNER_NTFY_URL",
@@ -3456,6 +3468,23 @@ class AppConfig(BaseSettings):
                 f"({self.orchestrator_spend_threshold}) must be strictly below "
                 f"orchestrator_max_tool_iterations ({self.orchestrator_max_tool_iterations})."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_probe_identity_is_not_the_owner(self) -> "AppConfig":
+        """Refuse a probe identity that is the owner (FRE-1886).
+
+        A probe turn writes nothing to memory. If the probe email equalled the owner email, a
+        config error would silently turn off the owner's own memory.
+
+        Raises:
+            ValueError: When ``probe_user_email`` equals ``agent_owner_email``, ignoring case
+                and surrounding blanks.
+        """
+        probe = self.probe_user_email.strip().lower()
+        owner = (self.agent_owner_email or "").strip().lower()
+        if probe and probe == owner:
+            raise ValueError("probe_user_email must differ from agent_owner_email.")
         return self
 
     @model_validator(mode="after")

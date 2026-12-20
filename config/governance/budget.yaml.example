@@ -124,3 +124,8 @@ caps:
   - {time_window: weekly, role: study,             cap_usd: 5.00}
   - {time_window: weekly, role: artifact_builder,  cap_usd: 5.00}
   - {time_window: weekly, role: _total,            cap_usd: 10.00}
+  # FRE-1886: the cap of the automated test identity (probe turns). It is a cap-only role: it is
+  # NOT declared under `roles:` and has no role-map entry. CostGate.reserve adds it to every
+  # reservation made in a probe context, so probe spend also counts against the caller's own
+  # lane and `_total`. Without this line the gate refuses every probe model call (fail closed).
+  - {time_window: daily,  role: probe,             cap_usd: 1.00}

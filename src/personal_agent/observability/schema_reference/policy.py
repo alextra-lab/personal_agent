@@ -48,6 +48,12 @@ VALUE_SHAPE: re.Pattern[str] = re.compile(r"[A-Za-z0-9_.:/<>+@\-]{1,80}")
 #: families (monitors, captures, insights) are small and ILM bounds them, so all documents count.
 WINDOWED_FAMILIES: frozenset[str] = frozenset({"agent-logs", "agent-topology"})
 
+# The check writes its own result docs to this family. Reading it back would make the second run
+# report a new source, so the family is never part of the reference. It is the default of the
+# ``schema_reference_check_index_prefix`` setting (a test holds the two equal).
+SELF_FAMILY = "agent-monitors-schema-reference"
+EXCLUDED_FAMILIES: frozenset[str] = frozenset({SELF_FAMILY})
+
 
 def _fields(*names: str) -> frozenset[str]:
     return frozenset(names)

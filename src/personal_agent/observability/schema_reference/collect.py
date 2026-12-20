@@ -210,7 +210,11 @@ async def build_es_sources(reader: EsReader, *, window_days: int) -> dict[str, S
     Returns:
         Source id (``elasticsearch/<family>``) to its spec.
     """
-    reply = await reader.mapping("agent-*")
+    reply = {
+        index: mapping
+        for index, mapping in (await reader.mapping("agent-*")).items()
+        if family_of(index) not in policy.EXCLUDED_FAMILIES
+    }
     indices_of: dict[str, list[str]] = defaultdict(list)
     for index in reply:
         indices_of[family_of(index)].append(index)

@@ -23,6 +23,10 @@ from tests.observability.schema_reference_fakes import (
 )
 
 
+async def _default_sources() -> dict[str, object]:
+    return dict(await collect.build_es_sources(FakeEs(), window_days=30))
+
+
 class TestElasticsearch:
     @pytest.mark.asyncio
     async def test_families_are_split_on_the_date_suffix(self) -> None:
@@ -33,6 +37,23 @@ class TestElasticsearch:
             "elasticsearch/agent-captains-captures",
             "elasticsearch/agent-captains-captures-subagents",
         }
+
+    @pytest.mark.asyncio
+    async def test_the_check_own_result_family_is_not_a_source(self) -> None:
+        """Reading the result docs back would make the second run report a new source."""
+        mapping = dict(FakeEs().mapping_reply)
+        mapping[f"{policy.SELF_FAMILY}-2026-12"] = {
+            "mappings": {"properties": {"status": {"type": "keyword"}}}
+        }
+        sources = await collect.build_es_sources(FakeEs(mapping), window_days=30)
+        assert f"elasticsearch/{policy.SELF_FAMILY}" not in sources
+        assert set(sources) == set(await _default_sources())
+
+    def test_the_excluded_family_is_the_default_index_prefix(self) -> None:
+        from personal_agent.config.settings import AppConfig
+
+        default = AppConfig.model_fields["schema_reference_check_index_prefix"].default
+        assert default == policy.SELF_FAMILY
 
     @pytest.mark.asyncio
     async def test_a_type_clash_between_indices_is_reported_as_two_types(self) -> None:

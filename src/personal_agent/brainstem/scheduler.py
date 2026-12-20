@@ -8,7 +8,7 @@ lifecycle tasks (Phase 2.3): hourly disk check, daily archive, weekly purge.
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
 from personal_agent.brainstem.sensors.sensors import poll_system_metrics
@@ -83,6 +83,10 @@ def _new_scheduler_trace_id(source: str) -> str:
 
 # Lifecycle schedule (Phase 2.3)
 LIFECYCLE_CHECK_INTERVAL_SECONDS = 60  # Check every minute whether to run tasks
+# Schema-reference check (FRE-1897): the time limit of one run, and the wait before a retry
+# after a failure.
+SCHEMA_REFERENCE_CHECK_TIMEOUT_SECONDS = 600
+SCHEMA_REFERENCE_RETRY_SECONDS = 3600
 DISK_CHECK_INTERVAL_SECONDS = 3600  # Hourly disk check
 ARCHIVE_HOUR_UTC = 2  # Daily archive at 2 AM UTC
 PURGE_WEEKDAY = 6  # Sunday
@@ -237,7 +241,10 @@ class BrainstemScheduler:
         )
 
         # Schema-reference check (FRE-1897)
-        self._last_schema_reference_check_run: datetime | None = None
+        # Starts at the start time, so a gateway start does not run the check at once: the
+        # first run comes one full interval later.
+        self._last_schema_reference_check_run: datetime = datetime.now(timezone.utc)
+        self._schema_reference_check_task: asyncio.Task[None] | None = None
         self.schema_reference_check_enabled = getattr(
             settings, "schema_reference_check_enabled", True
         )
@@ -295,7 +302,11 @@ class BrainstemScheduler:
         self.running = False
         pending_tasks = [
             task
-            for task in (self._lifecycle_task, self._session_summary_task)
+            for task in (
+                self._lifecycle_task,
+                self._session_summary_task,
+                self._schema_reference_check_task,
+            )
             if task is not None and not task.done()
         ]
         for task in pending_tasks:
@@ -304,11 +315,57 @@ class BrainstemScheduler:
             await asyncio.gather(*pending_tasks, return_exceptions=True)
         self._lifecycle_task = None
         self._session_summary_task = None
+        self._schema_reference_check_task = None
 
         queries = getattr(self.quality_monitor, "_queries", None)
         if isinstance(queries, TelemetryQueries):
             await queries.disconnect()
         log.info("brainstem_scheduler_stopped", trace_id=stop_trace_id)
+
+    async def _run_schema_reference_check(self, trace_id: str) -> None:
+        """Run one schema-reference check with a time limit (FRE-1897).
+
+        The last-run time advances only when the check wrote a result doc. After a failure, a
+        timeout or a ``None`` return (disabled, no ES client), the next try comes after
+        ``SCHEMA_REFERENCE_RETRY_SECONDS``, not on the next tick.
+
+        Args:
+            trace_id: Trace id of the lifecycle iteration that started the check.
+        """
+        from personal_agent.observability.schema_reference.scheduler_runner import (
+            run_scheduled_schema_reference_check,
+        )
+
+        try:
+            async with asyncio.timeout(SCHEMA_REFERENCE_CHECK_TIMEOUT_SECONDS):
+                doc = await run_scheduled_schema_reference_check(
+                    es_client=cast("AsyncElasticsearch | None", self._lifecycle_es_client)
+                )
+        except TimeoutError:
+            log.warning(
+                "schema_reference_check_timed_out",
+                timeout_seconds=SCHEMA_REFERENCE_CHECK_TIMEOUT_SECONDS,
+                trace_id=trace_id,
+            )
+            doc = None
+        except Exception as schema_reference_err:
+            log.warning(
+                "schema_reference_check_failed",
+                error=str(schema_reference_err),
+                exc_info=True,
+                trace_id=trace_id,
+            )
+            doc = None
+        finished = datetime.now(timezone.utc)
+        if doc is not None:
+            self._last_schema_reference_check_run = finished
+        else:
+            retry_after = min(
+                SCHEMA_REFERENCE_RETRY_SECONDS, self.schema_reference_check_interval_seconds
+            )
+            self._last_schema_reference_check_run = finished - timedelta(
+                seconds=self.schema_reference_check_interval_seconds - retry_after
+            )
 
     @property
     def active_request_count(self) -> int:
@@ -1231,34 +1288,6 @@ class BrainstemScheduler:
                             trace_id=iteration_trace_id,
                         )
 
-                # Daily: schema-reference check (FRE-1897). Same None-vs-exception rule as
-                # delivery-ratio above: the timestamp advances only on a produced doc.
-                if self.schema_reference_check_enabled and (
-                    self._last_schema_reference_check_run is None
-                    or (now - self._last_schema_reference_check_run).total_seconds()
-                    >= self.schema_reference_check_interval_seconds
-                ):
-                    try:
-                        from personal_agent.observability.schema_reference.scheduler_runner import (
-                            run_scheduled_schema_reference_check,
-                        )
-
-                        schema_reference_doc = await run_scheduled_schema_reference_check(
-                            es_client=cast(
-                                "AsyncElasticsearch | None",
-                                self._lifecycle_es_client,
-                            )
-                        )
-                        if schema_reference_doc is not None:
-                            self._last_schema_reference_check_run = now
-                    except Exception as schema_reference_err:
-                        log.warning(
-                            "schema_reference_check_failed",
-                            error=str(schema_reference_err),
-                            exc_info=True,
-                            trace_id=iteration_trace_id,
-                        )
-
                 # DomainGuard blocklist warm (FRE-1162) — the request-path hook only
                 # ever reads memory now; this periodic job is what keeps that memory
                 # fresh, at an interval derived from the guard's TTL (see __init__).
@@ -1281,6 +1310,23 @@ class BrainstemScheduler:
                             exc_info=True,
                             trace_id=iteration_trace_id,
                         )
+
+                # Daily: schema-reference check (FRE-1897). It reads four stores for about half
+                # a minute, so it runs as a background task with its own time limit and never
+                # holds up this tick. It runs after the DomainGuard warm above, and not on the
+                # first tick after start: __init__ sets the last run to the start time.
+                if (
+                    self.schema_reference_check_enabled
+                    and (
+                        self._schema_reference_check_task is None
+                        or self._schema_reference_check_task.done()
+                    )
+                    and (now - self._last_schema_reference_check_run).total_seconds()
+                    >= self.schema_reference_check_interval_seconds
+                ):
+                    self._schema_reference_check_task = asyncio.create_task(
+                        self._run_schema_reference_check(iteration_trace_id)
+                    )
 
                 # Daily at 2 AM UTC: archive old data
                 today = now.date()

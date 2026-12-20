@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from personal_agent.observability.schema_reference.drift import MAX_LISTED, compare
 from personal_agent.observability.schema_reference.reference import (
     FieldSpec,
@@ -158,3 +160,20 @@ def test_tempo_reports_what_appeared() -> None:
     )
     (source,) = compare(committed, live).sources
     assert source.fields_new == ("b",)
+
+
+@pytest.mark.parametrize("now", ["keyword", "unknown"])
+def test_tempo_type_changes_are_not_drift(now: str) -> None:
+    """The window moves, so a type can change between reads: Tempo has no type drift."""
+    committed = SchemaReference(sources={"tempo/span": _tempo(a=FieldSpec(type="int|keyword"))})
+    live = SchemaReference(sources={"tempo/span": _tempo(a=FieldSpec(type=now))})
+    drift = compare(committed, live)
+    assert drift.sources == ()
+    assert drift.drift_count == 0
+
+
+def test_an_elasticsearch_type_change_is_still_drift() -> None:
+    committed = SchemaReference(sources={"elasticsearch/x": _es(a="long")})
+    live = SchemaReference(sources={"elasticsearch/x": _es(a="keyword")})
+    (source,) = compare(committed, live).sources
+    assert [(c.field, c.was, c.now) for c in source.types_changed] == [("a", "long", "keyword")]

@@ -176,11 +176,18 @@ def _value_changes(
 def _source_drift(source_id: str, committed: SourceSpec, live: SourceSpec) -> SourceDrift | None:
     missing = set() if live.kind in ADD_ONLY_KINDS else set(committed.fields) - set(live.fields)
     new = set(live.fields) - set(committed.fields)
-    changed = [
-        TypeChange(field=name, was=committed.fields[name].type, now=spec.type)
-        for name, spec in sorted(live.fields.items())
-        if name in committed.fields and committed.fields[name].type != spec.type
-    ]
+    # An add-only source (Tempo) reads a sliding window, so a type there can change from one read
+    # to the next (``int|keyword`` to ``keyword``, or to ``unknown``). Only names and values are
+    # compared.
+    changed = (
+        []
+        if live.kind in ADD_ONLY_KINDS
+        else [
+            TypeChange(field=name, was=committed.fields[name].type, now=spec.type)
+            for name, spec in sorted(live.fields.items())
+            if name in committed.fields and committed.fields[name].type != spec.type
+        ]
+    )
     values_missing, values_new = _value_changes(committed, live)
     if not (missing or new or changed or values_missing or values_new):
         return None

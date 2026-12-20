@@ -447,7 +447,8 @@ async def test_approval_ui_disabled_denies_an_ask(governance_config, monkeypatch
     call_args = mock_log.warning.call_args
     assert call_args.args[0] == "approval_ui_disabled_denied"
     assert call_args.kwargs["tool_name"] == "bash"
-    assert call_args.kwargs["refused"] == "ls"
+    assert call_args.kwargs["refused_subject"] == "ls"
+    assert "refused" not in call_args.kwargs
     assert "trace_id" in call_args.kwargs
     assert result.error is not None
     assert result.error.code == "approval_unavailable"
@@ -569,6 +570,22 @@ async def test_check_permissions_forbidden_in_modes_is_mode_refused(
     assert result.error is not None
     assert result.error.code == "mode_refused"
     assert "forbidden in NORMAL" in result.error.message
+
+
+@pytest.mark.asyncio
+async def test_schema_failure_event_names_its_messages_schema_errors(
+    execution_layer, trace_ctx
+) -> None:
+    """FRE-1896: ``errors`` is an integer in the log index, so the messages go in ``schema_errors``."""
+    mock_log, calls = _capturing_log()
+    with patch("personal_agent.tools.executor.log", mock_log):
+        await execution_layer.execute_tool("test_tool", {"path": 42}, trace_ctx)
+
+    events = [kw for event, kw in calls if event == "tool_schema_validation_failed"]
+    assert len(events) == 1
+    assert isinstance(events[0]["schema_errors"], list)
+    assert events[0]["schema_errors"]
+    assert "errors" not in events[0]
 
 
 @pytest.mark.asyncio

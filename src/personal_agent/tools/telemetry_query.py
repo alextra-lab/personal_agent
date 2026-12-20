@@ -1634,7 +1634,7 @@ async def measure_model_latency_executor(
         trace_id=ctx.trace_id,
         session_id=ctx.session_id,
         span=request.span,
-        since=request.window,
+        since_window=request.window,
         limit=request.limit,
     )
     data = await _read_tempo(request, trace_id=ctx.trace_id, session_id=ctx.session_id)
@@ -1702,7 +1702,7 @@ async def search_logs_executor(
         session_id=session_id,
         action=action,
         index=index,
-        since=_parse_since(since),
+        since_window=_parse_since(since),
     )
     url = f"{settings.elasticsearch_url.rstrip('/')}{path}"
     try:

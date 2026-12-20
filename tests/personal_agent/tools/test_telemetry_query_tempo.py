@@ -263,6 +263,20 @@ async def test_latency_sends_one_bounded_get_to_the_search_api() -> None:
 
 
 @pytest.mark.asyncio
+async def test_started_event_names_the_window_since_window_not_since() -> None:
+    """FRE-1896: ``since`` is a date in the log index, so the window text goes in ``since_window``."""
+    with patch("personal_agent.tools.telemetry_query.log") as mock_log:
+        await _run(_Recorder(), since="6h")
+
+    started = [
+        c for c in mock_log.info.call_args_list if c.args[0] == "measure_model_latency_started"
+    ]
+    assert len(started) == 1
+    assert started[0].kwargs["since_window"] == "6h"
+    assert "since" not in started[0].kwargs
+
+
+@pytest.mark.asyncio
 async def test_filters_and_the_slm_span_kind_build_the_expected_traceql() -> None:
     rec = _Recorder()
     await _run(

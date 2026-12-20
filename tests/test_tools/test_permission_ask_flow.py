@@ -209,6 +209,26 @@ class TestTheCard:
         assert "exact arg" in error["message"]
 
     @pytest.mark.asyncio
+    async def test_the_refused_subject_is_logged_as_refused_subject(
+        self, worker: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FRE-1896: ``refused`` is a long in the log index, so the text goes in ``refused_subject``."""
+        use_rules(monkeypatch)
+        layer = _layer(_Recorder().run, transport=_transport("deny"))
+        with (
+            patch("personal_agent.tools.executor.settings", _settings(ui_enabled=True)),
+            patch("personal_agent.tools.executor.log") as log,
+        ):
+            await _call(layer, worker, {"x": "exact arg"})
+
+        emitted = {
+            c.args[0]: c.kwargs for c in [*log.info.call_args_list, *log.warning.call_args_list]
+        }
+        for event in ("permission_evaluated", "approval_denied"):
+            assert emitted[event]["refused_subject"], event
+            assert "refused" not in emitted[event], event
+
+    @pytest.mark.asyncio
     async def test_each_call_asks_again(
         self, worker: str | None, monkeypatch: pytest.MonkeyPatch
     ) -> None:

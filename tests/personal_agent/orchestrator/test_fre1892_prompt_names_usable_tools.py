@@ -103,6 +103,10 @@ def _legacy_prompt() -> str:
     FRE-1893 added one rule after the reasoning discipline, on purpose and once, for every turn.
     It is the only change of the owner's prompt start since FRE-1892, so it is part of the
     expected text here.
+
+    The test environment has no deployment block. The production start, with the block of
+    FRE-1901 (the one deliberate change after FRE-1893), is pinned in
+    ``test_fre1901_deployment_block.py``.
     """
     catalog = assemble_skill_catalog()
     base = (

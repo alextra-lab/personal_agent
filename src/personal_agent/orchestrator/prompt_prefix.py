@@ -231,13 +231,17 @@ def assemble_base_system_prompt(
             "You are running inside a Docker container on a cloud VPS.\n"
             "- App code is at `/app` — the host's repo mount point is NOT accessible from here\n"
             f"{read_code_hint}"
-            "- Configuration is injected as environment variables at startup; there is no `.env` file inside the container\n"
+            # FRE-1901: no line on where the configuration lives. The old line said "injected as
+            # environment variables"; the model settings, limits and budget are YAML files in the
+            # image (config/), and the model then claimed they were environment variables.
             "- Do NOT search for files at host filesystem paths (the host's repo checkout or home directory) — they do not exist inside the container\n"
             # FRE-1165: embeddings/reranker deliberately absent — that substrate is the
             # managed profile now (an external endpoint, not a Docker DNS name), and the
             # local containers they'd have named are stopped. Naming either wrongly gave
             # the model a dialable-looking address for something it can't reach.
-            "- All backend services are reachable via Docker internal DNS:\n"
+            # FRE-1901: "All backend services" was false: the primary model runs on a local model
+            # server outside Docker. The line names only the stores that the Compose network holds.
+            "- These stores are reachable via Docker internal DNS:\n"
             "    postgres:5432  |  neo4j:7687 (bolt) / neo4j:7474 (HTTP)  |  es-read:9200 (Elasticsearch, read only)\n"
             "    redis:6379"
         )

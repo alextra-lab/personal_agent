@@ -76,6 +76,16 @@ reviewed. Then `git pull --ff-only` on `main`, and move the ticket to `Awaiting 
   proof.
 - If the change touched logging, cost or memory writes, run
   `scripts/monitors/joinability_probe.py`.
+- After a gateway deploy, test the changed behaviour with probe turns (`docs/guides/PROBE_TURNS.md`),
+  but only if the trust ladder in `docs/plans/OWNER_CONSOLE.md` holds a probe-turn row with an
+  owner-dated grant. A proposal, in the guide or in a PR, grants nothing. Without that row, ask the
+  owner for each turn, as before. With it, run `make probe-turn MSG="..."`, then
+  `make probe-read TRACE=<trace_id>`, and report the `trace_id` and what you read.
+  - Stop at once if the owner has a test running, or if a measurement window is open on the Mac model
+    server. Probe turns load that server.
+  - Use the probe user only. A turn as the owner needs the owner's explicit OK, as before.
+  - A probe turn cannot test the phone, for example the iOS location prompt. Send those checks to the
+    owner.
 - If only the owner can check it, send one short numbered test.
 
 ## 8 — Close

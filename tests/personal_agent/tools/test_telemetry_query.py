@@ -191,6 +191,19 @@ async def test_search_builds_a_fixed_endpoint_and_a_time_bounded_body(
 
 
 @pytest.mark.asyncio
+async def test_started_event_names_the_window_since_window_not_since() -> None:
+    """FRE-1896: ``since`` is a date in the log index, so the window text goes in ``since_window``."""
+    rec = _Recorder()
+    with patch("personal_agent.tools.telemetry_query.log") as mock_log:
+        await _run(rec, action="search", index="agent-logs", since="6h")
+
+    started = [c for c in mock_log.info.call_args_list if c.args[0] == "search_logs_started"]
+    assert len(started) == 1
+    assert started[0].kwargs["since_window"] == "6h"
+    assert "since" not in started[0].kwargs
+
+
+@pytest.mark.asyncio
 async def test_count_sends_only_a_query_to_the_count_endpoint() -> None:
     rec = _Recorder(lambda _r: httpx.Response(200, json={"count": 7}))
     out = await _run(

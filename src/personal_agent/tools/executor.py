@@ -1303,7 +1303,7 @@ class ToolExecutionLayer:
             log.warning(
                 TOOL_SCHEMA_VALIDATION_FAILED,
                 tool_name=tool_name,
-                errors=schema_errors,
+                schema_errors=schema_errors,
                 arguments_preview={k: repr(v)[:80] for k, v in filtered_arguments.items()},
                 trace_id=trace_ctx.trace_id,
             )

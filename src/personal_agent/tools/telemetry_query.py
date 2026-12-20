@@ -1702,7 +1702,7 @@ async def search_logs_executor(
         session_id=session_id,
         action=action,
         index=index,
-        since=_parse_since(since),
+        since_window=_parse_since(since),
     )
     url = f"{settings.elasticsearch_url.rstrip('/')}{path}"
     try:

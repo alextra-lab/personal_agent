@@ -572,6 +572,22 @@ async def test_check_permissions_forbidden_in_modes_is_mode_refused(
 
 
 @pytest.mark.asyncio
+async def test_schema_failure_event_names_its_messages_schema_errors(
+    execution_layer, trace_ctx
+) -> None:
+    """FRE-1896: ``errors`` is an integer in the log index, so the messages go in ``schema_errors``."""
+    mock_log, calls = _capturing_log()
+    with patch("personal_agent.tools.executor.log", mock_log):
+        await execution_layer.execute_tool("test_tool", {"path": 42}, trace_ctx)
+
+    events = [kw for event, kw in calls if event == "tool_schema_validation_failed"]
+    assert len(events) == 1
+    assert isinstance(events[0]["schema_errors"], list)
+    assert events[0]["schema_errors"]
+    assert "errors" not in events[0]
+
+
+@pytest.mark.asyncio
 async def test_execute_tool_schema_violation_is_invalid_arguments(
     execution_layer, trace_ctx
 ) -> None:

@@ -92,15 +92,23 @@ any authenticated user, so a probe turn that recalled memory would put the facts
 its prompt, its answer and its stored session. Two gates stop this:
 
 - Stage 6 (`assemble_context`) runs no recall query. The memory status of the turn is
-  unavailable (cause `probe_turn`), never "memory holds nothing".
+  unavailable (cause `probe_turn`), never "memory holds nothing". The prompt line for this cause
+  is "Memory: not read on this turn by design (test identity).", not the "could not be reached"
+  line of a real failure (FRE-1895, `memory_state_line`). It rides the `memory_recall` tool
+  result after the current user turn, so it is in the volatile tail and not in the cached
+  prompt start. The turn-evidence record keeps the state `unavailable` and the cause `probe_turn`.
 - Each memory read of `MemoryService` that a turn can reach returns an empty result in a probe
   context, before any query (`_blind_to_probe`): `query_memory`, `query_memory_broad`,
   `suggest_proactive_raw`, `resolve_message_entity_names`, `fetch_session_discussed_entity_names`,
   the claim and stance reads, `get_user_interests`, `get_related_conversations` and
   `get_or_provision_user_person`. A new read of the service must carry the same decorator.
 
-A probe turn reads no stored location either. It gets the position of its own request when
-location is on and the request carries one, and a zone only when location is off.
+Context assembly reads no stored location for a probe turn. The turn gets the position of its own
+request when location is on and the request carries one, and a zone only when location is off. The
+`get_location` tool is the exception: it reads the consent and the stored position of `ctx.user_id`,
+which is the probe identity itself. No write path reaches that state (the consent routes are refused
+and `update_person_location` returns early), so it holds none unless someone seeds it by hand. The
+tool never reads the owner's state.
 
 ## Routes
 

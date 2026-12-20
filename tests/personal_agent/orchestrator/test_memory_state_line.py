@@ -374,3 +374,115 @@ class TestRenderStageReportWiredFromTheRealRender:
         assert ctx.turn_evidence is not None  # type: ignore[attr-defined]
         assert ctx.turn_evidence.recall.memory_state == "nothing_relevant"  # type: ignore[attr-defined]
         assert ctx.turn_evidence.recall.memory_state_cause is None  # type: ignore[attr-defined]
+
+
+# ── FRE-1895: a probe turn says memory is not read by design ────────────────────
+
+_PROBE_LINE = "Memory: not read on this turn by design (test identity)."
+
+
+def _probe_ctx() -> object:
+    """The report a probe turn carries from Stage 6 (``context.py``, FRE-1886)."""
+    return _make_ctx(
+        memory_context=None,
+        memory_status=MemoryStatusReport(recall=RecallStageReport(cause="probe_turn")),
+    )
+
+
+def _unwired_ctx() -> object:
+    return _make_ctx(
+        memory_context=None,
+        memory_status=MemoryStatusReport(recall=RecallStageReport(cause="memory_not_wired")),
+    )
+
+
+class TestFre1895ProbeTurnLine:
+    """AC-1 to AC-3 of FRE-1895: the probe line, the unchanged owner lines, the evidence cause."""
+
+    @pytest.mark.asyncio
+    async def test_probe_turn_renders_the_by_design_line_never_could_not_be_reached(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-1: the probe line is rendered and the outage line is not."""
+        client = await _run(_probe_ctx(), monkeypatch)
+        text = _dispatched_memory_text(client)
+
+        assert _PROBE_LINE in text
+        assert "could not be reached" not in text
+
+    @pytest.mark.asyncio
+    async def test_probe_line_never_claims_memory_is_empty(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """ADR-0148 D3: the line says memory is not read, never that it holds nothing."""
+        client = await _run(_probe_ctx(), monkeypatch)
+        text = _dispatched_memory_text(client).lower()
+
+        for phrase in ("no usable record", "no record", "empty", "nothing relevant", "failed"):
+            assert phrase not in text
+
+    @pytest.mark.asyncio
+    async def test_probe_line_rides_the_volatile_tail_not_the_system_prompt(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FRE-1815: the line is in the ``memory_recall`` tool result, never in a system turn."""
+        client = await _run(_probe_ctx(), monkeypatch)
+        messages = client.respond.call_args.kwargs["messages"]
+
+        for message in messages:
+            if message.get("role") == "system":
+                assert "test identity" not in str(message.get("content"))
+        assert _PROBE_LINE in _dispatched_memory_text(client)
+
+    @pytest.mark.asyncio
+    async def test_owner_failed_recall_still_says_could_not_be_reached(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-2: a failed owner recall keeps the outage line."""
+        client = await _run(_unavailable_ctx(), monkeypatch)
+        text = _dispatched_memory_text(client)
+
+        assert MEMORY_STATE_LINES[MemoryStatus.UNAVAILABLE] in text
+        assert "test identity" not in text
+
+    @pytest.mark.asyncio
+    async def test_owner_unwired_memory_still_says_could_not_be_reached(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-2: an unwired owner turn keeps the outage line."""
+        client = await _run(_unwired_ctx(), monkeypatch)
+        text = _dispatched_memory_text(client)
+
+        assert MEMORY_STATE_LINES[MemoryStatus.UNAVAILABLE] in text
+        assert "test identity" not in text
+
+    @pytest.mark.asyncio
+    async def test_owner_completed_recall_is_unchanged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-2: completed owner recalls render as before."""
+        populated = _dispatched_memory_text(await _run(_populated_ctx(), monkeypatch))
+        nothing = _dispatched_memory_text(await _run(_nothing_relevant_ctx(), monkeypatch))
+
+        assert "the orchestrator this team runs on" in populated
+        assert "test identity" not in populated
+        assert MEMORY_STATE_LINES[MemoryStatus.NOTHING_RELEVANT] in nothing
+        assert "test identity" not in nothing
+
+    @pytest.mark.asyncio
+    async def test_turn_evidence_still_names_the_probe_turn_cause(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-3: the evidence record keeps the state and the cause."""
+        ctx = _probe_ctx()
+        await _run(ctx, monkeypatch)
+
+        assert ctx.turn_evidence is not None  # type: ignore[attr-defined]
+        assert ctx.turn_evidence.recall.memory_state == "unavailable"  # type: ignore[attr-defined]
+        assert ctx.turn_evidence.recall.memory_state_cause == "probe_turn"  # type: ignore[attr-defined]
+
+    def test_the_probe_cause_in_context_assembly_is_the_one_the_line_keys_on(self) -> None:
+        """The constant that context assembly sets is the one the line keys on."""
+        from personal_agent.request_gateway.memory_status import PROBE_TURN_CAUSE
+
+        assert PROBE_TURN_CAUSE == "probe_turn"

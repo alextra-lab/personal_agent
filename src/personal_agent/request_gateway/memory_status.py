@@ -69,6 +69,40 @@ does that job, and this module adds none.
 """
 
 
+PROBE_TURN_CAUSE = "probe_turn"
+"""The recall-stage cause of a probe turn, which skips memory by design (FRE-1886)."""
+
+PROBE_TURN_MEMORY_LINE = "Memory: not read on this turn by design (test identity)."
+"""The line a probe turn renders in place of the ``UNAVAILABLE`` line (FRE-1895).
+
+A probe turn composes ``UNAVAILABLE`` (D3: a path that reports no completed run never claims
+absence), but "could not be reached" reads as an outage, and the model then says that it tried
+and failed. This line says what is true: no read was made. It never says that memory is empty
+or holds nothing relevant (D3). The recorded state stays ``unavailable`` with the cause
+``probe_turn``; only the rendered sentence differs, so the four-state vocabulary of D2 does not
+grow.
+"""
+
+
+def memory_state_line(report: MemoryStatusReport) -> str | None:
+    """The one line a turn renders for its memory status, or None when POPULATED.
+
+    Args:
+        report: The turn's composed memory-status report.
+
+    Returns:
+        ``None`` for ``POPULATED``. The probe line for an ``UNAVAILABLE`` turn whose recall
+        cause is :data:`PROBE_TURN_CAUSE`. Otherwise the line of ``MEMORY_STATE_LINES``, so a
+        real failure and an unwired turn keep "could not be reached".
+    """
+    status = report.status
+    if status is MemoryStatus.POPULATED:
+        return None
+    if status is MemoryStatus.UNAVAILABLE and report.recall.cause == PROBE_TURN_CAUSE:
+        return PROBE_TURN_MEMORY_LINE
+    return MEMORY_STATE_LINES[status]
+
+
 class RecallOutcome(StrEnum):
     """Whether a producing path established what exists (ADR-0148 D1/D3).
 
@@ -94,7 +128,8 @@ class RecallStageReport:
         outcome: Whether the path ran to completion. Defaults to the weaker claim, the
             same trap ``RecallDiscardReport.population`` closes for completeness claims.
         cause: A short machine-readable cause when the outcome is FAILED, for the evidence
-            record. Never rendered — the rendered vocabulary is the four states only.
+            record. Never rendered, with one exception: :data:`PROBE_TURN_CAUSE` selects the
+            probe line (:func:`memory_state_line`, FRE-1895).
     """
 
     outcome: RecallOutcome = RecallOutcome.NOT_REPORTED

@@ -9,9 +9,13 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from personal_agent.request_gateway.memory_status import (
+    MEMORY_STATE_LINES,
     MemoryStatus,
     MemoryStatusReport,
+    RecallAdmission,
     RecallOutcome,
     RecallStageReport,
     RenderStageReport,
@@ -234,3 +238,56 @@ class TestClassification:
 
         assert admission.admitted == 0
         assert admission.contentless == 0
+
+
+class TestFre1895MemoryStateLine:
+    """FRE-1895: the line a turn renders, by status and cause."""
+
+    def test_populated_has_no_line(self) -> None:
+        """A populated turn renders no line."""
+        from personal_agent.request_gateway.memory_status import memory_state_line
+
+        items = [{"type": "entity", "name": "K", "entity_type": "CONCEPT", "description": "d"}]
+        report = MemoryStatusReport(
+            recall=RecallStageReport(RecallOutcome.COMPLETED),
+            admission=classify_recall_admission(items),
+        )
+        assert memory_state_line(report) is None
+
+    def test_probe_cause_gets_the_by_design_line(self) -> None:
+        """The probe cause renders the by-design line, still UNAVAILABLE."""
+        from personal_agent.request_gateway.memory_status import (
+            PROBE_TURN_MEMORY_LINE,
+            memory_state_line,
+        )
+
+        report = MemoryStatusReport(recall=RecallStageReport(cause="probe_turn"))
+        assert report.status is MemoryStatus.UNAVAILABLE
+        assert memory_state_line(report) == PROBE_TURN_MEMORY_LINE
+        assert "could not be reached" not in PROBE_TURN_MEMORY_LINE
+
+    @pytest.mark.parametrize("cause", ["memory_not_wired", "memory_query_failed", None])
+    def test_every_other_unavailable_cause_keeps_could_not_be_reached(
+        self, cause: str | None
+    ) -> None:
+        """A real failure and an unwired turn keep the outage line."""
+        from personal_agent.request_gateway.memory_status import memory_state_line
+
+        report = MemoryStatusReport(recall=RecallStageReport(RecallOutcome.FAILED, cause))
+        assert memory_state_line(report) == MEMORY_STATE_LINES[MemoryStatus.UNAVAILABLE]
+
+    def test_nothing_relevant_and_withheld_lines_are_unchanged(self) -> None:
+        """The other two non-populated lines are unchanged."""
+        from personal_agent.request_gateway.memory_status import memory_state_line
+
+        done = RecallStageReport(RecallOutcome.COMPLETED)
+        assert (
+            memory_state_line(MemoryStatusReport(recall=done))
+            == MEMORY_STATE_LINES[MemoryStatus.NOTHING_RELEVANT]
+        )
+        withheld = MemoryStatusReport(
+            recall=done,
+            admission=RecallAdmission(with_content_renderable=1),
+            budget_dropped_recall_items=True,
+        )
+        assert memory_state_line(withheld) == MEMORY_STATE_LINES[MemoryStatus.WITHHELD]

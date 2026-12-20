@@ -255,7 +255,11 @@ sub_agent_tools:
 #   web_search               reads the web. It bills Exa and Brave outside the cost gate, so the
 #                            probe cap does not cover it.
 #   weather                  reads a public forecast.
-#   get_location             reads the position of this turn only. It stores nothing.
+#   get_location             reads the consent and the stored position of the probe identity
+#                            itself (ctx.user_id). It writes nothing. No write path reaches
+#                            that state (the consent routes are refused and
+#                            update_person_location returns early), so it holds none unless
+#                            someone seeds it by hand. It never reads the owner's state.
 #   read_skill               reads the checked-in skill files, and only a file that the skill
 #                            folder lists (FRE-1890). It opens no other path, and it reads and
 #                            writes no owner data. A skill can reveal a skill-provided tool

@@ -134,13 +134,12 @@ from personal_agent.orchestrator.untrusted_channel import (
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.request_gateway.budget import estimate_tokens
 from personal_agent.request_gateway.memory_status import (
-    MEMORY_STATE_LINES,
-    MemoryStatus,
     MemoryStatusReport,
     RecallOutcome,
     RecallStageReport,
     RenderStageReport,
     classify_recall_admission,
+    memory_state_line,
 )
 from personal_agent.telemetry import (
     BROKEN_TOOL_CALL_REPLY,
@@ -8234,9 +8233,12 @@ async def step_llm_call(
         # after the render call above so a POPULATED turn whose context was only
         # standing behavioural stances (no recall content) still gets the line: the
         # status is scoped to the recall layer (D2), not to whether a section rendered.
-        _memory_state = ctx.memory_status.status
-        if _memory_state is not MemoryStatus.POPULATED:
-            _state_line = MEMORY_STATE_LINES[_memory_state]
+        # FRE-1895: a probe turn renders its own line (memory not read by design), never
+        # "could not be reached". The section rides the memory_recall tool result after the
+        # current user turn (below), the volatile tail, so the line never touches the cached
+        # prompt start (FRE-1815).
+        _state_line = memory_state_line(ctx.memory_status)
+        if _state_line is not None:
             memory_section = f"{memory_section}\n\n{_state_line}" if memory_section else _state_line
 
         # FRE-1566 (ADR-0140 T2): the user's :Person profile facts are knowledge-graph

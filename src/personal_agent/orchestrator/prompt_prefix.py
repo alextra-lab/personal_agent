@@ -98,7 +98,7 @@ class BaseSystemPrompt:
     """The static system prompt before the tool blocks.
 
     Attributes:
-        text: The prompt: grounding contract, reasoning discipline, deployment context, operator
+        text: The prompt: grounding contract, reasoning discipline, tool-error rule, deployment context, operator
             stanza and skill catalog, in that order.
         skill_catalog: The skill catalog block alone. Empty when no skill is listed, and when
             the turn does not hold ``read_skill``.
@@ -125,12 +125,16 @@ def assemble_base_system_prompt(
     from personal_agent.orchestrator.prompts import (  # noqa: PLC0415
         GROUNDING_CONTRACT_PROMPT,
         REASONING_DISCIPLINE_PROMPT,
+        TOOL_FAILURE_PROMPT,
     )
     from personal_agent.orchestrator.skills import assemble_skill_catalog  # noqa: PLC0415
 
     # FRE-1549: the reasoning discipline rides the same static seed, so it sits in the
     # cached prefix on every primary turn. Not behind a skill keyword.
-    system_prompt = f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}"
+    # FRE-1893: the tool-error rule follows it. One text for every mode and tool set.
+    system_prompt = (
+        f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
+    )
 
     # Inject deployment context so the model doesn't try to access host-only paths.
     # Tool-name hints are appended later, only when tools are actually being passed

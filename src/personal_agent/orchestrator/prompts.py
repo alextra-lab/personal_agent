@@ -90,6 +90,29 @@ wrong step you did not take: a manufactured one is confabulation, and showing no
 
 
 # ============================================================================
+# Tool errors (FRE-1893)
+#
+# Unconditional and STATIC, like the reasoning discipline: one text for every mode, every tool
+# set and every probe turn, in the cached system prompt. It names no tool, so the prompt start
+# stays stable per tool set (FRE-1815, FRE-1892). It sits in the base prompt, not in a skill:
+# `weather` and `get_location` have no skill, and a skill loads on about 3% of turns
+# (ADR-0156 D2 amendment, FRE-1592). The fields it names are the envelope of
+# ``tools/contract.py``: ``{"ok": false, "error": {code, message, retryable, next_action}}``.
+# ============================================================================
+
+TOOL_FAILURE_PROMPT = """## Tool errors
+If a tool result has `"ok": false`, or holds no data, say which tool failed and give the \
+reason. For `"ok": false`, quote the `code` and the `message` in `error`, as the tool wrote \
+them. For an empty result, say that it was empty.
+Do not give the answer that the tool was to give. Do not guess it, and do not take it from \
+your own knowledge.
+Repeat a call only if `retryable` is true, and change it as `next_action` says. If \
+`next_action` names another tool, you may call that tool. Otherwise stop, and report the \
+failure.
+"""
+
+
+# ============================================================================
 # Current Date & Time (FRE-1298)
 #
 # Unconditional, VOLATILE-tail-only (ADR-0081 D1) — never spliced into

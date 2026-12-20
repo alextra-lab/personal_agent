@@ -209,22 +209,19 @@ def configure_dspy_lm(
         component="dspy_adapter",
     )
 
-    # FRE-1902: the thinking control of every other local call. The Qwen4 template refuses
-    # a body without ``chat_template_kwargs`` (FRE-1804), so this path sent a body that the
-    # server answered with an error and the reflection fell to the manual client. The block
-    # comes from the same builder as the client's, for the resolved dialect and mode; a
-    # dialect that sends none for this mode (thinking on, plain ``llamacpp_qwen``) adds no key.
+    # FRE-1902: the parameters of every other local call. The Qwen4 template refuses a body
+    # without ``chat_template_kwargs`` (FRE-1804), so this path sent a body that the server
+    # answered with an error and the reflection fell to the manual client. It also ran at
+    # DSPy's default sampler, not the one that the resolved mode declares. Both now come from
+    # the builder that the client uses (thinking control, samplers, ``extra_body``), so the
+    # two cannot drift. A mode that declares nothing for a key adds no key.
     from personal_agent.config import load_model_config  # noqa: PLC0415
-    from personal_agent.llm_client.litellm_client import (  # noqa: PLC0415
-        declared_chat_template_kwargs,
-    )
+    from personal_agent.llm_client.litellm_client import _dialect_params  # noqa: PLC0415
 
     local_kwargs: dict[str, Any] = {}
     dialect = model_def.resolve_dialect(load_model_config().providers.get(model_def.provider or ""))
     if dialect is not None:
-        template_kwargs = declared_chat_template_kwargs(dialect, model_def.resolve_mode())
-        if template_kwargs is not None:
-            local_kwargs["extra_body"] = {"chat_template_kwargs": template_kwargs}
+        local_kwargs = _dialect_params(dialect, model_def.resolve_mode())
 
     return dspy.LM(
         model=f"openai/{model_id}",

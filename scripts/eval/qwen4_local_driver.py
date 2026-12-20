@@ -761,9 +761,48 @@ def run_session(out_dir: Path, *, only: str | None, limit: int | None) -> int:
     return code
 
 
+CAPTAINS_LOG_SIDE_B = "outputs-sonnet.jsonl"
+
+
+def stage_captains_log_inputs(target: Path, inputs: Path) -> Path:
+    """Copy the stored turns c01 to c10, and side B (the Sonnet outputs), into ``target``.
+
+    The copy is the only read of the archive. ``pull`` is never run: it overwrites the inputs
+    with new production turns. Side B must sit beside the inputs, and the run refuses without
+    it, because a run that cannot be judged as a pair is not worth the Mac's time.
+
+    Args:
+        target: The private run directory.
+        inputs: The archived ``inputs.jsonl``.
+
+    Returns:
+        The path of the staged inputs.
+
+    Raises:
+        DriverRefusal: Side B is missing, or a turn of c01 to c10 is missing from a file.
+    """
+    side_b = inputs.parent / CAPTAINS_LOG_SIDE_B
+    if not side_b.is_file():
+        raise DriverRefusal(f"side B ({CAPTAINS_LOG_SIDE_B}) is not beside the inputs")
+    wanted = [f"c{n:02d}" for n in range(1, 11)]
+    for source in (inputs, side_b):
+        rows = [
+            json.loads(line) for line in source.read_text(encoding="utf-8").splitlines() if line
+        ]
+        kept = [r for r in rows if r.get("rid") in wanted]
+        missing = sorted(set(wanted) - {str(r["rid"]) for r in kept})
+        if missing:
+            raise DriverRefusal(f"{source.name} lacks {missing}")
+        path = target / source.name
+        path.write_text("".join(json.dumps(r) + "\n" for r in kept), encoding="utf-8")
+        path.chmod(0o600)
+    return target / inputs.name
+
+
 def run_captains_log(out_dir: Path, *, inputs: Path, limit: int | None) -> int:
     """``generate`` on the stored turns c01 to c10. Never ``pull`` and never ``judge``."""
     target = _private_dir(out_dir / "captains-log")
+    staged = stage_captains_log_inputs(target, inputs)
     with qwen4_worker() as log:
         import dspy  # type: ignore[import-untyped]  # noqa: PLC0415
         from scripts.eval.fre1628_captains_log_ab import harness  # noqa: PLC0415
@@ -772,10 +811,7 @@ def run_captains_log(out_dir: Path, *, inputs: Path, limit: int | None) -> int:
         dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
         harness.ARMS["qwen4"] = DEPLOYMENT_KEY
         harness.OUT_DIR = target
-        harness.INPUTS = target / "inputs.jsonl"
-        wanted = {f"c{n:02d}" for n in range(1, 11)}
-        rows = [r for r in harness._read_jsonl(inputs) if r.get("rid") in wanted]
-        harness._write_jsonl(harness.INPUTS, rows)
+        harness.INPUTS = staged
         code = asyncio.run(harness.generate("qwen4", limit=limit))
     log.write_jsonl(target / "calls.jsonl")
     return code

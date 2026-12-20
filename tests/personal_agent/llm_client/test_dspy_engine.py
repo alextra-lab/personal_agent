@@ -154,3 +154,63 @@ def test_local_thinking_on_job_on_the_plain_dialect_sends_no_block(
     _run(target, is_cloud=False, prompt="plain")
 
     assert "chat_template_kwargs" not in json.loads(wire[0].content)
+
+
+@pytest.mark.parametrize(
+    ("mode", "sampler"),
+    [
+        (
+            "worker",
+            {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+        ),
+        (
+            "default",
+            {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0},
+        ),
+    ],
+)
+def test_local_qwen4_job_sends_the_declared_sampler_of_its_mode(
+    wire: list[httpx.Request], mode: str, sampler: dict[str, float]
+) -> None:
+    """FRE-1902: a local DSPy call runs as the deployment is configured, not at DSPy's defaults.
+
+    The sampler comes from the builder that the local client uses, so the two cannot drift.
+    """
+    _run(_catalog_target("qwen4-35b-a3b", mode), is_cloud=False, prompt="sampler")
+
+    body = json.loads(wire[0].content)
+    assert {k: body[k] for k in sampler} == sampler
+
+
+def test_the_dspy_sampler_is_the_clients_own_block() -> None:
+    """The DSPy path adds no value that the client's builder would not send."""
+    from personal_agent.llm_client.litellm_client import _dialect_params
+
+    definition = _catalog_target("qwen4-35b-a3b", "worker")
+    dialect = definition.resolve_dialect(load_model_config().providers["slm_local"])
+    assert dialect is not None
+    declared = _dialect_params(dialect, definition.resolve_mode())
+
+    with patch.object(
+        dspy_adapter, "resolve_dspy_target", return_value=("deployment", definition, False)
+    ):
+        lm = dspy_adapter.configure_dspy_lm("captains_log", base_url="http://slm.invalid")
+
+    assert lm.kwargs["extra_body"] == declared["extra_body"]
+    for name in ("temperature", "top_p", "presence_penalty"):
+        assert lm.kwargs[name] == declared[name]
+
+
+def test_local_thinking_on_job_on_the_plain_dialect_sends_its_sampler(
+    wire: list[httpx.Request],
+) -> None:
+    """The plain dialect keeps its own sampler, and still sends no thinking block."""
+    target = _catalog_target("qwen3.8-flash-next")
+    mode = target.resolve_mode()
+
+    _run(target, is_cloud=False, prompt="plain sampler")
+
+    body = json.loads(wire[0].content)
+    assert body["temperature"] == mode.temperature
+    assert body["top_p"] == mode.top_p
+    assert "chat_template_kwargs" not in body

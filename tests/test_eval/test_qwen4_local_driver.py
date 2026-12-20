@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 
 import litellm
@@ -339,3 +341,41 @@ def test_a_resolver_that_a_late_import_kept_stops_redirecting_at_exit() -> None:
         assert kept("captains_log") == driver.DEPLOYMENT_KEY
 
     assert kept("captains_log") != driver.DEPLOYMENT_KEY
+
+
+def _archive(tmp_path: Path, rids: list[str], *, side_b: bool = True) -> Path:
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    names = ["inputs.jsonl"] + (["outputs-sonnet.jsonl"] if side_b else [])
+    for name in names:
+        (archive / name).write_text("".join(json.dumps({"rid": r}) + "\n" for r in rids))
+    return archive / "inputs.jsonl"
+
+
+def test_staging_copies_c01_to_c10_and_side_b_and_nothing_else(tmp_path: Path) -> None:
+    """Rows beyond c10 stay in the archive, and the copies are private."""
+    inputs = _archive(tmp_path, [f"c{n:02d}" for n in range(1, 14)])
+    target = tmp_path / "run"
+    target.mkdir()
+
+    staged = driver.stage_captains_log_inputs(target, inputs)
+
+    assert staged == target / "inputs.jsonl"
+    for name in ("inputs.jsonl", "outputs-sonnet.jsonl"):
+        rids = [json.loads(line)["rid"] for line in (target / name).read_text().splitlines()]
+        assert rids == [f"c{n:02d}" for n in range(1, 11)]
+        assert (target / name).stat().st_mode & 0o777 == 0o600
+
+
+def test_staging_refuses_without_side_b(tmp_path: Path) -> None:
+    """A run that cannot be judged as a pair does not start."""
+    inputs = _archive(tmp_path, [f"c{n:02d}" for n in range(1, 11)], side_b=False)
+    with pytest.raises(driver.DriverRefusal, match="side B"):
+        driver.stage_captains_log_inputs(tmp_path, inputs)
+
+
+def test_staging_refuses_a_missing_turn(tmp_path: Path) -> None:
+    """Nine turns are not a ten-pair run."""
+    inputs = _archive(tmp_path, [f"c{n:02d}" for n in range(1, 10)])
+    with pytest.raises(driver.DriverRefusal, match="c10"):
+        driver.stage_captains_log_inputs(tmp_path, inputs)

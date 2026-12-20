@@ -96,7 +96,7 @@ def test_the_context_refuses_before_it_patches_anything(monkeypatch: pytest.Monk
         settings, "database_url", "postgresql+asyncpg://u:p@localhost:5432/db"
     )  # fre-375-allow: seeded negative
     before = litellm.completion
-    with pytest.raises(driver.DriverRefusal, match="database_url"), driver.qwen4_worker():
+    with pytest.raises(driver.DriverRefusal, match="database_url"), driver.qwen4_run(mode="worker"):
         pytest.fail("the body must not run")
     assert litellm.completion is before
 
@@ -213,7 +213,7 @@ def test_a_local_call_is_recorded_with_what_went_on_the_wire() -> None:
 
     (record,) = log.calls
     assert record.chat_template_kwargs == _WORKER_BLOCK
-    assert record.thinking_off_on_request is True
+    assert record.thinking_on_request is False
     assert record.tool_choice == "forced:emit"
     assert (record.finish_reason, record.truncated, record.reasoning_tokens) == ("stop", False, 0)
     assert record.latency_s is not None
@@ -275,7 +275,7 @@ def test_the_context_sets_the_mode_and_routes_only_the_study_roles() -> None:
     original_loader = model_loader._load_model_config_at_path
     original_completion = litellm.completion
 
-    with driver.qwen4_worker() as log:
+    with driver.qwen4_run(mode="worker") as log:
         definition = load_model_config().models[driver.DEPLOYMENT_KEY]
         assert definition.resolve_mode().enable_thinking is False
         # The names that the producers bound when they were imported.
@@ -297,7 +297,10 @@ def test_the_context_sets_the_mode_and_routes_only_the_study_roles() -> None:
 
 @pytest.mark.usefixtures("no_real_connection")
 def test_a_paid_call_inside_the_context_is_refused_even_if_the_producer_swallows_it() -> None:
-    with pytest.raises(driver.DriverRefusal, match="refused inside the run"), driver.qwen4_worker():
+    with (
+        pytest.raises(driver.DriverRefusal, match="refused inside the run"),
+        driver.qwen4_run(mode="worker"),
+    ):
         # Imported inside the body, so it is the entry point that the driver patched.
         from litellm import completion as dispatch
 
@@ -309,14 +312,17 @@ def test_a_paid_call_inside_the_context_is_refused_even_if_the_producer_swallows
 @pytest.mark.usefixtures("no_real_connection")
 def test_a_connection_to_another_host_is_refused() -> None:
     documentation_address = ("192.0.2.10", 443)
-    with pytest.raises(driver.DriverRefusal, match="refused inside the run"), driver.qwen4_worker():
+    with (
+        pytest.raises(driver.DriverRefusal, match="refused inside the run"),
+        driver.qwen4_run(mode="worker"),
+    ):
         with pytest.raises(driver.DriverRefusal, match="not loopback"):
             socket.socket().connect(documentation_address)
 
 
 def test_the_context_leaves_the_socket_as_it_found_it(no_real_connection: None) -> None:
     before = socket.socket.connect
-    with driver.qwen4_worker():
+    with driver.qwen4_run(mode="worker"):
         assert socket.socket.connect is not before
     assert socket.socket.connect is before
 
@@ -336,7 +342,7 @@ def test_a_resolver_that_a_late_import_kept_stops_redirecting_at_exit() -> None:
     """A module first imported inside the body holds the redirecting function after the run."""
     from personal_agent import config as config_pkg
 
-    with driver.qwen4_worker():
+    with driver.qwen4_run(mode="worker"):
         kept = config_pkg.resolve_role_model_key
         assert kept("captains_log") == driver.DEPLOYMENT_KEY
 
@@ -386,7 +392,7 @@ def test_a_swallowed_refusal_still_leaves_the_call_record(tmp_path: Path) -> Non
     """The run that needs its record most must not lose it: the record is written in a finally."""
     calls = tmp_path / "calls.jsonl"
     with pytest.raises(driver.DriverRefusal, match="refused inside the run"):
-        with driver.qwen4_worker(calls_path=calls):
+        with driver.qwen4_run(mode="worker", calls_path=calls):
             from litellm import completion as dispatch
 
             with pytest.raises(driver.DriverRefusal):  # the producer's `except Exception`
@@ -406,7 +412,10 @@ def test_a_harness_error_still_leaves_the_calls_that_were_made(
     monkeypatch.setattr(litellm, "acompletion", _fine)
     calls = tmp_path / "calls.jsonl"
 
-    with pytest.raises(RuntimeError, match="harness failed"), driver.qwen4_worker(calls_path=calls):
+    with (
+        pytest.raises(RuntimeError, match="harness failed"),
+        driver.qwen4_run(mode="worker", calls_path=calls),
+    ):
         definition = load_model_config().models[driver.DEPLOYMENT_KEY]
         from litellm import acompletion as dispatch
 
@@ -419,7 +428,7 @@ def test_a_harness_error_still_leaves_the_calls_that_were_made(
 
     (record,) = [json.loads(line) for line in calls.read_text().splitlines()]
     assert record["finish_reason"] == "stop"
-    assert record["thinking_off_on_request"] is True
+    assert record["thinking_on_request"] is False
 
 
 @pytest.mark.parametrize("harness", ["span", "entity", "session", "captains-log"])
@@ -427,22 +436,22 @@ def test_a_second_run_with_the_same_id_is_refused_and_leaves_the_first_alone(
     tmp_path: Path, harness: str
 ) -> None:
     """No run overwrites another: the check comes before any file of the new run."""
-    first = driver.new_run_dir(tmp_path, harness, "r1")
+    first = driver.new_run_dir(tmp_path, harness, "worker", "r1")
     (first / "calls.jsonl").write_text("first")
 
     with pytest.raises(driver.DriverRefusal, match="never overwrites"):
-        driver.new_run_dir(tmp_path, harness, "r1")
+        driver.new_run_dir(tmp_path, harness, "worker", "r1")
 
     assert (first / "calls.jsonl").read_text() == "first"
     assert first.stat().st_mode & 0o777 == 0o700
-    driver.new_run_dir(tmp_path, harness, "r2")  # another id is fine
+    driver.new_run_dir(tmp_path, harness, "worker", "r2")  # another id is fine
 
 
 @pytest.mark.parametrize("run_id", ["../x", "a/b", "", ".hidden", "a b"])
 def test_a_run_id_that_is_not_a_plain_name_is_refused(tmp_path: Path, run_id: str) -> None:
     """The id names a directory, so it cannot climb out of the output root."""
     with pytest.raises(driver.DriverRefusal, match="plain name"):
-        driver.new_run_dir(tmp_path, "session", run_id)
+        driver.new_run_dir(tmp_path, "session", "worker", run_id)
 
 
 @pytest.mark.parametrize("subcommand", ["session", "captains-log"])
@@ -450,13 +459,178 @@ def test_session_and_captains_log_require_a_run_id(subcommand: str) -> None:
     """Both took fixed file names before, so a second run overwrote the first."""
     extra = ["--inputs", "x"] if subcommand == "captains-log" else []
     with pytest.raises(SystemExit):
-        driver.main([subcommand, *extra])
+        driver.main([subcommand, "--mode", "worker", *extra])
 
 
 def test_an_existing_run_id_stops_run_session_before_the_context_is_entered(
     tmp_path: Path,
 ) -> None:
     """An existing run id stops ``run_session`` before the context is entered."""
-    driver.new_run_dir(tmp_path, "session", "r1")
+    driver.new_run_dir(tmp_path, "session", "worker", "r1")
     with pytest.raises(driver.DriverRefusal, match="never overwrites"):
-        driver.run_session(tmp_path, run_id="r1", only="ac12", limit=1)
+        driver.run_session(tmp_path, run_id="r1", mode="worker", only="ac12", limit=1)
+
+
+# ── the two modes ─────────────────────────────────────────────────────────────
+
+_FAST_BLOCK = {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": "low"}
+
+
+def _fast_call(**overrides: object) -> dict[str, object]:
+    return _local_call(extra_body={"chat_template_kwargs": _FAST_BLOCK}, **overrides)
+
+
+def _fast_tripwire(log: driver.CallLog, original: object, mode: str = "fast") -> object:
+    return driver._make_tripwire(
+        log,
+        "acompletion",
+        original,  # type: ignore[arg-type]
+        local_origin=_LOCAL_ORIGIN,
+        local_model=_LOCAL_MODEL,
+        mode=mode,
+        token_cap=16384,
+    )
+
+
+def _capturing(seen: list[dict[str, object]]) -> object:
+    async def provider(**kwargs: object) -> SimpleNamespace:
+        seen.append(dict(kwargs))
+        return await _fine()
+
+    return provider
+
+
+@pytest.mark.parametrize("subcommand", ["span", "entity", "session", "captains-log"])
+def test_the_mode_flag_is_required_on_every_command(subcommand: str) -> None:
+    """No default: a run states its arm."""
+    extra = ["--inputs", "x"] if subcommand == "captains-log" else []
+    with pytest.raises(SystemExit):
+        driver.main([subcommand, "--run-id", "r", *extra])
+
+
+@pytest.mark.parametrize("mode", ["default", "deep", "planner", ""])
+def test_a_mode_outside_the_study_is_refused(mode: str, tmp_path: Path) -> None:
+    """``default`` and ``deep`` may come later by owner decision; until then they are refused."""
+    with pytest.raises(driver.DriverRefusal, match="not run by this study"):
+        driver.check_mode(mode)
+    with pytest.raises(driver.DriverRefusal, match="not run by this study"):
+        driver.check_local_target(load_model_config(), mode=mode)
+    with pytest.raises(driver.DriverRefusal, match="not run by this study"):
+        driver.new_run_dir(tmp_path, "span", mode, "r1")
+    with pytest.raises(driver.DriverRefusal, match="not run by this study"):
+        with driver.qwen4_run(mode=mode):
+            pytest.fail("the body must not run")
+    with pytest.raises(SystemExit):
+        driver.main(["span", "--run-id", "r", "--mode", mode])
+
+
+@pytest.mark.parametrize("mode", ["worker", "fast"])
+def test_the_real_catalog_entry_can_run_each_mode(mode: str) -> None:
+    """Both modes of the study send a form that the Qwen4 template accepts."""
+    driver.check_local_target(load_model_config(), mode=mode)
+
+
+@pytest.mark.usefixtures("no_real_connection")
+def test_the_fast_context_sets_thinking_on_with_the_fast_samplers() -> None:
+    """The catalog copy that every producer reads holds ``fast``, and the DSPy path sees it too."""
+    from personal_agent.llm_client.dspy_adapter import resolve_dspy_target
+
+    with driver.qwen4_run(mode="fast"):
+        spec = load_model_config().models[driver.DEPLOYMENT_KEY].resolve_mode()
+        assert (spec.enable_thinking, spec.reasoning_effort) == (True, "low")
+        assert (spec.temperature, spec.top_p) == (1.0, 0.95)
+        assert resolve_dspy_target(driver.DEPLOYMENT_KEY)[1].resolve_mode() == spec
+    assert load_model_config().models[driver.DEPLOYMENT_KEY].default_mode == "default"
+
+
+def test_a_fast_call_is_recorded_with_thinking_on_and_its_mode() -> None:
+    """The record states the mode, what thinking was on the wire, and that they match."""
+    log = driver.CallLog()
+    asyncio.run(_fast_tripwire(log, _fine)(**_fast_call()))  # type: ignore[operator]
+
+    (record,) = log.calls
+    assert (record.mode, record.thinking_on_request, record.thinking_matches_mode) == (
+        "fast",
+        True,
+        True,
+    )
+    assert record.chat_template_kwargs == _FAST_BLOCK
+    assert (record.finish_reason, record.reasoning_tokens) == ("stop", 0)
+
+
+@pytest.mark.parametrize(
+    ("mode", "call"),
+    [
+        ("fast", _local_call()),  # thinking off on the wire in the thinking arm
+        ("worker", _fast_call()),  # thinking on on the wire in the non-thinking arm
+        ("fast", _local_call(extra_body={})),  # no thinking control at all
+        ("worker", _local_call(extra_body={})),
+    ],
+)
+def test_a_call_whose_thinking_does_not_match_the_mode_is_refused(
+    mode: str, call: dict[str, object]
+) -> None:
+    """A call in the wrong state would silently turn one arm into the other."""
+    seen: list[dict[str, object]] = []
+    log = driver.CallLog()
+    with pytest.raises(driver.DriverRefusal, match="thinking on the wire"):
+        asyncio.run(_fast_tripwire(log, _capturing(seen), mode)(**call))  # type: ignore[operator]
+    assert seen == []
+
+
+@pytest.mark.parametrize("cap_key", ["max_tokens", "max_completion_tokens"])
+def test_a_low_cap_is_raised_in_fast_mode_and_both_values_are_recorded(cap_key: str) -> None:
+    """Thinking counts toward ``max_tokens``: a cap sized for a non-thinking call truncates it."""
+    seen: list[dict[str, object]] = []
+    log = driver.CallLog()
+    call = _fast_call()
+    call.pop("max_tokens")
+    call[cap_key] = 4096
+
+    asyncio.run(_fast_tripwire(log, _capturing(seen))(**call))  # type: ignore[operator]
+
+    assert seen[0][cap_key] == 16384
+    (record,) = log.calls
+    assert (record.max_tokens_original, record.max_tokens) == (4096, 16384)
+
+
+def test_a_cap_at_or_above_the_maximum_and_a_missing_cap_are_left_alone_in_fast_mode() -> None:
+    """Only a cap below the deployment's maximum is raised: never lowered, never invented."""
+    seen: list[dict[str, object]] = []
+    log = driver.CallLog()
+    guarded = _fast_tripwire(log, _capturing(seen))
+    asyncio.run(guarded(**_fast_call(max_tokens=20000)))  # type: ignore[operator]
+    no_cap = _fast_call()
+    no_cap.pop("max_tokens")
+    asyncio.run(guarded(**no_cap))  # type: ignore[operator]
+
+    assert seen[0]["max_tokens"] == 20000
+    assert "max_tokens" not in seen[1]
+    assert [(c.max_tokens_original, c.max_tokens) for c in log.calls] == [
+        (20000, 20000),
+        (None, None),
+    ]
+
+
+def test_the_worker_arm_keeps_its_cap() -> None:
+    """The raise is fast-only: the worker arm is not changed."""
+    seen: list[dict[str, object]] = []
+    log = driver.CallLog()
+
+    asyncio.run(_fast_tripwire(log, _capturing(seen), "worker")(**_local_call(max_tokens=4096)))  # type: ignore[operator]
+
+    assert seen[0]["max_tokens"] == 4096
+    (record,) = log.calls
+    assert (record.max_tokens_original, record.max_tokens) == (4096, 4096)
+
+
+def test_worker_and_fast_runs_with_the_same_run_id_do_not_collide(tmp_path: Path) -> None:
+    """The mode is a directory level, so the two arms of one study can share an id."""
+    worker = driver.new_run_dir(tmp_path, "span", "worker", "r1")
+    fast = driver.new_run_dir(tmp_path, "span", "fast", "r1")
+
+    assert worker != fast
+    assert worker.parent.name == "worker"
+    assert fast.parent.name == "fast"
+    with pytest.raises(driver.DriverRefusal, match="never overwrites"):
+        driver.new_run_dir(tmp_path, "span", "fast", "r1")

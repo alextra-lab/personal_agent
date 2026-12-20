@@ -126,6 +126,10 @@ def _catalog_target(key: str, mode: str | None = None) -> ModelDefinition:
             "default",
             {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": "high"},
         ),
+        (
+            "fast",
+            {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": "low"},
+        ),
     ],
 )
 def test_local_qwen4_job_sends_its_thinking_control(
@@ -165,6 +169,10 @@ def test_local_thinking_on_job_on_the_plain_dialect_sends_no_block(
         ),
         (
             "default",
+            {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0},
+        ),
+        (
+            "fast",
             {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0},
         ),
     ],

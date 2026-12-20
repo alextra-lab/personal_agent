@@ -6,10 +6,16 @@ no edit to it and no edit to ``config/``. Four things hold for every run, and ea
 before a request leaves the process when it does not hold:
 
 1. **The deployment is local.** ``qwen4-35b-a3b`` must resolve to provider ``slm_local``,
-   placement LOCAL, dialect ``llamacpp_qwen4``, and its ``worker`` mode must send thinking off.
-2. **The mode is ``worker``.** Every producer in scope calls ``resolve_mode()`` with no name, so
-   a binding's ``mode:`` changes nothing for it. The one lever is the catalog in memory: the
-   loader returns a copy whose ``default_mode`` is ``worker``. The files stay as they are.
+   placement LOCAL, dialect ``llamacpp_qwen4``, and the requested mode must be one it can send.
+2. **The mode is the one that the run asks for** (``--mode``): ``worker`` (thinking off) or
+   ``fast`` (thinking on, effort low, its own samplers). Every producer in scope calls
+   ``resolve_mode()`` with no name, so a binding's ``mode:`` changes nothing for it. The one
+   lever is the catalog in memory: the loader returns a copy whose ``default_mode`` is the
+   mode. The files stay as they are. A call whose thinking control on the wire does not match
+   the mode is refused. In ``fast`` mode only, a per-call ``max_tokens`` below the deployment's
+   own maximum is raised to it, because thinking counts toward ``max_tokens`` and a cap sized
+   for a non-thinking call would fail that arm by truncation, not by quality. The original and
+   the raised value are both recorded. The ``worker`` arm is not changed.
 3. **No paid call can leave.** Three layers. (a) The role names that the study moves resolve to
    the Qwen4 key in every loaded module that holds ``resolve_role_model_key`` (the captains_log
    harness patches only the package attribute, which five producers never read). (b) Every
@@ -22,19 +28,20 @@ before a request leaves the process when it does not hold:
    to ``settings.database_url``. The run refuses unless the environment is TEST and every
    Postgres, Elasticsearch and Neo4j setting names the test stack (FRE-375).
 
-The tripwire also records each call (latency, finish reason, token counts, the thinking control
-that went out), so the run itself is the evidence for "thinking off, no truncation, forced tool
-accepted". No message text is recorded.
+The tripwire also records each call (mode, latency, finish reason, token counts, reasoning size,
+the thinking control that went out, the token cap before and after), so the run itself is the
+evidence for "thinking matches the mode, no truncation, forced tool accepted". No message text
+is recorded.
 
-    uv run python -m scripts.eval.qwen4_local_driver span --run-id R --samples 3
-    uv run python -m scripts.eval.qwen4_local_driver entity --run-id R --samples 3
-    uv run python -m scripts.eval.qwen4_local_driver session --run-id R --set ac12
-    uv run python -m scripts.eval.qwen4_local_driver captains-log --run-id R --inputs PATH --limit 10
+    uv run python -m scripts.eval.qwen4_local_driver span --mode worker --run-id R --samples 3
+    uv run python -m scripts.eval.qwen4_local_driver entity --mode worker --run-id R --samples 3
+    uv run python -m scripts.eval.qwen4_local_driver session --mode worker --run-id R --set ac12
+    uv run python -m scripts.eval.qwen4_local_driver captains-log --mode worker --run-id R --inputs PATH --limit 10
 
 The captains_log subcommand runs ``generate`` only. ``pull`` reads production Elasticsearch and
 overwrites the stored inputs, and ``judge`` calls the paid FRE-1598 panel; the driver exposes
 neither. Outputs go to a private directory (mode 700, files 600), one subdirectory per run
-(``<harness>/<run-id>``). A run id that exists is refused, so a run never overwrites another.
+(``<harness>/<mode>/<run-id>``), so a ``worker`` run and a ``fast`` run never meet. A run id that exists is refused, so a run never overwrites another.
 """
 
 from __future__ import annotations
@@ -61,6 +68,10 @@ from urllib.parse import urlparse
 
 DEPLOYMENT_KEY = "qwen4-35b-a3b"
 WORKER_MODE = "worker"
+FAST_MODE = "fast"
+#: The modes of this study, and whether each one sends thinking on. ``default`` and ``deep`` may
+#: come later by owner decision; until then they are refused.
+MODE_THINKING: dict[str, bool] = {WORKER_MODE: False, FAST_MODE: True}
 LOCAL_PROVIDER = "slm_local"
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 DEFAULT_OUT_DIR = Path.home() / ".cache" / "seshat-replay" / "fre1902"
@@ -209,23 +220,36 @@ def check_substrate(view: SubstrateView) -> None:
 # ── 2. the deployment ─────────────────────────────────────────────────────────
 
 
-def check_local_target(config: object, key: str = DEPLOYMENT_KEY) -> None:
-    """Refuse unless ``key`` is a local deployment that can run in non-thinking ``worker`` mode.
+def check_mode(mode: str) -> None:
+    """Refuse any mode that this study does not run.
+
+    Raises:
+        DriverRefusal: ``mode`` is not ``worker`` or ``fast``.
+    """
+    if mode not in MODE_THINKING:
+        raise DriverRefusal(f"mode {mode!r} is not run by this study: {sorted(MODE_THINKING)}")
+
+
+def check_local_target(config: object, key: str = DEPLOYMENT_KEY, mode: str = WORKER_MODE) -> None:
+    """Refuse unless ``key`` is a local deployment that can run in ``mode``.
 
     Args:
         config: A :class:`~personal_agent.llm_client.models.ModelConfig`.
         key: The deployment key.
+        mode: ``worker`` (thinking off) or ``fast`` (thinking on).
 
     Raises:
-        DriverRefusal: The key is absent, its provider is not ``slm_local``, its placement is
-            not LOCAL, its dialect is not ``llamacpp_qwen4``, or ``worker`` does not send
-            thinking off.
+        DriverRefusal: The mode is not run by the study, the key is absent, its provider is not
+            ``slm_local``, its placement is not LOCAL, its dialect is not ``llamacpp_qwen4``,
+            the mode is not declared, or the mode does not send the thinking state that the
+            study expects of it.
     """
     from personal_agent.llm_client.litellm_client import (  # noqa: PLC0415
         declared_chat_template_kwargs,
     )
     from personal_agent.llm_client.models import Dialect, ModelConfig, Placement  # noqa: PLC0415
 
+    check_mode(mode)
     catalog = cast("ModelConfig", config)
     definition = catalog.models.get(key)
     if definition is None:
@@ -237,19 +261,20 @@ def check_local_target(config: object, key: str = DEPLOYMENT_KEY) -> None:
     dialect = definition.resolve_dialect(catalog.providers.get(LOCAL_PROVIDER))
     if dialect is not Dialect.LLAMACPP_QWEN4:
         raise DriverRefusal(f"{key!r} has dialect {dialect!r}, not llamacpp_qwen4")
-    worker = definition.modes.get(WORKER_MODE)
-    if worker is None:
-        raise DriverRefusal(f"{key!r} declares no {WORKER_MODE!r} mode")
+    spec = definition.modes.get(mode)
+    if spec is None:
+        raise DriverRefusal(f"{key!r} declares no {mode!r} mode")
     try:
-        sent = declared_chat_template_kwargs(dialect, worker)
+        sent = declared_chat_template_kwargs(dialect, spec)
     except Exception as exc:  # noqa: BLE001 - any refusal of the template builder is ours
-        raise DriverRefusal(f"the {WORKER_MODE!r} mode cannot be sent: {exc}") from exc
-    if not sent or sent.get("enable_thinking") is not False:
-        raise DriverRefusal(f"the {WORKER_MODE!r} mode does not send thinking off")
+        raise DriverRefusal(f"the {mode!r} mode cannot be sent: {exc}") from exc
+    if not sent or sent.get("enable_thinking") is not MODE_THINKING[mode]:
+        state = "on" if MODE_THINKING[mode] else "off"
+        raise DriverRefusal(f"the {mode!r} mode does not send thinking {state}")
 
 
-def _with_worker_mode(config: object) -> object:
-    """Return a copy of a catalog whose Qwen4 deployment defaults to ``worker`` mode.
+def _with_mode(config: object, mode: str) -> object:
+    """Return a copy of a catalog whose Qwen4 deployment defaults to ``mode``.
 
     The cached catalog object stays as it was. A catalog without the deployment (a test
     fixture) is returned as it is.
@@ -258,10 +283,10 @@ def _with_worker_mode(config: object) -> object:
 
     catalog = cast("ModelConfig", config)
     definition = catalog.models.get(DEPLOYMENT_KEY)
-    if definition is None or definition.default_mode == WORKER_MODE:
+    if definition is None or definition.default_mode == mode:
         return catalog
-    worker = definition.model_copy(update={"default_mode": WORKER_MODE})
-    return catalog.model_copy(update={"models": {**catalog.models, DEPLOYMENT_KEY: worker}})
+    moved = definition.model_copy(update={"default_mode": mode})
+    return catalog.model_copy(update={"models": {**catalog.models, DEPLOYMENT_KEY: moved}})
 
 
 # ── 3. the call record and the tripwires ──────────────────────────────────────
@@ -276,10 +301,13 @@ class CallRecord:
     model: str
     stream: bool
     max_tokens: int | None
+    max_tokens_original: int | None
     tool_choice: str | None
     tools: int
     chat_template_kwargs: dict[str, object] | None
-    thinking_off_on_request: bool
+    mode: str
+    thinking_on_request: bool | None
+    thinking_matches_mode: bool
     started_s: float
     latency_s: float | None = None
     finish_reason: str | None = None
@@ -305,7 +333,7 @@ class CallLog:
         """Record a refusal, and return the exception to raise.
 
         A producer wraps its call in ``except Exception`` and may fall back to another path.
-        The record survives that, and :func:`qwen4_worker` raises it again on exit.
+        The record survives that, and :func:`qwen4_run` raises it again on exit.
         """
         with self._lock:
             self.refusals.append(message)
@@ -426,6 +454,22 @@ class _StreamTap:
         _close(self._record)
 
 
+def _raise_token_cap(kwargs: dict[str, object], cap: int) -> int | None:
+    """Raise a per-call token cap below ``cap`` to ``cap``, in place; return the original.
+
+    Returns:
+        The cap that the caller asked for, or ``None`` when it asked for none.
+    """
+    original: int | None = None
+    for name in ("max_tokens", "max_completion_tokens"):
+        value = kwargs.get(name)
+        if isinstance(value, int):
+            original = value if original is None else max(original, value)
+            if value < cap:
+                kwargs[name] = cap
+    return original
+
+
 def _guard_call(
     log: CallLog,
     entry: str,
@@ -433,8 +477,13 @@ def _guard_call(
     *,
     local_origin: str,
     local_model: str,
+    mode: str = WORKER_MODE,
+    token_cap: int | None = None,
 ) -> CallRecord:
-    """Refuse a litellm call that is not this deployment's local call; else open its record."""
+    """Refuse a call that is not this deployment's local call in this mode; else open its record.
+
+    In ``fast`` mode a per-call ``max_tokens`` below ``token_cap`` is raised to it, in place.
+    """
     model = str(kwargs.get("model"))
     api_base = kwargs.get("api_base")
     if model != local_model:
@@ -442,8 +491,17 @@ def _guard_call(
     if not isinstance(api_base, str) or _origin(api_base) != local_origin:
         raise log.refuse(f"{entry}: the endpoint of a {model!r} call is not the local origin")
     block = _template_kwargs(kwargs)
+    sent = block.get("enable_thinking") if block is not None else None
+    thinking = sent if isinstance(sent, bool) else None
+    if thinking is not MODE_THINKING[mode]:
+        raise log.refuse(f"{entry}: thinking on the wire is {thinking!r}, not the {mode!r} mode's")
     tools = kwargs.get("tools")
+    original = (
+        _raise_token_cap(kwargs, token_cap) if mode == FAST_MODE and token_cap is not None else None
+    )
     max_tokens = kwargs.get("max_tokens", kwargs.get("max_completion_tokens"))
+    if original is None and isinstance(max_tokens, int):
+        original = max_tokens
     return log.open_call(
         CallRecord(
             seq=0,
@@ -451,10 +509,13 @@ def _guard_call(
             model=model,
             stream=bool(kwargs.get("stream")),
             max_tokens=max_tokens if isinstance(max_tokens, int) else None,
+            max_tokens_original=original,
             tool_choice=_tool_choice(kwargs.get("tool_choice")),
             tools=len(tools) if isinstance(tools, list) else 0,
             chat_template_kwargs=block,
-            thinking_off_on_request=block is not None and block.get("enable_thinking") is False,
+            mode=mode,
+            thinking_on_request=thinking,
+            thinking_matches_mode=True,
             started_s=time.monotonic(),
         )
     )
@@ -467,6 +528,8 @@ def _make_tripwire(
     *,
     local_origin: str,
     local_model: str,
+    mode: str = WORKER_MODE,
+    token_cap: int | None = None,
 ) -> Callable[..., object]:
     """Wrap one litellm entry point: guard the call, then record its outcome."""
     is_async = inspect.iscoroutinefunction(original)
@@ -484,7 +547,13 @@ def _make_tripwire(
             if args:
                 raise log.refuse(f"{entry}: a positional call cannot be checked")
             record = _guard_call(
-                log, entry, kwargs, local_origin=local_origin, local_model=local_model
+                log,
+                entry,
+                kwargs,
+                local_origin=local_origin,
+                local_model=local_model,
+                mode=mode,
+                token_cap=token_cap,
             )
             try:
                 return finish(record, await cast("Awaitable[object]", original(**kwargs)))
@@ -497,7 +566,15 @@ def _make_tripwire(
     def guarded_sync(*args: object, **kwargs: object) -> object:
         if args:
             raise log.refuse(f"{entry}: a positional call cannot be checked")
-        record = _guard_call(log, entry, kwargs, local_origin=local_origin, local_model=local_model)
+        record = _guard_call(
+            log,
+            entry,
+            kwargs,
+            local_origin=local_origin,
+            local_model=local_model,
+            mode=mode,
+            token_cap=token_cap,
+        )
         try:
             return finish(record, original(**kwargs))
         except BaseException as exc:
@@ -532,12 +609,14 @@ def _address_is_allowed(
 
 
 @contextmanager
-def qwen4_worker(
-    roles: Sequence[str] = STUDY_ROLES, *, calls_path: Path | None = None
+def qwen4_run(
+    roles: Sequence[str] = STUDY_ROLES, *, mode: str, calls_path: Path | None = None
 ) -> Iterator[CallLog]:
-    """Run the body on Qwen4 ``worker`` mode, with the four guarantees in force.
+    """Run the body on Qwen4 in ``mode``, with the four guarantees in force.
 
     Args:
+        mode: ``worker`` (thinking off) or ``fast`` (thinking on, effort low). Any other mode
+            is refused.
         roles: The role names that resolve to :data:`DEPLOYMENT_KEY` inside the body. Any
             other role keeps its own binding.
         calls_path: Where to write the call record. It is written when the body ends, however
@@ -557,11 +636,12 @@ def qwen4_worker(
         role_overrides,
     )
 
+    check_mode(mode)
     check_substrate(cast("SubstrateView", settings))
     if role_overrides() or deployment_overrides():
         raise DriverRefusal("a stored role or deployment override is loaded: it could move a role")
     config = model_loader.load_model_config()
-    check_local_target(config)
+    check_local_target(config, mode=mode)
     definition = config.models[DEPLOYMENT_KEY]
     if not definition.endpoint:
         raise DriverRefusal(f"{DEPLOYMENT_KEY!r} resolves no local endpoint")
@@ -581,13 +661,13 @@ def qwen4_worker(
         )
 
     try:
-        # (1) The mode: the loader returns the worker-mode copy to every caller.
+        # (1) The mode: the loader returns the copy with this default mode to every caller.
         for loader in ("_load_model_config_at_path", "_load_model_config_with_overrides"):
             original_loader = getattr(model_loader, loader)
             patch(
                 model_loader,
                 loader,
-                lambda *a, _o=original_loader, **k: _with_worker_mode(_o(*a, **k)),
+                lambda *a, _o=original_loader, **k: _with_mode(_o(*a, **k), mode),
             )
 
         # (2) The route: every loaded module that holds the resolver gets the redirecting one.
@@ -625,7 +705,7 @@ def qwen4_worker(
         ]
         if stale:
             raise DriverRefusal(f"a module still holds the original resolver: {stale[:3]}")
-        _check_producer_view(moved)
+        _check_producer_view(moved, mode)
 
         # (3) The tripwires, at every litellm entry point and at the socket.
         import litellm  # noqa: PLC0415
@@ -641,6 +721,8 @@ def qwen4_worker(
                         getattr(litellm, entry),
                         local_origin=local_origin,
                         local_model=local_model,
+                        mode=mode,
+                        token_cap=definition.max_tokens,
                     ),
                 )
 
@@ -678,19 +760,19 @@ def _resolve_ips(host: str, port: int | None) -> frozenset[str]:
     return frozenset(str(info[4][0]).split("%", 1)[0] for info in infos)
 
 
-def _check_producer_view(roles: frozenset[str]) -> None:
+def _check_producer_view(roles: frozenset[str], mode: str) -> None:
     """Call the names that the producers hold and check what they and the DSPy path resolve.
 
     ``resolve_dspy_target`` is the DSPy path's own resolution, and it ignores the role
     redirect: it reads the key that ``reflection.py`` passes it. It must see a local
-    deployment in ``worker`` mode.
+    deployment in ``mode``.
     """
     from personal_agent.llm_client.dspy_adapter import resolve_dspy_target  # noqa: PLC0415
 
     key, definition, is_cloud = resolve_dspy_target(DEPLOYMENT_KEY)
-    mode = definition.resolve_mode()
-    if key != DEPLOYMENT_KEY or is_cloud or mode.enable_thinking is not False:
-        raise DriverRefusal("the DSPy path does not see a local deployment in worker mode")
+    spec = definition.resolve_mode()
+    if key != DEPLOYMENT_KEY or is_cloud or spec.enable_thinking is not MODE_THINKING[mode]:
+        raise DriverRefusal(f"the DSPy path does not see a local deployment in {mode!r} mode")
     for name in (
         "personal_agent.second_brain.session_summary",
         "personal_agent.second_brain.entity_extraction",
@@ -716,37 +798,41 @@ def _seal(directory: Path) -> None:
         entry.chmod(0o700 if entry.is_dir() else 0o600)
 
 
-def new_run_dir(out_dir: Path, harness: str, run_id: str) -> Path:
+def new_run_dir(out_dir: Path, harness: str, mode: str, run_id: str) -> Path:
     """Create the private directory of one run, and refuse if it exists.
 
-    A second run must not overwrite the first, so every file of a run sits under its own
-    ``<harness>/<run_id>`` directory.
+    A second run must not overwrite the first, and a ``worker`` run and a ``fast`` run with
+    the same id must not meet, so every file of a run sits under ``<harness>/<mode>/<run_id>``.
 
     Args:
         out_dir: The private output root.
         harness: The harness name, one directory level.
+        mode: The run's mode, one directory level.
         run_id: The run identifier: letters, digits, dot, dash and underscore.
 
     Returns:
         The new directory, mode 700.
 
     Raises:
-        DriverRefusal: The run id is not a plain name, or the directory exists.
+        DriverRefusal: The mode is not run by the study, the run id is not a plain name, or
+            the directory exists.
     """
+    check_mode(mode)
     if not _RUN_ID.fullmatch(run_id):
         raise DriverRefusal(f"run id {run_id!r} is not a plain name")
-    target = out_dir / harness / run_id
+    target = out_dir / harness / mode / run_id
     if target.exists():
-        raise DriverRefusal(f"{harness}/{run_id} exists: a run never overwrites another")
-    _private_dir(target.parent)
+        raise DriverRefusal(f"{harness}/{mode}/{run_id} exists: a run never overwrites another")
+    _private_dir(out_dir / harness)
+    _private_dir(out_dir / harness / mode)
     target.mkdir(mode=0o700)
     return target
 
 
-def run_span(out_dir: Path, *, run_id: str, samples: int, limit: int | None) -> int:
+def run_span(out_dir: Path, *, run_id: str, mode: str, samples: int, limit: int | None) -> int:
     """The FRE-1281 span-extraction corpus, all partitions, like for like with October."""
-    target = new_run_dir(out_dir, "span", run_id)
-    with qwen4_worker(calls_path=target / "calls.jsonl"):
+    target = new_run_dir(out_dir, "span", mode, run_id)
+    with qwen4_run(mode=mode, calls_path=target / "calls.jsonl"):
         from scripts.eval.fre1281_span_extraction import harness  # noqa: PLC0415
         from scripts.eval.fre1281_span_extraction.corpus import DEFAULT_CORPUS_PATH  # noqa: PLC0415
 
@@ -764,10 +850,10 @@ def run_span(out_dir: Path, *, run_id: str, samples: int, limit: int | None) -> 
     return code
 
 
-def run_entity(out_dir: Path, *, run_id: str, samples: int, limit: int | None) -> int:
+def run_entity(out_dir: Path, *, run_id: str, mode: str, samples: int, limit: int | None) -> int:
     """The FRE-630 gold set. Absolute numbers only: the prompt changed after October (FRE-1739)."""
-    target = new_run_dir(out_dir, "entity", run_id)
-    with qwen4_worker(calls_path=target / "calls.jsonl"):
+    target = new_run_dir(out_dir, "entity", mode, run_id)
+    with qwen4_run(mode=mode, calls_path=target / "calls.jsonl"):
         from scripts.eval.fre630_extraction_quality import harness  # noqa: PLC0415
         from scripts.eval.fre630_extraction_quality.matching import (  # noqa: PLC0415
             DEFAULT_FUZZY_THRESHOLD,
@@ -786,10 +872,12 @@ def run_entity(out_dir: Path, *, run_id: str, samples: int, limit: int | None) -
     return 0
 
 
-def run_session(out_dir: Path, *, run_id: str, only: str | None, limit: int | None) -> int:
+def run_session(
+    out_dir: Path, *, run_id: str, mode: str, only: str | None, limit: int | None
+) -> int:
     """The session-digest fixture sets under the test substrate (AC-8, AC-10, AC-12, AC-13)."""
-    target = new_run_dir(out_dir, "session", run_id)
-    with qwen4_worker(calls_path=target / "calls.jsonl"):
+    target = new_run_dir(out_dir, "session", mode, run_id)
+    with qwen4_run(mode=mode, calls_path=target / "calls.jsonl"):
         from scripts.eval import session_digest_eval  # noqa: PLC0415
 
         if limit is not None:
@@ -846,11 +934,13 @@ def stage_captains_log_inputs(target: Path, inputs: Path) -> Path:
     return target / inputs.name
 
 
-def run_captains_log(out_dir: Path, *, run_id: str, inputs: Path, limit: int | None) -> int:
+def run_captains_log(
+    out_dir: Path, *, run_id: str, mode: str, inputs: Path, limit: int | None
+) -> int:
     """``generate`` on the stored turns c01 to c10. Never ``pull`` and never ``judge``."""
-    target = new_run_dir(out_dir, "captains-log", run_id)
+    target = new_run_dir(out_dir, "captains-log", mode, run_id)
     staged = stage_captains_log_inputs(target, inputs)
-    with qwen4_worker(calls_path=target / "calls.jsonl"):
+    with qwen4_run(mode=mode, calls_path=target / "calls.jsonl"):
         import dspy  # type: ignore[import-untyped]  # noqa: PLC0415
         from scripts.eval.fre1628_captains_log_ab import harness  # noqa: PLC0415
 
@@ -871,14 +961,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name in ("span", "entity"):
         p = sub.add_parser(name)
         p.add_argument("--run-id", required=True)
+        p.add_argument("--mode", choices=sorted(MODE_THINKING), required=True)
         p.add_argument("--samples", type=int, default=1)
         p.add_argument("--limit", type=int, default=None)
     p_session = sub.add_parser("session")
     p_session.add_argument("--run-id", required=True)
+    p_session.add_argument("--mode", choices=sorted(MODE_THINKING), required=True)
     p_session.add_argument("--set", dest="only", choices=["ac8", "ac10", "ac12", "ac13"])
     p_session.add_argument("--limit", type=int, default=None)
     p_cl = sub.add_parser("captains-log")
     p_cl.add_argument("--run-id", required=True)
+    p_cl.add_argument("--mode", choices=sorted(MODE_THINKING), required=True)
     p_cl.add_argument("--inputs", type=Path, required=True)
     p_cl.add_argument("--limit", type=int, default=None)
     args = parser.parse_args(argv)
@@ -890,16 +983,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         match args.harness:
             case "span":
-                code = run_span(out_dir, run_id=args.run_id, samples=args.samples, limit=args.limit)
+                code = run_span(
+                    out_dir,
+                    run_id=args.run_id,
+                    mode=args.mode,
+                    samples=args.samples,
+                    limit=args.limit,
+                )
             case "entity":
                 code = run_entity(
-                    out_dir, run_id=args.run_id, samples=args.samples, limit=args.limit
+                    out_dir,
+                    run_id=args.run_id,
+                    mode=args.mode,
+                    samples=args.samples,
+                    limit=args.limit,
                 )
             case "session":
-                code = run_session(out_dir, run_id=args.run_id, only=args.only, limit=args.limit)
+                code = run_session(
+                    out_dir, run_id=args.run_id, mode=args.mode, only=args.only, limit=args.limit
+                )
             case "captains-log":
                 code = run_captains_log(
-                    out_dir, run_id=args.run_id, inputs=args.inputs, limit=args.limit
+                    out_dir,
+                    run_id=args.run_id,
+                    mode=args.mode,
+                    inputs=args.inputs,
+                    limit=args.limit,
                 )
     finally:
         with contextlib.suppress(OSError):

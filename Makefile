@@ -57,7 +57,7 @@ endif
         tunnel-up tunnel-down tunnel-status _tunnel-guard \
         sandbox-build dev-agent-build dev-agent-toolkit dev-agent-verify dev-broker-verify prompt-show \
         test test-integration test-all test-file test-verbose test-k test-cov eval \
-        test-pwa test-pwa-e2e \
+        test-pwa test-pwa-e2e probe-turn probe-read \
         verify-envelope verify-lib verify-share verify-share-boundary verify-artifact-e2e \
         mypy ruff-check ruff-format \
         eval-recovery-survey eval-recovery \
@@ -341,6 +341,26 @@ eval-recovery:  ## Run the recovery harness. RUN=<id> required.
 		--run-id $(RUN) \
 		--profile $(or $(PROFILE),baseline) \
 		$(if $(PROMPT),--prompt $(PROMPT))
+
+# ─── Probe turns (FRE-1888) ─────────────────────────────────────────────────────
+# Send one test turn as the probe user, and read it back with read-only credentials.
+# docs/guides/PROBE_TURNS.md. The credentials of the probe client are in a 0600 file on the host
+# (PROBE_CREDENTIALS, default ~/.config/seshat-probe/credentials). No secret is in argv: the
+# message goes through the environment of the recipe shell, the passwords through stdin.
+probe-turn:  ## Send one probe turn. MSG="..." required; SESSION=<uuid> MODEL=<key> TZ_NAME=<iana> POSITION=lat,lon,acc optional.
+	@if [ -z "$$MSG" ]; then echo 'MSG="..." is required'; exit 2; fi
+	@uv run python -m scripts.probe.live_turn --message="$$MSG" \
+		$(if $(SESSION),--session "$(SESSION)") \
+		$(if $(MODEL),--model "$(MODEL)") \
+		$(if $(TZ_NAME),--timezone "$(TZ_NAME)") \
+		$(if $(POSITION),--position "$(POSITION)") \
+		$(if $(PROBE_CREDENTIALS),--credentials "$(PROBE_CREDENTIALS)")
+
+probe-read:  ## Read a probe turn back (ES as seshat_tools_ro, Postgres as grafana_ro). TRACE=<id> required.
+	@if [ -z "$$TRACE" ]; then echo "TRACE=<id> is required"; exit 2; fi
+	@{ printf '%s\n' "$$(pass show seshat/ES_TOOLS_RO_PASSWORD)"; \
+	   printf '%s\n' "$$(pass show seshat/GRAFANA_RO_PASSWORD)"; } \
+	  | uv run python -m scripts.probe.read_back --trace="$$TRACE"
 
 # ─── Phase D — Skill Routing Eval (analysis only) ────────────────────────────
 # ADR-0156 D2 (FRE-1577) deleted the routing modes the cells compared, so the run

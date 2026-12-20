@@ -1,0 +1,611 @@
+"""Send one test turn to the gateway as the probe user and print the result (FRE-1888).
+
+Run it as ``make probe-turn MSG="..."``. It talks to the **public** hostname with the
+Cloudflare Access service-token headers. Cloudflare checks the token and signs the JWT that the
+gateway verifies (ADR-0153 D11). It never talks to the loopback port of the gateway.
+
+The wire protocol is the one of the PWA (``docs/guides/AGUI_STREAMING_REFERENCE.md``):
+
+1. ``POST /chat/stream`` (form) returns at once. The answer comes over a WebSocket.
+2. ``POST /api/ws-ticket`` (JSON) mints a single-use ticket for the session.
+3. ``GET /ws/{session_id}?ticket=...`` upgrades. The first frame is ``CONNECT``.
+4. ``TEXT_DELTA`` frames carry the answer. ``DONE`` carries the ``trace_id`` and ends the turn.
+
+Order of calls:
+
+* **New session** (no ``--session``). The runner makes a UUID and posts the turn first, as the
+  PWA does, so the model choice (``--model``) is adopted for the new session. The WebSocket
+  attaches after that and the server replays the turn from its start. The time to first token
+  then includes the time to connect. The server-side value is in the ``route_traces`` row
+  (``make probe-read``).
+* **Existing session** (``--session``). The WebSocket attaches first, then the turn is posted.
+  The time to first token is then a true client-side value. The server ignores a model choice
+  for an existing session, so ``--model`` is refused there.
+
+Secrets: the client id and secret travel only in HTTP headers. The WebSocket ticket is in the
+URL query. None of them is in argv, in a log line or in an error message. Every message passes
+through :class:`scripts.probe.credentials.Redactor`.
+
+Exit codes: 0 the turn finished; 1 the turn failed (auth, budget, error event, timeout);
+2 bad arguments or credentials.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+import uuid
+from collections.abc import Callable, MutableMapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final
+from urllib.parse import quote, urlsplit
+
+import aiohttp
+import structlog
+
+from scripts.probe.credentials import (
+    DEFAULT_CREDENTIALS_PATH,
+    ProbeConfigError,
+    ProbeCredentials,
+    Redactor,
+    load_credentials,
+)
+
+
+def _refuse_redirects() -> aiohttp.TraceConfig:
+    """Build a trace config that aborts on a redirect.
+
+    ``ws_connect`` follows redirects, and the session holds the Access headers. A redirect would
+    carry them, and the ticket, to another host.
+    """
+
+    async def on_redirect(
+        _session: aiohttp.ClientSession, _ctx: Any, params: aiohttp.TraceRequestRedirectParams
+    ) -> None:
+        raise aiohttp.ClientError(f"redirect refused (HTTP {params.response.status})")
+
+    config = aiohttp.TraceConfig()
+    config.on_request_redirect.append(on_redirect)
+    return config
+
+
+def _log() -> Any:
+    """Return a fresh logger, so the CLI's own configuration always applies."""
+    return structlog.get_logger(__name__)
+
+
+DEFAULT_TURN_TIMEOUT_S: Final = 240.0
+_HTTP_TIMEOUT_S: Final = 30.0
+_ATTACH_TIMEOUT_S: Final = 20.0
+_TICKET_WAIT_NEW_SESSION_S: Final = 30.0
+_PING_EVERY_S: Final = 20.0
+_BODY_EXCERPT_CHARS: Final = 200
+_PAUSE_FRAMES: Final = frozenset({"tool_approval_request", "CONSTRAINT_PAUSE", "INTERRUPT"})
+_ERROR_FRAMES: Final = frozenset({"RUN_ERROR", "CANCELLED"})
+
+
+class ProbeTurnError(Exception):
+    """The turn failed. The message is already redacted.
+
+    Attributes:
+        session_id: The session of the turn, when known.
+        trace_id: The trace of the turn, when a frame carried it.
+    """
+
+    def __init__(
+        self, message: str, *, session_id: str | None = None, trace_id: str | None = None
+    ) -> None:
+        """Create the error.
+
+        Args:
+            message: What failed. It must hold no secret.
+            session_id: The session of the turn, when known.
+            trace_id: The trace of the turn, when known.
+        """
+        super().__init__(message)
+        self.session_id = session_id
+        self.trace_id = trace_id
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    """What one probe turn returned.
+
+    Attributes:
+        session_id: The session of the turn.
+        trace_id: The trace of the turn, from the ``DONE`` frame.
+        answer: The answer text, the ``TEXT_DELTA`` frames joined.
+        time_to_first_token_s: Seconds from the post to the first text, or ``None``.
+        total_time_s: Seconds from the post to ``DONE``.
+        ttft_basis: ``client`` for an existing session, ``client+connect`` for a new one.
+        notes: Remarks for the reader, for example a pause that the probe could not answer.
+    """
+
+    session_id: str
+    trace_id: str | None
+    answer: str
+    time_to_first_token_s: float | None
+    total_time_s: float
+    ttft_basis: str
+    notes: tuple[str, ...] = ()
+
+
+@dataclass
+class _TurnState:
+    """Mutable state while frames arrive."""
+
+    session_id: str
+    started: float = 0.0
+    first_token: float | None = None
+    trace_id: str | None = None
+    parts: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    seen_seq: set[int] = field(default_factory=set)
+
+
+def parse_position(text: str, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> str:
+    """Turn ``lat,lon,accuracy`` into the ``client_position`` JSON of the PWA.
+
+    Args:
+        text: Latitude, longitude and accuracy in metres, separated by commas.
+        now: Clock for ``captured_at``.
+
+    Returns:
+        JSON with ``latitude``, ``longitude``, ``accuracy_m`` and ``captured_at``.
+
+    Raises:
+        ValueError: The text is not three numbers in range.
+    """
+    parts = [p.strip() for p in text.split(",")]
+    if len(parts) != 3:
+        raise ValueError("position must be lat,lon,accuracy")
+    try:
+        latitude, longitude, accuracy = (float(p) for p in parts)
+    except ValueError as exc:
+        raise ValueError("position must be three numbers: lat,lon,accuracy") from exc
+    if not -90.0 <= latitude <= 90.0 or not -180.0 <= longitude <= 180.0 or accuracy < 0:
+        raise ValueError("position out of range")
+    return json.dumps(
+        {
+            "latitude": latitude,
+            "longitude": longitude,
+            "accuracy_m": accuracy,
+            "captured_at": now().astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        }
+    )
+
+
+def build_form(
+    *,
+    message: str,
+    session_id: str,
+    client_msg_id: str,
+    model: str | None,
+    timezone: str | None,
+    position_json: str | None,
+) -> dict[str, str]:
+    """Build the form body of ``POST /chat/stream`` with the PWA's field names.
+
+    Args:
+        message: The user message.
+        session_id: The session UUID.
+        client_msg_id: Idempotency key.
+        model: Deployment key for ``primary_selection``, or ``None``.
+        timezone: IANA time zone for ``client_timezone``, or ``None``.
+        position_json: ``client_position`` JSON, or ``None``.
+
+    Returns:
+        The form fields. A field with no value is left out.
+    """
+    form = {"message": message, "session_id": session_id, "client_msg_id": client_msg_id}
+    if model:
+        form["primary_selection"] = model
+    if timezone:
+        form["client_timezone"] = timezone
+    if position_json:
+        form["client_position"] = position_json
+    return form
+
+
+def _ws_url(base_url: str, session_id: str, ticket: str) -> str:
+    parts = urlsplit(base_url)
+    scheme = "wss" if parts.scheme == "https" else "ws"
+    return f"{scheme}://{parts.netloc}/ws/{quote(session_id, safe='')}?ticket={quote(ticket)}"
+
+
+class _Gateway:
+    """The HTTP and WebSocket calls to the gateway, with redacted errors."""
+
+    def __init__(
+        self,
+        creds: ProbeCredentials,
+        http: aiohttp.ClientSession,
+        redact: Redactor,
+        session_id: str,
+    ) -> None:
+        self._creds = creds
+        self._http = http
+        self._redact = redact
+        self._session_id = session_id
+
+    def fail(self, message: str, *, trace_id: str | None = None) -> ProbeTurnError:
+        """Build a redacted error that carries the session id."""
+        return ProbeTurnError(self._redact(message), session_id=self._session_id, trace_id=trace_id)
+
+    async def _request(
+        self, path: str, *, data: dict[str, str] | None = None, json_body: Any = None
+    ) -> tuple[int, Any, str]:
+        """POST to ``path``. Return the status, the parsed JSON (or ``None``) and the text."""
+        try:
+            async with self._http.post(
+                self._creds.base_url + path,
+                data=data,
+                json=json_body,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_S),
+            ) as resp:
+                text = await resp.text()
+                status = resp.status
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise self.fail(f"request to {path} failed: {type(exc).__name__}: {exc}") from exc
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        return status, parsed, text
+
+    def _raise_for_status(self, path: str, status: int, parsed: Any, text: str) -> None:
+        if 300 <= status < 400 or status in (401, 403):
+            raise self.fail(
+                f"{path}: authentication refused (HTTP {status}). Check the probe token and "
+                "that the gateway maps it to the probe user."
+            )
+        if status == 429:
+            raise self.fail(
+                f"{path}: HTTP 429. The probe daily cost cap or a rate limit stopped it."
+            )
+        if status == 503 and isinstance(parsed, dict) and parsed.get("error") == "budget_denied":
+            detail = ", ".join(
+                f"{k}={parsed.get(k)}"
+                for k in ("role", "time_window", "cap", "spend", "reset_time")
+            )
+            raise self.fail(f"{path}: budget denied ({detail})")
+        if not 200 <= status < 300:
+            excerpt = text[:_BODY_EXCERPT_CHARS].replace("\n", " ")
+            raise self.fail(f"{path}: HTTP {status}: {excerpt}")
+
+    async def post_chat(self, form: dict[str, str]) -> None:
+        """Post the turn. It returns at once; the answer comes over the WebSocket."""
+        status, parsed, text = await self._request("/chat/stream", data=form)
+        self._raise_for_status("/chat/stream", status, parsed, text)
+
+    async def mint_ticket(self, *, wait_s: float, poll_s: float, clock: Callable[[], float]) -> str:
+        """Mint a WebSocket ticket. A new session has no row yet, so retry on 404 up to ``wait_s``."""
+        deadline = clock() + wait_s
+        while True:
+            status, parsed, text = await self._request(
+                "/api/ws-ticket", json_body={"session_id": self._session_id}
+            )
+            if status == 404 and clock() < deadline:
+                await asyncio.sleep(poll_s)
+                continue
+            if status == 404:
+                raise self.fail(
+                    "/api/ws-ticket: HTTP 404. The session does not exist for the probe user."
+                )
+            self._raise_for_status("/api/ws-ticket", status, parsed, text)
+            ticket = parsed.get("ticket") if isinstance(parsed, dict) else None
+            if not isinstance(ticket, str) or not ticket:
+                raise self.fail("/api/ws-ticket: the response holds no ticket")
+            self._redact.add(ticket)
+            return ticket
+
+    async def connect(self, ticket: str) -> aiohttp.ClientWebSocketResponse:
+        """Open the WebSocket and send the ``CONNECT`` frame with ``attach``."""
+        url = _ws_url(self._creds.base_url, self._session_id, ticket)
+        try:
+            ws = await self._http.ws_connect(
+                url, origin=self._creds.ws_origin, timeout=aiohttp.ClientWSTimeout(ws_close=10.0)
+            )
+            await ws.send_json({"type": "CONNECT", "last_seq": 0, "attach": True})
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise self.fail(f"WebSocket upgrade failed: {type(exc).__name__}: {exc}") from exc
+        return ws
+
+
+async def _next_frame(
+    ws: aiohttp.ClientWebSocketResponse,
+    *,
+    deadline: float,
+    clock: Callable[[], float],
+    gw: _Gateway,
+) -> dict[str, Any]:
+    """Return the next JSON frame. Send a PING while waiting, as the PWA does."""
+    while True:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise gw.fail("timed out waiting for the turn to finish")
+        try:
+            msg = await ws.receive(timeout=min(remaining, _PING_EVERY_S))
+        except TimeoutError:
+            await ws.send_json({"type": "PING"})
+            continue
+        if msg.type == aiohttp.WSMsgType.TEXT:
+            try:
+                frame = json.loads(msg.data)
+            except ValueError:
+                continue
+            if isinstance(frame, dict):
+                return frame
+            continue
+        if msg.type in (
+            aiohttp.WSMsgType.CLOSE,
+            aiohttp.WSMsgType.CLOSING,
+            aiohttp.WSMsgType.CLOSED,
+        ):
+            raise gw.fail(f"WebSocket closed before the turn finished (code {ws.close_code})")
+        if msg.type == aiohttp.WSMsgType.ERROR:
+            raise gw.fail(f"WebSocket error: {type(ws.exception()).__name__}")
+
+
+async def _await_attach(
+    ws: aiohttp.ClientWebSocketResponse, *, clock: Callable[[], float], gw: _Gateway
+) -> None:
+    """Read frames until ``REPLAY_COMPLETE``, so the next frames belong to the new turn."""
+    deadline = clock() + _ATTACH_TIMEOUT_S
+    while True:
+        frame = await _next_frame(ws, deadline=deadline, clock=clock, gw=gw)
+        if frame.get("type") == "REPLAY_COMPLETE":
+            return
+
+
+def _handle_frame(
+    frame: dict[str, Any], state: _TurnState, clock: Callable[[], float]
+) -> str | None:
+    """Fold one frame into ``state``. Return ``"done"`` or ``"error"`` on a terminal frame."""
+    seq = frame.get("seq")
+    if isinstance(seq, int):
+        if seq in state.seen_seq:
+            return None
+        state.seen_seq.add(seq)
+    ftype = frame.get("type")
+    trace = frame.get("trace_id")
+    if isinstance(trace, str) and trace and state.trace_id is None:
+        state.trace_id = trace
+    if ftype == "TEXT_DELTA":
+        data = frame.get("data")
+        text = data.get("text") if isinstance(data, dict) else None
+        if isinstance(text, str) and text:
+            if state.first_token is None:
+                state.first_token = clock()
+            state.parts.append(text)
+        return None
+    if ftype == "DONE":
+        return "done"
+    if ftype in _ERROR_FRAMES:
+        return "error"
+    if isinstance(ftype, str) and ftype in _PAUSE_FRAMES:
+        note = f"the turn paused for a decision ({ftype}); the probe cannot answer it"
+        if note not in state.notes:
+            state.notes.append(note)
+    return None
+
+
+def _error_text(frame: dict[str, Any]) -> str:
+    data = frame.get("data")
+    if frame.get("type") == "RUN_ERROR" and isinstance(data, dict):
+        return f"RUN_ERROR category={data.get('category')} reason={data.get('reason')}"
+    reason = data.get("reason") if isinstance(data, dict) else None
+    return f"{frame.get('type')} reason={reason}"
+
+
+async def run_probe_turn(
+    creds: ProbeCredentials,
+    *,
+    message: str,
+    session_id: str | None = None,
+    model: str | None = None,
+    timezone: str | None = None,
+    position_json: str | None = None,
+    timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+    redact: Redactor | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    ticket_poll_s: float = 0.5,
+) -> TurnResult:
+    """Send one turn and wait for its ``DONE`` frame.
+
+    Args:
+        creds: The probe credentials.
+        message: The user message.
+        session_id: An existing session to continue, or ``None`` for a new one.
+        model: Deployment key for a new session (``primary_selection``).
+        timezone: IANA time zone (``client_timezone``).
+        position_json: ``client_position`` JSON from :func:`parse_position`.
+        timeout_s: Seconds to wait for the turn after the post.
+        redact: Redactor that holds the secrets. A new one is made when ``None``.
+        clock: Monotonic clock, injectable for tests.
+        ticket_poll_s: Pause between ticket retries for a new session.
+
+    Returns:
+        The result of the turn.
+
+    Raises:
+        ProbeTurnError: Authentication, budget, ticket, upgrade, error frame or timeout.
+        ValueError: ``model`` is set together with ``session_id``.
+    """
+    if model and session_id:
+        raise ValueError(
+            "--model applies to a new session only; the server keeps the stored choice"
+        )
+    redact = redact or Redactor(creds.secret_values())
+    is_new = session_id is None
+    sid = session_id or str(uuid.uuid4())
+    form = build_form(
+        message=message,
+        session_id=sid,
+        client_msg_id=str(uuid.uuid4()),
+        model=model,
+        timezone=timezone,
+        position_json=position_json,
+    )
+    state = _TurnState(session_id=sid)
+    _log().info("probe_turn_started", session_id=sid, new_session=is_new, model=model or None)
+    async with aiohttp.ClientSession(
+        headers=creds.headers(), trace_configs=[_refuse_redirects()]
+    ) as http:
+        gw = _Gateway(creds, http, redact, sid)
+        if is_new:
+            state.started = clock()
+            deadline = state.started + timeout_s
+            await gw.post_chat(form)
+            ticket = await gw.mint_ticket(
+                wait_s=_TICKET_WAIT_NEW_SESSION_S, poll_s=ticket_poll_s, clock=clock
+            )
+            ws = await gw.connect(ticket)
+        else:
+            ticket = await gw.mint_ticket(wait_s=0.0, poll_s=ticket_poll_s, clock=clock)
+            ws = await gw.connect(ticket)
+            await _await_attach(ws, clock=clock, gw=gw)
+            state.started = clock()
+            deadline = state.started + timeout_s
+            await gw.post_chat(form)
+        try:
+            while True:
+                frame = await _next_frame(ws, deadline=deadline, clock=clock, gw=gw)
+                outcome = _handle_frame(frame, state, clock)
+                if outcome == "error":
+                    raise gw.fail(_error_text(frame), trace_id=state.trace_id)
+                if outcome == "done":
+                    break
+        except ProbeTurnError as exc:
+            exc.trace_id = exc.trace_id or state.trace_id
+            raise
+        finally:
+            await ws.close()
+    total = clock() - state.started
+    ttft = None if state.first_token is None else state.first_token - state.started
+    _log().info("probe_turn_done", session_id=sid, trace_id=state.trace_id, total_s=round(total, 3))
+    return TurnResult(
+        session_id=sid,
+        trace_id=state.trace_id,
+        answer="".join(state.parts),
+        time_to_first_token_s=ttft,
+        total_time_s=total,
+        ttft_basis="client+connect" if is_new else "client",
+        notes=tuple(state.notes),
+    )
+
+
+def format_result(result: TurnResult) -> str:
+    """Render a result as ``key: value`` lines, the answer last.
+
+    Args:
+        result: The turn result.
+
+    Returns:
+        The text to print.
+    """
+    ttft = "none" if result.time_to_first_token_s is None else f"{result.time_to_first_token_s:.3f}"
+    lines = [
+        f"session_id: {result.session_id}",
+        f"trace_id: {result.trace_id or 'none'}",
+        f"time_to_first_token_s: {ttft} ({result.ttft_basis})",
+        f"total_time_s: {result.total_time_s:.3f}",
+        *(f"note: {note}" for note in result.notes),
+        "answer:",
+        result.answer,
+    ]
+    return "\n".join(lines)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="probe-turn", description="Send one test turn as the probe user (FRE-1888)."
+    )
+    parser.add_argument("--message", required=True, help="The user message.")
+    parser.add_argument("--session", help="UUID of an existing session to continue.")
+    parser.add_argument("--model", help="Deployment key for a new session (primary_selection).")
+    parser.add_argument("--timezone", help="IANA time zone for client_timezone.")
+    parser.add_argument("--position", help="lat,lon,accuracy_m for client_position.")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TURN_TIMEOUT_S, help="Seconds.")
+    parser.add_argument(
+        "--credentials", type=Path, default=DEFAULT_CREDENTIALS_PATH, help="Mode 0600 file."
+    )
+    return parser
+
+
+def _configure_logging(redact: Redactor) -> None:
+    """Send log lines to stderr, with every value redacted."""
+
+    def scrub(_: Any, __: str, event_dict: MutableMapping[str, Any]) -> MutableMapping[str, Any]:
+        return {k: redact(v) if isinstance(v, str) else v for k, v in event_dict.items()}
+
+    structlog.configure(
+        processors=[
+            structlog.processors.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso"),
+            scrub,
+            structlog.processors.KeyValueRenderer(key_order=["timestamp", "level", "event"]),
+        ],
+        logger_factory=structlog.PrintLoggerFactory(file=sys.stderr),
+        cache_logger_on_first_use=False,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI.
+
+    Args:
+        argv: Arguments without the program name. ``None`` reads ``sys.argv``.
+
+    Returns:
+        The exit code: 0 ok, 1 the turn failed, 2 bad arguments or credentials.
+    """
+    args = _build_parser().parse_args(argv)
+    try:
+        creds = load_credentials(args.credentials)
+    except ProbeConfigError as exc:
+        print(f"probe-turn: {exc}", file=sys.stderr)
+        return 2
+    redact = Redactor(creds.secret_values())
+    _configure_logging(redact)
+    try:
+        if args.session:
+            uuid.UUID(args.session)
+        position_json = parse_position(args.position) if args.position else None
+        if args.model and args.session:
+            raise ValueError("--model applies to a new session only")
+    except ValueError as exc:
+        print(f"probe-turn: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = asyncio.run(
+            run_probe_turn(
+                creds,
+                message=args.message,
+                session_id=args.session,
+                model=args.model,
+                timezone=args.timezone,
+                position_json=position_json,
+                timeout_s=args.timeout,
+                redact=redact,
+            )
+        )
+    except ProbeTurnError as exc:
+        if exc.session_id:
+            print(f"session_id: {exc.session_id}")
+        if exc.trace_id:
+            print(f"trace_id: {exc.trace_id}")
+        print(f"probe-turn: {exc}", file=sys.stderr)
+        return 1
+    print(format_result(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

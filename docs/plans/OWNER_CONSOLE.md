@@ -28,6 +28,7 @@ longer *grant* authority. Levels: `ask-first` → `do-and-report` → `standing-
 | **Observe the other sessions** — read seat panes, worktrees and dispatch state | `standing-approved` | 2026-08-06 · owner | — (top of ladder) | observation is used to actuate a seat outside the dispatch contract |
 | **On-merge board transition** — merged ticket → `Awaiting Deploy` | `standing-approved` | 2026-07-31 · owner | — (top of ladder) | a transition is missed and the board drifts |
 | **Merge to `main`** | `standing-approved` | 2026-07-31 · owner | — (top of ladder) | a merge lands that the gate should have bounced |
+| **Probe turns** as the probe user, through `make probe-turn`, under the daily cost cap: one turn to check what a deploy changed, then read it back with `make probe-read`. The owner's own identity is never used, and a turn as the owner keeps the rule "never fire a live turn without an explicit OK" | `do-and-report` | **PROPOSED 2026-12-20 (FRE-1888), not in force until the owner approves this wording in the PR** | — | a probe turn reaches the owner's data, the daily cap is exceeded, or a probe turn runs while the owner tests or a measurement window is open on the Mac model server |
 | **Console write** | `do-and-report` — transcription and mechanical retirement **only**; **authoring is forbidden at every level** | 2026-07-31 · owner | — (authoring never promotes) | master authors, or retires without a met condition |
 
 ## Standing directives

@@ -206,6 +206,102 @@ def test_out_of_range_region_index_is_counted_not_crashed() -> None:
     assert unanchored == 1
 
 
+def _anchor(output: str, segments: list[dict[str, Any]]) -> tuple[list[Any], int]:
+    """Run ``parse_segments`` over the CLASSIFY regions of ``output``."""
+    regions = [r for r in partition_output(output) if r.kind is RegionKind.CLASSIFY]
+    return parse_segments(json.dumps({"segments": segments}), regions)
+
+
+def _seg(quote: str, label: str = "claim_non_exempt", **extra: str) -> dict[str, Any]:
+    return {"region": 0, "quote": quote, "label": label, **extra}
+
+
+@pytest.mark.parametrize(
+    ("source", "quote", "expected"),
+    [
+        (
+            "Alpha is first, which\nmeans it leads. Beta follows.",
+            "which means it leads.",
+            "which\nmeans it leads.",
+        ),
+        (
+            "Alpha is first,  which   means it leads.",
+            "first, which means",
+            "first,  which   means",
+        ),
+        ("Alpha is first.\n\nBeta follows later.", "first. Beta follows", "first.\n\nBeta follows"),
+        ("Alpha is first.\r\nBeta follows later.", "first. Beta", "first.\r\nBeta"),
+    ],
+)
+def test_quote_anchors_across_a_whitespace_difference(
+    source: str, quote: str, expected: str
+) -> None:
+    """FRE-1908 AC1: the model returns a space where the source has a break or a longer run.
+
+    The span must cover the source's own characters, offsets included, so layer 3's
+    coverage arithmetic stays exact. Fails on the exact-match-only anchoring.
+    """
+    spans, unanchored = _anchor(source, [_seg(quote)])
+    assert unanchored == 0
+    assert len(spans) == 1
+    assert source[spans[0].start : spans[0].end] == expected
+    assert spans[0].text == expected
+
+
+def test_exact_match_wins_over_a_whitespace_tolerant_one() -> None:
+    """FRE-1908 AC2: both forms occur; the exact one is anchored, even though it is later."""
+    source = "Alpha is first,\nwhich leads. Then Alpha is first, which leads."
+    spans, unanchored = _anchor(source, [_seg("Alpha is first, which leads.")])
+    assert unanchored == 0
+    (span,) = spans
+    assert span.start == source.index("Then") + len("Then ")
+    assert span.text == "Alpha is first, which leads."
+
+
+def test_whitespace_fallback_keeps_the_sequential_order() -> None:
+    """The same wrapped text twice resolves to two offsets, the second after the first."""
+    source = "Same text\nhere. Middle. Same text\nhere."
+    spans, unanchored = _anchor(source, [_seg("Same text here."), _seg("Same text here.")])
+    assert unanchored == 0
+    assert [s.start for s in spans] == [0, source.rindex("Same")]
+    assert spans[0].end <= spans[1].start
+
+
+def test_whitespace_fallback_does_not_loosen_the_words() -> None:
+    """Only whitespace may differ; a changed word stays unanchored."""
+    spans, unanchored = _anchor(
+        "Alpha is first,\nwhich leads.", [_seg("Alpha is first, that leads.")]
+    )
+    assert spans == []
+    assert unanchored == 1
+
+
+def test_anchoring_counts_are_logged_with_the_trace_id() -> None:
+    """FRE-1908 AC4: fallback anchors and exempt-without-region are counted on one event."""
+    source = "Alpha is first,\nwhich leads. Beta follows. Gamma ends. Delta stays."
+    regions = [r for r in partition_output(source) if r.kind is RegionKind.CLASSIFY]
+    payload = json.dumps(
+        {
+            "segments": [
+                _seg("Alpha is first, which leads."),
+                _seg("Beta follows.", "claim_exempt"),
+                _seg("Gamma ends.", "claim_exempt", exempt_region="not_a_region"),
+                _seg("Delta stays.", "claim_exempt", exempt_region="connective_evaluative"),
+                _seg("Nowhere to be found."),
+            ]
+        }
+    )
+    with capture_log_records() as captured:
+        parse_segments(payload, regions, trace_id="trace-1908")
+
+    (event,) = [e for e in captured if e.get("event") == "span_extractor_anchoring"]
+    assert event["trace_id"] == "trace-1908"
+    assert event["whitespace_fallback_anchors"] == 1
+    assert event["exempt_without_region"] == 2
+    assert event["unanchored"] == 1
+    assert "Alpha" not in json.dumps(event, default=str)
+
+
 # ── every malformed reply fails closed ───────────────────────────────────────
 
 

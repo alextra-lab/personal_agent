@@ -1,4 +1,4 @@
-"""FRE-1902: the Qwen4 driver refuses a paid model and refuses the production substrate."""
+"""FRE-1902, FRE-1903: the local driver refuses a paid model and the production substrate."""
 
 from __future__ import annotations
 
@@ -114,6 +114,13 @@ def test_a_paid_deployment_is_not_a_local_target(paid_key: str) -> None:
         driver.check_local_target(load_model_config(), paid_key)
 
 
+def _catalog_with(key: str, **update: object) -> object:
+    """The real catalog with ``update`` applied to the deployment ``key``."""
+    config = load_model_config()
+    changed = config.models[key].model_copy(update=update)
+    return config.model_copy(update={"models": {**config.models, key: changed}})
+
+
 def test_a_qwen4_entry_that_names_a_paid_provider_is_refused() -> None:
     config = load_model_config()
     swapped = config.models[driver.DEPLOYMENT_KEY].model_copy(update={"provider": "openai"})
@@ -122,21 +129,24 @@ def test_a_qwen4_entry_that_names_a_paid_provider_is_refused() -> None:
         driver.check_local_target(broken)
 
 
-def test_a_worker_mode_that_thinks_is_refused() -> None:
-    config = load_model_config()
-    definition = config.models[driver.DEPLOYMENT_KEY]
-    thinking = definition.modes["default"]
-    modes = {**definition.modes, driver.WORKER_MODE: thinking}
-    broken = config.model_copy(
-        update={
-            "models": {
-                **config.models,
-                driver.DEPLOYMENT_KEY: definition.model_copy(update={"modes": modes}),
-            }
-        }
-    )
-    with pytest.raises(driver.DriverRefusal, match="thinking off"):
-        driver.check_local_target(broken)
+def _contract(mode: str, key: str = driver.DEPLOYMENT_KEY) -> driver.ModeContract:
+    return driver.check_local_target(load_model_config(), key, mode)
+
+
+@pytest.mark.parametrize(
+    ("mode", "thinks", "expected"),
+    [
+        ("worker", False, {"enable_thinking": False, "reasoning_effort": None}),
+        ("fast", True, {"enable_thinking": True, "reasoning_effort": "low"}),
+        ("default", True, {"enable_thinking": True, "reasoning_effort": "high"}),
+        ("deep", True, {"enable_thinking": True, "reasoning_effort": "xhigh"}),
+    ],
+)
+def test_the_contract_is_what_the_dialect_sends_for_the_declared_mode(
+    mode: str, thinks: bool, expected: dict[str, object]
+) -> None:
+    contract = _contract(mode)
+    assert (contract.mode, contract.thinks, contract.expected) == (mode, thinks, expected)
 
 
 def _tripwire(log: driver.CallLog, original: object) -> object:
@@ -146,6 +156,7 @@ def _tripwire(log: driver.CallLog, original: object) -> object:
         original,  # type: ignore[arg-type]
         local_origin=_LOCAL_ORIGIN,
         local_model=_LOCAL_MODEL,
+        contract=_contract("worker"),
     )
 
 
@@ -480,16 +491,22 @@ def _fast_call(**overrides: object) -> dict[str, object]:
     return _local_call(extra_body={"chat_template_kwargs": _FAST_BLOCK}, **overrides)
 
 
-def _fast_tripwire(log: driver.CallLog, original: object, mode: str = "fast") -> object:
+def _contract_tripwire(
+    log: driver.CallLog, original: object, contract: driver.ModeContract
+) -> object:
     return driver._make_tripwire(
         log,
         "acompletion",
         original,  # type: ignore[arg-type]
         local_origin=_LOCAL_ORIGIN,
         local_model=_LOCAL_MODEL,
-        mode=mode,
+        contract=contract,
         token_cap=16384,
     )
+
+
+def _fast_tripwire(log: driver.CallLog, original: object, mode: str = "fast") -> object:
+    return _contract_tripwire(log, original, _contract(mode))
 
 
 def _capturing(seen: list[dict[str, object]]) -> object:
@@ -508,25 +525,76 @@ def test_the_mode_flag_is_required_on_every_command(subcommand: str) -> None:
         driver.main([subcommand, "--run-id", "r", *extra])
 
 
-@pytest.mark.parametrize("mode", ["default", "deep", "planner", ""])
-def test_a_mode_outside_the_study_is_refused(mode: str, tmp_path: Path) -> None:
-    """``default`` and ``deep`` may come later by owner decision; until then they are refused."""
-    with pytest.raises(driver.DriverRefusal, match="not run by this study"):
-        driver.check_mode(mode)
-    with pytest.raises(driver.DriverRefusal, match="not run by this study"):
+@pytest.mark.parametrize("mode", ["planner", "Default", "", "../x"])
+def test_an_undeclared_mode_is_refused_with_the_declared_modes_named(
+    mode: str, tmp_path: Path
+) -> None:
+    """The deployment's catalog entry decides the modes, and the error lists them."""
+    with pytest.raises(driver.DriverRefusal, match="declares no mode"):
         driver.check_local_target(load_model_config(), mode=mode)
-    with pytest.raises(driver.DriverRefusal, match="not run by this study"):
-        driver.new_run_dir(tmp_path, "span", mode, "r1")
-    with pytest.raises(driver.DriverRefusal, match="not run by this study"):
+    with pytest.raises(driver.DriverRefusal, match=r"deep.*default.*fast.*worker"):
+        driver.preflight(driver.DEPLOYMENT_KEY, mode)
+    with pytest.raises(driver.DriverRefusal, match="declares no mode"):
+        driver.run_span(tmp_path, run_id="r", mode=mode, samples=1, limit=1)
+    with pytest.raises(driver.DriverRefusal, match="declares no mode"):
         with driver.qwen4_run(mode=mode):
             pytest.fail("the body must not run")
     with pytest.raises(SystemExit):
-        driver.main(["span", "--run-id", "r", "--mode", mode])
+        driver.main(["--out-dir", str(tmp_path / "out"), "span", "--run-id", "r", "--mode", mode])
+    assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("mode", ["worker", "fast"])
+@pytest.mark.parametrize("mode", ["", "../x", "a/b", ".hidden"])
+def test_a_mode_that_is_not_a_plain_name_cannot_make_a_directory(mode: str, tmp_path: Path) -> None:
+    with pytest.raises(driver.DriverRefusal, match="not a plain name"):
+        driver.new_run_dir(tmp_path, "span", mode, "r1")
+
+
+def test_main_names_the_undeclared_mode_in_its_error(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        driver.main(["span", "--run-id", "r", "--mode", "planner"])
+    assert "declares no mode 'planner'" in capsys.readouterr().err
+
+
+def test_an_undeclared_deployment_is_refused() -> None:
+    with pytest.raises(driver.DriverRefusal, match="not in the catalog"):
+        driver.preflight("nemochonk-not-yet-in-the-catalog", "default")
+    with pytest.raises(SystemExit) as caught:
+        driver.main(["span", "--run-id", "r", "--mode", "default", "--deployment", "nope"])
+    assert caught.value.code == 2  # the parser's own error, not an unknown option
+
+
+@pytest.mark.parametrize("paid_key", ["gpt-5.4-mini", "claude_sonnet", "gpt-6.1-sol"])
+def test_a_paid_deployment_is_refused_by_every_entry(paid_key: str, tmp_path: Path) -> None:
+    """``--deployment`` cannot name a model that costs money: placement must be LOCAL."""
+    mode = next(iter(load_model_config().models[paid_key].modes))
+    with pytest.raises(driver.DriverRefusal, match="not local"):
+        driver.preflight(paid_key, mode)
+    with pytest.raises(driver.DriverRefusal, match="not local"):
+        driver.run_span(tmp_path, run_id="r", mode=mode, samples=1, limit=1, deployment=paid_key)
+    with pytest.raises(driver.DriverRefusal, match="not local"):
+        with driver.qwen4_run(mode=mode, deployment=paid_key):
+            pytest.fail("the body must not run")
+    with pytest.raises(SystemExit):
+        driver.main(
+            [
+                "--out-dir",
+                str(tmp_path / "out"),
+                "span",
+                "--run-id",
+                "r",
+                "--mode",
+                mode,
+                "--deployment",
+                paid_key,
+            ]
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("mode", ["worker", "fast", "default", "deep"])
 def test_the_real_catalog_entry_can_run_each_mode(mode: str) -> None:
-    """Both modes of the study send a form that the Qwen4 template accepts."""
+    """Every declared mode sends a form that the Qwen4 template accepts."""
     driver.check_local_target(load_model_config(), mode=mode)
 
 
@@ -558,6 +626,13 @@ def test_a_fast_call_is_recorded_with_thinking_on_and_its_mode() -> None:
     assert (record.finish_reason, record.reasoning_tokens) == ("stop", 0)
 
 
+_DEFAULT_BLOCK = {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": "high"}
+
+
+def _default_call(**overrides: object) -> dict[str, object]:
+    return _local_call(extra_body={"chat_template_kwargs": _DEFAULT_BLOCK}, **overrides)
+
+
 @pytest.mark.parametrize(
     ("mode", "call"),
     [
@@ -565,6 +640,10 @@ def test_a_fast_call_is_recorded_with_thinking_on_and_its_mode() -> None:
         ("worker", _fast_call()),  # thinking on on the wire in the non-thinking arm
         ("fast", _local_call(extra_body={})),  # no thinking control at all
         ("worker", _local_call(extra_body={})),
+        ("default", _fast_call()),  # the right switch, the wrong effort
+        ("fast", _default_call()),
+        ("deep", _default_call()),
+        ("default", _local_call()),
     ],
 )
 def test_a_call_whose_thinking_does_not_match_the_mode_is_refused(
@@ -573,7 +652,7 @@ def test_a_call_whose_thinking_does_not_match_the_mode_is_refused(
     """A call in the wrong state would silently turn one arm into the other."""
     seen: list[dict[str, object]] = []
     log = driver.CallLog()
-    with pytest.raises(driver.DriverRefusal, match="thinking on the wire"):
+    with pytest.raises(driver.DriverRefusal, match="thinking controls on the wire"):
         asyncio.run(_fast_tripwire(log, _capturing(seen), mode)(**call))  # type: ignore[operator]
     assert seen == []
 
@@ -634,3 +713,169 @@ def test_worker_and_fast_runs_with_the_same_run_id_do_not_collide(tmp_path: Path
     assert fast.parent.name == "fast"
     with pytest.raises(driver.DriverRefusal, match="never overwrites"):
         driver.new_run_dir(tmp_path, "span", "fast", "r1")
+
+
+# ── FRE-1902 reopened: ``default`` mode and ``--deployment`` ─────────────────
+
+
+def test_a_default_call_is_recorded_with_thinking_on_and_effort_high() -> None:
+    log = driver.CallLog()
+    asyncio.run(_fast_tripwire(log, _fine, "default")(**_default_call()))  # type: ignore[operator]
+
+    (record,) = log.calls
+    assert (record.mode, record.thinking_on_request, record.thinking_matches_mode) == (
+        "default",
+        True,
+        True,
+    )
+    assert record.chat_template_kwargs == _DEFAULT_BLOCK
+    assert record.controls_sent == {"chat_template_kwargs": _DEFAULT_BLOCK}
+
+
+@pytest.mark.parametrize("mode", ["default", "fast", "deep"])
+def test_a_low_cap_is_raised_in_every_thinking_mode(mode: str) -> None:
+    """High-effort thinking must not truncate: the raise covers each mode with thinking on."""
+    block = {
+        "default": _DEFAULT_BLOCK,
+        "fast": _FAST_BLOCK,
+        "deep": {**_DEFAULT_BLOCK, "reasoning_effort": "xhigh"},
+    }[mode]
+    seen: list[dict[str, object]] = []
+    log = driver.CallLog()
+    call = _local_call(extra_body={"chat_template_kwargs": block}, max_tokens=4096)
+
+    asyncio.run(_fast_tripwire(log, _capturing(seen), mode)(**call))  # type: ignore[operator]
+
+    assert seen[0]["max_tokens"] == 16384
+    (record,) = log.calls
+    assert (record.max_tokens_original, record.max_tokens) == (4096, 16384)
+
+
+def test_a_cap_above_the_maximum_is_left_alone_in_default_mode() -> None:
+    seen: list[dict[str, object]] = []
+    log = driver.CallLog()
+    asyncio.run(_fast_tripwire(log, _capturing(seen), "default")(**_default_call(max_tokens=20000)))  # type: ignore[operator]
+
+    assert seen[0]["max_tokens"] == 20000
+    assert (log.calls[0].max_tokens_original, log.calls[0].max_tokens) == (20000, 20000)
+
+
+def _other_local_catalog(**update: object) -> tuple[object, str]:
+    """The real catalog plus a second local deployment, copied from Qwen4 under a new key."""
+    config = load_model_config()
+    key = "other-local"
+    copy = config.models[driver.DEPLOYMENT_KEY].model_copy(update={"id": "x/other", **update})
+    return config.model_copy(update={"models": {**config.models, key: copy}}), key
+
+
+def test_a_second_local_deployment_with_the_same_dialect_is_accepted() -> None:
+    config, key = _other_local_catalog()
+    contract = driver.check_local_target(config, key, "default")
+    assert (contract.thinks, contract.expected) == (
+        True,
+        {"enable_thinking": True, "reasoning_effort": "high"},
+    )
+
+
+def test_an_unknown_dialect_is_recorded_and_not_refused() -> None:
+    """TODO FRE-1903: the dialect of the second deployment. Until then: record, never refuse."""
+    from personal_agent.llm_client.models import Dialect, ModeSpec
+
+    spec = ModeSpec(reasoning_effort="high")
+    config, key = _other_local_catalog(
+        dialect=Dialect.OPENAI_GPT5, modes={"default": spec}, default_mode="default"
+    )
+    contract = driver.check_local_target(config, key, "default")
+    assert contract == driver.ModeContract("default", True, None)
+
+    log = driver.CallLog()
+    guarded = _contract_tripwire(log, _fine, contract)
+    call = _local_call(extra_body={}, reasoning_effort="max", max_tokens=4096)
+    asyncio.run(guarded(**call))  # type: ignore[operator]
+
+    (record,) = log.calls
+    assert record.thinking_matches_mode is None
+    assert record.controls_sent == {"reasoning_effort": "max"}
+    assert (record.max_tokens_original, record.max_tokens) == (4096, 16384)
+    assert log.refusals == []
+
+
+def test_an_unknown_dialect_still_refuses_a_paid_model_and_a_remote_endpoint() -> None:
+    """Not checking the thinking controls does not open the door to a paid call."""
+    log = driver.CallLog()
+    guarded = _contract_tripwire(log, _fine, driver.ModeContract("default", True, None))
+    with pytest.raises(driver.DriverRefusal, match="not the local deployment"):
+        asyncio.run(guarded(**_local_call(model="gpt-5.4-mini")))  # type: ignore[operator]
+    with pytest.raises(driver.DriverRefusal, match="not the local origin"):
+        asyncio.run(guarded(**_local_call(api_base="https://api.invalid/v1")))  # type: ignore[operator]
+
+
+def test_a_deployment_with_a_remote_provider_placement_is_refused() -> None:
+    config, key = _other_local_catalog(provider="openai")
+    with pytest.raises(driver.DriverRefusal, match="not local"):
+        driver.check_local_target(config, key, "default")
+
+
+@pytest.mark.usefixtures("no_real_connection")
+def test_the_default_context_sets_default_thinking_high_and_the_route_follows() -> None:
+    with driver.qwen4_run(mode="default") as log:
+        spec = load_model_config().models[driver.DEPLOYMENT_KEY].resolve_mode()
+        assert (spec.enable_thinking, spec.reasoning_effort) == (True, "high")
+        from personal_agent import config as config_pkg
+
+        assert config_pkg.resolve_role_model_key("captains_log") == driver.DEPLOYMENT_KEY
+    assert log.refusals == []
+
+
+@pytest.mark.usefixtures("no_real_connection")
+def test_the_context_refuses_a_paid_call_in_default_mode_too() -> None:
+    with (
+        pytest.raises(driver.DriverRefusal, match="refused inside the run"),
+        driver.qwen4_run(mode="default"),
+    ):
+        from litellm import completion as dispatch
+
+        with pytest.raises(driver.DriverRefusal):
+            dispatch(model="gpt-5.4-mini", messages=[])
+
+
+def test_the_default_deployment_keeps_the_layout_of_the_first_study(tmp_path: Path) -> None:
+    run = driver.new_run_dir(tmp_path, "span", "default", "r1")
+    assert run == tmp_path / "span" / "default" / "r1"
+    assert run.stat().st_mode & 0o777 == 0o700
+
+
+def test_another_deployment_gets_its_own_directory_level(tmp_path: Path) -> None:
+    other = driver.new_run_dir(tmp_path, "span", "default", "r1", "nemochonk")
+    first = driver.new_run_dir(tmp_path, "span", "default", "r1")
+
+    assert other == tmp_path / "span" / "nemochonk" / "default" / "r1"
+    assert first != other
+    for level in (other, other.parent, other.parent.parent):
+        assert level.stat().st_mode & 0o777 == 0o700
+    with pytest.raises(driver.DriverRefusal, match="never overwrites"):
+        driver.new_run_dir(tmp_path, "span", "default", "r1", "nemochonk")
+
+
+@pytest.mark.parametrize("deployment", ["../x", "a/b", "", ".hidden"])
+def test_a_deployment_name_cannot_climb_out_of_the_output_root(
+    tmp_path: Path, deployment: str
+) -> None:
+    with pytest.raises(driver.DriverRefusal, match="not a plain name"):
+        driver.new_run_dir(tmp_path, "span", "default", "r1", deployment)
+
+
+def test_a_run_of_another_deployment_that_exists_stops_the_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The existing-directory refusal holds on the new layout, before any context is entered."""
+    config, key = _other_local_catalog()
+    monkeypatch.setattr(model_loader, "load_model_config", lambda: config)
+    first = driver.new_run_dir(tmp_path, "session", "default", "r1", key)
+    (first / "calls.jsonl").write_text("first")
+
+    with pytest.raises(driver.DriverRefusal, match="never overwrites"):
+        driver.run_session(
+            tmp_path, run_id="r1", mode="default", only=None, limit=1, deployment=key
+        )
+    assert (first / "calls.jsonl").read_text() == "first"

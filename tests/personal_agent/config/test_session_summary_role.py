@@ -49,18 +49,21 @@ def test_role_is_declared_in_bindings() -> None:
     assert "session_summary" in matrix["bindings"]
 
 
-def test_resolved_deployment_stays_claude_sonnet_when_captains_log_moves() -> None:
+def test_resolved_binding_is_local_qwen4_worker_when_captains_log_moves() -> None:
     """The role keeps its own binding when ``captains_log`` is re-bound.
 
     AC-14 landed the role as a no-op: it resolved to what ``captains_log`` resolved to.
     That equality held until FRE-1646 bound ``captains_log`` to ``gpt-6.1-sol`` on a
-    measured result for that one role. The summariser has its own measured bar (FRE-1628),
-    so its model stays a separate choice (ADR-0124 D2).
+    measured result for that one role. FRE-1907 (owner, 2026-12-20) then bound the
+    summariser to local ``qwen4-35b-a3b`` in ``worker`` mode on FRE-1902's measurement.
+    The summariser has its own measured bar (FRE-1628, FRE-1902), so its model stays a
+    separate choice (ADR-0124 D2).
     """
     matrix = _matrix()
 
-    assert matrix["bindings"]["session_summary"]["deployment"] == "claude_sonnet"
-    assert resolve_role_model_key("session_summary") == "claude_sonnet"
+    assert matrix["bindings"]["session_summary"]["deployment"] == "qwen4-35b-a3b"
+    assert matrix["bindings"]["session_summary"]["mode"] == "worker"
+    assert resolve_role_model_key("session_summary") == "qwen4-35b-a3b"
     assert resolve_role_model_key("captains_log") == "gpt-6.1-sol"
 
 

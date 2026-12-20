@@ -596,6 +596,17 @@ def _reject_if_truncated(response: Mapping[str, Any]) -> None:
         )
 
 
+def _binding_mode() -> str | None:
+    """Return the ``session_summary`` binding's ``mode``, or ``None`` when it declares none.
+
+    ``get_llm_client_for_key`` takes a deployment key, so the binding's mode does not
+    reach it unless the call site passes it (FRE-1907). The factory then applies it
+    through ``with_requested_mode``, the same rule ``resolve_role_target`` uses.
+    """
+    binding = load_model_config().roles.get("session_summary")
+    return binding.mode if binding is not None else None
+
+
 async def _call_model(
     prompt: str,
     *,
@@ -640,14 +651,17 @@ async def _call_model(
             from personal_agent.llm_client.factory import get_llm_client_for_key  # noqa: PLC0415
             from personal_agent.llm_client.forced_tool import can_force_tool  # noqa: PLC0415
 
-            # The contract is applied on the cloud path only. The local path forwards tools
-            # to llama-server, but that behaviour is outside FRE-996's evidence and the
-            # deployed session_summary role is cloud — so no unverified claim ships here.
+            # This branch serves every deployment that declares a provider, local ones
+            # included: since FRE-1907 the deployed role is local qwen4-35b-a3b (provider
+            # slm_local), and FRE-1902 measured the forced digest tool on this branch.
+            # The `provider is None` branch below sends no tools.
             use_contract = get_settings().session_digest_structured_output
 
             # budget_role stays captains_log: ADR-0124 D2 defers splitting cost
             # attribution as a separate, smaller decision.
-            cloud_client = get_llm_client_for_key(role_name, budget_role="captains_log")
+            cloud_client = get_llm_client_for_key(
+                role_name, budget_role="captains_log", mode=_binding_mode()
+            )
             # FRE-1647: a deployment that refuses a forced choice gets `auto` with the same
             # tool. A prose reply then reaches parse_model_output through _reply_payload's
             # text fallback, and the parser rejects it as schema_invalid.
@@ -680,7 +694,9 @@ async def _call_model(
         # ADR-0141 D1: the same factory door as the cloud branch above, on the
         # same budget lane — placement now decides how the one client
         # dispatches, not which class is built.
-        local_client = get_llm_client_for_key(role_name, budget_role="captains_log")
+        local_client = get_llm_client_for_key(
+            role_name, budget_role="captains_log", mode=_binding_mode()
+        )
         llm_response = await local_client.respond(
             role=ModelRole.SESSION_SUMMARY,
             messages=[

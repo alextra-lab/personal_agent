@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -86,9 +87,13 @@ def test_the_guide_exists(path: str) -> None:
 
 def test_no_ladder_row_is_authored_here_and_master_is_gated_on_a_dated_grant() -> None:
     console = (ROOT / "docs/plans/OWNER_CONSOLE.md").read_text()
-    assert "probe-turn" not in console  # only the owner moves a ladder row
+    # Only the owner moves a ladder row: a probe row is allowed only with an owner-dated grant.
+    probe_rows = [line for line in console.splitlines() if "probe-turn" in line]
+    for row in probe_rows:
+        granted = row.split("|")[3]
+        assert re.search(r"\d{4}-\d{2}-\d{2} · owner", granted), row
     guide = (ROOT / "docs/guides/PROBE_TURNS.md").read_text()
-    assert "## Proposed trust-ladder row (owner adds it)" in guide
+    assert "## Authority" in guide
     skill = (ROOT / ".claude/skills/master/SKILL.md").read_text()
     assert "owner-dated grant" in skill
     assert "A proposal" in skill and "grants nothing" in skill

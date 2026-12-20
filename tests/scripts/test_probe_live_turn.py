@@ -158,12 +158,92 @@ async def test_duplicate_sequence_numbers_are_dropped(served) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_slow_turn_gets_an_application_ping(served, monkeypatch) -> None:
+async def test_a_busy_socket_still_gets_pings_on_a_timer(served, monkeypatch) -> None:
+    """The gateway closes after a quiet period of client messages, whatever it sends.
+
+    The ratio is the real one, scaled down: ping every 0.3 s against an idle close at 1.0 s
+    (the real values are 20 s and 60 s). A frame every 0.2 s means the socket is never quiet
+    for a ping that waits for silence.
+    """
     gateway, creds = served
-    monkeypatch.setattr(live_turn, "_PING_EVERY_S", 0.1)
-    gateway.frame_delay_s = 0.35
-    await live_turn.run_probe_turn(creds, message="hi", ticket_poll_s=0.01)
-    assert {"type": "PING"} in gateway.ws_messages
+    monkeypatch.setattr(live_turn, "_PING_EVERY_S", 0.3)
+    gateway.ping_deadline_s = 1.0
+    gateway.frame_delay_s = 0.2
+    gateway.frames = [
+        {"type": "TEXT_DELTA", "data": {"text": "x"}, "seq": i} for i in range(1, 16)
+    ] + [{"type": "DONE", "seq": None, "trace_id": TRACE}]
+    sid = str(uuid.uuid4())
+    gateway.known_sessions.add(sid)
+    result = await live_turn.run_probe_turn(creds, message="hi", session_id=sid)
+    assert result.answer == "x" * 15
+    pings = [m for m in gateway.ws_messages if m == {"type": "PING"}]
+    assert len(pings) >= 5  # about one every 0.3 s over 3 s
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_ended_before_the_attach_is_recovered_by_replay(served) -> None:
+    gateway, creds = served
+    gateway.lost_turn = True
+    result = await live_turn.run_probe_turn(creds, message="hi", ticket_poll_s=0.01)
+    assert result.trace_id == TRACE
+    assert result.answer == "Hello world"
+    assert gateway.replayed_after == [1]
+    assert gateway.events.count("ws_upgrade") == 2
+    assert any("replay" in n for n in result.notes)
+    assert result.time_to_first_token_s is None
+    assert result.ttft_basis == "replayed"
+
+
+@pytest.mark.asyncio
+async def test_a_lost_turn_that_cannot_be_recovered_names_the_session(served) -> None:
+    gateway, creds = served
+    gateway.lost_turn = True
+    gateway.frames = [{"type": "STATE_DELTA", "data": {"key": "k"}, "seq": 2}]
+    with pytest.raises(live_turn.ProbeTurnError, match="timed out") as info:
+        await live_turn.run_probe_turn(creds, message="hi", timeout_s=0.5, ticket_poll_s=0.01)
+    assert info.value.session_id
+    assert info.value.session_id in str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_still_running_in_the_session_is_refused_before_the_post(served) -> None:
+    gateway, creds = served
+    gateway.in_flight_on_attach = True
+    sid = str(uuid.uuid4())
+    gateway.known_sessions.add(sid)
+    with pytest.raises(live_turn.ProbeTurnError, match="still running") as info:
+        await live_turn.run_probe_turn(creds, message="hi", session_id=sid)
+    assert info.value.session_id == sid
+    assert "post_chat" not in gateway.events
+
+
+@pytest.mark.asyncio
+async def test_a_done_of_an_earlier_turn_is_not_taken_for_the_new_one(served) -> None:
+    gateway, creds = served
+    sid = str(uuid.uuid4())
+    gateway.known_sessions.add(sid)
+    gateway.attach_prelude = [
+        {"type": "STATE_DELTA", "data": {"key": "turn_status", "value": {"trace_id": "old"}}}
+    ]
+    gateway.frames = [
+        {"type": "DONE", "seq": None, "trace_id": "old"},
+        {"type": "TEXT_DELTA", "data": {"text": "new"}, "seq": 5},
+        {"type": "DONE", "seq": None, "trace_id": TRACE},
+    ]
+    result = await live_turn.run_probe_turn(creds, message="hi", session_id=sid)
+    assert result.trace_id == TRACE
+    assert result.answer == "new"
+
+
+@pytest.mark.asyncio
+async def test_a_secret_that_straddles_the_body_cut_is_not_leaked(served) -> None:
+    gateway, creds = served
+    gateway.chat_status = 500
+    gateway.chat_body = "x" * 190 + CLIENT_SECRET + " tail"
+    with pytest.raises(live_turn.ProbeTurnError) as info:
+        await live_turn.run_probe_turn(creds, message="hi", ticket_poll_s=0.01)
+    assert CLIENT_SECRET[:6] not in str(info.value)
+    assert "HTTP 500" in str(info.value)
 
 
 @pytest.mark.asyncio

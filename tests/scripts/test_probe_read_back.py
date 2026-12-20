@@ -8,6 +8,7 @@ No test reads a real index or table.
 from __future__ import annotations
 
 import base64
+import fnmatch
 import io
 import json
 import uuid
@@ -25,27 +26,64 @@ from scripts.probe.credentials import Redactor
 ES_PASSWORD = "es-ro-password-0123456789"
 PG_PASSWORD = "pg-ro-password-9876543210"
 TRACE = str(uuid.uuid4())
+TRACE_HEX = uuid.UUID(TRACE).hex
 
 
 class FakeEs:
-    """Records the requests and answers like Elasticsearch."""
+    """Records the requests and answers like Elasticsearch.
+
+    It stores the trace id as 32 lowercase hex characters, as ``agent-logs-*`` does in
+    production, and it holds both kinds of joinability document: the result of a walk, and the
+    ``-substrate-`` copy that has ``started_at`` but no ``outcome``. It evaluates the parts of
+    the query that matter: the trace id, the index pattern and ``exists``.
+    """
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, str | None, dict[str, Any]]] = []
         self.fail_status: int | None = None
+        self.fail_text: str | None = None
+        self.log_docs = [
+            {"event": "model_call_completed", "trace_id": TRACE_HEX, "model": "m"},
+            {"event": "model_call_completed", "trace_id": "f" * 32, "model": "other"},
+        ]
+        self.joinability_docs = [
+            (
+                "agent-monitors-joinability-2026.12.20",
+                {
+                    "started_at": "2026-12-20T05:00:00Z",
+                    "outcome": "yellow",
+                    "sampled_session_id": "s1",
+                    "orphans": [],
+                    "substrate_checks": {"a": "ok"},
+                    "noise": "x",
+                },
+            ),
+            (
+                "agent-monitors-joinability-substrate-2026.12.20",
+                {"started_at": "2026-12-20T06:00:00Z", "substrate": "pg"},
+            ),
+        ]
 
     async def search(self, request: web.Request) -> web.Response:
         body = await request.json()
-        self.requests.append(
-            (request.match_info["index"], request.headers.get("Authorization"), body)
-        )
+        index = request.match_info["index"]
+        self.requests.append((index, request.headers.get("Authorization"), body))
         if self.fail_status:
-            return web.Response(status=self.fail_status, text=f"denied for {ES_PASSWORD}")
-        if request.match_info["index"].startswith("agent-monitors-joinability"):
-            hit = {"_source": {"started_at": "t", "outcome": "yellow", "orphans": []}}
+            return web.Response(
+                status=self.fail_status, text=self.fail_text or f"denied for {ES_PASSWORD}"
+            )
+        if index.startswith("agent-monitors-joinability"):
+            docs = [d for name, d in self.joinability_docs if fnmatch.fnmatch(name, index)]
+            field = body.get("query", {}).get("exists", {}).get("field")
+            if field:
+                docs = [d for d in docs if field in d]
+            docs.sort(key=lambda d: d["started_at"], reverse=True)
+            wanted = body.get("_source")
+            docs = [{k: v for k, v in d.items() if not wanted or k in wanted} for d in docs]
         else:
-            hit = {"_source": {"event": "model_call_completed", "trace_id": TRACE, "model": "m"}}
-        return web.json_response({"hits": {"hits": [hit]}})
+            wanted_trace = body["query"]["bool"]["filter"][0]["match_phrase"]["trace_id"]
+            docs = [d for d in self.log_docs if d["trace_id"] == wanted_trace]
+        return web.json_response({"hits": {"hits": [{"_source": d} for d in docs[: body["size"]]]}})
 
 
 class FakeConnection:
@@ -114,8 +152,14 @@ async def _read(es_url: str) -> dict[str, Any]:
 async def test_reads_every_section(es, pg) -> None:
     fake, url = es
     doc = await _read(url)
-    assert doc["model_call_completed"][0]["event"] == "model_call_completed"
-    assert doc["joinability_newest"]["outcome"] == "yellow"
+    assert [d["trace_id"] for d in doc["model_call_completed"]] == [TRACE_HEX]
+    assert doc["joinability_newest"] == {
+        "started_at": "2026-12-20T05:00:00Z",
+        "outcome": "yellow",
+        "sampled_session_id": "s1",
+        "orphans": [],
+        "substrate_checks": {"a": "ok"},
+    }
     assert doc["route_traces"] == [{"id": 1, "trace_id": TRACE, "first_token_ms": 812.5}]
     assert doc["api_costs"][0]["id"] == 7
     assert not read_back.has_error(doc)
@@ -157,10 +201,49 @@ async def test_queries_sort_the_joinability_index_on_started_at(es, pg) -> None:
     fake, url = es
     await _read(url)
     by_index = {index: body for index, _, body in fake.requests}
-    assert by_index["agent-monitors-joinability-*"]["sort"] == [{"started_at": "desc"}]
-    assert "@timestamp" not in json.dumps(by_index["agent-monitors-joinability-*"])
+    joinability = by_index["agent-monitors-joinability-2*"]
+    assert joinability["sort"] == [{"started_at": "desc"}]
+    assert joinability["query"] == {"exists": {"field": "outcome"}}
+    assert "@timestamp" not in json.dumps(joinability)
     logs = json.dumps(by_index["agent-logs-*"])
-    assert TRACE in logs and "model_call_completed" in logs
+    assert TRACE_HEX in logs and TRACE not in logs  # 32 hex characters, no dashes
+    assert "model_call_completed" in logs
+
+
+@pytest.mark.asyncio
+async def test_either_form_of_the_trace_id_reaches_elasticsearch_as_hex(es, pg) -> None:
+    fake, url = es
+    for form in (TRACE, TRACE_HEX, TRACE.upper()):
+        doc = await read_back.read_back(
+            form,
+            es_password=ES_PASSWORD,
+            pg_password=PG_PASSWORD,
+            es_url=url,
+            pg_host="pg.example.invalid",
+            pg_port=5432,
+            pg_database="db",
+            redact=Redactor((ES_PASSWORD, PG_PASSWORD)),
+        )
+        assert len(doc["model_call_completed"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_newest_substrate_copy_is_not_taken_for_the_joinability_result(es, pg) -> None:
+    fake, url = es
+    doc = await _read(url)
+    # The substrate document is newer. It must not win.
+    assert doc["joinability_newest"]["outcome"] == "yellow"
+
+
+@pytest.mark.asyncio
+async def test_a_secret_that_straddles_the_error_cut_is_not_leaked(es, pg) -> None:
+    fake, url = es
+    fake.fail_status = 500
+    fake.fail_text = "y" * 190 + ES_PASSWORD
+    doc = await _read(url)
+    text = json.dumps(doc, default=str)
+    assert ES_PASSWORD[:6] not in text
+    assert "HTTP 500" in doc["model_call_completed"]["error"]
 
 
 @pytest.mark.asyncio

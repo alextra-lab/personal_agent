@@ -82,3 +82,13 @@ def test_the_targets_are_phony_and_listed_in_help() -> None:
 @pytest.mark.parametrize("path", ["docs/guides/PROBE_TURNS.md"])
 def test_the_guide_exists(path: str) -> None:
     assert (ROOT / path).is_file()
+
+
+def test_no_ladder_row_is_authored_here_and_master_is_gated_on_a_dated_grant() -> None:
+    console = (ROOT / "docs/plans/OWNER_CONSOLE.md").read_text()
+    assert "probe-turn" not in console  # only the owner moves a ladder row
+    guide = (ROOT / "docs/guides/PROBE_TURNS.md").read_text()
+    assert "## Proposed trust-ladder row (owner adds it)" in guide
+    skill = (ROOT / ".claude/skills/master/SKILL.md").read_text()
+    assert "owner-dated grant" in skill
+    assert "A proposal" in skill and "grants nothing" in skill

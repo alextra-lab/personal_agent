@@ -146,6 +146,11 @@ class _TurnState:
     parts: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     seen_seq: set[int] = field(default_factory=set)
+    #: Trace ids seen before the post. A terminal frame that names one belongs to an earlier turn.
+    prior_traces: set[str] = field(default_factory=set)
+    #: The newest ``REPLAY_COMPLETE`` frame, for the run loop.
+    replay_complete: dict[str, Any] | None = None
+    recovered: bool = False
 
 
 def parse_position(text: str, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> str:
@@ -233,6 +238,11 @@ class _Gateway:
         self._redact = redact
         self._session_id = session_id
 
+    @property
+    def session_id(self) -> str:
+        """The session of the turn."""
+        return self._session_id
+
     def fail(self, message: str, *, trace_id: str | None = None) -> ProbeTurnError:
         """Build a redacted error that carries the session id."""
         return ProbeTurnError(self._redact(message), session_id=self._session_id, trace_id=trace_id)
@@ -276,7 +286,7 @@ class _Gateway:
             )
             raise self.fail(f"{path}: budget denied ({detail})")
         if not 200 <= status < 300:
-            excerpt = text[:_BODY_EXCERPT_CHARS].replace("\n", " ")
+            excerpt = self._redact(text)[:_BODY_EXCERPT_CHARS].replace("\n", " ")
             raise self.fail(f"{path}: HTTP {status}: {excerpt}")
 
     async def post_chat(self, form: dict[str, str]) -> None:
@@ -305,35 +315,71 @@ class _Gateway:
             self._redact.add(ticket)
             return ticket
 
-    async def connect(self, ticket: str) -> aiohttp.ClientWebSocketResponse:
-        """Open the WebSocket and send the ``CONNECT`` frame with ``attach``."""
+    async def connect(
+        self, ticket: str, *, attach: bool = True, last_seq: int = 0
+    ) -> aiohttp.ClientWebSocketResponse:
+        """Open the WebSocket and send the ``CONNECT`` frame.
+
+        Args:
+            ticket: A fresh single-use ticket.
+            attach: ``True`` to attach (replay the turn in flight). ``False`` to replay the
+                persisted events after ``last_seq``.
+            last_seq: The watermark of a plain reconnect.
+        """
         url = _ws_url(self._creds.base_url, self._session_id, ticket)
         try:
             ws = await self._http.ws_connect(
                 url, origin=self._creds.ws_origin, timeout=aiohttp.ClientWSTimeout(ws_close=10.0)
             )
-            await ws.send_json({"type": "CONNECT", "last_seq": 0, "attach": True})
+            connect: dict[str, Any] = {"type": "CONNECT", "last_seq": last_seq}
+            if attach:
+                connect["attach"] = True
+            await ws.send_json(connect)
         except (aiohttp.ClientError, TimeoutError) as exc:
             raise self.fail(f"WebSocket upgrade failed: {type(exc).__name__}: {exc}") from exc
         return ws
 
 
+class _Pinger:
+    """Send the application ``PING`` on a fixed timer.
+
+    The gateway closes a socket after 60 s without a client message, however many frames it sends
+    itself. So a ping must not wait for a quiet receive: a streaming turn is never quiet.
+    """
+
+    def __init__(self, ws: aiohttp.ClientWebSocketResponse, clock: Callable[[], float]) -> None:
+        self._ws = ws
+        self._clock = clock
+        self._last = clock()
+
+    def until_next(self) -> float:
+        """Return the seconds until the next ping is due (never negative)."""
+        return max(0.0, self._last + _PING_EVERY_S - self._clock())
+
+    async def send_if_due(self) -> None:
+        """Send a ``PING`` when the interval has passed since the last client message."""
+        if self.until_next() <= 0:
+            await self._ws.send_json({"type": "PING"})
+            self._last = self._clock()
+
+
 async def _next_frame(
     ws: aiohttp.ClientWebSocketResponse,
+    pinger: _Pinger,
     *,
     deadline: float,
     clock: Callable[[], float],
     gw: _Gateway,
 ) -> dict[str, Any]:
-    """Return the next JSON frame. Send a PING while waiting, as the PWA does."""
+    """Return the next JSON frame. Ping on the timer while waiting, as the PWA does."""
     while True:
         remaining = deadline - clock()
         if remaining <= 0:
-            raise gw.fail("timed out waiting for the turn to finish")
+            raise gw.fail(f"timed out waiting for the turn to finish (session_id={gw.session_id})")
+        await pinger.send_if_due()
         try:
-            msg = await ws.receive(timeout=min(remaining, _PING_EVERY_S))
+            msg = await ws.receive(timeout=min(remaining, pinger.until_next()))
         except TimeoutError:
-            await ws.send_json({"type": "PING"})
             continue
         if msg.type == aiohttp.WSMsgType.TEXT:
             try:
@@ -353,28 +399,69 @@ async def _next_frame(
             raise gw.fail(f"WebSocket error: {type(ws.exception()).__name__}")
 
 
+def _trace_ids_in(value: Any) -> set[str]:
+    """Collect every ``trace_id`` string in a frame, however deep."""
+    found: set[str] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "trace_id" and isinstance(item, str) and item:
+                found.add(item)
+            else:
+                found |= _trace_ids_in(item)
+    elif isinstance(value, list):
+        for item in value:
+            found |= _trace_ids_in(item)
+    return found
+
+
 async def _await_attach(
-    ws: aiohttp.ClientWebSocketResponse, *, clock: Callable[[], float], gw: _Gateway
+    ws: aiohttp.ClientWebSocketResponse,
+    pinger: _Pinger,
+    state: _TurnState,
+    *,
+    clock: Callable[[], float],
+    gw: _Gateway,
 ) -> None:
-    """Read frames until ``REPLAY_COMPLETE``, so the next frames belong to the new turn."""
+    """Read frames until ``REPLAY_COMPLETE``, so the next frames belong to the new turn.
+
+    Raises:
+        ProbeTurnError: A turn of an earlier message still runs in the session. Its frames and
+            its ``DONE`` would be read as the new turn's.
+    """
     deadline = clock() + _ATTACH_TIMEOUT_S
     while True:
-        frame = await _next_frame(ws, deadline=deadline, clock=clock, gw=gw)
+        frame = await _next_frame(ws, pinger, deadline=deadline, clock=clock, gw=gw)
+        state.prior_traces |= _trace_ids_in(frame)
         if frame.get("type") == "REPLAY_COMPLETE":
+            if frame.get("turn_in_flight") is True:
+                raise gw.fail(
+                    "a turn of this session is still running; refusing to send a second one "
+                    f"(session_id={gw.session_id})"
+                )
             return
 
 
 def _handle_frame(
     frame: dict[str, Any], state: _TurnState, clock: Callable[[], float]
 ) -> str | None:
-    """Fold one frame into ``state``. Return ``"done"`` or ``"error"`` on a terminal frame."""
+    """Fold one frame into ``state``.
+
+    Returns:
+        ``"done"`` or ``"error"`` on a terminal frame, ``"replay_complete"`` at the end of a
+        replay, otherwise ``None``.
+    """
     seq = frame.get("seq")
     if isinstance(seq, int):
         if seq in state.seen_seq:
             return None
         state.seen_seq.add(seq)
     ftype = frame.get("type")
+    if ftype == "REPLAY_COMPLETE":
+        state.replay_complete = frame
+        return "replay_complete"
     trace = frame.get("trace_id")
+    if isinstance(trace, str) and trace in state.prior_traces:
+        return None  # a frame of an earlier turn
     if isinstance(trace, str) and trace and state.trace_id is None:
         state.trace_id = trace
     if ftype == "TEXT_DELTA":
@@ -402,6 +489,20 @@ def _error_text(frame: dict[str, Any]) -> str:
         return f"RUN_ERROR category={data.get('category')} reason={data.get('reason')}"
     reason = data.get("reason") if isinstance(data, dict) else None
     return f"{frame.get('type')} reason={reason}"
+
+
+def _turn_missed(state: _TurnState, is_new: bool) -> bool:
+    """Return whether an attach reports no turn in flight and no ``DONE`` was seen.
+
+    Only a new session can be in this state: an existing session attaches before the post.
+    """
+    frame = state.replay_complete
+    return (
+        is_new
+        and not state.recovered
+        and frame is not None
+        and frame.get("turn_in_flight") is False
+    )
 
 
 async def run_probe_turn(
@@ -467,28 +568,47 @@ async def run_probe_turn(
                 wait_s=_TICKET_WAIT_NEW_SESSION_S, poll_s=ticket_poll_s, clock=clock
             )
             ws = await gw.connect(ticket)
+            pinger = _Pinger(ws, clock)
         else:
             ticket = await gw.mint_ticket(wait_s=0.0, poll_s=ticket_poll_s, clock=clock)
             ws = await gw.connect(ticket)
-            await _await_attach(ws, clock=clock, gw=gw)
+            pinger = _Pinger(ws, clock)
+            await _await_attach(ws, pinger, state, clock=clock, gw=gw)
             state.started = clock()
             deadline = state.started + timeout_s
             await gw.post_chat(form)
         try:
             while True:
-                frame = await _next_frame(ws, deadline=deadline, clock=clock, gw=gw)
+                frame = await _next_frame(ws, pinger, deadline=deadline, clock=clock, gw=gw)
                 outcome = _handle_frame(frame, state, clock)
                 if outcome == "error":
                     raise gw.fail(_error_text(frame), trace_id=state.trace_id)
                 if outcome == "done":
                     break
+                if outcome == "replay_complete" and _turn_missed(state, is_new):
+                    # The turn ended before the attach: the server drained its queue and
+                    # replays nothing. Reconnect without attach and replay the persisted
+                    # events (the series of a new session starts at 1; the event with seq 1
+                    # is not replayed).
+                    await ws.close()
+                    state.recovered = True
+                    state.notes.append(
+                        "the attach found no turn in flight; the result was read by replay "
+                        "from the stored events (seq 1 is not replayed)"
+                    )
+                    ticket = await gw.mint_ticket(wait_s=0.0, poll_s=ticket_poll_s, clock=clock)
+                    ws = await gw.connect(ticket, attach=False, last_seq=1)
+                    pinger = _Pinger(ws, clock)
         except ProbeTurnError as exc:
             exc.trace_id = exc.trace_id or state.trace_id
             raise
         finally:
             await ws.close()
     total = clock() - state.started
-    ttft = None if state.first_token is None else state.first_token - state.started
+    ttft = (
+        None if state.first_token is None or state.recovered else state.first_token - state.started
+    )
+    basis = "replayed" if state.recovered else ("client+connect" if is_new else "client")
     _log().info("probe_turn_done", session_id=sid, trace_id=state.trace_id, total_s=round(total, 3))
     return TurnResult(
         session_id=sid,
@@ -496,7 +616,7 @@ async def run_probe_turn(
         answer="".join(state.parts),
         time_to_first_token_s=ttft,
         total_time_s=total,
-        ttft_basis="client+connect" if is_new else "client",
+        ttft_basis=basis,
         notes=tuple(state.notes),
     )
 

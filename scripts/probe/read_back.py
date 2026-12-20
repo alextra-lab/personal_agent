@@ -42,7 +42,9 @@ from scripts.probe.credentials import Redactor
 ES_USER: Final = "seshat_tools_ro"
 PG_USER: Final = "grafana_ro"
 _LOG_INDEX: Final = "agent-logs-*"
-_JOINABILITY_INDEX: Final = "agent-monitors-joinability-*"
+# ``agent-monitors-joinability-*`` also matches the ``-substrate-`` indices, whose documents copy
+# ``started_at`` but hold no ``outcome``. The dated pattern is the one of the Grafana datasource.
+_JOINABILITY_INDEX: Final = "agent-monitors-joinability-2*"
 _LOG_EVENT_LIMIT: Final = 50
 # A column that holds the user's message text. The read-back never prints it.
 _HIDDEN_COLUMNS: Final = frozenset({"user_message_preview"})
@@ -76,12 +78,16 @@ def read_passwords(stream: TextIO) -> tuple[str, str]:
 def log_events_query(trace_id: str) -> dict[str, Any]:
     """Build the search body for the turn's ``model_call_completed`` events.
 
+    The ``trace_id`` field of ``agent-logs-*`` is a keyword with 32 lowercase hex characters and
+    no dashes, so the query uses that form.
+
     Args:
-        trace_id: The turn's trace id.
+        trace_id: The turn's trace id, with or without dashes.
 
     Returns:
         The Elasticsearch request body.
     """
+    trace_id = uuid.UUID(trace_id).hex
     return {
         "size": _LOG_EVENT_LIMIT,
         "sort": [{"@timestamp": "asc"}],
@@ -112,6 +118,7 @@ def joinability_query() -> dict[str, Any]:
     """
     return {
         "size": 1,
+        "query": {"exists": {"field": "outcome"}},
         "sort": [{"started_at": "desc"}],
         "_source": [
             "started_at",
@@ -124,7 +131,11 @@ def joinability_query() -> dict[str, Any]:
 
 
 async def _es_search(
-    http: aiohttp.ClientSession, es_url: str, index: str, body: dict[str, Any]
+    http: aiohttp.ClientSession,
+    es_url: str,
+    index: str,
+    body: dict[str, Any],
+    redact: Redactor,
 ) -> list[dict[str, Any]]:
     async with http.post(
         f"{es_url}/{index}/_search",
@@ -133,7 +144,8 @@ async def _es_search(
     ) as resp:
         text = await resp.text()
         if resp.status != 200:
-            raise RuntimeError(f"Elasticsearch {index}: HTTP {resp.status}: {text[:200]}")
+            # Redact the whole body first. A secret that straddles the cut would leak its start.
+            raise RuntimeError(f"Elasticsearch {index}: HTTP {resp.status}: {redact(text)[:200]}")
     hits = json.loads(text).get("hits", {}).get("hits", [])
     return [hit.get("_source", {}) for hit in hits]
 
@@ -180,7 +192,7 @@ async def read_back(
             ("joinability_newest", _JOINABILITY_INDEX, joinability_query(), False),
         ):
             try:
-                docs = await _es_search(http, es_url.rstrip("/"), index, body)
+                docs = await _es_search(http, es_url.rstrip("/"), index, body, redact)
                 out[key] = docs if many else (docs[0] if docs else None)
             except (aiohttp.ClientError, TimeoutError, RuntimeError, ValueError) as exc:
                 out[key] = {"error": redact(f"{type(exc).__name__}: {exc}")}

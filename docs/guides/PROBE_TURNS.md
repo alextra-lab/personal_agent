@@ -13,8 +13,10 @@ changed, without the owner's phone. Two commands do the work:
 | `make probe-read TRACE=<trace_id>` | Reads the turn back with read-only credentials. |
 
 The runner needs stage 1 and stage 2 on the host. Without stage 2, the gateway answers 401. Without
-stage 1, a probe turn reaches memory. The trust-ladder row in `docs/plans/OWNER_CONSOLE.md` says when
-master may send one. A turn as the owner keeps the rule "never fire a live turn without an explicit OK".
+stage 1, a probe turn reaches memory. Master may send a probe turn only when the trust ladder in
+`docs/plans/OWNER_CONSOLE.md` holds a probe-turn row with an owner-dated grant. A proposal grants
+nothing (see the last section). A turn as the owner keeps the rule "never fire a live turn without
+an explicit OK".
 
 ## One-time setup
 
@@ -81,7 +83,13 @@ returns at once, and the answer comes over a WebSocket.
    ticket (`POST /api/ws-ticket`) and retries on 404 until the session row exists. Then it opens
    `/ws/{session_id}` with `attach`, and the server replays the turn from its start.
 2. A session is existing when `--session` is given. The runner attaches first and waits for
-   `REPLAY_COMPLETE`. Then it posts the turn.
+   `REPLAY_COMPLETE`. If that frame says a turn is still in flight, the runner stops with exit
+   code 1 and sends nothing. Otherwise it posts the turn. A `DONE` that names a trace id seen before
+   the post is ignored.
+   If a new session's attach finds no turn in flight and no `DONE` (the turn ended before the
+   socket attached), the runner reconnects without attach and replays the stored events after seq 1.
+   The result then carries a `note:` line and the time to first token is `none (replayed)`. The event
+   with seq 1 is not replayed.
 3. `TEXT_DELTA` frames are the answer. `DONE` carries the `trace_id` and ends the turn. `RUN_ERROR` and
    `CANCELLED` end it as a failure.
 
@@ -91,7 +99,8 @@ it includes the time to connect (`client+connect`). The server-side value is `fi
 
 The runner sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` on every request, to the public
 hostname. It never follows a redirect, because a redirect would send those headers to another host.
-It sends a `PING` every 20 s, as the PWA does, because the gateway closes a silent socket after 60 s.
+It sends a `PING` every 20 s on a fixed timer, as the PWA does. The gateway closes a socket after
+60 s without a client message, however many frames it sends.
 
 A turn can pause for a decision (a tool approval or a constraint). The probe cannot answer it. The
 runner prints a `note:` line and waits until the timeout (`--timeout`, default 240 s).
@@ -106,12 +115,14 @@ The output is one JSON document:
 
 | Key | Source | Credential |
 |---|---|---|
-| `model_call_completed` | Elasticsearch `agent-logs-*` | user `seshat_tools_ro` |
-| `joinability_newest` | Elasticsearch `agent-monitors-joinability-*`, newest by `started_at` | user `seshat_tools_ro` |
+| `model_call_completed` | Elasticsearch `agent-logs-*` (`trace_id` is 32 hex characters there; the reader converts) | user `seshat_tools_ro` |
+| `joinability_newest` | Elasticsearch `agent-monitors-joinability-2*` with an `outcome`, newest by `started_at` | user `seshat_tools_ro` |
 | `route_traces` | Postgres table `route_traces` (without `user_message_preview`) | role `grafana_ro` |
 | `api_costs` | Postgres table `api_costs` | role `grafana_ro` |
 
-The index `agent-monitors-joinability-*` has no `@timestamp`, so the query sorts on `started_at`.
+The index `agent-monitors-joinability-*` has no `@timestamp`, so the query sorts on `started_at`. The
+pattern `agent-monitors-joinability-2*` leaves out the `-substrate-` indices, whose documents copy
+`started_at` but hold no `outcome`.
 A yellow `three_way_mismatch` is benign by design (`observability/joinability/walk.py`).
 
 The two passwords come from `pass seshat/ES_TOOLS_RO_PASSWORD` and `pass seshat/GRAFANA_RO_PASSWORD`.
@@ -132,6 +143,16 @@ the owner's decision.
   message.
 * Every log line and every error message passes through a redactor that holds the secrets.
 * The repository holds no hostname. Tests use `example.invalid` and a fake gateway on loopback.
+
+## Proposed trust-ladder row (owner adds it)
+
+Only the owner moves a row of the trust ladder. This text is a proposal. It grants nothing, and
+master does not add it. The owner may paste it into the table in `docs/plans/OWNER_CONSOLE.md`, with
+a date and the owner's name in the `Granted` column:
+
+| Action class | Level | Granted | Promotes when | Demotes when |
+|---|---|---|---|---|
+| **Probe turns** as the probe user, through `make probe-turn`, under the daily cost cap: one turn to check what a deploy changed, then read it back with `make probe-read`. The owner's own identity is never used, and a turn as the owner keeps the rule "never fire a live turn without an explicit OK" | `do-and-report` | `<date> · owner` | — | a probe turn reaches the owner's data, the daily cap is exceeded, or a probe turn runs while the owner tests or a measurement window is open on the Mac model server |
 
 ## What a probe cannot test
 

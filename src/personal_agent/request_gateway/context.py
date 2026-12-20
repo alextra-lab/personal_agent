@@ -38,6 +38,7 @@ from personal_agent.memory.protocol import BroadRecallResult, MemoryProtocol, Me
 from personal_agent.memory.relevance_gate import relevance_verdict
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.request_gateway.memory_status import (
+    PROBE_TURN_CAUSE,
     MemoryStatusReport,
     RecallOutcome,
     RecallStageReport,
@@ -955,9 +956,10 @@ async def assemble_context(
     if memory_adapter is not None and is_probe_turn():
         # FRE-1886: a probe turn reads no memory. No query runs here, so the owner's facts cannot
         # reach the prompt. The cause names the skip, and the status composes UNAVAILABLE
-        # (ADR-0148 D3), never "memory holds nothing".
+        # (ADR-0148 D3), never "memory holds nothing". FRE-1895: the renderer keys on this
+        # cause to say "not read by design" in place of "could not be reached".
         logger.info("context_memory_skipped_probe_turn", trace_id=trace_id)
-        recall_report = RecallStageReport(cause="probe_turn")
+        recall_report = RecallStageReport(cause=PROBE_TURN_CAUSE)
     # Query memory if adapter is available
     elif memory_adapter is not None:
         (

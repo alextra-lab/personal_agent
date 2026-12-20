@@ -382,11 +382,25 @@ _PROBE_LINE = "Memory: not read on this turn by design (test identity)."
 
 
 def _probe_ctx() -> object:
-    """The report a probe turn carries from Stage 6 (``context.py``, FRE-1886)."""
+    """The report a probe turn carries from Stage 6 (``context.py``, FRE-1886).
+
+    FRE-1900: the context also carries ``probe_turn``, as the orchestrator sets it for a probe
+    request. The line then rides the volatile fence of the user turn, not a ``memory_recall``
+    tool result.
+    """
     return _make_ctx(
         memory_context=None,
         memory_status=MemoryStatusReport(recall=RecallStageReport(cause="probe_turn")),
+        probe_turn=True,
     )
+
+
+def _fence_text(client: MagicMock) -> str:
+    """The ``<turn_context>`` fence of the current user turn, as dispatched (FRE-1900)."""
+    messages = client.respond.call_args.kwargs["messages"]
+    assert not [m for m in messages if m.get("name") == "memory_recall"]
+    users = [m for m in messages if m.get("role") == "user"]
+    return str(users[-1].get("content"))
 
 
 def _unwired_ctx() -> object:
@@ -405,7 +419,7 @@ class TestFre1895ProbeTurnLine:
     ) -> None:
         """AC-1: the probe line is rendered and the outage line is not."""
         client = await _run(_probe_ctx(), monkeypatch)
-        text = _dispatched_memory_text(client)
+        text = _fence_text(client)
 
         assert _PROBE_LINE in text
         assert "could not be reached" not in text
@@ -416,7 +430,7 @@ class TestFre1895ProbeTurnLine:
     ) -> None:
         """ADR-0148 D3: the line says memory is not read, never that it holds nothing."""
         client = await _run(_probe_ctx(), monkeypatch)
-        text = _dispatched_memory_text(client).lower()
+        text = _fence_text(client).split("</turn_context>")[0].lower()
 
         for phrase in ("no usable record", "no record", "empty", "nothing relevant", "failed"):
             assert phrase not in text
@@ -425,14 +439,14 @@ class TestFre1895ProbeTurnLine:
     async def test_probe_line_rides_the_volatile_tail_not_the_system_prompt(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """FRE-1815: the line is in the ``memory_recall`` tool result, never in a system turn."""
+        """FRE-1815: the line is in the fence of the user turn, never in a system turn."""
         client = await _run(_probe_ctx(), monkeypatch)
         messages = client.respond.call_args.kwargs["messages"]
 
         for message in messages:
             if message.get("role") == "system":
                 assert "test identity" not in str(message.get("content"))
-        assert _PROBE_LINE in _dispatched_memory_text(client)
+        assert _PROBE_LINE in _fence_text(client)
 
     @pytest.mark.asyncio
     async def test_owner_failed_recall_still_says_could_not_be_reached(

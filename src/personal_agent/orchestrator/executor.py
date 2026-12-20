@@ -973,6 +973,25 @@ def _prompt_tool_names(ctx: ExecutionContext) -> tuple[str, ...]:
     return prompt_tool_names(_tool_registry, ctx.mode, _probe_allow_list(ctx))
 
 
+def _catalog_tool_names(ctx: ExecutionContext) -> frozenset[str] | None:
+    """Return the tools that a probe turn can hold after a reveal, ``None`` otherwise (FRE-1900).
+
+    The skill catalog of a probe turn lists only the skills whose tools these include.
+
+    Args:
+        ctx: The turn's execution context.
+
+    Returns:
+        The tool names for a probe turn; ``None`` for any other turn.
+    """
+    global _tool_registry
+    if _tool_registry is None:
+        _tool_registry = get_default_registry()
+    from personal_agent.orchestrator.prompt_prefix import catalog_tool_names
+
+    return catalog_tool_names(_tool_registry, ctx.mode, _probe_allow_list(ctx))
+
+
 def _skill_provided_refusal(ctx: ExecutionContext, tool_name: str) -> ToolErrorDetail | None:
     """Refuse a primary call to a skill-provided tool, before the loop gate (ADR-0156 A5.5).
 
@@ -7916,7 +7935,9 @@ async def step_llm_call(
     # FRE-1892: the prompt names only the tools that the turn passes, so the tool list is
     # decided first.
     _prompt_tools = _prompt_tool_names(ctx)
-    _base_prompt = assemble_base_system_prompt(ctx.operator_stanza, _prompt_tools)
+    _base_prompt = assemble_base_system_prompt(
+        ctx.operator_stanza, _prompt_tools, _catalog_tool_names(ctx)
+    )
     system_prompt: str | None = _base_prompt.text
 
     # Prompt-identity component presence flags (ADR-0078 D1, FRE-405). Set as the
@@ -8237,8 +8258,21 @@ async def step_llm_call(
         # "could not be reached". The section rides the memory_recall tool result after the
         # current user turn (below), the volatile tail, so the line never touches the cached
         # prompt start (FRE-1815).
+        # FRE-1900: a turn that read no memory has no recall to hand over, so the model must not
+        # see a tool call that it did not make. Its line, written by the harness, goes into the
+        # volatile fence of the user turn instead. This holds only while the section carries
+        # nothing but the line: recalled items and the operator profile are graph content,
+        # which stays a tool result (ADR-0140 T2).
         _state_line = memory_state_line(ctx.memory_status)
-        if _state_line is not None:
+        _memory_line_in_fence: str | None = None
+        if (
+            _state_line is not None
+            and (ctx.probe_turn or is_probe_turn())
+            and not memory_section
+            and not ctx.operator_profile
+        ):
+            _memory_line_in_fence = _state_line
+        elif _state_line is not None:
             memory_section = f"{memory_section}\n\n{_state_line}" if memory_section else _state_line
 
         # FRE-1566 (ADR-0140 T2): the user's :Person profile facts are knowledge-graph
@@ -8333,6 +8367,7 @@ async def step_llm_call(
                 ctx.salient_highlights,
                 ctx.artifact_builder_planning_note or "",
                 _current_datetime_block,
+                _memory_line_in_fence or "",
             )
             if p
         )

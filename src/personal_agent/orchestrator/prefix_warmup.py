@@ -210,6 +210,7 @@ async def warm_primary_prefix(
         assemble_base_system_prompt,
         prepend_tool_prompts,
         primary_tool_definitions,
+        prompt_tool_names,
     )
     from personal_agent.service import app as service_app  # noqa: PLC0415
     from personal_agent.tools import get_default_registry  # noqa: PLC0415
@@ -270,11 +271,14 @@ async def warm_primary_prefix(
         user_display_name=display_name,
     )
     await _populate_operator_identity(ctx, service_app.memory_service)
-    tools = primary_tool_definitions(get_default_registry(), ctx.mode, ())
+    registry = get_default_registry()
+    tools = primary_tool_definitions(registry, ctx.mode, ())
+    tool_names = prompt_tool_names(registry, ctx.mode)
     system_prompt, _ = prepend_tool_prompts(
-        assemble_base_system_prompt(ctx.operator_stanza).text,
+        assemble_base_system_prompt(ctx.operator_stanza, tool_names).text,
         tool_strategy=ToolCallingStrategy.NATIVE,
         prompt_injected_tool_text=None,
+        tool_names=tool_names,
     )
 
     # Re-check all four: the awaits above let a call or another warm-up start. No await sits

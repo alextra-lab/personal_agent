@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
+READ_SKILL_TOOL = "read_skill"
+
 
 def primary_tool_definitions(
     registry: ToolRegistry,
@@ -64,6 +66,33 @@ def primary_tool_definitions(
     return [tool for tool in base if tool["function"]["name"] in set(probe_tools)]
 
 
+def prompt_tool_names(
+    registry: ToolRegistry,
+    mode: Mode | None,
+    probe_tools: Collection[str] | None = None,
+) -> tuple[str, ...]:
+    """Return the names of the tools that the static prompt may name (FRE-1892).
+
+    These are the tools of :func:`primary_tool_definitions` after the mode and the probe
+    filter, without the skill-provided tools that a session revealed. A reveal adds a tool to
+    the array and never to the prompt, so the prompt start does not change on a reveal
+    (ADR-0156 A5.8, FRE-1594). The turn and the warm-up call this one function, so they cannot
+    drift.
+
+    Args:
+        registry: The tool registry.
+        mode: The operational mode that filters the tools.
+        probe_tools: The probe allow-list, for a probe turn; ``None`` for any other turn.
+
+    Returns:
+        The tool names, in registry order.
+    """
+    return tuple(
+        tool["function"]["name"]
+        for tool in primary_tool_definitions(registry, mode, (), probe_tools)
+    )
+
+
 @dataclass(frozen=True)
 class BaseSystemPrompt:
     """The static system prompt before the tool blocks.
@@ -71,18 +100,24 @@ class BaseSystemPrompt:
     Attributes:
         text: The prompt: grounding contract, reasoning discipline, deployment context, operator
             stanza and skill catalog, in that order.
-        skill_catalog: The skill catalog block alone. Empty when no skill is listed.
+        skill_catalog: The skill catalog block alone. Empty when no skill is listed, and when
+            the turn does not hold ``read_skill``.
     """
 
     text: str
     skill_catalog: str
 
 
-def assemble_base_system_prompt(operator_stanza: str) -> BaseSystemPrompt:
+def assemble_base_system_prompt(
+    operator_stanza: str, tool_names: Collection[str]
+) -> BaseSystemPrompt:
     """Assemble the static system prompt, before the tool blocks (ADR-0138, ADR-0156 D2).
 
     Args:
         operator_stanza: The connected user's operator stanza. Empty when none was resolved.
+        tool_names: The tools that the turn holds, from :func:`prompt_tool_names` (FRE-1892).
+            The skill catalog is added only with ``read_skill``, and the hint to read the code
+            with ``read`` only with ``read``. A prompt does not name what the turn cannot call.
 
     Returns:
         The prompt and its skill catalog.
@@ -101,13 +136,19 @@ def assemble_base_system_prompt(operator_stanza: str) -> BaseSystemPrompt:
     # Tool-name hints are appended later, only when tools are actually being passed
     # — otherwise the model sees named tools it can't call and hallucinates pseudo-code.
     if settings.environment == Environment.PRODUCTION:
+        # FRE-1778: the owner's decision is that Seshat reads its own code to self-diagnose.
+        # FRE-1892: the hint names `read`, so only a turn that holds `read` gets it.
+        read_code_hint = (
+            "- Your own deployed code is at `/app/src`. Before you state how Seshat works or why "
+            'something failed, read that code with `read` or `rg`; if you did not, say "not checked".\n'
+            if "read" in tool_names
+            else ""
+        )
         deployment_context = (
             "## Deployment Context\n"
             "You are running inside a Docker container on a cloud VPS.\n"
             "- App code is at `/app` — the host's repo mount point is NOT accessible from here\n"
-            # FRE-1778: the owner's decision is that Seshat reads its own code to self-diagnose.
-            "- Your own deployed code is at `/app/src`. Before you state how Seshat works or why "
-            'something failed, read that code with `read` or `rg`; if you did not, say "not checked".\n'
+            f"{read_code_hint}"
             "- Configuration is injected as environment variables at startup; there is no `.env` file inside the container\n"
             "- Do NOT search for files at host filesystem paths (the host's repo checkout or home directory) — they do not exist inside the container\n"
             # FRE-1165: embeddings/reranker deliberately absent — that substrate is the
@@ -127,7 +168,9 @@ def assemble_base_system_prompt(operator_stanza: str) -> BaseSystemPrompt:
 
     # ADR-0156 D2 (FRE-1577): the skill catalog, one line per skill (name and description), in
     # the cached prefix. It depends only on the skill files, never on the request.
-    skill_catalog = assemble_skill_catalog()
+    # FRE-1892: the catalog tells the model to call read_skill, so a turn without read_skill
+    # does not get it.
+    skill_catalog = assemble_skill_catalog() if READ_SKILL_TOOL in tool_names else ""
     if skill_catalog:
         system_prompt = f"{system_prompt}\n\n{skill_catalog}"
     return BaseSystemPrompt(text=system_prompt, skill_catalog=skill_catalog)
@@ -138,6 +181,7 @@ def prepend_tool_prompts(
     *,
     tool_strategy: ToolCallingStrategy,
     prompt_injected_tool_text: str | None,
+    tool_names: Collection[str],
 ) -> tuple[str, str]:
     """Put the tool-use rules and the tool awareness before the base prompt (ADR-0032).
 
@@ -149,15 +193,19 @@ def prepend_tool_prompts(
         tool_strategy: How the model gets its tools.
         prompt_injected_tool_text: The rendered tool definitions, for the prompt-injected
             strategy only.
+        tool_names: The tools that the turn holds, from :func:`prompt_tool_names` (FRE-1892).
+            The rules and the awareness block name these and no other tool.
 
     Returns:
         ``(prompt, tool_awareness)``.
     """
     from personal_agent.llm_client.models import ToolCallingStrategy  # noqa: PLC0415
     from personal_agent.orchestrator.prompts import (  # noqa: PLC0415
+        _TOOL_RULES,
         TOOL_USE_NATIVE_PROMPT,
         TOOL_USE_PROMPT_INJECTED,
         get_tool_awareness_prompt,
+        tool_use_rules,
     )
 
     # Select the prompt variant that matches the strategy
@@ -167,8 +215,12 @@ def prepend_tool_prompts(
     else:
         tool_prompt = TOOL_USE_NATIVE_PROMPT
 
+    # FRE-1892: a turn that holds fewer tools than the registry names fewer in its rules. A turn
+    # that holds every tool keeps the constant, so its prompt start is unchanged (FRE-1815).
+    tool_prompt = tool_prompt.replace(_TOOL_RULES, tool_use_rules(tool_names))
+
     # Add tool awareness so agent can answer questions about its capabilities
-    tool_awareness = get_tool_awareness_prompt()
+    tool_awareness = get_tool_awareness_prompt(tool_names)
 
     # tool_prompt (STATIC) first, tool_awareness (SEMI-STATIC) next, base last
     if system_prompt:

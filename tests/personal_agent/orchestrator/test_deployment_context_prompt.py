@@ -76,6 +76,11 @@ async def _dispatched_system_prompt(monkeypatch: pytest.MonkeyPatch) -> str:
     from personal_agent.telemetry.trace import TraceContext
 
     monkeypatch.setattr(settings, "environment", Environment.PRODUCTION)
+    # The executor caches its registry in a module global. Clear it, so the patched registry
+    # below decides which tools the turn holds (FRE-1892: the prompt follows that list).
+    import personal_agent.orchestrator.executor as _ex
+
+    _ex._tool_registry = None
 
     ctx = _make_ctx()
     client = _mock_llm()
@@ -87,7 +92,21 @@ async def _dispatched_system_prompt(monkeypatch: pytest.MonkeyPatch) -> str:
         patch("personal_agent.llm_client.factory.get_llm_client", return_value=client),
         patch(
             "personal_agent.orchestrator.executor.get_default_registry",
-            return_value=MagicMock(get_tool_definitions_for_llm=MagicMock(return_value=[])),
+            return_value=MagicMock(
+                get_tool_definitions_for_llm=MagicMock(
+                    # FRE-1892: the hint to read the code names `read`, so the turn must hold it.
+                    return_value=[
+                        {
+                            "type": "function",
+                            "function": {
+                                "name": "read",
+                                "description": "d",
+                                "parameters": {"type": "object"},
+                            },
+                        }
+                    ]
+                )
+            ),
         ),
     ):
         from personal_agent.orchestrator.executor import step_llm_call

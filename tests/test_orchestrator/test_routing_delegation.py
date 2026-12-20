@@ -20,12 +20,16 @@ import pytest
 from personal_agent.governance.models import Mode
 from personal_agent.llm_client import ModelRole
 from personal_agent.orchestrator import Channel, Orchestrator
+from personal_agent.orchestrator.prompt_prefix import prompt_tool_names
 from personal_agent.orchestrator.prompts import (
+    _TOOL_RULES,
     ROUTER_SYSTEM_PROMPT,
     TOOL_USE_SYSTEM_PROMPT,
     get_router_prompt,
+    tool_use_rules,
 )
 from personal_agent.orchestrator.routing import heuristic_routing
+from personal_agent.tools import get_default_registry
 from tests.test_orchestrator.conftest import configure_mock_llm_client_model_configs
 
 # ---------------------------------------------------------------------------
@@ -33,6 +37,12 @@ from tests.test_orchestrator.conftest import configure_mock_llm_client_model_con
 # ---------------------------------------------------------------------------
 
 _BASELINES_PATH = Path(__file__).parent.parent / "fixtures" / "routing_token_baselines.json"
+
+
+def _tool_use_prompt_of_held_tools() -> str:
+    """The tool-use prompt of a NORMAL turn: its rules name only the tools the turn holds (FRE-1892)."""
+    names = prompt_tool_names(get_default_registry(), Mode.NORMAL)
+    return TOOL_USE_SYSTEM_PROMPT.replace(_TOOL_RULES, tool_use_rules(names))
 
 
 def _load_baselines() -> dict[str, Any]:
@@ -316,7 +326,7 @@ class TestToolPromptAssembly:
 
         primary_call = mock_client.respond.call_args_list[0]
         system_prompt = primary_call.kwargs.get("system_prompt") or ""
-        assert TOOL_USE_SYSTEM_PROMPT in system_prompt, (
+        assert _tool_use_prompt_of_held_tools() in system_prompt, (
             "PRIMARY model call must include TOOL_USE_SYSTEM_PROMPT"
         )
 
@@ -341,7 +351,7 @@ class TestToolPromptAssembly:
 
         primary_call = mock_client.respond.call_args_list[0]
         system_prompt = primary_call.kwargs.get("system_prompt") or ""
-        assert TOOL_USE_SYSTEM_PROMPT in system_prompt
+        assert _tool_use_prompt_of_held_tools() in system_prompt
 
     @patch("personal_agent.llm_client.factory.get_llm_client")
     async def test_primary_call_includes_tool_use_prompt(
@@ -365,7 +375,7 @@ class TestToolPromptAssembly:
         assert mock_client.respond.call_count == 1
         primary_call = mock_client.respond.call_args_list[0]
         system_prompt = primary_call.kwargs.get("system_prompt") or ""
-        assert TOOL_USE_SYSTEM_PROMPT in system_prompt
+        assert _tool_use_prompt_of_held_tools() in system_prompt
         assert "perplexity_query" in system_prompt  # native tool (FRE-254; mcp_perplexity_ask removed)
 
     @patch("personal_agent.llm_client.factory.get_llm_client")

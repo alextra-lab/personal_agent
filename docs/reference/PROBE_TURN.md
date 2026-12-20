@@ -154,6 +154,12 @@ tools that it names, in every mode, for the primary and its sub-agents.
   `_build_tool_defs`).
 - A call to another tool is refused in `ToolExecutionLayer.execute_tool` with the code
   `not_available_to_probe`, even when a permission rule would allow it.
+- The system prompt names only those tools (FRE-1892). The tool-awareness block and the tool-use
+  rules list the tools of the turn, and the skill catalogue is added only when the turn holds
+  `read_skill`. `prompt_tool_names` builds the list for the turn and for the warm-up. The probe
+  prompt start is stable like the owner's, because the list comes from the config file only. A test
+  (`test_fre1892_prompt_names_usable_tools.py`) fails if the prompt names a tool that the turn does
+  not pass. A skill description names tools in free text, and the test does not check it.
 
 Shipped list: `web_search`, `weather`, `get_location`. `bash`, `notes_write`, `artifact_write`,
 the memory tools (`search_memory`, `recall_personal_history`) and every other tool are refused. A new tool stays closed to the probe until someone adds it to the list.

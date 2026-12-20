@@ -92,7 +92,16 @@ async def _dispatched_call_kwargs(*, with_tools: bool) -> dict:
     )
 
     tool_defs = (
-        [{"name": "web_search", "description": "d", "parameters": {"type": "object"}}]
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_search",
+                    "description": "d",
+                    "parameters": {"type": "object"},
+                },
+            }
+        ]
         if with_tools
         else []
     )

@@ -108,7 +108,16 @@ async def _dispatched_call_kwargs(
     if turn_started_at is not None:
         ctx.turn_started_at = turn_started_at
     tool_defs = (
-        [{"name": "web_search", "description": "d", "parameters": {"type": "object"}}]
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_search",
+                    "description": "d",
+                    "parameters": {"type": "object"},
+                },
+            }
+        ]
         if with_tools
         else []
     )

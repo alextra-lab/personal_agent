@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from personal_agent.geo.turn_place import TurnPlace
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from uuid import UUID
 
     from personal_agent.memory.service import MemoryService
@@ -217,7 +218,12 @@ _CLAIM_EVIDENCE_RULE = (
 )
 
 # Shared behavioural rules (DRY – referenced by both variants).
-_TOOL_RULES = f"""\
+#
+# FRE-1892: a rule that names a tool is in the prompt only when the turn holds that tool. The
+# constant ``_TOOL_RULES`` is the text for a turn that holds all of them, so the owner's prompt
+# start does not change (FRE-1815). A turn that holds fewer (a probe turn, a restricted mode)
+# gets :func:`tool_use_rules` with its own names.
+_TOOL_RULES_HEAD = f"""\
 Rules:
 - If no tool is needed to answer accurately, respond directly without calling any tool.
 - Do not invent tools or parameters. If no tool fits, say so directly.
@@ -226,12 +232,72 @@ Rules:
 - Provide ALL required parameters as specified by each tool's schema.
 - PARALLEL CALLS: When a task needs multiple independent tool calls (e.g. checking errors AND checking memory AND checking infra health), issue ALL of them in a SINGLE response as multiple tool_calls entries. Never call them one at a time when they are independent — batching saves iterations.
 - Step budget: Complete most requests in ≤ 6 tool calls. Prefer synthesizing with gathered data over additional lookups. If you have enough information to answer, synthesize immediately.
-- After tool results are returned, synthesize a final natural-language answer. Do NOT request the same tool again unless the path/args must change.
-- Search is not gated on whether the topic "sounds recent". Call web_search for quick lookups (paid; the query goes to Exa and Brave) whenever you need to make a factual claim and memory, tool results, or the user's own words so far don't already give you a source for it — current events and CVEs need this exactly as much as any other unsourced claim does, and no more. Pass categories='it' for technical queries, 'science' for research, 'news' for current events.
-- web_search results are directly citable. If snippets are insufficient, use fetch_url to read the full page — its fetched page content is an admissible citation source; the URL you pass is not, and a `bash`/curl fetch of the same page is not admissible at all.
-- For a forecast, call weather (citable).
-- perplexity_query's synthesized output cannot be cited under the grounding contract — reach for it only for background research you will re-verify from a citable source before asserting anything from it, never as the source itself.
-- Do NOT answer from your own knowledge when live information is needed; always search first."""
+- After tool results are returned, synthesize a final natural-language answer. Do NOT request the same tool again unless the path/args must change."""
+
+_TOOL_RULE_WEB_SEARCH = (
+    '- Search is not gated on whether the topic "sounds recent". Call web_search for quick lookups '
+    "(paid; the query goes to Exa and Brave) whenever you need to make a factual claim and memory, "
+    "tool results, or the user's own words so far don't already give you a source for it — current "
+    "events and CVEs need this exactly as much as any other unsourced claim does, and no more. Pass "
+    "categories='it' for technical queries, 'science' for research, 'news' for current events."
+)
+_TOOL_RULE_CITABLE = "web_search results are directly citable."
+_TOOL_RULE_FETCH_URL = (
+    "use fetch_url to read the full page — its fetched page content is an admissible citation "
+    "source; the URL you pass is not"
+)
+_TOOL_RULE_FETCH_URL_BASH = ", and a `bash`/curl fetch of the same page is not admissible at all"
+_TOOL_RULE_WEATHER = "- For a forecast, call weather (citable)."
+_TOOL_RULE_PERPLEXITY = (
+    "- perplexity_query's synthesized output cannot be cited under the grounding contract — reach "
+    "for it only for background research you will re-verify from a citable source before asserting "
+    "anything from it, never as the source itself."
+)
+_TOOL_RULE_TAIL = (
+    "- Do NOT answer from your own knowledge when live information is needed; always search first."
+)
+
+
+def tool_use_rules(tool_names: Collection[str] | None = None) -> str:
+    """Return the tool-use rules for a turn that holds ``tool_names`` (FRE-1892).
+
+    A rule that names a tool stays only if the turn holds that tool. The owner's turn holds all
+    of them, and gets the text of ``_TOOL_RULES`` byte for byte.
+
+    Args:
+        tool_names: The tools that the turn passes to the model. ``None`` means every tool.
+
+    Returns:
+        The rules block.
+    """
+
+    def held(name: str) -> bool:
+        return tool_names is None or name in tool_names
+
+    lines = [_TOOL_RULES_HEAD]
+    if held("web_search"):
+        lines.append(_TOOL_RULE_WEB_SEARCH)
+    # One bullet: the citable sentence is about web_search, the fetch clause about fetch_url.
+    sentences: list[str] = []
+    if held("web_search"):
+        sentences.append(_TOOL_RULE_CITABLE)
+    if held("fetch_url"):
+        fetch = _TOOL_RULE_FETCH_URL + (_TOOL_RULE_FETCH_URL_BASH if held("bash") else "") + "."
+        if held("web_search"):
+            sentences.append(f"If snippets are insufficient, {fetch}")
+        else:
+            sentences.append(f"{fetch[0].upper()}{fetch[1:]}")
+    if sentences:
+        lines.append(f"- {' '.join(sentences)}")
+    if held("weather"):
+        lines.append(_TOOL_RULE_WEATHER)
+    if held("perplexity_query"):
+        lines.append(_TOOL_RULE_PERPLEXITY)
+    lines.append(_TOOL_RULE_TAIL)
+    return "\n".join(lines)
+
+
+_TOOL_RULES = tool_use_rules()
 
 
 TOOL_USE_NATIVE_PROMPT = f"""You are a tool-using assistant.
@@ -275,6 +341,7 @@ TOOL_USE_SYSTEM_PROMPT = TOOL_USE_NATIVE_PROMPT
 # Cache for tool awareness prompt (regenerated periodically)
 _tool_awareness_cache: str | None = None
 _tool_awareness_cache_time: float = 0.0
+_tool_awareness_cache_key: frozenset[str] | None = None
 _TOOL_AWARENESS_CACHE_TTL = 60.0  # seconds
 # Safety valve, not a routine truncation path (FRE-1290) — every category in the
 # current registry is well under this; only a category that grows unboundedly
@@ -282,12 +349,17 @@ _TOOL_AWARENESS_CACHE_TTL = 60.0  # seconds
 _TOOL_AWARENESS_CATEGORY_CAP = 25
 
 
-def get_tool_awareness_prompt() -> str:
+def get_tool_awareness_prompt(tool_names: Collection[str] | None = None) -> str:
     """Generate dynamic context about agent's available tools.
 
     Helps the agent answer capability questions ("Can you search the internet?",
     "What tools do you have?"). Output is cached for 60 s to avoid repeated
     registry lookups on every LLM call.
+
+    Args:
+        tool_names: The tools that the turn passes to the model (FRE-1892). The block names
+            these and no other. ``None`` names every registered tool (the text of the
+            owner's turn before FRE-1892, and of a turn that holds them all).
 
     Returns:
         Formatted string describing available tools, or empty string if the
@@ -295,10 +367,15 @@ def get_tool_awareness_prompt() -> str:
     """
     import time
 
-    global _tool_awareness_cache, _tool_awareness_cache_time
+    global _tool_awareness_cache, _tool_awareness_cache_time, _tool_awareness_cache_key
 
     now = time.time()
-    if _tool_awareness_cache and (now - _tool_awareness_cache_time) < _TOOL_AWARENESS_CACHE_TTL:
+    cache_key = None if tool_names is None else frozenset(tool_names)
+    if (
+        _tool_awareness_cache
+        and _tool_awareness_cache_key == cache_key
+        and (now - _tool_awareness_cache_time) < _TOOL_AWARENESS_CACHE_TTL
+    ):
         return _tool_awareness_cache
 
     try:
@@ -307,10 +384,13 @@ def get_tool_awareness_prompt() -> str:
 
         registry = get_default_registry()
         tools = registry.list_tools()
+        if cache_key is not None:
+            tools = [tool for tool in tools if tool.name in cache_key]
 
         if not tools:
             _tool_awareness_cache = ""
             _tool_awareness_cache_time = now
+            _tool_awareness_cache_key = cache_key
             return ""
 
         # Group tools by category
@@ -372,6 +452,7 @@ def get_tool_awareness_prompt() -> str:
         result = "\n".join(lines)
         _tool_awareness_cache = result
         _tool_awareness_cache_time = now
+        _tool_awareness_cache_key = cache_key
         return result
 
     except Exception:

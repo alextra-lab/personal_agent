@@ -212,6 +212,16 @@ and for the generation probe. The catalog refuses a mode outside the two forms a
 builder raises on one that skipped validation. A call-site `reasoning_effort` on the local branch
 is never read. The server must start with no default effort for Qwen4.
 
+**The second exception is `llamacpp_nemochonk` (FRE-1909).** Mistral 5 Nano Preview (NemoChonk)
+has no `enable_thinking`. Its only control is `chat_template_kwargs.reasoning_effort`, with the
+values `low`, `high` and `max`. The wire block is exactly `{"reasoning_effort": <value>}`: no
+`enable_thinking` and no `preserve_thinking`. The dialect accepts no `top_k`, because
+`ModeSpec.top_k` is at least 1 and the model wants 0, which the server flag `--top-k 0` sets.
+`max` is valid in this dialect only; every other dialect keeps its own effort domain and refuses
+it. The model has no off form, so the `worker` mode is effort `low`, not thinking off. The
+`nemochonk` entry in `config/models.yaml` is a study entry for FRE-1903. The Mac router serves
+the id `nemochonk` behind the same base URL as Qwen4, and no role binds it.
+
 **The client builds this block from the dialect, not from placement (ADR-0145 D3a,
 FRE-1440).** `_dialect_params` in `llm_client/litellm_client.py` is the single builder for
 both dispatch branches. The two branches keep their transport differences — streaming, the

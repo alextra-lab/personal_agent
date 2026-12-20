@@ -70,10 +70,13 @@ class Dialect(str, Enum):
     is a sixth, added for Scaleway Generative APIs. ``llamacpp_qwen4`` (FRE-1804) is a
     seventh: llama.cpp serving the Qwen4 chat template, which takes its effort inside
     ``chat_template_kwargs`` and answers HTTP 500 for a combination that it does not accept.
+    ``llamacpp_nemochonk`` (FRE-1909) is an eighth: llama.cpp serving a model whose only control
+    is ``chat_template_kwargs.reasoning_effort`` (low, high, max), with no ``enable_thinking``.
     """
 
     LLAMACPP_QWEN = "llamacpp_qwen"
     LLAMACPP_QWEN4 = "llamacpp_qwen4"
+    LLAMACPP_NEMOCHONK = "llamacpp_nemochonk"
     OVH_QWEN = "ovh_qwen"
     OPENAI_GPT5 = "openai_gpt5"
     ANTHROPIC_ADAPTIVE = "anthropic_adaptive"
@@ -129,7 +132,7 @@ class ModeSpec(BaseModel):
     frequency_penalty: float | None = Field(None, ge=-2.0, le=2.0)
     repeat_penalty: float | None = Field(None, ge=0.0)
     seed: int | None = None
-    reasoning_effort: Literal["none", "low", "medium", "high", "xhigh"] | None = None
+    reasoning_effort: Literal["none", "low", "medium", "high", "xhigh", "max"] | None = None
     effort: Literal["low", "medium", "high"] | None = None
     budget_tokens: int | None = Field(None, ge=1)
 
@@ -181,6 +184,21 @@ DIALECT_FIELDS: dict[Dialect, frozenset[str]] = {
             "seed",
         }
     ),
+    # FRE-1909: effort only. The model card has no thinking switch, so enable_thinking is not
+    # accepted. top_k is not accepted either: ModeSpec.top_k is ge=1, and the model wants 0, which
+    # the server flag (--top-k 0) sets. The mode therefore sends no top_k.
+    Dialect.LLAMACPP_NEMOCHONK: frozenset(
+        {
+            "reasoning_effort",
+            "temperature",
+            "top_p",
+            "min_p",
+            "presence_penalty",
+            "frequency_penalty",
+            "repeat_penalty",
+            "seed",
+        }
+    ),
     Dialect.OVH_QWEN: frozenset(
         {
             "reasoning_effort",
@@ -214,6 +232,9 @@ DIALECT_VALUE_DOMAINS: dict[Dialect, dict[str, frozenset[str]]] = {
     # FRE-1804: the Qwen4 template accepts xhigh, high, low and off. `off` is never a declared
     # value: a thinking-off mode declares no effort and sends none (the form that was measured).
     Dialect.LLAMACPP_QWEN4: {"reasoning_effort": frozenset({"low", "high", "xhigh"})},
+    # FRE-1909: `max` exists in this dialect only. Every other dialect keeps its own domain, so
+    # `max` stays refused there. There is no off value: the model cannot turn reasoning off.
+    Dialect.LLAMACPP_NEMOCHONK: {"reasoning_effort": frozenset({"low", "high", "max"})},
     Dialect.OVH_QWEN: {"reasoning_effort": frozenset({"none", "low", "medium"})},
     Dialect.OPENAI_GPT5: {
         "reasoning_effort": frozenset({"none", "low", "medium", "high", "xhigh"})
@@ -230,6 +251,12 @@ DIALECT_VALUE_DOMAINS: dict[Dialect, dict[str, frozenset[str]]] = {
 #: effort key at all. Any other value answers HTTP 500. One source for the catalog validator and
 #: the wire builder.
 QWEN4_TEMPLATE_EFFORTS: frozenset[str] = DIALECT_VALUE_DOMAINS[Dialect.LLAMACPP_QWEN4][
+    "reasoning_effort"
+]
+
+
+#: The efforts the NemoChonk template accepts (FRE-1909). One source for the wire builder.
+NEMOCHONK_EFFORTS: frozenset[str] = DIALECT_VALUE_DOMAINS[Dialect.LLAMACPP_NEMOCHONK][
     "reasoning_effort"
 ]
 
@@ -263,6 +290,7 @@ QWEN4_TEMPLATE_EFFORTS: frozenset[str] = DIALECT_VALUE_DOMAINS[Dialect.LLAMACPP_
 SYNTHESIS_RETAINS_TOOLS: Mapping[Dialect, bool] = {
     Dialect.LLAMACPP_QWEN: True,
     Dialect.LLAMACPP_QWEN4: True,  # FRE-1804: inherited from llamacpp_qwen, not re-measured
+    Dialect.LLAMACPP_NEMOCHONK: True,  # FRE-1909: not measured; the same as llamacpp_qwen4
     Dialect.OVH_QWEN: True,
     Dialect.OPENAI_GPT5: True,
     Dialect.ANTHROPIC_ADAPTIVE: True,
@@ -323,6 +351,7 @@ def synthesis_retains_tools(dialect: Dialect | None) -> bool:
 LANDING_ACCEPTS_JSON_SCHEMA: Mapping[Dialect, bool] = {
     Dialect.LLAMACPP_QWEN: True,
     Dialect.LLAMACPP_QWEN4: True,  # FRE-1804: inherited from llamacpp_qwen, not re-measured
+    Dialect.LLAMACPP_NEMOCHONK: False,  # FRE-1909: not probed; the prose landing until it is
     Dialect.OVH_QWEN: True,
     Dialect.OPENAI_GPT5: True,
     Dialect.ANTHROPIC_ADAPTIVE: False,
@@ -377,6 +406,7 @@ def landing_accepts_json_schema(dialect: Dialect | None) -> bool:
 LANDING_SCHEMA_BREAKS_PREFIX_CACHE: Mapping[Dialect, bool] = {
     Dialect.LLAMACPP_QWEN: False,
     Dialect.LLAMACPP_QWEN4: False,  # FRE-1804: inherited from llamacpp_qwen, not re-measured
+    Dialect.LLAMACPP_NEMOCHONK: False,  # FRE-1909: the prose landing, so no schema is sent
     Dialect.OVH_QWEN: False,
     Dialect.OPENAI_GPT5: True,
     Dialect.ANTHROPIC_ADAPTIVE: False,
@@ -750,16 +780,16 @@ class ModelDefinition(BaseModel):
             "Required when the provider declares none for this kind=llm model."
         ),
     )
-    reasoning_effort_domain: frozenset[Literal["none", "low", "medium", "high", "xhigh"]] | None = (
-        Field(
-            None,
-            description=(
-                "Narrows the dialect's reasoning_effort domain for this one model "
-                "(FRE-1625). gpt-6.1-sol cannot turn reasoning off, so it omits "
-                "'none' — and on openai_gpt5 that also refuses temperature/top_p, "
-                "which are legal only at 'none'. None = the dialect's domain applies."
-            ),
-        )
+    reasoning_effort_domain: (
+        frozenset[Literal["none", "low", "medium", "high", "xhigh", "max"]] | None
+    ) = Field(
+        None,
+        description=(
+            "Narrows the dialect's reasoning_effort domain for this one model "
+            "(FRE-1625). gpt-6.1-sol cannot turn reasoning off, so it omits "
+            "'none' — and on openai_gpt5 that also refuses temperature/top_p, "
+            "which are legal only at 'none'. None = the dialect's domain applies."
+        ),
     )
 
     @field_serializer("reasoning_effort_domain", when_used="json")
@@ -1112,6 +1142,13 @@ class ModelConfig(BaseModel):
                             f"{spec.reasoning_effort!r}; the Qwen4 template answers HTTP 500. "
                             "A thinking-off mode sends no effort (FRE-1804)"
                         )
+                if dialect is Dialect.LLAMACPP_NEMOCHONK and spec.reasoning_effort is None:
+                    # FRE-1909: the only control of this model. A mode without it would send an
+                    # empty block, and the model would run at the server default, unnamed.
+                    raise ValueError(
+                        f"{where} must set reasoning_effort: it is the only control of this "
+                        "dialect and it has no off form (FRE-1909)"
+                    )
                 if (
                     dialect is Dialect.OPENAI_GPT5
                     and spec.reasoning_effort not in (None, "none")

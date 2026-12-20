@@ -12,6 +12,7 @@ change of that list.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Collection, Iterator
 from datetime import UTC, datetime
@@ -312,3 +313,64 @@ async def test_the_executor_builds_an_owner_prompt_with_the_catalogue_and_every_
 
     assert set(_awareness_tools("Available tools" + awareness)) == passed
     assert assemble_skill_catalog() in kwargs["system_prompt"]
+
+
+async def _location_line_turn(
+    registry: ToolRegistry, *, mode: Mode, probe_turn: bool
+) -> tuple[str, set[str]]:
+    """Drive a turn with no position; return the messages as text and the tools it passed."""
+    import personal_agent.orchestrator.executor as ex
+
+    saved = ex._tool_registry
+    ex._tool_registry = registry
+    try:
+        client = _mock_client()
+        session_manager = SessionManager()
+        session_id = session_manager.create_session(mode, Channel.CHAT)
+        ctx = ExecutionContext(
+            session_id=session_id,
+            trace_id="fre1892location000000000000000000",
+            user_message="Where am I?",
+            mode=mode,
+            channel=Channel.CHAT,
+            probe_turn=probe_turn,
+        )
+        ctx.turn_started_at = datetime(2026, 12, 20, 8, 0, 0, tzinfo=UTC)
+        with patch("personal_agent.llm_client.factory.get_llm_client", return_value=client):
+            await execute_task_safe(ctx, session_manager)
+        kwargs = client.respond.call_args_list[0].kwargs
+        passed = {t["function"]["name"] for t in kwargs.get("tools") or []}
+        return json.dumps(kwargs["messages"]), passed
+    finally:
+        ex._tool_registry = saved
+
+
+@pytest.mark.asyncio
+async def test_the_location_line_is_in_an_owner_normal_turn_that_holds_get_location(
+    registry: ToolRegistry,
+) -> None:
+    """The owner NORMAL turn keeps the line, so its text is unchanged."""
+    text, passed = await _location_line_turn(registry, mode=Mode.NORMAL, probe_turn=False)
+    assert "get_location" in passed
+    assert "Call get_location for the last stored position" in text
+
+
+@pytest.mark.asyncio
+async def test_the_probe_turn_that_holds_get_location_keeps_the_location_line(
+    registry: ToolRegistry,
+) -> None:
+    """Seeded negative for the test below: the probe list holds get_location."""
+    text, passed = await _location_line_turn(registry, mode=Mode.NORMAL, probe_turn=True)
+    assert "get_location" in passed
+    assert "Call get_location for the last stored position" in text
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_get_location_gets_no_instruction_to_call_it(
+    registry: ToolRegistry,
+) -> None:
+    """DEGRADED does not allow get_location, so the line must not tell the model to call it."""
+    text, passed = await _location_line_turn(registry, mode=Mode.DEGRADED, probe_turn=False)
+    assert "get_location" not in passed
+    assert "Place: unknown." in text
+    assert "Call get_location" not in text

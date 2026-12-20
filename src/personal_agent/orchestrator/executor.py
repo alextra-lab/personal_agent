@@ -8278,9 +8278,10 @@ async def step_llm_call(
         _current_datetime_block = render_current_datetime_block(
             ctx.turn_started_at,
             ctx.turn_place,
-            # The tool is registered only with location_enabled. A process-wide setting, so
-            # every model call of the turn renders the same line.
-            get_location_available=settings.location_enabled,
+            # The tool is registered only with location_enabled, and a mode or the probe list
+            # can still withhold it (FRE-1892): the line names it only when the turn holds it.
+            # Both inputs are fixed for the turn, so every model call renders the same line.
+            get_location_available=settings.location_enabled and "get_location" in _prompt_tools,
         )
 
         # ADR-0081 §D2 (FRE-434): frozen append-only layout — the sole layout since

@@ -2148,6 +2148,21 @@ class AppConfig(BaseSettings):
         description="Elasticsearch index prefix for delivery-ratio probe result docs",
     )
 
+    # Rejected-write summary (FRE-1899)
+    es_write_failure_summary_enabled: bool = Field(
+        default=True,
+        description="Enable the scheduled summary of log events that Elasticsearch rejected (FRE-1899)",
+    )
+    es_write_failure_summary_interval_seconds: int = Field(
+        default=3600,
+        ge=60,
+        description="Seconds between rejected-write summary documents in the brainstem scheduler",
+    )
+    es_write_failure_summary_index_prefix: str = Field(
+        default="agent-monitors-es-write-failures",
+        description="Elasticsearch index prefix for rejected-write summary docs (keyword fields)",
+    )
+
     # Consolidation Quality Monitor (Phase 2.3, FRE-32)
     quality_monitor_enabled: bool = Field(
         default=True,

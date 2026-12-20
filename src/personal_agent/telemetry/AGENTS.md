@@ -33,6 +33,16 @@ or a monitor attaches with `telemetry/es_attach.retry_es_attach`, so a 401 or a 
 Elasticsearch never blocks the start. The model never holds a credential: it reads through
 `es-read:9200`, the read proxy of Caddy. Full guide: `docs/guides/ES_SECURITY.md`.
 
+## Rejected log writes (FRE-1899)
+
+When Elasticsearch rejects a log document, `es_write_failures.py` counts it per event name, error
+type and field name, and writes one line per event name per minute to stdout
+(`elasticsearch_write_rejected`, read with `docker logs`). The line never holds the reason text or the
+document, because both can hold the rejected value. The logger of that module is in the handler's
+`_SELF_DIAGNOSTIC_LOGGERS`, so the line never goes back to Elasticsearch. Once per hour the brainstem
+scheduler writes the counters to `agent-monitors-es-write-failures-YYYY-MM`
+(`observability/es_write_failures.py`). Search `failing_events` and `signatures`.
+
 ## Get Logger
 
 ```python

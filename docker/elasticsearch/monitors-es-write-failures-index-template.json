@@ -1,0 +1,29 @@
+{
+  "index_patterns": ["agent-monitors-es-write-failures-*"],
+  "priority": 100,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "index.codec": "best_compression",
+      "index.refresh_interval": "10s",
+      "index.lifecycle.name": "agent-monitors-es-write-failures-policy"
+    },
+    "mappings": {
+      "dynamic": false,
+      "properties": {
+        "run_at":             { "type": "date" },
+        "process_started_at": { "type": "date" },
+        "total_failures":     { "type": "integer" },
+        "trace_id":           { "type": "keyword" },
+        "kind":               { "type": "keyword" },
+        "failing_events":     { "type": "keyword" },
+        "signatures":         { "type": "keyword", "ignore_above": 512 }
+      }
+    }
+  },
+  "_meta": {
+    "description": "Summary of the log events that Elasticsearch rejected (FRE-1899). One doc per scheduled run: failing_events lists the event names, signatures lists 'event|error_type|field|count' strings. Counts are cumulative since process_started_at. No reason text and no document body is stored, because the reason of Elasticsearch can hold the rejected value.",
+    "managed_by": "scripts/setup-elasticsearch.sh"
+  }
+}

@@ -15,7 +15,9 @@
 #
 # Window of the values: the last 30 days for agent-logs and agent-topology;
 # all documents for the other index families (ILM bounds them).
-# Postgres and Neo4j values: all rows. Tempo: the recent blocks that its tag search reads.
+# Postgres and Neo4j values: all rows.
+# Tempo: the last 7 days (its retention is 14). The check reports new Tempo names
+# and values only: the window moves, so a name that Tempo no longer returns proves nothing.
 # A type with '|' (for example boolean|long) is a type clash: indices disagree.
 version: 1
 window_days: 30
@@ -3530,8 +3532,12 @@ sources:
   tempo/span:
     kind: tempo
     fields:
-      duration: unknown
-      kind: keyword
+      duration: int
+      event.exception.escaped: string
+      event.exception.message: string
+      event.exception.stacktrace: string
+      event.exception.type: string
+      kind: int|keyword
       name: string
       resource.service.instance.id: string
       resource.service.name:
@@ -3555,15 +3561,22 @@ sources:
         type: string
         values:
         - chat
+        - entity_extraction
         - primary
+        - session_summary
+        - sub_agent
       span.gen_ai.request.model:
         type: string
         values:
+        - anthropic/claude-sonnet-5
+        - openai/gpt-5.4-mini
         - unsloth/qwen4-35b-a3b
       span.gen_ai.system:
         type: string
         values:
+        - anthropic
         - llamacpp
+        - openai
         - slm_local
       span.gen_ai.usage.input_tokens: int
       span.gen_ai.usage.output_tokens: int
@@ -3571,6 +3584,7 @@ sources:
         type: string
         values:
         - GET
+        - PATCH
         - POST
       span.http.request.method: string
       span.http.response.status_code: int
@@ -3579,16 +3593,36 @@ sources:
       span.personal_agent.kind:
         type: string
         values:
+        - system:cache_erosion_probe
+        - system:consolidation
+        - system:delivery_ratio_probe
+        - system:entity_extraction
+        - system:joinability_probe
         - system:scheduler.session_summary
+        - system:session_summary
         - system:slm_health_probe
+        - system:startup
         values_dropped: 1
       span.personal_agent.step.iteration: int
       span.personal_agent.step.tool_count: int
       span.personal_agent.tool.name:
         type: string
         values:
+        - artifact_write
+        - ask_owner
+        - bash
+        - edit
+        - get_location
+        - notes_write
+        - read
         - read_skill
+        - run_python
+        - search_memory
+        - start_dev_job
+        - weather
         - web_search
+        - workspace_publish
+        - write
       span.server.address: string
       span.server.port: int
       span.slm.backend_port: int
@@ -3608,6 +3642,6 @@ sources:
       span.slm.session_id: string
       span.slm.ttfb_ms: float
       span.url.full: string
-      status: keyword
+      status: int|keyword
       statusMessage: string
-      traceDuration: unknown
+      traceDuration: int

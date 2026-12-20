@@ -39,6 +39,7 @@ from personal_agent.orchestrator.prompt_prefix import (
 from personal_agent.orchestrator.prompts import (
     GROUNDING_CONTRACT_PROMPT,
     REASONING_DISCIPLINE_PROMPT,
+    TOOL_FAILURE_PROMPT,
     TOOL_USE_NATIVE_PROMPT,
     get_tool_awareness_prompt,
     tool_use_prompt,
@@ -97,9 +98,17 @@ def _build(
 
 
 def _legacy_prompt() -> str:
-    """The prompt start as it was built before FRE-1892 (test environment): every tool named."""
+    """The prompt start as it was built before FRE-1892 (test environment): every tool named.
+
+    FRE-1893 added one rule after the reasoning discipline, on purpose and once, for every turn.
+    It is the only change of the owner's prompt start since FRE-1892, so it is part of the
+    expected text here.
+    """
     catalog = assemble_skill_catalog()
-    base = f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n\n{_STANZA}\n\n{catalog}"
+    base = (
+        f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
+        f"\n\n{_STANZA}\n\n{catalog}"
+    )
     return f"{TOOL_USE_NATIVE_PROMPT}\n\n{get_tool_awareness_prompt()}\n\n{base}"
 
 

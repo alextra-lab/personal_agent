@@ -155,10 +155,16 @@ tools that it names, in every mode, for the primary and its sub-agents.
 - A call to another tool is refused in `ToolExecutionLayer.execute_tool` with the code
   `not_available_to_probe`, even when a permission rule would allow it.
 
-Shipped list: `web_search`, `weather`, `get_location`. `bash`, `notes_write`, `artifact_write`,
+Shipped list: `web_search`, `weather`, `get_location`, `read_skill`. `bash`, `notes_write`, `artifact_write`,
 the memory tools (`search_memory`, `recall_personal_history`) and every other tool are refused. A new tool stays closed to the probe until someone adds it to the list.
 
 `web_search` bills Exa and Brave directly, outside the cost gate. The probe cap does not cover it.
+
+`read_skill` (FRE-1890) reads the checked-in skill files, and only a file that the skill folder
+lists. A skill can reveal a skill-provided tool (for example `search_logs`) for the session. In a
+probe turn the reveal is recorded on the probe's own session row (`sessions.revealed_tools`, keyed
+by the session and the probe user), but the model is not offered the tool and a call to it is
+refused with `not_available_to_probe`. A reveal opens nothing for the probe.
 
 ## Cost cap
 

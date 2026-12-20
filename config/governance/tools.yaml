@@ -256,10 +256,18 @@ sub_agent_tools:
 #                            probe cap does not cover it.
 #   weather                  reads a public forecast.
 #   get_location             reads the position of this turn only. It stores nothing.
+#   read_skill               reads the checked-in skill files, and only a file that the skill
+#                            folder lists (FRE-1890). It opens no other path, and it reads and
+#                            writes no owner data. A skill can reveal a skill-provided tool
+#                            for the session: the turn records the reveal on the probe's own
+#                            session row, and the model is not offered that tool. The filter
+#                            above still refuses a call to it (not_available_to_probe), so a
+#                            reveal opens no tool for the probe.
 probe_tools:
   - web_search
   - weather
   - get_location
+  - read_skill
 
 tools:
   # Native web search: paid direct calls to Exa and Brave (FRE-1766)

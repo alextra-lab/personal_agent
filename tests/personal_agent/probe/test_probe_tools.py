@@ -5,7 +5,8 @@ Three layers hold the line, and each has a test:
 - the model is never offered a tool outside ``probe_tools`` (primary and sub-agent);
 - a call to such a tool is refused in ``ToolExecutionLayer`` even when the permission rules
   would allow it, so the refusal does not rest on a prompt that nobody answers;
-- web search still runs.
+- web search still runs;
+- ``read_skill`` runs too (FRE-1890), and a tool that a skill reveals stays refused.
 
 Each refusal test has a seeded negative: the same call outside a probe context runs.
 """
@@ -23,7 +24,7 @@ from personal_agent.config import settings
 from personal_agent.config.governance_loader import load_governance_config
 from personal_agent.governance.models import Mode
 from personal_agent.orchestrator import Channel
-from personal_agent.orchestrator.executor import _primary_tool_definitions
+from personal_agent.orchestrator.executor import _primary_tool_definitions, _reveal_skill_tools
 from personal_agent.orchestrator.prompt_prefix import primary_tool_definitions
 from personal_agent.orchestrator.sub_agent import _build_tool_defs
 from personal_agent.orchestrator.tool_dispatch import dispatch_tool_call
@@ -89,7 +90,12 @@ def _layer(recorders: dict[str, _Recorder]) -> ToolExecutionLayer:
     )
 
 
-async def _call(layer: ToolExecutionLayer, name: str, worker: str | None) -> dict[str, Any]:
+async def _call(
+    layer: ToolExecutionLayer,
+    name: str,
+    worker: str | None,
+    revealed: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     return await dispatch_tool_call(
         tool_call_id="c1",
         tool_name=name,
@@ -101,6 +107,7 @@ async def _call(layer: ToolExecutionLayer, name: str, worker: str | None) -> dic
         loaded_skills=set(),
         principal="sub_agent" if worker else "primary",
         worker=worker,
+        revealed_tools=revealed,
     )
 
 
@@ -111,6 +118,7 @@ def test_the_shipped_allow_list_holds_web_search_and_none_of_the_denied_tools() 
     """The list that ships: web search in, bash, notes_write and artifact_write out."""
     probe_tools = load_governance_config().probe_tools
     assert "web_search" in probe_tools
+    assert "read_skill" in probe_tools
     assert not set(_DENIED) & set(probe_tools)
     config = load_governance_config()
     known = set(config.tools) | set(config.sub_agent_tools)
@@ -270,3 +278,174 @@ async def test_a_probe_call_to_a_denied_tool_raises_no_approval_card(
         reset_probe_turn(token)
     assert request.await_count == asked
     assert recorders["bash"].calls == 0
+
+
+# -- FRE-1890: read_skill is on the list, and a reveal opens nothing ----------------------------
+
+_REVEALING_SKILL = "log-search"
+_REVEALED_TOOL = "search_logs"
+
+
+def _layer_with_real_read_skill() -> tuple[ToolExecutionLayer, _Recorder]:
+    """A layer with the real ``read_skill`` and a recording stub for the tool it reveals."""
+    from personal_agent.tools.read_skill import read_skill_executor, read_skill_tool
+
+    layer = _layer({})
+    layer.registry.register(read_skill_tool, read_skill_executor)
+    stub = _Recorder()
+    layer.registry.register(
+        ToolDefinition(
+            name=_REVEALED_TOOL,
+            description=_REVEALED_TOOL,
+            category="read_only",
+            parameters=[],
+            risk_level="low",
+            allowed_modes=["NORMAL", "ALERT", "DEGRADED"],
+            skill_provided=True,
+        ),
+        stub.run,
+    )
+    return layer, stub
+
+
+def _probe_ctx(*, probe: bool) -> ExecutionContext:
+    return ExecutionContext(
+        session_id="s",
+        trace_id="t",
+        user_message="hi",
+        mode=Mode.NORMAL,
+        channel=Channel.CHAT,
+        probe_turn=probe,
+    )
+
+
+@pytest.mark.usefixtures("in_probe_context")
+@pytest.mark.parametrize("worker", [None, "general"])
+@pytest.mark.asyncio
+async def test_a_probe_call_to_read_skill_runs_and_returns_the_skill_body(
+    worker: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FRE-1890 criterion 1, first half: a probe turn may call ``read_skill``."""
+    use_rules(monkeypatch, allow=["read_skill", _REVEALED_TOOL])
+    layer, _ = _layer_with_real_read_skill()
+
+    result = await dispatch_tool_call(
+        tool_call_id="c1",
+        tool_name="read_skill",
+        arguments={"name": _REVEALING_SKILL},
+        tool_layer=layer,
+        trace_ctx=TraceContext.new_trace(),
+        trace_id="t",
+        session_id=None,
+        loaded_skills=set(),
+        principal="sub_agent" if worker else "primary",
+        worker=worker,
+    )
+
+    assert result["success"] is True
+    assert "not_available_to_probe" not in str(result["content"])
+    assert result["tool_layer_output"]["skill_name"] == _REVEALING_SKILL
+    assert result["tool_layer_output"]["body"]
+
+
+@pytest.mark.usefixtures("in_probe_context")
+@pytest.mark.parametrize("worker", [None, "general"])
+@pytest.mark.asyncio
+async def test_a_probe_turn_still_gets_a_refusal_for_the_tool_that_a_skill_reveals(
+    worker: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FRE-1890 criterion 1, second half: load the skill, then call the tool it reveals.
+
+    The load succeeds and the reveal is recorded, as in a normal turn. The call to the revealed
+    tool is refused before it runs, even when a permission rule allows it.
+    """
+    use_rules(monkeypatch, allow=["read_skill", _REVEALED_TOOL])
+    layer, stub = _layer_with_real_read_skill()
+    ctx = _probe_ctx(probe=True)
+
+    loaded = await dispatch_tool_call(
+        tool_call_id="c1",
+        tool_name="read_skill",
+        arguments={"name": _REVEALING_SKILL},
+        tool_layer=layer,
+        trace_ctx=TraceContext.new_trace(),
+        trace_id="t",
+        session_id=None,
+        loaded_skills=set(),
+        principal="sub_agent" if worker else "primary",
+        worker=worker,
+    )
+    assert loaded["success"] is True
+    with patch(
+        "personal_agent.orchestrator.executor._persist_revealed_tools", new=AsyncMock()
+    ) as persist:
+        await _reveal_skill_tools(ctx, loaded["tool_layer_output"])
+    assert _REVEALED_TOOL in ctx.revealed_tools  # the reveal happened ...
+    persist.assert_awaited_once()
+
+    # The dispatch gate of the primary passes a revealed tool, so the probe filter is the wall.
+    refused = await _call(layer, _REVEALED_TOOL, worker, frozenset(ctx.revealed_tools))
+
+    assert refused["success"] is False
+    assert "not_available_to_probe" in str(refused["content"])
+    assert stub.calls == 0
+
+
+def test_a_probe_turn_is_offered_read_skill_and_never_a_revealed_tool() -> None:
+    """The model is offered ``read_skill``; a revealed tool stays out of its tool array."""
+    layer, _ = _layer_with_real_read_skill()
+    ctx = _probe_ctx(probe=True)
+    ctx.revealed_tools = {_REVEALED_TOOL}
+    with patch("personal_agent.orchestrator.executor._tool_registry", layer.registry):
+        offered = _names(_primary_tool_definitions(ctx))
+
+    assert offered == {"read_skill"}
+
+
+def test_a_normal_turn_is_offered_the_revealed_tool() -> None:
+    """Seeded negative: the same reveal puts the tool in the array of a normal turn."""
+    layer, _ = _layer_with_real_read_skill()
+    ctx = _probe_ctx(probe=False)
+    ctx.revealed_tools = {_REVEALED_TOOL}
+    with patch("personal_agent.orchestrator.executor._tool_registry", layer.registry):
+        offered = _names(_primary_tool_definitions(ctx))
+
+    assert {"read_skill", _REVEALED_TOOL} <= offered
+
+
+@pytest.mark.asyncio
+async def test_a_normal_call_to_the_revealed_tool_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seeded negative: outside a probe turn the same call reaches the executor."""
+    use_rules(monkeypatch, allow=["read_skill", _REVEALED_TOOL])
+    layer, stub = _layer_with_real_read_skill()
+
+    result = await _call(layer, _REVEALED_TOOL, None, frozenset({_REVEALED_TOOL}))
+
+    assert result["success"] is True
+    assert stub.calls == 1
+
+
+@pytest.mark.usefixtures("in_probe_context")
+@pytest.mark.asyncio
+async def test_a_probe_read_skill_cannot_read_outside_the_skill_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ``path`` argument stays inside the skill folder in a probe turn too."""
+    use_rules(monkeypatch, allow=["read_skill"])
+    layer, _ = _layer_with_real_read_skill()
+
+    for path in ("../bash/SKILL.md", "../../pyproject.toml", "/etc/passwd"):
+        result = await dispatch_tool_call(
+            tool_call_id="c1",
+            tool_name="read_skill",
+            arguments={"name": _REVEALING_SKILL, "path": path},
+            tool_layer=layer,
+            trace_ctx=TraceContext.new_trace(),
+            trace_id="t",
+            session_id=None,
+            loaded_skills=set(),
+            principal="primary",
+            worker=None,
+        )
+        assert result["success"] is False, path
+        assert "invalid_path" in str(result["content"]), path

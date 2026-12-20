@@ -41,6 +41,7 @@ from typing import Any
 from personal_agent.exceptions import ESHandlerLoopError, VocabularyViolationError
 from personal_agent.telemetry import get_logger
 from personal_agent.telemetry.es_logger import ElasticsearchLogger
+from personal_agent.telemetry.es_write_failures import registry as write_failure_registry
 
 log = get_logger(__name__)
 
@@ -84,6 +85,7 @@ unbounded one against a hung Elasticsearch would push a drain past its deadline
 _SELF_DIAGNOSTIC_LOGGERS = (
     "personal_agent.telemetry.es_handler",
     "personal_agent.telemetry.es_logger",
+    "personal_agent.telemetry.es_write_failures",
 )
 """Loggers whose records are never queued.
 
@@ -662,12 +664,16 @@ class ElasticsearchHandler(logging.Handler):
             )
             self._count("vocabulary_violations")
             return
-        except Exception:  # noqa: BLE001 - delivery must not break logging
+        except Exception as exc:  # noqa: BLE001 - delivery must not break logging
+            # FRE-1899: keep the event name and the error type, not just a count.
+            write_failure_registry.record(item.event_type, exc, trace_id=item.trace_id)
             self._count("write_failures")
             self._record_failure()
             return
 
         if result is None:
+            # log_event swallows an Elasticsearch rejection and returns None, after it
+            # recorded the event name, error type and field name in the same registry (FRE-1899).
             self._count("write_failures")
             self._record_failure()
             return

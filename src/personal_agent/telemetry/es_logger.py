@@ -11,6 +11,7 @@ else:
     AsyncElasticsearch = Any  # noqa: A001
 
 from personal_agent.telemetry import get_logger
+from personal_agent.telemetry.es_write_failures import registry as write_failures
 from personal_agent.telemetry.redaction import redact_mapping
 from personal_agent.telemetry.vocabulary import validate_document
 
@@ -269,12 +270,12 @@ class ElasticsearchLogger:
         try:
             return await self._index_agent_log(doc, index=index)
         except Exception as e:
-            log.error(
-                "elasticsearch_log_failed",
-                event=event_type,
-                error=str(e),
-                trace_id=str(trace_id) if trace_id else None,
-            )
+            # FRE-1899: this call used to pass ``event=`` next to the event name,
+            # which structlog rejects with a TypeError. The TypeError left this
+            # block, and the handler counted an anonymous write failure. The
+            # registry keeps the event name, the error type and the field name,
+            # and never the reason text, which can hold the rejected value.
+            write_failures.record(event_type, e, trace_id=str(trace_id) if trace_id else None)
             return None
 
     async def log_batch(self, events: list[tuple[str, dict[str, Any], UUID | None]]) -> int:

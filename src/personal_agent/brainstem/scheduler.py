@@ -230,6 +230,14 @@ class BrainstemScheduler:
         )
 
         # Delivery-ratio probe (FRE-1051 / FRE-1189)
+        # Rejected-write summary (FRE-1899)
+        self._last_es_write_failure_summary_run: datetime | None = None
+        self.es_write_failure_summary_enabled = getattr(
+            settings, "es_write_failure_summary_enabled", True
+        )
+        self.es_write_failure_summary_interval_seconds = getattr(
+            settings, "es_write_failure_summary_interval_seconds", 3600
+        )
         self._last_delivery_ratio_probe_run: datetime | None = None
         self.delivery_ratio_probe_enabled = getattr(settings, "delivery_ratio_probe_enabled", True)
         self.delivery_ratio_probe_interval_seconds = getattr(
@@ -1219,6 +1227,34 @@ class BrainstemScheduler:
                             "delivery_ratio_probe_failed",
                             error=str(delivery_ratio_err),
                             exc_info=True,
+                            trace_id=iteration_trace_id,
+                        )
+
+                # Hourly: summary of the log events that Elasticsearch rejected (FRE-1899).
+                # The runner writes a document on every tick, so a missing document means
+                # the monitor did not run.
+                if self.es_write_failure_summary_enabled and (
+                    self._last_es_write_failure_summary_run is None
+                    or (now - self._last_es_write_failure_summary_run).total_seconds()
+                    >= self.es_write_failure_summary_interval_seconds
+                ):
+                    try:
+                        from personal_agent.observability.es_write_failures import (
+                            run_scheduled_write_failure_summary,
+                        )
+
+                        write_failure_doc = await run_scheduled_write_failure_summary(
+                            es_client=cast(
+                                "AsyncElasticsearch | None",
+                                self._lifecycle_es_client,
+                            )
+                        )
+                        if write_failure_doc is not None:
+                            self._last_es_write_failure_summary_run = now
+                    except Exception as write_failure_err:
+                        log.warning(
+                            "es_write_failure_summary_failed",
+                            error_type=type(write_failure_err).__name__,
                             trace_id=iteration_trace_id,
                         )
 

@@ -167,7 +167,6 @@ from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools import ToolExecutionLayer, get_default_registry
 from personal_agent.tools.contract import DispatchCode, dispatch_error
 from personal_agent.tools.executor import argument_length, mode_refusal
-from personal_agent.tools.read_skill import ReadSkillError
 from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.types import ToolErrorDetail
 
@@ -1053,6 +1052,10 @@ def _read_skill_refusal(
     """
     if tool_name != "read_skill" or not isinstance(arguments, dict):
         return None
+    # Imported here: tools.read_skill imports orchestrator.skills, which runs this module's
+    # package __init__, so a top-level import is a cycle when tools.read_skill loads first.
+    from personal_agent.tools.read_skill import ReadSkillError  # noqa: PLC0415
+
     held = _catalog_tool_names(ctx)
     if held is None:
         return None

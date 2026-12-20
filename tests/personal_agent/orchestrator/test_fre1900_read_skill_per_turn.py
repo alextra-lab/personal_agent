@@ -292,3 +292,28 @@ def test_a_worker_read_skill_has_the_same_treatment(registry: ToolRegistry) -> N
     assert _enum(definition) == visible
     assert _named_skills(text) <= set(visible)
     assert "log-search" not in text or "log-search" in visible
+
+
+# -- the import order ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import personal_agent.tools.read_skill; import personal_agent.orchestrator.executor",
+        "import personal_agent.orchestrator.executor; import personal_agent.tools.read_skill",
+        "import personal_agent.tools.read_skill",
+        "from personal_agent.tools.read_skill import narrow_read_skill_definition",
+        "import personal_agent.orchestrator.sub_agent; import personal_agent.tools.read_skill",
+    ],
+)
+def test_the_read_skill_module_imports_in_either_order(code: str) -> None:
+    """A fresh interpreter, so no earlier import hides a cycle (the stand-in of a tool test starts so)."""
+    import subprocess
+    import sys
+
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 0, result.stderr[-800:]

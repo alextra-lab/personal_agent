@@ -138,7 +138,11 @@ async def _build(
     """
     if is_probe_turn():
         # FRE-1886: a probe turn still gets its place for the prompt, but it reads no consent,
-        # writes no Person position and no VISITED edge, and makes no town lookup.
+        # writes no Person position and no VISITED edge, and makes no town lookup. The global
+        # location switch and the missing user still hold: with location off, or with no user,
+        # the turn keeps its zone and carries no coordinates.
+        if user_id is None or not settings.location_enabled:
+            return _from_zones(request_zone, None)
         return _probe_place(request_zone, position)
 
     needs_store = position is not None or request_zone is None

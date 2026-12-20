@@ -45,6 +45,7 @@ Stage 3 (FRE-1888) is the client that sends the turns.
 | The `request.captured` event (it starts consolidation) | Not published. |
 | The Captain's Log reflection | Gated before the `eval_mode` cadence bypass. |
 | The sub-agent capture record in Elasticsearch | `write_sub_agent_capture` returns early. |
+| Every memory read (recall, proactive memory, stances, claims, interests, the operator profile facts) | Stage 6 context assembly runs no query for a probe turn. Every memory service read that a turn can reach returns empty in a probe context, before any query. |
 | The consent read, the stored position, the Person location write and the VISITED edge | `turn_place_ingress` builds the place from the request alone. `update_person_location` returns early. |
 | The `memory.accessed` events (they feed the freshness consumer) | Not published for a probe turn. |
 | The compaction-quality incident file and its Captain's Log handler event | `record_incident` only counts the incident in memory. |
@@ -53,6 +54,23 @@ Stage 3 (FRE-1888) is the client that sends the turns.
 | A WebSocket | A probe identity cannot mint a ticket, and `_authenticate_ws` refuses a ticket that names it. |
 
 `BCOMP` incident files hold metadata only and no consumer reads them. They are unchanged.
+
+## Memory
+
+A probe turn reads **no** memory. The visibility filter shows `public`, `group` and unmarked nodes to
+any authenticated user, so a probe turn that recalled memory would put the facts of the owner into
+its prompt, its answer and its stored session. Two gates stop this:
+
+- Stage 6 (`assemble_context`) runs no recall query. The memory status of the turn is
+  unavailable (cause `probe_turn`), never "memory holds nothing".
+- Each memory read of `MemoryService` that a turn can reach returns an empty result in a probe
+  context, before any query (`_blind_to_probe`): `query_memory`, `query_memory_broad`,
+  `suggest_proactive_raw`, `resolve_message_entity_names`, `fetch_session_discussed_entity_names`,
+  the claim and stance reads, `get_user_interests`, `get_related_conversations` and
+  `get_or_provision_user_person`. A new read of the service must carry the same decorator.
+
+A probe turn reads no stored location either. It gets the position of its own request when
+location is on and the request carries one, and a zone only when location is off.
 
 ## Routes
 
@@ -83,9 +101,8 @@ tools that it names, in every mode, for the primary and its sub-agents.
 - A call to another tool is refused in `ToolExecutionLayer.execute_tool` with the code
   `not_available_to_probe`, even when a permission rule would allow it.
 
-Shipped list: `web_search`, `weather`, `get_location`, `search_memory`,
-`recall_personal_history`. `bash`, `notes_write`, `artifact_write` and every other tool are
-refused. A new tool stays closed to the probe until someone adds it to the list.
+Shipped list: `web_search`, `weather`, `get_location`. `bash`, `notes_write`, `artifact_write`,
+the memory tools (`search_memory`, `recall_personal_history`) and every other tool are refused. A new tool stays closed to the probe until someone adds it to the list.
 
 `web_search` bills Exa and Brave directly, outside the cost gate. The probe cap does not cover it.
 
@@ -119,3 +136,5 @@ refused. A new tool stays closed to the probe until someone adds it to the list.
 - `test_probe_tools.py`: the tool lists and the refusal.
 - `test_probe_cost_cap.py`: the 429, and the `probe` cap on the reservation.
 - `test_probe_gates.py`: each skipped write, each with a negative.
+- `test_probe_reads_no_memory.py`: Stage 6 and every memory read are closed. A seeded `group`
+  node reaches a normal turn and never a probe turn.

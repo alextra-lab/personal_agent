@@ -317,6 +317,37 @@ async def test_a_normal_turn_reads_consent_and_stores_its_position() -> None:
     memory.update_person_location.assert_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("location_enabled", "has_position"), [(False, False), (True, True)])
+async def test_a_probe_turn_carries_coordinates_only_when_location_is_on(
+    location_enabled: bool, has_position: bool, in_probe_context: None
+) -> None:
+    """With location off, the probe keeps its zone and no coordinates; with it on, it has them."""
+    memory = _place_memory()
+
+    with patch.object(settings, "location_enabled", location_enabled):
+        place = await _place_unforced(memory)
+
+    assert place.timezone == "America/Chicago"
+    assert place.position_known is has_position
+    assert (place.latitude is not None) is has_position
+    memory.update_person_location.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_probe_turn_with_no_user_carries_no_coordinates(in_probe_context: None) -> None:
+    """No user id means no position, as for a normal turn."""
+    with patch.object(settings, "location_enabled", True):
+        place = await build_turn_place(
+            user_id=None,
+            trace_id="trace-place",
+            client_timezone="America/Chicago",
+            client_position=_FIX,
+            memory=_place_memory(),
+        )
+    assert place.position_known is False
+
+
 # -- Captain's Log handler (compaction incident) ----------------------------------------------
 
 

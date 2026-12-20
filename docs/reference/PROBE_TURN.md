@@ -15,6 +15,10 @@ proxy to the probe email. Stage 3 (FRE-1888) is the client that sends the turns.
 - The setting `cf_access_probe_client_id` (`AGENT_CF_ACCESS_PROBE_CLIENT_ID`) is the client id of
   the service token of the probe. It is not a secret. Set both settings, or neither: with only one
   set, the gateway refuses to start. The secret of the token is never given to the gateway.
+  Both go into the `.env` file of the deployment, which the gateway reads through `env_file`.
+  Compose has no environment entry for the client id: an interpolated entry would override
+  `env_file` with an empty value when compose runs from another directory, and the pair check
+  would then stop the gateway.
 - A request is a probe turn when its **verified** identity equals that address. The address is the
   email of the verified access token, or, in dev mode, the access email header.
 - `RequestUser.is_probe` is a derived property of the resolved email. It is not a field. No

@@ -29,6 +29,7 @@ has no ``email``, ``common_name`` equal to ``cf_access_probe_client_id`` and an 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -51,6 +52,26 @@ _JWKS_FORCE_REFRESH_COOLDOWN_SECONDS = 60
 _JWKS_FETCH_TIMEOUT_SECONDS = 10.0
 # After a failed TTL refresh with keys cached, retry the fetch after this many seconds.
 _JWKS_STALE_RETRY_SECONDS = 60
+
+
+_SCHEME_PREFIX = re.compile(r"^https?://", re.IGNORECASE)
+
+
+def _normalise_team_domain(team_domain: str) -> str:
+    """Return the bare, lowercase host of a stored team domain.
+
+    The setting is a bare host in production. A scheme in any case, surrounding blanks and a
+    trailing slash are tolerated, so the issuer and the certs URL come from one form. The
+    issuer check runs for every token, and a wrong form would lock the owner out.
+
+    Args:
+        team_domain: The stored ``cf_access_team_domain``.
+
+    Returns:
+        The host, lowercase, with no scheme and no trailing slash.
+    """
+    domain = team_domain.strip().rstrip("/").strip()
+    return _SCHEME_PREFIX.sub("", domain).rstrip("/").lower()
 
 
 @dataclass(frozen=True)
@@ -95,8 +116,7 @@ class CFAccessVerifier:
                 probe. Only the main-app verifier passes it. Empty or ``None`` (the
                 default) means that the verifier accepts no token without an ``email``.
         """
-        domain = team_domain.strip().rstrip("/")
-        self._team_domain = domain.removeprefix("https://")
+        self._team_domain = _normalise_team_domain(team_domain)
         self._issuer = f"https://{self._team_domain}"
         self._audience = audience
         self._probe_client_id = (probe_client_id or "").strip()

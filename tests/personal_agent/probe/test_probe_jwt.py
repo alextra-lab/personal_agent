@@ -276,7 +276,18 @@ async def test_a_token_without_iss_is_401(rsa_key: RSAPrivateKey) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stored", [_TEAM, f"{_TEAM}/", f" {_TEAM} ", f"https://{_TEAM}"])
+@pytest.mark.parametrize(
+    "stored",
+    [
+        _TEAM,
+        f"{_TEAM}/",
+        f" {_TEAM} ",
+        f"https://{_TEAM}",
+        "Team.Cloudflareaccess.com",
+        f"HTTPS://{_TEAM}/",
+        f"http://{_TEAM}",
+    ],
+)
 async def test_the_issuer_check_accepts_the_owner_for_each_storage_form_of_the_team_domain(
     rsa_key: RSAPrivateKey, monkeypatch: pytest.MonkeyPatch, stored: str
 ) -> None:
@@ -378,3 +389,21 @@ def test_ac7_both_or_neither_starts() -> None:
         agent_owner_email=_OWNER,
     )
     assert cfg.cf_access_probe_client_id == _CLIENT_ID
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "Team.Example.cloudflareaccess.com",
+        "HTTPS://team.example.cloudflareaccess.com/",
+        "http://team.example.cloudflareaccess.com",
+        " https://Team.Example.cloudflareaccess.com/ ",
+    ],
+)
+def test_every_storage_form_of_the_team_domain_gives_one_issuer_and_one_certs_url(
+    stored: str,
+) -> None:
+    """The issuer and the certs URL come from the same normalised host."""
+    verifier = cf_access_jwt.CFAccessVerifier(team_domain=stored, audience=_MAIN_AUD)
+    assert verifier._issuer == "https://team.example.cloudflareaccess.com"
+    assert verifier.certs_url == "https://team.example.cloudflareaccess.com/cdn-cgi/access/certs"

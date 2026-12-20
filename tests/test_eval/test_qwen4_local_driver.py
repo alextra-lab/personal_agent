@@ -379,3 +379,84 @@ def test_staging_refuses_a_missing_turn(tmp_path: Path) -> None:
     inputs = _archive(tmp_path, [f"c{n:02d}" for n in range(1, 10)])
     with pytest.raises(driver.DriverRefusal, match="c10"):
         driver.stage_captains_log_inputs(tmp_path, inputs)
+
+
+@pytest.mark.usefixtures("no_real_connection")
+def test_a_swallowed_refusal_still_leaves_the_call_record(tmp_path: Path) -> None:
+    """The run that needs its record most must not lose it: the record is written in a finally."""
+    calls = tmp_path / "calls.jsonl"
+    with pytest.raises(driver.DriverRefusal, match="refused inside the run"):
+        with driver.qwen4_worker(calls_path=calls):
+            from litellm import completion as dispatch
+
+            with pytest.raises(driver.DriverRefusal):  # the producer's `except Exception`
+                dispatch(model="gpt-5.4-mini", messages=[])
+
+    lines = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert len(lines) == 1
+    assert "gpt-5.4-mini" in lines[0]["refusal"]
+    assert calls.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.usefixtures("no_real_connection")
+def test_a_harness_error_still_leaves_the_calls_that_were_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that completed before the harness failed is in the record."""
+    monkeypatch.setattr(litellm, "acompletion", _fine)
+    calls = tmp_path / "calls.jsonl"
+
+    with pytest.raises(RuntimeError, match="harness failed"), driver.qwen4_worker(calls_path=calls):
+        definition = load_model_config().models[driver.DEPLOYMENT_KEY]
+        from litellm import acompletion as dispatch
+
+        asyncio.run(
+            dispatch(
+                **_local_call(model=f"openai/{definition.id}", api_base=f"{definition.endpoint}")
+            )
+        )
+        raise RuntimeError("harness failed")
+
+    (record,) = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert record["finish_reason"] == "stop"
+    assert record["thinking_off_on_request"] is True
+
+
+@pytest.mark.parametrize("harness", ["span", "entity", "session", "captains-log"])
+def test_a_second_run_with_the_same_id_is_refused_and_leaves_the_first_alone(
+    tmp_path: Path, harness: str
+) -> None:
+    """No run overwrites another: the check comes before any file of the new run."""
+    first = driver.new_run_dir(tmp_path, harness, "r1")
+    (first / "calls.jsonl").write_text("first")
+
+    with pytest.raises(driver.DriverRefusal, match="never overwrites"):
+        driver.new_run_dir(tmp_path, harness, "r1")
+
+    assert (first / "calls.jsonl").read_text() == "first"
+    assert first.stat().st_mode & 0o777 == 0o700
+    driver.new_run_dir(tmp_path, harness, "r2")  # another id is fine
+
+
+@pytest.mark.parametrize("run_id", ["../x", "a/b", "", ".hidden", "a b"])
+def test_a_run_id_that_is_not_a_plain_name_is_refused(tmp_path: Path, run_id: str) -> None:
+    """The id names a directory, so it cannot climb out of the output root."""
+    with pytest.raises(driver.DriverRefusal, match="plain name"):
+        driver.new_run_dir(tmp_path, "session", run_id)
+
+
+@pytest.mark.parametrize("subcommand", ["session", "captains-log"])
+def test_session_and_captains_log_require_a_run_id(subcommand: str) -> None:
+    """Both took fixed file names before, so a second run overwrote the first."""
+    extra = ["--inputs", "x"] if subcommand == "captains-log" else []
+    with pytest.raises(SystemExit):
+        driver.main([subcommand, *extra])
+
+
+def test_an_existing_run_id_stops_run_session_before_the_context_is_entered(
+    tmp_path: Path,
+) -> None:
+    """An existing run id stops ``run_session`` before the context is entered."""
+    driver.new_run_dir(tmp_path, "session", "r1")
+    with pytest.raises(driver.DriverRefusal, match="never overwrites"):
+        driver.run_session(tmp_path, run_id="r1", only="ac12", limit=1)

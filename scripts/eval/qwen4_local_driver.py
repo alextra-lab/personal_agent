@@ -15,6 +15,9 @@ before a request leaves the process when it does not hold:
    harness patches only the package attribute, which five producers never read). (b) Every
    litellm entry point refuses a call whose model or endpoint is not this deployment's.
    (c) A socket guard refuses a connection to any host except loopback and the SLM origin.
+   Layer (c) is defence in depth only. It allows by IP, the SLM origin sits behind a CDN whose
+   edge addresses can be shared with other APIs behind it, and loopback is open. It does not
+   guard against a shared edge address. The litellm tripwire (b) is the guard.
 4. **The substrate is the test stack.** A harness registers a cost gate and writes ledger rows
    to ``settings.database_url``. The run refuses unless the environment is TEST and every
    Postgres, Elasticsearch and Neo4j setting names the test stack (FRE-375).
@@ -25,12 +28,13 @@ accepted". No message text is recorded.
 
     uv run python -m scripts.eval.qwen4_local_driver span --run-id R --samples 3
     uv run python -m scripts.eval.qwen4_local_driver entity --run-id R --samples 3
-    uv run python -m scripts.eval.qwen4_local_driver session --set ac12
-    uv run python -m scripts.eval.qwen4_local_driver captains-log --inputs PATH --limit 10
+    uv run python -m scripts.eval.qwen4_local_driver session --run-id R --set ac12
+    uv run python -m scripts.eval.qwen4_local_driver captains-log --run-id R --inputs PATH --limit 10
 
 The captains_log subcommand runs ``generate`` only. ``pull`` reads production Elasticsearch and
 overwrites the stored inputs, and ``judge`` calls the paid FRE-1598 panel; the driver exposes
-neither. Outputs go to a private directory (mode 700, files 600).
+neither. Outputs go to a private directory (mode 700, files 600), one subdirectory per run
+(``<harness>/<run-id>``). A run id that exists is refused, so a run never overwrites another.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ import inspect
 import ipaddress
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -57,6 +62,7 @@ from urllib.parse import urlparse
 DEPLOYMENT_KEY = "qwen4-35b-a3b"
 WORKER_MODE = "worker"
 LOCAL_PROVIDER = "slm_local"
+_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 DEFAULT_OUT_DIR = Path.home() / ".cache" / "seshat-replay" / "fre1902"
 
 #: The test stack (``make test-infra-up``): never the production port of the same service.
@@ -313,8 +319,12 @@ class CallLog:
         return record
 
     def write_jsonl(self, path: Path) -> None:
-        """Write one call per line, mode 600."""
+        """Write one call per line, then one line per refusal, mode 600.
+
+        A refused call never opened a record, so it is written as ``{"refusal": message}``.
+        """
         lines = "".join(json.dumps(asdict(c)) + "\n" for c in self.calls)
+        lines += "".join(json.dumps({"refusal": m}) + "\n" for m in self.refusals)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
@@ -500,7 +510,12 @@ def _make_tripwire(
 def _address_is_allowed(
     address: object, allowed_ips: frozenset[str], allowed_names: set[str]
 ) -> bool:
-    """Loopback, a unix socket, or the SLM origin: nothing else."""
+    """Loopback, a unix socket, or the SLM origin: nothing else.
+
+    Defence in depth only. It allows by IP, so it does not guard against another API on a CDN
+    edge address that the SLM origin shares, and loopback is open. The litellm tripwire is the
+    guard.
+    """
     if isinstance(address, (str, bytes)):  # AF_UNIX
         return True
     if not isinstance(address, tuple) or not address:
@@ -517,12 +532,17 @@ def _address_is_allowed(
 
 
 @contextmanager
-def qwen4_worker(roles: Sequence[str] = STUDY_ROLES) -> Iterator[CallLog]:
+def qwen4_worker(
+    roles: Sequence[str] = STUDY_ROLES, *, calls_path: Path | None = None
+) -> Iterator[CallLog]:
     """Run the body on Qwen4 ``worker`` mode, with the four guarantees in force.
 
     Args:
         roles: The role names that resolve to :data:`DEPLOYMENT_KEY` inside the body. Any
             other role keeps its own binding.
+        calls_path: Where to write the call record. It is written when the body ends, however
+            it ends: a harness error or a swallowed refusal must not lose the record of the
+            run that needs it most.
 
     Yields:
         The :class:`CallLog` that the tripwires fill.
@@ -639,6 +659,8 @@ def qwen4_worker(roles: Sequence[str] = STUDY_ROLES) -> Iterator[CallLog]:
 
         yield log
     finally:
+        if calls_path is not None:
+            log.write_jsonl(calls_path)
         for undo in reversed(restore):
             undo()
     if log.refusals:
@@ -694,13 +716,41 @@ def _seal(directory: Path) -> None:
         entry.chmod(0o700 if entry.is_dir() else 0o600)
 
 
+def new_run_dir(out_dir: Path, harness: str, run_id: str) -> Path:
+    """Create the private directory of one run, and refuse if it exists.
+
+    A second run must not overwrite the first, so every file of a run sits under its own
+    ``<harness>/<run_id>`` directory.
+
+    Args:
+        out_dir: The private output root.
+        harness: The harness name, one directory level.
+        run_id: The run identifier: letters, digits, dot, dash and underscore.
+
+    Returns:
+        The new directory, mode 700.
+
+    Raises:
+        DriverRefusal: The run id is not a plain name, or the directory exists.
+    """
+    if not _RUN_ID.fullmatch(run_id):
+        raise DriverRefusal(f"run id {run_id!r} is not a plain name")
+    target = out_dir / harness / run_id
+    if target.exists():
+        raise DriverRefusal(f"{harness}/{run_id} exists: a run never overwrites another")
+    _private_dir(target.parent)
+    target.mkdir(mode=0o700)
+    return target
+
+
 def run_span(out_dir: Path, *, run_id: str, samples: int, limit: int | None) -> int:
     """The FRE-1281 span-extraction corpus, all partitions, like for like with October."""
-    with qwen4_worker() as log:
+    target = new_run_dir(out_dir, "span", run_id)
+    with qwen4_worker(calls_path=target / "calls.jsonl"):
         from scripts.eval.fre1281_span_extraction import harness  # noqa: PLC0415
         from scripts.eval.fre1281_span_extraction.corpus import DEFAULT_CORPUS_PATH  # noqa: PLC0415
 
-        harness.OUTPUT_DIR = _private_dir(out_dir / "span")
+        harness.OUTPUT_DIR = target
         code = asyncio.run(
             harness.run(
                 run_id=run_id,
@@ -711,19 +761,18 @@ def run_span(out_dir: Path, *, run_id: str, samples: int, limit: int | None) -> 
                 model_key=DEPLOYMENT_KEY,
             )
         )
-    log.write_jsonl(out_dir / "span" / f"{run_id}-calls.jsonl")
     return code
 
 
 def run_entity(out_dir: Path, *, run_id: str, samples: int, limit: int | None) -> int:
     """The FRE-630 gold set. Absolute numbers only: the prompt changed after October (FRE-1739)."""
-    with qwen4_worker() as log:
+    target = new_run_dir(out_dir, "entity", run_id)
+    with qwen4_worker(calls_path=target / "calls.jsonl"):
         from scripts.eval.fre630_extraction_quality import harness  # noqa: PLC0415
         from scripts.eval.fre630_extraction_quality.matching import (  # noqa: PLC0415
             DEFAULT_FUZZY_THRESHOLD,
         )
 
-        target = _private_dir(out_dir / "entity")
         args = argparse.Namespace(
             run_id=run_id,
             gold_set=harness.DEFAULT_GOLD_SET,
@@ -734,14 +783,13 @@ def run_entity(out_dir: Path, *, run_id: str, samples: int, limit: int | None) -
         )
         report = asyncio.run(harness._run(args))
         harness._write_outputs(report, str(target))
-    log.write_jsonl(target / f"{run_id}-calls.jsonl")
     return 0
 
 
-def run_session(out_dir: Path, *, only: str | None, limit: int | None) -> int:
+def run_session(out_dir: Path, *, run_id: str, only: str | None, limit: int | None) -> int:
     """The session-digest fixture sets under the test substrate (AC-8, AC-10, AC-12, AC-13)."""
-    target = _private_dir(out_dir / "session")
-    with qwen4_worker() as log:
+    target = new_run_dir(out_dir, "session", run_id)
+    with qwen4_worker(calls_path=target / "calls.jsonl"):
         from scripts.eval import session_digest_eval  # noqa: PLC0415
 
         if limit is not None:
@@ -757,7 +805,6 @@ def run_session(out_dir: Path, *, only: str | None, limit: int | None) -> int:
         argv += ["--set", only] if only else []
         sys.argv = argv
         code = asyncio.run(session_digest_eval.main())
-    log.write_jsonl(target / "calls.jsonl")
     return code
 
 
@@ -799,11 +846,11 @@ def stage_captains_log_inputs(target: Path, inputs: Path) -> Path:
     return target / inputs.name
 
 
-def run_captains_log(out_dir: Path, *, inputs: Path, limit: int | None) -> int:
+def run_captains_log(out_dir: Path, *, run_id: str, inputs: Path, limit: int | None) -> int:
     """``generate`` on the stored turns c01 to c10. Never ``pull`` and never ``judge``."""
-    target = _private_dir(out_dir / "captains-log")
+    target = new_run_dir(out_dir, "captains-log", run_id)
     staged = stage_captains_log_inputs(target, inputs)
-    with qwen4_worker() as log:
+    with qwen4_worker(calls_path=target / "calls.jsonl"):
         import dspy  # type: ignore[import-untyped]  # noqa: PLC0415
         from scripts.eval.fre1628_captains_log_ab import harness  # noqa: PLC0415
 
@@ -813,7 +860,6 @@ def run_captains_log(out_dir: Path, *, inputs: Path, limit: int | None) -> int:
         harness.OUT_DIR = target
         harness.INPUTS = staged
         code = asyncio.run(harness.generate("qwen4", limit=limit))
-    log.write_jsonl(target / "calls.jsonl")
     return code
 
 
@@ -828,9 +874,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("--samples", type=int, default=1)
         p.add_argument("--limit", type=int, default=None)
     p_session = sub.add_parser("session")
+    p_session.add_argument("--run-id", required=True)
     p_session.add_argument("--set", dest="only", choices=["ac8", "ac10", "ac12", "ac13"])
     p_session.add_argument("--limit", type=int, default=None)
     p_cl = sub.add_parser("captains-log")
+    p_cl.add_argument("--run-id", required=True)
     p_cl.add_argument("--inputs", type=Path, required=True)
     p_cl.add_argument("--limit", type=int, default=None)
     args = parser.parse_args(argv)
@@ -848,9 +896,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     out_dir, run_id=args.run_id, samples=args.samples, limit=args.limit
                 )
             case "session":
-                code = run_session(out_dir, only=args.only, limit=args.limit)
+                code = run_session(out_dir, run_id=args.run_id, only=args.only, limit=args.limit)
             case "captains-log":
-                code = run_captains_log(out_dir, inputs=args.inputs, limit=args.limit)
+                code = run_captains_log(
+                    out_dir, run_id=args.run_id, inputs=args.inputs, limit=args.limit
+                )
     finally:
         with contextlib.suppress(OSError):
             _seal(out_dir)

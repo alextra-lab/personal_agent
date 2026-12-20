@@ -7,6 +7,7 @@ each run is one document. The caller swallows any raised ``elasticsearch.ApiErro
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from personal_agent.observability.schema_reference.result import SchemaReferenceCheckDoc
@@ -55,3 +56,35 @@ async def write_result(
         trace_id=doc.trace_id,
         component="schema_reference",
     )
+
+
+async def newest_run_at(es: "AsyncElasticsearch", *, prefix: str) -> datetime | None:
+    """Read the ``run_at`` of the newest result doc (read-only).
+
+    Args:
+        es: Connected client.
+        prefix: Index prefix from settings.
+
+    Returns:
+        The newest run time (UTC), or ``None`` when no index or no doc exists: the check never
+        ran.
+
+    Raises:
+        elasticsearch.ApiError: The search failed.
+    """
+    reply = await es.search(
+        index=f"{prefix}-*",
+        size=1,
+        sort=[{"run_at": {"order": "desc", "unmapped_type": "date"}}],
+        source_includes=["run_at"],
+        ignore_unavailable=True,
+        allow_no_indices=True,
+    )
+    hits = reply["hits"]["hits"]
+    if not hits:
+        return None
+    raw = hits[0].get("_source", {}).get("run_at")
+    if not isinstance(raw, str):
+        return None
+    parsed = datetime.fromisoformat(raw)
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)

@@ -648,6 +648,7 @@ async def _call_model(
             session_id=session_id,
         )
         if provider is not None:
+            from personal_agent.llm_client.concurrency import InferencePriority  # noqa: PLC0415
             from personal_agent.llm_client.factory import get_llm_client_for_key  # noqa: PLC0415
             from personal_agent.llm_client.forced_tool import can_force_tool  # noqa: PLC0415
 
@@ -683,6 +684,15 @@ async def _call_model(
                 # reserves against that ceiling on every call — exhausting a shared
                 # budget lane far faster than the actual spend warrants.
                 max_tokens=_MAX_OUTPUT_TOKENS,
+                # FRE-1907: a summary is background work and must not rank with owner chat
+                # for a slot on the local model server (the `provider is None` branch below
+                # sets the same two values). A cloud deployment takes the same slot
+                # controller, so the rank is harmless there, as it is for the other cloud
+                # background callers; a slot wait that expires raises InferenceSlotTimeout,
+                # which the caller already treats as transient. `timeout_s` and
+                # `max_retries` stay unset: FRE-1902 measured with them.
+                priority=InferencePriority.BACKGROUND,
+                priority_timeout=120.0,
                 trace_ctx=SystemTraceContext.new("session_summary", session_id=session_id),
             )
             _reject_if_truncated(response)

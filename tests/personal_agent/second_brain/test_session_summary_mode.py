@@ -23,6 +23,10 @@ from tests.personal_agent.llm_client.test_worker_mode_dispatch_per_dialect impor
 
 from personal_agent.config import get_settings, load_model_config, resolve_role_model_key
 from personal_agent.config.selection import _current_selection
+from personal_agent.llm_client.concurrency import (
+    InferencePriority,
+    get_inference_concurrency_controller,
+)
 from personal_agent.second_brain import session_summary as ss
 
 
@@ -45,13 +49,16 @@ async def _dispatch(*, structured_output: bool) -> dict[str, Any]:
     settings = get_settings().model_copy(
         update={"session_digest_structured_output": structured_output}
     )
+    controller = get_inference_concurrency_controller()
     with (
         _apply(stack),
         patch("personal_agent.second_brain.session_summary.get_settings", return_value=settings),
+        patch.object(controller, "request_slot", wraps=controller.request_slot) as slot,
     ):
         await ss._call_model(
             "prompt", role_name=role_name, provider=provider, session_id="sess-fre1907"
         )
+    captured["_slot_kwargs"] = slot.call_args.kwargs
     return captured
 
 
@@ -75,6 +82,16 @@ async def test_the_request_turns_thinking_off_with_worker_samplers(
     assert captured["temperature"] == worker.temperature == 0.7
     assert captured["top_p"] == worker.top_p == 0.8
     assert worker.presence_penalty == 1.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("structured_output", [True, False])
+async def test_the_call_takes_its_slot_at_background_priority(structured_output: bool) -> None:
+    """A summary must not rank with owner chat for a slot on the model server."""
+    slot = (await _dispatch(structured_output=structured_output))["_slot_kwargs"]
+
+    assert slot["priority"] is InferencePriority.BACKGROUND
+    assert slot["timeout"] == 120.0
 
 
 @pytest.mark.asyncio

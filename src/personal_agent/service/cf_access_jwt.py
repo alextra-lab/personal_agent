@@ -165,11 +165,12 @@ class CFAccessVerifier:
         sub = str(claims.get("sub", ""))
         aud = str(claims.get("aud", ""))
         iss = str(claims.get("iss", ""))
-        if "email" in claims:
+        if claims.get("email") is not None:
+            # Same test as the old ``require: ["email"]``: a null email claim is no email.
             return CFAccessClaims(
                 email=str(claims["email"]).strip().lower(), sub=sub, aud=aud, iss=iss
             )
-        if self._is_probe_claim_set(claims):
+        if "email" not in claims and self._is_probe_claim_set(claims):
             return CFAccessClaims(email="", sub=sub, aud=aud, iss=iss, probe=True)
         # Names only: a refused token is never logged, and the common_name is a client id.
         raise CFAccessVerifierError(f"no email claim (claims: {sorted(claims)})")

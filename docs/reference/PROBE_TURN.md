@@ -135,7 +135,7 @@ What a client can send over the socket, and what each message acts on:
 | Message | Acts on |
 |---|---|
 | `PING` | A `PONG` to the same socket. |
-| `APPROVAL_DECISION`, `INTERRUPT_RESPONSE` | The approval waiter of the socket's own session. A `request_id` of another session finds no waiter. |
+| `APPROVAL_DECISION`, `INTERRUPT_RESPONSE` | The approval waiter of the socket's own session. A `request_id` of another session finds no waiter. The answer can add a session rule (in memory, keyed by the session) and writes one `tool_approval_decisions` row (keyed by the session). Nothing global. A probe turn raises a card only for a tool of `probe_tools`, because the refusal in `execute_tool` runs before the permission ask. |
 | `CONSTRAINT_DECISION` | The constraint waiter of the socket's own session. `remember` writes a constraint preference under the user id of the turn, which is the probe's own. |
 | `USER_CANCEL` | The cancel event and the waiters of the socket's own session. |
 | `DEV_JOB_BUDGET_DECISION` | A dev-agent job budget. The answer checks the job's user and session. It is also refused for a probe in `handle_budget_decision`, because it is an owner control and a probe starts no job. |

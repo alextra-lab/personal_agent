@@ -15,6 +15,7 @@ from typing import Any
 
 import jwt
 import pytest
+import structlog.testing
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, generate_private_key
 from fastapi import HTTPException
@@ -322,15 +323,29 @@ async def test_a_probe_claim_with_no_probe_email_configured_is_401(
 
 
 @pytest.mark.asyncio
-async def test_a_refused_token_logs_no_token_text(
-    rsa_key: RSAPrivateKey, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A refused token logs no token text."""
+async def test_a_refused_token_logs_no_token_text_and_no_client_id(rsa_key: RSAPrivateKey) -> None:
+    """A refusal logs an event, and neither the token nor the client id is in it."""
     token = _probe_token(rsa_key, common_name=_OTHER_CLIENT_ID)
-    await _status(token)
-    out = capsys.readouterr()
-    assert token not in out.out + out.err
-    assert _OTHER_CLIENT_ID not in out.out + out.err
+    with structlog.testing.capture_logs() as logs:
+        assert await _status(token) == 401
+    events = [entry for entry in logs if entry["event"] == "request_jwt_invalid"]
+    assert events, "the refusal must be logged (seeded check that the capture works)"
+    dump = repr(logs)
+    assert token not in dump
+    assert _OTHER_CLIENT_ID not in dump
+    assert _CLIENT_ID not in dump
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_common_name", [True, False])
+async def test_a_null_email_claim_is_401_as_before(
+    rsa_key: RSAPrivateKey, with_common_name: bool
+) -> None:
+    """PyJWT treats a null claim as missing, so ``email: null`` never was an owner token."""
+    claims = {**_base_claims(), "email": None, "sub": ""}
+    if with_common_name:
+        claims["common_name"] = _CLIENT_ID
+    assert await _status(_sign(rsa_key, claims)) == 401
 
 
 # AC7 -----------------------------------------------------------------------

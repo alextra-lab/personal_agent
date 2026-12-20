@@ -358,8 +358,9 @@ probe-turn:  ## Send one probe turn. MSG="..." required; SESSION=<uuid> MODEL=<k
 
 probe-read:  ## Read a probe turn back (ES as seshat_tools_ro, Postgres as grafana_ro). TRACE=<id> required.
 	@if [ -z "$$TRACE" ]; then echo "TRACE=<id> is required"; exit 2; fi
-	@{ printf '%s\n' "$$(pass show seshat/ES_TOOLS_RO_PASSWORD)"; \
-	   printf '%s\n' "$$(pass show seshat/GRAFANA_RO_PASSWORD)"; } \
+	@# Only the first line of a pass entry is the password: an entry can hold more lines.
+	@{ printf '%s\n' "$$(pass show seshat/ES_TOOLS_RO_PASSWORD | head -n1)"; \
+	   printf '%s\n' "$$(pass show seshat/GRAFANA_RO_PASSWORD | head -n1)"; } \
 	  | uv run python -m scripts.probe.read_back --trace="$$TRACE"
 
 # ─── Phase D — Skill Routing Eval (analysis only) ────────────────────────────

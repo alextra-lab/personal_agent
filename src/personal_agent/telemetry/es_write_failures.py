@@ -48,15 +48,18 @@ OVERFLOW_EVENT = "<other>"
 UNKNOWN = "unknown"
 _MAX_NAME_LEN = 120
 
-# Both patterns take the first bracketed name. In the reason text the field name comes
-# before any "Preview of field's value" part, so a value cannot be matched first.
-_FIELD_PATTERNS = (
-    re.compile(r"failed to parse field \[([^\]]+)\]"),
-    re.compile(r"object mapping for \[([^\]]+)\] tried to parse field"),
-    re.compile(r"dynamic introduction of \[([^\]]+)\] within"),
-    re.compile(r"mapper \[([^\]]+)\] cannot be changed"),
+# Each pattern takes the first bracketed name; in the reason text the field name comes
+# before any "Preview of field's value" part, so a value cannot be matched first. The flag
+# says whether the name can be chosen by data (a dict key in the logged event). For those,
+# only the parent path is kept.
+_FIELD_PATTERNS: tuple[tuple[re.Pattern[str], bool], ...] = (
+    (re.compile(r"failed to parse field \[([^\]]+)\]"), False),
+    (re.compile(r"object mapping for \[([^\]]+)\] tried to parse field"), True),
+    (re.compile(r"dynamic introduction of \[([^\]]+)\] within"), True),
+    (re.compile(r"mapper \[([^\]]+)\] cannot be changed"), False),
 )
-_SAFE_NAME = re.compile(r"[A-Za-z0-9_.@:-]+")
+_SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+_SEGMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _NOT_PRINTABLE = re.compile(r"[^\x21-\x7e]")
 
 
@@ -81,6 +84,35 @@ def _safe(value: object, *, limit: int = _MAX_NAME_LEN) -> str:
     if isinstance(value, str) and len(value) <= limit and _SAFE_NAME.fullmatch(value):
         return value
     return UNKNOWN
+
+
+def _looks_like_data(segment: str) -> bool:
+    """Return True when a path segment is not a plain field name (id, hash, number)."""
+    if _SEGMENT.fullmatch(segment) is None:
+        return True
+    digits = sum(c.isdigit() for c in segment)
+    if len(segment) >= 6 and digits * 2 > len(segment):
+        return True
+    return len(segment) >= 8 and all(c in "0123456789abcdefABCDEF-" for c in segment)
+
+
+def _field_name(raw: str, *, data_keyed: bool) -> str:
+    """Reduce a bracketed name from the reason text to a name that is safe to record.
+
+    Args:
+        raw: Name as it appears in the reason text.
+        data_keyed: True when data can choose the name (a dict key). Only the parent
+            path is kept then, because the last segment may be the data.
+
+    Returns:
+        The name, or ``unknown`` when it does not look like a path of plain field names.
+    """
+    path = raw.split(".")
+    if data_keyed and len(path) > 1:
+        path = path[:-1]
+    if _safe(".".join(path)) == UNKNOWN or any(_looks_like_data(seg) for seg in path):
+        return UNKNOWN
+    return ".".join(path)
 
 
 def classify(exc: BaseException) -> WriteFailure:
@@ -110,10 +142,10 @@ def classify(exc: BaseException) -> WriteFailure:
     reason = error.get("reason")
     field = UNKNOWN
     if isinstance(reason, str):
-        for pattern in _FIELD_PATTERNS:
+        for pattern, data_keyed in _FIELD_PATTERNS:
             match = pattern.search(reason)
             if match:
-                field = _safe(match.group(1))
+                field = _field_name(match.group(1), data_keyed=data_keyed)
                 break
     return WriteFailure(error_type, field, status_code)
 
@@ -169,7 +201,9 @@ class WriteFailureRegistry:
         with self._lock:
             key = (name, failure.error_type, failure.field)
             if key not in self._counts and len(self._counts) >= MAX_DISTINCT_KEYS:
-                key = (OVERFLOW_EVENT, failure.error_type, failure.field)
+                # One constant key: a field name can be data, so keeping it here would
+                # let the overflow itself grow without bound.
+                key = (OVERFLOW_EVENT, OVERFLOW_EVENT, OVERFLOW_EVENT)
             self._counts[key] = self._counts.get(key, 0) + 1
             last = self._last_logged.get(key[0])
             if last is not None and now - last < LOG_INTERVAL_S:

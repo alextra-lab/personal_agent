@@ -291,14 +291,19 @@ def test_one_log_line_per_event_name_per_interval(
 def test_distinct_keys_are_bounded(
     fresh: tuple[wf.WriteFailureRegistry, MagicMock, _Clock],
 ) -> None:
-    """Distinct keys are bounded."""
+    """Distinct events and distinct data-keyed fields add at most one key past the bound."""
     reg, _, _ = fresh
-    exc = _mapping_error()
     for i in range(wf.MAX_DISTINCT_KEYS + 20):
-        reg.record(f"event_{i}", exc)
+        reg.record(f"event_{i}", _mapping_error())
+    for i in range(50):
+        reg.record(
+            f"late_event_{i}", _bad_request(f"failed to parse field [field_{i}] of type [long]")
+        )
     snap = reg.snapshot()
-    assert len(snap) == wf.MAX_DISTINCT_KEYS + 1
-    assert snap[(wf.OVERFLOW_EVENT, "document_parsing_exception", "reply_count")] == 20
+    assert len(snap) <= wf.MAX_DISTINCT_KEYS + 1
+    overflow = [k for k in snap if k[0] == wf.OVERFLOW_EVENT]
+    assert len(overflow) == 1
+    assert snap[overflow[0]] == 70
 
 
 def test_record_never_raises(fresh: tuple[wf.WriteFailureRegistry, MagicMock, _Clock]) -> None:
@@ -432,3 +437,68 @@ def test_no_log_call_in_src_passes_event_next_to_the_event_name() -> None:
             ):
                 offenders.append(f"{path.name}:{node.lineno}")
     assert offenders == []
+
+
+# --- review fixes -------------------------------------------------------------------------
+
+
+def test_a_data_keyed_field_name_is_not_taken_as_the_field() -> None:
+    """An address used as a dict key must not reach the record (dynamic introduction)."""
+    exc = _bad_request(
+        "mapping set to strict, dynamic introduction of [alice@example.com] within [payload] "
+        "is not allowed",
+        "strict_dynamic_mapping_exception",
+    )
+    assert "alice" not in wf.classify(exc).field
+    nested = _bad_request(
+        "mapping set to strict, dynamic introduction of [payload.alice@example.com] within "
+        "[_doc] is not allowed",
+        "strict_dynamic_mapping_exception",
+    )
+    assert "alice" not in wf.classify(nested).field
+    obj = _bad_request(
+        "object mapping for [payload.alice@example.com] tried to parse field "
+        "[alice@example.com] as object, but found a concrete value"
+    )
+    assert "alice" not in wf.classify(obj).field
+
+
+def test_an_introduced_field_keeps_only_its_parent_path() -> None:
+    """For a name that data can choose, only the parent path is kept."""
+    exc = _bad_request(
+        "mapping set to strict, dynamic introduction of [payload.new_key] within [_doc] "
+        "is not allowed",
+        "strict_dynamic_mapping_exception",
+    )
+    assert wf.classify(exc).field == "payload"
+
+
+def test_a_segment_that_looks_like_data_gives_unknown() -> None:
+    """A parent segment made of digits or hex is data, not a field name."""
+    exc = _bad_request(
+        "mapping set to strict, dynamic introduction of [by_id.3f2a9c4e8b1d.x] within [_doc] "
+        "is not allowed",
+        "strict_dynamic_mapping_exception",
+    )
+    assert wf.classify(exc).field == wf.UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_a_failed_latency_write_logs_no_reason_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``elasticsearch_index_failed`` lines log the error type, never ``str(e)``."""
+    mock_log = MagicMock()
+    monkeypatch.setattr(es_logger_module, "log", mock_log)
+    es_logger = ElasticsearchLogger("http://localhost:9201")
+    client = AsyncMock()
+    es_logger.client = client
+    rows = [{"phase": "init"}]
+
+    client.index = AsyncMock(side_effect=_mapping_error())
+    assert await es_logger.index_latency_breakdown("t1", rows) is None
+    client.index = AsyncMock(side_effect=[{"_id": "t2"}, _mapping_error()])
+    assert await es_logger.index_latency_breakdown("t2", rows) == "t2"
+
+    assert mock_log.warning.call_count == 2
+    assert SECRET not in repr(mock_log.mock_calls)
+    for call in mock_log.warning.call_args_list:
+        assert call.kwargs["error_type"] == "document_parsing_exception"

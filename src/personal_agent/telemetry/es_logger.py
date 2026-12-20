@@ -11,6 +11,7 @@ else:
     AsyncElasticsearch = Any  # noqa: A001
 
 from personal_agent.telemetry import get_logger
+from personal_agent.telemetry.es_write_failures import classify
 from personal_agent.telemetry.es_write_failures import registry as write_failures
 from personal_agent.telemetry.redaction import redact_mapping
 from personal_agent.telemetry.vocabulary import validate_document
@@ -467,7 +468,7 @@ class ElasticsearchLogger:
                         index=index_name,
                         failed_event="request_latency_phase",
                         phase=phase_name,
-                        error=str(flat_e),
+                        error_type=classify(flat_e).error_type,
                         trace_id=trace_id,
                     )
 
@@ -477,7 +478,7 @@ class ElasticsearchLogger:
                 "elasticsearch_index_failed",
                 index=index_name,
                 failed_event="request_latency_breakdown",
-                error=str(e),
+                error_type=classify(e).error_type,
                 trace_id=trace_id,
             )
             return None

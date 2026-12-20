@@ -1,0 +1,341 @@
+"""FRE-1902: the Qwen4 driver refuses a paid model and refuses the production substrate."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+from collections.abc import Iterator
+from types import SimpleNamespace
+
+import litellm
+import pytest
+from scripts.eval import qwen4_local_driver as driver
+
+from personal_agent.config import load_model_config, model_loader
+from personal_agent.config.env_loader import Environment
+
+_LOCAL_ORIGIN = "http://slm.invalid:8080"
+_LOCAL_MODEL = "openai/unsloth/qwen4-35b-a3b"
+_WORKER_BLOCK = {"preserve_thinking": False, "enable_thinking": False}
+
+
+def _view(**overrides: object) -> SimpleNamespace:
+    """Settings that name the test stack, with ``overrides`` applied."""
+    values: dict[str, object] = {
+        "environment": Environment.TEST,
+        "neo4j_uri": "bolt://localhost:7688",
+        "elasticsearch_url": "http://localhost:9201",
+        "database_url": "postgresql+asyncpg://u:p@localhost:5433/personal_agent",
+        "database_admin_url": "postgresql+asyncpg://u:p@localhost:5433/personal_agent",
+        "sysgraph_database_url": "postgresql+asyncpg://u:p@localhost:5433/personal_agent",
+        "allow_test_writes_to_prod_substrate": False,
+    }
+    return SimpleNamespace(**{**values, **overrides})
+
+
+# ── refusal 2: the production substrate ───────────────────────────────────────
+
+
+def test_the_test_stack_is_accepted() -> None:
+    driver.check_substrate(_view())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        (
+            "database_url",
+            "postgresql+asyncpg://u:p@localhost:5432/db",
+        ),  # fre-375-allow: seeded negative
+        (
+            "database_admin_url",
+            "postgresql+asyncpg://u:p@127.0.0.1:5432/db",
+        ),  # fre-375-allow: seeded negative
+        (
+            "sysgraph_database_url",
+            "postgresql+asyncpg://u:p@localhost:5432/db",
+        ),  # fre-375-allow: seeded negative
+        ("elasticsearch_url", "http://localhost:9200"),  # fre-375-allow: seeded negative
+        ("neo4j_uri", "bolt://localhost:7687"),  # fre-375-allow: seeded negative
+    ],
+)
+def test_each_production_setting_is_refused(setting: str, value: str) -> None:
+    with pytest.raises(driver.DriverRefusal, match=setting):
+        driver.check_substrate(_view(**{setting: value}))  # type: ignore[arg-type]
+
+
+def test_a_remote_database_is_refused_even_though_it_is_not_the_local_production_port() -> None:
+    remote = "postgresql+asyncpg://u:p@db.invalid:5432/personal_agent"
+    with pytest.raises(driver.DriverRefusal, match="not the test stack"):
+        driver.check_substrate(_view(database_url=remote))  # type: ignore[arg-type]
+
+
+def test_a_non_test_environment_is_refused() -> None:
+    with pytest.raises(driver.DriverRefusal, match="not TEST"):
+        driver.check_substrate(_view(environment=Environment.PRODUCTION))  # type: ignore[arg-type]
+
+
+def test_the_escape_hatch_is_refused() -> None:
+    with pytest.raises(driver.DriverRefusal, match="ALLOW_TEST_WRITES"):
+        driver.check_substrate(_view(allow_test_writes_to_prod_substrate=True))  # type: ignore[arg-type]
+
+
+def test_the_refusal_never_prints_the_url() -> None:
+    secret = "postgresql+asyncpg://user:hunter2@localhost:5432/db"  # fre-375-allow: seeded negative
+    with pytest.raises(driver.DriverRefusal) as caught:
+        driver.check_substrate(_view(database_url=secret))  # type: ignore[arg-type]
+    assert "hunter2" not in str(caught.value)
+
+
+def test_the_context_refuses_before_it_patches_anything(monkeypatch: pytest.MonkeyPatch) -> None:
+    from personal_agent.config import settings
+
+    monkeypatch.setattr(
+        settings, "database_url", "postgresql+asyncpg://u:p@localhost:5432/db"
+    )  # fre-375-allow: seeded negative
+    before = litellm.completion
+    with pytest.raises(driver.DriverRefusal, match="database_url"), driver.qwen4_worker():
+        pytest.fail("the body must not run")
+    assert litellm.completion is before
+
+
+# ── refusal 1: a paid model ───────────────────────────────────────────────────
+
+
+def test_the_real_catalog_entry_is_a_local_worker_target() -> None:
+    driver.check_local_target(load_model_config())
+
+
+@pytest.mark.parametrize("paid_key", ["gpt-5.4-mini", "claude_sonnet", "gpt-6.1-sol"])
+def test_a_paid_deployment_is_not_a_local_target(paid_key: str) -> None:
+    with pytest.raises(driver.DriverRefusal, match="not local"):
+        driver.check_local_target(load_model_config(), paid_key)
+
+
+def test_a_qwen4_entry_that_names_a_paid_provider_is_refused() -> None:
+    config = load_model_config()
+    swapped = config.models[driver.DEPLOYMENT_KEY].model_copy(update={"provider": "openai"})
+    broken = config.model_copy(update={"models": {**config.models, driver.DEPLOYMENT_KEY: swapped}})
+    with pytest.raises(driver.DriverRefusal, match="not local"):
+        driver.check_local_target(broken)
+
+
+def test_a_worker_mode_that_thinks_is_refused() -> None:
+    config = load_model_config()
+    definition = config.models[driver.DEPLOYMENT_KEY]
+    thinking = definition.modes["default"]
+    modes = {**definition.modes, driver.WORKER_MODE: thinking}
+    broken = config.model_copy(
+        update={
+            "models": {
+                **config.models,
+                driver.DEPLOYMENT_KEY: definition.model_copy(update={"modes": modes}),
+            }
+        }
+    )
+    with pytest.raises(driver.DriverRefusal, match="thinking off"):
+        driver.check_local_target(broken)
+
+
+def _tripwire(log: driver.CallLog, original: object) -> object:
+    return driver._make_tripwire(
+        log,
+        "acompletion",
+        original,  # type: ignore[arg-type]
+        local_origin=_LOCAL_ORIGIN,
+        local_model=_LOCAL_MODEL,
+    )
+
+
+async def _fine(**_kwargs: object) -> SimpleNamespace:
+    return SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="ok"))],
+        usage=SimpleNamespace(
+            prompt_tokens=10,
+            completion_tokens=5,
+            completion_tokens_details=SimpleNamespace(reasoning_tokens=0),
+        ),
+    )
+
+
+def _local_call(**overrides: object) -> dict[str, object]:
+    return {
+        "model": _LOCAL_MODEL,
+        "api_base": f"{_LOCAL_ORIGIN}/v1",
+        "messages": [],
+        "extra_body": {"chat_template_kwargs": _WORKER_BLOCK},
+        "tool_choice": {"type": "function", "function": {"name": "emit"}},
+        "max_tokens": 4096,
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(
+    "paid_model", ["gpt-5.4-mini", "anthropic/claude-sonnet-5", "openai/gpt-6.1-sol"]
+)
+def test_a_paid_model_never_reaches_the_provider(paid_model: str) -> None:
+    reached: list[object] = []
+
+    async def provider(**kwargs: object) -> SimpleNamespace:
+        reached.append(kwargs)
+        return await _fine()
+
+    log = driver.CallLog()
+    guarded = _tripwire(log, provider)
+    with pytest.raises(driver.DriverRefusal, match="not the local deployment"):
+        asyncio.run(guarded(**_local_call(model=paid_model)))  # type: ignore[operator]
+    assert reached == []
+    assert len(log.refusals) == 1
+
+
+def test_the_right_model_on_another_endpoint_is_refused() -> None:
+    log = driver.CallLog()
+    guarded = _tripwire(log, _fine)
+    with pytest.raises(driver.DriverRefusal, match="not the local origin"):
+        asyncio.run(guarded(**_local_call(api_base="https://api.invalid/v1")))  # type: ignore[operator]
+    with pytest.raises(driver.DriverRefusal, match="not the local origin"):
+        asyncio.run(guarded(**_local_call(api_base=None)))  # type: ignore[operator]
+
+
+def test_a_positional_call_is_refused() -> None:
+    guarded = _tripwire(driver.CallLog(), _fine)
+    with pytest.raises(driver.DriverRefusal, match="positional"):
+        asyncio.run(guarded(_LOCAL_MODEL))  # type: ignore[operator]
+
+
+def test_a_local_call_is_recorded_with_what_went_on_the_wire() -> None:
+    log = driver.CallLog()
+    guarded = _tripwire(log, _fine)
+
+    asyncio.run(guarded(**_local_call()))  # type: ignore[operator]
+
+    (record,) = log.calls
+    assert record.chat_template_kwargs == _WORKER_BLOCK
+    assert record.thinking_off_on_request is True
+    assert record.tool_choice == "forced:emit"
+    assert (record.finish_reason, record.truncated, record.reasoning_tokens) == ("stop", False, 0)
+    assert record.latency_s is not None
+    assert log.refusals == []
+
+
+def test_a_truncated_stream_is_recorded() -> None:
+    async def chunks() -> Iterator[SimpleNamespace]:  # type: ignore[misc]
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(finish_reason=None, delta=SimpleNamespace(reasoning_content="hm"))
+            ]
+        )
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="length", delta=SimpleNamespace())]
+        )
+
+    async def provider(**_kwargs: object) -> object:
+        return chunks()
+
+    log = driver.CallLog()
+    guarded = _tripwire(log, provider)
+
+    async def consume() -> int:
+        stream = await guarded(**_local_call(stream=True))  # type: ignore[operator]
+        return len([c async for c in stream])
+
+    assert asyncio.run(consume()) == 2
+    (record,) = log.calls
+    assert (record.finish_reason, record.truncated, record.reasoning_chars) == ("length", True, 2)
+
+
+# ── the whole context ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def no_real_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any connect that reaches the socket under the driver's own guard."""
+
+    def refuse(self: socket.socket, address: object) -> None:
+        raise AssertionError(f"a real connect to {address!r} got past the driver")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+
+
+@pytest.mark.usefixtures("no_real_connection")
+def test_the_context_sets_the_mode_and_routes_only_the_study_roles() -> None:
+    from personal_agent import config as config_pkg
+    from personal_agent.second_brain import entity_extraction, session_summary
+
+    # Read through the package each time: a name bound before the context is not rebound.
+    def resolve_role_model_key(role: str) -> str:
+        return config_pkg.resolve_role_model_key(role)
+
+    before = {
+        "compressor": resolve_role_model_key("compressor"),
+        "entailment": resolve_role_model_key("entailment"),
+    }
+    original_loader = model_loader._load_model_config_at_path
+    original_completion = litellm.completion
+
+    with driver.qwen4_worker() as log:
+        definition = load_model_config().models[driver.DEPLOYMENT_KEY]
+        assert definition.resolve_mode().enable_thinking is False
+        # The names that the producers bound when they were imported.
+        assert (
+            entity_extraction.resolve_role_model_key("entity_extraction") == driver.DEPLOYMENT_KEY
+        )
+        assert session_summary.resolve_role_model_key("session_summary") == driver.DEPLOYMENT_KEY
+        assert resolve_role_model_key("captains_log") == driver.DEPLOYMENT_KEY
+        # A role outside the study keeps its own binding.
+        assert resolve_role_model_key("compressor") == before["compressor"]
+        assert resolve_role_model_key("entailment") == before["entailment"]
+        assert log.rebound_modules >= 2
+
+    assert model_loader._load_model_config_at_path is original_loader
+    assert litellm.completion is original_completion
+    assert load_model_config().models[driver.DEPLOYMENT_KEY].default_mode == "default"
+    assert resolve_role_model_key("captains_log") != driver.DEPLOYMENT_KEY
+
+
+@pytest.mark.usefixtures("no_real_connection")
+def test_a_paid_call_inside_the_context_is_refused_even_if_the_producer_swallows_it() -> None:
+    with pytest.raises(driver.DriverRefusal, match="refused inside the run"), driver.qwen4_worker():
+        # Imported inside the body, so it is the entry point that the driver patched.
+        from litellm import completion as dispatch
+
+        with pytest.raises(driver.DriverRefusal):
+            dispatch(model="gpt-5.4-mini", messages=[{"role": "user", "content": "x"}])
+        # A producer's `except Exception` would end here. The run still fails on exit.
+
+
+@pytest.mark.usefixtures("no_real_connection")
+def test_a_connection_to_another_host_is_refused() -> None:
+    documentation_address = ("192.0.2.10", 443)
+    with pytest.raises(driver.DriverRefusal, match="refused inside the run"), driver.qwen4_worker():
+        with pytest.raises(driver.DriverRefusal, match="not loopback"):
+            socket.socket().connect(documentation_address)
+
+
+def test_the_context_leaves_the_socket_as_it_found_it(no_real_connection: None) -> None:
+    before = socket.socket.connect
+    with driver.qwen4_worker():
+        assert socket.socket.connect is not before
+    assert socket.socket.connect is before
+
+
+@pytest.mark.parametrize("subcommand", ["pull", "judge", "score"])
+def test_the_captains_log_steps_that_read_production_or_pay_are_not_exposed(
+    subcommand: str,
+) -> None:
+    with pytest.raises(SystemExit):
+        driver.main(["captains-log", subcommand])
+    with pytest.raises(SystemExit):
+        driver.main([subcommand])
+
+
+@pytest.mark.usefixtures("no_real_connection")
+def test_a_resolver_that_a_late_import_kept_stops_redirecting_at_exit() -> None:
+    """A module first imported inside the body holds the redirecting function after the run."""
+    from personal_agent import config as config_pkg
+
+    with driver.qwen4_worker():
+        kept = config_pkg.resolve_role_model_key
+        assert kept("captains_log") == driver.DEPLOYMENT_KEY
+
+    assert kept("captains_log") != driver.DEPLOYMENT_KEY

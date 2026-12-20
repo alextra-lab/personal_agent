@@ -18,7 +18,9 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from personal_agent.config import load_model_config
 from personal_agent.llm_client import dspy_adapter
+from personal_agent.llm_client.models import ModelDefinition
 
 
 def _model_def(*, provider: str, model_id: str, effort: str | None = None) -> SimpleNamespace:
@@ -27,6 +29,7 @@ def _model_def(*, provider: str, model_id: str, effort: str | None = None) -> Si
         id=model_id,
         endpoint=None,
         resolve_mode=lambda: SimpleNamespace(resolved_reasoning_effort=effort),
+        resolve_dialect=lambda _provider_def: None,
     )
 
 
@@ -105,3 +108,49 @@ def test_local_job_uses_litellm_at_the_local_endpoint(wire: list[httpx.Request])
 
     assert [str(r.url) for r in wire] == ["http://slm.invalid/v1/chat/completions"]
     assert json.loads(wire[0].content)["model"] == "local-model"
+
+
+def _catalog_target(key: str, mode: str | None = None) -> ModelDefinition:
+    """The real catalog entry of ``key``, optionally with ``mode`` as its default mode."""
+    definition = load_model_config().models[key]
+    if mode is not None:
+        definition = definition.model_copy(update={"default_mode": mode})
+    return definition
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("worker", {"preserve_thinking": False, "enable_thinking": False}),
+        (
+            "default",
+            {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": "high"},
+        ),
+    ],
+)
+def test_local_qwen4_job_sends_its_thinking_control(
+    wire: list[httpx.Request], mode: str, expected: dict[str, bool | str]
+) -> None:
+    """FRE-1902: the Qwen4 template refuses a body with no ``chat_template_kwargs`` (FRE-1804).
+
+    The DSPy path used to send none, so a Qwen4 binding on a DSPy job fell to the manual
+    fallback. The block must be the one that every other local call sends, at the top level
+    of the request body.
+    """
+    target = _catalog_target("qwen4-35b-a3b", mode)
+
+    _run(target, is_cloud=False, prompt="qwen4")
+
+    assert json.loads(wire[0].content)["chat_template_kwargs"] == expected
+
+
+def test_local_thinking_on_job_on_the_plain_dialect_sends_no_block(
+    wire: list[httpx.Request],
+) -> None:
+    """``llamacpp_qwen`` sends the block only to turn thinking off, so a thinking-on mode is unchanged."""
+    target = _catalog_target("qwen3.8-flash-next")
+    assert target.resolve_mode().enable_thinking is True
+
+    _run(target, is_cloud=False, prompt="plain")
+
+    assert "chat_template_kwargs" not in json.loads(wire[0].content)

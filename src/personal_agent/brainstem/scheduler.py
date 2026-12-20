@@ -236,6 +236,15 @@ class BrainstemScheduler:
             settings, "delivery_ratio_probe_interval_seconds", 86400
         )
 
+        # Schema-reference check (FRE-1897)
+        self._last_schema_reference_check_run: datetime | None = None
+        self.schema_reference_check_enabled = getattr(
+            settings, "schema_reference_check_enabled", True
+        )
+        self.schema_reference_check_interval_seconds = getattr(
+            settings, "schema_reference_check_interval_seconds", 86400
+        )
+
         # DomainGuard blocklist warm (FRE-1162): moves the URLhaus feed fetch off the
         # request path onto this scheduler's startup + periodic jobs. Interval is
         # derived from the guard's own TTL setting rather than a fixed constant, so it
@@ -1218,6 +1227,34 @@ class BrainstemScheduler:
                         log.warning(
                             "delivery_ratio_probe_failed",
                             error=str(delivery_ratio_err),
+                            exc_info=True,
+                            trace_id=iteration_trace_id,
+                        )
+
+                # Daily: schema-reference check (FRE-1897). Same None-vs-exception rule as
+                # delivery-ratio above: the timestamp advances only on a produced doc.
+                if self.schema_reference_check_enabled and (
+                    self._last_schema_reference_check_run is None
+                    or (now - self._last_schema_reference_check_run).total_seconds()
+                    >= self.schema_reference_check_interval_seconds
+                ):
+                    try:
+                        from personal_agent.observability.schema_reference.scheduler_runner import (
+                            run_scheduled_schema_reference_check,
+                        )
+
+                        schema_reference_doc = await run_scheduled_schema_reference_check(
+                            es_client=cast(
+                                "AsyncElasticsearch | None",
+                                self._lifecycle_es_client,
+                            )
+                        )
+                        if schema_reference_doc is not None:
+                            self._last_schema_reference_check_run = now
+                    except Exception as schema_reference_err:
+                        log.warning(
+                            "schema_reference_check_failed",
+                            error=str(schema_reference_err),
                             exc_info=True,
                             trace_id=iteration_trace_id,
                         )

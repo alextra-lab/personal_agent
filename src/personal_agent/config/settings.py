@@ -2148,6 +2148,24 @@ class AppConfig(BaseSettings):
         description="Elasticsearch index prefix for delivery-ratio probe result docs",
     )
 
+    # Schema-reference check (FRE-1897)
+    schema_reference_check_enabled: bool = Field(
+        default=True,
+        description=(
+            "Enable the scheduled check of config/schema_reference/telemetry_schema_reference.yaml against the "
+            "live schema (FRE-1897)"
+        ),
+    )
+    schema_reference_check_interval_seconds: int = Field(
+        default=86400,
+        ge=3600,
+        description="Seconds between schema-reference checks in the brainstem scheduler",
+    )
+    schema_reference_check_index_prefix: str = Field(
+        default="agent-monitors-schema-reference",
+        description="Elasticsearch index prefix for schema-reference check result docs",
+    )
+
     # Consolidation Quality Monitor (Phase 2.3, FRE-32)
     quality_monitor_enabled: bool = Field(
         default=True,

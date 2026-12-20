@@ -1,0 +1,45 @@
+{
+  "index_patterns": ["agent-monitors-schema-reference-*"],
+  "priority": 100,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "index.codec": "best_compression",
+      "index.refresh_interval": "10s",
+      "index.lifecycle.name": "agent-monitors-schema-reference-policy"
+    },
+    "mappings": {
+      "dynamic": false,
+      "properties": {
+        "run_at":           { "type": "date" },
+        "status":           { "type": "keyword" },
+        "partial":          { "type": "boolean" },
+        "unavailable":      { "type": "keyword" },
+        "drift_count":      { "type": "long" },
+        "type_clash_count": { "type": "long" },
+        "window_days":      { "type": "long" },
+        "trace_id":         { "type": "keyword" },
+        "kind":             { "type": "keyword" },
+        "drift": {
+          "properties": {
+            "sources_missing": { "type": "keyword" },
+            "sources_new":     { "type": "keyword" },
+            "type_clashes": {
+              "type": "nested",
+              "properties": {
+                "source": { "type": "keyword" },
+                "field":  { "type": "keyword" },
+                "types":  { "type": "keyword" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "_meta": {
+    "description": "Schema-reference check result docs (FRE-1897). One doc per scheduled run. The per-source detail stays in _source.",
+    "managed_by": "scripts/setup-elasticsearch.sh"
+  }
+}

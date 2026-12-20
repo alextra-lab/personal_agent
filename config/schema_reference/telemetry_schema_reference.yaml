@@ -1,0 +1,3613 @@
+# Telemetry schema reference. GENERATED: do not edit by hand.
+# Regenerate: uv run python -m scripts.monitors.generate_schema_reference
+# A scheduled check compares this file with the live schema (FRE-1897).
+#
+# It holds names, types and closed-set values only. No owner content.
+#
+# Closed-set rule. A field lists its values only when all four hold:
+#   1. The field is on the allow-list of its source (policy.CLOSED_SET_FIELDS).
+#      Low cardinality alone never admits a field: personal fields have few values.
+#   2. The field has at most 60 distinct values in the window (event_type: 1000).
+#      Over the cap the field keeps its name and type, and says values_omitted: over_cap.
+#   3. The value is an identifier: at most 80 characters, no spaces.
+#   4. The value does not look like personal data (e-mail, path, coordinates, IP address,
+#      host name, URL, UUID). Such a value is left out and counted in values_dropped.
+#
+# Window of the values: the last 30 days for agent-logs and agent-topology;
+# all documents for the other index families (ILM bounds them).
+# Postgres and Neo4j values: all rows. Tempo: the recent blocks that its tag search reads.
+# A type with '|' (for example boolean|long) is a type clash: indices disagree.
+version: 1
+window_days: 30
+max_closed_set: 60
+event_names_in_code:
+- approval_denied
+- approval_granted
+- approval_required
+- broken_tool_call_reply
+- captains_log_backfill_checkpoint_updated
+- captains_log_backfill_completed
+- captains_log_backfill_file_failed
+- captains_log_backfill_started
+- captains_log_entry_committed
+- captains_log_entry_created
+- completed
+- decreasing
+- degraded
+- failed
+- healthy
+- history_sanitised
+- increasing
+- lifecycle_archive
+- lifecycle_disk_alert
+- lifecycle_disk_check
+- lifecycle_purge
+- lifecycle_report
+- llm_step_completed
+- mcp_gateway_init_failed
+- mcp_gateway_started
+- mcp_gateway_stopped
+- mcp_tool_discovered
+- mcp_tool_governance_added
+- mode_transition
+- model_call_completed
+- model_call_error
+- model_call_retried
+- model_call_started
+- orchestrator_fatal_error
+- policy_violation
+- primary_context_window_trimmed
+- primary_generation_hit_bound
+- primary_output_cap_reached
+- primary_tool_call_cut_at_bound
+- reply_ready
+- request_received
+- sensor_poll
+- session_closed
+- session_created
+- stable
+- state_transition
+- step_executed
+- step_planning_completed
+- step_planning_started
+- sub_agent_tool_param_clamped
+- system_metrics_snapshot
+- task_completed
+- task_failed
+- task_started
+- timeout
+- tool_call_completed
+- tool_call_failed
+- tool_call_started
+- tool_executed
+- tool_schema_validation_failed
+- unhealthy
+- unknown_state
+sources:
+  elasticsearch/agent-captains-captures:
+    kind: elasticsearch
+    fields:
+      assembled_context: object
+      assembled_context.conversation_slice: nested
+      assembled_context.conversation_slice.chars: integer
+      assembled_context.conversation_slice.index: integer
+      assembled_context.conversation_slice.origin_trace_id: keyword
+      assembled_context.conversation_slice.role: keyword
+      assembled_context.conversation_slice.timestamp: keyword
+      assembled_context.memory_identities: keyword
+      assembled_context.message_count: integer
+      assembled_context.operator_assertion: text
+      assembled_context.operator_identity: keyword
+      assembled_context.primary_call_count: integer
+      assembled_context.primary_call_index: integer
+      assembled_context.prompt_component_ids:
+        type: keyword
+        values:
+        - artifact_builder_planning_note
+        - current_datetime
+        - deployment_context
+        - grounding_contract
+        - memory_section
+        - operator_stanza
+        - skill_bodies
+        - skill_index
+        - tool_awareness
+        - tool_use_rules
+      assembled_context.skill_bodies: keyword
+      assembled_context.state: keyword
+      assembled_context.system_prompt_chars: integer
+      assistant_response: text
+      completion_tokens: integer
+      context_messages: nested
+      context_messages.chars: integer
+      context_messages.content_preview: text
+      context_messages.role: keyword
+      cost_usd: float
+      duration_ms: float
+      entry_id: keyword
+      error: text
+      eval_mode: boolean
+      evidence_presence: object
+      evidence_presence.assembled_context: keyword
+      evidence_presence.assistant_response: keyword
+      evidence_presence.identifiers: keyword
+      evidence_presence.model_and_params: keyword
+      evidence_presence.reasoning_trace: keyword
+      evidence_presence.recalled_memory: keyword
+      evidence_presence.tool_calls: keyword
+      evidence_presence.user_message: keyword
+      full_output: text
+      grounding: object
+      grounding.attempts: long
+      grounding.available: boolean
+      grounding.degraded_extraction: boolean
+      grounding.entailment_budget_exceeded: boolean
+      grounding.entailment_checks: long
+      grounding.entailment_latency_ms: float
+      grounding.first_generation_compliant: boolean
+      grounding.mode:
+        type: keyword
+        values:
+        - observe
+      grounding.no_source_count: long
+      grounding.non_exempt_count: long
+      grounding.passed_count: long
+      grounding.retrieval_forced: boolean
+      grounding.source_not_entitled_count: long
+      grounding.spans: object
+      grounding.spans.detail: keyword
+      grounding.spans.identifier: keyword
+      grounding.spans.outcome:
+        type: keyword
+        values:
+        - contradicted_by_source
+        - entailment_unavailable
+        - not_contained
+        - not_entailed
+        - passed
+        - source_not_entitled
+        - uncited
+        - unresolved
+        - unverifiable_by_containment
+      grounding.spans.text: keyword
+      grounding.unverifiable_count: long
+      injected_digest: text
+      input_tokens: integer
+      memory_context_used: boolean
+      memory_conversations_found: integer
+      metrics_structured: nested
+      metrics_structured.name: keyword
+      metrics_structured.unit: keyword
+      metrics_structured.value: float
+      metrics_summary: object
+      metrics_summary.cpu_avg: float
+      metrics_summary.cpu_max: float
+      metrics_summary.cpu_min: float
+      metrics_summary.duration_seconds: float
+      metrics_summary.memory_avg: float
+      metrics_summary.memory_max: float
+      metrics_summary.memory_min: float
+      metrics_summary.samples_collected: integer
+      metrics_summary.threshold_violations: keyword
+      outcome:
+        type: keyword
+        values:
+        - completed
+        - failed
+      output_tokens: integer
+      probe_turn: boolean
+      prompt_tokens: integer
+      proposed_change: object
+      proposed_change.how: text
+      proposed_change.what: text
+      proposed_change.why: text
+      rationale: text
+      recall_admission: object
+      recall_admission.admitted_count: integer
+      recall_admission.candidate_count: integer
+      recall_admission.candidate_population: keyword
+      recall_admission.items: nested
+      recall_admission.items.admitted: boolean
+      recall_admission.items.drop_reason: keyword
+      recall_admission.items.identity: keyword
+      recall_admission.items.kind: keyword
+      recall_admission.items.score: float
+      recall_admission.memory_state:
+        type: keyword
+        values:
+        - nothing_relevant
+        - populated
+      recall_admission.memory_state_cause: keyword
+      recall_admission.state:
+        type: keyword
+        values:
+        - present
+      session_id: keyword
+      spec_task: text
+      status: keyword
+      steps: object
+      steps.description: keyword
+      steps.metadata: object
+      steps.metadata.bound: long
+      steps.metadata.budget_seconds: float
+      steps.metadata.completion_tokens: long
+      steps.metadata.deployment: keyword
+      steps.metadata.duration_ms: float
+      steps.metadata.error: keyword
+      steps.metadata.error_category:
+        type: keyword
+        values:
+        - connection
+        - generic
+        - model_server
+        - timeout
+      steps.metadata.error_type: keyword
+      steps.metadata.iteration: long
+      steps.metadata.latency_ms: float
+      steps.metadata.model_role: keyword
+      steps.metadata.planner_fallback: boolean
+      steps.metadata.prompt_tokens: long
+      steps.metadata.reason: text
+      steps.metadata.span_id: keyword
+      steps.metadata.sub_agent_fanout_decision: keyword
+      steps.metadata.sub_agent_fanout_decision_source: keyword
+      steps.metadata.sub_agent_fanout_pause_task_count: long
+      steps.metadata.success: boolean
+      steps.metadata.task_id: keyword
+      steps.metadata.threshold: long
+      steps.metadata.tokens: long
+      steps.metadata.tokens_generated: long
+      steps.metadata.tool_call_id: keyword
+      steps.metadata.tool_name: keyword
+      steps.metadata.unmeasured_claim: boolean
+      steps.type: keyword
+      supporting_metrics: keyword
+      telemetry_refs: nested
+      telemetry_refs.metric_name: keyword
+      telemetry_refs.trace_id: keyword
+      telemetry_refs.value: keyword
+      timestamp: date
+      title: text
+      tool_results: nested
+      tool_results.arguments: text
+      tool_results.error: text
+      tool_results.latency_ms: float
+      tool_results.output: text
+      tool_results.success: boolean
+      tool_results.tool_name: keyword
+      tools_used: keyword
+      total_tokens: integer
+      trace_id: keyword
+      truncation_ratio: float
+      type: keyword
+      user_id: keyword
+      user_message: text
+  elasticsearch/agent-captains-captures-subagents:
+    kind: elasticsearch
+    fields:
+      assistant_response: text
+      context_chars: long
+      context_message_count: integer
+      context_messages: nested
+      context_messages.chars: integer
+      context_messages.content_preview: text
+      context_messages.role: keyword
+      cost_usd: float
+      digest_chars: long
+      duration_ms: float
+      elapsed_generation_ms: float
+      entry_id: keyword
+      error: text
+      eval_mode: boolean
+      findings_dropped_invalid_source: integer|long
+      finish_reason:
+        type: keyword
+        values:
+        - length
+        - stop
+      full_output: text
+      full_output_chars: long
+      injected_digest: text
+      input_tokens: integer
+      max_tokens: integer
+      memory_context_used: boolean
+      memory_conversations_found: integer
+      memory_in_context: boolean
+      metrics_structured: nested
+      metrics_structured.name: keyword
+      metrics_structured.unit: keyword
+      metrics_structured.value: float
+      mode:
+        type: keyword
+        values:
+        - parallel_inference
+      model_role:
+        type: keyword
+        values:
+        - sub_agent
+      narrative_synthesized: boolean
+      outcome: keyword
+      output_tokens: integer
+      proposed_change: object
+      proposed_change.how: text
+      proposed_change.what: text
+      proposed_change.why: text
+      rationale: text
+      refused_tool_attempts: keyword
+      report_kind:
+        type: keyword
+        values:
+        - ledger
+        - narration
+        - synthesized
+      report_schema:
+        type: keyword
+        values:
+        - worker_report_v1
+      rounds: nested|object
+      rounds.args_chars: integer|long
+      rounds.code: text
+      rounds.code_original_bytes: long
+      rounds.code_truncated: boolean
+      rounds.error_code: keyword
+      rounds.exit_code: integer
+      rounds.finish_reason:
+        type: keyword
+        values:
+        - tool_calls
+      rounds.outcome: keyword
+      rounds.output: text
+      rounds.output_cut_for_helper: boolean
+      rounds.output_original_bytes: long
+      rounds.output_truncated: boolean
+      rounds.result_chars: long
+      rounds.round: integer|long
+      rounds.tool:
+        type: keyword
+        values:
+        - recall_personal_history
+        - run_python
+        - search_memory
+        - web_search
+      rounds.wall_s: float
+      session_id: keyword
+      skill_index_block_chars: long
+      skills_loaded:
+        type: keyword
+        values:
+        - log-search
+        - model-latency
+        - sequential-thinking
+        - service-health
+      spec_task: text
+      stated_tool_gap: keyword
+      status: keyword
+      stop_reason:
+        type: keyword
+        values:
+        - cancelled
+        - cap
+        - completed
+        - context_reserve
+        - deadline
+        - error
+        - time_reserve
+        - timeout
+      success: boolean
+      supporting_metrics: keyword
+      system_prompt_chars: long
+      task_id: keyword
+      telemetry_refs: nested
+      telemetry_refs.metric_name: keyword
+      telemetry_refs.trace_id: keyword
+      telemetry_refs.value: keyword
+      thoroughness:
+        type: keyword
+        values:
+        - quick
+        - standard
+        - thorough
+      timestamp: date
+      title: text
+      tokens_generated: long
+      tool_iterations: integer|long
+      tool_result_chars_absorbed: long
+      tool_results: nested
+      tool_results.error: text
+      tool_results.latency_ms: float
+      tool_results.output: text
+      tool_results.success: boolean
+      tool_results.tool_name: keyword
+      tools_granted: keyword
+      tools_used: keyword
+      total_tokens: integer
+      trace_id: keyword
+      truncation_ratio: float
+      type: keyword
+      user_message: text
+  elasticsearch/agent-captains-funnel-events:
+    kind: elasticsearch
+    fields:
+      '@timestamp': date
+      cap: integer
+      current_count: integer
+      eligible: integer
+      event_type:
+        type: keyword
+        values:
+        - promotion_run
+        - throttled_budget
+      filed: integer
+      linked: integer
+      open_pipeline_count: integer
+      threshold: integer
+  elasticsearch/agent-captains-reflections:
+    kind: elasticsearch
+    fields:
+      assistant_response: text
+      context_messages: nested
+      context_messages.chars: integer
+      context_messages.content_preview: text
+      context_messages.role: keyword
+      cost_usd: float
+      duration_ms: float
+      entry_id: keyword
+      error: text
+      eval_mode: boolean
+      filed_at: date
+      full_output: text
+      had_errors: boolean
+      hours_to_outcome: float
+      impact_assessment: text
+      injected_digest: text
+      input_tokens: integer
+      linear_issue_id: keyword
+      memory_context_used: boolean
+      memory_conversations_found: integer
+      metrics_structured: nested
+      metrics_structured.name: keyword
+      metrics_structured.unit: keyword
+      metrics_structured.value: float
+      missing_skill_names: keyword
+      outcome: keyword
+      output_tokens: integer
+      potential_implementation: keyword
+      proposed_change: object
+      proposed_change.category:
+        type: keyword
+        values:
+        - architecture
+        - concurrency
+        - cost
+        - knowledge
+        - observability
+        - performance
+        - reliability
+        - safety
+        - ux
+      proposed_change.fingerprint: keyword
+      proposed_change.first_seen: date
+      proposed_change.how: text
+      proposed_change.related_entry_ids: keyword
+      proposed_change.scope:
+        type: keyword
+        values:
+        - brainstem
+        - cross_cutting
+        - governance
+        - llm_client
+        - orchestrator
+        - second_brain
+        - telemetry
+        - tools
+      proposed_change.seen_count: integer
+      proposed_change.source:
+        type: keyword
+        values:
+        - reflection
+        - statistical_detector
+      proposed_change.what: text
+      proposed_change.why: text
+      rationale: text
+      related_experiments: keyword
+      session_id: keyword
+      spec_task: text
+      status:
+        type: keyword
+        values:
+        - approved
+        - awaiting_approval
+      supporting_metrics: keyword
+      telemetry_available: boolean
+      telemetry_refs: nested
+      telemetry_refs.metric_name: keyword
+      telemetry_refs.trace_id: keyword
+      telemetry_refs.value: keyword
+      ticket_outcome: keyword
+      ticket_outcome_at: date
+      timestamp: date
+      title: text
+      tool_results: nested
+      tool_results.error: text
+      tool_results.latency_ms: float
+      tool_results.output: text
+      tool_results.success: boolean
+      tool_results.tool_name: keyword
+      tools_used: keyword
+      total_tokens: integer
+      trace_id: keyword
+      truncation_ratio: float
+      type:
+        type: keyword
+        values:
+        - config_proposal
+        - reflection
+      user_message: text
+  elasticsearch/agent-insights:
+    kind: elasticsearch
+    fields:
+      actionable: boolean
+      analysis_window_days: integer
+      confidence: float
+      evidence: object
+      evidence.baseline_cost_usd: float
+      evidence.component_id: keyword
+      evidence.distinct_sessions: long
+      evidence.entities_cold: long
+      evidence.entities_cooling: long
+      evidence.entities_dormant: long
+      evidence.entities_warm: long
+      evidence.entity: text
+      evidence.entity_mentions: long
+      evidence.imputed_mean: float
+      evidence.memory_p90_percent: float
+      evidence.never_accessed_old_entities: long
+      evidence.observed_cost_usd: float
+      evidence.occurrences: long
+      evidence.peak_hour_task_count: long
+      evidence.peak_hour_utc: long
+      evidence.prompt_callsite: keyword
+      evidence.rated_count: long
+      evidence.ratio: float
+      evidence.relationships_cold: long
+      evidence.relationships_cooling: long
+      evidence.relationships_dormant: long
+      evidence.relationships_warm: long
+      evidence.request_count: long
+      evidence.requested_name: text
+      evidence.scope_hint: text
+      evidence.task_success_rate: float
+      evidence.tasks: long
+      evidence.threshold: float
+      evidence.top_entity_total_mentions: long
+      evidence.total_tasks: long
+      evidence.total_turns: long
+      evidence.window_days: long
+      fingerprint: keyword
+      insight_type:
+        type: keyword
+        values:
+        - anomaly
+        - correlation
+        - graph_staleness
+        - low_rating
+        - missing_skill
+        - prompt_composition
+        - trend
+      linear_issue_id: keyword
+      record_type:
+        type: keyword
+        values:
+        - insight
+      summary: text
+      timestamp: date
+      title: text
+  elasticsearch/agent-logs:
+    kind: elasticsearch
+    fields:
+      '@timestamp': date
+      access_context: keyword
+      accum_max_tokens: long
+      accumulated_tokens: long
+      action:
+        type: keyword
+        values:
+        - fresh
+        - reject
+        - supersede
+      action_id: keyword
+      active_inference: long
+      active_request_count: long
+      actual_cost_usd: double
+      actual_wall_ms: float
+      admissibility: keyword
+      after_count: long
+      age_seconds: float
+      agent_id: keyword
+      agent_overlap: float
+      agent_shell_actions: long
+      agent_test_failures: long
+      agent_test_runs: long
+      agent_test_unknown: long
+      alert: boolean
+      amount_usd: double
+      anomalies_count: long
+      anomaly_type: keyword
+      answering_model: keyword
+      answering_model_key: keyword
+      anthropic_thinking_present: boolean
+      any_eroded: boolean
+      api_type: keyword
+      applied: boolean|long
+      approval_request_id: keyword
+      archived_bytes: long
+      archived_count: long
+      argument_length: long
+      arguments: object
+      arguments.name: keyword
+      arguments.title: keyword
+      arguments.trace_id: keyword
+      arm: keyword
+      arms_executed: keyword
+      artifact_id: keyword
+      asctime: keyword
+      asked_user: boolean
+      assistant_messages_modified: long
+      assistant_msg_len: long
+      attach: boolean
+      attachment_count: long
+      attempt: long
+      attempt_count: long
+      attempt_number: long
+      attempts: long
+      aud_prefix: keyword
+      available: boolean
+      available_skills: keyword
+      backend:
+        type: keyword
+        values:
+        - cloud
+        - local
+      bad_segment: keyword
+      base_commit: keyword
+      base_url: keyword
+      baseline_cost_usd: float
+      batch_max_events: long
+      batch_window_seconds: float
+      before_count: long
+      blocked_count: long
+      blocker_asserted_by: keyword
+      blocker_claim_id: keyword
+      blocker_confidence: float
+      bodies_chars: long
+      body_chars: long
+      bound: long
+      brief_mode: keyword
+      bucket: keyword
+      buckets: long
+      budget: long
+      budget_role: keyword
+      budget_seconds: float
+      budget_trimmed: boolean
+      buffer_size: long
+      bus_type: keyword
+      by_type: object
+      by_type.ModelCallCompletedEvent: long
+      by_type.TopologyEnteredEvent: long
+      by_type.TurnCompletedEvent: long
+      by_type.TurnDegradedEvent: long
+      by_type.TurnProgressEvent: long
+      bytes: long
+      bytes_written: long
+      cache_creation_input_tokens: long
+      cache_read_input_tokens: long
+      cache_read_tokens: long
+      cache_reset_count: integer
+      cache_updated: boolean
+      calibration_threshold: float
+      call_count: long
+      call_id: keyword
+      candidate_count: long
+      candidate_name: keyword
+      candidate_set_size: integer
+      candidates: long
+      canonical_name: keyword
+      cap_chars: long
+      cap_count: long
+      cap_tokens: long
+      cap_usd: double
+      caps: long
+      capture_count: long
+      capture_num: long
+      capture_trace_id: keyword
+      captures_processed: long
+      captures_skipped: long
+      categories: keyword
+      category: keyword
+      cause: keyword
+      cdn_count: long
+      certs_url: keyword
+      chain_length: long
+      channel: keyword
+      char_count: long
+      checkpoint_captures: keyword
+      checkpoint_reflections: keyword
+      citation_count: long
+      city: keyword
+      claim: keyword
+      claim_facet: keyword
+      claim_id: keyword
+      claims_created: long
+      claims_found: long
+      cleared: boolean
+      client_connected: boolean
+      closed_by: keyword
+      clustered_entity_rate: float
+      clusters_emitted: long
+      clusters_found: long
+      coalesced: long
+      combined_len: long
+      command: keyword
+      command_label: keyword
+      commit_path: keyword
+      compaction_count: integer
+      complete: boolean
+      complexity: keyword
+      compliance_observation: keyword
+      compliant: boolean
+      component: keyword
+      confidence: float
+      config_dir: keyword
+      config_path: keyword
+      consecutive_count: long
+      consecutive_days_exceeded: long
+      considered: long
+      consolidation_in_progress: boolean
+      consolidations_run: long
+      constraint: keyword
+      constraint_name: keyword
+      consumer: keyword
+      consumer_count: long
+      consumer_group: keyword
+      consumer_name: keyword
+      consumers: keyword
+      container: keyword
+      containers: long
+      content_chars: long
+      content_len: long
+      content_preview: text
+      content_tail: keyword
+      content_type: keyword
+      context_chars: long
+      context_items: long
+      context_length: long
+      context_message_count: long
+      context_messages: object
+      context_messages.chars: long
+      context_messages.content_preview: text
+      context_messages.role: keyword
+      context_occupancy: object
+      context_occupancy.memory_tokens: long
+      context_occupancy.reasoning_tokens: long
+      context_occupancy.tool_tokens: long
+      context_occupancy.total: long
+      conversations: long
+      conversations_found: long
+      coordinates_present: boolean
+      correction_span_chars: long
+      corrections: long
+      corrections_dropped: long
+      cost_source: keyword
+      cost_usd: double
+      count: long
+      country: keyword
+      cpu_avg: float
+      cpu_load: float
+      cpu_percent: float
+      created: boolean
+      credential_isolation: boolean
+      credential_script: boolean
+      criteria_count: long
+      csp_header: keyword
+      csp_present: boolean
+      current_count: long
+      data_type: keyword
+      database: keyword
+      date: date
+      days: long
+      days_ago: long
+      decision:
+        type: keyword
+        values:
+        - allow
+        - approve
+        - approve_session
+        - continue_turn
+        - glm-5.3-scaleway
+        - qwen4-35b-a3b
+        - reinforced
+        - timeout
+        - warn_consecutive
+      decisions: long
+      deduped_candidate_count: long
+      default_key: keyword
+      default_mode: keyword
+      default_option: keyword
+      degrade_reason: keyword
+      degraded: boolean
+      degraded_extraction: boolean
+      degraded_retrieval: boolean
+      degraded_stages: keyword
+      delivered: long
+      delivered_as: keyword
+      delta_usd: double
+      denial_reason: keyword
+      denied_tools: keyword
+      deployment: keyword
+      deployment_key: keyword
+      detail: keyword
+      deterministic_metrics: boolean
+      dialect: keyword
+      digest_chars: long
+      digest_items_dropped: long
+      digest_tokens: long
+      dimensions: long
+      discarded_by_gate: object
+      discarded_by_gate.recall_candidate_cap: long
+      discarded_by_gate.recall_empty_description: long
+      discarded_by_gate.recall_item_cap: long
+      discarded_by_gate.recall_item_oversized: long
+      discarded_by_gate.recall_relevance_bound: long
+      discarded_by_gate.recall_score_floor: long
+      discarded_by_gate.recall_score_gap: long
+      discarded_by_gate.recall_score_threshold: long
+      discarded_by_gate.recall_token_budget: long
+      discarded_chars: long
+      disclosure_count: long
+      disk_count: long
+      doc_id: keyword
+      domain: keyword
+      dominant_tier: keyword
+      drain_timeouts: long
+      dropped_circuit_open: long
+      dropped_count: long
+      dropped_not_connected: long
+      dropped_queue_full: long
+      dropped_shutdown: long
+      dropped_skills: keyword
+      dry_run: boolean
+      duplicate_rate: float
+      duration_ms: float
+      duration_seconds: float
+      effective_max_tokens: long
+      effective_model_key: keyword
+      effective_timeout: float
+      effort_provenance: keyword
+      elapsed_generation_ms: float
+      elapsed_ms: float
+      elapsed_seconds: float
+      element_id: keyword
+      email: keyword
+      empty_description_entity_count: long
+      empty_result: boolean
+      enabled: boolean
+      end_state: keyword
+      endpoint: keyword
+      engines: keyword
+      enqueue_errors: long
+      enqueued: long
+      entailment_budget_exceeded: boolean
+      entailment_checks: long
+      entailment_latency_ms: float
+      entities: long
+      entities_created: long
+      entities_deduplicated: long
+      entities_dispatch_finding_failed: long
+      entities_dispatched_ephemeral: long
+      entities_dispatched_finding: long
+      entities_dormant: long
+      entities_found: long
+      entities_none_with_sources: long
+      entities_promoted: long
+      entities_provenanced: long
+      entities_updated_in_neo4j: long
+      entity_count: long
+      entity_extraction_role: keyword
+      entity_id: keyword
+      entity_name: keyword
+      entity_names: keyword
+      entity_tier_delta: object
+      entity_tier_delta.cold: long
+      entity_tier_delta.cooling: long
+      entity_tier_delta.dormant: long
+      entity_tier_delta.warm: long
+      entity_total: long
+      entity_type: keyword
+      entity_types: keyword
+      entry: keyword
+      entry_id: keyword
+      entry_type: keyword
+      envelope_failures: keyword
+      envelope_ok: boolean
+      episode_floor_applied: boolean
+      error: text
+      error_category: keyword
+      error_class: keyword
+      error_code: keyword
+      error_type:
+        type: keyword
+        values:
+        - ConnectError
+        - HTTPStatusError
+        - LLMTimeout
+        - ReadTimeout
+      errors: integer
+      errors_count: long
+      es_count: long
+      es_emit_interval_seconds: float
+      escalated: boolean
+      established: long
+      estimate_usd: float
+      estimated_input_tokens: long
+      estimated_prompt_tokens: long
+      estimated_tokens: integer
+      eval_interval_seconds: float
+      eval_mode: boolean
+      event: keyword
+      event_id: keyword
+      event_type:
+        type: keyword
+        values:
+        - CONSTRAINT_PAUSE
+        - CONSTRAINT_RESOLVED
+        - PHASE_END
+        - PHASE_START
+        - STATE_DELTA
+        - TEXT_DELTA
+        - TOOL_CALL_END
+        - TOOL_CALL_START
+        - api_cost_recorded
+        - approval_decision_persisted
+        - approval_granted
+        - approval_session_rule_added
+        - artifact_builder_resolved_at_turn_start
+        - artifact_card_click
+        - artifact_download
+        - artifact_draft_completed
+        - artifact_draft_html_validated
+        - artifact_draft_start
+        - artifact_draft_sub_agent_complete
+        - artifact_draft_sub_agent_start
+        - artifact_envelope_integrity
+        - artifact_gate_decision
+        - artifact_list_called
+        - artifact_list_completed
+        - artifact_tools_registered
+        - artifact_write_committed
+        - artifact_write_uploading
+        - ask_owner_answered
+        - assert_stance_skipped_no_owner_or_target
+        - attachment_resolution_completed
+        - bash_completed
+        - bash_started
+        - batch_child_trace_opened
+        - brainstem_bus_producers_wired
+        - brainstem_scheduler_started
+        - brainstem_scheduler_stopped
+        - budget_config_loaded
+        - budget_counter_snapshot
+        - budget_counter_snapshot_emitted
+        - cache_erosion_probe_completed
+        - cache_erosion_result_indexed
+        - cache_reset_decision
+        - captains_log_backfill_checkpoint_updated
+        - captains_log_backfill_completed
+        - captains_log_backfill_started
+        - captains_log_es_indexing_enabled
+        - captains_log_proposal_merged
+        - captains_log_reflection_skipped_disabled
+        - captains_log_reflection_skipped_probe_turn
+        - capture_written
+        - captures_found
+        - cf_access_jwks_refreshed
+        - cf_access_main_app_verifier_initialized
+        - cf_access_verifier_initialized
+        - chat_stream.launched
+        - chat_stream.task_ended
+        - claim_asserted
+        - claim_authorship_borderline
+        - claim_dropped_assistant_stated
+        - claim_rejected
+        - claims_history_queried
+        - claims_queried
+        - client_location_resolved
+        - consolidation_attempt_recorded
+        - consolidation_capture_done
+        - consolidation_completed
+        - consolidation_completed_event_emitted
+        - consolidation_extraction_fallback_skip
+        - consolidation_health
+        - consolidation_memory_access_event_published
+        - consolidation_processing_capture
+        - consolidation_provenance_summary
+        - consolidation_skipped_already_consolidated
+        - consolidation_started
+        - consolidation_triggered
+        - constraint_decision_received
+        - constraint_pause_emitted
+        - constraint_resolved_emitted
+        - constraint_timeout_applied
+        - consumer_group_exists
+        - consumer_loop_started
+        - consumer_read_loop_error
+        - consumer_runner_stopped
+        - context_assembled
+        - context_budget_applied
+        - context_memory_skipped_probe_turn
+        - context_quality_stream_registered
+        - conversation_context_loaded
+        - conversation_role_duplicate_merged
+        - cost_gate_committed
+        - cost_gate_disconnected
+        - cost_gate_reaper_stopped
+        - cost_gate_reaper_swept
+        - cost_gate_refunded
+        - cost_gate_reserved
+        - cost_gate_snapshotter_stopped
+        - cost_tracker_disconnected
+        - current_stances_queried
+        - debug
+        - decomposition_assessed
+        - decomposition_forced_single
+        - delivery_ratio_computed
+        - delivery_ratio_family_unwired
+        - delivery_ratio_probe_completed
+        - delivery_ratio_result_indexed
+        - dev_agent_check_run
+        - dev_agent_container_started
+        - dev_agent_dependabot_alerts_enabled
+        - dev_agent_handoff_bundled
+        - dev_agent_job_removed
+        - dev_agent_python_check_run
+        - dev_agent_python_fetch_run
+        - dev_agent_repo_ready
+        - dev_broker_es_attached
+        - dev_broker_relay_job_not_current
+        - dev_broker_relay_unauthenticated
+        - dev_broker_relay_upstream_failed
+        - dev_broker_relayed
+        - dev_broker_reserved
+        - dev_broker_stopped
+        - dev_job_created
+        - dev_job_ended
+        - dev_job_main_advanced
+        - dev_job_model_call
+        - dev_job_no_artifact
+        - dev_job_phase_times
+        - dev_job_prepared
+        - dev_job_progress
+        - dev_job_published
+        - dev_job_result_pushed
+        - dev_job_running
+        - dev_job_shell_action
+        - dev_job_supervisor_started
+        - dev_job_supervisor_stopped
+        - dev_job_token_issued
+        - dev_job_token_revoked
+        - dispatch_relationship_endpoint_skipped
+        - display_name_seeded
+        - domain_guard_blocklist_stale
+        - domain_guard_feed_unavailable
+        - domain_guard_loaded_from_cache
+        - domain_guard_refreshed
+        - domain_guard_stale_on_request_path
+        - domain_guard_using_fallback
+        - edit_executor_called
+        - edit_executor_success
+        - egress_blocked
+        - elasticsearch_logging_enabled
+        - embedding_generated
+        - entity_class_index_ensured
+        - entity_created
+        - entity_dedup_merge
+        - entity_dedup_rejected_name_incompatible
+        - entity_deduplicated
+        - entity_extraction_completed
+        - entity_extraction_json_parse_failed
+        - entity_extraction_started
+        - entity_extraction_using_cloud
+        - entity_mentions_resolved
+        - error_monitor_consumer_triggered
+        - error_monitor_registered
+        - error_monitor_scan_completed
+        - error_monitor_scan_started
+        - es_delivery_counters
+        - event_bus_ready
+        - event_bus_redis_initialized
+        - event_bus_set
+        - event_processed
+        - event_published
+        - event_request_captured_received
+        - expansion_budget_computed
+        - expansion_controller_complete
+        - expansion_dispatch_intervals
+        - expansion_dispatch_started
+        - explicit_location_not_found
+        - feedback_rating_es_scheduled
+        - feedback_rating_received
+        - fetch_url_completed
+        - fetch_url_http_error
+        - fetch_url_novel_destination
+        - fetch_url_started
+        - force_synthesis_injected
+        - force_synthesis_tools_retained
+        - forced_synthesis_cache_miss_declared
+        - freshness_aggregate_completed
+        - freshness_batch_written
+        - freshness_consumer_started
+        - freshness_consumer_stopped
+        - freshness_review_captains_log_proposal_saved
+        - freshness_review_tier_migration
+        - fulltext_index_ensured
+        - gateway_access_config_loaded
+        - gateway_access_token_unset
+        - gateway_auth_failed
+        - gateway_config_get
+        - gateway_observations_recent
+        - gateway_output
+        - gateway_sessions_get
+        - gateway_sessions_get_config
+        - gateway_sessions_get_messages
+        - gateway_sessions_list
+        - gateway_sessions_set_effort
+        - gateway_sessions_set_selection
+        - gateway_state_wired
+        - get_location_called
+        - get_location_completed
+        - get_location_consent_not_given
+        - governance_config_loaded
+        - governance_evaluated
+        - graph_quality_stream_registered
+        - history_sanitised
+        - hybrid_expansion_complete
+        - hybrid_expansion_start
+        - info
+        - insights_analysis_skipped_disabled
+        - intent_classified
+        - joinability_probe_completed
+        - joinability_probe_result_indexed
+        - joinability_substrate_docs_indexed
+        - kg_stats_aggregate_completed
+        - kg_stats_projection_completed
+        - lexical_recall_arm_completed
+        - lifecycle_archive
+        - lifecycle_disk_alert
+        - lifecycle_disk_check
+        - lifecycle_purge
+        - litellm_request_failed
+        - llm_call_messages_debug
+        - llm_step_completed
+        - loading_budget_config
+        - loading_governance_config
+        - location_preference_coordinates_stored
+        - location_preference_read
+        - location_preference_updated
+        - location_tool_registered
+        - main_inference_silence_monitor_started
+        - main_inference_silence_monitor_stopped
+        - measure_model_latency_refused
+        - memory_access_event_published
+        - memory_enrichment_completed
+        - memory_query_completed
+        - memory_read_skipped_probe_turn
+        - memory_recall_broad_query
+        - memory_service_initialized
+        - metrics_daemon_poll_loop_cancelled
+        - metrics_daemon_started
+        - metrics_daemon_stopped
+        - mode_controller_consumer_initialized
+        - mode_controller_evaluated
+        - mode_controller_registered
+        - mode_manager_initialized
+        - mode_queried_from_brainstem
+        - model_call_completed
+        - model_call_error
+        - model_call_started
+        - model_list_entries_missing
+        - model_list_read_failed
+        - model_semaphore_created
+        - multi_query_recall_arm_completed
+        - multipath_recall
+        - multiquery_paraphrase_generation_failed
+        - neo4j_connected
+        - neo4j_disconnected
+        - neo4j_entity_class_index_ensured
+        - neo4j_fulltext_index_ensured
+        - neo4j_session_id_index_ensured
+        - neo4j_source_id_constraint_ensured
+        - neo4j_turn_session_id_index_ensured
+        - neo4j_turn_user_id_index_ensured
+        - neo4j_vector_index_ensured
+        - notes_tools_registered
+        - notes_write_committed
+        - notes_write_uploading
+        - opencode_run_ended
+        - opencode_session_prompted
+        - opencode_session_started
+        - operator_stanza_skipped
+        - outcome_ingestion_completed
+        - owner_bootstrap_ran
+        - owner_ntfy_sent
+        - participated_in_edge_written
+        - permission_evaluated
+        - person_location_consent_read
+        - person_location_consent_set
+        - person_location_read
+        - person_location_updated
+        - personal_history_recalled
+        - planner_completed
+        - planner_failed
+        - planner_outcome
+        - planner_started
+        - policy_violation
+        - prefix_warmup_skipped
+        - primitive_tools_registered
+        - proactive_memory_budget_trimmed
+        - proactive_memory_reranked
+        - proactive_memory_suggest_complete
+        - proactive_memory_suggest_empty
+        - proactive_memory_suggest_start
+        - probe_services_completed
+        - probe_services_started
+        - projector_events_rolling
+        - promote_entity_success
+        - promotion_candidates_queried
+        - promotion_from_consolidation
+        - promotion_pipeline_complete
+        - promotion_pipeline_no_entries
+        - provider_semaphore_created
+        - quality_monitor_anomalies_detected
+        - quality_monitor_entity_report
+        - quality_monitor_graph_report
+        - quality_monitor_run_completed
+        - read_executor_called
+        - read_executor_success
+        - read_skill_invoked
+        - recall_personal_history_called
+        - redis_stream_bus_closed
+        - redis_stream_bus_connected
+        - relationship_created
+        - reply_ready
+        - request_metrics_summary
+        - request_monitor_started
+        - request_monitor_stopped
+        - request_tasks_gauge
+        - request_user_jwt_identity_first_verified
+        - request_user_resolved
+        - reranker_applied
+        - role_binding_mode_missing_on_deployment
+        - route_trace_ledger_disconnected
+        - route_trace_written
+        - run_python_finished
+        - run_python_started
+        - sandbox_container_removed
+        - sandbox_finished
+        - sandbox_reaper_started
+        - sandbox_reaper_stopped
+        - sandbox_starting
+        - search_logs_refused
+        - search_memory_tool_called
+        - search_memory_tool_completed
+        - sensor_cache_hit
+        - sensor_cache_miss
+        - sensor_poll
+        - service_ready
+        - service_shutting_down
+        - service_stopped
+        - session_captures_loaded
+        - session_consolidated
+        - session_created
+        - session_digest_written
+        - session_events.cleanup
+        - session_id_index_ensured
+        - session_projection_marked_clean
+        - session_retention_loop_started
+        - session_retention_loop_stopped
+        - session_retention_pruned
+        - session_summary_failed
+        - session_summary_failure_recorded
+        - session_summary_generated
+        - session_summary_started
+        - session_summary_sweep_completed
+        - session_summary_sweep_returned_early
+        - session_turns_linked
+        - session_workspace_reaper_started
+        - session_workspace_reaper_stopped
+        - settings_menu_read
+        - share_link_created
+        - share_link_opened
+        - share_link_refused
+        - share_link_revoked
+        - share_link_snapshot_failed
+        - skill_index_assembled
+        - skill_tools_revealed
+        - slm_health_generation_check_failed
+        - slm_health_probe_completed
+        - slm_health_probe_http_error
+        - slm_health_probe_scheduled_completed
+        - slm_health_probe_timeout
+        - slm_health_result_indexed
+        - slm_health_write_rejected
+        - slm_served_models_probe_failed
+        - source_id_constraint_ensured
+        - source_registry_snapshot
+        - source_registry_tool_inadmissible
+        - spend_threshold_crossed
+        - spend_threshold_not_applicable
+        - staleness_review_captain_log_saved
+        - staleness_review_event_published
+        - stance_asserted
+        - stance_authorship_borderline
+        - stance_history_queried
+        - start_dev_job_registered
+        - state_transition
+        - step_executed
+        - step_init_gateway_path
+        - step_llm_call_gateway_model
+        - step_planning_completed
+        - step_planning_started
+        - sub_agent_complete
+        - sub_agent_findings_registered
+        - sub_agent_forced_synthesis
+        - sub_agent_start
+        - sub_agent_tool_param_clamped
+        - subagent_completed
+        - subscription_registered
+        - sysgraph_connected
+        - sysgraph_disconnected
+        - sysgraph_finding_dispatched
+        - sysgraph_maintenance_completed
+        - sysgraph_read_before_emit_decided
+        - sysgraph_shared_repo_initialized
+        - task_capture_skipped_probe_turn
+        - task_completed
+        - task_started
+        - tool_call_completed
+        - tool_call_failed
+        - tool_call_started
+        - tool_execution_layer_initialized
+        - tool_loop_gate
+        - tool_refused_before_card
+        - tool_registered
+        - tool_registry_initialized
+        - tools_dispatched_parallel
+        - tools_not_passed
+        - tools_passed_to_llm
+        - transport.approval_decision_received
+        - transport.approval_request_queued
+        - turn_created
+        - turn_degraded
+        - turn_place_built
+        - turn_projector_registered
+        - turn_session_id_index_ensured
+        - turn_user_id_index_ensured
+        - unauthenticated_request
+        - upload_completed
+        - upload_presigned
+        - user_cancel_during_sub_agents
+        - user_cancel_mid_generation
+        - user_cancel_received
+        - user_cancel_synthesis
+        - using_governance_path_from_settings
+        - vector_index_ensured
+        - vision_routing_decision
+        - weather_completed
+        - weather_started
+        - weather_unknown_location
+        - web_search_completed
+        - web_search_started
+        - worker_read_grant_made
+        - worker_read_grant_path_dropped
+        - workspace_publish_committed
+        - write_executor_called
+        - write_executor_success
+        - ws.approval_waiter_waiting_for_client
+        - ws.attach_replayed
+        - ws.auth_failed
+        - ws.connect_handshake_failed
+        - ws.connect_received
+        - ws.constraint_waiter_timeout
+        - ws.evicted_old_connection
+        - ws.handshake_started
+        - ws.inactivity_timeout
+        - ws.waiter_resolved
+        - ws.waiter_timeout
+        - ws_ticket.expired
+        - ws_ticket.minted
+        values_dropped: 2
+      events_in_batch: long
+      events_total: long
+      evidence_attempt_count: long
+      evidence_unavailable: long
+      exception: keyword
+      excerpt: keyword
+      exclude_promoted: boolean
+      executed: boolean
+      existing_entry_id: keyword
+      existing_rating: long
+      exit_code: long
+      expanded_grant: keyword
+      expansion_budget: integer
+      expansion_permitted: boolean
+      expires_at: date
+      explicit_ask: boolean
+      export: keyword
+      external_script_count: long
+      extraction_failure_rate: float
+      extraction_model: keyword
+      facet: keyword
+      failed: long
+      failed_count: long
+      failure_path_enabled: boolean
+      failure_reason: keyword
+      failures: integer
+      fallback: boolean
+      fallback_count: long
+      fallback_used: boolean
+      family: keyword
+      family_count: long
+      fan_out_limit: long
+      feature_enabled: boolean
+      file: keyword
+      file_count: long
+      file_path: keyword
+      files: keyword|long
+      files_scanned: long
+      filled: long
+      final_state: keyword
+      findings: keyword|long
+      fingerprint: keyword
+      finish_reason: keyword
+      first_generation_compliant: boolean
+      forced: boolean
+      freed_bytes: long
+      from_state: keyword
+      full_output_chars: long
+      fulltext_candidate_count: long
+      function: keyword
+      fused_set_size: long
+      gate_decision: keyword
+      gateway_auth_enabled: boolean
+      gateway_label: keyword
+      generated: long
+      generation_ok: boolean
+      generation_skip_reason: keyword
+      governance_enabled: boolean
+      governance_incident_count: long
+      governance_threshold: float
+      governance_tightened: boolean
+      graph_turn_count: long
+      group: keyword
+      had_errors: boolean
+      handler_count: long
+      has_digest: boolean
+      has_doctype: boolean
+      has_memory: boolean
+      has_operator_stanza: boolean
+      has_proposal: boolean
+      has_proposed_change: boolean
+      has_rationale: boolean
+      has_session: boolean
+      has_tools: boolean
+      head_claim_id: keyword
+      history_chars: long
+      hit_count: long
+      html_length: long
+      http_status: integer
+      identifier: keyword
+      image: keyword
+      index: keyword
+      index_chars: long
+      index_directive_emitted: boolean
+      index_name: keyword
+      index_pattern: keyword
+      indexed_count: long
+      ingested: long
+      initial_mode: keyword
+      inline: boolean
+      input_cap: long
+      input_tokens: long
+      inserted: boolean
+      insights: long
+      insights_count: long
+      insights_found: long
+      interval_seconds: float
+      intervals: object
+      intervals.end_s: float
+      intervals.start_s: float
+      intervals.task: keyword
+      invalid_fields: keyword
+      invalid_parameters: keyword
+      invocation_checked_span_outcomes: object
+      is_cloud: boolean
+      is_fallback: boolean
+      iso_week: keyword
+      issue_id: keyword
+      iteration: long
+      job_id: keyword
+      judge_model: keyword
+      k: long
+      kept_chars: long
+      kept_skills: keyword
+      key_count: long
+      keyword_hits: long
+      kind:
+        type: keyword
+        values:
+        - captures
+        - python
+        - system:cache_erosion_probe
+        - system:consolidation
+        - system:delivery_ratio_probe
+        - system:entity_extraction
+        - system:joinability_probe
+        - system:scheduler.session_summary
+        - system:session_summary
+        - system:slm_health_probe
+        - system:startup
+        values_dropped: 1
+      known_count: long
+      label_chars: long
+      last_loaded: date
+      last_processed_path: keyword
+      last_request_captured_at: date
+      last_seq: long
+      latency_ms: long
+      latitude: float
+      leaked: long
+      level:
+        type: keyword
+        values:
+        - DEBUG
+        - ERROR
+        - INFO
+        - WARNING
+      likely_truncated: boolean
+      limit: long
+      line: long
+      line_number: long
+      linear_issue_id: keyword
+      lines_returned: long
+      link_id: keyword
+      linked_skill: keyword
+      litellm_redacted: keyword
+      live: long
+      loaded_skills_count: long
+      location: keyword
+      location_consent_enabled: boolean
+      logger: keyword
+      longitude: float
+      manifest_available: boolean
+      marginal_hold_cost: float
+      matched_entry: keyword
+      max_age_seconds: float
+      max_attempts: long
+      max_concurrent: integer
+      max_iterations: long
+      max_latency_ms: float
+      max_sent_seq: long
+      max_temporal_gap_hours: float
+      max_tokens: integer
+      mean_round_s: float
+      median_vector_score: float
+      memory_avg: float
+      memory_digest_eligible_items: long
+      memory_digest_item_keys: object
+      memory_digest_item_keys.identity: keyword
+      memory_digest_item_keys.kind: keyword
+      memory_digest_item_keys.ordinal: long
+      memory_digest_items: long
+      memory_digest_items_dropped: long
+      memory_digest_kinds: object
+      memory_digest_kinds.behavioural_stance: long
+      memory_digest_kinds.entity: long
+      memory_digest_kinds.episode: long
+      memory_digest_kinds.stance: long
+      memory_digest_max_line_chars: long
+      memory_digest_tokens: long
+      memory_in_context: boolean
+      memory_items: long
+      memory_mb: long
+      memory_percent: float
+      memory_relevance: keyword
+      memory_rendered_item_keys: object
+      memory_rendered_item_keys.identity: keyword
+      memory_rendered_item_keys.kind: keyword
+      memory_rendered_item_keys.ordinal: long
+      memory_used: float
+      message: text
+      message_count: integer
+      message_id: keyword
+      message_length: long
+      message_preview: text
+      message_roles: keyword
+      messages_dropped_by_window: long
+      messages_loaded: long
+      messages_preview: object
+      messages_preview.content_preview: text
+      messages_preview.has_tool_calls: boolean
+      messages_preview.role: keyword
+      messages_truncated: long
+      method: keyword
+      metrics: object
+      metrics.cpu_percent: float
+      metrics.disk_percent: float
+      metrics.gpu_percent: float
+      metrics.memory_percent: float
+      metrics_count: long
+      metrics_extracted: long
+      metrics_structured_count: long
+      mime_ok: boolean
+      min_mentions: long
+      min_occurrences: long
+      mismatched_directives: keyword
+      miss: boolean
+      missing_directives: keyword
+      missing_params: keyword
+      mode:
+        type: keyword
+        values:
+        - NORMAL
+        - append
+        - build
+        - deep
+        - default
+        - enforced
+        - fast
+        - overwrite
+        - page
+        - planner
+        - tests
+        - worker
+      model:
+        type: keyword
+        values:
+        - Qwen3-Embedding-8B
+        - anthropic/claude-sonnet-5
+        - brave/llm-context
+        - exa/search
+        - gpt-5.4-mini
+        - openai/gpt-5.4-mini
+        - qwen4-35b-a3b
+        - rerank-3
+        - scaleway/glm-5.3
+        - unsloth/qwen3.8-flash-next
+        - unsloth/qwen4-35b-a3b
+      model_id:
+        type: keyword
+        values:
+        - glm-5.3-scaleway
+        - qwen4-35b-a3b
+        - rerank-3
+      model_ids: keyword
+      model_key: keyword
+      model_keys: keyword
+      model_role: keyword
+      model_used: keyword
+      models: keyword
+      models_count: long
+      modes_available: keyword
+      modes_count: long
+      module: keyword
+      name: keyword
+      names: keyword
+      near_miss_markers: object
+      near_miss_markers.unresolved: long
+      network: boolean
+      never_accessed_old_entities: long
+      new_asserted_by: keyword
+      new_confidence: float
+      new_max: long
+      new_value: keyword
+      next_state: keyword
+      no_source: long
+      non_exempt_spans: long
+      nosniff_ok: boolean
+      observed_cost_usd: float
+      observed_lag_s: float
+      observed_span_outcomes: object
+      offset: long
+      offset_ms: float
+      old_value: keyword
+      oom: boolean
+      optimal_run_length: float
+      options: keyword
+      orchestration_event: keyword
+      original_message_count: long
+      original_name: keyword
+      orphaned_calls_stripped: long
+      orphaned_entity_rate: float
+      orphaned_results_stripped: long
+      outcome:
+        type: keyword
+        values:
+        - completed
+        - extraction_returned_fallback
+        - green
+        - inactive
+        - settled
+        - skipped
+        - success
+        - unknown
+      outcomes: keyword
+      output_format: keyword
+      output_tokens: long
+      overflow_action: keyword
+      overflow_file: keyword
+      overflow_policy: keyword
+      owner: keyword
+      owner_user_id: keyword
+      p95_chars: float
+      p95_tokens: float
+      param: keyword
+      parameter: keyword
+      paraphrase_count: long
+      parent_span_id: keyword
+      parent_trace_id: keyword
+      parse_success: boolean
+      passed_spans: long
+      path: keyword
+      pause_task_count: long
+      payload_event_type: keyword
+      per_arm_counts: object
+      per_arm_counts.lexical: long
+      per_arm_counts.multi_query: long
+      phase: keyword
+      phase_times: object
+      phase_times.agent_run: float
+      phase_times.budget_pause: float
+      phase_times.check: float
+      phase_times.cleanup: float
+      phase_times.delivery: float
+      phase_times.fetch: float
+      phase_times.prepare: float
+      phase_times.queued: float
+      phase_times.save: float
+      phase_times.stop: float
+      phases: nested
+      phases.description: text
+      phases.duration_ms: float
+      phases.end_time: keyword
+      phases.offset_ms: float
+      phases.phase: keyword
+      phases.start_time: keyword
+      phases_summary: object
+      phases_summary.llm_inference: object
+      phases_summary.llm_inference.duration_ms: float
+      phases_summary.other: object
+      phases_summary.other.duration_ms: float
+      phases_summary.persistence: object
+      phases_summary.persistence.duration_ms: float
+      phases_summary.setup: object
+      phases_summary.setup.duration_ms: float
+      phases_summary.synthesis: object
+      phases_summary.synthesis.duration_ms: float
+      phases_summary.tool_execution: object
+      phases_summary.tool_execution.duration_ms: float
+      pinned_mention_count: long
+      pitfall_count: long
+      place_country: keyword
+      place_position_known: boolean
+      place_source: keyword
+      place_timezone: keyword
+      place_timezone_source: keyword
+      place_town: keyword
+      plan_is_fallback: boolean
+      plan_length: long
+      plan_task_count: long
+      planned: long
+      planner_completion_tokens: long
+      planner_decision: keyword
+      planner_deployment: keyword
+      planner_duration_ms: float
+      planner_failure_reason: keyword
+      planner_gate_reason: keyword
+      planner_input_chars: object
+      planner_input_chars.digest: long
+      planner_input_chars.history: long
+      planner_input_chars.message: long
+      planner_input_chars.system: long
+      planner_input_total_chars: long
+      planner_mode: keyword
+      planner_policy: keyword
+      planner_prompt_tokens: long
+      planner_reasoning_chars: long
+      planner_reasoning_tokens: long
+      planner_system_prompt_sha256: keyword
+      planner_thinking_blocks: long
+      platform: keyword
+      poll_interval_seconds: float
+      port: long
+      pre_trim_digest_tokens: long
+      preferred_action: keyword
+      prefix: keyword
+      preserved_tool_calls: long
+      previous_failure_count: long
+      previous_iso_week: keyword
+      primary_selection: keyword
+      primary_selection_supplied: keyword
+      principal: keyword
+      priority: keyword
+      probe_duration_ms: integer
+      probe_latency_ms: float
+      probe_status: keyword
+      probe_turn: boolean
+      promoted: integer
+      promoted_count: long
+      prompt_callsite: keyword
+      prompt_component_ids: keyword
+      prompt_dynamic_hash: keyword
+      prompt_injected: boolean
+      prompt_static_prefix_hash: keyword
+      proposal_id: keyword
+      proposed_name: keyword
+      provider:
+        type: keyword
+        values:
+        - anthropic
+        - brave
+        - exa
+        - openai
+        - ovh
+        - ovhcloud
+        - scaleway
+        - slm_local
+        - voyage
+      provider_outcomes: object
+      provider_outcomes.cost_usd: float
+      provider_outcomes.http_status: long
+      provider_outcomes.latency_ms: float
+      provider_outcomes.outcome: keyword
+      provider_outcomes.provider: keyword
+      provider_outcomes.result_count: long
+      public_url: keyword
+      purged_count: long
+      purpose: keyword
+      quality_alert: object
+      quality_alert.phases_fired: integer
+      quality_alert.severity: keyword
+      quality_alert_count: integer
+      quality_slope: float
+      query: keyword
+      query_embedding_ms: float
+      query_family: keyword
+      query_params: keyword
+      query_path: keyword
+      query_preview: text
+      query_text: text
+      question_count: long
+      queue_depth: long
+      queue_maxsize: long
+      rating: long
+      ratio: float
+      raw_row_count: long
+      reachable: boolean
+      read_complete: boolean
+      reason: keyword
+      reasoning_content_chars: long
+      reasoning_effort: keyword
+      reasoning_tokens: long
+      recall_latency_ms: float
+      recalled_token_count: integer
+      recency_days: long
+      recency_span_seconds: float
+      reclaimed_count: long
+      record_id: long
+      redis_url: keyword
+      redundant_relationship_pairs: long
+      refused: long
+      refused_origin_admissibility: keyword
+      refused_tool_origins: keyword
+      registered_urls: long
+      relationship_bearing_pairs: long
+      relationship_count: long
+      relationship_density: float
+      relationship_tier_delta: object
+      relationship_tier_delta.cold: long
+      relationship_tier_delta.cooling: long
+      relationship_tier_delta.dormant: long
+      relationship_tier_delta.warm: long
+      relationship_total: long
+      relationships: long
+      relationships_created: long
+      relationships_deduplicated: long
+      relationships_dispatch_skipped: long
+      relationships_found: long
+      relationships_none_with_sources: long
+      relationships_provenanced: long
+      relationships_updated_in_neo4j: long
+      relevance_bounded_enabled: boolean
+      remaining: long
+      remaining_s: float
+      replay_after: long
+      replayed: long
+      reply_length: long
+      repo: keyword
+      report_schema: keyword
+      request_id: keyword
+      request_trace_id: keyword
+      requested: boolean|long
+      requested_mode: keyword
+      requested_name: keyword
+      required_params: keyword
+      rerank_ms: float
+      reranked: boolean
+      reservation_amount_usd: double
+      reservation_id: keyword
+      reserved_usd: double
+      resolution: keyword
+      resolved: keyword
+      resolved_count: long
+      resolved_names: keyword
+      resolved_to: keyword
+      response_headers: object
+      response_headers.cf-mitigated: keyword
+      response_headers.cf-ray: keyword
+      response_headers.server: keyword
+      response_headers.x-datadome: keyword
+      response_model: keyword
+      response_time_ms: float
+      result: keyword
+      result_chars: long
+      result_commit: keyword
+      result_count: integer
+      result_tokens: long
+      result_urls: keyword
+      results: object
+      results.correlates_with: keyword
+      results.derives_from: keyword
+      results.influence: keyword
+      results.outcome: keyword
+      results.produced: keyword
+      results.promoted_to: keyword
+      results.proposal: keyword
+      results.signal: keyword
+      results.stat: keyword
+      results.ticket: keyword
+      retains_tools: boolean
+      retention_days: long
+      retrieved_row_count: long
+      retry_after: date
+      retryable: boolean
+      returncode: long
+      risk_level: keyword
+      role:
+        type: keyword
+        values:
+        - _total
+        - artifact_builder
+        - captains_log
+        - claude_haiku
+        - claude_haiku_5_5
+        - claude_sonnet
+        - claude_sonnet_5_5
+        - deepseek-v4.1-flash-scaleway
+        - dev_agent
+        - embedding
+        - entity_extraction
+        - gemma-4-26b-a4b
+        - glm-5.3-scaleway
+        - gpt-5.4-mini
+        - gpt-6-luna
+        - gpt-6.1-sol
+        - main_inference
+        - primary
+        - probe
+        - qwen3.6-35b-thinking
+        - qwen3.8-27b-mtplx
+        - qwen3.8-27b-ovh
+        - qwen3.8-flash-next
+        - qwen3.8-flash-next-mtplx
+        - qwen4-35b-a3b
+        - reranker
+        - reranker_fallback
+        - session_summary
+        - skill_routing
+        - span_extraction
+        - study
+        - sub_agent
+        - user
+        - vision
+      role_key: keyword
+      roles: long
+      round_budget: long
+      routing_mode: keyword
+      row_count: long
+      rows_computed: long
+      rows_deleted: long
+      rows_written: long
+      rule: keyword
+      run_id: keyword
+      running_total: double
+      sampled_session_id: keyword
+      samples_collected: long
+      sanitised_message_count: long
+      scanned: long
+      scheduler_uptime_s: float
+      schema_active: boolean
+      schema_in_suffix: boolean
+      scope: keyword
+      scored_count: long
+      scratch: keyword
+      scratch_dir: keyword
+      scratch_files_count: long
+      script_count: long
+      script_reach_allowed: long
+      script_reach_blocked: long
+      search_length: long
+      seconds_since_last_consolidation: float
+      seed: long
+      seen_count: long
+      selection_provenance: keyword
+      sensor_cpu: float
+      sensor_mem: float
+      seq: long
+      sequence: integer
+      served_mime: keyword
+      seshat_effort: keyword
+      session_context_tokens: long
+      session_cost_usd: double
+      session_id: keyword
+      session_ids: keyword
+      sessions_created: long
+      settled_usd: float
+      severity: keyword
+      should_reset: boolean
+      sibling_tasks: keyword
+      signals: keyword
+      sigpipe_success: boolean
+      similarity: float
+      similarity_floor: float
+      since: date
+      size: keyword
+      size_bytes: long
+      skill: keyword
+      skill_index_block_chars: long
+      skill_name: keyword
+      skipped: integer
+      skipped_count: long
+      skips_active_requests: long
+      skips_min_interval: long
+      slm_status: keyword
+      slug: keyword
+      snapshot: boolean
+      source: keyword
+      source_count: long
+      sources: object
+      sources.identifier: keyword
+      sources.kind: keyword
+      sources.label: keyword
+      sources.origin: keyword
+      sources.referent: keyword
+      sources_available: long
+      span_id: keyword
+      split_candidate_count: long
+      stances_created: long
+      stances_found: long
+      state: keyword
+      state_after: keyword
+      state_before: keyword
+      stated_gap: keyword
+      status:
+        type: keyword
+        values:
+        - '200'
+        - '404'
+        - breach
+        - degraded
+        - down
+        - failed
+        - pass
+        - success
+        - unverifiable
+        - up
+        - user_cancelled
+      status_code: long
+      stderr: text
+      stderr_len: long
+      stdout_len: long
+      step: keyword
+      steps: long
+      steps_count: long
+      stop_reason: keyword
+      stored_messages_before_window: long
+      stored_status: keyword
+      stored_trace_id: keyword
+      stored_writer: keyword
+      stores_unavailable: boolean
+      strategy: keyword
+      stream: keyword
+      stream_anomaly: keyword
+      stream_staleness: keyword
+      sub_agent_count: integer
+      sub_agent_duration_ms: float
+      sub_agents_dispatched: long
+      success: boolean
+      successes: integer
+      successful: long
+      superseded: long
+      suppressed: boolean
+      suppression_until: date
+      surface: keyword
+      system_fingerprint: keyword
+      system_prompt_chars: long
+      table_count: long
+      tags: keyword
+      target: keyword
+      target_agent: keyword
+      target_count: long
+      task: keyword
+      task_constraints_count: long
+      task_count: long
+      task_id: keyword
+      task_name: keyword
+      task_thoroughness: keyword
+      task_type:
+        type: keyword
+        values:
+        - analysis
+        - conversational
+        - delegation
+        - memory_recall
+        - planning
+        - self_improve
+        - tool_use
+      task_types: keyword
+      team_domain: keyword
+      test_run: boolean
+      test_unknown: boolean
+      text_length: long
+      thoroughness: keyword
+      threshold: float
+      threshold_tokens: long
+      threshold_violations: keyword
+      threshold_violations_count: long
+      ticket_id: keyword
+      ticket_prefix: keyword
+      time_range: keyword
+      time_since_first_attempt_seconds: float
+      time_window: keyword
+      timed_out: boolean
+      timeout: float
+      timeout_s: float|long
+      timeout_seconds: float
+      timezone: keyword
+      timezone_set: boolean
+      title: keyword
+      to_state: keyword
+      token_count: integer
+      token_estimate: long
+      token_name: keyword
+      token_prefix: keyword
+      tokens: long
+      tokens_generated: long
+      tool:
+        type: keyword
+        values:
+        - ask_owner
+        - bash
+        - run_python
+        - start_dev_job
+      tool_call_id: keyword
+      tool_calls: long
+      tool_code_blocks_stripped: long
+      tool_count: integer
+      tool_iterations: long
+      tool_name:
+        type: keyword
+        values:
+        - artifact_draft
+        - artifact_list
+        - artifact_read
+        - artifact_write
+        - ask_owner
+        - bash
+        - create_linear_issue
+        - create_linear_project
+        - edit
+        - fetch_url
+        - find_linear_issues
+        - get_library_docs
+        - get_location
+        - list_linear_projects
+        - measure_model_latency
+        - notes_search
+        - notes_write
+        - perplexity_query
+        - probe_services
+        - read
+        - read_skill
+        - recall_personal_history
+        - run_python
+        - search_logs
+        - search_memory
+        - start_dev_job
+        - weather
+        - web_search
+        - workspace_publish
+        - write
+      tool_names: keyword
+      tool_result_chars_absorbed: long
+      tool_results_admitted: long
+      tool_results_offered: long
+      tool_rounds: long
+      tool_strategy: keyword
+      tools: keyword
+      tools_count: long
+      top_k: long
+      top_score: float
+      top_vector_score: float
+      topic_set: boolean
+      total: integer
+      total_bytes: long
+      total_calls: long
+      total_delegations: long
+      total_duration_ms: float
+      total_lines: long
+      total_messages_in_db: long
+      total_serial_equivalent_ms: float
+      total_steps: integer
+      total_tokens: long
+      trace_id: keyword
+      trace_kind: keyword
+      tracked_traces: long
+      trailing_assistant_fixed: boolean
+      transition_rules_count: long
+      trigger: keyword
+      trimmed: boolean
+      truncated: boolean
+      truncation_ratio: float
+      ttl_hours: long
+      ttl_seconds: float
+      turn_count: long
+      turn_evidence_class: keyword
+      turn_id: keyword
+      turn_in_flight: boolean
+      turn_shape: keyword
+      turns_created: long
+      turns_linked: long
+      turns_since_reset: long
+      type: keyword
+      unattended: boolean
+      unattributable: long
+      unexpected_directives: keyword
+      unreadable: long
+      unresolved: long
+      unresponsive_engine_reasons: keyword
+      until: date
+      unverifiable_by_containment: long
+      uri: keyword
+      url: keyword
+      usage_directives_emitted: boolean
+      used_bytes: long
+      used_percent: float
+      user_id: keyword
+      user_message: text
+      user_message_length: long
+      user_msg_len: long
+      user_overlap: float
+      utilization_ratio: double
+      valid_parameters: keyword
+      value_after: float
+      value_before: float
+      variant_count: long
+      vector_entity_count: integer
+      verdict: keyword
+      verdict_accepted: boolean
+      version: long
+      vision_capable_roles: keyword
+      vocabulary_violations: long
+      volumes: long
+      wait_ms: float
+      wall_seconds: float
+      was_backfilled: boolean
+      was_leaked: boolean
+      where: keyword
+      window_hours: long
+      window_samples: long
+      window_size: long
+      window_start: date
+      worker: keyword
+      worker_type: keyword
+      write_failures: long
+      writer: keyword
+  elasticsearch/agent-monitors-cache-erosion:
+    kind: elasticsearch
+    fields:
+      any_eroded: boolean
+      kind:
+        type: keyword
+        values:
+        - system:cache_erosion_probe
+      results: nested
+      results.callsite: keyword
+      results.day_a: date
+      results.day_b: date
+      results.hash_count_a: integer
+      results.hash_count_b: integer
+      results.jaccard: float
+      results.status: keyword
+      results.threshold: float
+      run_at: date
+      threshold: float
+      trace_id: keyword
+      window_days: integer
+  elasticsearch/agent-monitors-delivery-ratio:
+    kind: elasticsearch
+    fields:
+      families: nested
+      families.es_count: long
+      families.family: keyword
+      families.lost: long
+      families.min_ratio: float
+      families.oracle: keyword
+      families.oracle_count: long
+      families.ratio: float
+      families.status: keyword
+      families.zero_cause: keyword
+      kind:
+        type: keyword
+        values:
+        - system:delivery_ratio_probe
+      run_at: date
+      since: date
+      status:
+        type: keyword
+        values:
+        - breach
+        - pass
+        - unverifiable
+      trace_id: keyword
+      until: date
+  elasticsearch/agent-monitors-joinability:
+    kind: elasticsearch
+    fields:
+      duration_ms: float
+      kind:
+        type: keyword
+        values:
+        - system:joinability_probe
+      orphans: nested
+      orphans.detail: object
+      orphans.kind: keyword
+      orphans.severity: keyword
+      orphans.substrate: keyword
+      outcome:
+        type: keyword
+        values:
+        - green
+        - red
+        - skipped
+      random_seed: long
+      run_id: keyword
+      sampled_session_id: keyword
+      sampled_trace_ids: keyword
+      source:
+        type: keyword
+        values:
+        - cli
+        - manual
+        - scheduler
+      started_at: date
+      substrate_checks: nested
+      substrate_checks.duration_ms: float
+      substrate_checks.error: text
+      substrate_checks.expected: keyword
+      substrate_checks.observed_count: long
+      substrate_checks.status: keyword
+      substrate_checks.substrate: keyword
+      trace_id: keyword
+      vocabulary_validated: long
+      vocabulary_violations: long
+      window_hours: integer
+  elasticsearch/agent-monitors-joinability-substrate:
+    kind: elasticsearch
+    fields:
+      duration_ms: float
+      error: text
+      expected:
+        type: keyword
+        values:
+        - absent_ok
+        - conditional
+        - required
+      observed_count: long
+      orphan_count: long
+      orphan_red_count: long
+      orphan_yellow_count: long
+      run_id: keyword
+      started_at: date
+      status:
+        type: keyword
+        values:
+        - green
+        - red
+        - skipped
+      substrate: keyword
+  elasticsearch/agent-monitors-projector-health:
+    kind: elasticsearch
+    fields:
+      '@timestamp': date
+      cost_authoritative_usd: double
+      cost_delta_usd: double
+      events_received: long
+      model_calls_received: long
+      observation_complete: boolean
+      projector_live_cost_usd: double
+      session_id: keyword
+      topology:
+        type: keyword
+        values:
+        - decompose
+        - delegate
+        - hybrid_fanout
+        - primary
+      trace_id: keyword
+  elasticsearch/agent-monitors-slm-health:
+    kind: elasticsearch
+    fields:
+      error: text
+      generation_ok: boolean
+      generation_probe_latency_ms: float
+      generation_skip_reason: text
+      gpu_util_pct: float
+      kind:
+        type: keyword
+        values:
+        - system:slm_health_probe
+      latency_ema_ms: float
+      model_id: keyword
+      model_loaded: boolean
+      observed_monotonic: float
+      probe_latency_ms: float
+      probed_at: date
+      queue_depth: integer
+      reachable: boolean
+      status:
+        type: keyword
+        values:
+        - degraded
+        - down
+        - up
+      thinking_canary_error: text
+      thinking_canary_off_reasoning_chars: integer
+      thinking_canary_ok: boolean
+      thinking_canary_on_reasoning_chars: integer
+      thinking_canary_skip_reason: text
+      trace_id: keyword
+      vram_total_mb: float
+      vram_used_mb: float
+      writer:
+        type: keyword
+        values:
+        - probe
+  elasticsearch/agent-topology:
+    kind: elasticsearch
+    fields:
+      '@timestamp': date
+      authoritative_cost_usd: double
+      complexity:
+        type: keyword
+        values:
+        - complex
+        - moderate
+        - simple
+      conversation_history_chars: integer
+      decomposition_reason: keyword
+      decomposition_strategy:
+        type: keyword
+        values:
+        - decompose
+        - hybrid
+        - single
+      expansion_budget: integer
+      first_token_ms: float
+      gateway_label: keyword
+      input_tokens: long
+      intent_confidence: float
+      latency_total_ms: float
+      model_role:
+        type: keyword
+        values:
+        - primary
+        - sub_agent
+      output_tokens: long
+      planner_completion_tokens: integer
+      planner_decision:
+        type: keyword
+        values:
+        - declined
+        - expanded
+        - failed
+      planner_deployment:
+        type: keyword
+        values:
+        - glm-5.3-scaleway
+        - qwen3.8-flash-next
+        - qwen4-35b-a3b
+      planner_duration_ms: float
+      planner_failure_reason: keyword
+      planner_gate_reason: keyword
+      planner_input_chars: object
+      planner_input_chars.digest: integer
+      planner_input_chars.history: integer
+      planner_input_chars.message: integer
+      planner_input_chars.system: integer
+      planner_mode:
+        type: keyword
+        values:
+        - default
+        - planner
+      planner_prompt_tokens: integer
+      planner_reasoning_chars: integer
+      primary_mode:
+        type: keyword
+        values:
+        - deep
+        - default
+        - fast
+      result_type:
+        type: keyword
+        values:
+        - delegate_called
+        - fallback_triggered
+        - primary_handled
+      role:
+        type: keyword
+        values:
+        - primary
+        - sub_agent
+      seshat_effort:
+        type: keyword
+        values:
+        - deep
+        - fast
+        - standard
+      session_id: keyword
+      synthesis_appended: boolean
+      task_id: keyword
+      task_type:
+        type: keyword
+        values:
+        - analysis
+        - conversational
+        - delegation
+        - memory_recall
+        - planning
+        - self_improve
+        - tool_use
+      topology:
+        type: keyword
+        values:
+        - decompose
+        - hybrid_fanout
+        - primary
+      trace_id: keyword
+  neo4j/node/Agent:
+    kind: neo4j
+    fields:
+      id: String
+  neo4j/node/Claim:
+    kind: neo4j
+    fields:
+      asserted_by: String
+      claim_id: String
+      class: String
+      confidence: Double
+      content: String
+      embedding: DoubleArray
+      extracted_at: String
+      facet: String
+      invalid_at: String
+      observed_at: String
+      provenance_state: String
+      session_id: String
+      source_type: String
+      superseded_by: String
+      supersession_reason: String
+      trace_id: String
+      update_kind: String
+      valid_from: String
+      valid_to: String
+  neo4j/node/Entity:
+    kind: neo4j
+    fields:
+      access_count: Long
+      class:
+        type: String
+        values:
+        - Personal
+        - World
+      class_backfill_at: DateTime
+      class_backfill_fail_open: Boolean
+      class_backfill_run_id: String
+      confidence: Double
+      created_at: DateTime
+      description: String
+      description_confidence: Double
+      description_eval_mode: Boolean
+      description_set_at: DateTime
+      email: String
+      embedding: DoubleArray
+      entity_id: String
+      entity_type:
+        type: String
+        values:
+        - AnatomicalStructure
+        - Branch
+        - CellType
+        - DomainOrTopic
+        - Event
+        - KnowledgeArtifact
+        - Location
+        - Material
+        - MethodOrConcept
+        - Organization
+        - Person
+        - Phenomenon
+        - QuantityMeasure
+        - TechnicalArtifact
+      entity_type_migrated_at: String
+      entity_type_migration: String
+      entity_type_migration_error: String
+      entity_type_migration_error_at: String
+      extractor_model: String
+      first_accessed_at: DateTime
+      first_seen: DateTime
+      is_owner: Boolean
+      last_access_context: String
+      last_accessed_at: DateTime
+      last_seen: DateTime
+      location_consent_enabled: Boolean
+      memory_type:
+        type: String
+        values:
+        - semantic
+      mention_count: Long
+      name: String
+      originating_session_id: String
+      originating_trace_id: String
+      promoted_at: DateTime
+      properties: String
+      provenance_state:
+        type: String
+        values:
+        - none
+        - provenanced
+      source:
+        type: String
+        values:
+        - config_bootstrap
+      source_turn_ids: StringArray
+      user_id: String
+      visibility:
+        type: String
+        values:
+        - group
+  neo4j/node/EntityDescriptionVersion:
+    kind: neo4j
+    fields:
+      confidence: Double
+      eval_mode: Boolean
+      proposed_name: String
+      source_trace_id: String
+      text: String
+      valid_from: DateTime
+      valid_to: DateTime
+  neo4j/node/Location:
+    kind: neo4j
+    fields:
+      city: String
+      country: String
+      latitude: Double
+      longitude: Double
+      place_distance_km: Double
+      place_source: String
+      point: Point
+      resolved_at: DateTime
+      source: String
+      timezone: String
+  neo4j/node/Person:
+    kind: neo4j
+    fields:
+      access_count: Long
+      class: String
+      class_backfill_at: DateTime
+      class_backfill_fail_open: Boolean
+      class_backfill_run_id: String
+      confidence: Double
+      created_at: DateTime
+      description: String
+      description_confidence: Double
+      description_eval_mode: Boolean
+      description_set_at: DateTime
+      email: String
+      embedding: DoubleArray
+      entity_id: String
+      entity_type: String
+      extractor_model: String
+      first_accessed_at: DateTime
+      first_seen: DateTime
+      is_owner: Boolean
+      last_access_context: String
+      last_accessed_at: DateTime
+      last_seen: DateTime
+      location_consent_enabled: Boolean
+      memory_type: String
+      mention_count: Long
+      name: String
+      originating_session_id: String
+      originating_trace_id: String
+      promoted_at: DateTime
+      properties: String
+      provenance_state: String
+      source: String
+      source_turn_ids: StringArray
+      user_id: String
+      visibility: String
+  neo4j/node/Session:
+    kind: neo4j
+    fields:
+      dominant_entities: StringArray
+      ended_at: String
+      session_digest: String
+      session_id: String
+      session_label: String
+      session_summary: String
+      started_at: String
+      summary_attempt_count: Long
+      summary_evidence_failure_count: Long
+      summary_failure_reason: String
+      summary_generated_at: String
+      summary_retry_after: String
+      turn_count: Long
+      user_id: String
+  neo4j/node/Source:
+    kind: neo4j
+    fields:
+      authority: String
+      content_hash: String
+      content_hash_scope: String
+      referent: String
+      retained_pointer: String
+      retrieved_at: String
+      source_id: String
+  neo4j/node/Turn:
+    kind: neo4j
+    fields:
+      assistant_response: String
+      key_entities: StringArray
+      originating_session_id: String
+      originating_trace_id: String
+      properties: String
+      sequence_number: Long
+      session_id: String
+      summary: String
+      timestamp: String
+      trace_id: String
+      turn_id: String
+      user_id: String
+      user_message: String
+      visibility:
+        type: String
+        values:
+        - group
+  neo4j/relationship/CAUSES:
+    kind: neo4j
+    fields:
+      access_count: Long
+      created_at: DateTime
+      first_accessed_at: DateTime
+      last_access_context: String
+      last_accessed_at: DateTime
+      visibility: String
+      weight: Double
+  neo4j/relationship/CONTAINS:
+    kind: neo4j
+    fields:
+      sequence: Long
+  neo4j/relationship/CREATED_BY:
+    kind: neo4j
+    fields:
+      access_count: Long
+      created_at: DateTime
+      first_accessed_at: DateTime
+      last_access_context: String
+      last_accessed_at: DateTime
+      provenance_state: String
+      source_ids: StringArray
+      visibility: String
+      weight: Double
+  neo4j/relationship/CURRENTLY_AT:
+    kind: neo4j
+    fields:
+      since: DateTime
+      trace_id: String
+  neo4j/relationship/DISCUSSES:
+    kind: neo4j
+    fields:
+      access_count: Long
+      first_accessed_at: DateTime
+      last_access_context: String
+      last_accessed_at: DateTime
+      turn_count: Long
+  neo4j/relationship/HAD_DESCRIPTION:
+    kind: neo4j
+    fields: {}
+  neo4j/relationship/HAS_FACT:
+    kind: neo4j
+    fields: {}
+  neo4j/relationship/HAS_STANCE:
+    kind: neo4j
+    fields:
+      affect: String
+      asserted_by: String
+      class: String
+      extracted_at: String
+      invalid_at: String
+      observed_at: String
+      session_id: String
+      source_type: String
+      trace_id: String
+      valid_from: String
+      valid_to: String
+  neo4j/relationship/LOCATED_IN:
+    kind: neo4j
+    fields:
+      access_count: Long
+      created_at: DateTime
+      first_accessed_at: DateTime
+      last_access_context: String
+      last_accessed_at: DateTime
+      provenance_state: String
+      source_ids: StringArray
+      visibility: String
+      weight: Double
+  neo4j/relationship/NEXT:
+    kind: neo4j
+    fields: {}
+  neo4j/relationship/OPERATED_BY:
+    kind: neo4j
+    fields: {}
+  neo4j/relationship/PARTICIPATED_IN:
+    kind: neo4j
+    fields:
+      backfilled: Boolean
+      created_at: String
+  neo4j/relationship/PART_OF:
+    kind: neo4j
+    fields:
+      access_count: Long
+      created_at: DateTime
+      first_accessed_at: DateTime
+      last_access_context: String
+      last_accessed_at: DateTime
+      provenance_state: String
+      source_ids: StringArray
+      visibility: String
+      weight: Double
+  neo4j/relationship/RELATED_TO:
+    kind: neo4j
+    fields:
+      access_count: Long
+      created_at: DateTime
+      first_accessed_at: DateTime
+      last_access_context: String
+      last_accessed_at: DateTime
+      provenance_state: String
+      source_ids: StringArray
+      visibility: String
+      weight: Double
+  neo4j/relationship/SIMILAR_TO:
+    kind: neo4j
+    fields:
+      access_count: Long
+      created_at: DateTime
+      first_accessed_at: DateTime
+      last_access_context: String
+      last_accessed_at: DateTime
+      provenance_state: String
+      source_ids: StringArray
+      visibility: String
+      weight: Double
+  neo4j/relationship/SOURCED_FROM:
+    kind: neo4j
+    fields: {}
+  neo4j/relationship/USES:
+    kind: neo4j
+    fields:
+      access_count: Long
+      created_at: DateTime
+      first_accessed_at: DateTime
+      last_access_context: String
+      last_accessed_at: DateTime
+      provenance_state: String
+      source_ids: StringArray
+      visibility: String
+      weight: Double
+  neo4j/relationship/VISITED:
+    kind: neo4j
+    fields:
+      at: DateTime
+      trace_id: String
+  postgres/api_costs:
+    kind: postgres
+    fields:
+      cache_creation_input_tokens: integer
+      cache_read_input_tokens: integer
+      cost_usd: numeric(18,12)
+      id: bigint
+      input_tokens: integer
+      latency_ms: integer
+      model:
+        type: character varying(100)
+        values:
+        - Qwen3-Embedding-8B
+        - anthropic/claude-haiku-4-5-20251001
+        - anthropic/claude-sonnet-4-6
+        - anthropic/claude-sonnet-5
+        - anthropic/claude-sonnet-5-5
+        - brave/braveapi
+        - brave/llm-context
+        - exa/exa
+        - exa/search
+        - openai/gpt-5.4-mini
+        - openai/gpt-5.4-nano
+        - openai/gpt-6.1-sol
+        - ovhcloud/Qwen3.6-27B
+        - ovhcloud/Qwen3.8-27B
+        - qwen3-embedding-8b
+        - rerank-2.5
+        - rerank-3
+        - scaleway/deepseek-v4.1-flash
+        - scaleway/glm-5.3
+      output_tokens: integer
+      provider:
+        type: character varying(50)
+        values:
+        - anthropic
+        - brave
+        - exa
+        - openai
+        - ovh
+        - ovhcloud
+        - scaleway
+        - voyage
+      purpose:
+        type: character varying(50)
+        values:
+        - artifact_builder
+        - captains_log
+        - dev_agent
+        - embedding
+        - entity_extraction
+        - main_inference
+        - reranker
+        - skill_routing
+        - span_extraction
+        - study
+        - web_search
+      session_id: uuid
+      timestamp: timestamp with time zone
+      trace_id: uuid
+  postgres/artifact_share_links:
+    kind: postgres
+    fields:
+      artifact_id: uuid
+      created_at: timestamp with time zone
+      created_by: uuid
+      expires_at: timestamp with time zone
+      id: uuid
+      last_viewed_at: timestamp with time zone
+      revoked_at: timestamp with time zone
+      snapshot_r2_key: text
+      token_hash: bytea
+      view_count: bigint
+  postgres/artifacts:
+    kind: postgres
+    fields:
+      content_type: text
+      created_at: timestamp with time zone
+      created_by: text
+      embedding: vector(1024)
+      id: uuid
+      r2_key: text
+      session_id: uuid
+      size_bytes: bigint
+      slug: text
+      summary: text
+      tags: text[]
+      title: text
+      type: text
+      upload_pending: boolean
+      user_id: uuid
+  postgres/budget_counters:
+    kind: postgres
+    fields:
+      id: bigint
+      provider:
+        type: character varying(32)
+        values: []
+      role:
+        type: character varying(64)
+        values:
+        - _total
+        - artifact_builder
+        - captains_log
+        - entity_extraction
+        - main_inference
+        - skill_routing
+        - span_extraction
+        - study
+      running_total: numeric(10,6)
+      time_window:
+        type: character varying(16)
+        values:
+        - daily
+        - weekly
+      updated_at: timestamp with time zone
+      user_id: uuid
+      window_start: timestamp with time zone
+  postgres/budget_policies:
+    kind: postgres
+    fields:
+      cap_usd: numeric(10,6)
+      created_at: timestamp with time zone
+      id: bigint
+      provider:
+        type: character varying(32)
+        values: []
+      role:
+        type: character varying(64)
+        values:
+        - _total
+        - artifact_builder
+        - captains_log
+        - entity_extraction
+        - main_inference
+        - probe
+        - skill_routing
+        - span_extraction
+        - study
+      time_window:
+        type: character varying(16)
+        values:
+        - daily
+        - weekly
+      updated_at: timestamp with time zone
+      user_id: uuid
+  postgres/budget_reservations:
+    kind: postgres
+    fields:
+      actual_cost_usd: numeric(10,6)
+      amount_usd: numeric(10,6)
+      counter_id: bigint
+      counter_ids: bigint[]
+      created_at: timestamp with time zone
+      expires_at: timestamp with time zone
+      reservation_id: uuid
+      role:
+        type: character varying(64)
+        values:
+        - artifact_builder
+        - captains_log
+        - dev_agent
+        - entity_extraction
+        - main_inference
+        - skill_routing
+        - span_extraction
+        - study
+      session_id: uuid
+      settled_at: timestamp with time zone
+      status:
+        type: character varying(16)
+        values:
+        - committed
+        - expired
+        - refunded
+      task_id: uuid
+      trace_id: uuid
+  postgres/captains_log_captures:
+    kind: postgres
+    fields:
+      duration_ms: integer
+      id: bigint
+      metrics_summary: jsonb
+      outcome: character varying(50)
+      steps: jsonb
+      timestamp: timestamp with time zone
+      tools_used: text[]
+      trace_id: uuid
+      user_message: text
+  postgres/captains_log_reflections:
+    kind: postgres
+    fields:
+      connections_found: text[]
+      entities_extracted: text[]
+      id: bigint
+      proposed_changes: jsonb
+      rationale: text
+      reflection_timestamp: timestamp with time zone
+      trace_id: uuid
+  postgres/consolidation_attempts:
+    kind: postgres
+    fields:
+      attempt_number: integer
+      completed_at: timestamp with time zone
+      denial_reason:
+        type: character varying(64)
+        values:
+        - cap_exceeded
+      id: bigint
+      outcome:
+        type: character varying(32)
+        values:
+        - budget_denied
+        - extraction_returned_fallback
+        - success
+      role:
+        type: character varying(64)
+        values:
+        - entity_extraction
+      started_at: timestamp with time zone
+      trace_id: uuid
+  postgres/dev_job_actions:
+    kind: postgres
+    fields:
+      action:
+        type: text
+        values_omitted: unreadable
+      completed_at: timestamp with time zone
+      created_at: timestamp with time zone
+      id: bigint
+      job_id: uuid
+      lease_epoch: bigint
+      lease_owner: text
+      outcome:
+        type: text
+        values_omitted: unreadable
+  postgres/dev_job_calls:
+    kind: postgres
+    fields:
+      cached_tokens: integer
+      call_id: uuid
+      created_at: timestamp with time zone
+      input_tokens: integer
+      job_id: uuid
+      max_output_tokens: integer
+      model_key: text
+      month_start: date
+      output_tokens: integer
+      prompt_token_bound: integer
+      reserved_usd: numeric(12,6)
+      settled_at: timestamp with time zone
+      settled_usd: numeric(12,6)
+      status:
+        type: text
+        values_omitted: unreadable
+  postgres/dev_job_extensions:
+    kind: postgres
+    fields:
+      created_at: timestamp with time zone
+      decision:
+        type: text
+        values_omitted: unreadable
+      job_amount_usd: numeric(12,6)
+      job_id: uuid
+      month_amount_usd: numeric(12,6)
+      step: integer
+      user_id: uuid
+  postgres/dev_job_pauses:
+    kind: postgres
+    fields:
+      binding_cap: text
+      job_amount_usd: numeric(12,6)
+      job_id: uuid
+      month_amount_usd: numeric(12,6)
+      month_start: date
+      needed_usd: numeric(12,6)
+      started_at: timestamp with time zone
+      step: integer
+  postgres/dev_job_spend:
+    kind: postgres
+    fields:
+      committed_usd: numeric(12,6)
+      job_id: uuid
+      reserved_usd: numeric(12,6)
+      updated_at: timestamp with time zone
+  postgres/dev_job_tokens:
+    kind: postgres
+    fields:
+      created_at: timestamp with time zone
+      expires_at: timestamp with time zone
+      job_cap_usd: numeric(12,6)
+      job_id: uuid
+      model_key: text
+      pause_job_overflow_usd: numeric(12,6)
+      pause_month: date
+      pause_month_overflow_usd: numeric(12,6)
+      pause_reason: text
+      paused_at: timestamp with time zone
+      session_id: uuid
+      start_cap_usd: numeric(12,6)
+      status:
+        type: text
+        values_omitted: unreadable
+      stop_reason:
+        type: text
+        values_omitted: unreadable
+      token_hash: text
+      trace_id: uuid
+      updated_at: timestamp with time zone
+  postgres/dev_jobs:
+    kind: postgres
+    fields:
+      agent_test_failures: integer
+      agent_test_runs: integer
+      agent_test_unknown: integer
+      approval_request_id: text
+      base_commit: text
+      check_result: jsonb
+      created_at: timestamp with time zone
+      ended_at: timestamp with time zone
+      failure_reason: text
+      id: uuid
+      kind: text
+      lease_epoch: bigint
+      lease_expires_at: timestamp with time zone
+      lease_owner: text
+      main_moved: boolean
+      mode:
+        type: text
+        values_omitted: unreadable
+      model_id: text
+      paused_seconds: double precision
+      phase_seconds: jsonb
+      planned_repo: text
+      repo: text
+      result_artifact_id: uuid
+      result_commit: text
+      save_problem: text
+      session_id: uuid
+      source_artifact_id: uuid
+      spend_usd: numeric(12,6)
+      started_at: timestamp with time zone
+      state:
+        type: text
+        values_omitted: unreadable
+      task_text: text
+      trace_id: uuid
+      user_id: uuid
+  postgres/dev_month_caps:
+    kind: postgres
+    fields:
+      cap_usd: numeric(12,6)
+      month_start: date
+      updated_at: timestamp with time zone
+  postgres/dev_month_spend:
+    kind: postgres
+    fields:
+      committed_usd: numeric(12,6)
+      month_start: date
+      reserved_usd: numeric(12,6)
+      updated_at: timestamp with time zone
+  postgres/grounding_compliance_observations:
+    kind: postgres
+    fields:
+      compliant: boolean
+      id: bigint
+      model_key: character varying(255)
+      observed_at: timestamp with time zone
+      trace_id: character varying(64)
+  postgres/grounding_enforcement_state:
+    kind: postgres
+    fields:
+      demoted_at: timestamp with time zone
+      level:
+        type: character varying(16)
+        values: []
+      model_key: character varying(255)
+      updated_at: timestamp with time zone
+  postgres/kg_stats:
+    kind: postgres
+    fields:
+      dimension: character varying(255)
+      id: bigint
+      metric_name: character varying(64)
+      metric_value: double precision
+      observed_at: timestamp with time zone
+  postgres/metrics:
+    kind: postgres
+    fields:
+      id: bigint
+      metric_name: character varying(100)
+      metric_value: double precision
+      tags: jsonb
+      timestamp: timestamp with time zone
+      trace_id: uuid
+      unit: character varying(20)
+  postgres/route_traces:
+    kind: postgres
+    fields:
+      channel:
+        type: character varying(40)
+        values:
+        - CHAT
+      complexity:
+        type: character varying(20)
+        values:
+        - complex
+        - moderate
+        - simple
+      constraint_resolutions: jsonb
+      conversation_history_chars: integer
+      cost_authoritative_usd: numeric(10,6)
+      cost_live_usd: numeric(10,6)
+      cost_reconciled: boolean
+      created_at: timestamp with time zone
+      decomposition_reason: text
+      decomposition_strategy:
+        type: character varying(20)
+        values:
+        - decompose
+        - delegate
+        - hybrid
+        - single
+      degraded_stages: text[]
+      delegate_result_passed_to_synthesis: boolean
+      effective_tool_iteration_ceiling: integer
+      error_class: character varying(40)
+      error_type: character varying(80)
+      expansion_budget: integer
+      expansion_strategy: character varying(40)
+      fallback_triggered: boolean
+      final_reply_chars: integer
+      first_token_ms: real
+      gateway_label: character varying(120)
+      id: bigint
+      input_tokens: integer
+      intent_confidence: real
+      latency_breakdown: jsonb
+      latency_total_ms: real
+      message_count: integer
+      mode:
+        type: character varying(40)
+        values:
+        - NORMAL
+      model_role: character varying(40)
+      orchestration_event: character varying(40)
+      output_tokens: integer
+      pedagogical_outcomes: jsonb
+      planner_completion_tokens: integer
+      planner_decision: character varying(20)
+      planner_deployment: character varying(120)
+      planner_duration_ms: real
+      planner_failure_reason: character varying(40)
+      planner_gate_reason: character varying(40)
+      planner_input_chars: jsonb
+      planner_mode: character varying(40)
+      planner_prompt_tokens: integer
+      planner_reasoning_chars: integer
+      primary_mode: character varying(40)
+      routing_history: jsonb
+      schema_version: smallint
+      seshat_effort: character varying(16)
+      session_id: uuid
+      skills_loaded: text[]
+      sub_agent_count: integer
+      sub_agents: jsonb
+      synthesis_appended: boolean
+      task_id: uuid
+      task_type:
+        type: character varying(40)
+        values:
+        - analysis
+        - conversational
+        - delegation
+        - memory_recall
+        - planning
+        - self_improve
+        - tool_use
+      thinking_enabled: boolean
+      tool_iteration_count: integer
+      tools_used: text[]
+      trace_id: uuid
+      user_message_chars: integer
+      user_message_preview: text
+      user_message_sha256: character varying(16)
+  postgres/session_events:
+    kind: postgres
+    fields:
+      created_at: timestamp with time zone
+      event_type:
+        type: text
+        values_omitted: unreadable
+      id: bigint
+      payload: jsonb
+      seq: integer
+      session_id: uuid
+  postgres/session_model_selections:
+    kind: postgres
+    fields:
+      created_at: timestamp with time zone
+      deployment_key: text
+      role:
+        type: text
+        values_omitted: unreadable
+      session_id: uuid
+      updated_at: timestamp with time zone
+  postgres/sessions:
+    kind: postgres
+    fields:
+      channel:
+        type: character varying(50)
+        values_omitted: unreadable
+      created_at: timestamp with time zone
+      execution_profile:
+        type: character varying(50)
+        values_omitted: unreadable
+      last_active_at: timestamp with time zone
+      last_event_seq: integer
+      messages: jsonb
+      metadata: jsonb
+      mode:
+        type: character varying(20)
+        values_omitted: unreadable
+      model_config_path: character varying(255)
+      primary_model_at_creation: character varying(120)
+      purged_at: timestamp with time zone
+      revealed_tools: text[]
+      seshat_effort:
+        type: character varying(16)
+        values_omitted: unreadable
+      session_id: uuid
+      user_id: uuid
+  postgres/settings_edit_audit:
+    kind: postgres
+    fields:
+      action:
+        type: text
+        values_omitted: unreadable
+      audit_id: bigint
+      changed_at: timestamp with time zone
+      changed_by: uuid
+      new_value: jsonb
+      old_value: jsonb
+      parameter: text
+  postgres/settings_overrides:
+    kind: postgres
+    fields:
+      parameter: text
+      updated_at: timestamp with time zone
+      updated_by: uuid
+      value: jsonb
+  postgres/tool_approval_decisions:
+    kind: postgres
+    fields:
+      args_hash: text
+      decided_at: timestamp with time zone
+      decision:
+        type: text
+        values_omitted: unreadable
+      model_id: text
+      request_id: text
+      session_id: uuid
+      tool:
+        type: text
+        values_omitted: unreadable
+      tool_call_id: text
+      trace_id: text
+  postgres/user_constraint_preferences:
+    kind: postgres
+    fields:
+      constraint_name:
+        type: text
+        values_omitted: unreadable
+      created_at: timestamp with time zone
+      preferred_action:
+        type: text
+        values_omitted: unreadable
+      source_session_id: uuid
+      updated_at: timestamp with time zone
+      user_id: uuid
+  postgres/users:
+    kind: postgres
+    fields:
+      created_at: timestamp with time zone
+      display_name: text
+      email: text
+      user_id: uuid
+  tempo/span:
+    kind: tempo
+    fields:
+      duration: unknown
+      kind: keyword
+      name: string
+      resource.service.instance.id: string
+      resource.service.name:
+        type: string
+        values:
+        - seshat-vps
+        - slm-server
+      resource.telemetry.sdk.language: string
+      resource.telemetry.sdk.name: string
+      resource.telemetry.sdk.version: string
+      rootName: string
+      rootServiceName: string
+      span.db.elasticsearch.path_parts.id: string
+      span.db.elasticsearch.path_parts.index: string
+      span.db.operation: string
+      span.db.system:
+        type: string
+        values:
+        - elasticsearch
+      span.gen_ai.operation.name:
+        type: string
+        values:
+        - chat
+        - primary
+      span.gen_ai.request.model:
+        type: string
+        values:
+        - unsloth/qwen4-35b-a3b
+      span.gen_ai.system:
+        type: string
+        values:
+        - llamacpp
+        - slm_local
+      span.gen_ai.usage.input_tokens: int
+      span.gen_ai.usage.output_tokens: int
+      span.http.method:
+        type: string
+        values:
+        - GET
+        - POST
+      span.http.request.method: string
+      span.http.response.status_code: int
+      span.http.status_code: int
+      span.http.target: string
+      span.personal_agent.kind:
+        type: string
+        values:
+        - system:scheduler.session_summary
+        - system:slm_health_probe
+        values_dropped: 1
+      span.personal_agent.step.iteration: int
+      span.personal_agent.step.tool_count: int
+      span.personal_agent.tool.name:
+        type: string
+        values:
+        - read_skill
+        - web_search
+      span.server.address: string
+      span.server.port: int
+      span.slm.backend_port: int
+      span.slm.cache_reuse: int
+      span.slm.client.trace_id: string
+      span.slm.client_disconnected: bool
+      span.slm.decode_ms: float
+      span.slm.emit_path:
+        type: string
+        values:
+        - chat
+        - streaming
+      span.slm.heartbeat_count: int
+      span.slm.predicted_n: int
+      span.slm.prefill_ms: float
+      span.slm.prompt_n: int
+      span.slm.session_id: string
+      span.slm.ttfb_ms: float
+      span.url.full: string
+      status: keyword
+      statusMessage: string
+      traceDuration: unknown

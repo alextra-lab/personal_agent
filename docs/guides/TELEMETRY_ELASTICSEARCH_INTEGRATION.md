@@ -178,7 +178,7 @@ The `delete` phase `min_age` of each policy file in `docker/elasticsearch/`:
 | Delete after | Policy files |
 |---|---|
 | 30 days | `slm-requests-ilm-policy.json` |
-| 123 days | `ilm-policy.json` (`agent-logs`), `captains-captures-ilm-policy.json`, `captains-funnel-events-ilm-policy.json`, `caddy-access-ilm-policy.json`, `topology-ilm-policy.json`, `monitors-cache-erosion-ilm-policy.json`, `monitors-cache-reset-cadence-ilm-policy.json`, `monitors-delivery-ratio-ilm-policy.json`, `monitors-projector-health-ilm-policy.json`, `monitors-slm-health-ilm-policy.json` |
+| 123 days | `ilm-policy.json` (`agent-logs`), `captains-captures-ilm-policy.json`, `captains-funnel-events-ilm-policy.json`, `caddy-access-ilm-policy.json`, `topology-ilm-policy.json`, `monitors-cache-erosion-ilm-policy.json`, `monitors-cache-reset-cadence-ilm-policy.json`, `monitors-delivery-ratio-ilm-policy.json`, `monitors-projector-health-ilm-policy.json`, `monitors-schema-reference-ilm-policy.json`, `monitors-slm-health-ilm-policy.json` |
 | 180 days | `captains-reflections-ilm-policy.json`, `monitors-joinability-ilm-policy.json` |
 | 365 days | `insights-ilm-policy.json`, `user-turn-ratings-ilm-policy.json` |
 

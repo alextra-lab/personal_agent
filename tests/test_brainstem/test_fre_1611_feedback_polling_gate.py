@@ -29,6 +29,7 @@ async def _run_one_tick(*, polling_enabled: bool) -> AsyncMock:
     scheduler.slm_health_probe_enabled = False
     scheduler.cache_erosion_probe_enabled = False
     scheduler.delivery_ratio_probe_enabled = False
+    scheduler.schema_reference_check_enabled = False
     scheduler._last_domain_guard_warm_run = now
     scheduler._last_freshness_review_week = now.isocalendar()[:2]
     scheduler._last_kg_stats_projection_date = now.date()

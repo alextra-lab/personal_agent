@@ -1,0 +1,36 @@
+{
+  "policy": {
+    "_meta": {
+      "description": "ILM for agent-monitors-schema-reference-* (monthly index agent-monitors-schema-reference-YYYY-MM, FRE-1897; 1 doc/day at the default daily interval). min_age-based delete from index creation (no rollover write-alias, mirrors the delivery-ratio precedent). Retention: 123d (owner rule 2026-10-03: a monthly index keeps the current month plus 3 full months; the longest 4-month run is 123 days). warm forcemerge fires at 32d so the current monthly index isn't merged while still open.",
+      "retention_days": 123,
+      "managed_by": "scripts/setup-elasticsearch.sh"
+    },
+    "phases": {
+      "hot": {
+        "min_age": "0ms",
+        "actions": {
+          "set_priority": {
+            "priority": 100
+          }
+        }
+      },
+      "warm": {
+        "min_age": "32d",
+        "actions": {
+          "forcemerge": {
+            "max_num_segments": 1
+          },
+          "set_priority": {
+            "priority": 50
+          }
+        }
+      },
+      "delete": {
+        "min_age": "123d",
+        "actions": {
+          "delete": {}
+        }
+      }
+    }
+  }
+}

@@ -1070,6 +1070,7 @@ class TestCacheErosionCompressedInterval:
         # below, so disable/pre-satisfy each of them rather than let noise into the
         # measurement.
         scheduler.delivery_ratio_probe_enabled = False
+        scheduler.schema_reference_check_enabled = False
         scheduler.joinability_probe_enabled = False
         scheduler.slm_health_probe_enabled = False
         scheduler._last_domain_guard_warm_run = datetime.now(timezone.utc)
@@ -1138,6 +1139,7 @@ class TestDeliveryRatioCompressedInterval:
         scheduler.cache_erosion_probe_enabled = False
         scheduler.joinability_probe_enabled = False
         scheduler.slm_health_probe_enabled = False
+        scheduler.schema_reference_check_enabled = False
         scheduler._last_domain_guard_warm_run = datetime.now(timezone.utc)
         scheduler._lifecycle_es_client = AsyncMock()
 
@@ -1218,6 +1220,7 @@ class TestSchedulerRootSpans:
         scheduler.slm_health_probe_enabled = False
         scheduler.cache_erosion_probe_enabled = False
         scheduler.delivery_ratio_probe_enabled = False
+        scheduler.schema_reference_check_enabled = False
         scheduler._last_domain_guard_warm_run = now
         scheduler._last_freshness_review_week = now.isocalendar()[:2]
         scheduler._last_kg_stats_projection_date = now.date()
@@ -1320,3 +1323,76 @@ class TestSchedulerRootSpans:
             assert record.get("trace_id") == expected_trace_id
             assert record.get("span_id") == expected_span_id
             assert record.get("kind") == "system:scheduler.session_summary"
+
+
+@pytest.mark.asyncio
+class TestSchemaReferenceCheckScheduling:
+    """FRE-1897: the daily schema-reference check runs from the lifecycle loop."""
+
+    _RUNNER = (
+        "personal_agent.observability.schema_reference.scheduler_runner."
+        "run_scheduled_schema_reference_check"
+    )
+
+    async def _run_loop(self, scheduler, mock_runner, *, last_run):
+        scheduler.running = True
+        scheduler._last_schema_reference_check_run = last_run
+        scheduler._backfill_es_logger = None
+        scheduler._last_disk_check = datetime.now(timezone.utc)
+
+        async def stop_after_first_sleep(_: float) -> None:
+            scheduler.running = False
+
+        with (
+            patch("personal_agent.brainstem.scheduler.asyncio.sleep", new=stop_after_first_sleep),
+            patch("personal_agent.brainstem.scheduler.settings") as mock_settings,
+            patch(self._RUNNER, new=mock_runner),
+        ):
+            mock_settings.data_lifecycle_enabled = False
+            mock_settings.insights_enabled = False
+            await scheduler._lifecycle_loop()
+
+    async def test_runs_when_due_and_advances_the_timestamp(self, scheduler):
+        mock_runner = AsyncMock(return_value=MagicMock())
+        await self._run_loop(scheduler, mock_runner, last_run=None)
+        mock_runner.assert_awaited_once()
+        assert scheduler._last_schema_reference_check_run is not None
+
+    async def test_skips_within_the_interval(self, scheduler):
+        mock_runner = AsyncMock(return_value=MagicMock())
+        await self._run_loop(scheduler, mock_runner, last_run=datetime.now(timezone.utc))
+        mock_runner.assert_not_awaited()
+
+    async def test_a_runner_exception_does_not_advance_the_timestamp(self, scheduler):
+        mock_runner = AsyncMock(side_effect=RuntimeError("store down"))
+        await self._run_loop(scheduler, mock_runner, last_run=None)  # must not raise
+        mock_runner.assert_awaited_once()
+        assert scheduler._last_schema_reference_check_run is None
+
+    async def test_a_none_return_does_not_advance_the_timestamp(self, scheduler):
+        mock_runner = AsyncMock(return_value=None)
+        await self._run_loop(scheduler, mock_runner, last_run=None)
+        mock_runner.assert_awaited_once()
+        assert scheduler._last_schema_reference_check_run is None
+
+    async def test_a_disabled_check_is_not_called(self, scheduler):
+        scheduler.schema_reference_check_enabled = False
+        mock_runner = AsyncMock(return_value=MagicMock())
+        await self._run_loop(scheduler, mock_runner, last_run=None)
+        mock_runner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+class TestSchemaReferenceSettingsWiring:
+    async def test_enabled_and_interval_come_from_settings(self):
+        with (
+            patch.object(scheduler_module.settings, "schema_reference_check_enabled", False),
+            patch.object(
+                scheduler_module.settings, "schema_reference_check_interval_seconds", 7200
+            ),
+        ):
+            sched = BrainstemScheduler()
+            assert sched.schema_reference_check_enabled is False
+            assert sched.schema_reference_check_interval_seconds == 7200
+            if sched.running:
+                await sched.stop()

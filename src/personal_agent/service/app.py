@@ -55,7 +55,12 @@ from personal_agent.service.auth import (
     get_request_user,
     upsert_display_name_for_email,
 )
-from personal_agent.service.database import AsyncSessionLocal, get_db_session, init_db
+from personal_agent.service.database import (
+    AsyncSessionLocal,
+    database_reachable,
+    get_db_session,
+    init_db,
+)
 from personal_agent.service.idempotency import get_deduplicator
 from personal_agent.service.models import (
     ConstraintPreferenceUpdate,
@@ -2112,20 +2117,20 @@ HealthResponse = dict[str, Any]
 
 @app.get("/health")
 async def health_check() -> HealthResponse:
-    """Service health check endpoint."""
+    """Service health check endpoint.
+
+    The database state comes from a short probe (FRE-1905).
+    """
     return {
         "status": "healthy",
         "build_fingerprint": settings.build_fingerprint,
         "components": {
-            "database": "connected",
+            "database": "connected" if await database_reachable() else "disconnected",
             "elasticsearch": "connected"
             if es_handler and es_handler._connected
             else "disconnected",
             "neo4j": "connected" if memory_service and memory_service.connected else "disconnected",
             "second_brain": "running" if scheduler and scheduler.running else "stopped",
-            "mcp_gateway": "connected"
-            if mcp_adapter and getattr(mcp_adapter, "client", None)
-            else "disconnected",
         },
     }
 

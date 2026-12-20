@@ -56,7 +56,7 @@ curl "$AGENT_SLM_BASE_URL/health"
 open http://localhost:9000/docs
 ```
 
-`/health` returns `{"status": "healthy", "build_fingerprint": ..., "components": {...}}`. The components are `database`, `elasticsearch`, `neo4j`, `second_brain` and `mcp_gateway`. Source: `src/personal_agent/service/app.py`, function `health_check`.
+`/health` returns `{"status": "healthy", "build_fingerprint": ..., "components": {...}}`. The components are `database`, `elasticsearch`, `neo4j` and `second_brain`. `database` comes from a short `SELECT 1` probe (2 s limit), so it reads `disconnected` when Postgres is down. Source: `src/personal_agent/service/app.py`, function `health_check`.
 
 The health URL of the model server is the origin of `AGENT_SLM_BASE_URL` plus `/health`. The setting `AGENT_SLM_HEALTH_URL` overrides it. Source: `settings.py`, property `resolved_slm_health_url`.
 
@@ -456,7 +456,6 @@ If the command fails, check that `AGENT_SLM_BASE_URL` is set and that the llama.
 1. Verify that Docker runs: `docker ps`
 2. Check the setting: `AGENT_MCP_GATEWAY_ENABLED=true` in `.env`
 3. Check the logs for initialization errors
-4. Check the `mcp_gateway` component in the `/health` response
 
 **Known limitations**:
 - MCP integration needs async execution. The service handles this automatically.

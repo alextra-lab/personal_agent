@@ -250,8 +250,7 @@ Health check endpoint. The Docker Compose health check calls it.
     "database": "connected",
     "elasticsearch": "connected",
     "neo4j": "connected",
-    "second_brain": "running",
-    "mcp_gateway": "disconnected"
+    "second_brain": "running"
   }
 }
 ```

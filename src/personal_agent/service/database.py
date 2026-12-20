@@ -1,7 +1,9 @@
 """Database connection management."""
 
+import asyncio
 from typing import AsyncGenerator
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from personal_agent.config.settings import get_settings
@@ -15,6 +17,31 @@ engine = create_async_engine(
 
 # Session factory
 AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+
+# FRE-1905: upper bound for the /health database probe.
+HEALTH_PROBE_TIMEOUT_SECONDS = 2.0
+
+
+async def database_reachable() -> bool:
+    """Report whether Postgres answers a trivial query within a short timeout.
+
+    SQLAlchemy keeps no up/down state for a pool, so only a round trip can tell.
+    The probe never raises and never waits longer than ``HEALTH_PROBE_TIMEOUT_SECONDS``.
+
+    Returns:
+        True when ``SELECT 1`` succeeds, False on any error or timeout.
+    """
+
+    async def _probe() -> None:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+
+    try:
+        await asyncio.wait_for(_probe(), timeout=HEALTH_PROBE_TIMEOUT_SECONDS)
+    except Exception:  # noqa: BLE001 - any failure, including a timeout, means "not reachable"
+        return False
+    return True
 
 
 async def init_db() -> None:

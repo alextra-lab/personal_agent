@@ -144,15 +144,11 @@ the owner's decision.
 * Every log line and every error message passes through a redactor that holds the secrets.
 * The repository holds no hostname. Tests use `example.invalid` and a fake gateway on loopback.
 
-## Proposed trust-ladder row (owner adds it)
+## Authority
 
-Only the owner moves a row of the trust ladder. This text is a proposal. It grants nothing, and
-master does not add it. The owner may paste it into the table in `docs/plans/OWNER_CONSOLE.md`, with
-a date and the owner's name in the `Granted` column:
-
-| Action class | Level | Granted | Promotes when | Demotes when |
-|---|---|---|---|---|
-| **Probe turns** as the probe user, through `make probe-turn`, under the daily cost cap: one turn to check what a deploy changed, then read it back with `make probe-read`. The owner's own identity is never used, and a turn as the owner keeps the rule "never fire a live turn without an explicit OK" | `do-and-report` | `<date> · owner` | — | a probe turn reaches the owner's data, the daily cap is exceeded, or a probe turn runs while the owner tests or a measurement window is open on the Mac model server |
+The trust ladder in `docs/plans/OWNER_CONSOLE.md` holds the grant. The owner granted probe turns on
+the local model on 2026-12-20, at `standing-approved`. A probe turn on a paid model, or any turn as
+the owner, still needs the owner's OK for that turn. Only the owner moves a ladder row.
 
 ## What a probe cannot test
 

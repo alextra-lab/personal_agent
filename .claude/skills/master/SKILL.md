@@ -84,6 +84,9 @@ reviewed. Then `git pull --ff-only` on `main`, and move the ticket to `Awaiting 
   - Stop at once if the owner has a test running, or if a measurement window is open on the Mac model
     server. Probe turns load that server.
   - Use the probe user only. A turn as the owner needs the owner's explicit OK, as before.
+  - The row covers the local model only. Do not pass `MODEL=` for a paid deployment without the
+    owner's OK for that turn. If the `primary` role is bound to a paid deployment, the row does not
+    apply. Check `provider` on the turn's `model_call_completed` events in `make probe-read`.
   - A probe turn cannot test the phone, for example the iOS location prompt. Send those checks to the
     owner.
 - If only the owner can check it, send one short numbered test.

@@ -104,8 +104,15 @@ def _mock_llm() -> MagicMock:
     return client
 
 
-async def _drive_step_llm_call(ctx: object, mock_llm: MagicMock) -> None:
+async def _drive_step_llm_call(
+    ctx: object, mock_llm: MagicMock, tool_defs: list[dict[str, object]] | None = None
+) -> None:
+    import personal_agent.orchestrator.executor as _ex
     from personal_agent.telemetry.trace import TraceContext
+
+    # The executor caches its registry in a module global: clear it, so the patch below decides
+    # which tools the turn holds.
+    _ex._tool_registry = None
 
     session = MagicMock()
     session.add_message = AsyncMock()
@@ -115,7 +122,9 @@ async def _drive_step_llm_call(ctx: object, mock_llm: MagicMock) -> None:
         patch("personal_agent.llm_client.factory.get_llm_client", return_value=mock_llm),
         patch(
             "personal_agent.orchestrator.executor.get_default_registry",
-            return_value=MagicMock(get_tool_definitions_for_llm=MagicMock(return_value=[])),
+            return_value=MagicMock(
+                get_tool_definitions_for_llm=MagicMock(return_value=tool_defs or [])
+            ),
         ),
     ):
         from personal_agent.orchestrator.executor import step_llm_call
@@ -295,8 +304,19 @@ async def test_the_executor_names_get_location_only_with_location_enabled(
     monkeypatch.setattr(settings, "location_enabled", enabled)
     ctx = _make_ctx()
     mock_llm = _mock_llm()
+    # The tool is registered with location_enabled, so the turn holds it only then (FRE-1892).
+    get_location_def: list[dict[str, object]] = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_location",
+                "description": "d",
+                "parameters": {"type": "object"},
+            },
+        }
+    ]
 
-    await _drive_step_llm_call(ctx, mock_llm)
+    await _drive_step_llm_call(ctx, mock_llm, get_location_def if enabled else None)
 
     tail = _last_user_content(mock_llm.respond.call_args.kwargs["messages"])
     assert ("Call get_location" in tail) is enabled

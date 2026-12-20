@@ -88,7 +88,16 @@ async def _first_call(message: str) -> dict[str, Any]:
         channel=Channel.CHAT,
     )
     ctx.turn_started_at = _STARTED
-    tools = [{"name": "read_skill", "description": "d", "parameters": {"type": "object"}}]
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_skill",
+                "description": "d",
+                "parameters": {"type": "object"},
+            },
+        }
+    ]
     with (
         patch("personal_agent.llm_client.factory.get_llm_client", return_value=client),
         patch(

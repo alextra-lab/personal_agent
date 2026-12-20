@@ -942,13 +942,36 @@ def _primary_tool_definitions(ctx: ExecutionContext) -> list[dict[str, Any]]:
         _tool_registry = get_default_registry()
     from personal_agent.orchestrator.prompt_prefix import primary_tool_definitions
 
-    # FRE-1886: a probe turn is offered only the tools of the probe allow-list.
-    probe_tools = (
-        _get_cached_governance_config().probe_tools  # type: ignore[attr-defined]
-        if ctx.probe_turn
-        else None
+    return primary_tool_definitions(
+        _tool_registry, ctx.mode, ctx.revealed_tools, _probe_allow_list(ctx)
     )
-    return primary_tool_definitions(_tool_registry, ctx.mode, ctx.revealed_tools, probe_tools)
+
+
+def _probe_allow_list(ctx: ExecutionContext) -> list[str] | None:
+    """Return the probe allow-list for a probe turn, ``None`` for any other turn (FRE-1886)."""
+    if not ctx.probe_turn:
+        return None
+    return _get_cached_governance_config().probe_tools  # type: ignore[attr-defined,no-any-return]
+
+
+def _prompt_tool_names(ctx: ExecutionContext) -> tuple[str, ...]:
+    """Return the tools that the turn's static prompt may name (FRE-1892).
+
+    The list is the one of :func:`_primary_tool_definitions` without the revealed tools, so a
+    reveal never changes the prompt start (ADR-0156 A5.8, FRE-1594).
+
+    Args:
+        ctx: The turn's execution context.
+
+    Returns:
+        The tool names, in registry order.
+    """
+    global _tool_registry
+    if _tool_registry is None:
+        _tool_registry = get_default_registry()
+    from personal_agent.orchestrator.prompt_prefix import prompt_tool_names
+
+    return prompt_tool_names(_tool_registry, ctx.mode, _probe_allow_list(ctx))
 
 
 def _skill_provided_refusal(ctx: ExecutionContext, tool_name: str) -> ToolErrorDetail | None:
@@ -7891,7 +7914,10 @@ async def step_llm_call(
     # catalog) has one builder, shared with the prefix warm-up (FRE-1815).
     from personal_agent.orchestrator.prompt_prefix import assemble_base_system_prompt
 
-    _base_prompt = assemble_base_system_prompt(ctx.operator_stanza)
+    # FRE-1892: the prompt names only the tools that the turn passes, so the tool list is
+    # decided first.
+    _prompt_tools = _prompt_tool_names(ctx)
+    _base_prompt = assemble_base_system_prompt(ctx.operator_stanza, _prompt_tools)
     system_prompt: str | None = _base_prompt.text
 
     # Prompt-identity component presence flags (ADR-0078 D1, FRE-405). Set as the
@@ -8235,6 +8261,7 @@ async def step_llm_call(
                 system_prompt or "",
                 tool_strategy=tool_strategy,
                 prompt_injected_tool_text=_prompt_injected_tool_text,
+                tool_names=_prompt_tools,
             )
 
         # Capture the cacheable prefix AFTER all STATIC/SEMI-STATIC assembly
@@ -8251,9 +8278,10 @@ async def step_llm_call(
         _current_datetime_block = render_current_datetime_block(
             ctx.turn_started_at,
             ctx.turn_place,
-            # The tool is registered only with location_enabled. A process-wide setting, so
-            # every model call of the turn renders the same line.
-            get_location_available=settings.location_enabled,
+            # The tool is registered only with location_enabled, and a mode or the probe list
+            # can still withhold it (FRE-1892): the line names it only when the turn holds it.
+            # Both inputs are fixed for the turn, so every model call renders the same line.
+            get_location_available=settings.location_enabled and "get_location" in _prompt_tools,
         )
 
         # ADR-0081 §D2 (FRE-434): frozen append-only layout — the sole layout since

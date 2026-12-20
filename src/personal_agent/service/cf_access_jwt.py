@@ -18,6 +18,12 @@ Configuration: set ``cf_access_team_domain`` and ``cf_access_aud`` in
 The main app is a second Access application with its own audience
 (``cf_access_main_aud``). ``get_main_app_verifier()`` serves it, under the same
 fail-closed rule. The two verifiers never accept each other's tokens.
+
+Every token must carry ``iss`` equal to ``https://<team_domain>`` (FRE-1887).
+
+Only the main-app verifier can accept the probe identity (FRE-1887): a service-token JWT
+has no ``email``, ``common_name`` equal to ``cf_access_probe_client_id`` and an empty
+``sub``. The option is a constructor argument that defaults to off.
 """
 
 from __future__ import annotations
@@ -49,12 +55,19 @@ _JWKS_STALE_RETRY_SECONDS = 60
 
 @dataclass(frozen=True)
 class CFAccessClaims:
-    """The claims we depend on from a verified CF Access JWT."""
+    """The claims we depend on from a verified CF Access JWT.
+
+    ``probe`` is true only for the service-token claim set of the probe identity
+    (FRE-1887), and only when the verifier was built to accept it. Then ``email`` is empty:
+    the caller maps the claim set to ``probe_user_email``. Every other token has the verified
+    ``email`` claim and ``probe`` false.
+    """
 
     email: str
     sub: str
     aud: str
     iss: str
+    probe: bool = False
 
 
 class CFAccessVerifierError(RuntimeError):
@@ -69,10 +82,24 @@ class CFAccessVerifierError(RuntimeError):
 class CFAccessVerifier:
     """Cached JWKS client and JWT verifier scoped to a single team/aud."""
 
-    def __init__(self, *, team_domain: str, audience: str) -> None:
-        """Build a verifier for the given Cloudflare Access team + app aud."""
-        self._team_domain = team_domain.strip().rstrip("/")
+    def __init__(
+        self, *, team_domain: str, audience: str, probe_client_id: str | None = None
+    ) -> None:
+        """Build a verifier for the given Cloudflare Access team + app aud.
+
+        Args:
+            team_domain: The team domain, with or without the ``https://`` scheme.
+            audience: The audience tag of the Access application.
+            probe_client_id: Opt-in for the probe identity (FRE-1887). When non-empty, a
+                token with no ``email`` and with this ``common_name`` is accepted as the
+                probe. Only the main-app verifier passes it. Empty or ``None`` (the
+                default) means that the verifier accepts no token without an ``email``.
+        """
+        domain = team_domain.strip().rstrip("/")
+        self._team_domain = domain.removeprefix("https://")
+        self._issuer = f"https://{self._team_domain}"
         self._audience = audience
+        self._probe_client_id = (probe_client_id or "").strip()
         self._certs_url = f"https://{self._team_domain}/cdn-cgi/access/certs"
         self._jwks: dict[str, Any] = {}
         self._cached_at: float = 0.0
@@ -127,18 +154,42 @@ class CFAccessVerifier:
                 key=jwt.PyJWK(key).key,
                 algorithms=["RS256"],
                 audience=self._audience,
-                options={"require": ["exp", "iat", "aud", "email"]},
+                issuer=self._issuer,
+                options={"require": ["exp", "iat", "aud", "iss"]},
             )
         except (jwt.PyJWTError, RecursionError) as exc:
             # RecursionError: PyJWT < 2.15 let it escape. The 401 contract must not
             # depend on the library version.
             raise CFAccessVerifierError(f"verification failed: {exc}") from exc
 
-        return CFAccessClaims(
-            email=str(claims["email"]).strip().lower(),
-            sub=str(claims.get("sub", "")),
-            aud=str(claims.get("aud", "")),
-            iss=str(claims.get("iss", "")),
+        sub = str(claims.get("sub", ""))
+        aud = str(claims.get("aud", ""))
+        iss = str(claims.get("iss", ""))
+        if "email" in claims:
+            return CFAccessClaims(
+                email=str(claims["email"]).strip().lower(), sub=sub, aud=aud, iss=iss
+            )
+        if self._is_probe_claim_set(claims):
+            return CFAccessClaims(email="", sub=sub, aud=aud, iss=iss, probe=True)
+        # Names only: a refused token is never logged, and the common_name is a client id.
+        raise CFAccessVerifierError(f"no email claim (claims: {sorted(claims)})")
+
+    def _is_probe_claim_set(self, claims: dict[str, Any]) -> bool:
+        """Return True when ``claims`` (no ``email``) are the service token of the probe.
+
+        All of these must hold: the verifier has the probe opt-in, ``common_name`` is a
+        string equal to the configured client id, and ``sub`` is the empty string. A missing
+        ``sub`` is not the probe. The signature, ``exp``, ``iat``, ``aud`` and ``iss`` are
+        already verified.
+        """
+        common_name = claims.get("common_name")
+        sub = claims.get("sub")
+        return (
+            bool(self._probe_client_id)
+            and isinstance(common_name, str)
+            and common_name == self._probe_client_id
+            and isinstance(sub, str)
+            and sub == ""
         )
 
     def _force_cooling_down(self) -> bool:
@@ -253,7 +304,13 @@ def get_main_app_verifier() -> CFAccessVerifier | None:
     if not domain or not aud:
         return None
 
-    _main_app_singleton = CFAccessVerifier(team_domain=domain, audience=aud)
+    # The probe opt-in belongs to this verifier alone (FRE-1887). The artifact verifier
+    # above never sets it.
+    _main_app_singleton = CFAccessVerifier(
+        team_domain=domain,
+        audience=aud,
+        probe_client_id=settings.cf_access_probe_client_id,
+    )
     log.info(
         "cf_access_main_app_verifier_initialized",
         team_domain=domain,

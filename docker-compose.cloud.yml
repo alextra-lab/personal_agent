@@ -384,6 +384,12 @@ services:
       # This entry beats env_file, so compose must run where /opt/seshat/.env is the project
       # .env (it is, on the VPS). Elsewhere it resolves to "" and the push stays silent.
       AGENT_OWNER_NTFY_URL: ${AGENT_OWNER_NTFY_URL:-}
+      # ── Probe service token (FRE-1887) ─────────────────────────────────────────
+      # Client id of the Cloudflare Access service token of the automated test identity. It is
+      # not a secret. The token secret is never given to this service. Empty (the default) means
+      # that no service token is accepted. Set it together with AGENT_PROBE_USER_EMAIL, or the
+      # gateway refuses to start. `:-`, never `:?`.
+      AGENT_CF_ACCESS_PROBE_CLIENT_ID: ${AGENT_CF_ACCESS_PROBE_CLIENT_ID:-}
     ports:
       # Localhost only — Caddy proxies to this port internally
       - "127.0.0.1:9001:9001"

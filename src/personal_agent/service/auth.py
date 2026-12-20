@@ -43,6 +43,9 @@ PROBE_ALLOWED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/chat/stream"),
         ("POST", "/sessions"),
         ("GET", "/sessions"),
+        # The answer of a turn comes over the WebSocket. The route scopes the ticket to a
+        # session of the caller (404 otherwise), and the ticket binds to that session (FRE-1887).
+        ("POST", "/api/ws-ticket"),
     }
 )
 #: The probe's own session: ``GET`` and ``PATCH`` of one session id. The repository scopes the
@@ -222,18 +225,23 @@ async def _get_user_with_display_name(db: AsyncSession, email: str) -> tuple[UUI
 
 
 async def _verified_jwt_email(request: Request, trace_id: str) -> str:
-    """Return the email claim of the request's Cloudflare Access JWT.
+    """Return the identity email of the request's Cloudflare Access JWT.
+
+    The identity is the verified ``email`` claim. The one exception is the service-token
+    claim set of the probe (FRE-1887): the verifier accepts it only when it has the probe
+    opt-in, and this function then returns ``probe_user_email``.
 
     Args:
         request: The incoming FastAPI request.
         trace_id: Trace id for the log lines.
 
     Returns:
-        The verified, lowercased ``email`` claim.
+        The verified, lowercased ``email`` claim, or ``probe_user_email`` for the probe.
 
     Raises:
         HTTPException: 503 when the main-app verifier is not configured, 401 when the
-            JWT is absent or fails verification. The 401 is opaque by design.
+            JWT is absent or fails verification, or is the probe while no
+            ``probe_user_email`` is set. The 401 is opaque by design.
     """
     verifier = get_main_app_verifier()
     if verifier is None:
@@ -259,6 +267,14 @@ async def _verified_jwt_email(request: Request, trace_id: str) -> str:
             trace_id=trace_id,
         )
         raise HTTPException(status_code=401, detail="Authentication required") from exc
+    if claims.probe:
+        probe_email = settings.probe_user_email.strip().lower()
+        if not probe_email:
+            log.warning(
+                "request_jwt_probe_without_identity", path=request.url.path, trace_id=trace_id
+            )
+            raise HTTPException(status_code=401, detail="Authentication required")
+        return probe_email
     return claims.email
 
 

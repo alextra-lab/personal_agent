@@ -192,6 +192,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "captains_log_index_prefix",
         "cf_access_aud",
         "cf_access_main_aud",
+        "cf_access_probe_client_id",
         "cf_access_team_domain",
         "cors_allowed_origins",
         "database_admin_url",

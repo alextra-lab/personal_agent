@@ -57,6 +57,7 @@ from personal_agent.llm_client.types import (
     LLMServerError,
     LLMTimeout,
     ModelRole,
+    is_context_window_error,
 )
 from personal_agent.security import DomainGuard, EgressBlockedError
 from personal_agent.telemetry.trace import SystemTraceContext
@@ -294,6 +295,7 @@ async def _dispatch(
     streams: list[bytes | AsyncIterator[bytes] | Exception] | None = None,
     transport_error: Exception | None = None,
     status: int | None = None,
+    error_body: dict[str, Any] | None = None,
     session_id: str | None = "11111111-1111-4111-8111-111111111111",
     capture: Captured | None = None,
     guard: DomainGuard | None = None,
@@ -315,6 +317,7 @@ async def _dispatch(
             instead of answering (FRE-1433). Takes precedence over ``stream``.
         transport_error: Raised by the transport instead of returning a response.
         status: HTTP status to return instead of a 200 SSE stream.
+        error_body: JSON body of that error answer (FRE-1921). Defaults to a stub message.
         session_id: Session id on the trace context (``None`` omits it).
         guard: DomainGuard to inject; defaults to one that refuses nothing.
         concurrent_calls: How many ``respond()`` calls to run at once on one client
@@ -343,7 +346,9 @@ async def _dispatch(
             raise transport_error
         if status is not None:
             return httpx.Response(
-                status, json={"error": {"message": f"stub {status}"}}, request=request
+                status,
+                json=error_body or {"error": {"message": f"stub {status}"}},
+                request=request,
             )
         if streams is not None:
             body_for_request = streams[min(len(captured.bodies), len(streams)) - 1]
@@ -1002,6 +1007,46 @@ class TestRetryAndTimeoutParity:
         with pytest.raises(LLMServerError):
             await _dispatch(status=500, max_retries=1, capture=captured)
         assert len(captured.bodies) == 3
+
+    @pytest.mark.asyncio
+    async def test_the_retry_policy_stays_off_the_wire(self) -> None:
+        """FRE-1921: ``retry_policy`` is a litellm control kwarg, not a request field."""
+        captured = await _dispatch()
+        assert "retry_policy" not in captured.body
+        assert "num_retries" not in captured.body
+
+    @pytest.mark.asyncio
+    async def test_a_context_window_error_is_not_retried(self) -> None:
+        """FRE-1921 AC-3: the same request overflows the same window, so it is sent once.
+
+        The body is the llama.cpp answer to a prompt over ``n_ctx``. Before the fix the budget
+        of 3 retries sent this request 4 times at the transport (measured).
+        """
+        captured = Captured()
+        with pytest.raises(Exception) as raised:  # noqa: PT011 - the class is asserted below
+            await _dispatch(
+                status=400,
+                error_body={
+                    "error": {
+                        "code": 400,
+                        "type": "exceed_context_size_error",
+                        "message": (
+                            "request (137239 tokens) exceeds the available context size "
+                            "(131072 tokens), try increasing it"
+                        ),
+                        "n_prompt_tokens": 137239,
+                        "n_ctx": 131072,
+                    }
+                },
+                max_retries=3,
+                capture=captured,
+            )
+        assert is_context_window_error(raised.value), type(raised.value)
+        # The error text still ends "LiteLLM Retried: N times". litellm writes the configured
+        # `num_retries` there whether or not a retry ran, so the request count is the evidence.
+        assert len(captured.bodies) == 1, (
+            f"a context-window error was retried: transport saw {len(captured.bodies)} requests"
+        )
 
     @pytest.mark.asyncio
     async def test_role_timeout_is_the_read_budget_not_the_connect_budget(self) -> None:

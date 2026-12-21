@@ -118,7 +118,7 @@ from personal_agent.orchestrator.worker_types import (
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import BROKEN_TOOL_CALL_REPLY
 from personal_agent.telemetry.trace import TraceContext
-from personal_agent.tools.contract import dispatch_error
+from personal_agent.tools.contract import dispatch_error, result_tokens
 from personal_agent.tools.read_skill import ReadSkillError, narrow_read_skill_definition
 
 logger = structlog.get_logger(__name__)
@@ -635,8 +635,12 @@ def _trim_for_landing(
     messages: list[dict[str, Any]],
     max_tokens: int,
     context_length: int | None,
+    *,
+    measured_prompt_tokens: int | None = None,
+    measured_message_count: int = 0,
+    tools_tokens: int = 0,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Stub oldest tool-result contents until the landing prompt fits (FRE-1522).
+    """Stub oldest tool-result contents until the landing prompt fits (FRE-1522, FRE-1921).
 
     Best-effort, not a guarantee: it stops once every droppable tool result is
     stubbed, even if the estimate still exceeds ``context_length`` (the protected
@@ -654,10 +658,16 @@ def _trim_for_landing(
     always sees at least the most recent thing it just did. Never touches a
     ``read_skill`` result: a loaded skill stays loaded for the task (ADR-0156 D2.4).
 
-    The estimate covers only the message list, like every other estimate in this
-    codebase (``context_window.py``'s own budget trim has the same scope) — it does
-    not add the retained ``tools`` array's own token cost when the landing call keeps
-    it, which is a known, bounded approximation, not a hard guarantee either.
+    The estimate has the same baseline as the context reserve
+    (:func:`_estimate_next_prompt_tokens`, FRE-1921): the server-reported prompt size of
+    the last round (it covers the system prompt, the history and the ``tools`` array that
+    round sent), plus an estimate of the messages added since, minus the
+    estimate of each result this function stubs. An estimate of the whole list reads
+    web-search text at about 4 characters per token where the model tokenizes it at about
+    3, and leaves out the ``tools`` array, so it called a prompt that the server measured
+    over the window a fit (trace dd68bc0c). The estimate of a stub is usually below the true
+    saving, so the error runs toward trimming too much, not too little. When there
+    is no measurement, the whole list is estimated and ``tools_tokens`` is added.
 
     Args:
         messages: The full message list a landing call would otherwise send.
@@ -665,6 +675,12 @@ def _trim_for_landing(
         context_length: The deployment's catalog context window, or ``None`` when
             undeclared — the trim is a no-op in that case, the same "inactive"
             reading :func:`_resolve_deployment_context_length` documents.
+        measured_prompt_tokens: The last round's server-reported ``prompt_tokens``, or
+            ``None`` when no round reported one.
+        measured_message_count: How many of ``messages`` that measurement covers. A count
+            past the end of the list voids the measurement.
+        tools_tokens: The token estimate of the ``tools`` array the landing call keeps.
+            Used only without a measurement: a measured round already sent that array.
 
     Returns:
         A tuple of (message list, tool results dropped, characters dropped). The
@@ -682,20 +698,28 @@ def _trim_for_landing(
     # messages are one task, so every read_skill result is this turn's (ADR-0156 D2.4).
     droppable = [i for i in tool_indices[:-1] if messages[i].get("name") != "read_skill"]
     trimmed = list(messages)
+    if measured_prompt_tokens is not None and 0 <= measured_message_count <= len(messages):
+        prompt_tokens = measured_prompt_tokens + estimate_messages_tokens(
+            messages[measured_message_count:]
+        )
+    else:
+        prompt_tokens = estimate_messages_tokens(messages) + tools_tokens
     dropped_results = 0
     dropped_chars = 0
     for i in droppable:
-        if estimate_messages_tokens(trimmed) + max_tokens <= context_length:
+        if prompt_tokens + max_tokens <= context_length:
             break
         original = trimmed[i]
         content = str(original.get("content") or "")
         tool_name = str(original.get("name") or "tool")
-        trimmed[i] = {
+        stub = {
             **original,
             "content": (
                 f"[stubbed: {tool_name} result, {len(content):,} chars, dropped to fit the landing]"
             ),
         }
+        prompt_tokens -= estimate_messages_tokens([original]) - estimate_messages_tokens([stub])
+        trimmed[i] = stub
         dropped_results += 1
         dropped_chars += len(content)
     return trimmed, dropped_results, dropped_chars
@@ -1234,6 +1258,10 @@ class _ToolLoopState:
     # history on every round.
     last_round_prompt_tokens: int | None = None
     last_round_message_count: int = 0
+    # FRE-1921: the most tokens one round has added to the prompt, measured by the server as
+    # the difference between two consecutive rounds' `usage.prompt_tokens`. The context
+    # reserve adds it to the current estimate, so it fires one round before the window.
+    largest_round_tokens: int = 0
     # FRE-1607 B3: the skills whose body read_skill returned to this worker, in load order.
     skills_loaded: list[str] = field(default_factory=list)
     # FRE-1419: the run_python call that is in flight (dispatched, not yet absorbed). It
@@ -1715,8 +1743,17 @@ async def _write_landing_report(
     landing_input = (
         [*state.messages, _landing_schema_message()] if schema_in_suffix else state.messages
     )
+    # FRE-1921: the trim measures with the reserve's baseline. The `tools` array is counted
+    # only when no round measured one (a measured round sent the same array).
     landing_messages, dropped_results, dropped_chars = _trim_for_landing(
-        landing_input, landing_max_tokens, landing_context_length
+        landing_input,
+        landing_max_tokens,
+        landing_context_length,
+        measured_prompt_tokens=state.last_round_prompt_tokens,
+        measured_message_count=state.last_round_message_count,
+        tools_tokens=(
+            result_tokens(json.dumps(tool_defs, default=str)) if retains_tools and tool_defs else 0
+        ),
     )
     if dropped_results:
         logger.info(
@@ -2181,14 +2218,18 @@ async def _run_tool_loop(
                 )
             else:
                 estimated_prompt_tokens = _estimate_next_prompt_tokens(state)
+                # FRE-1921: one round ahead. A round can add more than the reserve (two web
+                # searches added about 28,000 tokens against 16,000), so the check on the
+                # current estimate alone can first fire with the prompt already over the window.
                 if (
-                    estimated_prompt_tokens
+                    estimated_prompt_tokens + state.largest_round_tokens
                     > context_length - settings.sub_agent_context_reserve_tokens
                 ):
                     logger.info(
                         "sub_agent_landing_reserved",
                         reason="context",
                         estimated_prompt_tokens=estimated_prompt_tokens,
+                        largest_round_tokens=state.largest_round_tokens,
                         context_length=context_length,
                         tool_iterations=state.tool_iterations,
                         trace_id=trace_id,
@@ -2313,6 +2354,10 @@ async def _run_tool_loop(
         round_finish_reason = _extract_finish_reason(raw_response)
         prompt_tokens = _extract_prompt_tokens(raw_response)
         if prompt_tokens is not None:
+            if state.last_round_prompt_tokens is not None:
+                state.largest_round_tokens = max(
+                    state.largest_round_tokens, prompt_tokens - state.last_round_prompt_tokens
+                )
             state.last_round_prompt_tokens = prompt_tokens
             state.last_round_message_count = len(state.messages)
 

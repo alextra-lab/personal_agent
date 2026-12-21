@@ -30,6 +30,9 @@
  *    unmatched call, "Allow for this session" lets the same call run again
  *    without a card.
  *    Expected: the stream resumes, response appears in chat.
+ *    With the connection closed (airplane mode) the modal stays open and says "Not sent: the
+ *    connection is closed. Try again when it is back." A click after the reconnect sends it
+ *    (FRE-1914).
  *
  * 6. Repeat step 1, click Deny — modal dismisses, agent aborts the tool.
  *    Expected: agent reports the denial in chat.

@@ -112,9 +112,9 @@ async function openTurn() {
 }
 
 /**
- * The server replays the card to the same page. An attach resets the client watermark to 0
- * first (FRE-1543). The hook drops a seq that it handled already, unless a history seed reset
- * that mark (`seedMessages`, which the history load calls before an attach).
+ * The server replays the card to a page that holds the hook state. An attach resets the client
+ * watermark to 0 first (FRE-1543), and the history load calls `seedMessages` before it attaches.
+ * That call resets the hook's own seq mark. Without both resets the hook drops the replayed seq.
  */
 function replay(
   hook: ReturnType<typeof renderHook<ReturnType<typeof useAgentStream>, unknown>>,

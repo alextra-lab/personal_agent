@@ -174,11 +174,14 @@ async def _record_cost(
 
 perplexity_query_tool = ToolDefinition(
     name="perplexity_query",
+    # FRE-1929: the text of the final prompt review. The answer is background, not a citable
+    # source, and it cannot replace a failed web_search. tests/.../test_fre1929_primary_prompt.py
+    # compares it with a copy of the reviewed text.
     description=(
-        "Ask Perplexity AI a question and get a web-sourced synthesized answer with citation "
-        "URLs. Use it when web_search snippets are not enough and you need a summary with "
-        "traceable sources. Do not use it for routine factual lookups (use web_search: faster "
-        "and private) or for library API docs (use get_library_docs). "
+        "Use Perplexity to explore a broad question before searching for sources. Its "
+        "synthesized answer is background. Each claim needs confirmation from a citable page. "
+        "It cannot replace a failed web_search. Do not use it for routine factual lookups (use "
+        "web_search: faster and private) or for library API docs (use get_library_docs). "
         "Modes: 'ask' (default, fast), 'reason' (retrieval plus multi-step analysis), "
         "'research' (deep multi-source survey, much slower and costlier — only for broad "
         "comparisons). The query is sent to an external service, and the answer can be wrong; "

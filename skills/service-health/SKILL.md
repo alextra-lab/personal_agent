@@ -1,6 +1,10 @@
 ---
 name: service-health
-description: Probes whether Postgres, Elasticsearch, Neo4j, Redis and Tempo answer, and reads the health monitor of the local model server. Tests the four backends with the probe_services tool, reads the Tempo status with curl and the monitor with the search_logs tool. Use when the task is whether a service is up, reachable or healthy, before saying that it is up or down. Not for model-call latency, which the `model-latency` skill gives, for the data of the knowledge graph, which the `graph-inspection` skill gives, or for the other monitor indices, which the `log-search` skill gives.
+description: >-
+  Checks whether Postgres, Elasticsearch, Neo4j, Redis and Tempo answer, and reads the health
+  monitor of the local model server. Use before you say that a service is up or down. Not for
+  model-call latency (`model-latency`), the data of the knowledge graph (`graph-inspection`) or the
+  other monitor indices (`log-search`).
 metadata:
   provides-tools: search_logs, probe_services
 ---

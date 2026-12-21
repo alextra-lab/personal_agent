@@ -37,29 +37,32 @@ from personal_agent.orchestrator.prompt_prefix import (
     prompt_tool_names,
 )
 from personal_agent.orchestrator.prompts import (
+    _TOOL_RULES,
     GROUNDING_CONTRACT_PROMPT,
     REASONING_DISCIPLINE_PROMPT,
+    SKILLS_HEADER_PROMPT,
     TOOL_FAILURE_PROMPT,
     TOOL_USE_NATIVE_PROMPT,
+    TOOL_USE_PROMPT_INJECTED,
+    WHO_YOU_ARE_PROMPT,
     get_tool_awareness_prompt,
+    how_you_work_prompt,
     tool_use_prompt,
     tool_use_rules,
 )
 from personal_agent.orchestrator.session import SessionManager
-from personal_agent.orchestrator.skills import assemble_skill_catalog
+from personal_agent.orchestrator.skills import assemble_skill_catalog as _assemble_skill_catalog
 from personal_agent.orchestrator.types import ExecutionContext
 from personal_agent.tools.registry import ToolRegistry
 
-# The tool-use rules as they were on main before FRE-1892, copied byte for byte. A change of one
-# character in the rules of the owner's turn must fail here, because FRE-1815 needs that prompt
-# start to stay the same.
-_RULES_BEFORE_FRE_1892 = "Rules:\n- If no tool is needed to answer accurately, respond directly without calling any tool.\n- Do not invent tools or parameters. If no tool fits, say so directly.\n- Never describe the outcome of a system action (database write, file edit, API call, graph upsert) unless an actual tool call in this turn performed it and returned a result. If you have no tool for a requested action, say so plainly — do not narrate success, invent counts, or fabricate payloads you did not produce.\n- Say that something is verified, confirmed or healthy only if a tool result from this turn shows it for that exact thing. An earlier answer, also your own, is a claim to check, not evidence. A helper's report is a source, but make no claim stronger than the report. Say that something does not exist, stopped or did not happen only if your query could have found it. An empty result is not proof: first check that the same query finds a known case, or read the field that holds the value. Otherwise write \"not checked\" or \"my queries did not find it\".\n- Provide ALL required parameters as specified by each tool's schema.\n- PARALLEL CALLS: When a task needs multiple independent tool calls (e.g. checking errors AND checking memory AND checking infra health), issue ALL of them in a SINGLE response as multiple tool_calls entries. Never call them one at a time when they are independent — batching saves iterations.\n- Efficiency: Prefer synthesizing with gathered data over additional lookups. If you have enough information to answer, synthesize immediately. The harness sets the limit on tool rounds, which you cannot see, and announces the rounds left when few remain. State no limit of your own.\n- After tool results are returned, synthesize a final natural-language answer. Do NOT request the same tool again unless the path/args must change.\n- Search is not gated on whether the topic \"sounds recent\". Call web_search for quick lookups (paid; the query goes to Exa and Brave) whenever you need to make a factual claim and memory, tool results, or the user's own words so far don't already give you a source for it — current events and CVEs need this exactly as much as any other unsourced claim does, and no more. Pass categories='it' for technical queries, 'science' for research, 'news' for current events.\n- web_search results are directly citable. If snippets are insufficient, use fetch_url to read the full page — its fetched page content is an admissible citation source; the URL you pass is not, and a `bash`/curl fetch of the same page is not admissible at all.\n- For a forecast, call weather (citable).\n- perplexity_query's synthesized output cannot be cited under the grounding contract — reach for it only for background research you will re-verify from a citable source before asserting anything from it, never as the source itself.\n- Do NOT answer from your own knowledge when live information is needed; always search first."
-
-# The two tool-use prompts as main built them before FRE-1892, copied byte for byte.
-_NATIVE_BEFORE_FRE_1892 = "You are a tool-using assistant.\n\nWhen tools are provided, you may call them to gather facts. Use ONLY the provided tool names and EXACT parameter names.\n\nIf you need to call a tool, use native function calling (the tool_calls mechanism). Do NOT embed tool calls as text in your response.\n\nRules:\n- If no tool is needed to answer accurately, respond directly without calling any tool.\n- Do not invent tools or parameters. If no tool fits, say so directly.\n- Never describe the outcome of a system action (database write, file edit, API call, graph upsert) unless an actual tool call in this turn performed it and returned a result. If you have no tool for a requested action, say so plainly — do not narrate success, invent counts, or fabricate payloads you did not produce.\n- Say that something is verified, confirmed or healthy only if a tool result from this turn shows it for that exact thing. An earlier answer, also your own, is a claim to check, not evidence. A helper's report is a source, but make no claim stronger than the report. Say that something does not exist, stopped or did not happen only if your query could have found it. An empty result is not proof: first check that the same query finds a known case, or read the field that holds the value. Otherwise write \"not checked\" or \"my queries did not find it\".\n- Provide ALL required parameters as specified by each tool's schema.\n- PARALLEL CALLS: When a task needs multiple independent tool calls (e.g. checking errors AND checking memory AND checking infra health), issue ALL of them in a SINGLE response as multiple tool_calls entries. Never call them one at a time when they are independent — batching saves iterations.\n- Efficiency: Prefer synthesizing with gathered data over additional lookups. If you have enough information to answer, synthesize immediately. The harness sets the limit on tool rounds, which you cannot see, and announces the rounds left when few remain. State no limit of your own.\n- After tool results are returned, synthesize a final natural-language answer. Do NOT request the same tool again unless the path/args must change.\n- Search is not gated on whether the topic \"sounds recent\". Call web_search for quick lookups (paid; the query goes to Exa and Brave) whenever you need to make a factual claim and memory, tool results, or the user's own words so far don't already give you a source for it — current events and CVEs need this exactly as much as any other unsourced claim does, and no more. Pass categories='it' for technical queries, 'science' for research, 'news' for current events.\n- web_search results are directly citable. If snippets are insufficient, use fetch_url to read the full page — its fetched page content is an admissible citation source; the URL you pass is not, and a `bash`/curl fetch of the same page is not admissible at all.\n- For a forecast, call weather (citable).\n- perplexity_query's synthesized output cannot be cited under the grounding contract — reach for it only for background research you will re-verify from a citable source before asserting anything from it, never as the source itself.\n- Do NOT answer from your own knowledge when live information is needed; always search first.\n"
-_INJECTED_BEFORE_FRE_1892 = 'You are a tool-using assistant.\n\nYou have access to tools listed below. To call a tool, emit exactly this format (one per tool call):\n[TOOL_REQUEST]{"name":"tool_name","arguments":{...}}[END_TOOL_REQUEST]\n\nIf you call a tool, do NOT answer the user yet — wait for the tool result first.\n\nRules:\n- If no tool is needed to answer accurately, respond directly without calling any tool.\n- Do not invent tools or parameters. If no tool fits, say so directly.\n- Never describe the outcome of a system action (database write, file edit, API call, graph upsert) unless an actual tool call in this turn performed it and returned a result. If you have no tool for a requested action, say so plainly — do not narrate success, invent counts, or fabricate payloads you did not produce.\n- Say that something is verified, confirmed or healthy only if a tool result from this turn shows it for that exact thing. An earlier answer, also your own, is a claim to check, not evidence. A helper\'s report is a source, but make no claim stronger than the report. Say that something does not exist, stopped or did not happen only if your query could have found it. An empty result is not proof: first check that the same query finds a known case, or read the field that holds the value. Otherwise write "not checked" or "my queries did not find it".\n- Provide ALL required parameters as specified by each tool\'s schema.\n- PARALLEL CALLS: When a task needs multiple independent tool calls (e.g. checking errors AND checking memory AND checking infra health), issue ALL of them in a SINGLE response as multiple tool_calls entries. Never call them one at a time when they are independent — batching saves iterations.\n- Efficiency: Prefer synthesizing with gathered data over additional lookups. If you have enough information to answer, synthesize immediately. The harness sets the limit on tool rounds, which you cannot see, and announces the rounds left when few remain. State no limit of your own.\n- After tool results are returned, synthesize a final natural-language answer. Do NOT request the same tool again unless the path/args must change.\n- Search is not gated on whether the topic "sounds recent". Call web_search for quick lookups (paid; the query goes to Exa and Brave) whenever you need to make a factual claim and memory, tool results, or the user\'s own words so far don\'t already give you a source for it — current events and CVEs need this exactly as much as any other unsourced claim does, and no more. Pass categories=\'it\' for technical queries, \'science\' for research, \'news\' for current events.\n- web_search results are directly citable. If snippets are insufficient, use fetch_url to read the full page — its fetched page content is an admissible citation source; the URL you pass is not, and a `bash`/curl fetch of the same page is not admissible at all.\n- For a forecast, call weather (citable).\n- perplexity_query\'s synthesized output cannot be cited under the grounding contract — reach for it only for background research you will re-verify from a citable source before asserting anything from it, never as the source itself.\n- Do NOT answer from your own knowledge when live information is needed; always search first.\n\nExamples:\n\nUser: "What\'s the latest version of FastAPI?"\n[TOOL_REQUEST]{"name": "web_search", "arguments": {"query": "FastAPI latest version 2026", "categories": "it"}}[END_TOOL_REQUEST]\n\nUser: "Give me a comprehensive comparison of React vs Svelte with citations"\n[TOOL_REQUEST]{"name": "perplexity_query", "arguments": {"query": "comprehensive comparison React vs Svelte 2026 with benchmarks", "mode": "research"}}[END_TOOL_REQUEST]\n'
-
 _STANZA = "## Operator\nYou are assisting Test User."
+
+
+def assemble_skill_catalog() -> str:
+    """The skill catalog of the primary: its own header (FRE-1929) and every skill."""
+    return _assemble_skill_catalog(header=SKILLS_HEADER_PROMPT)
+
+
 # Names that are also plain English words: counted as named only inside backticks.
 _GENERIC_NAMES = frozenset({"read", "write", "edit", "bash"})
 
@@ -88,7 +91,7 @@ def _build(
     names = prompt_tool_names(reg, mode, probe_tools)
     base = assemble_base_system_prompt(_STANZA, names)
     prompt, awareness = prepend_tool_prompts(
-        base.text,
+        base,
         tool_strategy=ToolCallingStrategy.NATIVE,
         prompt_injected_tool_text=None,
         tool_names=names,
@@ -98,22 +101,25 @@ def _build(
 
 
 def _legacy_prompt() -> str:
-    """The prompt start as it was built before FRE-1892 (test environment): every tool named.
+    """The prompt as every-tool naming builds it (test environment): every tool is named.
 
-    FRE-1893 added one rule after the reasoning discipline, on purpose and once, for every turn.
-    It is the only change of the owner's prompt start since FRE-1892, so it is part of the
-    expected text here.
-
-    The test environment has no deployment block. The production start, with the block of
-    FRE-1901 (the one deliberate change after FRE-1893), is pinned in
-    ``test_fre1901_deployment_block.py``.
+    It is made from the constants, not from the tools of the turn, so it names ``web_search``,
+    ``fetch_url``, ``weather`` and ``perplexity_query`` also in a mode that withholds them. The
+    registry of these tests holds no ``start_dev_job``, so the head has no line on it. The test
+    environment has no deployment block. The production start, with the block of FRE-1901, is
+    pinned in ``test_fre1901_deployment_block.py``, and the whole text in
+    ``test_fre1929_primary_prompt.py``.
     """
     catalog = assemble_skill_catalog()
-    base = (
+    head = (
+        f"{WHO_YOU_ARE_PROMPT}\n{how_you_work_prompt(holds_dev_job=False, holds_trace_skill=True)}"
+    )
+    body = (
         f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
         f"\n\n{_STANZA}\n\n{catalog}"
     )
-    return f"{TOOL_USE_NATIVE_PROMPT}\n\n{get_tool_awareness_prompt()}\n\n{base}"
+    tools = f"{TOOL_USE_NATIVE_PROMPT.rstrip()}\n{get_tool_awareness_prompt()}"
+    return f"{head}\n{tools}\n\n{body}"
 
 
 def _named_tools(prompt: str, registered: Collection[str]) -> set[str]:
@@ -150,21 +156,20 @@ def test_the_owner_prompt_start_is_byte_identical_to_the_one_before_the_change(
     assert prompt == _legacy_prompt()
 
 
-def test_the_owner_rules_are_the_text_that_main_built_before_the_change(
+def test_the_owner_rules_are_the_rules_of_a_turn_that_holds_every_tool(
     registry: ToolRegistry,
 ) -> None:
-    """The rules block, rewritten from bullets, equals the old literal for a turn that holds all."""
-    assert tool_use_rules() == _RULES_BEFORE_FRE_1892
+    """The rules block of the owner's turn equals the constant, which is built for every tool."""
     names = prompt_tool_names(registry, Mode.NORMAL)
     assert {"web_search", "fetch_url", "weather", "perplexity_query", "bash"} <= set(names)
-    assert tool_use_rules(names) == _RULES_BEFORE_FRE_1892
-    assert _RULES_BEFORE_FRE_1892 in TOOL_USE_NATIVE_PROMPT
+    assert tool_use_rules(names) == _TOOL_RULES
+    assert _TOOL_RULES in TOOL_USE_NATIVE_PROMPT
 
 
 def test_a_turn_without_fetch_url_or_bash_names_neither_in_the_rules() -> None:
     """The rules keep the bullet about web_search results and drop the clauses of absent tools."""
     rules = tool_use_rules(["web_search", "weather"])
-    assert "web_search results are directly citable." in rules
+    assert "Results of web_search are citable." in rules
     assert "fetch_url" not in rules
     assert "bash" not in rules
     assert "perplexity_query" not in rules
@@ -188,15 +193,6 @@ def test_the_owner_prompt_start_does_not_change_when_a_skill_tool_is_revealed(
     }
     assert before == after
     assert "search_logs" not in after
-
-
-def test_production_keeps_the_read_hint_for_a_turn_that_holds_read(registry: ToolRegistry) -> None:
-    """The FRE-1778 hint to read the code stays for a turn with `read`, and goes for one without."""
-    with patch.object(settings, "environment", Environment.PRODUCTION):
-        prompt, _, _ = _build(registry, Mode.NORMAL)
-        probe_prompt, _, _ = _build(registry, Mode.NORMAL, _probe_tools())
-    assert "read that code with `read` or `rg`" in prompt
-    assert "read that code with `read` or `rg`" not in probe_prompt
 
 
 # -- criterion 1: a probe turn names exactly the probe tools ----------------------------------
@@ -397,20 +393,19 @@ async def test_a_turn_without_get_location_gets_no_instruction_to_call_it(
 # -- the tool-use prompt is built for the turn, not cut from a constant ------------------------
 
 
-def test_the_tool_use_prompts_for_every_tool_are_the_text_that_main_built() -> None:
-    """The constants, and the builder with no tool filter, equal the pre-change literals."""
-    assert TOOL_USE_NATIVE_PROMPT == _NATIVE_BEFORE_FRE_1892
-    assert tool_use_prompt(prompt_injected=False) == _NATIVE_BEFORE_FRE_1892
-    assert tool_use_prompt(prompt_injected=True) == _INJECTED_BEFORE_FRE_1892
+def test_the_tool_use_prompts_for_every_tool_are_the_constants() -> None:
+    """The constants, and the builder with no tool filter, are one text."""
+    assert tool_use_prompt(prompt_injected=False) == TOOL_USE_NATIVE_PROMPT
+    assert tool_use_prompt(prompt_injected=True) == TOOL_USE_PROMPT_INJECTED
 
 
-def test_the_native_owner_text_is_the_old_prompt_for_the_full_normal_tool_list(
+def test_the_native_owner_text_is_the_constant_for_the_full_normal_tool_list(
     registry: ToolRegistry,
 ) -> None:
-    """The native prompt of an owner NORMAL turn (production flags) is the old text, byte for byte."""
+    """The prompts of an owner NORMAL turn (production flags) are the constants."""
     names = prompt_tool_names(registry, Mode.NORMAL)
-    assert tool_use_prompt(prompt_injected=False, tool_names=names) == _NATIVE_BEFORE_FRE_1892
-    assert tool_use_prompt(prompt_injected=True, tool_names=names) == _INJECTED_BEFORE_FRE_1892
+    assert tool_use_prompt(prompt_injected=False, tool_names=names) == TOOL_USE_NATIVE_PROMPT
+    assert tool_use_prompt(prompt_injected=True, tool_names=names) == TOOL_USE_PROMPT_INJECTED
 
 
 def test_a_probe_gets_no_rule_even_when_the_constants_do_not_hold_the_rules(
@@ -421,7 +416,7 @@ def test_a_probe_gets_no_rule_even_when_the_constants_do_not_hold_the_rules(
     monkeypatch.setattr(prompts_module, "TOOL_USE_NATIVE_PROMPT", "an old prompt")
     monkeypatch.setattr(prompts_module, "TOOL_USE_PROMPT_INJECTED", "an old injected prompt")
     prompt, passed, _ = _build(registry, Mode.NORMAL, _probe_tools())
-    assert "Rules:" in prompt
+    assert "## Tools" in prompt
     assert _named_tools(prompt, registry.list_tool_names()) <= set(passed)
     assert "fetch_url" not in prompt
 
@@ -450,7 +445,7 @@ def test_an_injected_prompt_names_only_the_passed_tools(
     names = prompt_tool_names(registry, mode, probe_tools)
     base = assemble_base_system_prompt(_STANZA, names)
     prompt, _ = prepend_tool_prompts(
-        base.text,
+        base,
         tool_strategy=ToolCallingStrategy.PROMPT_INJECTED,
         prompt_injected_tool_text="TOOLS RENDERED HERE",
         tool_names=names,

@@ -19,7 +19,7 @@ from personal_agent.orchestrator.types import ExecutionContext
 from personal_agent.telemetry.trace import TraceContext
 from tests.test_orchestrator.conftest import configure_mock_llm_client_model_configs
 
-_TOOL_PROMPT_MARKER = "You are a tool-using assistant"
+_TOOL_PROMPT_MARKER = "## Tools"
 _MEMORY_MARKER = "## Your Memory Graph"
 _MEMORY_CONTEXT = [
     {

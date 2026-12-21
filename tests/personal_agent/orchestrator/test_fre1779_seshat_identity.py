@@ -8,20 +8,16 @@ task message did not say where the deployed code is.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
-
 import pytest
 
 from personal_agent.config import settings
 from personal_agent.config.env_loader import Environment
 from personal_agent.orchestrator.sub_agent_types import SubAgentSpec
 from personal_agent.orchestrator.worker_types import WORKER_TYPES, WorkerType
-from personal_agent.tools.types import ToolDefinition
 
-_IDENTITY_LINE = (
-    "You are Seshat v{version}, the user's self-hosted personal agent. A question about "
-    "Seshat is a question about you and your own deployment."
-)
+# FRE-1929: the identity moved from the tool-awareness block to the section "Who you are".
+_IDENTITY_START = "You are Seshat, a thinking and learning partner"
+_IDENTITY_LINE = "A question about Seshat is a question about you and your own deployment."
 _HELPER_LINE = "Seshat's deployed code is at /app/src and is readable with `read`."
 
 
@@ -31,29 +27,14 @@ def test_project_name_default_is_seshat() -> None:
 
 
 def test_primary_prompt_names_seshat() -> None:
-    """The tool-awareness block, part of every primary prompt with tools, opens with the identity."""
-    import personal_agent.orchestrator.prompts as prompts_module
+    """The head of every primary prompt, with or without tools, says what Seshat is."""
+    from personal_agent.orchestrator.prompt_prefix import assemble_base_system_prompt
 
-    prompts_module._tool_awareness_cache = None
-    prompts_module._tool_awareness_cache_time = 0.0
-    registry = MagicMock()
-    registry.list_tools.return_value = [
-        ToolDefinition(
-            name="read",
-            description="d",
-            category="files",
-            risk_level="low",
-            allowed_modes=["NORMAL"],
-        )
-    ]
-    with (
-        patch("personal_agent.tools.get_default_registry", return_value=registry),
-        patch.object(settings, "project_name", "Seshat"),
-    ):
-        prompt = prompts_module.get_tool_awareness_prompt()
-    prompts_module._tool_awareness_cache = None
-
-    assert prompt.splitlines()[0] == _IDENTITY_LINE.format(version=settings.version)
+    for tool_names in ((), ("read",)):
+        base = assemble_base_system_prompt("", tool_names)
+        assert base.text.startswith(f"## Who you are\n{_IDENTITY_START}")
+        assert _IDENTITY_LINE in base.head
+        assert "Seshat v" not in base.text
 
 
 def _spec(worker_type: WorkerType) -> SubAgentSpec:

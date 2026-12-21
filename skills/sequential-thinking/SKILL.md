@@ -1,10 +1,9 @@
 ---
 name: sequential-thinking
-description: 'Gives a procedure for multi-step reasoning: estimate the step count, state the current
-  step, mark each revision, name each branch, and check that the answer holds. Use when a problem
-  needs several dependent steps or compares real alternatives. Not for what the answer shows, which
-  the system prompt already sets, or for single-step lookups, which `web_search` and `search_memory`
-  answer.'
+description: >-
+  A procedure for multi-step reasoning: estimate the steps, state the current step, mark each
+  revision, name each branch, and check that the answer holds. Use when a problem needs several
+  dependent steps or compares real alternatives. Not for single-step lookups.
 ---
 
 # sequential-thinking — Multi-Step Reasoning Procedure

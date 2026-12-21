@@ -37,7 +37,10 @@ from personal_agent.orchestrator.prompt_prefix import (
 from personal_agent.orchestrator.prompts import (
     GROUNDING_CONTRACT_PROMPT,
     REASONING_DISCIPLINE_PROMPT,
+    SKILLS_HEADER_PROMPT,
     TOOL_FAILURE_PROMPT,
+    WHO_YOU_ARE_PROMPT,
+    how_you_work_prompt,
 )
 from personal_agent.orchestrator.skills import assemble_skill_catalog
 from personal_agent.tools.registry import ToolRegistry
@@ -49,24 +52,18 @@ _CADDYFILE = REPO_ROOT / "config" / "cloud-sim" / "Caddyfile"
 
 _STANZA = "## Operator\nYou are assisting Test User."
 
-_READ_HINT = (
-    "- Your own deployed code is at `/app/src`. Before you state how Seshat works or why "
-    'something failed, read that code with `read` or `rg`; if you did not, say "not checked".\n'
-)
-
-# The block of a production turn that holds `read`, as FRE-1901 leaves it. Pinned as a literal on
-# purpose: the owner's prompt start must not change by accident (FRE-1815, FRE-1892, FRE-1893).
+# The block of a production turn, as FRE-1929 leaves it (FRE-1901's statements, in the final text of
+# the owner's prompt review). Pinned as a literal on purpose: the owner's prompt start must not
+# change by accident (FRE-1815, FRE-1892, FRE-1893). The section "How you work" tells the model
+# where to check a fact about itself, so the block no longer holds the hint to read the code.
 _PRODUCTION_DEPLOYMENT_BLOCK = (
-    "## Deployment Context\n"
+    "## Where you run\n"
     "You are running inside a Docker container on a cloud VPS.\n"
-    "- App code is at `/app` — the host's repo mount point is NOT accessible from here\n"
-    f"{_READ_HINT}"
-    "- Configuration (models, roles, governance rules, budget) is YAML files under "
+    "Your code is at /app/src. Paths of the host machine do not exist here.\n"
+    "Configuration (models, roles, governance rules, budget) is YAML files under "
     "`/app/config`, built into the image. Secrets and service endpoints are environment "
     "variables\n"
-    "- Do NOT search for files at host filesystem paths (the host's repo checkout or home "
-    "directory) — they do not exist inside the container\n"
-    "- These stores are reachable via Docker internal DNS:\n"
+    "These stores are reachable via Docker internal DNS:\n"
     "    postgres:5432  |  neo4j:7687 (bolt) / neo4j:7474 (HTTP)  |  es-read:9200 "
     "(Elasticsearch, read only)\n"
     "    redis:6379"
@@ -97,7 +94,7 @@ def _production_base(
 
 def _block(text: str) -> str:
     """The deployment block alone: it ends where the operator stanza starts."""
-    start = text.index("## Deployment Context")
+    start = text.index("## Where you run")
     end = text.index("\n\n## Operator", start)
     return text[start:end]
 
@@ -115,7 +112,7 @@ def test_the_block_no_longer_says_that_configuration_is_injected_as_environment_
     assert ".env" not in block
     assert "Configuration is" not in block
     assert (
-        "- Configuration (models, roles, governance rules, budget) is YAML files under "
+        "Configuration (models, roles, governance rules, budget) is YAML files under "
         "`/app/config`, built into the image. Secrets and service endpoints are environment "
         "variables\n"
     ) in block
@@ -128,7 +125,7 @@ def test_the_block_no_longer_says_that_all_backend_services_are_on_docker_dns(
     block = _block(_production_base(registry))
     assert "All backend services" not in block
     assert "backend services" not in block
-    assert "- These stores are reachable via Docker internal DNS:" in block
+    assert "These stores are reachable via Docker internal DNS:" in block
 
 
 def test_the_block_names_no_model_server(registry: ToolRegistry) -> None:
@@ -146,8 +143,7 @@ def test_app_code_is_at_app_and_src_in_the_gateway_image() -> None:
     lines = [ln.strip() for ln in _DOCKERFILE.read_text().splitlines()]
     assert "WORKDIR /app" in lines
     assert "COPY src/ src/" in lines
-    assert "- App code is at `/app`" in _PRODUCTION_DEPLOYMENT_BLOCK
-    assert "`/app/src`" in _PRODUCTION_DEPLOYMENT_BLOCK
+    assert "Your code is at /app/src." in _PRODUCTION_DEPLOYMENT_BLOCK
 
 
 def test_configuration_yaml_is_copied_to_app_config_in_the_image() -> None:
@@ -286,13 +282,16 @@ def test_the_production_block_is_the_pinned_text(registry: ToolRegistry) -> None
 def test_the_production_owner_start_is_the_old_start_with_the_new_block(
     registry: ToolRegistry,
 ) -> None:
-    """FRE-1892/1893 identity, production flavour: the start is the static rules, the block, the rest.
+    """FRE-1892/1893 identity, production flavour: the start is the head, the static rules, the block, the rest.
 
-    This is the one deliberate change of the owner prompt start (FRE-1901).
+    The head is "Who you are" and "How you work" (FRE-1929). This turn holds no start_dev_job.
     """
-    catalog = assemble_skill_catalog()
+    catalog = assemble_skill_catalog(header=SKILLS_HEADER_PROMPT)
+    head = (
+        f"{WHO_YOU_ARE_PROMPT}\n{how_you_work_prompt(holds_dev_job=False, holds_trace_skill=True)}"
+    )
     expected = (
-        f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
+        f"{head}\n{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
         f"\n\n{_PRODUCTION_DEPLOYMENT_BLOCK}\n\n{_STANZA}\n\n{catalog}"
     )
     assert _production_base(registry) == expected
@@ -315,15 +314,9 @@ def test_the_start_does_not_change_between_sessions_and_calls(registry: ToolRegi
 
 @pytest.mark.parametrize("mode", list(Mode))
 def test_the_block_is_the_same_text_in_every_mode(registry: ToolRegistry, mode: Mode) -> None:
-    """A mode changes the tools, not the block. Only the read hint follows the tool list."""
+    """A mode changes the tools, not the block."""
     block = _block(_production_base(registry, mode=mode))
-    names = prompt_tool_names(registry, mode)
-    expected = (
-        _PRODUCTION_DEPLOYMENT_BLOCK
-        if "read" in names
-        else _PRODUCTION_DEPLOYMENT_BLOCK.replace(_READ_HINT, "")
-    )
-    assert block == expected
+    assert block == _PRODUCTION_DEPLOYMENT_BLOCK
 
 
 def test_a_test_environment_turn_has_no_block(registry: ToolRegistry) -> None:
@@ -331,7 +324,7 @@ def test_a_test_environment_turn_has_no_block(registry: ToolRegistry) -> None:
     names = prompt_tool_names(registry, Mode.NORMAL)
     with patch.object(settings, "environment", Environment.TEST):
         text = assemble_base_system_prompt(_STANZA, names).text
-    assert "Deployment Context" not in text
+    assert "## Where you run" not in text
 
 
 # -- FRE-1915: the Redis password is a setting, so the block cannot carry it --------------------

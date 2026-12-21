@@ -33,6 +33,7 @@ from personal_agent.orchestrator.prompt_prefix import (
     primary_tool_definitions,
     prompt_tool_names,
 )
+from personal_agent.orchestrator.prompts import SKILLS_HEADER_PROMPT
 from personal_agent.orchestrator.skills import assemble_skill_catalog, skills_for_tools
 from personal_agent.tools.registry import ToolRegistry
 from tests.personal_agent.orchestrator import test_memory_state_line as base
@@ -226,7 +227,7 @@ async def test_owner_normal_prompt_start_and_tools_are_the_unfiltered_ones(
     messages, tools = _sent(await _run_with(ctx, registry, monkeypatch))
 
     system = _system_text(messages)
-    assert assemble_skill_catalog() in system
+    assert assemble_skill_catalog(header=SKILLS_HEADER_PROMPT) in system
     assert tools == primary_tool_definitions(registry, Mode.NORMAL, ())
     web_search = next(t for t in tools if t["function"]["name"] == "web_search")
     assert "use fetch_url" in web_search["function"]["description"]
@@ -237,7 +238,7 @@ def test_an_owner_turn_gets_no_catalogue_filter(registry: ToolRegistry) -> None:
     names = prompt_tool_names(registry, Mode.NORMAL)
     assert catalog_tool_names(registry, Mode.NORMAL, None) is None
     unfiltered = assemble_base_system_prompt(_STANZA, names)
-    assert unfiltered.skill_catalog == assemble_skill_catalog()
+    assert unfiltered.skill_catalog == assemble_skill_catalog(header=SKILLS_HEADER_PROMPT)
     assert unfiltered == assemble_base_system_prompt(_STANZA, names, None)
 
 

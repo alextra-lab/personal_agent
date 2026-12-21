@@ -176,20 +176,35 @@ def catalog_tool_names(
     )
 
 
+# FRE-1929: the skill that the trace line of "How you work" names.
+_TRACE_SKILL = "turn-explanation"
+
+
 @dataclass(frozen=True)
 class BaseSystemPrompt:
-    """The static system prompt before the tool blocks.
+    """The static system prompt, in two parts around the tool section.
+
+    The order is: ``head`` (Who you are, How you work), the tool section when the turn passes
+    tools (:func:`prepend_tool_prompts`), then ``body``. A turn without tools has no tool
+    section and sends :attr:`text`.
 
     Attributes:
-        text: The prompt: grounding contract, reasoning discipline, tool-error rule, artifact
-            guidance (only with an artifact-creating tool), deployment context, operator stanza and
-            skill catalog, in that order.
+        head: "Who you are" and "How you work". Every turn gets it, with or without tools.
+        body: Grounding contract, reasoning discipline, tool-error rule, artifact guidance (only
+            with an artifact-creating tool), deployment context, operator stanza and skill
+            catalog, in that order.
         skill_catalog: The skill catalog block alone. Empty when no skill is listed, and when
             the turn does not hold ``read_skill``.
     """
 
-    text: str
+    head: str
+    body: str
     skill_catalog: str
+
+    @property
+    def text(self) -> str:
+        """The prompt of a turn without a tool section: ``head``, then ``body``."""
+        return f"{self.head}\n{self.body}"
 
 
 def assemble_base_system_prompt(
@@ -197,111 +212,95 @@ def assemble_base_system_prompt(
     tool_names: Collection[str],
     catalog_tools: Collection[str] | None = None,
 ) -> BaseSystemPrompt:
-    """Assemble the static system prompt, before the tool blocks (ADR-0138, ADR-0156 D2).
+    """Assemble the static system prompt, before the tool section (ADR-0138, ADR-0156 D2).
 
     Args:
         operator_stanza: The connected user's operator stanza. Empty when none was resolved.
         tool_names: The tools that the turn holds, from :func:`prompt_tool_names` (FRE-1892).
-            The skill catalog is added only with ``read_skill``, and the hint to read the code
-            with ``read`` only with ``read``. A prompt does not name what the turn cannot call.
+            The skill catalog is added only with ``read_skill``, and the line on changes to the
+            agent's own code only with ``start_dev_job``. A prompt does not name what the turn
+            cannot call.
         catalog_tools: The tools that the turn can hold after a reveal, from
             :func:`catalog_tool_names`, for a probe turn (FRE-1900). The catalog then lists only
             the skills whose tools these include. ``None`` lists every skill.
 
     Returns:
-        The prompt and its skill catalog.
+        The prompt in two parts, and its skill catalog.
     """
     from personal_agent.orchestrator.prompts import (  # noqa: PLC0415
         ARTIFACT_GUIDANCE_PROMPT,
+        DEPLOYMENT_CONTEXT_PROMPT,
         GROUNDING_CONTRACT_PROMPT,
         REASONING_DISCIPLINE_PROMPT,
+        SKILLS_HEADER_PROMPT,
         TOOL_FAILURE_PROMPT,
+        WHO_YOU_ARE_PROMPT,
+        how_you_work_prompt,
     )
     from personal_agent.orchestrator.skills import assemble_skill_catalog  # noqa: PLC0415
-
-    # FRE-1549: the reasoning discipline rides the same static seed, so it sits in the
-    # cached prefix on every primary turn. Not behind a skill keyword.
-    # FRE-1893: the tool-error rule follows it. One text for every mode and tool set.
-    system_prompt = (
-        f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
-    )
-    # FRE-932: when an artifact is warranted. Static text, so it stays in the cached prefix, and
-    # only for a turn that can create an artifact (FRE-1892): a probe turn or a mode without the
-    # artifact tools is not told about them.
-    if ARTIFACT_CREATING_TOOLS & set(tool_names):
-        system_prompt = f"{system_prompt}\n{ARTIFACT_GUIDANCE_PROMPT}"
-
-    # Inject deployment context so the model doesn't try to access host-only paths.
-    # Tool-name hints are appended later, only when tools are actually being passed
-    # — otherwise the model sees named tools it can't call and hallucinates pseudo-code.
-    if settings.environment == Environment.PRODUCTION:
-        # FRE-1778: the owner's decision is that Seshat reads its own code to self-diagnose.
-        # FRE-1892: the hint names `read`, so only a turn that holds `read` gets it.
-        read_code_hint = (
-            "- Your own deployed code is at `/app/src`. Before you state how Seshat works or why "
-            'something failed, read that code with `read` or `rg`; if you did not, say "not checked".\n'
-            if "read" in tool_names
-            else ""
-        )
-        deployment_context = (
-            "## Deployment Context\n"
-            "You are running inside a Docker container on a cloud VPS.\n"
-            "- App code is at `/app` — the host's repo mount point is NOT accessible from here\n"
-            f"{read_code_hint}"
-            # FRE-1901: the old line said "injected as environment variables", and the model then
-            # claimed that its model settings, limits and budget were environment variables. They
-            # are YAML files in the image (config/). tests/.../test_fre1901_deployment_block.py
-            # ties each word of this line to the Dockerfile, the loaders and the settings.
-            "- Configuration (models, roles, governance rules, budget) is YAML files under "
-            "`/app/config`, built into the image. Secrets and service endpoints are environment "
-            "variables\n"
-            "- Do NOT search for files at host filesystem paths (the host's repo checkout or home directory) — they do not exist inside the container\n"
-            # FRE-1165: embeddings/reranker deliberately absent — that substrate is the
-            # managed profile now (an external endpoint, not a Docker DNS name), and the
-            # local containers they'd have named are stopped. Naming either wrongly gave
-            # the model a dialable-looking address for something it can't reach.
-            # FRE-1901: "All backend services" was false: the primary model runs on a local model
-            # server outside Docker. The line names only the stores that the Compose network holds.
-            "- These stores are reachable via Docker internal DNS:\n"
-            "    postgres:5432  |  neo4j:7687 (bolt) / neo4j:7474 (HTTP)  |  es-read:9200 (Elasticsearch, read only)\n"
-            "    redis:6379"
-        )
-        system_prompt = f"{system_prompt}\n\n{deployment_context}"
-
-    # Operator identity stanza (FRE-213 / ADR-0052) — populated in step_init.
-    # Placed before the skill catalog and memory sections to sit inside the cached prompt prefix.
-    if operator_stanza:
-        system_prompt = f"{system_prompt}\n\n{operator_stanza}"
 
     # ADR-0156 D2 (FRE-1577): the skill catalog, one line per skill (name and description), in
     # the cached prefix. It depends only on the skill files, never on the request.
     # FRE-1892: the catalog tells the model to call read_skill, so a turn without read_skill
-    # does not get it.
-    skill_catalog = assemble_skill_catalog(catalog_tools) if READ_SKILL_TOOL in tool_names else ""
+    # does not get it. The trace line names the turn-explanation skill only when the catalog does.
+    skill_catalog = (
+        assemble_skill_catalog(catalog_tools, header=SKILLS_HEADER_PROMPT)
+        if READ_SKILL_TOOL in tool_names
+        else ""
+    )
+    holds_trace_skill = any(
+        line.startswith(f"- {_TRACE_SKILL}:") for line in skill_catalog.splitlines()
+    )
+    head = f"{WHO_YOU_ARE_PROMPT}\n" + how_you_work_prompt(
+        holds_dev_job="start_dev_job" in tool_names,
+        holds_trace_skill=holds_trace_skill,
+        held_file_tools=set(tool_names),
+    )
+
+    # FRE-1549: the reasoning discipline rides the same static seed, so it sits in the
+    # cached prefix on every primary turn. Not behind a skill keyword.
+    # FRE-1893: the tool-error rule follows it. One text for every mode and tool set.
+    body = f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
+    # FRE-932: when an artifact is warranted. Static text, so it stays in the cached prefix, and
+    # only for a turn that can create an artifact (FRE-1892): a probe turn or a mode without the
+    # artifact tools is not told about them.
+    if ARTIFACT_CREATING_TOOLS & set(tool_names):
+        body = f"{body}\n{ARTIFACT_GUIDANCE_PROMPT}"
+
+    # Inject deployment context so the model doesn't try to access host-only paths.
+    if settings.environment == Environment.PRODUCTION:
+        body = f"{body}\n\n{DEPLOYMENT_CONTEXT_PROMPT}"
+
+    # Operator identity stanza (FRE-213 / ADR-0052) — populated in step_init.
+    # Placed before the skill catalog and memory sections to sit inside the cached prompt prefix.
+    if operator_stanza:
+        body = f"{body}\n\n{operator_stanza}"
+
     if skill_catalog:
-        system_prompt = f"{system_prompt}\n\n{skill_catalog}"
-    return BaseSystemPrompt(text=system_prompt, skill_catalog=skill_catalog)
+        body = f"{body}\n\n{skill_catalog}"
+    return BaseSystemPrompt(head=head, body=body, skill_catalog=skill_catalog)
 
 
 def prepend_tool_prompts(
-    system_prompt: str,
+    base: BaseSystemPrompt,
     *,
     tool_strategy: ToolCallingStrategy,
     prompt_injected_tool_text: str | None,
     tool_names: Collection[str],
 ) -> tuple[str, str]:
-    """Put the tool-use rules and the tool awareness before the base prompt (ADR-0032).
+    """Put the tool section between the head and the body of the base prompt (ADR-0032).
 
-    STATIC tool rules go FIRST (primacy + cached), then SEMI-STATIC tool awareness and the base
-    system body. Memory (VOLATILE) never enters the system prompt.
+    The order is: Who you are, How you work, Tools, then the rest (FRE-1929). The tool section
+    holds the tool-use rules (STATIC) and the tool list (SEMI-STATIC). Memory (VOLATILE) never
+    enters the system prompt.
 
     Args:
-        system_prompt: The base prompt from :func:`assemble_base_system_prompt`.
+        base: The base prompt from :func:`assemble_base_system_prompt`.
         tool_strategy: How the model gets its tools.
         prompt_injected_tool_text: The rendered tool definitions, for the prompt-injected
             strategy only.
         tool_names: The tools that the turn holds, from :func:`prompt_tool_names` (FRE-1892).
-            The rules and the awareness block name these and no other tool.
+            The rules and the tool list name these and no other tool.
 
     Returns:
         ``(prompt, tool_awareness)``.
@@ -315,19 +314,13 @@ def prepend_tool_prompts(
     # Select the prompt variant that matches the strategy. FRE-1892: the rules and the examples
     # are built for the tools of the turn, never cut from a constant, so a turn cannot keep text
     # that names a tool it does not hold. A turn that holds every tool gets the constant's text.
-    if tool_strategy == ToolCallingStrategy.PROMPT_INJECTED:
+    injected = tool_strategy == ToolCallingStrategy.PROMPT_INJECTED
+    tool_prompt = tool_use_prompt(prompt_injected=injected, tool_names=tool_names).rstrip("\n")
+    if injected:
         # Append the rendered tool definitions after the behavioural prompt
-        tool_prompt = (
-            f"{tool_use_prompt(prompt_injected=True, tool_names=tool_names)}\n"
-            f"{prompt_injected_tool_text}"
-        )
-    else:
-        tool_prompt = tool_use_prompt(prompt_injected=False, tool_names=tool_names)
+        tool_prompt = f"{tool_prompt}\n{prompt_injected_tool_text}"
 
-    # Add tool awareness so agent can answer questions about its capabilities
+    # The generated tool list closes the section, so the model can answer what tools it has.
     tool_awareness = get_tool_awareness_prompt(tool_names)
-
-    # tool_prompt (STATIC) first, tool_awareness (SEMI-STATIC) next, base last
-    if system_prompt:
-        return f"{tool_prompt}\n\n{tool_awareness}\n\n{system_prompt}", tool_awareness
-    return f"{tool_prompt}\n\n{tool_awareness}", tool_awareness
+    tool_section = f"{tool_prompt}\n{tool_awareness}" if tool_awareness else tool_prompt
+    return f"{base.head}\n{tool_section}\n\n{base.body}", tool_awareness

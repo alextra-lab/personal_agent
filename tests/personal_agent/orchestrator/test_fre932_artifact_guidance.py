@@ -34,7 +34,10 @@ from personal_agent.orchestrator.prompts import (
     ARTIFACT_GUIDANCE_PROMPT,
     GROUNDING_CONTRACT_PROMPT,
     REASONING_DISCIPLINE_PROMPT,
+    SKILLS_HEADER_PROMPT,
     TOOL_FAILURE_PROMPT,
+    WHO_YOU_ARE_PROMPT,
+    how_you_work_prompt,
 )
 from personal_agent.orchestrator.skills import assemble_skill_catalog
 from personal_agent.request_gateway.intent import classify_intent
@@ -146,9 +149,15 @@ def test_the_owner_prompt_start_is_the_three_blocks_the_guidance_the_stanza_and_
     guidance, then the stanza and the catalogue. The llama.cpp cache misses once after the
     deploy, and then it holds again.
     """
+    held_dev_job = "start_dev_job" in prompt_tool_names(registry, Mode.NORMAL)
+    head = (
+        f"{WHO_YOU_ARE_PROMPT}\n"
+        f"{how_you_work_prompt(holds_dev_job=held_dev_job, holds_trace_skill=True)}"
+    )
     expected = (
-        f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
-        f"\n{ARTIFACT_GUIDANCE_PROMPT}\n\n{_STANZA}\n\n{assemble_skill_catalog()}"
+        f"{head}\n{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
+        f"\n{ARTIFACT_GUIDANCE_PROMPT}\n\n{_STANZA}\n\n"
+        f"{assemble_skill_catalog(header=SKILLS_HEADER_PROMPT)}"
     )
     assert _base(registry, Mode.NORMAL) == expected
 
@@ -158,7 +167,7 @@ def test_the_guidance_is_in_the_static_start_before_the_operator_stanza(
 ) -> None:
     """It rides the cached prefix (ADR-0081): before the operator stanza and the skill catalogue."""
     full, _ = prepend_tool_prompts(
-        _base(registry, Mode.NORMAL),
+        assemble_base_system_prompt(_STANZA, prompt_tool_names(registry, Mode.NORMAL)),
         tool_strategy=ToolCallingStrategy.NATIVE,
         prompt_injected_tool_text=None,
         tool_names=prompt_tool_names(registry, Mode.NORMAL),
@@ -179,22 +188,22 @@ def test_the_guidance_is_the_same_text_on_every_build(registry: ToolRegistry) ->
 def test_the_guidance_builds_on_a_request_and_on_a_clear_document() -> None:
     """Criterion 3 guard: the text keeps the build side of the decision."""
     text = ARTIFACT_GUIDANCE_PROMPT.lower()
-    assert "asks for one" in text
-    assert "yes to an artifact that you offered" in text
-    assert "report, a dashboard or an interactive page" in text
+    assert "when the user asks for it" in text
+    assert "a yes to your offer counts" in text
+    assert "the answer is clearly such a document" in text
 
 
 def test_the_guidance_answers_in_the_chat_otherwise_also_about_an_uploaded_document() -> None:
     """Criterion 2: a question about a document is answered in the chat."""
     text = ARTIFACT_GUIDANCE_PROMPT.lower()
     assert "answer in the chat" in text
-    assert "uploaded a document" in text
+    assert "another model builds it" in text
 
 
 def test_the_guidance_says_that_an_earlier_artifact_is_not_a_request() -> None:
     """The reproduction of the ticket: an artifact in the history is not a standing instruction."""
     text = ARTIFACT_GUIDANCE_PROMPT.lower()
-    assert "earlier in the conversation is not a request" in text
+    assert "an earlier artifact is not a request for another" in text
 
 
 def test_the_guidance_guides_and_does_not_forbid() -> None:
@@ -202,7 +211,7 @@ def test_the_guidance_guides_and_does_not_forbid() -> None:
     text = ARTIFACT_GUIDANCE_PROMPT.lower()
     for word in ("never", "must not", "do not build", "forbidden"):
         assert word not in text
-    assert "offer to build one" in text
+    assert "offer one" in text
 
 
 def test_the_guidance_names_no_tool_and_is_short(registry: ToolRegistry) -> None:

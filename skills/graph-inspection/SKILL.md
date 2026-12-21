@@ -1,6 +1,10 @@
 ---
 name: graph-inspection
-description: Reads the structure and the exact facts of the live Neo4j knowledge graph with read-only Cypher through a tested script - node and relationship counts, labels, relationship types, the schema, and the first_seen and last_seen times of entities, which only Cypher reads. Use when the task needs the live state or the exact structure of the graph - counts, labels, recent entities, degrees or a direct Cypher query. Not for what the system knows about a topic. `search_memory` gives that.
+description: >-
+  Reads the live Neo4j knowledge graph with read-only Cypher: counts, labels, relationship types,
+  the schema, and the first_seen and last_seen times of entities. Use when the task needs the live
+  state or the exact structure of the graph. Not for what the system knows about a topic:
+  `search_memory` gives that.
 metadata:
   requires-tools: bash
 ---

@@ -152,7 +152,8 @@ class TestDeploymentContextPointsAtTheCode:
     ) -> None:
         system_prompt = await _dispatched_system_prompt(monkeypatch)
 
-        assert "`/app/src`" in system_prompt
-        assert "how Seshat works or why something failed" in system_prompt
-        assert "`rg`" in system_prompt
+        # FRE-1929: the final text names the code directory, and "How you work" says where to
+        # check a fact about yourself. It no longer names `read` or `rg`.
+        assert "Your code is at /app/src." in system_prompt
+        assert "check such a fact in your code or your configuration" in system_prompt
         assert '"not checked"' in system_prompt

@@ -275,7 +275,7 @@ async def warm_primary_prefix(
     tools = primary_tool_definitions(registry, ctx.mode, ())
     tool_names = prompt_tool_names(registry, ctx.mode)
     system_prompt, _ = prepend_tool_prompts(
-        assemble_base_system_prompt(ctx.operator_stanza, tool_names).text,
+        assemble_base_system_prompt(ctx.operator_stanza, tool_names),
         tool_strategy=ToolCallingStrategy.NATIVE,
         prompt_injected_tool_text=None,
         tool_names=tool_names,

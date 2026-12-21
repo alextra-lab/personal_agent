@@ -36,7 +36,11 @@ import pytest
 from personal_agent.config.governance_loader import load_governance_config
 from personal_agent.governance import permissions
 from personal_agent.governance.models import Mode, ToolPolicy
-from personal_agent.governance.session_rules import add_session_rule, clear_session_rules
+from personal_agent.governance.session_rules import (
+    add_session_rule,
+    clear_session_rules,
+    session_rules,
+)
 from personal_agent.orchestrator.tool_dispatch import dispatch_tool_call
 from personal_agent.telemetry import TraceContext
 from personal_agent.tools.executor import ToolExecutionLayer
@@ -358,6 +362,40 @@ class TestApprovalFieldInResult:
         assert "the user denied it" in payload["error"]["message"]
 
     @pytest.mark.asyncio
+    async def test_a_later_call_through_the_session_rule_carries_the_earlier_approval(
+        self, worker: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The repeat runs with no card, and its result says why: the owner approved it earlier."""
+        use_rules(monkeypatch)
+        transport = _transport("approve_session")
+        layer = _layer(_Recorder().run, transport=transport)
+        with patch("personal_agent.tools.executor.settings", _settings(ui_enabled=True)):
+            first = await _call(layer, worker, {"x": "1"})
+            again = await _call(layer, worker, {"x": "1"})
+
+        assert transport.request_tool_approval.await_count == 1
+        assert json.loads(first["content"])["approval"] == "approved for this session by the owner"
+        assert (
+            json.loads(again["content"])["approval"]
+            == "allowed by the owner's earlier approval for this session"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_standing_allow_rule_carries_no_field_even_with_a_session_rule_elsewhere(
+        self, worker: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A call that a standing allow rule permits is not an approval, in the same session."""
+        use_rules(monkeypatch, allow=['probe(x="std")'])
+        add_session_rule(SESSION, "probe", {"x": "other"})
+        layer = _layer(_Recorder().run, transport=_transport("approve"))
+        with patch("personal_agent.tools.executor.settings", _settings(ui_enabled=True)):
+            standing = await _call(layer, worker, {"x": "std"})
+            session = await _call(layer, worker, {"x": "other"})
+
+        assert "approval" not in json.loads(standing["content"])
+        assert json.loads(session["content"])["approval"].startswith("allowed by the owner's")
+
+    @pytest.mark.asyncio
     async def test_an_approved_call_that_then_fails_still_carries_the_field(
         self, worker: str | None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -370,6 +408,21 @@ class TestApprovalFieldInResult:
         payload = json.loads(result["content"])
         assert payload["ok"] is False
         assert payload["approval"] == "approved once by the owner"
+
+
+def test_a_bash_session_rule_names_itself_with_the_session_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check in ``_check_permissions`` relies on this: bash session rules read ``bash(=...``."""
+    use_rules(monkeypatch)
+    arguments = {"command": "python3 --version"}
+    rule_text = add_session_rule(SESSION, "bash", arguments)
+    decision = permissions.decide_permission(
+        "bash", arguments, "NORMAL", session_rules=session_rules(SESSION)
+    )
+    assert decision.decision == "allow"
+    assert decision.rule == rule_text
+    assert rule_text.startswith("bash(=")
 
 
 # ── AC-4: no approval surface denies; the rules fail closed ─────────────────────

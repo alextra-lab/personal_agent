@@ -77,6 +77,7 @@ _RESERVED_PARAMS = frozenset({_APPROVE_PARAM, _READ_GRANT_PARAM, _APPROVAL_PARAM
 _APPROVAL_NOTES: dict[str, str] = {
     "once": "approved once by the owner",
     "session": "approved for this session by the owner",
+    "session_rule": "allowed by the owner's earlier approval for this session",
 }
 
 #: The longest wait for a durable decision write (ADR-0159 D10.3).
@@ -145,13 +146,16 @@ class PermissionGranted:
 
     Attributes:
         approval: The approved card, when the call ran because the user approved it.
-        approval_scope: How long the approval holds, set with ``approval``. ``session`` only
-            for an unmatched call that the user allowed for the session. An answer for the
-            session to an explicit ask rule runs this call once.
+        approval_scope: What the model reads about the approval. ``once`` and ``session`` are set
+            with ``approval``: ``session`` only for an unmatched call that the user allowed for
+            the session, and an answer for the session to an explicit ask rule runs this call
+            once. ``session_rule`` has no ``approval``: a later call that ran through the
+            session rule that an owner approval created, with no card (FRE-1917). A standing
+            allow rule of the permissions file sets none.
     """
 
     approval: ApprovalGrant | None = None
-    approval_scope: Literal["once", "session"] | None = None
+    approval_scope: Literal["once", "session", "session_rule"] | None = None
     allowed: Literal[True] = True
 
 
@@ -734,6 +738,11 @@ async def _check_permissions(
         session_id=session_id,
     )
     if decision.decision == "allow":
+        # FRE-1917: a session rule is the owner's earlier approval. Only that form has the
+        # ``tool(=`` text (a rules file may not hold it, D8.3), so a standing allow rule never
+        # matches here.
+        if decision.rule is not None and decision.rule.startswith(f"{tool_name}(="):
+            return PermissionGranted(approval_scope="session_rule")
         return PermissionGranted()
     if decision.decision == "deny":
         return _permission_refusal(

@@ -79,7 +79,9 @@ The model reads every tool result in one shape:
 - failure: `{"ok": false, "error": {"code", "message", "retryable", "next_action"}}`.
 - `approval` (FRE-1917): the layer adds this field, with the text "approved once by the owner" or
   "approved for this session by the owner", to the success or failure of a call that ran because
-  the owner approved its card. A call that needed no approval has no field. A tool's own
+  the owner approved its card. A later call that runs through the session rule of that approval
+  carries "allowed by the owner's earlier approval for this session". A call that needed no
+  approval, or that a standing allow rule permits, has no field. A tool's own
   `approval` key is replaced. A denied call carries no field: its error already says so.
 
 Rules:

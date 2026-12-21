@@ -19,7 +19,7 @@ ones), so a warm model cache does not favour one arm.
 
 Run from the repo root, after the override is up (see its header):
 
-    export NEO4J_PASSWORD=...   # the eval Neo4j password only
+    export EVAL_NEO4J_PASSWORD=...   # the eval Neo4j password only
     uv run python -m scripts.eval.fre1590.help run --run-dir <dir> --model qwen3.8-flash-next
     uv run python -m scripts.eval.fre1590.help report --run-dir <dir> --model qwen3.8-flash-next
 

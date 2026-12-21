@@ -54,9 +54,12 @@ services:
       retries: 5
 
   neo4j-test:
+    # FRE-733: a literal test-only password, like postgres-test above. Never a variable: the
+    # production NEO4J_PASSWORD must not reach this container, and the suite sends the AppConfig
+    # default (`neo4j_dev_password`) because tests/conftest.py sets no AGENT_NEO4J_PASSWORD.
     image: neo4j:5.26.33-community@sha256:ec10d705830a340c7438e125cb5c4f90522b85369d877c9a581c3de5974ab3d6
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-neo4j_dev_password}
+      NEO4J_AUTH: neo4j/neo4j_dev_password
       NEO4J_PLUGINS: '["apoc"]'
       NEO4J_dbms_usage__report_enabled: "false"
     volumes:

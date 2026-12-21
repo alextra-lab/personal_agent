@@ -27,6 +27,13 @@ AGENT_ALLOW_TEST_WRITES_TO_PROD_SUBSTRATE=1 make test
 `elasticsearch-eval`, `redis-eval` (FRE-1342) services with isolated volumes. Use
 `make eval-infra-up` before running evals.
 
+**Credentials (FRE-733):** neither stack holds a production database password. The test stack
+uses committed test-only literals (`agent_dev_password`, `neo4j_dev_password`) with no variable.
+The eval stack reads `EVAL_POSTGRES_PASSWORD` and `EVAL_NEO4J_PASSWORD` (dev defaults when
+unset), never `POSTGRES_PASSWORD` or `NEO4J_PASSWORD`. A database keeps the password of its
+first start: when you change one, recreate the volume or rotate the password in place.
+`tests/scripts/test_fre733_test_eval_credentials.py` renders both stacks and checks this.
+
 **Cross-arm isolation within one run (FRE-1372):** a shared eval Neo4j persists across an
 eval run's arms, so one arm's entity extraction can leak into a later arm's `search_memory`
 recall (FRE-1338's incident). Drive eval-gateway turns through

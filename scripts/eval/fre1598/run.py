@@ -11,7 +11,7 @@ Each scenario of ``part2_scenarios.yaml`` runs as one full turn on each eval gat
 Before the first turn, ``run`` writes ``<run>/fingerprint.json`` (the pins). A later ``run`` with other
 pins stops. Run from the repo root, after the override is up:
 
-    export NEO4J_PASSWORD=... POSTGRES_PASSWORD=...   # the eval passwords only
+    export EVAL_NEO4J_PASSWORD=... EVAL_POSTGRES_PASSWORD=...   # the eval passwords only
     uv run python -m scripts.eval.fre1598.run run --run-dir <run> --props-file <props.json>
         --server-args '<llama-server arguments>' --limit 1   (one command line)
     uv run python -m scripts.eval.fre1598.run report --run-dir <run>

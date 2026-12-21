@@ -40,7 +40,7 @@ and worth a ticket.
 
 ```bash
 scripts/eval/fre1728/setup_memaudit.sh
-set -a; . <(grep -E '^(POSTGRES_PASSWORD|NEO4J_PASSWORD|SESHAT_APP_EVAL_PASSWORD)=' /opt/seshat/.env); set +a
+set -a; . <(grep -E '^(EVAL_POSTGRES_PASSWORD|EVAL_NEO4J_PASSWORD|SESHAT_APP_EVAL_PASSWORD)=' /opt/seshat/.env); set +a
 RUN=$HOME/.cache/seshat-fre1728/runs/dry
 uv run python -m scripts.eval.fre1728.stub_stack up --run-dir $RUN
 uv run python -m scripts.eval.fre1728.isolation_probe --run-dir $RUN    # AC-2, about 20 minutes
@@ -120,7 +120,7 @@ FRE-1641 used up the Exa and Brave credit that production shares, so check those
 ### 5. The run
 
 ```bash
-set -a; . <(grep -E '^(POSTGRES_PASSWORD|NEO4J_PASSWORD|AGENT_OPENAI_API_KEY)=' /opt/seshat/.env); set +a
+set -a; . <(grep -E '^(EVAL_POSTGRES_PASSWORD|EVAL_NEO4J_PASSWORD|AGENT_OPENAI_API_KEY)=' /opt/seshat/.env); set +a
 # One task, after the owner's first go is recorded on the ticket. Read the whole trace.
 uv run python -m scripts.eval.fre1728.run --arm control --users user_019 --tasks-per-user 1 --runs A \
   --owner-go "<the owner's go, as quoted on FRE-1728>"

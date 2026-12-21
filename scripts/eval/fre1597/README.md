@@ -25,7 +25,7 @@ exactly one `read_skill` of the expected skill. Production would run any other c
 ## Prerequisites
 
 - The eval substrates run, Elasticsearch-eval included: `make eval-infra-up` (from `/opt/seshat`).
-- `POSTGRES_PASSWORD`, `NEO4J_PASSWORD` and `AGENT_OWNER_EMAIL` are in the environment (`gateway up` only).
+- `AGENT_OWNER_EMAIL` is in the environment (`gateway up` only). `EVAL_POSTGRES_PASSWORD` and `EVAL_NEO4J_PASSWORD` are optional: unset, the eval dev defaults apply (FRE-733).
 - Export `AGENT_OWNER_NAME`, `AGENT_CONVERSATION_MAX_HISTORY_MESSAGES` and `AGENT_LOCATION_ENABLED` from
   `/opt/seshat/.env` before each `gateway up`. They shape the primary's prompt, and `gateway up` passes them
   through only when they are set. Without `AGENT_LOCATION_ENABLED`, the capture lacks `get_location`, which

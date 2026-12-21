@@ -10,7 +10,7 @@ in the ADR and are not here.
 ## Prerequisites
 
 - The eval substrates run: `make eval-infra-up` (steps 1 to 4 only).
-- `POSTGRES_PASSWORD`, `NEO4J_PASSWORD` and `AGENT_OWNER_EMAIL` are in the environment (steps 1 to 4 only).
+- `AGENT_OWNER_EMAIL` is in the environment (steps 1 to 4 only). `EVAL_POSTGRES_PASSWORD` and `EVAL_NEO4J_PASSWORD` are optional: unset, the eval dev defaults apply (FRE-733).
   Steps 5 to 7 need no secret.
 - The llama.cpp server answers on `http://127.0.0.1:8600` (steps 5 and 6 only).
 - Docker. The probe never runs `docker compose`.

@@ -9,12 +9,12 @@ so this module writes it directly, to postgres-eval only.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 import asyncpg  # type: ignore[import-untyped]
+from scripts.eval.eval_credentials import eval_postgres_password
 
 if TYPE_CHECKING:
     from asyncpg import Connection
@@ -63,18 +63,12 @@ class EvalRevealSeeder:
 
     @classmethod
     async def connect(cls) -> EvalRevealSeeder:
-        """Connect to postgres-eval with ``POSTGRES_PASSWORD``.
+        """Connect to postgres-eval with ``EVAL_POSTGRES_PASSWORD`` (FRE-733).
 
         Returns:
             The seeder.
-
-        Raises:
-            RuntimeError: ``POSTGRES_PASSWORD`` is not set.
         """
-        password = os.environ.get("POSTGRES_PASSWORD")
-        if not password:
-            raise RuntimeError("POSTGRES_PASSWORD (the postgres-eval password) must be set")
-        return cls(await asyncpg.connect(eval_dsn(password)))
+        return cls(await asyncpg.connect(eval_dsn(eval_postgres_password())))
 
     async def close(self) -> None:
         """Close the connection."""

@@ -42,6 +42,10 @@
           "active": 0,
           "limit": 10
         },
+        "nemochonk": {
+          "active": 0,
+          "limit": 3
+        },
         "qwen3.8-27b-ovh": {
           "active": 0,
           "limit": 25

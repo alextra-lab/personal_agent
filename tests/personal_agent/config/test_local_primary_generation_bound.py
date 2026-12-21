@@ -38,6 +38,7 @@ OBSERVED_NORMAL_MAX_ALL_TIME = 10263
 _LOCAL_LLM_KEYS = (
     "qwen3.8-flash-next",
     "qwen4-35b-a3b",  # FRE-1804
+    "nemochonk",  # FRE-1909, a study entry that no role binds
 )
 
 #: ``max_tokens`` of the cloud ``kind: llm`` entries before FRE-1562 (AC-4: they do not change).
@@ -80,6 +81,8 @@ def test_each_local_entry_has_its_measured_bound(catalog) -> None:  # type: igno
     assert {key: catalog.models[key].max_tokens for key in _LOCAL_LLM_KEYS} == {
         "qwen3.8-flash-next": 12288,
         "qwen4-35b-a3b": 16384,
+        # FRE-1909: not measured. The Qwen4 cap, for a like-for-like study; no role binds it.
+        "nemochonk": 16384,
     }
 
 

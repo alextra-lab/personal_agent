@@ -596,6 +596,17 @@ def _reject_if_truncated(response: Mapping[str, Any]) -> None:
         )
 
 
+def _binding_mode() -> str | None:
+    """Return the ``session_summary`` binding's ``mode``, or ``None`` when it declares none.
+
+    ``get_llm_client_for_key`` takes a deployment key, so the binding's mode does not
+    reach it unless the call site passes it (FRE-1907). The factory then applies it
+    through ``with_requested_mode``, the same rule ``resolve_role_target`` uses.
+    """
+    binding = load_model_config().roles.get("session_summary")
+    return binding.mode if binding is not None else None
+
+
 async def _call_model(
     prompt: str,
     *,
@@ -637,17 +648,21 @@ async def _call_model(
             session_id=session_id,
         )
         if provider is not None:
+            from personal_agent.llm_client.concurrency import InferencePriority  # noqa: PLC0415
             from personal_agent.llm_client.factory import get_llm_client_for_key  # noqa: PLC0415
             from personal_agent.llm_client.forced_tool import can_force_tool  # noqa: PLC0415
 
-            # The contract is applied on the cloud path only. The local path forwards tools
-            # to llama-server, but that behaviour is outside FRE-996's evidence and the
-            # deployed session_summary role is cloud — so no unverified claim ships here.
+            # This branch serves every deployment that declares a provider, local ones
+            # included: since FRE-1907 the deployed role is local qwen4-35b-a3b (provider
+            # slm_local), and FRE-1902 measured the forced digest tool on this branch.
+            # The `provider is None` branch below sends no tools.
             use_contract = get_settings().session_digest_structured_output
 
             # budget_role stays captains_log: ADR-0124 D2 defers splitting cost
             # attribution as a separate, smaller decision.
-            cloud_client = get_llm_client_for_key(role_name, budget_role="captains_log")
+            cloud_client = get_llm_client_for_key(
+                role_name, budget_role="captains_log", mode=_binding_mode()
+            )
             # FRE-1647: a deployment that refuses a forced choice gets `auto` with the same
             # tool. A prose reply then reaches parse_model_output through _reply_payload's
             # text fallback, and the parser rejects it as schema_invalid.
@@ -669,6 +684,15 @@ async def _call_model(
                 # reserves against that ceiling on every call — exhausting a shared
                 # budget lane far faster than the actual spend warrants.
                 max_tokens=_MAX_OUTPUT_TOKENS,
+                # FRE-1907: a summary is background work and must not rank with owner chat
+                # for a slot on the local model server (the `provider is None` branch below
+                # sets the same two values). A cloud deployment takes the same slot
+                # controller, so the rank is harmless there, as it is for the other cloud
+                # background callers; a slot wait that expires raises InferenceSlotTimeout,
+                # which the caller already treats as transient. `timeout_s` and
+                # `max_retries` stay unset: FRE-1902 measured with them.
+                priority=InferencePriority.BACKGROUND,
+                priority_timeout=120.0,
                 trace_ctx=SystemTraceContext.new("session_summary", session_id=session_id),
             )
             _reject_if_truncated(response)
@@ -680,7 +704,9 @@ async def _call_model(
         # ADR-0141 D1: the same factory door as the cloud branch above, on the
         # same budget lane — placement now decides how the one client
         # dispatches, not which class is built.
-        local_client = get_llm_client_for_key(role_name, budget_role="captains_log")
+        local_client = get_llm_client_for_key(
+            role_name, budget_role="captains_log", mode=_binding_mode()
+        )
         llm_response = await local_client.respond(
             role=ModelRole.SESSION_SUMMARY,
             messages=[

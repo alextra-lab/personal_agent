@@ -132,7 +132,12 @@ bindings:
   # decision because the conversation itself is what egresses.
   # FRE-1628: claude_haiku_5_5 failed AC-12 of session_digest_eval.py (2 schema_invalid
   # digests, recall 7/8), which a same-day Sonnet control passed.
-  session_summary:    { deployment: claude_sonnet }
+  # FRE-1907 (owner, 2026-12-20): FRE-1902 (2026-12-20) measured local qwen4-35b-a3b in worker
+  # mode as passing AC-8, AC-12 and AC-13 of session_digest_eval.py and as closer to AC-10
+  # (0.786, bar 0.85) than the Sonnet control (0.625). Fast mode was worse (0.286). The owner
+  # approved the swap. A local outage is a transient MODEL_ERROR/TIMEOUT: retried, never
+  # terminal. Rollback: set this back to { deployment: claude_sonnet }.
+  session_summary:    { deployment: qwen4-35b-a3b, mode: worker }
   insights:           { deployment: claude_sonnet }
   compressor:         { deployment: gpt-5.4-mini }
   # ADR-0138 D1 (FRE-1281): span classification is "a named component, not a regex".

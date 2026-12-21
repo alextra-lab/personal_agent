@@ -335,6 +335,62 @@ models:
     tool_calling_strategy: "native"
     endpoint: "https://slm.example.com/v1"
 
+  # ── NemoChonk-Nano-95B-A7B-Preview (FRE-1909, a study entry for FRE-1903) ──────────────
+  # Mistral 5 Nano Preview. A STUDY ENTRY for FRE-1903: gateway probe turns with
+  # MODEL=nemochonk need a catalog key. NO ROLE BINDS IT, and no binding changes. Remove this
+  # entry, and the llamacpp_nemochonk dialect, after the study if it has no further use.
+  # The Mac router serves the id `nemochonk` behind the same base URL as Qwen4, and only during
+  # an FRE-1903 window (Qwen4 stopped).
+  #
+  # The model has no thinking switch. Its only control is `chat_template_kwargs.reasoning_effort`
+  # (low, high, max), so it has its own dialect: the wire block is {"reasoning_effort": X} and
+  # nothing else (no enable_thinking, no preserve_thinking). `max` is valid in this dialect only.
+  #
+  # Modes (owner, FRE-1909). The Seshat effort levels request `fast` and `deep`; `standard`
+  # requests none and gets `default`. `worker` is effort low, NOT thinking off: the model has no
+  # off form, so low is the closest. It is not like for like with the Qwen4 `worker`.
+  # Samplers per the model card: temperature 1.0, top_p 1.0, min_p 0.005. The card wants
+  # top_k 0, which the server flag (--top-k 0) sets; ModeSpec.top_k is ge=1, so no mode sends it.
+  nemochonk:
+    provider: slm_local
+    dialect: llamacpp_nemochonk
+    id: "nemochonk"
+    status: preview
+    summary: "Mistral 5 Nano Preview (NemoChonk 95B-A7B), FRE-1903 study entry, no role binds it"
+    context_length: 131072       # served --ctx-size 131072
+    quantization: "UD-Q8_K_XL"
+    min_concurrency: 1
+    max_concurrency: 3           # served --parallel 3
+    default_timeout: 600
+    max_tokens: 16384            # the same cap as Qwen4, for a like-for-like study
+    default_mode: default
+    modes:
+      default:
+        reasoning_effort: high
+        temperature: 1.0
+        top_p: 1.0
+        min_p: 0.005
+      fast:
+        reasoning_effort: low
+        temperature: 1.0
+        top_p: 1.0
+        min_p: 0.005
+      deep:
+        reasoning_effort: max
+        temperature: 1.0
+        top_p: 1.0
+        min_p: 0.005
+      worker:
+        reasoning_effort: low
+        temperature: 1.0
+        top_p: 1.0
+        min_p: 0.005
+    supports_function_calling: true
+    supports_vision: false        # the mmproj files were not downloaded
+    supports_pdf_document: false
+    tool_calling_strategy: "native"
+    endpoint: "https://slm.example.com/v1"
+
   # ── Managed Qwen (OVH AI Endpoints) ─────────────────────────────
   qwen3.8-27b-ovh:
     # Owner-directed 2026-08-05, moved to the 3.8 generation 2026-09-06 at the

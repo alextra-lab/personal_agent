@@ -395,7 +395,7 @@ async def test_local_path_passes_session_summary_role(monkeypatch: pytest.Monkey
     # ADR-0141 D1: both branches acquire through the same factory door now.
     monkeypatch.setattr(
         "personal_agent.llm_client.factory.get_llm_client_for_key",
-        lambda model_key, *, budget_role: fake_client,
+        lambda model_key, *, budget_role, mode=None: fake_client,
     )
 
     await ss._call_model("prompt", role_name="qwen4-35b-a3b", provider=None, session_id="s")

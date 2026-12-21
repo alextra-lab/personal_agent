@@ -50,6 +50,7 @@ from personal_agent.llm_client.concurrency import (
 )
 from personal_agent.llm_client.inflight import get_inflight_registry
 from personal_agent.llm_client.models import (
+    NEMOCHONK_EFFORTS,
     QWEN4_TEMPLATE_EFFORTS,
     Dialect,
     ModelDefinition,
@@ -270,6 +271,8 @@ def declared_chat_template_kwargs(dialect: Dialect, mode: ModeSpec) -> dict[str,
     template (llama.cpp b13000): thinking on with an effort, thinking off with no effort key
     (FRE-1804). The template answers HTTP 500 for any other combination, so a mode that is
     outside these two forms raises here, as a second line behind the catalog validator.
+    ``llamacpp_nemochonk`` (FRE-1909) sends ``{"reasoning_effort": <value>}`` and nothing else:
+    its model has no ``enable_thinking``, and ``preserve_thinking`` is a Qwen4 key.
 
     Args:
         dialect: The model's resolved wire vocabulary.
@@ -279,12 +282,20 @@ def declared_chat_template_kwargs(dialect: Dialect, mode: ModeSpec) -> dict[str,
         The block, or ``None`` when the dialect sends none for this mode.
 
     Raises:
-        DialectParameterRejected: A ``llamacpp_qwen4`` mode that the template would refuse.
+        DialectParameterRejected: A ``llamacpp_qwen4`` mode that the template would refuse, or a
+            ``llamacpp_nemochonk`` mode with no effort or an effort outside its domain.
     """
     from personal_agent.llm_client.types import DialectParameterRejected  # noqa: PLC0415
 
     if dialect is Dialect.LLAMACPP_QWEN:
         return {"enable_thinking": False} if mode.enable_thinking is False else None
+    if dialect is Dialect.LLAMACPP_NEMOCHONK:
+        if mode.reasoning_effort not in NEMOCHONK_EFFORTS:
+            raise DialectParameterRejected(
+                f"reasoning_effort={mode.reasoning_effort!r} is outside the llamacpp_nemochonk "
+                f"domain {sorted(NEMOCHONK_EFFORTS)}; refusing to dispatch it (FRE-1909)."
+            )
+        return {"reasoning_effort": mode.reasoning_effort}
     if dialect is not Dialect.LLAMACPP_QWEN4:
         return None
     effort = mode.reasoning_effort
@@ -344,7 +355,7 @@ def _dialect_params(dialect: Dialect, mode: ModeSpec) -> dict[str, Any]:
     """
     params: dict[str, Any] = {}
     match dialect:
-        case Dialect.LLAMACPP_QWEN | Dialect.LLAMACPP_QWEN4:
+        case Dialect.LLAMACPP_QWEN | Dialect.LLAMACPP_QWEN4 | Dialect.LLAMACPP_NEMOCHONK:
             extra_body: dict[str, Any] = {
                 # Within-turn KV-cache prefix reuse. Current llama.cpp defaults
                 # this on, but older builds defaulted it off; sending it keeps
@@ -2281,7 +2292,7 @@ class LiteLLMClient:
         declared_params.update(
             _gate_call_site_params(dialect, {"temperature": temperature}, model_id=self.model_id)
         )
-        if dialect in (Dialect.LLAMACPP_QWEN, Dialect.LLAMACPP_QWEN4):
+        if dialect in (Dialect.LLAMACPP_QWEN, Dialect.LLAMACPP_QWEN4, Dialect.LLAMACPP_NEMOCHONK):
             # FRE-1488. Until generation starts, the only byte this call receives
             # is llama-server's 30 s SSE ping, and a request field
             # (`sse_ping_interval: -1`) can remove it. `return_progress` makes

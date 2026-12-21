@@ -25,11 +25,11 @@ def _bindings() -> dict[str, dict[str, object]]:
     return yaml.safe_load(Path("config/model_roles.yaml").read_text())["bindings"]
 
 
-def test_captains_log_resolves_to_qwen4_and_session_summary_stays_on_sonnet() -> None:
-    """AC-1: the reflection role moves, the summariser role does not."""
+def test_captains_log_resolves_to_qwen4_and_session_summary_has_its_own_binding() -> None:
+    """AC-1: the reflection role moves to Qwen4 (FRE-1911); the summariser keeps its own (FRE-1907)."""
     assert resolve_role_model_key("captains_log") == "qwen4-35b-a3b"
     assert load_model_config().models["gpt-6.1-sol"].id == "gpt-6.1-sol"
-    assert resolve_role_model_key("session_summary") == "claude_sonnet"
+    assert resolve_role_model_key("session_summary") == "qwen4-35b-a3b"
 
 
 def test_the_binding_is_declared_in_model_roles_yaml() -> None:
@@ -37,7 +37,7 @@ def test_the_binding_is_declared_in_model_roles_yaml() -> None:
     bindings = _bindings()
 
     assert bindings["captains_log"] == {"deployment": "qwen4-35b-a3b", "mode": "default"}
-    assert bindings["session_summary"] == {"deployment": "claude_sonnet"}
+    assert bindings["session_summary"] == {"deployment": "qwen4-35b-a3b", "mode": "worker"}
 
 
 def test_only_artifact_builder_binds_sol() -> None:

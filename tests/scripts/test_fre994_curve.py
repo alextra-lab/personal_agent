@@ -200,6 +200,19 @@ def test_unparsable_output_is_reported_not_dropped() -> None:
 # ── Cost projection (AC-6) ──────────────────────────────────────────────────
 
 
+@pytest.fixture
+def _priced_generation_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin generation to a priced deployment, so the arithmetic does not follow the live binding.
+
+    ``generation_model_key()`` reads the ``session_summary`` binding. FRE-1907 bound it to a
+    local deployment that costs $0, which is the right figure for that binding but would
+    leave these two tests checking nothing. The study that this harness belongs to ran on
+    ``claude_sonnet``, so the tests pin that key.
+    """
+    monkeypatch.setattr(arms, "generation_model_key", lambda: "claude_sonnet")
+
+
+@pytest.mark.usefixtures("_priced_generation_model")
 def test_projection_prices_each_stage_at_its_own_model() -> None:
     """Generation runs on Sonnet and scoring on a cross-family mini; pricing both at one rate would misstate the number the owner authorises."""
     projection = arms.project_cost(
@@ -214,6 +227,7 @@ def test_projection_prices_each_stage_at_its_own_model() -> None:
     assert projection.total_usd == pytest.approx(2.75)
 
 
+@pytest.mark.usefixtures("_priced_generation_model")
 def test_projection_counts_output_at_the_output_rate() -> None:
     projection = arms.project_cost(
         generation_input_tokens=0,

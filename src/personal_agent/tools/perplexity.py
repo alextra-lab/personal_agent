@@ -15,7 +15,7 @@ from typing import Any, Literal
 import httpx
 
 from personal_agent.config import settings
-from personal_agent.llm_client.cost_tracker import record_vendor_cost
+from personal_agent.llm_client.cost_tracker import record_vendor_cost, vendor_usage_cost_usd
 from personal_agent.security import EgressBlockedError, create_guarded_http_client
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.contract import ToolError, error_codes
@@ -114,15 +114,7 @@ def _computed_cost_usd(model: str, usage: Mapping[str, Any]) -> float | None:
         if count:
             priced[key] = count
     try:
-        import litellm  # noqa: PLC0415 - heavy import, needed only on this path
-
-        return float(
-            litellm.completion_cost(
-                completion_response={"model": model, "choices": [], "usage": priced},
-                model=model,
-                custom_llm_provider="perplexity",
-            )
-        )
+        return vendor_usage_cost_usd("perplexity", model, priced)
     except Exception as exc:
         log.warning("perplexity_cost_pricing_failed", model=model, error=str(exc))
         return None

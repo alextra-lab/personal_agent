@@ -520,6 +520,36 @@ class CostTrackerService:
         return await self._get_cost_breakdown_by("model", days, provider)
 
 
+def vendor_usage_cost_usd(provider: str, model: str, usage: dict[str, Any]) -> float:
+    """Price the ``usage`` of one vendor reply with the pinned litellm registry (FRE-899).
+
+    Lives here because the provider SDKs are confined to ``llm_client/`` (ADR-0141). A tool that
+    calls a vendor outside ``LiteLLMClient`` asks this function for the cost.
+
+    Args:
+        provider: The litellm provider key, such as ``"perplexity"``.
+        model: The vendor model id, such as ``"sonar"``.
+        usage: A litellm-shaped ``usage`` dict (``prompt_tokens``, ``completion_tokens``,
+            and the vendor fields the registry knows).
+
+    Returns:
+        The cost in USD.
+
+    Raises:
+        Exception: Whatever litellm raises for an unknown model or an unusable ``usage``.
+            The caller decides whether to skip the row.
+    """
+    import litellm  # noqa: PLC0415 - heavy import, needed only on this path
+
+    return float(
+        litellm.completion_cost(
+            completion_response={"model": model, "choices": [], "usage": usage},
+            model=model,
+            custom_llm_provider=provider,
+        )
+    )
+
+
 async def record_vendor_cost(
     *,
     provider: str,

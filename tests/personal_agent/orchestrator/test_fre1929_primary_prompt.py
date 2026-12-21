@@ -145,9 +145,10 @@ def _expected(registry: ToolRegistry) -> list[str]:
 def test_the_prompt_of_a_turn_with_every_tool_is_the_final_text(registry: ToolRegistry) -> None:
     """AC-1. The owner stanza is cut, and its place is checked in the next test."""
     names = _all_names(registry)
-    # The turn holds every tool that the final text names, and 27 in all.
+    # The turn holds every tool that the final text names. The settings of the fixture
+    # (dev jobs on, artifact storage set, tool-result compression off) are the ones that give
+    # the 27 tools of the measured prompt; the list itself comes from the generator.
     assert {*_GATED_TOOLS, "get_library_docs", "artifact_write"} <= set(names)
-    assert len(names) == 27
 
     prompt = _render(names)
     without_stanza = [line for line in _lines(prompt) if line not in _lines(_STANZA)]

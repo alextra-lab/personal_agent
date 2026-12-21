@@ -148,7 +148,8 @@ def _use_when(name: str) -> str:
     text = (_SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
     description = yaml.safe_load(text.split("---", 2)[1])["description"]
     sentences = re.split(r"(?<=[.])\s+", " ".join(str(description).split()))
-    clauses = [s for s in sentences if s.startswith("Use when")]
+    # FRE-1929: the reviewed text of service-health says "Use before you say that ...".
+    clauses = [s for s in sentences if s.startswith(("Use when", "Use before"))]
     assert len(clauses) == 1, f"{name}: the description needs exactly one 'Use when' sentence"
     return clauses[0].lower()
 

@@ -1,0 +1,161 @@
+#!/usr/bin/python3 -I
+"""Read-only diagnostic queries against Postgres and Neo4j (FRE-1490).
+
+    seshat-diag <engine> '<one query>'
+
+``engine`` is one of ``pg``, ``neo4j`` (production containers) and ``pg-test``, ``neo4j-test``
+(the test stack). The wrapper takes exactly these two arguments. It has no flag, no environment
+switch and no passthrough, so the user, the database and the access mode are not arguments.
+
+Why a wrapper and not a permission pattern. A pattern matches a prefix of the command line. Both
+``psql`` and ``cypher-shell`` let a later option override an earlier one, and ``psql`` carries
+meta-commands that run a shell. No prefix can pin the principal. Here the argument vector is built,
+not forwarded, so the boundary is this file.
+
+What the wrapper does, and what it leaves to the server:
+
+* Postgres: the query goes in as one ``-c`` value, as the role ``seshat_diag_ro``, inside
+  ``BEGIN TRANSACTION READ ONLY``. ``psql`` reads a meta-command only at the first character of a
+  ``-c`` value, so a query that starts with a backslash is rejected here. One statement only (no
+  ``;`` except a last one): that blocks ``COMMIT; BEGIN READ WRITE; ...``, which would leave the
+  read-only transaction. The role has no write privilege (migration 0049). The two items that no
+  privilege can block, ``ALTER ROLE CURRENT_USER SET`` and ``... PASSWORD``, fail because the
+  transaction is read-only.
+* Neo4j: ``cypher-shell --access-mode read`` is server-enforced. The mode is part of a fixed
+  script, and the query is passed to that script as ``$1`` after ``--``, never inside it.
+
+Never run this file from a worktree under a permission rule: the rule names the copy in the
+production tree, which only a merged pull request changes.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+DOCKER = "/usr/bin/docker"
+ENV_PATH = "/usr/local/bin:/usr/bin:/bin"
+PG_ROLE = "seshat_diag_ro"
+PG_DATABASE = "personal_agent"
+
+# The Neo4j password never appears on a command line: the container already holds it in
+# NEO4J_AUTH ("user/password"), and cypher-shell reads it from its own environment.
+CYPHER_SCRIPT = (
+    'NEO4J_USERNAME="${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="${NEO4J_AUTH#*/}" '
+    'exec cypher-shell --access-mode read -d neo4j -- "$1"'
+)
+
+USAGE = "usage: seshat-diag {pg|pg-test|neo4j|neo4j-test} '<one read-only query>'"
+
+
+class Reject(Exception):
+    """The arguments are not exactly an engine and one acceptable query."""
+
+
+@dataclass(frozen=True)
+class Target:
+    """A fixed container and the kind of query it takes."""
+
+    kind: str  # "sql" or "cypher"
+    container: str
+
+
+@dataclass(frozen=True)
+class Request:
+    """A validated request."""
+
+    engine: str
+    query: str
+
+
+TARGETS: dict[str, Target] = {
+    "pg": Target("sql", "cloud-sim-postgres"),
+    "pg-test": Target("sql", "seshat-postgres-test-1"),
+    "neo4j": Target("cypher", "cloud-sim-neo4j"),
+    "neo4j-test": Target("cypher", "seshat-neo4j-test-1"),
+}
+
+
+def parse(args: Sequence[str]) -> Request:
+    """Accept exactly ``[engine, query]`` and nothing else.
+
+    Args:
+        args: The command-line arguments after the program name.
+
+    Returns:
+        The validated request.
+
+    Raises:
+        Reject: The arguments are not an engine and one acceptable query.
+    """
+    if len(args) != 2:
+        raise Reject("expected exactly an engine and one query")
+    engine, query = args
+    target = TARGETS.get(engine)
+    if target is None:
+        raise Reject(f"unknown engine {engine!r}")
+    stripped = query.strip()
+    if not stripped:
+        raise Reject("empty query")
+    if stripped.startswith("-"):
+        raise Reject("a query may not start with '-' (it would read as an option)")
+    body = stripped[:-1] if stripped.endswith(";") else stripped
+    if ";" in body:
+        raise Reject("one statement only: ';' is allowed once, at the end")
+    if target.kind == "sql" and stripped.startswith("\\"):
+        raise Reject("a query may not start with a backslash (psql meta-command)")
+    if target.kind == "cypher" and any(
+        line.lstrip().startswith(":") for line in query.splitlines()
+    ):
+        raise Reject("a line may not start with ':' (cypher-shell command)")
+    return Request(engine, query)
+
+
+def build_argv(request: Request) -> list[str]:
+    """Build the whole argument vector. The query is the only part that comes from the caller.
+
+    Args:
+        request: A validated request.
+
+    Returns:
+        The command to run, without a shell.
+    """
+    target = TARGETS[request.engine]
+    if target.kind == "sql":
+        return [
+            DOCKER, "exec", target.container,
+            "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
+            "-U", PG_ROLE, "-d", PG_DATABASE,
+            "-c", "BEGIN TRANSACTION READ ONLY",
+            "-c", request.query,
+            "-c", "ROLLBACK",
+        ]  # fmt: skip
+    return [DOCKER, "exec", target.container, "sh", "-c", CYPHER_SCRIPT, "sh", request.query]
+
+
+def clean_env() -> dict[str, str]:
+    """Return the environment of the child: a fixed PATH and nothing from the caller."""
+    return {"PATH": ENV_PATH}
+
+
+def main(args: Sequence[str]) -> int:
+    """Validate the arguments, then run the one command that they select.
+
+    Args:
+        args: The command-line arguments after the program name.
+
+    Returns:
+        The exit status of the command, or 2 when the request is rejected.
+    """
+    try:
+        request = parse(args)
+    except Reject as error:
+        print(f"seshat-diag: rejected: {error}\n{USAGE}", file=sys.stderr)
+        return 2
+    return subprocess.run(build_argv(request), env=clean_env(), check=False).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

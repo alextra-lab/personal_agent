@@ -277,6 +277,101 @@ class TestTheCard:
         assert transport.request_tool_approval.await_count == 2
 
 
+# ── FRE-1917 AC-1: the result tells the model that the owner approved the call ───────────────
+
+
+async def _failing_run(x: str = "") -> dict[str, Any]:
+    raise RuntimeError("the tool broke")
+
+
+@pytest.mark.usefixtures("no_phase_events")
+@pytest.mark.parametrize("worker", _WORKERS)
+class TestApprovalFieldInResult:
+    """The tool message carries one ``approval`` field after an approved call, and none else."""
+
+    @pytest.mark.asyncio
+    async def test_allow_once_carries_the_field(
+        self, worker: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An allow-once answer adds the once field."""
+        use_rules(monkeypatch)
+        layer = _layer(_Recorder().run, transport=_transport("approve"))
+        with patch("personal_agent.tools.executor.settings", _settings(ui_enabled=True)):
+            result = await _call(layer, worker)
+
+        payload = json.loads(result["content"])
+        assert payload["ok"] is True
+        assert payload["approval"] == "approved once by the owner"
+
+    @pytest.mark.asyncio
+    async def test_allow_for_session_carries_the_session_field(
+        self, worker: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An allow-for-session answer to an unmatched call adds the session field."""
+        use_rules(monkeypatch)
+        layer = _layer(_Recorder().run, transport=_transport("approve_session"))
+        with patch("personal_agent.tools.executor.settings", _settings(ui_enabled=True)):
+            result = await _call(layer, worker)
+
+        assert json.loads(result["content"])["approval"] == "approved for this session by the owner"
+
+    @pytest.mark.asyncio
+    async def test_a_session_answer_to_an_explicit_ask_runs_once_and_says_once(
+        self, worker: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A session answer to an explicit ask runs once, and the field says once."""
+        use_rules(monkeypatch, ask=["probe"])
+        layer = _layer(_Recorder().run, transport=_transport("approve_session"))
+        with patch("personal_agent.tools.executor.settings", _settings(ui_enabled=True)):
+            result = await _call(layer, worker)
+
+        assert json.loads(result["content"])["approval"] == "approved once by the owner"
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_needed_no_approval_carries_no_field(
+        self, worker: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A call that an allow rule covers shows no card and carries no field."""
+        use_rules(monkeypatch, allow=["probe"])
+        transport = _transport("approve")
+        layer = _layer(_Recorder().run, transport=transport)
+        with patch("personal_agent.tools.executor.settings", _settings(ui_enabled=True)):
+            result = await _call(layer, worker)
+
+        assert result["success"] is True
+        transport.request_tool_approval.assert_not_awaited()
+        assert "approval" not in json.loads(result["content"])
+
+    @pytest.mark.asyncio
+    async def test_a_denied_call_already_says_so_and_gets_no_field(
+        self, worker: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A denial already names itself in the error, so it gets no second field."""
+        use_rules(monkeypatch)
+        layer = _layer(_Recorder().run, transport=_transport("deny"))
+        with patch("personal_agent.tools.executor.settings", _settings(ui_enabled=True)):
+            result = await _call(layer, worker)
+
+        payload = json.loads(result["content"])
+        assert "approval" not in payload
+        assert payload["error"]["code"] == "denied_by_user"
+        assert "the user denied it" in payload["error"]["message"]
+
+    @pytest.mark.asyncio
+    async def test_an_approved_call_that_then_fails_still_carries_the_field(
+        self, worker: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An approved call that fails still ran with the approval."""
+        use_rules(monkeypatch)
+        layer = _layer(_failing_run, transport=_transport("approve"))
+        with patch("personal_agent.tools.executor.settings", _settings(ui_enabled=True)):
+            result = await _call(layer, worker)
+
+        payload = json.loads(result["content"])
+        assert payload["ok"] is False
+        assert payload["approval"] == "approved once by the owner"
+
+
 # ── AC-4: no approval surface denies; the rules fail closed ─────────────────────
 
 

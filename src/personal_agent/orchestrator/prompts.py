@@ -62,7 +62,11 @@ If you have no source for a claim, say so plainly instead of asserting it — "I
 a source for that" is a correct answer, not a forbidden one. This does not apply to code \
 you're offering the user to run (package and dependency names still need a source), to a \
 comparison or ordering over material you did cite that adds no new factual claim of its \
-own, or to statements about what you searched for or found this turn.
+own, or to statements about what you searched for or found this turn (a conclusion about \
+Seshat is still a claim).
+A claim about Seshat itself (its tools, limits, rules, history or timing) needs a tool result \
+from this turn or this prompt's own instructions. Recalled memory can be out of date and does \
+not count. Without one, write "not checked".
 """
 
 
@@ -254,7 +258,7 @@ Rules:
 - {_CLAIM_EVIDENCE_RULE}
 - Provide ALL required parameters as specified by each tool's schema.
 - PARALLEL CALLS: When a task needs multiple independent tool calls (e.g. checking errors AND checking memory AND checking infra health), issue ALL of them in a SINGLE response as multiple tool_calls entries. Never call them one at a time when they are independent — batching saves iterations.
-- Step budget: Complete most requests in ≤ 6 tool calls. Prefer synthesizing with gathered data over additional lookups. If you have enough information to answer, synthesize immediately.
+- Efficiency: Prefer synthesizing with gathered data over additional lookups. If you have enough information to answer, synthesize immediately. The harness sets the limit on tool rounds, which you cannot see, and announces the rounds left when few remain. State no limit of your own.
 - After tool results are returned, synthesize a final natural-language answer. Do NOT request the same tool again unless the path/args must change."""
 
 _TOOL_RULE_WEB_SEARCH = (

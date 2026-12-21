@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from personal_agent.grounding.citations import (
     CITATION_MARKER_PATTERN,
+    count_near_miss_markers,
     find_malformed_markers,
     parse_citations,
     strip_citation_markers,
@@ -145,3 +146,52 @@ def test_prose_brackets_stay_unchanged() -> None:
     ):
         assert strip_citation_markers(text) == text
         assert find_malformed_markers(text) == ()
+
+
+# ── A bracket that holds several markers (FRE-1932) ─────────────────────────────────
+
+GROUP_A = "[S13@984419258404c46f, S17@d0a1da2c33d54ec2]"
+GROUP_B = "[S15@856d5c220d58ca77, S17@d0a1da2c33d54ec2]"
+
+
+def test_a_grouped_bracket_is_removed_whole_on_the_strip_path() -> None:
+    """FRE-1932 AC-3: with no registry, no identifier, bracket, comma or doubled space stays."""
+    stripped = strip_citation_markers(f"Claim one {GROUP_A}. Claim two {GROUP_B}; three {GROUP_A}")
+
+    assert stripped == "Claim one. Claim two; three"
+    assert "@" not in stripped
+    assert strip_citation_markers("a [S1@0123456789abcdef;S2@0123456789abcdef] b") == "a b"
+    assert strip_citation_markers("a [S1@0123456789abcdef,S2@0123] b") == "a b"
+
+
+def test_a_bracket_that_is_not_all_markers_stays_prose() -> None:
+    """A comma list with a non-marker in it is ordinary text, as one such bracket was before."""
+    text = "See [S1@0123456789abcdef, see below] and [S1@0123456789abcdef and S2@abcd]."
+
+    assert strip_citation_markers(text) == text
+
+
+def test_every_wrong_length_marker_in_a_group_is_found() -> None:
+    """FRE-1873 logging still sees a broken marker that sits in a group."""
+    found = find_malformed_markers(
+        f"A [S31@11319d1ee56, S17@d0a1da2c33d54ec2, S2@abcd] b {GROUP_A}"
+    )
+
+    assert [(m.index, m.hex_length) for m in found] == [("31", 11), ("2", 4)]
+
+
+def test_a_grouped_bracket_is_parsed_as_citations_not_near_misses() -> None:
+    """FRE-1932 AC-4: each marker of the group cites the same span; none is a near-miss."""
+    text = f"Claim one {GROUP_A}. Claim two {GROUP_B}."
+
+    parsed = parse_citations(text)
+
+    assert [(s.text, s.identifier) for s in parsed.spans] == [
+        ("Claim one", "S13@984419258404c46f"),
+        ("Claim one", "S17@d0a1da2c33d54ec2"),
+        (". Claim two", "S15@856d5c220d58ca77"),
+        (". Claim two", "S17@d0a1da2c33d54ec2"),
+    ]
+    assert parsed.violations == ()
+    assert count_near_miss_markers(text) == 0
+    assert count_near_miss_markers("A [S1@0123456789abcdef, S2@bad] b.") == 1

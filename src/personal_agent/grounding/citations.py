@@ -59,6 +59,22 @@ when the registry proves which source it meant. This pattern, and so the parse a
 violation count, still match the exact form only.
 """
 
+_GROUP_SEPARATOR = r"[ \t]*[,;][ \t]*"
+
+CITATION_GROUP_PATTERN = re.compile(
+    rf"\[(S\d+@[0-9a-f]{{{IDENTIFIER_DIGEST_CHARS}}}"
+    rf"(?:{_GROUP_SEPARATOR}S\d+@[0-9a-f]{{{IDENTIFIER_DIGEST_CHARS}}})*)\]"
+)
+"""One bracket holding one or more exact markers — ``[S1@a3f91c2b7d4e6f80, S2@0123456789abcdef]``.
+
+FRE-1932: the model sometimes cites two sources for one claim inside one bracket, separated
+by a comma or a semicolon. Group 1 is the text between the brackets, and
+:data:`_IDENTIFIER_PATTERN` finds each identifier in it. A bracket with one marker is the
+degenerate case, so this pattern matches everything :data:`CITATION_MARKER_PATTERN` does.
+"""
+
+_IDENTIFIER_PATTERN = re.compile(rf"S\d+@[0-9a-f]{{{IDENTIFIER_DIGEST_CHARS}}}")
+
 _WORD_PATTERN = re.compile(r"\w")
 
 BROKEN_MARKER_HEX_MIN = 4
@@ -69,20 +85,28 @@ Below the minimum a prefix match proves nothing and ``[S1@ab]`` is likelier to b
 (a handle, an address); above the maximum the text is not a mangled identifier.
 """
 
-_MARKER_WITH_LEADING_SPACE = re.compile(
-    rf"[ \t]?\[(?:S\d+@[0-9a-f]{{{BROKEN_MARKER_HEX_MIN},{BROKEN_MARKER_HEX_MAX}}})\]"
-)
-"""A marker, exact or broken, together with the one space that introduced it.
+_BROKEN_ITEM = rf"S\d+@[0-9a-f]{{{BROKEN_MARKER_HEX_MIN},{BROKEN_MARKER_HEX_MAX}}}"
 
-Taking the space with the marker is what lets ``residents [S1@…].`` become ``residents.``
+_MARKER_WITH_LEADING_SPACE = re.compile(
+    rf"[ \t]?\[{_BROKEN_ITEM}(?:{_GROUP_SEPARATOR}{_BROKEN_ITEM})*\]"
+)
+"""A bracket of markers, exact or broken, together with the one space that introduced it.
+
+Taking the space with the bracket is what lets ``residents [S1@…].`` become ``residents.``
 without any global whitespace pass — see :func:`strip_citation_markers` for why a global
-pass is not an option.
+pass is not an option. A bracket may hold several markers (FRE-1932); a space inside the
+bracket goes with it, and the one before it is taken once.
 """
 
 _MARKER_WITH_LEADING_SPACE_CAPTURED = re.compile(
-    rf"[ \t]?\[(S(\d+)@([0-9a-f]{{{BROKEN_MARKER_HEX_MIN},{BROKEN_MARKER_HEX_MAX}}}))\]"
+    rf"[ \t]?\[({_BROKEN_ITEM}(?:{_GROUP_SEPARATOR}{_BROKEN_ITEM})*)\]"
 )
-""":data:`_MARKER_WITH_LEADING_SPACE`, capturing identifier, index and hex for linking."""
+""":data:`_MARKER_WITH_LEADING_SPACE`, capturing the bracket's content for linking."""
+
+_ITEM_CAPTURED = re.compile(
+    rf"S(\d+)@([0-9a-f]{{{BROKEN_MARKER_HEX_MIN},{BROKEN_MARKER_HEX_MAX}}})"
+)
+"""One marker inside a bracket: index and hex run."""
 
 
 class CitationViolationKind(StrEnum):
@@ -219,30 +243,35 @@ def parse_citations(text: str) -> CitationParse:
     violations: list[CitationViolation] = []
 
     cursor = 0
-    for match in CITATION_MARKER_PATTERN.finditer(text):
+    for match in CITATION_GROUP_PATTERN.finditer(text):
+        # A bracket may hold several markers (FRE-1932). Each is a citation of the same
+        # region, so none of them is multiply bound by the others.
+        identifiers = _IDENTIFIER_PATTERN.findall(match.group(1))
         region = text[cursor : match.start()]
         stripped = region.strip()
 
         if not _carries_words(stripped):
             # Nothing of its own to bind: an adjacent second marker re-cites the previous
             # span, which D1 rules a format violation rather than a second citation.
-            violations.append(
+            violations.extend(
                 CitationViolation(
                     kind=CitationViolationKind.MULTIPLY_BOUND,
-                    identifier=match.group(1),
+                    identifier=identifier,
                     start=match.start(),
                     end=match.end(),
                 )
+                for identifier in identifiers
             )
         else:
             start = cursor + (len(region) - len(region.lstrip()))
-            spans.append(
+            spans.extend(
                 CitedSpan(
                     text=stripped,
-                    identifier=match.group(1),
+                    identifier=identifier,
                     start=start,
                     end=start + len(stripped),
                 )
+                for identifier in identifiers
             )
         cursor = match.end()
 
@@ -399,9 +428,10 @@ def find_malformed_markers(text: str) -> tuple[MalformedMarker, ...]:
         :data:`IDENTIFIER_DIGEST_CHARS` and within the broken-marker range.
     """
     return tuple(
-        MalformedMarker(text=match.group(1), index=match.group(2), hex_length=len(match.group(3)))
-        for match in _MARKER_WITH_LEADING_SPACE_CAPTURED.finditer(text)
-        if len(match.group(3)) != IDENTIFIER_DIGEST_CHARS
+        MalformedMarker(text=item.group(0), index=item.group(1), hex_length=len(item.group(2)))
+        for bracket in _MARKER_WITH_LEADING_SPACE_CAPTURED.finditer(text)
+        for item in _ITEM_CAPTURED.finditer(bracket.group(1))
+        if len(item.group(2)) != IDENTIFIER_DIGEST_CHARS
     )
 
 
@@ -431,16 +461,21 @@ def link_citation_markers(text: str, registry: SourceRegistry) -> str:
         other marker removed.
     """
 
-    def _replace(match: re.Match[str]) -> str:
-        identifier, index, digest = match.group(1), match.group(2), match.group(3)
+    def _link_for(item: re.Match[str]) -> str:
+        index, digest = item.group(1), item.group(2)
         if len(digest) == IDENTIFIER_DIGEST_CHARS:
-            source = registry.resolve(identifier)
+            source = registry.resolve(f"S{index}@{digest}")
         else:
             source = _resolve_broken_marker(registry, index, digest)
         if source is None or source.referent is None:
             return ""
         link = _markdown_link(source.referent)
         return f" ({link})" if link is not None else ""
+
+    def _replace(match: re.Match[str]) -> str:
+        # One bracket may hold several markers (FRE-1932): each is treated as if written
+        # alone, so the result is one link per marker that resolves and nothing for the rest.
+        return "".join(_link_for(item) for item in _ITEM_CAPTURED.finditer(match.group(1)))
 
     return _MARKER_WITH_LEADING_SPACE_CAPTURED.sub(_replace, text)
 
@@ -453,7 +488,8 @@ malformed marker carrying a nested ``[`` before its digest (``[S1@[0123]]``) mat
 nothing at all, since the class could not cross the inner bracket either — the exact gap
 an ADR-0139 D1 plan review caught. Excluding only ``]`` still bounds each candidate to
 "the next ``]`` after this ``[``", so two adjacent well-formed markers are scanned as two
-independent candidates rather than conflated into one run.
+independent candidates rather than conflated into one run. A bracket that holds several
+exact markers is one candidate, and :data:`CITATION_GROUP_PATTERN` accepts it (FRE-1932).
 """
 
 
@@ -479,7 +515,7 @@ def count_near_miss_markers(text: str) -> int:
     return sum(
         1
         for candidate in _NEAR_MISS_CANDIDATE_PATTERN.findall(text)
-        if not CITATION_MARKER_PATTERN.fullmatch(candidate)
+        if not CITATION_GROUP_PATTERN.fullmatch(candidate)
     )
 
 

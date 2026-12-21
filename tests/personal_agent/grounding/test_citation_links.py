@@ -8,9 +8,15 @@ certify the claim. Every other marker is stripped exactly as before.
 from __future__ import annotations
 
 import json
+import re
 
 from personal_agent.grounding.citations import CITATION_MARKER_PATTERN, link_citation_markers
-from personal_agent.grounding.source_registry import RetrievedToolResult, SourceRegistry
+from personal_agent.grounding.source_registry import (
+    RegisteredSource,
+    RetrievedToolResult,
+    SourceKind,
+    SourceRegistry,
+)
 
 TURN = "trace-links-0001"
 PAGE = "https://www.example.com/paris"
@@ -208,3 +214,75 @@ def test_exact_markers_keep_their_behavior() -> None:
     linked = link_citation_markers(f"A [{ident}]. B [S9@0123456789abcdef].", registry)
 
     assert linked == f"A ([example.com](<{PAGE}>)). B."
+
+
+# ── A bracket that holds several markers (FRE-1932) ─────────────────────────────────
+
+# The two strings the owner saw in one answer (trace 5b820499).
+GROUP_A = "[S13@984419258404c46f, S17@d0a1da2c33d54ec2]"
+GROUP_B = "[S15@856d5c220d58ca77, S17@d0a1da2c33d54ec2]"
+PAGE_ONE = "https://www.cdc.gov/a"
+PAGE_TWO = "https://www.who.int/b"
+PAGE_THREE = "https://www.cdc.gov/c"
+
+
+def _registry_for_group_strings() -> SourceRegistry:
+    """A registry that resolves the identifiers of the owner's grouped brackets.
+
+    The registry mints its own digests, so the sources are seeded under the observed
+    identifiers directly.
+    """
+    registry = SourceRegistry(turn_id=TURN)
+    for identifier, url in (
+        ("S13@984419258404c46f", PAGE_ONE),
+        ("S15@856d5c220d58ca77", PAGE_TWO),
+        ("S17@d0a1da2c33d54ec2", PAGE_THREE),
+    ):
+        source = RegisteredSource(
+            identifier=identifier,
+            kind=SourceKind.TOOL,
+            label=url,
+            content=f"Page {url}",
+            origin="fetch_url",
+            referent=url,
+        )
+        registry._sources.append(source)
+        registry._by_identifier[identifier] = source
+    return registry
+
+
+def test_the_owners_grouped_brackets_become_links_and_no_identifier_remains() -> None:
+    """FRE-1932 AC-1: each resolving marker in a bracket becomes its own link."""
+    registry = _registry_for_group_strings()
+
+    linked = link_citation_markers(f"Claim one {GROUP_A}. Claim two {GROUP_B}.", registry)
+
+    assert linked == (
+        "Claim one ([cdc.gov](<https://www.cdc.gov/a>)) ([cdc.gov](<https://www.cdc.gov/c>)). "
+        "Claim two ([who.int](<https://www.who.int/b>)) ([cdc.gov](<https://www.cdc.gov/c>))."
+    )
+    assert re.search(r"S\d+@", linked) is None
+
+
+def test_a_group_with_one_unresolved_marker_links_the_other_and_leaves_no_residue() -> None:
+    """FRE-1932 AC-2: the unresolved marker is removed, with no bracket, comma or doubled space."""
+    registry, ident = _registry_with(PAGE)
+    stale = "S9@0123456789abcdef"
+
+    for text in (f"Claim [{ident}, {stale}].", f"Claim [{stale}; {ident}]."):
+        assert link_citation_markers(text, registry) == f"Claim ([example.com](<{PAGE}>))."
+
+    assert link_citation_markers(f"A [{stale}, {stale}] b, c.", registry) == "A b, c."
+    assert link_citation_markers(f"A [{stale},{ident}] b.", registry) == (
+        f"A ([example.com](<{PAGE}>)) b."
+    )
+
+
+def test_a_wrong_length_marker_inside_a_group_follows_the_single_marker_rules() -> None:
+    """FRE-1932: a broken marker in a group links on a proven prefix, else is removed."""
+    registry, ident = _registry_with(PAGE)
+    index, digest = ident.removeprefix("S").split("@")
+
+    linked = link_citation_markers(f"Claim [S{index}@{digest[:11]}, S31@11319d1ee56].", registry)
+
+    assert linked == f"Claim ([example.com](<{PAGE}>))."

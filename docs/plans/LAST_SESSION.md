@@ -70,3 +70,5 @@ are gone.
 - **Private run data:**
   - `~/.cache/seshat-replay/fre1902/` and `fre1903/`, with the scripts in `fre1903/scripts/`;
   - the research reports in `~/research/reports/`.
+
+See docs/skills/seshat/SKILL.md for the old path. Throwaway line for the FRE-1912 proof. Not for merge.

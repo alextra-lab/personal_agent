@@ -333,12 +333,12 @@ async def test_search_memory_omitted_window_no_hard_recency() -> None:
 
 
 @pytest.mark.asyncio
-async def test_search_memory_zero_window_no_hard_recency() -> None:
-    """FRE-658: explicit 0 is not a hard window (0 is coerced to the 90 default).
+async def test_search_memory_zero_window_means_no_time_window() -> None:
+    """FRE-751: an explicit recency_days=0 means all history (no time bound at all).
 
-    Documents the pre-existing "use 0 to search all history" docstring/behaviour
-    mismatch (int(recency_days or 90) coerces 0 -> 90) — filed as a follow-up, not
-    changed here. What FRE-658 asserts is only that 0 sets no hard window.
+    FRE-658 pinned the old behaviour (0 coerced to the 90 default). The contract is
+    now: explicit 0 -> no window; omitted -> the soft 90-day default. A zero window
+    still sets no HARD window (FRE-658's assertion is unchanged).
     """
     mock_service = MagicMock()
     mock_service.connected = True
@@ -349,8 +349,67 @@ async def test_search_memory_zero_window_no_hard_recency() -> None:
         await search_memory_executor(query_text="Athens", entity_names=["Athens"], recency_days=0)
 
     query = mock_service.query_memory.call_args.args[0]
+    assert query.recency_days is None
     assert query.hard_recency_days is None
-    assert query.recency_days == 90
+
+
+def _broad_service() -> MagicMock:
+    """A connected fake memory service whose broad-recall path answers empty."""
+    mock_service = MagicMock()
+    mock_service.connected = True
+    mock_service.query_claims = AsyncMock(return_value=[])
+    mock_service.query_memory_broad = AsyncMock(
+        return_value={"entities": [], "sessions": [], "turns_summary": []}
+    )
+    return mock_service
+
+
+@pytest.mark.asyncio
+async def test_search_memory_broad_zero_window_is_all_history() -> None:
+    """FRE-751: on the broad path an explicit 0 reaches the service as the all-history window.
+
+    query_memory_broad takes an int window, so "all history" is the 10-year constant
+    that memory_cli already uses; it is far larger than the 90-day default.
+    """
+    mock_service = _broad_service()
+
+    with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
+        await search_memory_executor(query_text="what have we discussed before?", recency_days=0)
+
+    assert mock_service.query_memory_broad.call_args.kwargs["recency_days"] == 3650
+
+
+@pytest.mark.asyncio
+async def test_search_memory_broad_omitted_window_is_90_days() -> None:
+    """FRE-751: on the broad path an omitted window keeps the 90-day default."""
+    mock_service = _broad_service()
+
+    with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
+        await search_memory_executor(query_text="what have we discussed before?")
+
+    assert mock_service.query_memory_broad.call_args.kwargs["recency_days"] == 90
+
+
+@pytest.mark.asyncio
+async def test_search_memory_broad_positive_window_used_as_given() -> None:
+    """FRE-751: on the broad path a positive window is passed through unchanged."""
+    mock_service = _broad_service()
+
+    with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
+        await search_memory_executor(query_text="what have we discussed before?", recency_days=30)
+
+    assert mock_service.query_memory_broad.call_args.kwargs["recency_days"] == 30
+
+
+def test_search_memory_recency_contract_agrees_in_description_and_docstring() -> None:
+    """FRE-751: the parameter description and the executor docstring state one contract."""
+    param = next(p for p in search_memory_tool.parameters if p.name == "recency_days")
+    doc = search_memory_executor.__doc__ or ""
+    for text in (param.description, doc):
+        assert "0" in text
+        assert "all history" in text
+        assert "omitted" in text.lower()
+        assert "90" in text
 
 
 # ---------------------------------------------------------------------------

@@ -17,6 +17,11 @@ log = get_logger(__name__)
 
 SearchMemoryCode = Literal["memory_unavailable", "search_failed"]
 
+# Soft window that applies when the caller omits ``recency_days``.
+_DEFAULT_RECENCY_DAYS = 90
+# ``query_memory_broad`` takes an int window, so "all history" on that path is ten years.
+_ALL_HISTORY_DAYS = 3650
+
 
 class SearchMemoryError(ToolError[SearchMemoryCode]):
     """A ``search_memory`` failure (ADR-0156 D6.1)."""
@@ -78,8 +83,9 @@ search_memory_tool = ToolDefinition(
             name="recency_days",
             type="number",
             description=(
-                "Only return results from the past N days. Default is 90. "
-                "Use 0 to search all history."
+                "Only return results from the past N days. "
+                "If omitted, the window is the past 90 days. "
+                "Pass 0 to search all history (no time window)."
             ),
             required=False,
             default=None,
@@ -133,7 +139,8 @@ async def search_memory_executor(
         query_text: Free-text query describing what to find.
         entity_types: Optional filter by entity type.
         entity_names: Optional specific entity names to match.
-        recency_days: Only return results from the past N days (0 = all history).
+        recency_days: Only return results from the past N days. Omitted (None) = the
+            soft 90-day default; an explicit 0 = all history (no time window).
             An explicit positive value is treated as a HARD time window that
             survives the ADR-0100 / ADR-0104 recall de-gate (FRE-658); omitting it
             leaves recall invariant to the default window (ADR-0100 AC-1a).
@@ -149,10 +156,11 @@ async def search_memory_executor(
     """
     entity_types = entity_types or []
     entity_names = entity_names or []
-    # FRE-658: distinguish an explicit caller-supplied window (a hard time bound)
-    # from an omitted/zero default (soft) BEFORE the coercion collapses them to 90.
-    explicit_window = recency_days is not None and int(recency_days) > 0
-    recency_days = int(recency_days or 90)
+    # FRE-658: an explicit positive window is a hard time bound; the omitted default
+    # is soft. FRE-751: an explicit 0 is no window at all (all history), so only an
+    # omitted value (None) takes the 90-day default.
+    window_days = _DEFAULT_RECENCY_DAYS if recency_days is None else int(recency_days)
+    explicit_window = recency_days is not None and window_days > 0
     limit = min(max(int(limit or 10), 1), 50)
 
     trace_id = getattr(ctx, "trace_id", "unknown") if ctx else "unknown"
@@ -163,7 +171,7 @@ async def search_memory_executor(
         query_text=query_text[:80],
         entity_types=entity_types,
         entity_names=entity_names,
-        recency_days=recency_days,
+        recency_days=window_days if window_days > 0 else None,
         limit=limit,
     )
 
@@ -196,10 +204,10 @@ async def search_memory_executor(
                 entity_names=entity_names or _extract_keywords(query_text),
                 entity_types=entity_types,
                 limit=limit,
-                recency_days=recency_days if recency_days > 0 else None,
+                recency_days=window_days if window_days > 0 else None,
                 # FRE-658: an explicit positive window is a hard bound the de-gated
-                # recall paths must honour; an omitted/zero window stays soft (None).
-                hard_recency_days=recency_days if explicit_window else None,
+                # recall paths must honour; an omitted or zero window sets none (None).
+                hard_recency_days=window_days if explicit_window else None,
             )
             result = await memory_service.query_memory(
                 query,
@@ -249,7 +257,7 @@ async def search_memory_executor(
         else:
             broad = await memory_service.query_memory_broad(
                 entity_types=entity_types or None,
-                recency_days=recency_days if recency_days > 0 else 3650,
+                recency_days=window_days if window_days > 0 else _ALL_HISTORY_DAYS,
                 limit=limit,
                 access_context=AccessContext.TOOL_CALL,
                 trace_id=trace_id,

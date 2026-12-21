@@ -35,12 +35,3 @@ def test_mcp_gateway_command_json_parsing(monkeypatch: pytest.MonkeyPatch):
 
     config = AppConfig()
     assert config.mcp_gateway_command == ["docker", "mcp", "gateway", "run", "--verbose"]
-
-
-def test_mcp_gateway_command_space_separated():
-    """Test gateway command parses from space-separated string.
-
-    Note: This test is skipped because pydantic-settings tries JSON parsing first,
-    which fails for space-separated strings. Users should use JSON array format instead.
-    """
-    pytest.skip("Space-separated strings not supported by pydantic-settings without custom source")

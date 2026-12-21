@@ -496,11 +496,27 @@ _BACKTICKED = re.compile(r"`([A-Za-z0-9][A-Za-z0-9_-]*)`")
 # and the text ships as written. Two sentences of it break a rule of this validator:
 # service-health says "Use before you say that a service is up or down" (S3, third person), and
 # sequential-thinking ends "Not for single-step lookups." (A3.2, no name in backticks). Each
-# rule stays in force for every other skill, and for every other sentence of these two.
-_RULE_EXCEPTIONS: dict[str, frozenset[SkillRule]] = {
-    "service-health": frozenset({"description"}),
-    "sequential-thinking": frozenset({"not_for"}),
+# rule stays in force for every other skill, and for every other sentence of these two: each
+# exception permits one exact sentence, by skill and rule.
+_PERMITTED_SENTENCES: dict[tuple[str, SkillRule], str] = {
+    ("service-health", "description"): "Use before you say that a service is up or down.",
+    ("sequential-thinking", "not_for"): "Not for single-step lookups.",
 }
+
+
+def _without_permitted(owner: str, rule: SkillRule, description: str) -> str:
+    """Return ``description`` with the one sentence that ``rule`` permits for ``owner`` removed."""
+    sentence = _PERMITTED_SENTENCES.get((owner, rule))
+    flat = " ".join(description.split())
+    return flat.replace(sentence, "") if sentence else flat
+
+
+def _not_for_is_permitted(owner: str, description: str) -> bool:
+    """Return whether the "Not for…" line of ``owner`` is exactly its permitted sentence."""
+    sentence = _PERMITTED_SENTENCES.get((owner, "not_for"))
+    flat = " ".join(description.split())
+    match = _NOT_FOR.search(flat)
+    return sentence is not None and match is not None and flat[match.start() :] == sentence
 
 
 def name_violations(names: Collection[str]) -> tuple[str, ...]:
@@ -547,7 +563,7 @@ def not_for_violations(descriptions: Mapping[str, str], known: Collection[str]) 
             found.append(f"{owner}: description has no 'Not for' line")
             continue
         if not names:
-            if "not_for" not in _RULE_EXCEPTIONS.get(owner, frozenset()):
+            if not _not_for_is_permitted(owner, descriptions[owner]):
                 found.append(f"{owner}: its 'Not for' line names no skill or tool in backticks")
         found.extend(
             f"{owner}: its 'Not for' line names {n!r}, which does not exist"
@@ -581,9 +597,7 @@ def _check_frontmatter(fm: dict[str, object], folder: Path) -> list[SkillViolati
     if not isinstance(description, str) or not 1 <= len(description) <= 1024:
         size = len(description) if isinstance(description, str) else 0
         found.append(SkillViolation("description", f"description has {size} characters"))
-    elif _PERSON.search(description) and "description" not in _RULE_EXCEPTIONS.get(
-        folder.name, frozenset()
-    ):
+    elif _PERSON.search(_without_permitted(folder.name, "description", description)):
         found.append(SkillViolation("description", "description is not in the third person"))
     metadata = fm.get("metadata", {})
     if not isinstance(metadata, dict) or not all(
@@ -659,10 +673,9 @@ def validate_skill(folder: Path, kind: SkillKind) -> tuple[SkillViolation, ...]:
     if kind == "agent":
         found += _check_agent_parts(body, folder)
         description = fm.get("description")
-        if (
-            isinstance(description, str)
-            and not _not_for_names(folder.name, description)
-            and "not_for" not in _RULE_EXCEPTIONS.get(folder.name, frozenset())
+        names = _not_for_names(folder.name, description) if isinstance(description, str) else None
+        if isinstance(description, str) and (
+            names is None or (not names and not _not_for_is_permitted(folder.name, description))
         ):
             found.append(
                 SkillViolation(

@@ -142,6 +142,35 @@ def test_a_folder_with_no_not_for_line_fails_the_not_for_rule(tmp_path: Path) ->
     assert "not_for" in _rules(folder)
 
 
+def test_the_permitted_sentences_pass(tmp_path: Path) -> None:
+    """FRE-1929: each exception permits its one approved sentence."""
+    health = _skill(
+        tmp_path,
+        "service-health",
+        "Checks the stores. Use before you say that a service is up or down. "
+        "Not for latency (`model-latency`).",
+    )
+    thinking = _skill(tmp_path, "sequential-thinking", "A procedure. Not for single-step lookups.")
+    assert "description" not in _rules(health)
+    assert "not_for" not in _rules(thinking)
+
+
+def test_an_exception_does_not_cover_other_text(tmp_path: Path) -> None:
+    """FRE-1929 seeded negative: any other pronoun or bare "Not for" line still fails."""
+    health = _skill(
+        tmp_path,
+        "service-health",
+        "Checks your stores. Use before you say that a service is up or down. "
+        "Not for latency (`model-latency`).",
+    )
+    thinking = _skill(tmp_path, "sequential-thinking", "A procedure. Not for quick lookups.")
+    no_line = _skill(tmp_path / "x", "sequential-thinking", "A procedure.")
+    assert "description" in _rules(health)
+    assert "not_for" in _rules(thinking)
+    assert "not_for" in _rules(no_line)
+    assert not_for_violations({"sequential-thinking": "A procedure. Not for quick lookups."}, ())
+
+
 def test_a_folder_with_a_good_name_and_line_passes_both_rules(tmp_path: Path) -> None:
     folder = _skill(
         tmp_path, "model-latency", "Reads latency. Not for logs. The `log-search` skill does."

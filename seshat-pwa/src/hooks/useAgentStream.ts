@@ -17,6 +17,7 @@ import type {
   AnsweredQuestion,
   ChatMessage,
   ClassifiedErrorData,
+  ClientMessage,
   DevJobCardData,
   ConstraintPauseData,
   ConstraintResolvedData,
@@ -67,6 +68,26 @@ const DRAFT_KEY = (sid: string) => `seshat_bg_draft_${sid}`;
 
 /** Resting "ok" rating persisted on turn completion (FRE-757; == imputation default). */
 const RATING_OK_DEFAULT = 2;
+
+/** The decisions of a tool approval card (ADR-0156 D8.3). */
+type ApprovalDecision = 'approve' | 'approve_session' | 'deny';
+
+/**
+ * The APPROVAL_DECISION message of a tool approval card. A deny names no model (FRE-1824).
+ * The first send and a re-send after a replay (FRE-1914) build the same message.
+ */
+function approvalDecisionMessage(
+  requestId: string,
+  decision: ApprovalDecision,
+  model?: string,
+): ClientMessage {
+  return {
+    type: 'APPROVAL_DECISION',
+    request_id: requestId,
+    decision,
+    ...(model !== undefined && decision !== 'deny' ? { model } : {}),
+  };
+}
 
 // --------------------------------------------------------------------------
 // Hook return type
@@ -145,9 +166,12 @@ export interface UseAgentStreamReturn {
    * answers did not leave on an open socket.
    */
   sendQuestionAnswers: (answers: QuestionAnswer[], late?: boolean) => boolean;
-  /** Post an approve/deny decision for the current pendingApproval. */
+  /**
+   * Post an approve/deny decision for the current pendingApproval. When the socket is closed
+   * the card stays open with `send_failed` (FRE-1914).
+   */
   handleApprovalDecision: (
-    decision: 'approve' | 'approve_session' | 'deny',
+    decision: ApprovalDecision,
     model?: string,
   ) => void;
   /** Send a constraint decision (ADR-0076) and optimistically clear the card. */
@@ -234,6 +258,15 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
   const [pendingQuestion, setPendingQuestion] = useState<PendingQuestion | null>(null);
   const [answeredQuestions, setAnsweredQuestions] = useState<AnsweredQuestion[]>([]);
   const answeredQuestionIdsRef = useRef<Set<string>>(new Set());
+  // FRE-1914: the decisions that the owner gave on a tool approval card in this page, by request
+  // id. An attach replays the request of the running turn, and the server has no "resolved"
+  // event. A replayed request with a decision here does not show the card: the decision goes out
+  // again. The server logs `ws.resolve_unknown_waiter` when the waiter is resolved already, and
+  // a decision that a half-open socket lost reaches the waiter. Not persisted: a reload starts
+  // empty.
+  const answeredApprovalsRef = useRef<Map<string, { decision: ApprovalDecision; model?: string }>>(
+    new Map(),
+  );
   const [budgetDenied, setBudgetDenied] = useState<BudgetDeniedError | null>(null);
   const [classifiedError, setClassifiedError] = useState<ClassifiedErrorData | null>(null);
   // FRE-236: true while WS was lost mid-turn and we are waiting to reconnect.
@@ -710,6 +743,16 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         };
         const modelChoice = parseModelChoice(e.model_choice);
         if (modelChoice !== undefined) approvalData.model_choice = modelChoice;
+        // FRE-1914: a replayed request that the owner answered. Send the decision again.
+        const stored = answeredApprovalsRef.current.get(approvalData.request_id);
+        if (stored !== undefined) {
+          const resent = streamRef.current?.send(
+            approvalDecisionMessage(approvalData.request_id, stored.decision, stored.model),
+          );
+          if (resent === true) break;
+          // The re-send did not leave: show the card, so that the owner can act.
+          approvalData.send_failed = true;
+        }
         setPendingApproval(approvalData);
         break;
       }
@@ -1046,29 +1089,32 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
    *
    * ``approve`` allows the call once; ``approve_session`` also allows the same
    * call for the rest of the session (ADR-0156 D8.3). Clears pendingApproval
-   * immediately (optimistic). The backend denies when the request expires.
+   * only after the decision left on an open socket. When it did not leave, the card stays open
+   * with `send_failed` (FRE-1914). The backend denies when the request expires.
    *
    * ``model`` is the model that the owner chose on a card that offers a choice (ADR-0159
    * Amendment 1, Q2). It goes in an approval only. A card with no choice sends none.
    */
   const handleApprovalDecision = useCallback(
-    (decision: 'approve' | 'approve_session' | 'deny', model?: string): void => {
+    (decision: ApprovalDecision, model?: string): void => {
       if (pendingApproval === null) return;
 
       const { request_id } = pendingApproval;
 
-      // Optimistically clear the modal.
-      setPendingApproval(null);
-
       // Send decision over WebSocket instead of POST.
-      if (streamRef.current) {
-        streamRef.current.send({
-          type: 'APPROVAL_DECISION',
-          request_id,
-          decision,
-          ...(model !== undefined && decision !== 'deny' ? { model } : {}),
-        });
+      const sent = streamRef.current?.send(approvalDecisionMessage(request_id, decision, model));
+      if (sent !== true) {
+        // FRE-1914: the socket is closed, so the decision did not leave. The card stays open and
+        // says so. The server keeps its waiter across a socket drop, so a click after the
+        // reconnect still reaches it.
+        setPendingApproval((p) => (p === null ? p : { ...p, send_failed: true }));
+        return;
       }
+      answeredApprovalsRef.current.set(
+        request_id,
+        model !== undefined && decision !== 'deny' ? { decision, model } : { decision },
+      );
+      setPendingApproval(null);
     },
     [pendingApproval],
   );

@@ -219,6 +219,13 @@ export function ApprovalModal({
           </fieldset>
         )}
 
+        {/* FRE-1914: the decision did not leave on a closed socket. The card stays open. */}
+        {data.send_failed === true && (
+          <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+            Not sent: the connection is closed. Try again when it is back.
+          </p>
+        )}
+
         {/* Countdown */}
         <p className="text-xs text-ink-muted text-right">
           Auto-denies in{' '}

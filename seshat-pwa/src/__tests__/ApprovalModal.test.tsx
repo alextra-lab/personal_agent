@@ -64,3 +64,18 @@ describe('ApprovalModal', () => {
     expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument();
   });
 });
+
+describe('ApprovalModal not-sent state (FRE-1914)', () => {
+  it('says that the decision did not leave, and keeps the buttons', () => {
+    renderModal(request({ send_failed: true }));
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Not sent: the connection is closed. Try again when it is back.',
+    );
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled();
+  });
+
+  it('shows no such text on a card that was not tried', () => {
+    renderModal(request());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});

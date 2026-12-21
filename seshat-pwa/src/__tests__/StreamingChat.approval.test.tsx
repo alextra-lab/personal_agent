@@ -25,7 +25,7 @@ vi.mock('next/link', () => ({
 vi.mock('@/lib/agui-client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/agui-client')>()),
   connectWebSocket: vi.fn((sessionId: string, onEvent: (e: unknown) => void) => {
-    const send = vi.fn();
+    const send = vi.fn().mockReturnValue(true);
     connections[sessionId] = { onEvent, send };
     return { send, close: vi.fn() };
   }),

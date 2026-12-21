@@ -38,6 +38,8 @@ _INTERNAL_TOKEN = "internal-token"
 _OWNER = "owner@example.com"
 _HEADER_EMAIL = "spoofed@example.com"
 _ARTIFACT_PATH = f"/api/v1/artifacts/{uuid4()}"
+# A parametrize id must be equal in every pytest-xdist worker, so no uuid4() in a parameter list.
+_PARAM_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
 def _b64url_uint(value: int) -> str:
@@ -330,7 +332,7 @@ def test_dev_mode_still_accepts_the_plain_header(
 _GATEWAY_ROUTES = [
     ("session_api", "GET", "/api/v1/sessions"),
     ("knowledge_api", "GET", "/api/v1/knowledge/search?q=x"),
-    ("feedback_api", "POST", f"/api/v1/turns/{uuid4()}/rating"),
+    ("feedback_api", "POST", f"/api/v1/turns/{_PARAM_ID}/rating"),
 ]
 
 

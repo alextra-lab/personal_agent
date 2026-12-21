@@ -138,6 +138,51 @@ jobs:
           AGENT_ELASTICSEARCH_INDEX_PREFIX: agent-logs-test
           AGENT_CAPTAINS_LOG_INDEX_PREFIX: agent-captains-test
 
+  # THROWAWAY (FRE-1912 measurement, never merged): pytest-xdist on the CI runner.
+  xdist-probe:
+    name: xdist probe ${{ matrix.run }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.13.12"
+          enable-cache: true
+      - run: uv python install 3.14
+      - run: uv sync
+      - run: uv tool install ast-grep-cli@0.45.0
+      - run: cp -n config/governance/budget.yaml.example config/governance/budget.yaml
+      - name: Machine
+        run: nproc && free -m | head -2
+      - name: Run unit tests with -n auto
+        run: >-
+          uv run --with "pytest-cov==7.1.0" --with "pytest-xdist==3.9.0" python -m pytest -n auto
+          -m "not integration" -q --tb=short --durations=10
+          --cov=src/personal_agent/tools --cov=src/personal_agent/mcp
+          --cov=src/personal_agent/orchestrator --cov-report=json:coverage-tools.json
+        env:
+          APP_ENV: test
+          AGENT_NEO4J_URI: bolt://localhost:7688
+          AGENT_ELASTICSEARCH_URL: http://localhost:9201
+          AGENT_DATABASE_URL: postgresql+asyncpg://agent:agent_dev_password@localhost:5433/personal_agent
+          AGENT_ELASTICSEARCH_INDEX_PREFIX: agent-logs-test
+          AGENT_CAPTAINS_LOG_INDEX_PREFIX: agent-captains-test
+      - name: AC-1 coverage check on the merged coverage file
+        run: uv run python scripts/check_tool_failure_coverage.py coverage-tools.json
+        env:
+          APP_ENV: test
+          AGENT_NEO4J_URI: bolt://localhost:7688
+          AGENT_ELASTICSEARCH_URL: http://localhost:9201
+          AGENT_DATABASE_URL: postgresql+asyncpg://agent:agent_dev_password@localhost:5433/personal_agent
+          AGENT_DATABASE_ADMIN_URL: postgresql+asyncpg://agent:agent_dev_password@localhost:5433/personal_agent
+          AGENT_SYSGRAPH_DATABASE_URL: postgresql+asyncpg://sysgraph_role:sysgraph_dev_password@localhost:5433/personal_agent
+          AGENT_ELASTICSEARCH_INDEX_PREFIX: agent-logs-test
+          AGENT_CAPTAINS_LOG_INDEX_PREFIX: agent-captains-test
+
   # ── Backend integration tests (real Postgres) ───────────────────────────────
   backend-integration:
     name: Backend integration tests (transport)

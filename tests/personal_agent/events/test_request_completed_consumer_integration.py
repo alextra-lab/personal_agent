@@ -185,7 +185,15 @@ async def test_turn_summary_survives_the_bus_and_is_stored_on_the_message() -> N
                 "parent_id": None,
             }
         ],
-        "tools": [{"name": "web_search", "status": "completed"}],
+        # FRE-1930: a tool row carries its error fields; a completed call stores them as None.
+        "tools": [
+            {
+                "name": "web_search",
+                "status": "completed",
+                "error_code": None,
+                "error_message": None,
+            }
+        ],
         "terminal_state": "completed",
     }
 

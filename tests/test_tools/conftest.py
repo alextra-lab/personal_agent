@@ -27,9 +27,10 @@ def _no_owner_alerts() -> Iterator[None]:
     A test that both-fails a search would otherwise reach ``push_to_owner``, which sends to
     the real ntfy topic wherever ``AGENT_OWNER_NTFY_URL`` is set.
     """
-    from personal_agent.tools import web_search_alerts
+    from personal_agent.tools import web, web_search_alerts
 
     web_search_alerts.reset_alert_state()
+    web._lookup_failures.clear()  # FRE-1930: a lookup's retry count is per turn, never per test
     with patch(
         "personal_agent.tools.web_search_alerts.push_to_owner", AsyncMock(return_value=False)
     ):

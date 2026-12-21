@@ -24,6 +24,8 @@ import json
 from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, Literal
 
+from pydantic import ValidationError
+
 from personal_agent.governance.sub_agent_tools import clamp_sub_agent_tool_params
 from personal_agent.orchestrator.loop_gate import GateResult, ToolLoopPolicy, stable_hash
 from personal_agent.orchestrator.skills import providers_of
@@ -36,6 +38,7 @@ from personal_agent.tools.types import RESULT_TOKEN_CEILING, ToolErrorDetail
 if TYPE_CHECKING:
     from personal_agent.governance.worker_read_grant import ReadGrant
     from personal_agent.tools import ToolExecutionLayer
+    from personal_agent.transport.events import ToolEndEvent, ToolStartEvent
 
 log = get_logger(__name__)
 
@@ -144,6 +147,108 @@ def undispatched_failure(tool_name: str, detail: ToolErrorDetail, *, trace_id: s
         trace_id=trace_id,
     )
     return json.dumps(failure_payload(detail))
+
+
+def tool_exception_error(tool_name: str, exc: BaseException) -> ToolErrorDetail:
+    """Build the failure of a tool call whose dispatch raised.
+
+    Args:
+        tool_name: The tool the model called.
+        exc: The exception that escaped.
+
+    Returns:
+        The model-facing failure, code ``tool_exception``.
+    """
+    return dispatch_error(
+        "tool_exception",
+        f"{tool_name} failed to execute: {type(exc).__name__}: {exc}",
+        retryable=False,
+        next_action="Do not repeat the same call. Use another tool.",
+    )
+
+
+def failure_detail(content: str) -> ToolErrorDetail | None:
+    """Read the failure out of a tool message, if it is one (ADR-0156 D6.1).
+
+    Args:
+        content: The tool message content.
+
+    Returns:
+        The contract failure (code, message, retryable, next_action), or ``None`` when the
+        content is a success or is not in the contract shape.
+    """
+    try:
+        payload = json.loads(content)
+    except TypeError, ValueError:
+        return None
+    if not isinstance(payload, dict) or payload.get("ok") is not False:
+        return None
+    try:
+        return ToolErrorDetail.model_validate(payload.get("error"))
+    except ValidationError:
+        return None
+
+
+async def emit_tool_event(event: "ToolStartEvent | ToolEndEvent", *, trace_id: str) -> None:
+    """Send a tool lifecycle event to the turn's session (best-effort, FRE-1547)."""
+    from personal_agent.transport.agui.transport import AGUITransport  # noqa: PLC0415
+
+    try:
+        await AGUITransport().send_tool_event(event, event.session_id)
+    except Exception:
+        log.debug(
+            "tool_event_emit_failed",
+            trace_id=trace_id,
+            session_id=event.session_id,
+            tool_name=event.tool_name,
+        )
+
+
+async def announce_failed_call(
+    *,
+    tool_name: str,
+    tool_call_id: str,
+    content: str,
+    session_id: str | None,
+    trace_id: str,
+) -> None:
+    """Show a call that failed without passing through the announced dispatch (FRE-1930).
+
+    A refusal before dispatch (malformed arguments, an unrevealed skill tool, a loop-gate
+    block) and a worker's call never run between a ``TOOL_CALL_START`` and its end. This
+    sends the pair for one such call, so the user sees the failure as for any other call.
+    A success, or a content that is no contract failure, sends nothing. The event carries
+    the tool, the code and the message, never the call's arguments.
+
+    Args:
+        tool_name: The tool the model called.
+        tool_call_id: The model's id for the call.
+        content: The tool message content that the model reads.
+        session_id: The turn's session, or ``None`` (no panel, no events).
+        trace_id: The turn's trace id, for logs.
+    """
+    detail = failure_detail(content)
+    if detail is None or not session_id:
+        return
+    from personal_agent.transport.events import ToolEndEvent, ToolStartEvent  # noqa: PLC0415
+
+    await emit_tool_event(
+        ToolStartEvent(
+            tool_name=tool_name, args={}, session_id=session_id, tool_call_id=tool_call_id
+        ),
+        trace_id=trace_id,
+    )
+    await emit_tool_event(
+        ToolEndEvent(
+            tool_name=tool_name,
+            result_summary="failed",
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            error_code=detail.code,
+            error_message=detail.message,
+        ),
+        trace_id=trace_id,
+    )
 
 
 async def dispatch_tool_call(
@@ -413,14 +518,7 @@ async def dispatch_tool_call(
             "tool_call_id": tool_call_id,
             "tool_name": tool_name,
             "content": undispatched_failure(
-                tool_name,
-                dispatch_error(
-                    "tool_exception",
-                    f"{tool_name} failed to execute: {type(e).__name__}: {e}",
-                    retryable=False,
-                    next_action="Do not repeat the same call. Use another tool.",
-                ),
-                trace_id=trace_id,
+                tool_name, tool_exception_error(tool_name, e), trace_id=trace_id
             ),
             "success": False,
             "latency_ms": 0,

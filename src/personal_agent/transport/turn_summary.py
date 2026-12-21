@@ -18,7 +18,8 @@ The derivation mirrors the PWA's ``buildTurnSummary`` (``seshat-pwa/src/lib/phas
 * tools are the calls, one row per ``TOOL_CALL_START`` in start order (FRE-1551). An end closes
   the open row with its ``tool_call_id``, or, for an event with no id, the first open row of
   its name. ``result == "failed"`` marks the row ``failed``, any other end ``completed``, and
-  a row with no end stays ``unfinished``;
+  a row with no end stays ``unfinished``. A failed row keeps the contract's ``code`` and
+  ``message`` from the end event (FRE-1930), so a reload shows what the live turn showed;
 * the terminal state is ``cancelled`` after a ``CANCELLED`` event, else ``error`` after a
   ``RUN_ERROR``, else ``completed``.
 
@@ -69,12 +70,17 @@ class TurnSummaryTool(BaseModel):
         name: The tool name.
         status: ``completed`` or ``failed`` once the call ended, ``unfinished`` if the turn
             stopped before its end event.
+        error_code: The contract's failure code of a failed call, else ``None`` (FRE-1930).
+        error_message: The contract's failure message of a failed call, else ``None``.
+            It never holds the call's arguments.
     """
 
     model_config = ConfigDict(frozen=True)
 
     name: str
     status: ToolStatus
+    error_code: str | None = None
+    error_message: str | None = None
 
 
 class TurnSummaryRecord(BaseModel):
@@ -114,20 +120,26 @@ def _optional_str(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _close_call(
-    calls: list[tuple[str | None, str, ToolStatus]], data: Mapping[str, object]
-) -> None:
+_Call = tuple[str | None, str, ToolStatus, str | None, str | None]
+"""One call row while the history is built: id, name, status, error code, error message."""
+
+
+def _close_call(calls: list[_Call], data: Mapping[str, object]) -> None:
     """Mark the open call that a ``TOOL_CALL_END`` closes; ignore an end with no open call."""
     name = data.get("tool_name")
     call_id = _optional_str(data.get("tool_call_id")) or None
-    for i, (open_id, open_name, status) in enumerate(calls):
+    for i, (open_id, open_name, status, _, _) in enumerate(calls):
         if status != "unfinished":
             continue
         matches = open_id == call_id if call_id is not None else open_name == name
         if matches:
             # The executor sends ``"failed"`` as the result of a failed dispatch (FRE-1547).
-            ended: ToolStatus = "failed" if data.get("result") == "failed" else "completed"
-            calls[i] = (open_id, open_name, ended)
+            failed = data.get("result") == "failed"
+            ended: ToolStatus = "failed" if failed else "completed"
+            error = data.get("error") if failed else None
+            code = _optional_str(error.get("code")) if isinstance(error, Mapping) else None
+            message = _optional_str(error.get("message")) if isinstance(error, Mapping) else None
+            calls[i] = (open_id, open_name, ended, code or None, message)
             return
 
 
@@ -149,7 +161,7 @@ def build_turn_summary(
     """
     starts: dict[str, tuple[str, str | None, datetime, str | None]] = {}
     ends: dict[str, tuple[PhaseState, datetime | None]] = {}
-    calls: list[tuple[str | None, str, ToolStatus]] = []
+    calls: list[_Call] = []
     cancelled = False
     errored = False
 
@@ -184,7 +196,8 @@ def build_turn_summary(
         elif kind == "TOOL_CALL_START":
             name = data.get("tool_name")
             if isinstance(name, str) and name:
-                calls.append((_optional_str(data.get("tool_call_id")) or None, name, "unfinished"))
+                call_id = _optional_str(data.get("tool_call_id")) or None
+                calls.append((call_id, name, "unfinished", None, None))
         elif kind == "TOOL_CALL_END":
             _close_call(calls, data)
 
@@ -208,7 +221,10 @@ def build_turn_summary(
         )
     return TurnSummaryRecord(
         phases=phases,
-        tools=[TurnSummaryTool(name=name, status=status) for _, name, status in calls],
+        tools=[
+            TurnSummaryTool(name=name, status=status, error_code=code, error_message=message)
+            for _, name, status, code, message in calls
+        ],
         terminal_state=terminal,
     )
 

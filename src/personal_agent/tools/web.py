@@ -11,6 +11,7 @@ import asyncio
 import json
 import re
 import time
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -690,12 +691,59 @@ def _outcome_entry(call: ProviderCall) -> dict[str, object]:
     return entry
 
 
-def _raise_both_failed(failures: Sequence[ProviderFailure], trace_id: str) -> NoReturn:
+_FIRST_FAILURE_ACTION = "Call web_search once more with the same query."
+_FINAL_FAILURE_ACTION = (
+    "The user decides whether to try another source. End this lookup with a reply "
+    "explaining what you could not verify."
+)
+
+_LOOKUP_FAILURES_MAX = 256
+_lookup_failures: OrderedDict[tuple[str, str], int] = OrderedDict()
+"""Failed searches per lookup, keyed by ``(trace_id, normalized query)`` (FRE-1930).
+
+A trace id is one turn, so a count never reaches another turn or session. The bound keeps
+a long-running process from collecting a key for every turn: the oldest key goes first.
+"""
+
+
+def _lookup_key(trace_id: str, query: str) -> tuple[str, str]:
+    """Name one lookup within one turn: the same query, ignoring case and spacing."""
+    return trace_id, " ".join(query.casefold().split())
+
+
+def _note_lookup_failed(trace_id: str, query: str) -> int:
+    """Count one more unserved search of this lookup in this turn.
+
+    Args:
+        trace_id: The turn's trace id.
+        query: The search query.
+
+    Returns:
+        How many searches of this lookup have failed in this turn, this one included.
+    """
+    key = _lookup_key(trace_id, query)
+    count = _lookup_failures.pop(key, 0) + 1
+    _lookup_failures[key] = count
+    while len(_lookup_failures) > _LOOKUP_FAILURES_MAX:
+        _lookup_failures.popitem(last=False)
+    return count
+
+
+def _note_lookup_served(trace_id: str, query: str) -> None:
+    """Forget the failures of a lookup that a search then served."""
+    _lookup_failures.pop(_lookup_key(trace_id, query), None)
+
+
+def _raise_both_failed(
+    failures: Sequence[ProviderFailure], trace_id: str, *, attempt: int = 1
+) -> NoReturn:
     """Raise the error of a search that no provider served.
 
     Args:
         failures: Each provider's failure.
         trace_id: Trace id for logging.
+        attempt: How many searches of this lookup have failed in this turn, this one
+            included. The first failure allows one retry; a later one ends the lookup.
 
     Raises:
         WebSearchError: ``bad_query`` when every provider rejected the query, else
@@ -714,11 +762,12 @@ def _raise_both_failed(failures: Sequence[ProviderFailure], trace_id: str) -> No
             retryable=False,
             next_action="Call web_search with a shorter or simpler query.",
         )
+    final = attempt >= 2
     raise WebSearchError(
         "search_unavailable",
         f"No search provider returned results. {described}.",
-        retryable=True,
-        next_action="Call web_search once more; if it fails again, tell the user.",
+        retryable=not final,
+        next_action=_FINAL_FAILURE_ACTION if final else _FIRST_FAILURE_ACTION,
     )
 
 
@@ -798,7 +847,8 @@ async def web_search_executor(
     if not contributed:
         # FRE-1768: one owner alert per outage when both providers refused.
         web_search_alerts.note_search_failed(failures, trace_id=trace_id)
-        _raise_both_failed(failures, trace_id)
+        _raise_both_failed(failures, trace_id, attempt=_note_lookup_failed(trace_id, query))
+    _note_lookup_served(trace_id, query)
     # FRE-1768: a served search ends an outage and may take the month to the budget.
     web_search_alerts.note_search_served(
         served_cost_usd=sum(cost_usd for _, cost_usd in billed), trace_id=trace_id

@@ -156,7 +156,7 @@ Event messages have this shape: `{"type": "<TYPE>", "data": {...}, "session_id":
 |--------|--------|------|
 | `TEXT_DELTA` | `{"text"}` | The text of the reply |
 | `TOOL_CALL_START` | `{"tool_name", "args"}` and an optional `tool_call_id` | A tool starts |
-| `TOOL_CALL_END` | `{"tool_name", "result"}` and an optional `tool_call_id` | A tool ends. `result` is a summary. |
+| `TOOL_CALL_END` | `{"tool_name", "result"}`, an optional `tool_call_id` and, on a failed call, `error` | A tool ends. `result` is a summary. A failed call has `result: "failed"` and `error: {"code", "message"}`, the code and the message of the tool contract (ADR-0156 D6). The message is at most 2,000 characters. The call arguments are never in the event (FRE-1930). |
 | `PHASE_START` | `{"phase", "phase_id", "started_at", "detail", "parent_id"}` | A phase of the turn starts |
 | `PHASE_END` | `{"phase", "phase_id", "parent_id", "ok", "ended_at"}` | A phase ends |
 | `STATE_DELTA` | `{"key", "value"}` | A state update, such as `turn_status` or `session_effort` |
@@ -193,7 +193,10 @@ Source: `src/personal_agent/transport/agui/adapter.py` (function `to_agui_event`
 ```json
 {"type": "TOOL_CALL_START", "data": {"tool_name": "search_memory", "args": {"query": "..."}}, "session_id": "...", "seq": 3}
 {"type": "TOOL_CALL_END", "data": {"tool_name": "search_memory", "result": "Found 3 relevant memories"}, "session_id": "...", "seq": 4}
+{"type": "TOOL_CALL_END", "data": {"tool_name": "web_search", "result": "failed", "error": {"code": "search_unavailable", "message": "No search provider returned results. ..."}}, "session_id": "...", "seq": 6}
 ```
+
+Every failed call sends one such pair, also a call that the server refused before it ran (malformed arguments, an unrevealed tool, a loop-gate block) and a failed call of a worker. The PWA shows each failed call in the answer (tool, code, message), and the stored `turn_summary` keeps `error_code` and `error_message` on the failed row, so the failure is there after a reload.
 
 ### `STATE_DELTA`
 

@@ -37,6 +37,17 @@ function ToolRow({ tool }: { tool: ToolCall }) {
           <span className="font-mono text-amber-700 dark:text-amber-400">{tool.name}</span>
           <span>running...</span>
         </span>
+      ) : tool.result === 'failed' ? (
+        <span className="flex items-center gap-1.5 flex-wrap">
+          {/* FRE-1930: a failed call is red and says why: its code and message. */}
+          <span className="text-red-600 dark:text-red-400 flex-shrink-0">&#10005;</span>
+          <span className="font-mono text-red-600 dark:text-red-400">{tool.name}</span>
+          <span className="text-red-600 dark:text-red-400 break-words">
+            failed
+            {tool.errorCode ? ` — ${tool.errorCode}` : ''}
+            {tool.errorMessage ? `: ${tool.errorMessage}` : ''}
+          </span>
+        </span>
       ) : (
         <span className="flex items-center gap-1.5">
           {/* Checkmark */}

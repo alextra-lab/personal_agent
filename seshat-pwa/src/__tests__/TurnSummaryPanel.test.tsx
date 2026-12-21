@@ -202,4 +202,78 @@ describe('TurnSummaryPanel', () => {
     expect(storedRows).toEqual(liveRows);
     expect(storedRows.header).toContain('3 tools');
   });
+
+  describe('failed tool calls (FRE-1930)', () => {
+    const stored = {
+      phases: [],
+      tools: [
+        {
+          name: 'web_search',
+          status: 'failed',
+          error_code: 'search_unavailable',
+          error_message: 'No search provider returned results.',
+        },
+        { name: 'web_search', status: 'completed', error_code: null, error_message: null },
+        { name: 'fetch_url', status: 'failed', error_code: 'upstream_timeout', error_message: 'Timed out.' },
+      ],
+      terminal_state: 'completed',
+    };
+
+    it('shows each failed call once with tool, code and message, outside the collapsed summary', () => {
+      render(<TurnSummaryPanel summary={parseTurnSummary(stored)} />);
+
+      const lines = screen.getAllByTestId('turn-summary-failure').map((el) => el.textContent);
+      expect(lines).toEqual([
+        'web_search failed — search_unavailable: No search provider returned results.',
+        'fetch_url failed — upstream_timeout: Timed out.',
+      ]);
+      // Visible while the summary stays collapsed.
+      const details = screen.getByTestId('turn-summary') as HTMLDetailsElement;
+      expect(details.open).toBe(false);
+      expect(details.contains(screen.getAllByTestId('turn-summary-failure')[0])).toBe(false);
+    });
+
+    it('the live summary and the stored one show the same failures', () => {
+      const live: ToolCall[] = [
+        {
+          name: 'web_search',
+          status: 'completed',
+          result: 'failed',
+          errorCode: 'search_unavailable',
+          errorMessage: 'No search provider returned results.',
+        },
+        { name: 'web_search', status: 'completed', result: '' },
+        {
+          name: 'fetch_url',
+          status: 'completed',
+          result: 'failed',
+          errorCode: 'upstream_timeout',
+          errorMessage: 'Timed out.',
+        },
+      ];
+      const texts = (s: TurnSummary | undefined) => {
+        const { unmount } = render(<TurnSummaryPanel summary={s} />);
+        const found = screen.getAllByTestId('turn-summary-failure').map((el) => el.textContent);
+        unmount();
+        return found;
+      };
+
+      expect(texts(buildTurnSummary([], live, 'completed'))).toEqual(texts(parseTurnSummary(stored)));
+    });
+
+    it('a failed call with no stored code still shows, as a failure of that tool', () => {
+      const s = parseTurnSummary({
+        phases: [],
+        tools: [{ name: 'read', status: 'failed' }],
+        terminal_state: 'completed',
+      });
+      render(<TurnSummaryPanel summary={s} />);
+      expect(screen.getByTestId('turn-summary-failure').textContent).toBe('read failed');
+    });
+
+    it('shows no failure line when every call worked', () => {
+      render(<TurnSummaryPanel summary={summary({})} />);
+      expect(screen.queryByTestId('turn-summary-failure')).toBeNull();
+    });
+  });
 });

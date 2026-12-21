@@ -105,6 +105,7 @@ from personal_agent.orchestrator.sub_agent_types import (
     SubAgentStopReason,
 )
 from personal_agent.orchestrator.tool_dispatch import (
+    announce_failed_call,
     dispatch_tool_call,
     get_shared_tool_execution_layer,
     undispatched_failure,
@@ -2536,7 +2537,7 @@ async def _run_tool_loop(
             {"role": "assistant", "content": response_content, "tool_calls": normalized_calls}
         )
 
-        def _absorb(
+        async def _absorb(
             tool_call_id: str,
             tool_name: str,
             raw_arguments: str,
@@ -2551,7 +2552,8 @@ async def _run_tool_loop(
             Every tool-role message the loop appends goes through here — a real
             dispatch, an out-of-grant refusal, a malformed-argument error and an
             approval denial alike. All four are context the worker absorbed, and
-            all four are things the primary may want to see it tried.
+            all four are things the primary may want to see it tried. A failed one is
+            also shown to the user (FRE-1930), once, with its tool, code and message.
 
             Args:
                 tool_call_id: The normalized call id this result answers.
@@ -2601,6 +2603,15 @@ async def _run_tool_loop(
                     "content": content,
                 }
             )
+            await announce_failed_call(
+                tool_name=tool_name,
+                # Workers number their calls from the same start, so two workers of one turn
+                # can hold the same id. A suffix keeps each announced pair apart.
+                tool_call_id=f"{tool_call_id}:{uuid.uuid4().hex[:8]}",
+                content=content,
+                session_id=session_id,
+                trace_id=trace_id,
+            )
 
         for call, raw_call in zip(normalized_calls, raw_tool_calls, strict=True):
             tool_call_id = call["id"]
@@ -2610,7 +2621,7 @@ async def _run_tool_loop(
             if tool_name not in spec.tools:
                 if len(state.refused_tool_attempts) < _MAX_REFUSED_TOOL_ATTEMPTS:
                     state.refused_tool_attempts.append(tool_name)
-                _absorb(
+                await _absorb(
                     tool_call_id,
                     tool_name,
                     raw_arguments,
@@ -2633,7 +2644,7 @@ async def _run_tool_loop(
             try:
                 arguments = json.loads(raw_arguments)
             except json.JSONDecodeError:
-                _absorb(
+                await _absorb(
                     tool_call_id,
                     tool_name,
                     raw_arguments,
@@ -2656,7 +2667,7 @@ async def _run_tool_loop(
                 visible = _visible_skill_names(spec.tools)
                 requested = arguments.get("name")
                 if requested not in visible:
-                    _absorb(
+                    await _absorb(
                         tool_call_id,
                         tool_name,
                         raw_arguments,
@@ -2713,7 +2724,7 @@ async def _run_tool_loop(
             # B3: dispatch_tool_call adds a name to `loaded_skills` only when a body was
             # returned, and one call adds at most one name.
             state.skills_loaded.extend(sorted(loaded_skills - loaded_before))
-            _absorb(
+            await _absorb(
                 tool_call_id,
                 tool_name,
                 raw_arguments,

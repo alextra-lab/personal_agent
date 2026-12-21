@@ -112,6 +112,8 @@ export interface ToolCallEndData {
   result: string;
   /** The id of the call that ended (FRE-1551); absent when the start carried none. */
   tool_call_id?: string;
+  /** The failure of a failed call (FRE-1930): the contract's code and message, never the arguments. */
+  error?: { code: string; message: string };
 }
 
 /**
@@ -397,6 +399,10 @@ export interface ToolCall {
   status: 'running' | 'completed';
   /** Human-readable result summary (populated on completion). */
   result?: string;
+  /** The contract's failure code of a failed call (FRE-1930). */
+  errorCode?: string;
+  /** The contract's failure message of a failed call (FRE-1930). */
+  errorMessage?: string;
 }
 
 /**
@@ -460,6 +466,10 @@ export interface PhaseSummaryEntry {
 export interface ToolSummaryEntry {
   name: string;
   status: 'completed' | 'failed' | 'unfinished' | 'unknown';
+  /** The contract's failure code of a failed call (FRE-1930). */
+  errorCode?: string;
+  /** The contract's failure message of a failed call (FRE-1930). */
+  errorMessage?: string;
 }
 
 /**

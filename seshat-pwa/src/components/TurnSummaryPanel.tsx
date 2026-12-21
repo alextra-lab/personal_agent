@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { formatElapsed } from '@/lib/phase-elapsed';
 import { labelFor } from '@/lib/phase-labels';
 import { groupByParent } from '@/lib/phase-summary';
-import type { PhaseSummaryEntry, TurnSummary } from '@/lib/types';
+import type { PhaseSummaryEntry, ToolSummaryEntry, TurnSummary } from '@/lib/types';
 
 interface TurnSummaryPanelProps {
   summary: TurnSummary | undefined;
@@ -64,16 +64,31 @@ function PhaseSummaryRow({ entry, children }: { entry: PhaseSummaryEntry; childr
 }
 
 /**
- * The collapsed, persistent per-turn summary in the transcript (ADR-0123 T4,
- * FRE-937/AC-7). Renders nothing when there is no summary to show — a plain
- * short Q&A turn with zero phases and zero tools never grows this control.
- *
- * Collapsed by default via native <details>/<summary> — no extra state,
- * keyboard-accessible for free.
+ * One failed tool call, always visible in the answer (FRE-1930): the tool, the contract's
+ * code and its message. A failure can show a problem in the system, so it never hides
+ * behind the collapsed summary, and a retry that worked does not remove it. Call arguments
+ * are never part of it.
  */
-export function TurnSummaryPanel({ summary }: TurnSummaryPanelProps) {
-  if (!summary || (summary.phases.length === 0 && summary.tools.length === 0)) return null;
+function ToolFailure({ tool }: { tool: ToolSummaryEntry }) {
+  return (
+    <div
+      data-testid="turn-summary-failure"
+      className="mt-2 text-xs text-red-600 dark:text-red-400 break-words whitespace-pre-wrap"
+    >
+      <span className="font-mono">{tool.name}</span> failed
+      {tool.errorCode ? (
+        <>
+          {' — '}
+          <span className="font-mono">{tool.errorCode}</span>
+          {tool.errorMessage ? `: ${tool.errorMessage}` : ''}
+        </>
+      ) : null}
+    </div>
+  );
+}
 
+/** The collapsed phase and tool list; native <details>, keyboard-accessible for free. */
+function TurnSummaryDetails({ summary }: { summary: TurnSummary }) {
   const { topLevel, childrenByParent } = groupByParent(summary.phases);
 
   return (
@@ -120,5 +135,32 @@ export function TurnSummaryPanel({ summary }: TurnSummaryPanelProps) {
         )}
       </div>
     </details>
+  );
+}
+
+/**
+ * The collapsed, persistent per-turn summary in the transcript (ADR-0123 T4,
+ * FRE-937/AC-7). Renders nothing when there is no summary to show — a plain
+ * short Q&A turn with zero phases and zero tools never grows this control.
+ *
+ * Collapsed by default via native <details>/<summary> — no extra state,
+ * keyboard-accessible for free.
+ *
+ * Every failed tool call also shows as its own line above the collapsed summary
+ * (FRE-1930), live and after a reload.
+ */
+export function TurnSummaryPanel({ summary }: TurnSummaryPanelProps) {
+  if (!summary || (summary.phases.length === 0 && summary.tools.length === 0)) return null;
+
+  return (
+    <>
+      {/* FRE-1930: every failed call, once, outside the collapsed summary. */}
+      {summary.tools
+        .filter((tool) => tool.status === 'failed')
+        .map((tool, i) => (
+          <ToolFailure key={i} tool={tool} />
+        ))}
+      <TurnSummaryDetails summary={summary} />
+    </>
   );
 }

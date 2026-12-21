@@ -72,7 +72,12 @@ def to_agui_event(event: InternalEvent, *, seq: int | None = None) -> dict[str, 
             if call_id:
                 envelope["data"]["tool_call_id"] = call_id
         case ToolEndEvent(
-            tool_name=name, result_summary=summary, session_id=sid, tool_call_id=call_id
+            tool_name=name,
+            result_summary=summary,
+            session_id=sid,
+            tool_call_id=call_id,
+            error_code=error_code,
+            error_message=error_message,
         ):
             envelope = {
                 "type": "TOOL_CALL_END",
@@ -81,6 +86,9 @@ def to_agui_event(event: InternalEvent, *, seq: int | None = None) -> dict[str, 
             }
             if call_id:
                 envelope["data"]["tool_call_id"] = call_id
+            if error_code:
+                # FRE-1930: the failure the user sees. Code and message only, never arguments.
+                envelope["data"]["error"] = {"code": error_code, "message": error_message or ""}
         case PhaseStartEvent(
             phase=phase,
             phase_id=phase_id,

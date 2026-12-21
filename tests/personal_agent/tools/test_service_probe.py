@@ -22,6 +22,7 @@ from types import ModuleType
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import SecretStr
 from tests._helpers.log_capture import capture_log_records
 
 from personal_agent.config import settings
@@ -50,7 +51,10 @@ _ENV_NAMES = {
     "AGENT_ELASTICSEARCH_URL",
     "AGENT_NEO4J_URI",
     "AGENT_EVENT_BUS_REDIS_URL",
+    "AGENT_EVENT_BUS_REDIS_PASSWORD",
 }
+# FRE-1915: a made-up Redis password. It is a name of its own, not part of the URL.
+_REDIS_PASSWORD = "seeded-redis-pw-Tq7x91"
 _CHILD_ENV_EXTRA = {"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
 
 
@@ -169,6 +173,7 @@ _GATEWAY_ENV = {
     "AGENT_ELASTICSEARCH_URL": "http://elasticsearch:9200",
     "AGENT_NEO4J_URI": "bolt://neo4j:7687",
     "AGENT_EVENT_BUS_REDIS_URL": "redis://redis:6379/0",
+    "AGENT_EVENT_BUS_REDIS_PASSWORD": _REDIS_PASSWORD,
     "AGENT_NEO4J_PASSWORD": "other-gateway-secret-1",
     "AGENT_ANTHROPIC_API_KEY": "other-gateway-secret-2",
     "AGENT_R2_SECRET_ACCESS_KEY": "other-gateway-secret-3",
@@ -180,7 +185,7 @@ _GATEWAY_ENV = {
 
 @pytest.mark.parametrize("profile", ["cloud", "eval"])
 @pytest.mark.parametrize("service", _SERVICES)
-def test_on_a_deployed_gateway_the_child_runs_as_the_script_account_with_only_the_four_names(
+def test_on_a_deployed_gateway_the_child_runs_as_the_script_account_with_only_its_five_names(
     monkeypatch: pytest.MonkeyPatch, profile: str, service: str
 ) -> None:
     for name, value in _GATEWAY_ENV.items():
@@ -251,6 +256,7 @@ _SETTINGS_URLS = {
     "elasticsearch_url": "http://settings-es:9200",
     "neo4j_uri": "bolt://settings-neo:7687",
     "event_bus_redis_url": "redis://settings-redis:6379/0",
+    "event_bus_redis_password": SecretStr(_REDIS_PASSWORD),
 }
 
 
@@ -274,6 +280,8 @@ def test_on_local_the_names_that_the_process_lacks_come_from_settings(
     assert plan.env["AGENT_DATABASE_URL"] == _SETTINGS_URLS["database_url"]
     assert plan.env["AGENT_NEO4J_URI"] == _SETTINGS_URLS["neo4j_uri"]
     assert plan.env["AGENT_EVENT_BUS_REDIS_URL"] == _SETTINGS_URLS["event_bus_redis_url"]
+    # A SecretStr prints as asterisks. The child gets the value, not the mask.
+    assert plan.env["AGENT_EVENT_BUS_REDIS_PASSWORD"] == _REDIS_PASSWORD
     assert plan.env["AGENT_ELASTICSEARCH_URL"] == "http://from-env:9200"  # the process wins
     # Nothing else of settings reaches the child.
     assert set(plan.env) <= _ENV_NAMES | _CHILD_ENV_EXTRA
@@ -771,3 +779,59 @@ def test_the_skill_names_no_fixed_number_of_seconds_for_a_hanging_service() -> N
     body = (_SKILL_DIR / "SKILL.md").read_text()
     assert "15 seconds" not in body and "10 seconds" not in body
     assert "no answer within" in body
+
+
+# --- FRE-1915: the Redis password has its own name, and no line shows it -------------------------
+
+
+def test_the_redis_password_of_the_environment_is_redacted_in_a_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a gateway the password comes from the environment, in no URL. A line that echoes it is cut."""
+    monkeypatch.setattr(settings, "deployment_profile", "cloud")
+    monkeypatch.setenv("AGENT_EVENT_BUS_REDIS_URL", "redis://redis:6379/0")
+    monkeypatch.setenv("AGENT_EVENT_BUS_REDIS_PASSWORD", _REDIS_PASSWORD)
+
+    assert (
+        service_probe._clean(f"redis: refused {_REDIS_PASSWORD} here") == "redis: refused *** here"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_real_script_never_prints_the_redis_password_even_when_the_server_echoes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server that echoes its input is the worst case. The script and the tool both cut it."""
+    import socket
+    import threading
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                data = conn.recv(4096).decode(errors="replace")
+                conn.sendall(f"-ERR bad login {data}\r\n-NOAUTH x\r\n".encode())
+
+    threading.Thread(target=serve, daemon=True).start()
+    monkeypatch.setattr(settings, "deployment_profile", "local")
+    monkeypatch.setenv(
+        "AGENT_EVENT_BUS_REDIS_URL", f"redis://127.0.0.1:{server.getsockname()[1]}/0"
+    )
+    monkeypatch.setenv("AGENT_EVENT_BUS_REDIS_PASSWORD", _REDIS_PASSWORD)
+    try:
+        with capture_log_records() as records:
+            result = await probe_services_executor(ctx=_CTX)
+    finally:
+        server.close()
+
+    redis_entry = next(s for s in result["services"] if s["name"] == "redis")  # type: ignore[attr-defined]
+    assert redis_entry["status"] == "failed"
+    assert _REDIS_PASSWORD not in json.dumps(result)
+    assert _REDIS_PASSWORD not in repr(records)

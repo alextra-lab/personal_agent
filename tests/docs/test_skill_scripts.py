@@ -228,6 +228,83 @@ def test_probe_redis_pong_noauth_and_failures() -> None:
     assert _run(_PROBE, ["redis"], env=down).returncode == 1
 
 
+_REDIS_PW = "seeded-redis-pw-Tq7x91"
+
+
+@contextmanager
+def _redis_with_password(password: str, *, echo: bool = False) -> Iterator[tuple[int, list[bytes]]]:
+    """A Redis that answers ``NOAUTH`` until ``AUTH <password>``. It records each request."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+    seen: list[bytes] = []
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                data = b""
+                while data.count(b"PING") == 0:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    data += chunk
+                seen.append(data)
+                ok = f"${len(password)}\r\n{password}\r\n".encode() in data
+                tail = f" you sent {data.decode(errors='replace')!r}" if echo else ""
+                auth = (
+                    b"+OK\r\n"
+                    if ok or b"AUTH" not in data
+                    else f"-WRONGPASS bad{tail}\r\n".encode()
+                )
+                ping = b"+PONG\r\n" if ok else b"-NOAUTH Authentication required.\r\n"
+                conn.sendall((auth if b"AUTH" in data else b"") + ping)
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield server.getsockname()[1], seen
+    finally:
+        server.close()
+
+
+def test_probe_redis_sends_auth_from_its_own_name_and_never_prints_the_password() -> None:
+    """FRE-1915: the password is its own variable, not part of the URL."""
+    with _redis_with_password(_REDIS_PW) as (port, seen):
+        env = {
+            "AGENT_EVENT_BUS_REDIS_URL": f"redis://127.0.0.1:{port}/0",
+            "AGENT_EVENT_BUS_REDIS_PASSWORD": _REDIS_PW,
+        }
+        done = _run(_PROBE, ["redis"], env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.startswith("redis: ok ") and "answered PONG" in done.stdout
+    assert _REDIS_PW.encode() in seen[0]  # the seeded positive: AUTH did carry the password
+    assert _REDIS_PW not in done.stdout + done.stderr
+
+
+def test_probe_redis_with_a_wrong_password_fails_without_echoing_either_value() -> None:
+    with _redis_with_password(_REDIS_PW, echo=True) as (port, _):
+        env = {
+            "AGENT_EVENT_BUS_REDIS_URL": f"redis://127.0.0.1:{port}/0",
+            "AGENT_EVENT_BUS_REDIS_PASSWORD": "a-wrong-password",
+        }
+        done = _run(_PROBE, ["redis"], env=env)
+    assert done.returncode == 1
+    assert done.stdout.startswith("redis: FAIL ") and "refused the password" in done.stdout
+    assert "a-wrong-password" not in done.stdout + done.stderr
+
+
+def test_probe_redis_with_no_password_sends_no_auth() -> None:
+    with _redis_with_password(_REDIS_PW) as (port, seen):
+        done = _run(
+            _PROBE, ["redis"], env={"AGENT_EVENT_BUS_REDIS_URL": f"redis://127.0.0.1:{port}/0"}
+        )
+    assert done.returncode == 0 and "asks for a password" in done.stdout
+    assert b"AUTH" not in seen[0]
+
+
 def _fake_psql(tmp_path: Path, script: str) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

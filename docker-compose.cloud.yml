@@ -290,8 +290,21 @@ services:
       - "127.0.0.1:6379:6379"
     volumes:
       - redis_data_cloud:/data
+    # FRE-1915: Redis asks for a password when REDIS_PASSWORD is set in .env. `:-`, never `:?`:
+    # with the value empty or unset, Redis starts with no password, as before, so a rebuild before the
+    # secret exists does not stop it. The password stays out of argv (`ps` and `docker inspect` show
+    # argv), so the command hands it to `redis-server` as a config file on stdin. Compose does not
+    # interpolate the `$$` forms: the container shell expands them. Allowed characters of the password:
+    # A-Z a-z 0-9 . _ ~ + = - (docs/guides/REDIS_SECURITY.md).
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # `redis-cli ping` exits 0 on a NOAUTH reply, so the check reads PONG. REDISCLI_AUTH is set
+      # only when a password exists (an empty value would send `AUTH ""`), and it keeps the password
+      # out of argv.
+      test:
+        - CMD-SHELL
+        - '[ -z "$$REDIS_PASSWORD" ] || export REDISCLI_AUTH="$$REDIS_PASSWORD"; redis-cli ping | grep -q PONG'
       interval: 10s
       timeout: 5s
       retries: 5
@@ -301,7 +314,13 @@ services:
     networks:
       - cloud-sim
     restart: unless-stopped
-    command: redis-server --appendonly yes
+    command:
+      - sh
+      - -c
+      - |
+        exec redis-server - --appendonly yes <<EOF
+        $${REDIS_PASSWORD:+requirepass $$REDIS_PASSWORD}
+        EOF
 
   # Seshat API Gateway (FastAPI)
   # Purpose: Full agent harness — Knowledge API, Observation API, orchestration
@@ -353,7 +372,12 @@ services:
       ES_FILEBEAT_HERMES_PASSWORD: ""
       GRAFANA_ES_PASSWORD: ""
       ELASTIC_PASSWORD: ""
+      # FRE-1915: Redis has a password. It is a setting of its own and never part of the URL, which
+      # the prompt of the model and the probes show. `:-`, never `:?`. env_file hands the raw
+      # REDIS_PASSWORD of .env to this container too, so the next line blanks it.
       AGENT_EVENT_BUS_REDIS_URL: redis://redis:6379/0
+      AGENT_EVENT_BUS_REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_PASSWORD: ""
       AGENT_OTEL_EXPORTER_ENDPOINT: otel-collector:4317
       AGENT_TEMPO_URL: http://tempo:3200
       # ── Docker-specific paths and hardcoded production values ─────────────────

@@ -332,3 +332,27 @@ def test_a_test_environment_turn_has_no_block(registry: ToolRegistry) -> None:
     with patch.object(settings, "environment", Environment.TEST):
         text = assemble_base_system_prompt(_STANZA, names).text
     assert "Deployment Context" not in text
+
+
+# -- FRE-1915: the Redis password is a setting, so the block cannot carry it --------------------
+
+
+def test_a_seeded_redis_password_is_not_in_the_deployment_block(registry: ToolRegistry) -> None:
+    """The block names ``redis:6379`` and no URL. The password has its own setting, not the URL."""
+    from pydantic import SecretStr
+
+    seeded = "seeded-redis-pw-Tq7x91"
+    with patch.object(settings, "event_bus_redis_password", SecretStr(seeded)):
+        text = _production_base(registry)
+
+    assert "    redis:6379" in _block(text)
+    assert seeded not in text
+    assert "redis://" not in text
+    assert "REDIS_PASSWORD" not in text
+
+
+def test_the_gateway_compose_entry_keeps_the_password_out_of_the_url() -> None:
+    """The URL stays ``redis://redis:6379/0``. The password goes in its own variable."""
+    env = _compose_services()["seshat-gateway"]["environment"]
+    assert env["AGENT_EVENT_BUS_REDIS_URL"] == "redis://redis:6379/0"
+    assert env["AGENT_EVENT_BUS_REDIS_PASSWORD"] == "${REDIS_PASSWORD:-}"

@@ -183,7 +183,11 @@ async def _open_clients() -> tuple[
         try:
             import redis.asyncio as aioredis
 
-            redis = aioredis.from_url(settings.event_bus_redis_url, decode_responses=True)
+            from personal_agent.events.redis_backend import redis_auth_kwargs
+
+            redis = aioredis.from_url(
+                settings.event_bus_redis_url, decode_responses=True, **redis_auth_kwargs()
+            )
         except Exception as exc:  # noqa: BLE001
             log.warning(
                 "joinability_probe_redis_open_failed",

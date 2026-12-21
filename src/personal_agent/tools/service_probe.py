@@ -7,7 +7,7 @@ turns its line into a structured result. It copies none of the probe logic.
 The tool starts four children at the same time, one for each service, so that a crash or a hang
 of one probe cannot hide the other three. Each child is started the way ``bash`` starts a
 reviewed credential script (FRE-1732): from a fixed argument list with no shell, with only the
-four environment names that the script reads, in its own session, and, on a deployed gateway,
+five environment names that the script reads, in its own session, and, on a deployed gateway,
 as the unprivileged ``seshat-scripts`` account through ``setpriv``. The script does the probing
 and prints no password. This module removes user information from a line again before the model
 reads it.
@@ -35,7 +35,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
+
+from pydantic import SecretStr
 
 from personal_agent.config import settings
 from personal_agent.telemetry import TraceContext, get_logger
@@ -62,12 +64,15 @@ _LINE = re.compile(r"^(postgres|elasticsearch|neo4j|redis): (ok|FAIL)(?: (.*))?$
 # Up to the last ``@`` before the host: a password can hold a raw ``@``.
 _USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
 _DETAIL_LIMIT = 200
-# The four names that the script reads, and the setting that holds each one on ``local``.
+# The names that the script reads, and the setting that holds each one on ``local``.
+# ``AGENT_EVENT_BUS_REDIS_PASSWORD`` (FRE-1915) is a password on its own, not part of a URL.
+_PASSWORD_NAMES = frozenset({"AGENT_EVENT_BUS_REDIS_PASSWORD"})
 _SETTING_FOR_NAME = {
     "AGENT_DATABASE_URL": "database_url",
     "AGENT_ELASTICSEARCH_URL": "elasticsearch_url",
     "AGENT_NEO4J_URI": "neo4j_uri",
     "AGENT_EVENT_BUS_REDIS_URL": "event_bus_redis_url",
+    "AGENT_EVENT_BUS_REDIS_PASSWORD": "event_bus_redis_password",
 }
 # The script prints ``FAIL`` also when it never contacted the service. These three texts (the start
 # of the detail) are such setup failures: the entry is ``not_tested``, not ``failed``. A test runs
@@ -109,7 +114,7 @@ def _spawn_plan(service: str, *, trace_id: str) -> _SpawnPlan:
     Returns:
         On a deployed gateway (``cloud`` or ``eval``, the profiles where ``bash`` drops
         privileges): the same argv as ``bash`` builds for the script (``setpriv`` to the script
-        account, the interpreter, the script, the service) and its four-name environment. On
+        account, the interpreter, the script, the service) and its five-name environment. On
         ``local``: the interpreter and the script of this checkout, with the same environment but
         the ``PATH`` of this process, and no account change, because no such account exists there.
 
@@ -157,7 +162,7 @@ def _spawn_plan(service: str, *, trace_id: str) -> _SpawnPlan:
 
 
 def _configured(name: str) -> str:
-    """Return the value that the child of this process gets for one of the four names.
+    """Return the value that the child of this process gets for one of the five names.
 
     Args:
         name: One of the keys of ``_SETTING_FOR_NAME``.
@@ -168,14 +173,22 @@ def _configured(name: str) -> str:
     """
     value = os.environ.get(name, "")
     if not value and settings.deployment_profile == "local":
-        return str(getattr(settings, _SETTING_FOR_NAME[name], "") or "")
+        configured = getattr(settings, _SETTING_FOR_NAME[name], "")
+        # A SecretStr prints as ``**********``, so the value is read on purpose (FRE-1915).
+        if isinstance(configured, SecretStr):
+            return configured.get_secret_value()
+        return str(configured or "")
     return value
 
 
 def _secrets() -> list[str]:
-    """Return the passwords inside the four URLs that the child of this process gets."""
+    """Return the passwords that the child of this process gets, inside a URL or on their own."""
     found: list[str] = []
     for name in _SETTING_FOR_NAME:
+        if name in _PASSWORD_NAMES:
+            if own := _configured(name):
+                found.extend({own, quote(own, safe="")})
+            continue
         try:
             password = urlsplit(_configured(name)).password
         except ValueError:

@@ -321,7 +321,9 @@ def provider_violations(
     return tuple(found)
 
 
-def assemble_skill_catalog(held: Collection[str] | None = None) -> str:
+def assemble_skill_catalog(
+    held: Collection[str] | None = None, header: str = _CATALOG_HEADER
+) -> str:
     """Return the skill catalog: one line per skill, name and description only (D2.1).
 
     The text depends only on the skill files and on ``held``, never on the request, so it stays
@@ -331,6 +333,8 @@ def assemble_skill_catalog(held: Collection[str] | None = None) -> str:
         held: The tools a worker holds. Only the skills whose tools it holds are listed, and a
             filtered skill is not mentioned at all (D9.1). ``None`` lists every skill (the
             primary).
+        header: The text before the skill lines. The primary passes its own (FRE-1929); a
+            worker gets the default.
 
     Returns:
         The catalog block, or an empty string when no skill is listed.
@@ -339,7 +343,7 @@ def assemble_skill_catalog(held: Collection[str] | None = None) -> str:
     if not docs:
         return ""
     lines = "".join(f"- {docs[name].name}: {docs[name].description}\n" for name in sorted(docs))
-    return _CATALOG_HEADER + lines
+    return header + lines
 
 
 # ---------------------------------------------------------------------------
@@ -488,6 +492,32 @@ _NAME_SPLIT = re.compile(r"[-_]")
 _NOT_FOR = re.compile(r"\bNot for\b")
 _BACKTICKED = re.compile(r"`([A-Za-z0-9][A-Za-z0-9_-]*)`")
 
+# FRE-1929: the owner approved the final text of ten descriptions after a measured prompt review,
+# and the text ships as written. Two sentences of it break a rule of this validator:
+# service-health says "Use before you say that a service is up or down" (S3, third person), and
+# sequential-thinking ends "Not for single-step lookups." (A3.2, no name in backticks). Each
+# rule stays in force for every other skill, and for every other sentence of these two: each
+# exception permits one exact sentence, by skill and rule.
+_PERMITTED_SENTENCES: dict[tuple[str, SkillRule], str] = {
+    ("service-health", "description"): "Use before you say that a service is up or down.",
+    ("sequential-thinking", "not_for"): "Not for single-step lookups.",
+}
+
+
+def _without_permitted(owner: str, rule: SkillRule, description: str) -> str:
+    """Return ``description`` with the one sentence that ``rule`` permits for ``owner`` removed."""
+    sentence = _PERMITTED_SENTENCES.get((owner, rule))
+    flat = " ".join(description.split())
+    return flat.replace(sentence, "") if sentence else flat
+
+
+def _not_for_is_permitted(owner: str, description: str) -> bool:
+    """Return whether the "Not for…" line of ``owner`` is exactly its permitted sentence."""
+    sentence = _PERMITTED_SENTENCES.get((owner, "not_for"))
+    flat = " ".join(description.split())
+    match = _NOT_FOR.search(flat)
+    return sentence is not None and match is not None and flat[match.start() :] == sentence
+
 
 def name_violations(names: Collection[str]) -> tuple[str, ...]:
     """Check skill or tool names against the backend-word rule (ADR-0156 A3.1, AC-N1).
@@ -533,7 +563,8 @@ def not_for_violations(descriptions: Mapping[str, str], known: Collection[str]) 
             found.append(f"{owner}: description has no 'Not for' line")
             continue
         if not names:
-            found.append(f"{owner}: its 'Not for' line names no skill or tool in backticks")
+            if not _not_for_is_permitted(owner, descriptions[owner]):
+                found.append(f"{owner}: its 'Not for' line names no skill or tool in backticks")
         found.extend(
             f"{owner}: its 'Not for' line names {n!r}, which does not exist"
             for n in names
@@ -566,7 +597,7 @@ def _check_frontmatter(fm: dict[str, object], folder: Path) -> list[SkillViolati
     if not isinstance(description, str) or not 1 <= len(description) <= 1024:
         size = len(description) if isinstance(description, str) else 0
         found.append(SkillViolation("description", f"description has {size} characters"))
-    elif _PERSON.search(description):
+    elif _PERSON.search(_without_permitted(folder.name, "description", description)):
         found.append(SkillViolation("description", "description is not in the third person"))
     metadata = fm.get("metadata", {})
     if not isinstance(metadata, dict) or not all(
@@ -642,7 +673,10 @@ def validate_skill(folder: Path, kind: SkillKind) -> tuple[SkillViolation, ...]:
     if kind == "agent":
         found += _check_agent_parts(body, folder)
         description = fm.get("description")
-        if isinstance(description, str) and not _not_for_names(folder.name, description):
+        names = _not_for_names(folder.name, description) if isinstance(description, str) else None
+        if isinstance(description, str) and (
+            names is None or (not names and not _not_for_is_permitted(folder.name, description))
+        ):
             found.append(
                 SkillViolation(
                     "not_for", "description has no 'Not for' line that names a skill or tool"

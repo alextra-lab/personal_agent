@@ -44,15 +44,15 @@ from tests._helpers.permissions import use_rules
 
 _STANZA = "## Operator\nYou are assisting Test User."
 
-# The rule as the owner approved it, in the words that matter. The text itself is the constant;
-# these are the parts that the model needs to act on.
+# The rule as the owner approved it, in the words that matter (FRE-1929, the final text: the user
+# sees every failed call, a failed result is never filled, and `next_action` says what follows).
+# The text itself is the constant; these are the parts that the model needs to act on.
 _REQUIRED_PARTS = (
     "## Tool errors",
-    '`"ok": false`',
-    "`code`",
-    "`message`",
-    "`retryable`",
-    "`next_action`",
+    "The user sees every failed call and its exact error",
+    "A failed result is never filled with memory or a guess.",
+    "Follow `next_action`.",
+    "the user decides whether to continue",
 )
 
 
@@ -76,13 +76,12 @@ def _probe_tools() -> list[str]:
 # -- criterion 1: the rule is in the base prompt of every mode ---------------------------------
 
 
-def test_the_rule_names_the_envelope_fields_and_does_not_say_retry_by_default() -> None:
-    """The rule points at the envelope fields; `retryable` and `next_action` decide a retry."""
+def test_the_rule_follows_next_action_and_does_not_say_retry_by_default() -> None:
+    """The rule points at ``next_action``; it does not tell the model to retry."""
     for part in _REQUIRED_PARTS:
         assert part in TOOL_FAILURE_PROMPT, part
-    assert "only if `retryable` is true" in TOOL_FAILURE_PROMPT
-    assert "do not give the answer that the tool was to give" in TOOL_FAILURE_PROMPT.lower()
     assert "always retry" not in TOOL_FAILURE_PROMPT.lower()
+    assert "retry" not in TOOL_FAILURE_PROMPT.lower()
 
 
 @pytest.mark.parametrize("environment", [Environment.TEST, Environment.PRODUCTION])
@@ -98,7 +97,7 @@ def test_the_rule_is_in_the_base_prompt_of_every_mode(
         base = assemble_base_system_prompt(_STANZA, names)
     assert TOOL_FAILURE_PROMPT in base.text
     full, _ = prepend_tool_prompts(
-        base.text,
+        base,
         tool_strategy=ToolCallingStrategy.NATIVE,
         prompt_injected_tool_text=None,
         tool_names=names,
@@ -284,7 +283,6 @@ async def test_a_tool_error_reaches_the_model_with_the_tool_and_the_reason(
     assert envelope["error"]["message"] == _FAKE_REASON
     assert envelope["error"]["retryable"] is False
     assert "Do not guess coordinates" in envelope["error"]["next_action"]
-    # The fields that the rule tells the model to quote are the fields of this envelope.
-    for field in ("code", "message", "retryable", "next_action"):
-        assert f"`{field}`" in TOOL_FAILURE_PROMPT
-        assert field in envelope["error"]
+    # The field that the rule tells the model to follow is a field of this envelope.
+    assert "`next_action`" in TOOL_FAILURE_PROMPT
+    assert "next_action" in envelope["error"]

@@ -25,10 +25,10 @@ from personal_agent.orchestrator.prompts import (
 )
 
 _STANZA = "## Operator\nYou are assisting Test User."
-# Distinct text of the FRE-1917 rule. The older rule also holds the words "not checked", so a
-# test on those words alone passes on the old code.
-_SELF_CLAIM_RULE = "A claim about Seshat itself"
-_NOT_CHECKED_SENTENCE = 'Without one, write "not checked".'
+# Distinct text of the FRE-1917 rule, in the words of the final prompt (FRE-1929): memory does not
+# count for a claim about the agent itself.
+_SELF_CLAIM_RULE = "For a claim about yourself, memory does not count"
+_NOT_CHECKED_SENTENCE = '"I don\'t have a source for that" and "not checked" are correct answers.'
 _STEP_LIMIT = re.compile(r"≤\s*\d|\b\d+\s+tool calls|Step budget", re.IGNORECASE)
 
 # Tool sets of a turn: every tool, a probe turn with one tool, a turn with no tool, and a turn
@@ -44,7 +44,7 @@ _TOOL_SETS: list[tuple[str, ...]] = [
 def _prompt(names: tuple[str, ...]) -> str:
     base = assemble_base_system_prompt(_STANZA, names)
     prompt, _ = prepend_tool_prompts(
-        base.text,
+        base,
         tool_strategy=ToolCallingStrategy.NATIVE,
         prompt_injected_tool_text=None,
         tool_names=names,
@@ -70,9 +70,8 @@ def test_the_prompt_says_the_harness_sets_the_limit_and_announces_the_rounds_lef
 ) -> None:
     """The efficiency guidance stays, with one sentence on who sets the real limit."""
     rules = tool_use_rules(names)
-    assert "The harness sets the limit on tool rounds" in rules
-    assert "announces the rounds left" in rules
-    assert "synthesize immediately" in rules
+    assert "The harness sets the number of tool rounds and tells you when few remain." in rules
+    assert "When the results you have answer the question, answer." in rules
 
 
 def test_the_countdown_the_sentence_names_exists() -> None:
@@ -88,8 +87,9 @@ def test_the_prompt_holds_the_self_claim_source_rule(names: tuple[str, ...]) -> 
     """AC-2: a claim about Seshat needs a tool result of this turn or the prompt's own text."""
     prompt = _prompt(names)
     assert _SELF_CLAIM_RULE in prompt
-    assert "tool result from this turn" in GROUNDING_CONTRACT_PROMPT
-    assert "Recalled memory can be out of date" in GROUNDING_CONTRACT_PROMPT
+    assert "A source is a tool or web result of this turn" in GROUNDING_CONTRACT_PROMPT
+    assert "it can be out of date" in GROUNDING_CONTRACT_PROMPT
+    assert "or this prompt" in GROUNDING_CONTRACT_PROMPT
 
 
 @pytest.mark.parametrize("names", [("web_search",), ()])
@@ -105,14 +105,15 @@ def test_the_not_checked_sentence_is_in_a_prompt_without_the_read_tool(
 def test_the_new_text_is_static_and_in_the_unconditional_grounding_block() -> None:
     """The cache prefix stays shared: no digit, date or name in the added sentences."""
     start = GROUNDING_CONTRACT_PROMPT.index(_SELF_CLAIM_RULE)
-    added = GROUNDING_CONTRACT_PROMPT[start:]
+    added = GROUNDING_CONTRACT_PROMPT[start:].splitlines()[0]
     assert not re.search(r"\d", added)
     assert _prompt(("web_search",)) == _prompt(("web_search",))
 
 
 def test_the_exemption_for_what_the_turn_found_does_not_cover_conclusions_about_seshat() -> None:
-    """A conclusion about Seshat does not pass under "what you searched for or found"."""
-    assert "a conclusion about Seshat is still a claim" in GROUNDING_CONTRACT_PROMPT
+    """The exemption names what the turn searched and found, and the rule covers claims about the agent."""
+    assert "what you searched and found this turn need no source" in GROUNDING_CONTRACT_PROMPT
+    assert "every claim you make, about the world and about yourself" in GROUNDING_CONTRACT_PROMPT
 
 
 def test_the_memory_block_says_memory_about_seshat_may_be_out_of_date() -> None:

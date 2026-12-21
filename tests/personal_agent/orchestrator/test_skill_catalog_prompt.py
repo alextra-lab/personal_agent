@@ -22,6 +22,7 @@ import yaml
 from personal_agent.governance.models import Mode
 from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.executor import execute_task_safe
+from personal_agent.orchestrator.prompts import SKILLS_HEADER_PROMPT
 from personal_agent.orchestrator.session import SessionManager
 from personal_agent.orchestrator.skills import assemble_skill_catalog, get_all_skills
 from personal_agent.orchestrator.types import ExecutionContext
@@ -142,7 +143,7 @@ async def test_no_skill_body_is_in_the_request() -> None:
 @pytest.mark.asyncio
 async def test_the_catalog_is_in_the_cached_system_prompt() -> None:
     kwargs = await _first_call(_PLAIN)
-    catalog = assemble_skill_catalog()
+    catalog = assemble_skill_catalog(header=SKILLS_HEADER_PROMPT)
     assert catalog in kwargs["system_prompt"]
     for name, skill in get_all_skills().items():
         assert f"- {name}: {skill.description}\n" in catalog

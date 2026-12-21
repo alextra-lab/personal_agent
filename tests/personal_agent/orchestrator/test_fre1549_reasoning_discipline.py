@@ -147,12 +147,12 @@ class TestPrimaryPromptCarriesTheRule:
         kwargs = await _dispatched_call_kwargs(message=_PLAIN_MESSAGE, with_tools=False)
         system_prompt = kwargs.get("system_prompt") or ""
         assert "false start" in system_prompt
-        assert "Never invent" in system_prompt
+        assert "Show only a false start that you actually took." in system_prompt
 
     def test_rule_keeps_short_turns_plain(self) -> None:
         """AC-4/AC-5 guard at the text level: the rule says no scaffold on a short turn."""
-        assert "no scaffold" in REASONING_DISCIPLINE_PROMPT
-        assert "stays invisible" in REASONING_DISCIPLINE_PROMPT
+        assert "a short reply has no numbered steps" in REASONING_DISCIPLINE_PROMPT
+        assert "Your thinking stays private" in REASONING_DISCIPLINE_PROMPT
 
     @pytest.mark.asyncio
     async def test_rule_is_inside_the_cached_static_prefix(self) -> None:

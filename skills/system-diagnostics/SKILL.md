@@ -1,11 +1,11 @@
 ---
 name: system-diagnostics
-description: Lists and inspects what runs on the host or in the container with ps, ss, vmstat, iostat and
-  lsof - which processes run, a ranked list of processes (for example the top 5 by memory or CPU), which
-  ports listen, which process holds a file, and what disk and network I/O activity looks like. Use when the
-  task is to find, list or rank processes, or to find listening ports, open files, or I/O and network
-  activity. Not for a utilisation number - CPU %, the memory of the agent process or the host in MB, disk
-  space, load average - which the `system-metrics` skill gives.
+description: >-
+  Lists and ranks the processes of the host or the container, finds listening ports and the process
+  that holds a file, and shows disk and network I/O. Use when the task is to find, list or rank
+  processes (for example the top 5 by memory), or to find ports, open files or I/O activity. Not for
+  a utilisation number (CPU %, memory in MB, disk space, load average), which `system-metrics`
+  gives.
 metadata:
   requires-tools: bash
 ---

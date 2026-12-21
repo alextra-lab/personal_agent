@@ -156,12 +156,12 @@ class TestRecencyNoLongerGatesSearch:
         assert "current events, recent news, CVEs, product versions" not in _TOOL_RULES
 
     def test_web_search_rule_no_longer_recency_gated(self) -> None:
-        assert "not gated on whether the topic" in _TOOL_RULES
+        assert "How recent the topic seems does not matter" in _TOOL_RULES
         assert "web_search" in _TOOL_RULES
 
     def test_forecast_category_hints_survive(self) -> None:
         """Regression guard: the category-selection guidance must not be dropped."""
-        assert "categories='it'" in _TOOL_RULES
+        assert "categories for information technology, science or news" in _TOOL_RULES
         # FRE-1769: forecasts moved from the web_search 'weather' category to the weather tool.
         assert "call weather" in _TOOL_RULES
         assert "'weather' for forecasts" not in _TOOL_RULES
@@ -173,16 +173,16 @@ class TestCitationEmissionInstruction:
     @pytest.mark.asyncio
     async def test_grounding_contract_present_without_tools(self) -> None:
         system_prompt = await _assembled_system_prompt(with_tools=False)
-        assert "Any claim you make about the world needs a source" in system_prompt
+        assert "The user must be able to check every claim you make" in system_prompt
 
     @pytest.mark.asyncio
     async def test_grounding_contract_present_with_tools(self) -> None:
         """The citation obligation is not gated behind tool availability."""
         system_prompt = await _assembled_system_prompt(with_tools=True)
-        assert "Any claim you make about the world needs a source" in system_prompt
+        assert "The user must be able to check every claim you make" in system_prompt
 
     def test_admissible_source_set_matches_d2(self) -> None:
-        for source in ("memory graph", "tool and web results", "documentation", "user's own words"):
+        for source in ("memory graph", "tool or web result", "documentation", "user's own words"):
             assert source in GROUNDING_CONTRACT_PROMPT
 
     def test_no_source_replacement_behaviour_documented(self) -> None:
@@ -238,9 +238,10 @@ class TestCitationEmissionInstruction:
         D1 exists to close).
         """
         assert "does not apply to code," not in GROUNDING_CONTRACT_PROMPT
-        assert "code you're offering the user to run" in GROUNDING_CONTRACT_PROMPT
+        assert "Code you offer to run" in GROUNDING_CONTRACT_PROMPT
+        assert "Package names in code do." in GROUNDING_CONTRACT_PROMPT
         assert "your own judgement" not in GROUNDING_CONTRACT_PROMPT
-        assert "adds no new factual claim of its own" in GROUNDING_CONTRACT_PROMPT
+        assert "a comparison of material you cited" in GROUNDING_CONTRACT_PROMPT
 
     @pytest.mark.asyncio
     async def test_grounding_contract_appears_exactly_once(self) -> None:
@@ -257,4 +258,4 @@ class TestCitationEmissionInstruction:
         """
         system_prompt = await _assembled_system_prompt(with_tools=True)
         assert "## Grounding" in system_prompt
-        assert "You are a tool-using assistant" in system_prompt
+        assert "## Tools" in system_prompt

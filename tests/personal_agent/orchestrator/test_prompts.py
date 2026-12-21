@@ -18,7 +18,9 @@ from personal_agent.orchestrator.prompts import (
 # Substring that must be present in the anti-fabrication rule (FRE-383).
 # We assert on a stable fragment rather than the full sentence so the exact
 # wording can be refined without breaking the test.
-_ANTI_FAB_FRAGMENT = "Never describe the outcome of a system action"
+# FRE-1929: the final text states the rule as "What you report as done must match a tool result of
+# this turn."
+_ANTI_FAB_FRAGMENT = "What you report as done must match a tool result of this turn"
 
 
 def test_anti_fabrication_rule_in_tool_rules() -> None:
@@ -28,8 +30,7 @@ def test_anti_fabrication_rule_in_tool_rules() -> None:
     f-string interpolation.
     """
     assert _ANTI_FAB_FRAGMENT in _TOOL_RULES, (
-        f"Anti-fabrication rule missing from _TOOL_RULES. "
-        f"Expected fragment: {_ANTI_FAB_FRAGMENT!r}"
+        f"Anti-fabrication rule missing from _TOOL_RULES. Expected fragment: {_ANTI_FAB_FRAGMENT!r}"
     )
 
 
@@ -50,9 +51,13 @@ def test_anti_fabrication_rule_in_injected_prompt() -> None:
 
 
 def test_no_invent_tools_rule_unchanged() -> None:
-    """The adjacent 'Do not invent tools' rule must still be present.
+    """The adjacent rule on unknown tools must still be present.
 
-    Regression guard: verify the FRE-383 edit did not accidentally remove or
-    truncate the existing tool-invention constraint.
+    Regression guard: the final text (FRE-1929) says that an unknown tool or a wrong argument
+    comes back as an error, in the line that opens the section "Tools".
     """
-    assert "Do not invent tools or parameters" in _TOOL_RULES
+    assert "An unknown tool or a wrong argument comes back as an error." in TOOL_USE_NATIVE_PROMPT
+    assert "An unknown tool or a wrong argument comes back as an error." in (
+        TOOL_USE_PROMPT_INJECTED
+    )
+    assert "When no tool can do an action, say so." in _TOOL_RULES

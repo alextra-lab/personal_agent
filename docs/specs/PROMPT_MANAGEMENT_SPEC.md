@@ -42,7 +42,7 @@ The orchestrator prompt is assembled in `executor.py:1835–2244`. Assembly orde
 | `operator_stanza` | Owner identity + instructions | SEMI_STATIC | 1852–1858 |
 | `skill_index` | The skill catalog: one name-and-description line per `skills/<name>/SKILL.md` (ADR-0156 D2) | SEMI_STATIC | 1860–1993 |
 | `memory_section` | Recalled memory nodes for this turn | DYNAMIC | 2126–2149 |
-| `tool_awareness` | Tool list + capabilities from `get_tool_awareness_prompt()` | SEMI_STATIC | 2151–2171 |
+| `tool_awareness` | The generated tool list from `get_tool_awareness_prompt()` (FRE-1929: no identity line, no "Key capabilities" line) | SEMI_STATIC | 2151–2171 |
 | `tool_use_rules` | `_TOOL_RULES` + `TOOL_USE_PROMPT_INJECTED` | STATIC | 2171–2194 |
 | `decomposition_instructions` | Task decomposition guidance | STATIC | 2176–2194 |
 

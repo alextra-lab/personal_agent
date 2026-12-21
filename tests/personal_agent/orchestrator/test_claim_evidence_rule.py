@@ -13,11 +13,7 @@ import pytest
 
 from personal_agent.governance.models import Mode
 from personal_agent.orchestrator import Channel, Orchestrator
-from personal_agent.orchestrator.prompts import (
-    _CLAIM_EVIDENCE_RULE,
-    TOOL_USE_NATIVE_PROMPT,
-    TOOL_USE_PROMPT_INJECTED,
-)
+from personal_agent.orchestrator.prompts import GROUNDING_CONTRACT_PROMPT
 from personal_agent.orchestrator.sub_agent import _CLAIM_EVIDENCE_RULE as _HELPER_RULE
 from personal_agent.orchestrator.sub_agent import (
     _SUB_AGENT_SYSTEM_PROMPT,
@@ -27,7 +23,7 @@ from personal_agent.orchestrator.worker_types import WorkerType
 from tests.personal_agent.orchestrator.test_sub_agent import _typed_spec
 from tests.test_orchestrator.conftest import configure_mock_llm_client_model_configs
 
-# The five points of the rule, as stable fragments (the wording may be refined).
+# The five points of the helper's rule, as stable fragments (the wording may be refined).
 _SHARED_FRAGMENTS = (
     "verified, confirmed or healthy",  # (1)
     "for that exact thing",
@@ -36,7 +32,16 @@ _SHARED_FRAGMENTS = (
     "An empty result is not proof",  # (4)
     '"not checked" or "my queries did not find it"',  # (5)
 )
-_MAIN_ONLY_FRAGMENT = "make no claim stronger than the report"
+
+# The same points in the grounding section of the primary prompt (FRE-1929, final text).
+_PRIMARY_FRAGMENTS = (
+    '"Verified", "confirmed" or "healthy" need a tool result of this turn about that exact thing',
+    "An earlier answer, your own too, is a claim to check",
+    '"Does not exist" or "did not happen" needs a query that could have found it',
+    "an empty result proves nothing until the same query finds a known case",
+    '"not checked" are correct answers',
+    "A helper's report is a source, and your claim is no stronger than the report",
+)
 
 # The helper base prompt lines that ADR-0150 D5 and FRE-1493 fix, verbatim.
 _ADR_0150_LINES = (
@@ -65,25 +70,23 @@ def _llm_response(content: str) -> dict[str, Any]:
 
 
 class TestMainModelRule:
-    """The rule sits in `_TOOL_RULES`, so both tool-calling variants carry it once."""
+    """The rule sits in the grounding section of the primary prompt, once (FRE-1929)."""
 
-    def test_rule_has_the_five_points_and_the_helper_clause(self) -> None:
-        """The main model's rule holds the five points and the helper-report clause."""
-        for fragment in (*_SHARED_FRAGMENTS, _MAIN_ONLY_FRAGMENT):
-            assert fragment in _CLAIM_EVIDENCE_RULE, fragment
-        assert "from this turn" in _CLAIM_EVIDENCE_RULE
+    def test_rule_has_the_points_and_the_helper_clause(self) -> None:
+        """The main model's grounding section holds the points and the helper-report clause."""
+        for fragment in _PRIMARY_FRAGMENTS:
+            assert fragment in GROUNDING_CONTRACT_PROMPT, fragment
 
-    @pytest.mark.parametrize("prompt", [TOOL_USE_NATIVE_PROMPT, TOOL_USE_PROMPT_INJECTED])
-    def test_both_variants_carry_the_rule_exactly_once(self, prompt: str) -> None:
-        """The native and the injected prompt each carry the rule once."""
-        assert prompt.count(_CLAIM_EVIDENCE_RULE) == 1
-
-    @pytest.mark.parametrize("rule", [_CLAIM_EVIDENCE_RULE, _HELPER_RULE])
+    @pytest.mark.parametrize("rule", [GROUNDING_CONTRACT_PROMPT, _HELPER_RULE])
     def test_rule_is_general_and_static(self, rule: str) -> None:
-        """The rule names no component and holds no digit, so it never varies."""
+        """The rule names no component, so it never varies. The helper's rule holds no digit.
+
+        The grounding section holds one, in its example of a marker (FRE-1929).
+        """
         for name in ("neo4j", "sysgraph", "429", "redis", "elasticsearch", "postgres"):
             assert name not in rule.lower()
-        assert not any(ch.isdigit() for ch in rule)
+        if rule is _HELPER_RULE:
+            assert not any(ch.isdigit() for ch in rule)
 
     @pytest.mark.asyncio
     @patch("personal_agent.llm_client.factory.get_llm_client")
@@ -112,7 +115,7 @@ class TestMainModelRule:
             call = mock_client.respond.call_args_list[0]
             prompts.append(call.kwargs.get("system_prompt") or "")
 
-        assert prompts[0].count(_CLAIM_EVIDENCE_RULE) == 1
+        assert prompts[0].count(GROUNDING_CONTRACT_PROMPT) == 1
         assert prompts[0] == prompts[1]
 
 

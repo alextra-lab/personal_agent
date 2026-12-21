@@ -8429,13 +8429,14 @@ async def step_llm_call(
 
         # If we are passing tools (native or prompt-injected), include tool-use guidance
         # in the system prompt to reduce malformed tool calls and looping (ADR-0032).
-        # STATIC tool rules go FIRST (primacy + cached), then SEMI-STATIC tool awareness
-        # and the base system body. Memory (VOLATILE) is appended last — see below.
+        # The tool section (STATIC rules, then the SEMI-STATIC tool list) sits between the head
+        # of the base prompt (Who you are, How you work) and its body (FRE-1929). Memory
+        # (VOLATILE) is appended last — see below.
         if tools or _prompt_injected_tool_text:
             from personal_agent.orchestrator.prompt_prefix import prepend_tool_prompts
 
             system_prompt, tool_awareness = prepend_tool_prompts(
-                system_prompt or "",
+                _base_prompt,
                 tool_strategy=tool_strategy,
                 prompt_injected_tool_text=_prompt_injected_tool_text,
                 tool_names=_prompt_tools,
@@ -8580,7 +8581,8 @@ async def step_llm_call(
 
         # Build the orchestrator.primary PromptIdentity (ADR-0078 D1/D4, FRE-405).
         # After ADR-0081 D1, inner_system_before_memory IS the full cacheable prefix:
-        # tool rules (STATIC) → tool awareness (SEMI-STATIC) → base system body → decomposition.
+        # head (Who you are, How you work) → tool rules (STATIC) → tool list (SEMI-STATIC) →
+        # body → decomposition.
         # The volatile memory tail is appended after this capture point.
         _static_prefix = inner_system_before_memory
         _component_ids: list[str] = []

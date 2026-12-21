@@ -449,7 +449,12 @@ def test_splice_inventory_section_handles_dangling_separator_with_no_marker() ->
 
 # FRE-1701 AC-2: an AppConfig field with no production reader is a control that changes
 # nothing. A field may stay unread only with an entry here, and every entry needs a reason.
-_NO_PRODUCTION_READER: dict[str, str] = {}
+_NO_PRODUCTION_READER: dict[str, str] = {
+    # FRE-1929: the identity line was the only reader. The reviewed prompt names neither the
+    # version nor the project name, so both fields are now unread defaults.
+    "project_name": "FRE-1929 removed the identity line that read it",
+    "version": "FRE-1929 removed the identity line that read it",
+}
 
 
 def test_every_appconfig_field_has_a_production_reader() -> None:

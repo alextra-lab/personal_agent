@@ -107,16 +107,15 @@ def _real_text() -> str:
     return f"{doc.description}\n\n{doc.body}"
 
 
-# The "Rules" section of the skill on origin/main (468a72a3), before this ticket. It is the
-# seeded negative: the restated rule that AC-1 must refuse.
+# A "Rules" section that restates the reasoning rule of the primary prompt (FRE-1929, the final
+# text). It is the seeded negative: the restated rule that AC-1 must refuse. The section that
+# the skill held before FRE-1605 restated the earlier wording of the same rule.
 _OLD_RULES_SECTION = """\
 ## Rules
 
-Keep the discipline below internally on every turn this skill engages.
-When the problem has a genuine false start, show the step you tried and
-abandoned, alongside the correct path. Never invent a wrong step you did
-not actually take. An unremarkable linear chain of reasoning with no false
-start must stay invisible to the reader.
+Think through anything beyond a simple question before you answer.
+Show only a false start that you actually took. Your thinking stays private:
+the answer gives the result, and a short reply has no numbered steps.
 """
 
 _PROMPT_RULES = [
@@ -132,8 +131,8 @@ class TestAC1NoRepeatedRule:
 
     def test_the_seeded_old_rules_section_is_caught(self) -> None:
         caught = repeated_rules(_OLD_RULES_SECTION)
-        assert "Never invent a wrong step you did not actually take." in caught
-        assert any("linear chain of reasoning" in sentence for sentence in caught)
+        assert "Show only a false start that you actually took." in caught
+        assert any("short reply has no numbered steps" in sentence for sentence in caught)
 
     def test_the_old_rules_section_put_back_into_the_real_skill_is_caught(self) -> None:
         restored = _real_text() + "\n\n" + _OLD_RULES_SECTION
@@ -146,9 +145,9 @@ class TestAC1NoRepeatedRule:
     @pytest.mark.parametrize(
         "paraphrase",
         [
-            "Never make up a wrong step that you did not take. A made-up step is confabulation.",
             "Show a false start only when you really took one in your own reasoning.",
-            "Keep the working private. A plain linear chain of reasoning stays invisible.",
+            "Show only a false start that you took in fact.",
+            "Your thinking stays private, and a short answer has no numbered steps.",
         ],
     )
     def test_a_rewording_with_the_same_vocabulary_is_caught(self, paraphrase: str) -> None:
@@ -216,10 +215,10 @@ class TestAC3CatalogLine:
     def test_the_skill_passes_every_validator_rule(self) -> None:
         assert validate_skill(_SKILL_DIR, "agent") == ()
 
-    def test_the_not_for_clause_names_what_the_system_prompt_covers(self) -> None:
+    def test_the_not_for_clause_names_the_single_step_lookup(self) -> None:
+        """FRE-1929: the reviewed text says "Not for single-step lookups." (a validator exception)."""
         description = get_all_skills()[_SKILL].description
-        clause = description[description.index("Not for") :]
-        assert "system prompt" in clause
+        assert description[description.index("Not for") :] == "Not for single-step lookups."
 
     def test_the_description_is_at_most_todays_token_count(self) -> None:
         description = get_all_skills()[_SKILL].description

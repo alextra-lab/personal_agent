@@ -1,6 +1,11 @@
 ---
 name: interaction-outcomes
-description: Reads how the agent's recent interactions ended and what its Captain's Log reflections record - the outcome of each interaction, the outcome counts of a window, and the patterns that reflections repeat. Uses curl on the captures and reflections indices, which the search_logs tool does not list. Use when the task asks how the last interactions ended, whether any failed, or which patterns the reflections repeat. Not for counts of log events, which the `log-search` skill gives, or for spend and tokens, which the `spend-and-tokens` skill gives.
+description: >-
+  Reads how recent interactions ended and what the Captain's Log reflections record: the outcome of
+  each interaction, the outcome counts of a window, and the patterns that reflections repeat. The
+  search_logs tool cannot read these indices. Use when the task asks how the last interactions
+  ended, whether any failed, or which patterns repeat. Not for counts of log events (`log-search`)
+  or for spend and tokens (`spend-and-tokens`).
 metadata:
   requires-tools: bash
 ---

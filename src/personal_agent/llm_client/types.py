@@ -184,8 +184,11 @@ class GenerationProgress:
 
 
 #: What a streamed delta carries: the answer text (``content``) or the model's
-#: reasoning (``reasoning``). The two never mix in one delta (FRE-675).
-StreamDeltaKind = Literal["content", "reasoning"]
+#: reasoning (``reasoning``). The two never mix in one delta (FRE-675). ``restart`` carries
+#: no text: the client discarded the attempt that it streamed so far and starts the same
+#: request again (the FRE-1602 transport retry), so the caller drops what it took from
+#: that attempt.
+StreamDeltaKind = Literal["content", "reasoning", "restart"]
 
 #: A caller's sink for the deltas of a streaming local call (FRE-675). The client calls
 #: it once per streamed delta, in order, from the streaming loop. It must be synchronous,

@@ -749,6 +749,23 @@ def _forward_stream_delta(sink: DeltaSink, chunk: dict[str, Any]) -> bool:
     return True
 
 
+def _announce_restart(sink: DeltaSink) -> bool:
+    """Tell a caller's delta sink that the attempt it was fed is discarded (FRE-675).
+
+    Args:
+        sink: The caller's synchronous sink.
+
+    Returns:
+        ``True`` while the sink is still usable, ``False`` after it raised.
+    """
+    try:
+        sink("restart", "")
+    except Exception as exc:
+        log.warning("llm_delta_sink_failed", failure=type(exc).__name__)
+        return False
+    return True
+
+
 def _reported_str(value: object) -> str | None:
     """Return a response's self-reported identity value, or ``None`` (FRE-1588).
 
@@ -2741,6 +2758,9 @@ class LiteLLMClient:
                                 if progress_sink is not None:
                                     progress_sink.content = ""
                                     progress_sink.generation_started_monotonic = None
+                                # FRE-675: a caller that streamed that text on drops it too.
+                                if live_sink is not None and not _announce_restart(live_sink):
+                                    live_sink = None
                             finally:
                                 # First, so a slow close can never leave a dead record that
                                 # reads as a live stall.

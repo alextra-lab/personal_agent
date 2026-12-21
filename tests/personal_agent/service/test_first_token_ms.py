@@ -111,13 +111,15 @@ def _orchestrator(delay_s: float = _DELAY_S) -> MagicMock:
     return orchestrator
 
 
-async def _run_stream(rec: _Recorder, *, received: float | None) -> MagicMock:
+async def _run_stream(
+    rec: _Recorder, *, received: float | None, orchestrator: MagicMock | None = None
+) -> MagicMock:
     session_id = uuid4()
     session = SimpleNamespace(session_id=session_id, messages=[], execution_profile="local")
     repo = MagicMock()
     repo.get = AsyncMock(return_value=session)
     repo.append_message = AsyncMock(return_value=None)
-    orchestrator = _orchestrator()
+    orchestrator = orchestrator if orchestrator is not None else _orchestrator()
     emit_done = AsyncMock()
     with (
         patch("personal_agent.service.app._validate_attachments", new=AsyncMock(return_value=[])),
@@ -295,3 +297,40 @@ async def test_chat_records_time_from_receipt_to_the_response() -> None:
     assert rec.first_token_ms >= _DELAY_S * 1000
     assert abs(rec.first_token_ms - (rec.t_update - receipts[0]) * 1000) <= _TOLERANCE_MS
     assert rec.calls == ["update", "project"]
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_reply_records_the_time_of_its_first_text_delta() -> None:
+    """FRE-675: the first token is the first streamed delta, not the push after the turn.
+
+    The route-trace row does not exist at that moment, so the value is kept and written once,
+    after the turn, by the same conditional update.
+    """
+    from personal_agent.transport.agui.live_stream import current_answer_stream
+
+    rec = _Recorder(str(uuid4()))
+    session_manager = MagicMock()
+    session_manager.get_session.return_value = None
+    orchestrator = MagicMock()
+    orchestrator.session_manager = session_manager
+
+    async def _handle(**_kwargs: object) -> dict[str, str]:
+        answer = current_answer_stream()
+        assert answer is not None
+        await asyncio.sleep(_DELAY_S)
+        answer.begin_generation()
+        answer.feed("hi")  # the first token
+        await answer.drain()
+        answer.end_generation(ends_in_tool_call=False)
+        await asyncio.sleep(0.4)  # the rest of the turn: the final push comes much later
+        return {"reply": "hi there", "trace_id": "t"}
+
+    orchestrator.handle_user_request = AsyncMock(side_effect=_handle)
+
+    await _run_stream(rec, received=None, orchestrator=orchestrator)
+
+    assert rec.first_token_ms is not None
+    assert rec.first_token_ms >= _DELAY_S * 1000
+    assert rec.first_token_ms < (_DELAY_S + 0.3) * 1000  # well before the final push
+    assert rec.calls.count("update") == 1
+    assert rec.calls.count("project") == 1

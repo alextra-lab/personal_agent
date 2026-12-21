@@ -79,6 +79,12 @@ from personal_agent.telemetry import add_elasticsearch_handler, get_logger
 from personal_agent.telemetry.es_handler import ElasticsearchHandler
 from personal_agent.telemetry.spans import close_root_span, open_root_span
 from personal_agent.telemetry.trace import SystemTraceContext, read_or_mint_trace_id
+from personal_agent.transport.agui.live_stream import (
+    AnswerStream,
+    bind_answer_stream,
+    current_answer_stream,
+    reset_answer_stream,
+)
 from personal_agent.transport.events import TextDeltaEvent
 from personal_agent.transport.turn_summary import (
     build_turn_summary,
@@ -263,7 +269,13 @@ async def _validate_attachments(
     return valid
 
 
-async def _record_first_token(trace_id: str, received_monotonic: float, *, delivered: bool) -> None:
+async def _record_first_token(
+    trace_id: str,
+    received_monotonic: float,
+    *,
+    delivered: bool,
+    first_token_monotonic: float | None = None,
+) -> None:
     """Record the turn's time to first token and project its ES document once (ADR-0154 D6).
 
     The seam writes the route-trace row before the reply reaches the user, so the value is
@@ -277,6 +289,11 @@ async def _record_first_token(trace_id: str, received_monotonic: float, *, deliv
         received_monotonic: ``time.monotonic()`` reading taken at request receipt.
         delivered: Whether the first user-visible push reached the user's stream. When
             ``False`` the value stays unset: no token reached the user.
+        first_token_monotonic: ``time.monotonic()`` reading taken when that first push
+            reached the stream. A streamed reply passes the reading of its first text delta
+            (FRE-675): the route-trace row does not exist yet at that moment, so the service
+            calls this function once, after the turn, with the reading. ``None`` reads the
+            clock now.
     """
     try:
         tid = UUID(trace_id)
@@ -287,7 +304,12 @@ async def _record_first_token(trace_id: str, received_monotonic: float, *, deliv
     row: RouteTraceRow | None = None
     if delivered:
         try:
-            row = await ledger.set_first_token_ms(tid, elapsed_ms(received_monotonic))
+            first_ms = (
+                elapsed_ms(received_monotonic)
+                if first_token_monotonic is None
+                else (first_token_monotonic - received_monotonic) * 1000.0
+            )
+            row = await ledger.set_first_token_ms(tid, first_ms)
         except Exception as e:
             log.warning(
                 "first_token.update_failed", trace_id=trace_id, error=sanitize_error_message(e)
@@ -338,6 +360,10 @@ async def _report_background_failure(
     # information exposure; full context is in the structured log.
     from personal_agent.transport.agui.transport import _push_event  # noqa: E402
 
+    # FRE-675: text that streamed before the failure goes out first, so the notice follows it.
+    streamed = current_answer_stream()
+    if streamed is not None:
+        await streamed.settle()
     await _push_event(
         TextDeltaEvent(
             text=f"\n\n[An error occurred. Error ID: {bg_error_id}]",
@@ -600,6 +626,10 @@ async def _process_chat_stream_background(
             # ── Orchestrator ─────────────────────────────────────────────────
             response_content = ""
             request_started = False
+            # FRE-675: the turn's answer stream. The user-facing primary call feeds it the
+            # text of a local model as it is written; the final push below sends the rest.
+            answer_stream = AnswerStream(session_id)
+            answer_token = bind_answer_stream(answer_stream)
             try:
                 from personal_agent.orchestrator import Orchestrator
                 from personal_agent.orchestrator.channels import Channel
@@ -672,19 +702,22 @@ async def _process_chat_stream_background(
                 if scheduler and request_started:
                     scheduler.notify_request_end()
 
-            # Push full response via dual-write path (Postgres + WS queue).
-            from personal_agent.transport.agui.transport import _push_event  # noqa: E402
-
-            # ADR-0154 D6: this push is the first user-visible token (the reply goes out whole).
+            # Push the rest of the response via the dual-write path (Postgres + WS queue).
+            # ADR-0154 D6: the first user-visible token is the first streamed text delta, or
+            # this push when nothing streamed (the reply then goes out whole). FRE-675: the
+            # stream sends the rest of the canonical reply, or a snapshot when the streamed
+            # text differs from it. The saved message below is always the canonical reply.
             delivered = False
             try:
-                delivered = bool(
-                    await _push_event(
-                        TextDeltaEvent(text=response_content, session_id=session_id), session_id
-                    )
-                )
+                delivered = await answer_stream.finish(response_content)
             finally:
-                await _record_first_token(trace_id, received, delivered=delivered)
+                reset_answer_stream(answer_token)
+                await _record_first_token(
+                    trace_id,
+                    received,
+                    delivered=delivered or answer_stream.first_token_at is not None,
+                    first_token_monotonic=answer_stream.first_token_at,
+                )
 
             # FRE-1543: the folded call history, built from the events this turn sent (every
             # phase span has closed by now), stored with the assistant message.
@@ -797,6 +830,14 @@ async def _process_chat_stream_background(
         # stay ordered behind every prior live emit (FRE-518).
         from personal_agent.transport.agui.transport import emit_done  # noqa: E402
 
+        try:
+            # FRE-675: a turn that ended early (a cancel, a deadline) may still hold streamed
+            # text that is not sent. It goes out before DONE, so DONE keeps its place.
+            unsent = current_answer_stream()
+            if unsent is not None:
+                await unsent.settle()
+        except Exception:
+            log.warning("chat_stream.answer_settle_failed", trace_id=trace_id)
         try:
             await emit_done(session_id, trace_id)
         finally:

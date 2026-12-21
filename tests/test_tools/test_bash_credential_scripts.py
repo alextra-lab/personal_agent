@@ -35,6 +35,7 @@ _SEEDED = {
     "AGENT_NEO4J_PASSWORD": "seeded-neo4j-password-5c1e",
     "AGENT_DATABASE_URL": "postgresql://agent:seeded-db-password-77ab@postgres/db",
     "AGENT_ANTHROPIC_API_KEY": "seeded-anthropic-key-90d2",
+    "AGENT_EVENT_BUS_REDIS_PASSWORD": "seeded-redis-password-3fa8",
 }
 
 
@@ -167,6 +168,12 @@ async def test_each_script_gets_only_its_own_names() -> None:
 
     assert "AGENT_DATABASE_URL" not in cypher_kwargs["env"]
     assert "AGENT_NEO4J_PASSWORD" not in probe_kwargs["env"]
+    # FRE-1915: only the probe gets the Redis password, so that it can send AUTH.
+    assert "AGENT_EVENT_BUS_REDIS_PASSWORD" not in cypher_kwargs["env"]
+    assert (
+        probe_kwargs["env"]["AGENT_EVENT_BUS_REDIS_PASSWORD"]
+        == _SEEDED["AGENT_EVENT_BUS_REDIS_PASSWORD"]
+    )
 
 
 @pytest.mark.asyncio

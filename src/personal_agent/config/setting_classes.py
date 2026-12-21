@@ -403,6 +403,7 @@ READ_ONLY_SETTINGS: Mapping[str, str] = {
     "managed_embedding_token": _SECRET,
     "elasticsearch_password": _SECRET,
     "elasticsearch_username": _SECRET,
+    "event_bus_redis_password": _SECRET,
     "elasticsearch_security_enabled": _SECURITY_FLAG,
     "elasticsearch_url": _CREDENTIAL_TARGET,
     "neo4j_password": _SECRET,

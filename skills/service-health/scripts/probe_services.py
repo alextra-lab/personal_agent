@@ -18,6 +18,8 @@ Environment (the same names as ``config/``; the script is standalone, because im
                                holds no Elasticsearch credential; the proxy adds the read-only one.
     AGENT_NEO4J_URI            default bolt://neo4j:7687 (the HTTP check uses its host, port 7474)
     AGENT_EVENT_BUS_REDIS_URL  default redis://redis:6379/0
+    AGENT_EVENT_BUS_REDIS_PASSWORD  optional (FRE-1915). When set, the probe sends AUTH before
+                               PING. It is never part of the URL and it is never printed.
 """
 
 from __future__ import annotations
@@ -159,28 +161,50 @@ def probe_neo4j(env: Mapping[str, str]) -> tuple[bool, str]:
     return status == 200, f"{url} answered HTTP {status}"
 
 
+def _resp(*words: str) -> bytes:
+    """Encode one Redis command as a RESP array, so that any password byte is safe."""
+    parts = [f"*{len(words)}\r\n".encode()]
+    for word in words:
+        raw = word.encode()
+        parts.append(b"$%d\r\n%s\r\n" % (len(raw), raw))
+    return b"".join(parts)
+
+
 def probe_redis(env: Mapping[str, str]) -> tuple[bool, str]:
     """Send ``PING`` and read the reply. A reply that asks for a password still counts as up.
 
+    With ``AGENT_EVENT_BUS_REDIS_PASSWORD`` set (FRE-1915) the probe sends ``AUTH`` first, so a
+    ``PONG`` proves that the password works. The password is read from its own name, never from the
+    URL, and no line that this function returns holds it.
+
     Args:
-        env: The environment to read ``AGENT_EVENT_BUS_REDIS_URL`` from.
+        env: The environment to read ``AGENT_EVENT_BUS_REDIS_URL`` and
+            ``AGENT_EVENT_BUS_REDIS_PASSWORD`` from.
 
     Returns:
         ``(ok, detail)``.
     """
     parts = urlsplit(env.get("AGENT_EVENT_BUS_REDIS_URL", "redis://redis:6379/0"))
     host, port = parts.hostname or "redis", parts.port or 6379
+    password = env.get("AGENT_EVENT_BUS_REDIS_PASSWORD", "")
+    request = (_resp("AUTH", password) if password else b"") + _resp("PING")
     try:
         with socket.create_connection((host, port), timeout=_TIMEOUT_S) as sock:
-            sock.sendall(b"PING\r\n")
-            reply = sock.recv(128).decode("ascii", errors="replace").strip()
+            sock.sendall(request)
+            replies = sock.makefile("rb")
+            auth_reply = (
+                replies.readline().decode("ascii", errors="replace").strip() if password else ""
+            )
+            reply = replies.readline().decode("ascii", errors="replace").strip()
     except OSError as exc:
-        return False, f"cannot connect to {host}:{port}: {_clean(str(exc))}"
+        return False, f"cannot connect to {host}:{port}: {_clean(str(exc), password)}"
+    if password and not auth_reply.startswith("+OK"):
+        return False, f"{host}:{port} refused the password: {_clean(auth_reply, password)}"
     if reply.startswith("+PONG"):
         return True, f"{host}:{port} answered PONG"
     if reply.startswith("-NOAUTH"):
         return True, f"{host}:{port} is up and asks for a password"
-    return False, f"{host}:{port} sent an unexpected reply: {_clean(reply)}"
+    return False, f"{host}:{port} sent an unexpected reply: {_clean(reply, password)}"
 
 
 _PROBES: Mapping[str, Callable[[Mapping[str, str]], tuple[bool, str]]] = {

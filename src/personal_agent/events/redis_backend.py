@@ -18,6 +18,22 @@ log = get_logger(__name__)
 _SOCKET_TIMEOUT_MARGIN_S = 5.0
 
 
+def redis_auth_kwargs() -> dict[str, str]:
+    """Return the credential keyword for a Redis client of this process (FRE-1915).
+
+    The password is a setting of its own. It is never part of ``event_bus_redis_url``, because that
+    URL reaches the prompt of the model, probe output and log lines. A password inside the URL
+    still wins, as redis-py reads it.
+
+    Returns:
+        ``{"password": <value>}``, or an empty dict when the setting is unset or empty (the test
+        stack, dev and the eval stack run Redis without a password).
+    """
+    secret = get_settings().event_bus_redis_password
+    value = secret.get_secret_value() if secret is not None else ""
+    return {"password": value} if value else {}
+
+
 class Subscription:
     """Metadata for a single consumer-group subscription.
 
@@ -95,7 +111,7 @@ class RedisStreamBus:
             settings.event_bus_consumer_poll_interval_ms / 1000 + _SOCKET_TIMEOUT_MARGIN_S
         )
         client: aioredis.Redis = aioredis.from_url(
-            url, decode_responses=True, socket_timeout=socket_timeout
+            url, decode_responses=True, socket_timeout=socket_timeout, **redis_auth_kwargs()
         )
         # Verify connectivity
         await client.ping()

@@ -217,7 +217,11 @@ async def _open_redis() -> Any | None:
     try:
         import redis.asyncio as aioredis_mod
 
-        client = aioredis_mod.from_url(settings.event_bus_redis_url, decode_responses=True)
+        from personal_agent.events.redis_backend import redis_auth_kwargs
+
+        client = aioredis_mod.from_url(
+            settings.event_bus_redis_url, decode_responses=True, **redis_auth_kwargs()
+        )
         await client.ping()
         return client
     except Exception as exc:  # noqa: BLE001

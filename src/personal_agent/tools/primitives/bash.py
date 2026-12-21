@@ -137,6 +137,7 @@ _SCRIPT_CREDENTIAL_NAMES: Mapping[str, frozenset[str]] = {
             "AGENT_DATABASE_URL",
             "AGENT_NEO4J_URI",
             "AGENT_EVENT_BUS_REDIS_URL",
+            "AGENT_EVENT_BUS_REDIS_PASSWORD",
         }
     ),
 }

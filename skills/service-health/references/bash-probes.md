@@ -52,7 +52,8 @@ curl -fsS http://tempo:3200/status
 | The same line, from the script through `bash` in the gateway | A pipe, `&&` or anything else ran with the script. Only one plain call of the script gets the database URL (FRE-1732) | Run the script as the whole command, or use the `probe_services` tool |
 | `postgres: FAIL psql is not installed in this environment` | The host shell has no client | Run the script through the `bash` tool in the gateway container |
 | `FAIL cannot connect to ...` | The service is down, or the name does not resolve from here | Check where the command runs (the Rules above). If it runs in the gateway, the service is down: say so |
-| `redis: ok ... asks for a password` | Redis needs authentication | The server is up. Say that PING was not tried with a password |
+| `redis: ok ... asks for a password` | Redis needs authentication, and the probe has no password in its environment | The server is up. Say that PING was not tried with a password |
+| `redis: FAIL ... refused the password` | The password of the probe does not match the one of Redis | Report that Redis is up and refuses the password of the gateway. Do not guess the password |
 | `elasticsearch: FAIL cluster status red` | Shards are missing | Report `red`. Use the `log-search` skill for `_cat/indices` if asked for the cause |
 | HTTP 404 on `/api/status` of Tempo | Wrong status path | Use `/status` or `/api/echo` |
 

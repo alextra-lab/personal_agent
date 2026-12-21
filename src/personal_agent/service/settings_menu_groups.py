@@ -358,6 +358,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "dev_broker_control_secret",
         "elasticsearch_password",
         "elasticsearch_username",
+        "event_bus_redis_password",
         "exa_api_key",
         "linear_api_key",
         "local_fallback_embedding_token",

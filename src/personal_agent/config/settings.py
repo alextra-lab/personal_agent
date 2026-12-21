@@ -1836,7 +1836,18 @@ class AppConfig(BaseSettings):
     )
     event_bus_redis_url: str = Field(
         default="redis://localhost:6379/0",
-        description="Redis connection URL for the event bus",
+        description="Redis connection URL for the event bus. It holds no password (FRE-1915).",
+    )
+    # FRE-1915: the Redis password is its own setting, never part of the URL. The URL reaches the
+    # prompt of the model, probe output and log lines. None, or an empty value, sends no
+    # credential (the test stack, dev and the eval stack run Redis without a password).
+    event_bus_redis_password: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Redis password of this process (FRE-1915). None or empty sends no credential. The "
+            "cloud compose file fills it from REDIS_PASSWORD."
+        ),
+        json_schema_extra={"secret": True},
     )
     event_bus_consumer_poll_interval_ms: int = Field(
         default=100,

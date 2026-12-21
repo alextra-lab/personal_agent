@@ -141,7 +141,9 @@ class TestNoBinding:
         resolved = {role: resolve_role_model_key(role) for role in roles}
         assert _KEY not in resolved.values(), resolved
 
-    @pytest.mark.parametrize("role", _FORCED_TOOL_ROLES)
+    # session_summary left Sonnet 5 for local qwen4-35b-a3b (FRE-1907); the test above still
+    # proves that it does not land on the 5.5 key.
+    @pytest.mark.parametrize("role", [r for r in _FORCED_TOOL_ROLES if r != "session_summary"])
     def test_each_forced_tool_producer_stays_on_sonnet_5(self, role: str) -> None:
         assert resolve_role_model_key(role) == "claude_sonnet"
 

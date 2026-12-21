@@ -39,6 +39,5 @@ def test_default_artifact_builder_resolution_is_sol() -> None:
 
 
 def test_the_other_bindings_keep_their_deployments() -> None:
-    """The swap leaves session_summary and vision on Sonnet 5."""
-    assert resolve_role_model_key("session_summary") == "claude_sonnet"
+    """The swap leaves vision on Sonnet 5 (session_summary moved on its own, FRE-1907)."""
     assert resolve_role_model_key("vision") == "claude_sonnet"

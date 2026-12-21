@@ -10,8 +10,9 @@ process when it does not hold:
    catalog with placement LOCAL, and it must declare the requested mode.
 2. **The mode is the one that the run asks for** (``--mode``): any mode that the deployment
    declares in ``config/models.yaml`` (``qwen4-35b-a3b``: ``default``, ``worker``, ``fast``,
-   ``deep``). Every producer in scope calls ``resolve_mode()`` with no name, so a binding's
-   ``mode:`` changes nothing for it. The one lever is the catalog in memory: the loader returns
+   ``deep``). Every producer in scope called ``resolve_mode()`` with no name when FRE-1902 was
+   measured, so a binding's ``mode:`` changed nothing for it (FRE-1907 since made
+   ``session_summary`` pass its binding's mode; the driver does not rely on that). The one lever is the catalog in memory: the loader returns
    a copy whose ``default_mode`` is the mode. The files stay as they are. For a dialect that
    the driver knows (``llamacpp_qwen4``), a call whose thinking controls on the wire
    (``enable_thinking`` and ``reasoning_effort``) are not what the dialect sends for the mode

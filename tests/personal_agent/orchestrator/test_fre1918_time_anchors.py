@@ -83,12 +83,14 @@ async def _model_input(ctx: ExecutionContext) -> tuple[str, list[dict[str, Any]]
     import personal_agent.orchestrator.executor as ex
     from personal_agent.telemetry.trace import TraceContext
 
-    ex._tool_registry = None
     client = _mock_llm()
     session = MagicMock()
     session.add_message = AsyncMock()
     session.get_messages = AsyncMock(return_value=[])
+    # patch.object restores the executor's cached registry, so the mock registry with no
+    # tools does not leak into the tests that run after this one in the same process.
     with (
+        patch.object(ex, "_tool_registry", None),
         patch("personal_agent.llm_client.factory.get_llm_client", return_value=client),
         patch(
             "personal_agent.orchestrator.executor.get_default_registry",

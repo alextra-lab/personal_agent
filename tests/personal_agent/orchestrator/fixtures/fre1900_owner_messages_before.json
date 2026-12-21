@@ -2,7 +2,7 @@
  "populated": [
   {
    "role": "user",
-   "content": "<turn_context>\n## Current Date & Time\nCurrent date: 2026-12-20\nCurrent time: 13:00:00\nTimezone: Europe/Paris (UTC+01:00)\nThe time zone is a default: the request carried none.\nPlace: unknown. This turn carried no position. A stored position, if one is mentioned, is not the current place: it can be out of date.\nUse this to interpret relative dates in the request — it is not a guarantee of live status beyond this timestamp.\n</turn_context>\n\nwhat do you know about the Kubernetes migration?"
+   "content": "<turn_context>\n## Current Date & Time\nCurrent date: 2026-12-20\nCurrent time: 13:00:00\nTimezone: Europe/Paris (UTC+01:00)\nThe time zone is a default: the request carried none.\nPlace: unknown. This turn carried no position. A stored position, if one is mentioned, is not the current place: it can be out of date.\nUse this to interpret relative dates in the request — it is not a guarantee of live status beyond this timestamp. An earlier turn of this conversation and a recalled memory carry their own stored time in UTC. To say when something happened, read that stored time and convert it to the zone above. Work out how long ago it was from the current time. If an item shows no time, do not guess one: say \"I do not know when\".\n</turn_context>\n\nwhat do you know about the Kubernetes migration?"
   },
   {
    "role": "assistant",
@@ -28,7 +28,7 @@
  "nothing": [
   {
    "role": "user",
-   "content": "<turn_context>\n## Current Date & Time\nCurrent date: 2026-12-20\nCurrent time: 13:00:00\nTimezone: Europe/Paris (UTC+01:00)\nThe time zone is a default: the request carried none.\nPlace: unknown. This turn carried no position. A stored position, if one is mentioned, is not the current place: it can be out of date.\nUse this to interpret relative dates in the request — it is not a guarantee of live status beyond this timestamp.\n</turn_context>\n\nwhat do you know about the Kubernetes migration?"
+   "content": "<turn_context>\n## Current Date & Time\nCurrent date: 2026-12-20\nCurrent time: 13:00:00\nTimezone: Europe/Paris (UTC+01:00)\nThe time zone is a default: the request carried none.\nPlace: unknown. This turn carried no position. A stored position, if one is mentioned, is not the current place: it can be out of date.\nUse this to interpret relative dates in the request — it is not a guarantee of live status beyond this timestamp. An earlier turn of this conversation and a recalled memory carry their own stored time in UTC. To say when something happened, read that stored time and convert it to the zone above. Work out how long ago it was from the current time. If an item shows no time, do not guess one: say \"I do not know when\".\n</turn_context>\n\nwhat do you know about the Kubernetes migration?"
   },
   {
    "role": "assistant",
@@ -54,7 +54,7 @@
  "unavail": [
   {
    "role": "user",
-   "content": "<turn_context>\n## Current Date & Time\nCurrent date: 2026-12-20\nCurrent time: 13:00:00\nTimezone: Europe/Paris (UTC+01:00)\nThe time zone is a default: the request carried none.\nPlace: unknown. This turn carried no position. A stored position, if one is mentioned, is not the current place: it can be out of date.\nUse this to interpret relative dates in the request — it is not a guarantee of live status beyond this timestamp.\n</turn_context>\n\nwhat do you know about the Kubernetes migration?"
+   "content": "<turn_context>\n## Current Date & Time\nCurrent date: 2026-12-20\nCurrent time: 13:00:00\nTimezone: Europe/Paris (UTC+01:00)\nThe time zone is a default: the request carried none.\nPlace: unknown. This turn carried no position. A stored position, if one is mentioned, is not the current place: it can be out of date.\nUse this to interpret relative dates in the request — it is not a guarantee of live status beyond this timestamp. An earlier turn of this conversation and a recalled memory carry their own stored time in UTC. To say when something happened, read that stored time and convert it to the zone above. Work out how long ago it was from the current time. If an item shows no time, do not guess one: say \"I do not know when\".\n</turn_context>\n\nwhat do you know about the Kubernetes migration?"
   },
   {
    "role": "assistant",

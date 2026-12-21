@@ -104,11 +104,13 @@ def _evidence(
     memory_state: str = "unavailable",
     memory_state_cause: str | None = None,
     memory_result_call_id: str | None = _MEM_ID,
+    rendered_positions: tuple[int, ...] | None = None,
 ):
     return build_turn_evidence(
         candidates=candidates,
         memory_context_present=memory_context_present,
         rendered_identities=rendered,
+        rendered_positions=rendered_positions,
         inline_outcome=inline_outcome,
         wire_messages=wire if wire is not None else _wire(),
         system_prompt="sys",

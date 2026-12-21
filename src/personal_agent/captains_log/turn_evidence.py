@@ -30,7 +30,7 @@ can build candidate records without an import cycle.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from enum import StrEnum
 from typing import Literal
 
@@ -279,14 +279,14 @@ def memory_item_identity(item: object) -> tuple[MemoryItemKind, str]:
         # Namespaced, not the bare target name (ADR-0126 T1, FRE-1015): a stance and its
         # own target entity intentionally describe the same World concept, so a bare-name
         # identity would let one item's render satisfy the other's admission check in
-        # _resolve_admission's identity-keyed rendered_budget counter.
+        # the identity-inferred admission match (_positions_from_identities).
         target = _text(item.get("target"))
         return (MemoryItemKind.STANCE, f"stance:{target}" if target else "")
     if declared == "behavioural_stance":
         # Namespaced with its own prefix, distinct from "stance:" (ADR-0126 T2,
         # FRE-1017): a curated behavioural stance and a topic-scoped stance can
         # legitimately target the same World concept the same turn, and each must stay
-        # independently admittable in _resolve_admission's identity-keyed Counter.
+        # independently admittable in the identity-inferred admission match.
         target = _text(item.get("target"))
         return (
             MemoryItemKind.BEHAVIOURAL_STANCE,
@@ -736,26 +736,62 @@ def _wire_carries_tool_result(wire_messages: Sequence[object], call_id: str | No
     )
 
 
+def _positions_from_identities(
+    candidates: Sequence[RecallCandidateRecord], rendered_identities: Sequence[str]
+) -> frozenset[int]:
+    """Infer which candidates rendered from identity strings alone (first come, first served).
+
+    A fallback for a caller that cannot say which candidate rendered. Rendered identities
+    form a multiset: two candidates can share an identity (the empty identity, which every
+    producer that supplied none yields, is shared by construction), and a plain membership
+    test would admit every one of them once any single one rendered. Each rendered entry
+    is therefore consumed by the **first** unresolved candidate of that identity, in
+    candidate order.
+
+    That is a guess, and it is right only when the renderer emitted the *first* of the
+    same-identity candidates. The renderer does not promise that. It filters blank items
+    and then applies its caps (FRE-1010), so it emits a subsequence, grouped by kind, and
+    a blank earlier twin takes the slot of the later twin that rendered (FRE-1014). The
+    identity strings carry no information that can tell the two apart. The executor
+    therefore passes ``rendered_positions`` and does not use this function.
+
+    Args:
+        candidates: Every candidate, in the order ``build_turn_evidence`` received them.
+        rendered_identities: Identities the renderer emitted.
+
+    Returns:
+        The indices into ``candidates`` that are taken to have rendered. Candidates that a
+        producer already discarded never consume an entry: they never reached the renderer.
+    """
+    remaining: Counter[str] = Counter(rendered_identities)
+    taken: set[int] = set()
+    for index, candidate in enumerate(candidates):
+        if candidate.pre_drop_reason is None and remaining[candidate.identity] > 0:
+            remaining[candidate.identity] -= 1
+            taken.add(index)
+    return frozenset(taken)
+
+
 def _resolve_admission(
     candidate: RecallCandidateRecord,
     *,
     memory_context_present: bool,
-    rendered_budget: Counter[str],
+    rendered: bool,
     memory_reached_input: bool,
 ) -> RecalledMemoryRecord:
     """Resolve one candidate's disposition against the final serialized model input.
 
-    ``rendered_budget`` is a **multiset that this function consumes**, not a set. Two
-    candidates can share an identity — most importantly the empty identity a producer
-    that supplied none yields — and a plain membership test would then admit every one
-    of them as soon as any single one rendered. Consuming a count instead admits exactly
-    as many as the renderer emitted, and because the renderer takes an order-preserving
-    prefix (its rank caps) the ones it consumes are the right ones.
+    ``rendered`` says whether *this candidate* reached the renderer's output. It is decided
+    per candidate, by position (:func:`build_turn_evidence`), and never by a count that any
+    candidate of the same identity can consume. Identity does not tell candidates apart:
+    two can share one, and the renderer emits a subsequence of them (blank items are
+    filtered before its caps apply), so the earlier of two twins may be the one that
+    rendered nothing (FRE-1014).
 
     Args:
         candidate: The candidate to resolve.
         memory_context_present: Whether memory context survived budget trimming.
-        rendered_budget: Remaining rendered identities, decremented on each match.
+        rendered: Whether the renderer emitted this candidate.
         memory_reached_input: Whether this turn's recalled-memory tool result reached the
             wire form (FRE-1360).
 
@@ -767,10 +803,8 @@ def _resolve_admission(
 
     if candidate.pre_drop_reason is not None:
         # Discarded by its own producer before context assembly (FRE-1060). Resolved
-        # here without touching ``rendered_budget``: this candidate never reached the
-        # renderer, so consuming a rendered slot for it would steal that slot from a
-        # surviving candidate sharing the identity — and the empty identity, which every
-        # producer that supplied none yields, is shared by construction.
+        # here without looking at ``rendered``: this candidate never reached the
+        # renderer, so it cannot have rendered whatever position it holds.
         return RecalledMemoryRecord(
             kind=candidate.kind,
             identity=candidate.identity,
@@ -781,13 +815,11 @@ def _resolve_admission(
 
     if not memory_context_present:
         admitted, reason = False, DropReason.BUDGET_TRIMMED
-    elif rendered_budget[candidate.identity] <= 0:
+    elif not rendered:
         admitted, reason = False, DropReason.NOT_RENDERED
     elif not memory_reached_input:
-        rendered_budget[candidate.identity] -= 1
         admitted, reason = False, DropReason.ABSENT_FROM_FINAL_INPUT
     else:
-        rendered_budget[candidate.identity] -= 1
         admitted, reason = True, None
 
     return RecalledMemoryRecord(
@@ -818,6 +850,7 @@ def build_turn_evidence(
     memory_state: str = "unavailable",
     memory_state_cause: str | None = None,
     memory_result_call_id: str | None = None,
+    rendered_positions: Collection[int] | None = None,
 ) -> TurnEvidence:
     """Build both D3 records for one turn from its final serialized model input.
 
@@ -851,11 +884,24 @@ def build_turn_evidence(
         memory_result_call_id: The tool-call id of this turn's recalled-memory exchange
             (FRE-1360). Memory is admitted only when that tool result reached the wire.
             None — no exchange was appended — admits no memory.
+        rendered_positions: Indices into ``candidates`` of the candidates the renderer
+            emitted (FRE-1014). Identity cannot say which of two same-identity candidates
+            rendered, because the renderer emits a subsequence of them, so a caller that
+            knows passes this. The candidates that were offered to the renderer must then
+            come first and in the renderer's input order, and the producer-discarded ones
+            after them. None — a caller that cannot say — infers the positions from
+            ``rendered_identities``: the first candidate of each identity takes each
+            rendered entry (:func:`_positions_from_identities`). That inference is wrong
+            exactly where a blank candidate precedes a rendered one of the same identity.
 
     Returns:
         A :class:`TurnEvidence` whose two halves describe the same model call.
     """
-    rendered_budget: Counter[str] = Counter(rendered_identities)
+    rendered_set: frozenset[int] = (
+        frozenset(rendered_positions)
+        if rendered_positions is not None
+        else _positions_from_identities(candidates, rendered_identities)
+    )
     block_reached_input = inline_outcome is InlineOutcome.INLINED and _wire_carries_volatile_fence(
         wire_messages, user_message
     )
@@ -867,10 +913,10 @@ def build_turn_evidence(
         _resolve_admission(
             candidate,
             memory_context_present=memory_context_present,
-            rendered_budget=rendered_budget,
+            rendered=index in rendered_set,
             memory_reached_input=memory_reached_input,
         )
-        for candidate in candidates
+        for index, candidate in enumerate(candidates)
     ]
     admitted_identities = [item.identity for item in items if item.admitted]
 

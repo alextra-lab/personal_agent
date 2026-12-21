@@ -381,6 +381,7 @@ services:
       ES_FILEBEAT_PASSWORD: ""
       ES_FILEBEAT_HERMES_PASSWORD: ""
       GRAFANA_ES_PASSWORD: ""
+      ES_BACKUP_PASSWORD: ""
       ELASTIC_PASSWORD: ""
       # FRE-1915: Redis has a password. It is a setting of its own and never part of the URL, which
       # the prompt of the model and the probes show. `:-`, never `:?`. env_file hands the raw

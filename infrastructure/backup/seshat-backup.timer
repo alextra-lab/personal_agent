@@ -1,0 +1,15 @@
+[Unit]
+Description=Nightly backup of the Seshat data at 01:30 UTC (FRE-1881)
+
+[Timer]
+# 01:30 UTC is clear of the Hindsight backup (02:30), the weekly freshness review and Docker prune (Sunday 03:00), the daily
+# kg_stats projection of Neo4j (04:00) and the quality monitor (05:00), which all read Neo4j or Postgres. The job stops Neo4j
+# for about a minute.
+OnCalendar=*-*-* 01:30:00 UTC
+# A run that the VPS missed (it was off at 01:30) starts at the next boot.
+Persistent=true
+AccuracySec=1min
+Unit=seshat-backup.service
+
+[Install]
+WantedBy=timers.target

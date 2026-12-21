@@ -1,0 +1,12 @@
+[Unit]
+Description=Monthly restore check of the Seshat backup on the 5th at 06:00 UTC (FRE-1881)
+
+[Timer]
+# The 5th at 06:00 UTC: after the nightly backup, and before the soak (09:00).
+OnCalendar=*-*-05 06:00:00 UTC
+Persistent=true
+AccuracySec=1min
+Unit=seshat-backup-restore-check.service
+
+[Install]
+WantedBy=timers.target

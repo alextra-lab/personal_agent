@@ -1,0 +1,502 @@
+#!/bin/bash
+# Nightly backup of the Seshat data stores (FRE-1881): Postgres, Elasticsearch (the non-log indices) and Neo4j.
+# Runs on the host, as root, from the systemd unit `seshat-backup.service` (infrastructure/backup/). Guide:
+# docs/guides/SESHAT_BACKUP.md. The pattern is the Hindsight backup of FRE-1857 (docker/hermes/backup/hindsight-backup):
+# a local copy, a gpg copy in R2, a SHA-256 check on the uploaded object, prune by count, and one push on failure.
+#
+#   seshat-backup                      one run: all three stores, in this order: postgres, elasticsearch, neo4j
+#   seshat-backup --store NAME         one store only (postgres, elasticsearch or neo4j); the run above calls this once for each
+#   seshat-backup --ensure-neo4j-up    start Neo4j again when a run stopped it and did not start it (the unit calls this in ExecStopPost=)
+#   seshat-backup --notify-failure JOB send ONE push to the owner's ntfy topic. JOB is `backup` or `restore-check`. Only the
+#                                      unit `seshat-backup-failure@.service` (OnFailure=) runs this. A run never pushes its own
+#                                      failure, so one failed run gives exactly one push.
+#
+# Every store is tried, also when an earlier one failed. The run then exits non-zero and names the failed stores. A store
+# never ends in a silent skip: it logs "ok" or "FAILED". The stores:
+#   postgres       `pg_dump -Fc` of the database, run inside the Postgres container as the superuser of that container over the
+#                  local socket. No password is read, and /opt/seshat/.env is never loaded. The dump is checked with
+#                  `pg_restore --list` before it gets its final name. Roles are NOT dumped: init.sql and the deploy create
+#                  them, and a role hash does not belong in a backup.
+#   elasticsearch  a logical export (not a snapshot: production has no path.repo and no snapshot volume, and a snapshot
+#                  needs a compose change and a restart). One point in time for each index (PIT, search_after), written as
+#                  NDJSON with the settings and the mapping of the index, then gzip. The user is the read-only user
+#                  `seshat_backup`. The indices are the ones that cannot be rebuilt (SESHAT_BACKUP_ES_INDICES). The exported
+#                  count of each index must equal the hit total of its point in time.
+#   neo4j          Community has no online dump: `neo4j-admin database dump` refuses a database that is in use ("The database
+#                  is in use. Stop database"). So: count nodes and relationships (the password stays inside the container),
+#                  stop the container, dump from its volume with a one-shot container of the SAME image (read from the
+#                  container, so the digest matches), start the container again, wait until Bolt answers. The dump gets its final
+#                  name and is uploaded BEFORE that wait ends, so a slow Neo4j fails the run but loses no dump. If the container
+#                  is already stopped (harness state `hermes`), the dump is offline and the job starts nothing. The job starts a
+#                  container only when it stopped it (marker file), also after a crash (the unit's ExecStopPost=).
+# After the local copy: SHA-256 of the plaintext; gpg encrypts to the public key FILE (--recipient-file, a throwaway
+# homedir, no keyring); the encrypted object and the .sha256 (and .counts) objects go to R2; a HEAD of the object must
+# return the same hash; only then it prunes by count. Local: the newest SESHAT_BACKUP_LOCAL_KEEP copies of each store.
+# R2: the newest SESHAT_BACKUP_KEEP, and only objects older than the bucket lock (see the Hindsight guide).
+#
+# The script reads no file but the public key. The secrets arrive as environment variables (EnvironmentFile= of the unit:
+# backup.env for the R2 key, es.env for the Elasticsearch password, ntfy.env for the ntfy URL; all root-only, all optional).
+# Nothing secret goes into argv, into `docker exec -e`, or into a log line: curl gets its credentials and the ntfy URL as a
+# config on standard input, and Neo4j reads its own password from its own environment inside its container.
+#
+# Settings (environment; the unit sets the secret ones, a test sets the paths):
+#   SESHAT_BACKUP_S3_ENDPOINT / _BUCKET / _ACCESS_KEY_ID / _SECRET_ACCESS_KEY   the R2 bucket (S3 API, region auto)
+#   SESHAT_BACKUP_ES_PASSWORD            the password of the Elasticsearch user (secret)
+#   SESHAT_BACKUP_NTFY_URL               the owner's ntfy topic URL (a copy of AGENT_OWNER_NTFY_URL), in its own ntfy.env
+#   SESHAT_BACKUP_PUBLIC_KEY_FILE        default /etc/seshat-backup/backup-public-key.asc
+#   SESHAT_BACKUP_DIR                    default /var/backups/seshat
+#   SESHAT_BACKUP_KEEP                   default 14 (R2 copies of each store)
+#   SESHAT_BACKUP_LOCAL_KEEP             default 3 (local copies of each store; the disk of the VPS is the limit)
+#   SESHAT_BACKUP_MIN_FREE_MB            default 4096 (the run fails before it starts when the backup folder has less)
+#   SESHAT_BACKUP_R2_MIN_AGE_HOURS       default 318 (13 days of the lock + 6 hours of clock margin)
+#   SESHAT_BACKUP_MAX_PRUNE              default 5 (R2 objects deleted for each store in one run)
+#   SESHAT_BACKUP_COMPOSE_PROJECT        default seshat; SESHAT_BACKUP_PG_SERVICE default postgres; SESHAT_BACKUP_NEO4J_SERVICE default neo4j
+#   SESHAT_BACKUP_PG_USER / _PG_DB       default agent / personal_agent
+#   SESHAT_BACKUP_NEO4J_DB               default neo4j (Community has one user database)
+#   SESHAT_BACKUP_NEO4J_STOP_SECONDS     default 120 (the grace time of `docker stop`)
+#   SESHAT_BACKUP_NEO4J_WAIT_SECONDS     default 180 (how long Bolt may take to answer again); _NEO4J_WAIT_INTERVAL default 5
+#   SESHAT_BACKUP_ES_URL                 default http://127.0.0.1:9200; _ES_USER default seshat_backup
+#   SESHAT_BACKUP_ES_INDICES             default user-turn-ratings-*,agent-captains-captures-*,agent-captains-reflections-*,agent-insights-*
+#   SESHAT_BACKUP_ES_PAGE_SIZE           default 500
+#   SESHAT_BACKUP_TIMESTAMP / _NOW_EPOCH default now (UTC); a test sets them
+set -Eeuo pipefail
+umask 077
+
+DIR=${SESHAT_BACKUP_DIR:-/var/backups/seshat}
+KEEP=${SESHAT_BACKUP_KEEP:-14}
+LOCAL_KEEP=${SESHAT_BACKUP_LOCAL_KEEP:-3}
+MIN_FREE_MB=${SESHAT_BACKUP_MIN_FREE_MB:-4096}
+MIN_AGE_HOURS=${SESHAT_BACKUP_R2_MIN_AGE_HOURS:-318}
+MAX_PRUNE=${SESHAT_BACKUP_MAX_PRUNE:-5}
+PUBLIC_KEY=${SESHAT_BACKUP_PUBLIC_KEY_FILE:-/etc/seshat-backup/backup-public-key.asc}
+PROJECT=${SESHAT_BACKUP_COMPOSE_PROJECT:-seshat}
+PG_SERVICE=${SESHAT_BACKUP_PG_SERVICE:-postgres}
+NEO4J_SERVICE=${SESHAT_BACKUP_NEO4J_SERVICE:-neo4j}
+PG_USER=${SESHAT_BACKUP_PG_USER:-agent}
+PG_DB=${SESHAT_BACKUP_PG_DB:-personal_agent}
+NEO4J_DB=${SESHAT_BACKUP_NEO4J_DB:-neo4j}
+NEO4J_STOP_SECONDS=${SESHAT_BACKUP_NEO4J_STOP_SECONDS:-120}
+NEO4J_WAIT_SECONDS=${SESHAT_BACKUP_NEO4J_WAIT_SECONDS:-180}
+NEO4J_WAIT_INTERVAL=${SESHAT_BACKUP_NEO4J_WAIT_INTERVAL:-5}
+ES_URL=${SESHAT_BACKUP_ES_URL:-http://127.0.0.1:9200}
+ES_USER=${SESHAT_BACKUP_ES_USER:-seshat_backup}
+ES_PASSWORD=${SESHAT_BACKUP_ES_PASSWORD:-}
+ES_INDICES=${SESHAT_BACKUP_ES_INDICES:-user-turn-ratings-*,agent-captains-captures-*,agent-captains-reflections-*,agent-insights-*}
+ES_PAGE_SIZE=${SESHAT_BACKUP_ES_PAGE_SIZE:-500}
+NTFY_URL=${SESHAT_BACKUP_NTFY_URL:-}
+S3_ENDPOINT=${SESHAT_BACKUP_S3_ENDPOINT:-}
+S3_BUCKET=${SESHAT_BACKUP_S3_BUCKET:-}
+S3_KEY_ID=${SESHAT_BACKUP_S3_ACCESS_KEY_ID:-}
+S3_SECRET=${SESHAT_BACKUP_S3_SECRET_ACCESS_KEY:-}
+MARKER=$DIR/.neo4j-stopped-by-backup
+SELF=$(readlink -f "$0")
+WORK=""
+
+log() { echo "seshat-backup: $*"; }
+die() {
+  echo "seshat-backup: FAILED: $*" >&2
+  exit 1
+}
+
+# One push to the owner's phone, over IPv4 (the VPS shares its IPv6 /64 with other tenants, and ntfy.sh limits
+# anonymous publishers per /64: FRE-1632). The URL holds the secret topic, so it goes to curl on standard input,
+# and a failure prints the curl exit code only. Returns 1 when the push did not go out.
+push() { # push TITLE MESSAGE
+  local title=$1 message=$2
+  if [ -z "$NTFY_URL" ]; then
+    echo "seshat-backup: no ntfy URL is set, so the push was not sent" >&2
+    return 1
+  fi
+  if ! printf 'url = "%s"\nrequest = "POST"\nheader = "Title: %s"\nheader = "Tags: warning"\ndata = "%s"\n' \
+    "$NTFY_URL" "$title" "$message" |
+    curl -4 -sS --fail --max-time 20 -K - -o /dev/null; then
+    echo "seshat-backup: the ntfy push failed" >&2
+    return 1
+  fi
+}
+
+# ---- Neo4j helpers (also used by --ensure-neo4j-up) ---------------------------------------------------------
+# The one-shot container of the dump has a fixed name. It mounts the volume of Neo4j with --volumes-from, so Neo4j must
+# never start while it runs (two processes on one store). Remove it, if it is there: `docker rm -f` stops and removes.
+DUMP_CONTAINER=seshat-backup-neo4j-dump
+remove_dump_container() {
+  local found
+  found=$(docker ps -a -q --filter "name=^/${DUMP_CONTAINER}\$") || return 1
+  [ -z "$found" ] || docker rm -f "$found" >/dev/null || return 1
+}
+# Start Neo4j again when this job stopped it (the marker holds the container id). Not running and marked: start it, after the
+# dump container is gone. Running: just drop the marker. No marker: do nothing, so the job never starts a container that it
+# did not stop.
+ensure_neo4j_up() {
+  [ -f "$MARKER" ] || return 0
+  local cid state
+  cid=$(head -n 1 "$MARKER")
+  state=$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo unknown)
+  if [ "$state" = true ]; then
+    rm -f "$MARKER"
+    return 0
+  fi
+  if ! remove_dump_container; then
+    echo "seshat-backup: FAILED: the one-shot dump container $DUMP_CONTAINER could not be removed, so Neo4j was NOT started. Remove it, then: docker start $cid" >&2
+    return 1
+  fi
+  if docker start "$cid" >/dev/null; then
+    rm -f "$MARKER"
+    log "neo4j started again"
+  else
+    echo "seshat-backup: FAILED: the job could not start Neo4j again. Start it with: docker start $cid" >&2
+    return 1
+  fi
+}
+
+if [ "${1:-}" = "--ensure-neo4j-up" ]; then
+  ensure_neo4j_up || exit 1
+  exit 0
+fi
+
+if [ "${1:-}" = "--notify-failure" ]; then
+  case "${2:-}" in
+    backup)
+      push "Seshat backup failed" \
+        "The nightly Seshat backup failed. Read it with: journalctl -u seshat-backup -n 80" || exit 1 ;;
+    restore-check)
+      push "Seshat restore check failed" \
+        "The monthly Seshat restore check failed. Read it with: journalctl -u seshat-backup-restore-check -n 80" || exit 1 ;;
+    *) die "--notify-failure needs the job name: backup or restore-check" ;;
+  esac
+  exit 0
+fi
+
+MODE=all
+STORE=""
+case "${1:-}" in
+  "") ;;
+  --store)
+    MODE=store
+    STORE=${2:-}
+    case "$STORE" in postgres | elasticsearch | neo4j) ;; *) die "--store needs postgres, elasticsearch or neo4j" ;; esac
+    [ $# -eq 2 ] || die "unknown argument: ${3:-}"
+    ;;
+  *) die "unknown argument: $1" ;;
+esac
+
+# ---- settings check -----------------------------------------------------------------------------------------
+for name in SESHAT_BACKUP_S3_ENDPOINT SESHAT_BACKUP_S3_BUCKET SESHAT_BACKUP_S3_ACCESS_KEY_ID \
+  SESHAT_BACKUP_S3_SECRET_ACCESS_KEY; do
+  [ -n "${!name:-}" ] || die "$name is empty (the settings of the R2 bucket come from /etc/seshat-backup/backup.env: is it missing?)"
+done
+[[ $KEEP =~ ^[0-9]+$ && $KEEP -ge 1 && $LOCAL_KEEP =~ ^[0-9]+$ && $LOCAL_KEEP -ge 1 ]] ||
+  die "SESHAT_BACKUP_KEEP and SESHAT_BACKUP_LOCAL_KEEP must be numbers of 1 or more"
+[[ $MIN_FREE_MB =~ ^[0-9]+$ && $MAX_PRUNE =~ ^[0-9]+$ && $MIN_AGE_HOURS =~ ^[0-9]+$ && $ES_PAGE_SIZE =~ ^[1-9][0-9]*$ ]] ||
+  die "SESHAT_BACKUP_MIN_FREE_MB, _MAX_PRUNE, _R2_MIN_AGE_HOURS and _ES_PAGE_SIZE must be whole numbers"
+[[ $NEO4J_STOP_SECONDS =~ ^[0-9]+$ && $NEO4J_WAIT_SECONDS =~ ^[0-9]+$ && $NEO4J_WAIT_INTERVAL =~ ^[1-9][0-9]*$ ]] ||
+  die "the Neo4j stop and wait settings must be whole numbers"
+TS=${SESHAT_BACKUP_TIMESTAMP:-$(date -u +%Y%m%dT%H%M%SZ)}
+[[ $TS =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "bad timestamp"
+NOW_EPOCH=${SESHAT_BACKUP_NOW_EPOCH:-$(date -u +%s)}
+export SESHAT_BACKUP_TIMESTAMP=$TS SESHAT_BACKUP_NOW_EPOCH=$NOW_EPOCH
+
+install -d -m 700 "$DIR"
+if [ "${SESHAT_BACKUP_LOCK_HELD:-}" != 1 ]; then
+  # One run at a time, also a manual `--store`: a second run must not start Neo4j at its exit while the nightly dump runs. The
+  # full run passes the lock to its children (same open file, and this variable), so a child does not ask again.
+  exec 9>"$DIR/.lock"
+  flock -n 9 || die "another run of the backup is active"
+  export SESHAT_BACKUP_LOCK_HELD=1
+fi
+free_mb=$(df --output=avail -m "$DIR" | tail -n 1 | tr -d ' ')
+[[ $free_mb =~ ^[0-9]+$ ]] || die "cannot read the free space of $DIR"
+[ "$free_mb" -ge "$MIN_FREE_MB" ] || die "only $free_mb MB are free in $DIR (the limit is $MIN_FREE_MB MB)"
+
+# ---- the whole run: every store, then the verdict -----------------------------------------------------------
+if [ "$MODE" = all ]; then
+  failed=()
+  for s in postgres elasticsearch neo4j; do
+    log "store $s: start"
+    # A child process, not a function: `set -e` does not work inside a function that runs in an `if` or `||`.
+    if bash "$SELF" --store "$s"; then
+      log "store $s: ok"
+    else
+      echo "seshat-backup: store $s: FAILED" >&2
+      failed+=("$s")
+    fi
+  done
+  [ "${#failed[@]}" -eq 0 ] || die "these stores failed: ${failed[*]} (the other stores were copied; read the lines above)"
+  log "done: all three stores"
+  exit 0
+fi
+
+# ---- one store from here ------------------------------------------------------------------------------------
+WORK=$(mktemp -d -p "$DIR" .work.XXXXXX) # under $DIR, not /tmp: the Docker daemon must see the same path
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  ensure_neo4j_up || rc=1
+  [ -n "$WORK" ] && rm -rf "$WORK"
+  rm -f "$DIR"/.seshat-*.partial
+  exit "$rc"
+}
+trap cleanup EXIT
+rm -f "$DIR"/.seshat-*.partial # a run that was killed leaves its temporary name behind
+
+# find_container SERVICE all|running: the first container id of the compose service (by labels; no `docker compose`)
+find_container() {
+  local filter=() found
+  [ "$2" = running ] && filter=(--filter "status=running")
+  found=$(docker ps -a -q \
+    --filter "label=com.docker.compose.project=$PROJECT" \
+    --filter "label=com.docker.compose.service=$1" \
+    "${filter[@]}") || die "docker ps failed"
+  echo "${found%%$'\n'*}"
+}
+
+# ---- upload, check, prune -----------------------------------------------------------------------------------
+# curl reads its credentials from a config on standard input. The signature is SigV4 for region `auto`, as R2 wants.
+s3() { # s3 CURL_ARGS... (the URL is the last argument)
+  printf 'user = "%s:%s"\naws-sigv4 = "aws:amz:auto:s3"\n' "$S3_KEY_ID" "$S3_SECRET" |
+    curl -sS --fail --max-time 900 -K - "$@"
+}
+BASE=${S3_ENDPOINT%/}/$S3_BUCKET
+
+put() { # put FILE KEY CONTENT_TYPE [PLAINTEXT_SHA]
+  local file=$1 key=$2 type=$3 meta=${4:-} sha
+  sha=$(sha256sum "$file" | cut -d' ' -f1)
+  local meta_args=()
+  [ -n "$meta" ] && meta_args=(-H "x-amz-meta-sha256: $meta")
+  s3 -o /dev/null -X PUT -T "$file" -H "x-amz-content-sha256: $sha" "${meta_args[@]}" \
+    -H "Content-Type: $type" "$BASE/$key" || die "the upload of $key failed (curl exit $?)"
+}
+
+# publish STORE EXT NAME: NAME (a file in $DIR, with its .counts when there is one) gets its hash file, a gpg copy and
+# an upload, then the prune.
+publish() {
+  local store=$1 ext=$2 name=$3 plain_sha head_out remote_sha
+  plain_sha=$(sha256sum "$DIR/$name" | cut -d' ' -f1)
+  printf '%s  %s\n' "$plain_sha" "$name" >"$DIR/$name.sha256"
+  [ -r "$PUBLIC_KEY" ] || die "the public key file is missing or unreadable"
+  grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$PUBLIC_KEY" || die "the key file is not an armored public key"
+  if grep -q 'PRIVATE KEY BLOCK' "$PUBLIC_KEY"; then die "the key file holds a private key"; fi
+  install -d -m 700 "$WORK/gnupg"
+  # --recipient-file: encrypt to the key in the file. The homedir is empty and thrown away: no keyring, no trust
+  # database, nothing to import. --batch and --no-tty: it never asks.
+  gpg --homedir "$WORK/gnupg" --batch --no-tty --yes --recipient-file "$PUBLIC_KEY" \
+    --encrypt --compress-algo none --cipher-algo AES256 -o "$WORK/$name.gpg" "$DIR/$name" 2>"$WORK/gpg.err" ||
+    die "gpg could not encrypt $name (exit $?): $(head -c 300 "$WORK/gpg.err" | tr '\n' ' ')"
+  put "$WORK/$name.gpg" "$name.gpg" application/octet-stream "$plain_sha"
+  put "$DIR/$name.sha256" "$name.sha256" text/plain
+  [ ! -f "$DIR/$name.counts" ] || put "$DIR/$name.counts" "$name.counts" text/plain
+  head_out=$(s3 --head "$BASE/$name.gpg") || die "the check of the uploaded $name failed (curl exit $?)"
+  # Header names are case-insensitive: R2 over HTTP/2 sends lowercase names.
+  remote_sha=$(tr -d '\r' <<<"$head_out" | awk -F': *' 'tolower($1) == "x-amz-meta-sha256" { print $2; exit }')
+  [ "$remote_sha" = "$plain_sha" ] || die "the uploaded $name does not carry its SHA-256"
+  log "uploaded: $name.gpg (SHA-256 of the plaintext: $plain_sha)"
+  prune "$store" "$ext" "$name"
+}
+
+# Only after a checked copy and a verified upload. By count, never by age alone (see the Hindsight guide, point 6).
+prune() { # prune STORE EXT NEW_NAME
+  local store=$1 ext=$2 new=$3 old listing entry key modified mod_epoch age_hours pruned=0 re remote_text
+  local -a local_files remote
+  mapfile -t local_files < <(find "$DIR" -maxdepth 1 -type f -name "seshat-$store-????????T??????Z.$ext" -printf '%f\n' | sort -r)
+  if [ "${#local_files[@]}" -gt "$LOCAL_KEEP" ]; then
+    for old in "${local_files[@]:LOCAL_KEEP}"; do
+      rm -f -- "$DIR/$old" "$DIR/$old.sha256" "$DIR/$old.counts"
+      log "pruned locally: $old"
+    done
+  fi
+  listing=$(s3 "$BASE?list-type=2&prefix=seshat-$store-") || die "the R2 listing failed (curl exit $?)"
+  if grep -q '<IsTruncated>true</IsTruncated>' <<<"$listing"; then die "the R2 listing is truncated; nothing was pruned"; fi
+  re="seshat-$store-[0-9]\{8\}T[0-9]\{6\}Z\.${ext//./\\.}\.gpg"
+  # One line per object: "<key> <last modified>". A key holds only [A-Za-z0-9._-].
+  mapfile -t remote < <(tr -d '\r\n' <<<"$listing" | sed 's#</Contents>#</Contents>\n#g' |
+    sed -n "s#.*<Key>\($re\)</Key>.*<LastModified>\([^<]*\)</LastModified>.*#\1 \2#p" | sort -r)
+  remote_text=$(printf '%s\n' "${remote[@]}")
+  if ! grep -q "^$new.gpg " <<<"$remote_text"; then die "the new $new is not in the R2 listing; nothing was pruned"; fi
+  if [ "${#remote[@]}" -gt "$KEEP" ]; then
+    for entry in "${remote[@]:KEEP}"; do
+      key=${entry%% *}
+      modified=${entry#* }
+      mod_epoch=$(date -u -d "$modified" +%s) || die "cannot read the time of $key"
+      age_hours=$(((NOW_EPOCH - mod_epoch) / 3600))
+      if [ "$age_hours" -lt "$MIN_AGE_HOURS" ]; then
+        log "kept in R2: $key (outside the newest $KEEP, but only $age_hours hours old; the bucket lock refuses a delete before $MIN_AGE_HOURS)"
+        continue
+      fi
+      if [ "$pruned" -ge "$MAX_PRUNE" ]; then
+        log "R2 prune stops: $MAX_PRUNE objects deleted for $store in this run, the rest waits for the next run"
+        break
+      fi
+      s3 -o /dev/null -X DELETE "$BASE/$key" || die "R2 refused to delete $key (curl exit $?)"
+      s3 -o /dev/null -X DELETE "$BASE/${key%.gpg}.sha256" || die "R2 refused to delete ${key%.gpg}.sha256 (curl exit $?)"
+      s3 -o /dev/null -X DELETE "$BASE/${key%.gpg}.counts" || die "R2 refused to delete ${key%.gpg}.counts (curl exit $?)"
+      pruned=$((pruned + 1))
+      log "pruned in R2: $key"
+    done
+  fi
+}
+
+# ---- postgres -----------------------------------------------------------------------------------------------
+store_postgres() {
+  local cid name=seshat-pg-$TS.dump partial=$DIR/.seshat-pg-$TS.dump.partial
+  cid=$(find_container "$PG_SERVICE" running)
+  [ -n "$cid" ] || die "the Postgres container ($PG_SERVICE of project $PROJECT) is not running"
+  docker exec "$cid" pg_dump -Fc -U "$PG_USER" -d "$PG_DB" </dev/null >"$partial" || die "pg_dump failed"
+  [ -s "$partial" ] || die "the dump is empty"
+  docker exec -i "$cid" pg_restore --list <"$partial" >"$WORK/toc" || die "pg_restore --list does not read the dump"
+  grep -qv '^;' "$WORK/toc" || die "the table of contents of the dump is empty"
+  chmod 600 "$partial"
+  mv "$partial" "$DIR/$name"
+  log "postgres dump checked: $name ($(stat -c %s "$DIR/$name") bytes)"
+  publish pg dump "$name"
+}
+
+# ---- elasticsearch ------------------------------------------------------------------------------------------
+es() { # es CURL_ARGS... : one request as the backup user. The credential goes to curl as a config on standard input.
+  printf 'user = "%s:%s"\n' "$ES_USER" "$ES_PASSWORD" | curl -sS --fail --max-time 300 -K - "$@"
+}
+
+store_elasticsearch() {
+  local name=seshat-es-$TS.ndjson.gz out=$WORK/es.ndjson partial=$DIR/.seshat-es-$TS.ndjson.gz.partial
+  local pattern idx pit after total got n matched=0 any=0 empty=""
+  local -a patterns indices
+  [ -n "$ES_PASSWORD" ] || die "SESHAT_BACKUP_ES_PASSWORD is empty (the Elasticsearch password comes from /etc/seshat-backup/es.env: is it missing?)"
+  IFS=',' read -r -a patterns <<<"$ES_INDICES"
+  [ "${#patterns[@]}" -gt 0 ] || die "SESHAT_BACKUP_ES_INDICES is empty"
+  # One call: the names, the settings and the mappings of every open index that matches. No match is an empty object.
+  es -o "$WORK/indices.json" \
+    "$ES_URL/${ES_INDICES}?expand_wildcards=open&ignore_unavailable=true&filter_path=*.settings.index,*.mappings" ||
+    die "the index list of Elasticsearch could not be read (curl exit $?)"
+  mapfile -t indices < <(jq -r 'keys[]' "$WORK/indices.json" | sort)
+  for pattern in "${patterns[@]}"; do
+    matched=0
+    # shellcheck disable=SC2053
+    for idx in "${indices[@]}"; do
+      if [[ $idx == $pattern ]]; then matched=$((matched + 1)); fi
+    done
+    log "elasticsearch: $matched index(es) match $pattern"
+    if [ "$matched" -eq 0 ]; then
+      # With security on, a wildcard matches only the indices that the role may read, so a pattern that is missing from
+      # the role looks the same as a pattern with no index. Either way the store fails (after the other indices are copied).
+      echo "seshat-backup: no index matches $pattern (the role seshat_backup must cover it, and the family must have an index)" >&2
+      empty="$empty $pattern"
+    fi
+    any=$((any + matched))
+  done
+  [ "$any" -gt 0 ] || die "no index matches any of: $ES_INDICES"
+  : >"$out"
+  : >"$WORK/es.counts"
+  for idx in "${indices[@]}"; do
+    # The settings of the index without its identity, its lifecycle and its blocks (an ILM forcemerge can set index.blocks.write,
+    # and a restored index with that block refuses every bulk item); the mapping whole.
+    jq -c --arg n "$idx" '{_meta: "index", name: $n,
+        settings: (.[$n].settings.index | del(.uuid, .creation_date, .version, .provided_name, .lifecycle, .routing, .blocks)),
+        mappings: .[$n].mappings}' "$WORK/indices.json" >>"$out"
+    es -X POST -o "$WORK/pit.json" "$ES_URL/$idx/_pit?keep_alive=5m" || die "no point in time for $idx (curl exit $?)"
+    pit=$(jq -r '.id // empty' "$WORK/pit.json")
+    [ -n "$pit" ] || die "Elasticsearch gave no point in time for $idx"
+    after=null
+    total=-1
+    n=0
+    while :; do
+      jq -nc --arg pit "$pit" --argjson size "$ES_PAGE_SIZE" --argjson after "$after" \
+        '{size: $size, pit: {id: $pit, keep_alive: "5m"}, sort: ["_shard_doc"], track_total_hits: true}
+         + (if $after == null then {} else {search_after: $after} end)' >"$WORK/query.json"
+      es -X POST -H 'Content-Type: application/json' --data-binary @"$WORK/query.json" -o "$WORK/page.json" \
+        "$ES_URL/_search" || die "the search of $idx failed (curl exit $?)"
+      [ "$total" -ge 0 ] || total=$(jq -r '.hits.total.value' "$WORK/page.json")
+      [[ $total =~ ^[0-9]+$ ]] || die "Elasticsearch gave no hit total for $idx"
+      pit=$(jq -r '.pit_id // empty' "$WORK/page.json")
+      [ -n "$pit" ] || die "Elasticsearch gave no point in time id for $idx"
+      got=$(jq -r '.hits.hits | length' "$WORK/page.json")
+      [ "$got" -gt 0 ] || break
+      jq -c '.hits.hits[] | {_index: ._index, _id: ._id, _source: ._source}' "$WORK/page.json" >>"$out"
+      n=$((n + got))
+      after=$(jq -c '.hits.hits[-1].sort' "$WORK/page.json")
+    done
+    jq -nc --arg pit "$pit" '{id: $pit}' >"$WORK/pit-close.json"
+    es -X DELETE -H 'Content-Type: application/json' --data-binary @"$WORK/pit-close.json" -o /dev/null "$ES_URL/_pit" ||
+      log "warning: could not close the point in time of $idx (it expires in 5 minutes)"
+    [ "$n" -eq "$total" ] || die "the export of $idx has $n documents, and its point in time has $total"
+    printf '%s\t%s\n' "$idx" "$n" >>"$WORK/es.counts"
+    log "elasticsearch: $idx exported ($n documents)"
+  done
+  gzip -n -6 -c "$out" >"$partial" || die "gzip failed"
+  gzip -t "$partial" || die "the compressed export is not valid"
+  chmod 600 "$partial"
+  mv "$partial" "$DIR/$name"
+  install -m 600 "$WORK/es.counts" "$DIR/$name.counts"
+  log "elasticsearch export checked: $name ($(stat -c %s "$DIR/$name") bytes)"
+  publish es ndjson.gz "$name"
+  [ -z "$empty" ] || die "no index matches:$empty (every other index was copied)"
+}
+
+# ---- neo4j --------------------------------------------------------------------------------------------------
+# neo4j_count CID QUERY: prints one number. The password never leaves the container: the shell INSIDE reads it from the
+# NEO4J_AUTH variable of the container (cypher-shell reads NEO4J_USERNAME and NEO4J_PASSWORD from its environment).
+neo4j_count() {
+  local out
+  out=$(docker exec "$1" sh -c 'export NEO4J_USERNAME="${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="${NEO4J_AUTH#*/}"; exec cypher-shell --format plain "$0"' "$2" </dev/null) ||
+    return 1
+  out=$(tail -n 1 <<<"$out" | tr -d '[:space:]')
+  [[ $out =~ ^[0-9]+$ ]] || return 1
+  echo "$out"
+}
+
+store_neo4j() {
+  local cid image running name=seshat-neo4j-$TS.dump out=$WORK/n4 nodes rels waited=0 problem=""
+  cid=$(find_container "$NEO4J_SERVICE" all)
+  [ -n "$cid" ] || die "no Neo4j container ($NEO4J_SERVICE of project $PROJECT) exists"
+  image=$(docker inspect -f '{{.Config.Image}}' "$cid") || die "docker inspect failed"
+  [ -n "$image" ] || die "the Neo4j container has no image name"
+  running=$(docker inspect -f '{{.State.Running}}' "$cid") || die "docker inspect failed"
+  # The dump folder is writable for the Neo4j user of the one-shot container (uid 7474), and sits inside $WORK (mode 700).
+  install -d -m 777 "$out"
+  if [ "$running" = true ]; then
+    nodes=$(neo4j_count "$cid" "MATCH (n) RETURN count(n)") || die "could not count the nodes (Neo4j did not answer; nothing was stopped)"
+    rels=$(neo4j_count "$cid" "MATCH ()-[r]->() RETURN count(r)") || die "could not count the relationships (nothing was stopped)"
+    # The marker first: if the job dies after the stop, ExecStopPost= and the next run find it.
+    printf '%s\n' "$cid" >"$MARKER"
+    log "neo4j: $nodes nodes, $rels relationships; stopping the container for the dump (Community has no online dump)"
+    docker stop -t "$NEO4J_STOP_SECONDS" "$cid" >/dev/null || die "docker stop failed"
+  else
+    nodes=unknown
+    rels=unknown
+    log "neo4j: the container is stopped (harness state hermes): dump offline, and nothing is started afterwards; no counts are possible"
+  fi
+  remove_dump_container || die "a one-shot dump container of an earlier run could not be removed"
+  docker run --rm --name "$DUMP_CONTAINER" --network none --hostname localhost --memory 1g --volumes-from "$cid" -v "$out:/backups" "$image" \
+    neo4j-admin database dump "$NEO4J_DB" --to-path=/backups --overwrite-destination=true \
+    </dev/null >"$WORK/neo4j-dump.log" 2>&1 ||
+    die "neo4j-admin dump failed (exit $?): $(tail -c 300 "$WORK/neo4j-dump.log" | tr '\n' ' ')"
+  [ -s "$out/$NEO4J_DB.dump" ] || die "the Neo4j dump is empty or missing"
+  # A good dump gets its final name FIRST. A Neo4j that is slow to answer must not lose it: the copy and the upload run, and
+  # then the run fails loudly.
+  install -m 600 "$out/$NEO4J_DB.dump" "$DIR/$name"
+  printf 'nodes\t%s\nrelationships\t%s\n' "$nodes" "$rels" >"$WORK/neo4j.counts"
+  install -m 600 "$WORK/neo4j.counts" "$DIR/$name.counts"
+  log "neo4j dump written: $name ($(stat -c %s "$DIR/$name") bytes)"
+  if [ "$running" = true ]; then
+    if ! ensure_neo4j_up; then
+      problem="Neo4j did not start again"
+    else
+      until neo4j_count "$cid" "RETURN 1" >/dev/null 2>&1; do
+        if [ "$waited" -ge "$NEO4J_WAIT_SECONDS" ]; then
+          problem="Neo4j did not answer within ${NEO4J_WAIT_SECONDS}s after the start"
+          break
+        fi
+        sleep "$NEO4J_WAIT_INTERVAL"
+        waited=$((waited + NEO4J_WAIT_INTERVAL))
+      done
+      [ -n "$problem" ] || log "neo4j: answering again"
+    fi
+    [ -z "$problem" ] || echo "seshat-backup: FAILED: $problem (the dump is good and is copied before the run fails)" >&2
+  fi
+  publish neo4j dump "$name"
+  [ -z "$problem" ] || die "$problem (the dump was copied; check Neo4j now)"
+}
+
+case "$STORE" in
+  postgres) store_postgres ;;
+  elasticsearch) store_elasticsearch ;;
+  neo4j) store_neo4j ;;
+esac

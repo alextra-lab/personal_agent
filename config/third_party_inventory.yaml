@@ -627,6 +627,7 @@ components:
     status: "unpinned"
     pinned_in:
       - docker/hermes/backup/hindsight-backup
+      - infrastructure/backup/seshat-backup
     upstream: {github: "curl/curl", source: "tags", track: "curl-8_14_"}
     note: "FRE-1857. The upload tool of the nightly Hindsight backup: host curl with the aws-sigv4 option (set in a curl config on stdin) against the R2 S3 endpoint. Chosen because it is already on the host (no new package, no new image, nothing to pin or update on its own), it signs a request with an explicit x-amz-content-sha256 header, and the R2 key goes to curl on stdin (curl -K -), never in argv. The version is the Debian trixie package; apt takes the security updates. The script needs curl 7.75 or newer for aws-sigv4. Verified against a signature-checking S3 double (a wrong secret gives 403); tests/scripts/test_hindsight_backup.py runs the script against a local double that checks the SigV4 headers."
     last_checked: "2026-12-15"
@@ -637,6 +638,7 @@ components:
     status: "unpinned"
     pinned_in:
       - docker/hermes/backup/hindsight-backup
+      - infrastructure/backup/seshat-backup
     upstream: {github: "gpg/gnupg", source: "tags", track: "gnupg-2.4."}
     note: "FRE-1857. The encryption of the off-VPS copy of the Hindsight dump. The script encrypts with --recipient-file and an empty temporary --homedir, so there is no keyring and no trust setup on the host. Only the public key is on the VPS. The version is the Debian trixie package; apt takes the security updates."
     last_checked: "2026-12-15"

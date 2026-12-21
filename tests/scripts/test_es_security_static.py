@@ -34,6 +34,7 @@ PASSWORD_NAMES = (
     "ES_FILEBEAT_PASSWORD",
     "ES_FILEBEAT_HERMES_PASSWORD",
     "GRAFANA_ES_PASSWORD",
+    "ES_BACKUP_PASSWORD",
     "ES_TOOLS_RO_BASIC",
     "AGENT_ELASTICSEARCH_PASSWORD",
     "AGENT_ELASTICSEARCH_USERNAME",
@@ -44,6 +45,7 @@ CLIENT_USERS = {
     "filebeat_caddy",
     "filebeat_hermes",
     "grafana_es",
+    "seshat_backup",
     "seshat_tools_ro",
 }
 # Privileges that would let a client change or remove data it does not own.
@@ -86,7 +88,7 @@ class TestRoles:
             for block in role["indices"]:
                 assert not set(block["privileges"]) & _WRITE_PRIVILEGES, name
 
-    @pytest.mark.parametrize("name", ["grafana_es", "seshat_tools_ro"])
+    @pytest.mark.parametrize("name", ["grafana_es", "seshat_tools_ro", "seshat_backup"])
     def test_read_only_roles_cannot_write(self, name: str) -> None:
         role = json.loads(ROLES_FILE.read_text())["roles"][name]
         for block in role["indices"]:
@@ -103,6 +105,21 @@ class TestRoles:
         names = [n for block in role["indices"] for n in block["names"]]
         assert "user-turn-ratings-*" in names
         assert not any(n.startswith("caddy") or n == "*" for n in names)
+
+    def test_the_backup_role_is_read_only_on_four_families_with_no_cluster_privilege(self) -> None:
+        """FRE-1881: the nightly export reads the indices that cannot be rebuilt, and nothing else."""
+        role = json.loads(ROLES_FILE.read_text())["roles"]["seshat_backup"]
+        assert role["cluster"] == []
+        assert [set(block["privileges"]) for block in role["indices"]] == [
+            {"read", "view_index_metadata"}
+        ]
+        names = {n for block in role["indices"] for n in block["names"]}
+        assert names == {
+            "user-turn-ratings-*",
+            "agent-captains-captures-*",
+            "agent-captains-reflections-*",
+            "agent-insights-*",
+        }
 
     def test_the_hermes_shipper_role_writes_one_index_family_and_nothing_else(self) -> None:
         """FRE-1854: one index entry, create_doc and auto_configure only, on hermes-telemetry-*."""
@@ -201,6 +218,16 @@ class TestBootstrapRefusal:
         empty = self._run(tmp_path, "", "", "")
         assert "ES_FILEBEAT_HERMES_PASSWORD is missing or empty" in empty.stdout + empty.stderr
 
+    def test_the_backup_password_is_checked_by_name(self, tmp_path: Path) -> None:
+        secret = "short-pw"
+        result = self._run(tmp_path, "", f"ES_BACKUP_PASSWORD={secret}\n", "")
+        out = result.stdout + result.stderr
+        assert result.returncode != 0
+        assert "ES_BACKUP_PASSWORD is shorter than 12" in out
+        assert secret not in out
+        empty = self._run(tmp_path, "", "", "")
+        assert "ES_BACKUP_PASSWORD is missing or empty" in empty.stdout + empty.stderr
+
     def test_the_allowed_characters_pass_the_check(self, tmp_path: Path) -> None:
         good = "Ab1._~+=-Cd2xyz"
         result = self._run(tmp_path, f'ELASTIC_PASSWORD="{good}"\n', "", "")
@@ -229,6 +256,7 @@ class TestCompose:
             "ES_FILEBEAT_PASSWORD",
             "ES_FILEBEAT_HERMES_PASSWORD",
             "GRAFANA_ES_PASSWORD",
+            "ES_BACKUP_PASSWORD",
             "ELASTIC_PASSWORD",
         ):
             assert env[name] == "", name

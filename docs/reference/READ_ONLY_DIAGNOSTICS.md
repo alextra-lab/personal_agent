@@ -40,14 +40,16 @@ that runs it.
 
 | Attempt | Blocked by the role | Blocked only by the wrapper |
 |---------|:---:|:---:|
-| `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `DROP`, `CREATE TABLE` | yes | |
-| `lo_create`, `lo_creat`, `lo_from_bytea` as one statement | yes (`REVOKE` from `PUBLIC`) | |
-| `ALTER ROLE CURRENT_USER SET ...` or `PASSWORD`, as one statement | yes (read-only default) | |
-| `COMMIT; BEGIN READ WRITE; ALTER ROLE CURRENT_USER SET ...` | no | yes (one statement, in `BEGIN TRANSACTION READ ONLY`) |
-| `-U agent`, a second `-U`, `\! id`, `\copy`, `\o` | no | yes (no passthrough) |
-| `CREATE TEMP TABLE` (the documented exception: `TEMPORARY` stays granted to `PUBLIC`) | as one statement (read-only default) | yes (a multi-statement direct connection can create one) |
+| `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `DROP`, `CREATE TABLE` | yes (no privilege) | |
+| `lo_create`, `lo_creat`, `lo_from_bytea` | yes (`REVOKE` from `PUBLIC`, holds under any startup option) | |
+| `ALTER ROLE CURRENT_USER SET ...` or `PASSWORD` | no (the read-only default is only a default) | yes |
+| `CREATE TEMP TABLE` (the documented exception: `TEMPORARY` stays granted to `PUBLIC`) | no | yes |
+| `COMMIT; BEGIN READ WRITE; ...` and any second statement | no | yes (one statement, in `BEGIN TRANSACTION READ ONLY`) |
+| `-U agent`, a second `-U`, `\! id`, `\copy`, `\o`, `PGOPTIONS` | no | yes (no passthrough, no startup option) |
 
-The role has no password. Its local socket login is `trust` inside the container, and the network line
+The role has a default `default_transaction_read_only = on`. It refuses an `ALTER ROLE` that arrives as one
+statement, but a client startup option or a `COMMIT; BEGIN READ WRITE;` prefix overrides a default. Both were
+observed on the test stack. The role has no password. Its local socket login is `trust` inside the container, and the network line
 (`host all all all scram-sha-256`) cannot match a role without a password.
 
 PostgreSQL lets every role change its own settings and password, and no grant removes that. Do not
@@ -56,7 +58,8 @@ describe the role alone as a boundary. Connect as the role by hand only on the t
 ## Neo4j
 
 `cypher-shell --access-mode read` is enforced by the server. The mode sits in a fixed script and the query
-reaches it as `$1` after `--`. The password stays inside the container (`NEO4J_AUTH`).
+reaches it as `$1` after `--`. The password stays inside the container (`NEO4J_AUTH`). Community has one user, who is an admin, and read mode
+also refuses the admin writes (`ALTER CURRENT USER`, `CREATE USER`, `CREATE DATABASE`): checked on the test stack.
 
 ## Tests
 

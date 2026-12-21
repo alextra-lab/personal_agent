@@ -35,10 +35,11 @@
 --    There is NO password, so the role cannot pass the `host all all all scram-sha-256` line:
 --    the network path stays closed without a secret, and the local socket is `trust` inside the
 --    container. And the role's default_transaction_read_only is on, so each of these statements
---    fails with "cannot execute ALTER ROLE in a read-only transaction". That second part holds
---    for a single statement only: `COMMIT; BEGIN READ WRITE; ALTER ROLE ...` leaves it. The
---    wrapper closes that (one statement, inside BEGIN TRANSACTION READ ONLY). Do not describe
---    the role alone as a boundary against a self-ALTER.
+--    fails with "cannot execute ALTER ROLE in a read-only transaction". That second part is
+--    only a default. `COMMIT; BEGIN READ WRITE; ALTER ROLE ...` leaves it, and so does a client
+--    startup option (PGOPTIONS='-c default_transaction_read_only=off'); both were observed on the
+--    test stack. The wrapper closes it (one statement, inside BEGIN TRANSACTION READ ONLY, no
+--    startup option). Do not describe the role alone as a boundary against a self-ALTER.
 -- 3. Future sysgraph tables were unreadable. Every sysgraph table is owned by sysgraph_role, not
 --    by agent, and ALTER DEFAULT PRIVILEGES FOR ROLE agent grants nothing there (migration 0025
 --    says so). Fixed below with FOR ROLE sysgraph_role.
@@ -46,9 +47,8 @@
 --
 -- ONE THING IT CAN STILL DO, by design: CREATE TEMP TABLE. TEMPORARY on the database is granted
 -- to PUBLIC, and it is revocable only from PUBLIC, which would also strip `agent` and
--- `seshat_app`. A temp table is session-local and cannot change persistent data. The read-only
--- transaction refuses it for one statement, so only a direct multi-statement connection (never
--- the wrapper) can create one.
+-- `seshat_app`. A temp table is session-local and cannot change persistent data. The wrapper's
+-- read-only transaction refuses it; a direct connection can create one.
 --
 -- RESIDUAL GAP, recorded and not hidden: a table created by a role other than agent, seshat_app
 -- or sysgraph_role is unreadable until it is granted. The count in the AC-5 check below finds it.

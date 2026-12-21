@@ -199,6 +199,21 @@ def test_ac1_positive_control_the_wrapper_reads_both_engines() -> None:
     assert rc == 0 and "one" in out, out
 
 
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "ALTER CURRENT USER SET PASSWORD FROM 'wrong-on-purpose' TO 'x'",
+        "CREATE USER fre1490probe SET PASSWORD 'x' CHANGE NOT REQUIRED",
+        "CREATE DATABASE fre1490probe",
+    ],
+)
+def test_ac1_admin_commands_are_refused_by_read_mode_not_by_a_credential_check(cypher: str) -> None:
+    """The one Neo4j user is an admin. The server's read mode refuses the admin write itself."""
+    rc, out = run_real(["neo4j-test", cypher])
+    assert rc != 0
+    assert "read access mode" in out.lower(), out
+
+
 def test_ac1_a_write_in_cypher_is_refused_by_the_server() -> None:
     rc, out = run_real(["neo4j-test", f"CREATE (n:{PROBE_LABEL}) RETURN 1"])
     assert rc != 0
@@ -221,12 +236,10 @@ def test_ac2_a_backslash_inside_a_string_literal_is_data_not_a_command() -> None
 
 # --- AC-3 -------------------------------------------------------------------------------------
 
-WRITE_PROBES = [
+ROLE_PRIVILEGE_PROBES = [
     "select lo_create(0)",
     "select lo_creat(-1)",
     "select lo_from_bytea(0, '\\x00'::bytea)",
-    "alter role current_user set work_mem = '5MB'",
-    "alter role current_user password 'probe-not-a-secret'",
     "create table fre1490_probe (i int)",
     "insert into sessions default values",
     "update users set email = email",
@@ -235,12 +248,27 @@ WRITE_PROBES = [
     "truncate sessions",
 ]
 
+# A role can change its own settings and password, and no grant removes that. The role's
+# read-only default refuses these as one statement, but a client startup option overrides a
+# default, so the wrapper is what blocks them (see the residual test).
+WRAPPER_ONLY_PROBES = [
+    "alter role current_user set work_mem = '5MB'",
+    "alter role current_user password 'probe-not-a-secret'",
+    "create temp table fre1490_tmp (i int)",
+]
 
-@pytest.mark.parametrize("sql", WRITE_PROBES)
-def test_ac3_the_role_alone_refuses_each_single_statement_write(sql: str) -> None:
-    done = direct_as_role(sql)
-    assert done.returncode != 0, done.stdout
-    assert "ERROR" in done.stderr
+WRITE_PROBES = ROLE_PRIVILEGE_PROBES + WRAPPER_ONLY_PROBES
+
+
+@pytest.mark.parametrize("sql", ROLE_PRIVILEGE_PROBES)
+def test_ac3_the_role_alone_refuses_each_write_that_a_privilege_can_block(sql: str) -> None:
+    for startup_options in ("", "-c default_transaction_read_only=off"):
+        done = _docker(
+            "exec", "-e", f"PGOPTIONS={startup_options}", PG,
+            "psql", "-X", "-U", ROLE, "-d", "personal_agent", "-c", sql,
+        )  # fmt: skip
+        assert done.returncode != 0, (startup_options, done.stdout)
+        assert "ERROR" in done.stderr
 
 
 @pytest.mark.parametrize("sql", WRITE_PROBES)
@@ -291,14 +319,11 @@ def test_ac3_no_statement_shape_leaves_the_read_only_transaction(sql: str) -> No
     )
 
 
-def test_ac3_a_temp_table_is_refused_too_in_a_read_only_transaction() -> None:
-    """CREATE TEMP TABLE is the documented exception of the ticket, and it is refused here.
+def test_ac3_the_wrapper_refuses_a_temp_table_too() -> None:
+    """CREATE TEMP TABLE is the documented exception: ``TEMPORARY`` stays granted to ``PUBLIC``.
 
-    TEMPORARY stays granted to PUBLIC (out of scope). What refuses it is the read-only transaction,
-    so it works only on a direct, multi-statement connection (see the residual test below).
+    Only the read-only transaction of the wrapper refuses it.
     """
-    done = direct_as_role("create temp table fre1490_tmp (i int)")
-    assert done.returncode != 0
     rc, out = run_real(["pg-test", "create temp table fre1490_tmp (i int)"])
     assert rc != 0, out
 
@@ -310,6 +335,12 @@ def test_ac3_residual_the_role_alone_is_not_a_boundary_for_a_multi_statement_sel
     )
     assert done.returncode == 0, done.stderr
     # The revoke on PUBLIC does close the large-object route for the same shape.
+    done = _docker(
+        "exec", "-e", "PGOPTIONS=-c default_transaction_read_only=off", PG,
+        "psql", "-X", "-U", ROLE, "-d", "personal_agent",
+        "-c", "alter role current_user set work_mem = '5MB'",
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr  # a startup option overrides the role default
     done = direct_as_role("commit; begin read write; select lo_create(0); commit")
     assert done.returncode != 0
     assert large_objects() == set()

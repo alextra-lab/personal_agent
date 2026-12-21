@@ -338,7 +338,11 @@ def test_a_test_environment_turn_has_no_block(registry: ToolRegistry) -> None:
 
 
 def test_a_seeded_redis_password_is_not_in_the_deployment_block(registry: ToolRegistry) -> None:
-    """The block names ``redis:6379`` and no URL. The password has its own setting, not the URL."""
+    """A guard against a future change, not a test of today's code (FRE-1915).
+
+    The block is a fixed string. It names ``redis:6379`` and no URL, so it cannot hold the password
+    today. This test fails if someone builds the block from the settings or the URL later.
+    """
     from pydantic import SecretStr
 
     seeded = "seeded-redis-pw-Tq7x91"

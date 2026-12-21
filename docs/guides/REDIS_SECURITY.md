@@ -16,9 +16,13 @@ bus. Postgres, Neo4j and Elasticsearch need a credential. Redis now does too.
 - **The password is never part of `AGENT_EVENT_BUS_REDIS_URL`.** That URL shows in the prompt of the
   model, in probe output and in log lines. Each client passes the password as the `password`
   keyword of `redis.asyncio.from_url` (`redis_auth_kwargs()` in `events/redis_backend.py`).
-- Redis reads `requirepass` from a config file on stdin, so the password is not in argv (`ps`,
-  `docker inspect`). The healthcheck sets `REDISCLI_AUTH` for the same reason, and reads `PONG`,
-  because `redis-cli ping` exits 0 on a `NOAUTH` reply.
+- Redis reads `requirepass` from a config file on stdin, so the password is not in argv (`ps`). The
+  value is still in the container environment, as for the other secrets: `docker inspect` shows it in
+  `Config.Env`. The healthcheck sets `REDISCLI_AUTH` so that the password is not in argv either, and
+  reads `PONG`, because `redis-cli ping` exits 0 on a `NOAUTH` reply.
+- The command runs `docker-entrypoint.sh redis-server`, not `redis-server` alone. The entrypoint of the
+  image drops to the `redis` user (uid 999) only when its first argument is `redis-server`. A bare
+  `sh -c` would keep Redis running as root.
 - An empty or unset `REDIS_PASSWORD` starts Redis with no password. Compose uses `${REDIS_PASSWORD:-}`,
   never `${REDIS_PASSWORD:?}`.
 
@@ -37,22 +41,35 @@ The model's `bash` tool starts its child with an allowlisted environment, so the
 
 A password must use only the characters `A-Z a-z 0-9 . _ ~ + = -`. Compose interpolates `$` in
 `.env`, and the config file on stdin splits on spaces and quotes. Generate one with
-`openssl rand -hex 24`.
+`openssl rand -hex 24`. The shell of the `redis` command refuses any other character: it prints a fixed
+message without the value and exits 1 (Redis would print the config line, password included, to
+`docker logs`).
 
 ## Deploy (master, in this order)
 
 1. Write `REDIS_PASSWORD` to `/opt/seshat/.env` and to `pass`. Never print it.
-2. Pull the new compose file and rebuild the gateway: `make rebuild SERVICE=seshat-gateway`.
-3. Recreate Redis **and** the gateway in one command, so that no client talks to the wrong side:
-   `docker compose -f docker-compose.cloud.yml up -d --no-deps redis seshat-gateway`.
-   A gateway with a password against a Redis with none gets an `AUTH` error. A gateway without the
-   password against a Redis with one gets `NOAUTH`. In both cases the gateway falls back to the
-   no-op bus (`event_bus_redis_connect_failed`).
+2. Pull the new compose file and rebuild the gateway: `make rebuild SERVICE=seshat-gateway`. This
+   already recreates the gateway (`up -d --no-deps`). The gateway then holds the password, and Redis
+   still runs open until the next step.
+3. Recreate Redis **and** the gateway in one command, so that the two sides match:
+   `docker compose -f docker-compose.cloud.yml up -d --no-deps --force-recreate redis seshat-gateway`.
+   A gateway without the password against a Redis with one gets `NOAUTH`, and it falls back to the
+   no-op bus (`event_bus_redis_connect_failed`). The reverse is safe: with the password set, redis-py
+   8.1.0 logs in with `HELLO 3 AUTH default <pw>`, and a Redis with no password accepts that (checked on
+   the pinned image). So the order of the two restarts does not break the bus.
 4. Check, from a throwaway container on the `cloud-sim` network, that `PING` without the password
    answers `NOAUTH`, and that `PING` with it answers `PONG`.
 5. Check `/health`, and that `agent-logs-*` holds new `event_published` and `event_processed` events.
 
 The stream data is in the `redis_data_cloud` volume (`appendonly yes`). A restart keeps it.
+
+## Known limits
+
+- An empty `REDIS_PASSWORD` starts Redis open, with no warning. This is by design (`${VAR:-}`), so that a
+  rebuild before the secret exists does not stop Redis.
+- The probe sends a one-argument `AUTH` (`AUTH <pw>`). An open Redis answers it with an error, so
+  `probe_services` reports `refused the password` while Redis has no password and the gateway has one.
+  That happens only during the deploy window.
 
 ## Rollback
 

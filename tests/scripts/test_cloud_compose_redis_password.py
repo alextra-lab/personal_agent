@@ -59,7 +59,8 @@ def _health_command() -> list[str]:
 
 
 def _record_server(tmp_path: Path) -> None:
-    _stub(tmp_path, "redis-server", 'echo "$@" > "$RECORD.argv"; cat > "$RECORD.stdin"')
+    """Stand in for the image entrypoint, which then starts ``redis-server`` as the redis user."""
+    _stub(tmp_path, "docker-entrypoint.sh", 'echo "$@" > "$RECORD.argv"; cat > "$RECORD.stdin"')
 
 
 @pytest.mark.parametrize("password", [None, ""])
@@ -72,7 +73,7 @@ def test_with_no_password_redis_starts_with_no_requirepass(
     done = _run(tmp_path, _server_command(), password)
 
     assert done.returncode == 0, done.stderr
-    assert (tmp_path / "record.argv").read_text().strip() == "- --appendonly yes"
+    assert (tmp_path / "record.argv").read_text().strip() == "redis-server - --appendonly yes"
     assert "requirepass" not in (tmp_path / "record.stdin").read_text()
 
 
@@ -87,6 +88,46 @@ def test_with_a_password_redis_reads_requirepass_from_stdin_and_argv_holds_no_pa
     assert (tmp_path / "record.stdin").read_text().strip() == f"requirepass {_PASSWORD}"
     assert _PASSWORD not in (tmp_path / "record.argv").read_text()
     assert _PASSWORD not in _services()["redis"]["command"][2]
+
+
+def test_the_server_starts_through_the_image_entrypoint_so_that_redis_does_not_run_as_root() -> (
+    None
+):
+    """The entrypoint drops to the ``redis`` user only when its first argument is ``redis-server``.
+
+    A bare ``sh -c ... redis-server`` keeps Redis at uid 0 (FRE-1915 review). The real image was
+    checked by hand: ``ps`` shows the ``redis`` user (uid 999), with and without a password.
+    """
+    text = _services()["redis"]["command"][2]
+    assert "exec docker-entrypoint.sh redis-server - --appendonly yes" in text
+    assert "exec redis-server" not in text
+
+
+@pytest.mark.parametrize(
+    "bad", ["has space", 'quo"te', "dollar$x", "back\\slash", "new\nline", "hash#x"]
+)
+def test_a_password_with_a_character_outside_the_allowed_set_stops_redis_without_printing_it(
+    tmp_path: Path, bad: str
+) -> None:
+    """Redis would print the config line, password included, to ``docker logs`` (FRE-1915 review)."""
+    _record_server(tmp_path)
+
+    done = _run(tmp_path, _server_command(), bad)
+
+    assert done.returncode != 0
+    assert "A-Za-z0-9._~+=-" in done.stderr
+    assert bad not in done.stdout + done.stderr
+    assert not (tmp_path / "record.argv").exists()  # the entrypoint was never started
+
+
+def test_every_allowed_character_is_accepted(tmp_path: Path) -> None:
+    _record_server(tmp_path)
+    allowed = "AZaz09._~+=-"
+
+    done = _run(tmp_path, _server_command(), allowed)
+
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "record.stdin").read_text().strip() == f"requirepass {allowed}"
 
 
 def test_the_server_command_has_no_interpolated_password() -> None:

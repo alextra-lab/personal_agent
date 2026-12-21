@@ -30,6 +30,9 @@
  *    unmatched call, "Allow for this session" lets the same call run again
  *    without a card.
  *    Expected: the stream resumes, response appears in chat.
+ *    With the connection closed (airplane mode) the modal stays open and says "Not sent: the
+ *    connection is closed. Try again when it is back." A click after the reconnect sends it
+ *    (FRE-1914).
  *
  * 6. Repeat step 1, click Deny — modal dismisses, agent aborts the tool.
  *    Expected: agent reports the denial in chat.
@@ -217,6 +220,13 @@ export function ApprovalModal({
               </label>
             ))}
           </fieldset>
+        )}
+
+        {/* FRE-1914: the decision did not leave on a closed socket. The card stays open. */}
+        {data.send_failed === true && (
+          <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+            Not sent: the connection is closed. Try again when it is back.
+          </p>
         )}
 
         {/* Countdown */}

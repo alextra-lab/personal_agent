@@ -611,6 +611,7 @@ sources:
       access_context: keyword
       accum_max_tokens: long
       accumulated_tokens: long
+      acting: boolean
       action:
         type: keyword
         values:
@@ -824,10 +825,12 @@ sources:
         - allow
         - approve
         - approve_session
+        - ask
         - continue_turn
         - glm-5.3-scaleway
         - qwen4-35b-a3b
         - reinforced
+        - stop_and_show
         - timeout
         - warn_consecutive
       decisions: long
@@ -871,6 +874,7 @@ sources:
       domain: keyword
       dominant_tier: keyword
       drain_timeouts: long
+      drift_count: long
       dropped_circuit_open: long
       dropped_count: long
       dropped_not_connected: long
@@ -881,6 +885,7 @@ sources:
       duplicate_rate: float
       duration_ms: float
       duration_seconds: float
+      edge_count_10min: long
       effective_max_tokens: long
       effective_model_key: keyword
       effective_timeout: float
@@ -941,6 +946,7 @@ sources:
         values:
         - ConnectError
         - HTTPStatusError
+        - LLMClientError
         - LLMTimeout
         - ReadTimeout
       errors: integer
@@ -960,6 +966,7 @@ sources:
       event_type:
         type: keyword
         values:
+        - CANCELLED
         - CONSTRAINT_PAUSE
         - CONSTRAINT_RESOLVED
         - PHASE_END
@@ -1135,8 +1142,10 @@ sources:
         - expansion_dispatch_intervals
         - expansion_dispatch_started
         - explicit_location_not_found
+        - explicit_location_resolved
         - feedback_rating_es_scheduled
         - feedback_rating_received
+        - feedback_rejection_recorded
         - fetch_url_completed
         - fetch_url_http_error
         - fetch_url_novel_destination
@@ -1207,11 +1216,13 @@ sources:
         - metrics_daemon_poll_loop_cancelled
         - metrics_daemon_started
         - metrics_daemon_stopped
+        - mode_controller_cadence_updated
         - mode_controller_consumer_initialized
         - mode_controller_evaluated
         - mode_controller_registered
         - mode_manager_initialized
         - mode_queried_from_brainstem
+        - mode_transition
         - model_call_completed
         - model_call_error
         - model_call_started
@@ -1230,6 +1241,8 @@ sources:
         - neo4j_turn_session_id_index_ensured
         - neo4j_turn_user_id_index_ensured
         - neo4j_vector_index_ensured
+        - notes_search_called
+        - notes_search_completed
         - notes_tools_registered
         - notes_write_committed
         - notes_write_uploading
@@ -1297,6 +1310,8 @@ sources:
         - sandbox_reaper_started
         - sandbox_reaper_stopped
         - sandbox_starting
+        - schema_reference_check_completed
+        - schema_reference_result_indexed
         - search_logs_refused
         - search_memory_tool_called
         - search_memory_tool_completed
@@ -1359,8 +1374,11 @@ sources:
         - step_planning_completed
         - step_planning_started
         - sub_agent_complete
+        - sub_agent_fanout_incomplete_decided
         - sub_agent_findings_registered
         - sub_agent_forced_synthesis
+        - sub_agent_iteration_cap_narrative_synthesized
+        - sub_agent_landing_reserved
         - sub_agent_start
         - sub_agent_tool_param_clamped
         - subagent_completed
@@ -1369,6 +1387,8 @@ sources:
         - sysgraph_disconnected
         - sysgraph_finding_dispatched
         - sysgraph_maintenance_completed
+        - sysgraph_outcome_ingested
+        - sysgraph_outcome_recorded
         - sysgraph_read_before_emit_decided
         - sysgraph_shared_repo_initialized
         - task_capture_skipped_probe_turn
@@ -1409,7 +1429,6 @@ sources:
         - web_search_completed
         - web_search_started
         - worker_read_grant_made
-        - worker_read_grant_path_dropped
         - workspace_publish_committed
         - write_executor_called
         - write_executor_success
@@ -1422,6 +1441,7 @@ sources:
         - ws.evicted_old_connection
         - ws.handshake_started
         - ws.inactivity_timeout
+        - ws.resolve_unknown_waiter
         - ws.waiter_resolved
         - ws.waiter_timeout
         - ws_ticket.expired
@@ -1473,6 +1493,7 @@ sources:
       first_generation_compliant: boolean
       forced: boolean
       freed_bytes: long
+      from_mode: keyword
       from_state: keyword
       full_output_chars: long
       fulltext_candidate_count: long
@@ -1554,6 +1575,7 @@ sources:
         - system:entity_extraction
         - system:joinability_probe
         - system:scheduler.session_summary
+        - system:schema_reference_check
         - system:session_summary
         - system:slm_health_probe
         - system:startup
@@ -1665,6 +1687,7 @@ sources:
         - deep
         - default
         - enforced
+        - evaluate_only
         - fast
         - overwrite
         - page
@@ -1909,6 +1932,7 @@ sources:
       redundant_relationship_pairs: long
       refused: long
       refused_origin_admissibility: keyword
+      refused_subject: keyword
       refused_tool_origins: keyword
       registered_urls: long
       relationship_bearing_pairs: long
@@ -2003,6 +2027,7 @@ sources:
         - gpt-6-luna
         - gpt-6.1-sol
         - main_inference
+        - nemochonk
         - primary
         - probe
         - qwen3.6-35b-thinking
@@ -2052,6 +2077,13 @@ sources:
       seen_count: long
       selection_provenance: keyword
       sensor_cpu: float
+      sensor_data: object
+      sensor_data.perf_system_cpu_load: float
+      sensor_data.perf_system_disk_used: float
+      sensor_data.perf_system_gpu_load: float
+      sensor_data.perf_system_mem_used: float
+      sensor_data.safety_policy_violations: long
+      sensor_data.safety_tool_high_risk_calls: long
       sensor_mem: float
       seq: long
       sequence: integer
@@ -2108,6 +2140,7 @@ sources:
         - breach
         - degraded
         - down
+        - drift
         - failed
         - pass
         - success
@@ -2186,6 +2219,7 @@ sources:
       timezone: keyword
       timezone_set: boolean
       title: keyword
+      to_mode: keyword
       to_state: keyword
       token_count: integer
       token_estimate: long
@@ -2280,6 +2314,7 @@ sources:
       turns_linked: long
       turns_since_reset: long
       type: keyword
+      type_clash_count: long
       unattended: boolean
       unattributable: long
       unexpected_directives: keyword
@@ -2371,6 +2406,16 @@ sources:
         - unverifiable
       trace_id: keyword
       until: date
+  elasticsearch/agent-monitors-es-write-failures:
+    kind: elasticsearch
+    fields:
+      failing_events: keyword
+      kind: keyword
+      process_started_at: date
+      run_at: date
+      signatures: keyword
+      total_failures: integer
+      trace_id: keyword
   elasticsearch/agent-monitors-joinability:
     kind: elasticsearch
     fields:
@@ -2947,6 +2992,8 @@ sources:
     fields:
       cache_creation_input_tokens: integer
       cache_read_input_tokens: integer
+      cost_currency: character varying(3)
+      cost_native: numeric(18,12)
       cost_usd: numeric(18,12)
       id: bigint
       input_tokens: integer
@@ -2968,6 +3015,7 @@ sources:
         - openai/gpt-6.1-sol
         - ovhcloud/Qwen3.6-27B
         - ovhcloud/Qwen3.8-27B
+        - perplexity/sonar
         - qwen3-embedding-8b
         - rerank-2.5
         - rerank-3
@@ -2983,6 +3031,7 @@ sources:
         - openai
         - ovh
         - ovhcloud
+        - perplexity
         - scaleway
         - voyage
       purpose:
@@ -2994,6 +3043,7 @@ sources:
         - embedding
         - entity_extraction
         - main_inference
+        - perplexity
         - reranker
         - skill_routing
         - span_extraction
@@ -3168,7 +3218,31 @@ sources:
     fields:
       action:
         type: text
-        values_omitted: unreadable
+        values:
+        - advance_main
+        - check_cleanup
+        - check_page
+        - check_prepare
+        - check_tests
+        - cleanup
+        - create_repo
+        - handoff_bundle
+        - handoff_save
+        - issue_token
+        - preallocate_artifact
+        - publish_artifact
+        - push_base
+        - push_result
+        - python_check_cleanup
+        - python_check_entry_points
+        - python_check_fetch
+        - python_check_import
+        - python_check_prepare
+        - python_check_repo_tests
+        - record_check
+        - revoke_token
+        - start_container
+        - stop_agent
       completed_at: timestamp with time zone
       created_at: timestamp with time zone
       id: bigint
@@ -3177,7 +3251,8 @@ sources:
       lease_owner: text
       outcome:
         type: text
-        values_omitted: unreadable
+        values:
+        - done
   postgres/dev_job_calls:
     kind: postgres
     fields:
@@ -3196,14 +3271,15 @@ sources:
       settled_usd: numeric(12,6)
       status:
         type: text
-        values_omitted: unreadable
+        values:
+        - settled
   postgres/dev_job_extensions:
     kind: postgres
     fields:
       created_at: timestamp with time zone
       decision:
         type: text
-        values_omitted: unreadable
+        values: []
       job_amount_usd: numeric(12,6)
       job_id: uuid
       month_amount_usd: numeric(12,6)
@@ -3244,10 +3320,11 @@ sources:
       start_cap_usd: numeric(12,6)
       status:
         type: text
-        values_omitted: unreadable
+        values:
+        - revoked
       stop_reason:
         type: text
-        values_omitted: unreadable
+        values: []
       token_hash: text
       trace_id: uuid
       updated_at: timestamp with time zone
@@ -3271,7 +3348,8 @@ sources:
       main_moved: boolean
       mode:
         type: text
-        values_omitted: unreadable
+        values:
+        - build
       model_id: text
       paused_seconds: double precision
       phase_seconds: jsonb
@@ -3286,7 +3364,9 @@ sources:
       started_at: timestamp with time zone
       state:
         type: text
-        values_omitted: unreadable
+        values:
+        - failed
+        - succeeded
       task_text: text
       trace_id: uuid
       user_id: uuid
@@ -3433,7 +3513,19 @@ sources:
       created_at: timestamp with time zone
       event_type:
         type: text
-        values_omitted: unreadable
+        values:
+        - CANCELLED
+        - CONSTRAINT_PAUSE
+        - CONSTRAINT_RESOLVED
+        - DONE
+        - PHASE_END
+        - PHASE_START
+        - STATE_DELTA
+        - TEXT_DELTA
+        - TEXT_SNAPSHOT
+        - TOOL_CALL_END
+        - TOOL_CALL_START
+        - tool_approval_request
       id: bigint
       payload: jsonb
       seq: integer
@@ -3445,7 +3537,8 @@ sources:
       deployment_key: text
       role:
         type: text
-        values_omitted: unreadable
+        values:
+        - primary
       session_id: uuid
       updated_at: timestamp with time zone
   postgres/sessions:
@@ -3453,25 +3546,33 @@ sources:
     fields:
       channel:
         type: character varying(50)
-        values_omitted: unreadable
+        values:
+        - CHAT
+        - CLI
       created_at: timestamp with time zone
       execution_profile:
         type: character varying(50)
-        values_omitted: unreadable
+        values:
+        - cloud
+        - local
       last_active_at: timestamp with time zone
       last_event_seq: integer
       messages: jsonb
       metadata: jsonb
       mode:
         type: character varying(20)
-        values_omitted: unreadable
+        values:
+        - NORMAL
       model_config_path: character varying(255)
       primary_model_at_creation: character varying(120)
       purged_at: timestamp with time zone
       revealed_tools: text[]
       seshat_effort:
         type: character varying(16)
-        values_omitted: unreadable
+        values:
+        - deep
+        - fast
+        - standard
       session_id: uuid
       user_id: uuid
   postgres/settings_edit_audit:
@@ -3479,7 +3580,9 @@ sources:
     fields:
       action:
         type: text
-        values_omitted: unreadable
+        values:
+        - clear
+        - set
       audit_id: bigint
       changed_at: timestamp with time zone
       changed_by: uuid
@@ -3500,13 +3603,20 @@ sources:
       decided_at: timestamp with time zone
       decision:
         type: text
-        values_omitted: unreadable
+        values:
+        - approve
+        - approve_session
+        - timeout
       model_id: text
       request_id: text
       session_id: uuid
       tool:
         type: text
-        values_omitted: unreadable
+        values:
+        - ask_owner
+        - bash
+        - run_python
+        - start_dev_job
       tool_call_id: text
       trace_id: text
   postgres/user_constraint_preferences:
@@ -3514,11 +3624,11 @@ sources:
     fields:
       constraint_name:
         type: text
-        values_omitted: unreadable
+        values: []
       created_at: timestamp with time zone
       preferred_action:
         type: text
-        values_omitted: unreadable
+        values: []
       source_session_id: uuid
       updated_at: timestamp with time zone
       user_id: uuid
@@ -3599,6 +3709,7 @@ sources:
         - system:entity_extraction
         - system:joinability_probe
         - system:scheduler.session_summary
+        - system:schema_reference_check
         - system:session_summary
         - system:slm_health_probe
         - system:startup
@@ -3612,7 +3723,9 @@ sources:
         - ask_owner
         - bash
         - edit
+        - fetch_url
         - get_location
+        - notes_search
         - notes_write
         - read
         - read_skill

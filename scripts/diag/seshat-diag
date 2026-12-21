@@ -18,7 +18,7 @@ What the wrapper does, and what it leaves to the server:
   ``BEGIN TRANSACTION READ ONLY``. ``psql`` reads a meta-command only at the first character of a
   ``-c`` value, so a query that starts with a backslash is rejected here. One statement only (no
   ``;`` except a last one): that blocks ``COMMIT; BEGIN READ WRITE; ...``, which would leave the
-  read-only transaction. The role has no write privilege (migration 0049). The two items that no
+  read-only transaction. The role has no write privilege (migration 0050). The two items that no
   privilege can block, ``ALTER ROLE CURRENT_USER SET`` and ``... PASSWORD``, fail because the
   transaction is read-only.
 * Neo4j: ``cypher-shell --access-mode read`` is server-enforced. The mode is part of a fixed

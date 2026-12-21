@@ -1,5 +1,5 @@
 # ruff: noqa: D103
-"""FRE-1490 — the text of migration 0049 and its init.sql mirror. Source-only, no database.
+"""FRE-1490 — the text of migration 0050 and its init.sql mirror. Source-only, no database.
 
 The behaviour is proven on the test stack in ``test_fre1490_diag_readonly_live.py``. These checks
 guard the text in CI, where no test stack runs: the mirror drifting from the migration, a write

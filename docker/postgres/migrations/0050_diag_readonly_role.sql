@@ -1,5 +1,5 @@
 -- ---------------------------------------------------------------------------
--- Migration: 0049 — seshat_diag_ro, a full-read, zero-write diagnostic role (FRE-1490)
+-- Migration: 0050 — seshat_diag_ro, a full-read, zero-write diagnostic role (FRE-1490)
 --
 -- Owner-directed 2026-09-11 ("Create a read only full access account"). This is the second
 -- attempt. The first (closed PR #1127, migration text 0032) had four defects; each is fixed

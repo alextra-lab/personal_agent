@@ -13,7 +13,7 @@ from types import ModuleType
 
 REPO = Path(__file__).resolve().parents[2]
 WRAPPER_PATH = REPO / "scripts" / "diag" / "seshat-diag"
-MIGRATION_PATH = REPO / "docker" / "postgres" / "migrations" / "0049_diag_readonly_role.sql"
+MIGRATION_PATH = REPO / "docker" / "postgres" / "migrations" / "0050_diag_readonly_role.sql"
 
 
 def load_wrapper() -> ModuleType:

@@ -1038,7 +1038,7 @@ GRANT USAGE ON SEQUENCE api_costs_id_seq TO seshat_dev_broker;
 -- ===========================================================================
 -- seshat_diag_ro — full-read, zero-write diagnostic role (FRE-1490)
 --
--- Mirrors docker/postgres/migrations/0049_diag_readonly_role.sql; the header there says why each
+-- Mirrors docker/postgres/migrations/0050_diag_readonly_role.sql; the header there says why each
 -- line is here (the large-object REVOKE, no password, the read-only default, FOR ROLE
 -- sysgraph_role). Used only through scripts/diag/seshat-diag.
 -- ===========================================================================

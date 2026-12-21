@@ -39,6 +39,26 @@ from tests.personal_agent.orchestrator.test_memory_state_line import (
 )
 
 _DIMENSIONS = 8
+
+
+@pytest.fixture(autouse=True)
+def _restore_executor_tool_globals():
+    """Undo the executor's lazy tool-registry cache.
+
+    ``_run`` drives ``step_llm_call`` with a mocked ``get_default_registry``. The executor
+    caches whatever that returns in a module global, so without this restore the mock leaks
+    into every later test in the same worker (the same fixture ``test_memory_state_line.py``
+    carries for the same reason).
+    """
+    import personal_agent.orchestrator.executor as _ex
+
+    saved_registry = _ex._tool_registry
+    saved_layer = _ex._tool_execution_layer
+    yield
+    _ex._tool_registry = saved_registry
+    _ex._tool_execution_layer = saved_layer
+
+
 _QUERY = "what do you know about my medication?"
 
 

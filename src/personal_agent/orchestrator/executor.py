@@ -1936,6 +1936,42 @@ def build_wire_messages(
     return sanitise_messages(wire, trace_id=trace_id, emit_telemetry=False)[0]
 
 
+def _rendered_candidate_positions(ctx: ExecutionContext) -> tuple[int, ...] | None:
+    """Indices into ``ctx.recall_candidates`` of the candidates the memory renderer emitted.
+
+    The offered candidates are the first ``len(ctx.memory_context)`` of
+    ``ctx.recall_candidates``, built from that list in its order; the producer-discarded
+    ones follow. So an item's index in the memory context is its candidate's index, and the
+    renderer's selection (:func:`_select_renderable_memory`, the one the renderer uses)
+    names the candidates that rendered. That holds on every path that builds the
+    candidates, but it is an alignment the types do not enforce, so it is checked here
+    against the identities. When it does not hold, no position is reported and the caller
+    falls back to matching by identity (FRE-1014).
+
+    Args:
+        ctx: Execution context after the memory section was rendered.
+
+    Returns:
+        The positions, or None when the candidates do not line up with the memory context.
+    """
+    items = ctx.memory_context or []
+    candidates = ctx.recall_candidates
+    aligned = len(candidates) >= len(items) and all(
+        candidates[index].pre_drop_reason is None
+        and (candidates[index].kind, candidates[index].identity) == memory_item_identity(item)
+        for index, item in enumerate(items)
+    )
+    if not aligned:
+        log.warning(
+            "recall_candidates_misaligned_with_memory_context",
+            trace_id=ctx.trace_id,
+            candidate_count=len(candidates),
+            memory_item_count=len(items),
+        )
+        return None
+    return tuple(selected.position for selected in _select_renderable_memory(items))
+
+
 def _record_turn_evidence(
     ctx: ExecutionContext,
     *,
@@ -1967,6 +2003,8 @@ def _record_turn_evidence(
             candidates=ctx.recall_candidates,
             memory_context_present=bool(ctx.memory_context),
             rendered_identities=rendered_memory_ids,
+            # FRE-1014: which candidates rendered, by position; identity cannot say.
+            rendered_positions=_rendered_candidate_positions(ctx) if rendered_memory_ids else (),
             inline_outcome=inline_outcome,
             wire_messages=build_wire_messages(request_messages, system_prompt, ctx.trace_id),
             system_prompt=system_prompt,
@@ -4973,6 +5011,8 @@ class _SelectedItem:
 
     kind: MemoryItemKind
     item: dict[str, Any]
+    position: int = -1
+    """Index of the item in the list handed to ``_select_renderable_memory`` (FRE-1014)."""
 
 
 def _has_renderable_content(kind: MemoryItemKind, item: dict[str, Any]) -> bool:
@@ -5006,8 +5046,10 @@ def _select_renderable_memory(items: list[dict[str, Any]]) -> tuple[_SelectedIte
         items: Memory-context items of any kind, in upstream relevance order.
 
     Returns:
-        The eligible items in the order ``items`` carried them. Within one kind, that is
-        the order the renderer emits them.
+        The eligible items in the order ``items`` carried them, each with its index in
+        ``items``. The result is a **subsequence** of ``items``, not a prefix: blank items
+        and items over their kind's cap are absent wherever they sit. The renderer emits it
+        grouped by kind, so the emitted order is not the order of ``items`` either.
     """
     caps = {
         MemoryItemKind.ENTITY: _MAX_RENDERED_ENTITIES,
@@ -5021,7 +5063,7 @@ def _select_renderable_memory(items: list[dict[str, Any]]) -> tuple[_SelectedIte
         if kind in eligible and _has_renderable_content(kind, item):
             eligible[kind].append((position, item))
     chosen = [
-        (position, _SelectedItem(kind, item))
+        (position, _SelectedItem(kind, item, position))
         for kind, entries in eligible.items()
         for position, item in entries[: caps[kind]]
     ]
@@ -5050,9 +5092,12 @@ def _render_memory_section_with_ids(
     numbered bullet. Observed live on trace 94b70cd9.
 
     An item that yields no content contributes **no line and no id**. That is what
-    keeps "admitted" honest in the evidence record (ADR-0125 D3 item 5): drops stay
-    recordable as candidates − rendered, rather than being reported as admitted while
-    contributing nothing.
+    keeps "admitted" honest in the evidence record (ADR-0125 D3 item 5): a blank item is
+    recorded as not rendered, rather than reported as admitted while contributing nothing.
+    The record names *which* item rendered by its index in ``items``
+    (:func:`_rendered_candidate_positions`), because the ids returned here cannot tell
+    two items of one identity apart and the render is a subsequence of ``items``, not a
+    prefix (FRE-1014).
 
     Session items are deliberately not rendered — an explicit FRE-1010 non-goal. Two
     incompatible session shapes exist and the legacy one (``_format_broad_recall``)

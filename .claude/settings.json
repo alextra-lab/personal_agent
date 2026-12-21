@@ -50,7 +50,8 @@
       "Bash(docker exec build-neo4j-test-1 cypher-shell:*)",
       "Bash(docker exec build2-neo4j-test-1 cypher-shell:*)",
       "Bash(docker exec adrs-neo4j-test-1 cypher-shell:*)",
-      "Bash(docker exec seshat-neo4j-test-1 cypher-shell:*)"
+      "Bash(docker exec seshat-neo4j-test-1 cypher-shell:*)",
+      "Bash(/opt/seshat/scripts/diag/seshat-diag:*)"
     ],
     "ask": [
       "Read(./.env)",

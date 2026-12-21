@@ -1039,3 +1039,54 @@ GRANT SELECT, INSERT, UPDATE ON budget_counters, budget_reservations TO seshat_d
 GRANT USAGE ON SEQUENCE budget_counters_id_seq TO seshat_dev_broker;
 GRANT INSERT, SELECT (id) ON api_costs TO seshat_dev_broker;
 GRANT USAGE ON SEQUENCE api_costs_id_seq TO seshat_dev_broker;
+
+-- ===========================================================================
+-- seshat_diag_ro — full-read, zero-write diagnostic role (FRE-1490)
+--
+-- Mirrors docker/postgres/migrations/0050_diag_readonly_role.sql; the header there says why each
+-- line is here (the large-object REVOKE, no password, the read-only default, FOR ROLE
+-- sysgraph_role). Used only through scripts/diag/seshat-diag.
+-- ===========================================================================
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'seshat_diag_ro') THEN
+        CREATE ROLE seshat_diag_ro LOGIN;
+    END IF;
+END
+$$;
+
+ALTER ROLE seshat_diag_ro NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+ALTER ROLE seshat_diag_ro PASSWORD NULL;
+ALTER ROLE seshat_diag_ro SET default_transaction_read_only = on;
+
+GRANT CONNECT ON DATABASE personal_agent TO seshat_diag_ro;
+
+-- USAGE only. No CREATE on either schema.
+GRANT USAGE ON SCHEMA public   TO seshat_diag_ro;
+GRANT USAGE ON SCHEMA sysgraph TO seshat_diag_ro;
+
+GRANT SELECT ON ALL TABLES    IN SCHEMA public   TO seshat_diag_ro;
+GRANT SELECT ON ALL TABLES    IN SCHEMA sysgraph TO seshat_diag_ro;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA public   TO seshat_diag_ro;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA sysgraph TO seshat_diag_ro;
+
+-- Future objects. FOR ROLE names the role that CREATES the object, so each creator needs its
+-- own line. sysgraph_role owns the sysgraph schema (defect 3).
+ALTER DEFAULT PRIVILEGES FOR ROLE agent         IN SCHEMA public   GRANT SELECT ON TABLES    TO seshat_diag_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE agent         IN SCHEMA public   GRANT SELECT ON SEQUENCES TO seshat_diag_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE agent         IN SCHEMA sysgraph GRANT SELECT ON TABLES    TO seshat_diag_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE agent         IN SCHEMA sysgraph GRANT SELECT ON SEQUENCES TO seshat_diag_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE seshat_app    IN SCHEMA public   GRANT SELECT ON TABLES    TO seshat_diag_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE seshat_app    IN SCHEMA public   GRANT SELECT ON SEQUENCES TO seshat_diag_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE sysgraph_role IN SCHEMA sysgraph GRANT SELECT ON TABLES    TO seshat_diag_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE sysgraph_role IN SCHEMA sysgraph GRANT SELECT ON SEQUENCES TO seshat_diag_ro;
+
+-- Defect 1: the three functions that create a large object. lo_import and lo_export are already
+-- restricted to superusers.
+REVOKE EXECUTE ON FUNCTION pg_catalog.lo_create(oid)             FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pg_catalog.lo_creat(integer)          FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pg_catalog.lo_from_bytea(oid, bytea)  FROM PUBLIC;
+GRANT  EXECUTE ON FUNCTION pg_catalog.lo_create(oid)             TO seshat_app;
+GRANT  EXECUTE ON FUNCTION pg_catalog.lo_creat(integer)          TO seshat_app;
+GRANT  EXECUTE ON FUNCTION pg_catalog.lo_from_bytea(oid, bytea)  TO seshat_app;

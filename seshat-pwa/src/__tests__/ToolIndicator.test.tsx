@@ -92,4 +92,21 @@ describe('ToolIndicator', () => {
     expect(errors.mock.calls.some((c) => String(c[0]).includes('same key'))).toBe(false);
     errors.mockRestore();
   });
+
+  it('FRE-1930: a failed call shows as a failure with its code and message, not as a success', () => {
+    render(
+      <ToolIndicator
+        tools={[
+          tool({
+            name: 'web_search',
+            result: 'failed',
+            errorCode: 'search_unavailable',
+            errorMessage: 'No search provider returned results.',
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByText(/search_unavailable: No search provider returned results\./)).toBeInTheDocument();
+    expect(screen.getByText('web_search').className).toContain('text-red-600');
+  });
 });

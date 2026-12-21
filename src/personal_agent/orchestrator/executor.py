@@ -5028,6 +5028,13 @@ def _select_renderable_memory(items: list[dict[str, Any]]) -> tuple[_SelectedIte
     return tuple(selected for _, selected in chosen)
 
 
+_MEMORY_STALENESS_NOTE = (
+    "\n\nMemory about Seshat's own configuration, tools or limits may be out of date. "
+    "Check it against code or config before you state it."
+)
+"""One sentence that ends the recalled-memory block when it holds entities or conversations (FRE-1917)."""
+
+
 def _render_memory_section_with_ids(
     items: list[dict[str, Any]],
     registry: "SourceRegistry | None" = None,
@@ -5120,6 +5127,11 @@ def _render_memory_section_with_ids(
         section = "\n\n## What The User Thinks About Related Topics\n"
         section += "\n".join(_stance_line(m, _identifier_for(m)) for m in stances)
         sections.append(section)
+
+    if described or recalled:
+        # FRE-1917: memory about Seshat itself is a source that ages. One sentence for the block,
+        # after the sections, so the section headings stay as sub_agent scans for them.
+        sections.append(_MEMORY_STALENESS_NOTE)
 
     # ADR-0148 D1 (FRE-1478): the recall layer's own emitted count, excluding
     # `behavioural` — standing behavioural stances are outside the recall layer (D2) and

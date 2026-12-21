@@ -72,6 +72,14 @@ _READ_GRANT_PARAM = "read_grant"
 _APPROVAL_PARAM = "approval"
 _RESERVED_PARAMS = frozenset({_APPROVE_PARAM, _READ_GRANT_PARAM, _APPROVAL_PARAM})
 
+#: What the model reads in a tool result after the owner approved the call (FRE-1917). A call
+#: that needed no approval carries no field. A denied call already says so in its error.
+_APPROVAL_NOTES: dict[str, str] = {
+    "once": "approved once by the owner",
+    "session": "approved for this session by the owner",
+    "session_rule": "allowed by the owner's earlier approval for this session",
+}
+
 #: The longest wait for a durable decision write (ADR-0159 D10.3).
 _DURABLE_RECORD_TIMEOUT_SECONDS = 10.0
 
@@ -138,9 +146,16 @@ class PermissionGranted:
 
     Attributes:
         approval: The approved card, when the call ran because the user approved it.
+        approval_scope: What the model reads about the approval. ``once`` and ``session`` are set
+            with ``approval``: ``session`` only for an unmatched call that the user allowed for
+            the session, and an answer for the session to an explicit ask rule runs this call
+            once. ``session_rule`` has no ``approval``: a later call that ran through the
+            session rule that an owner approval created, with no card (FRE-1917). A standing
+            allow rule of the permissions file sets none.
     """
 
     approval: ApprovalGrant | None = None
+    approval_scope: Literal["once", "session", "session_rule"] | None = None
     allowed: Literal[True] = True
 
 
@@ -723,6 +738,11 @@ async def _check_permissions(
         session_id=session_id,
     )
     if decision.decision == "allow":
+        # FRE-1917: a session rule is the owner's earlier approval. Only that form has the
+        # ``tool(=`` text (a rules file may not hold it, D8.3), so a standing allow rule never
+        # matches here.
+        if decision.rule is not None and decision.rule.startswith(f"{tool_name}(="):
+            return PermissionGranted(approval_scope="session_rule")
         return PermissionGranted()
     if decision.decision == "deny":
         return _permission_refusal(
@@ -930,11 +950,11 @@ async def _check_permissions(
             trace_id=trace_ctx.trace_id,
             session_id=session_id,
         )
-        return PermissionGranted(approval=grant)
+        return PermissionGranted(approval=grant, approval_scope="once")
     if answer.decision == "approve_session":
         # Only an unmatched call may add a session rule; an explicit ask is never
         # overridden (D8.3). A session answer to an explicit ask runs this call once.
-        scope = "once"
+        scope: Literal["once", "session"] = "once"
         if not decision.explicit:
             rule_text = add_session_rule(session_id, tool_name, arguments)
             scope = "session"
@@ -954,7 +974,7 @@ async def _check_permissions(
             trace_id=trace_ctx.trace_id,
             session_id=session_id,
         )
-        return PermissionGranted(approval=grant)
+        return PermissionGranted(approval=grant, approval_scope=scope)
 
     outcomes: dict[str, tuple[str, str, DispatchCode]] = {
         "deny": ("the user denied it", "approval_denied_by_user", "denied_by_user"),
@@ -1260,6 +1280,14 @@ class ToolExecutionLayer:
                 error=f"Permission denied: {permission.reason}",
             )
 
+        # FRE-1917: the model reads that the owner approved this call, so that a plain success
+        # of a command that "always asks" does not read as an unapproved run.
+        approval_metadata: dict[str, Any] = (
+            {"approval": _APPROVAL_NOTES[permission.approval_scope]}
+            if permission.approval_scope is not None
+            else {}
+        )
+
         # 3. Validate and filter arguments to match tool definition
         # This prevents LLM from sending extra/invalid parameters
         valid_param_names = {param.name for param in tool_def.parameters}
@@ -1385,7 +1413,7 @@ class ToolExecutionLayer:
                 )
                 # FRE-402: preserve terminality (and its user-facing guidance) through
                 # the flatten so the orchestrator can short-circuit the reasoning loop.
-                metadata: dict[str, Any] = {}
+                metadata: dict[str, Any] = dict(approval_metadata)
                 if isinstance(e, TerminalToolError):
                     metadata = {
                         "terminal": True,
@@ -1426,7 +1454,7 @@ class ToolExecutionLayer:
                     ),
                     latency_ms=latency_ms,
                     error=violation,
-                    metadata={},
+                    metadata=dict(approval_metadata),
                     trace_ctx=trace_ctx,
                     span_id=span_id,
                 )
@@ -1446,6 +1474,7 @@ class ToolExecutionLayer:
                 output=result,
                 error=None,
                 latency_ms=latency_ms,
+                metadata=dict(approval_metadata),
             )
 
 

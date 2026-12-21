@@ -379,6 +379,7 @@ async def dispatch_tool_call(
                 if bound_def
                 else "Narrow the request and call again."
             ),
+            approval=result.metadata.get("approval"),
         )
 
         return {

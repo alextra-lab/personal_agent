@@ -225,6 +225,7 @@ def render_content(
     error_detail: ToolErrorDetail | None,
     max_result_tokens: int = RESULT_TOKEN_CEILING,
     truncation_next_action: str = "Narrow the request and call again.",
+    approval: str | None = None,
 ) -> str:
     """Build the tool message content the model reads (ADR-0156 D6.1, D6.4).
 
@@ -233,21 +234,29 @@ def render_content(
         error_detail: The failure, or ``None`` for a success.
         max_result_tokens: The tool's result bound. Never above 25,000.
         truncation_next_action: Told to the model when the result is truncated.
+        approval: What the owner approved for this call (FRE-1917), or ``None`` when the call
+            needed no approval. Added as the ``approval`` field after the tool's own output, so
+            that output cannot replace it. It stays in a truncated result.
 
     Returns:
         JSON text in the contract shape, within the token bound.
     """
     if error_detail is not None:
-        return json.dumps(failure_payload(error_detail))
+        failure = failure_payload(error_detail)
+        if approval is not None:
+            failure["approval"] = approval
+        return json.dumps(failure)
 
     payload: dict[str, object] = {"ok": True}
     if isinstance(output, Mapping):
         payload.update(output)
     elif output is not None:
         payload["result"] = output
+    if approval is not None:
+        payload["approval"] = approval
     content = json.dumps(payload, default=str)
     return _bound_content(
-        content, min(max_result_tokens, RESULT_TOKEN_CEILING), truncation_next_action
+        content, min(max_result_tokens, RESULT_TOKEN_CEILING), truncation_next_action, approval
     )
 
 
@@ -267,13 +276,14 @@ def result_tokens(text: str) -> int:
     return max(estimate_tokens(text), -(-len(text) // 3))
 
 
-def _bound_content(content: str, bound: int, next_action: str) -> str:
+def _bound_content(content: str, bound: int, next_action: str, approval: str | None = None) -> str:
     """Truncate a success result over its token bound, naming the next call.
 
     Args:
         content: The full success JSON.
         bound: The token bound.
         next_action: The next call that gets the rest, or a narrower result.
+        approval: The approval field to keep in the truncation record, or ``None``.
 
     Returns:
         ``content`` when it fits, else a valid-JSON truncation record within the bound.
@@ -283,16 +293,17 @@ def _bound_content(content: str, bound: int, next_action: str) -> str:
         return content
     chars = int(len(content) * bound / tokens)
     while True:
-        truncated = json.dumps(
-            {
-                "ok": True,
-                "truncated": True,
-                "result_tokens": tokens,
-                "max_result_tokens": bound,
-                "next_action": next_action,
-                "partial": content[:chars],
-            }
-        )
+        record: dict[str, object] = {
+            "ok": True,
+            "truncated": True,
+            "result_tokens": tokens,
+            "max_result_tokens": bound,
+            "next_action": next_action,
+            "partial": content[:chars],
+        }
+        if approval is not None:
+            record["approval"] = approval
+        truncated = json.dumps(record)
         if result_tokens(truncated) <= bound or chars == 0:
             return truncated
         chars = int(chars * 0.85)

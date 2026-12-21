@@ -380,9 +380,10 @@ class AppConfig(BaseSettings):
         description=(
             "FRE-1522: token headroom the sub-agent tool loop keeps below a worker "
             "deployment's catalog context_length. Before each round, the loop estimates "
-            "the next prompt size; once the headroom drops under this many tokens it lands "
-            "instead of starting a round it cannot finish (stop_reason=context_reserve), "
-            "the same shape as the existing time reserve (ADR-0149 D3 move 4)."
+            "the next prompt size; once that size plus the largest round so far (FRE-1921) "
+            "leaves under this many tokens of headroom it lands instead of starting a round "
+            "it cannot finish (stop_reason=context_reserve), the same shape as the existing "
+            "time reserve (ADR-0149 D3 move 4)."
         ),
     )
     sub_agent_landing_max_tokens: int = Field(

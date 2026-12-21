@@ -282,7 +282,12 @@ def test_the_context_sets_the_mode_and_routes_only_the_study_roles() -> None:
     before = {
         "compressor": resolve_role_model_key("compressor"),
         "entailment": resolve_role_model_key("entailment"),
+        # A study role that is still bound to a paid deployment, so the redirect is observable
+        # after the exit. captains_log is not used for that: FRE-1911 bound it to Qwen4 itself.
+        "span_extraction": resolve_role_model_key("span_extraction"),
     }
+    assert "span_extraction" in driver.STUDY_ROLES
+    assert before["span_extraction"] != driver.DEPLOYMENT_KEY
     original_loader = model_loader._load_model_config_at_path
     original_completion = litellm.completion
 
@@ -295,6 +300,7 @@ def test_the_context_sets_the_mode_and_routes_only_the_study_roles() -> None:
         )
         assert session_summary.resolve_role_model_key("session_summary") == driver.DEPLOYMENT_KEY
         assert resolve_role_model_key("captains_log") == driver.DEPLOYMENT_KEY
+        assert resolve_role_model_key("span_extraction") == driver.DEPLOYMENT_KEY
         # A role outside the study keeps its own binding.
         assert resolve_role_model_key("compressor") == before["compressor"]
         assert resolve_role_model_key("entailment") == before["entailment"]
@@ -303,7 +309,7 @@ def test_the_context_sets_the_mode_and_routes_only_the_study_roles() -> None:
     assert model_loader._load_model_config_at_path is original_loader
     assert litellm.completion is original_completion
     assert load_model_config().models[driver.DEPLOYMENT_KEY].default_mode == "default"
-    assert resolve_role_model_key("captains_log") != driver.DEPLOYMENT_KEY
+    assert resolve_role_model_key("span_extraction") == before["span_extraction"]
 
 
 @pytest.mark.usefixtures("no_real_connection")
@@ -353,11 +359,18 @@ def test_a_resolver_that_a_late_import_kept_stops_redirecting_at_exit() -> None:
     """A module first imported inside the body holds the redirecting function after the run."""
     from personal_agent import config as config_pkg
 
+    # A study role that is still bound to a paid deployment (captains_log is Qwen4 since FRE-1911),
+    # so that a function which kept redirecting would show.
+    role = "span_extraction"
+    assert role in driver.STUDY_ROLES
+    unmoved = config_pkg.resolve_role_model_key(role)
+    assert unmoved != driver.DEPLOYMENT_KEY
+
     with driver.qwen4_run(mode="worker"):
         kept = config_pkg.resolve_role_model_key
-        assert kept("captains_log") == driver.DEPLOYMENT_KEY
+        assert kept(role) == driver.DEPLOYMENT_KEY
 
-    assert kept("captains_log") != driver.DEPLOYMENT_KEY
+    assert kept(role) == unmoved
 
 
 def _archive(tmp_path: Path, rids: list[str], *, side_b: bool = True) -> Path:

@@ -46,7 +46,7 @@ class TestRolesResolveToTheAllValue:
             # matrix (see TestUndeclaredRole below for the now-undeclared case).
             ("primary", "qwen4-35b-a3b"),
             ("entity_extraction", "gpt-5.4-mini"),
-            ("captains_log", "gpt-6.1-sol"),
+            ("captains_log", "qwen4-35b-a3b"),
             ("insights", "claude_sonnet"),
             ("compressor", "gpt-5.4-mini"),
             ("embedding", "embedding"),

@@ -46,7 +46,10 @@ async def test_manual_fallback_routes_via_factory_with_captains_log_role() -> No
         )
 
         mock_resolve.assert_any_call("captains_log")
-        mock_get_client.assert_called_once_with("claude_sonnet", budget_role="captains_log")
+        # FRE-1911: the call site also passes the binding's mode.
+        mock_get_client.assert_called_once_with(
+            "claude_sonnet", budget_role="captains_log", mode="default"
+        )
         _, respond_kwargs = mock_get_client.return_value.respond.call_args
         assert respond_kwargs["role"] is ModelRole.CAPTAINS_LOG
         assert entry.rationale == "r"

@@ -111,7 +111,16 @@ bindings:
   # against claude_sonnet, judged by Opus 5.5 and gpt-6.1-sol in both orders: not worse on 20
   # of 20 (bar 16), at $2.45 against $7.95 per 30 days. The conversation text that the
   # reflection reads now goes to OpenAI. Rollback: set this back to claude_sonnet.
-  captains_log:       { deployment: gpt-6.1-sol }
+  # FRE-1911 (2026-12-20): the owner chose local Qwen4 in its `default` mode (thinking on, effort
+  # high): "Switch to qwen." The FRE-1902 like-for-like arm, against claude_sonnet, judged by two
+  # judges: strict preregistered rule 4 of 10 turns not worse; lenient rule (a turn is worse only
+  # when both judges agree) 8 of 10; votes 22 to 16 for Qwen4. The owner accepted the lenient rule.
+  # Latency per reflection: median 53 s, maximum 104 s. `worker` and `fast` failed (2 of 10 and
+  # 0 of 10), so the mode stays `default`. The reflection reads this mode from the binding, not
+  # from the catalogue's default_mode (test_fre1911_reflection_qwen4_binding.py). The reflection
+  # itself stays off: captains_log_reflection_enabled is an .env decision of the owner (FRE-990).
+  # Rollback: set this back to `{ deployment: gpt-6.1-sol }`.
+  captains_log:       { deployment: qwen4-35b-a3b, mode: default }
   # ADR-0124 D2 (FRE-947): pinned — no `open: true`. The summariser reads the whole
   # conversation — the user's own text and the assistant's responses — so this
   # binding IS the egress decision, and it is the owner's to make once in

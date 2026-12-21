@@ -64,7 +64,9 @@ def test_resolved_binding_is_local_qwen4_worker_when_captains_log_moves() -> Non
     assert matrix["bindings"]["session_summary"]["deployment"] == "qwen4-35b-a3b"
     assert matrix["bindings"]["session_summary"]["mode"] == "worker"
     assert resolve_role_model_key("session_summary") == "qwen4-35b-a3b"
-    assert resolve_role_model_key("captains_log") == "gpt-6.1-sol"
+    # FRE-1646 bound captains_log to gpt-6.1-sol; FRE-1911 moved it to local Qwen4 (owner).
+    # The summariser keeps its own binding either way.
+    assert resolve_role_model_key("captains_log") == "qwen4-35b-a3b"
 
 
 def test_role_is_pinned_not_user_selectable() -> None:

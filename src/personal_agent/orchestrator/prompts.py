@@ -117,6 +117,32 @@ failure.
 
 
 # ============================================================================
+# Artifact guidance (FRE-932)
+#
+# When an artifact is warranted. The tool descriptions say which tool builds one, and they
+# assume that the decision to build is taken. Nothing else said when to take it, so an
+# artifact earlier in the session was the only signal, and it acted as a standing instruction
+# (a question about an uploaded document got a build of 3.5 minutes). This is guidance, not a
+# ban: a request builds, and so does a clear document. The text names no tool and holds no
+# date, name or number, so it is the same for every turn that holds an artifact tool
+# (FRE-1892, FRE-1815). ``assemble_base_system_prompt`` adds it only to such a turn.
+# ============================================================================
+
+ARTIFACT_GUIDANCE_PROMPT = """## Artifacts
+An artifact is a page or a file that you publish for the user to keep. A build takes time and \
+costs money, so decide on each turn whether this turn needs one.
+Build an artifact when the user asks for one. A yes to an artifact that you offered is such a \
+request. Build one also when the answer is clearly a document to keep and use again, such as a \
+report, a dashboard or an interactive page.
+For everything else, answer in the chat: a question, an explanation, a summary, a check, a \
+short list or table. This holds also when the user uploaded a document and asks about it.
+An artifact earlier in the conversation is not a request for another. Judge each turn by what \
+the user asks in it. If you are not sure that the user wants an artifact, answer in the chat \
+and offer to build one.
+"""
+
+
+# ============================================================================
 # Current Date & Time (FRE-1298)
 #
 # Unconditional, VOLATILE-tail-only (ADR-0081 D1) — never spliced into

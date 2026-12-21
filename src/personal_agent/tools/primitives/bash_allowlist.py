@@ -916,13 +916,20 @@ def option_hazard(words: Sequence[str]) -> str | None:
             if len(positional) >= 2 and not is_scratch_path(positional[1]):
                 return "uniq writes an output file"
         case "rg":
+            # --pre and --hostname-bin run a program. ripgrep 14 takes no abbreviation; the
+            # prefix check keeps the rule closed if a later version does (FRE-1582).
             for word in args:
-                if word == "--pre" or word.startswith("--pre="):
-                    return "rg --pre"
+                for full in ("--pre", "--hostname-bin"):
+                    if word.startswith("--") and _long_option_abbreviates(word, full):
+                        return f"rg {full}"
         case "git":
+            # git 2.47 takes no abbreviation of these; the prefix check keeps the rule closed
+            # if a later version does (FRE-1582).
             for word in args:
-                if word in ("--output", "--ext-diff") or word.startswith("--output="):
-                    return f"git {word.partition('=')[0]}"
+                if word.startswith("--"):
+                    for full in ("--output", "--ext-diff"):
+                        if _long_option_abbreviates(word, full):
+                            return f"git {full}"
         case "mmdc":
             return _mmdc_hazard(args)
         case "curl":

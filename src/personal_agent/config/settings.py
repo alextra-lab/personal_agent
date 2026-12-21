@@ -380,9 +380,10 @@ class AppConfig(BaseSettings):
         description=(
             "FRE-1522: token headroom the sub-agent tool loop keeps below a worker "
             "deployment's catalog context_length. Before each round, the loop estimates "
-            "the next prompt size; once the headroom drops under this many tokens it lands "
-            "instead of starting a round it cannot finish (stop_reason=context_reserve), "
-            "the same shape as the existing time reserve (ADR-0149 D3 move 4)."
+            "the next prompt size; once that size plus the largest round so far (FRE-1921) "
+            "leaves under this many tokens of headroom it lands instead of starting a round "
+            "it cannot finish (stop_reason=context_reserve), the same shape as the existing "
+            "time reserve (ADR-0149 D3 move 4)."
         ),
     )
     sub_agent_landing_max_tokens: int = Field(
@@ -1785,9 +1786,12 @@ class AppConfig(BaseSettings):
         default=1.14,
         gt=0,
         description=(
-            "Static EUR->USD conversion rate for OVH's EUR-denominated embedding "
-            "cost (FRE-974, ADR-0120 T0). Approximate (XE mid-market, 2026-07-24) — "
-            "not a live FX feed. Override in .env as the rate drifts; a single-user "
+            "Static EUR->USD conversion rate for the EUR-denominated embedding cost "
+            "of OVH and the Scaleway fallback (FRE-974, ADR-0120 T0). Applied at write "
+            "time to fill api_costs.cost_usd; the EUR amount itself is stored in "
+            "api_costs.cost_native (FRE-899), so the ledger can be restated when the "
+            "rate changes. Approximate (XE mid-market, 2026-07-24) — not a live FX "
+            "feed. Override in .env as the rate drifts; a single-user "
             "cost-visibility ledger doesn't need to-the-cent accuracy."
         ),
     )

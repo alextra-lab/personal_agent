@@ -39,6 +39,7 @@ import httpx
 import litellm
 import structlog
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+from litellm.types.router import RetryPolicy
 from openai import AsyncOpenAI
 from opentelemetry.propagate import inject
 from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as gen_ai
@@ -244,6 +245,15 @@ _LOCAL_NON_READ_TIMEOUT_S = 10.0
 # second. Two attempts bound it. A third would hold a user turn for another
 # prefill-length wait on a connection that is failing.
 _LOCAL_STREAM_ATTEMPTS = 2
+
+# FRE-1921. A local server answers a prompt over its window with HTTP 400, which litellm
+# raises as ``ContextWindowExceededError`` (a ``BadRequestError``). The same request
+# overflows the same window every time, so a retry only repeats the prefill. A worker's
+# landing call sent the same 137k-token prompt four times (trace dd68bc0c). litellm's
+# policy has no field for the context-window class, so the retry count is zero for
+# ``BadRequestError``, the class above it. Every HTTP 400 is a request error that a
+# resend cannot fix. Rate limits, 5xx answers, timeouts and resets keep ``num_retries``.
+_LOCAL_RETRY_POLICY = RetryPolicy(BadRequestErrorRetries=0)
 
 
 #: Call-site keyword names this client treats as dialect-governed parameters
@@ -2402,6 +2412,7 @@ class LiteLLMClient:
             # background producers' `max_retries=0` (exactly one request) is
             # asserted at the transport rather than assumed.
             "num_retries": effective_max_retries,
+            "retry_policy": _LOCAL_RETRY_POLICY,
             # `extra_body` is flattened into the top level of the request JSON
             # by the SDK; the rest are ordinary litellm kwargs.
             **declared_params,

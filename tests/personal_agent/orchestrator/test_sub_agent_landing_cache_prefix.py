@@ -176,9 +176,9 @@ class TestAC1PrefixIsByteIdentical:
         real_trim = sa._trim_for_landing
         real_landing = sa._write_landing_report
 
-        def _spy_trim(messages: list[dict[str, Any]], *args: Any) -> Any:
+        def _spy_trim(messages: list[dict[str, Any]], *args: Any, **kwargs: Any) -> Any:
             seen.append(messages)
-            return real_trim(messages, *args)
+            return real_trim(messages, *args, **kwargs)
 
         async def _spy_landing(state: Any, *args: Any, **kwargs: Any) -> Any:
             states.append(state)

@@ -16,6 +16,7 @@
 # Jobs:
 #   backend-unit        — all unit tests, no Postgres/LLM required (skips on a PR that
 #                         changes no `backend` path, FRE-1912)
+#   docs-guards         — the two document scanners; runs on a PR that changes `docs/` (FRE-1912)
 #   backend-integration — `pytest -m integration -k transport` against a real
 #                         Postgres service container (FRE-390 / FRE-400 Tier-2)
 #   lint                — mypy + ruff-check + ruff-format
@@ -40,6 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
+      docs: ${{ steps.filter.outputs.docs }}
       pwa: ${{ steps.filter.outputs.pwa }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -54,7 +56,8 @@ jobs:
             # NOT listed on purpose: `docs/` outside the entries below. Two tests,
             # tests/docs/test_old_skills_path_guard.py and
             # tests/personal_agent/tools/test_old_tool_name_guard.py, scan every live document for
-            # a retired name. A docs-only PR skips them. The push to main runs them after the merge.
+            # a retired name. A docs-only PR skips the unit suite and runs only those two tests,
+            # in the `docs-guards` job (the `docs` filter below).
             backend:
               - 'src/**'
               - 'tests/**'
@@ -86,6 +89,10 @@ jobs:
               - 'docs/research/2026-04-28-skill-docs-empirical-test-results.md'
               - 'docs/architecture_decisions/ADR-0138-*'
               - 'docs/architecture_decisions/ADR-0157-*'
+            # The two scanners read `docs/` and the source trees, `.env.example`, `Dockerfile*` and
+            # `docker-compose*`. Every path but `docs/` is in `backend`, whose PRs run the full suite.
+            docs:
+              - 'docs/**'
             pwa:
               - 'seshat-pwa/**'
               - '.github/workflows/ci.yml'
@@ -172,6 +179,43 @@ jobs:
           AGENT_DATABASE_URL: postgresql+asyncpg://agent:agent_dev_password@localhost:5433/personal_agent
           AGENT_DATABASE_ADMIN_URL: postgresql+asyncpg://agent:agent_dev_password@localhost:5433/personal_agent
           AGENT_SYSGRAPH_DATABASE_URL: postgresql+asyncpg://sysgraph_role:sysgraph_dev_password@localhost:5433/personal_agent
+          AGENT_ELASTICSEARCH_INDEX_PREFIX: agent-logs-test
+          AGENT_CAPTAINS_LOG_INDEX_PREFIX: agent-captains-test
+
+  # ── Docs guards (FRE-1912) ──────────────────────────────────────────────────
+  # A docs-only PR skips `backend-unit`. These two tests scan every live document for a retired
+  # skills path or tool name, so a docs PR still runs them. A PR that changes a `backend` path runs
+  # them inside `backend-unit` as well.
+  docs-guards:
+    name: Docs guards
+    runs-on: ubuntu-24.04
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.docs == 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.13.12"
+          enable-cache: true
+
+      - name: Install Python 3.14
+        run: uv python install 3.14
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run the two document scanners
+        run: >-
+          uv run python -m pytest -q --tb=short
+          tests/docs/test_old_skills_path_guard.py
+          tests/personal_agent/tools/test_old_tool_name_guard.py
+        env:
+          APP_ENV: test
+          AGENT_NEO4J_URI: bolt://localhost:7688
+          AGENT_ELASTICSEARCH_URL: http://localhost:9201
+          AGENT_DATABASE_URL: postgresql+asyncpg://agent:agent_dev_password@localhost:5433/personal_agent
           AGENT_ELASTICSEARCH_INDEX_PREFIX: agent-logs-test
           AGENT_CAPTAINS_LOG_INDEX_PREFIX: agent-captains-test
 

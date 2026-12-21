@@ -139,6 +139,10 @@ Every PR runs the following; **all must be green before `master` merges** (obser
   to `main` runs them always. The unit tests run in parallel (`pytest -n auto`, pytest-xdist), so
   every test id must be equal in each worker: no `uuid4()` and no set order in a `parametrize` list
   (FRE-1912).
+- **Docs guards** (not a required check) — a docs-only PR skips the unit suite but runs this job:
+  the two tests that scan every live document for a retired skills path or tool name
+  (`test_old_skills_path_guard.py`, `test_old_tool_name_guard.py`). It runs on a PR that changes
+  `docs/` and on a push to `main`.
 - **Lint (mypy + ruff)** — types and style
 - **PWA e2e (Playwright)** + **PWA unit (Vitest)**
 - **Telemetry surface reconciliation gate** — project-specific: emit ↔ mapping ↔ dashboard consistency.

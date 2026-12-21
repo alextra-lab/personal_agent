@@ -303,6 +303,7 @@ class TestOpenSelectionWalksEverySelectableEntry:
         and deepseek-v4.1-flash-scaleway, raising it to fifteen. FRE-1804 added
         qwen4-35b-a3b, raising it to sixteen. FRE-1818 removed the four old local entries
         (qwen3.6, the two MTPLX deployments and Gemma), lowering it to twelve.
+        FRE-1909 added the nemochonk study entry (bound to no role), raising it to thirteen.
         """
         catalog = _load_yaml(_REPO_ROOT / "config" / "models.yaml")
         bindings = load_matrix(_REPO_ROOT).get("bindings")
@@ -311,6 +312,7 @@ class TestOpenSelectionWalksEverySelectableEntry:
         assert reachable == {
             "qwen3.8-flash-next",
             "qwen4-35b-a3b",
+            "nemochonk",
             "qwen3.8-27b-ovh",
             "claude_sonnet",
             "claude_haiku",

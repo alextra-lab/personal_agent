@@ -33,7 +33,10 @@ The decision (FRE-1881):
 | `caddy-access-*`, `hermes-telemetry-*` | 123 d | No | Access logs and Hermes telemetry. |
 
 To change the set, edit `SESHAT_BACKUP_ES_INDICES` (a comma list) **and** the `seshat_backup` role in
-`docker/elasticsearch/security-roles.json`. The role is the limit: an index outside it gives a 403.
+`docker/elasticsearch/security-roles.json`. The role is the limit. With security on, a wildcard matches only the indices that
+the role may read, so a pattern that the role does not cover looks like a pattern with no index. The store treats both the same
+way: it copies the other indices, then **fails** and names the pattern. (A family that has no index yet, for example no rating
+yet, fails the store too. Take the pattern out of `SESHAT_BACKUP_ES_INDICES` until the first index exists.)
 
 **Why not a snapshot.** Production has no `path.repo` and no snapshot volume. A snapshot needs a compose change and a restart of
 Elasticsearch. The families above are small, so a read-only export gives the same restore (settings, mapping, documents) with no
@@ -61,9 +64,15 @@ failed store does not stop the next one. At the end the run exits non-zero and n
 The run refuses to start when `/var/backups/seshat` has less than 4096 MB free (`SESHAT_BACKUP_MIN_FREE_MB`), when a setting is
 empty, or when another run is active.
 
+**Neo4j stop (what the gateway sees).** Neo4j is away for about a minute. The gateway keeps its driver: `MemoryService.connected`
+changes only on `connect()` and `disconnect()`, and the driver replaces dead pooled connections by itself, so no restart of the
+gateway is needed. A memory call in that minute fails and is logged (the first call after the restart can fail once on a stale
+connection). No Grafana alert rule reads Neo4j (the provisioned rules cover Hindsight and grounding only). The check after the first
+manual run is in the list below.
+
 **Neo4j stop.** The marker file `/var/backups/seshat/.neo4j-stopped-by-backup` holds the container id from before the stop until
 the container runs again. The unit has `ExecStopPost=seshat-backup --ensure-neo4j-up`, so a timeout or a kill that leaves Neo4j
-stopped is repaired. The job starts only a container that it stopped. Do not run `make harness` at 03:45 UTC: a switch that starts
+stopped is repaired. The job starts only a container that it stopped. Do not run `make harness` at 01:30 UTC: a switch that starts
 Neo4j while the dump runs fails on the store lock.
 
 **Secrets.** The unit loads `/etc/seshat-backup/backup.env` (the R2 key and the Elasticsearch password) and
@@ -78,7 +87,7 @@ push. The script never pushes its own failure, so one failed run gives one push,
 | File | Purpose |
 |---|---|
 | `infrastructure/backup/seshat-backup` | The job |
-| `infrastructure/backup/seshat-backup.service`, `.timer` | Nightly at 03:45 UTC, `Persistent=true`. Clear of Hindsight (02:30), the Docker prune (Sunday 03:00) and the soak (09:00) |
+| `infrastructure/backup/seshat-backup.service`, `.timer` | Nightly at 01:30 UTC, `Persistent=true`. Clear of Hindsight (02:30), the freshness review and Docker prune (Sunday 03:00), the `kg_stats` projection of Neo4j (04:00) and the quality monitor (05:00) |
 | `infrastructure/backup/seshat-backup-failure@.service` | One push; the instance name (`backup` or `restore-check`) picks the message |
 | `infrastructure/backup/seshat-restore-check`, `seshat-backup-restore-check.service`, `.timer` | The restore check. Monthly, the 5th at 06:00 UTC |
 | `infrastructure/backup/install-seshat-backup.sh` | The installer (idempotent; `--dry-run` first) |
@@ -116,7 +125,7 @@ pass show seshat/R2-BACKUP-SECRET-ACCESS-KEY | sudo infrastructure/backup/instal
 printf '%s' '<bucket name>'                                   | sudo infrastructure/backup/install-seshat-backup.sh --set-env SESHAT_BACKUP_S3_BUCKET
 printf '%s' 'https://<account id>.eu.r2.cloudflarestorage.com' | sudo infrastructure/backup/install-seshat-backup.sh --set-env SESHAT_BACKUP_S3_ENDPOINT
 # 5. One manual run (it stops Neo4j for about a minute; run it when no turn runs)
-sudo systemctl start seshat-backup.service && journalctl -u seshat-backup -n 40
+sudo systemctl start seshat-backup.service && journalctl -u seshat-backup -n 40   # Neo4j is down for about a minute
 # 6. Only after step 5 worked
 sudo infrastructure/backup/install-seshat-backup.sh --enable-timer
 ```
@@ -142,10 +151,15 @@ It prints counts only. Record them on the ticket.
   of rows of that table **in the dump itself**, so a busy gateway cannot cause a false alarm.
 - **Elasticsearch:** `restorecheck-<index>` (deleted at the end), made from the exported settings and mapping, then a bulk load.
   Each count must equal the count that the backup recorded.
-- **Neo4j:** Community has one user database, so the load **replaces the graph of the test stack**. The check stops the test
-  container, loads the dump from a one-shot container, starts it again, and compares nodes and relationships with the record, within
-  1 % (at least 20): the gateway can write between the count and the stop.
-- The run holds `/tmp/seshat-pytest.lock`, so it waits for a running pytest and a pytest waits for it.
+- **Neo4j:** Community has one user database, so a load replaces the graph of the test stack. The check stops the test container,
+  **saves its graph** (a dump into the work folder), loads the production copy from a one-shot container, starts the container,
+  compares nodes and relationships with the record (within 1 %, at least 20: the gateway can write between the count and the
+  stop), and then **puts the saved graph back**, also when a step failed. No production data stays in the test stack. A test
+  container that was stopped at the start is stopped again at the end.
+- The run holds `/tmp/seshat-pytest.lock`, so it waits for a running pytest and a pytest waits for it. The lock file belongs to the
+  account of the test suite: the check opens an existing file read-only (the kernel setting `fs.protected_regular=2` refuses
+  root an `O_CREAT` open of another user's file in `/tmp`) and creates a missing one with the owner of `/opt/seshat`, mode 666.
+- The test stack has no restart policy. After a reboot the monthly check fails and pushes until someone runs `make test-infra-up`.
 - Production is never a target: a service name that does not end in `-test` is refused, and the Elasticsearch URL comes from the
   published port of the test container.
 - The local copy must match its `.sha256` file, and the R2 object must carry the same hash. A **full decrypt** of the R2 copy needs the

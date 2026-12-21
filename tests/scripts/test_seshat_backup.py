@@ -132,6 +132,7 @@ def test_a_full_run_copies_all_three_stores_and_builds_the_commands_from_the_def
         rig.backup_dir / f"seshat-neo4j-{TS}.dump.counts"
     ).read_text() == "nodes\t100\nrelationships\t50\n"
     assert (rig.backup_dir / f"seshat-es-{TS}.ndjson.gz.counts").read_text() == (
+        "agent-captains-captures-2026-12\t2\nagent-captains-reflections-2026-12\t1\n"
         "agent-insights-2026-12\t2\nuser-turn-ratings-2026-12\t3\n"
     )
     # Folder and files are private.
@@ -162,13 +163,18 @@ def test_the_elasticsearch_export_asks_for_the_non_log_indices_only_as_the_backu
         ).splitlines()
     ]
     metas = [line for line in lines if line.get("_meta") == "index"]
-    assert [m["name"] for m in metas] == ["agent-insights-2026-12", "user-turn-ratings-2026-12"]
+    assert [m["name"] for m in metas] == [
+        "agent-captains-captures-2026-12",
+        "agent-captains-reflections-2026-12",
+        "agent-insights-2026-12",
+        "user-turn-ratings-2026-12",
+    ]
     for meta in metas:  # the identity and the lifecycle of the source index are not exported
         assert set(meta["settings"]) == {"number_of_shards", "number_of_replicas"}
         assert meta["mappings"]["properties"]["trace_id"] == {"type": "keyword"}
     docs = [line for line in lines if "_source" in line]
-    assert len(docs) == 5
-    assert {d["_index"] for d in docs} == {"agent-insights-2026-12", "user-turn-ratings-2026-12"}
+    assert len(docs) == 8
+    assert {d["_index"] for d in docs} == {m["name"] for m in metas}  # no log index in the export
     assert any(d["_source"].get("title") == "line\nbreak é" for d in docs)
 
 
@@ -177,7 +183,12 @@ def test_the_export_pages_through_an_index_with_search_after(rig: Rig) -> None:
     rig.es.indices = {
         "user-turn-ratings-2026-12": [{"_id": f"r{i}", "_source": {"n": i}} for i in range(11)]
     }
-    done = rig.run("--store", "elasticsearch", SESHAT_BACKUP_ES_PAGE_SIZE="4")
+    done = rig.run(
+        "--store",
+        "elasticsearch",
+        SESHAT_BACKUP_ES_PAGE_SIZE="4",
+        SESHAT_BACKUP_ES_INDICES="user-turn-ratings-*",
+    )
     assert done.returncode == 0, done.stderr
     searches = [r for r in rig.es.requests if r[1] == "/_search"]
     assert len(searches) == 4  # 4 + 4 + 3 documents, then an empty page
@@ -289,11 +300,19 @@ def test_a_search_error_fails_the_store(rig: Rig) -> None:
 
 
 @requires_tools
-def test_a_pattern_without_an_index_is_logged_and_no_match_at_all_fails(rig: Rig) -> None:
+def test_a_pattern_without_an_index_fails_the_store_after_the_other_indices_are_copied(
+    rig: Rig,
+) -> None:
+    """With security on, a pattern that the role does not cover matches nothing: that must not stay green."""
+    del rig.es.indices["agent-captains-captures-2026-12"]
     done = rig.run("--store", "elasticsearch")
-    assert done.returncode == 0
+    assert done.returncode != 0
+    assert "no index matches agent-captains-captures-*" in done.stderr
+    assert "no index matches: agent-captains-captures-*" in done.stderr
     assert "0 index(es) match agent-captains-captures-*" in done.stdout
-    assert "warning: no index matches agent-captains-captures-*" in done.stdout
+    assert rig.remote(".gpg") == [
+        f"seshat-es-{TS}.ndjson.gz.gpg"
+    ]  # the other three families are copied
     rig.es.indices = {"agent-logs-2026-12": [{"_id": "l", "_source": {}}]}
     none = rig.run("--store", "elasticsearch")
     assert none.returncode != 0 and "no index matches any of" in none.stderr
@@ -536,7 +555,7 @@ def test_prune_keeps_an_object_that_the_bucket_lock_would_refuse(rig: Rig) -> No
 def test_the_local_copies_are_pruned_by_count_for_each_store(rig: Rig) -> None:
     rig.backup_dir.mkdir(mode=0o700)
     for n in range(4):
-        stamp = (datetime(2026, 11, 1, 3, 45, tzinfo=UTC) + timedelta(days=n)).strftime(
+        stamp = (datetime(2026, 11, 1, 1, 30, tzinfo=UTC) + timedelta(days=n)).strftime(
             "%Y%m%dT%H%M%SZ"
         )
         for name in (f"seshat-pg-{stamp}.dump", f"seshat-neo4j-{stamp}.dump"):
@@ -656,7 +675,7 @@ def test_the_restore_check_unit_alerts_and_uses_the_real_tmp_for_the_test_lock()
 
 def test_the_timers_are_at_clear_slots_and_persistent() -> None:
     nightly = _unit("seshat-backup.timer")
-    assert _directive(nightly, "OnCalendar") == ["*-*-* 03:45:00 UTC"]
+    assert _directive(nightly, "OnCalendar") == ["*-*-* 01:30:00 UTC"]
     assert _directive(nightly, "Unit") == ["seshat-backup.service"]
     monthly = _unit("seshat-backup-restore-check.timer")
     assert _directive(monthly, "OnCalendar") == ["*-*-05 06:00:00 UTC"]

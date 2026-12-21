@@ -156,6 +156,8 @@ def test_elasticsearch_restores_under_a_prefix_with_the_settings_and_mapping_and
     assert set(es.created_bodies) == {
         "restorecheck-user-turn-ratings-2026-12",
         "restorecheck-agent-insights-2026-12",
+        "restorecheck-agent-captains-captures-2026-12",
+        "restorecheck-agent-captains-reflections-2026-12",
     }
     body = es.created_bodies["restorecheck-user-turn-ratings-2026-12"]
     assert body["settings"] == {"index": {"number_of_shards": "1", "number_of_replicas": "0"}}
@@ -183,21 +185,33 @@ def test_an_elasticsearch_count_mismatch_names_the_index(backed_up: Rig) -> None
 # ---------------------------------------------------------------------------------------------------------
 
 
+def _loads(rig: Rig) -> list[str]:
+    return [line for line in _docker(rig) if "neo4j-admin database load neo4j" in line]
+
+
 @requires_tools
-def test_neo4j_load_stops_the_test_container_loads_the_dump_and_starts_it_again(
+def test_neo4j_saves_the_test_graph_loads_the_copy_and_puts_the_test_graph_back(
     backed_up: Rig,
 ) -> None:
     done = _check(backed_up, "--store", "neo4j")
     assert done.returncode == 0, done.stderr
     lines = _docker(backed_up)
     stop = next(i for i, line in enumerate(lines) if line.startswith("stop -t 60 n4cid0123456"))
+    save = next(i for i, line in enumerate(lines) if "neo4j-admin database dump neo4j" in line)
     load = next(i for i, line in enumerate(lines) if "neo4j-admin database load neo4j" in line)
-    start = next(i for i, line in enumerate(lines) if line.startswith("start n4cid0123456"))
-    assert stop < load < start
+    starts = [i for i, line in enumerate(lines) if line.startswith("start n4cid0123456")]
+    stops = [i for i, line in enumerate(lines) if line.startswith("stop -t 60 n4cid0123456")]
+    assert stop < save < load < starts[0]
+    assert "--to-path=/backups" in lines[save] and "/saved:/backups" in lines[save]
     assert "--from-path=/backups --overwrite-destination=true" in lines[load]
-    assert ":/backups:ro" in lines[load] and "--network none" in lines[load]
+    assert "/n4:/backups:ro" in lines[load] and "--network none" in lines[load]
     assert "neo4j:5.26.33-community@sha256:abc123" in lines[load]
+    # The saved graph goes back: a second stop, a second load from the saved folder, a second start.
+    loads = _loads(backed_up)
+    assert len(loads) == 2 and "/saved:/backups:ro" in loads[1]
+    assert len(stops) == 2 and len(starts) == 2 and stops[1] > starts[0] and starts[1] > stops[1]
     assert backed_up.n4_state() == "running"
+    assert "the saved graph of the test stack is back" in done.stdout
 
 
 @requires_tools
@@ -208,14 +222,50 @@ def test_a_small_difference_in_neo4j_counts_is_inside_the_slack_and_a_large_one_
     assert near.returncode == 0, near.stderr
     far = _check(backed_up, "--store", "neo4j", STUB_NODES="500")
     assert far.returncode != 0 and "nodes: 500 restored, 100 recorded" in far.stderr
+    assert (
+        len(_loads(backed_up)) == 4
+    )  # the graph of the test stack was put back after each of the two runs
     assert backed_up.n4_state() == "running"
 
 
 @requires_tools
-def test_a_failed_load_starts_the_test_neo4j_again_and_fails(backed_up: Rig) -> None:
-    done = _check(backed_up, "--store", "neo4j", STUB_N4_LOAD="fail")
+def test_a_failed_load_still_puts_the_test_graph_back(backed_up: Rig) -> None:
+    done = _check(backed_up, "--store", "neo4j", STUB_N4_LOAD="fail_first")
     assert done.returncode != 0 and "neo4j-admin load failed" in done.stderr
+    loads = _loads(backed_up)
+    assert len(loads) == 2 and "/saved:/backups:ro" in loads[1]
     assert backed_up.n4_state() == "running"
+
+
+@requires_tools
+def test_a_neo4j_that_does_not_answer_after_the_load_still_gets_the_test_graph_back(
+    backed_up: Rig,
+) -> None:
+    done = _check(
+        backed_up, "--store", "neo4j", STUB_N4_SLOW="99", SESHAT_RESTORE_NEO4J_WAIT_SECONDS="0"
+    )
+    assert done.returncode != 0 and "did not answer within 0s" in done.stderr
+    assert len(_loads(backed_up)) == 2
+
+
+@requires_tools
+def test_when_the_test_graph_cannot_be_saved_nothing_is_loaded(backed_up: Rig) -> None:
+    done = _check(backed_up, "--store", "neo4j", STUB_N4_DUMP="fail")
+    assert (
+        done.returncode != 0
+        and "could not save the graph of the test Neo4j; nothing was loaded" in done.stderr
+    )
+    assert _loads(backed_up) == []
+    assert backed_up.n4_state() == "running"
+
+
+@requires_tools
+def test_a_test_neo4j_that_was_stopped_stays_stopped(backed_up: Rig) -> None:
+    (backed_up.tmp / "n4.state").write_text("stopped\n")
+    done = _check(backed_up, "--store", "neo4j")
+    assert done.returncode == 0, done.stderr
+    assert len(_loads(backed_up)) == 2
+    assert backed_up.n4_state() == "stopped"
 
 
 @requires_tools
@@ -269,14 +319,13 @@ def test_no_local_copy_fails(rig: Rig) -> None:
 
 
 @requires_tools
-def test_the_run_waits_for_the_lock_of_the_test_suite_and_creates_it_open_to_all(
-    backed_up: Rig,
-) -> None:
+def test_the_run_waits_for_the_lock_of_the_test_suite(backed_up: Rig) -> None:
     lock = Path(backed_up.env["SESHAT_RESTORE_LOCK"])
-    holder = subprocess.Popen(["flock", "--conflict-exit-code", "9", str(lock), "sleep", "30"])  # noqa: S603, S607
+    lock.touch()
+    holder = subprocess.Popen(["flock", str(lock), "sleep", "30"])  # noqa: S603, S607
     try:
         for _ in range(50):
-            if lock.exists():
+            if subprocess.run(["flock", "-n", str(lock), "true"], check=False).returncode != 0:  # noqa: S603, S607
                 break
             subprocess.run(["sleep", "0.1"], check=False)  # noqa: S603, S607
         done = _check(backed_up)
@@ -285,12 +334,29 @@ def test_the_run_waits_for_the_lock_of_the_test_suite_and_creates_it_open_to_all
     finally:
         holder.kill()
         holder.wait()
+
+
+@requires_tools
+def test_an_existing_lock_file_is_opened_read_only_and_a_missing_one_is_created_open_to_all(
+    backed_up: Rig,
+) -> None:
+    """Root may not open another user's file in sticky /tmp with O_CREAT (fs.protected_regular=2).
+
+    A file with mode 0444 fails an O_CREAT open for a plain user the same way, so it stands in for that rule here.
+    """
+    lock = Path(backed_up.env["SESHAT_RESTORE_LOCK"])
+    lock.touch(mode=0o444)
+    lock.chmod(0o444)
+    whole = _check(backed_up)
+    assert whole.returncode == 0, whole.stderr
+    assert oct(lock.stat().st_mode & 0o777) == "0o444"  # left as it was
+    lock.chmod(0o644)
     lock.unlink()
-    free = _check(backed_up)
-    assert free.returncode == 0, free.stderr
+    created = _check(backed_up)
+    assert created.returncode == 0, created.stderr
     assert (
         oct(lock.stat().st_mode & 0o777) == "0o666"
-    )  # root must not lock the account of the test suite out
+    )  # a file that root made would lock the test suite out
 
 
 @requires_tools

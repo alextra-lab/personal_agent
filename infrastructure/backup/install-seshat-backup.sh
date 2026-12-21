@@ -126,7 +126,8 @@ if [ -n "$PUBKEY" ]; then
     listing=$(gpg --homedir "$checkhome" --batch --no-tty --show-keys --with-colons "$PUBKEY" 2>/dev/null) ||
       fail "gpg cannot read $PUBKEY"
     # field 12 = key capabilities: an `e` on the primary key or on a subkey can encrypt
-    grep -E '^(pub|sub):' <<<"$listing" | cut -d: -f12 | grep -qi 'e' || fail "no key in $PUBKEY can encrypt"
+    # A here-string, not a pipe: under pipefail `grep -q` can end the pipe early and give a false failure.
+    grep -qi 'e' < <(grep -E '^(pub|sub):' <<<"$listing" | cut -d: -f12) || fail "no key in $PUBKEY can encrypt"
     if [ -n "$EXPECT_FPR" ]; then
       want=$(tr -d ' ' <<<"$EXPECT_FPR" | tr '[:lower:]' '[:upper:]')
       have=$(grep '^fpr:' <<<"$listing" | head -n 1 | cut -d: -f10 | tr '[:lower:]' '[:upper:]' || true)

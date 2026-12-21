@@ -254,7 +254,7 @@ put() { # put FILE KEY CONTENT_TYPE [PLAINTEXT_SHA]
 # publish STORE EXT NAME: NAME (a file in $DIR, with its .counts when there is one) gets its hash file, a gpg copy and
 # an upload, then the prune.
 publish() {
-  local store=$1 ext=$2 name=$3 plain_sha enc_sha head_out remote_sha
+  local store=$1 ext=$2 name=$3 plain_sha head_out remote_sha
   plain_sha=$(sha256sum "$DIR/$name" | cut -d' ' -f1)
   printf '%s  %s\n' "$plain_sha" "$name" >"$DIR/$name.sha256"
   [ -r "$PUBLIC_KEY" ] || die "the public key file is missing or unreadable"
@@ -341,7 +341,7 @@ es() { # es CURL_ARGS... : one request as the backup user. The credential goes t
 
 store_elasticsearch() {
   local name=seshat-es-$TS.ndjson.gz out=$WORK/es.ndjson partial=$DIR/.seshat-es-$TS.ndjson.gz.partial
-  local pattern idx pit after total got n matched=0 any=0
+  local pattern idx pit after total got n matched=0 any=0 empty=""
   local -a patterns indices
   [ -n "$ES_PASSWORD" ] || die "SESHAT_BACKUP_ES_PASSWORD is empty (the Elasticsearch password comes from /etc/seshat-backup/backup.env: is it missing?)"
   IFS=',' read -r -a patterns <<<"$ES_INDICES"
@@ -358,7 +358,12 @@ store_elasticsearch() {
       if [[ $idx == $pattern ]]; then matched=$((matched + 1)); fi
     done
     log "elasticsearch: $matched index(es) match $pattern"
-    [ "$matched" -gt 0 ] || log "warning: no index matches $pattern (nothing to copy for it; check the pattern if this stays so)"
+    if [ "$matched" -eq 0 ]; then
+      # With security on, a wildcard matches only the indices that the role may read, so a pattern that is missing from
+      # the role looks the same as a pattern with no index. Either way the store fails (after the other indices are copied).
+      echo "seshat-backup: no index matches $pattern (the role seshat_backup must cover it, and the family must have an index)" >&2
+      empty="$empty $pattern"
+    fi
     any=$((any + matched))
   done
   [ "$any" -gt 0 ] || die "no index matches any of: $ES_INDICES"
@@ -405,6 +410,7 @@ store_elasticsearch() {
   install -m 600 "$WORK/es.counts" "$DIR/$name.counts"
   log "elasticsearch export checked: $name ($(stat -c %s "$DIR/$name") bytes)"
   publish es ndjson.gz "$name"
+  [ -z "$empty" ] || die "no index matches:$empty (every other index was copied)"
 }
 
 # ---- neo4j --------------------------------------------------------------------------------------------------

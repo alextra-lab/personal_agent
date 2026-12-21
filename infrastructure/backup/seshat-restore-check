@@ -13,12 +13,14 @@
 #                  `pg_restore --data-only`), so no live count is involved and a busy gateway cannot cause a false alarm.
 #   elasticsearch  new indices `restorecheck-<name>` (deleted at the end): the settings and the mapping from the export, then
 #                  a bulk load. The count of each must equal the count that the backup recorded.
-#   neo4j          Community has one user database, so the load REPLACES the graph of the test stack: the test container is
-#                  stopped, `neo4j-admin database load` runs from a one-shot container of the same image, and the test container
-#                  starts again. Counts of nodes and relationships must equal the ones that the backup recorded before it stopped
-#                  Neo4j, within a small slack (writes between the count and the stop): SESHAT_RESTORE_NEO4J_SLACK_PCT (default 1)
-#                  of the count, never less than 20. With the counts "unknown" (Neo4j was stopped at the backup) the restore is
-#                  proven and the counts are printed, with no comparison.
+#   neo4j          Community has one user database, so the load replaces the graph of the test stack. The check therefore SAVES
+#                  that graph first (the test container is stopped, `neo4j-admin database dump` of it runs from a one-shot
+#                  container of the same image), loads the production copy with `neo4j-admin database load`, starts the
+#                  container, counts, and then PUTS THE SAVED GRAPH BACK (also when a step failed, from the exit trap), so no
+#                  production data stays in the test stack. Counts of nodes and relationships must equal the ones that the
+#                  backup recorded before it stopped Neo4j, within a small slack (writes between the count and the stop):
+#                  SESHAT_RESTORE_NEO4J_SLACK_PCT (default 1) of the count, never less than 20. With the counts "unknown" (Neo4j
+#                  was stopped at the backup) the restore is proven and the counts are printed, with no comparison.
 # The run holds the lock of the test suite (/tmp/seshat-pytest.lock), so it waits for a running pytest and a pytest waits for
 # it. Before a store is restored, the local file must match its .sha256 file, and (unless --no-remote) the R2 object must
 # carry the same SHA-256. A full decrypt of the R2 copy needs the private key, which the VPS does not hold; the SHA-256 of
@@ -26,7 +28,8 @@
 #
 # Settings: SESHAT_BACKUP_DIR (default /var/backups/seshat); the S3 settings of the backup (SESHAT_BACKUP_S3_*, from backup.env);
 # SESHAT_RESTORE_PROJECT (seshat), _PG_SERVICE (postgres-test), _ES_SERVICE (elasticsearch-test), _NEO4J_SERVICE (neo4j-test),
-# _PG_USER (agent), _NEO4J_DB (neo4j), _LOCK (/tmp/seshat-pytest.lock), _LOCK_WAIT (3600 seconds), _NEO4J_WAIT_SECONDS (180).
+# _PG_USER (agent), _NEO4J_DB (neo4j), _LOCK (/tmp/seshat-pytest.lock), _LOCK_WAIT (3600 seconds), _NEO4J_WAIT_SECONDS (180),
+# _LOCK_OWNER_REF (/opt/seshat: a missing lock file is created with the owner of this path).
 set -Eeuo pipefail
 umask 077
 
@@ -41,6 +44,7 @@ LOCK=${SESHAT_RESTORE_LOCK:-/tmp/seshat-pytest.lock}
 LOCK_WAIT=${SESHAT_RESTORE_LOCK_WAIT:-3600}
 NEO4J_WAIT_SECONDS=${SESHAT_RESTORE_NEO4J_WAIT_SECONDS:-180}
 SLACK_PCT=${SESHAT_RESTORE_NEO4J_SLACK_PCT:-1}
+LOCK_OWNER_REF=${SESHAT_RESTORE_LOCK_OWNER_REF:-/opt/seshat}
 S3_ENDPOINT=${SESHAT_BACKUP_S3_ENDPOINT:-}
 S3_BUCKET=${SESHAT_BACKUP_S3_BUCKET:-}
 S3_KEY_ID=${SESHAT_BACKUP_S3_ACCESS_KEY_ID:-}
@@ -81,9 +85,16 @@ fi
 
 if [ -z "$STORE" ]; then
   # The lock of the test suite, for the whole run. The children inherit it.
-  # The lock file must stay usable by the account of the test suite: a file that root creates with mode 600 would lock it out.
-  [ -e "$LOCK" ] || { : >"$LOCK" && chmod 666 "$LOCK"; }
-  exec 8>"$LOCK"
+  # The lock file belongs to the account of the test suite. Two rules follow from the kernel (fs.protected_regular=2 in sticky
+  # /tmp): root must not open an existing file that another user owns with O_CREAT (`exec 8>` fails), so an existing file is
+  # opened read-only (flock works on a read-only descriptor); and a file that root creates would lock the test suite out
+  # (its `flock` opens with O_CREAT), so a missing file is created with the owner of the checkout, mode 666.
+  if [ ! -e "$LOCK" ]; then
+    : >"$LOCK" && chmod 666 "$LOCK"
+    owner=$(stat -c %U "$LOCK_OWNER_REF" 2>/dev/null || true)
+    if [ -n "$owner" ]; then chown "$owner" "$LOCK" 2>/dev/null || log "warning: could not give $LOCK to $owner"; fi
+  fi
+  exec 8<"$LOCK"
   flock -w "$LOCK_WAIT" 8 || die "the test stack is busy: $LOCK was not free within ${LOCK_WAIT}s"
   failed=()
   for s in postgres elasticsearch neo4j; do
@@ -105,10 +116,18 @@ fi
 
 WORK=$(mktemp -d -p "$DIR" .restore.XXXXXX) # under $DIR: the Docker daemon must see the same path
 NEO4J_STOPPED=""
+N4_DIRTY=0
+N4_CID=""
+N4_IMAGE=""
+N4_WAS_RUNNING=""
 cleanup() {
   local rc=$?
   trap - EXIT
-  if [ -n "$NEO4J_STOPPED" ]; then docker start "$NEO4J_STOPPED" >/dev/null 2>&1 || { echo "seshat-restore-check: could not start the test Neo4j again: docker start $NEO4J_STOPPED" >&2; rc=1; }; fi
+  if [ "$N4_DIRTY" = 1 ]; then
+    neo4j_put_back || { echo "seshat-restore-check: FAILED: the saved graph of the test Neo4j was NOT put back (see above)" >&2; rc=1; }
+  elif [ -n "$NEO4J_STOPPED" ]; then
+    docker start "$NEO4J_STOPPED" >/dev/null 2>&1 || { echo "seshat-restore-check: could not start the test Neo4j again: docker start $NEO4J_STOPPED" >&2; rc=1; }
+  fi
   if [ -n "${PG_CID:-}" ]; then docker exec "$PG_CID" psql -U "$PG_USER" -d postgres -c "DROP DATABASE IF EXISTS restore_check" >/dev/null 2>&1 || true; fi
   if [ -n "${ES_URL:-}" ]; then
     for idx in "${CREATED_INDICES[@]:-}"; do
@@ -244,45 +263,81 @@ within_slack() { # within_slack RESTORED RECORDED : the difference is at most ma
   [ "$allowed" -ge 20 ] || allowed=20
   [ "$diff" -le "$allowed" ]
 }
-check_neo4j() {
-  local name cid image waited=0 nodes rels want_nodes want_rels
-  name=$(latest neo4j dump)
-  verify_copy "$name"
-  [ -r "$DIR/$name.counts" ] || die "$name has no .counts file"
-  cid=$(find_container "$NEO4J_SERVICE" all)
-  [ -n "$cid" ] || die "the test Neo4j ($NEO4J_SERVICE of project $PROJECT) does not exist (make test-infra-up)"
-  image=$(docker inspect -f '{{.Config.Image}}' "$cid") || die "docker inspect failed"
-  install -d -m 755 "$WORK/n4"
-  install -m 644 "$DIR/$name" "$WORK/n4/$NEO4J_DB.dump"
-  if [ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ]; then
-    NEO4J_STOPPED=$cid
-    log "neo4j: stopping the TEST container for the load (it replaces the graph of the test stack)"
-    docker stop -t 60 "$cid" >/dev/null || die "docker stop failed"
-  fi
-  docker run --rm --network none --hostname localhost --memory 1g --volumes-from "$cid" -v "$WORK/n4:/backups:ro" "$image" \
-    neo4j-admin database load "$NEO4J_DB" --from-path=/backups --overwrite-destination=true \
-    </dev/null >"$WORK/neo4j-load.log" 2>&1 ||
-    die "neo4j-admin load failed (exit $?): $(tail -c 300 "$WORK/neo4j-load.log" | tr '\n' ' ')"
-  docker start "$cid" >/dev/null || die "the test Neo4j did not start"
-  NEO4J_STOPPED=""
-  until nodes=$(neo4j_count "$cid" "MATCH (n) RETURN count(n)" 2>/dev/null); do
-    [ "$waited" -lt "$NEO4J_WAIT_SECONDS" ] || die "the test Neo4j did not answer within ${NEO4J_WAIT_SECONDS}s"
+neo4j_run() { # neo4j_run dump|load DIR MODE : a one-shot container of the image of the test container, no network
+  local flag=--from-path=/backups
+  [ "$1" = dump ] && flag=--to-path=/backups
+  docker run --rm --network none --hostname localhost --memory 1g --volumes-from "$N4_CID" -v "$2:/backups$3" "$N4_IMAGE" \
+    neo4j-admin database "$1" "$NEO4J_DB" "$flag" --overwrite-destination=true \
+    </dev/null >"$WORK/neo4j-$1.log" 2>&1
+}
+neo4j_wait() { # neo4j_wait : until Bolt answers, or the wait is over
+  local waited=0
+  until neo4j_count "$N4_CID" "RETURN 1" >/dev/null 2>&1; do
+    [ "$waited" -lt "$NEO4J_WAIT_SECONDS" ] || return 1
     sleep 5
     waited=$((waited + 5))
   done
-  rels=$(neo4j_count "$cid" "MATCH ()-[r]->() RETURN count(r)") || die "could not count the restored relationships"
+}
+# Put the saved graph back into the test Neo4j, and leave the container as it was found (running or stopped).
+neo4j_put_back() {
+  if [ "$(docker inspect -f '{{.State.Running}}' "$N4_CID" 2>/dev/null || echo false)" = true ]; then
+    docker stop -t 60 "$N4_CID" >/dev/null || { echo "seshat-restore-check: docker stop failed while the saved graph is put back" >&2; return 1; }
+  fi
+  if ! neo4j_run load "$WORK/saved" ":ro"; then
+    echo "seshat-restore-check: the load of the saved graph failed: $(tail -c 300 "$WORK/neo4j-load.log" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  N4_DIRTY=0
+  if [ "$N4_WAS_RUNNING" = true ]; then
+    docker start "$N4_CID" >/dev/null || { echo "seshat-restore-check: the test Neo4j did not start again" >&2; return 1; }
+    neo4j_wait || { echo "seshat-restore-check: the test Neo4j did not answer after the saved graph was put back" >&2; return 1; }
+  fi
+  NEO4J_STOPPED=""
+}
+check_neo4j() {
+  local name nodes rels want_nodes want_rels verdict=""
+  name=$(latest neo4j dump)
+  verify_copy "$name"
+  [ -r "$DIR/$name.counts" ] || die "$name has no .counts file"
+  N4_CID=$(find_container "$NEO4J_SERVICE" all)
+  [ -n "$N4_CID" ] || die "the test Neo4j ($NEO4J_SERVICE of project $PROJECT) does not exist (make test-infra-up)"
+  N4_IMAGE=$(docker inspect -f '{{.Config.Image}}' "$N4_CID") || die "docker inspect failed"
+  N4_WAS_RUNNING=$(docker inspect -f '{{.State.Running}}' "$N4_CID") || die "docker inspect failed"
+  install -d -m 755 "$WORK/n4"
+  install -m 644 "$DIR/$name" "$WORK/n4/$NEO4J_DB.dump"
+  install -d -m 777 "$WORK/saved" # the Neo4j user of the one-shot container (uid 7474) writes here
+  if [ "$N4_WAS_RUNNING" = true ]; then
+    NEO4J_STOPPED=$N4_CID
+    log "neo4j: stopping the TEST container: its graph is saved, replaced by the production copy for the check, and put back"
+    docker stop -t 60 "$N4_CID" >/dev/null || die "docker stop failed"
+  fi
+  # 1. Save the graph of the test stack. Nothing is loaded if this fails.
+  neo4j_run dump "$WORK/saved" "" || die "could not save the graph of the test Neo4j; nothing was loaded (exit $?): $(tail -c 300 "$WORK/neo4j-dump.log" | tr '\n' ' ')"
+  [ -s "$WORK/saved/$NEO4J_DB.dump" ] || die "the saved graph of the test Neo4j is empty; nothing was loaded"
+  # 2. Load the production copy. From here the exit trap puts the saved graph back.
+  N4_DIRTY=1
+  neo4j_run load "$WORK/n4" ":ro" || die "neo4j-admin load failed (exit $?): $(tail -c 300 "$WORK/neo4j-load.log" | tr '\n' ' ')"
+  docker start "$N4_CID" >/dev/null || die "the test Neo4j did not start"
+  neo4j_wait || die "the test Neo4j did not answer within ${NEO4J_WAIT_SECONDS}s"
+  nodes=$(neo4j_count "$N4_CID" "MATCH (n) RETURN count(n)") || die "could not count the restored nodes"
+  rels=$(neo4j_count "$N4_CID" "MATCH ()-[r]->() RETURN count(r)") || die "could not count the restored relationships"
   want_nodes=$(awk -F'\t' '$1 == "nodes" { print $2 }' "$DIR/$name.counts")
   want_rels=$(awk -F'\t' '$1 == "relationships" { print $2 }' "$DIR/$name.counts")
   printf 'nodes\t%s restored\t%s recorded by the backup\n' "$nodes" "$want_nodes"
   printf 'relationships\t%s restored\t%s recorded by the backup\n' "$rels" "$want_rels"
   if [ "$want_nodes" = unknown ] || [ "$want_rels" = unknown ]; then
     log "neo4j: the backup ran while Neo4j was stopped, so it recorded no counts: the restore worked and the counts are above, with no comparison"
-    return 0
+  elif ! [[ $want_nodes =~ ^[0-9]+$ && $want_rels =~ ^[0-9]+$ ]]; then
+    verdict="the counts file of $name is not readable"
+  elif ! within_slack "$nodes" "$want_nodes"; then
+    verdict="nodes: $nodes restored, $want_nodes recorded (more than the slack)"
+  elif ! within_slack "$rels" "$want_rels"; then
+    verdict="relationships: $rels restored, $want_rels recorded (more than the slack)"
   fi
-  [[ $want_nodes =~ ^[0-9]+$ && $want_rels =~ ^[0-9]+$ ]] || die "the counts file of $name is not readable"
-  within_slack "$nodes" "$want_nodes" || die "nodes: $nodes restored, $want_nodes recorded (more than the slack)"
-  within_slack "$rels" "$want_rels" || die "relationships: $rels restored, $want_rels recorded (more than the slack)"
-  log "neo4j: $nodes nodes and $rels relationships restored, equal to the record within the slack"
+  # 3. Put the saved graph back, then give the verdict.
+  neo4j_put_back || die "the saved graph of the test Neo4j was not put back"
+  [ -z "$verdict" ] || die "$verdict"
+  log "neo4j: $nodes nodes and $rels relationships restored, equal to the record within the slack; the saved graph of the test stack is back"
 }
 
 case "$STORE" in

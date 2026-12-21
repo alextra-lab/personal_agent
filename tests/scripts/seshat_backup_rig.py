@@ -335,7 +335,11 @@ case "$1" in
       *" neo4j-admin database load "*)
         [ "$(n4_state)" = stopped ] || { echo "the database is in use" >&2; exit 1; }
         [ -f "$host/neo4j.dump" ] || { echo "no dump file" >&2; exit 1; }
-        [ "${STUB_N4_LOAD:-ok}" = ok ] || { echo "load failed" >&2; exit 1; }
+        n=$(( $(cat "$SHIM_LOG_DIR/loads.count" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$SHIM_LOG_DIR/loads.count"
+        case "${STUB_N4_LOAD:-ok}" in
+          fail) echo "load failed" >&2; exit 1 ;;
+          fail_first) [ "$n" -gt 1 ] || { echo "load failed" >&2; exit 1; } ;;
+        esac
         exit 0 ;;
     esac
     exit 0 ;;
@@ -386,6 +390,7 @@ def make_rig(tmp_path: Path, key_pair: tuple[Path, Path]) -> Iterator[Rig]:
         "SESHAT_BACKUP_NEO4J_WAIT_INTERVAL": "1",
         "SESHAT_RESTORE_LOCK": str(tmp_path / "pytest.lock"),
         "SESHAT_RESTORE_LOCK_WAIT": "1",
+        "SESHAT_RESTORE_LOCK_OWNER_REF": str(tmp_path),
     }
     es.indices = {
         "user-turn-ratings-2026-12": [
@@ -394,6 +399,11 @@ def make_rig(tmp_path: Path, key_pair: tuple[Path, Path]) -> Iterator[Rig]:
         "agent-insights-2026-12": [
             {"_id": f"i{i}", "_source": {"title": "line\nbreak é", "n": i}} for i in range(2)
         ],
+        "agent-captains-captures-2026-12": [
+            {"_id": "c0", "_source": {"trace_id": "t0", "capture": "x"}},
+            {"_id": "c1", "_source": {"trace_id": "t1", "capture": "y"}},
+        ],
+        "agent-captains-reflections-2026-12": [{"_id": "f0", "_source": {"proposal": "p"}}],
         "agent-logs-2026-12": [{"_id": "l0", "_source": {"message": "a plain log"}}],
     }
     yield Rig(tmp_path, s3, ntfy, es, backup_dir, home, port, es_port, env)

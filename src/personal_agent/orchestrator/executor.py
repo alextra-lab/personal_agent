@@ -3247,6 +3247,8 @@ def _emit_cadence_monitor_doc(
 
 def _emit_cache_reset_decision(
     ctx: ExecutionContext,
+    *,
+    acting: bool,
 ) -> "tuple[ResetDecision, dict[str, Any], str] | None":
     """Evaluate the cache-reset scheduler and log the decision. Never acts.
 
@@ -3263,6 +3265,10 @@ def _emit_cache_reset_decision(
 
     Args:
         ctx: Execution context for the turn.
+        acting: Whether the caller goes on to perform the reset when the decision says so.
+            ``False`` on the gateway path, where nothing acts; the emit carries it as
+            ``acting`` and ``mode`` so a ``holding`` or ``optimum`` verdict is not read as
+            a mechanism that can fire (FRE-1136).
 
     Returns:
         ``(decision, scheduler_inputs, backend)``, or ``None`` when there is no session
@@ -3307,6 +3313,10 @@ def _emit_cache_reset_decision(
         # every turn and never says how near the edge we were.
         accumulated_tokens=inputs["accumulated_tokens"],
         accum_max_tokens=inputs["accum_max_tokens"],
+        # FRE-1136: whether anything follows this verdict. On the gateway path nothing
+        # does, so ``should_reset=True`` there is a reading, not a reset.
+        acting=acting,
+        mode="act" if acting else "evaluate_only",
     )
     return decision, inputs, backend
 
@@ -3322,7 +3332,7 @@ async def _maybe_frozen_reset(ctx: ExecutionContext) -> None:
         ctx: Execution context (``ctx.messages`` and ``ctx.salient_highlights``
             are updated in place on a reset).
     """
-    evaluated = _emit_cache_reset_decision(ctx)
+    evaluated = _emit_cache_reset_decision(ctx, acting=True)
     if evaluated is None:
         return
     decision, inputs, backend = evaluated
@@ -6418,7 +6428,7 @@ async def step_init(
         # touched, keeping this to visibility with no compaction behaviour change. Whether
         # the reset itself should run on this path is the separate, larger review that this
         # emit exists to give ground truth to.
-        _emit_cache_reset_decision(ctx)
+        _emit_cache_reset_decision(ctx, acting=False)
         # ADR-0154 D6 (FRE-1512): the size of the planner's history render for this turn,
         # stamped on the four register types before any expansion decision, so a turn
         # where the planner does not run still records the size it would have received.

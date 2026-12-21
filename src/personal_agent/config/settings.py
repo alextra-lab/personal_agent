@@ -4145,6 +4145,39 @@ def enforce_experimental_litellm_handler_disabled(config: AppConfig) -> None:
     )
 
 
+def warn_unsatisfiable_cache_reset_min_run(config: "AppConfig") -> None:
+    """Warn when a cache-reset ``min_run`` floor exceeds the user turns the history keeps (FRE-1136).
+
+    ``turns_since_reset`` counts the user messages in the working history. The history
+    slice keeps at most ``conversation_max_history_messages // 2`` of them, and the turn
+    in progress adds one. A floor above that count makes the scheduler answer
+    ``below_min_run`` for ever.
+
+    Warn only, never raise: the two values can contradict each other in a running
+    deployment, and a refusal would stop the gateway from starting. Changing either value
+    is a separate decision. A plain function called from ``load_app_config()``, like the
+    other boot checks, so it logs once at startup and not on every ``AppConfig()`` built
+    by a test.
+
+    Args:
+        config: The loaded application configuration.
+    """
+    reachable = config.conversation_max_history_messages // 2 + 1
+    floors = {
+        "cache_reset_min_run_turns_local": config.cache_reset_min_run_turns_local,
+        "cache_reset_min_run_turns_cloud": config.cache_reset_min_run_turns_cloud,
+    }
+    unsatisfiable = {name: value for name, value in floors.items() if value > reachable}
+    if unsatisfiable:
+        log.warning(
+            "cache_reset_min_run_unsatisfiable",
+            conversation_max_history_messages=config.conversation_max_history_messages,
+            max_user_turns_in_history=reachable,
+            unsatisfiable=unsatisfiable,
+            effect="the cache-reset scheduler holds with below_min_run for ever on these backends",
+        )
+
+
 def load_app_config() -> AppConfig:
     """Load and validate application configuration.
 
@@ -4174,6 +4207,7 @@ def load_app_config() -> AppConfig:
         enforce_reasoning_declaration(config)
         enforce_experimental_litellm_handler_disabled(config)
         _log_active_substrate_profile(config)
+        warn_unsatisfiable_cache_reset_min_run(config)
         log.info(
             "app_config_loaded",
             environment=config.environment.value,

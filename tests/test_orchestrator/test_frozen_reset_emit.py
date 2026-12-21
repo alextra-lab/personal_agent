@@ -173,6 +173,47 @@ async def test_gateway_path_emits_cache_reset_decision_exactly_once(
 
 
 @pytest.mark.asyncio
+async def test_gateway_emit_states_it_cannot_act(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FRE-1136: the gateway emit says it is observation without actuation.
+
+    Without the field, a dashboard reads a per-turn ``holding`` series as a mechanism that
+    could fire. Red before the fix: the payload has no ``acting`` key.
+    """
+    ctx = _gateway_ctx([{"role": "user", "content": "hello"}])
+    calls = await _drive_gateway_turn(monkeypatch, ctx)
+
+    payload = _decisions(calls)[0]
+    assert payload["acting"] is False
+    assert payload["mode"] == "evaluate_only"
+
+
+@pytest.mark.asyncio
+async def test_gateway_emit_acting_false_even_when_reset_worthy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FRE-1136: a ``should_reset=True`` verdict on the gateway path still reads acting=False."""
+    monkeypatch.setattr(
+        ex,
+        "_derive_reset_inputs",
+        lambda messages, backend: {
+            "turns_since_reset": 99,
+            "accumulated_tokens": 999_999,
+            "accum_max_tokens": 1,
+            "min_run_turns": 1,
+            "reset_cost_tokens": 1.0,
+            "delta_turn_tokens": 1.0,
+            "quality_token_weight": 4000.0,
+            "quality_slope": 0.0,
+        },
+    )
+    calls = await _drive_gateway_turn(monkeypatch, _gateway_ctx([{"role": "user", "content": "x"}]))
+
+    payload = _decisions(calls)[0]
+    assert payload["should_reset"] is True
+    assert payload["acting"] is False
+
+
+@pytest.mark.asyncio
 async def test_gateway_emit_carries_headroom_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     """FRE-944 AC-2: headroom is readable off one event, with no join.
 
@@ -315,6 +356,9 @@ async def test_legacy_helper_still_emits_exactly_once(monkeypatch: pytest.Monkey
     assert len(decisions) == 1
     assert "accumulated_tokens" in decisions[0]
     assert "accum_max_tokens" in decisions[0]
+    # FRE-1136: the legacy path is the one that can act on the verdict.
+    assert decisions[0]["acting"] is True
+    assert decisions[0]["mode"] == "act"
 
 
 @pytest.mark.asyncio

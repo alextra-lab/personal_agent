@@ -17,6 +17,7 @@ See: ADR-0035 (seshat-backend-decision), Enhancement 1
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -61,6 +62,13 @@ _MANAGED_MAX_BATCH = 25
 # Instruction prefix for query-mode embeddings (Qwen3-Embedding format).
 # Documents are embedded without a prefix.
 _QUERY_PREFIX = "Instruct: Given a query, retrieve relevant entities and passages\nQuery: "
+
+#: Wait before the one retry of a recall query embedding (FRE-1120), in seconds.
+_QUERY_RETRY_DELAY_S = 0.5
+
+#: Deadline of that retry attempt, in seconds. A hung endpoint must cost a few seconds, not
+#: the client's own timeout. The first attempt keeps the client's timeout; only the retry is cut.
+_QUERY_RETRY_TIMEOUT_S = 4.0
 
 # The OpenAI SDK's default ``User-Agent: OpenAI/Python <ver>`` trips a Cloudflare
 # WAF managed rule on the gateway (a 403 "request blocked", which would degrade
@@ -242,6 +250,54 @@ async def _generate_vectors(
         ]
 
 
+async def _generate_query_vectors(
+    texts: list[str],
+    settings: AppConfig,
+    *,
+    trace_id: str | None = None,
+    session_id: str | None = None,
+) -> list[list[float]]:
+    """Embed mode-prefixed recall *texts*, with one short retry (FRE-1120).
+
+    A recall embedder failure otherwise ends as a zero vector, and the turn answers without
+    memory. The FRE-1116 analysis caught one that succeeded 37 seconds later, so a transient
+    blip is worth one more attempt. The retry waits ``_QUERY_RETRY_DELAY_S``, then runs under a
+    ``_QUERY_RETRY_TIMEOUT_S`` deadline. It stacks on the retries the provider client and the
+    managed fallback already make. A second failure propagates to the caller, which returns the
+    zero vector exactly as before.
+
+    Args:
+        texts: Already mode-prefixed query texts.
+        settings: Active application settings.
+        trace_id: Request trace id, forwarded to the billed paths.
+        session_id: Session id, forwarded to the billed paths.
+
+    Returns:
+        One vector per text.
+
+    Raises:
+        Exception: Whatever the second attempt raised. ``asyncio.TimeoutError`` when it hung
+            past the deadline.
+    """
+    try:
+        return await _generate_vectors(texts, settings, trace_id=trace_id, session_id=session_id)
+    except Exception as first_error:
+        logger.warning(
+            "embedding_query_retry",
+            error=str(first_error) or type(first_error).__name__,
+            delay_s=_QUERY_RETRY_DELAY_S,
+            timeout_s=_QUERY_RETRY_TIMEOUT_S,
+            trace_id=trace_id,
+        )
+        await asyncio.sleep(_QUERY_RETRY_DELAY_S)
+        vectors = await asyncio.wait_for(
+            _generate_vectors(texts, settings, trace_id=trace_id, session_id=session_id),
+            timeout=_QUERY_RETRY_TIMEOUT_S,
+        )
+        logger.info("embedding_query_retry_recovered", trace_id=trace_id)
+        return vectors
+
+
 async def generate_embedding(
     text: str | None,
     *,
@@ -254,7 +310,9 @@ async def generate_embedding(
     Args:
         text: Text to embed. Returns zero vector for empty/None.
         mode: "document" embeds text as-is; "query" prepends the
-            Qwen3-Embedding instruction prefix for asymmetric search.
+            Qwen3-Embedding instruction prefix for asymmetric search. A "query"
+            call that fails is retried once, within a few seconds (FRE-1120);
+            a "document" call makes one attempt.
         trace_id: Request/consolidation trace id, forwarded to the billed
             paths (managed OVH, billed fallback) for cost attribution (FRE-974,
             FRE-1750). ``None`` skips cost recording for this call, it does not
@@ -276,9 +334,8 @@ async def generate_embedding(
     embed_text = f"{_QUERY_PREFIX}{text}" if mode == "query" else text
 
     try:
-        vectors = await _generate_vectors(
-            [embed_text], settings, trace_id=trace_id, session_id=session_id
-        )
+        generate = _generate_query_vectors if mode == "query" else _generate_vectors
+        vectors = await generate([embed_text], settings, trace_id=trace_id, session_id=session_id)
         return [float(x) for x in vectors[0]]
 
     except Exception as exc:
@@ -321,9 +378,8 @@ async def generate_embeddings_batch(
     embed_texts = [f"{_QUERY_PREFIX}{t}" for t in texts] if mode == "query" else texts
 
     try:
-        return await _generate_vectors(
-            embed_texts, settings, trace_id=trace_id, session_id=session_id
-        )
+        generate = _generate_query_vectors if mode == "query" else _generate_vectors
+        return await generate(embed_texts, settings, trace_id=trace_id, session_id=session_id)
 
     except Exception as exc:
         logger.warning(

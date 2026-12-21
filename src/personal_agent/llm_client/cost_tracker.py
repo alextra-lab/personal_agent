@@ -160,6 +160,8 @@ class CostTrackerService:
         latency_ms: int | None = None,
         cache_read_input_tokens: int | None = None,
         cache_creation_input_tokens: int | None = None,
+        cost_native: float | None = None,
+        cost_currency: str | None = None,
     ) -> int | None:
         """Record an API call cost to the database.
 
@@ -185,6 +187,13 @@ class CostTrackerService:
                 ``None`` for non-Anthropic providers or calls without caching.
             cache_creation_input_tokens: Anthropic cache-creation tokens
                 (FRE-437). ``None`` for non-Anthropic providers.
+            cost_native: The amount the vendor billed, in ``cost_currency``
+                (FRE-899). Set only for a vendor that bills outside USD, such as
+                the EUR embedders; ``cost_usd`` is that amount converted at
+                write time. ``None`` means the call was billed in USD.
+            cost_currency: ISO 4217 code of ``cost_native``, such as ``"EUR"``.
+                Pass it together with ``cost_native``. A row with neither names
+                no FRE-899 column, so chat rows need no migration to be written.
 
         Returns:
             ID of inserted record, or ``None`` if the pool is unavailable or
@@ -212,16 +221,7 @@ class CostTrackerService:
 
         try:
             async with self.pool.acquire() as conn:
-                record_id = await conn.fetchval(
-                    """
-                    INSERT INTO api_costs (
-                        timestamp, provider, model,
-                        input_tokens, output_tokens, cost_usd,
-                        cache_read_input_tokens, cache_creation_input_tokens,
-                        trace_id, session_id, purpose, latency_ms
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-                    RETURNING id
-                    """,
+                row_args = (
                     datetime.now(timezone.utc),
                     provider,
                     model,
@@ -235,6 +235,36 @@ class CostTrackerService:
                     purpose,
                     latency_ms,
                 )
+                if cost_native is None or cost_currency is None:
+                    record_id = await conn.fetchval(
+                        """
+                        INSERT INTO api_costs (
+                            timestamp, provider, model,
+                            input_tokens, output_tokens, cost_usd,
+                            cache_read_input_tokens, cache_creation_input_tokens,
+                            trace_id, session_id, purpose, latency_ms
+                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                        RETURNING id
+                        """,
+                        *row_args,
+                    )
+                else:
+                    # FRE-899: needs migration 0049 (cost_native, cost_currency).
+                    record_id = await conn.fetchval(
+                        """
+                        INSERT INTO api_costs (
+                            timestamp, provider, model,
+                            input_tokens, output_tokens, cost_usd,
+                            cache_read_input_tokens, cache_creation_input_tokens,
+                            trace_id, session_id, purpose, latency_ms,
+                            cost_native, cost_currency
+                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                        RETURNING id
+                        """,
+                        *row_args,
+                        Decimal(str(cost_native)),
+                        cost_currency,
+                    )
 
                 # FRE-989: ``purpose`` (the budget role) and ``info`` level are
                 # both load-bearing. Without the field, Elasticsearch recorded
@@ -490,6 +520,36 @@ class CostTrackerService:
         return await self._get_cost_breakdown_by("model", days, provider)
 
 
+def vendor_usage_cost_usd(provider: str, model: str, usage: dict[str, Any]) -> float:
+    """Price the ``usage`` of one vendor reply with the pinned litellm registry (FRE-899).
+
+    Lives here because the provider SDKs are confined to ``llm_client/`` (ADR-0141). A tool that
+    calls a vendor outside ``LiteLLMClient`` asks this function for the cost.
+
+    Args:
+        provider: The litellm provider key, such as ``"perplexity"``.
+        model: The vendor model id, such as ``"sonar"``.
+        usage: A litellm-shaped ``usage`` dict (``prompt_tokens``, ``completion_tokens``,
+            and the vendor fields the registry knows).
+
+    Returns:
+        The cost in USD.
+
+    Raises:
+        Exception: Whatever litellm raises for an unknown model or an unusable ``usage``.
+            The caller decides whether to skip the row.
+    """
+    import litellm  # noqa: PLC0415 - heavy import, needed only on this path
+
+    return float(
+        litellm.completion_cost(
+            completion_response={"model": model, "choices": [], "usage": usage},
+            model=model,
+            custom_llm_provider=provider,
+        )
+    )
+
+
 async def record_vendor_cost(
     *,
     provider: str,
@@ -501,6 +561,8 @@ async def record_vendor_cost(
     purpose: str,
     latency_ms: int | None = None,
     output_tokens: int = 0,
+    cost_native: float | None = None,
+    cost_currency: str | None = None,
 ) -> None:
     """Best-effort record a paid call made outside ``LiteLLMClient`` (FRE-974).
 
@@ -535,6 +597,11 @@ async def record_vendor_cost(
         latency_ms: Wall-clock latency of the vendor call in milliseconds.
         output_tokens: Completion tokens, for generative paths. Zero for
             embedding and rerank calls, which produce no completion.
+        cost_native: The amount the vendor billed, in ``cost_currency`` (FRE-899,
+            ADR-0120 T0). Pass it only for a vendor that bills outside USD. The
+            caller converts it to ``cost_usd`` at write time; the row keeps both,
+            so the ledger can be restated when the rate changes.
+        cost_currency: ISO 4217 code of ``cost_native`` (``"EUR"``).
     """
     if not trace_id or not session_id:
         log.debug(
@@ -574,6 +641,8 @@ async def record_vendor_cost(
             session_id=session_uuid,
             purpose=purpose,
             latency_ms=latency_ms,
+            cost_native=cost_native,
+            cost_currency=cost_currency,
         )
     except Exception as exc:
         log.warning(

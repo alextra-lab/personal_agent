@@ -118,7 +118,12 @@ CREATE TABLE IF NOT EXISTS api_costs (
     trace_id UUID NOT NULL,
     session_id UUID,
     purpose VARCHAR(50),  -- 'user_request', 'second_brain', 'entity_extraction'
-    latency_ms INTEGER
+    latency_ms INTEGER,
+    -- FRE-899 (ADR-0120 T0): a vendor that bills outside USD (OVH and Scaleway embeddings: EUR)
+    -- keeps the billed amount and its currency here; cost_usd is that amount converted at write
+    -- time with settings.eur_usd_rate. NULL in both = billed in USD (cost_usd is the bill).
+    cost_native DECIMAL(18, 12),
+    cost_currency VARCHAR(3)
 );
 
 CREATE INDEX idx_api_costs_timestamp ON api_costs(timestamp DESC);

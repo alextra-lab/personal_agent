@@ -1786,9 +1786,12 @@ class AppConfig(BaseSettings):
         default=1.14,
         gt=0,
         description=(
-            "Static EUR->USD conversion rate for OVH's EUR-denominated embedding "
-            "cost (FRE-974, ADR-0120 T0). Approximate (XE mid-market, 2026-07-24) — "
-            "not a live FX feed. Override in .env as the rate drifts; a single-user "
+            "Static EUR->USD conversion rate for the EUR-denominated embedding cost "
+            "of OVH and the Scaleway fallback (FRE-974, ADR-0120 T0). Applied at write "
+            "time to fill api_costs.cost_usd; the EUR amount itself is stored in "
+            "api_costs.cost_native (FRE-899), so the ledger can be restated when the "
+            "rate changes. Approximate (XE mid-market, 2026-07-24) — not a live FX "
+            "feed. Override in .env as the rate drifts; a single-user "
             "cost-visibility ledger doesn't need to-the-cent accuracy."
         ),
     )

@@ -86,7 +86,10 @@ from personal_agent.llm_client.types import (
     LLMTimeout,
     is_context_window_error,
 )
-from personal_agent.orchestrator.context_window import estimate_messages_tokens
+from personal_agent.orchestrator.context_window import (
+    estimate_message_tokens,
+    estimate_messages_tokens,
+)
 from personal_agent.orchestrator.prompts import render_current_datetime_block
 from personal_agent.orchestrator.run_python_audit import (
     RUN_PYTHON,
@@ -609,6 +612,31 @@ def _extract_prompt_tokens(response: Any) -> int | None:
     return None
 
 
+def _estimate_added_tokens(messages: list[dict[str, Any]]) -> int:
+    """Estimate the prompt tokens that ``messages`` add on top of a measured prompt (FRE-1921).
+
+    The same estimate as :func:`~personal_agent.orchestrator.context_window.estimate_messages_tokens`,
+    except that a tool-result message counts at least one token per 3 characters. The tiktoken
+    estimate reads web-search text at about 4 characters per token where the model tokenizes
+    it at about 3, and a round's tool results are the largest part of what a round adds. Both
+    the context reserve and the landing trim use this, so they cannot disagree about it.
+
+    Args:
+        messages: The messages added since the last measured round.
+
+    Returns:
+        The estimated token count, never below the tiktoken estimate.
+    """
+    total = 0
+    for message in messages:
+        tokens = estimate_message_tokens(message)
+        content = message.get("content")
+        if message.get("role") == "tool" and isinstance(content, str):
+            tokens = max(tokens, -(-len(content) // 3))
+        total += tokens
+    return total
+
+
 def _estimate_next_prompt_tokens(state: "_ToolLoopState") -> int:
     """Estimate the prompt size the NEXT round call would send (FRE-1522).
 
@@ -625,10 +653,10 @@ def _estimate_next_prompt_tokens(state: "_ToolLoopState") -> int:
         The estimated prompt token count for the next round.
     """
     if state.last_round_prompt_tokens is not None:
-        return state.last_round_prompt_tokens + estimate_messages_tokens(
+        return state.last_round_prompt_tokens + _estimate_added_tokens(
             state.messages[state.last_round_message_count :]
         )
-    return estimate_messages_tokens(state.messages)
+    return _estimate_added_tokens(state.messages)
 
 
 def _trim_for_landing(
@@ -665,8 +693,10 @@ def _trim_for_landing(
     estimate of each result this function stubs. An estimate of the whole list reads
     web-search text at about 4 characters per token where the model tokenizes it at about
     3, and leaves out the ``tools`` array, so it called a prompt that the server measured
-    over the window a fit (trace dd68bc0c). The estimate of a stub is usually below the true
-    saving, so the error runs toward trimming too much, not too little. When there
+    over the window a fit (trace dd68bc0c). The added messages are counted by
+    :func:`_estimate_added_tokens`, which floors a tool result at 1 token per 3 characters.
+    A stub is credited only with the tiktoken estimate of what it removes, never with the
+    floor, so a stub never takes off more than the estimate of its tokens. When there
     is no measurement, the whole list is estimated and ``tools_tokens`` is added.
 
     Args:
@@ -699,11 +729,11 @@ def _trim_for_landing(
     droppable = [i for i in tool_indices[:-1] if messages[i].get("name") != "read_skill"]
     trimmed = list(messages)
     if measured_prompt_tokens is not None and 0 <= measured_message_count <= len(messages):
-        prompt_tokens = measured_prompt_tokens + estimate_messages_tokens(
+        prompt_tokens = measured_prompt_tokens + _estimate_added_tokens(
             messages[measured_message_count:]
         )
     else:
-        prompt_tokens = estimate_messages_tokens(messages) + tools_tokens
+        prompt_tokens = _estimate_added_tokens(messages) + tools_tokens
     dropped_results = 0
     dropped_chars = 0
     for i in droppable:

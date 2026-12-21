@@ -23,7 +23,11 @@ import structlog.testing
 
 from personal_agent.config import settings
 from personal_agent.orchestrator.context_window import estimate_messages_tokens
-from personal_agent.orchestrator.sub_agent import _trim_for_landing, run_sub_agent
+from personal_agent.orchestrator.sub_agent import (
+    _estimate_added_tokens,
+    _trim_for_landing,
+    run_sub_agent,
+)
 from personal_agent.orchestrator.sub_agent_types import SubAgentResult, SubAgentSpec
 
 CONTEXT_LENGTH = 131_072
@@ -140,7 +144,7 @@ class TestTrimUsesTheMeasuredBaseline:
     def test_the_tools_array_counts_when_there_is_no_measurement(self) -> None:
         """Without a baseline, the estimate adds the tokens of the tools array the call keeps."""
         messages = self._incident_messages()
-        fits_without_tools = estimate_messages_tokens(messages) + 4_096
+        fits_without_tools = _estimate_added_tokens(messages) + 4_096
         window = fits_without_tools + 100
 
         _, no_tools, _ = _trim_for_landing(messages, 4_096, window)
@@ -148,6 +152,74 @@ class TestTrimUsesTheMeasuredBaseline:
 
         assert no_tools == 0
         assert with_tools > 0
+
+    def test_a_result_that_tiktoken_undercounts_is_floored_at_one_token_per_three_chars(
+        self,
+    ) -> None:
+        """Web-search text tokenizes at about 3 characters per token; tiktoken reads about 4.
+
+        The last round's two results (12,000 characters each) came after the measurement. The
+        trim counts them at the floor, so it stubs more than the tiktoken figure would call for,
+        and the server-scale size then fits the window.
+        """
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": "worker system prompt"},
+            {"role": "user", "content": "research the topic"},
+        ]
+        for r in range(3):
+            ids = (f"r{r}a", f"r{r}b")
+            messages.append(_assistant(*ids))
+            messages.extend(_tool(i, "web_search", _text(8_000)) for i in ids)
+        measured_count = len(messages)
+        messages.append(_assistant("last-a", "last-b"))
+        messages.extend(_tool(i, "web_search", _text(12_000)) for i in ("last-a", "last-b"))
+        messages.append({"role": "user", "content": "Your context window is nearly full."})
+        delta = messages[measured_count:]
+
+        tiktoken_delta = estimate_messages_tokens(delta)
+        floored_delta = _estimate_added_tokens(delta)
+        gap = floored_delta - tiktoken_delta
+        stub = {**messages[2], "content": "[stubbed: web_search result, 8,000 chars, dropped]"}
+        one_stub = estimate_messages_tokens([messages[3]]) - estimate_messages_tokens([stub])
+        # The fixture is meaningful only if the floor alone is worth more than one stub.
+        assert tiktoken_delta < sum(len(str(m["content"])) // 3 for m in delta[1:3])
+        assert gap > one_stub
+        # By the tiktoken figure the baseline is over the window by a little less than one stub.
+        baseline = CONTEXT_LENGTH - 4_096 - tiktoken_delta + one_stub // 2
+
+        trimmed, dropped_results, _ = _trim_for_landing(
+            messages,
+            4_096,
+            CONTEXT_LENGTH,
+            measured_prompt_tokens=baseline,
+            measured_message_count=measured_count,
+        )
+
+        assert dropped_results >= 2
+        credited = estimate_messages_tokens(messages[:measured_count]) - estimate_messages_tokens(
+            trimmed[:measured_count]
+        )
+        size = baseline + _estimate_added_tokens(trimmed[measured_count:]) - credited
+        assert size + 4_096 <= CONTEXT_LENGTH
+
+    def test_a_stub_is_credited_with_the_tiktoken_figure_not_the_floor(self) -> None:
+        """A stub never takes off more than the tiktoken estimate of the result it removes."""
+        messages = self._incident_messages()
+        stub = {**messages[3], "content": "[stubbed: web_search result, 8,000 chars, dropped]"}
+        credit = estimate_messages_tokens([messages[3]]) - estimate_messages_tokens([stub])
+        floor = -(-8_000 // 3)
+        assert credit < floor  # the fixture's tiktoken figure is the lower one
+        baseline = CONTEXT_LENGTH - 4_096 + credit + 1  # one token more than one stub removes
+
+        _, dropped_results, _ = _trim_for_landing(
+            messages,
+            4_096,
+            CONTEXT_LENGTH,
+            measured_prompt_tokens=baseline - estimate_messages_tokens(messages[-1:]),
+            measured_message_count=len(messages) - 1,
+        )
+
+        assert dropped_results == 2
 
     def test_the_protected_messages_survive_a_baseline_far_over_the_window(self) -> None:
         """FRE-1522 and FRE-1639 intent: system, task, newest result and read_skill stay."""

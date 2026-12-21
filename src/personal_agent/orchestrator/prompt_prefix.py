@@ -32,6 +32,10 @@ log = get_logger(__name__)
 
 READ_SKILL_TOOL = "read_skill"
 
+# FRE-932: the tools that create an artifact. A turn that holds one of them gets the guidance on
+# when an artifact is warranted. artifact_list and artifact_read only look at artifacts.
+ARTIFACT_CREATING_TOOLS = frozenset({"artifact_draft", "artifact_write"})
+
 # FRE-1900: sentences of a tool description that send the model to another tool. A probe turn
 # holds a short allow-list, so a sentence is cut when the turn does not hold a tool that it names.
 # The text must match the description of the tool word for word; a test pins that, and a test
@@ -177,8 +181,9 @@ class BaseSystemPrompt:
     """The static system prompt before the tool blocks.
 
     Attributes:
-        text: The prompt: grounding contract, reasoning discipline, tool-error rule, deployment context, operator
-            stanza and skill catalog, in that order.
+        text: The prompt: grounding contract, reasoning discipline, tool-error rule, artifact
+            guidance (only with an artifact-creating tool), deployment context, operator stanza and
+            skill catalog, in that order.
         skill_catalog: The skill catalog block alone. Empty when no skill is listed, and when
             the turn does not hold ``read_skill``.
     """
@@ -207,6 +212,7 @@ def assemble_base_system_prompt(
         The prompt and its skill catalog.
     """
     from personal_agent.orchestrator.prompts import (  # noqa: PLC0415
+        ARTIFACT_GUIDANCE_PROMPT,
         GROUNDING_CONTRACT_PROMPT,
         REASONING_DISCIPLINE_PROMPT,
         TOOL_FAILURE_PROMPT,
@@ -219,6 +225,11 @@ def assemble_base_system_prompt(
     system_prompt = (
         f"{GROUNDING_CONTRACT_PROMPT}\n{REASONING_DISCIPLINE_PROMPT}\n{TOOL_FAILURE_PROMPT}"
     )
+    # FRE-932: when an artifact is warranted. Static text, so it stays in the cached prefix, and
+    # only for a turn that can create an artifact (FRE-1892): a probe turn or a mode without the
+    # artifact tools is not told about them.
+    if ARTIFACT_CREATING_TOOLS & set(tool_names):
+        system_prompt = f"{system_prompt}\n{ARTIFACT_GUIDANCE_PROMPT}"
 
     # Inject deployment context so the model doesn't try to access host-only paths.
     # Tool-name hints are appended later, only when tools are actually being passed

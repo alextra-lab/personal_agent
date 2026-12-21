@@ -38,6 +38,11 @@ import type {
   TurnStatus,
   TurnSummary,
 } from '@/lib/types';
+import {
+  loadApprovalDecision,
+  storeApprovalDecision,
+  type ApprovalDecision,
+} from '@/lib/approval-decision-store';
 import { ASK_OWNER_TOOL, parseAskOwnerQuestions } from '@/lib/ask-owner';
 import { mergeDevJob, parseDevJobCard } from '@/lib/dev-job';
 import { EFFORT_LEVELS } from '@/lib/effort';
@@ -68,9 +73,6 @@ const DRAFT_KEY = (sid: string) => `seshat_bg_draft_${sid}`;
 
 /** Resting "ok" rating persisted on turn completion (FRE-757; == imputation default). */
 const RATING_OK_DEFAULT = 2;
-
-/** The decisions of a tool approval card (ADR-0156 D8.3). */
-type ApprovalDecision = 'approve' | 'approve_session' | 'deny';
 
 /**
  * The APPROVAL_DECISION message of a tool approval card. A deny names no model (FRE-1824).
@@ -262,8 +264,9 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
   // id. An attach replays the request of the running turn, and the server has no "resolved"
   // event. A replayed request with a decision here does not show the card: the decision goes out
   // again. The server logs `ws.resolve_unknown_waiter` when the waiter is resolved already, and
-  // a decision that a half-open socket lost reaches the waiter. Not persisted: a reload starts
-  // empty.
+  // a decision that a half-open socket lost reaches the waiter. The same decisions are in
+  // localStorage (`approval-decision-store`), so a page that reloaded finds them. This map is
+  // the fallback when storage throws.
   const answeredApprovalsRef = useRef<Map<string, { decision: ApprovalDecision; model?: string }>>(
     new Map(),
   );
@@ -744,7 +747,9 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         const modelChoice = parseModelChoice(e.model_choice);
         if (modelChoice !== undefined) approvalData.model_choice = modelChoice;
         // FRE-1914: a replayed request that the owner answered. Send the decision again.
-        const stored = answeredApprovalsRef.current.get(approvalData.request_id);
+        const stored =
+          answeredApprovalsRef.current.get(approvalData.request_id) ??
+          loadApprovalDecision(approvalData.request_id);
         if (stored !== undefined) {
           const resent = streamRef.current?.send(
             approvalDecisionMessage(approvalData.request_id, stored.decision, stored.model),
@@ -1114,6 +1119,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         request_id,
         model !== undefined && decision !== 'deny' ? { decision, model } : { decision },
       );
+      storeApprovalDecision(request_id, decision, model);
       setPendingApproval(null);
     },
     [pendingApproval],

@@ -22,6 +22,7 @@ vi.mock('@/lib/submitTurnRating', () => ({
 }));
 
 import { useAgentStream } from '@/hooks/useAgentStream';
+import { APPROVAL_DECISIONS_KEY } from '@/lib/approval-decision-store';
 
 let sockets: FakeSocket[] = [];
 
@@ -208,5 +209,98 @@ describe('FRE-1914 a replayed card that the owner answered', () => {
     act(() => socket.deliver(approvalCard(2, { request_id: other })));
     expect(hook.result.current.pendingApproval?.request_id).toBe(other);
     expect(decisionsOn(socket)).toHaveLength(1);
+  });
+});
+
+/** A page that reloaded: a new hook instance attaches, and the server replays the turn. */
+async function reloadAndAttach() {
+  const hook = renderHook(() => useAgentStream(SESSION));
+  await act(async () => {
+    hook.result.current.attach(SESSION);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const socket = sockets[sockets.length - 1];
+  act(() => socket.onopen?.(new Event('open')));
+  return { hook, socket };
+}
+
+describe('FRE-1914 a decision survives a page reload', () => {
+  it('a fresh hook instance sends the stored decision again and shows no card', async () => {
+    const first = await openTurn();
+    act(() => first.socket.deliver(approvalCard(1, { model_choice: MODEL_CHOICE })));
+    act(() => first.hook.result.current.handleApprovalDecision('approve', 'model-b'));
+    first.hook.unmount();
+
+    const { hook, socket } = await reloadAndAttach();
+    expect(socket).not.toBe(first.socket);
+    act(() => socket.deliver(approvalCard(1, { model_choice: MODEL_CHOICE })));
+    expect(hook.result.current.pendingApproval).toBeNull();
+    expect(decisionsOn(socket)).toEqual([
+      {
+        type: 'APPROVAL_DECISION',
+        request_id: APPROVAL_ID,
+        decision: 'approve',
+        model: 'model-b',
+      },
+    ]);
+  });
+
+  it('a fresh instance shows a card that the owner never answered', async () => {
+    const { hook, socket } = await reloadAndAttach();
+    act(() => socket.deliver(approvalCard(1)));
+    expect(hook.result.current.pendingApproval?.request_id).toBe(APPROVAL_ID);
+    expect(decisionsOn(socket)).toHaveLength(0);
+  });
+
+  it('a fresh instance shows the card when the stored decision is older than one hour', async () => {
+    const first = await openTurn();
+    act(() => first.socket.deliver(approvalCard(1)));
+    act(() => first.hook.result.current.handleApprovalDecision('approve'));
+    first.hook.unmount();
+    vi.setSystemTime(new Date('2026-12-05T17:28:00.000Z'));
+
+    const { hook, socket } = await reloadAndAttach();
+    act(() => socket.deliver(approvalCard(1)));
+    expect(hook.result.current.pendingApproval?.request_id).toBe(APPROVAL_ID);
+    expect(decisionsOn(socket)).toHaveLength(0);
+  });
+
+  it('keeps the decision in the page when localStorage throws, and logs nothing', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { hook, socket } = await openTurn();
+    act(() => socket.deliver(approvalCard(1)));
+    const boom = () => {
+      throw new Error('QuotaExceededError');
+    };
+    // Only the key of the store throws: the client keeps its own watermark in localStorage.
+    const realSet = Storage.prototype.setItem;
+    const realGet = Storage.prototype.getItem;
+    const set = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === APPROVAL_DECISIONS_KEY) boom();
+        realSet.call(this, key, value);
+      });
+    const get = vi
+      .spyOn(Storage.prototype, 'getItem')
+      .mockImplementation(function (this: Storage, key: string) {
+        if (key === APPROVAL_DECISIONS_KEY) boom();
+        return realGet.call(this, key);
+      });
+    try {
+      act(() => hook.result.current.handleApprovalDecision('deny'));
+      expect(hook.result.current.pendingApproval).toBeNull();
+      replay(hook, socket, approvalCard(1));
+      expect(hook.result.current.pendingApproval).toBeNull();
+      expect(decisionsOn(socket).map((m) => m.decision)).toEqual(['deny', 'deny']);
+      expect(log).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      set.mockRestore();
+      get.mockRestore();
+      log.mockRestore();
+      warn.mockRestore();
+    }
   });
 });

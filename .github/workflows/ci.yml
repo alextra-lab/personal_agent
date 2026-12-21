@@ -14,7 +14,8 @@
 #                          full recovery/skill-routing surveys, manual device tests.
 #
 # Jobs:
-#   backend-unit        — `make test` (all unit tests, no Postgres/LLM required)
+#   backend-unit        — all unit tests, no Postgres/LLM required (skips on a PR that
+#                         changes no `backend` path, FRE-1912)
 #   backend-integration — `pytest -m integration -k transport` against a real
 #                         Postgres service container (FRE-390 / FRE-400 Tier-2)
 #   lint                — mypy + ruff-check + ruff-format
@@ -46,6 +47,14 @@ jobs:
         id: filter
         with:
           filters: |
+            # `backend-unit` skips when none of these changed (FRE-1912). The list holds every
+            # tracked path outside the source trees that a unit test reads (found 2026-12-21 by
+            # tracing the file opens, stats and subprocess arguments of the whole suite). A new
+            # test that reads another path must add it here.
+            # NOT listed on purpose: `docs/` outside the entries below. Two tests,
+            # tests/docs/test_old_skills_path_guard.py and
+            # tests/personal_agent/tools/test_old_tool_name_guard.py, scan every live document for
+            # a retired name. A docs-only PR skips them. The push to main runs them after the merge.
             backend:
               - 'src/**'
               - 'tests/**'
@@ -55,7 +64,28 @@ jobs:
               - 'skills/**'
               - 'pyproject.toml'
               - 'uv.lock'
-              - '.github/workflows/ci.yml'
+              - '.github/workflows/**'
+              - '.github/dependabot.yml'
+              - 'Makefile'
+              - 'Dockerfile*'
+              - 'docker-compose*.yml'
+              - '.dockerignore'
+              - '.gitignore'
+              - '.env.example'
+              - '.pre-commit-config.yaml'
+              - 'CLAUDE.md'
+              - 'sgconfig.yml'
+              - '.ast-grep/**'
+              - '.claude/hooks/**'
+              - '.claude/settings.json'
+              - '.claude/skills/**'
+              - 'infrastructure/**'
+              - 'seshat-pwa/package-lock.json'
+              - 'docs/external-skills/**'
+              - 'docs/reference/artifact-builder/**'
+              - 'docs/research/2026-04-28-skill-docs-empirical-test-results.md'
+              - 'docs/architecture_decisions/ADR-0138-*'
+              - 'docs/architecture_decisions/ADR-0157-*'
             pwa:
               - 'seshat-pwa/**'
               - '.github/workflows/ci.yml'
@@ -64,6 +94,8 @@ jobs:
   backend-unit:
     name: Backend unit tests
     runs-on: ubuntu-24.04
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.backend == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -104,9 +136,14 @@ jobs:
       # ADR-0156 AC-1 (FRE-1575): coverage is measured over the tool, MCP and orchestrator
       # packages so the next step can prove that every line building a tool failure ran.
       # pytest-cov is a dev extra, which `uv sync` does not install, hence `--with`.
+      #
+      # FRE-1912: `-n auto` runs one worker per runner CPU (4 on ubuntu-24.04, a public
+      # repository). pytest-xdist is pinned in the `dev` dependency group, which `uv sync`
+      # installs. It needs the same test ids in every worker: never put uuid4(), a random
+      # value or a set iteration order in a parametrize list.
       - name: Run unit tests
         run: >-
-          uv run --with "pytest-cov==7.1.0" python -m pytest -m "not integration" -q --tb=short
+          uv run --with "pytest-cov==7.1.0" python -m pytest -n auto -m "not integration" -q --tb=short
           --durations=50
           --cov=src/personal_agent/tools --cov=src/personal_agent/mcp
           --cov=src/personal_agent/orchestrator --cov-report=json:coverage-tools.json

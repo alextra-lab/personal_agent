@@ -243,5 +243,6 @@ skips = ["B101"]  # Skip assert_used (fine in tests)
 [dependency-groups]
 dev = [
     "mypy>=1.19.1",
+    "pytest-xdist==3.9.0",  # FRE-1912 — CI runs the unit tests with `-n auto`; exact pin. CI's `uv sync` installs this group; the gateway image (`--no-dev`) does not
     "numpy>=2.0.0",  # FRE-1715 — tests/evaluation and scripts/eval import numpy; dspy 3.4 no longer pulls it in. CI's `uv sync` installs this group; the gateway image (`--no-dev`) does not
 ]

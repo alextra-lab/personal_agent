@@ -83,6 +83,8 @@ EXPECTED: Mapping[str, str] = {
     "POSTGRES_PASSWORD": "Compose interpolation only.",
     "SESHAT_APP_PASSWORD": "Compose interpolation only; eval uses its own (FRE-1344).",
     "NEO4J_PASSWORD": "Compose interpolation only.",
+    "EVAL_POSTGRES_PASSWORD": "Compose interpolation only; eval has its own (FRE-733).",
+    "EVAL_NEO4J_PASSWORD": "Compose interpolation only; eval has its own (FRE-733).",
     "STUDY_NEO4J_PASSWORD": "Study harness only.",
     "CLOUDFLARE_TUNNEL_TOKEN": "cloudflared only.",
     "NEO4J_ADVERTISED_ADDRESS": "neo4j service only.",

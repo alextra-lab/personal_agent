@@ -19,6 +19,13 @@
 #            The isolation is still right, and now load-bearing: the bus is enabled
 #            below, which is what would have armed the path.
 #
+# FRE-733 — Eval credentials: postgres-eval and neo4j-eval read EVAL_POSTGRES_PASSWORD and
+#            EVAL_NEO4J_PASSWORD, never production's POSTGRES_PASSWORD / NEO4J_PASSWORD. A leaked
+#            eval password must not open production data. The defaults are the committed dev
+#            values (the same ones `.env.example` documents); both ports listen on 127.0.0.1
+#            only. A database keeps the password of its first start, so an eval volume that was
+#            created with production's password must be rotated or wiped once.
+#
 # Layered on top of docker-compose.cloud.yml.  Adds two seshat-gateway
 # instances (control + treatment) plus isolated eval substrate services.
 # Docker DNS, GNU procps, and /app/* paths all match the prod container.
@@ -93,7 +100,7 @@ services:
     container_name: cloud-sim-postgres-eval
     environment:
       POSTGRES_USER: agent
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_PASSWORD: ${EVAL_POSTGRES_PASSWORD:-agent_dev_password}
       POSTGRES_DB: personal_agent
     volumes:
       - seshat_postgres_eval:/var/lib/postgresql/data
@@ -117,7 +124,7 @@ services:
     image: neo4j:5.26.33-community@sha256:ec10d705830a340c7438e125cb5c4f90522b85369d877c9a581c3de5974ab3d6
     container_name: cloud-sim-neo4j-eval
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?NEO4J_PASSWORD required}
+      NEO4J_AUTH: neo4j/${EVAL_NEO4J_PASSWORD:-neo4j_dev_password}
       NEO4J_PLUGINS: '["apoc"]'
       NEO4J_dbms_usage__report_enabled: "false"
       NEO4J_dbms_security_allow__csv__import__from__file__urls: "true"
@@ -233,10 +240,10 @@ services:
       # auth failure on any host with a populated .env. Eval credentials stay independent
       # of production's by construction (FRE-733's direction), so leave this unset.
       AGENT_DATABASE_URL: postgresql+asyncpg://seshat_app:${SESHAT_APP_EVAL_PASSWORD:-seshat_app_dev_password}@postgres-eval:5432/personal_agent
-      AGENT_DATABASE_ADMIN_URL: postgresql+asyncpg://agent:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres-eval:5432/personal_agent
+      AGENT_DATABASE_ADMIN_URL: postgresql+asyncpg://agent:${EVAL_POSTGRES_PASSWORD:-agent_dev_password}@postgres-eval:5432/personal_agent
       AGENT_NEO4J_URI: bolt://neo4j-eval:7687
       AGENT_NEO4J_USER: neo4j
-      AGENT_NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD required}
+      AGENT_NEO4J_PASSWORD: ${EVAL_NEO4J_PASSWORD:-neo4j_dev_password}
       AGENT_ELASTICSEARCH_URL: http://elasticsearch-eval:9200
       # FRE-1344 / ADR-0112 AC-1: owner_storage_allowlist defaults to production's compose
       # service names (postgres, neo4j, elasticsearch), so the private profile rejected
@@ -411,10 +418,10 @@ services:
       # auth failure on any host with a populated .env. Eval credentials stay independent
       # of production's by construction (FRE-733's direction), so leave this unset.
       AGENT_DATABASE_URL: postgresql+asyncpg://seshat_app:${SESHAT_APP_EVAL_PASSWORD:-seshat_app_dev_password}@postgres-eval:5432/personal_agent
-      AGENT_DATABASE_ADMIN_URL: postgresql+asyncpg://agent:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres-eval:5432/personal_agent
+      AGENT_DATABASE_ADMIN_URL: postgresql+asyncpg://agent:${EVAL_POSTGRES_PASSWORD:-agent_dev_password}@postgres-eval:5432/personal_agent
       AGENT_NEO4J_URI: bolt://neo4j-eval:7687
       AGENT_NEO4J_USER: neo4j
-      AGENT_NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD required}
+      AGENT_NEO4J_PASSWORD: ${EVAL_NEO4J_PASSWORD:-neo4j_dev_password}
       AGENT_ELASTICSEARCH_URL: http://elasticsearch-eval:9200
       # FRE-1344 / ADR-0112 AC-1: owner_storage_allowlist defaults to production's compose
       # service names (postgres, neo4j, elasticsearch), so the private profile rejected

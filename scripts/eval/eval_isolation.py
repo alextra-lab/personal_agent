@@ -60,7 +60,6 @@ gateway still shows recent model/tool activity from a prior one.
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -68,6 +67,7 @@ from typing import Any
 
 import httpx
 import structlog
+from scripts.eval import eval_credentials
 from scripts.eval.fre1337_intent_probe.behavioral import (
     CONSOLIDATION_SETTLE_TIMEOUT_S,
     EVAL_ES_INDEX,
@@ -460,21 +460,14 @@ class IsolatedArmRunner:
 
 
 def eval_neo4j_password() -> str:
-    """The ``neo4j-eval`` password, from the same env vars ``behavioral.py`` reads.
+    """The ``neo4j-eval`` password: ``EVAL_NEO4J_PASSWORD``, as ``docker-compose.eval.yml`` reads it.
+
+    Production's ``NEO4J_PASSWORD`` is never read (FRE-733).
 
     Returns:
-        The configured password.
-
-    Raises:
-        RuntimeError: If neither env var is set.
+        The configured password, or the compose default when the variable is unset.
     """
-    password = os.environ.get("NEO4J_PASSWORD") or os.environ.get("STUDY_NEO4J_PASSWORD")
-    if not password:
-        raise RuntimeError(
-            "NEO4J_PASSWORD (or STUDY_NEO4J_PASSWORD) must be set to run an isolated "
-            "arm — it authenticates against neo4j-eval, matching docker-compose.eval.yml."
-        )
-    return password
+    return eval_credentials.eval_neo4j_password()
 
 
 def create_eval_driver() -> Any:

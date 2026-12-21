@@ -5,6 +5,7 @@ The executor coordinates task execution through explicit state transitions.
 """
 
 import asyncio
+import contextlib
 import functools
 import json
 import re
@@ -7382,9 +7383,19 @@ async def _call_primary_llm(
             different remaining-budget numbers.
     """
     from personal_agent.llm_client.concurrency import InferencePriority  # noqa: PLC0415
+    from personal_agent.transport.agui.live_stream import LiveDeltaForwarder  # noqa: PLC0415
     from personal_agent.transport.agui.transport import phase_span  # noqa: PLC0415
 
-    async with phase_span(session_id=ctx.session_id, phase=phase, detail=detail):
+    # FRE-675: this is the user-facing primary call, the only one that streams its deltas to
+    # the client. The planner, sub-agent, compaction, extraction and judge calls reach
+    # ``respond()`` by other doors and pass no sink. The forwarder flushes what it holds when
+    # the block ends, whatever the outcome (a Stop cancels the call).
+    _forwarder = LiveDeltaForwarder(ctx.session_id) if ctx.session_id else None
+    _sink_kwargs: dict[str, Any] = {"delta_sink": _forwarder} if _forwarder is not None else {}
+    async with (
+        phase_span(session_id=ctx.session_id, phase=phase, detail=detail),
+        _forwarder if _forwarder is not None else contextlib.nullcontext(),
+    ):
         _respond_coro = llm_client.respond(
             role=respond_role,
             messages=messages,
@@ -7396,6 +7407,7 @@ async def _call_primary_llm(
             max_retries=max_retries_override,
             priority=InferencePriority.USER_FACING,
             prompt_identity=prompt_identity,
+            **_sink_kwargs,
         )
         _cancel_event = _get_cancel_event(ctx.session_id) if ctx.session_id else None
         if _cancel_event is None:

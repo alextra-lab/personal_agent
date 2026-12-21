@@ -25,7 +25,8 @@
 #   neo4j          Community has no online dump: `neo4j-admin database dump` refuses a database that is in use ("The database
 #                  is in use. Stop database"). So: count nodes and relationships (the password stays inside the container),
 #                  stop the container, dump from its volume with a one-shot container of the SAME image (read from the
-#                  container, so the digest matches), start the container again, wait until Bolt answers. If the container
+#                  container, so the digest matches), start the container again, wait until Bolt answers. The dump gets its final
+#                  name and is uploaded BEFORE that wait ends, so a slow Neo4j fails the run but loses no dump. If the container
 #                  is already stopped (harness state `hermes`), the dump is offline and the job starts nothing. The job starts a
 #                  container only when it stopped it (marker file), also after a crash (the unit's ExecStopPost=).
 # After the local copy: SHA-256 of the plaintext; gpg encrypts to the public key FILE (--recipient-file, a throwaway
@@ -34,7 +35,7 @@
 # R2: the newest SESHAT_BACKUP_KEEP, and only objects older than the bucket lock (see the Hindsight guide).
 #
 # The script reads no file but the public key. The secrets arrive as environment variables (EnvironmentFile= of the unit:
-# backup.env for the R2 key and the Elasticsearch password, ntfy.env for the ntfy URL; both root-only, both optional).
+# backup.env for the R2 key, es.env for the Elasticsearch password, ntfy.env for the ntfy URL; all root-only, all optional).
 # Nothing secret goes into argv, into `docker exec -e`, or into a log line: curl gets its credentials and the ntfy URL as a
 # config on standard input, and Neo4j reads its own password from its own environment inside its container.
 #
@@ -115,8 +116,17 @@ push() { # push TITLE MESSAGE
 }
 
 # ---- Neo4j helpers (also used by --ensure-neo4j-up) ---------------------------------------------------------
-# Start Neo4j again when this job stopped it (the marker holds the container id). Not running and marked: start it.
-# Running: just drop the marker. No marker: do nothing, so the job never starts a container that it did not stop.
+# The one-shot container of the dump has a fixed name. It mounts the volume of Neo4j with --volumes-from, so Neo4j must
+# never start while it runs (two processes on one store). Remove it, if it is there: `docker rm -f` stops and removes.
+DUMP_CONTAINER=seshat-backup-neo4j-dump
+remove_dump_container() {
+  local found
+  found=$(docker ps -a -q --filter "name=^/${DUMP_CONTAINER}\$") || return 1
+  [ -z "$found" ] || docker rm -f "$found" >/dev/null || return 1
+}
+# Start Neo4j again when this job stopped it (the marker holds the container id). Not running and marked: start it, after the
+# dump container is gone. Running: just drop the marker. No marker: do nothing, so the job never starts a container that it
+# did not stop.
 ensure_neo4j_up() {
   [ -f "$MARKER" ] || return 0
   local cid state
@@ -125,6 +135,10 @@ ensure_neo4j_up() {
   if [ "$state" = true ]; then
     rm -f "$MARKER"
     return 0
+  fi
+  if ! remove_dump_container; then
+    echo "seshat-backup: FAILED: the one-shot dump container $DUMP_CONTAINER could not be removed, so Neo4j was NOT started. Remove it, then: docker start $cid" >&2
+    return 1
   fi
   if docker start "$cid" >/dev/null; then
     rm -f "$MARKER"
@@ -183,10 +197,12 @@ NOW_EPOCH=${SESHAT_BACKUP_NOW_EPOCH:-$(date -u +%s)}
 export SESHAT_BACKUP_TIMESTAMP=$TS SESHAT_BACKUP_NOW_EPOCH=$NOW_EPOCH
 
 install -d -m 700 "$DIR"
-if [ "$MODE" = all ]; then
-  # One run at a time. The children inherit the lock (same open file).
+if [ "${SESHAT_BACKUP_LOCK_HELD:-}" != 1 ]; then
+  # One run at a time, also a manual `--store`: a second run must not start Neo4j at its exit while the nightly dump runs. The
+  # full run passes the lock to its children (same open file, and this variable), so a child does not ask again.
   exec 9>"$DIR/.lock"
   flock -n 9 || die "another run of the backup is active"
+  export SESHAT_BACKUP_LOCK_HELD=1
 fi
 free_mb=$(df --output=avail -m "$DIR" | tail -n 1 | tr -d ' ')
 [[ $free_mb =~ ^[0-9]+$ ]] || die "cannot read the free space of $DIR"
@@ -343,7 +359,7 @@ store_elasticsearch() {
   local name=seshat-es-$TS.ndjson.gz out=$WORK/es.ndjson partial=$DIR/.seshat-es-$TS.ndjson.gz.partial
   local pattern idx pit after total got n matched=0 any=0 empty=""
   local -a patterns indices
-  [ -n "$ES_PASSWORD" ] || die "SESHAT_BACKUP_ES_PASSWORD is empty (the Elasticsearch password comes from /etc/seshat-backup/backup.env: is it missing?)"
+  [ -n "$ES_PASSWORD" ] || die "SESHAT_BACKUP_ES_PASSWORD is empty (the Elasticsearch password comes from /etc/seshat-backup/es.env: is it missing?)"
   IFS=',' read -r -a patterns <<<"$ES_INDICES"
   [ "${#patterns[@]}" -gt 0 ] || die "SESHAT_BACKUP_ES_INDICES is empty"
   # One call: the names, the settings and the mappings of every open index that matches. No match is an empty object.
@@ -370,9 +386,10 @@ store_elasticsearch() {
   : >"$out"
   : >"$WORK/es.counts"
   for idx in "${indices[@]}"; do
-    # The settings of the index without its identity and its lifecycle; the mapping whole.
+    # The settings of the index without its identity, its lifecycle and its blocks (an ILM forcemerge can set index.blocks.write,
+    # and a restored index with that block refuses every bulk item); the mapping whole.
     jq -c --arg n "$idx" '{_meta: "index", name: $n,
-        settings: (.[$n].settings.index | del(.uuid, .creation_date, .version, .provided_name, .lifecycle, .routing)),
+        settings: (.[$n].settings.index | del(.uuid, .creation_date, .version, .provided_name, .lifecycle, .routing, .blocks)),
         mappings: .[$n].mappings}' "$WORK/indices.json" >>"$out"
     es -X POST -o "$WORK/pit.json" "$ES_URL/$idx/_pit?keep_alive=5m" || die "no point in time for $idx (curl exit $?)"
     pit=$(jq -r '.id // empty' "$WORK/pit.json")
@@ -426,7 +443,7 @@ neo4j_count() {
 }
 
 store_neo4j() {
-  local cid image running name=seshat-neo4j-$TS.dump out=$WORK/n4 nodes rels waited=0
+  local cid image running name=seshat-neo4j-$TS.dump out=$WORK/n4 nodes rels waited=0 problem=""
   cid=$(find_container "$NEO4J_SERVICE" all)
   [ -n "$cid" ] || die "no Neo4j container ($NEO4J_SERVICE of project $PROJECT) exists"
   image=$(docker inspect -f '{{.Config.Image}}' "$cid") || die "docker inspect failed"
@@ -446,26 +463,36 @@ store_neo4j() {
     rels=unknown
     log "neo4j: the container is stopped (harness state hermes): dump offline, and nothing is started afterwards; no counts are possible"
   fi
-  docker run --rm --network none --hostname localhost --memory 1g --volumes-from "$cid" -v "$out:/backups" "$image" \
+  remove_dump_container || die "a one-shot dump container of an earlier run could not be removed"
+  docker run --rm --name "$DUMP_CONTAINER" --network none --hostname localhost --memory 1g --volumes-from "$cid" -v "$out:/backups" "$image" \
     neo4j-admin database dump "$NEO4J_DB" --to-path=/backups --overwrite-destination=true \
     </dev/null >"$WORK/neo4j-dump.log" 2>&1 ||
     die "neo4j-admin dump failed (exit $?): $(tail -c 300 "$WORK/neo4j-dump.log" | tr '\n' ' ')"
-  # Neo4j goes back first; the copy and the upload run with Neo4j up again.
-  if [ "$running" = true ]; then
-    ensure_neo4j_up || die "Neo4j did not start again"
-    until neo4j_count "$cid" "RETURN 1" >/dev/null 2>&1; do
-      [ "$waited" -lt "$NEO4J_WAIT_SECONDS" ] || die "Neo4j did not answer within ${NEO4J_WAIT_SECONDS}s after the start"
-      sleep "$NEO4J_WAIT_INTERVAL"
-      waited=$((waited + NEO4J_WAIT_INTERVAL))
-    done
-    log "neo4j: answering again"
-  fi
   [ -s "$out/$NEO4J_DB.dump" ] || die "the Neo4j dump is empty or missing"
+  # A good dump gets its final name FIRST. A Neo4j that is slow to answer must not lose it: the copy and the upload run, and
+  # then the run fails loudly.
   install -m 600 "$out/$NEO4J_DB.dump" "$DIR/$name"
   printf 'nodes\t%s\nrelationships\t%s\n' "$nodes" "$rels" >"$WORK/neo4j.counts"
   install -m 600 "$WORK/neo4j.counts" "$DIR/$name.counts"
   log "neo4j dump written: $name ($(stat -c %s "$DIR/$name") bytes)"
+  if [ "$running" = true ]; then
+    if ! ensure_neo4j_up; then
+      problem="Neo4j did not start again"
+    else
+      until neo4j_count "$cid" "RETURN 1" >/dev/null 2>&1; do
+        if [ "$waited" -ge "$NEO4J_WAIT_SECONDS" ]; then
+          problem="Neo4j did not answer within ${NEO4J_WAIT_SECONDS}s after the start"
+          break
+        fi
+        sleep "$NEO4J_WAIT_INTERVAL"
+        waited=$((waited + NEO4J_WAIT_INTERVAL))
+      done
+      [ -n "$problem" ] || log "neo4j: answering again"
+    fi
+    [ -z "$problem" ] || echo "seshat-backup: FAILED: $problem (the dump is good and is copied before the run fails)" >&2
+  fi
   publish neo4j dump "$name"
+  [ -z "$problem" ] || die "$problem (the dump was copied; check Neo4j now)"
 }
 
 case "$STORE" in

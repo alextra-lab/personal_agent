@@ -5,14 +5,15 @@
 #                                                       [--ntfy-from-env-file FILE] [--es-password-from-env-file FILE]
 #                                                       [--enable-timer] [--enable-restore-timer]
 #   sudo ... --set-env NAME          read ONE value from standard input into the env file (a secret never goes in argv);
-#                                    SESHAT_BACKUP_NTFY_URL goes to ntfy.env, the S3 settings to backup.env
+#                                    SESHAT_BACKUP_NTFY_URL goes to ntfy.env, SESHAT_BACKUP_ES_PASSWORD to es.env, the S3 settings to backup.env
 #
 # What it does: (1) the two scripts to /usr/local/libexec, the units to /etc/systemd/system, `systemctl daemon-reload`;
 # (2) /var/backups/seshat (mode 700) and /etc/seshat-backup (mode 700);
 # (3) the env file /etc/seshat-backup/backup.env (mode 600) from env.example when it does not exist yet (the R2
 #     settings and the Elasticsearch password), and, with --ntfy-from-env-file, the copy of AGENT_OWNER_NTFY_URL in its OWN
 #     file, /etc/seshat-backup/ntfy.env (mode 600), which the failure unit loads alone. With --es-password-from-env-file, the
-#     value of ES_BACKUP_PASSWORD of that file (/opt/seshat/.env) goes into backup.env as SESHAT_BACKUP_ES_PASSWORD. No value
+#     value of ES_BACKUP_PASSWORD of that file (/opt/seshat/.env) goes into es.env (mode 600, loaded by the backup unit ONLY, not
+#     by the restore check) as SESHAT_BACKUP_ES_PASSWORD. No value
 #     is ever printed;
 # (4) with --public-key, the public key file of the backup, checked (armored PUBLIC key, no private key, can encrypt,
 #     and the primary fingerprint matches --expect-fingerprint, which is REQUIRED with --public-key) and copied to /etc/seshat-backup (mode 600);
@@ -58,13 +59,21 @@ UNITS=$ROOT/etc/systemd/system
 CONF=$ROOT/etc/seshat-backup
 ENV_FILE=$CONF/backup.env
 NTFY_ENV_FILE=$CONF/ntfy.env
+ES_ENV_FILE=$CONF/es.env
 KEY_DEST=$CONF/backup-public-key.asc
 DATA=$ROOT/var/backups/seshat
 UNREADABLE=$ROOT/etc/hermes-podman/unreadable-paths
 SETTINGS=(SESHAT_BACKUP_S3_ENDPOINT SESHAT_BACKUP_S3_BUCKET SESHAT_BACKUP_S3_ACCESS_KEY_ID
   SESHAT_BACKUP_S3_SECRET_ACCESS_KEY SESHAT_BACKUP_ES_PASSWORD SESHAT_BACKUP_NTFY_URL)
-# The ntfy URL has its own file (the failure unit loads only that one); every other setting is in backup.env.
-file_of() { if [ "$1" = SESHAT_BACKUP_NTFY_URL ]; then echo "$NTFY_ENV_FILE"; else echo "$ENV_FILE"; fi; }
+# The ntfy URL has its own file (the failure unit loads only that one), and so has the Elasticsearch password (only the backup
+# unit loads it; the restore check never uses it). Every other setting is in backup.env.
+file_of() {
+  case "$1" in
+    SESHAT_BACKUP_NTFY_URL) echo "$NTFY_ENV_FILE" ;;
+    SESHAT_BACKUP_ES_PASSWORD) echo "$ES_ENV_FILE" ;;
+    *) echo "$ENV_FILE" ;;
+  esac
+}
 
 say() { echo "== $*"; }
 run() {
@@ -172,7 +181,7 @@ if [ -n "$ES_FILE" ]; then
   espw=${espw#\"}; espw=${espw%\"}; espw=${espw#\'}; espw=${espw%\'}
   [ -n "$espw" ] || fail "ES_BACKUP_PASSWORD is not set in $ES_FILE"
   set_env_value SESHAT_BACKUP_ES_PASSWORD "$espw"
-  echo "copied ES_BACKUP_PASSWORD from $ES_FILE into $ENV_FILE as SESHAT_BACKUP_ES_PASSWORD (value not shown)"
+  echo "copied ES_BACKUP_PASSWORD from $ES_FILE into $ES_ENV_FILE as SESHAT_BACKUP_ES_PASSWORD (value not shown)"
 fi
 
 if [ -n "$PUBKEY" ]; then

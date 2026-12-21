@@ -123,15 +123,24 @@ N4_WAS_RUNNING=""
 cleanup() {
   local rc=$?
   trap - EXIT
+  # A cleanup that fails is a failure of the check, and it names what stays in the test stack. Nothing is ignored.
   if [ "$N4_DIRTY" = 1 ]; then
-    neo4j_put_back || { echo "seshat-restore-check: FAILED: the saved graph of the test Neo4j was NOT put back (see above)" >&2; rc=1; }
+    neo4j_put_back || { echo "seshat-restore-check: FAILED: LEFT BEHIND: the test Neo4j ($N4_CID) holds the PRODUCTION graph; its own graph was NOT put back (see above). Run: make test-infra-reset" >&2; rc=1; }
   elif [ -n "$NEO4J_STOPPED" ]; then
-    docker start "$NEO4J_STOPPED" >/dev/null 2>&1 || { echo "seshat-restore-check: could not start the test Neo4j again: docker start $NEO4J_STOPPED" >&2; rc=1; }
+    docker start "$NEO4J_STOPPED" >/dev/null 2>&1 || { echo "seshat-restore-check: FAILED: LEFT BEHIND: the test Neo4j is stopped. Run: docker start $NEO4J_STOPPED" >&2; rc=1; }
   fi
-  if [ -n "${PG_CID:-}" ]; then docker exec "$PG_CID" psql -U "$PG_USER" -d postgres -c "DROP DATABASE IF EXISTS restore_check" >/dev/null 2>&1 || true; fi
+  if [ -n "${PG_CID:-}" ]; then
+    docker exec "$PG_CID" psql -U "$PG_USER" -d postgres -c "DROP DATABASE IF EXISTS restore_check" >/dev/null 2>&1 ||
+      { echo "seshat-restore-check: FAILED: LEFT BEHIND: the scratch database restore_check in the test Postgres ($PG_SERVICE) could not be dropped" >&2; rc=1; }
+  fi
   if [ -n "${ES_URL:-}" ]; then
     for idx in "${CREATED_INDICES[@]:-}"; do
-      [ -z "$idx" ] || curl -sS --max-time 60 -X DELETE -o /dev/null "$ES_URL/$idx" 2>/dev/null || true
+      [ -n "$idx" ] || continue
+      status=$(curl -sS --max-time 60 -X DELETE -o /dev/null -w '%{http_code}' "$ES_URL/$idx" 2>/dev/null || echo 000)
+      case "$status" in
+        200 | 404) ;; # gone (404: the check died before it made the index)
+        *) echo "seshat-restore-check: FAILED: LEFT BEHIND: the index $idx in the test Elasticsearch could not be deleted (HTTP $status)" >&2; rc=1 ;;
+      esac
     done
   fi
   [ -n "$WORK" ] && rm -rf "$WORK"
@@ -335,7 +344,7 @@ check_neo4j() {
     verdict="relationships: $rels restored, $want_rels recorded (more than the slack)"
   fi
   # 3. Put the saved graph back, then give the verdict.
-  neo4j_put_back || die "the saved graph of the test Neo4j was not put back"
+  neo4j_put_back || die "LEFT BEHIND: the test Neo4j ($N4_CID) holds the PRODUCTION graph, its own graph was NOT put back. Run: make test-infra-reset"
   [ -z "$verdict" ] || die "$verdict"
   log "neo4j: $nodes nodes and $rels relationships restored, equal to the record within the slack; the saved graph of the test stack is back"
 }

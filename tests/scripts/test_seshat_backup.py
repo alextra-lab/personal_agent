@@ -171,6 +171,9 @@ def test_the_elasticsearch_export_asks_for_the_non_log_indices_only_as_the_backu
     ]
     for meta in metas:  # the identity and the lifecycle of the source index are not exported
         assert set(meta["settings"]) == {"number_of_shards", "number_of_replicas"}
+        assert (
+            "blocks" not in meta["settings"]
+        )  # index.blocks.write would make a restored index refuse every bulk item
         assert meta["mappings"]["properties"]["trace_id"] == {"type": "keyword"}
     docs = [line for line in lines if "_source" in line]
     assert len(docs) == 8
@@ -357,10 +360,18 @@ def test_the_count_fails_before_anything_is_stopped(rig: Rig) -> None:
 
 
 @requires_tools
-def test_a_neo4j_that_does_not_answer_after_the_start_fails_the_run(rig: Rig) -> None:
+def test_a_neo4j_that_does_not_answer_after_the_start_fails_the_run_but_the_dump_is_copied(
+    rig: Rig,
+) -> None:
     done = rig.run("--store", "neo4j", STUB_N4_SLOW="99")
-    assert done.returncode != 0 and "did not answer within 3s" in done.stderr
-    assert rig.remote(".gpg") == []  # nothing is uploaded from a run that left Neo4j unproven
+    assert done.returncode != 0
+    assert "Neo4j did not answer within 3s after the start" in done.stderr
+    assert "the dump was copied" in done.stderr
+    # A good dump is not lost: it has its final name, its hash and its counts, and it is in R2.
+    assert (rig.backup_dir / f"seshat-neo4j-{TS}.dump").read_bytes() == b"NEO4J-DUMP-STUB"
+    assert (rig.backup_dir / f"seshat-neo4j-{TS}.dump.counts").exists()
+    assert rig.remote(".gpg") == [f"seshat-neo4j-{TS}.dump.gpg"]
+    assert rig.n4_state() == "running"
 
 
 @requires_tools
@@ -371,9 +382,12 @@ def test_a_neo4j_that_answers_late_is_waited_for(rig: Rig) -> None:
 
 
 @requires_tools
-def test_a_neo4j_that_cannot_start_fails_loudly_and_ensure_up_finishes_the_start(rig: Rig) -> None:
+def test_a_neo4j_that_cannot_start_fails_loudly_copies_the_dump_and_ensure_up_finishes_the_start(
+    rig: Rig,
+) -> None:
     done = rig.run("--store", "neo4j", STUB_N4_START_FAIL="1")
-    assert done.returncode != 0 and "could not start Neo4j again" in done.stderr
+    assert done.returncode != 0 and "Neo4j did not start again" in done.stderr
+    assert rig.remote(".gpg") == [f"seshat-neo4j-{TS}.dump.gpg"]
     marker = rig.backup_dir / ".neo4j-stopped-by-backup"
     assert marker.read_text().strip() == "n4cid0123456"
     assert rig.n4_state() == "stopped"
@@ -400,6 +414,55 @@ def test_ensure_up_only_drops_the_marker_when_neo4j_runs_already(rig: Rig) -> No
     assert done.returncode == 0
     assert not (rig.backup_dir / ".neo4j-stopped-by-backup").exists()
     assert not any(line.startswith("start ") for line in _docker_lines(rig))
+
+
+@requires_tools
+def test_the_dump_container_is_removed_before_neo4j_starts_after_a_failed_dump(rig: Rig) -> None:
+    done = rig.run("--store", "neo4j", STUB_N4_DUMP="hang_leave")
+    assert done.returncode != 0
+    docker = _docker_lines(rig)
+    removes = [i for i, line in enumerate(docker) if line.startswith("rm -f dumpcid0123456")]
+    start = _index_of(docker, "start n4cid0123456")
+    assert removes and removes[-1] < start  # the one-shot container was gone before Neo4j started
+    assert (
+        "--name seshat-backup-neo4j-dump" in docker[_index_of(docker, "neo4j-admin database dump")]
+    )
+    assert rig.n4_state() == "running"
+    assert not (rig.tmp / "dump.running").exists()
+
+
+@requires_tools
+def test_ensure_up_removes_a_running_dump_container_first_and_never_starts_over_it(
+    rig: Rig,
+) -> None:
+    rig.backup_dir.mkdir(mode=0o700)
+    (rig.backup_dir / ".neo4j-stopped-by-backup").write_text("n4cid0123456\n")
+    (rig.tmp / "n4.state").write_text("stopped\n")
+    (rig.tmp / "dump.running").touch()
+    done = rig.run("--ensure-neo4j-up")
+    assert done.returncode == 0, done.stderr
+    docker = _docker_lines(rig)
+    assert _index_of(docker, "rm -f dumpcid0123456") < _index_of(docker, "start n4cid0123456")
+    # When the container cannot be removed, Neo4j is NOT started and the run fails with the command to finish by hand.
+    (rig.backup_dir / ".neo4j-stopped-by-backup").write_text("n4cid0123456\n")
+    (rig.tmp / "n4.state").write_text("stopped\n")
+    (rig.tmp / "dump.running").touch()
+    (rig.tmp / "docker.log").unlink()
+    stuck = rig.run("--ensure-neo4j-up", STUB_RM_FAIL="1")
+    assert stuck.returncode != 0 and "Neo4j was NOT started" in stuck.stderr
+    assert not any(line.startswith("start ") for line in _docker_lines(rig))
+    assert rig.n4_state() == "stopped"
+
+
+@requires_tools
+def test_a_leftover_dump_container_of_an_earlier_run_is_removed_before_the_dump(rig: Rig) -> None:
+    (rig.tmp / "dump.running").touch()
+    done = rig.run("--store", "neo4j")
+    assert done.returncode == 0, done.stderr
+    docker = _docker_lines(rig)
+    assert _index_of(docker, "rm -f dumpcid0123456") < _index_of(
+        docker, "neo4j-admin database dump"
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -481,7 +544,11 @@ def test_too_little_free_space_fails_before_any_store_runs(rig: Rig) -> None:
 
 
 @requires_tools
-def test_a_second_run_at_the_same_time_is_refused(rig: Rig) -> None:
+@pytest.mark.parametrize("args", [(), ("--store", "postgres"), ("--store", "neo4j")])
+def test_a_second_run_at_the_same_time_is_refused_also_a_manual_store(
+    rig: Rig, args: tuple[str, ...]
+) -> None:
+    """A manual `--store postgres` could start Neo4j at its exit while the nightly dump runs, so it takes the lock too."""
     rig.backup_dir.mkdir(mode=0o700)
     holder = subprocess.Popen(  # noqa: S603 - fixed argv
         ["flock", str(rig.backup_dir / ".lock"), "sleep", "30"]
@@ -491,7 +558,7 @@ def test_a_second_run_at_the_same_time_is_refused(rig: Rig) -> None:
             if (rig.backup_dir / ".lock").exists():
                 break
             subprocess.run(["sleep", "0.1"], check=False)  # noqa: S603, S607
-        done = rig.run()
+        done = rig.run(*args)
         assert done.returncode != 0 and "another run of the backup is active" in done.stderr
         assert _docker_lines(rig) == []
     finally:
@@ -646,6 +713,14 @@ def test_the_backup_unit_alerts_on_failure_and_starts_neo4j_after_a_kill() -> No
     ]  # the work folder is under /var/backups/seshat, not /tmp
 
 
+def test_only_the_backup_unit_loads_the_elasticsearch_password_file() -> None:
+    assert "-/etc/seshat-backup/es.env" in _directive(
+        _unit("seshat-backup.service"), "EnvironmentFile"
+    )
+    for name in ("seshat-backup-failure@.service", "seshat-backup-restore-check.service"):
+        assert not any("es.env" in f for f in _directive(_unit(name), "EnvironmentFile")), name
+
+
 def test_no_unit_loads_the_seshat_env_file() -> None:
     for name in (
         "seshat-backup.service",
@@ -685,17 +760,16 @@ def test_the_timers_are_at_clear_slots_and_persistent() -> None:
         assert _directive(text, "WantedBy") == ["timers.target"]
 
 
-def test_the_env_example_lists_exactly_the_secret_names_of_the_script() -> None:
+def test_the_env_example_lists_the_bucket_settings_and_no_elasticsearch_password() -> None:
     names = set(re.findall(r"^([A-Z0-9_]+)=", _unit("env.example"), re.MULTILINE))
     assert names == {
         "SESHAT_BACKUP_S3_ENDPOINT",
         "SESHAT_BACKUP_S3_BUCKET",
         "SESHAT_BACKUP_S3_ACCESS_KEY_ID",
         "SESHAT_BACKUP_S3_SECRET_ACCESS_KEY",
-        "SESHAT_BACKUP_ES_PASSWORD",
     }
     script = BACKUP.read_text()
-    for name in names:
+    for name in names | {"SESHAT_BACKUP_ES_PASSWORD"}:
         assert name in script
 
 
@@ -736,11 +810,14 @@ def test_the_installer_installs_every_unit_and_both_scripts_and_enables_nothing(
     }
     conf = root / "etc/seshat-backup"
     assert oct(conf.stat().st_mode & 0o777) == "0o700"
-    assert f"SESHAT_BACKUP_ES_PASSWORD={ES_PASSWORD}" in (conf / "backup.env").read_text()
+    assert (conf / "es.env").read_text() == f"SESHAT_BACKUP_ES_PASSWORD={ES_PASSWORD}\n"
+    assert (
+        "ES_PASSWORD" not in (conf / "backup.env").read_text()
+    )  # the restore check loads backup.env, not es.env
     assert (
         conf / "ntfy.env"
     ).read_text() == f"SESHAT_BACKUP_NTFY_URL=http://example.invalid/{TOPIC}\n"
-    for f in (conf / "backup.env", conf / "ntfy.env"):
+    for f in (conf / "backup.env", conf / "ntfy.env", conf / "es.env"):
         assert oct(f.stat().st_mode & 0o777) == "0o600"
     assert "SESHAT_BACKUP_NTFY_URL" not in (conf / "backup.env").read_text()
 

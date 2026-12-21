@@ -71,6 +71,7 @@ class EsState:
     expect_user: str = "seshat_backup"
     expect_password: str = ES_PASSWORD
     bad_auth: list[str] = field(default_factory=list)
+    fail_delete: bool = False
 
 
 def _es_handler(es: EsState) -> type[BaseHTTPRequestHandler]:
@@ -125,6 +126,7 @@ def _es_handler(es: EsState) -> type[BaseHTTPRequestHandler]:
                                 "version": {"created": "8"},
                                 "lifecycle": {"name": "p"},
                                 "routing": {"allocation": {"include": {"_tier_preference": "x"}}},
+                                "blocks": {"write": "true"},
                             }
                         },
                         "mappings": {
@@ -162,6 +164,8 @@ def _es_handler(es: EsState) -> type[BaseHTTPRequestHandler]:
                 es.created_bodies[parts[0]] = json.loads(body)
                 es.restored[parts[0]] = []
                 self._reply(200, {"acknowledged": True})
+            elif cmd == "DELETE" and len(parts) == 1 and es.fail_delete:
+                self._reply(500, {"error": "cannot delete"})
             elif cmd == "DELETE" and len(parts) == 1:
                 es.deleted.append(parts[0])
                 es.restored.pop(parts[0], None)
@@ -254,13 +258,15 @@ n4_state() { cat "$state_file"; }
 case "$1" in
   compose) echo "the job must not call docker compose" >&2; exit 99 ;;
   ps)
-    svc=""; running=0
+    svc=""; running=0; byname=0
     for a in "$@"; do
       case "$a" in
         label=com.docker.compose.service=*) svc=${a##*=} ;;
         status=running) running=1 ;;
+        name=*) byname=1 ;;
       esac
     done
+    if [ "$byname" = 1 ]; then [ -f "$SHIM_LOG_DIR/dump.running" ] && echo dumpcid0123456; exit 0; fi
     case "$svc" in
       postgres | postgres-test) [ "${STUB_PG:-up}" = down ] || echo pgcid0123456 ;;
       elasticsearch-test) echo escid0123456 ;;
@@ -276,6 +282,9 @@ case "$1" in
       *State.Running*) [ "$(n4_state)" = running ] && echo true || echo false ;;
     esac
     exit 0 ;;
+  rm)
+    [ "${STUB_RM_FAIL:-0}" = 1 ] && { echo "cannot remove" >&2; exit 1; }
+    rm -f "$SHIM_LOG_DIR/dump.running"; exit 0 ;;
   stop)
     [ "${STUB_N4_STOP_FAIL:-0}" = 1 ] && exit 1
     echo stopped >"$state_file"; echo "$3" ; exit 0 ;;
@@ -306,7 +315,11 @@ case "$1" in
               *) cat >/dev/null; [ "${STUB_PG_RESTORE:-ok}" = ok ] || { echo "pg_restore: error: boom" >&2; exit 1; } ;;
             esac ;;
           psql)
-            case "$*" in *"count(*)"*) printf '%s\n' "${STUB_PG_COUNTS:-}" ;; esac ;;
+            case "$*" in
+              *"count(*)"*) printf '%s\n' "${STUB_PG_COUNTS:-}" ;;
+              *"DROP DATABASE"*)
+                case "$*" in *"CREATE DATABASE"*) ;; *) [ "${STUB_PG_DROP_FAIL:-0}" = 1 ] && exit 1 ;; esac ;;
+            esac ;;
         esac
         exit 0 ;;
       n4cid*)
@@ -330,7 +343,11 @@ case "$1" in
     case " $* " in
       *" neo4j-admin database dump "*)
         if [ "$(n4_state)" != stopped ]; then echo "ERROR The database is in use. Stop database 'neo4j' and try again." >&2; exit 1; fi
-        [ "${STUB_N4_DUMP:-ok}" = ok ] || { echo "Dump failed for databases: 'neo4j'" >&2; exit 1; }
+        case "${STUB_N4_DUMP:-ok}" in
+          ok) ;;
+          hang_leave) touch "$SHIM_LOG_DIR/dump.running"; echo "timed out" >&2; exit 1 ;;
+          *) echo "Dump failed for databases: 'neo4j'" >&2; exit 1 ;;
+        esac
         printf 'NEO4J-DUMP-STUB' >"$host/neo4j.dump"; exit 0 ;;
       *" neo4j-admin database load "*)
         [ "$(n4_state)" = stopped ] || { echo "the database is in use" >&2; exit 1; }
@@ -339,6 +356,7 @@ case "$1" in
         case "${STUB_N4_LOAD:-ok}" in
           fail) echo "load failed" >&2; exit 1 ;;
           fail_first) [ "$n" -gt 1 ] || { echo "load failed" >&2; exit 1; } ;;
+          fail_after_first) [ "$n" -lt 2 ] || { echo "load failed" >&2; exit 1; } ;;
         esac
         exit 0 ;;
     esac

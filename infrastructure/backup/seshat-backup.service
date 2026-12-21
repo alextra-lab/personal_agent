@@ -9,11 +9,12 @@ OnFailure=seshat-backup-failure@backup.service
 [Service]
 Type=oneshot
 # Root, because it talks to the Docker socket. It does NOT load /opt/seshat/.env (that file holds every Seshat
-# secret). Two root-only files (mode 600): backup.env holds the R2 key and the Elasticsearch password of the user
+# secret). Three root-only files (mode 600): backup.env holds the R2 key, es.env the password of the Elasticsearch user
 # `seshat_backup`, ntfy.env holds a copy of the ntfy URL. Both have a `-`: a missing file does not stop the unit. The
 # script then names the empty setting and fails, and the failure unit pushes. The failure unit loads ntfy.env ONLY, so a
 # missing or broken backup.env still gives exactly one push.
 EnvironmentFile=-/etc/seshat-backup/backup.env
+EnvironmentFile=-/etc/seshat-backup/es.env
 EnvironmentFile=-/etc/seshat-backup/ntfy.env
 ExecStart=/usr/local/libexec/seshat-backup
 # The job stops Neo4j for the dump and starts it again. If the job dies (a timeout, a kill) before it did, this line starts

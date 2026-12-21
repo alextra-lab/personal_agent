@@ -365,3 +365,47 @@ def test_every_store_is_tried_and_the_failed_one_is_named(backed_up: Rig) -> Non
     assert done.returncode != 0
     assert "the restore check failed for: postgres neo4j" in done.stderr
     assert "store elasticsearch: restore check OK" in done.stdout
+
+
+# ---------------------------------------------------------------------------------------------------------
+# 6. A cleanup that fails is a failure of the check, and it names what stays in the test stack
+# ---------------------------------------------------------------------------------------------------------
+
+
+@requires_tools
+def test_a_scratch_database_that_cannot_be_dropped_fails_the_check_and_is_named(
+    backed_up: Rig,
+) -> None:
+    done = _check(backed_up, "--store", "postgres", STUB_PG_DROP_FAIL="1")
+    assert done.returncode != 0
+    assert "LEFT BEHIND: the scratch database restore_check in the test Postgres" in done.stderr
+    assert "TOTAL\t2 tables" in done.stdout  # the restore itself worked
+
+
+@requires_tools
+def test_an_index_that_cannot_be_deleted_fails_the_check_and_is_named(backed_up: Rig) -> None:
+    backed_up.es.fail_delete = True
+    done = _check(backed_up, "--store", "elasticsearch")
+    assert done.returncode != 0
+    assert (
+        "LEFT BEHIND: the index restorecheck-user-turn-ratings-2026-12 in the test Elasticsearch"
+        in done.stderr
+    )
+    assert "HTTP 500" in done.stderr
+
+
+@requires_tools
+def test_a_test_graph_that_cannot_be_put_back_fails_the_check_and_is_named(backed_up: Rig) -> None:
+    done = _check(backed_up, "--store", "neo4j", STUB_N4_LOAD="fail_after_first")
+    assert done.returncode != 0
+    assert (
+        "LEFT BEHIND: the test Neo4j" in done.stderr and "holds the PRODUCTION graph" in done.stderr
+    )
+    assert "make test-infra-reset" in done.stderr
+
+
+@requires_tools
+def test_the_restore_check_unit_loads_no_backup_user_credential() -> None:
+    unit = (RESTORE.parent / "seshat-backup-restore-check.service").read_text()
+    files = [m for m in unit.splitlines() if m.startswith("EnvironmentFile=")]
+    assert files == ["EnvironmentFile=-/etc/seshat-backup/backup.env"]

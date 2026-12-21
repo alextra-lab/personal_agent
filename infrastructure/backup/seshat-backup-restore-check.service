@@ -6,7 +6,8 @@ OnFailure=seshat-backup-failure@restore-check.service
 
 [Service]
 Type=oneshot
-# backup.env only for the R2 settings (the check reads the hash of the R2 object). ntfy.env is not needed: the failure unit pushes.
+# backup.env only for the R2 settings (the check reads the hash of the R2 object). Not es.env: the check never reads Elasticsearch
+# with the credential of the backup user (the test Elasticsearch runs with security off). ntfy.env is not needed: the failure unit pushes.
 EnvironmentFile=-/etc/seshat-backup/backup.env
 ExecStart=/usr/local/libexec/seshat-restore-check
 TimeoutStartSec=3h

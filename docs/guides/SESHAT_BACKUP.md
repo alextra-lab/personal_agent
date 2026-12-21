@@ -44,7 +44,7 @@ change to the running cluster. The exported count of each index must equal the h
 
 **The user.** A new user `seshat_backup` with a new role `seshat_backup`: `read` and `view_index_metadata` on the four
 families, no cluster privilege, no write. Its password is `ES_BACKUP_PASSWORD` in `/opt/seshat/.env` (the bootstrap script reads it
-there; the gateway blanks it in its compose entry). The installer copies it into `/etc/seshat-backup/backup.env`.
+there; the gateway blanks it in its compose entry). The installer copies it into its own root-only file, `/etc/seshat-backup/es.env`, which only the backup unit loads (the restore check does not use it).
 
 ## The run, in order
 
@@ -62,7 +62,7 @@ failed store does not stop the next one. At the end the run exits non-zero and n
    `hindsight-*` object.
 
 The run refuses to start when `/var/backups/seshat` has less than 4096 MB free (`SESHAT_BACKUP_MIN_FREE_MB`), when a setting is
-empty, or when another run is active.
+empty, or when another run is active. A manual `--store NAME` takes the same lock as the nightly run, so it cannot start Neo4j at its exit while the nightly dump runs.
 
 **Neo4j stop (what the gateway sees).** Neo4j is away for about a minute. The gateway keeps its driver: `MemoryService.connected`
 changes only on `connect()` and `disconnect()`, and the driver replaces dead pooled connections by itself, so no restart of the
@@ -70,13 +70,19 @@ gateway is needed. A memory call in that minute fails and is logged (the first c
 connection). No Grafana alert rule reads Neo4j (the provisioned rules cover Hindsight and grounding only). The check after the first
 manual run is in the list below.
 
+**Neo4j start after the dump.** The dump gets its final name and goes to R2 **before** the job waits for Bolt. When Neo4j does not
+start or does not answer in time (`SESHAT_BACKUP_NEO4J_WAIT_SECONDS`), the run still copies the good dump and then fails, so the
+alert fires and no dump is lost. The one-shot dump container has the fixed name `seshat-backup-neo4j-dump`. The job removes it,
+if it is still there, before any start of Neo4j (the exit of the job and `ExecStopPost`), and before a new dump. If it cannot
+remove the container, Neo4j is not started, and the message gives the command to finish by hand.
+
 **Neo4j stop.** The marker file `/var/backups/seshat/.neo4j-stopped-by-backup` holds the container id from before the stop until
 the container runs again. The unit has `ExecStopPost=seshat-backup --ensure-neo4j-up`, so a timeout or a kill that leaves Neo4j
 stopped is repaired. The job starts only a container that it stopped. Do not run `make harness` at 01:30 UTC: a switch that starts
 Neo4j while the dump runs fails on the store lock.
 
-**Secrets.** The unit loads `/etc/seshat-backup/backup.env` (the R2 key and the Elasticsearch password) and
-`/etc/seshat-backup/ntfy.env` (the ntfy URL), both root-only, never `/opt/seshat/.env`. Nothing secret goes into argv or a log
+**Secrets.** The backup unit loads `/etc/seshat-backup/backup.env` (the R2 key), `/etc/seshat-backup/es.env` (the Elasticsearch
+password) and `/etc/seshat-backup/ntfy.env` (the ntfy URL), all root-only; the restore check loads only `backup.env`, never `/opt/seshat/.env`. Nothing secret goes into argv or a log
 line. The Neo4j password is read **inside** the container, from its own `NEO4J_AUTH`.
 
 **The alert.** The service has `OnFailure=seshat-backup-failure@backup.service`. That unit loads only `ntfy.env` and sends one
@@ -91,7 +97,7 @@ push. The script never pushes its own failure, so one failed run gives one push,
 | `infrastructure/backup/seshat-backup-failure@.service` | One push; the instance name (`backup` or `restore-check`) picks the message |
 | `infrastructure/backup/seshat-restore-check`, `seshat-backup-restore-check.service`, `.timer` | The restore check. Monthly, the 5th at 06:00 UTC |
 | `infrastructure/backup/install-seshat-backup.sh` | The installer (idempotent; `--dry-run` first) |
-| `infrastructure/backup/env.example` | The names of `/etc/seshat-backup/backup.env` |
+| `infrastructure/backup/env.example` | The names of `/etc/seshat-backup/backup.env` (bucket, endpoint and key names are settings: a new bucket or `hermes-backups` needs no code change) |
 
 ## Owner prerequisites
 
@@ -147,6 +153,8 @@ sudo infrastructure/backup/install-seshat-backup.sh --enable-restore-timer   # t
 
 It prints counts only. Record them on the ticket.
 
+- **Cleanup is part of the check.** A scratch database, a `restorecheck-*` index or a saved Neo4j graph that cannot be removed or put
+  back fails the check with a non-zero exit, and the message starts with `LEFT BEHIND:` and names what stays in the test stack.
 - **Postgres:** a scratch database `restore_check` (dropped at the end). The row count of every dumped table must equal the number
   of rows of that table **in the dump itself**, so a busy gateway cannot cause a false alarm.
 - **Elasticsearch:** `restorecheck-<index>` (deleted at the end), made from the exported settings and mapping, then a bulk load.

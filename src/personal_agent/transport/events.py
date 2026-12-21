@@ -146,12 +146,17 @@ class ToolEndEvent:
         result_summary: Human-readable summary of the tool result.
         session_id: Target session identifier.
         tool_call_id: The id of the call that ended (see :class:`ToolStartEvent`).
+        error_code: The contract's failure code of a failed call (FRE-1930), else ``None``.
+        error_message: The contract's failure message, already bounded at 2,000 characters
+            (ADR-0156 D6.2), else ``None``. Never the call's arguments.
     """
 
     tool_name: str
     result_summary: str
     session_id: str
     tool_call_id: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
 
 
 @dataclass(frozen=True)

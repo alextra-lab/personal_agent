@@ -77,8 +77,16 @@ function toolStart(tool_name: string, tool_call_id?: string): object {
   return { type: 'TOOL_CALL_START', data: { tool_name, ...(tool_call_id ? { tool_call_id } : {}) } };
 }
 
-function toolEnd(tool_name: string, result = 'ok', tool_call_id?: string): object {
-  return { type: 'TOOL_CALL_END', data: { tool_name, result, ...(tool_call_id ? { tool_call_id } : {}) } };
+function toolEnd(
+  tool_name: string,
+  result = 'ok',
+  tool_call_id?: string,
+  error?: { code: string; message: string },
+): object {
+  return {
+    type: 'TOOL_CALL_END',
+    data: { tool_name, result, ...(tool_call_id ? { tool_call_id } : {}), ...(error ? { error } : {}) },
+  };
 }
 
 beforeEach(() => {
@@ -270,6 +278,40 @@ describe('useAgentStream — live tool rows (FRE-1547)', () => {
     expect(hook.result.current.activeTools).toEqual([
       { name: 'web_search', status: 'completed', result: '' },
       { name: 'web_search', status: 'completed', result: 'failed' },
+    ]);
+  });
+});
+
+describe('useAgentStream — failed calls keep their code and message (FRE-1930)', () => {
+  it('a failed TOOL_CALL_END keeps the error on its row and in the turn summary; a retry that worked is separate', async () => {
+    const hook = renderHook(() => useAgentStream());
+    await startTurn(hook);
+    const error = { code: 'search_unavailable', message: 'No search provider returned results.' };
+
+    pushEvent(toolStart('web_search', 'a'));
+    pushEvent(toolEnd('web_search', 'failed', 'a', error));
+    pushEvent(toolStart('web_search', 'b'));
+    pushEvent(toolEnd('web_search', '', 'b'));
+
+    expect(hook.result.current.activeTools).toEqual([
+      {
+        name: 'web_search',
+        callId: 'a',
+        status: 'completed',
+        result: 'failed',
+        errorCode: error.code,
+        errorMessage: error.message,
+      },
+      { name: 'web_search', callId: 'b', status: 'completed', result: '' },
+    ]);
+
+    pushEvent({ type: 'TEXT_DELTA', data: { text: 'done' }, seq: 1 });
+    pushEvent({ type: 'DONE', seq: null });
+
+    const assistant = hook.result.current.messages.find((m) => m.role === 'assistant');
+    expect(assistant?.phaseSummary?.tools).toEqual([
+      { name: 'web_search', status: 'failed', errorCode: error.code, errorMessage: error.message },
+      { name: 'web_search', status: 'completed' },
     ]);
   });
 });

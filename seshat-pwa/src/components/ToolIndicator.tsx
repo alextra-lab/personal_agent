@@ -58,6 +58,13 @@ function ToolRow({ tool }: { tool: ToolCall }) {
               — {tool.result}
             </span>
           )}
+          {/* FRE-1930: a failed call shows why it failed, as it will in the answer. */}
+          {tool.errorCode && (
+            <span className="text-red-600 dark:text-red-400 break-words">
+              {tool.errorCode}
+              {tool.errorMessage ? `: ${tool.errorMessage}` : ''}
+            </span>
+          )}
         </span>
       )}
     </div>

@@ -320,3 +320,57 @@ def test_an_empty_call_id_counts_as_no_id() -> None:
         ("web_search", "completed"),
         ("fetch_url", "failed"),
     ]
+
+
+def _failed_end(
+    name: str, call_id: str, code: str | None, message: str | None
+) -> dict[str, object]:
+    end = _tool_end(name, call_id, result="failed")
+    if code is not None:
+        end["data"]["error"] = {"code": code, "message": message}  # type: ignore[index]
+    return end
+
+
+def test_a_failed_call_keeps_its_code_and_message_and_a_retry_that_worked_does_not() -> None:
+    """FRE-1930: the stored row of a failed call holds the contract's code and message."""
+    events = [
+        _tool("web_search", "a"),
+        _failed_end("web_search", "a", "search_unavailable", "No provider answered."),
+        _tool("web_search", "b"),
+        _tool_end("web_search", "b"),
+        _tool("fetch_url", "c"),
+        _failed_end("fetch_url", "c", None, None),
+    ]
+
+    summary = build_turn_summary(events, now=NOW)
+
+    assert summary is not None
+    assert [(t.name, t.status, t.error_code, t.error_message) for t in summary.tools] == [
+        ("web_search", "failed", "search_unavailable", "No provider answered."),
+        ("web_search", "completed", None, None),
+        ("fetch_url", "failed", None, None),
+    ]
+
+
+def test_a_malformed_error_is_ignored_and_the_row_still_fails() -> None:
+    """The record is cosmetic: an unreadable ``error`` never raises, the row stays failed."""
+    end = _tool_end("web_search", "a", result="failed")
+    end["data"]["error"] = ["not", "a", "mapping"]  # type: ignore[index]
+
+    summary = build_turn_summary([_tool("web_search", "a"), end], now=NOW)
+
+    assert summary is not None
+    assert [(t.status, t.error_code) for t in summary.tools] == [("failed", None)]
+
+
+def test_a_record_stored_before_the_error_fields_still_loads() -> None:
+    """A stored ``turn_summary`` with no ``error_code`` keys reads back with ``None``."""
+    record = TurnSummaryRecord.model_validate(
+        {
+            "phases": [],
+            "tools": [{"name": "web_search", "status": "failed"}],
+            "terminal_state": "completed",
+        }
+    )
+
+    assert record.tools[0].error_code is None and record.tools[0].error_message is None

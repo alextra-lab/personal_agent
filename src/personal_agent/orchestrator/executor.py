@@ -111,9 +111,13 @@ from personal_agent.orchestrator.routing import is_memory_recall_query
 from personal_agent.orchestrator.session import SessionManager
 from personal_agent.orchestrator.skills import skills_for_tools, tools_revealed_by
 from personal_agent.orchestrator.tool_dispatch import (
+    announce_failed_call,
     deliver_mid_turn_note,
     dispatch_tool_call,
+    emit_tool_event,
+    failure_detail,
     not_revealed_error,
+    tool_exception_error,
     undispatched_failure,
 )
 from personal_agent.orchestrator.types import (
@@ -1638,7 +1642,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from personal_agent.orchestrator.expansion_controller import ExpansionResult
     from personal_agent.orchestrator.sub_agent_types import SubAgentResult
     from personal_agent.service.repositories.session_repository import SessionRepository
-    from personal_agent.transport.events import ConstraintName, ToolEndEvent, ToolStartEvent
+    from personal_agent.transport.events import ConstraintName
 
 _mcp_adapter: "MCPGatewayAdapter | None" = None
 
@@ -9013,42 +9017,37 @@ async def _dispatch_announced(
         return await dispatch()
     from personal_agent.transport.events import ToolEndEvent, ToolStartEvent  # noqa: PLC0415
 
-    await _emit_tool_event(
+    await emit_tool_event(
         ToolStartEvent(
             tool_name=tool_name, args={}, session_id=session_id, tool_call_id=tool_call_id
         ),
         trace_id=trace_id,
     )
     summary = "failed"
+    failure: ToolErrorDetail | None = None
     try:
         result = await dispatch()
         if result.get("success"):
             summary = ""
+        else:
+            # FRE-1930: the contract's code and message travel with the failed end, so the
+            # user sees why the call failed. Permission refusals come back here too.
+            failure = failure_detail(str(result.get("content", "")))
         return result
+    except Exception as exc:
+        failure = tool_exception_error(tool_name, exc)
+        raise
     finally:
-        await _emit_tool_event(
+        await emit_tool_event(
             ToolEndEvent(
                 tool_name=tool_name,
                 result_summary=summary,
                 session_id=session_id,
                 tool_call_id=tool_call_id,
+                error_code=failure.code if failure else None,
+                error_message=failure.message if failure else None,
             ),
             trace_id=trace_id,
-        )
-
-
-async def _emit_tool_event(event: "ToolStartEvent | ToolEndEvent", *, trace_id: str) -> None:
-    """Send a tool lifecycle event to the turn's session (best-effort, FRE-1547)."""
-    from personal_agent.transport.agui.transport import AGUITransport  # noqa: PLC0415
-
-    try:
-        await AGUITransport().send_tool_event(event, event.session_id)
-    except Exception:
-        log.debug(
-            "tool_event_emit_failed",
-            trace_id=trace_id,
-            session_id=event.session_id,
-            tool_name=event.tool_name,
         )
 
 
@@ -9424,6 +9423,17 @@ async def step_tool_execution(
             }
         )
 
+    # FRE-1930: a call refused before dispatch never runs between a start and an end event.
+    # Announce each one now, so the user sees it like any other failed call.
+    for refused in tool_results:
+        await announce_failed_call(
+            tool_name=refused["name"],
+            tool_call_id=refused["tool_call_id"],
+            content=refused["content"],
+            session_id=ctx.session_id,
+            trace_id=ctx.trace_id,
+        )
+
     # ── Phase 2: Parallel async dispatch ──────────────────────────────────────
     # I/O-bound tool executions (network, ES, Neo4j) run concurrently; the gate
     # FSM has already been updated sequentially in Phase 1.
@@ -9485,12 +9495,7 @@ async def step_tool_execution(
                     "name": plan["tool_name"],
                     "content": undispatched_failure(
                         plan["tool_name"],
-                        dispatch_error(
-                            "tool_exception",
-                            f"{plan['tool_name']} failed to execute: {type(raw).__name__}: {raw}",
-                            retryable=False,
-                            next_action="Do not repeat the same call. Use another tool.",
-                        ),
+                        tool_exception_error(plan["tool_name"], raw),
                         trace_id=ctx.trace_id,
                     ),
                 }

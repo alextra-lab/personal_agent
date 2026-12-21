@@ -92,6 +92,7 @@ async def run_worker(
     tool_calls: Sequence[tuple[str, dict[str, Any]]],
     *,
     user_id: UUID | None = None,
+    session_id: str | None = None,
 ) -> WorkerRun:
     """Run one worker whose model makes ``tool_calls`` in its first round, then stops.
 
@@ -99,6 +100,7 @@ async def run_worker(
         spec: The worker spec.
         tool_calls: ``(tool_name, arguments)`` pairs. Call ids are ``c0``, ``c1`` and so on.
         user_id: The turn's owning user, for a tool that is scoped to the user (FRE-1467).
+        session_id: The turn's session, when the test reads the worker's transport events.
 
     Returns:
         The run.
@@ -132,7 +134,7 @@ async def run_worker(
     client = AsyncMock()
     client.respond = AsyncMock(side_effect=_respond)
     result = await run_sub_agent(
-        spec=spec, llm_client=client, trace_id="t-1580", user_id=user_id
+        spec=spec, llm_client=client, trace_id="t-1580", user_id=user_id, session_id=session_id
     )
     # The landing call can trim old tool results, so collect them from every call. The loop
     # renames each call id to ``call_r<round>_<index>_<id>``; key by the original ``c<i>``.

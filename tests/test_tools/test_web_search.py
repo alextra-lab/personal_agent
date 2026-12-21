@@ -21,8 +21,10 @@ from personal_agent.tools.executor import ToolExecutionError
 from personal_agent.tools.web import (
     BRAVE_LLM_CONTEXT_URL,
     EXA_SEARCH_URL,
+    ProviderFailure,
     SearchHit,
     WebSearchError,
+    _raise_both_failed,
     build_provider_request,
     classify_status,
     merge_hits,
@@ -860,3 +862,136 @@ async def test_web_search_blocked_in_lockdown_mode() -> None:
     assert result.success is False
     assert result.error is not None
     assert "LOCKDOWN" in result.error or "not allowed" in result.error.lower()
+
+
+# ── FRE-1930 AC-3: one current next_action per attempt of a lookup ──────────
+
+_FIRST_ACTION = "Call web_search once more with the same query."
+_FINAL_ACTION = (
+    "The user decides whether to try another source. End this lookup with a reply "
+    "explaining what you could not verify."
+)
+
+
+def _unavailable() -> _Providers:
+    return _Providers(exa=_error(500, EXA_SEARCH_URL), brave=_error(503, BRAVE_LLM_CONTEXT_URL))
+
+
+async def _failed_search(ctx: TraceContext, query: str = "paris temperature") -> WebSearchError:
+    providers = _unavailable()
+    with (
+        patch("personal_agent.tools.web.create_guarded_http_client", providers.client),
+        patch("personal_agent.tools.web.record_vendor_cost", AsyncMock()),
+        pytest.raises(WebSearchError) as exc_info,
+    ):
+        await web_search_executor(query=query, ctx=ctx)
+    return exc_info.value
+
+
+def test_raise_both_failed_first_attempt_allows_one_retry() -> None:
+    """AC-3: the first failure is retryable and says to call once more with the same query."""
+    failures = [
+        ProviderFailure("exa", "refusal", "HTTP 500"),
+        ProviderFailure("brave", "refusal", "x"),
+    ]
+    with pytest.raises(WebSearchError) as exc_info:
+        _raise_both_failed(failures, "trace", attempt=1)
+
+    assert exc_info.value.code == "search_unavailable"
+    assert exc_info.value.retryable is True
+    assert exc_info.value.next_action == _FIRST_ACTION
+
+
+@pytest.mark.parametrize("attempt", [2, 3])
+def test_raise_both_failed_later_attempt_ends_the_lookup(attempt: int) -> None:
+    """AC-3: the second failure (and any later one) is not retryable and ends the lookup."""
+    failures = [
+        ProviderFailure("exa", "refusal", "HTTP 500"),
+        ProviderFailure("brave", "refusal", "x"),
+    ]
+    with pytest.raises(WebSearchError) as exc_info:
+        _raise_both_failed(failures, "trace", attempt=attempt)
+
+    assert exc_info.value.code == "search_unavailable"
+    assert exc_info.value.retryable is False
+    assert exc_info.value.next_action == _FINAL_ACTION
+
+
+def test_raise_both_failed_keeps_the_bad_query_action_on_every_attempt() -> None:
+    """AC-3: the explicit corrective action of bad_query stays, whatever the attempt."""
+    failures = [
+        ProviderFailure("exa", "bad_query", "HTTP 400"),
+        ProviderFailure("brave", "bad_query", "x"),
+    ]
+    for attempt in (1, 2):
+        with pytest.raises(WebSearchError) as exc_info:
+            _raise_both_failed(failures, "trace", attempt=attempt)
+        assert exc_info.value.code == "bad_query"
+        assert exc_info.value.retryable is False
+        assert exc_info.value.next_action == "Call web_search with a shorter or simpler query."
+
+
+@pytest.mark.asyncio
+async def test_second_provider_failure_of_one_lookup_in_a_turn_ends_it(keys: None) -> None:
+    """AC-3: the retry is counted per lookup within the turn; case and spacing do not matter."""
+    ctx = TraceContext.new_trace()
+
+    first = await _failed_search(ctx, "Paris  Temperature")
+    second = await _failed_search(ctx, "paris temperature")
+    third = await _failed_search(ctx, "paris temperature")
+
+    assert (first.retryable, first.next_action) == (True, _FIRST_ACTION)
+    assert (second.retryable, second.next_action) == (False, _FINAL_ACTION)
+    assert (third.retryable, third.next_action) == (False, _FINAL_ACTION)
+
+
+@pytest.mark.asyncio
+async def test_a_different_query_is_a_new_lookup(keys: None) -> None:
+    """AC-3: a new query starts its own count."""
+    ctx = TraceContext.new_trace()
+
+    await _failed_search(ctx, "paris temperature")
+    other = await _failed_search(ctx, "london temperature")
+
+    assert (other.retryable, other.next_action) == (True, _FIRST_ACTION)
+
+
+@pytest.mark.asyncio
+async def test_the_count_is_per_turn_never_shared_across_turns(keys: None) -> None:
+    """AC-3: the same query in another turn (another trace) is a first failure again."""
+    await _failed_search(TraceContext.new_trace())
+    await _failed_search(TraceContext.new_trace())
+    second_turn = TraceContext.new_trace()
+    await _failed_search(second_turn)
+
+    again = await _failed_search(TraceContext.new_trace())
+
+    assert (again.retryable, again.next_action) == (True, _FIRST_ACTION)
+
+
+@pytest.mark.asyncio
+async def test_a_served_search_clears_the_lookups_failures(keys: None) -> None:
+    """AC-3: failure, success, failure of one lookup: the last failure is a first failure."""
+    ctx = TraceContext.new_trace()
+    await _failed_search(ctx)
+    with (
+        patch("personal_agent.tools.web.create_guarded_http_client", _Providers().client),
+        patch("personal_agent.tools.web.record_vendor_cost", AsyncMock()),
+    ):
+        await web_search_executor(query="paris temperature", ctx=ctx)
+
+    again = await _failed_search(ctx)
+
+    assert (again.retryable, again.next_action) == (True, _FIRST_ACTION)
+
+
+@pytest.mark.asyncio
+async def test_the_retry_tracking_is_bounded(keys: None) -> None:
+    """The tracker keeps at most the newest 256 lookups, so it cannot grow with the turns."""
+    from personal_agent.tools import web
+
+    for i in range(web._LOOKUP_FAILURES_MAX + 20):
+        web._note_lookup_failed(f"trace-{i}", "q")
+
+    assert len(web._lookup_failures) == web._LOOKUP_FAILURES_MAX
+    assert ("trace-0", "q") not in web._lookup_failures

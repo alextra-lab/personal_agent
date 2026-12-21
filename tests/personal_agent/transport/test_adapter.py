@@ -49,6 +49,24 @@ class TestToAguiEvent:
         assert result["data"]["result"] == "5 results"
         assert result["session_id"] == "s3"
 
+    def test_a_failed_tool_end_carries_the_code_and_message(self) -> None:
+        """FRE-1930: the failure travels with the end; a success end has no ``error`` key."""
+        failed = to_agui_event(
+            ToolEndEvent(
+                tool_name="web_search",
+                result_summary="failed",
+                session_id="s",
+                error_code="search_unavailable",
+                error_message="No provider answered.",
+            )
+        )
+        ok = to_agui_event(ToolEndEvent(tool_name="web_search", result_summary="", session_id="s"))
+        assert failed["data"]["error"] == {
+            "code": "search_unavailable",
+            "message": "No provider answered.",
+        }
+        assert "error" not in ok["data"]
+
     def test_tool_events_carry_the_call_id_when_given(self) -> None:
         start = to_agui_event(
             ToolStartEvent(tool_name="t", args={}, session_id="s", tool_call_id="c1")

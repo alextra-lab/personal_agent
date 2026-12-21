@@ -47,6 +47,7 @@ export function buildTurnSummary(
   const toolEntries: ToolSummaryEntry[] = tools.map((t) => ({
     name: t.name,
     status: t.status === 'running' ? 'unfinished' : t.result === 'failed' ? 'failed' : 'completed',
+    ...(t.errorCode ? { errorCode: t.errorCode, errorMessage: t.errorMessage ?? '' } : {}),
   }));
 
   return { phases: summaryPhases, tools: toolEntries, terminalState };
@@ -148,7 +149,14 @@ export function parseTurnSummary(raw: unknown): TurnSummary | undefined {
     } else if (row !== null && typeof row === 'object') {
       const r = row as Record<string, unknown>;
       if (isString(r.name) && isString(r.status) && TOOL_STATUSES.has(r.status)) {
-        toolEntries.push({ name: r.name, status: r.status as ToolSummaryEntry['status'] });
+        toolEntries.push({
+          name: r.name,
+          status: r.status as ToolSummaryEntry['status'],
+          // FRE-1930: the failure the server stored with the call.
+          ...(isString(r.error_code) && r.error_code
+            ? { errorCode: r.error_code, errorMessage: isString(r.error_message) ? r.error_message : '' }
+            : {}),
+        });
       }
     }
   }

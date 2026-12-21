@@ -22,6 +22,7 @@ second statement.
 | A query that starts with `-` | It would read as an option. Start with `SELECT`, `WITH`, `MATCH`, `CALL`. |
 | A query that starts with `\` (SQL) | `psql` reads a meta-command at the first character of a `-c` value. `\!` runs a shell. |
 | A line that starts with `:` (Cypher) | `cypher-shell` command prefix. |
+| Cypher that holds `apoc`, `load csv` (any whitespace), `dbms.` (any case), any comment (`//`, `/*`), any backtick or any backslash-u escape | The server's read mode does not stop these. See the Neo4j section. |
 | A `;` that is not the last character | One statement only. See the next section. |
 
 A query with a `;` inside a string literal is rejected too. Use `chr(59)` or write the query without it.
@@ -41,7 +42,7 @@ that runs it.
 | Attempt | Blocked by the role | Blocked only by the wrapper |
 |---------|:---:|:---:|
 | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `DROP`, `CREATE TABLE` | yes (no privilege) | |
-| `lo_create`, `lo_creat`, `lo_from_bytea` | yes (`REVOKE` from `PUBLIC`, holds under any startup option) | |
+| `lo_create`, `lo_creat`, `lo_from_bytea` | yes (`REVOKE` from `PUBLIC`; holds under any startup option, **in the `personal_agent` database only**, because `pg_proc` is per database) | |
 | `ALTER ROLE CURRENT_USER SET ...` or `PASSWORD` | no (the read-only default is only a default) | yes |
 | `CREATE TEMP TABLE` (the documented exception: `TEMPORARY` stays granted to `PUBLIC`) | no | yes |
 | `COMMIT; BEGIN READ WRITE; ...` and any second statement | no | yes (one statement, in `BEGIN TRANSACTION READ ONLY`) |
@@ -58,8 +59,28 @@ describe the role alone as a boundary. Connect as the role by hand only on the t
 ## Neo4j
 
 `cypher-shell --access-mode read` is enforced by the server. The mode sits in a fixed script and the query
-reaches it as `$1` after `--`. The password stays inside the container (`NEO4J_AUTH`). Community has one user, who is an admin, and read mode
-also refuses the admin writes (`ALTER CURRENT USER`, `CREATE USER`, `CREATE DATABASE`): checked on the test stack.
+reaches it as `$1` after `--`. The password stays inside the container (`NEO4J_AUTH`). Community has one user, who
+is an admin, and read mode also refuses the admin writes (`ALTER CURRENT USER`, `CREATE USER`, `CREATE DATABASE`).
+
+**Read mode is not enough.** Production installs APOC, and the server does not refuse every procedure. I probed
+each of these on the test stack in `--access-mode read`, with the wrapper's filter off:
+
+| Probe | The server |
+|-------|------------|
+| `apoc.load.jsonParams` with `method: 'POST'` to the server's own HTTP endpoint | **Allows it. It created a node.** |
+| `apoc.load.json` (GET), `LOAD CSV FROM 'http://...'` | **Allows it.** The server makes an outbound request. |
+| `dbms.listConfig`, `dbms.components` | Allows it (reads). |
+| `apoc.cypher.runTimeboxed('CREATE ...')` | Runs, creates nothing. |
+| `apoc.cypher.doIt`, `apoc.create.node`, `apoc.periodic.submit`, `db.createLabel`, `CREATE INDEX` | Refuses ("Writing in read access mode not allowed"). |
+| `apoc.export.csv.all` | Refuses, but only because file export is off in the configuration. |
+| `dbms.setConfigValue` | No such procedure in Community. |
+
+So the wrapper refuses, in any letter case, a Cypher query that contains `apoc`, `load` and `csv` split by any
+whitespace, or `dbms` followed by a dot. It refuses every comment, so a comment cannot split one of those words. It
+refuses every backtick, so a quoted name cannot hide one. It also refuses every backslash-u escape: the Cypher
+parser reads one inside a name, and a four-digit escape for the letter `a` followed by `poc` ran
+`apoc.load.json` in read mode (observed). The cost: a legal query with a comment, a backtick-quoted name or one
+of those words in a string is rejected. Rewrite it without them.
 
 ## Tests
 

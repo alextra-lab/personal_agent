@@ -332,6 +332,11 @@ export interface ToolApprovalRequestData {
    * a card with no choice; the decision then names no model.
    */
   model_choice?: ModelChoice;
+  /**
+   * True after a decision that did not leave on an open socket (FRE-1914). The card stays open
+   * and says so. The PWA sets it. The server never sends it.
+   */
+  send_failed?: boolean;
 }
 
 /** One choice of a question (FRE-1874). */

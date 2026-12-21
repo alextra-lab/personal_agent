@@ -1,76 +1,72 @@
-# Last session — master, 2026-12-16
+# Last session — master, 2026-12-21
 
 ## Doing / discussing  (≤5 sentences)
-FRE-1845 (paid models for Hermes), FRE-1860 (Webapp can save settings) and FRE-1859 (no Hindsight
-"recalled N memories" line) are merged and deployed. Each one waits only for an owner check, and the
-check is written on its ticket. No worker runs. The owner last asked whether Hermes can have projects and
-folders. Master offered a persistent `/projects` sandbox folder (size limit, optional backup). The owner
-has not answered.
+The model batch is complete: FRE-1902/1903/1907–1911 are closed, and no worker runs. The owner then
+asked for the status of all research. It is in the Claude Doc "Research status and open decisions"
+(https://claude.ai/artifact/KEK7FSfv6uq3px41QqZuVZ). The owner answered its decisions table, and
+master applied the answers in Linear. The next step is to file the tickets that the doc lists under
+"The next session files these tickets", then build.
 
 ## What was decided and why
-- **FRE-1845 scope.** "Just like seshat" means every catalog model and every vendor now. Master asked
-  about this twice and was wrong to ask. The decided scope:
-  - "Simple" means vendor caps only.
-  - A shared cost gate with Seshat (ADR-0065 code in a platform gateway, on the same Postgres
-    counters) is the follow-up, only if Hermes stays.
-  - Seshat's cost gate cannot serve Hermes today. It runs inside `seshat-gateway`, which is stopped
-    under the Hermes harness.
-- **Custom providers.** All four vendors are custom `vendor-*` providers with `HERMES_*_KEY` names.
-  The built-in names are not used, because in Hermes v1.0.3 `OPENAI_API_KEY` alone turns on OpenAI
-  Whisper speech-to-text, fills the picker with the whole vendor catalog, and feeds the credential pool.
-- **Pins.** Every auxiliary task, cron and background review run on qwen4. The owner accepted the cold
-  cache of the review pin.
-- **Context in paid sessions.** These stay near 65K: compression runs on qwen4, and Hermes lowers the
-  threshold to the window of the compression model. Accepted.
-- **Reasoning effort.** GLM-5.3 and DeepSeek get `agent.reasoning_overrides: low`. Hermes would send
-  `medium`, which used up the 16K cap in FRE-1699. Haiku 4.5 needed nothing.
-- **OVH key.** One OVH key serves Hermes and Hindsight: "Just the ovh key you have".
-- **Cap proof dropped.** The owner said: "Wait, how do you plan to test the cap? Move on".
-- **A second-opinion claim that was wrong.** "The model can pin a cron job to a paid provider." It
-  cannot: `tools/cronjob_tools.py:1283-1290` does not forward model or provider.
-- **Deploy without a go.** The FRE-1845 README asked for an owner go before deploy. Master had told the
-  owner that the deploy and the free checks need none, and deployed. FRE-1860 corrected the README
-  line.
-- **FRE-1860.** The owner called the `HERMES_MANAGED` lock "Overkill. Oversecure". The overlay stays as
-  the control. Finding: at each start, Hermes removes the overlay-pinned keys (`platform_toolsets`,
-  `agent.disabled_toolsets`) from the live file. The effective config is unchanged: `check-overlay.py`
-  and `load_config()` both confirm it.
-- **Owner feedback.** "It has taken hours to configure models for Hermes." This is now memory
-  `feedback_hermes_proportionate_security`.
-- **Scaleway keys.** They are now scoped through an IAM application. Seshat's gateway and dev broker
-  share one new key in `.env`, from `seshat-config` commit `49587b4`. Both keys answered 200 on 1-token
-  chats. The scope-refusal test was not conclusive (memory `reference_scaleway_keys_iam_scoped`).
-- **Hermes API Server.** It is on, bound to 127.0.0.1:8642 inside the container only. Master advised
-  leaving it on.
-- **Eval harness for Hermes** (owner's question). Answer: partly. The question sets and judges carry
-  over through a new driver. The recall evals read Seshat's Neo4j directly. Hermes would need its own
-  eval instance, so that tests do not pollute Hindsight. Master offered a study ticket and did not file
-  it.
-- **CI flake.** `test_a_stale_deadline_yields_to_a_newer_turn_on_the_session` failed once on an
-  unrelated PR and passed on the rerun.
+- **Captain's Log on Qwen4 `default` (FRE-1911), by the owner's choice of the lenient rule.**
+  - Under the strict rule set before the run (a turn is worse if either judge prefers Sonnet in both
+    orders), Qwen4 got 4/10 against a bar of 8.
+  - Under the lenient rule (both judges must agree), it got 8/10, and the votes were Qwen4 22 against
+    Sonnet 16. The owner said "Switch to qwen".
+  - The reflection itself stays OFF (`captains_log_reflection_enabled=False`). The owner answered
+    "Later" to turning it on.
+- **Background roles (FRE-1902).**
+  - `session_summary` moved to Qwen4 `worker`.
+  - `entity_extraction` stays on gpt-5.4-mini: 4 empty results, all on visit-not-residence cases.
+  - `span_extraction` stays on Sonnet.
+  - The owner asked whether the failures were a DSPy issue. They were not: both arms used the same
+    path. The real gap was effort (the Sonnet controls ran at high effort), which led to the
+    `default` arm. The same check found the anchoring bug that FRE-1908 fixed.
+- **Mistral 5 Nano Preview (FRE-1903) stopped at the stage 1 gate.**
+  - It failed "search finds nothing, say so": 11/16. With the grader fix, it was 13 against a
+    corrected bar of 14.
+  - In 3 of 48 search turns, it looped to the round limit with no answer.
+  - The grader matched only a straight apostrophe. slm_server fixed its suite copy, and the recorded
+    results are not rescored.
+  - The owner dropped the skill-choice arm and gave the word to restore Qwen4.
+  - The owner wants to keep watching llama.cpp and Unsloth fixes (memory
+    `project_mistral_nemochonk_watch_llamacpp`). The `nemochonk` entry stays in the catalogue, unbound.
+- **FRE-1908 closed without a live check.** Production has `grounding_verification_mode=off`, and the
+  executor skips all grounding when the mode is `off`. So the extractor never runs live. The
+  offline replay is the evidence.
+- **Status doc, row 1 (master's reading, not confirmed by the owner).** The 23 fields in the
+  2026-12-17 comparison doc are empty. "Approve" covers the 15 items that its Gate column marks
+  "Can file". The 8 "Your decision" items stay open (5, 12 and 14–16 belong to ADRs). Confirm this
+  reading before you file those 15.
+- **Recommended build order** (master's, not set by the owner):
+  1. FRE-1881 backups.
+  2. FRE-1880 cache cleanup.
+  3. FRE-1906 MCP code removal.
+  4. FRE-1884 memory place.
+  5. FRE-1894, then FRE-1898 and FRE-1904.
+  6. The new tickets, security first.
 
 ## Worktrees — anything special
-- None remain except the main tree. The untracked `docker/searxng/` is the owner's. Ask before you
-  touch it.
+None. Master removed 16 merged builder worktrees with `--force`, so any untracked scratch files in them
+are gone.
 
 ## Answers for the fresh start
-- **Owner checks.** These close FRE-1845, FRE-1859 and FRE-1860. Read the newest comment of each.
-  - FRE-1845: one "Say OK" per vendor. Then read the usage rows: provider, model and tokens, with no
-    error.
-  - Do not run a Hermes repo config change with a plain `up`. Since FRE-1860, only
-    `HERMES_CONFIG_RESEED=1` applies it, and a re-apply erases the owner's Webapp saves. Diff
-    `config.yaml.before-reseed` first.
-- **Seshat's next start** is the first live use of the new Scaleway key in the gateway and the dev
-  broker. The owner may delete the old Scaleway keys in the console.
-- **Offers waiting for an owner answer:**
-  1. A persistent `/projects` folder for the Hermes sandbox.
-  2. An eval study ticket for Hermes.
-  3. A ticket to check Seshat's own Anthropic and OpenAI keys for caps and scope.
-  4. An upstream issue draft for the iPhone Webapp problems.
-- **Deferred by the owner:** a backup for Seshat's Neo4j and Postgres, "Once we are further along".
-- **Carried, still open:**
-  - FRE-1851: Approved, and it needs Seshat running.
-  - The dead `ES_HOST` line in `.env`.
-  - The Caddy `X-Forwarded-Host` bug at `config/cloud-sim/Caddyfile`, with no ticket.
-  - A stale entry `/opt/seshat/.claude/worktrees/build/.env` in `/etc/hermes-podman/unreadable-paths`,
-    reported and not touched.
+- **Owner's answers in the status doc:**
+  - Approve: rows 1, 2, 3, 4, 10, 12 and 16.
+  - Later: rows 6, 8, 9, 11, 13 and 14.
+  - No: row 5.
+  - No answer: rows 7 (iPhone app) and 15 (Qwen4 judge test).
+  - The verify-button ADR is unanswered: master proposed it three times.
+- **Session-summary events are only in Elasticsearch** (`agent-logs-*`), not in `docker logs` of the
+  gateway. A log watch on `docker logs` missed the first Qwen4 summary.
+- **FRE-1896** waits for one owner turn that shows an approval card. Its fields are not mapped yet,
+  and the last 7 days hold only `allow` decisions.
+- **Security note told to the owner on 2026-12-20:** a FRE-1902 investigation agent printed the
+  production database URL, with its credential, in its own local transcript. Rotation is the owner's
+  option, and the owner has not answered.
+- **Mac:** Qwen4 is back (fingerprint `b400-cecd421`). The NemoChonk weights, the fork build
+  (`b13199-8eec6bc0b`) and the scripts stay on the Mac. A rerun takes Qwen4 down, so it needs the
+  owner's go.
+- **Private run data:**
+  - `~/.cache/seshat-replay/fre1902/` and `fre1903/`, with the scripts in `fre1903/scripts/`;
+  - the research reports in `~/research/reports/`.

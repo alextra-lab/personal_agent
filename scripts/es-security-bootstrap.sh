@@ -12,7 +12,7 @@
 #   ES_BOOTSTRAP_ELASTIC_ENV_FILE  (default /opt/seshat/.env.elasticsearch)  ELASTIC_PASSWORD
 #   ES_BOOTSTRAP_ENV_FILE          (default /opt/seshat/.env)                 ES_GATEWAY_PASSWORD
 #                                       ES_DEV_BROKER_PASSWORD, ES_FILEBEAT_PASSWORD, ES_FILEBEAT_HERMES_PASSWORD,
-#                                       GRAFANA_ES_PASSWORD
+#                                       GRAFANA_ES_PASSWORD, ES_BACKUP_PASSWORD
 #   ES_BOOTSTRAP_CADDY_ENV_FILE    (default /opt/seshat/.env.caddy)           ES_TOOLS_RO_BASIC
 #                                       (base64 of "seshat_tools_ro:<password>"; the script decodes it)
 #
@@ -35,7 +35,7 @@ MAIN_ENV_FILE="${ES_BOOTSTRAP_ENV_FILE:-/opt/seshat/.env}"
 CADDY_ENV_FILE="${ES_BOOTSTRAP_CADDY_ENV_FILE:-/opt/seshat/.env.caddy}"
 
 # user:role  <-  password variable, file
-USERS=(seshat_gateway seshat_dev_broker filebeat_caddy filebeat_hermes grafana_es seshat_tools_ro)
+USERS=(seshat_gateway seshat_dev_broker filebeat_caddy filebeat_hermes grafana_es seshat_backup seshat_tools_ro)
 
 declare -A PASSWORDS=()
 failures=0
@@ -68,13 +68,14 @@ check_secret() {
 }
 
 load_passwords() {
-  local elastic gateway broker filebeat filebeat_hermes grafana basic decoded
+  local elastic gateway broker filebeat filebeat_hermes grafana backup basic decoded
   elastic="$(env_value "$ELASTIC_ENV_FILE" ELASTIC_PASSWORD)"
   gateway="$(env_value "$MAIN_ENV_FILE" ES_GATEWAY_PASSWORD)"
   broker="$(env_value "$MAIN_ENV_FILE" ES_DEV_BROKER_PASSWORD)"
   filebeat="$(env_value "$MAIN_ENV_FILE" ES_FILEBEAT_PASSWORD)"
   filebeat_hermes="$(env_value "$MAIN_ENV_FILE" ES_FILEBEAT_HERMES_PASSWORD)"
   grafana="$(env_value "$MAIN_ENV_FILE" GRAFANA_ES_PASSWORD)"
+  backup="$(env_value "$MAIN_ENV_FILE" ES_BACKUP_PASSWORD)"
   basic="$(env_value "$CADDY_ENV_FILE" ES_TOOLS_RO_BASIC)"
   decoded=""
   if [[ -n "$basic" ]]; then
@@ -92,6 +93,7 @@ load_passwords() {
   check_secret "ES_FILEBEAT_PASSWORD" "$filebeat" || true
   check_secret "ES_FILEBEAT_HERMES_PASSWORD" "$filebeat_hermes" || true
   check_secret "GRAFANA_ES_PASSWORD" "$grafana" || true
+  check_secret "ES_BACKUP_PASSWORD" "$backup" || true
   check_secret "ES_TOOLS_RO_BASIC (password part)" "$decoded" || true
   PASSWORDS[elastic]="$elastic"
   PASSWORDS[seshat_gateway]="$gateway"
@@ -99,6 +101,7 @@ load_passwords() {
   PASSWORDS[filebeat_caddy]="$filebeat"
   PASSWORDS[filebeat_hermes]="$filebeat_hermes"
   PASSWORDS[grafana_es]="$grafana"
+  PASSWORDS[seshat_backup]="$backup"
   PASSWORDS[seshat_tools_ro]="$decoded"
 }
 

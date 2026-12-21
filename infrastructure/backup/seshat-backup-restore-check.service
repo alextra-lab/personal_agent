@@ -1,0 +1,20 @@
+[Unit]
+Description=Monthly restore check of the Seshat backup into the TEST stack (FRE-1881)
+Documentation=file:///opt/seshat/docs/guides/SESHAT_BACKUP.md
+After=docker.service
+OnFailure=seshat-backup-failure@restore-check.service
+
+[Service]
+Type=oneshot
+# backup.env only for the R2 settings (the check reads the hash of the R2 object). ntfy.env is not needed: the failure unit pushes.
+EnvironmentFile=-/etc/seshat-backup/backup.env
+ExecStart=/usr/local/libexec/seshat-restore-check
+TimeoutStartSec=3h
+# The run holds /tmp/seshat-pytest.lock, the lock of the test suite, so it waits for a running pytest. That needs the REAL
+# /tmp, so there is no PrivateTmp here (a private /tmp would give a private lock that locks nothing). ProtectSystem=strict
+# keeps the rest of the disk read-only, and /tmp is writable so that the lock file can be created.
+ProtectSystem=strict
+ReadWritePaths=/var/backups/seshat /tmp
+PrivateDevices=yes
+ProtectHome=yes
+NoNewPrivileges=yes

@@ -1,0 +1,34 @@
+[Unit]
+Description=Nightly backup of the Seshat data: Postgres, Elasticsearch (non-log indices) and Neo4j, an encrypted copy in R2 (FRE-1881)
+Documentation=file:///opt/seshat/docs/guides/SESHAT_BACKUP.md
+After=docker.service
+# One push to the owner's phone when this unit fails. The script never pushes a failure itself, so one failed run
+# gives exactly one push. The instance name `backup` picks the message.
+OnFailure=seshat-backup-failure@backup.service
+
+[Service]
+Type=oneshot
+# Root, because it talks to the Docker socket. It does NOT load /opt/seshat/.env (that file holds every Seshat
+# secret). Two root-only files (mode 600): backup.env holds the R2 key and the Elasticsearch password of the user
+# `seshat_backup`, ntfy.env holds a copy of the ntfy URL. Both have a `-`: a missing file does not stop the unit. The
+# script then names the empty setting and fails, and the failure unit pushes. The failure unit loads ntfy.env ONLY, so a
+# missing or broken backup.env still gives exactly one push.
+EnvironmentFile=-/etc/seshat-backup/backup.env
+EnvironmentFile=-/etc/seshat-backup/ntfy.env
+ExecStart=/usr/local/libexec/seshat-backup
+# The job stops Neo4j for the dump and starts it again. If the job dies (a timeout, a kill) before it did, this line starts
+# Neo4j again. It does nothing when the job did not stop it (a marker file says so).
+ExecStopPost=/usr/local/libexec/seshat-backup --ensure-neo4j-up
+# A run reads the three stores and uploads them. The stop of Neo4j has its own grace time (120 s) inside this limit.
+TimeoutStartSec=90min
+# The run writes only to its own folder (and to its private /tmp). It reads the public key from /etc/seshat-backup. The
+# folder is NOT under /tmp: the Docker daemon bind-mounts a path of it into the one-shot Neo4j container, and a private /tmp
+# is invisible to the daemon.
+ProtectSystem=strict
+ReadWritePaths=/var/backups/seshat
+# ProtectSystem=strict does not cover /dev. A private /dev has /dev/null, zero, urandom and tty, which is all the job
+# uses. `docker exec` talks to the socket in /run and needs no tty here, so it works.
+PrivateDevices=yes
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

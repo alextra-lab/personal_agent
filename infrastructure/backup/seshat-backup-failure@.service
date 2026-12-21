@@ -1,0 +1,15 @@
+[Unit]
+Description=Push to the owner's phone: the Seshat job %i failed (FRE-1881)
+
+[Service]
+Type=oneshot
+# Only the ntfy URL, in its own root-only file, and with a `-`: the push must not depend on backup.env (the R2 key).
+# The instance name is the job: `backup` or `restore-check` (the script refuses any other name).
+EnvironmentFile=-/etc/seshat-backup/ntfy.env
+ExecStart=/usr/local/libexec/seshat-backup --notify-failure %i
+TimeoutStartSec=60s
+ProtectSystem=strict
+PrivateDevices=yes
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

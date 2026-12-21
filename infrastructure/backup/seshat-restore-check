@@ -1,0 +1,292 @@
+#!/bin/bash
+# Restore check of the Seshat backup (FRE-1881): restore the newest LOCAL copy of each store into the TEST stack, count what
+# came back, and compare with what the backup recorded. Runs on the host, as root. Guide: docs/guides/SESHAT_BACKUP.md.
+#
+#   seshat-restore-check [--no-remote]                       all three stores, in this order: postgres, elasticsearch, neo4j
+#   seshat-restore-check --store NAME [--no-remote]          one store (postgres, elasticsearch or neo4j)
+#
+# Production is never a target. The containers come from the compose services `postgres-test`, `elasticsearch-test` and
+# `neo4j-test` (the stack of docker-compose.test.yml, FRE-375). A service name that does not end in `-test` is refused. The
+# Elasticsearch URL is read from the published port of the test container, so no setting can point it at production.
+#   postgres       a scratch database `restore_check` (dropped at the end). `pg_restore --exit-on-error`. The row count of
+#                  every dumped table must equal the number of rows of that table in the dump itself (read with
+#                  `pg_restore --data-only`), so no live count is involved and a busy gateway cannot cause a false alarm.
+#   elasticsearch  new indices `restorecheck-<name>` (deleted at the end): the settings and the mapping from the export, then
+#                  a bulk load. The count of each must equal the count that the backup recorded.
+#   neo4j          Community has one user database, so the load REPLACES the graph of the test stack: the test container is
+#                  stopped, `neo4j-admin database load` runs from a one-shot container of the same image, and the test container
+#                  starts again. Counts of nodes and relationships must equal the ones that the backup recorded before it stopped
+#                  Neo4j, within a small slack (writes between the count and the stop): SESHAT_RESTORE_NEO4J_SLACK_PCT (default 1)
+#                  of the count, never less than 20. With the counts "unknown" (Neo4j was stopped at the backup) the restore is
+#                  proven and the counts are printed, with no comparison.
+# The run holds the lock of the test suite (/tmp/seshat-pytest.lock), so it waits for a running pytest and a pytest waits for
+# it. Before a store is restored, the local file must match its .sha256 file, and (unless --no-remote) the R2 object must
+# carry the same SHA-256. A full decrypt of the R2 copy needs the private key, which the VPS does not hold; the SHA-256 of
+# the object ties the local file to that copy. It prints counts only, no row, no document and no node.
+#
+# Settings: SESHAT_BACKUP_DIR (default /var/backups/seshat); the S3 settings of the backup (SESHAT_BACKUP_S3_*, from backup.env);
+# SESHAT_RESTORE_PROJECT (seshat), _PG_SERVICE (postgres-test), _ES_SERVICE (elasticsearch-test), _NEO4J_SERVICE (neo4j-test),
+# _PG_USER (agent), _NEO4J_DB (neo4j), _LOCK (/tmp/seshat-pytest.lock), _LOCK_WAIT (3600 seconds), _NEO4J_WAIT_SECONDS (180).
+set -Eeuo pipefail
+umask 077
+
+DIR=${SESHAT_BACKUP_DIR:-/var/backups/seshat}
+PROJECT=${SESHAT_RESTORE_PROJECT:-seshat}
+PG_SERVICE=${SESHAT_RESTORE_PG_SERVICE:-postgres-test}
+ES_SERVICE=${SESHAT_RESTORE_ES_SERVICE:-elasticsearch-test}
+NEO4J_SERVICE=${SESHAT_RESTORE_NEO4J_SERVICE:-neo4j-test}
+PG_USER=${SESHAT_RESTORE_PG_USER:-agent}
+NEO4J_DB=${SESHAT_RESTORE_NEO4J_DB:-neo4j}
+LOCK=${SESHAT_RESTORE_LOCK:-/tmp/seshat-pytest.lock}
+LOCK_WAIT=${SESHAT_RESTORE_LOCK_WAIT:-3600}
+NEO4J_WAIT_SECONDS=${SESHAT_RESTORE_NEO4J_WAIT_SECONDS:-180}
+SLACK_PCT=${SESHAT_RESTORE_NEO4J_SLACK_PCT:-1}
+S3_ENDPOINT=${SESHAT_BACKUP_S3_ENDPOINT:-}
+S3_BUCKET=${SESHAT_BACKUP_S3_BUCKET:-}
+S3_KEY_ID=${SESHAT_BACKUP_S3_ACCESS_KEY_ID:-}
+S3_SECRET=${SESHAT_BACKUP_S3_SECRET_ACCESS_KEY:-}
+SELF=$(readlink -f "$0")
+WORK=""
+REMOTE=1
+STORE=""
+
+log() { echo "seshat-restore-check: $*"; }
+die() {
+  echo "seshat-restore-check: FAILED: $*" >&2
+  exit 1
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-remote) REMOTE=0 ;;
+    --store)
+      STORE=${2:-}
+      shift
+      ;;
+    *) die "unknown argument: $1" ;;
+  esac
+  shift
+done
+case "$STORE" in "" | postgres | elasticsearch | neo4j) ;; *) die "--store needs postgres, elasticsearch or neo4j" ;; esac
+for service in "$PG_SERVICE" "$ES_SERVICE" "$NEO4J_SERVICE"; do
+  case "$service" in *-test) ;; *) die "the service $service is not a test service (its name must end in -test): production is never a target" ;; esac
+done
+[[ $LOCK_WAIT =~ ^[0-9]+$ && $NEO4J_WAIT_SECONDS =~ ^[0-9]+$ && $SLACK_PCT =~ ^[0-9]+$ ]] ||
+  die "the lock wait, the Neo4j wait and the slack must be whole numbers"
+if [ "$REMOTE" = 1 ]; then
+  for name in SESHAT_BACKUP_S3_ENDPOINT SESHAT_BACKUP_S3_BUCKET SESHAT_BACKUP_S3_ACCESS_KEY_ID SESHAT_BACKUP_S3_SECRET_ACCESS_KEY; do
+    [ -n "${!name:-}" ] || die "$name is empty (the R2 check needs the settings of backup.env; --no-remote checks the local file only)"
+  done
+fi
+
+if [ -z "$STORE" ]; then
+  # The lock of the test suite, for the whole run. The children inherit it.
+  # The lock file must stay usable by the account of the test suite: a file that root creates with mode 600 would lock it out.
+  [ -e "$LOCK" ] || { : >"$LOCK" && chmod 666 "$LOCK"; }
+  exec 8>"$LOCK"
+  flock -w "$LOCK_WAIT" 8 || die "the test stack is busy: $LOCK was not free within ${LOCK_WAIT}s"
+  failed=()
+  for s in postgres elasticsearch neo4j; do
+    log "store $s: start"
+    # A child process, not a function: `set -e` does not work inside a function that runs in an `if` or `||`.
+    args=(--store "$s")
+    [ "$REMOTE" = 1 ] || args+=(--no-remote)
+    if bash "$SELF" "${args[@]}"; then
+      log "store $s: restore check OK"
+    else
+      echo "seshat-restore-check: store $s: FAILED" >&2
+      failed+=("$s")
+    fi
+  done
+  [ "${#failed[@]}" -eq 0 ] || die "the restore check failed for: ${failed[*]}"
+  log "done: all three stores restored into the test stack"
+  exit 0
+fi
+
+WORK=$(mktemp -d -p "$DIR" .restore.XXXXXX) # under $DIR: the Docker daemon must see the same path
+NEO4J_STOPPED=""
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  if [ -n "$NEO4J_STOPPED" ]; then docker start "$NEO4J_STOPPED" >/dev/null 2>&1 || { echo "seshat-restore-check: could not start the test Neo4j again: docker start $NEO4J_STOPPED" >&2; rc=1; }; fi
+  if [ -n "${PG_CID:-}" ]; then docker exec "$PG_CID" psql -U "$PG_USER" -d postgres -c "DROP DATABASE IF EXISTS restore_check" >/dev/null 2>&1 || true; fi
+  if [ -n "${ES_URL:-}" ]; then
+    for idx in "${CREATED_INDICES[@]:-}"; do
+      [ -z "$idx" ] || curl -sS --max-time 60 -X DELETE -o /dev/null "$ES_URL/$idx" 2>/dev/null || true
+    done
+  fi
+  [ -n "$WORK" ] && rm -rf "$WORK"
+  exit "$rc"
+}
+CREATED_INDICES=()
+trap cleanup EXIT
+
+find_container() { # find_container SERVICE all|running
+  local filter=() found
+  [ "$2" = running ] && filter=(--filter "status=running")
+  found=$(docker ps -a -q \
+    --filter "label=com.docker.compose.project=$PROJECT" \
+    --filter "label=com.docker.compose.service=$1" \
+    "${filter[@]}") || die "docker ps failed"
+  echo "${found%%$'\n'*}"
+}
+
+# The newest local copy of a store, its hash file checked, and (unless --no-remote) the R2 object checked.
+s3() {
+  printf 'user = "%s:%s"\naws-sigv4 = "aws:amz:auto:s3"\n' "$S3_KEY_ID" "$S3_SECRET" | curl -sS --fail --max-time 120 -K - "$@"
+}
+latest() { # latest STORE EXT : prints the file name
+  local found
+  found=$(find "$DIR" -maxdepth 1 -type f -name "seshat-$1-????????T??????Z.$2" -printf '%f\n' | sort | tail -n 1)
+  [ -n "$found" ] || die "no local copy of $1 in $DIR (run the backup first)"
+  echo "$found"
+}
+verify_copy() { # verify_copy NAME
+  local name=$1 want have head_out remote
+  [ -r "$DIR/$name.sha256" ] || die "$name has no .sha256 file"
+  want=$(cut -d' ' -f1 "$DIR/$name.sha256")
+  have=$(sha256sum "$DIR/$name" | cut -d' ' -f1)
+  [ "$want" = "$have" ] || die "$name does not match its .sha256 file (the local copy changed)"
+  if [ "$REMOTE" = 1 ]; then
+    head_out=$(s3 --head "${S3_ENDPOINT%/}/$S3_BUCKET/$name.gpg") || die "the R2 object $name.gpg could not be read (curl exit $?)"
+    remote=$(tr -d '\r' <<<"$head_out" | awk -F': *' 'tolower($1) == "x-amz-meta-sha256" { print $2; exit }')
+    [ "$remote" = "$have" ] || die "the R2 object $name.gpg does not carry the SHA-256 of the local copy"
+    log "$name: the local copy matches its hash file and the R2 object (SHA-256 $have)"
+  else
+    log "$name: the local copy matches its hash file (the R2 object was NOT checked: --no-remote)"
+  fi
+}
+
+# ---- postgres -----------------------------------------------------------------------------------------------
+check_postgres() {
+  local name dump counts_query restored
+  name=$(latest pg dump)
+  verify_copy "$name"
+  dump=$DIR/$name
+  PG_CID=$(find_container "$PG_SERVICE" running)
+  [ -n "$PG_CID" ] || die "the test Postgres ($PG_SERVICE of project $PROJECT) is not running (make test-infra-up)"
+  docker exec "$PG_CID" psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS restore_check" \
+    -c "CREATE DATABASE restore_check" >/dev/null || die "could not create the scratch database"
+  docker exec -i "$PG_CID" pg_restore -U "$PG_USER" -d restore_check --exit-on-error --no-owner --no-privileges <"$dump" ||
+    die "pg_restore failed"
+  # Expected: the rows of each COPY block in the dump. Names lose their quotes.
+  docker exec -i "$PG_CID" pg_restore --data-only -f - <"$dump" |
+    awk '/^COPY / { t = $2; gsub(/"/, "", t); n = 0; inside = 1; next }
+         inside && /^\\\.$/ { printf "%s\t%d\n", t, n; inside = 0; next }
+         inside { n++ }' | sort >"$WORK/expected.tsv" || die "could not read the data of the dump"
+  [ -s "$WORK/expected.tsv" ] || die "the dump holds no table data"
+  counts_query="select table_schema || '.' || table_name, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', table_schema, table_name), false, true, '')))[1]::text from information_schema.tables where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog', 'information_schema') order by 1"
+  restored=$(docker exec "$PG_CID" psql -U "$PG_USER" -d restore_check -Atc "$counts_query") || die "could not count the restored tables"
+  tr '|' '\t' <<<"$restored" | sort >"$WORK/restored.tsv"
+  awk -F'\t' 'NR == FNR { got[$1] = $2; next }
+       { if (!($1 in got)) { printf "MISSING\t%s\n", $1; bad++ }
+         else if (got[$1] != $2) { printf "DIFFERENT\t%s\t%s (restored)\t%s (dump)\n", $1, got[$1], $2; bad++ }
+         tables++; rows += $2; printf "table\t%s\t%s\n", $1, $2 }
+       END { printf "TOTAL\t%d tables\t%d rows\n", tables, rows; exit (bad > 0) }' "$WORK/restored.tsv" "$WORK/expected.tsv" >"$WORK/compare.txt" ||
+    { cat "$WORK/compare.txt" >&2; die "the restored row counts differ from the rows of the dump"; }
+  cat "$WORK/compare.txt"
+  log "postgres: $(grep '^TOTAL' "$WORK/compare.txt" | cut -f2,3 | tr '\t' ' '), every table equal to the rows of its dump"
+}
+
+# ---- elasticsearch ------------------------------------------------------------------------------------------
+check_elasticsearch() {
+  local name published idx want got total=0 indices=0 batch
+  name=$(latest es ndjson.gz)
+  verify_copy "$name"
+  ES_CID=$(find_container "$ES_SERVICE" running)
+  [ -n "$ES_CID" ] || die "the test Elasticsearch ($ES_SERVICE of project $PROJECT) is not running (make test-infra-up)"
+  published=$(docker port "$ES_CID" 9200/tcp | head -n 1) || die "docker port failed"
+  [[ $published =~ ^(127\.0\.0\.1|0\.0\.0\.0):[0-9]+$ ]] || die "the test Elasticsearch publishes no port on the loopback address"
+  ES_URL=http://127.0.0.1:${published##*:}
+  [ -r "$DIR/$name.counts" ] || die "$name has no .counts file"
+  gzip -dc "$DIR/$name" >"$WORK/es.ndjson" || die "the export is not valid gzip"
+  while IFS= read -r idx; do
+    CREATED_INDICES+=("restorecheck-$idx")
+    curl -sS --max-time 60 -X DELETE -o /dev/null "$ES_URL/restorecheck-$idx" || true
+    jq -c --arg n "$idx" 'select(._meta == "index" and .name == $n) | {settings: {index: .settings}, mappings: .mappings}' "$WORK/es.ndjson" |
+      curl -sS --fail --max-time 60 -X PUT -H 'Content-Type: application/json' --data-binary @- -o /dev/null "$ES_URL/restorecheck-$idx" ||
+      die "could not create restorecheck-$idx from its settings and mapping"
+    jq -c --arg n "$idx" 'select(has("_source") and ._index == $n) | ({index: {_index: ("restorecheck-" + $n), _id: ._id}}, ._source)' "$WORK/es.ndjson" >"$WORK/bulk.ndjson"
+    rm -f "$WORK"/batch-*
+    split -l 4000 -d "$WORK/bulk.ndjson" "$WORK/batch-"
+    for batch in "$WORK"/batch-*; do
+      [ -e "$batch" ] || continue
+      curl -sS --fail --max-time 300 -X POST -H 'Content-Type: application/x-ndjson' --data-binary @"$batch" -o "$WORK/bulk-reply.json" "$ES_URL/_bulk" ||
+        die "the bulk load into restorecheck-$idx failed (curl exit $?)"
+      [ "$(jq -r '.errors' "$WORK/bulk-reply.json")" = false ] || die "the bulk load into restorecheck-$idx reported item errors"
+    done
+    curl -sS --fail --max-time 60 -X POST -o /dev/null "$ES_URL/restorecheck-$idx/_refresh" || die "refresh failed"
+    got=$(curl -sS --fail --max-time 60 "$ES_URL/restorecheck-$idx/_count" | jq -r '.count') || die "count failed"
+    want=$(awk -F'\t' -v i="$idx" '$1 == i { print $2 }' "$DIR/$name.counts")
+    [[ $want =~ ^[0-9]+$ ]] || die "the backup recorded no count for $idx"
+    printf 'index\t%s\t%s documents restored\t%s recorded by the backup\n' "$idx" "$got" "$want"
+    [ "$got" = "$want" ] || die "$idx: $got documents came back, the backup recorded $want"
+    total=$((total + got))
+    indices=$((indices + 1))
+  done < <(jq -r 'select(._meta == "index") | .name' "$WORK/es.ndjson")
+  [ "$indices" -gt 0 ] || die "the export holds no index"
+  log "elasticsearch: $indices indices, $total documents restored under the prefix restorecheck- (deleted at the end), every count equal to the record"
+}
+
+# ---- neo4j --------------------------------------------------------------------------------------------------
+neo4j_count() { # neo4j_count CID QUERY : one number; the password stays inside the container
+  local out
+  out=$(docker exec "$1" sh -c 'export NEO4J_USERNAME="${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="${NEO4J_AUTH#*/}"; exec cypher-shell --format plain "$0"' "$2" </dev/null) ||
+    return 1
+  out=$(tail -n 1 <<<"$out" | tr -d '[:space:]')
+  [[ $out =~ ^[0-9]+$ ]] || return 1
+  echo "$out"
+}
+within_slack() { # within_slack RESTORED RECORDED : the difference is at most max(20, SLACK_PCT of RECORDED)
+  local diff=$(($1 - $2)) allowed
+  [ "$diff" -ge 0 ] || diff=$((-diff))
+  allowed=$(($2 * SLACK_PCT / 100))
+  [ "$allowed" -ge 20 ] || allowed=20
+  [ "$diff" -le "$allowed" ]
+}
+check_neo4j() {
+  local name cid image waited=0 nodes rels want_nodes want_rels
+  name=$(latest neo4j dump)
+  verify_copy "$name"
+  [ -r "$DIR/$name.counts" ] || die "$name has no .counts file"
+  cid=$(find_container "$NEO4J_SERVICE" all)
+  [ -n "$cid" ] || die "the test Neo4j ($NEO4J_SERVICE of project $PROJECT) does not exist (make test-infra-up)"
+  image=$(docker inspect -f '{{.Config.Image}}' "$cid") || die "docker inspect failed"
+  install -d -m 755 "$WORK/n4"
+  install -m 644 "$DIR/$name" "$WORK/n4/$NEO4J_DB.dump"
+  if [ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ]; then
+    NEO4J_STOPPED=$cid
+    log "neo4j: stopping the TEST container for the load (it replaces the graph of the test stack)"
+    docker stop -t 60 "$cid" >/dev/null || die "docker stop failed"
+  fi
+  docker run --rm --network none --hostname localhost --memory 1g --volumes-from "$cid" -v "$WORK/n4:/backups:ro" "$image" \
+    neo4j-admin database load "$NEO4J_DB" --from-path=/backups --overwrite-destination=true \
+    </dev/null >"$WORK/neo4j-load.log" 2>&1 ||
+    die "neo4j-admin load failed (exit $?): $(tail -c 300 "$WORK/neo4j-load.log" | tr '\n' ' ')"
+  docker start "$cid" >/dev/null || die "the test Neo4j did not start"
+  NEO4J_STOPPED=""
+  until nodes=$(neo4j_count "$cid" "MATCH (n) RETURN count(n)" 2>/dev/null); do
+    [ "$waited" -lt "$NEO4J_WAIT_SECONDS" ] || die "the test Neo4j did not answer within ${NEO4J_WAIT_SECONDS}s"
+    sleep 5
+    waited=$((waited + 5))
+  done
+  rels=$(neo4j_count "$cid" "MATCH ()-[r]->() RETURN count(r)") || die "could not count the restored relationships"
+  want_nodes=$(awk -F'\t' '$1 == "nodes" { print $2 }' "$DIR/$name.counts")
+  want_rels=$(awk -F'\t' '$1 == "relationships" { print $2 }' "$DIR/$name.counts")
+  printf 'nodes\t%s restored\t%s recorded by the backup\n' "$nodes" "$want_nodes"
+  printf 'relationships\t%s restored\t%s recorded by the backup\n' "$rels" "$want_rels"
+  if [ "$want_nodes" = unknown ] || [ "$want_rels" = unknown ]; then
+    log "neo4j: the backup ran while Neo4j was stopped, so it recorded no counts: the restore worked and the counts are above, with no comparison"
+    return 0
+  fi
+  [[ $want_nodes =~ ^[0-9]+$ && $want_rels =~ ^[0-9]+$ ]] || die "the counts file of $name is not readable"
+  within_slack "$nodes" "$want_nodes" || die "nodes: $nodes restored, $want_nodes recorded (more than the slack)"
+  within_slack "$rels" "$want_rels" || die "relationships: $rels restored, $want_rels recorded (more than the slack)"
+  log "neo4j: $nodes nodes and $rels relationships restored, equal to the record within the slack"
+}
+
+case "$STORE" in
+  postgres) check_postgres ;;
+  elasticsearch) check_elasticsearch ;;
+  neo4j) check_neo4j ;;
+esac

@@ -17,6 +17,7 @@ No role can delete an index, manage a cluster or change a template.
 | Dev broker | `seshat_dev_broker` | `create_doc` on `agent-logs-*` | `ES_DEV_BROKER_PASSWORD` in `.env` |
 | Filebeat | `filebeat_caddy` | `create_doc` on `caddy-access-*` | `ES_FILEBEAT_PASSWORD` in `.env` |
 | Hermes log shipper (`filebeat-hermes`, FRE-1854) | `filebeat_hermes` | `create_doc` on `hermes-telemetry-*` | `ES_FILEBEAT_HERMES_PASSWORD` in `.env` |
+| Nightly backup (`seshat-backup`, FRE-1881) | `seshat_backup` | read, view_index_metadata on `user-turn-ratings-*`, `agent-captains-captures-*`, `agent-captains-reflections-*`, `agent-insights-*` | `ES_BACKUP_PASSWORD` in `.env`, copied into `/etc/seshat-backup/backup.env` |
 | Grafana (9 datasources) | `grafana_es` | read on `agent-*`, `user-turn-ratings-*`, `hermes-telemetry-*` | `GRAFANA_ES_PASSWORD` in `.env` |
 | The model (bash `curl`) | `seshat_tools_ro` | read on `agent-*`, `user-turn-ratings-*` | `ES_TOOLS_RO_BASIC` in `.env.caddy` (base64 of `seshat_tools_ro:<password>`) |
 | Setup scripts, the owner | `elastic` | built-in superuser | `ELASTIC_PASSWORD` in `.env.elasticsearch` |
@@ -37,7 +38,7 @@ Elasticsearch. The alias is never on `cloud-sim`.
 All are on the host, mode 600, outside git.
 
 - `/opt/seshat/.env`: `ES_SECURITY_ENABLED`, `ES_GATEWAY_PASSWORD`, `ES_DEV_BROKER_PASSWORD`,
-  `ES_FILEBEAT_PASSWORD`, `ES_FILEBEAT_HERMES_PASSWORD`, `GRAFANA_ES_PASSWORD`. The gateway imports this file whole, so its compose
+  `ES_FILEBEAT_PASSWORD`, `ES_FILEBEAT_HERMES_PASSWORD`, `GRAFANA_ES_PASSWORD`, `ES_BACKUP_PASSWORD`. The gateway imports this file whole, so its compose
   entry blanks the passwords of the other clients.
 - `/opt/seshat/.env.caddy`: `ES_TOOLS_RO_BASIC`.
 - `/opt/seshat/.env.elasticsearch`: `ELASTIC_PASSWORD`. Only the Elasticsearch container and the
@@ -50,7 +51,7 @@ print names only. Generate one with `openssl rand -hex 24`.
 
 ## Flip (master, in this order)
 
-1. Write all seven secrets (the five passwords, the base64 token, `ELASTIC_PASSWORD`).
+1. Write all eight secrets (the six passwords, the base64 token, `ELASTIC_PASSWORD`).
    `ES_FILEBEAT_HERMES_PASSWORD` is new (FRE-1854). Write it only after the new compose file is on the host:
    the bootstrap script re-posts the password of every user, and it refuses to run when this name is empty.
    The compose file hands the flag to the gateway as `AGENT_ELASTICSEARCH_SECURITY_ENABLED`. While

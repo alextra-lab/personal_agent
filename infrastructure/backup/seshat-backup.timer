@@ -1,0 +1,13 @@
+[Unit]
+Description=Nightly backup of the Seshat data at 03:45 UTC (FRE-1881)
+
+[Timer]
+# 03:45 UTC is clear of the Hindsight backup (02:30), the weekly Docker prune (Sunday 03:00) and the soak (09:00).
+OnCalendar=*-*-* 03:45:00 UTC
+# A run that the VPS missed (it was off at 03:45) starts at the next boot.
+Persistent=true
+AccuracySec=1min
+Unit=seshat-backup.service
+
+[Install]
+WantedBy=timers.target

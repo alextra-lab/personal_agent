@@ -70,3 +70,5 @@ are gone.
 - **Private run data:**
   - `~/.cache/seshat-replay/fre1902/` and `fre1903/`, with the scripts in `fre1903/scripts/`;
   - the research reports in `~/research/reports/`.
+
+Throwaway line for the FRE-1912 skip proof. Not for merge.

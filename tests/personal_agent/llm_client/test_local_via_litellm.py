@@ -2130,3 +2130,20 @@ class TestDeltaSink:
 
         assert captured.response is not None
         assert captured.response["content"] == "the answer"
+
+    @pytest.mark.asyncio
+    async def test_a_transport_retry_tells_the_sink_to_drop_the_discarded_attempt(self) -> None:
+        seen: list[tuple[str, str]] = []
+        broken = _broken_sse(_PARTIAL_CHUNK, error=_transport_break("RemoteProtocolError"))
+
+        captured = await _dispatch(
+            streams=[broken, _plain_stream()],
+            delta_sink=lambda kind, text: seen.append((kind, text)),
+        )
+
+        assert captured.response is not None
+        kinds = [kind for kind, _ in seen]
+        assert kinds.count("restart") == 1
+        # Whatever attempt one sent comes before the restart, and attempt two follows it.
+        assert kinds.index("restart") < len(kinds) - 1
+        assert seen[-1] == ("content", "the answer")

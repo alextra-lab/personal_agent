@@ -523,6 +523,40 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         break;
       }
 
+      case 'TEXT_SNAPSHOT': {
+        // FRE-675: a correction. The server sends the whole current answer text, and it
+        // replaces what the client shows. It is persisted like TEXT_DELTA (seq set), so a
+        // reconnect replay rebuilds the same text. An empty snapshot takes the answer back
+        // (a streamed preface before a tool call is not the answer).
+        const { text } = event.data as { text: string };
+        if (typeof text !== 'string') break;
+        if (text !== '') clearThinking();
+        currentContentRef.current = text;
+
+        setMessages((prev) => {
+          const last = prev[prev.length - 1];
+          const streamingBubble = last?.role === 'assistant' && !last.complete && !last.phaseSummary;
+          if (text === '') {
+            // The streaming bubble holds no answer now: drop it, the next delta makes a new one.
+            return streamingBubble ? prev.slice(0, -1) : prev;
+          }
+          if (last?.role === 'assistant') {
+            return [...prev.slice(0, -1), { ...last, content: text }];
+          }
+          return [
+            ...prev,
+            {
+              id: generateUUID(),
+              role: 'assistant' as const,
+              content: text,
+              timestamp: new Date(),
+              toolCalls: [],
+            },
+          ];
+        });
+        break;
+      }
+
       case 'TOOL_CALL_START': {
         const { tool_name, tool_call_id } = event.data as unknown as ToolCallStartData;
         clearThinking();

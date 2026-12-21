@@ -7383,14 +7383,25 @@ async def _call_primary_llm(
             different remaining-budget numbers.
     """
     from personal_agent.llm_client.concurrency import InferencePriority  # noqa: PLC0415
-    from personal_agent.transport.agui.live_stream import LiveDeltaForwarder  # noqa: PLC0415
+    from personal_agent.transport.agui.live_stream import (  # noqa: PLC0415
+        LiveDeltaForwarder,
+        current_answer_stream,
+    )
     from personal_agent.transport.agui.transport import phase_span  # noqa: PLC0415
 
     # FRE-675: this is the user-facing primary call, the only one that streams its deltas to
     # the client. The planner, sub-agent, compaction, extraction and judge calls reach
     # ``respond()`` by other doors and pass no sink. The forwarder flushes what it holds when
     # the block ends, whatever the outcome (a Stop cancels the call).
-    _forwarder = LiveDeltaForwarder(ctx.session_id) if ctx.session_id else None
+    # FRE-675: the answer text streams only while grounding is not in ``enforce`` mode. There
+    # the reply can be rewritten after the model wrote it (the cite-only retry), so the text
+    # goes out whole at the end. A turn with no answer stream (CLI, ``/chat``) streams none.
+    _answer_stream = (
+        current_answer_stream() if settings.grounding_verification_mode != "enforce" else None
+    )
+    _forwarder = (
+        LiveDeltaForwarder(ctx.session_id, answer=_answer_stream) if ctx.session_id else None
+    )
     _sink_kwargs: dict[str, Any] = {"delta_sink": _forwarder} if _forwarder is not None else {}
     async with (
         phase_span(session_id=ctx.session_id, phase=phase, detail=detail),
@@ -7523,6 +7534,14 @@ async def _finalize_llm_call_success(
     response_content = response["content"] or ""
     response_tool_calls = response["tool_calls"] or []
     raw_tool_calls = response_tool_calls
+
+    # FRE-675: the generation is over. Text before a tool call is not the answer (the turn
+    # never shows it), so the client's answer goes back to what it was before this call.
+    from personal_agent.transport.agui.live_stream import current_answer_stream  # noqa: PLC0415
+
+    _streamed_answer = current_answer_stream()
+    if _streamed_answer is not None:
+        _streamed_answer.end_generation(ends_in_tool_call=bool(response_tool_calls))
 
     # ADR-0151 D3 (FRE-1509): the cite-only retry never executes a tool. The request
     # pins tool_choice="none", but a non-native strategy cannot carry the pin and a

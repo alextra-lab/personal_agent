@@ -5,6 +5,7 @@ types to the AG-UI protocol JSON envelope.  Each event type maps one-to-one
 to an AG-UI event kind:
 
 * ``TEXT_DELTA``     — streaming text chunk
+* ``TEXT_SNAPSHOT``  — the full current answer text; the client replaces its answer (FRE-675)
 * ``THINKING_DELTA`` — live-only chunk of the model's reasoning (FRE-675); never persisted
 * ``TOOL_CALL_START`` — tool invocation begun
 * ``TOOL_CALL_END``  — tool invocation complete
@@ -30,6 +31,7 @@ from personal_agent.transport.events import (
     PhaseStartEvent,
     StateUpdateEvent,
     TextDeltaEvent,
+    TextSnapshotEvent,
     ThinkingDeltaEvent,
     ToolApprovalRequestEvent,
     ToolEndEvent,
@@ -57,6 +59,8 @@ def to_agui_event(event: InternalEvent, *, seq: int | None = None) -> dict[str, 
     match event:
         case TextDeltaEvent(text=text, session_id=sid):
             envelope = {"type": "TEXT_DELTA", "data": {"text": text}, "session_id": sid}
+        case TextSnapshotEvent(text=text, session_id=sid):
+            envelope = {"type": "TEXT_SNAPSHOT", "data": {"text": text}, "session_id": sid}
         case ThinkingDeltaEvent(text=text, session_id=sid):
             envelope = {"type": "THINKING_DELTA", "data": {"text": text}, "session_id": sid}
         case ToolStartEvent(tool_name=name, args=args, session_id=sid, tool_call_id=call_id):

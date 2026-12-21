@@ -13,6 +13,8 @@
 
 export type AGUIEventType =
   | 'TEXT_DELTA'
+  /** The full current answer text; the client replaces its answer with it (FRE-675). */
+  | 'TEXT_SNAPSHOT'
   /** Live-only chunk of the model's reasoning (FRE-675). Never persisted, so `seq` is null. */
   | 'THINKING_DELTA'
   | 'TOOL_CALL_START'

@@ -85,6 +85,24 @@ class TextDeltaEvent:
 
 
 @dataclass(frozen=True)
+class TextSnapshotEvent:
+    """The full current answer text, which replaces what the client shows (FRE-675).
+
+    A correction. A reply streams as :class:`TextDeltaEvent` pieces, and some steps
+    change the text after the model wrote it (a tool call after a preface, citation
+    markers stripped, a fallback reply). The client replaces its answer with ``text``.
+    Persisted like a text delta, so a reconnect replay ends in the right text.
+
+    Attributes:
+        text: The whole answer text as it must now read. May be empty.
+        session_id: Target session identifier.
+    """
+
+    text: str
+    session_id: str
+
+
+@dataclass(frozen=True)
 class ThinkingDeltaEvent:
     """A chunk of the model's reasoning, for the live thinking line (FRE-675).
 
@@ -412,6 +430,7 @@ class ClassifiedErrorEvent:
 # Discriminated union of all internal transport events.
 InternalEvent = (
     TextDeltaEvent
+    | TextSnapshotEvent
     | ThinkingDeltaEvent
     | ToolStartEvent
     | ToolEndEvent

@@ -8,9 +8,10 @@ Type=oneshot
 User=debian
 Group=debian
 
-# Removes only build cache older than 168 hours, so the next rebuild stays fast.
-# Images and volumes stay: the eval and test stacks may need stopped images.
-ExecStart=/usr/bin/docker builder prune -a -f --filter until=168h
+# FRE-1880: the script runs `docker builder prune -f --filter until=168h` and nothing else. It
+# logs the free disk space before and after. Images and volumes stay: the sandbox, the rollback
+# and the eval images look unused to Docker, and a wider prune would remove them.
+ExecStart=/opt/seshat/scripts/docker-build-cache-prune.sh
 
 StandardOutput=journal
 StandardError=journal

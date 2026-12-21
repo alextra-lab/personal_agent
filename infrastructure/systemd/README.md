@@ -13,6 +13,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now seshat-soak.timer
 ```
 
+The same steps install any other pair in this directory. Replace `seshat-soak` with the unit name,
+for example `seshat-docker-prune`.
+
 ## Inspect
 
 ```bash
@@ -27,7 +30,7 @@ ls -la telemetry/soak/                         # dated output files
 | Unit | Purpose | Schedule |
 |---|---|---|
 | `seshat-soak.service` + `.timer` | FRE-380 Stage 1 daily soak measurement | 09:00 UTC daily |
-| `seshat-docker-prune.service` + `.timer` | Removes Docker build cache older than one week | 03:00 UTC Sundays |
+| `seshat-docker-prune.service` + `.timer` | Removes Docker build cache older than one week, and logs the free disk space before and after (FRE-1880; `scripts/docker-build-cache-prune.sh`, guide: `docs/guides/DOCKER_DISK_HYGIENE.md`) | 03:00 UTC Sundays |
 
 ## Adding a new timer
 

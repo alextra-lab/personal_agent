@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -27,6 +27,8 @@ from personal_agent.service.database import get_db_session
 _PROBE = "probe@example.invalid"
 _OWNER = "owner@example.invalid"
 _USER_ID = uuid4()
+# A parametrize id must be equal in every pytest-xdist worker, so no uuid4() in a parameter list.
+_PARAM_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
 @pytest.fixture(autouse=True)
@@ -141,7 +143,7 @@ _REFUSED_MAIN_ROUTES = [
 _REFUSED_GATEWAY_ROUTES = [
     ("GET", "/api/v1/sessions"),
     ("GET", "/api/v1/knowledge/search?q=x"),
-    ("POST", f"/api/v1/turns/{uuid4()}/rating"),
+    ("POST", f"/api/v1/turns/{_PARAM_ID}/rating"),
 ]
 
 
@@ -199,8 +201,8 @@ def test_probe_is_admitted_on_chat_and_the_owner_too() -> None:
     [
         ("POST", "/sessions"),
         ("GET", "/sessions"),
-        ("GET", f"/sessions/{uuid4()}"),
-        ("PATCH", f"/sessions/{uuid4()}"),
+        ("GET", f"/sessions/{_PARAM_ID}"),
+        ("PATCH", f"/sessions/{_PARAM_ID}"),
         ("POST", "/chat/stream"),
     ],
 )
@@ -216,8 +218,8 @@ def test_probe_is_admitted_on_its_own_sessions_and_the_stream(method: str, path:
     ("method", "path"),
     [
         ("GET", "/api/v1/sessions"),  # the gateway router, which shares the template /sessions
-        ("DELETE", f"/sessions/{uuid4()}"),
-        ("GET", f"/sessions/{uuid4()}/effort"),
+        ("DELETE", f"/sessions/{_PARAM_ID}"),
+        ("GET", f"/sessions/{_PARAM_ID}/effort"),
         ("GET", "/chat"),
         ("POST", "/chat/"),
         ("POST", "/chat/stream/x"),

@@ -62,12 +62,12 @@ class TestMCPToolDefinitionFrozen:
 class TestToolSchemas:
     """Each tool must have a valid JSON Schema with required fields defined."""
 
-    @pytest.mark.parametrize("tool_name", list(EXPECTED_TOOL_NAMES))
+    @pytest.mark.parametrize("tool_name", sorted(EXPECTED_TOOL_NAMES))
     def test_schema_is_object_type(self, tool_name: str) -> None:
         tool = SESHAT_TOOLS_BY_NAME[tool_name]
         assert tool.input_schema.get("type") == "object"
 
-    @pytest.mark.parametrize("tool_name", list(EXPECTED_TOOL_NAMES))
+    @pytest.mark.parametrize("tool_name", sorted(EXPECTED_TOOL_NAMES))
     def test_schema_has_properties(self, tool_name: str) -> None:
         tool = SESHAT_TOOLS_BY_NAME[tool_name]
         assert "properties" in tool.input_schema

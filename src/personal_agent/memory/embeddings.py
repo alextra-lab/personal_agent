@@ -456,7 +456,8 @@ async def _record_embedding_cost(
     if isinstance(total_tokens, int) and not isinstance(total_tokens, bool) and total_tokens >= 0:
         pricing_eur = _get_embedding_pricing_eur()
         if pricing_eur is not None:
-            cost_usd = total_tokens * pricing_eur * get_settings().eur_usd_rate
+            cost_eur = total_tokens * pricing_eur
+            cost_usd = cost_eur * get_settings().eur_usd_rate
             logger.info(
                 "embedding_generated",
                 provider=provider,
@@ -471,6 +472,9 @@ async def _record_embedding_cost(
                 model=model,
                 tokens=total_tokens,
                 cost_usd=cost_usd,
+                # FRE-899: the vendor bills EUR; keep the billed amount beside the USD value.
+                cost_native=cost_eur,
+                cost_currency="EUR",
                 trace_id=trace_id,
                 session_id=session_id,
                 purpose="embedding",

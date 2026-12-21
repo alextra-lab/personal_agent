@@ -2071,3 +2071,62 @@ class TestInflightRegistry:
         )
         assert max(len(calls) for _, calls in watch.live()) >= 4, "the calls did not overlap"
         assert get_inflight_registry().snapshot() == ()
+
+
+class TestDeltaSink:
+    """FRE-675 — the streamed deltas of a local call reach a caller's sink, in order."""
+
+    @pytest.mark.asyncio
+    async def test_reasoning_and_content_deltas_reach_the_sink_with_their_kind(self) -> None:
+        seen: list[tuple[str, str]] = []
+
+        captured = await _dispatch(
+            stream=_sse(*_reasoning_then_answer(steps=2)),
+            delta_sink=lambda kind, text: seen.append((kind, text)),
+        )
+
+        assert seen == [
+            ("reasoning", "step 0 "),
+            ("reasoning", "step 1 "),
+            ("content", "the answer"),
+        ]
+        # The aggregated reply is the same as without a sink.
+        assert captured.response is not None
+        assert captured.response["content"] == "the answer"
+
+    @pytest.mark.asyncio
+    async def test_a_prefill_report_reaches_the_sink_as_nothing(self) -> None:
+        seen: list[tuple[str, str]] = []
+        chunks = [
+            _progress_report(0, shape="role_delta"),
+            _progress_report(1024, shape="no_choices"),
+            *_reasoning_then_answer(steps=1),
+        ]
+
+        await _dispatch(
+            stream=_sse(*chunks), delta_sink=lambda kind, text: seen.append((kind, text))
+        )
+
+        assert seen == [("reasoning", "step 0 "), ("content", "the answer")]
+
+    @pytest.mark.asyncio
+    async def test_a_failing_sink_does_not_fail_the_call(self) -> None:
+        calls: list[str] = []
+
+        def broken(kind: str, text: str) -> None:
+            calls.append(kind)
+            raise RuntimeError("sink failure")
+
+        captured = await _dispatch(stream=_sse(*_reasoning_then_answer(steps=2)), delta_sink=broken)
+
+        assert captured.response is not None
+        assert captured.response["content"] == "the answer"
+        # One failure turns the sink off for the rest of the call.
+        assert calls == ["reasoning"]
+
+    @pytest.mark.asyncio
+    async def test_a_call_with_no_sink_is_unchanged(self) -> None:
+        captured = await _dispatch(stream=_sse(*_reasoning_then_answer(steps=2)))
+
+        assert captured.response is not None
+        assert captured.response["content"] == "the answer"

@@ -86,7 +86,13 @@ from personal_agent.telemetry.spans import model_call_span
 
 if TYPE_CHECKING:
     from personal_agent.llm_client.models import ProviderDefinition
-    from personal_agent.llm_client.types import GenerationProgress, LLMResponse, ModelRole, ToolCall
+    from personal_agent.llm_client.types import (
+        DeltaSink,
+        GenerationProgress,
+        LLMResponse,
+        ModelRole,
+        ToolCall,
+    )
     from personal_agent.security import DomainGuard
     from personal_agent.telemetry.trace import TraceContext
 
@@ -704,6 +710,43 @@ def _update_generation_progress(progress: GenerationProgress, chunk: dict[str, A
     content_piece = delta.get("content")
     if isinstance(content_piece, str):
         progress.content += content_piece
+
+
+def _forward_stream_delta(sink: DeltaSink, chunk: dict[str, Any]) -> bool:
+    """Hand one streamed chunk's visible text to a caller's delta sink (FRE-675).
+
+    Only the first choice's ``delta.reasoning_content`` and ``delta.content`` are
+    forwarded, in that order, each as its own call and never mixed. Tool-call
+    deltas are not text and are skipped. A ``prompt_progress`` prefill report is
+    skipped whole, as in :func:`_update_generation_progress`.
+
+    A sink that raises is turned off: the call goes on and the caller loses only
+    the live view.
+
+    Args:
+        sink: The caller's synchronous sink.
+        chunk: One streamed chunk, already ``model_dump()``-ed.
+
+    Returns:
+        ``True`` while the sink is still usable, ``False`` after it raised.
+    """
+    if chunk.get("prompt_progress") is not None:
+        return True
+    choices = chunk.get("choices") or []
+    if not choices:
+        return True
+    delta = choices[0].get("delta") or {}
+    try:
+        reasoning = delta.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning:
+            sink("reasoning", reasoning)
+        content = delta.get("content")
+        if isinstance(content, str) and content:
+            sink("content", content)
+    except Exception as exc:
+        log.warning("llm_delta_sink_failed", failure=type(exc).__name__)
+        return False
+    return True
 
 
 def _reported_str(value: object) -> str | None:
@@ -1396,6 +1439,7 @@ class LiteLLMClient:
         priority_timeout: float | None = None,
         prompt_identity: PromptIdentity | None = None,
         progress_sink: GenerationProgress | None = None,
+        delta_sink: DeltaSink | None = None,
         cache_tail: bool = False,
         disable_thinking: bool = False,
         **kwargs: Any,
@@ -1438,6 +1482,12 @@ class LiteLLMClient:
                 Populated only on the local-placement streaming path; ignored
                 for cloud placement, which makes one blocking call with no
                 partial state to report.
+            delta_sink: Synchronous callback that receives each streamed delta as
+                ``(kind, text)``, ``kind`` being ``"content"`` or ``"reasoning"``
+                (FRE-675, see :data:`~personal_agent.llm_client.types.DeltaSink`).
+                Only the user-facing primary call passes one. Called only on the
+                local-placement streaming path; ignored for cloud placement, which
+                makes one blocking call and has no deltas to forward.
             cache_tail: Mark the last message as an Anthropic prompt-cache
                 breakpoint, for an agent's tool loop (FRE-1808, see
                 :func:`_apply_anthropic_cache_control`). Ignored by every other
@@ -1491,6 +1541,7 @@ class LiteLLMClient:
                 priority=effective_priority,
                 priority_timeout=priority_timeout,
                 progress_sink=progress_sink,
+                delta_sink=delta_sink,
             )
 
         effective_max_tokens = max_tokens or self.max_tokens
@@ -2450,6 +2501,7 @@ class LiteLLMClient:
         priority: InferencePriority,
         priority_timeout: float | None,
         progress_sink: GenerationProgress | None,
+        delta_sink: DeltaSink | None = None,
     ) -> LLMResponse:
         """Dispatch a local-placement call through litellm (ADR-0141 T2).
 
@@ -2499,6 +2551,9 @@ class LiteLLMClient:
                 that cancels this call from the outside can still recover
                 partial content, token count, and generation-only elapsed time
                 (FRE-1379). ``None`` skips the bookkeeping.
+            delta_sink: Synchronous callback for each streamed delta, as
+                ``(kind, text)`` (FRE-675). A sink that raises is turned off for
+                the rest of the call. ``None`` forwards nothing.
 
         Returns:
             Normalized LLMResponse.
@@ -2602,6 +2657,8 @@ class LiteLLMClient:
                 dispatch_start = time.monotonic()
                 try:
                     attempts = 0
+                    # FRE-675: one failure turns the caller's sink off for the whole call.
+                    live_sink = delta_sink
                     # FRE-1379: bounds BOTH stream creation (acompletion()) and
                     # consumption in one wall-clock budget, from slot acquisition —
                     # the httpx read timeout below only catches a stalled connection
@@ -2634,6 +2691,10 @@ class LiteLLMClient:
                                     dumped = chunk.model_dump()
                                     if progress_sink is not None:
                                         _update_generation_progress(progress_sink, dumped)
+                                    if live_sink is not None and not _forward_stream_delta(
+                                        live_sink, dumped
+                                    ):
+                                        live_sink = None
                                     chunks.append(dumped)
                                 break
                             except Exception as read_exc:

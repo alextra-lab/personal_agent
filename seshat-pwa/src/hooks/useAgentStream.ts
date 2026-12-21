@@ -71,6 +71,12 @@ export interface ServerEffort {
 /** localStorage key for persisting the in-progress assistant draft on visibility hide. */
 const DRAFT_KEY = (sid: string) => `seshat_bg_draft_${sid}`;
 
+/**
+ * Longest tail of the model's reasoning that the thinking line keeps (FRE-675). The line
+ * shows one row, and only its end is visible, so older text is dropped.
+ */
+const THINKING_TAIL_CHARS = 400;
+
 /** Resting "ok" rating persisted on turn completion (FRE-757; == imputation default). */
 const RATING_OK_DEFAULT = 2;
 
@@ -107,6 +113,13 @@ export interface UseAgentStreamReturn {
    * server timestamp, never from reconnect time).
    */
   phases: PhaseNode[];
+  /**
+   * The model's reasoning of the current turn as one line (FRE-675): the newest
+   * {@link THINKING_TAIL_CHARS} characters, newlines folded to spaces. Live only. It is
+   * never part of a message. Empty at the first answer text, at a tool call, and when the
+   * turn ends or a new one starts.
+   */
+  thinking: string;
   /** Live per-turn metrics (ADR-0076); null until first turn_status STATE_DELTA. */
   turnStatus: TurnStatus | null;
   /**
@@ -234,6 +247,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
   const [isStreaming, setIsStreaming] = useState(false);
   const [activeTools, setActiveTools] = useState<ToolCall[]>([]);
   const [phases, setPhases] = useState<PhaseNode[]>([]);
+  const [thinking, setThinking] = useState('');
   const [turnStatus, setTurnStatus] = useState<TurnStatus | null>(null);
   const [serverSelection, setServerSelection] = useState<ServerSelection | null>(null);
   const [serverEffort, setServerEffort] = useState<ServerEffort | null>(null);
@@ -312,6 +326,15 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
   // checks whether the hydrated history ends without a reply).
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
+
+  // FRE-675: synchronous mirror of `thinking`, so a delta appends to the latest text
+  // and a clear costs no state update when nothing shows.
+  const thinkingRef = useRef('');
+  const clearThinking = useCallback(() => {
+    if (thinkingRef.current === '') return;
+    thinkingRef.current = '';
+    setThinking('');
+  }, []);
 
   const commitTurnStatus = useCallback((next: TurnStatus | null) => {
     lastTurnStatusRef.current = next;
@@ -461,8 +484,20 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     }
 
     switch (event.type) {
+      case 'THINKING_DELTA': {
+        // FRE-675: live-only (seq null), so it never moves the replay watermark above.
+        // It stays out of currentContentRef and out of the messages.
+        const { text } = event.data as { text: string };
+        if (typeof text !== 'string') break;
+        const next = (thinkingRef.current + text).replace(/\s+/g, ' ').trimStart();
+        thinkingRef.current = next.length > THINKING_TAIL_CHARS ? next.slice(-THINKING_TAIL_CHARS) : next;
+        setThinking(thinkingRef.current);
+        break;
+      }
+
       case 'TEXT_DELTA': {
         const { text } = event.data as { text: string };
+        clearThinking();
         currentContentRef.current += text;
         const snapshot = currentContentRef.current;
 
@@ -490,6 +525,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
 
       case 'TOOL_CALL_START': {
         const { tool_name, tool_call_id } = event.data as unknown as ToolCallStartData;
+        clearThinking();
         updateTools((prev) => [
           ...prev,
           { name: tool_name, status: 'running', ...(tool_call_id ? { callId: tool_call_id } : {}) },
@@ -641,6 +677,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
       }
 
       case 'CANCELLED': {
+        clearThinking();
         setCancelled(true);
         setPendingConstraints([]);
         setPendingQuestion(null);
@@ -666,6 +703,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
       }
 
       case 'RUN_ERROR': {
+        clearThinking();
         const data = event.data as unknown as ClassifiedErrorData;
         setClassifiedError({
           category: data.category,
@@ -793,6 +831,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         break;
 
       case 'DONE': {
+        clearThinking();
         isStreamingRef.current = false; // FRE-236: keep ref in sync
         setIsStreaming(false);
         setIsReconnecting(false); // FRE-236: clear reconnect banner on turn completion
@@ -878,7 +917,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         break;
       }
     }
-  }, [dropPendingConstraint, updatePhases, updateTools, attachTurnSummary, commitTurnStatus, rehydrate]);
+  }, [dropPendingConstraint, updatePhases, updateTools, attachTurnSummary, commitTurnStatus, rehydrate, clearThinking]);
 
   // --------------------------------------------------------------------------
   // Public API
@@ -924,6 +963,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
       setClassifiedError(null);
       updateTools(() => []);
       updatePhases(() => []);
+      clearThinking();
       // FRE-928: pending constraints are deliberately NOT cleared here. A card maps to
       // a live server-side waiter that now survives a disconnect and rides its own
       // timeout, and nothing blocks the user from sending while one is open. Clearing
@@ -1007,7 +1047,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         return;
       }
     },
-    [handleEvent, updatePhases, updateTools, commitTurnStatus],
+    [handleEvent, updatePhases, updateTools, commitTurnStatus, clearThinking],
   );
 
   // FRE-1414: close/detach a stream left open for a session the caller has
@@ -1038,6 +1078,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     setIsReconnecting(false);
     updateTools(() => []);
     updatePhases(() => []);
+    clearThinking();
     setPendingApproval(null);
     setPendingQuestion(null);
     setAnsweredQuestions([]);
@@ -1049,7 +1090,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     setBudgetDenied(null);
     setClassifiedError(null);
     setDevJob(null);
-  }, [activeSessionId, updateTools, updatePhases]);
+  }, [activeSessionId, updateTools, updatePhases, clearThinking]);
 
   const attach = useCallback(
     (sessionId: string) => {
@@ -1236,6 +1277,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     isReconnecting,
     activeTools,
     phases,
+    thinking,
     turnStatus,
     serverSelection,
     serverEffort,

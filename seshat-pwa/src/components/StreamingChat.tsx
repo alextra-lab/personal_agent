@@ -29,6 +29,7 @@ import { DevJobCard } from './DevJobCard';
 import { LocationConsent } from './LocationConsent';
 import { ObserveLink } from './ObserveLink';
 import { PhaseIndicator } from './PhaseIndicator';
+import { ThinkingLine } from './ThinkingLine';
 import { SessionList } from './SessionList';
 import { ToolIndicator } from './ToolIndicator';
 import { TurnStatusBar } from './TurnStatusBar';
@@ -135,6 +136,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     isReconnecting,
     activeTools,
     phases,
+    thinking,
     turnStatus,
     serverSelection,
     serverEffort,
@@ -613,6 +615,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
             a human-wait phase must keep showing. */}
         {!isTurnCollapsed(messages) && (
           <>
+            <ThinkingLine text={isStreaming ? thinking : ''} />
             <PhaseIndicator phases={phases} />
             <ToolIndicator tools={activeTools} />
           </>

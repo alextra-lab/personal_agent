@@ -12,7 +12,7 @@ entity — non-citation is a model choice"). Graph-absence holds regardless of w
 model chose to call ``search_memory`` this turn, or with what query — the same approach
 ``fre1337_intent_probe/behavioral.py``'s own ``run_contamination_proof`` already uses.
 
-Usage (after ``make eval-infra-up``, with ``NEO4J_PASSWORD`` set)::
+Usage (after ``make eval-infra-up``, with ``EVAL_NEO4J_PASSWORD`` set, or the dev default in use)::
 
     uv run python -m scripts.eval.fre1372_isolation_probe
 """

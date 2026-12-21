@@ -7,9 +7,10 @@ This module defines the core types used by the LLM clients:
 - Error classes: Hierarchy of LLM client errors
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from litellm.exceptions import ContextWindowExceededError
 from typing_extensions import NotRequired, TypedDict
@@ -180,6 +181,18 @@ class GenerationProgress:
 
     content: str = ""
     generation_started_monotonic: float | None = None
+
+
+#: What a streamed delta carries: the answer text (``content``) or the model's
+#: reasoning (``reasoning``). The two never mix in one delta (FRE-675).
+StreamDeltaKind = Literal["content", "reasoning"]
+
+#: A caller's sink for the deltas of a streaming local call (FRE-675). The client calls
+#: it once per streamed delta, in order, from the streaming loop. It must be synchronous,
+#: quick and non-blocking. The client turns the sink off for the rest of the call after
+#: its first exception, so a broken sink never fails the call. A cloud call has no
+#: stream, so it never calls the sink.
+DeltaSink = Callable[[StreamDeltaKind, str], None]
 
 
 # Error hierarchy

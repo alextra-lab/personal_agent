@@ -9,8 +9,8 @@ everything it creates. It removes only what carries the label.
     uv run python -m scripts.eval.fre1537.gateway render --run-dir <run>
     uv run python -m scripts.eval.fre1537.gateway down
 
-The eval substrates (``make eval-infra-up``) must already run. ``up`` needs ``POSTGRES_PASSWORD``,
-``NEO4J_PASSWORD`` and ``AGENT_OWNER_EMAIL`` in the environment. Secrets reach the container by name, so
+The eval substrates (``make eval-infra-up``) must already run. ``up`` needs ``AGENT_OWNER_EMAIL`` in the environment. It reads
+``EVAL_POSTGRES_PASSWORD`` and ``EVAL_NEO4J_PASSWORD`` when set, else the eval dev defaults (FRE-733). Secrets reach the container by name, so
 they never appear in a process listing.
 """
 
@@ -27,6 +27,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import httpx
+from scripts.eval.eval_credentials import eval_neo4j_password, eval_postgres_password
 from scripts.eval.fre1537.common import RunPaths
 from scripts.eval.fre1537.fixtures import REPO_ROOT, load_fixtures
 from scripts.eval.fre1537.render import PROMPTS_PREFIX
@@ -62,7 +63,7 @@ FMT_IDENTITY = "{{.Id}} {{.State.StartedAt}}"
 SECRET_KEYS = frozenset(
     {"AGENT_DATABASE_URL", "AGENT_DATABASE_ADMIN_URL", "AGENT_NEO4J_PASSWORD", "AGENT_OWNER_EMAIL"}
 )
-REQUIRED_HOST_ENV = ("POSTGRES_PASSWORD", "NEO4J_PASSWORD", "AGENT_OWNER_EMAIL")
+REQUIRED_HOST_ENV = ("AGENT_OWNER_EMAIL",)
 # Settings that shape the primary's prompt. They pass through from the caller's environment when set.
 PASSTHROUGH_KEYS = (
     "AGENT_OWNER_NAME",
@@ -143,10 +144,10 @@ def gateway_env(host_env: Mapping[str, str]) -> tuple[dict[str, str], frozenset[
     db = "postgres-eval:5432/personal_agent"
     env = {
         "AGENT_DATABASE_URL": f"postgresql+asyncpg://seshat_app:{app_password}@{db}",
-        "AGENT_DATABASE_ADMIN_URL": f"postgresql+asyncpg://agent:{host_env['POSTGRES_PASSWORD']}@{db}",
+        "AGENT_DATABASE_ADMIN_URL": f"postgresql+asyncpg://agent:{eval_postgres_password(host_env)}@{db}",
         "AGENT_NEO4J_URI": "bolt://neo4j-eval:7687",
         "AGENT_NEO4J_USER": "neo4j",
-        "AGENT_NEO4J_PASSWORD": host_env["NEO4J_PASSWORD"],
+        "AGENT_NEO4J_PASSWORD": eval_neo4j_password(host_env),
         "AGENT_ELASTICSEARCH_URL": "http://elasticsearch-eval:9200",
         "AGENT_EVENT_BUS_REDIS_URL": "redis://redis-eval:6379/0",
         "AGENT_OWNER_STORAGE_ALLOWLIST": '["postgres-eval","neo4j-eval","elasticsearch-eval"]',

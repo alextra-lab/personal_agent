@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
+from scripts.eval.eval_credentials import eval_postgres_password
 from scripts.eval.eval_isolation import IsolatedArmRunner, create_eval_driver
 from scripts.eval.fre1337_intent_probe.substrate import EVAL_ARMS
 from scripts.eval.fre1728.bridge import (
@@ -31,18 +31,12 @@ def eval_postgres_dsn(database: str, host_env: Mapping[str, str] | None = None) 
 
     Args:
         database: The database name.
-        host_env: The environment that holds ``POSTGRES_PASSWORD``.
+        host_env: The environment that holds ``EVAL_POSTGRES_PASSWORD`` (FRE-733).
 
     Returns:
         The connection string.
-
-    Raises:
-        SystemExit: If the password is not set.
     """
-    env = os.environ if host_env is None else host_env
-    password = env.get("POSTGRES_PASSWORD")
-    if not password:
-        raise SystemExit("set POSTGRES_PASSWORD in the environment")
+    password = eval_postgres_password(host_env)
     return f"postgresql://agent:{password}@{_EVAL_POSTGRES_ADDRESS}/{database}"
 
 

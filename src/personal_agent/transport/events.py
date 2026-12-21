@@ -85,6 +85,23 @@ class TextDeltaEvent:
 
 
 @dataclass(frozen=True)
+class ThinkingDeltaEvent:
+    """A chunk of the model's reasoning, for the live thinking line (FRE-675).
+
+    Live-only. The transport sends it to the connected client and never persists it,
+    never records it in the turn's call history, and never replays it. It is not part
+    of the answer.
+
+    Attributes:
+        text: Coalesced reasoning text, in order.
+        session_id: Target session identifier.
+    """
+
+    text: str
+    session_id: str
+
+
+@dataclass(frozen=True)
 class ToolStartEvent:
     """Tool execution started.
 
@@ -395,6 +412,7 @@ class ClassifiedErrorEvent:
 # Discriminated union of all internal transport events.
 InternalEvent = (
     TextDeltaEvent
+    | ThinkingDeltaEvent
     | ToolStartEvent
     | ToolEndEvent
     | PhaseStartEvent

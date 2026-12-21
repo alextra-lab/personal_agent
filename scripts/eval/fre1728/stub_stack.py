@@ -35,6 +35,7 @@ from pathlib import Path
 
 import httpx
 import yaml
+from scripts.eval.eval_credentials import eval_neo4j_password, eval_postgres_password
 from scripts.eval.fre1537.gateway import EVAL_R2_DISABLED, PRODUCTION_GUARD, env_flags
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -121,23 +122,17 @@ def gateway_env(host_env: Mapping[str, str]) -> dict[str, str]:
 
     Returns:
         The environment.
-
-    Raises:
-        SystemExit: If a required credential is missing.
     """
-    missing = [k for k in ("POSTGRES_PASSWORD", "NEO4J_PASSWORD") if not host_env.get(k)]
-    if missing:
-        raise SystemExit(f"set {', '.join(missing)} in the environment before `up`")
     app_password = host_env.get("SESHAT_APP_EVAL_PASSWORD") or "seshat_app_dev_password"
     database = f"postgres-eval:5432/{STUB_DATABASE}"
     return {
         "AGENT_DATABASE_URL": f"postgresql+asyncpg://seshat_app:{app_password}@{database}",
         "AGENT_DATABASE_ADMIN_URL": (
-            f"postgresql+asyncpg://agent:{host_env['POSTGRES_PASSWORD']}@{database}"
+            f"postgresql+asyncpg://agent:{eval_postgres_password(host_env)}@{database}"
         ),
         "AGENT_NEO4J_URI": "bolt://neo4j-eval:7687",
         "AGENT_NEO4J_USER": "neo4j",
-        "AGENT_NEO4J_PASSWORD": host_env["NEO4J_PASSWORD"],
+        "AGENT_NEO4J_PASSWORD": eval_neo4j_password(host_env),
         "AGENT_ELASTICSEARCH_URL": "http://elasticsearch-eval:9200",
         "AGENT_EVENT_BUS_ENABLED": "true",
         "AGENT_EVENT_BUS_REDIS_URL": f"redis://redis-eval:6379/{STUB_REDIS_INDEX}",

@@ -107,6 +107,7 @@ jobs:
       - name: Run unit tests
         run: >-
           uv run --with "pytest-cov==7.1.0" python -m pytest -m "not integration" -q --tb=short
+          --durations=50
           --cov=src/personal_agent/tools --cov=src/personal_agent/mcp
           --cov=src/personal_agent/orchestrator --cov-report=json:coverage-tools.json
         env:

@@ -300,6 +300,9 @@ def _split_row_payloads(row: dict[str, Any]) -> list[tuple[_CandidateKind, dict[
                     # absent count, where a defaulted 0 would print "(mentioned 0x)"
                     # on every entity line (FRE-1061 review finding).
                     "mention_count": row.get("mention_count"),
+                    # FRE-1918: the dates the graph stored; None when it holds none.
+                    "first_seen": row.get("first_seen"),
+                    "last_seen": row.get("last_seen"),
                 },
             )
         )
@@ -316,6 +319,8 @@ def _split_row_payloads(row: dict[str, Any]) -> list[tuple[_CandidateKind, dict[
                     "user_message": user_message,
                     "summary": summary or mark_truncated(user_message or "", 400),
                     "key_entities": row.get("key_entities") or [],
+                    # FRE-1918: the episode's own stored time.
+                    "timestamp": row.get("timestamp_iso") or row.get("timestamp"),
                 },
             )
         )

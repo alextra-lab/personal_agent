@@ -128,6 +128,10 @@ class MemoryServiceAdapter:
                     "entity_type": e.entity_type,
                     "description": e.description,
                     "mention_count": e.mention_count,
+                    # FRE-1918: the stored dates. An entity read without them says so
+                    # (``dates_stored``), so the default "now" never reads as a date.
+                    "first_seen": e.first_seen.isoformat() if e.dates_stored else None,
+                    "last_seen": e.last_seen.isoformat() if e.dates_stored else None,
                     **_relevance_fields(result, "entity", e.entity_id),
                 }
                 for e in result.entities

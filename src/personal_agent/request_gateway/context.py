@@ -356,6 +356,9 @@ def _format_broad_recall_context(
                 "name": entity.get("name", "unknown"),
                 "description": entity.get("description"),
                 "mention_count": entity.get("mention_count", 0),
+                # FRE-1918: stored dates; absent stays absent.
+                "first_seen": entity.get("first_seen"),
+                "last_seen": entity.get("last_seen"),
                 # D4: freshness modifier for downstream relevance scoring
                 "freshness_modifier": freshness_mod,
             }
@@ -849,6 +852,9 @@ async def _query_memory_for_intent(
                 "entity_type": entity.get("entity_type"),
                 "description": entity.get("description"),
                 "mention_count": entity.get("mention_count", 0),
+                # FRE-1918: stored dates; absent stays absent.
+                "first_seen": entity.get("first_seen"),
+                "last_seen": entity.get("last_seen"),
                 # D4: freshness modifier for downstream relevance scoring
                 "freshness_modifier": _freshness_score_modifier(ent_last_accessed),
             }
@@ -874,6 +880,8 @@ async def _query_memory_for_intent(
                 # with margin, so this is a safety cap, not the dominant case.
                 "summary": ep.get("summary") or mark_truncated(ep.get("user_message", ""), 800),
                 "key_entities": ep.get("key_entities", []),
+                # FRE-1918: the episode's own stored time.
+                "timestamp": ep.get("timestamp"),
             }
             if _admit(episode_payload, ep):
                 context.append(episode_payload)

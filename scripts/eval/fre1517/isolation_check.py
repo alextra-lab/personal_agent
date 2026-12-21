@@ -15,7 +15,7 @@ A leak does not fail AC-3, but it marks every later arm's results contaminated.
 
 Run from the repo root, after an arm's last session has settled:
 
-    export NEO4J_PASSWORD=...
+    export EVAL_NEO4J_PASSWORD=...
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. uv run python scripts/eval/fre1517/isolation_check.py --run-id <id> [--run-id <id> ...]
 """
 

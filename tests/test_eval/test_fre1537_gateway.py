@@ -13,8 +13,8 @@ from scripts.eval.fre1537 import gateway
 
 PROBE_DIR = Path(gateway.__file__).parent
 HOST_ENV = {
-    "POSTGRES_PASSWORD": "pg-secret-123",
-    "NEO4J_PASSWORD": "neo-secret-456",
+    "EVAL_POSTGRES_PASSWORD": "pg-secret-123",
+    "EVAL_NEO4J_PASSWORD": "neo-secret-456",
     "AGENT_OWNER_EMAIL": "owner@example.invalid",
 }
 NETWORK = "stack_net"
@@ -130,7 +130,7 @@ def test_gateway_environment_is_eval_only_and_production_shaped() -> None:
     gateway.assert_eval_only(env)
 
 
-@pytest.mark.parametrize("name", ["POSTGRES_PASSWORD", "NEO4J_PASSWORD", "AGENT_OWNER_EMAIL"])
+@pytest.mark.parametrize("name", ["AGENT_OWNER_EMAIL"])
 def test_a_missing_credential_stops_the_launcher_and_names_it(name: str) -> None:
     host = {k: v for k, v in HOST_ENV.items() if k != name}
     with pytest.raises(SystemExit, match=name):

@@ -41,7 +41,7 @@ Run from the repo root, one session per invocation:
 
     # Export only the eval Neo4j password. Sourcing all of /opt/seshat/.env breaks AppConfig
     # parsing (cors_allowed_origins), and the runner needs nothing else from it.
-    export NEO4J_PASSWORD=...
+    export EVAL_NEO4J_PASSWORD=...
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. uv run python scripts/eval/fre1517/session_runner.py --build-root /opt/seshat --arm mtplx_27b --script s1_trip --replicate 1 --run-id <id>
 """
 

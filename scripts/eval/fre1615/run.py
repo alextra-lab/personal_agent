@@ -17,7 +17,7 @@ turn's trace) and the turn's FRE-1614 prompt captures (copied into the run direc
 
 Run from the repo root, with the eval passwords in the environment:
 
-    export NEO4J_PASSWORD=...   # the eval Neo4j password only
+    export EVAL_NEO4J_PASSWORD=...   # the eval Neo4j password only; unset gives the dev default
     uv run python -m scripts.eval.fre1615.run run --run-dir <run> --arms S=control,PL=treatment --limit 1
     uv run python -m scripts.eval.fre1615.run report --run-dir <run>
 

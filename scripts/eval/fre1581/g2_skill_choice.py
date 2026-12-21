@@ -16,7 +16,7 @@ split.
 One JSONL row per turn, appended when it lands. A rerun resumes and skips ids with a row without an
 error. Run from the repo root, after ``make eval-infra-up`` from ``/opt/seshat``:
 
-    export NEO4J_PASSWORD=...   # the eval Neo4j password only
+    export EVAL_NEO4J_PASSWORD=...   # the eval Neo4j password only
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. uv run python -u scripts/eval/fre1581/g2_skill_choice.py --run-id <id>
     PYTHONPATH=. uv run python scripts/eval/fre1581/g2_skill_choice.py --run-id <id> --score-only
 """

@@ -17,7 +17,7 @@ The owner chose this control arm on 2026-10-13: the arms differ only in the skil
 2. Start the two gateways with `scripts/eval/fre1590/docker-compose.fre1590.yml`. Use the command in
    its header, with the dry run through `compose_plan_guard` first.
 3. Run `uv run python -m scripts.eval.fre1590.envdiff`. Every difference must be expected.
-4. Set `NEO4J_PASSWORD` and `POSTGRES_PASSWORD` to the eval passwords.
+4. Set `EVAL_NEO4J_PASSWORD` and `EVAL_POSTGRES_PASSWORD` to the eval passwords, if you set any.
 5. Get a saved llama-server `/props` reply and the launch arguments. The `:8600` router refuses `/props`.
 
 ## Run
@@ -53,7 +53,7 @@ the client's `api_costs` rows land in the eval ledger, not in production. `judge
 otherwise.
 
 ```bash
-export AGENT_DATABASE_URL="postgresql+asyncpg://agent:<POSTGRES_PASSWORD>@localhost:5434/personal_agent"
+export AGENT_DATABASE_URL="postgresql+asyncpg://agent:<EVAL_POSTGRES_PASSWORD>@localhost:5434/personal_agent"
 uv run python -m scripts.eval.fre1598.judge blind --run-dir $RUN
 uv run python -m scripts.eval.fre1598.judge label --run-dir $RUN --judge 1
 uv run python -m scripts.eval.fre1598.judge label --run-dir $RUN --judge 2

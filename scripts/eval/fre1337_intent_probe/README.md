@@ -35,7 +35,7 @@ Fails loudly (non-zero exit) rather than under-reporting:
 ```bash
 docker compose -p seshat -f docker-compose.cloud.yml -f docker-compose.eval.yml \
   up -d postgres-eval neo4j-eval elasticsearch-eval redis-eval seshat-gateway-control
-export NEO4J_PASSWORD=<the eval stack's password>   # same one docker-compose.eval.yml needs
+export EVAL_NEO4J_PASSWORD=<the eval stack's password>   # same one docker-compose.eval.yml reads; unset gives the dev default
 uv run python -m scripts.eval.fre1337_intent_probe.harness --run-id 2026-08-30 --behavioral
 ```
 

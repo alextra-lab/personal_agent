@@ -12,7 +12,7 @@ on `http://127.0.0.1:8600`, one model at a time.
 ### Prerequisites
 
 - The eval substrates run: `make eval-infra-up` (steps 1 to 3 only).
-- `POSTGRES_PASSWORD`, `NEO4J_PASSWORD` and `AGENT_OWNER_EMAIL` are in the environment (step 1 only).
+- `AGENT_OWNER_EMAIL` is in the environment (step 1 only). `EVAL_POSTGRES_PASSWORD` and `EVAL_NEO4J_PASSWORD` are optional: unset, the eval dev defaults apply (FRE-733).
 - llama.cpp serves the model of the catalog key (step 5 only).
 
 Set a run directory once. Use the same directory for every step.
@@ -117,7 +117,7 @@ catalog.
    `docker-compose.fre1590.yml`. Do the dry run through `compose_plan_guard` first.
 3. Run `uv run python -m scripts.eval.fre1590.envdiff`. Every difference must be expected. If a
    key is UNEXPECTED, stop and ask the owner.
-4. Set `NEO4J_PASSWORD` to the eval Neo4j password.
+4. Set `EVAL_NEO4J_PASSWORD` to the eval Neo4j password, if you set one.
 
 ### Run
     uv run python -m scripts.eval.fre1590.help run --run-dir DIR --model KEY --limit 1

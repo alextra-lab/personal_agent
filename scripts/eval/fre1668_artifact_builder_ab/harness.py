@@ -11,7 +11,7 @@ frozen plan (step ``plans``), so only the builder model varies between arms.
 Launch every paid step with the eval Postgres as the database, so that the cost gate, the cost
 tracker and the session engine all write there and nowhere else (the harness checks all three)::
 
-    export AGENT_DATABASE_URL=postgresql+asyncpg://agent:$POSTGRES_PASSWORD@127.0.0.1:5434/personal_agent
+    export AGENT_DATABASE_URL=postgresql+asyncpg://agent:$EVAL_POSTGRES_PASSWORD@127.0.0.1:5434/personal_agent
     uv run python -m scripts.eval.fre1668_artifact_builder_ab.harness prod-count --label before
     uv run python -m scripts.eval.fre1668_artifact_builder_ab.harness plans --ids p1
     uv run python -m scripts.eval.fre1668_artifact_builder_ab.harness build --ids p1

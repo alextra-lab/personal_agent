@@ -8,7 +8,7 @@ Type=oneshot
 User=debian
 Group=debian
 
-# FRE-1880: the script runs `docker builder prune -f --filter until=168h` and nothing else. It
+# FRE-1880: the script runs `docker builder prune -a -f --filter until=168h` and nothing else. It
 # logs the free disk space before and after. Images and volumes stay: the sandbox, the rollback
 # and the eval images look unused to Docker, and a wider prune would remove them.
 ExecStart=/opt/seshat/scripts/docker-build-cache-prune.sh

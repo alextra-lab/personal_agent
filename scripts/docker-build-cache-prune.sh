@@ -2,7 +2,8 @@
 # FRE-1880: remove Docker build cache older than 7 days, and log the free disk space around it.
 #
 # The weekly unit seshat-docker-prune.service runs this script (infrastructure/systemd/).
-# It runs one prune, and only this one: the build cache. It never touches images, containers,
+# It runs one prune, and only this one: the build cache (`builder prune -a` is the build cache
+# only; the -a adds the internal and frontend records of BuildKit, not images). It never touches images, containers,
 # volumes or networks. Unused tagged images (the sandbox images, the rollback images, the eval
 # images) look unused to Docker, so a wider prune would break run_python and the rollback path.
 # Guide: docs/guides/DOCKER_DISK_HYGIENE.md.
@@ -29,7 +30,7 @@ read -r free_before pct_before < <(disk_state)
 log "free before: $(gib "$free_before") GiB (${free_before} bytes), ${pct_before} used"
 
 status=0
-docker builder prune -f --filter until=168h || status=$?
+docker builder prune -a -f --filter until=168h || status=$?
 
 read -r free_after pct_after < <(disk_state)
 log "free after: $(gib "$free_after") GiB (${free_after} bytes), ${pct_after} used"

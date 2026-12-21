@@ -23,7 +23,7 @@ _SCRIPT = _ROOT / "scripts" / "docker-build-cache-prune.sh"
 _SERVICE = _ROOT / "infrastructure" / "systemd" / "seshat-docker-prune.service"
 _TIMER = _ROOT / "infrastructure" / "systemd" / "seshat-docker-prune.timer"
 
-_PRUNE_ARGS = "builder prune -f --filter until=168h"
+_PRUNE_ARGS = "builder prune -a -f --filter until=168h"
 _GIB = 1024**3
 
 # Prune commands that must never appear in the script or in a unit file. "builder prune" is the
@@ -131,14 +131,28 @@ def test_the_forbidden_guard_fires_on_a_seeded_negative(forbidden: str, tmp_path
     assert _forbidden_in(seeded) == [forbidden]
 
 
-def test_the_script_does_not_prune_through_a_variable_or_eval() -> None:
+def test_the_guard_does_not_flag_builder_prune_all(tmp_path: Path) -> None:
+    # `builder prune -a` removes build cache only. It is the one prune that the job runs, so the
+    # guard must let it pass. `image prune -a` is another command, and the guard must catch it.
+    assert "docker builder prune -a -f" in _SCRIPT.read_text()
+    assert _forbidden_in(_SCRIPT) == []
+    seeded = tmp_path / "seeded.sh"
+    seeded.write_text("docker builder prune -a -f --filter until=168h\n")
+    assert _forbidden_in(seeded) == []
+    seeded.write_text("docker image prune -a -f\n")
+    assert _forbidden_in(seeded) == ["image prune"]
+
+
+def test_the_only_prune_line_is_the_builder_prune_and_nothing_runs_through_eval() -> None:
     text = _SCRIPT.read_text()
     assert "eval " not in text
-    assert "--all" not in text
-    # No `-a` or `-af` flag on a prune line.
-    for line in text.splitlines():
-        if "prune" in line and not line.lstrip().startswith("#"):
-            assert not re.search(r"\s-[a-zA-Z]*a[a-zA-Z]*\b", line), line
+    prune_lines = [
+        ln.strip()
+        for ln in text.splitlines()
+        if ln.lstrip().startswith("docker ") and "prune" in ln
+    ]
+    assert len(prune_lines) == 1
+    assert prune_lines[0].startswith("docker " + _PRUNE_ARGS)
 
 
 def test_script_logs_free_space_before_and_after_and_the_difference(

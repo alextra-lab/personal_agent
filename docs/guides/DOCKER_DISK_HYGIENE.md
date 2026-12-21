@@ -15,8 +15,8 @@ says what the weekly job removes, what it never removes, and how to check it.
 | Timer | `infrastructure/systemd/seshat-docker-prune.timer` (Sundays, 03:00 UTC, `Persistent=true`) |
 | Script | `scripts/docker-build-cache-prune.sh` |
 
-The script runs one prune: `docker builder prune -f --filter until=168h`. It removes build cache
-that no build used for 7 days. It logs the free space before and after, and the difference:
+The script runs one prune: `docker builder prune -a -f --filter until=168h`. It removes build
+cache that no build used for 7 days. It logs the free space before and after, and the difference:
 
 ```
 <UTC time> docker-build-cache-prune: free before: 26.0 GiB (27917287424 bytes), 87% used
@@ -46,14 +46,15 @@ journalctl -u seshat-docker-prune.service -n 40 --no-pager
 
 ### What a run removes
 
-`docker builder prune` without `--all` keeps the internal and frontend records of BuildKit.
-`--all` (`-a`: "Include internal/frontend images") removes them too. The job runs without `--all`, as
-the ticket says. Before FRE-1880 the installed unit ran with `--all`. If the weekly run frees too
-little, add `-a` to the one line in the script, and change the test that pins the line.
+`docker builder prune` without `-a` keeps the internal and frontend records of BuildKit.
+`-a` (`--all`: "Include internal/frontend images") removes them too. The job runs with `-a`, as the
+unit did before FRE-1880: its runs on 2026-12-13 and 2026-12-20 freed 12.7 GB and 2.4 GB. In this
+command `-a` reaches build cache only. It does not reach tagged images (`docker image prune -a` would,
+and the job never runs it).
 
 ## What the job never does
 
-It never runs `docker image prune`, `docker system prune`, `docker volume prune`, or a prune of
+It never runs `docker image prune` (with or without `-a`), `docker system prune`, `docker volume prune`, or a prune of
 containers or networks. A test (`tests/scripts/test_docker_build_cache_prune.py`) fails if the script
 or a unit file contains one of them.
 

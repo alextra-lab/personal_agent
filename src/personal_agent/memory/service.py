@@ -447,6 +447,8 @@ def _entity_node_from_record(node: Any, source_referents: list[str] | None = Non
         The parsed EntityNode. ``entity_type`` defaults to ``"Unknown"`` and
         timestamps default to now when absent.
     """
+    # FRE-1918: a node without both dates gets the read time as a stand-in; flag it.
+    dates_stored = node.get("first_seen") is not None and node.get("last_seen") is not None
     first_seen = node.get("first_seen")
     if hasattr(first_seen, "to_native"):
         first_seen = first_seen.to_native()
@@ -477,6 +479,7 @@ def _entity_node_from_record(node: Any, source_referents: list[str] | None = Non
         interest_weight=min(node.get("mention_count", 0) / 100.0, 1.0),
         first_seen=first_seen,
         last_seen=last_seen,
+        dates_stored=dates_stored,
         mention_count=node.get("mention_count", 0),
         properties=properties,
         provenance_state=node.get("provenance_state") or "none",
@@ -1134,6 +1137,8 @@ class MemoryService:
                            node.entity_type AS entity_type,
                            node.description AS description,
                            node.mention_count AS mention_count,
+                           toString(node.first_seen) AS first_seen,
+                           toString(node.last_seen) AS last_seen,
                            score AS vector_score,
                            t.turn_id AS turn_id,
                            t.session_id AS session_id,
@@ -1189,6 +1194,9 @@ class MemoryService:
                     # invisible while entities never rendered; now that they do, the
                     # renderer omits an absent count but would print a fabricated one.
                     "mention_count": row.get("mention_count"),
+                    # FRE-1918: the dates the graph stored, as text; None when it holds none.
+                    "first_seen": row.get("first_seen"),
+                    "last_seen": row.get("last_seen"),
                 }
             )
 
@@ -1265,6 +1273,8 @@ class MemoryService:
                     RETURN e.name AS name, e.entity_type AS entity_type,
                            e.description AS description,
                            e.mention_count AS mention_count,
+                           toString(e.first_seen) AS first_seen,
+                           toString(e.last_seen) AS last_seen,
                            t.turn_id AS turn_id, t.session_id AS session_id,
                            t.timestamp AS timestamp, t.user_message AS user_message,
                            t.summary AS summary, t.key_entities AS key_entities
@@ -1309,6 +1319,9 @@ class MemoryService:
                     "key_entities": list(row.get("key_entities") or []),
                     # FRE-1061: real count or None — see the dense-arm assembly above.
                     "mention_count": row.get("mention_count"),
+                    # FRE-1918: the dates the graph stored, as text; None when it holds none.
+                    "first_seen": row.get("first_seen"),
+                    "last_seen": row.get("last_seen"),
                 }
             )
         return rows
@@ -5814,6 +5827,8 @@ class MemoryService:
                                e.description AS description, count(DISTINCT mt) AS mentions,
                                e.provenance_state AS provenance_state,
                                e.extractor_model AS extractor_model,
+                               toString(e.first_seen) AS first_seen,
+                               toString(e.last_seen) AS last_seen,
                                collect(DISTINCT src.referent) AS source_referents
                         """,
                         ids=entity_ids,
@@ -5825,6 +5840,8 @@ class MemoryService:
                             "type": row["type"],
                             "description": row["description"],
                             "mentions": row["mentions"],
+                            "first_seen": row.get("first_seen"),
+                            "last_seen": row.get("last_seen"),
                             "provenance_state": row["provenance_state"],
                             "extractor_model": row["extractor_model"],
                             "source_referents": [ref for ref in row["source_referents"] if ref],
@@ -5841,6 +5858,8 @@ class MemoryService:
                                e.description AS description, count(DISTINCT mt) AS mentions,
                                e.provenance_state AS provenance_state,
                                e.extractor_model AS extractor_model,
+                               toString(e.first_seen) AS first_seen,
+                               toString(e.last_seen) AS last_seen,
                                collect(DISTINCT src.referent) AS source_referents
                         """,
                         ids=turn_ids,
@@ -5853,6 +5872,8 @@ class MemoryService:
                                 "type": row["type"],
                                 "description": row["description"],
                                 "mentions": row["mentions"],
+                                "first_seen": row.get("first_seen"),
+                                "last_seen": row.get("last_seen"),
                                 "provenance_state": row["provenance_state"],
                                 "extractor_model": row["extractor_model"],
                                 "source_referents": [ref for ref in row["source_referents"] if ref],
@@ -6599,6 +6620,8 @@ class MemoryService:
                                    e.description AS description, mentions,
                                    e.provenance_state AS provenance_state,
                                    e.extractor_model AS extractor_model,
+                                   toString(e.first_seen) AS first_seen,
+                                   toString(e.last_seen) AS last_seen,
                                    source_referents
                             ORDER BY escore DESC, mentions DESC LIMIT $limit
                         """
@@ -6624,6 +6647,8 @@ class MemoryService:
                                    count(DISTINCT t) as mentions,
                                    e.provenance_state AS provenance_state,
                                    e.extractor_model AS extractor_model,
+                                   toString(e.first_seen) AS first_seen,
+                                   toString(e.last_seen) AS last_seen,
                                    collect(DISTINCT src.referent) AS source_referents
                             ORDER BY mentions DESC LIMIT $limit
                         """
@@ -6645,6 +6670,8 @@ class MemoryService:
                                    count(DISTINCT t) as mentions,
                                    e.provenance_state AS provenance_state,
                                    e.extractor_model AS extractor_model,
+                                   toString(e.first_seen) AS first_seen,
+                                   toString(e.last_seen) AS last_seen,
                                    collect(DISTINCT src.referent) AS source_referents
                             ORDER BY mentions DESC LIMIT $limit
                         """

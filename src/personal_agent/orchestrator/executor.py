@@ -110,6 +110,11 @@ from personal_agent.orchestrator.loop_gate import (
 from personal_agent.orchestrator.routing import is_memory_recall_query
 from personal_agent.orchestrator.session import SessionManager
 from personal_agent.orchestrator.skills import skills_for_tools, tools_revealed_by
+from personal_agent.orchestrator.time_anchor import (
+    format_utc_minute,
+    seen_clause,
+    stamp_replayed_turns,
+)
 from personal_agent.orchestrator.tool_dispatch import (
     deliver_mid_turn_note,
     dispatch_tool_call,
@@ -1606,6 +1611,8 @@ def _format_broad_recall(broad: dict[str, Any]) -> list[dict[str, Any]]:
                 "entity_type": e.get("type", ""),
                 "mentions": e.get("mentions", 0),
                 "description": e.get("description") or "",
+                "first_seen": e.get("first_seen"),
+                "last_seen": e.get("last_seen"),
             }
         )
     for s in broad.get("sessions", []):
@@ -4960,6 +4967,10 @@ def _entity_line(item: dict[str, Any], identifier: str | None = None) -> str:
     count = item.get("mention_count", item.get("mentions"))
     if count is not None:
         line += f" (mentioned {count}x)"
+    # FRE-1918: the stored dates, never the current time. An entity without them shows none.
+    seen = seen_clause(item.get("first_seen"), item.get("last_seen"))
+    if seen:
+        line += f" ({seen})"
     if identifier:
         line += f" [{identifier}]"
     return line
@@ -5011,7 +5022,9 @@ def _episode_line(item: dict[str, Any], number: int, identifier: str | None = No
         identifier: This episode's citation identifier (ADR-0138 D3(a), FRE-1296), or
             None to render without one.
     """
-    line = f"{number}. {_episode_text(item)}"
+    # FRE-1918: the episode's own stored time, never the current time.
+    when = format_utc_minute(item.get("timestamp"))
+    line = f"{number}. " + (f"({when}) " if when else "") + _episode_text(item)
     return f"{line} [{identifier}]" if identifier else line
 
 
@@ -6291,7 +6304,8 @@ async def step_init(
     messages_dropped_by_window = 0
     session = session_manager.get_session(ctx.session_id)
     if session:
-        ctx.messages = list(session.messages)
+        # FRE-1918: each replayed earlier user message carries its stored time.
+        ctx.messages = stamp_replayed_turns(session.messages)
         session_message_count = len(ctx.messages)
         messages_dropped_by_window = session.messages_dropped_by_window
 

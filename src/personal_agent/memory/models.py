@@ -251,6 +251,9 @@ class EntityNode(BaseModel):
     interest_weight: float = Field(default=0.0, ge=0.0, le=1.0)  # How often user mentions this
     first_seen: datetime
     last_seen: datetime
+    # FRE-1918: False when the node stored no ``first_seen`` / ``last_seen`` and the two
+    # fields above hold the read time as a stand-in. Nothing may show them as a date then.
+    dates_stored: bool = True
     mention_count: int = 0
     properties: dict[str, Any] = Field(default_factory=dict)
     # FRE-229: visibility scope

@@ -336,7 +336,11 @@ def render_current_datetime_block(
         f"Timezone: {zone.key} (UTC{offset}){zone_note}\n"
         f"{_render_place_lines(instant, place, get_location_available)}\n"
         "Use this to interpret relative dates in the request — it is not a "
-        "guarantee of live status beyond this timestamp."
+        "guarantee of live status beyond this timestamp. An earlier turn of this "
+        "conversation and a recalled memory carry their own stored time in UTC. "
+        "To say when something happened, read that stored time and convert it to the "
+        "zone above. Work out how long ago it was from the current time. "
+        'If an item shows no time, do not guess one: say "I do not know when".'
     )
 
 

@@ -167,7 +167,7 @@ precondition failed (credentials, lock, owner turn, missing browser).
 
 The credentials file is the one above. The PWA and the gateway share one host, so nothing else is
 needed. Add `PROBE_PWA_URL=https://<public hostname of the PWA>` only when the PWA has another host.
-`seshat-pwa/node_modules` must exist (the target runs `npm ci` when it does not). The Chromium of the
+`seshat-pwa/node_modules` must exist (the target runs `npm ci` when it does not). That folder is not in git, and `.dockerignore` keeps it out of the PWA image build, so `make rebuild-pwa` is not affected. The Chromium of the
 pinned Playwright must be in `~/.cache/ms-playwright`; if it is not, run
 `cd seshat-pwa && npx playwright install chromium`.
 

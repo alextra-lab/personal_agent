@@ -22,7 +22,7 @@ import pytest
 from personal_agent.geo.turn_place import TurnPlace
 from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools import weather as weather_module
-from personal_agent.tools.weather import weather_executor, weather_tool
+from personal_agent.tools.weather import WeatherError, weather_executor, weather_tool
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "weather"
 _FORECAST = json.loads((_FIXTURES / "forecast_lyon_2026_11_11.json").read_text())
@@ -163,34 +163,25 @@ async def test_coordinates_near_a_later_candidate_keep_that_candidate(
 
     assert _forecast_at(seen) == pytest.approx((lat, lon))
     assert _place(out)["admin1"] == "Missouri"
-    assert "note" not in out
+    assert out["matched_by"] == "coordinates"
+    assert "Several places" in str(out["note"])
     assert "Missouri" in str(out["text"]).splitlines()[0]
     assert "Illinois" not in str(out["text"])
 
 
 @pytest.mark.asyncio
-async def test_the_nearest_agreeing_candidate_wins(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two candidates inside 25 km: the nearer one names the place."""
-    near_far = {**_SPRINGFIELD_IL, "latitude": 39.95, "longitude": -89.64, "admin1": "Far"}
-    near_close = {**_SPRINGFIELD_IL, "latitude": 39.81, "longitude": -89.64, "admin1": "Close"}
-    _install(monkeypatch, _service(_hits(near_far, near_close)))
-    out = await weather_executor(location="Springfield", latitude=39.80, longitude=-89.64, ctx=_CTX)
-    assert _place(out)["admin1"] == "Close"
-
-
-@pytest.mark.asyncio
-async def test_coordinates_far_from_every_candidate_give_the_first_hit(
+async def test_coordinates_far_from_every_candidate_do_not_settle_an_ambiguous_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No candidate within 25 km: the geocoder's first hit, and a note."""
+    """No candidate within 25 km, no other source: the error lists the places. No forecast."""
     seen = _install(monkeypatch, _service(_hits(_SPRINGFIELD_IL, _SPRINGFIELD_MO)))
-    out = await weather_executor(location="Springfield", latitude=48.85, longitude=2.35, ctx=_CTX)
+    with pytest.raises(WeatherError) as info:
+        await weather_executor(location="Springfield", latitude=48.85, longitude=2.35, ctx=_CTX)
 
-    assert _forecast_at(seen) == pytest.approx(
-        (_SPRINGFIELD_IL["latitude"], _SPRINGFIELD_IL["longitude"]), abs=1e-4
-    )
-    assert _place(out)["admin1"] == "Illinois"
-    assert "Springfield" in str(out["note"])
+    assert info.value.code == "ambiguous_location"
+    assert "Illinois" in info.value.message
+    assert "Missouri" in info.value.message
+    assert not [r for r in seen if r.url.host == "api.open-meteo.com"]
 
 
 @pytest.mark.asyncio
@@ -262,8 +253,6 @@ async def test_invalid_coordinates_with_a_name_still_fail_as_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Invalid coordinates with a name still fail as before."""
-    from personal_agent.tools.weather import WeatherError
-
     _install(monkeypatch, _service(_hits(_LYON_HIT)))
     with pytest.raises(WeatherError) as info:
         await weather_executor(location="Lyon", latitude=95, longitude=4.85, ctx=_CTX)
@@ -384,14 +373,14 @@ async def test_a_stored_town_from_a_table_is_called_near(
 
 
 @pytest.mark.asyncio
-async def test_a_name_alone_geocodes_once_with_one_hit_and_adds_no_note(
+async def test_a_name_alone_with_one_place_geocodes_once_and_adds_no_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A name alone geocodes once with one hit and adds no note."""
+    """A name that one place bears: one geocoding call, no note."""
     seen = _install(monkeypatch, _service(_hits(_LYON_HIT)))
     out = await weather_executor(location="Lyon", ctx=_CTX)
 
-    assert seen[0].url.params["count"] == "1"
+    assert seen[0].url.params["count"] == "100"
     assert _forecast_at(seen) == pytest.approx(_LYON, abs=1e-4)
     assert "note" not in out
     assert _place(out)["name"] == "Lyon"

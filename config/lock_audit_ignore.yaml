@@ -16,4 +16,4 @@ ignored:
       install it. The fix (5.25.0) needs huggingface-hub>=2.4, and litellm 1.106.0 requires
       huggingface-hub<2.0, so the fix waits for a litellm upgrade (FRE-1933).
     added: 2026-12-22
-    decision: pending the owner (FRE-1933)
+    decision: owner, 2026-12-22 — accept until the litellm upgrade (FRE-1933)

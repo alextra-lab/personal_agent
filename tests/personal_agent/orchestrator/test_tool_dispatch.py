@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -407,3 +407,70 @@ class TestPrincipalAwareForcedParams:
 
         sent_args = layer.execute_tool.call_args.args[1]
         assert sent_args == {"code": "print(1)", "network": True}
+
+
+class TestClampEventFieldTypes:
+    """FRE-1904 — one log field name holds one type, so Elasticsearch never rejects the event.
+
+    ``requested`` and ``applied`` are numbers in the log index. A flag or a text goes under its own
+    name.
+    """
+
+    @staticmethod
+    async def _clamp_fields(
+        tool_name: str, config: GovernanceConfig, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        result = ToolResult(tool_name=tool_name, success=True, output={}, error=None, latency_ms=1.0)
+        layer = _fake_tool_layer(result, governance_config=config)
+        with patch("personal_agent.orchestrator.tool_dispatch.log") as mock_log:
+            await dispatch_tool_call(
+                tool_call_id="tc-1",
+                tool_name=tool_name,
+                arguments=arguments,
+                tool_layer=layer,
+                trace_ctx=_trace(),
+                trace_id="t-1",
+                session_id="s-1",
+                loaded_skills=set(),
+                principal="sub_agent",
+            )
+        events = [
+            c.kwargs
+            for c in mock_log.info.call_args_list
+            if c.args[0] == "sub_agent_tool_param_clamped"
+        ]
+        assert len(events) == 1
+        return events[0]
+
+    @pytest.mark.asyncio
+    async def test_a_ceiling_clamp_keeps_requested_and_applied_as_numbers(self) -> None:
+        fields = await self._clamp_fields(
+            "recall_personal_history",
+            _governance_config_with_ceilings("recall_personal_history", days_ago=30),
+            {"days_ago": 365},
+        )
+        assert fields["requested"] == 365
+        assert fields["applied"] == 30
+        assert not {"requested_flag", "applied_flag", "requested_text", "applied_text"} & set(fields)
+
+    @pytest.mark.asyncio
+    async def test_a_forced_flag_goes_under_flag_names(self) -> None:
+        fields = await self._clamp_fields(
+            "run_python",
+            _governance_config_forcing("run_python", network=False),
+            {"code": "print(1)", "network": True},
+        )
+        assert fields["requested_flag"] is True
+        assert fields["applied_flag"] is False
+        assert not {"requested", "applied", "requested_text"} & set(fields)
+
+    @pytest.mark.asyncio
+    async def test_a_text_the_model_sent_goes_under_a_text_name(self) -> None:
+        fields = await self._clamp_fields(
+            "run_python",
+            _governance_config_forcing("run_python", network=False),
+            {"code": "print(1)", "network": "yes"},
+        )
+        assert fields["requested_text"] == "yes"
+        assert fields["applied_flag"] is False
+        assert not {"requested", "applied", "requested_flag"} & set(fields)

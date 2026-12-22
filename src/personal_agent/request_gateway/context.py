@@ -884,6 +884,9 @@ async def _query_memory_for_intent(
                 # FRE-1918: the episode's own stored time.
                 "timestamp": ep.get("timestamp"),
             }
+            if ep.get("place"):
+                # FRE-1884: the stored town and local time of the turn, only when they exist.
+                episode_payload["place"] = ep["place"]
             if _admit(episode_payload, ep):
                 context.append(episode_payload)
         # FRE-1480: the sibling map now carries each admitted item's **relevance value**,

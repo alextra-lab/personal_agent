@@ -5042,6 +5042,29 @@ def _stance_line(item: dict[str, Any], identifier: str | None = None) -> str:
     return line
 
 
+def _place_clause(place: object) -> str | None:
+    """Render where and when a recalled turn took place, short, from what is stored.
+
+    ``in Springfield, Exampleland, 10:30 local``. A part that is not stored is left out, and
+    nothing is rendered when no part is stored. The local time is the hour and minute that the
+    turn stored. It is never computed from the current time or position.
+
+    Args:
+        place: The ``place`` dict of an episode item (``town``, ``country``, ``local_time``),
+            or anything else, which renders nothing.
+
+    Returns:
+        The clause, or ``None``.
+    """
+    if not isinstance(place, dict):
+        return None
+    where = ", ".join(str(place[k]) for k in ("town", "country") if place.get(k))
+    local = str(place.get("local_time") or "")
+    hour_minute = local[11:16] if len(local) >= 16 and local[10] == "T" else ""
+    parts = [f"in {where}" if where else "", f"{hour_minute} local" if hour_minute else ""]
+    return ", ".join(p for p in parts if p) or None
+
+
 def _episode_line(item: dict[str, Any], number: int, identifier: str | None = None) -> str:
     """Render one recalled episode as a numbered line.
 
@@ -5053,7 +5076,9 @@ def _episode_line(item: dict[str, Any], number: int, identifier: str | None = No
     """
     # FRE-1918: the episode's own stored time, never the current time.
     when = format_utc_minute(item.get("timestamp"))
-    line = f"{number}. " + (f"({when}) " if when else "") + _episode_text(item)
+    # FRE-1884: where the turn took place, and the local time there, only when stored.
+    clause = ", ".join(part for part in (when, _place_clause(item.get("place"))) if part)
+    line = f"{number}. " + (f"({clause}) " if clause else "") + _episode_text(item)
     return f"{line} [{identifier}]" if identifier else line
 
 
@@ -7155,6 +7180,12 @@ async def step_init(
                                     "summary": conv.summary
                                     or mark_truncated(conv.user_message, 400),
                                     "key_entities": conv.key_entities,
+                                    # FRE-1884: stored town and local time, only when they exist.
+                                    **(
+                                        {"place": conv.place_text_fields}
+                                        if conv.place_text_fields
+                                        else {}
+                                    ),
                                 }
                                 for conv in result.conversations
                             ]

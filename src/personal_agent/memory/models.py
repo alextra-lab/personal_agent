@@ -167,6 +167,32 @@ class Claim(BaseModel):
     extracted_at: datetime | None = None
 
 
+class RecalledPlace(BaseModel):
+    """Where and when a recalled turn took place, as stored with the turn (FRE-1884).
+
+    Read from the ``OCCURRED_AT`` edge of the turn. A field is ``None`` when the graph holds
+    no value. The coordinates are private (FRE-230): they are excluded from ``model_dump``
+    and from ``repr``, so they reach neither an API answer nor a log record.
+
+    Args:
+        town: Town name, or ``None``.
+        country: Country name, or ``None``.
+        local_time: Time of the turn in its own zone (ISO 8601 with offset), or ``None``.
+        timezone: IANA zone that the request carried, or ``None``.
+        latitude: Latitude of the place node. Private.
+        longitude: Longitude of the place node. Private.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    town: str | None = None
+    country: str | None = None
+    local_time: str | None = None
+    timezone: str | None = None
+    latitude: float | None = Field(default=None, exclude=True, repr=False)
+    longitude: float | None = Field(default=None, exclude=True, repr=False)
+
+
 class TurnNode(BaseModel):
     """A single turn (one user message + one assistant response) in the memory graph.
 
@@ -188,11 +214,28 @@ class TurnNode(BaseModel):
     properties: dict[str, Any] = Field(default_factory=dict)
     # FRE-229: visibility scope
     visibility: str = Visibility.PUBLIC
+    # FRE-1884: where and when the turn took place. Filled by recall, not by the writer.
+    place: RecalledPlace | None = None
 
     @property
     def conversation_id(self) -> str:
         """Backward-compatible alias for legacy callers/tests."""
         return self.turn_id
+
+    @property
+    def place_text_fields(self) -> dict[str, str]:
+        """The stored town, country and local time of the turn, for text. Empty when none.
+
+        Never holds a coordinate.
+        """
+        if self.place is None:
+            return {}
+        fields = {
+            "town": self.place.town,
+            "country": self.place.country,
+            "local_time": self.place.local_time,
+        }
+        return {key: value for key, value in fields.items() if value}
 
 
 # Backward-compatibility alias — remove once all callers use TurnNode

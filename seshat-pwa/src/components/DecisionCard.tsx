@@ -38,6 +38,18 @@ function formatBuilderDetail(candidate: DeploymentView): string {
   return parts.join(' · ');
 }
 
+/**
+ * FRE-1928: the mark on the configured default option. The backend sends the default as
+ * `default_option` and lists it first; the mark follows `default_option`, not the position.
+ */
+function DefaultMark() {
+  return (
+    <span className="ml-1.5 rounded bg-sky-700 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+      default
+    </span>
+  );
+}
+
 function secondsRemaining(expiresAt: string): number {
   const delta = new Date(expiresAt).getTime() - Date.now();
   return Number.isNaN(delta) ? 0 : Math.max(0, Math.floor(delta / 1000));
@@ -53,7 +65,7 @@ function secondsRemaining(expiresAt: string): number {
  * the matching CONSTRAINT_RESOLVED arrives (collapsing into a pill).
  */
 export function DecisionCard({ pending, onDecide, builderCandidates }: DecisionCardProps) {
-  const { constraint, context, options, expires_at } = pending;
+  const { constraint, context, options, expires_at, default_option } = pending;
   const [remember, setRemember] = useState(false);
   const [countdown, setCountdown] = useState(() => secondsRemaining(expires_at));
   // FRE-928: the one-shot latch is scoped to the CARD, not the component instance.
@@ -115,6 +127,7 @@ export function DecisionCard({ pending, onDecide, builderCandidates }: DecisionC
                     }`}
                   />
                   <span className="font-semibold text-sky-900 dark:text-sky-50">{candidate.key}</span>
+                  {actionId === default_option && <DefaultMark />}
                 </span>
                 <span className="text-xs text-sky-700 dark:text-sky-400 pl-3">
                   {formatBuilderDetail(candidate)}
@@ -147,6 +160,7 @@ export function DecisionCard({ pending, onDecide, builderCandidates }: DecisionC
               }
             >
               {actionLabel(constraint, actionId)}
+              {constraint === 'artifact_builder' && actionId === default_option && <DefaultMark />}
             </button>
           );
         })}

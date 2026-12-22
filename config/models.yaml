@@ -329,6 +329,25 @@ models:
         min_p: 0.0
         presence_penalty: 0.0
         repeat_penalty: 1.0
+      # FRE-1928: the mode the artifact builder asks for (artifact_builder_mode in
+      # orchestrator/constraint_options.py). Reasoning counts against max_tokens on this server.
+      # The first live build, in `default` (effort high), spent 16,384 tokens, 37,843 characters
+      # of them on reasoning, and its page stopped with no </html>. Two limits, both measured on
+      # FRE-1928: effort low keeps the reasoning short (101 tokens on the turn-3 prompt, against
+      # 12,149 at high), and `thinking_budget_tokens` is the hard bound if the reasoning runs on
+      # (the server ended it at 299, 994 and 2,021 tokens for a bound of 300, 1000 and 2048).
+      # The page keeps at least max_tokens - 2048 tokens. Own mode, not `fast`, so that the
+      # builder can be tuned without moving the Fast effort level.
+      builder:
+        enable_thinking: true
+        reasoning_effort: low
+        thinking_budget_tokens: 2048
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repeat_penalty: 1.0
     supports_function_calling: true
     supports_vision: true         # vision tasks scored equal to Flash-Next (slm_server, 2026-12-05)
     supports_pdf_document: false  # No native PDF document block on the local SLM (ADR-0102 §3)

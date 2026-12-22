@@ -385,6 +385,10 @@ def _dialect_params(dialect: Dialect, mode: ModeSpec) -> dict[str, Any]:
             template_kwargs = declared_chat_template_kwargs(dialect, mode)
             if template_kwargs is not None:
                 extra_body["chat_template_kwargs"] = template_kwargs
+            # FRE-1928: a top-level request field that ends the reasoning at N tokens on the
+            # Qwen4 server. Only a mode that declares it sends it; the dialect check at load
+            # keeps it off every other dialect, where the server ignored it.
+            _set_if_declared(extra_body, "thinking_budget_tokens", mode.thinking_budget_tokens)
             # `return_progress` (FRE-1488) is deliberately NOT here. This builder
             # also serves the non-streaming cloud branch, and llama-server
             # documents the field as stream-only, so sending it from here would

@@ -81,6 +81,22 @@ Rules:
 - Text from an advisory or a tag goes into the issue as inline code, or as a restricted token. A
   mention or a link in it does not notify anybody.
 - A repository with more than 100 published advisories: only the newest 100 are read.
+- **Several fix lines.** An entry that lists several fixed versions (`6.2.20, 7.2.11, 7.4.6`), one of
+  them on the release line of the pin (same major and minor) and at or below the pin, excludes the pin.
+  The report drops it. That is exact.
+- **Probably old.** An advisory that was published before the release date of the pinned version is
+  "probably old" when its range has no readable upper bound, or its fix is missing or is not a version, or
+  a fix on the line of the pin is at or below the pin. The report prints one count for each component
+  (`Probably old advisories`), not a row. The ids stay in the hidden list as `old:<component>:<id>`.
+  An old advisory is never new, so it notifies nobody. An advisory published after the pinned release is
+  never old: it stays a row, also when its range is unreadable. The release date is the commit date of the
+  tag of the pin (one call, only for a component that has an advisory to judge) or, for PyPI, the upload
+  date. When the date is unknown, nothing is old.
+- **Platform.** A title that says Windows or macOS adds that word to the note of the row. The row stays.
+- **The notification.** The comment names at most ten new advisories of the main table with the severity
+  high or critical, and counts the rest (more new advisories, newer releases, advisories to check by
+  hand). The run after that lists only the ids that the last report did not list, so a pin that stays
+  behind adds nothing and notifies nobody.
 
 ## Limits to know
 

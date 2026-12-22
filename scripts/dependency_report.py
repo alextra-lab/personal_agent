@@ -76,7 +76,9 @@ class Advisory(NamedTuple):
         title: The shortened summary, as one inline code span (untrusted text).
         url: The advisory page on github.com, or an empty string.
         note: Why the advisory is in the report: it covers the pin, or a person must check it.
-        check: True when a person must read it by hand (the range is not readable or looks wrong).
+        kind: ``range`` (a range covers the pin: a row of the main table), ``hand`` (a person must
+            read it: the range is not readable or looks wrong), or ``old`` (probably old: the report
+            prints a count and not a row; ``note`` then holds the date of the pinned release).
     """
 
     ident: str
@@ -84,7 +86,7 @@ class Advisory(NamedTuple):
     title: str
     url: str
     note: str = ""
-    check: bool = False
+    kind: str = "range"
 
 
 @dataclass
@@ -183,31 +185,18 @@ def parse_version(text: str) -> Version | None:
     return tuple(numbers), stage, int(match.group(3) or 0)
 
 
-def range_covers(spec: str, version: str) -> bool | None:
-    """Tell whether a GitHub advisory range includes a version.
-
-    A GitHub range is an AND of ``<``, ``<=``, ``>``, ``>=`` and ``=``. A comma usually separates
-    the parts (``">= 1.0, < 1.2.3"``), but some advisories use a space (``">=13.0.0 <= 15.5.27"``).
-    A bare version, alone, means equality. The advisory text lists one range for each affected
-    line, and the caller combines them. It also reads ``all``, ``A - B`` and the signs ``≤`` and
-    ``=<``. Anything else (``<9.x``, ``7.0.0 < 7.24.0``, a sentence) is not readable.
-
-    Args:
-        spec: The range text.
-        version: The pinned version.
-
-    Returns:
-        True when the range includes the version, False when it does not, and None when the range
-        or the version is not readable. The caller must not drop a None.
-    """
-    pinned = parse_version(version)
+def _parse_range(spec: str) -> list[tuple[str, Version]] | None:
+    """Read the parts of a range. An empty list means every version. None means unreadable."""
     text = spec.strip()
     for old, new in (("≤", "<="), ("≥", ">="), ("=<", "<="), ("=>", ">=")):
         text = text.replace(old, new)
-    if pinned is None or not text:
+    if not text:
         return None
-    if text.lower() in ("all", "*"):
-        return True
+    if re.fullmatch(r"(?i)all( versions)?|\*", text):
+        return []
+    newer = re.fullmatch(r"(?i)(\S+) (?:or|and) newer", text)  # "7.0 and newer"
+    if newer:
+        text = f">= {newer.group(1)}"
     span = re.fullmatch(r"(\S+) - (\S+)", text)  # "5.0.0 - 8.3.1", both ends included
     if span:
         text = f">= {span.group(1)}, <= {span.group(2)}"
@@ -222,6 +211,31 @@ def range_covers(spec: str, version: str) -> bool | None:
         position = match.end()
     if any(not op for op, _ in constraints) and len(constraints) > 1:
         return None
+    return constraints
+
+
+def range_covers(spec: str, version: str) -> bool | None:
+    """Tell whether a GitHub advisory range includes a version.
+
+    A GitHub range is an AND of ``<``, ``<=``, ``>``, ``>=`` and ``=``. A comma usually separates
+    the parts (``">= 1.0, < 1.2.3"``), but some advisories use a space (``">=13.0.0 <= 15.5.27"``).
+    A bare version, alone, means equality. The advisory text lists one range for each affected
+    line, and the caller combines them. It also reads ``all``, ``all versions``, ``A - B``,
+    ``A or newer`` and the signs ``≤`` and ``=<``. Anything else (``<9.x``, ``7.0.0 < 7.24.0``, a
+    sentence) is not readable.
+
+    Args:
+        spec: The range text.
+        version: The pinned version.
+
+    Returns:
+        True when the range includes the version, False when it does not, and None when the range
+        or the version is not readable. The caller must not drop a None.
+    """
+    pinned = parse_version(version)
+    parts = _parse_range(spec)
+    if pinned is None or parts is None:
+        return None
     return all(
         {
             ">=": pinned >= bound,
@@ -231,8 +245,14 @@ def range_covers(spec: str, version: str) -> bool | None:
             "": pinned == bound,
             "=": pinned == bound,
         }[op]
-        for op, bound in constraints
+        for op, bound in parts
     )
+
+
+def range_has_upper_bound(spec: str) -> bool:
+    """Tell whether a range has a readable upper bound (``<``, ``<=`` or ``=``)."""
+    parts = _parse_range(spec)
+    return parts is not None and any(op in ("<", "<=", "=", "") for op, _ in parts)
 
 
 def _cached(fetch: Fetch) -> Fetch:
@@ -355,15 +375,56 @@ def _above_fix(entries: Sequence[Mapping[str, object]], pinned: str) -> bool:
     return pin >= min(f for f in fixes if f is not None)
 
 
-def _judge(adv: Mapping[str, object], pin: str, package: str | None) -> tuple[str, str]:
+def _fix_parts(entry: Mapping[str, object]) -> list[str]:
+    return [p.strip() for p in str(entry.get("patched_versions") or "").split(",") if p.strip()]
+
+
+def _fix_versions(entry: Mapping[str, object]) -> list[Version]:
+    keys = [parse_version(p.lstrip(">=").strip()) for p in _fix_parts(entry)]
+    return [k for k in keys if k is not None]
+
+
+def _line(key: Version) -> tuple[int, int]:
+    """The release line of a version: its first two numbers (7.4.12 is on line 7.4)."""
+    numbers = (*key[0], 0, 0)
+    return numbers[0], numbers[1]
+
+
+def _own_line_fixed(entry: Mapping[str, object], pin: Version) -> bool:
+    """Tell whether a fix on the line of the pin is at or below the pin: the pin has the fix."""
+    return any(_line(f) == _line(pin) and f <= pin for f in _fix_versions(entry))
+
+
+def _entry_is_old(entry: Mapping[str, object], pin: Version) -> bool:
+    """One of the three signs of a probably old advisory (the caller checks the dates)."""
+    return (
+        _own_line_fixed(entry, pin)
+        or not range_has_upper_bound(str(entry.get("vulnerable_version_range") or ""))
+        or not _fix_versions(entry)
+    )
+
+
+def _judge(
+    adv: Mapping[str, object],
+    pin: str,
+    package: str | None,
+    released: Callable[[], datetime | None],
+) -> tuple[str, str]:
     """Compare the ranges of one advisory with the pinned version.
+
+    An entry with several fix lines, one of them on the line of the pin and at or below it, excludes
+    the pin. That is exact, so the entry counts as excluded (``"6.2.20, 7.2.11, 7.4.6"`` and pin
+    7.4.12).
 
     Returns:
         ``(verdict, note)``. The verdict is ``covered`` (a range includes the pin), ``wide`` (a range
         includes the pin, but the pin is above the listed fix), ``unreadable`` (no
-        range includes it, and a person must read at least one by hand), ``unknown`` (the advisory
-        or the pin gives nothing to compare), ``clear`` (every range excludes the pin) or ``other``
-        (the advisory is about another package of the repository).
+        range includes it, and a person must read at least one by hand), ``old`` (the advisory
+        was published before the pinned release, and every entry that does not exclude the pin has
+        no readable upper bound, no fix version, or a fix on the line of the pin at or below it;
+        the note is the date of the release), ``unknown`` (the advisory or the pin gives nothing to
+        compare), ``clear`` (every range excludes the pin) or ``other`` (the advisory is about
+        another package of the repository).
     """
     entries = [v for v in _as_list(adv.get("vulnerabilities")) if isinstance(v, dict)]
     if package is not None:
@@ -376,12 +437,27 @@ def _judge(adv: Mapping[str, object], pin: str, package: str | None) -> tuple[st
     if not entries:
         return "unknown", "check by hand: the advisory names no affected range"
     pinned = pin.split()[0] if pin.split() else ""
-    if parse_version(pinned) is None:
+    pin_key = parse_version(pinned)
+    if pin_key is None:
         return "unknown", "check by hand: the pinned version is not a version number"
-    verdicts = [
-        (v, range_covers(str(v.get("vulnerable_version_range") or ""), pinned)) for v in entries
-    ]
-    covering = [v for v, covered in verdicts if covered]
+    live = []
+    for v in entries:
+        covered = range_covers(str(v.get("vulnerable_version_range") or ""), pinned)
+        several_lines = len(_fix_parts(v)) > 1
+        if covered is not False and not (several_lines and _own_line_fixed(v, pin_key)):
+            live.append((v, covered))
+    if not live:
+        return "clear", ""
+    when = released()
+    published = str(adv.get("published_at") or "")
+    if (
+        when is not None
+        and published
+        and datetime.fromisoformat(published.replace("Z", "+00:00")) < when
+        and all(_entry_is_old(v, pin_key) for v, _ in live)
+    ):
+        return "old", when.date().isoformat()
+    covering = [v for v, covered in live if covered]
     if covering:
         fixed = ", ".join(sorted({str(v.get("patched_versions") or "") for v in covering} - {""}))
         note = (
@@ -393,14 +469,12 @@ def _judge(adv: Mapping[str, object], pin: str, package: str | None) -> tuple[st
                 f"{note}; the pin is above the lowest listed fix, so the range may be too wide",
             )
         return "covered", note
-    unreadable = [v for v, covered in verdicts if covered is None]
-    if unreadable:
-        ranges = ", ".join(str(v.get("vulnerable_version_range") or "none") for v in unreadable)
-        note = f"check by hand: range not readable {_text(ranges, 60)}"
-        if _above_fix(unreadable, pinned):
-            note += "; the pin is above the lowest listed fix"
-        return "unreadable", note
-    return "clear", ""
+    unreadable = [v for v, _ in live]
+    ranges = ", ".join(str(v.get("vulnerable_version_range") or "none") for v in unreadable)
+    note = f"check by hand: range not readable {_text(ranges, 60)}"
+    if _above_fix(unreadable, pinned):
+        note += "; the pin is above the lowest listed fix"
+    return "unreadable", note
 
 
 def _published_since(adv: Mapping[str, object], since: datetime) -> bool:
@@ -408,8 +482,17 @@ def _published_since(adv: Mapping[str, object], since: datetime) -> bool:
     return bool(published) and datetime.fromisoformat(published.replace("Z", "+00:00")) >= since
 
 
+_PLATFORM = re.compile(r"(?i)\b(windows|macos)\b")
+_PLATFORM_NAME = {"windows": "Windows", "macos": "macOS"}
+
+
 def recent_advisories(
-    fetch: Fetch, repo: str, since: datetime, pin: str = "", package: str | None = None
+    fetch: Fetch,
+    repo: str,
+    since: datetime,
+    pin: str = "",
+    package: str | None = None,
+    released: Callable[[], datetime | None] | None = None,
 ) -> list[Advisory]:
     """List the published advisories of a GitHub repository that matter for a pinned version.
 
@@ -419,6 +502,11 @@ def recent_advisories(
     to compare (no range, or a pin that is not a version number) is listed only when it was
     published since ``since``.
 
+    An advisory that was published before the pinned release, and that no readable range or fix
+    ties to the pin, comes back with the kind ``old``: the report prints one count for each
+    component. An advisory that was published after the release is never old. A title that names
+    Windows or macOS gets that word in the note.
+
     Args:
         fetch: The JSON fetcher.
         repo: ``owner/name``.
@@ -426,6 +514,8 @@ def recent_advisories(
         pin: The pinned version. May be empty.
         package: The package name, when the repository holds several packages. None compares the
             ranges of every package in the advisory.
+        released: Gives the date of the pinned release, or None when it is not known. The script
+            calls it at most once, and only when an advisory needs the date.
 
     Returns:
         The advisories to report.
@@ -438,24 +528,35 @@ def recent_advisories(
     )
     if not isinstance(data, list):
         raise ValueError("the advisory list is not a list")
+    date: list[datetime | None] = []
+
+    def release_date() -> datetime | None:
+        if not date:
+            date.append(released() if released else None)
+        return date[0]
+
     found: list[Advisory] = []
     for adv in data:
         if not isinstance(adv, dict) or adv.get("withdrawn_at"):
             continue
-        verdict, note = _judge(adv, pin, package)
+        verdict, note = _judge(adv, pin, package, release_date)
         if verdict in ("clear", "other") or (
             verdict == "unknown" and not _published_since(adv, since)
         ):
             continue
+        summary = str(adv.get("summary", ""))
+        platforms = sorted({_PLATFORM_NAME[m.lower()] for m in _PLATFORM.findall(summary)})
+        if platforms and verdict != "old":
+            note += f"; platform: {', '.join(platforms)}"
         url = str(adv.get("html_url", ""))
         found.append(
             Advisory(
                 _token(adv.get("ghsa_id", "")),
                 _token(adv.get("severity", "")),
-                _text(adv.get("summary", "")),
+                _text(summary),
                 url if _SAFE_URL.fullmatch(url) else "",
                 note,
-                verdict != "covered",
+                {"covered": "range", "old": "old"}.get(verdict, "hand"),
             )
         )
     return found
@@ -467,6 +568,59 @@ def _as_list(value: object) -> list[object]:
 
 def _as_dict(value: object) -> Mapping[str, object]:
     return value if isinstance(value, dict) else {}
+
+
+def _parse_time(text: object) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def tag_date(fetch: Fetch, repo: str, names: Sequence[str]) -> datetime | None:
+    """Read the commit date of the first tag that exists in a GitHub repository.
+
+    The commits API takes a tag name, and it follows an annotated tag to its commit. The commit
+    date is never later than the release date, so an advisory that is older than the commit is
+    older than the release too.
+
+    Args:
+        fetch: The JSON fetcher.
+        repo: ``owner/name``.
+        names: The tag names to try, in order.
+
+    Returns:
+        The commit date, or None when no tag is found. A failed read is not an error here: the
+        advisories then stay rows, and nothing is dropped.
+    """
+    for name in names:
+        try:
+            data = fetch(f"{GITHUB_API}/repos/{repo}/commits/{urllib.parse.quote(name, safe='@')}")
+        except FETCH_ERRORS:
+            continue
+        commit = _as_dict(_as_dict(data).get("commit"))
+        when = _parse_time(_as_dict(commit.get("committer")).get("date") or "")
+        if when:
+            return when
+    return None
+
+
+def _tag_names_of(name: str | None, version: str) -> list[str]:
+    plain = version.removeprefix("v")
+    return [f"v{plain}", plain, *([f"{name}@{plain}"] if name else [])]
+
+
+def pypi_release_date(fetch: Fetch, name: str, version: str) -> datetime | None:
+    """Read the upload date of a PyPI release (the earliest file). None when it is not known."""
+    try:
+        data = _as_dict(fetch(f"{PYPI}/{name}/{urllib.parse.quote(version)}/json"))
+    except FETCH_ERRORS:
+        return None
+    times = [
+        _parse_time(_as_dict(u).get("upload_time_iso_8601")) for u in _as_list(data.get("urls"))
+    ]
+    return min((t for t in times if t), default=None)
 
 
 def check_component(entry: Mapping[str, object], fetch: Fetch, since: datetime) -> Row:
@@ -498,7 +652,15 @@ def check_component(entry: Mapping[str, object], fetch: Fetch, since: datetime) 
         except FETCH_ERRORS as exc:
             fail(exc, "release")
         try:
-            row.advisories = recent_advisories(fetch, str(upstream["github"]), since, row.pinned)
+            repo = str(upstream["github"])
+            pin_token = row.pinned.split()[0] if row.pinned.split() else ""
+            row.advisories = recent_advisories(
+                fetch,
+                repo,
+                since,
+                row.pinned,
+                released=lambda: tag_date(fetch, repo, _tag_names_of(None, pin_token)),
+            )
         except FETCH_ERRORS as exc:
             fail(exc, "advisories")
     elif "npm" in upstream:
@@ -601,7 +763,18 @@ def check_lock_package(
         row.error = "the registry names no GitHub repository"
         return row
     try:
-        row.advisories = recent_advisories(fetch, repo, since, version, name)
+        row.advisories = recent_advisories(
+            fetch,
+            repo,
+            since,
+            version,
+            name,
+            released=lambda: (
+                pypi_release_date(fetch, name, version)
+                if ecosystem == "pip"
+                else tag_date(fetch, repo, _tag_names_of(name, version))
+            ),
+        )
     except FETCH_ERRORS as exc:
         row.error = f"advisories of {repo}: {type(exc).__name__}: {exc}"[:120]
     return row
@@ -669,7 +842,9 @@ def new_finding_ids(rows: Sequence[Row], previous: set[str]) -> list[str]:
     """List the findings of the rows that the last report did not list.
 
     A finding is a newer release (``update:<component>:<tag>``) or an upstream advisory
-    (``advisory:<component>:<id>``). A component that stays behind keeps the same id.
+    (``advisory:<component>:<id>``). A component that stays behind keeps the same id. A probably
+    old advisory (``old:<component>:<id>``) is kept in the list so that nothing is lost, but it is
+    never new: it notifies nobody.
 
     Args:
         rows: The checks.
@@ -678,12 +853,16 @@ def new_finding_ids(rows: Sequence[Row], previous: set[str]) -> list[str]:
     Returns:
         The ids that are not in ``previous``, sorted.
     """
-    return sorted(set(_finding_ids(rows)) - previous)
+    return sorted(i for i in set(_finding_ids(rows)) - previous if not i.startswith("old:"))
 
 
 def _finding_ids(rows: Sequence[Row]) -> list[str]:
     ids = [f"update:{r.ident}:{r.latest}" for r in rows if r.update]
-    ids += [f"advisory:{r.ident}:{a.ident}" for r in rows for a in r.advisories]
+    ids += [
+        f"{'old' if a.kind == 'old' else 'advisory'}:{r.ident}:{a.ident}"
+        for r in rows
+        for a in r.advisories
+    ]
     return sorted(ids)
 
 
@@ -713,6 +892,45 @@ def load_ignore_entries(path: Path = IGNORE_PATH) -> list[dict[str, str]]:
         return []
     doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     return [{k: str(v) for k, v in e.items()} for e in doc.get("ignored", [])]
+
+
+MAX_NAMED = 10
+
+
+def _new_line(rows: Sequence[Row], new_ids: set[str]) -> str:
+    """Write the line that the job posts as a comment: a few names and then counts.
+
+    It names at most ``MAX_NAMED`` new advisories of the main table with the severity high or
+    critical. It counts everything else. The run after that lists only what the last report did
+    not list, so a pin that stays behind adds nothing.
+    """
+    named = [
+        (r, a)
+        for r in rows
+        for a in r.advisories
+        if a.kind == "range"
+        and f"advisory:{r.ident}:{a.ident}" in new_ids
+        and a.severity in ("high", "critical")
+    ]
+    new_range = sum(
+        a.kind == "range" and f"advisory:{r.ident}:{a.ident}" in new_ids
+        for r in rows
+        for a in r.advisories
+    )
+    new_hand = sum(
+        a.kind == "hand" and f"advisory:{r.ident}:{a.ident}" in new_ids
+        for r in rows
+        for a in r.advisories
+    )
+    new_updates = sum(1 for r in rows if r.update and f"update:{r.ident}:{r.latest}" in new_ids)
+    parts = [", ".join(f"{r.ident} {a.ident} ({a.severity})" for r, a in named[:MAX_NAMED])]
+    if new_range > min(len(named), MAX_NAMED):
+        parts.append(f"{new_range - min(len(named), MAX_NAMED)} more new advisories")
+    if new_updates:
+        parts.append(f"{new_updates} newer releases")
+    if new_hand:
+        parts.append(f"{new_hand} to check by hand")
+    return "New since the last report: " + "; ".join(p for p in parts if p) + "."
 
 
 def _link(adv: Advisory) -> str:
@@ -745,11 +963,15 @@ def render(
     """
     updates = [r for r in rows if r.update]
     advisories = [(r, a) for r in rows for a in r.advisories]
-    by_range = [(r, a) for r, a in advisories if not a.check]
-    by_hand = [(r, a) for r, a in advisories if a.check]
+    by_range = [(r, a) for r, a in advisories if a.kind == "range"]
+    by_hand = [(r, a) for r, a in advisories if a.kind == "hand"]
+    old: dict[str, list[Advisory]] = {}
+    for r, a in advisories:
+        if a.kind == "old":
+            old.setdefault(r.ident, []).append(a)
     errors = [r for r in rows if r.error]
     by_id = {str(c["id"]): c for c in components}
-    findings = len(updates) + len(advisories)
+    findings = len(updates) + len(by_range) + len(by_hand)
     ids = _finding_ids(rows)
     new_ids = new_finding_ids(rows, previous_ids or set())
 
@@ -761,7 +983,7 @@ def render(
         f"{len(components)} components in the inventory and {lock_packages} direct dependencies "
         f"from the lock files. {len(updates)} with a newer release on the tracked line. "
         f"{len(by_range)} upstream advisories that cover a pinned version, and {len(by_hand)} to "
-        f"check by hand. "
+        f"check by hand. {sum(len(v) for v in old.values())} are probably old and only counted. "
         f"{len(errors)} checks not read. {len(new_ids)} new since the last report.",
         "",
         "This report changes no file. To move a version, read the release notes between the old "
@@ -769,7 +991,7 @@ def render(
         "",
     ]
     if new_ids:
-        lines += ["New since the last report: " + ", ".join(new_ids), ""]
+        lines += [_new_line(rows, set(new_ids)), ""]
     if updates:
         lines += [
             "## Newer releases",
@@ -838,6 +1060,24 @@ def render(
     else:
         lines.append("None.")
     lines.append("")
+    if old:
+        lines += [
+            "## Probably old advisories",
+            "",
+            "Each one was published before the pinned release, and no readable range or fix ties "
+            "it to the pin: the range has no readable upper bound, the fix is missing or not a "
+            "version, or the fix on the line of the pin is at or below the pin. A count for each "
+            "component. The ids are in the hidden list at the top of the body.",
+            "",
+        ]
+        for ident, items in old.items():
+            pinned = next(r.pinned for r in rows if r.ident == ident)
+            serious = sum(a.severity in ("high", "critical") for a in items)
+            lines.append(
+                f"- {ident} {pinned} (released {items[0].note}): {len(items)} advisories, "
+                f"{serious} of them high or critical."
+            )
+        lines.append("")
     if by_hand:
         # This list comes last and has a size budget: the workflow cuts the body at 60000 bytes.
         # A row that does not fit is counted in the text, and its id stays in the hidden list.

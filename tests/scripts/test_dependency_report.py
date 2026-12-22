@@ -419,6 +419,9 @@ def _ids(advisories: list[dr.Advisory]) -> list[str]:
         ("≤ 12.2.0", "12.3.0", False),
         ("=< 5.8.1", "5.8.1", True),
         ("All", "7.4.12", True),
+        ("All versions", "7.4.12", True),
+        ("7.0 and newer", "7.4.12", True),
+        ("2.6 or newer", "1.0.0", False),
         (">= 1.0, < 1.2.3", "1.2.3", False),
     ],
 )
@@ -741,7 +744,7 @@ def test_a_pin_above_the_listed_fix_is_marked_but_never_dropped() -> None:
     wide = _adv("GHSA-wide", _vuln(">= 44.0.0", name="pkg", fixed="50.0.0"))
     found = recent_advisories(lambda u: [wide], "o/r", LONG_AGO, "51.0.1")
     assert _ids(found) == ["GHSA-wide"]
-    assert "may be too wide" in found[0].note and found[0].check is True
+    assert "may be too wide" in found[0].note and found[0].kind == "hand"
     # A typo in the fix text (15.1.0 written as 5.1.0) does not drop the row either.
     typo = _adv("GHSA-typo", _vuln(">= 15.0.0, < 15.1.0", fixed="5.1.0"))
     assert _ids(recent_advisories(lambda u: [typo], "o/r", LONG_AGO, "15.0.3")) == ["GHSA-typo"]
@@ -763,7 +766,7 @@ def test_the_report_stays_under_the_issue_body_limit_with_many_advisories() -> N
     ]
     row = dr.Row("grafana", "13.1.10")
     row.advisories = recent_advisories(lambda u: advisories, "o/r", LONG_AGO, "13.1.10", "grafana")
-    assert len(row.advisories) == 400 and all(a.check for a in row.advisories)
+    assert len(row.advisories) == 400 and all(a.kind == "hand" for a in row.advisories)
     report, findings = render([entry], [row], [], NOW, 14)
     assert findings == 400
     assert len(report.encode()) < 60000
@@ -773,3 +776,243 @@ def test_the_report_stays_under_the_issue_body_limit_with_many_advisories() -> N
     assert len(parse_previous_ids(report)) == 400  # every id is in the hidden list
     assert report.index("## Lock-file audit") < report.index("## Advisories to check by hand")
     assert "## Upstream advisories that cover" not in report
+
+
+# ── FRE-1939 follow-up: probably old advisories, platforms, the notification line ───────────────
+
+# Recorded from the repository advisory API of redis on 2026-12-22 and cut to the fields that the
+# script reads. The pin is 7.4.12, and its tag has the commit date 2026-10-26.
+RELEASED = datetime(2026, 10, 26, 11, 24, 15, tzinfo=UTC)
+
+
+def _redis(
+    ghsa: str, published: str, spec: str, fixed: str, severity: str = "high"
+) -> dict[str, object]:
+    return {
+        "ghsa_id": ghsa,
+        "severity": severity,
+        "summary": "Recorded redis advisory " + ghsa,
+        "html_url": f"https://github.com/redis/redis/security/advisories/{ghsa}",
+        "published_at": published,
+        "withdrawn_at": None,
+        "vulnerabilities": [
+            {
+                "package": {"ecosystem": "other", "name": "redis"},
+                "vulnerable_version_range": spec,
+                "patched_versions": fixed,
+            }
+        ],
+    }
+
+
+REDIS = [
+    _redis("GHSA-c8h9-259x-jff4", "2026-05-05T00:00:00Z", "All", "TBD"),
+    _redis("GHSA-8ghh-qpmp-7826", "2026-05-05T00:00:00Z", ">= 7.0.0", "TBD", "medium"),
+    _redis("GHSA-39h2-x6c4-6w4c", "2025-01-06T00:00:00Z", "All", "6.2.X, 7.2.X, 7.4.X"),
+    _redis("GHSA-2r7g-8hpc-rpq9", "2025-07-06T00:00:00Z", "<= 8.0", ""),
+    _redis(
+        "GHSA-4789-qfc9-5f9q",
+        "2025-10-03T00:00:00Z",
+        "All",
+        "6.2.20, 7.2.11, 7.4.6, 8.0.4, 8.2.2",
+        "critical",
+    ),
+    _redis("GHSA-jhjx-x4cf-4vm8", "2025-11-02T00:00:00Z", ">= 8.2.0", "8.2.3"),
+    _redis("GHSA-whxg-wx83-85p5", "2024-10-06T00:00:00Z", ">= 2.8.18", "7.4.1"),
+]
+
+
+def _redis_run(
+    advisories: list[dict[str, object]],
+    pin: str = "7.4.12",
+    when: datetime | None = RELEASED,
+) -> dict[str, str]:
+    found = recent_advisories(
+        lambda u: advisories, "redis/redis", LONG_AGO, pin, released=lambda: when
+    )
+    return {a.ident: a.kind for a in found}
+
+
+def test_old_advisories_without_a_usable_fix_are_counted_and_the_exact_ones_are_dropped() -> None:
+    # Published before the release; no readable upper bound, or no fix version, or a fix on our line.
+    assert _redis_run(REDIS) == {
+        "GHSA-c8h9-259x-jff4": "old",  # All, fix TBD
+        "GHSA-8ghh-qpmp-7826": "old",  # no upper bound, fix TBD
+        "GHSA-39h2-x6c4-6w4c": "old",  # the fix "6.2.X, 7.2.X, 7.4.X" is not a version
+        "GHSA-2r7g-8hpc-rpq9": "old",  # no fix at all
+        "GHSA-whxg-wx83-85p5": "old",  # one fix, on our line (7.4.1), below the pin
+    }
+    # Not in the result: GHSA-4789 (several fix lines, 7.4.6 is on our line and below the pin: exact)
+    # and GHSA-jhjx (its range starts at 8.2.0, so it excludes the pin).
+
+
+def test_several_fix_lines_with_a_fix_on_our_line_at_or_below_the_pin_is_exact_and_needs_no_date() -> (
+    None
+):
+    four = [REDIS[4]]
+    assert _redis_run(four, when=None) == {}  # the pin 7.4.12 is above 7.4.6: dropped, exact
+    assert _redis_run(four, pin="7.4.5", when=None) == {"GHSA-4789-qfc9-5f9q": "hand"}
+    assert _redis_run(four, pin="7.4.6", when=None) == {}  # equal to the fix on our line
+
+
+def test_an_advisory_published_after_the_pinned_release_stays_a_row_also_with_an_unreadable_range() -> (
+    None
+):
+    later = _redis("GHSA-late", "2026-11-01T00:00:00Z", "6.2.x and 7.x", "TBD")
+    same = _redis("GHSA-same", "2026-10-26T11:24:15Z", "All", "TBD")
+    before = _redis("GHSA-early", "2026-10-26T11:24:14Z", "All", "TBD")
+    assert _redis_run([later, same, before]) == {
+        "GHSA-late": "hand",
+        "GHSA-same": "range",  # not before the release: a row
+        "GHSA-early": "old",
+    }
+
+
+def test_a_bounded_range_that_covers_the_pin_with_a_real_fix_is_never_old() -> None:
+    real = _redis("GHSA-real", "2026-10-01T00:00:00Z", ">= 7.4.0, < 7.4.20", "7.4.20")
+    assert _redis_run([real]) == {"GHSA-real": "range"}
+
+
+def test_a_release_date_that_is_not_known_makes_nothing_old() -> None:
+    assert set(_redis_run(REDIS, when=None).values()) <= {"hand", "range"}
+
+
+def test_the_release_date_is_read_once_and_only_when_an_advisory_needs_it() -> None:
+    calls: list[int] = []
+
+    def released() -> datetime:
+        calls.append(1)
+        return RELEASED
+
+    recent_advisories(lambda u: REDIS, "o/r", LONG_AGO, "7.4.12", released=released)
+    assert len(calls) == 1
+    clear = [_redis("GHSA-clear", "2020-01-01T00:00:00Z", "< 7.0.0", "7.0.0")]
+    recent_advisories(lambda u: clear, "o/r", LONG_AGO, "7.4.12", released=released)
+    assert len(calls) == 1  # no advisory needed the date
+
+
+def test_a_platform_in_the_title_goes_in_the_note_and_the_row_stays() -> None:
+    win = {
+        **_adv("GHSA-win", _vuln("< 2.0")),
+        "summary": "Path traversal in file_server on Windows",
+    }
+    mac = {**_adv("GHSA-mac", _vuln("< 2.0")), "summary": "Keychain leak on macOS and WINDOWS"}
+    plain = {**_adv("GHSA-plain", _vuln("< 2.0")), "summary": "Nothing about a platform"}
+    found = {
+        a.ident: a for a in recent_advisories(lambda u: [win, mac, plain], "o/r", LONG_AGO, "1.0")
+    }
+    assert found["GHSA-win"].note.endswith("platform: Windows")
+    assert found["GHSA-mac"].note.endswith("platform: Windows, macOS")
+    assert "platform" not in found["GHSA-plain"].note
+
+
+def test_the_tag_date_tries_the_tag_names_in_order_and_gives_none_when_no_tag_exists() -> None:
+    seen: list[str] = []
+
+    def fetch(url: str) -> object:
+        seen.append(url)
+        if url.endswith("/commits/7.4.12"):
+            return {"commit": {"committer": {"date": "2026-10-26T11:24:15Z"}}}
+        raise OSError("404")
+
+    assert dr.tag_date(fetch, "redis/redis", ["v7.4.12", "7.4.12"]) == RELEASED
+    assert [u.rsplit("/", 1)[1] for u in seen] == ["v7.4.12", "7.4.12"]
+    assert dr.tag_date(fetch, "redis/redis", ["v9.9.9"]) is None
+    assert dr.tag_date(lambda u: {"commit": "x"}, "o/r", ["v1"]) is None
+
+
+def test_the_upload_date_of_a_pypi_release_is_the_earliest_file() -> None:
+    data = {
+        "urls": [
+            {"upload_time_iso_8601": "2026-05-02T10:00:00.000000Z"},
+            {"upload_time_iso_8601": "2026-05-01T09:00:00.000000Z"},
+        ]
+    }
+    assert dr.pypi_release_date(lambda u: data, "pillow", "13.0.0") == datetime(
+        2026, 5, 1, 9, tzinfo=UTC
+    )
+    assert dr.pypi_release_date(lambda u: {"urls": []}, "pillow", "13.0.0") is None
+
+
+def test_a_component_reads_the_release_date_from_the_tag_of_its_pin() -> None:
+    entry = {**_entry(github="redis/redis", track="7."), "id": "redis", "version": "7.4.12"}
+
+    def fetch(url: str) -> object:
+        if "/releases" in url:
+            return [{"tag_name": "7.4.12"}]
+        if "/security-advisories" in url:
+            return REDIS
+        if url.endswith("/commits/v7.4.12"):
+            raise OSError("404")
+        assert url.endswith("/commits/7.4.12"), url
+        return {"commit": {"committer": {"date": "2026-10-26T11:24:15Z"}}}
+
+    row = check_component(entry, fetch, SINCE)
+    assert row.error is None
+    assert [a.ident for a in row.advisories if a.kind == "old"] == [
+        "GHSA-c8h9-259x-jff4",
+        "GHSA-8ghh-qpmp-7826",
+        "GHSA-39h2-x6c4-6w4c",
+        "GHSA-2r7g-8hpc-rpq9",
+        "GHSA-whxg-wx83-85p5",
+    ]
+
+
+def test_old_advisories_print_one_count_for_each_component_and_keep_their_ids() -> None:
+    entry = {**_entry(github="redis/redis"), "id": "redis", "version": "7.4.12"}
+    row = dr.Row("redis", "7.4.12")
+    row.advisories = recent_advisories(
+        lambda u: REDIS, "redis/redis", LONG_AGO, "7.4.12", released=lambda: RELEASED
+    )
+    report, findings = render([entry], [row], [], NOW, 14)
+    assert "## Probably old advisories" in report
+    assert (
+        "- redis 7.4.12 (released 2026-10-26): 5 advisories, 4 of them high or critical." in report
+    )
+    assert "GHSA-c8h9" not in report.split("-->", 2)[2]  # no row for an old advisory
+    assert "old:redis:GHSA-c8h9-259x-jff4" in parse_previous_ids(report)
+    assert "5 are probably old" in report
+    assert findings == 0  # an old advisory is not a finding
+    assert dr.new_finding_ids([row], set()) == []  # and it is never new: it notifies nobody
+    assert "New since the last report" not in report
+
+
+def test_the_notification_line_names_few_rows_and_counts_the_rest() -> None:
+    # 14 new high advisories and 3 medium in the main table, 2 to check by hand, 4 newer releases.
+    rows: list[dr.Row] = []
+    for n in range(14):
+        row = dr.Row(f"pkg{n}", "1.0.0")
+        row.advisories = [dr.Advisory(f"GHSA-h{n}", "high", "`t`", "", "covers the pin", "range")]
+        rows.append(row)
+    medium = dr.Row("mid", "1.0.0")
+    medium.advisories = [
+        dr.Advisory(f"GHSA-m{n}", "medium", "`t`", "", "covers the pin", "range") for n in range(3)
+    ]
+    hand = dr.Row("hand", "1.0.0")
+    hand.advisories = [
+        dr.Advisory(f"GHSA-x{n}", "critical", "`t`", "", "check by hand", "hand") for n in range(2)
+    ]
+    rows += [medium, hand]
+    rows += [dr.Row(f"upd{n}", "1.0.0", latest="2.0.0", update=True) for n in range(4)]
+    components = [{**_entry(), "id": r.ident, "pinned_in": []} for r in rows]
+    report, _ = render(components, rows, [], NOW, 14, set())
+    line = next(ln for ln in report.splitlines() if ln.startswith("New since the last report:"))
+    assert line.count("(high)") == 10  # at most ten named
+    assert "critical" not in line  # a row to check by hand is counted and never named
+    assert "7 more new advisories" in line  # 4 high + 3 medium
+    assert "4 newer releases" in line and "2 to check by hand" in line
+    assert len(line) < 600
+
+
+def test_the_run_after_the_first_names_only_what_is_new() -> None:
+    row = dr.Row("pkg", "1.0.0")
+    row.advisories = [dr.Advisory("GHSA-a", "high", "`t`", "", "covers the pin", "range")]
+    components = [{**_entry(), "id": "pkg", "pinned_in": []}]
+    first, _ = render(components, [row], [], NOW, 14, set())
+    assert "New since the last report: pkg GHSA-a (high)." in first
+    again, _ = render(components, [row], [], NOW, 14, parse_previous_ids(first))
+    assert "New since the last report" not in again and "0 new since the last report" in again
+    row.advisories.append(dr.Advisory("GHSA-b", "critical", "`t`", "", "covers the pin", "range"))
+    third, _ = render(components, [row], [], NOW, 14, parse_previous_ids(first))
+    assert "New since the last report: pkg GHSA-b (critical)." in third
+    assert "pkg GHSA-a (high)" not in third

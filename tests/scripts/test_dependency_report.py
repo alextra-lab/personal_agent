@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -1039,7 +1040,7 @@ NEXT_ADVISORY = {
 
 
 def test_the_fix_of_our_line_in_another_entry_of_the_same_advisory_excludes_the_pin() -> None:
-    def run(pin: str, advisory: dict[str, object] = NEXT_ADVISORY) -> list[str]:
+    def run(pin: str, advisory: Mapping[str, object] = NEXT_ADVISORY) -> list[str]:
         found = recent_advisories(lambda u: [advisory], "vercel/next.js", LONG_AGO, pin, "next")
         return [a.ident for a in found]
 

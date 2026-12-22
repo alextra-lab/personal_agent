@@ -331,7 +331,10 @@ deployment key, ``mode``, ``open`` flag, ``priority`` and budget overrides. Befo
 definition and not the binding. (2) The resolution cells now cover every bound role, so
 ``session_summary``, ``span_extraction`` and ``entailment`` gained cells. **No existing cell, concurrency
 cell or price changed.** The other test files read a role's deployment through
-``resolve_role_model_key`` and name no model.
+``resolve_role_model_key`` and name no model. Older notes above that say another test file
+"asserts the binding" (``test_qwen4_thinking_controls.py``,
+``test_fre1911_reflection_qwen4_binding.py``) describe the time before FRE-1920: those files no longer
+assert it.
 
 Regenerate deliberately — never to make a red test green:
 

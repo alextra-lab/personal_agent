@@ -145,11 +145,6 @@ def _template_kwargs(captured: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
-def test_the_call_site_reads_its_mode_from_the_binding() -> None:
-    """``_binding_mode`` returns what the ``captains_log`` binding declares."""
-    assert reflection._binding_mode() == load_model_config().roles["captains_log"].mode
-
-
 @pytest.mark.asyncio
 async def test_reflection_sends_thinking_on_and_high_effort() -> None:
     """AC-1: on local Qwen4 in default mode, the request carries thinking on and effort high."""

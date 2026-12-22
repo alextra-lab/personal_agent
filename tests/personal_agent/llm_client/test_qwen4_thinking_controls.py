@@ -457,9 +457,9 @@ class TestLoadRefusesBadModes:
 # ── The one-line swap, on a copy of the real files ──────────────────────────────────────
 
 
-_BINDING_LINE = re.compile(
-    r"^(  primary:\s+\{ deployment: )(?:qwen3\.8-flash-next|qwen4-35b-a3b)(, open: true \})$", re.M
-)
+# The primary line, whichever deployment it names: the copy is swapped TO Qwen4, so the test does
+# not depend on the live binding (FRE-1920).
+_BINDING_LINE = re.compile(r"^(  primary:\s+\{ deployment: )[\w.\-]+(, open: true \})$", re.M)
 
 
 def _swapped_root(tmp_path: Path) -> Path:

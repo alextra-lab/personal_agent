@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import ExitStack
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from tests._helpers.litellm_capability import pinned_litellm_capabilities
@@ -26,11 +26,13 @@ from tests.personal_agent.llm_client.test_worker_mode_dispatch_per_dialect impor
 )
 
 from personal_agent.config import get_settings, load_model_config, resolve_role_model_key
+from personal_agent.captains_log import reflection
 from personal_agent.config.selection import _current_selection
 from personal_agent.llm_client.concurrency import (
     InferencePriority,
     get_inference_concurrency_controller,
 )
+from personal_agent.llm_client.models import RoleBinding
 from personal_agent.second_brain import session_summary as ss
 
 
@@ -81,8 +83,23 @@ async def _dispatch(*, structured_output: bool, deployment: str | None = None) -
     return captured
 
 
-def test_the_call_site_reads_its_mode_from_the_binding() -> None:
-    assert ss._binding_mode() == load_model_config().roles["session_summary"].mode
+def test_each_producer_reads_the_mode_of_its_own_role() -> None:
+    """FRE-947 bug class: ``session_summary`` and ``captains_log`` have separate bindings.
+
+    The two roles get different modes here, so a producer that read the other role's binding
+    would return the wrong one.
+    """
+    config = MagicMock()
+    config.roles = {
+        "captains_log": RoleBinding(deployment="x", mode="default"),
+        "session_summary": RoleBinding(deployment="x", mode="worker"),
+    }
+    with (
+        patch("personal_agent.config.load_model_config", return_value=config),
+        patch.object(ss, "load_model_config", return_value=config),
+    ):
+        assert ss._binding_mode() == "worker"
+        assert reflection._binding_mode() == "default"
 
 
 @pytest.mark.asyncio

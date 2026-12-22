@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from personal_agent.config.model_loader import (
+    CATALOG_PATH,
     ModelRoleError,
     _load_role_matrix,
     load_model_config,
@@ -38,9 +39,7 @@ class TestConfigPathDefaultsToTheSingleCatalog:
         Every production call site passes no path, and the golden snapshot passes the
         catalog explicitly, so this is the one check that the default path is that catalog.
         """
-        assert resolve_role_model_key("entity_extraction") == resolve_role_model_key(
-            "entity_extraction", config_path=_CATALOG
-        )
+        assert CATALOG_PATH == _CATALOG
 
 
 class TestUndeclaredRole:

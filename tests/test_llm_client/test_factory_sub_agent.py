@@ -75,8 +75,10 @@ class TestSubAgentResolution:
         resolved definition, distinctly from primary's own `default` mode —
         a fallback to primary's binding would collapse this to `default` too.
         """
-        _, sub_def = resolve_role_target("sub_agent")
-        _, primary_def = resolve_role_target("primary")
+        # Both roles land on a local Qwen4 deployment, an input here: "worker turns thinking off
+        # while the default mode turns it on" is a property of Qwen4, not of the live primary.
+        _, sub_def = resolve_role_target("sub_agent", model_key=_LOCAL_QWEN4)
+        _, primary_def = resolve_role_target("primary", model_key=_LOCAL_QWEN4)
 
         sub_mode = sub_def.resolve_mode()
         primary_mode = primary_def.resolve_mode()

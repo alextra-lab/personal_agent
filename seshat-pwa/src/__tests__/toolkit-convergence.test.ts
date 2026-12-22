@@ -33,9 +33,8 @@ describe('toolkit convergence — versions aligned to the artifact /lib/ pins', 
     expect(pkg.overrides?.katex).toBe(pkg.dependencies.katex);
   });
 
-  // FRE-1935: the PWA bundle leads the artifact toolkit (11.9.0) on purpose. 11.12.0
-  // and 11.13.0 fix regex denial of service in the grammars, and the PWA runs
-  // highlightAuto on model output. The toolkit pin in the artifact /lib/ moves apart.
+  // FRE-1935: 11.12.0 and 11.13.0 fix regex denial of service in the grammars, and the
+  // PWA runs highlightAuto on model output. FRE-1939 moved the artifact toolkit to 11.13.0.
   it('pins highlight.js to the patched version (11.13.0, exact)', () => {
     expect(pkg.dependencies['highlight.js']).toBe('11.13.0');
   });

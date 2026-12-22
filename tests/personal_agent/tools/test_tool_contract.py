@@ -21,6 +21,7 @@ from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from pydantic import SecretStr
 from tests._helpers.log_capture import capture_log_records
 from tests._helpers.permissions import use_rules
 
@@ -76,6 +77,10 @@ EXPECTED_TOOLS = frozenset(
         "read_skill",
         "expand_tool_result",
         "ask_owner",  # FRE-1874
+        "calendar_list",  # FRE-1747
+        "calendar_create",  # FRE-1747
+        "calendar_update",  # FRE-1747
+        "calendar_delete",  # FRE-1747
     }
 )
 
@@ -93,6 +98,8 @@ def full_registry(monkeypatch: pytest.MonkeyPatch) -> ToolRegistry:
     monkeypatch.setattr(settings, "r2_endpoint_url", "https://r2.example.invalid")
     monkeypatch.setattr(settings, "r2_access_key_id", "test-key")
     monkeypatch.setattr(settings, "r2_secret_access_key", "test-secret")
+    monkeypatch.setattr(settings, "google_calendar_sa_key_b64", SecretStr("made-up-key"))
+    monkeypatch.setattr(settings, "google_calendar_id", SecretStr("made-up-id"))
     registry = ToolRegistry()
     register_mvp_tools(registry)
     return registry

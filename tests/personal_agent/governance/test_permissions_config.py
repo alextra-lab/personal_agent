@@ -103,6 +103,8 @@ def test_former_hard_deny_patterns_are_deny_rules(command: str) -> None:
 
 def test_every_registered_tool_has_a_rule(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tool with no rule asks; every tool the gateway registers must be decided on purpose."""
+    from pydantic import SecretStr
+
     from personal_agent.config import settings
     from personal_agent.tools import ToolRegistry, register_mvp_tools
 
@@ -110,6 +112,8 @@ def test_every_registered_tool_has_a_rule(monkeypatch: pytest.MonkeyPatch) -> No
         monkeypatch.setattr(settings, flag, True)
     for key in ("r2_endpoint_url", "r2_access_key_id", "r2_secret_access_key"):
         monkeypatch.setattr(settings, key, "set")
+    for key in ("google_calendar_sa_key_b64", "google_calendar_id"):
+        monkeypatch.setattr(settings, key, SecretStr("set"))
     registry = ToolRegistry()
     register_mvp_tools(registry)
     named = {r.tool for r in (*RULES.deny, *RULES.ask, *RULES.allow)}

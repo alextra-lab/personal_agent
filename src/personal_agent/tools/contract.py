@@ -150,6 +150,7 @@ DispatchCode = Literal[
     "approval_timed_out",
     "not_available_to_worker",
     "not_available_to_probe",
+    "not_available_to_identity",
     "tool_not_revealed",
     "loop_blocked",
     "timeout",

@@ -397,6 +397,8 @@ READ_ONLY_SETTINGS: Mapping[str, str] = {
     "dev_agent_github_app_private_key_b64": _SECRET,
     "dev_broker_control_secret": _SECRET,
     "exa_api_key": _SECRET,
+    "google_calendar_id": _SECRET,
+    "google_calendar_sa_key_b64": _SECRET,
     "linear_api_key": _SECRET,
     "local_fallback_embedding_token": _SECRET,
     "managed_database_url": _SECRET,

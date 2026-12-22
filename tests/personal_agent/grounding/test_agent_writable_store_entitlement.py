@@ -84,6 +84,8 @@ _SEEDED_NEGATIVES: dict[str, str] = {
     # find_linear_issues reads it back with no author field to split on.
     "find_linear_issues": json.dumps({"issues": [{"identifier": "FRE-1", "title": LAUNDERED}]}),
     "list_linear_projects": json.dumps({"projects": [{"id": "p1", "description": LAUNDERED}]}),
+    # calendar_create / calendar_update write the title from a model-authored argument (FRE-1747).
+    "calendar_list": json.dumps({"events": [{"event_id": "e1", "title": LAUNDERED}]}),
 }
 
 _LINEAR_MCP_READS: tuple[str, ...] = (

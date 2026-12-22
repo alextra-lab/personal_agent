@@ -7,9 +7,14 @@ from pathlib import Path
 from typing import Literal
 
 import structlog
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from personal_agent.config._google_calendar_key import (
+    GoogleCalendarKeyError,
+    parse_service_account_key,
+    valid_calendar_id,
+)
 from personal_agent.config._owner_host_allowlist import is_owner_controlled_host
 from personal_agent.config._substrate_fingerprint import (
     is_eval_host,
@@ -56,6 +61,9 @@ class AppConfig(BaseSettings):
         extra="ignore",
         populate_by_name=True,  # Allow both field name and alias
         protected_namespaces=(),  # Don't reserve the model_* namespace pydantic guards by default
+        # FRE-1747: a refused value (a service account key, a database URL) is never echoed. The
+        # error text names the field and the rule, and holds no `input_value`.
+        hide_input_in_errors=True,
     )
 
     # Environment
@@ -543,6 +551,25 @@ class AppConfig(BaseSettings):
         default=10,
         ge=1,
         description="Timeout for each Open-Meteo request of the weather tool (geocoding, forecast)",
+    )
+    # Native Google Calendar tools (FRE-1747). Both values empty: the tools are not offered.
+    google_calendar_sa_key_b64: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Google service account key of the calendar tools (FRE-1747): the JSON key file, "
+            "base64-encoded on one line. Unset leaves the four calendar_* tools out of the "
+            "registry. Invalid text fails the settings load, with a message that holds no part "
+            "of the value."
+        ),
+        json_schema_extra={"secret": True},
+    )
+    google_calendar_id: SecretStr | None = Field(
+        default=None,
+        description=(
+            "The one Google calendar that the calendar tools read and write (FRE-1747). No tool "
+            "argument names a calendar. Unset leaves the four calendar_* tools out of the registry."
+        ),
+        json_schema_extra={"secret": True},
     )
     # Web search vendor prices (FRE-1656)
     brave_search_cost_per_call_usd: float = Field(
@@ -1924,6 +1951,40 @@ class AppConfig(BaseSettings):
                 "Set AGENT_LOCATION_PRECISION=precise or =coarse."
             )
         return v
+
+    @field_validator("google_calendar_sa_key_b64", "google_calendar_id", mode="before")
+    @classmethod
+    def validate_google_calendar(cls, v: object, info: ValidationInfo) -> object:
+        """Check the calendar key and id at load (FRE-1747). A blank value means unset.
+
+        The messages are fixed text. They hold no part of the value, and the model config hides
+        the input of every settings error, so a refused key is not echoed.
+
+        Args:
+            v: The raw value from the environment.
+            info: The field being validated.
+
+        Returns:
+            ``None`` for a blank value, else the value unchanged.
+
+        Raises:
+            ValueError: The key is not a base64 service account key file, or the id is not a
+                plain calendar id.
+        """
+        raw = v.get_secret_value() if isinstance(v, SecretStr) else v
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return None
+        if not isinstance(raw, str):
+            raise ValueError("the value must be text")
+        if info.field_name == "google_calendar_id":
+            if not valid_calendar_id(raw.strip()):
+                raise ValueError("AGENT_GOOGLE_CALENDAR_ID is not a plain calendar id")
+            return raw.strip()
+        try:
+            parse_service_account_key(raw)
+        except GoogleCalendarKeyError as exc:
+            raise ValueError(f"AGENT_GOOGLE_CALENDAR_SA_KEY_B64: {exc}") from None
+        return raw.strip()
 
     # Second Brain Scheduling (Phase 2.2)
     # The four fields below are the host-resource gate, used only when the

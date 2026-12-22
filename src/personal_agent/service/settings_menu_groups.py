@@ -360,6 +360,8 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "elasticsearch_username",
         "event_bus_redis_password",
         "exa_api_key",
+        "google_calendar_id",
+        "google_calendar_sa_key_b64",
         "linear_api_key",
         "local_fallback_embedding_token",
         "managed_embedding_token",

@@ -23,6 +23,7 @@ from personal_agent.brainstem import ModeManager, get_mode_manager
 from personal_agent.config import load_governance_config, settings
 from personal_agent.config.governance_loader import LiveGovernanceConfig
 from personal_agent.governance.models import GovernanceConfig, Mode
+from personal_agent.owner_context import is_owner_turn
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import (
     POLICY_VIOLATION,
@@ -720,7 +721,16 @@ async def _check_permissions(
     if isinstance(validation_result, PermissionRefused):
         return validation_result
 
-    # 3. The permission rules (ADR-0156 D8).
+    # 3. The permission rules (ADR-0156 D8). FRE-1747: they see the declared parameters only. The
+    # execution layer drops an undeclared argument later, so the decision, its refusal text, the
+    # card, the stored session rule and the later match of that rule are about the same call. An
+    # undeclared key can neither reach the owner's card nor make a session rule miss. A declared
+    # argument that differs still changes the call, so a rule never widens. The pre-card check
+    # still reads the arguments as the model sent them.
+    sent_arguments = arguments
+    if tool_def is not None:
+        declared = {p.name for p in tool_def.parameters}
+        arguments = {k: v for k, v in sent_arguments.items() if k in declared}
     decision = decide_permission(
         tool_name, arguments, mode_str, session_rules=session_rules(session_id)
     )
@@ -811,7 +821,7 @@ async def _check_permissions(
     card_fields: Mapping[str, object] | None = None
     if pre_card_check is not None:
         try:
-            card_fields = await pre_card_check(arguments, trace_ctx)
+            card_fields = await pre_card_check(sent_arguments, trace_ctx)
         except ToolError as refused:
             log.info(
                 "tool_refused_before_card",
@@ -1224,6 +1234,28 @@ class ToolExecutionLayer:
             )
 
         tool_def, executor = tool_result
+
+        # 1a. FRE-1747: a tool of the owner's own account runs for the owner's turn only. This is
+        # the one call path of the primary and of every sub-agent, so a call from any other
+        # identity is refused here even when the model names a tool it was never offered.
+        if tool_def.owner_only and not is_owner_turn():
+            log.warning(
+                POLICY_VIOLATION,
+                tool_name=tool_name,
+                reason="tool_is_owner_only",
+                trace_id=trace_ctx.trace_id,
+                session_id=session_id,
+            )
+            return _failed(
+                tool_name,
+                dispatch_error(
+                    "not_available_to_identity",
+                    f"{tool_name} is not available to this identity.",
+                    retryable=False,
+                    next_action=f"Do not call {tool_name}. Use another tool, or answer without one.",
+                ),
+                trace_ctx=trace_ctx,
+            )
 
         # 1b. ADR-0156 D9.4: a worker reads only through its task's grant.
         sig = inspect.signature(executor)

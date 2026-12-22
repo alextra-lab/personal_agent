@@ -74,6 +74,15 @@ ask:
   - rule: "start_dev_job"
     reason: "Starts a development agent job: a container, model spend and a GitHub repo (ADR-0159 D10.2)."
 
+  # FRE-1747: each change or delete of a calendar event asks, in every mode, including when the
+  # user asked directly. An explicit ask offers "allow once" only: no "allow for this session"
+  # answer, and a session rule is never checked in front of it. The card shows the event's
+  # current title and time (pre-card check). No allow rule may name these two tools.
+  - rule: "calendar_update"
+    reason: "Changes an event of the user's calendar (an external write)."
+  - rule: "calendar_delete"
+    reason: "Deletes an event of the user's calendar (an external write)."
+
 allow:
   # Read-only and native tools that ran without approval before FRE-1574.
   - rule: "search_memory"
@@ -83,6 +92,8 @@ allow:
   - rule: "get_library_docs"
   - rule: "fetch_url"
   - rule: "weather"  # FRE-1769: read-only Open-Meteo forecast
+  - rule: "calendar_list"  # FRE-1747: reads the user's calendar
+  - rule: "calendar_create"  # FRE-1747: no card; the tool text limits it to the user's own request
   - rule: "search_logs"
   - rule: "measure_model_latency"
   - rule: "probe_services"  # FRE-1803: read-only; runs the reviewed probe script

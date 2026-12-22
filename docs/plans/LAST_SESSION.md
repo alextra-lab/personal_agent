@@ -61,6 +61,11 @@ None. All builder worktrees were removed after their merges.
   - FRE-1747: the owner runs `~/bin/seshat-google-calendar-setup.sh`. The owner asked to be reminded.
   - The FRE-1926 confirmation.
   - The weather-location ticket offer.
+- **The lock-file advisory gate blocks every PR (FRE-1933, PR #1649).** `transformers` 5.25.0 needs
+  `huggingface-hub` 2.4 or later, and `litellm` 1.106.0 requires a version below 2.0, so the real
+  fix is a `litellm` upgrade. PR #1649 adds parse5 8.1.1 and an ignore entry with a pending
+  decision. The ignore entry is the owner's call. On a yes, set its `decision` line, then merge
+  #1649, then this PR. Dependabot #1647 closes when parse5 lands.
 - **From the previous LAST_SESSION, not revisited:**
   - The owner has not answered the credential-rotation note of 2026-12-20.
   - Master's reading of row 1 of the status doc ("Approve" = 15 "Can file" items) is still unconfirmed.

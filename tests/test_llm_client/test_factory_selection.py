@@ -20,7 +20,6 @@ from personal_agent.config.model_loader import resolve_role_model_key
 from personal_agent.config.selection import _current_selection, set_current_selection
 from personal_agent.llm_client.factory import get_llm_client
 from personal_agent.llm_client.litellm_client import LiteLLMClient
-from personal_agent.llm_client.models import Placement
 
 
 @pytest.fixture(autouse=True)
@@ -59,21 +58,20 @@ class TestPrimarySelectionDispatch:
         assert client.model_id == load_model_config().models["claude_sonnet"].id
 
     def test_noncatalog_selection_falls_back_to_default(self) -> None:
-        """AC-4c — a non-catalog key for primary → the local default, not empty/arbitrary."""
+        """AC-4c — a non-catalog key for primary → the bound default, not empty/arbitrary."""
         client = get_llm_client("primary", selection_key="no_such_model_xyz")
 
-        # primary's default (qwen4-35b-a3b) is local. Since ADR-0141 D1
-        # the class is the same for both placements, so what identifies the
-        # fallback is the client's placement, not its type.
+        # Since ADR-0141 D1 the class is the same for both placements, so what identifies the
+        # fallback is the deployment that the client was built for.
         assert isinstance(client, LiteLLMClient)
-        assert client.placement is Placement.LOCAL
+        assert client.model_id == load_model_config().models[resolve_role_model_key("primary")].id
 
     def test_wrong_kind_selection_falls_back_to_default(self) -> None:
-        """A wrong-kind catalog key (embedding) for primary → the local default."""
+        """A wrong-kind catalog key (embedding) for primary → the bound default."""
         client = get_llm_client("primary", selection_key="embedding")
 
         assert isinstance(client, LiteLLMClient)
-        assert client.placement is Placement.LOCAL
+        assert client.model_id == load_model_config().models[resolve_role_model_key("primary")].id
 
 
 class TestPinnedRoleGuardrail:

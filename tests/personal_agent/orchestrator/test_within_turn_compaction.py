@@ -21,6 +21,7 @@ import pytest
 
 from personal_agent.config import settings
 from personal_agent.config.model_loader import resolve_role_definition
+from personal_agent.config.selection import reset_current_selection, set_current_selection
 from personal_agent.governance.models import Mode
 from personal_agent.llm_client.history_sanitiser import sanitise_messages
 from personal_agent.llm_client.models import Dialect
@@ -30,9 +31,11 @@ from personal_agent.orchestrator.context_window import estimate_messages_tokens
 from personal_agent.orchestrator.types import ExecutionContext
 from personal_agent.telemetry.trace import TraceContext
 
-# The bound primary's window and output cap set the trigger (FRE-1920: read, not named). The turns
-# below are sized to exceed a trigger near 95,000 tokens, which a window of about 131,000 gives.
-_PRIMARY = resolve_role_definition("primary")
+# The turns below are sized for a local primary with a window of about 131,000 tokens (a trigger
+# near 95,000). That is a property of a local Qwen4 deployment, so the deployment is an input and
+# the bound primary is not read (FRE-1920). Its window and output cap set the trigger.
+_LOCAL_KEY = "qwen4-35b-a3b"
+_PRIMARY = resolve_role_definition("primary", model_key=_LOCAL_KEY)
 assert _PRIMARY is not None and _PRIMARY.max_tokens is not None
 _WINDOW = _PRIMARY.context_length
 _RESERVE = _PRIMARY.max_tokens
@@ -41,6 +44,13 @@ _TARGET = int(_TRIGGER * 0.75)  # a compaction aims for room, not for one token 
 _WSC = "personal_agent.orchestrator.within_session_compression"
 _REQUEST = "<turn_context>\nCurrent date: 2026-12-16\n</turn_context>\n\nBuild the Akamai page from the spec."
 _WORDS = "alpha bravo charlie delta echo foxtrot golf hotel india juliet "
+
+
+@pytest.fixture(autouse=True)
+def _local_primary() -> Any:
+    token = set_current_selection({"primary": _LOCAL_KEY})
+    yield
+    reset_current_selection(token)
 
 
 @pytest.fixture(autouse=True)

@@ -28,7 +28,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from personal_agent.config.model_loader import resolve_role_target
+from personal_agent.config.model_loader import load_model_config, resolve_role_target
 from personal_agent.llm_client.factory import get_llm_client
 from personal_agent.llm_client.litellm_client import LiteLLMClient
 from personal_agent.llm_client.models import Placement
@@ -53,17 +53,18 @@ class TestSubAgentResolution:
         assert sub_def.default_mode == "worker"
 
     def test_builds_local_client_matching_its_deployment_placement(self) -> None:
-        """sub_agent dispatches at local placement — qwen3.8-flash-next's.
+        """sub_agent dispatches at the placement of its resolved deployment.
 
-        Corroborating only, same as before FRE-1445: both roles are
-        ``slm_local``, so a fallback to primary's binding would satisfy this
-        assertion too. Kept because it still catches a client built for the
-        wrong *placement* (a cloud client for a local deployment).
+        Corroborating only, same as before FRE-1445: both roles resolve to the same
+        deployment, so a fallback to primary's binding would satisfy this assertion too.
+        Kept because it still catches a client built for the wrong *placement* (a cloud
+        client for a local deployment).
         """
+        key, _ = resolve_role_target("sub_agent")
         client = get_llm_client(role_name=ModelRole.SUB_AGENT.value)
 
         assert isinstance(client, LiteLLMClient)
-        assert client.placement is Placement.LOCAL
+        assert client.placement is load_model_config().placement_of(key)
 
     def test_sub_agent_mode_differs_from_primarys_even_though_the_key_is_shared(self) -> None:
         """The FRE-958 bug's successor assertion, stated for the `inherit` shape.

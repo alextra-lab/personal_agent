@@ -566,10 +566,11 @@ async def _fetch_session_digest_views(
     if kg is None or not session_ids:
         return {}
     try:
-        return await asyncio.wait_for(
+        views: dict[str, SessionDigestView] = await asyncio.wait_for(
             kg.get_session_digest_views(session_ids, trace_id=ctx.trace_id),
             timeout=_DIGEST_HYDRATION_TIMEOUT_SECONDS,
         )
+        return views
     except Exception as exc:  # noqa: BLE001 — availability guard; also catches TimeoutError
         log.warning(
             "session_digest_view_hydration_failed",

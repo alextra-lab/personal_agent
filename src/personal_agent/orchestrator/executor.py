@@ -7495,7 +7495,10 @@ async def _call_primary_llm(
         )
         _cancel_event = _get_cancel_event(ctx.session_id) if ctx.session_id else None
         if _cancel_event is None:
-            return await asyncio.wait_for(_respond_coro, timeout=remaining)
+            _reply: LLMResponse | TaskState = await asyncio.wait_for(
+                _respond_coro, timeout=remaining
+            )
+            return _reply
 
         # ADR-0076 / FRE-1375: race the call against the user's cancel event too, so
         # Stop aborts an in-flight generation instead of only being read between tool

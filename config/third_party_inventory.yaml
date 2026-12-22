@@ -440,13 +440,13 @@ components:
   # ── Other components (a person lists them; the test checks the text in pinned_in) 
   - id: ruff
     kind: "pip_package"
-    reference: "ruff@0.17.3"
-    version: "0.17.3"
+    reference: "ruff@0.17.8"
+    version: "0.17.8"
     status: "pinned"
     pinned_in:
       - .github/workflows/ci.yml
     upstream: {pypi: "ruff"}
-    last_checked: "2026-12-05"
+    last_checked: "2026-12-22"
   - id: ast-grep-cli
     kind: "pip_package"
     reference: "ast-grep-cli@0.45.0"

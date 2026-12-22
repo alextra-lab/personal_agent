@@ -49,3 +49,8 @@ deployment as an explicit input and says so. A swap of a binding edits `config/m
 golden (hand-edit the changed cells; `--write` outside pytest reads the local `.env`). Policy tests
 (for example "only `artifact_builder` binds Sol", "`entity_extraction` is pinned to temperature 0.0")
 stay, and they fail only when their rule breaks.
+
+Known residue (FRE-1920): the tests of local-primary behaviour (`test_local_turn_limits.py`,
+`test_content_widening.py`, `test_fre1515_primary_request_parity.py`, the vision branch of
+`test_seshat_effort_primary_mode.py`) still read the bound primary. A move of `primary` from a local to
+a cloud deployment breaks them. A swap inside the same placement does not.

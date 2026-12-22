@@ -34,14 +34,14 @@ components:
   # ── Container images (compose files, Dockerfiles, CI) ─────────────────────
   - id: caddy
     kind: "image"
-    reference: "caddy:2.11.2-alpine@sha256:fce4f15aad23222c0ac78a1220adf63bae7b94355d5ea28eee53910624acedfa"
-    version: "2.11.2"
+    reference: "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
+    version: "2.11.9"
     status: "pinned"
     pinned_in:
       - .github/workflows/ci.yml
       - docker-compose.cloud.yml
     upstream: {github: "caddyserver/caddy", track: "v2."}
-    last_checked: "2026-12-05"
+    last_checked: "2026-12-22"
   - id: cloudflared
     kind: "image"
     reference: "cloudflare/cloudflared:2026.3.0@sha256:6b599ca3e974349ead3286d178da61d291961182ec3fe9c505e1dd02c8ac31b0"

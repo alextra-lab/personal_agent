@@ -1,6 +1,6 @@
 # Elasticsearch security
 
-> **Ticket:** FRE-361. **Pinned versions:** Elasticsearch 8.19.25, Filebeat 8.19.0, Caddy 2.11.2,
+> **Ticket:** FRE-361. **Pinned versions:** Elasticsearch 8.19.25, Filebeat 8.19.0, Caddy 2.11.9,
 > Grafana 13.1.10, Python `elasticsearch` 8.19.3.
 
 Elasticsearch runs with security **off** until the owner flips it. The code and the compose files

@@ -151,3 +151,29 @@ def test_a_turn_without_a_position_is_stamped_unknown_and_never_inherits_one() -
     assert capture.turn_place.place_status == "unknown"
     assert capture.turn_place.latitude is None
     assert capture.turn_place.timezone is None
+
+
+def test_an_error_in_the_place_record_never_loses_the_capture() -> None:
+    """A place that cannot be recorded gives a capture with no place, not no capture."""
+
+    class _BrokenPlace:
+        def record(self, at: datetime) -> TurnPlaceRecord:
+            raise RuntimeError("cannot record")
+
+    ctx = ExecutionContext(
+        trace_id="trace-place-4",
+        session_id="sess-place",
+        user_message="hello",
+        mode=Mode.NORMAL,
+        channel=Channel.CHAT,
+        user_id=uuid4(),
+        turn_place=_BrokenPlace(),  # type: ignore[arg-type]
+    )
+    written: list[TaskCapture] = []
+
+    with patch("personal_agent.captains_log.capture.write_capture", side_effect=written.append):
+        _write_task_capture(ctx, outcome="completed")
+
+    (capture,) = written
+    assert capture.trace_id == "trace-place-4"
+    assert capture.turn_place is None

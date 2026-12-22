@@ -36,6 +36,7 @@ from personal_agent.captains_log.turn_evidence import (
 from personal_agent.config import settings
 from personal_agent.config.env_loader import Environment
 from personal_agent.config.governance_loader import LiveGovernanceConfig
+from personal_agent.geo.turn_place import TurnPlaceRecord
 from personal_agent.grounding.citations import (
     count_near_miss_markers,
     find_malformed_markers,
@@ -3587,6 +3588,28 @@ def _salvage_partial_reply(
     return classified
 
 
+def _turn_place_record(ctx: ExecutionContext) -> TurnPlaceRecord | None:
+    """Return the place record of the turn for its capture, or ``None`` if it cannot be built.
+
+    The place must never cost the capture (FRE-1884). A failure gives a capture with no place
+    record, which the consolidation treats as "no place property". The log has the error type
+    and no coordinates.
+
+    Args:
+        ctx: The context of the finished turn.
+
+    Returns:
+        The record, or ``None``.
+    """
+    try:
+        return ctx.turn_place.record(ctx.turn_started_at)
+    except Exception as exc:
+        log.warning(
+            "turn_place_record_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__
+        )
+        return None
+
+
 def _write_task_capture(ctx: ExecutionContext, *, outcome: str) -> None:
     """Write the turn's structured capture record, whatever the outcome (FRE-1527).
 
@@ -3678,7 +3701,7 @@ def _write_task_capture(ctx: ExecutionContext, *, outcome: str) -> None:
             ),
             grounding=ctx.grounding_record,
             # FRE-1884: the place of THIS turn, from its own request. Consolidation reads it.
-            turn_place=ctx.turn_place.record(ctx.turn_started_at),
+            turn_place=_turn_place_record(ctx),
             evidence_presence=derive_evidence_presence(
                 user_message=ctx.user_message,
                 assistant_response=ctx.final_reply,

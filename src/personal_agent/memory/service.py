@@ -1424,13 +1424,23 @@ class MemoryService:
                 )
 
                 if place is not None:
-                    await self._write_turn_place(
-                        session,
-                        turn_id=turn_id,
-                        timestamp=conversation.timestamp,
-                        place=place,
-                        trace_id=conversation.trace_id,
-                    )
+                    # The place must never cost a memory: the Turn is written, and the user
+                    # edge and the entities below still have to be. Log the error type only.
+                    try:
+                        await self._write_turn_place(
+                            session,
+                            turn_id=turn_id,
+                            timestamp=conversation.timestamp,
+                            place=place,
+                            trace_id=conversation.trace_id,
+                        )
+                    except Exception as place_exc:
+                        log.warning(
+                            "turn_place_write_failed",
+                            turn_id=turn_id,
+                            trace_id=conversation.trace_id,
+                            error_type=type(place_exc).__name__,
+                        )
 
                 # FRE-343: provenance edge linking the user to this Turn.
                 # MATCH (not MERGE) on :Person — the node must exist

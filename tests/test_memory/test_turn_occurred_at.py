@@ -165,3 +165,33 @@ async def test_the_edge_merge_reuses_the_node_and_keeps_its_town() -> None:
     ((query, _),) = _with(recorder, "OCCURRED_AT")
     assert "MERGE (l:Location {latitude: $latitude, longitude: $longitude})" in query
     assert "coalesce(l.city, $town)" in query
+
+
+class _FailingSession(_Session):
+    """A session whose place write fails. Every other statement works."""
+
+    async def run(self, query: str, **params: Any) -> _Result:
+        if "place_status" in query or "OCCURRED_AT" in query:
+            raise RuntimeError("place write failed")
+        return await super().run(query, **params)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_place_write_never_costs_the_turn_its_user_edge_or_entities() -> None:
+    """The place must never cost a memory (master review of part A)."""
+    service, recorder = _service()
+    service.driver.session = lambda: _FailingSession(recorder)
+    turn = _turn().model_copy(update={"key_entities": ["Topic"]})
+
+    with capture_logs() as logs:
+        ok = await service.create_conversation(turn, user_id=uuid.uuid4(), place=_NYC)
+
+    assert ok is True
+    assert _with(recorder, "MERGE (t:Turn")
+    assert _with(recorder, "PARTICIPATED_IN")
+    assert _with(recorder, "DISCUSSES")
+    failed = [entry for entry in logs if entry["event"] == "turn_place_write_failed"]
+    assert len(failed) == 1
+    assert failed[0]["error_type"] == "RuntimeError"
+    assert "40.7128" not in str(logs)
+    assert "74.006" not in str(logs)

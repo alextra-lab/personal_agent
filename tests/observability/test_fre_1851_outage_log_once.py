@@ -86,6 +86,7 @@ class TestOneLinePerOutage:
     async def test_ticks_in_one_outage_log_one_line(
         self, name: str, runner: Callable[..., Any], event: str, with_client: Callable[[], Any]
     ) -> None:
+        """Ticks in one outage log one line."""
         with capture_log_records() as records:
             for _ in range(5):
                 await _run(runner, None)
@@ -94,6 +95,7 @@ class TestOneLinePerOutage:
     async def test_the_line_comes_back_in_the_next_outage(
         self, name: str, runner: Callable[..., Any], event: str, with_client: Callable[[], Any]
     ) -> None:
+        """The line comes back in the next outage."""
         patches = with_client()
         with capture_log_records() as records:
             await _run(runner, None)
@@ -114,11 +116,13 @@ class TestLatch:
     """The latch itself."""
 
     def test_first_miss_is_true_once_until_present(self) -> None:
+        """First miss is true once until present."""
         assert outage_latch.first_miss("e") is True
         assert outage_latch.first_miss("e") is False
         outage_latch.present("e")
         assert outage_latch.first_miss("e") is True
 
     def test_events_do_not_share_a_latch(self) -> None:
+        """Events do not share a latch."""
         assert outage_latch.first_miss("a") is True
         assert outage_latch.first_miss("b") is True

@@ -7,7 +7,7 @@ attach (FRE-361) never ran.
 The compose file is parsed, never rendered (``docker compose config`` would print ``.env``). Compose
 turns ``$$`` into ``$`` before the container shell runs the command, so each test does the same, then
 runs the real shell text with stubs for ``curl``, ``sleep`` and ``uv`` on ``PATH``. The stub
-``sleep`` does not sleep. It records the seconds, and it stops the script after a limit, which is
+``sleep`` does not sleep. It records the seconds, and it ends the whole script after a limit, which is
 how a test sees a wait that never ends.
 """
 
@@ -73,7 +73,7 @@ exit 99
         "sleep",
         f"""
 echo "$1" >> "{tmp_path}/sleeps"
-[ "$(wc -l < "{tmp_path}/sleeps")" -gt {_STUCK_AFTER_SLEEPS} ] && exit 99
+[ "$(wc -l < "{tmp_path}/sleeps")" -gt {_STUCK_AFTER_SLEEPS} ] && kill -TERM $PPID
 exit 0
 """,
     )
@@ -95,6 +95,7 @@ class TestElasticsearchWaitIsBounded:
     """The wait for Elasticsearch ends, and the gateway starts."""
 
     def test_elasticsearch_down_for_good_starts_after_about_a_minute(self, tmp_path: Path) -> None:
+        """Elasticsearch down for good starts after about a minute."""
         done, sleeps = _run(tmp_path, es_codes=["000"])
         assert done.returncode == 0, done.stderr
         assert _started(tmp_path)
@@ -102,6 +103,7 @@ class TestElasticsearchWaitIsBounded:
         assert 57 <= sum(sleeps) <= 66  # about 60 seconds
 
     def test_it_says_once_that_it_starts_without_elasticsearch(self, tmp_path: Path) -> None:
+        """It says once that it starts without elasticsearch."""
         done, _ = _run(tmp_path, es_codes=["000"])
         lines = [line for line in done.stdout.splitlines() if "without" in line.lower()]
         assert len(lines) == 1
@@ -109,6 +111,7 @@ class TestElasticsearchWaitIsBounded:
         assert "60" in lines[0]
 
     def test_an_answer_ends_the_wait_at_once(self, tmp_path: Path) -> None:
+        """An answer ends the wait at once."""
         done, sleeps = _run(tmp_path, es_codes=["200"])
         assert _started(tmp_path)
         assert sleeps == []
@@ -121,6 +124,7 @@ class TestElasticsearchWaitIsBounded:
         assert sleeps == []
 
     def test_elasticsearch_that_comes_back_in_time_is_waited_for(self, tmp_path: Path) -> None:
+        """Elasticsearch that comes back in time is waited for."""
         done, sleeps = _run(tmp_path, es_codes=["000", "000", "000", "200"])
         assert _started(tmp_path)
         assert len(sleeps) == 3
@@ -131,13 +135,15 @@ class TestNeo4jWaitIsKept:
     """Memory needs Neo4j, so its wait has no limit."""
 
     def test_neo4j_down_keeps_the_gateway_from_starting(self, tmp_path: Path) -> None:
+        """Neo4j down keeps the gateway from starting."""
         done, sleeps = _run(tmp_path, es_codes=["200"], neo4j_up=False)
         assert not _started(tmp_path)
-        assert done.returncode == 99  # the stub stopped a wait that did not end
+        assert done.returncode != 0  # the stub ended a wait that did not end
         assert len(sleeps) > _STUCK_AFTER_SLEEPS
         assert "waiting for neo4j" in done.stdout
 
     def test_both_down_gives_up_on_elasticsearch_only(self, tmp_path: Path) -> None:
+        """Both down gives up on elasticsearch only."""
         done, _ = _run(tmp_path, es_codes=["000"], neo4j_up=False)
         assert "without" in done.stdout.lower()  # it gave up on Elasticsearch
         assert not _started(tmp_path)  # and still waits for Neo4j

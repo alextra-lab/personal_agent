@@ -5,10 +5,10 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests._helpers.log_capture import capture_log_records
 
 from personal_agent.telemetry.es_handler import ElasticsearchHandler
 from personal_agent.telemetry.es_logger import ElasticsearchLogger
-from tests._helpers.log_capture import capture_log_records
 
 
 def _failing_client() -> MagicMock:
@@ -47,6 +47,7 @@ async def test_a_quiet_failed_connect_logs_nothing_and_still_closes_the_client()
 
 @pytest.mark.asyncio
 async def test_the_handler_passes_the_quiet_flag_on() -> None:
+    """The handler hands the flag to its logger."""
     handler = ElasticsearchHandler("http://localhost:9201")
     with patch.object(handler.es_logger, "connect", new=AsyncMock(return_value=False)) as connect:
         assert await handler.connect(log_failure=False) is False

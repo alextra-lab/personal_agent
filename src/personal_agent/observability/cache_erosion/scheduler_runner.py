@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from personal_agent.config.settings import get_settings
+from personal_agent.observability import outage_latch
 from personal_agent.observability.cache_erosion.monitor import compute_erosion_report
 from personal_agent.observability.cache_erosion.result import (
     CacheErosionResultDoc,
@@ -62,12 +63,15 @@ async def run_scheduled_cache_erosion_probe(
     try:
         ctx = SystemTraceContext.new("cache_erosion_probe")
         if es_client is None:
-            log.warning(
-                "cache_erosion_probe_skipped_no_es_client",
-                trace_id=ctx.trace_id,
-                component="cache_erosion",
-            )
+            # Once per outage, not per tick (FRE-1851).
+            if outage_latch.first_miss("cache_erosion_probe_skipped_no_es_client"):
+                log.warning(
+                    "cache_erosion_probe_skipped_no_es_client",
+                    trace_id=ctx.trace_id,
+                    component="cache_erosion",
+                )
             return None
+        outage_latch.present("cache_erosion_probe_skipped_no_es_client")
 
         window_days = settings.cache_erosion_probe_window_days
         threshold = settings.cache_erosion_probe_threshold

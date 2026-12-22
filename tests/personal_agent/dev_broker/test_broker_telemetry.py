@@ -113,7 +113,7 @@ class TestWhatAShippedEventHolds:
         # The probes note (FRE-1864) is a start-up line for the console, before the handler is up.
         console_only = {
             "dev_broker_es_unavailable",
-            "dev_broker_es_gave_up",
+            "dev_broker_es_attach_continuing",
             "dev_broker_egress_probes_dropped",
         }
         literal = {

@@ -1897,6 +1897,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Shutdown
     log.info("service_shutting_down")
+    # FRE-1851: the attach retry goes on for as long as Elasticsearch is down, so it can be alive
+    # now. End it first: a late attach in the middle of the teardown would wire a handler, and
+    # start a backfill, over components that are being stopped.
+    if es_attach_task is not None:
+        es_attach_task.cancel()
+        await asyncio.gather(es_attach_task, return_exceptions=True)
+        es_attach_task = None
     ws_cleanup_task.cancel()
     dedup_cleanup_task.cancel()
     upload_expiry_task.cancel()

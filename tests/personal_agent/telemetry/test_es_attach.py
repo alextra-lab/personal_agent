@@ -305,3 +305,17 @@ class TestLateAttachWiring:
         assert "retry_es_attach(" in source
         assert "asyncio.create_task(\n                retry_es_attach" in source
         assert "es_attach_task.cancel()" in source
+
+    def test_the_lifespan_ends_the_retry_before_it_tears_anything_down(self) -> None:
+        """FRE-1851: the retry can run for the whole life of the process now.
+
+        A late attach that lands in the middle of the shutdown would wire a handler, and start a
+        backfill, over components that are being stopped. So the task ends first.
+        """
+        import inspect
+
+        from personal_agent.service import app as app_module
+
+        source = inspect.getsource(app_module.lifespan)
+        shutdown = source[source.index('log.info("service_shutting_down")') :]
+        assert shutdown.index("es_attach_task.cancel()") < shutdown.index("scheduler.stop()")

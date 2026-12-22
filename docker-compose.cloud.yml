@@ -471,10 +471,15 @@ services:
       timeout: 5s
       retries: 5
       start_period: 60s
-    # Wait for ES and Neo4j to accept connections before starting uvicorn.
+    # Wait for Neo4j, and for Elasticsearch for at most 60 seconds, before starting uvicorn.
     # depends_on health checks only run on `docker compose up`, not on
     # restart: unless-stopped triggered restarts (e.g. after a dep bounces).
     # This loop re-checks on every container start so the gap cannot recur.
+    # The two waits differ on purpose. Memory cannot work without Neo4j, so that wait has no
+    # limit. Chat and memory work without Elasticsearch: the gateway retries the attach in the
+    # background and the brainstem jobs follow it (FRE-361, FRE-1851). The Elasticsearch wait
+    # only covers the short gap in which its container is starting. A wait without a limit
+    # kept the whole service off for as long as Elasticsearch was down.
     command:
       - sh
       - -c
@@ -482,8 +487,13 @@ services:
         # Any HTTP answer means up, a 401 included (FRE-361): with security on, an unauthenticated
         # request gets 401, and `curl -f` would wait forever. The gateway sends no credential here, so
         # that none reaches curl's argument list. curl prints 000 when nothing answers.
-        until [ "$$(curl -s -o /dev/null -w '%{http_code}' http://elasticsearch:9200/_cluster/health)" != "000" ]; do
-          echo 'waiting for elasticsearch...' && sleep 3
+        es_waited=0
+        until [ "$$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://elasticsearch:9200/_cluster/health)" != "000" ]; do
+          if [ "$$es_waited" -ge 60 ]; then
+            echo 'elasticsearch did not answer in 60 s: starting without it, the gateway attaches when it is up'
+            break
+          fi
+          echo 'waiting for elasticsearch...' && sleep 3 && es_waited=$$((es_waited + 3))
         done
         until curl -sf http://neo4j:7474 -o /dev/null; do
           echo 'waiting for neo4j...' && sleep 3

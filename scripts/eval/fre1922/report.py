@@ -96,7 +96,9 @@ def render_report(
     )
 
     add("\n## Descriptions read from the graph (read-only)")
-    add(f"- Pairs with both / one / no description: {coverage}")
+    add(
+        f"- Pairs with both / one / no description (and how the 296 names matched a graph node): {coverage}"
+    )
     add(
         f"- Per class (share of pairs, mean description length, one description holds the other name): {dict(leak)}"
     )
@@ -137,6 +139,27 @@ def render_report(
         for pid in s.wrong_merges:
             p = by_id[pid]
             add(f"- {pid} class {gold[pid]}, {sim[pid]}: {p.a} / {p.b} ({p.type})")
+
+    ids_all = list(runs)
+    both = [
+        pid
+        for pid in scores[ids_all[0]].wrong_merges
+        if all(pid in sc.wrong_merges for sc in scores.values())
+    ]
+    either = sorted({pid for sc in scores.values() for pid in sc.wrong_merges})
+    add(
+        f"\nWrong merges in every run: {len(both)} ({', '.join(both)}). In at least one run: {len(either)} ({', '.join(either)})."
+    )
+
+    add("\n## Class A pairs that were not merged (missed aliases)")
+    for rid, (c, _) in runs.items():
+        missed = [pid for pid in sorted(gold) if gold[pid] == "A" and c[pid].label != "ALIAS_OF"]
+        add(f"\nRun `{rid}`: {len(missed)}")
+        for pid in missed:
+            p = by_id[pid]
+            add(
+                f"- {pid}, {sim[pid]}: {p.a} / {p.b}; stored order {c[pid].forward.label}, reversed {c[pid].backward.label}, combined {c[pid].label}"
+            )
 
     add("\n## Order sensitivity")
     for rid, (c, _) in runs.items():

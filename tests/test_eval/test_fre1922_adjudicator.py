@@ -662,4 +662,6 @@ def test_the_report_names_the_verdict_the_wrong_merges_and_the_limits() -> None:
     assert "bar is MET" in text
     assert "Wrong merges" in text and "p3 class B" in text
     assert "cannot decide" in text
+    assert "Wrong merges in every run: 1 (p3)" in text
+    assert "Class A pairs that were not merged" in text
     assert text.count("| p1 |") == 1

@@ -971,7 +971,7 @@ def test_the_key_and_the_calendar_id_are_secret_types_and_hidden_in_repr() -> No
         (500, "http_error", True),
         (503, "http_error", True),
         (400, "rejected", False),
-        (409, "rejected", False),
+        (409, "event_exists", False),
     ],
 )
 @pytest.mark.asyncio

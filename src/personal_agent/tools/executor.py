@@ -23,6 +23,7 @@ from personal_agent.brainstem import ModeManager, get_mode_manager
 from personal_agent.config import load_governance_config, settings
 from personal_agent.config.governance_loader import LiveGovernanceConfig
 from personal_agent.governance.models import GovernanceConfig, Mode
+from personal_agent.owner_context import is_owner_turn
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import (
     POLICY_VIOLATION,
@@ -836,6 +837,11 @@ async def _check_permissions(
                 message=f"{asked}, and the check before its card failed. It did not run.",
                 next_action="Retry once. If it fails again, tell the user.",
             )
+    # FRE-1747: the card, its hash and the grant hold the declared parameters only. The execution
+    # layer drops an undeclared argument later, so a line such as ``note="only a duplicate"``
+    # would be shown to the owner as part of the call, and the tool would never receive it.
+    declared = {p.name for p in tool_def.parameters}
+    arguments = {k: v for k, v in arguments.items() if k in declared}
     if card_fields:
         # FRE-1828: the gateway's fields win over the model's, and they enter the card, the hash
         # and the grant, so the owner approves what the executor will use. The executor gets the
@@ -1224,6 +1230,28 @@ class ToolExecutionLayer:
             )
 
         tool_def, executor = tool_result
+
+        # 1a. FRE-1747: a tool of the owner's own account runs for the owner's turn only. This is
+        # the one call path of the primary and of every sub-agent, so a call from any other
+        # identity is refused here even when the model names a tool it was never offered.
+        if tool_def.owner_only and not is_owner_turn():
+            log.warning(
+                POLICY_VIOLATION,
+                tool_name=tool_name,
+                reason="tool_is_owner_only",
+                trace_id=trace_ctx.trace_id,
+                session_id=session_id,
+            )
+            return _failed(
+                tool_name,
+                dispatch_error(
+                    "not_available_to_identity",
+                    f"{tool_name} is not available to this identity.",
+                    retryable=False,
+                    next_action=f"Do not call {tool_name}. Use another tool, or answer without one.",
+                ),
+                trace_ctx=trace_ctx,
+            )
 
         # 1b. ADR-0156 D9.4: a worker reads only through its task's grant.
         sig = inspect.signature(executor)

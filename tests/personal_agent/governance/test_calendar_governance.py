@@ -32,6 +32,7 @@ from personal_agent.governance.sub_agent_tools import evaluate_sub_agent_tool_gr
 from personal_agent.orchestrator.prompt_prefix import primary_tool_definitions
 from personal_agent.orchestrator.tool_dispatch import dispatch_tool_call
 from personal_agent.orchestrator.worker_types import WORKER_TYPES
+from personal_agent.owner_context import bind_owner_turn, reset_owner_turn
 from personal_agent.probe_context import bind_probe_turn, reset_probe_turn
 from personal_agent.telemetry import TraceContext
 from personal_agent.tools import calendar_tools as ctools
@@ -66,15 +67,28 @@ def _quiet() -> Iterator[None]:
     clear_session_rules()
 
 
-@pytest.fixture
-def google(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGoogle]:
-    """A fake Google and a turn with a request time zone."""
+def _turn(monkeypatch: pytest.MonkeyPatch, *, owner: bool) -> Iterator[FakeGoogle]:
+    """Install a fake Google and a turn with a request time zone, for the owner or not."""
     fake = install(monkeypatch)
-    token = current_turn_place.set(TurnPlace(timezone="Europe/Paris", timezone_source="request"))
+    place = current_turn_place.set(TurnPlace(timezone="Europe/Paris", timezone_source="request"))
+    owner_token = bind_owner_turn(owner)
     try:
         yield fake
     finally:
-        current_turn_place.reset(token)
+        reset_owner_turn(owner_token)
+        current_turn_place.reset(place)
+
+
+@pytest.fixture
+def google(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGoogle]:
+    """A fake Google and a turn of the owner, with a request time zone."""
+    yield from _turn(monkeypatch, owner=True)
+
+
+@pytest.fixture
+def stranger_google(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGoogle]:
+    """A fake Google and a turn of an identity that is not the owner."""
+    yield from _turn(monkeypatch, owner=False)
 
 
 def _transport(*answers: str) -> MagicMock:
@@ -434,3 +448,146 @@ async def test_the_same_call_outside_a_probe_context_runs(google: FakeGoogle) ->
     result = await _dispatch(_layer(_transport()), "calendar_list", {})
     assert result["success"] is True
     assert google.api_requests()
+
+
+# ── The owner only ───────────────────────────────────────────────────────────────────────
+
+_OWNER = "owner@example.invalid"
+
+
+def test_the_four_tools_are_marked_owner_only() -> None:
+    """The mark that the registry and the execution layer read."""
+    for definition in (
+        ctools.calendar_list_tool,
+        ctools.calendar_create_tool,
+        ctools.calendar_update_tool,
+        ctools.calendar_delete_tool,
+    ):
+        assert definition.owner_only is True, definition.name
+
+
+def test_a_stranger_is_not_offered_the_tools_and_the_owner_is(
+    stranger_google: FakeGoogle,
+) -> None:
+    """Every listing of the registry hides the four tools outside an owner turn."""
+    from personal_agent.orchestrator.prompt_prefix import prompt_tool_names
+
+    registry = _layer(None).registry
+    probe_tools = load_governance_config().probe_tools
+
+    def listed() -> set[str]:
+        return {t.name for t in registry.list_tools(Mode.NORMAL)}
+
+    assert not set(CALENDAR_TOOL_NAMES) & listed()
+    offered = {t["function"]["name"] for t in primary_tool_definitions(registry, Mode.NORMAL, ())}
+    assert not set(CALENDAR_TOOL_NAMES) & offered
+    assert not set(CALENDAR_TOOL_NAMES) & set(prompt_tool_names(registry, Mode.NORMAL))
+    assert not set(CALENDAR_TOOL_NAMES) & set(probe_tools)
+
+    token = bind_owner_turn(True)
+    try:
+        assert set(CALENDAR_TOOL_NAMES) <= listed()
+        assert set(CALENDAR_TOOL_NAMES) <= {
+            t["function"]["name"] for t in primary_tool_definitions(registry, Mode.NORMAL, ())
+        }
+        assert set(CALENDAR_TOOL_NAMES) <= set(prompt_tool_names(registry, Mode.NORMAL))
+    finally:
+        reset_owner_turn(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", CALENDAR_TOOL_NAMES)
+async def test_a_call_from_another_identity_is_refused_and_touches_nothing(
+    stranger_google: FakeGoogle, tool: str
+) -> None:
+    """Even when the model names the tool, the execution layer refuses it: no card, no request."""
+    event_id = _event(stranger_google)
+    transport = _transport("approve")
+    result = await _dispatch(
+        _layer(transport),
+        tool,
+        {"event_id": event_id, "title": "x", "start": "2027-06-04T09:00"},
+    )
+    assert result["success"] is False
+    assert "not_available_to_identity" in json.dumps(result)
+    transport.request_tool_approval.assert_not_awaited()
+    assert stranger_google.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_of_another_identity_is_refused_too(stranger_google: FakeGoogle) -> None:
+    """The one execution path covers the sub-agent principal as well."""
+    result = await _dispatch(_layer(_transport()), "calendar_list", {}, principal="sub_agent")
+    assert result["success"] is False
+    assert stranger_google.requests == []
+
+
+@pytest.mark.parametrize(
+    ("auth_enabled", "owner_email", "email", "expected"),
+    [
+        (True, _OWNER, _OWNER, True),
+        (True, _OWNER, _OWNER.upper(), True),
+        (True, _OWNER, "other@example.invalid", False),
+        (True, _OWNER, None, False),
+        (True, None, _OWNER, False),
+        (True, "", "", False),
+        (False, _OWNER, _OWNER, False),
+    ],
+)
+def test_the_owner_rule_agrees_with_the_settings_editor(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_enabled: bool,
+    owner_email: str | None,
+    email: str | None,
+    expected: bool,
+) -> None:
+    """`is_owner_email` and `settings_edit.is_owner` are one rule, on one table."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from personal_agent import owner_context
+    from personal_agent.service import settings_edit
+    from personal_agent.service.auth import RequestUser
+
+    fake = SimpleNamespace(gateway_auth_enabled=auth_enabled, agent_owner_email=owner_email)
+    monkeypatch.setattr(owner_context, "settings", fake)
+    monkeypatch.setattr(settings_edit, "settings", fake)
+    assert owner_context.is_owner_email(email) is expected
+    assert settings_edit.is_owner(RequestUser(user_id=uuid4(), email=email or "")) is expected
+
+
+def test_a_context_that_no_ingress_marked_is_not_an_owner_turn() -> None:
+    """The default is no: a background task or a script holds none of the tools."""
+    from personal_agent.owner_context import is_owner_turn
+
+    assert is_owner_turn() is False
+    assert bind_owner_turn(False) is None
+
+
+@pytest.mark.asyncio
+async def test_the_card_of_one_occurrence_says_what_it_is(google: FakeGoogle) -> None:
+    """Through the real layer: the card of a series' occurrence names it, and the master is refused."""
+    master = google.add_event(
+        "Standup",
+        {"dateTime": "2027-06-04T09:00:00+02:00"},
+        {"dateTime": "2027-06-04T10:00:00+02:00"},
+        recurrence=["RRULE:FREQ=DAILY"],
+    )
+    occurrence = google.add_event(
+        "Standup",
+        {"dateTime": "2027-06-04T09:00:00+02:00"},
+        {"dateTime": "2027-06-04T10:00:00+02:00"},
+        recurringEventId=master,
+    )
+    refused_transport = _transport("approve")
+    refused = await _dispatch(_layer(refused_transport), "calendar_delete", {"event_id": master})
+    assert refused["success"] is False
+    assert json.loads(refused["content"])["error"]["code"] == "recurring_series"
+    refused_transport.request_tool_approval.assert_not_awaited()
+
+    transport = _transport("approve")
+    result = await _dispatch(_layer(transport), "calendar_delete", {"event_id": occurrence})
+    assert result["success"] is True
+    card = transport.request_tool_approval.await_args.kwargs["args"]
+    assert "one occurrence of a repeating event" in card["occurrence_of_repeating_event"].lower()
+    assert master in google.events

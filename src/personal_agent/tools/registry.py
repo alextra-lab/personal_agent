@@ -9,6 +9,7 @@ from collections.abc import Collection, Mapping
 from typing import Any, Callable, Protocol
 
 from personal_agent.governance.models import Mode
+from personal_agent.owner_context import is_owner_turn
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.types import ToolDefinition
 from personal_agent.transport.events import ApprovalModelChoice
@@ -170,13 +171,15 @@ class ToolRegistry:
                 (a worker loop, which then keeps only its closed tool list). Default: none.
 
         Returns:
-            List of tool definitions available in the mode.
+            List of tool definitions available in the mode. A tool marked ``owner_only`` is
+            listed only inside an owner turn (FRE-1747).
         """
         tools = [
             tool_def
             for tool_def, _ in self._tools.values()
             if (include_worker_only or not tool_def.worker_only)
             and (not tool_def.skill_provided or revealed is None or tool_def.name in revealed)
+            and (not tool_def.owner_only or is_owner_turn())
         ]
         if mode is None:
             return tools

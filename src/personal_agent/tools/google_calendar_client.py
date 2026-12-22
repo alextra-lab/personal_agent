@@ -31,7 +31,11 @@ import httpx
 import jwt
 
 from personal_agent.config._google_calendar_key import ServiceAccountKey, valid_calendar_id
-from personal_agent.security import EgressBlockedError, create_guarded_http_client
+from personal_agent.security import (
+    LOG_HOST_ONLY_EXTENSION,
+    EgressBlockedError,
+    create_guarded_http_client,
+)
 from personal_agent.telemetry import get_logger
 
 log = get_logger(__name__)
@@ -44,6 +48,10 @@ CalendarCode = Literal[
     "invalid_event_id",
     "event_not_found",
     "event_changed",
+    "event_exists",
+    "recurring_series",
+    "create_limit",
+    "zone_unavailable",
     "approval_required",
     "not_authorized",
     "rejected",
@@ -86,11 +94,18 @@ _TOKEN_EARLY_REFRESH_SECONDS: Final = 120
 
 #: Google's event ids use base32hex characters. An instance of a repeating event adds
 #: ``_`` and a UTC stamp with ``T`` and ``Z``. Nothing else is an id: no ``/``, ``.``, ``%``.
-_EVENT_ID: Final = re.compile(r"^[A-Za-z0-9_]{1,1024}$")
+_EVENT_ID: Final = re.compile(r"[A-Za-z0-9_]{1,1024}")
 _REASON: Final = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,60}$")
 
 #: The event fields that the tools read. ``creator`` and ``organizer`` are left out on purpose.
-EVENT_FIELDS: Final = "id,status,summary,description,location,start,end,reminders"
+#: ``recurrence`` (a series' master has it) and ``recurringEventId`` (an occurrence has it) tell the
+#: tools whether an id acts on one event or on a whole series.
+EVENT_FIELDS: Final = (
+    "id,status,summary,description,location,start,end,reminders,recurrence,recurringEventId"
+)
+
+#: Every request carries it, so a refused request logs its host and never the calendar id in its URL.
+_HOST_ONLY: Final = {LOG_HOST_ONLY_EXTENSION: True}
 
 #: Access tokens by service account address: (token, expiry as epoch seconds).
 _TOKENS: dict[str, tuple[str, float]] = {}
@@ -109,7 +124,7 @@ def check_event_id(event_id: object) -> str:
         CalendarFailure: ``invalid_event_id`` for anything but letters, digits and underscore,
             so a slash, a dot, a percent sign or a query character never reaches a URL.
     """
-    if not isinstance(event_id, str) or not _EVENT_ID.match(event_id):
+    if not isinstance(event_id, str) or not _EVENT_ID.fullmatch(event_id):
         raise CalendarFailure(
             "invalid_event_id",
             "event_id must be an id that calendar_list returned: letters, digits and "
@@ -195,6 +210,7 @@ class GoogleCalendarClient:
                 "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
                 "assertion": assertion,
             },
+            extensions=_HOST_ONLY,
         )
         token: object = None
         lifetime: object = None
@@ -258,6 +274,7 @@ class GoogleCalendarClient:
                     params=params,
                     json=body,
                     headers={"Authorization": f"Bearer {token}"},
+                    extensions=_HOST_ONLY,
                 )
         except CalendarFailure:
             raise
@@ -334,6 +351,13 @@ class GoogleCalendarClient:
                 "Google Calendar has no such event, or it was deleted.",
                 retryable=False,
                 next_action="Call calendar_list for the right event id.",
+            )
+        if status == 409:
+            raise CalendarFailure(
+                "event_exists",
+                "Google Calendar already has an event with this id.",
+                retryable=False,
+                next_action="Call calendar_list to see the event.",
             )
         if status in (401, 403) and not limited:
             raise CalendarFailure(

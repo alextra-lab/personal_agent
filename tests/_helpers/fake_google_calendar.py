@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -30,6 +31,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import SecretStr
 
 from personal_agent.config import settings
+from personal_agent.tools import calendar_tools
 from personal_agent.tools import google_calendar_client as client_module
 
 CALENDAR_ID = "seshat-test-0001@group.example.invalid"
@@ -72,6 +74,12 @@ class FakeGoogle:
         self.assertions: list[str] = []
         self.token_status = 200
         self.api_status: int | None = None
+        #: Deleted events keep their id (Google refuses a new event under it).
+        self.tombstones: dict[str, dict[str, Any]] = {}
+        #: What a read of a deleted event returns: ``"gone"`` (410) or ``"cancelled"`` (200).
+        self.deleted_read = "gone"
+        #: Set to make the next insert succeed on Google's side and time out on the client's.
+        self.drop_next_insert_response = False
         self._counter = 0
 
     # ── seeding and reading ──────────────────────────────────────────────────────────
@@ -156,15 +164,30 @@ class FakeGoogle:
         if request.method == "POST" and not tail:
             self._counter += 1
             event_id = f"ev{self._counter:024d}"
+            if "id" in body:
+                event_id = body["id"]
+                if not re.fullmatch(r"[a-v0-9]{5,1024}", event_id):
+                    return httpx.Response(400, json={"error": {"errors": [{"reason": "invalid"}]}})
+                if event_id in self.events or event_id in self.tombstones:
+                    return httpx.Response(
+                        409, json={"error": {"errors": [{"reason": "duplicate"}]}}
+                    )
             created = self._full(
                 event_id,
                 body.get("summary", ""),
                 body["start"],
                 body["end"],
-                **{k: v for k, v in body.items() if k not in ("summary", "start", "end")},
+                **{k: v for k, v in body.items() if k not in ("summary", "start", "end", "id")},
             )
             self.events[event_id] = created
+            if self.drop_next_insert_response:
+                self.drop_next_insert_response = False
+                raise httpx.ReadTimeout("the answer never came", request=request)
             return httpx.Response(200, json=created)
+        if request.method == "GET" and tail in self.tombstones:
+            if self.deleted_read == "gone":
+                return httpx.Response(410, json={"error": {"errors": [{"reason": "deleted"}]}})
+            return httpx.Response(200, json=self.tombstones[tail])
         event = self.events.get(tail)
         if event is None:
             return httpx.Response(404, json={"error": {"errors": [{"reason": "notFound"}]}})
@@ -174,7 +197,7 @@ class FakeGoogle:
             event.update(body)
             return httpx.Response(200, json=event)
         if request.method == "DELETE":
-            del self.events[tail]
+            self.tombstones[tail] = {**self.events.pop(tail), "status": "cancelled"}
             return httpx.Response(204)
         return httpx.Response(405, json={})
 
@@ -219,6 +242,7 @@ def install(
     monkeypatch.setattr(settings, "google_calendar_sa_key_b64", SecretStr(key_b64))
     monkeypatch.setattr(settings, "google_calendar_id", SecretStr(CALENDAR_ID))
     client_module.clear_token_cache()
+    calendar_tools.clear_create_ledger()
 
     def factory(**kwargs: Any) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(handler or fake.handler), **kwargs)

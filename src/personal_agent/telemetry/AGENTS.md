@@ -197,7 +197,8 @@ consequences, both of which make an `exists`-based audit lie:
   state; **174 of 273** string fields have some gap between the two counts.
 - A tool parameter marked `private=True` (FRE-1941) is stored as `[private:<type>:<length>]`, a
   string, in `arguments.*` of `tool_call_started` and in the other log records of the call. The
-  turn captures and the spans are separate writers and still hold the real value.
+  turn captures and the spans are separate writers and still hold the real value. In
+  `source_registry_snapshot`, `sources[].referent` of such a tool has no query string.
 - `command` is `keyword`/`ignore_above: 1024` → values above that length are stored but not
   indexed (**390 of 951** documents carrying the field).
 

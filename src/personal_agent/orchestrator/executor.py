@@ -178,6 +178,7 @@ from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools import ToolExecutionLayer, get_default_registry
 from personal_agent.tools.contract import DispatchCode, dispatch_error
 from personal_agent.tools.executor import argument_length, mode_refusal
+from personal_agent.tools.private_arguments import private_names
 from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.types import ToolErrorDetail
 
@@ -2936,6 +2937,26 @@ def _strip_markers_from_turn(ctx: ExecutionContext) -> None:
             message["content"] = _finish(content)
 
 
+def _logged_referent(origin: str, referent: str | None) -> str | None:
+    """Return the referent as the snapshot log holds it (FRE-1941).
+
+    A tool with a private parameter, such as ``weather``, has a url whose query is the private
+    value (a position). The log copy has no query. The registry and the citation keep the url.
+    An origin that is no registered tool keeps its referent.
+
+    Args:
+        origin: The source's origin, normally a tool name.
+        referent: The source's referent.
+
+    Returns:
+        The referent for the log.
+    """
+    registered = (_tool_registry or get_default_registry()).get_tool(origin)
+    if referent is None or registered is None or not private_names(registered[0]):
+        return referent
+    return referent.partition("?")[0]
+
+
 def _log_source_registry_snapshot(ctx: ExecutionContext) -> None:
     """Emit what this turn could have cited, once, at the end of the turn.
 
@@ -2943,6 +2964,7 @@ def _log_source_registry_snapshot(ctx: ExecutionContext) -> None:
     text and any PII it carries into a text-indexed store. This is the surface that makes the
     registry observable before anything consumes it (FRE-1280 AC-1). A referent is the URL a
     citation links to (FRE-1662), an address and not retrieved text.
+    The log copy of a tool with a private parameter has no query string (FRE-1941).
 
     Best-effort like its two siblings, and more load-bearing than either: this runs from
     the turn-scoped ``finally`` in :func:`execute_task`, so an exception escaping here
@@ -2971,7 +2993,7 @@ def _log_source_registry_snapshot(ctx: ExecutionContext) -> None:
                     "label": s.label,
                     "origin": s.origin,
                     # FRE-1662: the url a citation of this source links to, or None.
-                    "referent": s.referent,
+                    "referent": _logged_referent(s.origin, s.referent),
                 }
                 for s in sources
             ],

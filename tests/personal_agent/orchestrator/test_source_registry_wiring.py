@@ -19,6 +19,7 @@ from personal_agent.captains_log.turn_evidence import (
 from personal_agent.grounding.source_registry import SourceKind, SourceRegistry
 from personal_agent.orchestrator.executor import (
     _log_source_registry_snapshot,
+    _logged_referent,
     _register_admitted_memory_sources,
     _register_tool_source,
     _with_citation_marker,
@@ -508,3 +509,47 @@ def test_a_web_search_object_outside_the_entries_gets_no_call_marker() -> None:
     assert entry_source is not None and entry_source.referent == _BIARRITZ
     assert "_citation" not in marked["failed_providers"][0]
     assert "S2@0123456789abcdef" not in json.dumps(marked)
+
+
+# ── FRE-1941: the snapshot log holds no position of a private tool ───────────────────────
+
+_FORECAST = "https://api.open-meteo.com/v1/forecast"
+_FORECAST_URL = f"{_FORECAST}?latitude=47.123456&longitude=-1.654321&forecast_days=3"
+
+
+def test_snapshot_drops_the_query_of_a_tool_with_a_private_parameter(caplog: Any) -> None:
+    """The weather source keeps its full url in the registry. Only the log line loses the query."""
+    ctx = _context()
+    content = json.dumps({"url": _FORECAST_URL, "daily": {"temperature_2m_max": [7.0]}})
+    args = {"latitude": 47.123456, "longitude": -1.654321}
+    _with_entry_sources(
+        ctx, tool_name="weather", arguments=args, content=content, call_identifier="S9@0"
+    )
+    _register_tool_source(
+        ctx,
+        tool_name="fetch_url",
+        arguments={"url": "https://example.com/page?id=7"},
+        content="Some page text.",
+        success=True,
+    )
+
+    with caplog.at_level("INFO"):
+        _log_source_registry_snapshot(ctx)
+
+    rendered = next(
+        r for r in caplog.records if "source_registry_snapshot" in r.getMessage()
+    ).getMessage()
+    assert _FORECAST in rendered
+    assert "47.123456" not in rendered
+    assert "-1.654321" not in rendered
+    assert "https://example.com/page?id=7" in rendered  # a tool without a private parameter
+    assert ctx.source_registry is not None
+    assert _FORECAST_URL in [s.referent for s in ctx.source_registry.sources()]
+
+
+def test_an_unknown_origin_keeps_its_referent() -> None:
+    """The origin can be a name that no registry knows. The log copy is then the referent."""
+    assert (
+        _logged_referent("no_such_tool", "https://example.com/?a=1") == "https://example.com/?a=1"
+    )
+    assert _logged_referent("weather", None) is None

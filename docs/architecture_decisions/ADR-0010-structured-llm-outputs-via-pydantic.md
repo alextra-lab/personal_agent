@@ -12,8 +12,10 @@
 > never invested in using properly." DSPy served one feature, the Captain's Log reflection, as one
 > `ChainOfThought` over one signature, with no optimizer. It needed its own model adapter and its
 > own cost gate beside the normal client, and its cloud calls skipped the layer-2 egress hook of
-> ADR-0141 D2. The reflection now makes one structured call through `LiteLLMClient` on the
-> `captains_log` role: a forced tool whose schema is a Pydantic model, validated after the call.
+> ADR-0141 D2. The reflection now makes one call through `LiteLLMClient` on the
+> `captains_log` role: the model answers in marked text sections and the code parses them into a
+> Pydantic model, which refuses a placeholder. (A forced tool or a JSON schema was built first and
+> rejected: the thinking model filled the form carelessly.)
 > The rest of this ADR is history: the decision to type structured outputs with Pydantic stands,
 > and the DSPy adoption and the E-008 results do not. `instructor` and similar libraries
 > were rejected: one call does not justify a dependency.

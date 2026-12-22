@@ -442,8 +442,6 @@ class TestEvalReflectionLeavesSysgraphAlone:
         repo = _StubSysgraphRepo()
         answer = reflection_response(
             proposed_change_what="Add retry logic",
-            proposed_change_why="w",
-            proposed_change_how="h",
             proposed_change_category="reliability",
             proposed_change_scope="llm_client",
         )

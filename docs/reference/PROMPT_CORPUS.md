@@ -26,9 +26,9 @@
 | `tool_use_injected_prompt` | 🟢 STATIC | 202 | `src/personal_agent/orchestrator/prompts.py:163` |
 | `tool_awareness_prompt` | 🟡 SEMI_STATIC | runtime | `src/personal_agent/orchestrator/prompts.py:201` |
 | `operator_stanza` | 🟡 SEMI_STATIC | runtime | `src/personal_agent/orchestrator/prompts.py:368` |
-| `reflection_system_prompt` | 🟢 STATIC | 100 | `src/personal_agent/captains_log/reflection_output.py:22` |
-| `reflection_input_texts` | 🟢 STATIC | 360 | `src/personal_agent/captains_log/reflection_output.py:38` |
-| `reflection_output_schema` | 🟢 STATIC | 437 | `src/personal_agent/captains_log/reflection_output.py:87` |
+| `reflection_objective` | 🟢 STATIC | 87 | `src/personal_agent/captains_log/reflection_output.py:26` |
+| `reflection_input_texts` | 🟢 STATIC | 360 | `src/personal_agent/captains_log/reflection_output.py:45` |
+| `reflection_output_schema` | 🟢 STATIC | 437 | `src/personal_agent/captains_log/reflection_output.py:109` |
 | `html_generation_system` | 🟢 STATIC | 1,607 | `src/personal_agent/tools/artifact_tools.py:1154` |
 
 ### Skill Documents
@@ -605,18 +605,19 @@ _Async function. Renders the operator stanza: the authenticated user's name and 
 
 ---
 
-### `reflection_system_prompt`
+### `reflection_objective`
 
 | | |
 |---|---|
 | **Cache tier** | 🟢 STATIC — never varies at runtime |
-| **Token count** | 100 |
-| **Source** | `src/personal_agent/captains_log/reflection_output.py:22` |
+| **Token count** | 87 |
+| **Source** | `src/personal_agent/captains_log/reflection_output.py:26` |
 
 ```
 Generate structured reflection on task execution to propose improvements.
 
-Analyzes task execution telemetry to identify patterns, issues, and opportunities for optimization. Proposes concrete, actionable improvements based on evidence.
+Analyzes task execution telemetry to identify patterns, issues, and opportunities
+for optimization. Proposes concrete, actionable improvements based on evidence.
 
 Focus areas:
 - Performance patterns (slow operations, repeated calls)
@@ -624,8 +625,6 @@ Focus areas:
 - Tool usage patterns (effectiveness, unnecessary calls)
 - Mode/governance interactions
 - Optimization opportunities (caching, parallelization)
-
-Answer only by calling the `emit_reflection` tool, once.
 ```
 
 ---
@@ -636,7 +635,7 @@ Answer only by calling the `emit_reflection` tool, once.
 |---|---|
 | **Cache tier** | 🟢 STATIC — never varies at runtime |
 | **Token count** | 360 (docstring + field descriptions) |
-| **Source** | `src/personal_agent/captains_log/reflection_output.py:38` |
+| **Source** | `src/personal_agent/captains_log/reflection_output.py:45` |
 
 ```
 [Class docstring]
@@ -672,7 +671,7 @@ the input field texts of the ``GenerateReflection`` signature, word for word.
 |---|---|
 | **Cache tier** | 🟢 STATIC — never varies at runtime |
 | **Token count** | 437 (docstring + field descriptions) |
-| **Source** | `src/personal_agent/captains_log/reflection_output.py:87` |
+| **Source** | `src/personal_agent/captains_log/reflection_output.py:109` |
 
 ```
 [Class docstring]

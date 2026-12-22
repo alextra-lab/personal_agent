@@ -61,13 +61,16 @@ fails loudly on an unknown key).
 ### Structured Outputs (ADR-0010)
 
 A structured answer is one `respond` call with a Pydantic model behind it, validated after the
-call. There is no library beside the client (DSPy was removed in FRE-1938). Two request forms:
+call. There is no library beside the client (DSPy was removed in FRE-1938). Three request forms:
 
 - **A forced tool** whose `parameters` are `Model.model_json_schema()`. Every dialect accepts a
   tool. A deployment that refuses a forced `tool_choice` gets `"auto"` with the same tool
-  (`forced_tool.can_force_tool`). `session_summary` and the Captain's Log reflection use this form.
+  (`forced_tool.can_force_tool`). `session_summary` uses this form.
 - **`response_format`** with a JSON schema, for the dialects in `LANDING_ACCEPTS_JSON_SCHEMA`
   (`models.py`). The planner and the worker report use this form.
+- **Marked text sections** parsed into a Pydantic model, for a thinking model that must write
+  long prose fields. The Captain's Log reflection uses this form (`captains_log/reflection_output.py`):
+  a forced tool or a schema made the model fill the form carelessly (FRE-1938).
 
 Read the answer from `response["tool_calls"][0]["arguments"]` (or `content`), validate it with
 `Model.model_validate_json`, and treat a failure as a failed call. A reply with

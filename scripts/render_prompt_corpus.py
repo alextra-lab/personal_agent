@@ -220,9 +220,9 @@ LEAF_PROMPTS: list[ConstantEntry | FunctionEntry | ClassDocEntry] = [
         ),
     ),
     ConstantEntry(
-        "reflection_system_prompt",
+        "reflection_objective",
         SRC_ROOT / "captains_log" / "reflection_output.py",
-        "REFLECTION_SYSTEM_PROMPT",
+        "REFLECTION_OBJECTIVE",
         "STATIC",
     ),
     ClassDocEntry(

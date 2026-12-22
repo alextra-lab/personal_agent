@@ -11,8 +11,6 @@ from tests._helpers.reflection_call import reflection_response, stub_reflection
 
 _PROPOSAL = {
     "proposed_change_what": "Do the thing",
-    "proposed_change_why": "It helps",
-    "proposed_change_how": "Like this",
     "proposed_change_category": "reliability",
     "proposed_change_scope": "llm_client",
 }

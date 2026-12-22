@@ -1,10 +1,16 @@
 """The structured answer of a Captain's Log reflection, and the prompt that asks for it (FRE-1938).
 
 One reflection is one model call through :class:`~personal_agent.llm_client.litellm_client.LiteLLMClient`.
-The model answers through a single forced tool whose parameters are the JSON schema of
-:class:`ReflectionOutput`, and the answer is validated with Pydantic. The field texts below are
-the ones of the ``GenerateReflection`` signature that this module replaces, word for word,
-because a changed field text is a changed prompt.
+The model answers in plain text: one section per output field, each opened by a
+``[[ ## name ## ]]`` marker, in the order of the former ``GenerateReflection`` signature, with a
+free ``reasoning`` section first. :func:`parse_reflection_text` reads the sections into
+:class:`ReflectionOutput`, and :func:`check_substance` refuses a placeholder.
+
+The prompt is the one that DSPy's ``ChatAdapter`` rendered for that signature (field texts,
+marker format, order, the closing instruction). It is not a forced tool or a JSON form: a
+thinking model analyses in its reasoning channel and then fills a form carelessly. Two
+revisions of a forced-tool form stored a placeholder as the rationale (FRE-1938). A section
+that opens with the analysis keeps the visible reasoning first.
 
 What the code computes without the model stays outside this module: the metrics (ADR-0014), the
 failure excerpt (ADR-0056 Phase 2), the missing-skill filter and the prompt manifest.
@@ -12,17 +18,15 @@ failure excerpt (ADR-0056 Phase 2), the missing-skill filter and the prompt mani
 
 from __future__ import annotations
 
-from typing import Any
+import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-REFLECTION_TOOL_NAME = "emit_reflection"
-
 #: The task statement. It is the docstring of the former ``GenerateReflection`` signature.
-REFLECTION_SYSTEM_PROMPT = """\
+REFLECTION_OBJECTIVE = """\
 Generate structured reflection on task execution to propose improvements.
 
-Analyzes task execution telemetry to identify patterns, issues, and opportunities \
+Analyzes task execution telemetry to identify patterns, issues, and opportunities
 for optimization. Proposes concrete, actionable improvements based on evidence.
 
 Focus areas:
@@ -30,11 +34,12 @@ Focus areas:
 - Error patterns (failures, retries)
 - Tool usage patterns (effectiveness, unnecessary calls)
 - Mode/governance interactions
-- Optimization opportunities (caching, parallelization)
+- Optimization opportunities (caching, parallelization)"""
 
-Write the rationale in full: what happened in this run and what the evidence shows, in \
-a few paragraphs. A placeholder is not an answer. \
-Answer only by calling the `emit_reflection` tool, once."""
+#: The free analysis that opens the answer. DSPy's ``ChainOfThought`` added it. Never stored.
+REASONING_FIELD = "reasoning"
+#: The marker that closes the answer.
+COMPLETED_FIELD = "completed"
 
 
 class ReflectionInputs(BaseModel):
@@ -86,6 +91,21 @@ class ReflectionInputs(BaseModel):
     )
 
 
+_PLACEHOLDERS = frozenset(
+    {
+        "x", "xx", "xxx", "n a", "na", "none", "null", "nil", "nothing", "empty", "tbd", "todo",
+        "placeholder", "no rationale", "no change", "no change proposed", "unknown", "see above",
+        "string", "text", "rationale", "analysis", "reason", "why", "how", "what",
+    }
+)  # fmt: skip
+
+
+def is_placeholder(text: str) -> bool:
+    """Say whether a text is empty or a known stand-in ("x", "N/A", "placeholder", ...)."""
+    words = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    return words == "" or words in _PLACEHOLDERS
+
+
 class ReflectionOutput(BaseModel):
     """What the model returns for one reflection (the output fields of the former signature).
 
@@ -99,24 +119,20 @@ class ReflectionOutput(BaseModel):
     @field_validator("*", mode="before")
     @classmethod
     def _text(cls, value: object) -> object:
-        """Read ``null`` as the empty string and a list as comma-separated text.
+        """Read a stand-in as the empty string and a list as comma-separated text.
 
-        A model that has nothing to say sometimes sends ``null``, and one asked for
-        "comma-separated" names sometimes sends an array. Both mean what the field says, so
-        neither fails the reflection (the signature path coerced the same way).
+        A model that has nothing to say writes "None" or "N/A" where the field says "empty
+        string". That means the same, so the field is empty. A required field left empty is
+        refused later by :func:`check_substance`.
         """
-        if value is None:
-            return ""
         if isinstance(value, list):
             return ", ".join(str(item) for item in value)
+        if value is None or (isinstance(value, str) and is_placeholder(value)):
+            return ""
         return value
 
-    # ``minLength`` sits in the schema only, so a grammar-constrained server (llama.cpp) cannot
-    # emit a placeholder such as "x" (FRE-1938: 2 of 10 first-draft answers did). It is not
-    # validated: a short but real rationale from a deployment that ignores it stays valid.
     rationale: str = Field(
-        description="Analysis of what happened and key observations about the execution",
-        json_schema_extra={"minLength": 200},
+        description="Analysis of what happened and key observations about the execution"
     )
     proposed_change_what: str = Field(
         default="", description="What to change (empty string if no change proposed)"
@@ -179,33 +195,50 @@ class ReflectionOutput(BaseModel):
     )
 
 
-def reflection_tool() -> dict[str, Any]:
-    """Build the OpenAI-format tool definition that carries the output schema.
+def _marker(name: str) -> str:
+    """Return the section marker of a field."""
+    return f"[[ ## {name} ## ]]"
 
-    A forced tool rather than ``response_format``, as ``session_summary`` does
-    (``second_brain/session_summary.py``): every dialect accepts a tool, while
-    ``response_format`` is declared for only some of them (``LANDING_ACCEPTS_JSON_SCHEMA``).
 
-    Returns:
-        The tool definition, ready to pass as ``tools=[...]``.
-    """
-    return {
-        "type": "function",
-        "function": {
-            "name": REFLECTION_TOOL_NAME,
-            "description": "Emit the reflection on this task execution.",
-            "parameters": ReflectionOutput.model_json_schema(),
-        },
+_TYPE_NAMES = {str: "str", int: "int", bool: "bool"}
+
+
+def _field_lines(fields: dict[str, tuple[str, str]]) -> str:
+    """Number the fields as ``1. `name` (type): description``."""
+    return "\n".join(
+        f"{n}. `{name}` ({type_name}): {description}"
+        for n, (name, (type_name, description)) in enumerate(fields.items(), start=1)
+    )
+
+
+def _build_system_prompt() -> str:
+    """Build the system prompt in the layout that DSPy's ``ChatAdapter`` used."""
+    inputs = {
+        name: (_TYPE_NAMES[info.annotation], str(info.description))  # type: ignore[index]
+        for name, info in ReflectionInputs.model_fields.items()
     }
+    outputs = {REASONING_FIELD: ("str", "")} | {
+        name: ("str", str(info.description)) for name, info in ReflectionOutput.model_fields.items()
+    }
+    layout = "\n\n".join(f"{_marker(name)}\n{{{name}}}" for name in (*inputs, *outputs))
+    return (
+        f"Your input fields are:\n{_field_lines(inputs)}\n"
+        f"Your output fields are:\n{_field_lines(outputs)}\n"
+        "All interactions will be structured in the following way, "
+        "with the appropriate values filled in.\n\n"
+        f"{layout}\n\n{_marker(COMPLETED_FIELD)}\n"
+        f"In adhering to this structure, your objective is:\n{REFLECTION_OBJECTIVE}"
+    )
 
 
-def reflection_tool_choice() -> dict[str, Any]:
-    """Force selection of the reflection tool, so the model cannot answer in prose."""
-    return {"type": "function", "function": {"name": REFLECTION_TOOL_NAME}}
+#: The system message of every reflection call.
+REFLECTION_SYSTEM_PROMPT = _build_system_prompt()
+
+_OUTPUT_ORDER = (REASONING_FIELD, *ReflectionOutput.model_fields)
 
 
 def render_reflection_prompt(inputs: ReflectionInputs) -> str:
-    """Render the user message: each input, named and described, then its value.
+    """Render the user message: one marked section per input, then the closing instruction.
 
     Args:
         inputs: The inputs of the reflection.
@@ -213,7 +246,79 @@ def render_reflection_prompt(inputs: ReflectionInputs) -> str:
     Returns:
         The prompt text.
     """
-    return "\n\n".join(
-        f"[{name}] ({field.description})\n{getattr(inputs, name)}"
-        for name, field in ReflectionInputs.model_fields.items()
+    sections = "\n\n".join(
+        f"{_marker(name)}\n{getattr(inputs, name)}" for name in ReflectionInputs.model_fields
     )
+    order = ", then ".join(f"`{_marker(name)}`" for name in _OUTPUT_ORDER)
+    return (
+        f"{sections}\n\nRespond with the corresponding output fields, starting with the field "
+        f"{order}, and then ending with the marker for "
+        f"`{_marker(COMPLETED_FIELD)}`."
+    )
+
+
+_SECTION_RE = re.compile(r"\[\[ ## (\w+) ## \]\]")
+
+
+class ReflectionRejected(ValueError):
+    """The model answered, but the answer cannot be a reflection (no sections, or a placeholder)."""
+
+
+def parse_reflection_text(text: str) -> ReflectionOutput:
+    """Read the marked sections of an answer into :class:`ReflectionOutput`.
+
+    The first section of a name wins. A name that is no output field (``reasoning``, ``completed``,
+    anything else) is dropped. Text before the first marker is dropped.
+
+    Args:
+        text: The content of the model reply.
+
+    Returns:
+        The validated output.
+
+    Raises:
+        ReflectionRejected: No ``rationale`` section is present.
+    """
+    parts = _SECTION_RE.split(text)
+    # parts = [before, name1, body1, name2, body2, ...]
+    sections: dict[str, str] = {}
+    for name, body in zip(parts[1::2], parts[2::2], strict=True):
+        sections.setdefault(name, body.strip())
+    if "rationale" not in sections:
+        raise ReflectionRejected("the answer has no [[ ## rationale ## ]] section")
+    wanted = set(ReflectionOutput.model_fields)
+    return ReflectionOutput.model_validate({k: v for k, v in sections.items() if k in wanted})
+
+
+#: A required text under this many characters is not an analysis. Recorded answers of the
+#: signature path held 960 characters or more.
+MIN_RATIONALE_CHARS = 80
+#: The why and the how of a proposal, when it has a ``what``.
+MIN_PROPOSAL_CHARS = 20
+
+
+def check_substance(output: ReflectionOutput) -> None:
+    """Refuse a reflection whose required text is a placeholder or too short.
+
+    The ``rationale`` is always required. A proposal (a non-empty ``proposed_change_what``) needs
+    a ``why`` and a ``how`` as well. Optional fields are not checked: an empty string is allowed.
+
+    Args:
+        output: The parsed output.
+
+    Raises:
+        ReflectionRejected: A required text is a placeholder or under its minimum length. The
+            message names the fields and never carries their text.
+    """
+    bad: list[str] = []
+    if is_placeholder(output.rationale) or len(output.rationale.strip()) < MIN_RATIONALE_CHARS:
+        bad.append("rationale")
+    if output.proposed_change_what.strip():
+        if is_placeholder(output.proposed_change_what):
+            bad.append("proposed_change_what")
+        for name in ("proposed_change_why", "proposed_change_how"):
+            text: str = getattr(output, name)
+            if is_placeholder(text) or len(text.strip()) < MIN_PROPOSAL_CHARS:
+                bad.append(name)
+    if bad:
+        raise ReflectionRejected(f"placeholder or too short: {', '.join(bad)}")

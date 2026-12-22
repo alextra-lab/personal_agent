@@ -23,9 +23,9 @@ This section is the authoritative registry of named prompt components. Every com
 | `tool_use_injected_prompt` | `orchestrator/prompts.py` | 70 | STATIC | ~600 |
 | `tool_awareness_prompt` | `orchestrator/prompts.py` (fn) | 104 | SEMI_STATIC | varies |
 | `operator_stanza` | `orchestrator/prompts.py` (fn) | 203 | SEMI_STATIC | varies |
-| `reflection_system_prompt` | `captains_log/reflection_output.py` | 22 | STATIC | ~100 |
-| `reflection_input_texts` | `captains_log/reflection_output.py` | 38 | STATIC | ~360 |
-| `reflection_output_schema` | `captains_log/reflection_output.py` | 87 | STATIC | ~440 |
+| `reflection_objective` | `captains_log/reflection_output.py` | 26 | STATIC | ~90 |
+| `reflection_input_texts` | `captains_log/reflection_output.py` | 45 | STATIC | ~360 |
+| `reflection_output_schema` | `captains_log/reflection_output.py` | 109 | STATIC | ~440 |
 | `html_generation_system` | `tools/artifact_tools.py` | 656 | STATIC | ~500 |
 
 **Cache tier definitions:**

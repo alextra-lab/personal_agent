@@ -8,9 +8,9 @@ Tests verify:
 from __future__ import annotations
 
 from personal_agent.captains_log.reflection_output import (
+    REFLECTION_SYSTEM_PROMPT,
     ReflectionInputs,
     ReflectionOutput,
-    reflection_tool,
     render_reflection_prompt,
 )
 
@@ -33,25 +33,22 @@ def test_reflection_has_failure_excerpt_input() -> None:
     """The prompt carries failure_excerpt as an input."""
     prompt = render_reflection_prompt(_INPUTS)
 
-    assert "[failure_excerpt]" in prompt
+    assert "[[ ## failure_excerpt ## ]]" in prompt
     assert '{"error_summary": "boom"}' in prompt
 
 
 def test_reflection_has_had_errors_input() -> None:
     """The prompt carries had_errors as an input."""
-    assert "[had_errors]" in render_reflection_prompt(_INPUTS)
+    assert "[[ ## had_errors ## ]]\nTrue" in render_reflection_prompt(_INPUTS)
 
 
 def test_reflection_has_failure_path_fix_what_output() -> None:
     """The schema has failure_path_fix_what as an output field."""
-    properties = reflection_tool()["function"]["parameters"]["properties"]
-
-    assert "failure_path_fix_what" in properties
+    assert "`failure_path_fix_what`" in REFLECTION_SYSTEM_PROMPT
     assert "failure_path_fix_what" in ReflectionOutput.model_fields
 
 
 def test_reflection_has_failure_path_fix_location_output() -> None:
     """The schema has failure_path_fix_location as an output field."""
-    properties = reflection_tool()["function"]["parameters"]["properties"]
-
-    assert "failure_path_fix_location" in properties
+    assert "`failure_path_fix_location`" in REFLECTION_SYSTEM_PROMPT
+    assert "failure_path_fix_location" in ReflectionOutput.model_fields

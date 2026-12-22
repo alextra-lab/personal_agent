@@ -1,9 +1,10 @@
 """LLM-based reflection generation for Captain's Log.
 
-One reflection is one structured call through ``LiteLLMClient`` on the ``captains_log`` role
-(FRE-1938, which removed DSPy). The answer is a forced tool call validated against
-:class:`~personal_agent.captains_log.reflection_output.ReflectionOutput`. A failed call or an
-invalid answer gives a basic reflection built from the task metadata.
+One reflection is one call through ``LiteLLMClient`` on the ``captains_log`` role (FRE-1938,
+which removed DSPy). The answer is plain text in marked sections, parsed into
+:class:`~personal_agent.captains_log.reflection_output.ReflectionOutput`. An answer that is no
+reflection (no sections, a placeholder) gets one more call. A failed call or a second invalid
+answer gives a basic reflection built from the task metadata.
 
 Based on:
 - ADR-0010: Structured LLM outputs via Pydantic (status note: DSPy removed 2026-12-22)
@@ -37,11 +38,11 @@ from personal_agent.captains_log.models import (
 from personal_agent.captains_log.prompt_manifest import build_prompt_manifest
 from personal_agent.captains_log.reflection_output import (
     REFLECTION_SYSTEM_PROMPT,
-    REFLECTION_TOOL_NAME,
     ReflectionInputs,
     ReflectionOutput,
-    reflection_tool,
-    reflection_tool_choice,
+    ReflectionRejected,
+    check_substance,
+    parse_reflection_text,
     render_reflection_prompt,
 )
 from personal_agent.captains_log.turn_evidence import mark_truncated
@@ -49,7 +50,6 @@ from personal_agent.config import settings
 from personal_agent.llm_client import ModelRole
 from personal_agent.llm_client.concurrency import InferencePriority
 from personal_agent.llm_client.factory import get_llm_client_for_key
-from personal_agent.llm_client.forced_tool import can_force_tool
 from personal_agent.sysgraph import SysgraphRepository, get_default_sysgraph_repo
 from personal_agent.sysgraph.dedup import ReadBeforeEmitDecision, check_before_emit
 from personal_agent.sysgraph.repository import ProposalRecord
@@ -63,6 +63,8 @@ log = get_logger(__name__)
 #: local Qwen4 in its ``default`` mode (thinking on), not for the answer alone. FRE-1911
 #: measured the longest reflection at 104 s.
 _REFLECTION_MAX_TOKENS = 16384
+#: Calls for one reflection when the answer is no reflection: the first and one retry.
+_REFLECTION_ATTEMPTS = 2
 
 
 # ---------------------------------------------------------------------------
@@ -497,20 +499,35 @@ async def generate_reflection_entry(
         client = get_llm_client_for_key(
             _captains_log_role, budget_role="captains_log", mode=_captains_log_mode
         )
-        # A deployment that refuses a forced choice gets ``auto`` with the same single tool
-        # (FRE-1647). A reply with no tool call then goes to the same parse as any other.
-        response = await client.respond(
-            role=ModelRole.CAPTAINS_LOG,
-            messages=[{"role": "user", "content": prompt}],
-            system_prompt=REFLECTION_SYSTEM_PROMPT,
-            tools=[reflection_tool()],
-            tool_choice=reflection_tool_choice() if can_force_tool(client) else "auto",
-            max_tokens=_REFLECTION_MAX_TOKENS,
-            trace_ctx=SystemTraceContext.new("captains_log_reflection", session_id=session_id),
-            priority=InferencePriority.BACKGROUND,
-            priority_timeout=120.0,
-        )
-        output = _parse_reflection_output(response, trace_id=trace_id)
+        # An answer that is no reflection (no sections, a placeholder) gets one more call. A
+        # call that raises does not: the client already retries transport faults, and a refused
+        # budget or a blocked host would only repeat.
+        output: ReflectionOutput | None = None
+        for attempt in range(1, _REFLECTION_ATTEMPTS + 1):
+            response = await client.respond(
+                role=ModelRole.CAPTAINS_LOG,
+                messages=[{"role": "user", "content": prompt}],
+                system_prompt=REFLECTION_SYSTEM_PROMPT,
+                max_tokens=_REFLECTION_MAX_TOKENS,
+                trace_ctx=SystemTraceContext.new("captains_log_reflection", session_id=session_id),
+                priority=InferencePriority.BACKGROUND,
+                priority_timeout=120.0,
+            )
+            try:
+                output = _parse_reflection_output(response)
+                break
+            except ReflectionRejected as rejected:
+                log.warning(
+                    "reflection_answer_rejected",
+                    trace_id=trace_id,
+                    attempt=attempt,
+                    attempts_allowed=_REFLECTION_ATTEMPTS,
+                    reason=str(rejected),
+                    component="reflection",
+                )
+                if attempt == _REFLECTION_ATTEMPTS:
+                    raise
+        assert output is not None  # the loop either breaks with an output or raises
 
         entry = _entry_from_output(
             output,
@@ -529,6 +546,7 @@ async def generate_reflection_entry(
             if entry.metrics_structured
             else 0,
             deterministic_metrics=True,  # ADR-0014
+            attempts=attempt,
             component="reflection",
         )
 
@@ -580,52 +598,25 @@ async def generate_reflection_entry(
         )
 
 
-_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
+def _parse_reflection_output(response: Mapping[str, Any]) -> ReflectionOutput:
+    """Read the answer of a reflection call and refuse a placeholder.
 
-
-def _parse_reflection_output(response: Mapping[str, Any], *, trace_id: str) -> ReflectionOutput:
-    """Read the structured answer of a reflection call.
-
-    The answer is the arguments of the reflection tool call. A model that answers in text
-    anyway (a deployment that refused the forced choice) is read from its content as JSON,
-    with one markdown fence removed. A reply that was cut off at the output ceiling is refused:
-    its JSON is incomplete by construction.
+    A reply that was cut off at the output ceiling is refused: its last sections are missing.
 
     Args:
         response: The normalised reply of ``LiteLLMClient.respond``.
-        trace_id: Trace ID for log correlation (ADR-0074 §I3).
 
     Returns:
-        The validated answer.
+        The answer, with every required text present.
 
     Raises:
-        ValueError: The reply was truncated, empty, or does not validate.
+        ReflectionRejected: The reply was truncated, holds no sections, or holds a placeholder.
     """
     if response.get("finish_reason") == "length":
-        raise ValueError("reflection reply reached the output ceiling")
-
-    payload = ""
-    for call in response.get("tool_calls") or []:
-        if call.get("name") == REFLECTION_TOOL_NAME and call.get("arguments"):
-            payload = str(call["arguments"])
-            break
-    if not payload:
-        payload = str(response.get("content") or "").strip()
-        fenced = _FENCE_RE.match(payload)
-        if fenced:
-            payload = fenced.group(1)
-    if not payload:
-        raise ValueError("reflection reply holds no tool call and no content")
-    try:
-        return ReflectionOutput.model_validate_json(payload)
-    except ValueError as e:  # pydantic's ValidationError is a ValueError
-        log.warning(
-            "reflection_parse_failed",
-            error=str(e)[:200],
-            trace_id=trace_id,
-            component="reflection",
-        )
-        raise ValueError(f"Failed to parse reflection response: {e}") from e
+        raise ReflectionRejected("reflection reply reached the output ceiling")
+    output = parse_reflection_text(str(response.get("content") or ""))
+    check_substance(output)
+    return output
 
 
 def _parse_enum(enum_cls: type, raw: str) -> object | None:

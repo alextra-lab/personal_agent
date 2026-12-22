@@ -10,7 +10,6 @@ no socket opens and no model is called.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator
 from contextlib import ExitStack, asynccontextmanager
 from decimal import Decimal
@@ -27,6 +26,7 @@ from personal_agent.llm_client.concurrency import (
     InferencePriority,
     set_inference_concurrency_controller,
 )
+from tests._helpers.reflection_call import RATIONALE, reflection_text
 
 _DEPLOYMENT = "qwen4-35b-a3b"
 _THINKING_ON = {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": "high"}
@@ -34,26 +34,15 @@ _THINKING_OFF = {"preserve_thinking": False, "enable_thinking": False}
 
 
 class _Chunk:
-    """One llama.cpp streaming chunk: the reflection tool call, as the local route reads it."""
+    """One llama.cpp streaming chunk: the reflection answer as text, as the local route reads it."""
 
     def model_dump(self) -> dict[str, Any]:
-        arguments = json.dumps({"rationale": "r"})
         return {
             "id": "chunk-1",
             "choices": [
                 {
-                    "delta": {
-                        "role": "assistant",
-                        "tool_calls": [
-                            {
-                                "index": 0,
-                                "id": "c1",
-                                "type": "function",
-                                "function": {"name": "emit_reflection", "arguments": arguments},
-                            }
-                        ],
-                    },
-                    "finish_reason": "tool_calls",
+                    "delta": {"role": "assistant", "content": reflection_text()},
+                    "finish_reason": "stop",
                 }
             ],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
@@ -153,7 +142,7 @@ async def test_reflection_sends_thinking_on_and_high_effort() -> None:
     captured, entry = await _reflect()
 
     assert _template_kwargs(captured) == _THINKING_ON
-    assert entry.rationale == "r", "the canned tool call was read as the reflection"
+    assert entry.rationale == RATIONALE, "the canned answer was read as the reflection"
 
 
 @pytest.mark.asyncio

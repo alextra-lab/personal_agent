@@ -99,8 +99,20 @@ class TestScheduleESIndex:
                 {
                     "trace_id": "t1",
                     "tool_results": [
-                        {"tool_name": "run", "success": True, "output": "stdout text", "error": None, "latency_ms": 10},
-                        {"tool_name": "read", "success": True, "output": {"path": "/tmp/x", "content": "hi"}, "error": None, "latency_ms": 5},
+                        {
+                            "tool_name": "run",
+                            "success": True,
+                            "output": "stdout text",
+                            "error": None,
+                            "latency_ms": 10,
+                        },
+                        {
+                            "tool_name": "read",
+                            "success": True,
+                            "output": {"path": "/tmp/x", "content": "hi"},
+                            "error": None,
+                            "latency_ms": 5,
+                        },
                     ],
                 },
                 doc_id="trace-1",
@@ -112,7 +124,10 @@ class TestScheduleESIndex:
             # Dict output is JSON-serialized; key order is insertion order
             import json as _json  # noqa: PLC0415
 
-            assert _json.loads(doc["tool_results"][1]["output"]) == {"path": "/tmp/x", "content": "hi"}
+            assert _json.loads(doc["tool_results"][1]["output"]) == {
+                "path": "/tmp/x",
+                "content": "hi",
+            }
         finally:
             set_es_indexer(None)
 

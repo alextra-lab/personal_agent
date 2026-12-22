@@ -16,7 +16,7 @@ import pytest
 
 from personal_agent.captains_log import reflection
 from personal_agent.llm_client.types import ModelRole
-from tests._helpers.reflection_call import reflection_response
+from tests._helpers.reflection_call import RATIONALE, reflection_response
 
 
 @pytest.mark.asyncio
@@ -50,4 +50,4 @@ async def test_reflection_routes_via_factory_with_captains_log_role() -> None:
         )
         _, respond_kwargs = mock_get_client.return_value.respond.call_args
         assert respond_kwargs["role"] is ModelRole.CAPTAINS_LOG
-        assert entry.rationale == "r"
+        assert entry.rationale == RATIONALE

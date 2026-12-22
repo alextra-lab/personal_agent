@@ -23,7 +23,9 @@ def _model_call_event(
     return {
         event_key: "model_call_completed",
         "prompt_callsite": callsite,
-        "prompt_component_ids": component_ids if component_ids is not None else ["tool_awareness", "skill_index"],
+        "prompt_component_ids": component_ids
+        if component_ids is not None
+        else ["tool_awareness", "skill_index"],
         "prompt_static_prefix_hash": static_prefix_hash,
         "prompt_dynamic_hash": dynamic_hash,
     }
@@ -43,7 +45,9 @@ class TestBuildPromptManifest:
     def test_components_line_lists_active_components(self) -> None:
         from personal_agent.captains_log.prompt_manifest import build_prompt_manifest
 
-        events = [_model_call_event(component_ids=["tool_awareness", "memory_section", "skill_index"])]
+        events = [
+            _model_call_event(component_ids=["tool_awareness", "memory_section", "skill_index"])
+        ]
         result = build_prompt_manifest(events)
         first_line = result.splitlines()[0]
         assert first_line.startswith("Active prompt components: ")
@@ -77,7 +81,9 @@ class TestBuildPromptManifest:
         result = build_prompt_manifest(events)
         first_line = result.splitlines()[0]
         assert "(none)" not in first_line
-        assert first_line == "Active prompt components: not recorded for callsite orchestrator.primary"
+        assert (
+            first_line == "Active prompt components: not recorded for callsite orchestrator.primary"
+        )
 
     def test_returns_unavailable_when_no_identity_event(self) -> None:
         from personal_agent.captains_log.prompt_manifest import build_prompt_manifest
@@ -161,7 +167,11 @@ class TestBuildPromptManifest:
         events: list[Any] = [
             None,
             42,
-            {"event_type": "model_call_completed", "prompt_static_prefix_hash": None, "prompt_component_ids": None},
+            {
+                "event_type": "model_call_completed",
+                "prompt_static_prefix_hash": None,
+                "prompt_component_ids": None,
+            },
         ]
         result = build_prompt_manifest(events)
         # Either unavailable or valid manifest; must not raise

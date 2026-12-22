@@ -65,10 +65,14 @@ captains_log/
 
 ## Reflection Generation (ADR-0010)
 
-A reflection is **one structured call** through `LiteLLMClient` on the `captains_log` role
-(FRE-1938). The client gives the cost gate, the egress guard, tracing and retries. The answer is
-a forced tool call whose parameters are the JSON schema of `ReflectionOutput`, validated with
-Pydantic.
+A reflection is **one call** through `LiteLLMClient` on the `captains_log` role (FRE-1938). The
+client gives the cost gate, the egress guard, tracing and retries. The model answers in plain
+text: one section per output field, each opened by a `[[ ## name ## ]]` marker, in the order of
+the former `GenerateReflection` signature, with a free `reasoning` section first and a closing
+`[[ ## completed ## ]]` marker. The prompt is the one DSPy's `ChatAdapter` rendered for that
+signature. A forced tool call or a JSON schema is not used: two revisions of that form stored a
+placeholder as the rationale (the thinking model analyses in its reasoning channel, then fills a
+form carelessly).
 
 ### Architecture
 
@@ -79,22 +83,26 @@ orchestrator/executor.py
        │    (computed by code, never by the model)
        ├─ reflection_output.py: render_reflection_prompt(ReflectionInputs)
        ├─ get_llm_client_for_key(<captains_log key>, budget_role="captains_log", mode=<binding mode>)
-       │    .respond(tools=[emit_reflection], tool_choice=forced, priority=BACKGROUND)
-       ├─ _parse_reflection_output()  → ReflectionOutput  (tool arguments, else JSON content)
+       │    .respond(system_prompt=REFLECTION_SYSTEM_PROMPT, priority=BACKGROUND)
+       ├─ parse_reflection_text() → ReflectionOutput;  check_substance() refuses a placeholder
+       │    refused → one more call; refused twice → basic reflection
        └─ _entry_from_output()        → CaptainLogEntry
-  failed call or invalid answer → _create_basic_reflection_entry() (task metadata only)
+  failed call or two refused answers → _create_basic_reflection_entry() (task metadata only)
 ```
 
-A deployment that refuses a forced `tool_choice` (`supports_forced_tool_use` false) gets `auto`
-with the same tool (FRE-1647). Thinking counts toward `max_tokens`, so the ceiling is 16384.
+Thinking counts toward `max_tokens`, so the ceiling is 16384.
 
-### Output schema
+### Output schema and the placeholder check
 
-`ReflectionOutput` carries the output field texts of the former `GenerateReflection` signature:
-`rationale`, `proposed_change_what/why/how/category/scope`, `impact_assessment`,
-`failure_path_fix_what`, `failure_path_fix_location`, `missing_skill_names`. Every field is a
-string, and `""` means "nothing to say". `null` and a list are read as text. A category or scope
-outside its vocabulary keeps the proposal without it.
+`ReflectionOutput` carries the output field texts of the former signature: `rationale`,
+`proposed_change_what/why/how/category/scope`, `impact_assessment`, `failure_path_fix_what`,
+`failure_path_fix_location`, `missing_skill_names`. Every field is a string. A stand-in for
+"nothing" ("None", "N/A", "x", ...) is read as the empty string. `null` and a list are read as
+text. A category or scope outside its vocabulary keeps the proposal without it.
+
+`check_substance()` is a production check, not a test aid. The `rationale` must be at least
+`MIN_RATIONALE_CHARS` (80) characters and no placeholder. A proposal (`proposed_change_what` set)
+needs a `why` and a `how` of at least `MIN_PROPOSAL_CHARS` (20) characters each.
 
 ### Usage Pattern
 
@@ -112,22 +120,26 @@ entry = await generate_reflection_entry(
 
 ### Fallback Strategy
 
-1. **The structured call** — the reflection with insights.
+1. **The call** — the reflection with insights. An answer that is no reflection (no sections, a
+   cut-off reply, a placeholder) gets **one more call**.
 2. **Basic reflection** — when the call raises (model down, budget denied, egress blocked,
-   timeout) or the answer is empty, truncated or invalid. Task metadata only, no model.
-   `had_errors` and `telemetry_available` are set on both paths (FRE-1612).
+   timeout; these are not repeated) or the second answer is refused as well. Task metadata only,
+   no model. `had_errors` and `telemetry_available` are set on both paths (FRE-1612).
 
 ### Telemetry
 
 ```python
 log.info("attempting_reflection", trace_id=trace_id)
-log.info("reflection_succeeded", has_proposal=..., metrics_count=...)
-log.warning("reflection_parse_failed", error=..., trace_id=trace_id)   # invalid answer
+log.warning("reflection_answer_rejected", attempt=1, attempts_allowed=2, reason="placeholder or too short: rationale")
+log.info("reflection_succeeded", has_proposal=..., metrics_count=..., attempts=1)
 log.warning("all_reflection_methods_failed_fallback_basic", error_type=..., error_message=...)
 log.warning("missing_skill_requested", requested_name=..., session_id=...)
 ```
 
-`all_reflection_methods_failed_fallback_basic` is in the ADR-0056 error-monitor allowlist.
+Count the placeholders with `reflection_answer_rejected` (one event per refused answer, with the
+attempt) and the fallbacks with `all_reflection_methods_failed_fallback_basic`. The first is not
+in the error-monitor allowlist: a single refusal that the retry fixes is not an incident. The
+second is (ADR-0056). The reason names the fields and never carries the model's text.
 
 ## Testing
 
@@ -141,8 +153,8 @@ the prompt, the parse and the entry run for real. No test calls a model.
 ## Debugging Reflections
 
 ```bash
-# A reflection that fell back to the basic entry
-rg "all_reflection_methods_failed_fallback_basic" telemetry/events.jsonl
+# A refused answer, and a reflection that fell back to the basic entry
+rg "reflection_answer_rejected|all_reflection_methods_failed_fallback_basic" telemetry/events.jsonl
 ```
 
 Read the model call of a reflection in Tempo or in `model_call_completed` events by the

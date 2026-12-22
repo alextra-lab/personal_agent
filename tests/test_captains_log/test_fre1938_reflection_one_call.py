@@ -1,4 +1,4 @@
-"""FRE-1938: a reflection is one structured call through ``LiteLLMClient``; DSPy is gone.
+"""FRE-1938: a reflection is one call through ``LiteLLMClient`` in marked text sections; DSPy is gone.
 
 Criteria covered here:
 
@@ -37,23 +37,40 @@ from personal_agent.captains_log.models import (
 )
 from personal_agent.captains_log.promotion import _format_linear_description
 from personal_agent.captains_log.reflection_output import (
-    REFLECTION_TOOL_NAME,
+    MIN_RATIONALE_CHARS,
+    REFLECTION_SYSTEM_PROMPT,
+    ReflectionInputs,
     ReflectionOutput,
-    reflection_tool,
+    ReflectionRejected,
+    check_substance,
+    is_placeholder,
+    parse_reflection_text,
+    render_reflection_prompt,
 )
 from personal_agent.llm_client import litellm_client as litellm_client_module
 from personal_agent.llm_client.concurrency import InferencePriority
 from personal_agent.llm_client.types import LLMClientError, ModelRole
 from personal_agent.security import DomainGuard, _guard_request_hook
-from tests._helpers.reflection_call import reflection_response, stub_reflection
+from tests._helpers.reflection_call import (
+    HOW,
+    RATIONALE,
+    WHY,
+    reflection_response,
+    reflection_text,
+    stub_reflection,
+    text_response,
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 
 _FULL = {
-    "rationale": "Two searches repeated the same query.",
+    "rationale": (
+        "Two searches repeated the same query within one turn, and the second one added "
+        "latency without new information."
+    ),
     "proposed_change_what": "Cache search_memory results inside one turn",
-    "proposed_change_why": "The same query ran twice",
-    "proposed_change_how": "Key the cache on the query text",
+    "proposed_change_why": "The same query ran twice and the second run returned the same hits",
+    "proposed_change_how": "Key the cache on the query text and clear it at the end of the turn",
     "proposed_change_category": "performance",
     "proposed_change_scope": "tools",
     "impact_assessment": "One search fewer per repeated turn",
@@ -84,10 +101,10 @@ async def _run(**kwargs: Any) -> CaptainLogEntry:
 
 
 class TestTheCall:
-    """One ``respond`` on the ``captains_log`` role, with the schema as a forced tool."""
+    """One ``respond`` on the ``captains_log`` role, asking for marked text sections."""
 
     @pytest.mark.asyncio
-    async def test_one_forced_tool_call_on_the_captains_log_role(self) -> None:
+    async def test_one_plain_call_on_the_captains_log_role(self) -> None:
         with stub_reflection(
             events=_FAILED_EVENTS, response=reflection_response(**_FULL)
         ) as client:
@@ -96,11 +113,8 @@ class TestTheCall:
         client.respond.assert_awaited_once()
         call = client.respond.await_args.kwargs
         assert call["role"] is ModelRole.CAPTAINS_LOG
-        assert [t["function"]["name"] for t in call["tools"]] == [REFLECTION_TOOL_NAME]
-        assert call["tool_choice"] == {
-            "type": "function",
-            "function": {"name": REFLECTION_TOOL_NAME},
-        }
+        assert call["system_prompt"] == REFLECTION_SYSTEM_PROMPT
+        assert "tools" not in call and "tool_choice" not in call, "no forced form (FRE-1938)"
         assert call["priority"] is InferencePriority.BACKGROUND
         assert call["max_tokens"] >= 8192, "thinking counts toward the ceiling"
         assert "temperature" not in call and "reasoning_effort" not in call
@@ -127,46 +141,43 @@ class TestTheCall:
                 metrics_summary={"duration_seconds": 5.4, "samples_collected": 3},
             )
 
-        call = client.respond.await_args.kwargs
-        prompt = call["messages"][0]["content"]
-        for name in (
-            "user_message",
-            "steps_count",
-            "final_state",
-            "reply_length",
-            "telemetry_summary",
-            "metrics_summary",
-            "failure_excerpt",
-            "had_errors",
-            "prompt_manifest",
-        ):
-            assert f"[{name}]" in prompt, name
+        prompt = client.respond.await_args.kwargs["messages"][0]["content"]
+        for name in ReflectionInputs.model_fields:
+            assert f"[[ ## {name} ## ]]\n" in prompt, name
         assert "what do you know about paris?" in prompt
         assert "fetch_url" in prompt, "the failure excerpt reaches the model"
         assert "[ITERATION LIMIT HIT] task_type=analysis used 9/9" in prompt
         assert "duration" in prompt, "the pre-formatted metrics reach the model"
-        assert "emit_reflection" in call["system_prompt"]
 
-    @pytest.mark.asyncio
-    async def test_a_deployment_that_refuses_a_forced_choice_gets_auto(self) -> None:
-        with stub_reflection(supports_forced_tool_use=False) as client:
-            await _run()
-
-        call = client.respond.await_args.kwargs
-        assert call["tool_choice"] == "auto"
-        assert [t["function"]["name"] for t in call["tools"]] == [REFLECTION_TOOL_NAME]
-
-    def test_the_tool_schema_carries_the_field_texts_of_the_old_signature(self) -> None:
-        schema = reflection_tool()["function"]["parameters"]["properties"]
-
-        assert set(schema) == set(ReflectionOutput.model_fields)
-        assert schema["missing_skill_names"]["description"].startswith(
-            "Skills you needed but didn't have."
+    def test_the_prompt_asks_for_the_sections_in_the_order_of_the_old_signature(self) -> None:
+        prompt = render_reflection_prompt(
+            ReflectionInputs(
+                user_message="u",
+                steps_count=1,
+                final_state="COMPLETED",
+                reply_length=1,
+                telemetry_summary="t",
+                metrics_summary="m",
+                failure_excerpt="",
+                had_errors=False,
+                prompt_manifest="p",
+            )
         )
-        assert (
-            "One of: performance, reliability" in schema["proposed_change_category"]["description"]
-        )
-        assert "≤ 80 chars" in schema["failure_path_fix_what"]["description"]
+
+        asked = re.findall(r"`\[\[ ## (\w+) ## \]\]`", prompt.split("Respond with")[1])
+        assert asked == ["reasoning", *ReflectionOutput.model_fields, "completed"]
+        assert asked[1] == "rationale", "the analysis comes first"
+
+    def test_the_system_prompt_carries_the_field_texts_of_the_old_signature(self) -> None:
+        text = REFLECTION_SYSTEM_PROMPT
+
+        assert "2. `rationale` (str): Analysis of what happened and key observations" in text
+        assert "Skills you needed but didn't have." in text
+        assert "One of: performance, reliability" in text
+        assert "≤ 80 chars" in text
+        assert "8. `had_errors` (bool): True when the trace contained" in text
+        assert "In adhering to this structure, your objective is:" in text
+        assert "Focus areas:" in text
 
 
 # ── The answer ────────────────────────────────────────────────────────────────
@@ -232,24 +243,23 @@ class TestTheAnswer:
         assert pc.category is None and pc.fingerprint is None
 
     @pytest.mark.asyncio
-    async def test_null_and_array_fields_are_read_as_text(self) -> None:
+    async def test_stand_ins_are_read_as_empty(self) -> None:
+        answer = reflection_response(impact_assessment="N/A", missing_skill_names="slack-sender")
+        with stub_reflection(response=answer):
+            entry = await _run()
+
+        assert entry.impact_assessment is None, "a stand-in for 'nothing' is nothing"
+        assert entry.missing_skill_names == ["slack-sender"]
+
+    @pytest.mark.asyncio
+    async def test_a_stand_in_for_no_proposal_is_no_proposal(self) -> None:
         answer = reflection_response(
-            impact_assessment=None, missing_skill_names=["slack-sender", "mail-reader"]
+            proposed_change_what="None", proposed_change_why="N/A", proposed_change_how="none"
         )
         with stub_reflection(response=answer):
             entry = await _run()
 
-        assert entry.impact_assessment is None
-        assert entry.missing_skill_names == ["slack-sender", "mail-reader"]
-
-    @pytest.mark.asyncio
-    async def test_a_text_answer_with_a_fence_is_read(self) -> None:
-        text = "```json\n" + json.dumps({"rationale": "from text"}) + "\n```"
-        answer = {**reflection_response(), "tool_calls": [], "content": text}
-        with stub_reflection(response=answer):
-            entry = await _run()
-
-        assert entry.rationale == "from text"
+        assert entry.proposed_change is None
 
     @pytest.mark.asyncio
     async def test_the_missing_skill_event_reaches_the_log(self) -> None:
@@ -268,49 +278,74 @@ class TestTheAnswer:
 # ── A failed call or an invalid answer (AC-5) ─────────────────────────────────
 
 _INVALID: list[tuple[str, dict[str, Any]]] = [
-    ("empty reply", {**reflection_response(), "tool_calls": [], "content": ""}),
-    ("prose", {**reflection_response(), "tool_calls": [], "content": "I think it went well."}),
+    ("empty reply", text_response("")),
+    ("prose", text_response("I think it went well.")),
+    ("no rationale section", text_response(reflection_text().replace("rationale", "other"))),
+    ("a placeholder rationale", reflection_response(rationale="placeholder")),
+    ("an x rationale", reflection_response(rationale="x")),
+    ("a short rationale", reflection_response(rationale="It went fine.")),
     (
-        "no rationale",
-        {
-            **reflection_response(),
-            "tool_calls": [{"id": "1", "name": REFLECTION_TOOL_NAME, "arguments": "{}"}],
-        },
-    ),
-    (
-        "broken JSON",
-        {
-            **reflection_response(),
-            "tool_calls": [
-                {"id": "1", "name": REFLECTION_TOOL_NAME, "arguments": '{"rationale": "x'}
-            ],
-        },
+        "a proposal with no why",
+        reflection_response(proposed_change_what="Do X", proposed_change_why="n/a"),
     ),
     ("cut off at the ceiling", reflection_response(finish_reason="length")),
 ]
 
 
 class TestAFailureGivesTheBasicReflection:
+    """A refused answer gets one more call, then the basic reflection; both are counted."""
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("label", "answer"), _INVALID, ids=[i[0] for i in _INVALID])
-    async def test_an_invalid_answer(self, label: str, answer: dict[str, Any]) -> None:
+    async def test_an_invalid_answer_twice(self, label: str, answer: dict[str, Any]) -> None:
         with (
-            stub_reflection(events=_FAILED_EVENTS, response=answer),
+            stub_reflection(events=_FAILED_EVENTS, response=[answer, answer]) as client,
             structlog.testing.capture_logs() as logs,
         ):
             entry = await _run()
 
         self._assert_basic(entry, logs)
+        assert client.respond.await_count == 2, "one retry, no more"
+        rejected = [e for e in logs if e["event"] == "reflection_answer_rejected"]
+        assert [e["attempt"] for e in rejected] == [1, 2]
+        assert all(e["reason"] for e in rejected)
+
+    @pytest.mark.asyncio
+    async def test_a_placeholder_then_a_good_answer_is_a_retry_that_worked(self) -> None:
+        bad, good = reflection_response(rationale="placeholder"), reflection_response(**_FULL)
+        with (
+            stub_reflection(events=_FAILED_EVENTS, response=[bad, good]) as client,
+            structlog.testing.capture_logs() as logs,
+        ):
+            entry = await _run()
+
+        assert client.respond.await_count == 2
+        assert entry.rationale == _FULL["rationale"]
+        assert [e["attempt"] for e in logs if e["event"] == "reflection_answer_rejected"] == [1]
+        done = [e for e in logs if e["event"] == "reflection_succeeded"]
+        assert [e["attempts"] for e in done] == [2]
+        assert not [e for e in logs if e["event"] == "all_reflection_methods_failed_fallback_basic"]
+
+    @pytest.mark.asyncio
+    async def test_a_rejection_never_logs_the_rejected_text(self) -> None:
+        with (
+            stub_reflection(response=reflection_response(rationale="SECRET-TEXT")),
+            structlog.testing.capture_logs() as logs,
+        ):
+            await _run()
+
+        assert "SECRET-TEXT" not in json.dumps(logs, default=str)
 
     @pytest.mark.asyncio
     async def test_a_failed_call(self) -> None:
         with (
-            stub_reflection(events=_FAILED_EVENTS, raises=LLMClientError("model down")),
+            stub_reflection(events=_FAILED_EVENTS, raises=LLMClientError("model down")) as client,
             structlog.testing.capture_logs() as logs,
         ):
             entry = await _run()
 
         self._assert_basic(entry, logs)
+        assert client.respond.await_count == 1, "a call that raises is not repeated"
 
     @staticmethod
     def _assert_basic(entry: CaptainLogEntry, logs: list[dict[str, Any]]) -> None:
@@ -332,6 +367,92 @@ class TestAFailureGivesTheBasicReflection:
         assert events[0]["log_level"] == "warning"
         assert events[0]["trace_id"] == "6f1d6c1e-0000-4000-8000-000000001938"
         assert events[0]["error_type"]
+
+
+# ── The text parser and the placeholder check ─────────────────────────────────
+
+
+class TestTheSectionsAndThePlaceholderCheck:
+    """``parse_reflection_text`` and ``check_substance`` are the production gate."""
+
+    def test_the_sections_fill_the_model_and_the_reasoning_is_dropped(self) -> None:
+        out = parse_reflection_text(reflection_text(**_FULL))
+
+        assert out.rationale == _FULL["rationale"]
+        assert out.proposed_change_scope == "tools"
+        assert not hasattr(out, "reasoning")
+
+    def test_text_around_the_sections_and_a_repeated_section_are_ignored(self) -> None:
+        text = (
+            "Sure, here it is.\n"
+            + reflection_text(rationale=RATIONALE)
+            + f"\n\n[[ ## rationale ## ]]\nA second one that must lose, "
+            f"{'padding ' * 12}"
+        )
+
+        assert parse_reflection_text(text).rationale == RATIONALE
+
+    def test_a_multiline_value_keeps_its_lines(self) -> None:
+        body = RATIONALE + "\n- a point\n- another point"
+
+        assert parse_reflection_text(reflection_text(rationale=body)).rationale == body
+
+    def test_a_missing_rationale_section_is_refused(self) -> None:
+        with pytest.raises(ReflectionRejected):
+            parse_reflection_text("[[ ## reasoning ## ]]\nthinking\n")
+
+    @pytest.mark.parametrize(
+        "text",
+        ["x", "X", "placeholder", "PLACEHOLDER", "n/a", "N/A.", "None", "TBD", "", "  ", "-"],
+    )
+    def test_known_stand_ins_are_placeholders(self, text: str) -> None:
+        assert is_placeholder(text)
+
+    @pytest.mark.parametrize("text", ["Cache the query", "Skip recall", "The turn was slow"])
+    def test_real_text_is_not_a_placeholder(self, text: str) -> None:
+        assert not is_placeholder(text)
+
+    def test_a_clean_turn_with_a_real_rationale_passes(self) -> None:
+        check_substance(parse_reflection_text(reflection_text()))
+
+    @pytest.mark.parametrize(
+        ("fields", "named"),
+        [
+            ({"rationale": "x"}, ["rationale"]),
+            ({"rationale": "No rationale"}, ["rationale"]),
+            ({"rationale": "Short."}, ["rationale"]),
+            (
+                {"proposed_change_what": "Do X", "proposed_change_why": "ok"},
+                ["proposed_change_why"],
+            ),
+            (
+                {
+                    "proposed_change_what": "Do X",
+                    "proposed_change_why": "placeholder",
+                    "proposed_change_how": "x",
+                },
+                ["proposed_change_why", "proposed_change_how"],
+            ),
+        ],
+    )
+    def test_a_placeholder_or_a_short_required_text_is_refused(
+        self, fields: dict[str, str], named: list[str]
+    ) -> None:
+        out = parse_reflection_text(reflection_text(**fields))
+        # reflection_text fills a missing why and how: put the test's own back.
+        out = ReflectionOutput.model_validate({**out.model_dump(), **fields})
+
+        with pytest.raises(ReflectionRejected) as raised:
+            check_substance(out)
+
+        assert all(name in str(raised.value) for name in named)
+
+    def test_the_minimum_sits_below_every_recorded_old_rationale(self) -> None:
+        """The recorded signature-path answers held 960 characters or more."""
+        assert MIN_RATIONALE_CHARS < 200
+
+    def test_the_default_helper_texts_pass(self) -> None:
+        assert len(RATIONALE) >= MIN_RATIONALE_CHARS and WHY and HOW
 
 
 # ── The stored record (AC-3) ──────────────────────────────────────────────────
@@ -389,9 +510,10 @@ class TestTheStoredRecord:
 _CLOUD_KEY = "gpt-6-luna"
 #: The cost gate reads the session as a UUID, as every real session id is.
 _SESSION = "0d6c1e5a-0000-4000-8000-000000001938"
+_CLOUD_RATIONALE = RATIONALE + " (cloud)"
 
 
-def _chat_body(**fields: object) -> dict[str, Any]:
+def _chat_body(**fields: str) -> dict[str, Any]:
     return {
         "id": "chatcmpl-fre1938",
         "object": "chat.completion",
@@ -400,20 +522,10 @@ def _chat_body(**fields: object) -> dict[str, Any]:
         "choices": [
             {
                 "index": 0,
-                "finish_reason": "tool_calls",
+                "finish_reason": "stop",
                 "message": {
                     "role": "assistant",
-                    "content": None,
-                    "tool_calls": [
-                        {
-                            "id": "call_1",
-                            "type": "function",
-                            "function": {
-                                "name": REFLECTION_TOOL_NAME,
-                                "arguments": json.dumps({"rationale": "cloud", **fields}),
-                            },
-                        }
-                    ],
+                    "content": reflection_text(**{"rationale": _CLOUD_RATIONALE, **fields}),
                 },
             }
         ],
@@ -467,7 +579,11 @@ class TestACloudDeployment:
             hooks = self.event_hooks.get("request", [])
             guarded = any(getattr(hook, "func", hook) is _guard_request_hook for hook in hooks)
             sent.append((request, guarded))
-            return httpx.Response(200, json=_chat_body(proposed_change_what="X"), request=request)
+            return httpx.Response(
+                200,
+                json=_chat_body(proposed_change_what="Cache the repeated query"),
+                request=request,
+            )
 
         gate = _gate()
         monkeypatch.setattr(httpx.AsyncClient, "send", _fake_send)
@@ -483,11 +599,12 @@ class TestACloudDeployment:
         assert [r.url.path for r, _ in sent] == ["/v1/chat/completions"]
         assert all(guarded for _, guarded in sent), "the layer-2 hook must be on the client"
         body = json.loads(sent[0][0].content)
-        assert body["tool_choice"]["function"]["name"] == REFLECTION_TOOL_NAME
+        assert "tools" not in body and "tool_choice" not in body
+        assert body["messages"][0]["content"] == REFLECTION_SYSTEM_PROMPT
         gate.reserve.assert_awaited_once()
         assert gate.reserve.await_args.kwargs["role"] == "captains_log"
         gate.commit.assert_awaited_once()
-        assert entry.rationale == "cloud"
+        assert entry.rationale == _CLOUD_RATIONALE
         assert entry.proposed_change is not None
 
     @pytest.mark.asyncio

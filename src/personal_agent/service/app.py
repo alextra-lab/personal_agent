@@ -46,6 +46,7 @@ from personal_agent.observability.route_trace.types import RouteTraceRow
 from personal_agent.observability.topology.es_projection import project_route_trace_to_es
 from personal_agent.observability.topology.seam import topology_label
 from personal_agent.orchestrator.types import AttachmentRef
+from personal_agent.owner_context import bind_owner_turn, is_owner_email, reset_owner_turn
 from personal_agent.probe_context import bind_probe_turn, reset_probe_turn
 from personal_agent.request_gateway import run_gateway_pipeline
 from personal_agent.security import sanitize_error_message
@@ -444,6 +445,9 @@ async def _process_chat_stream_background(
     _bind_request_identity(trace_id=trace_id, session_id=session_id, user_id=user_id)
     # FRE-1886: the probe mark binds first, so the gateway pipeline and build_turn_place see it.
     probe_token = bind_probe_turn(probe_turn)
+    # FRE-1747: the owner mark binds the same way, from the verified email, so a tool of the
+    # owner's own account is offered and run for the owner's turn only.
+    owner_token = bind_owner_turn(is_owner_email(user_email))
     # FRE-1543: the seq this turn's events follow, once the turn is registered as in flight,
     # and the recorder of the events this turn sends (its call history).
     turn_after_seq: int | None = None
@@ -853,6 +857,7 @@ async def _process_chat_stream_background(
         get_deduplicator().release(session_id, message, client_msg_id=client_msg_id)
         clear_first_token_clock()
         reset_probe_turn(probe_token)
+        reset_owner_turn(owner_token)
         structlog.contextvars.clear_contextvars()
 
 
@@ -2764,6 +2769,7 @@ async def chat(
     _bind_request_identity(trace_id=trace_id, session_id=session_id, user_id=request_user.user_id)
     # FRE-1886: the probe mark binds at ingress, before the gateway pipeline and build_turn_place.
     probe_token = bind_probe_turn(request_user.is_probe)
+    owner_token = bind_owner_turn(is_owner_email(request_user.email))
     delivered = False
     try:
         result = await _chat_impl(
@@ -2784,6 +2790,7 @@ async def chat(
         await _record_first_token(trace_id, received, delivered=delivered)
         clear_first_token_clock()
         reset_probe_turn(probe_token)
+        reset_owner_turn(owner_token)
         structlog.contextvars.clear_contextvars()
 
 

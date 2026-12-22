@@ -99,6 +99,14 @@ class ToolDefinition(BaseModel):
             "it from every listing the primary reads; a worker's tool loop opts in."
         ),
     )
+    owner_only: bool = Field(
+        False,
+        description=(
+            "True for a tool that reaches the deployment owner's own account (FRE-1747). The "
+            "registry lists it only in an owner turn, and the execution layer refuses a call "
+            "from any other identity (not_available_to_identity)."
+        ),
+    )
     skill_provided: bool = Field(
         False,
         description=(

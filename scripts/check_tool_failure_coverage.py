@@ -172,6 +172,8 @@ def registered_tool_modules() -> list[ModuleType]:
     Returns:
         The modules, without duplicates.
     """
+    from pydantic import SecretStr  # noqa: PLC0415
+
     from personal_agent.config import settings  # noqa: PLC0415
     from personal_agent.tools import register_mvp_tools  # noqa: PLC0415
     from personal_agent.tools.registry import ToolRegistry  # noqa: PLC0415
@@ -179,6 +181,10 @@ def registered_tool_modules() -> list[ModuleType]:
     settings.primitive_tools_enabled = True
     settings.location_enabled = True
     settings.tool_result_compression_enabled = True
+    # FRE-1747: the calendar tools register only with a key and a calendar id. These two values
+    # are placeholders: registration reads that they are set, and no call runs here.
+    settings.google_calendar_sa_key_b64 = SecretStr("coverage-check")
+    settings.google_calendar_id = SecretStr("coverage-check")
     settings.r2_endpoint_url = settings.r2_endpoint_url or "https://r2.example.invalid"
     settings.r2_access_key_id = settings.r2_access_key_id or "coverage-check"
     settings.r2_secret_access_key = settings.r2_secret_access_key or "coverage-check"

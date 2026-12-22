@@ -852,11 +852,31 @@ class EgressBlockedError(httpx.RequestError):
                 refusal, if any.
         """
         super().__init__(
-            f"egress blocked by DomainGuard: {request.url} ({reason})",
+            f"egress blocked by DomainGuard: {_loggable_url(request)} ({reason})",
             request=request,
         )
         self.reason = reason
         self.matched_entry = matched_entry
+
+
+#: A request extension (``client.request(..., extensions={LOG_HOST_ONLY_EXTENSION: True})``) that
+#: tells the guard to log the host of a refused request and not its URL. A caller whose URL holds
+#: an identifier that must stay out of the logs (the calendar id, FRE-1747) sets it.
+LOG_HOST_ONLY_EXTENSION = "seshat_log_host_only"
+
+
+def _loggable_url(request: httpx.Request) -> str:
+    """Return what a log or an error text may show of a request URL.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The host alone when the request carries ``LOG_HOST_ONLY_EXTENSION``, else the full URL.
+    """
+    if request.extensions.get(LOG_HOST_ONLY_EXTENSION):
+        return request.url.host
+    return str(request.url)
 
 
 async def _guard_request_hook(request: httpx.Request, *, guard: DomainGuard) -> None:
@@ -870,13 +890,18 @@ async def _guard_request_hook(request: httpx.Request, *, guard: DomainGuard) -> 
     guard.note_staleness()
     result = guard.check_url(str(request.url))
     if not result.allowed:
+        host_only = bool(request.extensions.get(LOG_HOST_ONLY_EXTENSION))
+        # The matched entry of an unreadable host is the whole URL (``check_url``): drop it too.
+        entry = (
+            None if host_only and result.matched_entry == str(request.url) else result.matched_entry
+        )
         log.warning(
             "egress_blocked",
-            url=str(request.url),
+            url=_loggable_url(request),
             reason=result.reason,
-            matched_entry=result.matched_entry,
+            matched_entry=entry,
         )
-        raise EgressBlockedError(request, result.reason, result.matched_entry)
+        raise EgressBlockedError(request, result.reason, entry)
 
 
 def check_egress_or_raise(

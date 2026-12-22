@@ -44,6 +44,7 @@ from uuid import UUID, uuid4
 from personal_agent.config import settings
 from personal_agent.config.seshat_effort import EffortLevel, effort_spec, mode_for_spec
 from personal_agent.llm_client.prefix_warm_state import get_prefix_warm_state
+from personal_agent.owner_context import bind_owner_turn, is_owner_email, reset_owner_turn
 from personal_agent.telemetry import get_logger
 
 log = get_logger(__name__)
@@ -272,8 +273,14 @@ async def warm_primary_prefix(
     )
     await _populate_operator_identity(ctx, service_app.memory_service)
     registry = get_default_registry()
-    tools = primary_tool_definitions(registry, ctx.mode, ())
-    tool_names = prompt_tool_names(registry, ctx.mode)
+    # FRE-1747: a turn of the owner lists the owner-only tools, so the warm-up lists them too.
+    # Else the cached prefix would differ from the prefix of the turn that it warms.
+    owner_token = bind_owner_turn(is_owner_email(email))
+    try:
+        tools = primary_tool_definitions(registry, ctx.mode, ())
+        tool_names = prompt_tool_names(registry, ctx.mode)
+    finally:
+        reset_owner_turn(owner_token)
     system_prompt, _ = prepend_tool_prompts(
         assemble_base_system_prompt(ctx.operator_stanza, tool_names),
         tool_strategy=ToolCallingStrategy.NATIVE,

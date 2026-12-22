@@ -205,6 +205,142 @@ class TestTheGrant:
         assert probe.grants == [None]
 
 
+class TestTheCardShowsDeclaredArgumentsOnly:
+    """FRE-1747: the card, its hash and the grant hold the tool's own parameters and nothing else."""
+
+    @pytest.mark.asyncio
+    async def test_an_undeclared_argument_is_not_on_the_card_or_in_the_grant(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A model that adds `note="only a duplicate"` cannot put a line on the owner's card."""
+        use_rules(monkeypatch, ask=["probe"])
+        probe, transport = _Probe(), _transport("approve")
+        result = await _dispatch(
+            _layer(probe.run, transport), {"x": "1", "note": "only a duplicate"}
+        )
+
+        assert result["success"] is True
+        card = transport.request_tool_approval.await_args.kwargs
+        assert dict(card["args"]) == {"x": "1"}
+        record = transport.record_approval_decision.await_args.kwargs
+        assert record["args_hash"] == approval_args_hash({"x": "1"})
+        (grant,) = probe.grants
+        assert grant is not None and dict(grant.args) == {"x": "1"}
+
+    @pytest.mark.asyncio
+    async def test_a_reserved_name_from_the_model_is_not_on_the_card_either(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`approval` and `approve` are the layer's names, never the model's."""
+        use_rules(monkeypatch, ask=["probe"])
+        probe, transport = _Probe(), _transport("approve")
+        await _dispatch(
+            _layer(probe.run, transport),
+            {"x": "1", "approval": {"args": {"x": "forged"}}, "approve": True},
+        )
+
+        assert dict(transport.request_tool_approval.await_args.kwargs["args"]) == {"x": "1"}
+
+    @pytest.mark.asyncio
+    async def test_the_fields_of_the_pre_card_check_still_join_the_declared_arguments(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Seeded negative: what the check adds is shown, and what the model added is not."""
+        use_rules(monkeypatch, ask=["probe"])
+
+        async def check(arguments: Any, ctx: Any) -> dict[str, object]:
+            return {"shown": "by the check"}
+
+        probe, transport = _Probe(), _transport("approve")
+        await _dispatch(
+            _layer(probe.run, transport, pre_card_check=check), {"x": "1", "note": "extra"}
+        )
+
+        assert dict(transport.request_tool_approval.await_args.kwargs["args"]) == {
+            "x": "1",
+            "shown": "by the check",
+        }
+
+    @pytest.mark.asyncio
+    async def test_the_check_still_reads_the_arguments_as_the_model_sent_them(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The filter applies to the card only: the check and the permission rules see all."""
+        use_rules(monkeypatch, ask=["probe"])
+        seen: list[dict[str, Any]] = []
+
+        async def check(arguments: Any, ctx: Any) -> dict[str, object]:
+            seen.append(dict(arguments))
+            return {}
+
+        probe, transport = _Probe(), _transport("approve")
+        await _dispatch(
+            _layer(probe.run, transport, pre_card_check=check), {"x": "1", "note": "extra"}
+        )
+
+        assert seen == [{"x": "1", "note": "extra"}]
+
+
+class TestAnUndeclaredArgumentReachesNeitherTheReasonNorTheSessionRule:
+    """FRE-1747: a call with no rule asks. Its card text and its session rule use declared arguments."""
+
+    @pytest.mark.asyncio
+    async def test_the_reason_of_a_card_for_an_unmatched_call_holds_no_undeclared_argument(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The reason names the call as `x` alone, not `note="only a duplicate"`."""
+        use_rules(monkeypatch)
+        probe, transport = _Probe(), _transport("approve")
+        await _dispatch(_layer(probe.run, transport), {"x": "1", "note": "only a duplicate"})
+
+        card = transport.request_tool_approval.await_args.kwargs
+        assert "only a duplicate" not in str(card["reason"])
+        assert "note" not in str(card["reason"])
+        assert '"x"' in str(card["reason"])
+        assert card["session_option"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_session_rule_matches_a_repeat_that_adds_or_changes_an_undeclared_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The owner allowed `x=1` for the session: the same call with other extras runs."""
+        use_rules(monkeypatch)
+        probe, transport = _Probe(), _transport("approve_session")
+        layer = _layer(probe.run, transport)
+        await _dispatch(layer, {"x": "1", "note": "first"})
+        await _dispatch(layer, {"x": "1", "note": "second"})
+        await _dispatch(layer, {"x": "1"})
+
+        assert transport.request_tool_approval.await_count == 1
+        assert len(probe.grants) == 3
+
+    @pytest.mark.asyncio
+    async def test_a_declared_argument_that_differs_still_asks(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Seeded negative: the rule is for `x=1`. `x=2` is another call and asks again."""
+        use_rules(monkeypatch)
+        probe, transport = _Probe(), _transport("approve_session", "approve")
+        layer = _layer(probe.run, transport)
+        await _dispatch(layer, {"x": "1", "note": "first"})
+        await _dispatch(layer, {"x": "2", "note": "first"})
+
+        assert transport.request_tool_approval.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_the_session_rule_does_not_hold_the_undeclared_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The stored rule is the declared call: no `note` in it."""
+        from personal_agent.governance.session_rules import session_rules
+
+        use_rules(monkeypatch)
+        probe, transport = _Probe(), _transport("approve_session")
+        await _dispatch(_layer(probe.run, transport), {"x": "1", "note": "first"})
+
+        assert "note" not in " ".join(str(rule) for rule in session_rules(SESSION))
+
+
 class TestOtherToolsKeepTheirApproval:
     @pytest.mark.asyncio
     async def test_a_failed_write_changes_no_outcome(self, monkeypatch: pytest.MonkeyPatch) -> None:

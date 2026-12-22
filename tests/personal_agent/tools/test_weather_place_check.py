@@ -146,7 +146,7 @@ async def test_the_geocoding_call_asks_for_several_candidates(
     """A name can match several towns, so the check asks for more than the first hit."""
     seen = _install(monkeypatch, _service(_hits(_LYON_HIT)))
     await weather_executor(location="Lyon", latitude=45.75, longitude=4.85, ctx=_CTX)
-    assert int(seen[0].url.params["count"]) > 1
+    assert seen[0].url.params["count"] == "100"
 
 
 # ── Ambiguity: the right candidate is not always the first ───────────────────
@@ -281,7 +281,7 @@ async def test_coordinates_alone_carry_no_town_name(monkeypatch: pytest.MonkeyPa
 
     assert len(seen) == 1  # no geocoding call
     assert "name" not in _place(out)
-    assert "not known" in str(out["note"])
+    assert "does not know" in str(out["note"])
     first_line = str(out["text"]).splitlines()[0]
     assert "45.75" in first_line
     assert "not known" in first_line
@@ -297,7 +297,7 @@ async def test_coordinates_alone_differing_from_the_stored_position_carry_no_nam
     out = await weather_executor(latitude=46.38, longitude=4.85, ctx=_CTX)
 
     assert "name" not in _place(out)
-    assert "not known" in str(out["note"])
+    assert "does not know" in str(out["note"])
 
 
 @pytest.mark.asyncio
@@ -328,6 +328,32 @@ async def test_a_stored_position_that_the_model_rounded_still_matches(
 
 
 @pytest.mark.asyncio
+async def test_a_turn_without_a_position_gives_coordinates_alone_the_coordinates_forecast(
+    monkeypatch: pytest.MonkeyPatch, turn_place: Callable[[TurnPlace | None], None]
+) -> None:
+    """Place: unknown. The model calls get_location, then weather with its coordinates only."""
+    turn_place(TurnPlace())
+    seen = _install(monkeypatch, _service(_hits(_LYON_HIT)))
+    out = await weather_executor(latitude=45.75, longitude=4.85, ctx=_CTX)
+
+    assert len(seen) == 1
+    assert _forecast_at(seen) == pytest.approx((45.75, 4.85))
+    assert "name" not in _place(out)
+    assert "another tool of this turn" in str(out["note"])
+
+
+@pytest.mark.asyncio
+async def test_a_stored_position_1_5_km_away_still_matches(
+    monkeypatch: pytest.MonkeyPatch, turn_place: Callable[[TurnPlace | None], None]
+) -> None:
+    """A position that moved under 1 km keeps its stored coordinates: the two can differ."""
+    turn_place(TurnPlace(town="Lyon", country="France", latitude=45.75, longitude=4.85))
+    _install(monkeypatch, _service(_hits(_LYON_HIT)))
+    out = await weather_executor(latitude=45.75 + 1.5 / 111.2, longitude=4.85, ctx=_CTX)
+    assert _place(out)["name"] == "Lyon"
+
+
+@pytest.mark.asyncio
 async def test_a_stored_position_without_a_town_gives_no_name(
     monkeypatch: pytest.MonkeyPatch, turn_place: Callable[[TurnPlace | None], None]
 ) -> None:
@@ -336,7 +362,7 @@ async def test_a_stored_position_without_a_town_gives_no_name(
     _install(monkeypatch, _service(_hits(_LYON_HIT)))
     out = await weather_executor(latitude=45.75, longitude=4.85, ctx=_CTX)
     assert "name" not in _place(out)
-    assert "not known" in str(out["note"])
+    assert "does not know" in str(out["note"])
 
 
 @pytest.mark.asyncio
@@ -420,3 +446,4 @@ def test_the_description_says_to_pass_the_name_and_never_coordinates_from_memory
     assert "get_location" in text
     assert "memory" in text
     assert "they win" not in text
+    assert "latitude=48.85" not in text

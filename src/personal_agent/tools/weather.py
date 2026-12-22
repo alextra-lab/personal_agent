@@ -92,12 +92,13 @@ _WMO_CODES: Mapping[int, str] = {
 # FRE-1940: coordinates that come with a name must lie within this distance of a geocoded
 # candidate for that name, or the forecast is for the named place.
 _AGREE_KM = 25.0
-# The geocoding candidates that the check reads. A name can match several towns, and the
-# right one is not always the first.
-_CHECK_CANDIDATES = 10
-# Coordinates this close to the stored position of the turn are that position (the model may
-# cut the digits).
-_SAME_POSITION_KM = 1.0
+# The geocoding candidates that the check reads: the most that Open-Meteo returns. A name can
+# match many towns, and the right one is not always among the first.
+_CHECK_CANDIDATES = 100
+# Coordinates this close to the stored position of the turn are that position. The stored
+# node of a position that moved under 1 km keeps its older coordinates, and the model may cut
+# the digits.
+_SAME_POSITION_KM = 2.0
 
 _RETRY_LATER = (
     "Call weather once more; if it fails again, tell the user the forecast is unavailable."
@@ -127,13 +128,11 @@ weather_tool = ToolDefinition(
         "Use it for any weather, temperature, rain or wind question; do not use web_search "
         "for a forecast. When the user named a place, pass that name as location and nothing "
         "else: never add coordinates that you know from memory. Pass latitude and longitude "
-        "only when a tool returned them (get_location), and then pass the town name that "
-        "get_location returned as location too, when it gave one. If a name and coordinates "
-        "disagree by more than 25 km, the forecast is for the name and the result says so. "
-        "Coordinates alone have no place name: the result says so, and you must not give "
-        "them a town name. days is 1 to 7 (default 3). The result's url is citable. "
-        'Examples: weather(location="Lyon"), weather(location="Tokyo", days=1), '
-        "weather(latitude=48.85, longitude=2.35, days=7)."
+        "only when a tool returned them (get_location), as it returned them. If a name and "
+        "coordinates disagree by more than 25 km, the forecast is for the name and the result "
+        "says so. Coordinates alone have no place name: the result says so. Name a place only "
+        "when a tool of this turn returned its name. days is 1 to 7 (default 3). The result's "
+        'url is citable. Examples: weather(location="Lyon"), weather(location="Tokyo", days=1).'
     ),
     category="network",
     parameters=[
@@ -534,8 +533,8 @@ def _resolve_coordinates(lat: float, lon: float) -> _Resolved:
         lon,
         {"latitude": lat, "longitude": lon},
         f"coordinates {lat:g}, {lon:g} (place name not known)",
-        "The place name of these coordinates is not known. The forecast is for the "
-        "coordinates. Do not give it a town name.",
+        "This tool does not know the place name of these coordinates. The forecast is for the "
+        "coordinates. Name a place only if another tool of this turn returned its name.",
     )
 
 

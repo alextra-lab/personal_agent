@@ -267,6 +267,8 @@ class TestEntry:
             "fast": (True, "low"),
             "deep": (True, "xhigh"),
             "worker": (False, None),
+            # FRE-1928: the artifact builder's own mode, same controls as `fast`.
+            "builder": (True, "low"),
         }
 
     def test_the_planner_gate_stays_closed(self, real_catalog: ModelConfig) -> None:
@@ -285,7 +287,13 @@ class TestWire:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("mode", "expected"),
-        [("default", ON_HIGH), ("fast", ON_LOW), ("deep", ON_XHIGH), ("worker", OFF)],
+        [
+            ("default", ON_HIGH),
+            ("fast", ON_LOW),
+            ("deep", ON_XHIGH),
+            ("worker", OFF),
+            ("builder", ON_LOW),
+        ],
     )
     async def test_each_mode_sends_exactly_the_tested_form(
         self, real_catalog: ModelConfig, mode: str, expected: dict[str, Any]

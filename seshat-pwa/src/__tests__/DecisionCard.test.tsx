@@ -199,6 +199,58 @@ describe('DecisionCard — artifact_builder catalog detail (ADR-0122 T3 / FRE-92
   });
 });
 
+describe('DecisionCard — the configured builder default is marked (FRE-1928)', () => {
+  const DEFAULT_FIRST: PendingConstraint = {
+    ...BUILDER_CONSTRAINT,
+    options: ['claude_opus', 'claude_haiku'],
+    default_option: 'claude_opus',
+  };
+
+  it('marks the option named by default_option, and no other option', () => {
+    render(
+      <DecisionCard
+        pending={DEFAULT_FIRST}
+        onDecide={vi.fn()}
+        builderCandidates={BUILDER_CANDIDATES}
+      />,
+    );
+    const marks = screen.getAllByText('default');
+    expect(marks).toHaveLength(1);
+    // The mark sits in the first option's button, the one for the configured default.
+    const buttons = screen.getAllByRole('button');
+    expect(buttons[0].textContent).toContain('claude_opus');
+    expect(buttons[0].contains(marks[0])).toBe(true);
+  });
+
+  it('marks a plain option (no catalog candidate) that is the default', () => {
+    render(
+      <DecisionCard
+        pending={{ ...DEFAULT_FIRST, default_option: 'claude_haiku' }}
+        onDecide={vi.fn()}
+      />,
+    );
+    const marks = screen.getAllByText('default');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].closest('button')?.textContent).toContain('claude_haiku');
+  });
+
+  it('shows no mark when the default is not among the options', () => {
+    render(
+      <DecisionCard
+        pending={{ ...DEFAULT_FIRST, default_option: 'not_offered' }}
+        onDecide={vi.fn()}
+        builderCandidates={BUILDER_CANDIDATES}
+      />,
+    );
+    expect(screen.queryByText('default')).toBeNull();
+  });
+
+  it('does not mark the default of another constraint', () => {
+    render(<DecisionCard pending={TOOL_LIMIT_CONSTRAINT} onDecide={vi.fn()} />);
+    expect(screen.queryByText('default')).toBeNull();
+  });
+});
+
 describe('DecisionCard — onDecide callback', () => {
   beforeEach(() => {
     vi.useFakeTimers();

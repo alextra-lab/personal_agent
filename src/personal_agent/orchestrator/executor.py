@@ -6100,6 +6100,7 @@ async def _maybe_resolve_artifact_builder(ctx: ExecutionContext) -> None:
     """
     from personal_agent.config.model_loader import load_model_config  # noqa: PLC0415
     from personal_agent.orchestrator.constraint_options import (  # noqa: PLC0415
+        artifact_builder_reasoning_bound,
         build_model_offered,
         build_provider_availability,
         effective_artifact_builder_max_tokens,
@@ -6152,11 +6153,20 @@ async def _maybe_resolve_artifact_builder(ctx: ExecutionContext) -> None:
     effective_budget = effective_artifact_builder_max_tokens(
         resolved_definition.max_tokens, int(settings.artifact_draft_max_tokens)
     )
+    # FRE-1928: the reasoning counts against the output budget. A builder mode with a reasoning
+    # bound leaves the page the budget minus that bound, and the note says so.
+    reasoning_bound = artifact_builder_reasoning_bound(resolved_definition)
+    budget_text = (
+        f"output budget {effective_budget} tokens, of which the page may use "
+        f"{effective_budget - reasoning_bound} (the reasoning is bounded at {reasoning_bound})"
+        if reasoning_bound is not None and reasoning_bound < effective_budget
+        else f"output budget {effective_budget} tokens"
+    )
     ctx.artifact_builder_planning_note = (
-        f"This turn's artifact builder is `{resolved_key}` — output budget "
-        f"{effective_budget} tokens, context window {resolved_definition.context_length} "
-        "tokens. If you call artifact_draft, scope the plan's length and detail so the "
-        "sub-agent can complete the document within that output budget."
+        f"This turn's artifact builder is `{resolved_key}` — {budget_text}, context window "
+        f"{resolved_definition.context_length} tokens. If you call artifact_draft, scope the "
+        "plan's length and detail so the sub-agent can complete the document within that "
+        "output budget."
     )
 
 

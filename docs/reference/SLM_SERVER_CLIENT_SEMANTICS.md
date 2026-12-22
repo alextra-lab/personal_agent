@@ -66,6 +66,8 @@ Reasoning shares the budget with the answer. If the budget runs out during reaso
 - Thinking on, **Qwen3.6**: use >= 4000 (see the cache-state defect below).
 - Thinking on, **Flash-Next at `medium`**: about 1077 tokens for a 600-word answer.
 - Thinking off: no floor problem — truncation degrades gracefully into usable text.
+- Qwen4: a mode can declare `thinking_budget_tokens` to bound the reasoning, so the answer keeps
+  the rest of `max_tokens` (FRE-1928; see the measurement below, after section 10).
 
 Minimum reasoning spend even on trivial prompts:
 
@@ -238,6 +240,43 @@ catalog: it is no longer a config field at all. A thinking-**on** local deployme
 satisfies FRE-1007's guard by declaring `enable_thinking: true` on its mode — a real,
 effective lever (FRE-1430 F16) — rather than the dead `thinking_budget_tokens` field this
 section used to describe as the only option.
+
+**`thinking_budget_tokens` works on the Qwen4 server (FRE-1928, 2026-12-22).** The paragraph above
+is true of the old Flash-Next server and stays true of `llamacpp_qwen`: that dialect does not
+accept the field. On the Qwen4 server (`qwen4-35b-a3b`) the request field ends the
+reasoning at the given count and the model goes on to the answer. Probed with the real builder
+prompt at effort `high`, `max_tokens` 3000 to 4500, one call each:
+
+| `thinking_budget_tokens` | reasoning tokens | then |
+|---|---|---|
+| not sent | 2,964 (the whole 3,000 cap) | no answer at all |
+| 300 | 299 | answer starts |
+| 1000 | 994 | answer starts |
+| 2048 | 2,021 | answer starts |
+
+So the reasoning has its own hard bound, and the answer keeps the rest of `max_tokens`. The field is
+a top-level request key, not a `chat_template_kwargs` key. `llamacpp_qwen4` modes may declare it as
+`thinking_budget_tokens`; every other dialect refuses it at load. `reasoning_budget_tokens: 300`
+gave 295 reasoning tokens as well. `reasoning_budget: 300` gave 52 and is not used.
+
+**The artifact builder (FRE-1928).** The first live build on `qwen4-35b-a3b` in `default` mode (effort
+high) used the whole 16,384-token limit: 37,843 characters of reasoning, and a page with no
+`</html>`. The same builder prompt (about 1,900 prompt tokens, a short plan), one call per mode, limit
+raised to 32,768 so that the natural size shows:
+
+| Mode | Reasoning tokens | Page tokens | Time |
+|---|---|---|---|
+| `default` (effort high) | 12,149 | 12,097 | 387 s |
+| `worker` (thinking off) | 0 | 9,677 | 139 s |
+| `fast` (effort low) | 101 | 6,249 | 95 s |
+
+The token columns count streamed chunks, one per token on this server (9,677 chunks against 9,684
+completion tokens on the `worker` call). At the 16,384 limit the `default` call is cut off in the page. The `builder` mode (effort low and
+`thinking_budget_tokens: 2048`) is the mode the artifact builder asks for
+(`artifact_builder_mode` in `orchestrator/constraint_options.py`); a deployment without a `builder`
+mode builds in its own default mode. A build that still stops at its limit logs
+`artifact_draft_output_cap_hit` with `reasoning_chars`, `content_chars`, `finish_reason` and `cause`,
+and fails as `malformed_html` with the cause in the message.
 
 **The `max_tokens >= 4000` floor belongs to Qwen3.6, not the model we now run.**
 Flash-Next needs about 1077 tokens for a 600-word answer at `medium` and spends 20-23

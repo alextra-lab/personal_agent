@@ -580,6 +580,17 @@ Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. T
 - **D5.8.** A model on a local provider costs 0 per call. The route reserves 0 and settles a known cost of 0, so no cap stops it. A cloud model with no price is still refused. The 3,600 s job limit still applies. A local call has its own limits (review of FRE-1864): 16,384 output tokens (paid: 8,192), a 600 s deadline (paid: 150 s), a 98,304-token prompt window (a larger prompt is a 400 `context_length_exceeded`) and one call in flight for each local provider, because the gateway shares the server slots.
 - The broker does not forward the agent's `temperature` to this model: the catalog mode owns the sampler, as the gateway sends it. OpenCode 2.2.5 sends none for it (measured).
 
+### 2026-12-22 - OpenCode moves from 2.2.5 to 2.6.6 (FRE-1934)
+**Changed By:** FRE-1934 builder, on the owner's go of 2026-12-22 ("I'm in favor of the update", FRE-1679).
+**Reason:** 2.2.5 has the high advisory GHSA-6rrh-crf8-pfvx (a web page can make the server serve an HTML file that calls `/api/shell` and skips the permission rules). Upstream fixed it in 2.2.6 (PR 62422). During development the image takes the current OpenCode version (owner, 2026-12-05); it is pinned when the agent is in production.
+
+- **D2.2.** The pin is 2.6.6 (`Dockerfile.browser`, `container_profiles.yaml`, the inventory). The wire shapes that the adapter reads are the same as on 2.2.5, except that the tool set lost `skill`. A1.11 holds on 2.6.6: a 403 ends the run, a 429 and a 5xx are retried, an interrupt and a resume work.
+- **D2.4.** `opencode.json` sets `"automations": false` and `"warming": false`. Deny-all alone does not stop an automation: a prompt automation that the API creates runs, and each run is a model call. Cache warming is off by default; the file says so, so a Console workspace config cannot turn it on.
+- **A1.11 (adapter).** Since 2.3.1 a shell command that outlives its `timeout` moves to the background, and a finished job wakes the session with a synthetic message, so a second `session.execution.succeeded` follows the first. The adapter ends a run only on an end event after OpenCode delivered its own prompt (the answer of `POST /api/session/{id}/prompt` carries the inbox id, and `session.inbox.delivered` names it). It does not wait for a background job.
+- **Checked, not changed (D2.5).** The shell tool applies `external_directory` to a command only for some shapes. On 2.2.5 and on 2.6.6 alike (probed with a fake model, 2026-12-22): `cat /etc/passwd`, `ls /etc`, `bash -c 'cat /etc/passwd'` and `cat $(echo /etc/passwd)` run and return the file; `cd /etc && ls` is refused. So this is not new in 2.6.6, but it is weaker than the FRE-1805 text suggests. The container (read-only root, no network, no secrets) is the boundary. The permission endpoint that `test_opencode_permissions_live.py` asks is not the shell tool's own check.
+- **Request shape.** The model request of 2.6.6 has the same keys as 2.2.5 (`max_completion_tokens`, `model`, `stream`, `stream_options`), no `temperature` and no `$ref`, for each model of the card.
+- **Event stream.** 2.6.4 compresses `/api/event` with `gzip`, with a flush after each frame, when the client asks. The relay's client asks, decodes, and forwards each frame as it arrives (`test_a_compressed_event_stream_reaches_the_gateway_one_event_at_a_time`).
+
 ---
 
 **Template Version:** 1.1

@@ -55,7 +55,7 @@ def test_scanner_finds_the_files_by_pattern_not_by_a_fixed_list() -> None:
 
 def test_scanner_finds_the_version_argument_and_the_floating_pieces() -> None:
     found = {(f.kind, f.reference) for f in scan_repo().found}
-    assert ("dockerfile_arg", "OPENCODE_VERSION=2.2.5") in found
+    assert ("dockerfile_arg", "OPENCODE_VERSION=2.6.6") in found
     assert any(kind == "image" and ref.startswith("caddy:") for kind, ref in found)
     assert any(
         kind == "github_action" and ref.startswith("actions/checkout@") for kind, ref in found

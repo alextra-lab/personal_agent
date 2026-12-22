@@ -4,7 +4,8 @@ The gateway is not on ``dev-agent``, so every request goes through the broker's 
 (``<control_url>/relay/<job_id>/...``, ADR-0159 D4.3). The relay takes its target from the job id
 alone and forwards the ``Authorization`` header, which carries the job's OpenCode server password.
 
-The adapter follows the OpenCode 2.2.5 HTTP API, observed on 2026-11-07 in a no-network container:
+The adapter follows the OpenCode 2.6.6 HTTP API (FRE-1934; first observed on 2.2.5 on 2026-11-07 in a
+no-network container, observed again on 2.6.6 on 2026-12-22):
 
 - ``GET /api/event`` is a server-sent event stream. Each ``data:`` line is ``{id, type, data}``.
   Events of a session carry ``data.sessionID``.
@@ -14,7 +15,7 @@ The adapter follows the OpenCode 2.2.5 HTTP API, observed on 2026-11-07 in a no-
 - ``POST /api/session/{id}/interrupt`` stops a run. ``GET /api/session/active`` lists running
   sessions.
 
-Observed on 2026-12-06 on the pinned image, with a fake provider (FRE-1826, ADR-0159 A1.11):
+Observed on 2026-12-06 with a fake provider (FRE-1826, ADR-0159 A1.11) and again on 2.6.6:
 
 - A refusal with HTTP 403 (or 402) ends the run at once: ``session.step.failed``, then
   ``session.execution.failed``. OpenCode retries a 429, a 5xx and a network error
@@ -22,6 +23,15 @@ Observed on 2026-12-06 on the pinned image, with a fake provider (FRE-1826, ADR-
   with a 403 and keeps ``cap_busy`` a 429.
 - After any end event, and after an interrupt, the same session takes a new prompt and continues
   with its history. :meth:`OpenCodeAdapter.resume` sends it.
+
+Since 2.3.1 a shell command that outlives its ``timeout`` moves to the background. When the job
+ends, OpenCode wakes the session with a synthetic message and runs it again, so a second
+``session.execution.succeeded`` comes some time after the first (FRE-1934; upstream PR 64262). The
+adapter ends a run at the first end event after OpenCode delivered *its* prompt: the answer to
+``POST /api/session/{id}/prompt`` carries the id of the inbox message, and ``session.inbox.delivered``
+names it. An end event before that belongs to an earlier run (for example a wake-up run that is
+still going when :meth:`OpenCodeAdapter.resume` sends its prompt) and does not end this one. The
+adapter does not wait for a background job, and it never reports a second end for one run.
 
 The adapter subscribes to the stream before it creates the session or posts a prompt, so it
 misses no event.
@@ -63,12 +73,12 @@ ProgressCallback = Callable[[str], Awaitable[None]]
 #: failed before it had one). The callee must not log or store the command (FRE-1831).
 ShellCallback = Callable[[str, int | None], Awaitable[None]]
 
-#: The tool names of a shell action. OpenCode 2.2.5 runs a call to ``bash`` as ``shell``.
+#: The tool names of a shell action. OpenCode 2.x runs a call to ``bash`` as ``shell``.
 _SHELL_TOOLS = frozenset({"shell", "bash"})
 #: The most characters of a command that the adapter keeps for the callback.
 _MAX_COMMAND_CHARS = 8192
 
-#: The form of an OpenCode session id (``ses_`` and an alphanumeric suffix, observed in 2.2.5).
+#: The form of an OpenCode session id (``ses_`` and an alphanumeric suffix, observed in 2.2.5 and 2.6.6).
 _SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,128}")
 
 
@@ -120,6 +130,10 @@ class _Run:
     steps: int = 0
     last_text: str = ""
     ended: bool | None = None
+    #: The inbox id that OpenCode gave the prompt of this run (``None`` when the answer had none).
+    inbox_id: str | None = None
+    #: Whether OpenCode delivered the prompt to an execution. Only then does an end event end the run.
+    delivered: bool = True
     #: The tool calls that started and have not ended, by call id (FRE-1831).
     tools: dict[str, _ToolCall] = field(default_factory=dict)
 
@@ -303,7 +317,8 @@ class OpenCodeAdapter:
                     # At once, so an interrupt that comes during the run finds the session.
                     self._session_id = run.session_id
                 if run.pending_prompt is not None:
-                    await self._post_prompt(run.session_id, run.pending_prompt)
+                    run.inbox_id = await self._post_prompt(run.session_id, run.pending_prompt)
+                    run.delivered = run.inbox_id is None
                     run.pending_prompt = None
                     log.info(
                         "opencode_session_prompted",
@@ -314,6 +329,9 @@ class OpenCodeAdapter:
                 elif not await self._is_active(run.session_id):
                     # The run ended while the stream was down. Its end event is lost.
                     return "end_event_missed"
+                else:
+                    # The stream was down for a while: the delivery event may be lost.
+                    run.delivered = True
                 try:
                     return await self._follow(_events(stream), run)
                 except _StreamEnded, httpx.TransportError:
@@ -341,9 +359,15 @@ class OpenCodeAdapter:
             raise ValueError("OpenCode returned a session id outside the expected form")
         return session_id
 
-    async def _post_prompt(self, session_id: str, text: str) -> None:
+    async def _post_prompt(self, session_id: str, text: str) -> str | None:
+        """Post the prompt and return the inbox id that OpenCode gave it, or ``None`` without one."""
         prompted = await self._client.post(f"/api/session/{session_id}/prompt", json={"text": text})
         prompted.raise_for_status()
+        try:
+            inbox_id = prompted.json()["data"]["id"]
+        except ValueError, KeyError, TypeError:
+            return None
+        return inbox_id if isinstance(inbox_id, str) and inbox_id else None
 
     async def _is_active(self, session_id: str) -> bool:
         answer = await self._client.get("/api/session/active")
@@ -368,7 +392,10 @@ class OpenCodeAdapter:
                 await self._shell_ended(run, data, ok=kind == "session.tool.success")
             elif kind == "session.text.ended":
                 run.last_text = str(data.get("text", ""))
-            elif kind in END_EVENTS:
+            elif kind == "session.inbox.delivered":
+                if data.get("inboxID") == run.inbox_id:
+                    run.delivered = True
+            elif kind in END_EVENTS and run.delivered:
                 run.ended = END_EVENTS[kind]
                 return "" if run.ended else kind.rsplit(".", 1)[1]
         raise _StreamEnded("the event stream closed")

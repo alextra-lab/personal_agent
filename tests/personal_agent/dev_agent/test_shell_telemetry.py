@@ -3,7 +3,7 @@
 
 For each shell action of a job: a bounded, redacted label of the command and its exit code, and
 the job's totals of test runs and failed test runs. A secret in a command line never reaches an
-event. The OpenCode stream is the recorded 2.2.5 session with the shell command and exit swapped.
+event. The OpenCode stream is the recorded 2.6.6 session with the shell command and exit swapped.
 """
 
 from __future__ import annotations
@@ -232,7 +232,7 @@ def _stream(
     """The recorded session with its one shell action swapped for ``command``."""
     text = _FIXTURE.replace(
         json.dumps(_RECORDED_COMMAND).strip('"'), json.dumps(command).strip('"')
-    ).replace('"name":"bash"', f'"name":"{tool}"')
+    ).replace('"name":"shell"', f'"name":"{tool}"')
     if failed:
         text = text.replace("session.tool.success", "session.tool.failed")
     return text.replace('"exit":0', f'"exit":{json.dumps(exit_code)}')

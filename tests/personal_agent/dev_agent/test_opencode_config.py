@@ -1,7 +1,7 @@
 # ruff: noqa: D101, D102
 """The agent image's OpenCode config and permission file (ADR-0159 D2.4, D5.1; FRE-1684).
 
-OpenCode 2.2.5 adds the file's ``permissions`` after the built-in rules of every agent, and the
+OpenCode 2.2.5 and 2.6.6 add the file's ``permissions`` after the built-in rules of every agent, and the
 last matching rule wins. The built-in rules contain ``ask`` rules (for example ``read *.env``).
 A headless job has no client to answer an ask, so the file must start with a catch-all and contain
 no ``ask`` of its own. Observed on 2026-11-07 against ``GET /api/agent`` of a no-network container.
@@ -60,6 +60,18 @@ class TestPermissions:
 
     def test_an_unknown_action_is_denied_not_asked(self) -> None:
         assert _effect(_config()["permissions"], "doom_loop") == "deny"
+
+
+class TestFeaturesThatNobodyAnswersFor:
+    """FRE-1934: 2.4.0 added automations and 2.2.7 added cache warming. A job has no owner to ask."""
+
+    def test_automations_are_off(self) -> None:
+        """Deny-all does not stop a prompt automation, and each run of one is a model call."""
+        assert _config()["automations"] is False
+
+    def test_cache_warming_is_off(self) -> None:
+        """A warming ping is a model call that nobody asked for (the broker counts it as a step)."""
+        assert _config()["warming"] is False
 
 
 class TestProvider:

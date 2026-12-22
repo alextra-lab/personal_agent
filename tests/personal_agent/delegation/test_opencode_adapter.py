@@ -1,9 +1,11 @@
 # ruff: noqa: D101, D102
-"""OpenCodeAdapter against a recorded OpenCode 2.2.5 event stream (ADR-0159 D2.2, D2.3; FRE-1684).
+"""OpenCodeAdapter against a recorded OpenCode 2.6.6 event stream (ADR-0159 D2.2, D2.3; FRE-1684; FRE-1934).
 
-``fixtures/opencode_2_2_5_session.sse`` is the raw ``GET /api/event`` stream of one real session
-in ``seshat-dev-agent`` (2026-11-07), with a fake model server inside the container: one ``shell``
-tool call, one text answer, then ``session.execution.succeeded``.
+``fixtures/opencode_2_6_6_session.sse`` is the raw ``GET /api/event`` stream of one real session
+in ``seshat-dev-agent`` (2026-12-22), with a fake model server inside the container: one ``shell``
+tool call, one text answer, then ``session.execution.succeeded``. The other ``opencode_2_6_6_*``
+files are recorded the same way. ``test_opencode_live.py`` records them again
+(``SESHAT_RECORD_OPENCODE_FIXTURES=<directory>``). Nobody edits a recording by hand.
 """
 
 from __future__ import annotations
@@ -31,8 +33,8 @@ from personal_agent.telemetry.trace import TraceContext
 
 pytestmark = pytest.mark.asyncio
 
-_FIXTURE = (Path(__file__).parent / "fixtures" / "opencode_2_2_5_session.sse").read_text()
-_SESSION = "ses_e4a46e0f4ffeRk1LcipGdiGFoM"
+_FIXTURE = (Path(__file__).parent / "fixtures" / "opencode_2_6_6_session.sse").read_text()
+_SESSION = "ses_d63105bb4ffeG4SPVoPoFYbtYx"
 _MODEL = "deepseek-v4.1-flash-scaleway"
 
 
@@ -67,6 +69,8 @@ class FakeServer:
         self.streams = streams
         self.active = active if active is not None else {}
         self.not_ready = 2
+        #: The inbox id in the answer to a prompt (OpenCode 2.6.6 sends one). ``None``: no id.
+        self.inbox_id: str | None = None
         self.requests: list[httpx.Request] = []
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
@@ -85,6 +89,8 @@ class FakeServer:
         if path == "/api/session" and request.method == "POST":
             return httpx.Response(200, json={"data": {"id": _SESSION}})
         if path.startswith(f"/api/session/{_SESSION}/"):
+            if path.endswith("/prompt") and self.inbox_id is not None:
+                return httpx.Response(200, json={"data": {"id": self.inbox_id}})
             return httpx.Response(200, json={"data": {}})
         return httpx.Response(404)
 
@@ -122,7 +128,7 @@ class TestSuccess:
         assert outcome.success is True
         assert outcome.what_worked == "All done."
         assert outcome.rounds_needed == 2
-        assert progress == ["step 1", "tool bash", "step 2"]
+        assert progress == ["step 1", "tool shell", "step 2"]
 
     async def test_it_subscribes_first_then_creates_the_session_with_the_jobs_model(self) -> None:
         server = FakeServer([_FIXTURE])
@@ -233,7 +239,7 @@ class TestClient:
 
 
 class TestARefusalThatPausesTheJob:
-    """ADR-0159 A1.2, A1.11 (FRE-1826): which refusals end an OpenCode 2.2.5 run.
+    """ADR-0159 A1.2, A1.11 (FRE-1826): which refusals end an OpenCode run (recorded again on 2.6.6, FRE-1934).
 
     The two streams are raw recordings from the pinned image with a fake provider. A 403 from
     the model route ends the run with an end event. A 429 does not: OpenCode retries it, so the
@@ -241,13 +247,13 @@ class TestARefusalThatPausesTheJob:
     """
 
     async def test_a_403_refusal_ends_the_run_with_an_end_event(self) -> None:
-        server = FakeServer([_recorded("opencode_2_2_5_refused_403.sse")])
+        server = FakeServer([_recorded("opencode_2_6_6_refused_403.sse")])
         outcome = await _adapter(server).delegate(_package(), 30, _trace())
         assert (outcome.success, outcome.what_was_missing) == (False, "failed")
         assert server.posted(f"/api/session/{_SESSION}/interrupt") == []
 
     async def test_a_429_refusal_never_ends_the_run(self) -> None:
-        recording = _recorded("opencode_2_2_5_refused_429.sse")
+        recording = _recorded("opencode_2_6_6_refused_429.sse")
         assert "session.retry.scheduled" in recording
         assert "session.execution." not in recording.replace("session.execution.started", "")
         server = FakeServer(
@@ -264,7 +270,7 @@ class TestASecondPromptInTheSameSession:
     """A1.7 (FRE-1826): after the end event, the supervisor sends the same session a new prompt."""
 
     async def test_resume_prompts_the_session_that_delegate_started(self) -> None:
-        server = FakeServer([_recorded("opencode_2_2_5_refused_403.sse"), _FIXTURE])
+        server = FakeServer([_recorded("opencode_2_6_6_refused_403.sse"), _FIXTURE])
         adapter = _adapter(server)
         first = await adapter.delegate(_package(), 30, _trace())
         assert first.success is False
@@ -315,3 +321,82 @@ class TestASecondPromptInTheSameSession:
         server = FakeServer([_FIXTURE])
         await _adapter(server).interrupt(_trace())
         assert server.requests == []
+
+
+_INBOX = "msg_resumed_prompt"
+
+
+def _blocks(recording: str) -> list[str]:
+    """The events of a raw stream, each with its blank line."""
+    return [block + "\n\n" for block in recording.split("\n\n") if block.strip()]
+
+
+def _first_end(blocks: list[str]) -> int:
+    return next(i for i, block in enumerate(blocks) if "session.execution.succeeded" in block)
+
+
+def _resumed_run() -> str:
+    """The recorded session as the run of a resumed prompt: its inbox id and answer are new."""
+    blocks = _blocks(_FIXTURE)
+    start = next(i for i, block in enumerate(blocks) if "session.inbox.enqueued" in block)
+    inbox = re.search(r'"inboxID":"(msg_[A-Za-z0-9]+)"', blocks[start])
+    assert inbox is not None
+    return "".join(blocks[start:]).replace(inbox.group(1), _INBOX).replace("All done.", "resumed")
+
+
+class TestABackgroundJobThatEndsAfterTheEndEvent:
+    """FRE-1934 AC-7. Since 2.3.1 a timed-out shell command runs on in the background.
+
+    ``opencode_2_6_6_background_wake.sse`` is a real run of that: the run ends, the job ends three
+    seconds later, OpenCode wakes the session with a synthetic message, and a second run ends.
+    """
+
+    _RECORDING = "opencode_2_6_6_background_wake.sse"
+
+    async def test_the_run_ends_once_at_the_first_end_event(self) -> None:
+        server = FakeServer([_recorded(self._RECORDING)])
+        progress: list[str] = []
+        outcome = await _adapter(server, progress).delegate(_package(), 30, _trace())
+        assert outcome.success is True
+        assert outcome.rounds_needed == 2  # the wake-up run adds no step
+        assert progress == ["step 1", "tool shell", "step 2"]
+        assert len(server.posted("/prompt")) == 1
+
+    async def test_a_wake_up_run_that_is_still_open_does_not_end_the_resumed_run(self) -> None:
+        blocks = _blocks(_recorded(self._RECORDING))
+        end = _first_end(blocks)
+        woken = "".join(blocks[end + 1 :])
+        assert woken.count("session.execution.succeeded") == 1  # the wake-up run has its own end
+        server = FakeServer(["".join(blocks[: end + 1]), woken + _resumed_run()])
+        first_prompt = re.search(r'"inboxID":"(msg_[A-Za-z0-9]+)"', blocks[0] + "".join(blocks))
+        assert first_prompt is not None
+        server.inbox_id = first_prompt.group(1)
+        adapter = _adapter(server)
+        assert (await adapter.delegate(_package(), 30, _trace())).success is True
+
+        server.inbox_id = _INBOX
+        second = await adapter.resume("Continue.", 30, _trace())
+
+        assert second.success is True
+        assert second.what_worked == "resumed"
+
+    async def test_an_end_event_before_the_prompt_was_delivered_is_not_the_end(self) -> None:
+        end_only = (
+            'data: {"id":"evt_z","type":"session.execution.succeeded",'
+            f'"data":{{"sessionID":"{_SESSION}"}}}}\n\n'
+        )
+        server = FakeServer([end_only, *[None] * 5], active={_SESSION: {"type": "running"}})
+        server.inbox_id = _INBOX
+        outcome = await _adapter(server).delegate(_package(), 0.5, _trace())
+        assert (outcome.success, outcome.what_was_missing) == (False, "timed_out")
+
+    async def test_a_stream_that_drops_before_the_delivery_event_is_followed_again(self) -> None:
+        """The delivery event may be lost with the stream. The reconnect then trusts the session."""
+        end = (
+            'data: {"id":"evt_y","type":"session.execution.succeeded",'
+            f'"data":{{"sessionID":"{_SESSION}"}}}}\n\n'
+        )
+        server = FakeServer(["", end], active={_SESSION: {"type": "running"}})
+        server.inbox_id = _INBOX
+        outcome = await _adapter(server).delegate(_package(), 30, _trace())
+        assert outcome.success is True

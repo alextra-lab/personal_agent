@@ -71,6 +71,7 @@ class TestRetry:
     async def test_after_the_list_there_is_one_line_that_says_it_goes_on_and_no_line_per_try(
         self,
     ) -> None:
+        """The list ends with one line that says the retry goes on. Then each try is quiet."""
         from tests._helpers.log_capture import capture_log_records
 
         handler = _Handler([False] * 3 + [False] * 20 + [True])
@@ -97,6 +98,7 @@ class TestRetry:
 
     @pytest.mark.asyncio
     async def test_a_raised_error_after_the_list_is_not_logged_per_try(self) -> None:
+        """A raised error in the quiet phase adds no line."""
         from tests._helpers.log_capture import capture_log_records
 
         class _AlwaysRaising(_Handler):
@@ -147,6 +149,7 @@ class TestRetry:
 
     @pytest.mark.asyncio
     async def test_a_wiring_failure_after_the_list_still_ends_the_task(self) -> None:
+        """A wiring failure after the list still ends the task."""
         handler = _Handler([False, False, True])
 
         async def on_attached(_: Any) -> None:

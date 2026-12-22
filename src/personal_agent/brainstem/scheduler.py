@@ -8,6 +8,7 @@ lifecycle tasks (Phase 2.3): hourly disk check, daily archive, weekly purge.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from opentelemetry.trace import Tracer
 
     from personal_agent.brainstem.sensors.metrics_daemon import MetricsDaemon
+    from personal_agent.telemetry.es_logger import ElasticsearchLogger
 
 log = get_logger(__name__)
 settings = get_settings()
@@ -151,8 +153,16 @@ class BrainstemScheduler:
         metrics_daemon: "MetricsDaemon | None" = None,
         linear_client: LinearClient | None = None,
         tracer: "Tracer | None" = None,
+        es_logger_getter: "Callable[[], ElasticsearchLogger | None] | None" = None,
     ) -> None:  # noqa: D107
-        """Initialize scheduler with consolidation thresholds and optional lifecycle ES client."""
+        """Initialize scheduler with consolidation thresholds and optional lifecycle ES client.
+
+        ``es_logger_getter`` (FRE-1851) returns the logger of a *connected* Elasticsearch
+        handler, or ``None``. When it is given, it wins over ``lifecycle_es_client`` and
+        ``backfill_es_logger``, and the scheduler reads it at each use. A handler that attaches
+        after the scheduler started (FRE-361) is then picked up, and a handler that was closed
+        at shutdown is let go. The scheduler never owns the client, so it never closes it.
+        """
         self.running = False
         # ADR-0129 D3 / FRE-1069: tracer each scheduler tick opens its root span
         # with. Defaults to the process-wide tracer; tests inject their own
@@ -190,14 +200,16 @@ class BrainstemScheduler:
         # Retained (not merely forwarded) because the session-digest sweep reads the
         # durable captures index through it — the local capture directory is not
         # durable in the gateway container (FRE-992).
-        self._lifecycle_es_client = lifecycle_es_client
+        self._es_logger_getter = es_logger_getter
+        self._static_es_client = lifecycle_es_client
 
         # Data lifecycle (Phase 2.3)
         self.lifecycler = DataLifecycleManager()
         self._last_disk_check: datetime | None = None
         self._last_archive_date: date | None = None
         self._last_purge_week: tuple[int, int] | None = None  # (year, week)
-        self._backfill_es_logger = backfill_es_logger
+        self._static_backfill_es_logger = backfill_es_logger
+        self._es_client_seen = self._lifecycle_es_client is not None
         self._last_backfill_run: datetime | None = None
         self._last_embedding_backfill_run: datetime | None = None  # FRE-659
         self._last_quality_check_date: date | None = None
@@ -217,7 +229,7 @@ class BrainstemScheduler:
         self.quality_monitor = quality_monitor or ConsolidationQualityMonitor(
             memory_service=memory_service,
             telemetry_queries=TelemetryQueries(
-                es_client=cast("AsyncElasticsearch | None", lifecycle_es_client)
+                es_client=cast("AsyncElasticsearch | None", self._lifecycle_es_client)
             ),
         )
 
@@ -439,6 +451,46 @@ class BrainstemScheduler:
             started_at=self._created_at,
             now=now,
             interval_seconds=interval,
+        )
+
+    @property
+    def _lifecycle_es_client(self) -> object | None:
+        """The Elasticsearch client to write to now, or ``None`` (FRE-1851)."""
+        if self._es_logger_getter is not None:
+            return getattr(self._es_logger_getter(), "client", None)
+        return self._static_es_client
+
+    @_lifecycle_es_client.setter
+    def _lifecycle_es_client(self, client: object | None) -> None:
+        self._static_es_client = client
+
+    @property
+    def _backfill_es_logger(self) -> object | None:
+        """The Elasticsearch logger for the Captain's Log backfill now, or ``None`` (FRE-1851)."""
+        if self._es_logger_getter is not None:
+            return self._es_logger_getter()
+        return self._static_backfill_es_logger
+
+    @_backfill_es_logger.setter
+    def _backfill_es_logger(self, es_logger: object | None) -> None:
+        self._static_backfill_es_logger = es_logger
+
+    def _note_es_client(self, trace_id: str | None) -> None:
+        """Log once when the Elasticsearch client appears or goes away (FRE-1851).
+
+        A tick without a client logs nothing here. The line is for a late attach: it tells the
+        owner that the monitors write again.
+
+        Args:
+            trace_id: Trace id of the lifecycle iteration.
+        """
+        present = self._lifecycle_es_client is not None
+        if present == self._es_client_seen:
+            return
+        self._es_client_seen = present
+        log.info(
+            "brainstem_es_client_attached" if present else "brainstem_es_client_lost",
+            trace_id=trace_id,
         )
 
     @property
@@ -1194,6 +1246,7 @@ class BrainstemScheduler:
                 # Consolidation health (FRE-560): surface a perpetually-skipping
                 # scheduler at INFO without DEBUG. Emitted only on state change.
                 self._emit_consolidation_health(now=now, trace_id=iteration_trace_id)
+                self._note_es_client(iteration_trace_id)
 
                 # Hourly: disk check (and alert if >80%)
                 if lifecycle_enabled and (

@@ -77,9 +77,12 @@ async def _tick(sched: BrainstemScheduler) -> None:
 
 @pytest.mark.asyncio
 class TestLateAttach:
+    """The scheduler follows a handler that attaches after its start."""
+
     async def test_monitor_write_reaches_a_client_attached_after_start(
         self, scheduler: BrainstemScheduler, handler: ElasticsearchHandler
     ) -> None:
+        """Monitor write reaches a client attached after start."""
         await _tick(scheduler)  # no client yet: the monitor writes nothing
         assert scheduler._last_es_write_failure_summary_run is None
 
@@ -92,6 +95,7 @@ class TestLateAttach:
     async def test_backfill_reaches_a_logger_attached_after_start(
         self, scheduler: BrainstemScheduler, handler: ElasticsearchHandler
     ) -> None:
+        """Backfill reaches a logger attached after start."""
         scheduler.es_write_failure_summary_enabled = False
         with patch(_RUN_BACKFILL, new=AsyncMock()) as run_backfill:
             await _tick(scheduler)
@@ -125,6 +129,7 @@ class TestLateAttach:
     async def test_no_client_logs_nothing_per_tick_and_attach_logs_once(
         self, scheduler: BrainstemScheduler, handler: ElasticsearchHandler
     ) -> None:
+        """No client logs nothing per tick and attach logs once."""
         scheduler.es_write_failure_summary_enabled = False
         with structlog.testing.capture_logs() as cap, patch(_RUN_BACKFILL, new=AsyncMock()):
             await _tick(scheduler)
@@ -144,14 +149,19 @@ class TestLateAttach:
 
 
 class TestGetter:
+    """The getter that the lifespan hands to the scheduler."""
+
     def test_no_handler_gives_no_logger(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No handler gives no logger."""
         monkeypatch.setattr(app_module, "es_handler", None)
         assert app_module._connected_es_logger() is None
 
     def test_an_unconnected_handler_gives_no_logger(self, handler: ElasticsearchHandler) -> None:
+        """An unconnected handler gives no logger."""
         assert app_module._connected_es_logger() is None
 
     def test_a_connected_handler_gives_its_logger(self, handler: ElasticsearchHandler) -> None:
+        """A connected handler gives its logger."""
         _attach(handler)
         assert app_module._connected_es_logger() is handler.es_logger
 

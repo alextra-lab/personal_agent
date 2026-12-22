@@ -14,7 +14,7 @@ Two modes, both exit 0 only when every check passes:
   200 with the pinned bytes (SRI from ``config/artifact_lib_substitution_map.json``)
   and the share ``/lib/`` headers; ``/``, ``/{X}``, ``/internal/artifacts/{X}`` and an
   unknown ``/lib/`` path each return the 404 page with the error-page CSP. The artifact
-  Worker's Markdown parser, ``/lib/markdown-it@15.0.3/markdown-it.umd.min.js``, must also
+  Worker's Markdown parser, ``/lib/markdown-it@15.2.0/markdown-it.umd.min.js``, must also
   serve the pinned bytes (SHA-384 below, FRE-1829)::
 
       uv run python scripts/verify_share_envelope.py --boundary https://share.example.com --artifact-id <X>
@@ -51,9 +51,9 @@ _UNKNOWN_LIB_PATH = "lib/katex@0.18.2/not-in-the-toolkit.js"
 #: The Markdown parser that the artifact Worker's page loads (FRE-1829, ADR-0089 note of
 #: 2026-12-06). It is not in the toolkit manifest, so its pin is here, and in the Worker test
 #: of the private infrastructure repository. It is the SHA-384 of ``dist/browser/markdown-it.umd.min.js``
-#: of the npm package ``markdown-it`` 15.0.3. Change both when the version moves.
-MARKDOWN_IT_LIB_PATH = "lib/markdown-it@15.0.3/markdown-it.umd.min.js"
-MARKDOWN_IT_SRI = "sha384-ARStLecQmtLYjBgfD3+w+irhiSoLTnFk/ne6c0gRWQKQtC9791ZLMQ9D3OaBISt3"
+#: of the npm package ``markdown-it`` 15.2.0 (15.0.3 until FRE-1939). Change both when the version moves.
+MARKDOWN_IT_LIB_PATH = "lib/markdown-it@15.2.0/markdown-it.umd.min.js"
+MARKDOWN_IT_SRI = "sha384-f6iQUyBDZF2+KVe9tJef/EPlt4TooJRI+UKcOYcHYOcdA/QSXDe9WuggFgOzJ57L"
 
 
 _DEFAULT_PORTS = {"https": 443, "http": 80}

@@ -4,7 +4,16 @@
 # that an entry does not stay here without a decision. Remove an entry when the lock file moves to
 # the fixed version.
 #
-# The list is empty: GHSA-hrxw-jjj6-2g2j (dompurify, high) was fixed by moving the dompurify
-# override of seshat-pwa to 3.5.1, and no other high or critical advisory has a fix.
+# GHSA-hrxw-jjj6-2g2j (dompurify, high) was fixed by moving the dompurify override of seshat-pwa
+# to 3.5.1.
 
-ignored: []
+ignored:
+  - id: GHSA-p9cj-vqc4-6qf6
+    package: transformers
+    reason: >-
+      CVE-2026-145808 is in the `transformers serve` command, which Seshat never runs. transformers
+      is only in the optional onnx-eval extra (tokenizer only), and the gateway image does not
+      install it. The fix (5.25.0) needs huggingface-hub>=2.4, and litellm 1.106.0 requires
+      huggingface-hub<2.0, so the fix waits for a litellm upgrade (FRE-1933).
+    added: 2026-12-22
+    decision: owner, 2026-12-22 — accept until the litellm upgrade (FRE-1933)

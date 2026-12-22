@@ -49,6 +49,7 @@ from personal_agent.request_gateway.types import (
     IntentResult,
     TaskType,
 )
+from personal_agent.telemetry.events import MEMORY_RECALL_FAILED
 
 logger = structlog.get_logger(__name__)
 
@@ -1029,6 +1030,10 @@ async def assemble_context(
         recall=recall_report,
         admission=classify_recall_admission(memory_context),
     )
+    # FRE-1120: one event per turn whose recall failed, so a failed recall is countable
+    # without reading the evidence record. A real empty recall (NOTHING_RELEVANT) emits none.
+    if recall_report.outcome is RecallOutcome.FAILED:
+        logger.warning(MEMORY_RECALL_FAILED, trace_id=trace_id, cause=recall_report.cause)
 
     return AssembledContext(
         messages=messages,

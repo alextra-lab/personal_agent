@@ -51,6 +51,7 @@ event_names_in_code:
 - mcp_gateway_stopped
 - mcp_tool_discovered
 - mcp_tool_governance_added
+- memory_recall_failed
 - mode_transition
 - model_call_completed
 - model_call_error

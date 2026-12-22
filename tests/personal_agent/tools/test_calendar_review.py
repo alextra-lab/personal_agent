@@ -505,7 +505,9 @@ async def test_the_extension_also_keeps_the_id_out_of_the_error_text(
         async with create_guarded_http_client() as http:
             await http.get(_BLOCKED_URL, extensions={LOG_HOST_ONLY_EXTENSION: True})
     assert CALENDAR_ID not in str(caught.value)
-    assert "www.googleapis.com" in str(caught.value)
+    assert str(caught.value) == (
+        f"egress blocked by DomainGuard: www.googleapis.com ({caught.value.reason})"
+    )
 
 
 @pytest.mark.asyncio

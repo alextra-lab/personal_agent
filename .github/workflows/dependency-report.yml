@@ -1,7 +1,8 @@
 # Weekly library watch (FRE-1809, Stage B).
 #
-# Reads config/third_party_inventory.yaml, asks each upstream for the newest release and for new
-# security advisories, and writes ONE report: the job summary, and ONE GitHub issue that this job
+# Reads config/third_party_inventory.yaml, asks each upstream for the newest release (or tag) and
+# for the repository advisories that cover the pinned version, does the same advisory check for the
+# direct dependencies in uv.lock and seshat-pwa (FRE-1939), and writes ONE report: the job summary, and ONE GitHub issue that this job
 # creates on the first run and updates after that. It changes no file in the repository, makes no
 # pull request, and creates no label. It uses only the default GITHUB_TOKEN, with the least
 # permissions: read the code, write issues.

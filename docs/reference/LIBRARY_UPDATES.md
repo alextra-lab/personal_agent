@@ -49,7 +49,7 @@ empty report is an error, not a pass. A new pinned requirements file goes in `DE
 ## Weekly report
 
 `.github/workflows/dependency-report.yml` runs each Monday and by hand. It reads the inventory,
-asks the upstreams for newer releases and new advisories, and writes the job summary and one issue
+asks the upstreams for newer releases and for advisories, and writes the job summary and one issue
 ("Library watch: weekly report"). It changes no file. It uses the default `GITHUB_TOKEN` with
 `contents: read` and `issues: write`. The issue body is the full list of what is behind. The issue
 body keeps the ids of the findings in a hidden comment. The job comments on the issue, and reopens
@@ -61,6 +61,26 @@ to count only the new findings):
 ```bash
 GITHUB_TOKEN=<token> uv run python -m scripts.dependency_report
 ```
+
+**Advisories (FRE-1939).** The audit databases lag behind the advisories that a project publishes in
+its own repository. So the report reads the repository advisories of each inventory component that has a
+GitHub upstream, and of the direct runtime dependencies of the gateway (`pyproject.toml` with the
+versions in `uv.lock`) and of the PWA (`seshat-pwa/package.json` with its lock file). It finds the
+repository of a package in the npm or PyPI data of the locked version, and reads each repository
+once. A full run makes about 110 GitHub calls and 70 registry calls. The default `GITHUB_TOKEN`
+allows 1000 GitHub calls an hour, and a run without a token (60 an hour) does not finish.
+Rules:
+
+- The report compares the pinned version with the affected range of each advisory, at any age. It
+  drops an advisory whose range excludes the pin. A pin equal to the fixed version is not affected.
+- A range that the script cannot read, a pin that is not a version number, and a range that covers a
+  pin above the listed fix go in "Advisories to check by hand". The report never drops them.
+- A release read that finds nothing falls back to the git tags (a project can publish tags and no
+  releases).
+- A read that failed shows in "Checks that failed" as "not read". It never shows as "nothing found".
+- Text from an advisory or a tag goes into the issue as inline code, or as a restricted token. A
+  mention or a link in it does not notify anybody.
+- A repository with more than 100 published advisories: only the newest 100 are read.
 
 ## Limits to know
 

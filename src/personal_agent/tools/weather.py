@@ -177,7 +177,6 @@ weather_tool = ToolDefinition(
             required=False,
             default=None,
             json_schema=None,
-            private=True,
         ),
         ToolParameter(
             name="longitude",
@@ -186,7 +185,6 @@ weather_tool = ToolDefinition(
             required=False,
             default=None,
             json_schema=None,
-            private=True,
         ),
         ToolParameter(
             name="days",

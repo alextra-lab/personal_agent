@@ -49,11 +49,6 @@ class ToolParameter(BaseModel):
     json_schema: dict[str, Any] | None = Field(
         None, description="Full JSON Schema for complex nested types"
     )
-    # FRE-1941: the log record of a call holds the type and the length of a private value, not
-    # the value. The flag never reaches the schema that the model reads.
-    private: bool = Field(
-        False, description="Whether the log holds the type and length of the value, not the value"
-    )
 
 
 class ToolDefinition(BaseModel):

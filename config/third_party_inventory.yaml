@@ -525,7 +525,7 @@ components:
     status: "manifest"
     pinned_in: []
     note: "The JavaScript libraries and fonts that published pages load from /lib/. The manifest pins each path with its version; config/artifact_lib_substitution_map.json holds the integrity hashes. Read them there. Do not copy them here."
-    last_checked: "2026-12-05"
+    last_checked: "2026-12-22"
   - id: markdown-it-artifact-worker
     kind: "external"
     reference: "lib/markdown-it@15.2.0/markdown-it.umd.min.js (sha384-f6iQUyBDZF2+KVe9tJef/EPlt4TooJRI+UKcOYcHYOcdA/QSXDe9WuggFgOzJ57L)"

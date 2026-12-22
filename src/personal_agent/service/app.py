@@ -34,6 +34,7 @@ from personal_agent.config.seshat_effort import (
     set_current_effort,
 )
 from personal_agent.config.settings import get_settings
+from personal_agent.geo.turn_place import TurnPlace, current_turn_place
 from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
 from personal_agent.memory.service import MemoryService
 from personal_agent.observability.first_token import (
@@ -449,6 +450,8 @@ async def _process_chat_stream_background(
     # FRE-1747: the owner mark binds the same way, from the verified email, so a tool of the
     # owner's own account is offered and run for the owner's turn only.
     owner_token = bind_owner_turn(is_owner_email(user_email))
+    # FRE-1884: the place of this turn, bound before the gateway recall so that recall can rank by it.
+    place_token: contextvars.Token[TurnPlace | None] | None = None
     # FRE-1543: the seq this turn's events follow, once the turn is registered as in flight,
     # and the recorder of the events this turn sends (its call history).
     turn_after_seq: int | None = None
@@ -592,6 +595,17 @@ async def _process_chat_stream_background(
                 log.warning("chat_stream.expansion_budget_failed", trace_id=trace_id, exc_info=True)
                 expansion_budget = 0
 
+            # FRE-1883: where this turn takes place, built once, here, from the request. Built
+            # before the gateway pipeline (FRE-1884) so the recall of the pipeline can use it.
+            turn_place = await build_turn_place(
+                user_id=user_id,
+                trace_id=trace_id,
+                client_timezone=client_timezone,
+                client_position=client_position,
+                memory=memory_service,
+            )
+            place_token = current_turn_place.set(turn_place)
+
             gateway_output = None
             try:
                 from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
@@ -657,14 +671,6 @@ async def _process_chat_stream_background(
                     scheduler.notify_request_start()
                     request_started = True
 
-                # FRE-1883: where this turn takes place, built once, here, from the request.
-                turn_place = await build_turn_place(
-                    user_id=user_id,
-                    trace_id=trace_id,
-                    client_timezone=client_timezone,
-                    client_position=client_position,
-                    memory=memory_service,
-                )
                 result = await orchestrator.handle_user_request(
                     session_id=session_id,
                     user_message=message,
@@ -859,6 +865,8 @@ async def _process_chat_stream_background(
         clear_first_token_clock()
         reset_probe_turn(probe_token)
         reset_owner_turn(owner_token)
+        if place_token is not None:
+            current_turn_place.reset(place_token)
         structlog.contextvars.clear_contextvars()
 
 
@@ -2805,6 +2813,8 @@ async def chat(
         clear_first_token_clock()
         reset_probe_turn(probe_token)
         reset_owner_turn(owner_token)
+        # FRE-1884: `_chat_impl` binds the place of the turn. Clear it with the other marks.
+        current_turn_place.set(None)
         structlog.contextvars.clear_contextvars()
 
 
@@ -3002,6 +3012,16 @@ async def _chat_impl(
         log.warning("expansion_budget_computation_failed", trace_id=trace_id, exc_info=True)
         expansion_budget = 0
 
+    # FRE-1883, FRE-1884: the place of this turn, built before the gateway recall that uses it.
+    turn_place = await build_turn_place(
+        user_id=request_user.user_id,
+        trace_id=trace_id,
+        client_timezone=client_timezone,
+        client_position=None,
+        memory=memory_service,
+    )
+    current_turn_place.set(turn_place)
+
     gateway_output = None
     try:
         memory_adapter = (
@@ -3072,13 +3092,7 @@ async def _chat_impl(
             eval_mode=(channel.upper() == "EVAL"),
             authenticated=True,
             expansion_budget=expansion_budget,
-            turn_place=await build_turn_place(
-                user_id=request_user.user_id,
-                trace_id=trace_id,
-                client_timezone=client_timezone,
-                client_position=None,
-                memory=memory_service,
-            ),
+            turn_place=turn_place,
             probe_turn=request_user.is_probe,
         )
 

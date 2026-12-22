@@ -447,3 +447,26 @@ def test_the_description_says_to_pass_the_name_and_never_coordinates_from_memory
     assert "memory" in text
     assert "they win" not in text
     assert "latitude=48.85" not in text
+
+
+@pytest.mark.asyncio
+async def test_the_check_logs_the_outcome_and_no_position(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Coordinates are private (FRE-230): the check's own log record holds no position."""
+    records: list[tuple[str, dict[str, object]]] = []
+
+    class _Recorder:
+        def info(self, event: str, **fields: object) -> None:
+            records.append((event, fields))
+
+        warning = error = info
+
+    monkeypatch.setattr(weather_module, "log", _Recorder())
+    _install(monkeypatch, _service(_hits(_LYON_HIT)))
+    await weather_executor(
+        location="Lyon", latitude=_LYON_70_KM_NORTH[0], longitude=_LYON_70_KM_NORTH[1], ctx=_CTX
+    )
+
+    (fields,) = [f for event, f in records if event == "weather_place_checked"]
+    assert fields["corrected"] is True
+    assert fields["unchecked"] is False
+    assert not {"latitude", "longitude", "lat", "lon"} & set(fields)

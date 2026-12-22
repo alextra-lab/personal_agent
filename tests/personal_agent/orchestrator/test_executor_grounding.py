@@ -262,6 +262,26 @@ def test_a_wrong_length_marker_is_removed_on_both_surfaces_and_logged_once() -> 
     assert "11319d1ee56" not in str(events[0])
 
 
+def test_a_grouped_bracket_is_removed_from_both_surfaces_and_its_broken_marker_logged() -> None:
+    """FRE-1932: a bracket of markers reaches neither the reply nor the stored history.
+
+    The wrong-length marker inside the group is logged by index and length only.
+    """
+    registry = SourceRegistry(turn_id="trace-group")
+    reply = f"{CLAIM} [S31@11319d1ee56, S17@d0a1da2c33d54ec2]."
+    ctx = _ctx(reply, registry)
+
+    with structlog.testing.capture_logs() as logs:
+        _strip_markers_from_turn(ctx)
+
+    assert ctx.final_reply == f"{CLAIM}."
+    assert ctx.messages[1]["content"] == f"{CLAIM}."
+    events = [entry for entry in logs if entry["event"] == "citation_marker_malformed"]
+    assert len(events) == 1
+    assert (events[0]["marker_index"], events[0]["marker_hex_length"]) == ("31", 11)
+    assert "11319d1ee56" not in str(events[0])
+
+
 # ── observe — records everything, blocks nothing ────────────────────────────────────
 
 

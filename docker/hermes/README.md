@@ -1228,7 +1228,7 @@ All queries were built from STORED documents (the real Filebeat of `filebeat-her
 - **One push per incident.** The webhook has `disableResolveMessage: true` (no "resolved" push). `repeat_interval` is 24h.
   A second incident after a resolve pushes again, up to about 5 minutes late (the group interval).
 - **Routing.** No notification-policy file exists. Each rule names `notification_settings.receiver: hindsight-ntfy`. The grounding rule keeps `empty`.
-- **Contact point URL.** `${HINDSIGHT_ALERT_NTFY_URL}?template=grafana`. The suffix selects the predefined ntfy template (a
+- **Contact point URL.** `${HINDSIGHT_ALERT_NTFY_URL}?template=grafana&priority=high`. The suffix selects the predefined ntfy template (a
   readable title and message). It also keeps the URL non-empty: **Grafana 13.1.10 refuses to start on a webhook with an
   empty `url`** (measured: "required field 'url' is not specified"). The local `docker-compose.yml` sets no variable, so with
   no URL the push goes nowhere and Grafana still starts (measured on a scratch Grafana, variable unset and variable empty).

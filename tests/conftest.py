@@ -14,6 +14,7 @@ from __future__ import annotations
 # setdefault is used so individual tests or CI pipelines can override by setting
 # env vars before running pytest.
 import os
+import sys
 
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("AGENT_NEO4J_URI", "bolt://localhost:7688")
@@ -219,6 +220,35 @@ def _no_offered_model_reads() -> Iterator[None]:
     offered_models.clear_offered_models()
     yield
     offered_models.clear_offered_models()
+
+
+#: Process-wide caches of the tool registry, as (module, attribute). A test that leaves a mock in
+#: one of them breaks every later test in the same process, so failures follow the test order
+#: (FRE-1931).
+_TOOL_REGISTRY_CACHES = (
+    ("personal_agent.orchestrator.executor", "_tool_registry"),
+    ("personal_agent.orchestrator.executor", "_tool_execution_layer"),
+    ("personal_agent.orchestrator.tool_dispatch", "_tool_execution_layer"),
+    ("personal_agent.tools", "_default_registry"),
+)
+
+
+@pytest.fixture(autouse=True)
+def _tool_registry_caches_are_restored() -> Iterator[None]:
+    """Give the next test the tool registry caches as this test found them (FRE-1931).
+
+    A module that the test itself imports first starts with an empty cache, so its caches go
+    back to ``None``. The fixture imports nothing.
+    """
+    before = {
+        (name, attribute): getattr(sys.modules[name], attribute)
+        for name, attribute in _TOOL_REGISTRY_CACHES
+        if name in sys.modules
+    }
+    yield
+    for name, attribute in _TOOL_REGISTRY_CACHES:
+        if name in sys.modules:
+            setattr(sys.modules[name], attribute, before.get((name, attribute)))
 
 
 @pytest.fixture(scope="session", autouse=True)

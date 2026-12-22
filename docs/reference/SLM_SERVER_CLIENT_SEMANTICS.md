@@ -66,6 +66,8 @@ Reasoning shares the budget with the answer. If the budget runs out during reaso
 - Thinking on, **Qwen3.6**: use >= 4000 (see the cache-state defect below).
 - Thinking on, **Flash-Next at `medium`**: about 1077 tokens for a 600-word answer.
 - Thinking off: no floor problem — truncation degrades gracefully into usable text.
+- Qwen4: a mode can declare `thinking_budget_tokens` to bound the reasoning, so the answer keeps
+  the rest of `max_tokens` (FRE-1928; see the measurement below, after section 10).
 
 Minimum reasoning spend even on trivial prompts:
 

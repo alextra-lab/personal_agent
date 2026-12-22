@@ -16,7 +16,7 @@
 
 # One pin for OpenCode. docker/dev-agent/Dockerfile.browser has the same value in
 # ARG OPENCODE_VERSION. A test fails if they differ.
-opencode_version: "2.2.5"
+opencode_version: "2.6.6"
 
 agent:
   name: agent

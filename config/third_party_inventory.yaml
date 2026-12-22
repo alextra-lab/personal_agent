@@ -224,14 +224,14 @@ components:
   # ── Dockerfile version arguments ──────────────────────────────────────────
   - id: opencode
     kind: "dockerfile_arg"
-    reference: "OPENCODE_VERSION=2.2.5"
-    version: "2.2.5"
+    reference: "OPENCODE_VERSION=2.6.6"
+    version: "2.6.6"
     status: "pinned"
     pinned_in:
       - docker/dev-agent/Dockerfile.browser
     upstream: {npm: "@opencode/cli"}
     note: "config/dev_agent/container_profiles.yaml (opencode_version) must match."
-    last_checked: "2026-12-05"
+    last_checked: "2026-12-22"
   - id: sandbox-nodejs
     kind: "dockerfile_arg"
     reference: "NODE_VERSION=26.15.0"
@@ -267,13 +267,13 @@ components:
   - id: opencode-npm
     kind: "npm_package"
     reference: "@opencode/cli@${OPENCODE_VERSION}"
-    version: "2.2.5"
+    version: "2.6.6"
     status: "pinned"
     pinned_in:
       - docker/dev-agent/Dockerfile.browser
     upstream: {npm: "@opencode/cli"}
     note: "Installed with the OPENCODE_VERSION argument."
-    last_checked: "2026-12-05"
+    last_checked: "2026-12-22"
   - id: playwright-test-npm
     kind: "npm_package"
     reference: "@playwright/test@1.60.0"

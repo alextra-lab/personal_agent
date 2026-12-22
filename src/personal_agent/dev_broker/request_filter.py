@@ -49,7 +49,7 @@ def clean_tools(tools: object) -> list[dict[str, object]] | None:
     A schema with a ``$ref`` is refused (FRE-1810 review). litellm 1.106.0 replaces each ``$ref``
     of an Anthropic tool schema that has ``definitions`` or ``components.schemas`` by a full copy
     of its target (``sanitize_input_schema_for_anthropic``). The prompt bound counts the request
-    before that, so the schema would leave larger than the bound. OpenCode 2.2.5 sends no ``$ref``.
+    before that, so the schema would leave larger than the bound. OpenCode 2.2.5 and 2.6.6 send no ``$ref`` (FRE-1934).
 
     Args:
         tools: The ``tools`` value of the request body.

@@ -1,0 +1,99 @@
+data: {"id":"evt_29cefa0f4001NVXTR3lalh8GsU","type":"server.connected","data":{"stream":"fe7a0428-370f-4cfb-9dc9-c59719e01b27"}}
+
+: heartbeat
+
+data: {"id":"evt_29cefa36d001BPj2kmwkV0pGkV","created":1797929280366,"type":"integration.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa3780019AHepRovdmbmHa","created":1797929280376,"type":"provider.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa395001192L8KwUWYKP0d","created":1797929280405,"type":"model.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa3a1001P6kTQg7la4zgGM","created":1797929280417,"type":"agent.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa3a2001JBQNeIX4rM2gC4","created":1797929280418,"type":"command.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa3a3001GO10j115zQTeZy","created":1797929280419,"type":"skill.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa3e40017EWn2JJ2EzY9YX","created":1797929280484,"type":"artifact.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa3e8001SFZMyyJICfXEt7","created":1797929280488,"type":"websearch.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa3e90022gcS6jfYIpqSfp","created":1797929280489,"type":"reference.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa3ed001foXpHt5XXuVsGG","created":1797929280493,"type":"plugin.updated","location":{"directory":"/devagent-home/.config/opencode"},"data":{}}
+
+data: {"id":"evt_29cefa44f001or2Wt2Y1jgcPV2","created":1797929280591,"type":"session.created","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","slug":"glowing-mountain","version":"2.6.6","projectID":"bf309ff466f7bcd6b1ca4751d16d42627dbac2ee","location":{"directory":"/workspace"},"subpath":"","title":"job","model":{"id":"deepseek-v4.1-flash-scaleway","providerID":"seshat"}},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":0,"version":1}}
+
+data: {"id":"evt_29cefa46a001HXhHplOcMrJ1X9","created":1797929280618,"type":"project.updated","location":{"directory":"/workspace"},"data":{"id":"bf309ff466f7bcd6b1ca4751d16d42627dbac2ee","canonical":"/workspace","time":{"created":1797929280590,"updated":1797929280590,"active":1797929280618},"sandboxes":[]}}
+
+data: {"id":"evt_29cefa5df0018iqNdVJ85LoBZM","created":1797929280991,"type":"integration.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa5e900135so3Rs9cOen1q","created":1797929281001,"type":"provider.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa5ff001gVACcWBeu4ugqb","created":1797929281023,"type":"model.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa60c001pcx4tJRp6Twqpu","created":1797929281036,"type":"agent.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa60c002hwrbq36ZNwXVDF","created":1797929281036,"type":"command.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa60d001JQDGYI3sxT3Uox","created":1797929281037,"type":"skill.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa617001RJs7U6JT6IyDSY","created":1797929281047,"type":"artifact.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa61a001YyQPg9ag96cwye","created":1797929281051,"type":"websearch.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa61b002Wdv7AurVjZ49P7","created":1797929281051,"type":"reference.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa61f001U5fVNIq71Yy2p9","created":1797929281055,"type":"plugin.updated","location":{"directory":"/workspace"},"data":{}}
+
+data: {"id":"evt_29cefa622001jHLaAbf7IBcgGf","created":1797929281058,"type":"session.inbox.enqueued","location":{"directory":"/workspace"},"data":{"inboxID":"msg_29cefa47f001G1PPxXm7dx6zFn","sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","item":{"type":"user","payload":{"text":"SCENARIO:session write a file"},"delivery":"steer"}},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":1,"version":1}}
+
+data: {"id":"evt_29cefa62b0017zt1PKpvLmH6wZ","created":1797929281067,"type":"session.execution.started","data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx"},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":2,"version":1}}
+
+data: {"id":"evt_29cefa63d001eNUFI73SF6dfHm","created":1797929281085,"metadata":{"instructions":{"initial":true}},"type":"session.instructions.updated","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","delta":{"core/date":"f1e4e6f534149d235a1fe509229abfe3e8ae4ba67eedbe26b0e04c33cbd9166d","core/environment":"968c5e49673db6257f79c1e47c9a50d97e38a966539cc35a6ba8312cd7ef450e","core/temp-dir":"3a0a0efde7ab27ba55d014a07be8b7f675f0dcdb1f496b23c70317e68bc8e83d"}},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":3,"version":2}}
+
+data: {"id":"evt_29cefa642001gmGqoVzS6JFoHI","created":1797929281090,"type":"session.inbox.delivered","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","inboxID":"msg_29cefa47f001G1PPxXm7dx6zFn"},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":4,"version":1}}
+
+data: {"id":"evt_29cefa675001jUwIx75Fny86gy","created":1797929281141,"type":"session.step.started","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","agent":"build","model":{"id":"deepseek-v4.1-flash-scaleway","providerID":"seshat","variant":"default"},"assistantMessageID":"msg_29cefa64f0019kJuFxE3WNpXCZ","started":1797929281113},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":5,"version":1}}
+
+data: {"id":"evt_29cefa6790016idAyKlLopD11o","created":1797929281145,"type":"session.step.first-token","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa64f0019kJuFxE3WNpXCZ"},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":6,"version":1}}
+
+data: {"id":"evt_29cefa67c00193L9l65WCrL3Km","created":1797929281148,"type":"session.tool.input.started","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa64f0019kJuFxE3WNpXCZ","id":"call_1","name":"shell"},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":7,"version":1}}
+
+data: {"id":"evt_29cefa681001ctAiICgBieB20G","created":1797929281153,"type":"session.tool.input.ended","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa64f0019kJuFxE3WNpXCZ","id":"call_1","text":"{\"command\": \"echo hi > /workspace/made.txt\", \"description\": \"write a file\"}"},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":8,"version":1}}
+
+data: {"id":"evt_29cefa684001fozrsrtR7Y6RAp","created":1797929281156,"type":"session.tool.called","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa64f0019kJuFxE3WNpXCZ","id":"call_1","input":{"command":"echo hi > /workspace/made.txt","description":"write a file"},"executed":false},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":9,"version":1}}
+
+data: {"id":"evt_29cefa688001p1cbko4RK8zZhU","created":1797929281160,"type":"session.step.streamed","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa64f0019kJuFxE3WNpXCZ"},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":10,"version":1}}
+
+data: {"id":"evt_29cefa741001ZEJ6wS0130ge9X","created":1797929281345,"type":"shell.created","location":{"directory":"/workspace"},"data":{"info":{"id":"sh_29cefa6c3001bcgkN0ZsUTksGY","status":"running","command":"echo hi > /workspace/made.txt","cwd":"/workspace","shell":"/usr/bin/bash","file":"/devagent-home/.local/share/opencode/shell/bf309ff466f7bcd6b1ca4751d16d42627dbac2ee/sh_29cefa6c3001bcgkN0ZsUTksGY.out","metadata":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","callID":"call_1"},"time":{"started":1797929281342},"pid":33}}}
+
+data: {"id":"evt_29cefa742001VlgFbowJpXERnk","created":1797929281346,"type":"session.tool.progress","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa64f0019kJuFxE3WNpXCZ","id":"call_1","metadata":{"shellID":"sh_29cefa6c3001bcgkN0ZsUTksGY"}}}
+
+data: {"id":"evt_29cefa74c001ynnOa8EOVqegb6","created":1797929281356,"type":"shell.exited","location":{"directory":"/workspace"},"data":{"id":"sh_29cefa6c3001bcgkN0ZsUTksGY","exit":0,"status":"exited"}}
+
+data: {"id":"evt_29cefa751001Iv3HNPDm4vcoqI","created":1797929281361,"type":"session.tool.success","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa64f0019kJuFxE3WNpXCZ","id":"call_1","content":[{"type":"text","text":"(no output, exit code 0)"}],"metadata":{"status":"completed","truncated":false,"exit":0},"executed":false},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":11,"version":2}}
+
+data: {"id":"evt_29cefa7570015EtcLse4p5H6T5","created":1797929281367,"type":"session.step.ended","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa64f0019kJuFxE3WNpXCZ","finish":"tool-calls","rawFinish":"tool_calls","tokens":{"input":10,"output":5,"reasoning":0,"cache":{"read":0,"write":0}},"cost":0},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":12,"version":1}}
+
+data: {"id":"evt_29cefa75c001KnCNuNUxpdUP43","created":1797929281372,"type":"session.usage.updated","data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","cost":0,"tokens":{"input":10,"output":5,"reasoning":0,"cache":{"read":0,"write":0}}}}
+
+data: {"id":"evt_29cefa770001eRfL03r8U3mI6f","created":1797929281392,"type":"experimental.job.updated","location":{"directory":"/workspace"},"data":{"info":{"kind":"shell","id":"sh_29cefa6c3001bcgkN0ZsUTksGY","sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","status":"completed","title":"echo hi > /workspace/made.txt","time":{"started":1797929281348,"completed":1797929281358},"shellID":"sh_29cefa6c3001bcgkN0ZsUTksGY","command":"echo hi > /workspace/made.txt"}}}
+
+data: {"id":"evt_29cefa78a001Bp5G9XH2yJlzKH","created":1797929281418,"type":"session.step.started","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","agent":"build","model":{"id":"deepseek-v4.1-flash-scaleway","providerID":"seshat","variant":"default"},"assistantMessageID":"msg_29cefa774001VHYJtKHhYKgFp2","started":1797929281409},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":13,"version":1}}
+
+data: {"id":"evt_29cefa78d001nbLP3X5ZZA2LPB","created":1797929281421,"type":"session.step.first-token","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa774001VHYJtKHhYKgFp2"},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":14,"version":1}}
+
+data: {"id":"evt_29cefa790001fD8a9QYf7k61uM","created":1797929281424,"type":"session.text.started","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa774001VHYJtKHhYKgFp2","ordinal":0},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":15,"version":1}}
+
+data: {"id":"evt_29cefa793001duBiq7r53v2UMB","created":1797929281427,"type":"session.text.delta","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa774001VHYJtKHhYKgFp2","ordinal":0,"delta":"All done."}}
+
+data: {"id":"evt_29cefa795001TIIW5VNKgotUJY","created":1797929281429,"type":"session.text.ended","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa774001VHYJtKHhYKgFp2","ordinal":0,"text":"All done."},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":16,"version":1}}
+
+data: {"id":"evt_29cefa799001HxhN1PpyLywiQW","created":1797929281433,"type":"session.step.streamed","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa774001VHYJtKHhYKgFp2"},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":17,"version":1}}
+
+data: {"id":"evt_29cefa79c00119BPY3HbF2yHEb","created":1797929281436,"type":"session.step.ended","location":{"directory":"/workspace"},"data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","assistantMessageID":"msg_29cefa774001VHYJtKHhYKgFp2","finish":"stop","rawFinish":"stop","tokens":{"input":10,"output":5,"reasoning":0,"cache":{"read":0,"write":0}},"cost":0},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":18,"version":1}}
+
+data: {"id":"evt_29cefa7a0001vZnCDiC20B9EY3","created":1797929281440,"type":"session.usage.updated","data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","cost":0,"tokens":{"input":20,"output":10,"reasoning":0,"cache":{"read":0,"write":0}}}}
+
+data: {"id":"evt_29cefa7a8001LRnliFGgyZ8MhZ","created":1797929281448,"type":"session.execution.succeeded","data":{"sessionID":"ses_d63105bb4ffeG4SPVoPoFYbtYx"},"durable":{"aggregateID":"ses_d63105bb4ffeG4SPVoPoFYbtYx","seq":19,"version":1}}

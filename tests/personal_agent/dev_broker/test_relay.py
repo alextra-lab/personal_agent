@@ -329,3 +329,94 @@ async def test_the_upstream_closes_when_the_answer_never_starts() -> None:
     with pytest.raises(OSError):
         await asyncio.wait_for(app(scope, receive, send), timeout=3)
     assert closed.is_set()
+
+
+async def test_a_compressed_event_stream_reaches_the_gateway_one_event_at_a_time() -> None:
+    """FRE-1934: OpenCode 2.6.4 compresses ``/api/event`` with a flush after each frame.
+
+    The relay's upstream client asks for ``gzip`` by default, so OpenCode can answer with a gzip
+    stream. The upstream here sends the second frame only after the first frame has left the relay.
+    A relay that buffered the answer would wait for the second frame and the test would time out.
+    """
+    import asyncio
+    import zlib
+
+    job_id = uuid4()
+    frames = [b'data: {"n":1}\n\n', b'data: {"n":2}\n\n']
+    first_left_the_relay = asyncio.Event()
+    upstream_headers: list[httpx.Headers] = []
+
+    class _GzipFrames(httpx.AsyncByteStream):
+        async def __aiter__(self):  # type: ignore[no-untyped-def]
+            packer = zlib.compressobj(wbits=31)
+            for index, frame in enumerate(frames):
+                if index:
+                    await first_left_the_relay.wait()
+                # A sync flush after each frame: the bytes of the frame are complete at once.
+                yield packer.compress(frame) + packer.flush(zlib.Z_SYNC_FLUSH)
+            yield packer.flush(zlib.Z_FINISH)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        upstream_headers.append(request.headers)
+        return httpx.Response(
+            200,
+            stream=_GzipFrames(),
+            headers={"content-type": "text/event-stream", "content-encoding": "gzip"},
+        )
+
+    async def resolve(_host: str) -> list[IPv4Address]:
+        return [_AGENT_IP]
+
+    app = build_control_app(
+        secret=_SECRET,
+        ledger=_Ledger({job_id}),
+        resolver=resolve,
+        subnet=_SUBNET,
+        opencode_port=4096,
+        clock=FakeClock(_NOW),
+        upstream_factory=lambda target: create_guarded_http_client(
+            guard=DomainGuard(mode=GuardMode.ALLOWLIST, allowlist=frozenset({str(target)})),
+            transport=httpx.MockTransport(handler),
+        ),
+    )
+    # httpx's ASGI transport buffers a whole body, so drive the app over raw ASGI instead.
+    received: list[bytes] = []
+    ended = asyncio.Event()
+    requested = False
+
+    async def receive() -> dict[str, object]:
+        nonlocal requested
+        if not requested:
+            requested = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await ended.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, object]) -> None:
+        if message["type"] != "http.response.body":
+            return
+        body = message.get("body")
+        if isinstance(body, bytes) and body:
+            received.append(body)
+            if b'"n":1' in b"".join(received):
+                first_left_the_relay.set()
+        if not message.get("more_body", False):
+            ended.set()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": f"/relay/{job_id}/api/event",
+        "raw_path": f"/relay/{job_id}/api/event".encode(),
+        "query_string": b"",
+        "headers": [(SECRET_HEADER.lower().encode(), _SECRET.encode())],
+        "server": ("broker", 8701),
+        "client": ("172.25.0.2", 5000),
+    }
+    await asyncio.wait_for(app(scope, receive, send), timeout=3)
+    assert "gzip" in upstream_headers[0]["accept-encoding"]
+    assert received[0] == frames[0], "the first event left the relay before the second was sent"
+    assert b"".join(received) == b"".join(frames)

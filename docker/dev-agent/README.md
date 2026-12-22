@@ -174,7 +174,7 @@ accepts it and sends `max_completion_tokens: 16384`). The stale sweep and the sh
 Compose gives the broker 3 minutes to stop, so a restart during a long local call settles that call as `cancelled`
 at the sweep (0 spent).
 The request is the one that the gateway sends for the standard effort level (`default` mode: thinking on, effort
-`high`, `chat_template_kwargs` and the Qwen thinking sampler). OpenCode 2.2.5 sends no `temperature`, `top_p` or
+`high`, `chat_template_kwargs` and the Qwen thinking sampler). OpenCode 2.2.5 and 2.6.6 send no `temperature`, `top_p` or
 `reasoning_effort` for this model; the broker would drop a `temperature` (the mode owns it). The Mac serves one
 131,072-token pool for every caller, so run one harness at a time.
 The broker does not forward the agent's `temperature` to `claude_sonnet` and `gpt-6.1-sol`: their dialects
@@ -239,7 +239,7 @@ thinking is on).
   `broker.yaml` `job_cap_usd`, USD 5) and `dev_month_caps` (a row only for a month with an approved step;
   `month_cap_eur` of `broker.yaml` is the base). A call that does not fit the room of either cap is refused with
   **403 `budget_step`**, and the token goes from `active` to `paused` in the same transaction. The status is 403
-  because OpenCode 2.2.5 ends its run on a 403 or 402, and **retries** a 429, a 5xx and a network error without
+  because OpenCode 2.2.5 and 2.6.6 end the run on a 403 or 402, and **retries** a 429, a 5xx and a network error without
   ending the run (spike of FRE-1826). The supervisor then asks the owner (see "Budget steps" below). 429
   `cap_busy` refuses for now: only the worst cases of calls in flight cause it, and a retry can pass once they
   settle. It never pauses a token. A paused token refuses every model call with `budget_step`. A cost-gate
@@ -298,9 +298,12 @@ The gateway runs the supervisor (`personal_agent.dev_agent.supervisor`) when
 - **Labels.** `seshat.dev_job=<job id>` and `seshat.dev_job.scope=<AGENT_DEV_AGENT_LABEL_SCOPE>` on
   the container and the workspace volume `seshat-dev-ws-<job id>`. Every listing filters on the scope.
 - **OpenCode.** `opencode.json` is the config and the D2.4 permission file. The provider `seshat` is
-  the broker route. The rules start with `* * deny` and contain no `ask`, because OpenCode 2.2.5 puts
+  the broker route. The rules start with `* * deny` and contain no `ask`, because OpenCode 2.2.5 and 2.6.6 put
   the file's rules after its built-in rules (some of which ask) and the last match wins. Checked
-  against `GET /api/agent` of a running server on 2026-11-07.
+  against `GET /api/agent` of a running server on 2026-11-07 and again on 2.6.6 on 2026-12-22. The file
+  also sets `"automations": false` and `"warming": false` (FRE-1934): deny-all does not stop a prompt
+  automation, and each run of one is a model call that nobody asked for. A test starts the image and
+  checks both (`tests/personal_agent/dev_agent/test_opencode_live.py`).
 
 ### Deploy (master)
 

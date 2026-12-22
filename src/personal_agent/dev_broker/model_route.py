@@ -82,8 +82,8 @@ _REFUSAL_STATUS: dict[str, int] = {
     "expired_token": 403,
     "wrong_model": 403,
     # The call does not fit a cap, and the token is paused until the owner answers (A1.2). It must
-    # be a 4xx that OpenCode 2.2.5 does not retry: it ends its run on a 403 and retries a 429, a
-    # 5xx and a network error (FRE-1826 spike), and the supervisor needs the end event.
+    # be a 4xx that OpenCode 2.2.5 and 2.6.6 do not retry: they end the run on a 403 and retry a 429, a
+    # 5xx and a network error (FRE-1826 spike; FRE-1934), and the supervisor needs the end event.
     "budget_step": 403,
     # Calls in flight hold the headroom; retry once they settle. OpenCode retries a 429.
     "cap_busy": 429,

@@ -46,7 +46,7 @@ CMD ["python3", "/opt/probe/probe.py", "network"]
 FROM check AS agent
 
 # The one pin. config/dev_agent/container_profiles.yaml (opencode_version) must match.
-ARG OPENCODE_VERSION=2.2.5
+ARG OPENCODE_VERSION=2.6.6
 
 USER root
 # The package installs four platform builds. postinstall hard-links the right one to bin/opencode.exe.

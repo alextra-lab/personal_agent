@@ -64,6 +64,11 @@ failure. The model reads `{"ok": true, ...payload}` or
 `tool_call_completed` with `success` equal to `ok` (and `error_code` on a failure). A tool's
 own events (for example `bash_completed`) add detail; the outcome is the layer's event.
 
+A parameter marked `private=True` (FRE-1941) is logged as its type and length, for example
+`[private:str:12]`, in each record of the call. The call itself uses the real value. The mask is
+text so that a mapped field (`arguments.title` is a keyword) accepts it. See
+`private_arguments.py`.
+
 ## Dependencies
 
 - `governance`: Permission checks

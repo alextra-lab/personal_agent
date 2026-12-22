@@ -10,6 +10,7 @@ import inspect
 import json
 import os
 import time
+import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatch
@@ -46,6 +47,11 @@ from personal_agent.tools.contract import (
 )
 from personal_agent.tools.contract import (
     ToolExecutionError as ToolExecutionError,
+)
+from personal_agent.tools.private_arguments import (
+    mask_arguments,
+    private_names,
+    scrub_text,
 )
 from personal_agent.tools.registry import ModelChoiceProvider, PreCardCheck, ToolRegistry
 from personal_agent.tools.types import ToolDefinition, ToolErrorDetail, ToolResult
@@ -224,6 +230,39 @@ def _permission_refusal(
             code, f"{tool_name}: {message}", retryable=False, next_action=next_action
         ),
     )
+
+
+def _logged_subject(
+    tool_name: str,
+    refused: str | None,
+    arguments: Mapping[str, Any],
+    private: frozenset[str],
+) -> str | None:
+    """Return the refused subject of a decision as a log record may hold it (FRE-1941).
+
+    For a tool other than ``bash``, the subject is the arguments as canonical JSON. It is
+    rebuilt from the masked arguments. Any other subject is scrubbed of the private values.
+
+    Args:
+        tool_name: The tool of the call.
+        refused: The subject that the decision names, or ``None``.
+        arguments: The call's arguments.
+        private: The private parameter names of the tool.
+
+    Returns:
+        The subject with each private value masked.
+    """
+    if refused is None or not private:
+        return refused
+    # Imported here, for the reason given in ``_check_permissions``.
+    from personal_agent.governance.permissions import canonical_arguments  # noqa: PLC0415
+
+    try:
+        if refused == canonical_arguments(arguments):
+            return canonical_arguments(mask_arguments(arguments, private))
+    except TypeError:
+        pass
+    return scrub_text(refused, arguments, private)
 
 
 def _quote(text: str | None, limit: int = 600) -> str:
@@ -734,13 +773,19 @@ async def _check_permissions(
     decision = decide_permission(
         tool_name, arguments, mode_str, session_rules=session_rules(session_id)
     )
+    # FRE-1941: the refused subject of a tool call is its arguments as JSON. The log holds it
+    # with each private value masked. The card and the refusal text keep the real one.
+    private = private_names(tool_def) if tool_def is not None else frozenset()
+    logged_subject = _logged_subject(tool_name, decision.refused, arguments, private)
+    # A session rule is a call's arguments as JSON, so its text holds the values too.
+    logged_rule = scrub_text(decision.rule, arguments, private) if decision.rule else None
     log.info(
         "permission_evaluated",
         tool_name=tool_name,
         mode=mode_str,
         decision=decision.decision,
-        rule=decision.rule,
-        refused_subject=decision.refused,
+        rule=logged_rule,
+        refused_subject=logged_subject,
         reason=decision.reason,
         explicit_ask=decision.explicit,
         worker=worker,
@@ -785,8 +830,8 @@ async def _check_permissions(
             event,
             tool_name=tool_name,
             mode=mode_str,
-            refused_subject=decision.refused,
-            rule=decision.rule,
+            refused_subject=logged_subject,
+            rule=logged_rule,
             worker=worker,
             trace_id=trace_ctx.trace_id,
             session_id=session_id,
@@ -971,7 +1016,7 @@ async def _check_permissions(
             log.info(
                 "approval_session_rule_added",
                 tool_name=tool_name,
-                rule=rule_text,
+                rule=scrub_text(rule_text, arguments, private),
                 worker=worker,
                 trace_id=trace_ctx.trace_id,
                 session_id=session_id,
@@ -1008,7 +1053,7 @@ async def _check_permissions(
         tool_name=tool_name,
         mode=mode_str,
         decision=answer.decision,
-        refused_subject=decision.refused,
+        refused_subject=logged_subject,
         worker=worker,
         trace_id=trace_ctx.trace_id,
         session_id=session_id,
@@ -1358,13 +1403,16 @@ class ToolExecutionLayer:
         # 3b. Full schema validation (required fields, types, nested structures)
         from personal_agent.tools.schema_validator import validate_tool_arguments
 
-        schema_errors = validate_tool_arguments(tool_def, filtered_arguments)
+        private = private_names(tool_def)
+        schema_errors = validate_tool_arguments(tool_def, filtered_arguments, private)
         if schema_errors:
             log.warning(
                 TOOL_SCHEMA_VALIDATION_FAILED,
                 tool_name=tool_name,
                 schema_errors=schema_errors,
-                arguments_preview={k: repr(v)[:80] for k, v in filtered_arguments.items()},
+                arguments_preview={
+                    k: repr(v)[:80] for k, v in mask_arguments(filtered_arguments, private).items()
+                },
                 trace_id=trace_ctx.trace_id,
             )
             return _failed(
@@ -1381,12 +1429,15 @@ class ToolExecutionLayer:
         # 4. Emit telemetry (start) — ADR-0129 D3 / FRE-1067: a real OTel span,
         # child of the currently open step span. span_id used in the retained
         # log records below (D3, AC-11) is the span's own id, not a hand-minted one.
+        # FRE-1941: the values of the call before the reserved parameters join them.
+        sent_values = dict(filtered_arguments)
         with tool_call_span(tool_name=tool_name) as span:
             span_id = format(span.get_span_context().span_id, "016x")
             log.info(
                 TOOL_CALL_STARTED,
                 tool_name=tool_name,
-                arguments=filtered_arguments,  # Log filtered arguments
+                # FRE-1941: a private value is logged as its type and length.
+                arguments=mask_arguments(filtered_arguments, private),
                 trace_id=trace_ctx.trace_id,
                 span_id=span_id,
             )
@@ -1433,15 +1484,27 @@ class ToolExecutionLayer:
                 span.record_exception(e)
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 detail = _exception_detail(tool_name, tool_def.error_codes, e, trace_ctx)
+                # FRE-1941: an error text can repeat an argument. The log holds the text with
+                # each private value masked, and for a call with one, a traceback built from it.
+                logged: dict[str, Any] = {}
+                if isinstance(e, ToolError):
+                    logged["exc_info"] = False
+                elif private and any(name in sent_values for name in private):
+                    logged["exc_info"] = False
+                    logged["exception"] = scrub_text(
+                        "".join(traceback.format_exception(e)), sent_values, private
+                    )
+                else:
+                    logged["exc_info"] = True
                 (log.warning if isinstance(e, ToolError) else log.error)(
                     TOOL_CALL_FAILED,
                     tool_name=tool_name,
-                    error=str(e),
+                    error=scrub_text(str(e), sent_values, private),
                     error_code=detail.code,
                     trace_id=trace_ctx.trace_id,
                     session_id=session_id,
                     span_id=span_id,
-                    exc_info=not isinstance(e, ToolError),
+                    **logged,
                 )
                 # FRE-402: preserve terminality (and its user-facing guidance) through
                 # the flatten so the orchestrator can short-circuit the reasoning loop.

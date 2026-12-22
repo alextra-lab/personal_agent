@@ -212,6 +212,17 @@ ask:
     reason: "Writes to the service."
 ```
 
+**Private parameters (FRE-1941).** Set `private=True` on a `ToolParameter` whose value must not
+stay in the logs, such as a coordinate or the free text of a calendar event. Each log record of
+the call then holds the type and the length of the value (`[private:str:12]`), not the value:
+`tool_call_started`, the error text and the traceback of `tool_call_failed`, the schema error,
+and the permission and approval events. The flag acts at the log call only. The tool, the loop
+gate, the permission rules and the approval card keep the real value, and the flag never
+reaches the schema that the model reads. Use it sparingly: searches, commands, dates and times
+help to diagnose a turn, and stay readable. The mask is text, so a mapped log field accepts it.
+It does not cover your own `log.*` calls inside the executor: do not log a private value there.
+The capture of a turn and the spans are separate writers and keep their own rules.
+
 ### Existing Tier 1 tools
 
 | Tool | File | Replaces | ADR |

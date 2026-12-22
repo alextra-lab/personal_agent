@@ -544,7 +544,7 @@ services:
   # Purpose: TLS termination (localhost SSH access) + HTTP entry point
   # Resource limit: 64MB RAM, 0.25 CPU
   caddy:
-    image: caddy:2.11.2-alpine@sha256:fce4f15aad23222c0ac78a1220adf63bae7b94355d5ea28eee53910624acedfa
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     container_name: cloud-sim-caddy
     # ADR-0132 D1: the Cloudflare Access service-token pair lives HERE and only
     # here. A separate file from /opt/seshat/.env precisely because the gateway

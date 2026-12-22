@@ -251,3 +251,49 @@ async def test_the_log_holds_the_town_and_never_the_coordinates(resolve: AsyncMo
     assert "Farville" in text
     assert "40.71284" not in text
     assert "74.00601" not in text
+
+
+# --- FRE-1884: the node that the turn will point to --------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_position_within_one_km_points_the_turn_at_the_stored_node(
+    resolve: AsyncMock,
+) -> None:
+    """The turn keeps its own fix, and also the key of the node that ingress reused."""
+    place = await _build(_memory(stored=_stored()), position=_position(_NEAR))
+
+    assert (place.latitude, place.longitude) == _NEAR  # type: ignore[attr-defined]
+    assert (place.location_latitude, place.location_longitude) == _NYC  # type: ignore[attr-defined]
+    record = place.record(datetime.now(UTC))  # type: ignore[attr-defined]
+    assert (record.latitude, record.longitude) == _NYC
+    assert record.town == "Springfield"
+
+
+@pytest.mark.asyncio
+async def test_a_moved_position_points_the_turn_at_the_node_that_was_written(
+    resolve: AsyncMock,
+) -> None:
+    place = await _build(_memory(stored=_stored()), position=_position(_FAR))
+
+    assert (place.location_latitude, place.location_longitude) == _FAR  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_coarse_deployment_keys_the_node_on_the_rounded_position(
+    monkeypatch: pytest.MonkeyPatch, resolve: AsyncMock
+) -> None:
+    monkeypatch.setattr(settings, "location_precision", "coarse")
+
+    place = await _build(_memory(stored=None), position=_position((40.71284, -74.00601)))
+
+    record = place.record(datetime.now(UTC))  # type: ignore[attr-defined]
+    assert (record.latitude, record.longitude) == (40.71, -74.01)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_a_position_has_no_node_even_with_a_stored_position() -> None:
+    place = await _build(_memory(stored=_stored()), tz="America/New_York")
+
+    assert place.location_latitude is None  # type: ignore[attr-defined]
+    assert place.record(datetime.now(UTC)).place_status == "unknown"  # type: ignore[attr-defined]

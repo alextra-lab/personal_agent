@@ -3677,6 +3677,8 @@ def _write_task_capture(ctx: ExecutionContext, *, outcome: str) -> None:
                 else None
             ),
             grounding=ctx.grounding_record,
+            # FRE-1884: the place of THIS turn, from its own request. Consolidation reads it.
+            turn_place=ctx.turn_place.record(ctx.turn_started_at),
             evidence_presence=derive_evidence_presence(
                 user_message=ctx.user_message,
                 assistant_response=ctx.final_reply,

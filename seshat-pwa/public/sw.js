@@ -11,7 +11,7 @@
  * activate handler evicts the previous version.
  */
 
-const CACHE_NAME = 'seshat-v85-fre-1928-builder-default-mark';
+const CACHE_NAME = 'seshat-v86-fre-1274-remove-safe-area-overlay';
 
 const PRECACHE_URLS = [
   '/',

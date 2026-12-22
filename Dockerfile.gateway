@@ -72,7 +72,7 @@ RUN groupadd --system --gid 65533 seshat-scripts && \
     useradd --system --uid 65533 --gid 65533 --no-create-home --home-dir /nonexistent \
       --shell /usr/sbin/nologin seshat-scripts
 
-# Docker CLI — needed to launch docker/mcp-gateway via mounted Docker socket (cloud MCP)
+# Docker CLI — the run_python and bash sandbox runs `docker run` through the mounted Docker socket
 COPY --from=docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/bin/docker /usr/local/bin/docker
 
 # Install uv for fast, reliable dependency management

@@ -1,13 +1,15 @@
 # MCP Tools — Quick Start
 
-**Audience:** Operators and developers using MCP-backed tools *today*  
-**Prerequisites:** Docker (for MCP Gateway), `uv` environment, config per ADR-0011
+**Status (FRE-1906, 2026-12-22):** No MCP server runs and no MCP gateway container exists (ADR-0156 D7.5). The MCP client code in `src/personal_agent/mcp/` is kept, and it is off by default (`AGENT_MCP_GATEWAY_ENABLED=false`). Read this page only when you start the client for a later server that ADR-0028 justifies. `.env.example` (section "MCP CLIENT") holds the settings.
+
+**Audience:** Operators and developers who start the MCP client for a new server  
+**Prerequisites:** a launch command for your server, `uv` environment, config per ADR-0011
 
 ---
 
 ## What you get
 
-The agent can call tools exposed by the **MCP Gateway** (containerized MCP servers) with the same governance and tracing as native tools. ADR: `docs/architecture_decisions/ADR-0011-mcp-gateway-integration.md`.
+When the client is on, the agent can call tools exposed by an MCP gateway or server with the same governance and tracing as native tools. ADR: `docs/architecture_decisions/ADR-0011-mcp-gateway-integration.md`.
 
 ---
 

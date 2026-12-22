@@ -370,21 +370,27 @@ MCP is **reserved** for integrations that genuinely cannot be Tier 1 or Tier 2:
 
 - **Browser automation** — requires stateful browser protocol (Playwright/CDP)
 - **Bidirectional streaming** — MCP's streaming model is needed
-- **Complex multi-server orchestration** — MCP Gateway's routing is essential
+- **Complex multi-server orchestration** — an MCP gateway's routing is essential
 
 ### Constraints
 - Every new MCP tool requires an ADR section justifying why Tier 1/2 is insufficient
 - MCP tools must be added to `config/governance/tools.yaml` as `allowed_in_modes: []` initially
 - Enable modes only after verifying the tool works with `mcp_gateway_enabled: true`
-- The MCP Gateway code in `src/personal_agent/mcp/` is preserved but disabled by default
-- No MCP server is enabled by default (ADR-0156 D7.5): `docker/mcp/run-gateway.sh` has an
-  empty default server set. `context7` and `sequentialthinking` were removed because they
-  copied `get_library_docs` and the `sequential-thinking` skill
+- **No MCP gateway runs, and no MCP server is enabled** (ADR-0156 D7.5). The MCP client code in
+  `src/personal_agent/mcp/` is kept for a later server that ADR-0028 justifies (ADR-0156 D6.6). It is
+  off: `mcp_gateway_enabled` is `false` by default, and the service start logs no MCP line.
+- To start the client, set `AGENT_MCP_GATEWAY_ENABLED=true`, a launch command in
+  `AGENT_MCP_GATEWAY_COMMAND` and the servers in `AGENT_MCP_GATEWAY_ENABLED_SERVERS` in `.env`
+  (see `.env.example`). `docker/mcp/run-gateway.sh` is the cloud launcher, and it exits with an
+  error while the server list is empty. `docker-compose.cloud.yml` sets none of these.
+- `context7` and `sequentialthinking` were removed because they copied `get_library_docs` and the
+  `sequential-thinking` skill
 - The MCP client maps a result with `isError: true` onto the tool contract
   (`MCPToolError`, code `mcp_tool_error`, ADR-0156 D6.6)
 
-### Currently preserved MCP tools (disabled, future use)
-- `mcp_browser_*` — browser automation (22 tools), reserved for future Playwright integration
+### Governance entries without a server
+- `config/governance/tools.yaml` still holds 22 `mcp_browser_*` entries (browser automation). No
+  MCP server provides these tools today.
 
 ---
 
@@ -402,7 +408,7 @@ MCP tools inject their full JSON schema into every request. Native tools use the
 
 ### Other benefits
 - **Zero subprocess overhead** — Tier 1 tools run in-process
-- **No Docker dependency** — MCP Gateway requires Docker daemon
+- **No Docker dependency** — an MCP gateway needs the Docker daemon
 - **Type-safe** — Pydantic tool definitions catch errors at registration time
 - **Governance integration** — `ToolExecutionLayer` applies mode/rate limits uniformly
 - **Testable** — httpx can be mocked; MCP required a live Docker container for integration tests

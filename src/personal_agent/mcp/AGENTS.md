@@ -1,6 +1,7 @@
-# MCP Gateway Integration
+# MCP Client (kept, off by default)
 
-Docker MCP Gateway integration for tool expansion.
+MCP client and gateway adapter for tool expansion. No MCP server runs today (ADR-0156 D7.5), and
+`mcp_gateway_enabled` is `false`. The client is kept for a later server (ADR-0156 D6.6).
 
 **Spec**: `../../docs/architecture_decisions/ADR-0011-mcp-gateway-integration.md`
 

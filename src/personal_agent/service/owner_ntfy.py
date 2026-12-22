@@ -35,6 +35,8 @@ log = structlog.get_logger(__name__)
 NTFY_URL_KEY = "AGENT_OWNER_NTFY_URL"
 DEFAULT_TIMEOUT_S: float = 5.0
 _TITLE = "Seshat gateway"
+#: The owner's phone shows no notification for the default priority (owner test, 2026-12-22, FRE-1881).
+_PRIORITY = "high"
 
 Opener = Callable[..., ContextManager[object]]
 
@@ -104,7 +106,11 @@ def _post(url: str, message: str, opener: Opener, timeout_s: float) -> str | Non
         request = urllib.request.Request(  # noqa: S310 - scheme is checked above
             url,
             data=message.encode("utf-8"),
-            headers={"Content-Type": "text/plain; charset=utf-8", "Title": _TITLE},
+            headers={
+                "Content-Type": "text/plain; charset=utf-8",
+                "Title": _TITLE,
+                "Priority": _PRIORITY,
+            },
             method="POST",
         )
         with opener(request, timeout=timeout_s) as response:  # noqa: S310

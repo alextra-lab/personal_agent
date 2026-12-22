@@ -102,6 +102,7 @@ async def test_a_send_posts_the_plain_text_line_and_logs_no_url(
     path, headers, body = received.requests[0]
     assert path == f"/{_TOPIC}"
     assert body == _MESSAGE.encode("utf-8")
+    assert headers["Priority"] == "high"
     assert headers["Content-Type"].startswith("text/plain")
     assert len(_events(entries, "owner_ntfy_sent")) == 1
     assert _TOPIC not in str(entries)

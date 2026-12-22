@@ -1016,3 +1016,54 @@ def test_the_run_after_the_first_names_only_what_is_new() -> None:
     third, _ = render(components, [row], [], NOW, 14, parse_previous_ids(first))
     assert "New since the last report: pkg GHSA-b (critical)." in third
     assert "pkg GHSA-a (high)" not in third
+
+
+def _next_entry(spec: str, fixed: str, name: str = "next") -> dict[str, object]:
+    return {
+        "package": {"ecosystem": "npm", "name": name},
+        "vulnerable_version_range": spec,
+        "patched_versions": fixed,
+    }
+
+
+# Recorded shape of GHSA-2xp9-vwfh-vxw4 (next.js, critical): one entry for the 15.5 line, one for 16.
+NEXT_ADVISORY = {
+    **_advisory("GHSA-2xp9-vwfh-vxw4", "2026-08-25T16:16:28Z"),
+    "severity": "critical",
+    "withdrawn_at": None,
+    "vulnerabilities": [
+        _next_entry(">= 10.0.0 < 15.5.24", "15.5.24"),
+        _next_entry("< 16.3.3", "16.3.3"),
+    ],
+}
+
+
+def test_the_fix_of_our_line_in_another_entry_of_the_same_advisory_excludes_the_pin() -> None:
+    def run(pin: str, advisory: dict[str, object] = NEXT_ADVISORY) -> list[str]:
+        found = recent_advisories(lambda u: [advisory], "vercel/next.js", LONG_AGO, pin, "next")
+        return [a.ident for a in found]
+
+    assert run("15.5.31") == []  # 15.5.24 is on our line 15.5 and below the pin: exact
+    assert run("15.5.24") == []  # equal to the fix of our line
+    assert run("15.5.20") == ["GHSA-2xp9-vwfh-vxw4"]  # our own line has a fix above the pin: a row
+    assert run("15.4.0") == ["GHSA-2xp9-vwfh-vxw4"]
+    assert run("16.3.3") == []  # the range "< 16.3.3" excludes it by itself
+    # The same without a package name (an inventory component).
+    found = recent_advisories(lambda u: [NEXT_ADVISORY], "o/r", LONG_AGO, "15.5.31")
+    assert found == []
+
+
+def test_a_fix_of_another_package_in_the_advisory_does_not_count() -> None:
+    mixed = {
+        **NEXT_ADVISORY,
+        "vulnerabilities": [
+            _next_entry("< 16.3.3", "16.3.3"),
+            _next_entry("< 2.0.0", "15.5.1", name="other-package"),
+        ],
+    }
+    # For the package next the only fix is 16.3.3, so the pin 15.5.31 stays covered by the range.
+    found = recent_advisories(lambda u: [mixed], "o/r", LONG_AGO, "15.5.31", "next")
+    assert [a.ident for a in found] == ["GHSA-2xp9-vwfh-vxw4"]
+    # Without a package name, each package is judged with its own fixes: next stays a row.
+    found = recent_advisories(lambda u: [mixed], "o/r", LONG_AGO, "15.5.31")
+    assert [a.ident for a in found] == ["GHSA-2xp9-vwfh-vxw4"]

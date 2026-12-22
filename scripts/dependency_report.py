@@ -395,6 +395,19 @@ def _own_line_fixed(entry: Mapping[str, object], pin: Version) -> bool:
     return any(_line(f) == _line(pin) and f <= pin for f in _fix_versions(entry))
 
 
+def _exact_fixed(
+    entry: Mapping[str, object], group: Sequence[Mapping[str, object]], pin: Version
+) -> bool:
+    """Tell whether the fixes of one package in one advisory show that the pin has the fix.
+
+    ``group`` holds the entries of the same package in the advisory. When they list more than one
+    fixed version in all (in one entry, or one in each entry), and one of them is on the line of the
+    pin and at or below the pin, the pin has the fix. That is exact.
+    """
+    parts = sum(len(_fix_parts(e)) for e in group)
+    return parts > 1 and any(_own_line_fixed(e, pin) for e in group)
+
+
 def _entry_is_old(entry: Mapping[str, object], pin: Version) -> bool:
     """One of the three signs of a probably old advisory (the caller checks the dates)."""
     return (
@@ -412,9 +425,11 @@ def _judge(
 ) -> tuple[str, str]:
     """Compare the ranges of one advisory with the pinned version.
 
-    An entry with several fix lines, one of them on the line of the pin and at or below it, excludes
-    the pin. That is exact, so the entry counts as excluded (``"6.2.20, 7.2.11, 7.4.6"`` and pin
-    7.4.12).
+    The fixes of one package in one advisory, from all its entries, show that the pin has the fix
+    when there is more than one and one of them is on the line of the pin and at or below it
+    (``"6.2.20, 7.2.11, 7.4.6"`` and pin 7.4.12, or two entries with the fixes 15.5.24 and 16.3.3
+    and pin 15.5.31). That is exact, so the entries count as excluded. An entry of another package
+    does not count.
 
     Returns:
         ``(verdict, note)``. The verdict is ``covered`` (a range includes the pin), ``wide`` (a range
@@ -443,8 +458,9 @@ def _judge(
     live = []
     for v in entries:
         covered = range_covers(str(v.get("vulnerable_version_range") or ""), pinned)
-        several_lines = len(_fix_parts(v)) > 1
-        if covered is not False and not (several_lines and _own_line_fixed(v, pin_key)):
+        name = str(_as_dict(v.get("package")).get("name") or "")
+        group = [e for e in entries if _same_package(_as_dict(e.get("package")).get("name"), name)]
+        if covered is not False and not _exact_fixed(v, group, pin_key):
             live.append((v, covered))
     if not live:
         return "clear", ""

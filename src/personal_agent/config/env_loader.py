@@ -150,7 +150,7 @@ def load_env_files(project_root: Path | None = None) -> None:
         log.info(
             "env_files_loaded",
             environment=env_name,
-            files=loaded_files,
+            loaded_files=loaded_files,
             project_root=str(project_root),
         )
     else:

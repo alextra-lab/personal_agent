@@ -412,7 +412,7 @@ verification by design (FRE-1375), and it is outside AC-5.
   of 10 or more general-knowledge probes once in `observe` and once in `enforce`. Compare the share
   of probes with `tool_rounds = 0` on the first attempt. Over the `enforce` run, also count the
   `grounding_heavy_gate_unavailable` warnings, which fire only when the heavy gate tries to apply.
-  A `grounding_enforcement_selected` event with `applied = heavy` is not a failure by itself,
+  A `grounding_enforcement_selected` event with `applied_level = heavy` is not a failure by itself,
   because a retained but inert selector still logs it. *Fails if* the `enforce` share is lower than
   the `observe` share by more than the bar recorded in the ticket, if the `enforce` share is zero,
   or if one or more `grounding_heavy_gate_unavailable` warnings appear.

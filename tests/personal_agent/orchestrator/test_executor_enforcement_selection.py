@@ -208,6 +208,29 @@ async def test_a_selection_changes_nothing_on_the_turn(level: EnforcementLevel) 
 
 
 @pytest.mark.asyncio
+async def test_the_selected_event_names_its_level_applied_level() -> None:
+    """FRE-1904: ``applied`` is a number in the log index, so the level text is ``applied_level``."""
+    ctx = _ctx()
+    resolver = AsyncMock(return_value=_selection(EnforcementLevel.LIGHT))
+    with (
+        patch("personal_agent.orchestrator.executor.settings") as cfg,
+        patch("personal_agent.orchestrator.executor._resolve_enforcement", resolver),
+        patch("personal_agent.orchestrator.executor.log") as logger,
+    ):
+        cfg.grounding_verification_mode = "enforce"
+        await _select_enforcement(ctx)
+
+    events = [
+        c.kwargs
+        for c in logger.info.call_args_list
+        if c.args[0] == "grounding_enforcement_selected"
+    ]
+    assert len(events) == 1
+    assert events[0]["applied_level"] == "light"
+    assert "applied" not in events[0]
+
+
+@pytest.mark.asyncio
 async def test_a_store_failure_falls_back_to_heavy() -> None:
     """Unmeasured means heavy, and a broken instrument is no better than no instrument.
 

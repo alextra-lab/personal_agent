@@ -140,7 +140,7 @@ class ReadGrant:
             )
         log.info(
             "worker_read_grant_made",
-            files=[f.real_path for f in files],
+            granted_files=[f.real_path for f in files],
             trace_id=trace_id,
         )
         return ReadGrant(tuple(files))

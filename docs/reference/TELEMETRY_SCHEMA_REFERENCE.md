@@ -76,3 +76,16 @@ A clash **inside one index** does not: Elasticsearch maps the field once, reject
 the event that writes another type, and keeps no record of the rejection. The `since`, `errors` and
 `refused` faults of FRE-1896 were of this kind. Catching them needs a runtime record of each
 rejected write, or a check of each event's field types in the code against the live mapping.
+
+## How to fix a clash (FRE-1896, FRE-1904)
+
+Rename the field in the event that holds the minority type. Do it in code only, and pick a name that no
+mapping and no other event uses (check it against this reference). One name then holds one type: a
+number keeps its name, a flag goes in `<name>_flag`, a text in `<name>_text`, a list in a name of its
+own. An event that Elasticsearch rejects is recorded by event name and field in
+`agent-monitors-es-write-failures` (FRE-1899).
+
+The reference joins types over all monthly indices. After a rename, the old type pair stays in the
+file until the old months leave under the retention policy, so a fixed clash does not vanish from the
+next regeneration. Regenerate after each renamed event has written once: a live field that the file
+lacks reports as drift.

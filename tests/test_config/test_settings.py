@@ -404,6 +404,28 @@ class TestEnvFileLoading:
                 os.environ.pop("PERSONAL_AGENT_INTEGRATION", None)
             os.environ.pop("FRE_1318_TEST_VAR", None)
 
+    def test_env_files_loaded_event_names_its_files_loaded_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FRE-1904: ``files`` is a number in the log index, so the file list is ``loaded_files``."""
+        from unittest.mock import patch
+
+        from personal_agent.config import env_loader
+
+        (tmp_path / ".env").write_text("FRE_1904_TEST_VAR=1\n")
+        monkeypatch.setenv("FRE_1904_TEST_VAR", "kept")
+        monkeypatch.setenv("APP_ENV", "test")
+        monkeypatch.setenv("PERSONAL_AGENT_INTEGRATION", "1")
+        monkeypatch.setattr(env_loader, "_env_loaded_for_root", None)
+
+        with patch.object(env_loader, "log") as mock_log:
+            env_loader.load_env_files(tmp_path)
+
+        events = [c.kwargs for c in mock_log.info.call_args_list if c.args[0] == "env_files_loaded"]
+        assert len(events) == 1
+        assert events[0]["loaded_files"] == [".env"]
+        assert "files" not in events[0]
+
 
 class TestLoadAppConfig:
     """Test load_app_config function."""

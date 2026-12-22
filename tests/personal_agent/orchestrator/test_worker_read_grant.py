@@ -462,3 +462,23 @@ class TestTheHelperReadsTheDeployedCode:
         payload = await _read(worker_layer(), grant, str(files["other"]))
         _refused(payload, "not_granted")
         assert str(code_root) in payload["error"]["message"]
+
+
+def test_the_grant_event_names_its_paths_granted_files(files: dict[str, Path]) -> None:
+    """FRE-1904: ``files`` is a number in the log index (``workspace_publish_committed``).
+
+    The list of granted paths goes in ``granted_files``, so the event is not rejected.
+    """
+    from unittest.mock import patch
+
+    with patch("personal_agent.governance.worker_read_grant.log") as mock_log:
+        grant = ReadGrant.for_task((str(files["named"]),), trace_id="t-1904")
+    try:
+        events = [
+            c.kwargs for c in mock_log.info.call_args_list if c.args[0] == "worker_read_grant_made"
+        ]
+        assert len(events) == 1
+        assert events[0]["granted_files"] == [str(files["named"].resolve())]
+        assert "files" not in events[0]
+    finally:
+        grant.close()

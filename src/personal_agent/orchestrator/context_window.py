@@ -99,7 +99,7 @@ def apply_context_window(
         log.warning(
             "unsupported_context_strategy_fallback",
             strategy=strategy,
-            fallback="truncate",
+            fallback_action="truncate",
             trace_id=trace_id,
             session_id=session_id,
         )

@@ -30,7 +30,9 @@ Build every Elasticsearch client with `telemetry/es_client.build_es_client()`. I
 `basic_auth`. Never put a credential in a URL, a log line or an exception message. On the `cloud`
 profile `require_es_credentials()` stops the gateway at start when the password is empty. A handler
 or a monitor attaches with `telemetry/es_attach.retry_es_attach`, so a 401 or a restart of
-Elasticsearch never blocks the start. A component that starts before the handler attaches must
+Elasticsearch never blocks the start: the retry does not end (every 60 s after its first fast
+tries, one log line), the container command of `seshat-gateway` waits at most 60 s for
+Elasticsearch, and `/health` stays 200 with `elasticsearch: disconnected` (FRE-1851). A component that starts before the handler attaches must
 not keep a copy of `es_handler.es_logger.client`: it would keep `None` for the whole run. Pass it a
 getter (the brainstem scheduler takes `es_logger_getter=_connected_es_logger`, FRE-1851). The
 handler owns the client and closes it at shutdown. The model never holds a credential: it reads through

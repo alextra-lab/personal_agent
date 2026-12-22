@@ -113,7 +113,7 @@ class TestWhatAShippedEventHolds:
         # The probes note (FRE-1864) is a start-up line for the console, before the handler is up.
         console_only = {
             "dev_broker_es_unavailable",
-            "dev_broker_es_gave_up",
+            "dev_broker_es_attach_continuing",
             "dev_broker_egress_probes_dropped",
         }
         literal = {
@@ -192,11 +192,17 @@ class TestTheAttachIsRetried:
         assert len(calls) == 3
         assert slept == [1.0, 2.0]
 
-    async def test_it_gives_up_after_the_last_delay_and_says_so(
+    async def test_it_goes_on_every_minute_after_the_list_and_attaches_at_the_end(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        async def attach(url: str, prefix: str) -> None:
-            return None
+        """FRE-1851: the list ends the fast tries, not the retries."""
+        handler = object()
+        answers: list[Any] = [None] * 6 + [handler]
+        quiet: list[bool] = []
+
+        async def attach(url: str, prefix: str, *, quiet_failure: bool = False) -> Any:
+            quiet.append(quiet_failure)
+            return answers.pop(0)
 
         slept: list[float] = []
 
@@ -207,9 +213,68 @@ class TestTheAttachIsRetried:
 
         assert (
             await server.attach_es_with_retry("http://es", "p", delays=(1.0, 2.0), sleep=sleep)
-            is None
+            is handler
         )
-        assert slept == [1.0, 2.0]
+        assert slept == [1.0, 2.0, 60.0, 60.0, 60.0, 60.0]
+        assert quiet == [False, False, False, True, True, True, True]
+
+    async def test_after_the_list_it_says_once_that_it_goes_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tests._helpers.log_capture import capture_log_records
+
+        answers: list[Any] = [None] * 12 + [object()]
+
+        async def attach(url: str, prefix: str, *, quiet_failure: bool = False) -> Any:
+            return answers.pop(0)
+
+        async def sleep(seconds: float) -> None:
+            return None
+
+        monkeypatch.setattr(server, "attach_es_handler", attach)
+        with capture_log_records() as records:
+            await server.attach_es_with_retry("http://es", "p", delays=(1.0, 2.0), sleep=sleep)
+        events = [r.get("event") for r in records]
+        assert events.count("dev_broker_es_attach_continuing") == 1
+        assert "dev_broker_es_gave_up" not in events
+
+    async def test_a_cancel_ends_the_endless_retry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def attach(url: str, prefix: str, *, quiet_failure: bool = False) -> None:
+            return None
+
+        async def sleep(seconds: float) -> None:
+            await asyncio.sleep(0)
+
+        monkeypatch.setattr(server, "attach_es_handler", attach)
+        task = asyncio.create_task(
+            server.attach_es_with_retry("http://es", "p", delays=(1.0,), sleep=sleep)
+        )
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not task.done()
+        task.cancel()
+        results = await asyncio.gather(task, return_exceptions=True)
+        assert isinstance(results[0], asyncio.CancelledError)
+
+    async def test_a_quiet_attach_does_not_log_the_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tests._helpers.log_capture import capture_log_records
+
+        class _Handler:
+            def __init__(self, *a: Any, **k: Any) -> None:
+                self.seen: list[bool] = []
+
+            async def connect(self, *, log_failure: bool = True) -> bool:
+                self.seen.append(log_failure)
+                return False
+
+        monkeypatch.setattr("personal_agent.telemetry.es_handler.ElasticsearchHandler", _Handler)
+        with capture_log_records() as records:
+            assert await server.attach_es_handler("http://es", "p", quiet_failure=True) is None
+            assert await server.attach_es_handler("http://es", "p") is None
+        events = [r.get("event") for r in records]
+        assert events == ["dev_broker_es_unavailable"]  # only the loud one
 
     def test_the_default_backoff_is_bounded(self) -> None:
         delays = server.ES_ATTACH_DELAYS

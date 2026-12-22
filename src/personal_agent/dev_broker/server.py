@@ -215,7 +215,9 @@ def check_price_map(config: BrokerConfig, model_config: ModelConfig) -> None:
         )
 
 
-async def attach_es_handler(url: str, index_prefix: str) -> ElasticsearchHandler | None:
+async def attach_es_handler(
+    url: str, index_prefix: str, *, quiet_failure: bool = False
+) -> ElasticsearchHandler | None:
     """Ship the broker's events to Elasticsearch, behind :class:`BrokerEventFilter` (FRE-1831).
 
     The broker works without it: an Elasticsearch that does not answer leaves the events on the
@@ -224,6 +226,8 @@ async def attach_es_handler(url: str, index_prefix: str) -> ElasticsearchHandler
     Args:
         url: The Elasticsearch URL.
         index_prefix: The index prefix (``agent-logs``).
+        quiet_failure: Log nothing when Elasticsearch does not answer. The endless retry sets it
+            after its list of fast tries (FRE-1851).
 
     Returns:
         The attached handler, or ``None`` when Elasticsearch did not answer.
@@ -232,8 +236,9 @@ async def attach_es_handler(url: str, index_prefix: str) -> ElasticsearchHandler
     from personal_agent.telemetry.es_handler import ElasticsearchHandler  # noqa: PLC0415
 
     handler = ElasticsearchHandler(url, index_prefix=index_prefix)
-    if not await handler.connect():
-        log.warning("dev_broker_es_unavailable", trace_id=None)
+    if not await (handler.connect(log_failure=False) if quiet_failure else handler.connect()):
+        if not quiet_failure:
+            log.warning("dev_broker_es_unavailable", trace_id=None)
         return None
     handler.addFilter(BrokerEventFilter())
     add_elasticsearch_handler(handler)
@@ -242,7 +247,8 @@ async def attach_es_handler(url: str, index_prefix: str) -> ElasticsearchHandler
 
 
 #: Seconds to wait before each further attempt to attach the Elasticsearch handler. The first
-#: attempt is at once. The list ends the retries: about nine minutes in all, no wait over a minute.
+#: attempt is at once. The list is the fast start: about nine minutes in all, no wait over a
+#: minute. The retries go on after it, each ``ES_ATTACH_STEADY_DELAY`` seconds (FRE-1851).
 ES_ATTACH_DELAYS: tuple[float, ...] = (
     2.0,
     4.0,
@@ -257,27 +263,34 @@ ES_ATTACH_DELAYS: tuple[float, ...] = (
     60.0,
 )
 
+#: Seconds between the tries after the list of delays.
+ES_ATTACH_STEADY_DELAY: float = 60.0
+
 
 async def attach_es_with_retry(
     url: str,
     index_prefix: str,
     *,
     delays: Sequence[float] = ES_ATTACH_DELAYS,
+    steady_delay: float = ES_ATTACH_STEADY_DELAY,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-) -> ElasticsearchHandler | None:
+) -> ElasticsearchHandler:
     """Attach the Elasticsearch handler, and retry while Elasticsearch does not answer (FRE-1831).
 
     Elasticsearch can start after the broker, and the broker must not start later because of it.
-    Run this as a background task (:func:`start_es_attach`).
+    Run this as a background task (:func:`start_es_attach`). The retries do not end: after the
+    list of delays it logs one line that it goes on, then tries every ``steady_delay`` seconds
+    with no line per try, until it attaches. Cancel the task to stop it (FRE-1851).
 
     Args:
         url: The Elasticsearch URL.
         index_prefix: The index prefix (``agent-logs``).
-        delays: The seconds to wait before each retry. The retries end with the list.
+        delays: The seconds to wait before each of the first retries.
+        steady_delay: The seconds to wait between the tries after ``delays``.
         sleep: The wait. A test passes its own.
 
     Returns:
-        The attached handler, or ``None`` when every attempt failed.
+        The attached handler.
     """
     for delay in (None, *delays):
         if delay is not None:
@@ -285,11 +298,15 @@ async def attach_es_with_retry(
         handler = await attach_es_handler(url, index_prefix)
         if handler is not None:
             return handler
-    log.warning("dev_broker_es_gave_up", attempts=len(delays) + 1, trace_id=None)
-    return None
+    log.warning("dev_broker_es_attach_continuing", every_seconds=steady_delay, trace_id=None)
+    while True:
+        await sleep(steady_delay)
+        handler = await attach_es_handler(url, index_prefix, quiet_failure=True)
+        if handler is not None:
+            return handler
 
 
-def start_es_attach(url: str, index_prefix: str) -> asyncio.Task[ElasticsearchHandler | None]:
+def start_es_attach(url: str, index_prefix: str) -> asyncio.Task[ElasticsearchHandler]:
     """Start the attach in the background and return at once.
 
     Args:
@@ -297,7 +314,7 @@ def start_es_attach(url: str, index_prefix: str) -> asyncio.Task[ElasticsearchHa
         index_prefix: The index prefix.
 
     Returns:
-        The task. Its result is the handler, or ``None`` after the last failed attempt.
+        The task. Its result is the handler. It ends only when it attaches or is cancelled.
     """
     return asyncio.create_task(attach_es_with_retry(url, index_prefix))
 

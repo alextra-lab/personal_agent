@@ -34,8 +34,12 @@ class ElasticsearchLogger:
         self.index_prefix = index_prefix
         self.client: AsyncElasticsearch | None = None
 
-    async def connect(self) -> bool:
+    async def connect(self, *, log_failure: bool = True) -> bool:
         """Connect to Elasticsearch.
+
+        Args:
+            log_failure: Log the failure. The background retry (FRE-1851) passes ``False`` after
+                its list of fast tries, so a long outage adds no line per try.
 
         Returns:
             True if connected successfully
@@ -57,7 +61,8 @@ class ElasticsearchLogger:
             log.info("elasticsearch_connected", version=info["version"]["number"])
             return True
         except Exception as e:
-            log.error("elasticsearch_connection_failed", error=str(e))
+            if log_failure:
+                log.error("elasticsearch_connection_failed", error=str(e))
             # A failed attach is retried (service/app.py, dev_broker). Close the half-open client,
             # or each retry leaks one connection pool.
             await self.disconnect()

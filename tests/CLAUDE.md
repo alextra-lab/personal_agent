@@ -54,3 +54,8 @@ Known residue (FRE-1920): the tests of local-primary behaviour (`test_local_turn
 `test_content_widening.py`, `test_fre1515_primary_request_parity.py`, the vision branch of
 `test_seshat_effort_primary_mode.py`) still read the bound primary. A move of `primary` from a local to
 a cloud deployment breaks them. A swap inside the same placement does not.
+
+**Base prompt size (FRE-1944):** `tests/personal_agent/orchestrator/test_fre1944_base_prompt_size.py` fails when
+the first call of an owner conversation (system prompt and every tool definition) grows past `LIMIT_CHARS`. When it
+fails, shorten or move the text that you added (a skill-provided tool is not in the first call). To keep it, raise
+`LIMIT_CHARS` in the same PR and name the price in the PR body. Never raise it to make CI pass without that.

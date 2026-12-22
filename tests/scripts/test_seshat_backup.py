@@ -656,6 +656,7 @@ def test_the_failure_push_goes_to_the_ntfy_topic_once_and_names_the_journal(
     assert done.returncode == 0, done.stderr
     assert len(rig.ntfy.posts) == 1
     assert rig.ntfy.posts[0]["title"] == title
+    assert rig.ntfy.posts[0]["priority"] == "high", "normal priority did not notify the phone"
     assert unit in rig.ntfy.posts[0]["body"]
     assert TOPIC not in rig.everything(done)
     assert not any(line.startswith(("exec", "ps", "stop", "start")) for line in _docker_lines(rig))

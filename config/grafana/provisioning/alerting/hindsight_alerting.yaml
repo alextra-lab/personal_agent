@@ -38,7 +38,7 @@ contactPoints:
     type: webhook
     disableResolveMessage: true
     settings:
-      url: ${HINDSIGHT_ALERT_NTFY_URL}?template=grafana
+      url: ${HINDSIGHT_ALERT_NTFY_URL}?template=grafana&priority=high
       httpMethod: POST
 groups:
 - orgId: 1

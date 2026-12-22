@@ -34,11 +34,25 @@ from personal_agent.telemetry import TraceContext
 from personal_agent.tools import get_default_registry
 from personal_agent.tools.executor import ToolExecutionLayer
 from personal_agent.tools.registry import ToolRegistry
-from personal_agent.tools.types import ToolDefinition
+from personal_agent.tools.types import ToolDefinition, ToolParameter
 from tests._helpers.permissions import use_rules
 
 _DENIED = ("bash", "notes_write", "artifact_write")
 _ALLOW = ["bash(echo *)", "notes_write", "artifact_write"]
+#: The real ``bash`` declares ``command``. The permission rules see declared parameters only
+#: (FRE-1747), so a stub without it would be asked about an empty command.
+_PARAMETERS = {
+    "bash": [
+        ToolParameter(
+            name="command",
+            type="string",
+            description="command",
+            required=True,
+            default=None,
+            json_schema=None,
+        )
+    ]
+}
 
 
 @pytest.fixture
@@ -75,7 +89,7 @@ def _layer(recorders: dict[str, _Recorder]) -> ToolExecutionLayer:
                 name=name,
                 description=name,
                 category="read_only",
-                parameters=[],
+                parameters=_PARAMETERS.get(name, []),
                 risk_level="low",
                 allowed_modes=["NORMAL", "ALERT", "DEGRADED"],
             ),

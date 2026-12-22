@@ -11,7 +11,7 @@
  * activate handler evicts the previous version.
  */
 
-const CACHE_NAME = 'seshat-v83-fre-1930-failures';
+const CACHE_NAME = 'seshat-v84-fre-1935-security-patch';
 
 const PRECACHE_URLS = [
   '/',

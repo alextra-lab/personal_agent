@@ -260,21 +260,19 @@ runs now. (`0.0.88` has been `latest` since 2026-12-17.) It starts: a stdio hand
 answered `initialize` with server `Playwright 1.66.0-alpha-2026-12-10` and listed 25 tools. Its two
 dependencies are exact versions. `0.0.88` (2026-12-17) needs Playwright `1.67.0-alpha-2026-12-17`.
 
-The change, for the owner's settings (master applies it, or sends it to the owner):
+The change that master applied on 2026-12-22, with the owner's yes:
 
 1. In `~/.claude/settings.json`, set `"playwright@claude-plugins-official": false` under
    `enabledPlugins`.
 2. Add a user-scope MCP server that runs the pinned version:
    `claude mcp add --scope user playwright -- npx -y @playwright/mcp@0.0.87`
 3. The tool names change from `mcp__plugin_playwright_playwright__*` to `mcp__playwright__*`.
-   Rename the `mcp__plugin_playwright_playwright__*` entries of `.claude/settings.local.json` to
-   match, or name the server `plugin_playwright_playwright` in step 2. The second keeps every
-   existing rule. Not tested.
+   The 13 permission entries of `.claude/settings.local.json` have the new names.
 
 A project `.mcp.json` entry is not enough on its own. The plugin server stays enabled and keeps
 running `@latest`, and the project server only adds a second one. Raise the pin on purpose, after a
-read of the release notes, as for any library (`LIBRARY_UPDATES.md`). Until the owner applies the
-change, the plugin runs `@latest`, and criterion 4 of FRE-1919 is open.
+read of the release notes, as for any library (`LIBRARY_UPDATES.md`). A session that
+started before the change keeps the plugin until it restarts.
 
 ### Authority
 

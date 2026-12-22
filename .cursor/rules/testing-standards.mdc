@@ -18,11 +18,10 @@ CI and default dev runs use `make test` only.
 
 Mark with **both** `@pytest.mark.integration` and `@pytest.mark.requires_llm_server` if the test:
 
-- Creates a **real** `LocalLLMClient()` and calls `.respond()` or `.get_dspy_lm()`
+- Creates a **real** `LocalLLMClient()` and calls `.respond()`
 - Creates a **real** `Orchestrator()` and calls `handle_user_request()` — even with `LocalLLMClient` patched (see bypass warning below)
 - Calls `extract_entities_and_relationships()` directly (routes to `reasoning` model via `entity_extraction_role`)
-- Calls `generate_reflection_entry()` or `generate_reflection_dspy()` without mocking
-- Runs a DSPy predictor (`predictor(...)` — not just `configure_dspy_lm()` or `dspy.LM()` which are safe)
+- Calls `generate_reflection_entry()` without mocking
 
 ```python
 # GOOD — properly gated
@@ -41,7 +40,7 @@ async def test_entity_extraction_python():
 
 ## The Reflection Bypass Problem
 
-`Orchestrator().handle_user_request()` always triggers a post-task reflection that calls `ModelRole.REASONING` via DSPy — **regardless of executor-level patching**.
+`Orchestrator().handle_user_request()` always triggers a post-task reflection that calls the `captains_log` role through `LiteLLMClient` — **regardless of executor-level patching**.
 
 **Why**: `reflection.py` creates its own `LocalLLMClient()` at line 144, completely bypassing `@patch("personal_agent.orchestrator.executor.LocalLLMClient")`.
 
@@ -59,10 +58,6 @@ If you add a new test directory that calls `handle_user_request()`, add an equiv
 
 | Operation | Live LLM? | Notes |
 | --------- | --------- | ----- |
-| `dspy.LM(...)` | No | Object creation only, no network call |
-| `dspy.configure(lm=...)` | No | Sets global state only |
-| `configure_dspy_lm(role=...)` | No | Returns LM object, no call |
-| `predictor(question=...)` | **Yes** | Calls model — needs mock or integration mark |
 | `LocalLLMClient()` | No | Loads config, no network call |
 | `llm_client.respond(...)` | **Yes** | HTTP call to LM Studio |
 | `extract_entities_and_relationships()` | **Yes** | Uses `entity_extraction_role: reasoning` |

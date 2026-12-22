@@ -1,88 +1,57 @@
-"""Tests for GenerateReflection Phase 2 fields (ADR-0056 §D6 DSPy extension).
+"""Tests for the failure-path fields of a reflection (ADR-0056 §D6).
 
 Tests verify:
-1. GenerateReflection signature includes failure_excerpt and had_errors inputs
-2. GenerateReflection signature includes failure_path_fix_what and failure_path_fix_location outputs
-3. generate_reflection_dspy passes the flag-off short-circuit correctly
+1. The failure excerpt and ``had_errors`` are inputs of the prompt
+2. ``failure_path_fix_what`` and ``failure_path_fix_location`` are outputs of the schema
 """
 
 from __future__ import annotations
 
-import pytest
+from personal_agent.captains_log.reflection_output import (
+    ReflectionInputs,
+    ReflectionOutput,
+    reflection_tool,
+    render_reflection_prompt,
+)
+
+_INPUTS = ReflectionInputs(
+    **{
+        "user_message": "u",
+        "steps_count": 1,
+        "final_state": "COMPLETED",
+        "reply_length": 5,
+        "telemetry_summary": "t",
+        "metrics_summary": "m",
+        "failure_excerpt": '{"error_summary": "boom"}',
+        "had_errors": True,
+        "prompt_manifest": "p",
+    }
+)
 
 
-def test_generate_reflection_has_failure_excerpt_input() -> None:
-    """GenerateReflection has failure_excerpt as an input field."""
-    try:
-        import dspy  # noqa: F401
+def test_reflection_has_failure_excerpt_input() -> None:
+    """The prompt carries failure_excerpt as an input."""
+    prompt = render_reflection_prompt(_INPUTS)
 
-        from personal_agent.captains_log.reflection_dspy import GenerateReflection
-
-        if GenerateReflection is None:
-            pytest.skip("DSPy not available")
-
-        # Introspect the signature fields
-        sig = GenerateReflection
-        # DSPy v2 stores fields on the signature class
-        input_fields = sig.input_fields() if callable(getattr(sig, "input_fields", None)) else {}
-        # Alternative: check class annotations
-        annotations = getattr(sig, "__annotations__", {})
-        assert "failure_excerpt" in annotations or "failure_excerpt" in input_fields, (
-            "GenerateReflection must have 'failure_excerpt' input field (ADR-0056 §D6)"
-        )
-    except ImportError:
-        pytest.skip("DSPy not installed")
+    assert "[failure_excerpt]" in prompt
+    assert '{"error_summary": "boom"}' in prompt
 
 
-def test_generate_reflection_has_had_errors_input() -> None:
-    """GenerateReflection has had_errors as an input field."""
-    try:
-        import dspy  # noqa: F401
-
-        from personal_agent.captains_log.reflection_dspy import GenerateReflection
-
-        if GenerateReflection is None:
-            pytest.skip("DSPy not available")
-
-        annotations = getattr(GenerateReflection, "__annotations__", {})
-        assert "had_errors" in annotations, (
-            "GenerateReflection must have 'had_errors' input field (ADR-0056 §D6)"
-        )
-    except ImportError:
-        pytest.skip("DSPy not installed")
+def test_reflection_has_had_errors_input() -> None:
+    """The prompt carries had_errors as an input."""
+    assert "[had_errors]" in render_reflection_prompt(_INPUTS)
 
 
-def test_generate_reflection_has_failure_path_fix_what_output() -> None:
-    """GenerateReflection has failure_path_fix_what as an output field."""
-    try:
-        import dspy  # noqa: F401
+def test_reflection_has_failure_path_fix_what_output() -> None:
+    """The schema has failure_path_fix_what as an output field."""
+    properties = reflection_tool()["function"]["parameters"]["properties"]
 
-        from personal_agent.captains_log.reflection_dspy import GenerateReflection
-
-        if GenerateReflection is None:
-            pytest.skip("DSPy not available")
-
-        annotations = getattr(GenerateReflection, "__annotations__", {})
-        assert "failure_path_fix_what" in annotations, (
-            "GenerateReflection must have 'failure_path_fix_what' output field (ADR-0056 §D6)"
-        )
-    except ImportError:
-        pytest.skip("DSPy not installed")
+    assert "failure_path_fix_what" in properties
+    assert "failure_path_fix_what" in ReflectionOutput.model_fields
 
 
-def test_generate_reflection_has_failure_path_fix_location_output() -> None:
-    """GenerateReflection has failure_path_fix_location as an output field."""
-    try:
-        import dspy  # noqa: F401
+def test_reflection_has_failure_path_fix_location_output() -> None:
+    """The schema has failure_path_fix_location as an output field."""
+    properties = reflection_tool()["function"]["parameters"]["properties"]
 
-        from personal_agent.captains_log.reflection_dspy import GenerateReflection
-
-        if GenerateReflection is None:
-            pytest.skip("DSPy not available")
-
-        annotations = getattr(GenerateReflection, "__annotations__", {})
-        assert "failure_path_fix_location" in annotations, (
-            "GenerateReflection must have 'failure_path_fix_location' output field (ADR-0056 §D6)"
-        )
-    except ImportError:
-        pytest.skip("DSPy not installed")
+    assert "failure_path_fix_location" in properties

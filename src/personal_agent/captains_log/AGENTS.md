@@ -5,7 +5,7 @@ Self-reflective learning system for the Personal AI Agent.
 **Spec**: `../../docs/architecture/CAPTAINS_LOG_SPEC_v0.1.md`
 **ADR**: `../../docs/architecture_decisions/ADR-0010-structured-llm-outputs-via-pydantic.md`
 **Linear feedback (promotion + polling)**: `../../docs/specs/SELF_IMPROVEMENT_FEEDBACK_LOOP_SPEC.md`, ADR-0040, operator guide `../../docs/guides/LINEAR_FEEDBACK_LOOP.md`, env vars in `.env.example` (sections *Insights* and *Captain's Log → Linear*).
-**Prototype**: `experiments/dspy_prototype/test_case_a_reflection.py` (E-008)
+**History**: DSPy generated the reflection until FRE-1938 (2026-12-22); ADR-0010 holds the status note.
 
 ## File Naming Convention
 
@@ -58,74 +58,49 @@ captains_log/
 ├── manager.py            # Log entry management, file I/O
 ├── archive.py            # Find/restore archived entries for dedup + promotion (FRE-1609)
 ├── models.py             # Pydantic models (CaptainLogEntry, ProposedChange)
-├── reflection.py         # Main reflection generation (DSPy + manual fallback)
-├── reflection_dspy.py    # DSPy ChainOfThought implementation (ADR-0010)
+├── reflection.py         # Reflection generation: one structured call, basic fallback
+├── reflection_output.py  # ReflectionOutput schema, input texts, system prompt (FRE-1938)
 └── AGENTS.md             # This file
 ```
 
 ## Reflection Generation (ADR-0010)
 
-Captain's Log uses **DSPy ChainOfThought** for structured reflection generation:
+A reflection is **one structured call** through `LiteLLMClient` on the `captains_log` role
+(FRE-1938). The client gives the cost gate, the egress guard, tracing and retries. The answer is
+a forced tool call whose parameters are the JSON schema of `ReflectionOutput`, validated with
+Pydantic.
 
 ### Architecture
 
 ```
-┌─────────────────────────────────────────┐
-│  generate_reflection_entry()            │
-│  (orchestrator/executor.py)             │
-└──────────────┬──────────────────────────┘
-               │
-               ▼
-┌──────────────────────────────────────────────────┐
-│  reflection.py:generate_reflection_entry()       │
-│  - Try DSPy ChainOfThought (if available)        │
-│  - Fallback to manual JSON parsing               │
-│  - Final fallback: basic reflection              │
-└──────────────┬───────────────────────────────────┘
-               │
-               ├─── DSPy available? ──────────────┐
-               │                                   │
-               ▼ YES                              ▼ NO
-┌──────────────────────────────┐   ┌─────────────────────────┐
-│  reflection_dspy.py          │   │  Manual JSON Parsing    │
-│  - GenerateReflection sig    │   │  - REFLECTION_PROMPT    │
-│  - DSPy ChainOfThought       │   │  - _parse_reflection()  │
-│  - 100% reliability (E-008)  │   │  - Fallback option      │
-└──────────────────────────────┘   └─────────────────────────┘
+orchestrator/executor.py
+  └─ reflection.py:generate_reflection_entry()
+       ├─ trace events → telemetry summary, failure excerpt, prompt manifest, metrics
+       │    (computed by code, never by the model)
+       ├─ reflection_output.py: render_reflection_prompt(ReflectionInputs)
+       ├─ get_llm_client_for_key(<captains_log key>, budget_role="captains_log", mode=<binding mode>)
+       │    .respond(tools=[emit_reflection], tool_choice=forced, priority=BACKGROUND)
+       ├─ _parse_reflection_output()  → ReflectionOutput  (tool arguments, else JSON content)
+       └─ _entry_from_output()        → CaptainLogEntry
+  failed call or invalid answer → _create_basic_reflection_entry() (task metadata only)
 ```
 
-### DSPy Signature
+A deployment that refuses a forced `tool_choice` (`supports_forced_tool_use` false) gets `auto`
+with the same tool (FRE-1647). Thinking counts toward `max_tokens`, so the ceiling is 16384.
 
-The `GenerateReflection` signature (from E-008 Test Case A):
+### Output schema
 
-```python
-class GenerateReflection(dspy.Signature):
-    """Generate structured reflection on task execution."""
-
-    # Inputs
-    user_message: str
-    steps_count: int
-    final_state: str
-    reply_length: int
-    telemetry_summary: str  # Key events, LLM calls, tool calls, errors
-
-    # Outputs (structured, validated)
-    rationale: str
-    proposed_change_what: str  # Empty string if no change
-    proposed_change_why: str
-    proposed_change_how: str
-    supporting_metrics: str  # Comma-separated
-    impact_assessment: str  # Empty string if none
-```
+`ReflectionOutput` carries the output field texts of the former `GenerateReflection` signature:
+`rationale`, `proposed_change_what/why/how/category/scope`, `impact_assessment`,
+`failure_path_fix_what`, `failure_path_fix_location`, `missing_skill_names`. Every field is a
+string, and `""` means "nothing to say". `null` and a list are read as text. A category or scope
+outside its vocabulary keeps the proposal without it.
 
 ### Usage Pattern
-
-**In application code (orchestrator):**
 
 ```python
 from personal_agent.captains_log.reflection import generate_reflection_entry
 
-# After task completion
 entry = await generate_reflection_entry(
     user_message=user_message,
     trace_id=trace_id,
@@ -133,181 +108,45 @@ entry = await generate_reflection_entry(
     final_state=state_machine.current_state,
     reply_length=len(reply),
 )
-
-# Entry is automatically saved by CaptainLogManager
-```
-
-**DSPy implementation (reflection_dspy.py):**
-
-```python
-# Configure DSPy with REASONING model
-# Use dspy.context() for background tasks (reflection runs in background)
-lm = llm_client.get_dspy_lm(role=ModelRole.REASONING)
-
-# Use context manager to avoid async task conflicts
-with dspy.context(lm=lm):
-    # Create ChainOfThought predictor
-    reflection_generator = dspy.ChainOfThought(GenerateReflection)
-
-# Generate structured reflection
-result = reflection_generator(
-    user_message=user_message[:200],
-    steps_count=steps_count,
-    final_state=final_state,
-    reply_length=reply_length,
-    telemetry_summary=telemetry_summary,
-)
-
-# Convert to CaptainLogEntry (type-safe, no manual parsing)
-entry = CaptainLogEntry(
-    rationale=result.rationale,
-    proposed_change=ProposedChange(
-        what=result.proposed_change_what,
-        why=result.proposed_change_why,
-        how=result.proposed_change_how,
-    ) if result.proposed_change_what.strip() else None,
-    supporting_metrics=[m.strip() for m in result.supporting_metrics.split(",")],
-    impact_assessment=result.impact_assessment if result.impact_assessment.strip() else None,
-    # ... other fields ...
-)
 ```
 
 ### Fallback Strategy
 
-**3-tier fallback for robustness:**
+1. **The structured call** — the reflection with insights.
+2. **Basic reflection** — when the call raises (model down, budget denied, egress blocked,
+   timeout) or the answer is empty, truncated or invalid. Task metadata only, no model.
+   `had_errors` and `telemetry_available` are set on both paths (FRE-1612).
 
-1. **DSPy ChainOfThought** (preferred)
-   - 100% reliability (E-008: 0/5 parse failures)
-   - ~30-40% code reduction
-   - +21% latency overhead (acceptable: 11.8s → 14.3s)
-
-2. **Manual JSON parsing** (fallback if DSPy fails)
-   - Original implementation
-   - Handles cases where DSPy unavailable or fails
-   - Uses `REFLECTION_PROMPT` with structured JSON instructions
-
-3. **Basic reflection** (final fallback)
-   - Minimal metadata only
-   - No LLM call
-   - Ensures system never fails to create reflection
-
-### Telemetry Integration
-
-DSPy reflection logs events for monitoring:
+### Telemetry
 
 ```python
-log.info("attempting_dspy_reflection", trace_id=trace_id)
-log.info("dspy_reflection_succeeded", has_proposal=..., metrics_count=...)
-log.warning("dspy_reflection_failed_fallback_manual", error_type=..., error_message=...)
+log.info("attempting_reflection", trace_id=trace_id)
+log.info("reflection_succeeded", has_proposal=..., metrics_count=...)
+log.warning("reflection_parse_failed", error=..., trace_id=trace_id)   # invalid answer
+log.warning("all_reflection_methods_failed_fallback_basic", error_type=..., error_message=...)
+log.warning("missing_skill_requested", requested_name=..., session_id=...)
 ```
 
-**Metrics to track:**
-- DSPy success rate (target: >95%, E-008 achieved 100%)
-- Latency (DSPy vs manual)
-- Parse failure rate (target: <5%)
-- Fallback frequency
-
-## Performance Characteristics
-
-Based on E-008 Test Case A evaluation:
-
-| Metric | DSPy ChainOfThought | Manual JSON | Improvement |
-|--------|---------------------|-------------|-------------|
-| Parse Failures | 0% (0/5) | ~5-10% | ✅ 100% reliable |
-| Code Complexity | ~25 lines | ~40 lines | ✅ 30-40% reduction |
-| Latency | 14.3s avg | 11.8s avg | ⚠️ +21% overhead |
-| Maintainability | High (signature-based) | Medium (prompt templates) | ✅ Better |
-
-**Verdict**: +21% latency acceptable for reflection quality and maintainability gains.
+`all_reflection_methods_failed_fallback_basic` is in the ADR-0056 error-monitor allowlist.
 
 ## Testing
 
 ```bash
-# Unit tests (DSPy signature, fallback logic)
-pytest tests/test_captains_log/ -v -k reflection
-
-# Integration tests (full reflection generation)
-pytest tests/test_captains_log/ -v -k test_generate_reflection_entry --integration
-
-# Measure parse failure rate
-pytest tests/test_captains_log/ -v -k test_reflection_parse_failure_rate
+flock /tmp/seshat-pytest.lock make test-file FILE=tests/test_captains_log/test_fre1938_reflection_one_call.py
 ```
 
-## Debugging DSPy Reflections
+`tests/_helpers/reflection_call.py` stubs the trace fetch, the role resolution and the client, so
+the prompt, the parse and the entry run for real. No test calls a model.
 
-**Inspect DSPy module history:**
-
-```python
-import dspy
-
-# After running reflection
-lm = dspy.settings.lm  # Get configured LM
-print(lm.history)  # View all calls made by DSPy
-
-# Inspect last call
-last_call = lm.history[-1]
-print(last_call['prompt'])    # Prompt sent to LLM
-print(last_call['response'])  # Raw LLM response
-```
-
-**Check telemetry logs:**
+## Debugging Reflections
 
 ```bash
-# Find DSPy reflection events
-rg "dspy_reflection" telemetry/events.jsonl
-
-# Find fallback events (indicates DSPy failure)
-rg "fallback_manual" telemetry/events.jsonl
+# A reflection that fell back to the basic entry
+rg "all_reflection_methods_failed_fallback_basic" telemetry/events.jsonl
 ```
 
-## Common Patterns
-
-**Successful DSPy reflection:**
-
-```json
-{
-  "event": "dspy_reflection_started",
-  "trace_id": "abc-123",
-  "steps_count": 3
-}
-{
-  "event": "dspy_configured_for_reflection",
-  "model_role": "reasoning",
-  "trace_id": "abc-123"
-}
-{
-  "event": "dspy_reflection_generated",
-  "has_proposed_change": true,
-  "supporting_metrics_count": 3,
-  "trace_id": "abc-123"
-}
-{
-  "event": "dspy_reflection_succeeded",
-  "has_proposal": true,
-  "metrics_count": 3,
-  "trace_id": "abc-123"
-}
-```
-
-**DSPy failure with fallback:**
-
-```json
-{
-  "event": "dspy_reflection_failed",
-  "error_type": "ValidationError",
-  "error_message": "...",
-  "trace_id": "abc-123"
-}
-{
-  "event": "dspy_reflection_failed_fallback_manual",
-  "trace_id": "abc-123"
-}
-{
-  "event": "attempting_manual_reflection",
-  "dspy_available": true,
-  "trace_id": "abc-123"
-}
-```
+Read the model call of a reflection in Tempo or in `model_call_completed` events by the
+reflection's trace (`captains_log_reflection`).
 
 ## Deterministic Metrics Extraction (ADR-0014)
 
@@ -470,24 +309,11 @@ cpu_timeline = [
 ]
 ```
 
-### Integration with DSPy
+### Integration with the reflection call
 
-DSPy signature **simplified** (no longer generates metrics):
-
-```python
-class GenerateReflection(dspy.Signature):
-    # Inputs (metrics pre-formatted)
-    user_message: str
-    metrics_summary: str  # "cpu: 9.3%, duration: 5.4s" (pre-formatted)
-    telemetry_summary: str
-
-    # Outputs (metrics removed - extracted deterministically)
-    rationale: str
-    proposed_change_what: str
-    proposed_change_why: str
-    proposed_change_how: str
-    impact_assessment: str
-```
+The schema has no metrics field. The metrics reach the model as a pre-formatted input
+(`metrics_summary`: `"cpu: 9.3%, duration: 5.4s"`), and the entry takes them from
+`extract_metrics_from_summary()`.
 
 **LLM now focuses on:**
 - Analyzing what happened (rationale)
@@ -523,14 +349,13 @@ pytest tests/test_captains_log/test_manager.py -v
 
 - `metrics_extraction.py`: Deterministic extraction functions
 - `models.py`: `Metric` model definition
-- `reflection_dspy.py`: DSPy with deterministic extraction
-- `reflection.py`: Manual fallback with deterministic extraction
+- `reflection.py`: builds the entry with deterministic extraction
+- `reflection_output.py`: the schema and the prompt texts
 
 ## Dependencies
 
-- `dspy`: Structured LLM outputs via ChainOfThought
 - `pydantic`: Data validation (CaptainLogEntry, ProposedChange, Metric)
-- `personal_agent.llm_client`: LocalLLMClient + DSPy integration
+- `personal_agent.llm_client`: `LiteLLMClient` through `get_llm_client_for_key`
 - `personal_agent.telemetry`: Structured logging
 - `personal_agent.brainstem.sensors`: RequestMonitor (metrics_summary source)
 
@@ -544,7 +369,7 @@ ruff check src/personal_agent/captains_log/
 
 ## Critical
 
-- **DSPy preferred, fallback required**: Always maintain manual fallback for robustness
+- **Basic fallback required**: A failed call or an invalid answer still stores a basic reflection
 - **Trace all reflections**: Every reflection must have trace_id for debugging
 - **Monitor parse failures**: Alert if failure rate >5% (should be 0% with deterministic extraction)
 - **Never block on reflection**: Use async, don't fail task if reflection fails
@@ -553,10 +378,9 @@ ruff check src/personal_agent/captains_log/
 
 ## Related
 
-- `llm_client/AGENTS.md`: DSPy adapter usage patterns
-- `llm_client/dspy_adapter.py`: DSPy configuration utilities
+- `llm_client/AGENTS.md`: client usage patterns
 - `brainstem/sensors/AGENTS.md`: RequestMonitor and sensor caching
-- ADR-0010: Decision rationale for DSPy adoption
+- ADR-0010: Structured outputs via Pydantic (status note: DSPy removed 2026-12-22, FRE-1938)
 - ADR-0012: Request-Scoped Metrics Monitoring (metrics_summary source)
 - ADR-0014: Structured Metrics in Captain's Log (deterministic extraction)
 - ADR-0015: Tool Call Performance Optimization (sensor caching motivation)

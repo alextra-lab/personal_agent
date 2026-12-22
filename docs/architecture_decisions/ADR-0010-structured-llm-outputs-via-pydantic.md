@@ -8,6 +8,16 @@
 **Related ADRs:** ADR-0009 (Streaming), ADR-0003 (Model Stack)
 **Related Experiments:** E-008 (DSPy Prototype Evaluation)
 
+> **Status note, 2026-12-22 (FRE-1938): DSPy is removed.** The owner decided: "Remove dspy. We
+> never invested in using properly." DSPy served one feature, the Captain's Log reflection, as one
+> `ChainOfThought` over one signature, with no optimizer. It needed its own model adapter and its
+> own cost gate beside the normal client, and its cloud calls skipped the layer-2 egress hook of
+> ADR-0141 D2. The reflection now makes one structured call through `LiteLLMClient` on the
+> `captains_log` role: a forced tool whose schema is a Pydantic model, validated after the call.
+> The rest of this ADR is history: the decision to type structured outputs with Pydantic stands,
+> and the DSPy adoption and the E-008 results do not. `instructor` and similar libraries
+> were rejected: one call does not justify a dependency.
+
 ---
 
 ## 1. Context

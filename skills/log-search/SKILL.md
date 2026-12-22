@@ -83,7 +83,7 @@ Use `<family>-*`. The tool takes the family name without `-*`.
 | `agent-logs-*` | All structured log events | `@timestamp` |
 | `agent-topology-*` | Per-turn routing and planning facts | `@timestamp` |
 | `agent-captains-captures-*` | Captain's Log, one document for each request | `timestamp` |
-| `agent-captains-reflections-*` | DSPy self-reflection output | `timestamp` |
+| `agent-captains-reflections-*` | Self-reflection output | `timestamp` |
 | `agent-insights-*` | Cross-session insights and anomalies | `timestamp` |
 | `agent-monitors-slm-health-*` | Probes of the local model server (the `service-health` skill reads them) | `probed_at` |
 | `agent-monitors-cache-reset-cadence-*`, `agent-monitors-projector-health-*` | Monitors | `@timestamp` |

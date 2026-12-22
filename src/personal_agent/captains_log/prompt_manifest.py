@@ -8,9 +8,8 @@ FRE-1608: the per-callsite mean user rating was removed from the manifest. On th
 0-3 scale 2,276 of 2,317 ratings are 2, so the mean carried no signal and every
 reflection read "2.00/3" as low quality.
 
-The manifest is injected as a ``prompt_manifest`` input field on
-``GenerateReflection`` (``captains_log/reflection_dspy.py``) and mirrors the
-content in the manual ``REFLECTION_PROMPT`` template.  It is built inside
+The manifest is injected as the ``prompt_manifest`` input of the reflection prompt
+(``ReflectionInputs`` in ``captains_log/reflection_output.py``).  It is built inside
 ``generate_reflection_entry`` (``captains_log/reflection.py``) right after
 ``get_trace_events`` so no extra query is needed to retrieve the identity data.
 """

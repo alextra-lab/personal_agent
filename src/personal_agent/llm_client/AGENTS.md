@@ -23,7 +23,6 @@ llm_client/
 ├── litellm_client.py      # LiteLLMClient — the one dispatch class, both placements
 ├── concurrency.py         # InferenceConcurrencyController + process-wide singleton
 ├── inflight.py            # In-flight local-call registry: dispatch + last-byte stamps (FRE-1433, ADR-0144 D4)
-├── dspy_adapter.py        # DSPy integration for structured outputs (ADR-0010)
 ├── adapters.py            # Response/request adapters
 ├── history_sanitiser.py   # tool_call/tool_result consistency before dispatch
 ├── prompt_identity.py     # Prompt identity derivation (ADR-0078)
@@ -59,50 +58,20 @@ the current selection + binding (`config/model_roles.yaml`). Use
 key already resolved elsewhere (it skips the user-selection guardrail and
 fails loudly on an unknown key).
 
-### Structured Outputs with DSPy (ADR-0010)
+### Structured Outputs (ADR-0010)
 
-DSPy configuration is independent of the client above — `configure_dspy_lm()`
-resolves a `dspy.LM` directly from a role or model key:
+A structured answer is one `respond` call with a Pydantic model behind it, validated after the
+call. There is no library beside the client (DSPy was removed in FRE-1938). Two request forms:
 
-```python
-import dspy
-from personal_agent.llm_client.dspy_adapter import configure_dspy_lm
-from personal_agent.llm_client.types import ModelRole
+- **A forced tool** whose `parameters` are `Model.model_json_schema()`. Every dialect accepts a
+  tool. A deployment that refuses a forced `tool_choice` gets `"auto"` with the same tool
+  (`forced_tool.can_force_tool`). `session_summary` and the Captain's Log reflection use this form.
+- **`response_format`** with a JSON schema, for the dialects in `LANDING_ACCEPTS_JSON_SCHEMA`
+  (`models.py`). The planner and the worker report use this form.
 
-class ExtractUser(dspy.Signature):
-    """Extract user information from text."""
-    text: str = dspy.InputField(desc="Text containing user information")
-    name: str = dspy.OutputField(desc="User's name")
-    age: int = dspy.OutputField(desc="User's age")
-
-lm = configure_dspy_lm(role=ModelRole.PRIMARY)
-dspy.configure(lm=lm)
-
-predictor = dspy.ChainOfThought(ExtractUser)
-result = predictor(text="Alice is 30 years old")
-
-assert result.name == "Alice"
-assert result.age == 30
-```
-
-**DSPy Module Types:**
-
-- `dspy.Predict`: Basic prediction (fast, no reasoning trace)
-- `dspy.ChainOfThought`: Adds step-by-step reasoning (recommended for Captain's Log)
-- `dspy.ReAct`: Tool-augmented reasoning (NOT recommended per E-008 Test Case C)
-
-**When to use:**
-
-- Captain's Log reflection generation (primary use case per ADR-0010)
-- Planning outputs with reasoning
-- Complex structured outputs requiring explanation
-- Cases where schema validation + reasoning are both needed
-
-**Implementation Notes:**
-
-- Based on E-008 prototype evaluation (100% reliability, ~30-40% code reduction)
-- See `dspy_adapter.py` for configuration details
-- See ADR-0010 for decision rationale (selective adoption for Captain's Log)
+Read the answer from `response["tool_calls"][0]["arguments"]` (or `content`), validate it with
+`Model.model_validate_json`, and treat a failure as a failed call. A reply with
+`finish_reason == "length"` is cut off: thinking counts toward `max_tokens`.
 
 ## Placement (ADR-0141)
 
@@ -195,7 +164,6 @@ would then hold configuration. Check this before a new provider joins
 - `openai`: SDK used on the OpenAI-compatible route (local + `openai` cloud)
 - `telemetry`: Logging
 - `pydantic`: Response validation
-- `dspy`: Structured outputs via signatures and modules (ADR-0010)
 
 ## Background role failure alert (FRE-1292)
 

@@ -29,7 +29,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from personal_agent.captains_log import reflection
-from personal_agent.captains_log.models import CaptainLogEntry, CaptainLogEntryType
+from tests._helpers.reflection_call import reflection_response
 
 BLOCKING_CALL_SECONDS = 0.2
 HEARTBEAT_INTERVAL_SECONDS = 0.01
@@ -40,17 +40,6 @@ def _blocking_get_trace_events(trace_id: str) -> list[dict[str, Any]]:
     """Stand-in for the real file-based get_trace_events: simulates the parse cost."""
     time.sleep(BLOCKING_CALL_SECONDS)
     return []
-
-
-def _fast_dspy(*args: Any, **kwargs: Any) -> tuple[CaptainLogEntry, list[str]]:
-    """Stand-in for generate_reflection_dspy: fast, no LLM call, no missing skills."""
-    entry = CaptainLogEntry(
-        entry_id="",
-        type=CaptainLogEntryType.REFLECTION,
-        title="t",
-        rationale="r",
-    )
-    return entry, []
 
 
 class TestFetchTraceEventsEsHotPath:
@@ -165,9 +154,10 @@ class TestReflectionTraceEventsThreadOffload:
                 AsyncMock(side_effect=RuntimeError("es unreachable")),
             ),
             patch.object(reflection, "get_trace_events", _blocking_get_trace_events),
-            patch.object(reflection, "DSPY_AVAILABLE", True),
-            patch.object(reflection, "generate_reflection_dspy", _fast_dspy),
+            patch.object(reflection, "get_llm_client_for_key") as get_client,
+            patch.object(reflection, "_apply_read_before_emit", AsyncMock()),
         ):
+            get_client.return_value.respond = AsyncMock(return_value=reflection_response())
             await asyncio.gather(
                 heartbeat(),
                 reflection.generate_reflection_entry(

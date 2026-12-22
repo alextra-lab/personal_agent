@@ -35,7 +35,7 @@ dependencies = [
   "typing-extensions>=4.8.0",  # extended type hints (TypedDict, etc.) for compatibility
   "psutil>=5.9.0",        # system metrics for sensor polling
   "macmon-python>=0.1.0",  # Apple Silicon GPU metrics (no sudo required)
-  "dspy>=3.4.0",          # DSPy framework for Captain's Log reflection (ChainOfThought) - ADR-0010; FRE-1715 — dspy_adapter passes engine="litellm", new in 3.4 (was 3.1.0)
+  "tenacity>=9.2.1",     # FRE-1938 — litellm imports it lazily when a call with num_retries fails (litellm.acompletion_with_retries); only dspy brought it in before. Locked 9.2.1
   "mcp>=2.2.0,<3",    # Model Context Protocol SDK for MCP Gateway integration - ADR-0011; FRE-1625 — litellm 1.106.0 imports mcp.types.CacheableResult (2.x) on every tool call (litellm #46045); was >=1.28.1,<2.0.0 (FRE-1323)
   "pre-commit>=3.5.0",    # git hooks (required for all contributors)
   # Service layer (Phase 2.1)
@@ -115,7 +115,6 @@ override-dependencies = [
   "pygments>=2.20.0",  # CVE-2026-4539
   "requests>=2.33.0",  # CVE-2026-25645
   "urllib3>=2.8.0",  # FRE-1530 — CVE-2026-97687/97688/97689 proxy TLS context mix-up, deflate loop, unbounded chunk-size buffering (was 2.7.0; CVE-2026-44431)
-  "json-repair>=0.60.1",  # FRE-1323 Dependabot — GHSA-xf7x-x43h-rpqh, transitive via dspy; parses model output
   "msgpack>=1.2.3",  # FRE-1711 — CVE-2026-114613 (pip-audit), transitive via cachecontrol (was 1.2.1; GHSA-6v7p-g79w-8964, FRE-1323)
   "anyio>=4.14.2",  # FRE-1530 — CVE-2026-63374, CVE-2026-64847
   "click>=8.3.3",  # FRE-1530 — PYSEC-2026-2132
@@ -124,12 +123,6 @@ override-dependencies = [
   "fsspec>=2026.6.0",  # FRE-1711 Dependabot — PYSEC-2026-4217 (was 2026.2.0)
   "multidict>=6.9.1",  # FRE-1711 Dependabot — PYSEC-2026-4244 (was 6.7.1)
   "certifi>=2026.10.19",  # FRE-1711 — PYSEC-2026-4320 fixed in 2026.10.19 (pip-audit, no Dependabot alert) (was 2026.2.25)
-  # diskcache 5.6.3 — PYSEC-2026-2447 (pickle read from the cache dir), NO fixed release, so no floor.
-  # Exposure (FRE-1530, measured 2026-10-01): transitive via dspy, whose default on-disk LLM-response
-  # cache is the only use here. DSPY_CACHEDIR is unset, so the cache is $HOME/.dspy_cache — in the
-  # gateway container /root/.dspy_cache, not a mounted volume. Exploiting it needs write access to
-  # that directory; no network path writes there. Not exploitable from outside. Recheck when a fix
-  # ships, and if DSPY_CACHEDIR is ever pointed at a mounted volume.
 ]
 
 # -----------------------------
@@ -244,5 +237,5 @@ skips = ["B101"]  # Skip assert_used (fine in tests)
 dev = [
     "mypy>=1.19.1",
     "pytest-xdist==3.9.0",  # FRE-1912 — CI runs the unit tests with `-n auto`; exact pin. CI's `uv sync` installs this group; the gateway image (`--no-dev`) does not
-    "numpy>=2.0.0",  # FRE-1715 — tests/evaluation and scripts/eval import numpy; dspy 3.4 no longer pulls it in. CI's `uv sync` installs this group; the gateway image (`--no-dev`) does not
+    "numpy>=2.0.0",  # FRE-1715 — tests/evaluation and scripts/eval import numpy; nothing else pulls it in. CI's `uv sync` installs this group; the gateway image (`--no-dev`) does not
 ]

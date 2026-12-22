@@ -33,7 +33,7 @@ def run_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> pathlib.
     for arm in ("sonnet", "haiku", "luna"):
         _write(
             tmp_path / f"outputs-{arm}.jsonl",
-            [{"rid": rid, "arm": arm, "path": "dspy", "cost_usd": 0.1} for rid in RIDS],
+            [{"rid": rid, "arm": arm, "path": "model", "cost_usd": 0.1} for rid in RIDS],
         )
     return tmp_path
 
@@ -67,7 +67,7 @@ def test_haiku_rescore_keeps_the_fre1628_report_shape(run_dir: pathlib.Path) -> 
 
     assert report["haiku_not_worse"] == 7
     assert report["bar_not_worse"] == 8
-    assert report["haiku_off_dspy_path"] == []
+    assert report["haiku_off_model_path"] == []
     assert report["passed"] is False
     assert set(report["cost_usd"]) == {"sonnet_generate", "haiku_generate", "judges"}
     assert set(report["per_judge"]["j0"]) == {"haiku", "sonnet", "tie", "error"}
@@ -96,10 +96,10 @@ def test_luna_fails_at_seven_not_worse(run_dir: pathlib.Path) -> None:
     assert report["passed"] is False
 
 
-def test_luna_off_dspy_path_fails_the_bar(run_dir: pathlib.Path) -> None:
+def test_luna_off_model_path_fails_the_bar(run_dir: pathlib.Path) -> None:
     _write(run_dir / "labels-luna.jsonl", _labels(_wins("luna", 10)))
     outputs: list[dict[str, object]] = [
-        {"rid": rid, "arm": "luna", "path": "manual" if rid == "c03" else "dspy", "cost_usd": 0.1}
+        {"rid": rid, "arm": "luna", "path": "basic" if rid == "c03" else "model", "cost_usd": 0.1}
         for rid in RIDS
     ]
     _write(run_dir / "outputs-luna.jsonl", outputs)
@@ -108,7 +108,7 @@ def test_luna_off_dspy_path_fails_the_bar(run_dir: pathlib.Path) -> None:
     report = json.loads((run_dir / "report-luna.json").read_text(encoding="utf-8"))
 
     assert report["luna_not_worse"] == 10
-    assert report["luna_off_dspy_path"] == ["c03"]
+    assert report["luna_off_model_path"] == ["c03"]
     assert report["passed"] is False
 
 
@@ -178,7 +178,12 @@ def _stored_run(run_dir: pathlib.Path, candidate_is_a: dict[str, bool]) -> None:
         _write(
             run_dir / f"outputs-{arm}.jsonl",
             [
-                {"rid": rid, "arm": arm, "path": "dspy", "reflection": {"rationale": f"{arm}-text"}}
+                {
+                    "rid": rid,
+                    "arm": arm,
+                    "path": "model",
+                    "reflection": {"rationale": f"{arm}-text"},
+                }
                 for rid in candidate_is_a
             ],
         )
@@ -261,7 +266,14 @@ def test_swapped_judge_reads_the_fre1628_haiku_slot_key(
     for arm in ("haiku",):
         _write(
             run_dir / f"outputs-{arm}.jsonl",
-            [{"rid": "c01", "arm": arm, "path": "dspy", "reflection": {"rationale": "haiku-text"}}],
+            [
+                {
+                    "rid": "c01",
+                    "arm": arm,
+                    "path": "model",
+                    "reflection": {"rationale": "haiku-text"},
+                }
+            ],
         )
     # FRE-1628 labels wrote ``haiku_is_a``, not ``candidate_is_a``.
     _write(

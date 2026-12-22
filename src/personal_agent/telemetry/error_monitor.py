@@ -38,7 +38,9 @@ WARNING_EVENT_ALLOWLIST: frozenset[str] = frozenset(
         "chat.stream_failed",
         "gateway_pipeline_failed",
         "expansion_budget_computation_failed",
-        "dspy_reflection_failed_fallback_manual",
+        # The reflection call failed or its answer was invalid, so the basic reflection was
+        # stored (FRE-1938; the DSPy-era name was dspy_reflection_failed_fallback_manual).
+        "all_reflection_methods_failed_fallback_basic",
         "feedback_llm_failed",
         "insights_cost_query_failed",
         "captains_log_backfill_failed",

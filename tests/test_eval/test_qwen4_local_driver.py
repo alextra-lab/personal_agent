@@ -613,14 +613,17 @@ def test_the_real_catalog_entry_can_run_each_mode(mode: str) -> None:
 
 @pytest.mark.usefixtures("no_real_connection")
 def test_the_fast_context_sets_thinking_on_with_the_fast_samplers() -> None:
-    """The catalog copy that every producer reads holds ``fast``, and the DSPy path sees it too."""
-    from personal_agent.llm_client.dspy_adapter import resolve_dspy_target
+    """The catalog copy that every producer reads holds ``fast``, and the reflection client sees it too."""
+    from personal_agent.llm_client.factory import get_llm_client_for_key
 
     with driver.qwen4_run(mode="fast"):
         spec = load_model_config().models[driver.DEPLOYMENT_KEY].resolve_mode()
         assert (spec.enable_thinking, spec.reasoning_effort) == (True, "low")
         assert (spec.temperature, spec.top_p) == (1.0, 0.95)
-        assert resolve_dspy_target(driver.DEPLOYMENT_KEY)[1].resolve_mode() == spec
+        client = get_llm_client_for_key(
+            driver.DEPLOYMENT_KEY, budget_role="captains_log", mode="fast"
+        )
+        assert client.model_def.resolve_mode() == spec
     assert load_model_config().models[driver.DEPLOYMENT_KEY].default_mode == "default"
 
 

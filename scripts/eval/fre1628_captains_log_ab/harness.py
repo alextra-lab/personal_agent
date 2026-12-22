@@ -25,7 +25,7 @@ Four steps, each a subcommand:
 ``captains_log`` role only, and it feeds the stored events through
 ``_fetch_trace_events`` in place of the ES read (which also skips its 5.5 s wait).
 
-Bar (preregistered on the ticket): zero candidate reflections off the DSPy path, and the
+Bar (preregistered on the ticket): zero candidate reflections off the model path (the DSPy path before FRE-1938), and the
 candidate not worse (a judge majority for it, or no majority for Sonnet) on at least 8 of
 10 pairs. All output lands in ``telemetry/evaluation/fre1630-captains-log-ab/``, which is
 gitignored: the inputs hold real conversation text. Labels and report are per candidate:
@@ -64,6 +64,8 @@ CANDIDATES = sorted(a for a in ARMS if a != "sonnet")
 BLIND_SEED = 20261020
 MAX_TOKENS = 4000
 BAR_NOT_WORSE = 8
+#: Paths that mean "the model's answer was used". ``dspy`` is what arms stored before FRE-1938 hold.
+_MODEL_PATHS = frozenset({"model", "dspy"})
 ES_URL = "http://localhost:9200"  # fre-375-allow: pull reads production captures, read only
 
 JSONDict = dict[str, object]
@@ -199,12 +201,14 @@ def _translated_events(row: Mapping[str, object]) -> list[JSONDict]:
 
 
 def _path_of(events: Sequence[Mapping[str, object]]) -> str:
-    """Which branch of ``generate_reflection_entry`` produced the entry."""
+    """Which branch of ``generate_reflection_entry`` produced the entry: the model's answer or the basic one.
+
+    FRE-1938 removed the DSPy and manual branches. Arms stored before it hold ``dspy`` for the
+    model's answer, and the bar treats ``dspy`` and ``model`` alike.
+    """
     names = {e.get("event") for e in events}
-    if "dspy_reflection_succeeded" in names:
-        return "dspy"
-    if "manual_reflection_generated" in names:
-        return "manual"
+    if "reflection_succeeded" in names:
+        return "model"
     return "basic"
 
 
@@ -260,7 +264,6 @@ async def generate(arm: str, limit: int | None = None) -> int:
                     session_id=str(row["session_id"]),
                     eval_mode=True,
                 )
-            settled = [e for e in logs if e.get("event") == "dspy_job_settled"]
             calls = [e for e in logs if e.get("event") == "model_call_completed"]
             dumped = entry.model_dump(mode="json")
             out.append(
@@ -268,9 +271,8 @@ async def generate(arm: str, limit: int | None = None) -> int:
                     "rid": row["rid"],
                     "arm": arm,
                     "path": _path_of(logs),
-                    "models": sorted({str(e.get("model")) for e in settled + calls}),
-                    "cost_usd": sum(float(cast(float, e.get("settled_usd") or 0)) for e in settled)
-                    + sum(float(cast(float, e.get("cost_usd") or 0)) for e in calls),
+                    "models": sorted({str(e.get("model")) for e in calls}),
+                    "cost_usd": sum(float(cast(float, e.get("cost_usd") or 0)) for e in calls),
                     "warnings": sorted(
                         {str(e.get("event")) for e in logs if e.get("log_level") == "warning"}
                     ),
@@ -290,7 +292,7 @@ async def generate(arm: str, limit: int | None = None) -> int:
         await gate.disconnect()
         set_default_gate(None)
     _write_jsonl(_outputs_path(arm), out)
-    return 0 if all(o["path"] == "dspy" for o in out) else 1
+    return 0 if all(o["path"] in _MODEL_PATHS for o in out) else 1
 
 
 # ── 3. judge ──────────────────────────────────────────────────────────────────
@@ -469,7 +471,7 @@ def score(candidate: str, combined: bool = False) -> int:
         # A pair with an unparsed label is not evidence that the candidate is not worse.
         per_pair[rid] = "error" if "error" in winners else (majority[0] if majority else "tie")
     not_worse = sum(1 for w in per_pair.values() if w in (candidate, "tie"))
-    off_path = sorted(rid for rid, o in cand_out.items() if o["path"] != "dspy")
+    off_path = sorted(rid for rid, o in cand_out.items() if o["path"] not in _MODEL_PATHS)
     complete = len(per_pair) == len(_read_jsonl(INPUTS))
     passed = complete and not off_path and not_worse >= BAR_NOT_WORSE
     report: JSONDict = {
@@ -485,8 +487,10 @@ def score(candidate: str, combined: bool = False) -> int:
         },
         f"{candidate}_not_worse": not_worse,
         "bar_not_worse": BAR_NOT_WORSE,
-        f"{candidate}_off_dspy_path": off_path,
-        "sonnet_off_dspy_path": sorted(rid for rid, o in sonnet_out.items() if o["path"] != "dspy"),
+        f"{candidate}_off_model_path": off_path,
+        "sonnet_off_model_path": sorted(
+            rid for rid, o in sonnet_out.items() if o["path"] not in _MODEL_PATHS
+        ),
         "cost_usd": {
             "sonnet_generate": sum(float(cast(float, o["cost_usd"])) for o in sonnet_out.values()),
             f"{candidate}_generate": sum(
@@ -537,7 +541,7 @@ def _score_combined(candidate: str) -> int:
     }
     per_pair = {rid: _combined_verdict(ws) for rid, ws in sorted(winners.items())}
     not_worse = sum(1 for v in per_pair.values() if v == "not_worse")
-    off_path = sorted(rid for rid, o in cand_out.items() if o["path"] != "dspy")
+    off_path = sorted(rid for rid, o in cand_out.items() if o["path"] not in _MODEL_PATHS)
     in_both = {str(x["rid"]) for x in stored} & {str(x["rid"]) for x in swapped}
     complete = in_both == {str(r["rid"]) for r in _read_jsonl(INPUTS)}
     passed = complete and not off_path and not_worse >= BAR_NOT_WORSE
@@ -549,8 +553,10 @@ def _score_combined(candidate: str) -> int:
         "slot_a_rate": {"stored": _slot_a_rate(stored), "swapped": _slot_a_rate(swapped)},
         f"{candidate}_not_worse": not_worse,
         "bar_not_worse": BAR_NOT_WORSE,
-        f"{candidate}_off_dspy_path": off_path,
-        "sonnet_off_dspy_path": sorted(rid for rid, o in sonnet_out.items() if o["path"] != "dspy"),
+        f"{candidate}_off_model_path": off_path,
+        "sonnet_off_model_path": sorted(
+            rid for rid, o in sonnet_out.items() if o["path"] not in _MODEL_PATHS
+        ),
         "cost_usd": {
             "judges_stored": sum(float(cast(float, x["cost_usd"])) for x in stored),
             "judges_swapped": sum(float(cast(float, x["cost_usd"])) for x in swapped),

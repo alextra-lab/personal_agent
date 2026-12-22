@@ -1,16 +1,18 @@
 """LLM-based reflection generation for Captain's Log.
 
-This module generates reflection entries using DSPy ChainOfThought for structured
-outputs, with automatic fallback to manual JSON parsing if DSPy fails.
+One reflection is one structured call through ``LiteLLMClient`` on the ``captains_log`` role
+(FRE-1938, which removed DSPy). The answer is a forced tool call validated against
+:class:`~personal_agent.captains_log.reflection_output.ReflectionOutput`. A failed call or an
+invalid answer gives a basic reflection built from the task metadata.
 
 Based on:
-- ADR-0010: Structured LLM Outputs (DSPy adoption)
+- ADR-0010: Structured LLM outputs via Pydantic (status note: DSPy removed 2026-12-22)
 - ADR-0014: Structured Metrics (deterministic extraction, no LLM for metrics)
-- E-008 Test Case A evaluation (100% reliability, ~30-40% code reduction)
 """
 
 import asyncio
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -20,6 +22,7 @@ from personal_agent.captains_log.corroboration import stamp_corroboration, suppr
 from personal_agent.captains_log.dedup import compute_proposal_fingerprint
 from personal_agent.captains_log.metrics_extraction import (
     extract_metrics_from_summary,
+    format_metrics_string,
 )
 from personal_agent.captains_log.models import (
     CaptainLogEntry,
@@ -32,11 +35,21 @@ from personal_agent.captains_log.models import (
     TelemetryRef,
 )
 from personal_agent.captains_log.prompt_manifest import build_prompt_manifest
+from personal_agent.captains_log.reflection_output import (
+    REFLECTION_SYSTEM_PROMPT,
+    REFLECTION_TOOL_NAME,
+    ReflectionInputs,
+    ReflectionOutput,
+    reflection_tool,
+    reflection_tool_choice,
+    render_reflection_prompt,
+)
 from personal_agent.captains_log.turn_evidence import mark_truncated
 from personal_agent.config import settings
 from personal_agent.llm_client import ModelRole
-from personal_agent.llm_client.dspy_adapter import resolve_dspy_target
+from personal_agent.llm_client.concurrency import InferencePriority
 from personal_agent.llm_client.factory import get_llm_client_for_key
+from personal_agent.llm_client.forced_tool import can_force_tool
 from personal_agent.sysgraph import SysgraphRepository, get_default_sysgraph_repo
 from personal_agent.sysgraph.dedup import ReadBeforeEmitDecision, check_before_emit
 from personal_agent.sysgraph.repository import ProposalRecord
@@ -46,18 +59,10 @@ from personal_agent.telemetry.trace import SystemTraceContext
 
 log = get_logger(__name__)
 
-# Import DSPy implementation (may not be available)
-try:
-    from personal_agent.captains_log.reflection_dspy import generate_reflection_dspy
-
-    DSPY_AVAILABLE = True
-except ImportError:
-    DSPY_AVAILABLE = False
-    log.warning(
-        "dspy_reflection_unavailable",
-        message="DSPy not available, will use manual JSON parsing fallback",
-        component="reflection",
-    )
+#: Output ceiling of one reflection call. Thinking counts toward it, so it is sized for the
+#: local Qwen4 in its ``default`` mode (thinking on), not for the answer alone. FRE-1911
+#: measured the longest reflection at 104 s.
+_REFLECTION_MAX_TOKENS = 16384
 
 
 # ---------------------------------------------------------------------------
@@ -291,64 +296,6 @@ def _build_failure_path_input(trace_events: Sequence[dict[str, Any]]) -> tuple[b
     )
 
 
-REFLECTION_PROMPT = """You are a personal AI agent analyzing your own task execution to generate insights and improvement proposals.
-
-## Task Context
-- **User Message**: {user_message}
-- **Trace ID**: {trace_id}
-- **Steps Completed**: {steps_count}
-- **Final State**: {final_state}
-- **Reply Length**: {reply_length} characters
-
-## Telemetry Events
-{telemetry_summary}
-
-## Prompt Composition (this turn)
-{prompt_manifest}
-
-## Your Task
-Analyze this task execution and generate a structured reflection entry with:
-
-1. **Rationale**: What happened? Key observations about the execution.
-2. **Supporting Metrics**: Specific metrics that stand out (e.g., "llm_call_duration: 2.3s", "tool_executions: 3")
-3. **Proposed Change** (if any): Concrete, actionable improvement suggestion based on evidence
-   - What to change
-   - Why it would help
-   - How to implement it
-4. **Impact Assessment**: Expected benefits if the change is implemented
-
-Focus on:
-- Performance patterns (slow operations, repeated calls)
-- Error patterns (failures, retries)
-- Tool usage patterns (which tools, success rates, unnecessary calls, permission issues)
-- Tool effectiveness (did tool calls provide value or could LLM handle directly?)
-- Mode/governance interactions
-- Opportunities for optimization (caching, parallelization, reduced tool calls)
-- Prompt composition patterns (unused components, unstable static prefix hash); when proposing a prompt change, name the specific component_id from the
-  taxonomy and set scope to llm_client or orchestrator
-
-If this was a simple, successful task with no issues, keep the reflection lightweight.
-If there were errors, inefficiencies, or interesting patterns, provide deeper analysis.
-
-Respond with ONLY valid JSON in this exact format:
-{{
-  "rationale": "string",
-  "proposed_change": {{
-    "what": "string",
-    "why": "string",
-    "how": "string",
-    "category": "performance|reliability|concurrency|knowledge|cost|ux|observability|architecture|safety",
-    "scope": "llm_client|orchestrator|second_brain|captains_log|brainstem|tools|telemetry|governance|insights|config|cross_cutting"
-  }} | null,
-  "supporting_metrics": ["metric1: value1", "metric2: value2"],
-  "impact_assessment": "string" | null,
-  "related_adrs": [],
-  "related_experiments": []
-}}
-
-Do not include markdown formatting, explanations, or any text outside the JSON object."""
-
-
 # FRE-1034: agent-logs-* has index.refresh_interval=5s (not the 1s default —
 # confirmed on both the live index and docker/elasticsearch/index-template.json).
 # Reflection fires ~1.5s after task completion, inside that window, so querying
@@ -405,7 +352,7 @@ def _binding_mode() -> str | None:
     """Return the ``captains_log`` binding's ``mode``, or ``None`` when it declares none.
 
     ``resolve_role_model_key`` returns a deployment key, so the binding's mode does not reach
-    the DSPy call or the factory unless the call site passes it (FRE-1911, as FRE-1907 did for
+    the factory unless the call site passes it (FRE-1911, as FRE-1907 did for
     ``session_summary``).
 
     Returns:
@@ -434,8 +381,8 @@ async def generate_reflection_entry(
 ) -> CaptainLogEntry:
     """Generate an LLM-based reflection entry analyzing task execution.
 
-    Uses DSPy ChainOfThought for structured output generation (ADR-0010).
-    Falls back to manual JSON parsing if DSPy is unavailable or fails.
+    Makes one structured call through ``LiteLLMClient`` on the ``captains_log`` role and falls
+    back to a basic reflection when the call fails or its answer is invalid (FRE-1938).
 
     Includes request-scoped metrics summary (ADR-0012) for performance context.
 
@@ -468,14 +415,13 @@ async def generate_reflection_entry(
         A rich CaptainLogEntry with LLM-generated insights.
 
     Notes:
-        - Prefers DSPy ChainOfThought (E-008: 0% parse failures)
-        - Falls back to manual approach if DSPy unavailable/fails
-        - Final fallback: basic reflection with task metadata only
+        - One structured call; the cost gate, egress guard, tracing and retries are the client's
+        - Fallback: basic reflection with task metadata only
         - Includes performance metrics for richer context (ADR-0012)
     """
-    # Query telemetry for this trace (needed for both DSPy and manual). FRE-1034:
-    # Elasticsearch hot path (genuine async I/O, parallelizes under concurrency),
-    # falling back to the thread-offloaded file path only if ES is unreachable.
+    # Query telemetry for this trace. FRE-1034: Elasticsearch hot path (genuine async I/O,
+    # parallelizes under concurrency), falling back to the thread-offloaded file path only if
+    # ES is unreachable.
     trace_events = await _fetch_trace_events(trace_id)
     telemetry_summary = _summarize_telemetry(trace_events, metrics_summary)
 
@@ -488,12 +434,10 @@ async def generate_reflection_entry(
         component="reflection",
     )
 
-    # Ensure final_state is a string (DSPy expects string, not None)
     effective_final_state = final_state or "UNKNOWN"
 
-    # Resolve the configured model for Captain's Log (ADR-0031).
-    # DSPy handles both local and cloud models via configure_dspy_lm() — no
-    # separate cloud branch needed (FRE-253).
+    # Resolve the configured model for Captain's Log (ADR-0031). One client serves a local and
+    # a cloud binding alike: placement decides how it dispatches (ADR-0141 D1).
     from personal_agent.config import resolve_role_model_key
 
     _captains_log_role = resolve_role_model_key("captains_log")
@@ -509,281 +453,75 @@ async def generate_reflection_entry(
     recorded_had_errors = had_errors if settings.failure_path_reflection_enabled else None
     telemetry_available = bool(trace_events)
 
-    # Try DSPy approach first (if available)
-    if DSPY_AVAILABLE:
-        try:
-            log.info(
-                "attempting_dspy_reflection",
-                trace_id=trace_id,
-                had_errors=had_errors,
-                failure_path_enabled=settings.failure_path_reflection_enabled,
-                component="reflection",
-            )
-            _dspy_kwargs: dict[str, Any] = {
-                "user_message": user_message,
-                "trace_id": trace_id,
-                "steps_count": steps_count,
-                "final_state": effective_final_state,
-                "reply_length": reply_length,
-                "telemetry_summary": telemetry_summary,
-                "metrics_summary": metrics_summary,  # ADR-0014: Deterministic extraction
-                "captains_log_role": _captains_log_role,
-                "captains_log_mode": _captains_log_mode,
-                "failure_excerpt_json": failure_excerpt_json,
-                "had_errors": had_errors,
-                "hit_iteration_limit": hit_iteration_limit,
-                "task_type": task_type,
-                "iteration_count": iteration_count,
-                "max_iterations": max_iterations,
-                "prompt_manifest": prompt_manifest,
-            }
-
-            # FRE-989 finding eight: DSPy calls its provider directly, so this
-            # channel reserved nothing and wrote no api_costs row — reflection
-            # on `captains_log` (cloud: claude_sonnet then, gpt-6.1-sol since FRE-1646) was spending
-            # invisibly, on the very role behind the FRE-987 incident.
-            #
-            # Only the CLOUD placement is gated: a local DSPy call is free and
-            # must not consume a paid lane's headroom (mirrors the unified
-            # client's local/cloud placement split, ADR-0141 D7). Reservation
-            # failure lands
-            # inside this try, so a denial degrades exactly like any other DSPy
-            # failure — through to the manual client below, which is itself
-            # gated and will deny again, honouring captains_log's `nack`.
-            _dspy_role = _captains_log_role or ModelRole.CAPTAINS_LOG.value
-            _, _dspy_def, _dspy_is_cloud = resolve_dspy_target(_dspy_role)
-
-            if _dspy_is_cloud:
-                from personal_agent.cost_gate import budget_role_for
-                from personal_agent.llm_client.dspy_gate import gated_dspy_job
-
-                # Size the reservation from EVERY input DSPy will put in the
-                # prompt, not just the user message — the signature also carries
-                # the telemetry summary, the metrics and any failure excerpt,
-                # which together dwarf it. Sizing on user_message alone
-                # under-counted input tokens by a large factor, and the estimate
-                # is what gets committed whenever the real cost can't be read.
-                _sizing_prompt = "\n".join(
-                    part
-                    for part in (
-                        user_message,
-                        telemetry_summary,
-                        str(metrics_summary or ""),
-                        failure_excerpt_json,
-                        prompt_manifest,
-                    )
-                    if part
-                )
-                async with gated_dspy_job(
-                    budget_role=budget_role_for(ModelRole.CAPTAINS_LOG.value),
-                    model=f"{_dspy_def.provider}/{_dspy_def.id}",
-                    messages=[{"role": "user", "content": _sizing_prompt}],
-                    max_tokens=_dspy_def.max_tokens or 4096,
-                    trace_ctx=SystemTraceContext.new(
-                        "captains_log_reflection", session_id=session_id
-                    ),
-                ) as _cost_sink:
-                    entry, missing_skill_names = await asyncio.to_thread(
-                        generate_reflection_dspy, cost_sink=_cost_sink, **_dspy_kwargs
-                    )
-            else:
-                # FRE-1911: DSPy calls the local server directly, so it took no slot and ranked
-                # with owner chat. Take one as BACKGROUND on the deployment, as the client does.
-                from personal_agent.llm_client.concurrency import (
-                    InferencePriority as _SlotPriority,
-                )
-                from personal_agent.llm_client.concurrency import (
-                    get_inference_concurrency_controller,
-                )
-
-                async with get_inference_concurrency_controller().request_slot(
-                    role=_dspy_role,
-                    priority=_SlotPriority.BACKGROUND,
-                    timeout=120.0,
-                    trace_id=trace_id,
-                ):
-                    entry, missing_skill_names = await asyncio.to_thread(
-                        generate_reflection_dspy, **_dspy_kwargs
-                    )
-            log.info(
-                "dspy_reflection_succeeded",
-                trace_id=trace_id,
-                has_proposal=entry.proposed_change is not None,
-                metrics_count=len(entry.supporting_metrics),
-                component="reflection",
-            )
-            # FRE-328 follow-up — emit gap-recognition warnings to agent-logs-*.
-            # session_id is required by the ≥2-distinct-sessions clustering
-            # threshold in InsightsEngine.detect_missing_skill_patterns.
-            # Emitted here on the main loop because that is where the thread
-            # returns to, not because it has to be: FRE-1055 made the ES handler
-            # deliver from any thread.
-            if missing_skill_names:
-                from personal_agent.captains_log.reflection_dspy import (
-                    emit_missing_skill_warnings,
-                )
-
-                emit_missing_skill_warnings(
-                    missing_skill_names,
-                    trace_id=trace_id,
-                    session_id=session_id,
-                )
-            entry.eval_mode = eval_mode  # FRE-523 provenance
-            entry.had_errors = recorded_had_errors
-            entry.telemetry_available = telemetry_available
-            # FRE-1340: persist the signal on the entry itself, not just the log
-            # warning above — the warning is ephemeral and depends on
-            # InsightsEngine's clustering job running before logs age out.
-            entry.missing_skill_names = missing_skill_names
-            await _apply_read_before_emit(
-                entry, sysgraph_repo, trace_id=trace_id, eval_mode=eval_mode
-            )
-            return entry
-        except Exception as e:
-            # DSPy failed, fallback to manual
-            log.warning(
-                "dspy_reflection_failed_fallback_manual",
-                trace_id=trace_id,
-                error_type=type(e).__name__,
-                error_message=str(e),
-                component="reflection",
-            )
-            # Continue to manual approach below
-
-    # Manual approach (fallback or DSPy not available)
     try:
         log.info(
-            "attempting_manual_reflection",
+            "attempting_reflection",
             trace_id=trace_id,
-            dspy_available=DSPY_AVAILABLE,
+            had_errors=had_errors,
+            failure_path_enabled=settings.failure_path_reflection_enabled,
             component="reflection",
         )
-
-        # Manual approach: Create reflection prompt
-        prompt = REFLECTION_PROMPT.format(
-            user_message=mark_truncated(user_message, 400),
-            trace_id=trace_id,
-            steps_count=steps_count,
-            final_state=effective_final_state,
-            reply_length=reply_length,
-            telemetry_summary=telemetry_summary,
-            prompt_manifest=prompt_manifest,
-        )
-
-        from personal_agent.llm_client.concurrency import InferencePriority
-
-        # FRE-1037: route via the factory using the already-resolved captains_log
-        # model key. The bare local-only client this used to sit beside is gone
-        # (ADR-0141 D1) — it could not honour a cloud captains_log binding, and
-        # the DSPy fallback that was its only remaining consumer now resolves
-        # placement through configure_dspy_lm instead.
-        manual_client = get_llm_client_for_key(
-            _captains_log_role, budget_role="captains_log", mode=_captains_log_mode
-        )
-
-        # Call LLM with manual prompt (reasoning model)
-        response = await manual_client.respond(
-            role=ModelRole.CAPTAINS_LOG,
-            messages=[{"role": "user", "content": prompt}],
-            # FRE-1440: the `temperature=0.3` that stood here was a live latent
-            # defect. captains_log bound claude_sonnet (model_roles.yaml), whose
-            # dialect is anthropic_adaptive, and Sonnet 5 rejects every sampler
-            # as deprecated — litellm raises for that pair with or without
-            # allowed_openai_params (FRE-1430 F5/F6). It went unnoticed because
-            # this is the manual fallback beneath reflection's DSPy path. A
-            # sampler now lives only in a mode on the model (ADR-0145 D3a), and
-            # anthropic_adaptive accepts none, so there is nothing to declare.
-            # Since FRE-1646 the binding is gpt-6.1-sol, which takes no sampler either.
-            max_tokens=3000,  # Increased for reasoning models with thinking process
-            # FRE-1007: the hard-coded reasoning_effort="medium" that stood here is
-            # removed — the depth is declared on the deployment now, so this fallback
-            # and reflection's primary DSPy path finally agree. They did not before:
-            # this path sent medium while the DSPy path sent nothing and inherited the
-            # provider's default. Both now carry the declared value.
-            trace_ctx=SystemTraceContext.new("captains_log_reflection", session_id=session_id),
-            priority=InferencePriority.BACKGROUND,
-            priority_timeout=30.0,
-        )
-
-        # Parse LLM response (manual JSON parsing)
-        # Log the response structure for debugging
-        raw_response = response.get("raw", {})
-        log.info(
-            "reflection_llm_raw_response",
-            response_keys=list(response.keys()),
-            content_type=type(response.get("content")).__name__,
-            content_value=response.get("content")[:100] if response.get("content") else None,
-            raw_keys=list(raw_response.keys()) if raw_response else [],
-            trace_id=trace_id,
-        )
-
-        content = response.get("content", "")
-        reasoning_trace = response.get("reasoning_trace", "")
-
-        # DeepSeek R1 and similar models put actual content in raw.choices[0].message.reasoning_content
-        raw_response = response.get("raw", {})
-        reasoning_content = None
-        if raw_response and "choices" in raw_response:
-            first_choice = raw_response["choices"][0] if raw_response["choices"] else {}
-            message = first_choice.get("message", {})
-            reasoning_content = message.get("reasoning_content")
-
-        log.info(
-            "reflection_llm_response_received",
-            content_length=len(content) if content else 0,
-            reasoning_length=len(reasoning_trace) if reasoning_trace else 0,
-            reasoning_content_length=len(reasoning_content) if reasoning_content else 0,
-            has_content=bool(content),
-            has_reasoning=bool(reasoning_trace),
-            has_reasoning_content=bool(reasoning_content),
-            trace_id=trace_id,
-        )
-
-        # Priority: content (actual response) > reasoning_trace > reasoning_content (thinking process)
-        if content:
-            # Content already set, this is the actual response
-            pass
-        elif reasoning_trace:
-            content = reasoning_trace
-            log.info("using_reasoning_trace_as_content", trace_id=trace_id)
-        elif reasoning_content:
-            content = reasoning_content
-            log.info("using_reasoning_content", trace_id=trace_id)
-
-        if not content:
-            raise ValueError(
-                "LLM returned empty response (no content, reasoning_trace, or reasoning_content)"
-            )
-
-        reflection_data = _parse_reflection_response(content, trace_id=trace_id)
-
         # Extract metrics deterministically (ADR-0014) - NO LLM INVOLVED
-        # This overrides any metrics the LLM might have generated in the JSON
         string_metrics, structured_metrics = extract_metrics_from_summary(metrics_summary)
 
-        # Create entry with BOTH metric formats (ADR-0014)
-        title = f"Task: {user_message[:50]}" if len(user_message) > 50 else f"Task: {user_message}"
+        # Prepend the iteration-limit signal to the telemetry summary so the model is nudged
+        # to propose a raise of the global ceiling. The task type is context only: it does not
+        # allocate capability (ADR-0142 D1, FRE-1394).
+        if hit_iteration_limit:
+            limit_note = (
+                f"[ITERATION LIMIT HIT] task_type={task_type or 'unknown'} "
+                f"used {iteration_count}/{max_iterations} iterations. "
+                "Agent was forced to stop before completing analysis. "
+                "Consider proposing a raise of the global tool-iteration ceiling "
+                "(orchestrator_max_tool_iterations); there is no per-TaskType cap."
+            )
+            telemetry_summary = f"{limit_note}\n{telemetry_summary}"
 
-        proposed_change = _build_proposed_change(reflection_data.get("proposed_change"))
-
-        entry = CaptainLogEntry(
-            entry_id="",  # Will be generated by manager
-            timestamp=datetime.now(timezone.utc),
-            type=CaptainLogEntryType.REFLECTION,
-            title=title,
-            rationale=reflection_data["rationale"],
-            proposed_change=proposed_change,
-            supporting_metrics=string_metrics,  # Deterministic extraction (ADR-0014)
-            metrics_structured=structured_metrics if structured_metrics else None,  # ADR-0014
-            impact_assessment=reflection_data.get("impact_assessment"),
-            status=CaptainLogStatus.AWAITING_APPROVAL,
-            related_adrs=reflection_data.get("related_adrs", []),
-            related_experiments=reflection_data.get("related_experiments", []),
-            telemetry_refs=[TelemetryRef(trace_id=trace_id, metric_name=None, value=None)],
+        prompt = render_reflection_prompt(
+            ReflectionInputs(
+                user_message=mark_truncated(user_message, 400),
+                steps_count=steps_count,
+                final_state=effective_final_state,
+                reply_length=reply_length,
+                telemetry_summary=telemetry_summary,
+                # Pre-formatted and deterministic: the model reads metrics, it does not write them.
+                metrics_summary=format_metrics_string(string_metrics),
+                failure_excerpt=failure_excerpt_json,
+                had_errors=had_errors,
+                prompt_manifest=prompt_manifest,
+            )
         )
 
+        # budget_role stays captains_log. The client reserves and settles the cost of a cloud
+        # binding, applies the egress guard and the concurrency slot; a local binding is free.
+        client = get_llm_client_for_key(
+            _captains_log_role, budget_role="captains_log", mode=_captains_log_mode
+        )
+        # A deployment that refuses a forced choice gets ``auto`` with the same single tool
+        # (FRE-1647). A reply with no tool call then goes to the same parse as any other.
+        response = await client.respond(
+            role=ModelRole.CAPTAINS_LOG,
+            messages=[{"role": "user", "content": prompt}],
+            system_prompt=REFLECTION_SYSTEM_PROMPT,
+            tools=[reflection_tool()],
+            tool_choice=reflection_tool_choice() if can_force_tool(client) else "auto",
+            max_tokens=_REFLECTION_MAX_TOKENS,
+            trace_ctx=SystemTraceContext.new("captains_log_reflection", session_id=session_id),
+            priority=InferencePriority.BACKGROUND,
+            priority_timeout=120.0,
+        )
+        output = _parse_reflection_output(response, trace_id=trace_id)
+
+        entry = _entry_from_output(
+            output,
+            user_message=user_message,
+            trace_id=trace_id,
+            string_metrics=string_metrics,
+            structured_metrics=structured_metrics,
+            had_errors=had_errors,
+        )
         log.info(
-            "manual_reflection_generated",
+            "reflection_succeeded",
             trace_id=trace_id,
             has_proposal=entry.proposed_change is not None,
             metrics_count=len(entry.supporting_metrics),
@@ -794,14 +532,35 @@ async def generate_reflection_entry(
             component="reflection",
         )
 
+        # FRE-328 follow-up — capability-gap recognition during reflection.
+        # session_id is required by the ≥2-distinct-sessions clustering threshold in
+        # InsightsEngine.detect_missing_skill_patterns.
+        missing_skill_names = parse_missing_skill_names(
+            output.missing_skill_names, trace_id=trace_id
+        )
+        if missing_skill_names:
+            log.info(
+                "reflection_missing_skills_parsed",
+                trace_id=trace_id,
+                count=len(missing_skill_names),
+                names=missing_skill_names,
+                component="reflection",
+            )
+            emit_missing_skill_warnings(
+                missing_skill_names, trace_id=trace_id, session_id=session_id
+            )
         entry.eval_mode = eval_mode  # FRE-523 provenance
         entry.had_errors = recorded_had_errors
         entry.telemetry_available = telemetry_available
+        # FRE-1340: persist the signal on the entry itself, not just the log warning above —
+        # the warning is ephemeral and depends on InsightsEngine's clustering job running
+        # before logs age out.
+        entry.missing_skill_names = missing_skill_names
         await _apply_read_before_emit(entry, sysgraph_repo, trace_id=trace_id, eval_mode=eval_mode)
         return entry
 
     except Exception as e:
-        # Final fallback to basic reflection if both DSPy and manual fail
+        # The call failed or its answer is invalid: a basic reflection from the task metadata.
         log.warning(
             "all_reflection_methods_failed_fallback_basic",
             trace_id=trace_id,
@@ -821,45 +580,211 @@ async def generate_reflection_entry(
         )
 
 
-def _build_proposed_change(raw: dict[str, str] | None) -> ProposedChange | None:
-    """Build a ProposedChange with ADR-0030 category/scope/fingerprint from parsed JSON.
+_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 
-    Gracefully handles missing or invalid category/scope values.
+
+def _parse_reflection_output(response: Mapping[str, Any], *, trace_id: str) -> ReflectionOutput:
+    """Read the structured answer of a reflection call.
+
+    The answer is the arguments of the reflection tool call. A model that answers in text
+    anyway (a deployment that refused the forced choice) is read from its content as JSON,
+    with one markdown fence removed. A reply that was cut off at the output ceiling is refused:
+    its JSON is incomplete by construction.
 
     Args:
-        raw: Dict with at least what/why/how keys, optionally category and scope.
+        response: The normalised reply of ``LiteLLMClient.respond``.
+        trace_id: Trace ID for log correlation (ADR-0074 §I3).
 
     Returns:
-        ProposedChange with fingerprint if category and scope are valid, else None.
+        The validated answer.
+
+    Raises:
+        ValueError: The reply was truncated, empty, or does not validate.
     """
+    if response.get("finish_reason") == "length":
+        raise ValueError("reflection reply reached the output ceiling")
+
+    payload = ""
+    for call in response.get("tool_calls") or []:
+        if call.get("name") == REFLECTION_TOOL_NAME and call.get("arguments"):
+            payload = str(call["arguments"])
+            break
+    if not payload:
+        payload = str(response.get("content") or "").strip()
+        fenced = _FENCE_RE.match(payload)
+        if fenced:
+            payload = fenced.group(1)
+    if not payload:
+        raise ValueError("reflection reply holds no tool call and no content")
+    try:
+        return ReflectionOutput.model_validate_json(payload)
+    except ValueError as e:  # pydantic's ValidationError is a ValueError
+        log.warning(
+            "reflection_parse_failed",
+            error=str(e)[:200],
+            trace_id=trace_id,
+            component="reflection",
+        )
+        raise ValueError(f"Failed to parse reflection response: {e}") from e
+
+
+def _parse_enum(enum_cls: type, raw: str) -> object | None:
+    """Safely parse a model-produced string into an enum value.
+
+    Args:
+        enum_cls: The enum class.
+        raw: The model's string.
+
+    Returns:
+        The member, or ``None`` when the string is empty or matches no member.
+    """
+    raw = raw.strip().lower()
     if not raw:
         return None
-
-    category: ChangeCategory | None = None
-    scope: ChangeScope | None = None
     try:
-        category = ChangeCategory(raw.get("category", ""))
+        return cast(object, enum_cls(raw))
     except ValueError:
-        pass
-    try:
-        scope = ChangeScope(raw.get("scope", ""))
-    except ValueError:
-        pass
+        return None
 
-    fingerprint = None
-    if category and scope:
-        fingerprint = compute_proposal_fingerprint(category, scope, raw["what"])
 
-    return ProposedChange(
-        what=raw["what"],
-        why=raw["why"],
-        how=raw["how"],
-        category=category,
-        scope=scope,
-        source=ProposalSource.REFLECTION,
-        fingerprint=fingerprint,
-        first_seen=datetime.now(timezone.utc),
+def _entry_from_output(
+    output: ReflectionOutput,
+    *,
+    user_message: str,
+    trace_id: str,
+    string_metrics: list[str],
+    structured_metrics: Sequence[Any],
+    had_errors: bool,
+) -> CaptainLogEntry:
+    """Build the stored reflection from the model's answer and the deterministic parts.
+
+    Args:
+        output: The validated answer.
+        user_message: The user's original message (the title takes its first 50 characters).
+        trace_id: Trace ID of the reflected task.
+        string_metrics: Human-readable metrics, extracted without the model (ADR-0014).
+        structured_metrics: Typed metrics, extracted without the model (ADR-0014).
+        had_errors: Whether the trace held a failure; gates the failure-path fix.
+
+    Returns:
+        The entry, with ``entry_id`` empty (the manager assigns it).
+    """
+    proposed_change = None
+    if output.proposed_change_what.strip():
+        category = _parse_enum(ChangeCategory, output.proposed_change_category)
+        scope = _parse_enum(ChangeScope, output.proposed_change_scope)
+        fingerprint = None
+        if category and scope:
+            fingerprint = compute_proposal_fingerprint(
+                cast(ChangeCategory, category),
+                cast(ChangeScope, scope),
+                output.proposed_change_what,
+            )
+        proposed_change = ProposedChange(
+            what=output.proposed_change_what,
+            why=output.proposed_change_why,
+            how=output.proposed_change_how,
+            category=cast(ChangeCategory | None, category),
+            scope=cast(ChangeScope | None, scope),
+            source=ProposalSource.REFLECTION,
+            fingerprint=fingerprint,
+            first_seen=datetime.now(timezone.utc),
+        )
+
+    # Phase 2: surgical fix suggestion (ADR-0056 §D6)
+    fix_what = output.failure_path_fix_what.strip()
+    fix_location = output.failure_path_fix_location.strip()
+    potential_impl: list[str] | None = None
+    if fix_what and had_errors:
+        potential_impl = [fix_what]
+        if fix_location:
+            potential_impl.append(f"Location: {fix_location}")
+
+    title = f"Task: {user_message[:50]}" if len(user_message) > 50 else f"Task: {user_message}"
+    return CaptainLogEntry(
+        entry_id="",  # Will be generated by manager
+        timestamp=datetime.now(timezone.utc),
+        type=CaptainLogEntryType.REFLECTION,
+        status=CaptainLogStatus.AWAITING_APPROVAL,
+        title=title,
+        rationale=output.rationale or "No rationale",
+        proposed_change=proposed_change,
+        supporting_metrics=string_metrics,  # Deterministic extraction (ADR-0014)
+        metrics_structured=list(structured_metrics) if structured_metrics else None,  # ADR-0014
+        impact_assessment=output.impact_assessment.strip() or None,
+        related_adrs=[],
+        related_experiments=[],
+        telemetry_refs=[TelemetryRef(trace_id=trace_id)] if trace_id else [],
+        potential_implementation=potential_impl,
     )
+
+
+_MISSING_SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,79}$")
+_MISSING_SKILL_MAX = 3
+
+
+def parse_missing_skill_names(raw: str, trace_id: str = "") -> list[str]:
+    """Parse the ``missing_skill_names`` field into a clean, capped list.
+
+    Pure validation step: lowercases, dedupes (case-insensitively), rejects
+    anything that doesn't match the kebab-case regex, and caps at
+    ``_MISSING_SKILL_MAX`` names. It emits no warning event: the caller owns that, through
+    ``emit_missing_skill_warnings``.
+
+    Args:
+        raw: The model's ``missing_skill_names`` answer (comma-separated names).
+        trace_id: Trace ID, used only for debug logging on rejection.
+
+    Returns:
+        Deduped, validated list of kebab-case skill names (max ``_MISSING_SKILL_MAX``).
+    """
+    if not raw or not raw.strip():
+        return []
+    seen: set[str] = set()
+    accepted: list[str] = []
+    for token in raw.split(","):
+        name = token.strip().lower()
+        if not name or name in seen:
+            continue
+        if not _MISSING_SKILL_NAME_RE.match(name):
+            log.debug(
+                "missing_skill_name_rejected_by_validator",
+                requested_name=name,
+                trace_id=trace_id,
+                component="reflection",
+            )
+            continue
+        seen.add(name)
+        accepted.append(name)
+        if len(accepted) >= _MISSING_SKILL_MAX:
+            break
+    return accepted
+
+
+def emit_missing_skill_warnings(
+    names: list[str], trace_id: str, session_id: str | None = None
+) -> None:
+    """Emit one ``missing_skill_requested`` warning per name.
+
+    The events land in agent-logs-* — the index
+    ``InsightsEngine.detect_missing_skill_patterns`` aggregates over.
+
+    Args:
+        names: Validated names from ``parse_missing_skill_names``.
+        trace_id: Trace ID of the reflection's source task.
+        session_id: Session ID of the reflection's source task.  Required for
+            the ≥2-distinct-sessions threshold in
+            ``InsightsEngine.detect_missing_skill_patterns``.
+    """
+    for name in names:
+        log.warning(
+            "missing_skill_requested",
+            trace_id=trace_id,
+            session_id=session_id,
+            requested_name=name,
+            source="reflection",
+            component="reflection",
+        )
 
 
 async def _apply_read_before_emit(
@@ -1061,38 +986,6 @@ def _summarize_telemetry(
             summary_parts.append(f"- **Threshold Violations**: {', '.join(violations)}")
 
     return "\n".join(summary_parts)
-
-
-def _parse_reflection_response(content: str, *, trace_id: str | None = None) -> dict[str, Any]:
-    """Parse LLM reflection response.
-
-    Args:
-        content: LLM response content (should be JSON).
-        trace_id: Originating request trace_id for log correlation (ADR-0074 §I3).
-
-    Returns:
-        Parsed reflection data dictionary.
-
-    Raises:
-        ValueError: If response cannot be parsed.
-    """
-    try:
-        # Try to extract JSON from markdown code blocks
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0].strip()
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0].strip()
-
-        data = json.loads(content)
-        return cast(dict[str, Any], data)
-    except (json.JSONDecodeError, IndexError) as e:
-        log.warning(
-            "reflection_parse_failed",
-            error=str(e),
-            content=content[:200],
-            trace_id=trace_id,
-        )
-        raise ValueError(f"Failed to parse reflection response: {e}") from e
 
 
 def _create_basic_reflection_entry(

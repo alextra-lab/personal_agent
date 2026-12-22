@@ -23,8 +23,9 @@ This section is the authoritative registry of named prompt components. Every com
 | `tool_use_injected_prompt` | `orchestrator/prompts.py` | 70 | STATIC | ~600 |
 | `tool_awareness_prompt` | `orchestrator/prompts.py` (fn) | 104 | SEMI_STATIC | varies |
 | `operator_stanza` | `orchestrator/prompts.py` (fn) | 203 | SEMI_STATIC | varies |
-| `reflection_dspy_signature` | `captains_log/reflection_dspy.py` | 76 | STATIC | ~500 |
-| `reflection_manual_fallback` | `captains_log/reflection.py` | 158 | STATIC | ~575 |
+| `reflection_system_prompt` | `captains_log/reflection_output.py` | 22 | STATIC | ~100 |
+| `reflection_input_texts` | `captains_log/reflection_output.py` | 38 | STATIC | ~360 |
+| `reflection_output_schema` | `captains_log/reflection_output.py` | 87 | STATIC | ~440 |
 | `html_generation_system` | `tools/artifact_tools.py` | 656 | STATIC | ~500 |
 
 **Cache tier definitions:**
@@ -81,7 +82,7 @@ class PromptIdentity:
 | `orchestrator.sub_agent` | `orchestrator/sub_agent.py` |
 | `second_brain.entity_extraction` | `second_brain/entity_extraction.py` |
 | `second_brain.session_summary` | `second_brain/session_summary.py` |
-| `captains_log.reflection` | `captains_log/reflection_dspy.py` |
+| `captains_log.reflection` | `captains_log/reflection.py` |
 | `artifact.html_generation` | `tools/artifact_tools.py` |
 
 ### 2.2 Stamping in telemetry

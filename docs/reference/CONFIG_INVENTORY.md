@@ -628,7 +628,7 @@ Fields with no matching env-var line in `.env.example` — the coverage gap ADR-
 
 ## §2 — Model role-assignment matrix (the recurring drift, ADR-0099 D1)
 
-The `entity_extraction_role` / `captains_log_role` / `insights_role` headers are redeclared independently in the header of every role-bearing model YAML. **Reader:** these three are fields on the `ModelConfig` pydantic model (`src/personal_agent/llm_client/models.py:298-306`), consumed by `cost_gate/__init__.py`, `captains_log/{reflection,reflection_dspy,feedback}.py`, and the Second-Brain consolidator. **`models.medium.yaml` declares no headers**, so all three fall back to the `ModelConfig` field default **`"primary"`** — silently routing extraction/log/insights to the *primary* model.
+The `entity_extraction_role` / `captains_log_role` / `insights_role` headers are redeclared independently in the header of every role-bearing model YAML. **Reader:** these three are fields on the `ModelConfig` pydantic model (`src/personal_agent/llm_client/models.py:298-306`), consumed by `cost_gate/__init__.py`, `captains_log/{reflection,feedback}.py`, and the Second-Brain consolidator. **`models.medium.yaml` declares no headers**, so all three fall back to the `ModelConfig` field default **`"primary"`** — silently routing extraction/log/insights to the *primary* model.
 
 | Role header | `models.yaml` (local default) | `models.cloud.yaml` (**prod**) | `models-baseline.yaml` | `benchmark-8b` | `benchmark-4b` | `benchmark-4b-f16` | `models.medium.yaml` |
 |---|---|---|---|---|---|---|---|

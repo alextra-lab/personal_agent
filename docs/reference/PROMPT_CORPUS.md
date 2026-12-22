@@ -26,8 +26,9 @@
 | `tool_use_injected_prompt` | 🟢 STATIC | 202 | `src/personal_agent/orchestrator/prompts.py:163` |
 | `tool_awareness_prompt` | 🟡 SEMI_STATIC | runtime | `src/personal_agent/orchestrator/prompts.py:201` |
 | `operator_stanza` | 🟡 SEMI_STATIC | runtime | `src/personal_agent/orchestrator/prompts.py:368` |
-| `reflection_dspy_signature` | 🟢 STATIC | 769 | `src/personal_agent/captains_log/reflection_dspy.py:79` |
-| `reflection_manual_fallback` | 🟢 STATIC | 548 | `src/personal_agent/captains_log/reflection.py:294` |
+| `reflection_system_prompt` | 🟢 STATIC | 100 | `src/personal_agent/captains_log/reflection_output.py:22` |
+| `reflection_input_texts` | 🟢 STATIC | 360 | `src/personal_agent/captains_log/reflection_output.py:38` |
+| `reflection_output_schema` | 🟢 STATIC | 437 | `src/personal_agent/captains_log/reflection_output.py:87` |
 | `html_generation_system` | 🟢 STATIC | 1,607 | `src/personal_agent/tools/artifact_tools.py:1154` |
 
 ### Skill Documents
@@ -604,20 +605,18 @@ _Async function. Renders the operator stanza: the authenticated user's name and 
 
 ---
 
-### `reflection_dspy_signature`
+### `reflection_system_prompt`
 
 | | |
 |---|---|
 | **Cache tier** | 🟢 STATIC — never varies at runtime |
-| **Token count** | 769 (docstring + field descriptors) |
-| **Source** | `src/personal_agent/captains_log/reflection_dspy.py:79` |
+| **Token count** | 100 |
+| **Source** | `src/personal_agent/captains_log/reflection_output.py:22` |
 
 ```
-[Class docstring]
 Generate structured reflection on task execution to propose improvements.
 
-Analyzes task execution telemetry to identify patterns, issues, and opportunities
-for optimization. Proposes concrete, actionable improvements based on evidence.
+Analyzes task execution telemetry to identify patterns, issues, and opportunities for optimization. Proposes concrete, actionable improvements based on evidence.
 
 Focus areas:
 - Performance patterns (slow operations, repeated calls)
@@ -625,6 +624,26 @@ Focus areas:
 - Tool usage patterns (effectiveness, unnecessary calls)
 - Mode/governance interactions
 - Optimization opportunities (caching, parallelization)
+
+Answer only by calling the `emit_reflection` tool, once.
+```
+
+---
+
+### `reflection_input_texts`
+
+| | |
+|---|---|
+| **Cache tier** | 🟢 STATIC — never varies at runtime |
+| **Token count** | 360 (docstring + field descriptions) |
+| **Source** | `src/personal_agent/captains_log/reflection_output.py:38` |
+
+```
+[Class docstring]
+The inputs of one reflection, in the order of the former signature.
+
+The description of each field is the text that tells the model what the value is. They are
+the input field texts of the ``GenerateReflection`` signature, word for word.
 
 [user_message] The user's original message
 
@@ -643,6 +662,25 @@ Focus areas:
 [had_errors] True when the trace contained at least one tool call failure or error event.
 
 [prompt_manifest] Snapshot of THIS turn's prompt composition: the ordered active component IDs and the cacheable static prefix hash. Use it to notice composition problems and, when warranted, propose a prompt-composition change that names the specific component_id. Patterns to watch for: (1) A component that is always present yet never load-bearing — e.g. skill_index present but no skill content matched — propose trimming it. (2) A static prefix hash that changed recently — indicates cacheable prefix instability that erodes KV-cache reuse — propose stabilising it. When proposing a prompt change, name the component_id in proposed_change_what and set proposed_change_scope to 'llm_client' or 'orchestrator'. Empty string when no manifest is available — skip composition analysis.
+```
+
+---
+
+### `reflection_output_schema`
+
+| | |
+|---|---|
+| **Cache tier** | 🟢 STATIC — never varies at runtime |
+| **Token count** | 437 (docstring + field descriptions) |
+| **Source** | `src/personal_agent/captains_log/reflection_output.py:87` |
+
+```
+[Class docstring]
+What the model returns for one reflection (the output fields of the former signature).
+
+Every field is a string and an empty string means "nothing to say", as before. A category
+or scope outside its vocabulary is not an error here: the caller parses it and keeps the
+proposal without it.
 
 [rationale] Analysis of what happened and key observations about the execution
 
@@ -663,75 +701,6 @@ Focus areas:
 [failure_path_fix_location] File path + symbol of the text to edit, if known. Example: 'src/personal_agent/tools/fetch_url.py::DESCRIPTION' or 'skills/model-latency/SKILL.md'. Empty string if had_errors is False or unknown.
 
 [missing_skill_names] Skills you needed but didn't have. Format: {domain}-{noun}. Nouns: fetcher, runner, sender, writer, monitor, checker, scanner, analyzer, summarizer, generator, creator, tracker, detector, validator, notifier. Same gap = same name every time. Max 3, comma-separated. Empty string if nothing was missing.
-```
-
----
-
-### `reflection_manual_fallback`
-
-| | |
-|---|---|
-| **Cache tier** | 🟢 STATIC — never varies at runtime |
-| **Token count** | 548 |
-| **Source** | `src/personal_agent/captains_log/reflection.py:294` |
-
-```
-You are a personal AI agent analyzing your own task execution to generate insights and improvement proposals.
-
-## Task Context
-- **User Message**: {user_message}
-- **Trace ID**: {trace_id}
-- **Steps Completed**: {steps_count}
-- **Final State**: {final_state}
-- **Reply Length**: {reply_length} characters
-
-## Telemetry Events
-{telemetry_summary}
-
-## Prompt Composition (this turn)
-{prompt_manifest}
-
-## Your Task
-Analyze this task execution and generate a structured reflection entry with:
-
-1. **Rationale**: What happened? Key observations about the execution.
-2. **Supporting Metrics**: Specific metrics that stand out (e.g., "llm_call_duration: 2.3s", "tool_executions: 3")
-3. **Proposed Change** (if any): Concrete, actionable improvement suggestion based on evidence
-   - What to change
-   - Why it would help
-   - How to implement it
-4. **Impact Assessment**: Expected benefits if the change is implemented
-
-Focus on:
-- Performance patterns (slow operations, repeated calls)
-- Error patterns (failures, retries)
-- Tool usage patterns (which tools, success rates, unnecessary calls, permission issues)
-- Tool effectiveness (did tool calls provide value or could LLM handle directly?)
-- Mode/governance interactions
-- Opportunities for optimization (caching, parallelization, reduced tool calls)
-- Prompt composition patterns (unused components, unstable static prefix hash); when proposing a prompt change, name the specific component_id from the
-  taxonomy and set scope to llm_client or orchestrator
-
-If this was a simple, successful task with no issues, keep the reflection lightweight.
-If there were errors, inefficiencies, or interesting patterns, provide deeper analysis.
-
-Respond with ONLY valid JSON in this exact format:
-{{
-  "rationale": "string",
-  "proposed_change": {{
-    "what": "string",
-    "why": "string",
-    "how": "string",
-    "category": "performance|reliability|concurrency|knowledge|cost|ux|observability|architecture|safety",
-    "scope": "llm_client|orchestrator|second_brain|captains_log|brainstem|tools|telemetry|governance|insights|config|cross_cutting"
-  }} | null,
-  "supporting_metrics": ["metric1: value1", "metric2: value2"],
-  "impact_assessment": "string" | null,
-  "related_adrs": [],
-  "related_experiments": []
-}}
-
-Do not include markdown formatting, explanations, or any text outside the JSON object.
 ```
 
 ---
@@ -1080,7 +1049,7 @@ Use `<family>-*`. The tool takes the family name without `-*`.
 | `agent-logs-*` | All structured log events | `@timestamp` |
 | `agent-topology-*` | Per-turn routing and planning facts | `@timestamp` |
 | `agent-captains-captures-*` | Captain's Log, one document for each request | `timestamp` |
-| `agent-captains-reflections-*` | DSPy self-reflection output | `timestamp` |
+| `agent-captains-reflections-*` | Self-reflection output | `timestamp` |
 | `agent-insights-*` | Cross-session insights and anomalies | `timestamp` |
 | `agent-monitors-slm-health-*` | Probes of the local model server (the `service-health` skill reads them) | `probed_at` |
 | `agent-monitors-cache-reset-cadence-*`, `agent-monitors-projector-health-*` | Monitors | `@timestamp` |

@@ -166,7 +166,7 @@ is broken, so blaming the pipeline would send you to the wrong system. It still 
 
 - **Off-loop emission is dropped.** `emit()` only ships when `loop.is_running()` in the
   *calling thread*, so anything under `asyncio.to_thread` is silently skipped. Emit such
-  events from the main loop (see `reflection_dspy.emit_missing_skill_warnings`).
+  events from the main loop (see `reflection.emit_missing_skill_warnings`).
 - **No drain on shutdown.** `disconnect()` closes the client without awaiting in-flight
   writes, and `create_task` results are discarded, so a task may be collected mid-flight.
 

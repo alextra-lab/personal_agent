@@ -838,17 +838,25 @@ def _resolve_ips(host: str, port: int | None) -> frozenset[str]:
 
 
 def _check_producer_view(roles: frozenset[str], deployment: str, mode: str, spec: ModeSpec) -> None:
-    """Call the names that the producers hold and check what they and the DSPy path resolve.
+    """Call the names that the producers hold and check what the reflection client resolves.
 
-    ``resolve_dspy_target`` is the DSPy path's own resolution, and it ignores the role
-    redirect: it reads the key that ``reflection.py`` passes it. It must see the local
-    deployment in ``mode``, with the mode's own spec.
+    The reflection (FRE-1938) builds its client with ``get_llm_client_for_key`` from the key
+    that ``reflection.py`` resolves. That client must see the local deployment in ``mode``, with
+    the mode's own spec.
     """
-    from personal_agent.llm_client.dspy_adapter import resolve_dspy_target  # noqa: PLC0415
+    from personal_agent.llm_client.factory import get_llm_client_for_key  # noqa: PLC0415
+    from personal_agent.llm_client.models import Placement  # noqa: PLC0415
 
-    key, definition, is_cloud = resolve_dspy_target(deployment)
-    if key != deployment or is_cloud or definition.resolve_mode() != spec:
-        raise DriverRefusal(f"the DSPy path does not see a local deployment in {mode!r} mode")
+    client = get_llm_client_for_key(deployment, budget_role="captains_log", mode=mode)
+    definition = getattr(client, "model_def", None)
+    if (
+        definition is None
+        or getattr(client, "placement", None) is not Placement.LOCAL
+        or definition.resolve_mode() != spec
+    ):
+        raise DriverRefusal(
+            f"the reflection client does not see a local deployment in {mode!r} mode"
+        )
     for name in (
         "personal_agent.second_brain.session_summary",
         "personal_agent.second_brain.entity_extraction",
@@ -1059,11 +1067,8 @@ def run_captains_log(
     target = _start_run(out_dir, "captains-log", deployment, mode, run_id)
     staged = stage_captains_log_inputs(target, inputs)
     with qwen4_run(mode=mode, deployment=deployment, calls_path=target / "calls.jsonl"):
-        import dspy  # type: ignore[import-untyped]  # noqa: PLC0415
         from scripts.eval.fre1628_captains_log_ab import harness  # noqa: PLC0415
 
-        # FRE-1645: the DSPy cache is keyed by request, so a repeat would replay an old output.
-        dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
         arm = "qwen4" if deployment == DEPLOYMENT_KEY else deployment
         harness.ARMS[arm] = deployment
         harness.OUT_DIR = target

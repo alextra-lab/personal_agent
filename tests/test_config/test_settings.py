@@ -404,7 +404,6 @@ class TestEnvFileLoading:
                 os.environ.pop("PERSONAL_AGENT_INTEGRATION", None)
             os.environ.pop("FRE_1318_TEST_VAR", None)
 
-
     def test_env_files_loaded_event_names_its_files_loaded_files(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

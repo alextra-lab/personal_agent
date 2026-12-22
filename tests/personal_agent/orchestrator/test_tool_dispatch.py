@@ -420,7 +420,9 @@ class TestClampEventFieldTypes:
     async def _clamp_fields(
         tool_name: str, config: GovernanceConfig, arguments: dict[str, Any]
     ) -> dict[str, Any]:
-        result = ToolResult(tool_name=tool_name, success=True, output={}, error=None, latency_ms=1.0)
+        result = ToolResult(
+            tool_name=tool_name, success=True, output={}, error=None, latency_ms=1.0
+        )
         layer = _fake_tool_layer(result, governance_config=config)
         with patch("personal_agent.orchestrator.tool_dispatch.log") as mock_log:
             await dispatch_tool_call(
@@ -451,7 +453,9 @@ class TestClampEventFieldTypes:
         )
         assert fields["requested"] == 365
         assert fields["applied"] == 30
-        assert not {"requested_flag", "applied_flag", "requested_text", "applied_text"} & set(fields)
+        assert not {"requested_flag", "applied_flag", "requested_text", "applied_text"} & set(
+            fields
+        )
 
     @pytest.mark.asyncio
     async def test_a_forced_flag_goes_under_flag_names(self) -> None:

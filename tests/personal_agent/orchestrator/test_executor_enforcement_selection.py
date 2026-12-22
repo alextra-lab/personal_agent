@@ -221,7 +221,9 @@ async def test_the_selected_event_names_its_level_applied_level() -> None:
         await _select_enforcement(ctx)
 
     events = [
-        c.kwargs for c in logger.info.call_args_list if c.args[0] == "grounding_enforcement_selected"
+        c.kwargs
+        for c in logger.info.call_args_list
+        if c.args[0] == "grounding_enforcement_selected"
     ]
     assert len(events) == 1
     assert events[0]["applied_level"] == "light"

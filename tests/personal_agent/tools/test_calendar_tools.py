@@ -507,9 +507,7 @@ async def test_update_started_event_names_its_fields_changed_fields(google: Fake
     event_id = _timed(google, "2027-06-04T09:00:00+02:00", "2027-06-04T10:00:00+02:00")
     card = await _card(google, event_id)
     with structlog.testing.capture_logs() as logs:
-        await calendar_update_executor(
-            event_id=event_id, title="Renamed", ctx=_CTX, approval=card
-        )
+        await calendar_update_executor(event_id=event_id, title="Renamed", ctx=_CTX, approval=card)
     started = [e for e in logs if e["event"] == "calendar_update_started"]
     assert len(started) == 1
     assert started[0]["changed_fields"] == ["title"]

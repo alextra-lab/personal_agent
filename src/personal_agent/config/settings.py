@@ -3985,7 +3985,7 @@ class AppConfig(BaseSettings):
         if orphans:
             log.warning(
                 "config_guard_orphan_env_keys",
-                findings=[o.message for o in orphans],
+                orphan_findings=[o.message for o in orphans],
             )
         return self
 

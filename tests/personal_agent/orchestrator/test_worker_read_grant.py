@@ -474,7 +474,9 @@ def test_the_grant_event_names_its_paths_granted_files(files: dict[str, Path]) -
     with patch("personal_agent.governance.worker_read_grant.log") as mock_log:
         grant = ReadGrant.for_task((str(files["named"]),), trace_id="t-1904")
     try:
-        events = [c.kwargs for c in mock_log.info.call_args_list if c.args[0] == "worker_read_grant_made"]
+        events = [
+            c.kwargs for c in mock_log.info.call_args_list if c.args[0] == "worker_read_grant_made"
+        ]
         assert len(events) == 1
         assert events[0]["granted_files"] == [str(files["named"].resolve())]
         assert "files" not in events[0]

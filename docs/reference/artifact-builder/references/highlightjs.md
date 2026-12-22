@@ -3,8 +3,8 @@
 Part of the artifact builder's source documents (`docs/reference/artifact-builder/`; it is not an agent skill). Reference each asset by its exact absolute, version-pinned URL. Source of truth: `config/artifact_lib_manifest.json`.
 
 ```html
-<link rel="stylesheet" href="https://artifacts.example.com/lib/highlightjs@11.9.0/github-dark.min.css">
-<script src="https://artifacts.example.com/lib/highlightjs@11.9.0/highlight.min.js"></script>
+<link rel="stylesheet" href="https://artifacts.example.com/lib/highlightjs@11.13.0/github-dark.min.css">
+<script src="https://artifacts.example.com/lib/highlightjs@11.13.0/highlight.min.js"></script>
 ```
 
 ```html

@@ -88,6 +88,28 @@
       "fallback": "inline"
     },
     {
+      "lib_path": "lib/highlightjs@11.13.0/highlight.min.js",
+      "name": "highlightjs",
+      "kind": "script",
+      "loading": "classic",
+      "public_cdn_url": "https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.13.0/highlight.min.js",
+      "sri": "sha384-UMsiOjbmGv1ol2vjUtOTDPN71jmOgxg9XMx1COgalJlvYvOoWBCdSHphcif+1FuY",
+      "cors_verified": true,
+      "acao": "*",
+      "fallback": "inline"
+    },
+    {
+      "lib_path": "lib/highlightjs@11.13.0/github-dark.min.css",
+      "name": "highlightjs",
+      "kind": "style",
+      "loading": "classic",
+      "public_cdn_url": "https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.13.0/styles/github-dark.min.css",
+      "sri": "sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH",
+      "cors_verified": true,
+      "acao": "*",
+      "fallback": "inline"
+    },
+    {
       "lib_path": "lib/highlightjs@11.9.0/highlight.min.js",
       "name": "highlightjs",
       "kind": "script",
@@ -96,7 +118,8 @@
       "sri": "sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp",
       "cors_verified": true,
       "acao": "*",
-      "fallback": "inline"
+      "fallback": "inline",
+      "note": "Old version, for the export of stored artifacts only (FRE-1939). It is not in the manifest, so no new artifact uses it. The stylesheet bytes of 11.9.0 and 11.13.0 are the same."
     },
     {
       "lib_path": "lib/highlightjs@11.9.0/github-dark.min.css",
@@ -107,7 +130,8 @@
       "sri": "sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH",
       "cors_verified": true,
       "acao": "*",
-      "fallback": "inline"
+      "fallback": "inline",
+      "note": "Old version, for the export of stored artifacts only (FRE-1939). It is not in the manifest, so no new artifact uses it. The stylesheet bytes of 11.9.0 and 11.13.0 are the same."
     },
     {
       "lib_path": "lib/pagedjs@0.4.3/paged.polyfill.min.js",

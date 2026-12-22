@@ -20,7 +20,7 @@ function escapeHtml(text: string): string {
 /**
  * Syntax-highlights a code block with highlight.js, aligned to the curated
  * artifact toolkit (github-dark theme; FRE-532). The bundled highlight.js is
- * 11.13.0 for the regex denial-of-service fixes (FRE-1935); the toolkit stays on 11.9.0.
+ * 11.13.0 for the regex denial-of-service fixes (FRE-1935); the toolkit moved to it in FRE-1939.
  *
  * Uses the `lib/common` build — the same ~37-language subset the toolkit's
  * `@highlightjs/cdn-assets` "common" bundle is generated from. A registered

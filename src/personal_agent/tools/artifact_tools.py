@@ -1286,8 +1286,8 @@ inline your own code.
 code and embed any textures as data: URIs, never fetch them:
     <script src="https://artifacts.example.com/lib/three@0.171.0/three.iife.min.js"></script>
   * Code (highlight.js) — syntax-highlight code blocks:
-    <link rel="stylesheet" href="https://artifacts.example.com/lib/highlightjs@11.9.0/github-dark.min.css">
-    <script src="https://artifacts.example.com/lib/highlightjs@11.9.0/highlight.min.js"></script>
+    <link rel="stylesheet" href="https://artifacts.example.com/lib/highlightjs@11.13.0/github-dark.min.css">
+    <script src="https://artifacts.example.com/lib/highlightjs@11.13.0/highlight.min.js"></script>
   * Prose typography (OFL variable fonts) — declare with @font-face, then use \
 the family in your design system:
     @font-face { font-family: "Source Serif 4"; src: url("https://artifacts.example.com/lib/fonts/source-serif-4@4.005/source-serif-4.woff2") format("woff2"); }

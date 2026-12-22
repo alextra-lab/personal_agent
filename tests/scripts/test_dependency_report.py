@@ -563,7 +563,7 @@ def test_the_repository_of_a_package_comes_from_the_registry() -> None:
 
     def fetch(url: str) -> object:
         seen.append(url)
-        return npm if "npmjs" in url else pypi
+        return npm if url.startswith("https://registry.npmjs.org/") else pypi
 
     assert dr.repository_of(fetch, "npm", "next", "15.5.31") == "vercel/next.js"
     assert dr.repository_of(fetch, "pip", "fastapi", "0.168.4") == "fastapi/fastapi"
@@ -596,7 +596,7 @@ def test_a_recorded_repository_advisory_that_the_audit_database_lacks_is_listed(
     }
 
     def fetch(url: str) -> object:
-        if "pypi.org" in url:
+        if url.startswith("https://pypi.org/"):
             return {"info": {"project_urls": {"Source": "https://github.com/fastapi/fastapi"}}}
         assert "/repos/fastapi/fastapi/security-advisories" in url
         return [advisory]
@@ -624,7 +624,7 @@ def test_a_failed_read_of_a_lock_package_is_not_read_and_never_nothing_found() -
     assert registry_down.error and "registry" in registry_down.error
 
     def advisories_down(url: str) -> object:
-        if "npmjs" in url:
+        if url.startswith("https://registry.npmjs.org/"):
             return {"repository": "https://github.com/vercel/next.js"}
         raise OSError("403")
 
@@ -675,7 +675,7 @@ def test_the_packages_of_one_repository_read_its_advisories_once() -> None:
 
     def fetch(url: str) -> object:
         calls.append(url)
-        if "registry.npmjs.org" in url:
+        if url.startswith("https://registry.npmjs.org/"):
             return {"repository": "https://github.com/facebook/react"}
         return []
 
@@ -683,7 +683,7 @@ def test_the_packages_of_one_repository_read_its_advisories_once() -> None:
     for name in ("react", "react-dom"):
         dr.check_lock_package("npm", name, "18.3.1", cached, SINCE)
     assert sum("security-advisories" in c for c in calls) == 1
-    assert sum("registry.npmjs.org" in c for c in calls) == 2
+    assert sum(c.startswith("https://registry.npmjs.org/") for c in calls) == 2
 
 
 def test_text_from_outside_cannot_notify_link_or_break_the_report() -> None:

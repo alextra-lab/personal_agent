@@ -9,11 +9,13 @@ is such a command, and ``agent`` is the superuser. Judging the SQL text cannot m
 (``select lo_create(0)``, ``select pg_reload_conf()`` and ``-U a -U b`` all read as a SELECT). So the
 rule is by container, not by statement text:
 
-* ``psql`` in the production container is denied. One exception: a single ``-f FILE``, or a single
-  ``< FILE`` redirect, where FILE is a plain ``.sql`` file that git tracks under ``docker/postgres/``
-  and that equals its blob in HEAD, gives ``ask``. Everything else is denied: ``-c``, ``--command``,
-  a pipe, ``<<<``, a heredoc, ``<(...)``, a second input, an interactive session. The hook does not
-  detect each SQL source, so a source that it does not model is denied too.
+* ``psql`` in the production container is denied. The one exception asks, and it is a narrow
+  allowlist on the WHOLE command line: optional ``sudo``, ``docker exec`` (or the compose form)
+  with ``psql`` as the direct program, connection options only, and one stdin redirect ``< FILE`` or
+  ``0< FILE``, then at most ``2>&1``, ``| tail -N`` or ``| head -N``. FILE is a plain ``.sql`` file
+  that git tracks under ``docker/postgres/`` and that equals its blob in HEAD. Nothing may stand
+  before it: an earlier command can ``cd`` or write the file. ``psql -f`` is always denied: it
+  names a path inside the container, and the container mounts no migrations.
 * Production reads go through ``scripts/diag/seshat-diag pg '<query>'``.
 * A target that the hook cannot resolve (``"$PG"``, a container id) gives ``ask`` when ``psql`` runs
   in it.
@@ -40,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from role_commands import _ASSIGNMENT, _HEREDOC, _PREFIXES, _tokens, simple_commands
+from role_commands import _HEREDOC, _tokens, simple_commands
 
 PROD_CONTAINER = "cloud-sim-postgres"
 # The service name in docker-compose.cloud.yml. The test and eval services have other names.
@@ -53,11 +55,15 @@ DENY_MESSAGE = (
     "Read with: /opt/seshat/scripts/diag/seshat-diag pg '<one query>' "
     "(docs/reference/READ_ONLY_DIAGNOSTICS.md). Try a new query shape on the test stack first "
     "(seshat-diag pg-test). A write or a schema change goes in a committed migration file under "
-    "docker/postgres/migrations/, and master applies it after the merge."
+    "docker/postgres/migrations/. Apply it as: docker exec -i cloud-sim-postgres psql -U agent "
+    "-d personal_agent -v ON_ERROR_STOP=1 < docker/postgres/migrations/NNNN_name.sql (this asks, "
+    "and nothing else may stand before or around it). psql -f is denied: it names a path inside the "
+    "container, and the container mounts no migrations."
 )
 ASK_FILE_MESSAGE = (
-    "psql -f in the production Postgres container with a file that git tracks under "
-    "docker/postgres/. Confirm that this is a reviewed migration (FRE-1926)."
+    "psql in the production Postgres container reads a migration file from the host: a plain .sql "
+    "file that git tracks under docker/postgres/ and that equals its blob in HEAD. Confirm that this "
+    "is the reviewed migration (FRE-1926)."
 )
 ASK_UNRESOLVED_MESSAGE = (
     "psql runs in a container that this hook cannot name (a variable, a substitution or a container "
@@ -94,7 +100,6 @@ _EXEC_VALUE = {
     "--index",
 }
 # psql short options that take a value, except -c and -f, which the parser reads itself.
-_PSQL_VALUE_SHORT = set("dFhLopPRTUv")
 # A heredoc with its body, for a script that a shell reads on stdin (`bash <<EOF`, `cat <<EOF | bash`).
 _HEREDOC_BODY = re.compile(
     r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)^[ \t]*\2[ \t]*$", re.DOTALL | re.MULTILINE
@@ -226,81 +231,57 @@ def _shell_script(words: Sequence[str]) -> str | None:
     return None
 
 
-def _groups(text: str) -> list[tuple[list[str], list[tuple[str, str]]]]:
-    """Split ``text`` into simple commands. Each has its words and its redirects ``(operator, target)``.
+_WRAPPERS = {
+    "sudo",
+    "env",
+    "nice",
+    "nohup",
+    "timeout",
+    "time",
+    "xargs",
+    "setsid",
+    "ionice",
+    "stdbuf",
+    "flock",
+}
 
-    ``role_commands.simple_commands`` drops the redirects. A ``<`` decides whether a ``psql`` in a
-    container reads a committed migration file, so this keeps them.
+
+def _wrapped_docker(text: str) -> Iterator[list[str]]:
+    """Yield ``docker ...`` after a wrapper whose own options take a value (``sudo -u root``, ``env -C d``).
+
+    ``role_commands.simple_commands`` skips an option of a wrapper but not that option's value, so it
+    reads the value as the program. This scans each command that starts with a wrapper for a ``docker``
+    word. It over-matches unquoted prose after a wrapper, which is the safe direction here.
     """
     words: list[str] = []
-    redirects: list[tuple[str, str]] = []
-    groups = [(words, redirects)]
-    operator: str | None = None
-    for token in _tokens(text):
-        if token and set(token) <= set("();<>|&"):
-            if "<" in token or ">" in token:
-                if words and words[-1].isdigit():  # the 2 in 2>&1
-                    words.pop()
-                operator = token
-            else:
-                words, redirects, operator = [], [], None
-                groups.append((words, redirects))
-        elif operator is not None:
-            redirects.append((operator, token))
-            operator = None
+    for token in [*_tokens(text), ";"]:
+        if token and set(token) <= set("();<>|&") and "<" not in token and ">" not in token:
+            if words and words[0] in _WRAPPERS:
+                for start, word in enumerate(words[1:], 1):
+                    if _base(word) in {"docker", "docker-compose"}:
+                        yield words[start:]
+                        break
+            words = []
         else:
             words.append(token)
-    return groups
 
 
-def _strip_prefix(words: Sequence[str]) -> list[str]:
-    """Drop the assignments and the prefix words (``sudo``, ``env``, ``timeout 5``) before a program."""
-    i = 0
-    while i < len(words):
-        if _ASSIGNMENT.match(words[i]):
-            i += 1
-        elif words[i] in _PREFIXES:
-            values = _PREFIXES[words[i]]
-            i += 1
-            while i < len(words) and words[i].startswith("-"):
-                i += 1
-            i += values
-        else:
-            break
-    return list(words[i:])
-
-
-def _commands(
-    text: str, depth: int = 0, inherited: Sequence[tuple[str, str]] = ()
-) -> Iterator[tuple[list[str], list[tuple[str, str]]]]:
-    """Yield the words and the redirects of every command that ``text`` runs, including nested ones.
-
-    ``inherited`` holds the ``<`` redirects of a shell that runs ``text`` as a ``-c`` script. A command
-    in the script that has no input of its own reads them.
-    """
+def _commands(text: str, depth: int = 0) -> Iterator[list[str]]:
+    """Yield the words of every command that ``text`` runs, including nested ones."""
     if depth > MAX_DEPTH:
         return
-    # Bash drops the heredoc bodies before it reads a substitution, and so does this. The heredoc stays
-    # as a here-string of a dummy word, so that a redirect scan still sees an input that is not a file.
-    flat, inner = _split_substitutions(
-        _HEREDOC.sub(lambda m: f" <<< __heredoc__ {m.group(3)}\n", text)
-    )
-    for raw, own in _groups(flat):
-        if not raw:
-            continue
-        redirects = list(own)
-        if not any("<" in operator for operator, _ in own):
-            redirects += [r for r in inherited if "<" in r[0]]
-        rest = _strip_prefix(raw)
-        if rest and (_base(rest[0]) in _SHELLS or _base(rest[0]) in _SU):
-            script = _shell_script(rest)
+    # Bash drops the heredoc bodies before it reads a substitution, and so does this.
+    flat, inner = _split_substitutions(_HEREDOC.sub(r" \3\n", text))
+    for _assignments, words in simple_commands(flat):
+        yield words
+        program = _base(words[0])
+        if program in _SHELLS or program in _SU:
+            script = _shell_script(words)
             if script is not None:
-                yield from _commands(script, depth + 1, redirects)
-                continue
-        for _assignments, words in simple_commands(shlex.join(raw)):
-            yield words, redirects
-            if _base(words[0]) == "eval":
-                yield from _commands(" ".join(words[1:]), depth + 1)
+                yield from _commands(script, depth + 1)
+        elif program == "eval":
+            yield from _commands(" ".join(words[1:]), depth + 1)
+    yield from _wrapped_docker(flat)
     for text_inside in inner:
         yield from _commands(text_inside, depth + 1)
     for script in _scripts_for_a_shell(text):
@@ -353,7 +334,7 @@ def _exec_target(words: Sequence[str]) -> tuple[str, list[str], bool] | None:
 
 def _psql_calls(inside: Sequence[str]) -> Iterator[list[str]]:
     """Yield the arguments of each ``psql`` that the command inside a container runs."""
-    for words, _redirects in _commands(shlex.join(inside), 1):
+    for words in _commands(shlex.join(inside), 1):
         candidates = words if words[0] in _EXTRA_WRAPPERS else words[:1]
         for start, word in enumerate(candidates):
             if _base(word) == "psql":
@@ -405,66 +386,121 @@ def _is_committed_migration(path: str, cwd: str | None) -> bool:
         return False
 
 
-def _judge_psql(
-    args: Sequence[str], redirects: Sequence[tuple[str, str]], cwd: str | None
-) -> Verdict | None:
-    """Judge one ``psql`` that runs in the production container.
+def _judge_psql(args: Sequence[str]) -> Verdict | None:
+    """Judge one ``psql`` that runs in the production container: deny, unless no SQL can run.
 
-    ``redirects`` are the redirects of the command line that starts it. Only a ``<`` matters here.
+    ``psql -l`` and ``--version`` run no SQL. Every other form is denied here. The one form that asks
+    is decided on the whole command line by ``_is_exact_migration_command``.
     """
-    statements: list[str] = []
-    files: list[str] = []
-    informational = False
-    stdin = [(operator, target) for operator, target in redirects if "<" in operator]
+    if list(args) in (["-l"], ["--list"], ["-V"], ["--version"], ["-?"], ["--help"]):
+        return None
+    return _DENY
+
+
+_ASK_CHARACTERS = re.compile(r"[A-Za-z0-9_./=: |<>&-]+")
+_ASK_FLAGS = {"-X", "-q", "-1", "--single-transaction", "--quiet", "--no-psqlrc"}
+# The user and the database only. -h and -p would point psql at another server.
+_ASK_LONG_OPTIONS = {"--username": "-U", "--dbname": "-d"}
+_ASK_EXEC_FLAGS = {"-i", "-t", "-it", "-ti", "-T", "--interactive", "--tty", "--no-TTY"}
+_ASK_VALUE = re.compile(r"[A-Za-z0-9_.:][A-Za-z0-9_.:-]*")
+_ASK_COUNT = re.compile(r"-\d+|-n\d+")
+
+
+def _connection_options_only(args: Sequence[str]) -> bool:
+    """True when ``args`` hold connection options and nothing else (no SQL source, no variable)."""
+    short_options = set(_ASK_LONG_OPTIONS.values())
+    seen: set[str] = set()
     i = 0
     while i < len(args):
         arg = args[i]
         i += 1
-        if arg == "--":
-            break
-        if arg.startswith("--"):
-            name, equals, value = arg.partition("=")
-            if name in {"--command", "--file"}:
-                if not equals:
-                    value = args[i] if i < len(args) else ""
-                    i += 1
-                (statements if name == "--command" else files).append(value)
-            elif name in {"--list", "--version", "--help"}:
-                informational = True
+        if arg in _ASK_FLAGS:
             continue
-        if not arg.startswith("-") or arg == "-":
-            continue
-        for index, char in enumerate(arg[1:], 1):
-            attached = arg[index + 1 :]
-            if char in "cf":
-                value = attached
-                if not attached:
-                    value = args[i] if i < len(args) else ""
-                    i += 1
-                (statements if char == "c" else files).append(value)
-                break
-            if char in _PSQL_VALUE_SHORT:
-                i += 0 if attached else 1
-                break
-            if char in "lV?":
-                informational = True
-    if statements:
-        return _DENY
-    if files:  # exactly one committed file, and no other input
-        if len(files) == 1 and not stdin and _is_committed_migration(files[0], cwd):
-            return _ASK_FILE
-        return _DENY
-    if stdin:  # exactly one `< file`: a heredoc, a here-string and `<(...)` are not files
-        if len(stdin) == 1 and stdin[0][0] == "<" and _is_committed_migration(stdin[0][1], cwd):
-            return _ASK_FILE
-        return _DENY
-    if informational:
-        return None  # `psql -l`, `--version`: no SQL runs
-    return _DENY
+        name, equals, value = arg.partition("=")
+        if arg in short_options or arg in _ASK_LONG_OPTIONS or arg == "-v":
+            name = _ASK_LONG_OPTIONS.get(arg, arg)
+            value = args[i] if i < len(args) else ""
+            i += 1
+        elif name in _ASK_LONG_OPTIONS and equals:
+            name = _ASK_LONG_OPTIONS[name]
+        elif arg[:2] in short_options | {"-v"} and len(arg) > 2 and arg[1] != "-":
+            name, value = arg[:2], arg[2:]
+        else:
+            return False  # a positional, -c, -f, -o, -L, an unknown flag
+        valid = value == "ON_ERROR_STOP=1" if name == "-v" else bool(_ASK_VALUE.fullmatch(value))
+        if name in seen or not valid:
+            return False
+        seen.add(name)
+    return True
+
+
+def _output_filter_only(tail: Sequence[str]) -> bool:
+    """True when ``tail`` is empty or ``2>&1``, ``| tail -N``, ``| head -N``, or ``2>&1`` and one of them."""
+    rest = list(tail)
+    if rest[:3] == ["2", ">&", "1"]:
+        rest = rest[3:]
+    if not rest:
+        return True
+    if len(rest) < 3 or rest[0] != "|" or rest[1] not in {"tail", "head"}:
+        return False
+    count = rest[2:]
+    return (len(count) == 1 and bool(_ASK_COUNT.fullmatch(count[0]))) or (
+        len(count) == 2 and count[0] == "-n" and count[1].isdigit()
+    )
+
+
+def _is_exact_migration_command(command: str, cwd: str | None) -> bool:
+    """True when the whole command line is one psql in the production container that reads a file.
+
+    This is the only form that asks. The command line is exactly: optional ``sudo``, then
+    ``docker exec [-i|-t|-T] cloud-sim-postgres psql [connection options] < FILE`` (or ``0< FILE``),
+    or the compose form ``docker compose [-f docker-compose.cloud.yml] exec postgres ...``, and then
+    at most an output filter. Nothing may stand before it (no ``cd``, no earlier command, no env
+    prefix), because an earlier command can change the directory or write the file. No wrapper, no
+    quote, no variable, no substitution and no second redirect, because each hides where the input
+    comes from. FILE must be a committed migration (``_is_committed_migration``). ``psql -f`` never
+    asks: it names a path inside the container, and the container mounts no migrations.
+    """
+    if not _ASK_CHARACTERS.fullmatch(
+        command
+    ):  # no quote, backslash, $, backtick, newline, ; ( ) * ? ~
+        return False
+    tokens = _tokens(command)
+    punctuation = [i for i, token in enumerate(tokens) if set(token) <= set("();<>|&")]
+    if not punctuation or tokens[punctuation[0]] != "<":
+        return False
+    at = punctuation[0]
+    head, file, tail = tokens[:at], tokens[at + 1 : at + 2], tokens[at + 2 :]
+    if len(file) != 1 or not _output_filter_only(tail) or "<" in tail:
+        return False
+    if head[-1:] == ["0"]:
+        head = head[:-1]
+    if head[:1] == ["sudo"]:
+        head = head[1:]
+    compose = False
+    if head[:1] == ["docker-compose"]:
+        compose, head = True, head[1:]
+    elif head[:2] == ["docker", "compose"]:
+        compose, head = True, head[2:]
+    elif head[:2] == ["docker", "exec"]:
+        head = head[1:]
+    else:
+        return False
+    if compose and head[:2] == ["-f", "docker-compose.cloud.yml"]:
+        head = head[2:]
+    if head[:1] != ["exec"]:
+        return False
+    head = head[1:]
+    while head[:1] and head[0] in _ASK_EXEC_FLAGS:
+        head = head[1:]
+    expected = PROD_COMPOSE_SERVICE if compose else PROD_CONTAINER
+    if head[:2] != [expected, "psql"] or not _connection_options_only(head[2:]):
+        return False
+    return _is_committed_migration(file[0], cwd)
 
 
 def _findings(command: str, cwd: str | None) -> Iterator[Verdict]:
-    for words, redirects in _commands(command):
+    for words in _commands(command):
         target = _exec_target(words)
         if target is None:
             continue
@@ -476,7 +512,7 @@ def _findings(command: str, cwd: str | None) -> Iterator[Verdict]:
         if not production and not unresolved:
             continue
         for args in _psql_calls(inside):
-            verdict = _judge_psql(args, redirects, cwd)
+            verdict = _judge_psql(args)
             if verdict is None:
                 continue
             yield verdict if production else _ASK_UNRESOLVED
@@ -489,12 +525,14 @@ def evaluate(command: str, cwd: str | None = None) -> Verdict | None:
 
     Args:
         command: The Bash command from the hook payload.
-        cwd: The working directory of the session, to resolve a relative ``-f`` path.
+        cwd: The working directory of the session, to resolve a relative migration path.
 
     Returns:
         A ``Verdict``, or ``None`` when the command does not run psql in the production container.
     """
     found = set(_findings(command, cwd))
+    if found == {_DENY} and _is_exact_migration_command(command, cwd):
+        return _ASK_FILE
     for verdict in (_DENY, _ASK_FILE, _ASK_UNRESOLVED):
         if verdict in found:
             return verdict

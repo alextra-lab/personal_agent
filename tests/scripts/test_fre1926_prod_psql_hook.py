@@ -25,6 +25,8 @@ HOOK = HOOKS / "allow-readonly-psql.sh"
 OLD_COMMIT = "1ac27503"
 
 PROD = "docker exec cloud-sim-postgres psql -U agent -d personal_agent"
+# The form that the owner approves: one psql, one committed file, nothing else on the line.
+EXACT = "docker exec -i cloud-sim-postgres psql -U agent -d personal_agent -v ON_ERROR_STOP=1"
 MIGRATION = "docker/postgres/migrations/0050_diag_readonly_role.sql"
 
 
@@ -97,6 +99,95 @@ DENIED = [
     f"{PROD} -f docker/postgres/migrations/no_such_file.sql",
     f"{PROD} -f docker/postgres/../../README.md",
     f'{PROD} -f "$MIGRATION"',
+    # -f never asks: it names a path inside the container, which mounts no migrations
+    f"{PROD} -f {MIGRATION}",
+    f"{PROD} --file={MIGRATION}",
+    f"{PROD} -f{MIGRATION}",
+    f"{PROD} -v ON_ERROR_STOP=1 -f ./docker/postgres/init.sql",
+    f"cd /tmp && {PROD} -f {REPO / MIGRATION}",
+    f"{PROD} -f /docker-entrypoint-initdb.d/01-init.sql",
+    # FRE-1926 review, gap 1: an inner source that the outer redirect hides
+    f"docker exec -i cloud-sim-postgres bash -c 'psql < /tmp/x' < {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres sh -c 'cat /tmp/x | psql' < {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres sh -c psql < {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres sh -c 'psql -f /tmp/x.sql' < {MIGRATION}",
+    # gap 2: a descriptor other than 0, a pipe into psql, a second input, an output file
+    f"{EXACT} 3< {MIGRATION}",
+    f"{EXACT} 2< {MIGRATION}",
+    f"{EXACT} 10< {MIGRATION}",
+    f"echo 'drop table t' | {EXACT} < {MIGRATION}",
+    f"cat /tmp/x.sql | {EXACT} < {MIGRATION}",
+    f"{EXACT} < {MIGRATION} < /tmp/x.sql",
+    f"{EXACT} < /tmp/x.sql < {MIGRATION}",
+    f"{EXACT} < {MIGRATION} <<< 'drop table t'",
+    f"{EXACT} <&3",
+    f"{EXACT} <> {MIGRATION}",
+    f"{EXACT} < {MIGRATION} | tee /tmp/out",
+    f"{EXACT} < {MIGRATION} > /tmp/out",
+    f"{EXACT} < {MIGRATION} | tail -3 | tee /tmp/out",
+    # gap 3: an earlier command changes the directory or writes the file
+    f"cd /tmp/evil && {EXACT} < {MIGRATION}",
+    f"cd /tmp/evil; {EXACT} < {MIGRATION}",
+    f"(cd /tmp/evil && {EXACT} < {MIGRATION})",
+    f"pushd /tmp/evil && {EXACT} < {MIGRATION}",
+    f"echo 'drop table t;' > {MIGRATION}; {EXACT} < {MIGRATION}",
+    f"cp /tmp/evil.sql {MIGRATION} && {EXACT} < {MIGRATION}",
+    f"git checkout other -- {MIGRATION} && {EXACT} < {MIGRATION}",
+    f"true && {EXACT} < {MIGRATION}",
+    f"{EXACT} < {MIGRATION} && echo done",
+    f"{EXACT} < {MIGRATION}; echo done",
+    f"{EXACT} < {MIGRATION} &",
+    f"env GIT_DIR=/tmp/evil/.git {EXACT} < {MIGRATION}",
+    f"GIT_DIR=/tmp/evil/.git {EXACT} < {MIGRATION}",
+    f"GIT_WORK_TREE=/tmp/evil {EXACT} < {MIGRATION}",
+    f"env -C /tmp/evil {EXACT} < {MIGRATION}",
+    f"timeout 5 {EXACT} < {MIGRATION}",
+    f"nohup {EXACT} < {MIGRATION}",
+    f"bash -c '{EXACT} < {MIGRATION}'",
+    f'sh -c "{EXACT} < {MIGRATION}"',
+    f"sudo -u root {EXACT} < {MIGRATION}",
+    # the line is not exactly one command: a quote, a variable, a substitution, a glob, a newline
+    f"{EXACT} < '{MIGRATION}'",
+    f'{EXACT} < "{MIGRATION}"',
+    f"{EXACT} < docker/postgres/migrations/*.sql",
+    f"{EXACT} < docker/postgres/migrations/0050_diag_readonly_role.sq?",
+    f"{EXACT} < docker/postgres/migrations/{{0050_diag_readonly_role,0001_x}}.sql",
+    f"{EXACT} < $(echo {MIGRATION})",
+    f"{EXACT} < `echo {MIGRATION}`",
+    f"{EXACT} < $MIGRATION",
+    f"{EXACT} < {MIGRATION}\n{PROD} -c 'select 1'",
+    f"{EXACT} < ~/{MIGRATION}",
+    # the connection options carry more than a connection
+    f"{EXACT} -c 'select 1' < {MIGRATION}",
+    f"{EXACT} -o /tmp/out < {MIGRATION}",
+    f"{EXACT} -L /tmp/log < {MIGRATION}",
+    f"{EXACT} -f /tmp/x.sql < {MIGRATION}",
+    f"{EXACT} -v x=1 < {MIGRATION}",
+    f"{EXACT} -U other < {MIGRATION}",
+    f"{EXACT} -d db < {MIGRATION}",
+    f"{EXACT} -h evil.example < {MIGRATION}",
+    f"{EXACT} mydb < {MIGRATION}",
+    f"{EXACT} --set=x=1 < {MIGRATION}",
+    f"{EXACT} -U -c < {MIGRATION}",
+    # exec options that change the environment or the daemon
+    f"docker exec -e PGOPTIONS=x -i cloud-sim-postgres psql -U agent < {MIGRATION}",
+    f"docker exec -u root -i cloud-sim-postgres psql -U agent < {MIGRATION}",
+    f"docker exec --env-file /tmp/e -i cloud-sim-postgres psql -U agent < {MIGRATION}",
+    f"docker -H tcp://other:2375 exec -i cloud-sim-postgres psql -U agent < {MIGRATION}",
+    f"docker --context other exec -i cloud-sim-postgres psql -U agent < {MIGRATION}",
+    f"docker compose -f /tmp/other.yml exec -T postgres psql -U agent < {MIGRATION}",
+    f"docker compose -p other exec -T postgres psql -U agent < {MIGRATION}",
+    # psql is not the direct program
+    f"docker exec -i cloud-sim-postgres env psql -U agent < {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres gosu postgres psql -U agent < {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres /usr/bin/psql -U agent < {MIGRATION}",
+    # the file
+    f"{EXACT} < /tmp/x.sql",
+    f"{EXACT} < ../{MIGRATION}",
+    f"{EXACT} < docker/postgres/migrations/../../../README.md",
+    f"{EXACT} < README.md",
+    f"{EXACT} < /dev/stdin",
+    f"{EXACT} < docker/postgres/migrations/no_such_file.sql",
     # wrapping: a shell, a user switch, a prefix, a directory change, an env prefix
     "bash -c \"docker exec cloud-sim-postgres psql -U agent -c 'select 1'\"",
     "sh -c 'docker exec cloud-sim-postgres psql -U agent -c \"select 1\"'",
@@ -145,23 +236,26 @@ DENIED = [
     "ENV=cloud docker compose -p seshat -f docker-compose.cloud.yml exec -T -u root postgres psql -c 'x'",
 ]
 
-# A migration file that git tracks under docker/postgres/ gives "ask".
+# One psql in the production container reads one committed migration file from the host, and nothing
+# else stands on the line. Only this form asks.
 ASKED = [
-    f"{PROD} -f {MIGRATION}",
-    # a redirect from the same file: the same rule as -f
-    f"docker exec -i cloud-sim-postgres psql -U agent -d personal_agent -v ON_ERROR_STOP=1 < {MIGRATION}",
-    f"docker exec -i cloud-sim-postgres psql -U agent <{MIGRATION}",
-    f"docker exec -i cloud-sim-postgres psql -U agent 0< {MIGRATION}",
-    f"docker exec -i cloud-sim-postgres psql -U agent < {MIGRATION} 2>&1 | tail -3",
+    f"{EXACT} < {MIGRATION}",
+    f"{EXACT} <{MIGRATION}",
+    f"{EXACT} 0< {MIGRATION}",
+    f"{PROD} < {MIGRATION}",
+    f"docker exec cloud-sim-postgres psql -Uagent -dpersonal_agent < {MIGRATION}",
+    f"docker exec -it cloud-sim-postgres psql --username=agent --dbname personal_agent < {MIGRATION}",
+    f"{EXACT} < {MIGRATION} 2>&1",
+    f"{EXACT} < {MIGRATION} 2>&1 | tail -3",
+    f"{EXACT} < {MIGRATION} | head -20",
+    f"{EXACT} < {MIGRATION} | head -n 20",
+    f"{EXACT} < {MIGRATION} | tail -n20",
     "docker exec -i cloud-sim-postgres psql -U agent < ./docker/postgres/init.sql",
     f"docker exec -i cloud-sim-postgres psql -U agent < {REPO / MIGRATION}",
-    f"sudo docker exec -i cloud-sim-postgres psql -U agent < {MIGRATION}",
-    f"bash -c 'docker exec -i cloud-sim-postgres psql -U agent < {MIGRATION}'",
+    f"sudo {EXACT} < {MIGRATION}",
     f"docker compose exec -T postgres psql -U agent < {MIGRATION}",
-    f"{PROD} --file={MIGRATION}",
-    f"{PROD} -f{MIGRATION}",
-    f"{PROD} -v ON_ERROR_STOP=1 -f ./docker/postgres/init.sql",
-    f"cd /tmp && {PROD} -f {REPO / MIGRATION}",
+    f"docker compose -f docker-compose.cloud.yml exec -T postgres psql -U agent < {MIGRATION}",
+    f"docker-compose exec -T postgres psql -U agent < {MIGRATION}",
     # the target cannot be resolved: it may be the production container
     "docker exec \"$PG\" psql -U agent -c 'select 1'",
     "docker exec $(docker ps -qf name=postgres) psql -U agent -c 'select 1'",
@@ -233,13 +327,13 @@ def test_text_that_only_mentions_the_command_passes(command: str) -> None:
 
 
 def test_the_worst_segment_wins() -> None:
-    assert decide(f"{PROD} -f {MIGRATION}; {PROD} -c 'select 1'") == "deny"
-    assert decide(f"{PROD} -c 'select 1'; {PROD} -f {MIGRATION}") == "deny"
+    assert decide(f"{PROD} < {MIGRATION}; {PROD} -c 'select 1'") == "deny"
+    assert decide(f"{PROD} -c 'select 1'; {PROD} < {MIGRATION}") == "deny"
 
 
 def test_a_tracked_file_must_be_under_docker_postgres(tmp_path: Path) -> None:
-    assert decide(f"{PROD} -f README.md") == "deny"
-    assert decide(f"{PROD} -f scripts/diag/seshat-diag") == "deny"
+    assert decide(f"{PROD} < README.md") == "deny"
+    assert decide(f"{PROD} < scripts/diag/seshat-diag") == "deny"
 
 
 def test_a_symlink_in_docker_postgres_cannot_reach_another_file(tmp_path: Path) -> None:
@@ -248,7 +342,7 @@ def test_a_symlink_in_docker_postgres_cannot_reach_another_file(tmp_path: Path) 
     link = REPO / "docker" / "postgres" / "migrations" / "zz_fre1926_link.sql"
     link.symlink_to(target)
     try:
-        assert decide(f"{PROD} -f {link}") == "deny"
+        assert decide(f"{PROD} < {link}") == "deny"
     finally:
         link.unlink()
 
@@ -263,8 +357,8 @@ def test_a_tracked_file_of_another_repository_is_denied(tmp_path: Path) -> None:
         ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
     ):
         subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
-    assert decide(f"{PROD} -f {other}/docker/postgres/x.sql") == "deny"
-    assert decide(f"{PROD} -f docker/postgres/x.sql", cwd=other) == "ask"
+    assert decide(f"{PROD} < {other}/docker/postgres/x.sql") == "deny"
+    assert decide(f"{PROD} < docker/postgres/x.sql", cwd=other) == "ask"
 
 
 def _committed_repo(tmp_path: Path) -> Path:
@@ -280,16 +374,10 @@ def _committed_repo(tmp_path: Path) -> Path:
     return repo
 
 
-@pytest.mark.parametrize("how", ["-f", "<"])
-def test_the_file_must_equal_head(how: str, tmp_path: Path) -> None:
+def test_the_file_must_equal_head(tmp_path: Path) -> None:
     repo = _committed_repo(tmp_path)
     path = repo / "docker" / "postgres" / "migrations" / "0001_x.sql"
-    base = "docker exec -i cloud-sim-postgres psql -U agent"
-    command = (
-        f"{base} -f docker/postgres/migrations/0001_x.sql"
-        if how == "-f"
-        else f"{base} < docker/postgres/migrations/0001_x.sql"
-    )
+    command = f"{EXACT} < docker/postgres/migrations/0001_x.sql"
     assert decide(command, cwd=repo) == "ask"  # committed: ask
     path.write_text("drop table sessions;\n")
     assert decide(command, cwd=repo) == "deny"  # edited in the working tree
@@ -303,17 +391,15 @@ def test_the_file_must_equal_head(how: str, tmp_path: Path) -> None:
     assert decide(command, cwd=repo) == "ask"  # back to HEAD
 
 
-@pytest.mark.parametrize("how", ["-f", "<"])
-def test_a_new_file_that_is_not_in_head_is_denied(how: str, tmp_path: Path) -> None:
+def test_a_new_file_that_is_not_in_head_is_denied(tmp_path: Path) -> None:
     repo = _committed_repo(tmp_path)
     new = repo / "docker" / "postgres" / "migrations" / "0002_new.sql"
     new.write_text("select 1;\n")
     subprocess.run(
         ["git", "-C", str(repo), "add", str(new)], check=True, capture_output=True
     )  # tracked, not committed
-    base = "docker exec -i cloud-sim-postgres psql -U agent"
-    path = "docker/postgres/migrations/0002_new.sql"
-    assert decide(f"{base} -f {path}" if how == "-f" else f"{base} < {path}", cwd=repo) == "deny"
+    command = f"{EXACT} < docker/postgres/migrations/0002_new.sql"
+    assert decide(command, cwd=repo) == "deny"
 
 
 def test_a_symlink_as_a_redirect_source_cannot_reach_another_file(tmp_path: Path) -> None:
@@ -331,7 +417,7 @@ def test_an_untracked_sql_file_in_docker_postgres_is_denied() -> None:
     fresh = REPO / "docker" / "postgres" / "migrations" / "zz_fre1926_untracked.sql"
     fresh.write_text("select 1;\n")
     try:
-        assert decide(f"{PROD} -f {fresh}") == "deny"
+        assert decide(f"{PROD} < {fresh}") == "deny"
     finally:
         fresh.unlink()
 

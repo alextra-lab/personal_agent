@@ -443,7 +443,9 @@ def test_the_description_says_to_pass_the_name_and_never_coordinates_from_memory
     """The description says to pass the name and never coordinates from memory."""
     text = weather_tool.description
     assert "named" in text
-    assert "get_location" in text
+    assert "only when a tool returned them" in text
+    # A turn may not hold the location tool (DEGRADED mode), so the text names no other tool.
+    assert "get_location" not in text
     assert "memory" in text
     assert "they win" not in text
     assert "latitude=48.85" not in text

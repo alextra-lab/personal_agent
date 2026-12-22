@@ -322,6 +322,17 @@ mode (thinking on, effort high). The owner chose it on the FRE-1902 like-for-lik
 role binding, concurrency cell or price changed.**
 ``test_fre1911_reflection_qwen4_binding.py`` asserts the binding.
 
+**Rebaselined a twenty-fourth time, deliberately, for FRE-1920 (owner decision, 2026-12-21).**
+Extended, not regenerated: no existing cell moved. This file is now the one place that states which
+deployment each role uses, so it had to hold every part of a binding. Two additions. (1) A new
+``bindings`` dimension holds the raw binding of every role in ``config/model_roles.yaml``: its
+deployment key, ``mode``, ``open`` flag, ``priority`` and budget overrides. Before, a change of
+``mode`` or ``open`` passed this test, because the resolution cells hold the deployment's own
+definition and not the binding. (2) The resolution cells now cover every bound role, so
+``session_summary``, ``span_extraction`` and ``entailment`` gained cells. **No existing cell, concurrency
+cell or price changed.** The other test files read a role's deployment through
+``resolve_role_model_key`` and name no model.
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write
@@ -347,19 +358,6 @@ _GOLDEN = Path(__file__).with_name("catalog_snapshot_golden.json")
 #: The single deployment catalog. ``config/models.cloud.yaml`` was deleted in
 #: FRE-916 phase 2 after being proven comment-only-different from this file.
 _CATALOG: Path = _REPO_ROOT / "config" / "models.yaml"
-
-#: Roles resolved via ``resolve_role_model_key`` (config/model_roles.yaml's
-#: ``bindings:`` table, ADR-0145 D4), whose callers then enter via
-#: ``get_llm_client_for_key``.
-_MATRIX_ROLES: tuple[str, ...] = (
-    "entity_extraction",
-    "captains_log",
-    "insights",
-    "compressor",
-    "embedding",
-    "reranker",
-    "reranker_fallback",
-)
 
 #: Roles resolved purely through their Layer-3 binding (ADR-0121) — since T5
 #: (FRE-920) removed the ExecutionProfile redirect, this is every remaining
@@ -437,6 +435,21 @@ def _definition_of(role: str, *, model_key: str | None = None) -> dict[str, Any]
     return {field: dumped.get(field) for field in _BEHAVIOUR_FIELDS}
 
 
+def _all_bound_roles() -> tuple[str, ...]:
+    """Every role in ``config/model_roles.yaml``'s ``bindings:`` table, sorted."""
+    return tuple(sorted(load_model_config(_CATALOG).roles))
+
+
+def _capture_bindings() -> dict[str, Any]:
+    """Capture the raw ``bindings:`` table: deployment, mode, open flag, priority, budget."""
+    out: dict[str, Any] = {}
+    for role, binding in load_model_config(_CATALOG).roles.items():
+        cell = binding.model_dump(mode="json")
+        cell["priority"] = binding.priority.name
+        out[role] = cell
+    return out
+
+
 def _capture_resolution() -> dict[str, Any]:
     """Capture ``role -> resolved key + definition`` (no profile axis since T5)."""
     out: dict[str, Any] = {}
@@ -451,7 +464,11 @@ def _capture_resolution() -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 — a raise IS the behaviour
             out[cell] = {"raises": type(exc).__name__}
 
-    for role in _MATRIX_ROLES:
+    # Every other bound role goes through the matrix resolver. Iterating the table, not a
+    # hand-kept tuple, means a role added to model_roles.yaml cannot be left out (FRE-1920).
+    for role in _all_bound_roles():
+        if role in _BINDING_ROLES:
+            continue
         cell = f"binding|{role}"
         try:
             key = resolve_role_model_key(role, config_path=_CATALOG, root=_REPO_ROOT)
@@ -509,6 +526,7 @@ def build_snapshot() -> dict[str, Any]:
     """Build the full three-dimension behaviour snapshot for the single catalog."""
     _clear_caches()
     snapshot = {
+        "bindings": _capture_bindings(),
         "resolution": _capture_resolution(),
         "concurrency": _capture_concurrency(),
         "pricing": _capture_pricing(),
@@ -550,6 +568,11 @@ def test_catalog_behaviour_matches_golden() -> None:
         + ", ".join(drift)
         + ". Every difference must be an explicitly declared, reviewed delta "
         "(ADR-0121 §7) — never a silent side effect of the refactor."
+    )
+    assert actual["bindings"] == expected["bindings"], (
+        "A role binding changed (deployment, mode, open flag, priority or budget). This golden "
+        "is the one place that states which model each role uses (FRE-1920): the change must be "
+        "an explicit, reviewed delta."
     )
     assert actual["concurrency"] == expected["concurrency"], (
         "Concurrency registration changed. A role whose catalog key no longer "

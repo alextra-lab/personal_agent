@@ -275,10 +275,6 @@ class TestEntry:
         """ADR-0154 D7 admits a planner mode per deployment by a passing probe. None ran here."""
         assert "planner" not in real_catalog.models[QWEN4].modes
 
-    def test_the_primary_is_qwen4(self, real_catalog: ModelConfig) -> None:
-        """FRE-1804: the owner moved the primary to Qwen4 on 2026-12-05."""
-        assert real_catalog.roles["primary"].deployment == QWEN4
-
 
 # ── AC-2: the request of each mode, and of each effort level, on the wire ────────────────
 

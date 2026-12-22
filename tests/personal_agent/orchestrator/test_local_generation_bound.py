@@ -27,7 +27,7 @@ import httpx
 import pytest
 
 import personal_agent.orchestrator.executor as ex
-from personal_agent.config.model_loader import load_model_config
+from personal_agent.config.model_loader import load_model_config, resolve_role_model_key
 from personal_agent.governance.models import Mode
 from personal_agent.llm_client import litellm_client as litellm_client_module
 from personal_agent.llm_client.models import ToolCallingStrategy
@@ -520,7 +520,8 @@ class TestStepLlmCallForwardsTheBound:
         assert "ran too long" in (ctx.final_reply or "")
         emitted = _bound_events(events)
         assert len(emitted) == 1
-        assert emitted[0]["deployment"] == _LOCAL_KEY
+        # The client is a local stand-in; the turn names the deployment that the primary resolves to.
+        assert emitted[0]["deployment"] == resolve_role_model_key("primary")
         assert emitted[0]["bound"] == _BOUND
         assert emitted[0]["tokens_generated"] == _BOUND
 
@@ -583,7 +584,11 @@ class TestTheReplyNamesOnlyALimitThatApplied:
     async def test_a_length_stop_below_the_bound_does_not_claim_the_limit(self) -> None:
         """llama-server reports ``length`` when the context window fills, too."""
         response = _length_response()
-        response["usage"] = {"prompt_tokens": 131000, "completion_tokens": 900, "total_tokens": 131900}
+        response["usage"] = {
+            "prompt_tokens": 131000,
+            "completion_tokens": 900,
+            "total_tokens": 131900,
+        }
         ctx = _ctx()
         ctx.length_stop_retries = 1  # FRE-1676: the one retry is spent, so this stop ends the turn
 

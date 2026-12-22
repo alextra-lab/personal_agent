@@ -27,7 +27,11 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from personal_agent.config.model_loader import load_model_config, resolve_role_target
+from personal_agent.config.model_loader import (
+    load_model_config,
+    resolve_role_model_key,
+    resolve_role_target,
+)
 from personal_agent.config.selection import _current_selection, set_current_selection
 from personal_agent.llm_client.concurrency import set_inference_concurrency_controller
 from personal_agent.llm_client.litellm_client import LiteLLMClient
@@ -49,7 +53,6 @@ _CAPPED = "capped_deployment"
 _UNCAPPED = "uncapped_deployment"
 
 _SCALEWAY_KEYS = ("glm-5.3-scaleway", "deepseek-v4.1-flash-scaleway")
-_DEFAULT_PRIMARY = "qwen4-35b-a3b"
 
 
 def _definition(default_timeout: int, max_timeout: int | None) -> ModelDefinition:
@@ -170,12 +173,17 @@ class TestTheLiveCatalog:
         assert definition is not None
         assert definition.default_timeout == 180
 
-    def test_ac2_sub_agent_on_the_default_primary_keeps_600(self) -> None:
-        resolved_key, definition = resolve_role_target("sub_agent", config=load_model_config())
+    def test_ac2_sub_agent_on_an_uncapped_primary_keeps_its_own_budget(self) -> None:
+        """The property under test: a primary with no ceiling leaves the role's budget alone."""
+        config = load_model_config()
+        primary_key = resolve_role_model_key("primary")
+        assert config.models[primary_key].max_timeout is None, "needs an uncapped primary"
 
-        assert resolved_key == _DEFAULT_PRIMARY
+        resolved_key, definition = resolve_role_target("sub_agent", config=config)
+
+        assert resolved_key == primary_key
         assert definition is not None
-        assert definition.default_timeout == 600
+        assert definition.default_timeout == config.roles["sub_agent"].default_timeout
 
     @pytest.mark.parametrize("key", _SCALEWAY_KEYS)
     def test_the_two_scaleway_entries_declare_the_ceiling(self, key: str) -> None:

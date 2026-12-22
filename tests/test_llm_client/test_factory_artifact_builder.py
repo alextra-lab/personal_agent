@@ -20,14 +20,16 @@ from personal_agent.llm_client.litellm_client import LiteLLMClient
 class TestArtifactBuilderResolution:
     """artifact_builder resolves to its pinned binding, with no profile involved."""
 
-    def test_resolves_to_gpt_6_1_sol_cloud_client(self) -> None:
-        """artifact_builder dispatches to LiteLLMClient(Sol) — the binding default."""
+    def test_resolves_to_the_bound_deployments_client(self) -> None:
+        """artifact_builder dispatches to a LiteLLMClient for the bound deployment."""
         client = get_llm_client(role_name="artifact_builder")
 
         assert isinstance(client, LiteLLMClient)
         assert client.budget_role == "artifact_builder"
 
-        from personal_agent.config import load_model_config
+        from personal_agent.config import load_model_config, resolve_role_model_key
 
-        expected_model_id = load_model_config().models["gpt-6.1-sol"].id
+        expected_model_id = (
+            load_model_config().models[resolve_role_model_key("artifact_builder")].id
+        )
         assert client.model_id == expected_model_id

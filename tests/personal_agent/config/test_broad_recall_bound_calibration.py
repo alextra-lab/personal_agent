@@ -232,7 +232,6 @@ class TestTheRerankerBindingAndItsThreeBounds:
 
         serving = resolve_role_definition("reranker")
         assert serving is not None
-        assert serving.id == "rerank-3"
 
         calibration = load_reranker_calibration(repository_root(), filename)
         assert calibration is not None

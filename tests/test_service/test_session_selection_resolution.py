@@ -22,11 +22,12 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from personal_agent.config import resolve_role_model_key
 from personal_agent.service.app import _resolve_session_selection
 
 _USER_ID = UUID("00000000-0000-0000-0000-000000000001")
 _A = "claude_sonnet"  # non-default
-_D = "qwen4-35b-a3b"  # configured default (primary binding)
+_D = resolve_role_model_key("primary")  # configured default (primary binding)
 
 _SESSIONLOCAL = "personal_agent.service.app.AsyncSessionLocal"
 _SESSION_GET = "personal_agent.service.repositories.session_repository.SessionRepository.get"

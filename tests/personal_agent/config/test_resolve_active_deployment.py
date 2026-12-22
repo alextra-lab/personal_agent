@@ -6,17 +6,33 @@ model name. A paid deployment in the same session must read as not local.
 
 from __future__ import annotations
 
-from personal_agent.config.model_loader import resolve_active_deployment
+from personal_agent.config.model_loader import load_model_config, resolve_active_deployment
 from personal_agent.config.selection import reset_current_selection, set_current_selection
+from personal_agent.llm_client.models import Placement
+
+# A local, unpriced deployment, used as an input (the property under test is local + unpriced).
+_LOCAL_KEY = "qwen4-35b-a3b"
 
 
-def test_the_bound_primary_is_local_with_its_window_and_output_cap() -> None:
-    active = resolve_active_deployment("primary")
+def test_a_local_unpriced_deployment_reads_as_local_with_its_window_and_output_cap() -> None:
+    """The property under test is "local and unpriced", so the deployment is an input here.
+
+    The bound primary is not read: a swap of the primary to a cloud model must not turn this
+    into a different test. The window and the cap come from the catalog entry.
+    """
+    config = load_model_config()
+    definition = config.models[_LOCAL_KEY]
+    assert config.placement_of(_LOCAL_KEY) is Placement.LOCAL
+    assert not definition.input_cost_per_token
+    assert not definition.output_cost_per_token
+
+    active = resolve_active_deployment("primary", model_key=_LOCAL_KEY)
+
     assert active is not None
-    assert active.deployment_key == "qwen4-35b-a3b"
+    assert active.deployment_key == _LOCAL_KEY
     assert active.is_local is True
-    assert active.context_length == 131072
-    assert active.max_tokens == 16384
+    assert active.context_length == definition.context_length
+    assert active.max_tokens == definition.max_tokens
 
 
 def test_a_paid_selection_in_the_same_session_is_not_local() -> None:

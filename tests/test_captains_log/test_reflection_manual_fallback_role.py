@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from personal_agent.captains_log import reflection
+from personal_agent.config import load_model_config
 from personal_agent.llm_client.types import ModelRole
 from tests._helpers.reflection_call import RATIONALE, reflection_response
 
@@ -44,9 +45,11 @@ async def test_reflection_routes_via_factory_with_captains_log_role() -> None:
         )
 
         mock_resolve.assert_any_call("captains_log")
-        # FRE-1911: the call site also passes the binding's mode.
+        # FRE-1911: the call site also passes the binding's mode (whatever the binding declares).
         mock_get_client.assert_called_once_with(
-            "claude_sonnet", budget_role="captains_log", mode="default"
+            "claude_sonnet",
+            budget_role="captains_log",
+            mode=load_model_config().roles["captains_log"].mode,
         )
         _, respond_kwargs = mock_get_client.return_value.respond.call_args
         assert respond_kwargs["role"] is ModelRole.CAPTAINS_LOG

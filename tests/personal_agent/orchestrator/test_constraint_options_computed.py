@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from personal_agent.config import resolve_role_model_key
 from personal_agent.llm_client import offered_models as om
 from personal_agent.llm_client.models import (
     ModelConfig,
@@ -337,9 +338,8 @@ def test_resolve_options_and_default_artifact_builder_against_real_catalog() -> 
     # non-llm deployments are never options
     assert "embedding" not in opts
     assert "reranker" not in opts
-    # the configured default is the artifact_builder binding's deployment —
-    # gpt-6.1-sol, owner-directed 2026-10-24 (FRE-1691), after the FRE-1668 pilot.
-    assert default == "gpt-6.1-sol"
+    # the configured default is the artifact_builder binding's deployment
+    assert default == resolve_role_model_key("artifact_builder")
 
 
 def test_valid_preference_actions_artifact_builder_against_real_catalog() -> None:
@@ -552,11 +552,11 @@ def test_resolve_options_and_default_reads_the_cache_not_the_network() -> None:
     opts, default = co.resolve_options_and_default("artifact_builder")
     assert "qwen4-35b-a3b" in opts
     assert "qwen3.8-flash-next" not in opts
-    assert default == "gpt-6.1-sol"
+    assert default == resolve_role_model_key("artifact_builder")
 
 
 @pytest.mark.usefixtures("_clean_offered_cache")
 def test_resolve_options_and_default_with_no_served_list_offers_no_local_model() -> None:
     opts, default = co.resolve_options_and_default("artifact_builder")
     assert not {"qwen4-35b-a3b", "qwen3.8-flash-next"} & set(opts)
-    assert default == "gpt-6.1-sol"
+    assert default == resolve_role_model_key("artifact_builder")

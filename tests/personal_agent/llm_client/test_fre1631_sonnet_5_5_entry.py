@@ -2,8 +2,8 @@
 
 Offline: ``LITELLM_LOCAL_MODEL_COST_MAP`` is in force, and every check asks
 litellm 1.106.0's and 1.114.2's own request build what the declared mode becomes. Nothing is
-sent. The entry binds no role, so ``claude_sonnet`` (Sonnet 5) keeps every
-bound producer, including the three that force a tool.
+sent. The entry binds no role, and the three producers that force a tool must
+never bind it.
 """
 
 from __future__ import annotations
@@ -25,10 +25,6 @@ from personal_agent.llm_client.pricing import register_model_pricing
 
 _KEY = "claude_sonnet_5_5"
 _MODEL_ID = "claude-sonnet-5-5"
-
-# The three producers that force a tool (FRE-1621 note §6.2). Sonnet 5.5 returns
-# 400 on a forced tool_choice, so none of them may resolve to the new key.
-_FORCED_TOOL_ROLES = ("span_extraction", "entailment", "session_summary")
 
 _TOOL: dict[str, Any] = {
     "type": "function",
@@ -137,15 +133,11 @@ class TestNoBinding:
     """AC-3: the entry is pickable, bound to no role."""
 
     def test_no_declared_role_resolves_to_the_new_key(self) -> None:
+        """No role may bind Sonnet 5.5.
+
+        It returns 400 on a forced tool_choice (FRE-1621 note §6.2), and ``span_extraction``,
+        ``entailment`` and ``session_summary`` force a tool.
+        """
         roles = yaml.safe_load(Path("config/model_roles.yaml").read_text())["bindings"]
         resolved = {role: resolve_role_model_key(role) for role in roles}
         assert _KEY not in resolved.values(), resolved
-
-    # session_summary left Sonnet 5 for local qwen4-35b-a3b (FRE-1907); the test above still
-    # proves that it does not land on the 5.5 key.
-    @pytest.mark.parametrize("role", [r for r in _FORCED_TOOL_ROLES if r != "session_summary"])
-    def test_each_forced_tool_producer_stays_on_sonnet_5(self, role: str) -> None:
-        assert resolve_role_model_key(role) == "claude_sonnet"
-
-    def test_sonnet_5_keeps_its_own_entry(self) -> None:
-        assert load_model_config().models["claude_sonnet"].id == "claude-sonnet-5"

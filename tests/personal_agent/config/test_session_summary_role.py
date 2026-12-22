@@ -34,7 +34,6 @@ from personal_agent.config.config_guard import (
     load_matrix,
     repo_root,
 )
-from personal_agent.config.model_loader import resolve_role_model_key
 
 _ROOT = repo_root()
 
@@ -47,26 +46,6 @@ def test_role_is_declared_in_bindings() -> None:
     """The role must exist in the one role table (`bindings:`, ADR-0145 D4)."""
     matrix = _matrix()
     assert "session_summary" in matrix["bindings"]
-
-
-def test_resolved_binding_is_local_qwen4_worker_when_captains_log_moves() -> None:
-    """The role keeps its own binding when ``captains_log`` is re-bound.
-
-    AC-14 landed the role as a no-op: it resolved to what ``captains_log`` resolved to.
-    That equality held until FRE-1646 bound ``captains_log`` to ``gpt-6.1-sol`` on a
-    measured result for that one role. FRE-1907 (owner, 2026-12-20) then bound the
-    summariser to local ``qwen4-35b-a3b`` in ``worker`` mode on FRE-1902's measurement.
-    The summariser has its own measured bar (FRE-1628, FRE-1902), so its model stays a
-    separate choice (ADR-0124 D2).
-    """
-    matrix = _matrix()
-
-    assert matrix["bindings"]["session_summary"]["deployment"] == "qwen4-35b-a3b"
-    assert matrix["bindings"]["session_summary"]["mode"] == "worker"
-    assert resolve_role_model_key("session_summary") == "qwen4-35b-a3b"
-    # FRE-1646 bound captains_log to gpt-6.1-sol; FRE-1911 moved it to local Qwen4 (owner).
-    # The summariser keeps its own binding either way.
-    assert resolve_role_model_key("captains_log") == "qwen4-35b-a3b"
 
 
 def test_role_is_pinned_not_user_selectable() -> None:

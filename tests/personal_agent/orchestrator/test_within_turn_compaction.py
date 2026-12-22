@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from personal_agent.config import settings
+from personal_agent.config.model_loader import resolve_role_definition
 from personal_agent.governance.models import Mode
 from personal_agent.llm_client.history_sanitiser import sanitise_messages
 from personal_agent.llm_client.models import Dialect
@@ -29,8 +30,13 @@ from personal_agent.orchestrator.context_window import estimate_messages_tokens
 from personal_agent.orchestrator.types import ExecutionContext
 from personal_agent.telemetry.trace import TraceContext
 
-# qwen4-35b-a3b: window 131,072, output cap 16,384, ratio 0.85.
-_TRIGGER = int(131072 * 0.85) - 16384  # 95,027
+# The bound primary's window and output cap set the trigger (FRE-1920: read, not named). The turns
+# below are sized to exceed a trigger near 95,000 tokens, which a window of about 131,000 gives.
+_PRIMARY = resolve_role_definition("primary")
+assert _PRIMARY is not None and _PRIMARY.max_tokens is not None
+_WINDOW = _PRIMARY.context_length
+_RESERVE = _PRIMARY.max_tokens
+_TRIGGER = int(_WINDOW * settings.within_session_hard_threshold_ratio) - _RESERVE
 _TARGET = int(_TRIGGER * 0.75)  # a compaction aims for room, not for one token under the trigger
 _WSC = "personal_agent.orchestrator.within_session_compression"
 _REQUEST = "<turn_context>\nCurrent date: 2026-12-16\n</turn_context>\n\nBuild the Akamai page from the spec."
@@ -353,17 +359,17 @@ async def test_a_turn_below_the_trigger_is_left_alone() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_window_stays_131072_and_the_reserve_is_the_output_cap() -> None:
+async def test_the_window_is_the_primarys_and_the_reserve_is_the_output_cap() -> None:
     from personal_agent.orchestrator.within_session_compression import needs_hard_compression
 
     near = [{"role": "user", "content": _WORDS * 9000}]
     assert estimate_messages_tokens(near) > 80_000
     ratio = settings.within_session_hard_threshold_ratio
-    assert int(131072 * ratio) - 16384 == _TRIGGER
-    assert needs_hard_compression(near, 131072, reserve_tokens=16384) is (
+    assert int(_WINDOW * ratio) - _RESERVE == _TRIGGER
+    assert needs_hard_compression(near, _WINDOW, reserve_tokens=_RESERVE) is (
         estimate_messages_tokens(near) >= _TRIGGER
     )
-    assert needs_hard_compression([{"role": "user", "content": "x"}], 131072) is False
+    assert needs_hard_compression([{"role": "user", "content": "x"}], _WINDOW) is False
 
 
 @pytest.mark.asyncio
@@ -379,8 +385,8 @@ async def test_the_hard_trigger_emit_states_the_trigger_the_reserve_and_that_nob
     events = {e["event"]: e for e in captured}
     trigger = events["within_session_compression_hard_trigger"]
     assert trigger["trigger_tokens"] == _TRIGGER
-    assert trigger["output_reserve_tokens"] == 16384
-    assert trigger["max_tokens"] == 131072
+    assert trigger["output_reserve_tokens"] == _RESERVE
+    assert trigger["max_tokens"] == _WINDOW
     assert trigger["asked_user"] is False
     assert trigger["estimated_prompt_tokens"] >= _TRIGGER
     assert "context_compression_declined" not in events

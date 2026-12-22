@@ -1075,6 +1075,9 @@ def test_get_session_config_ignores_a_stored_row_that_no_turn_reads() -> None:
     db_session = AsyncMock()
     sid = str(uuid4())
     session_model = _make_session_model(session_id=sid, execution_profile="local")
+    default = resolve_role_model_key("artifact_builder")
+    # A stored key that is not the binding default, so that showing it would be visible.
+    stored = "claude_sonnet" if default != "claude_sonnet" else "claude_haiku"
 
     with ExitStack() as stack:
         stack.enter_context(_patched_user_resolver())
@@ -1083,7 +1086,7 @@ def test_get_session_config_ignores_a_stored_row_that_no_turn_reads() -> None:
             patch(
                 _SELECTION_GET_ALL,
                 new_callable=AsyncMock,
-                return_value={"primary": "claude_sonnet", "artifact_builder": "claude_sonnet"},
+                return_value={"primary": "claude_sonnet", "artifact_builder": stored},
             )
         )
         stack.enter_context(
@@ -1096,7 +1099,8 @@ def test_get_session_config_ignores_a_stored_row_that_no_turn_reads() -> None:
 
     builder = resp.json()["roles"]["artifact_builder"]
     assert builder["provenance"] == "default"
-    assert builder["resolved"] != "claude_sonnet"
+    assert builder["resolved"] == default
+    assert builder["resolved"] != stored
     assert builder["candidates"]  # the DecisionCard still reads the builder candidates
 
 

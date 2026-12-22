@@ -52,6 +52,11 @@ EXPECTED_ENV = frozenset(
         "AGENT_OTEL_EXPORTER_ENDPOINT",
         # FRE-1831: the broker ships its telemetry events to Elasticsearch (ADR-0159 D4.4).
         "AGENT_ELASTICSEARCH_URL",
+        # FRE-361: its own Elasticsearch user, seshat_dev_broker.
+        "AGENT_ELASTICSEARCH_USERNAME",
+        "AGENT_ELASTICSEARCH_PASSWORD",
+        # The local model, through the Caddy egress. An address, not a credential.
+        "AGENT_SLM_BASE_URL",
     }
 )
 #: Variables that Dockerfile.gateway and its base image set (read from the image, 2026-11-07).

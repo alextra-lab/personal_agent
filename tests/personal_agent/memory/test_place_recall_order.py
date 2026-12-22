@@ -169,3 +169,22 @@ async def test_the_stored_town_reaches_the_recalled_turn() -> None:
     assert result.conversations[0].place.town == "Somewhere"
     assert "40.71" not in str(result.conversations[0].model_dump())
     assert "40.71" not in repr(result.conversations[0])
+
+
+@pytest.mark.asyncio
+async def test_a_failed_place_read_costs_the_recall_nothing_and_logs_no_coordinate() -> None:
+    import structlog.testing
+
+    service = MemoryService()  # fre-375-allow: unit test with a failing fake driver
+    service.connected = True
+    driver = MagicMock()
+    driver.session.side_effect = RuntimeError("boom 40.7128 -74.006")
+    service.driver = driver
+
+    with structlog.testing.capture_logs() as logs:
+        places = await service.get_turn_places(["a", "b"])
+
+    assert places == {}
+    (event,) = [e for e in logs if e["event"] == "turn_places_read_failed"]
+    assert event["error_type"] == "RuntimeError"
+    assert "40.71" not in str(logs)

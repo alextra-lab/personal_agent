@@ -16,11 +16,20 @@ Sources, from the strongest to the weakest:
    that matches no candidate is an error that lists the candidates.
 2. **Coordinates that the caller holds** (from a tool). A candidate of the name within
    :data:`AGREE_KM` km of them is the place. Coordinates that agree with none lose: the name wins.
-3. **Population**: one place at least :data:`CLEAR_RATIO` times larger than the next.
-4. **The position of the turn**: the nearest place, only when it is within
-   :data:`POSITION_MAX_KM` km and every other place is at least three times as far, and at
-   least :data:`POSITION_MIN_OTHER_KM` km away. A person often asks about another place, so
-   this is the weakest source.
+3. **A local place**: a person who names a small place usually means the one nearby. The
+   place that is clearly nearest to the position of the turn wins when it is within
+   :data:`LOCAL_MAX_KM` km (clearly: every other place is at least three times as far, and at
+   least :data:`POSITION_MIN_OTHER_KM` km away), unless the population winner (step 4) is a
+   large city of at least :data:`LARGE_CITY` inhabitants. Paris, London and Portland, Oregon
+   keep winning from anywhere. The note names the place that was chosen and the larger one
+   that was not.
+4. **Population**: one place at least :data:`CLEAR_RATIO` times larger than the next. A
+   missing population is not zero: when the next place has no figure, the winner must itself
+   have at least :data:`MIN_WINNER_POPULATION` inhabitants. A hamlet of five does not
+   "clearly" beat places without a figure.
+5. **The position of the turn**, wider: the nearest place within :data:`POSITION_MAX_KM` km
+   under the same distance conditions, when population did not decide. A person often asks
+   about another place, so this is the weakest source.
 
 When none decides, the lookup raises :class:`AmbiguousPlaceError` with at most five candidates.
 Coordinates are private (FRE-230): this module never logs them.
@@ -42,6 +51,13 @@ AGREE_KM: Final = 25.0
 #: recorded answers (``tests/personal_agent/geo/fixtures/geocoding``) put the cut between
 #: Georgetown (3.7) and Portland (9.7): a wrong guess costs more than a question.
 CLEAR_RATIO: Final = 5.0
+#: A place this near the position of the turn, and clearly nearer than every other, is the
+#: local one (see the module docstring, step 3).
+LOCAL_MAX_KM: Final = 50.0
+#: A population winner of this size is a large city: it wins from anywhere.
+LARGE_CITY: Final = 100_000
+#: The least population of a winner whose runner-up has no figure.
+MIN_WINNER_POPULATION: Final = 15_000
 POSITION_MAX_KM: Final = 100.0
 POSITION_RATIO: Final = 3.0
 POSITION_MIN_OTHER_KM: Final = 100.0
@@ -355,22 +371,30 @@ def _largest_first(candidates: Sequence[Candidate]) -> list[Candidate]:
 
 
 def _by_population(places: Sequence[Candidate]) -> tuple[Candidate, Candidate] | None:
-    """Return the largest place and the next, when the largest is clearly larger."""
+    """Return the largest place and the next, when the largest is clearly larger.
+
+    A runner-up without a figure is unknown, not empty: the winner then needs
+    :data:`MIN_WINNER_POPULATION` inhabitants of its own.
+    """
     ranked = _largest_first(places)
     top, nxt = ranked[0], ranked[1]
-    if top.population and top.population >= CLEAR_RATIO * max(nxt.population or 0, 1):
-        return top, nxt
-    return None
+    if not top.population:
+        return None
+    if not nxt.population:
+        return (top, nxt) if top.population >= MIN_WINNER_POPULATION else None
+    return (top, nxt) if top.population >= CLEAR_RATIO * nxt.population else None
 
 
-def _by_position(places: Sequence[Candidate], position: tuple[float, float]) -> Candidate | None:
-    """Return the place that is clearly nearest to ``position``, or ``None``."""
+def _by_position(
+    places: Sequence[Candidate], position: tuple[float, float], max_km: float = POSITION_MAX_KM
+) -> Candidate | None:
+    """Return the place that is clearly nearest to ``position`` within ``max_km``, or ``None``."""
     ranked = sorted(
         ((haversine_km(*position, c.latitude, c.longitude), c) for c in places),
         key=lambda row: row[0],
     )
     (near, place), (other, _) = ranked[0], ranked[1]
-    if near <= POSITION_MAX_KM and other >= max(POSITION_RATIO * near, POSITION_MIN_OTHER_KM):
+    if near <= max_km and other >= max(POSITION_RATIO * near, POSITION_MIN_OTHER_KM):
         return place
     return None
 
@@ -453,7 +477,7 @@ def _decide(
 ) -> tuple[Candidate, MatchedBy, str]:
     """Choose among several distinct places of one name, or raise.
 
-    Order: the caller's coordinates, population, the position of the turn.
+    Order: the caller's coordinates, a local place, population, the position of the turn.
 
     Raises:
         AmbiguousPlaceError: None of the three decides.
@@ -474,6 +498,24 @@ def _decide(
                 ),
             )
     sized = _by_population(places)
+    large = sized is not None and (sized[0].population or 0) >= LARGE_CITY
+    if turn_position is not None and not large:
+        local = _by_position(places, turn_position, LOCAL_MAX_KM)
+        if local is not None:
+            larger = (
+                f" The larger {sized[0].label} ({_figure(sized[0])}) was not chosen."
+                if sized is not None and sized[0] is not local
+                else ""
+            )
+            return (
+                local,
+                "nearest",
+                (
+                    f"Several places are named '{head}'. Chose {local.label}: it is the nearest "
+                    f"to the position that this turn carried, and the others are much farther."
+                    f"{larger} {ask}"
+                ),
+            )
     if sized is not None:
         top, nxt = sized
         return (

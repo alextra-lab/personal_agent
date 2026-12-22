@@ -431,11 +431,93 @@ async def test_a_fetch_failure_passes_through() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_place_with_a_population_figure_beats_one_without() -> None:
-    """A missing population counts as zero: the place with a figure wins when it is 5 times larger."""
-    fetch = _synthetic(_dale("North", 50.0, 10.0, 12_000), _dale("South", 45.0, 10.0, None))
+async def test_a_winner_of_15000_beats_a_place_without_a_figure() -> None:
+    """A missing population is unknown, not zero: the winner needs a size of its own."""
+    fetch = _synthetic(_dale("North", 50.0, 10.0, 20_000), _dale("South", 45.0, 10.0, None))
     result = await lookup_place("Dale", fetch)
     assert (result.place.admin1, result.matched_by) == ("North", "population")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("figure", [5, 12_000, 14_999])
+async def test_a_small_winner_does_not_beat_a_place_without_a_figure(figure: int) -> None:
+    """A hamlet of five does not clearly beat places that have no figure: the lookup asks."""
+    fetch = _synthetic(_dale("North", 50.0, 10.0, figure), _dale("South", 45.0, 10.0, None))
+    with pytest.raises(AmbiguousPlaceError):
+        await lookup_place("Dale", fetch)
+
+
+@pytest.mark.asyncio
+async def test_a_small_winner_goes_on_to_the_position_of_the_turn() -> None:
+    """Below the floor, the position still decides (step 5), then the lookup asks."""
+    fetch = _synthetic(_dale("North", 50.0, 10.0, 5), _dale("South", 45.0, 10.0, None))
+    result = await lookup_place("Dale", fetch, turn_position=(50.1, 10.0))
+    assert (result.place.admin1, result.matched_by) == ("North", "nearest")
+
+
+# ── A local place before a moderately larger one ─────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_village_near_the_turn_beats_a_larger_town_far_away_and_says_so() -> None:
+    """The town is 50 times larger and not a large city: the village 11 km away wins."""
+    fetch = _synthetic(_dale("Village", 50.0, 10.0, 800), _dale("Town", 45.0, 10.0, 40_000))
+    result = await lookup_place("Dale", fetch, turn_position=(50.1, 10.0))
+
+    assert (result.place.admin1, result.matched_by) == ("Village", "nearest")
+    assert result.note is not None
+    assert "Village" in result.note
+    assert "The larger Dale, Town, Testland (40,000 inhabitants) was not chosen" in result.note
+
+
+@pytest.mark.asyncio
+async def test_a_large_city_wins_from_anywhere() -> None:
+    """A population winner of 100,000 or more wins, also over a village next to the turn."""
+    fetch = _synthetic(_dale("Village", 50.0, 10.0, 800), _dale("City", 45.0, 10.0, 400_000))
+    result = await lookup_place("Dale", fetch, turn_position=(50.1, 10.0))
+    assert (result.place.admin1, result.matched_by) == ("City", "population")
+
+
+@pytest.mark.asyncio
+async def test_a_city_just_under_100000_does_not_win_over_the_local_place() -> None:
+    """The line is 100,000: 99,999 is not a large city."""
+    fetch = _synthetic(_dale("Village", 50.0, 10.0, 800), _dale("City", 45.0, 10.0, 99_999))
+    result = await lookup_place("Dale", fetch, turn_position=(50.1, 10.0))
+    assert result.place.admin1 == "Village"
+
+
+@pytest.mark.asyncio
+async def test_a_village_70_km_from_the_turn_is_not_local() -> None:
+    """The local step stops at 50 km: the larger town decides by population."""
+    fetch = _synthetic(_dale("Village", 50.0, 10.0, 800), _dale("Town", 45.0, 10.0, 40_000))
+    result = await lookup_place("Dale", fetch, turn_position=(50.63, 10.0))
+    assert (result.place.admin1, result.matched_by) == ("Town", "population")
+
+
+@pytest.mark.asyncio
+async def test_the_local_step_keeps_the_clearly_nearer_condition() -> None:
+    """Two places near the turn: the lookup does not pick the nearer one."""
+    fetch = _synthetic(_dale("Village", 50.0, 10.0, 800), _dale("Hamlet", 49.5, 10.0, 600))
+    with pytest.raises(AmbiguousPlaceError):
+        await lookup_place("Dale", fetch, turn_position=(49.9, 10.0))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "admin1"),
+    [("Paris", "Île-de-France Region"), ("London", "England"), ("Portland", "Oregon")],
+)
+async def test_the_recorded_large_cities_win_also_from_a_small_namesake(
+    name: str, admin1: str
+) -> None:
+    """Paris, London and Portland, Oregon win for a turn in Paris, Texas / Ontario / Maine."""
+    near_namesake = {
+        "Paris": (33.66, -95.56),  # Paris, Texas
+        "London": (42.98, -81.25),  # London, Ontario
+        "Portland": (43.66, -70.26),  # Portland, Maine
+    }[name]
+    result = await lookup_place(name, _Fetch(), turn_position=near_namesake)
+    assert (result.place.admin1, result.matched_by) == (admin1, "population")
 
 
 @pytest.mark.asyncio

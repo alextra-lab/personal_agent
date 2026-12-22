@@ -15,6 +15,7 @@ Covers the pure pieces of the in-process ONNX cross-encoder benchmark:
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -224,3 +225,47 @@ def test_onnx_arm_names_do_not_shadow_existing_arms() -> None:
     assert set(ONNX_RERANKER_ARMS).isdisjoint(RERANKER_ARMS)
     # every ONNX arm carries a matching key/name for its dict entry
     assert all(name == arm.name for name, arm in ONNX_RERANKER_ARMS.items())
+
+
+# ── fp16 → fp32 promotion with external data (FRE-1936: onnx 1.24 numpy_helper base_dir) ──────────
+def test_cast_fp16_graph_to_fp32_reads_and_writes_external_data(tmp_path: Path) -> None:
+    """A float16 graph whose weights sit in an external-data file is promoted to float32.
+
+    onnx 1.24 ``numpy_helper.to_array`` needs an explicit ``base_dir`` for a tensor that still
+    points at external data. ``onnx.load`` inlines the data first, so the promoter needs none; this
+    test guards that assumption on the pinned onnx.
+    """
+    onnx = pytest.importorskip("onnx")
+    from onnx import TensorProto, helper, numpy_helper
+    from scripts.eval.fre435_memory_recall.onnx_reranker import cast_fp16_graph_to_fp32
+
+    weights = np.arange(16, dtype=np.float16).reshape(4, 4)
+    initializer = numpy_helper.from_array(weights, "w")
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["w"], ["y"])],
+        "g",
+        [],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT16, [4, 4])],
+        initializer=[initializer],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    src = tmp_path / "src.onnx"
+    onnx.save(
+        model,
+        str(src),
+        save_as_external_data=True,
+        all_tensors_to_one_file=True,
+        location="src.onnx.data",
+        size_threshold=0,
+    )
+    assert (tmp_path / "src.onnx.data").exists()
+
+    dst = tmp_path / "dst.onnx"
+    assert cast_fp16_graph_to_fp32(src, dst) is True
+
+    out = onnx.load(str(dst))
+    assert out.graph.initializer[0].data_type == TensorProto.FLOAT
+    assert out.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
+    np.testing.assert_array_equal(
+        numpy_helper.to_array(out.graph.initializer[0]), weights.astype(np.float32)
+    )

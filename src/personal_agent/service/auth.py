@@ -188,9 +188,9 @@ async def upsert_display_name_for_email(db: AsyncSession, email: str, display_na
             "local_part": local_part,
         },
     )
-    user_id = insert_result.scalar_one()
+    inserted_user_id: UUID = insert_result.scalar_one()
     await db.commit()
-    return user_id
+    return inserted_user_id
 
 
 async def _get_user_with_display_name(db: AsyncSession, email: str) -> tuple[UUID, str | None]:

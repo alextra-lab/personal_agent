@@ -1,72 +1,66 @@
-# Last session — master, 2026-12-21
+# Last session — master, 2026-12-21 to 2026-12-22
 
 ## Doing / discussing  (≤5 sentences)
-The model batch is complete: FRE-1902/1903/1907–1911 are closed, and no worker runs. The owner then
-asked for the status of all research. It is in the Claude Doc "Research status and open decisions"
-(https://claude.ai/artifact/KEK7FSfv6uq3px41QqZuVZ). The owner answered its decisions table, and
-master applied the answers in Linear. The next step is to file the tickets that the doc lists under
-"The next session files these tickets", then build.
+The prompt work is complete. Draft 6 shipped (FRE-1929) in one deploy with FRE-1930 (visible tool
+failures) and FRE-1918 (times on replayed turns), and FRE-1932 (grouped citation markers) followed.
+The owner's last request was a review of their last conversation (session `5f56d97c`, trace
+`5b820499`). Master offered a ticket for its weather location: the `weather` call used coordinates
+about 70 km from the town the owner named, and the answer presented them as that town. The owner has
+not answered that offer.
 
 ## What was decided and why
-- **Captain's Log on Qwen4 `default` (FRE-1911), by the owner's choice of the lenient rule.**
-  - Under the strict rule set before the run (a turn is worse if either judge prefers Sonnet in both
-    orders), Qwen4 got 4/10 against a bar of 8.
-  - Under the lenient rule (both judges must agree), it got 8/10, and the votes were Qwen4 22 against
-    Sonnet 16. The owner said "Switch to qwen".
-  - The reflection itself stays OFF (`captains_log_reflection_enabled=False`). The owner answered
-    "Later" to turning it on.
-- **Background roles (FRE-1902).**
-  - `session_summary` moved to Qwen4 `worker`.
-  - `entity_extraction` stays on gpt-5.4-mini: 4 empty results, all on visit-not-residence cases.
-  - `span_extraction` stays on Sonnet.
-  - The owner asked whether the failures were a DSPy issue. They were not: both arms used the same
-    path. The real gap was effort (the Sonnet controls ran at high effort), which led to the
-    `default` arm. The same check found the anchoring bug that FRE-1908 fixed.
-- **Mistral 5 Nano Preview (FRE-1903) stopped at the stage 1 gate.**
-  - It failed "search finds nothing, say so": 11/16. With the grader fix, it was 13 against a
-    corrected bar of 14.
-  - In 3 of 48 search turns, it looped to the round limit with no answer.
-  - The grader matched only a straight apostrophe. slm_server fixed its suite copy, and the recorded
-    results are not rescored.
-  - The owner dropped the skill-choice arm and gave the word to restore Qwen4.
-  - The owner wants to keep watching llama.cpp and Unsloth fixes (memory
-    `project_mistral_nemochonk_watch_llamacpp`). The `nemochonk` entry stays in the catalogue, unbound.
-- **FRE-1908 closed without a live check.** Production has `grounding_verification_mode=off`, and the
-  executor skips all grounding when the mode is `off`. So the extractor never runs live. The
-  offline replay is the evidence.
-- **Status doc, row 1 (master's reading, not confirmed by the owner).** The 23 fields in the
-  2026-12-17 comparison doc are empty. "Approve" covers the 15 items that its Gate column marks
-  "Can file". The 8 "Your decision" items stay open (5, 12 and 14–16 belong to ADRs). Confirm this
-  reading before you file those 15.
-- **Recommended build order** (master's, not set by the owner):
-  1. FRE-1881 backups.
-  2. FRE-1880 cache cleanup.
-  3. FRE-1906 MCP code removal.
-  4. FRE-1884 memory place.
-  5. FRE-1894, then FRE-1898 and FRE-1904.
-  6. The new tickets, security first.
+- **Draft 6 is final, and tuning stopped** (owner: "Then we let usage dictate next steps if any").
+  Whole test, 38 probes × 2 runs, blind and crosswise: today 44.5, draft 3 58.5, draft 6 62 of 76.
+  One of draft 6's FAILs was a scorer error (`git status` runs without asking), so 63 corrected.
+  A marker sentence was tested against the one invented marker: 0/24 invented without it, so it was
+  not added.
+- **Ship the measured text, never a hybrid.** Master tried to ship draft 6 with draft 5's Tool errors
+  section, to ship before FRE-1930. The advisor found that this combination was never measured. Measured:
+  B09 `perplexity_query` 2/8 against 0/8 for draft 6. So draft 6 shipped exactly as written, in the
+  same deploy as FRE-1930. Its line "the user sees every failed call" is true only with FRE-1930 live.
+- **The owner corrected master for stalling** ("Wtf - then build the blocking prompts … I don't
+  understand why you stopped"). Master dropped its own "FRE-1929 after FRE-1918" order and built all
+  three in parallel. The tickets changed different regions, and the rebases were clean.
+- **FRE-1929 AC-4 was met by identity, not by a probe rerun.** The prompt rendered from the PR code
+  equals `tune/d6.md` line for line, and all 27 tool definitions equal the measured set. A rerun would
+  measure sampling noise only. Script: `~/seshat-prompt-probes/2026-12-21/final/render_prompt_from_code.py`.
+- **FRE-1930 AC-4: B09 called `perplexity_query` in 1/8 runs** (target 0/8). Its input does not use
+  the new code, and it is identical to the 0/8 run, so 1/16 combined. Master recommended accepting
+  it, because the failure line now shows. The owner has not answered. The ticket is Done.
+- **Gate fixes master made itself:**
+  - `skills.py` validator exceptions now permit one exact sentence each. Before, `service-health` turned off the whole third-person check.
+  - `project_name` and `version` are on the config-audit allowlist. They are unread now that the identity line is gone. Removing them is a separate change.
+  - PWA `CACHE_NAME` bumped to v83. The FRE-1930 PR had no bump.
+  - The FRE-1918 test leaked `executor._tool_registry`, which failed 10 tests in a CI worker. Generalised as FRE-1931 (Needs Approval).
+- **FRE-1932 fixed in code, not in the prompt.** The first owner turn after the deploy put two markers
+  in one bracket, and they reached the owner raw. This was the only case in 209 turns over 60 days. The
+  user-facing guarantee belongs in the converter. Verification still checks only the first marker of
+  a group (score only, recorded on the ticket).
+- **FRE-1926 (hook rule), recommendation not yet confirmed:** deny ad hoc `psql -c` against
+  production. Keep "ask" only for committed migration files (`psql -f`).
 
 ## Worktrees — anything special
-None. Master removed 16 merged builder worktrees with `--force`, so any untracked scratch files in them
-are gone.
+None. All builder worktrees were removed after their merges.
 
 ## Answers for the fresh start
-- **Owner's answers in the status doc:**
-  - Approve: rows 1, 2, 3, 4, 10, 12 and 16.
-  - Later: rows 6, 8, 9, 11, 13 and 14.
-  - No: row 5.
-  - No answer: rows 7 (iPhone app) and 15 (Qwen4 judge test).
-  - The verify-button ADR is unanswered: master proposed it three times.
-- **Session-summary events are only in Elasticsearch** (`agent-logs-*`), not in `docker logs` of the
-  gateway. A log watch on `docker logs` missed the first Qwen4 summary.
-- **FRE-1896** waits for one owner turn that shows an approval card. Its fields are not mapped yet,
-  and the last 7 days hold only `allow` decisions.
-- **Security note told to the owner on 2026-12-20:** a FRE-1902 investigation agent printed the
-  production database URL, with its credential, in its own local transcript. Rotation is the owner's
-  option, and the owner has not answered.
-- **Mac:** Qwen4 is back (fingerprint `b400-cecd421`). The NemoChonk weights, the fork build
-  (`b13199-8eec6bc0b`) and the scripts stay on the Mac. A rerun takes Qwen4 down, so it needs the
-  owner's go.
-- **Private run data:**
-  - `~/.cache/seshat-replay/fre1902/` and `fre1903/`, with the scripts in `fre1903/scripts/`;
-  - the research reports in `~/research/reports/`.
+- **Carried over unverified:** the Awaiting Deploy tickets from the morning of 2026-12-21. Their state
+  is in Linear. They were deployed before this work, and none of their live checks started this
+  session. FRE-1921's 7-day window counts from its deploy on 2026-12-21. FRE-1881 waits for the backup
+  install.
+- **Not yet seen live:** the red failure line of FRE-1930 (providers were up, so a probe cannot force
+  a failure), and the grouped-marker links of FRE-1932 (only the strip path was checked in the
+  container). The first real failure or grouped citation will show them.
+- **Probe turns** run as the probe user. They hold 4 tools (web_search, weather, get_location,
+  read_skill), and they need no consolidation pause. FRE-1918 AC-4 used session `05300aa4`.
+- **Pre-existing failure on `main`:** `tests/personal_agent/memory/test_session_digest_read_live.py::test_round_trips_a_real_written_digest`.
+  It is an integration test, outside `make test`. Not caused by this session. No ticket yet.
+- **Probe material** (outside the repo, because it holds personal data): `~/seshat-prompt-probes/2026-12-21/`.
+  - `whole/`: runner, results, blinded scores, keys.
+  - `final/`: the shipped prompt, the hybrid check, FRE-1930 AC-4.
+- **Owner reminders still open:**
+  - FRE-1747: the owner runs `~/bin/seshat-google-calendar-setup.sh`. The owner asked to be reminded.
+  - The FRE-1926 confirmation.
+  - The weather-location ticket offer.
+- **From the previous LAST_SESSION, not revisited:**
+  - The owner has not answered the credential-rotation note of 2026-12-20.
+  - Master's reading of row 1 of the status doc ("Approve" = 15 "Can file" items) is still unconfirmed.

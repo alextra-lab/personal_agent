@@ -586,14 +586,14 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 	handle @es_read_bridge_gateway {
 		respond "Forbidden" 403
 	}
-	# path_regexp sees the decoded path (measured on Caddy 2.11.2: /%5Fsearch matches /_search), but
+	# path_regexp sees the decoded path (measured on Caddy 2.11.2 and 2.11.9: /%5Fsearch matches /_search), but
 	# Elasticsearch decodes it again, and %2F is a slash to one and part of a name to the other. No read
 	# route needs a percent sign (curl_read paths hold only letters, digits and . _ * , / -), so refuse it.
 	@es_read_encoded_path expression {http.request.uri}.matches('^[^?]*%')
 	handle @es_read_encoded_path {
 		respond "Forbidden" 403
 	}
-	# path_regexp also sees a cleaned path (measured on Caddy 2.11.2), but reverse_proxy sends the raw
+	# path_regexp also sees a cleaned path (measured on Caddy 2.11.2 and 2.11.9), but reverse_proxy sends the raw
 	# one: `//_search` and `/x/../_search` could match a route here and mean something else to
 	# Elasticsearch. No read route needs an empty segment or a `.` or `..` segment, so refuse them in
 	# the raw URI (path only, up to the first `?`).

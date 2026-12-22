@@ -319,7 +319,8 @@ All other CF Access users are provisioned automatically on their first authentic
 uv run agent chat "who am I?" --new
 # Expect: "You're Alex" — zero tool iterations in the trace
 
-# Check the graph
+# Check the graph (in a Claude session a hook denies cypher-shell in the production container, FRE-1926:
+# use /opt/seshat/scripts/diag/seshat-diag neo4j '<one query>' instead)
 docker compose exec neo4j cypher-shell -u neo4j -p "$AGENT_NEO4J_PASSWORD" \
   'MATCH (a:Agent {id: "seshat-local"})-[:OPERATED_BY]->(p) RETURN p.name, p.is_owner, p.user_id'
 ```

@@ -502,7 +502,8 @@ async def test_a_stale_deadline_yields_to_a_newer_turn_on_the_session(
 
         assert await _wait_for(lambda: _leaked_logged(records, a_trace), timeout=4.0)
         assert not client.ws.closed.is_set(), "A's stale deadline closed B's socket"
-        assert _degraded(records, a_trace, "superseded")
+        # The close runs in its own task after the "leaked" log, so its log can come later.
+        assert await _wait_for(lambda: _degraded(records, a_trace, "superseded"), timeout=2.0)
         assert not client.got_done(a_trace)
 
         env.gates[b_trace].set()

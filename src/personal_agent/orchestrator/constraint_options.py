@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from personal_agent.config.settings import AppConfig
-    from personal_agent.llm_client.models import ModelConfig
+    from personal_agent.llm_client.models import ModelConfig, ModelDefinition
 
 
 @dataclass(frozen=True)
@@ -261,7 +261,9 @@ def compute_artifact_builder_options(
 
     Returns:
         The available llm deployments as :class:`ComputedConstraintOption` values,
-        in catalog (insertion) order; empty when the role is pinned.
+        the configured default first (FRE-1928), the rest in catalog (insertion)
+        order; empty when the role is pinned. A default that is not offered (its
+        provider is down) leaves the catalog order unchanged.
     """
     from personal_agent.llm_client.models import ModelKind
 
@@ -289,7 +291,55 @@ def compute_artifact_builder_options(
                 max_output_tokens=definition.max_tokens,
             )
         )
+    # FRE-1928: the configured default leads, so the card's first option is the one that builds
+    # reliably. Read from the role binding (the same value the card sends as `default_option`),
+    # never a model name written here. A stable sort keeps the catalog order of the rest.
+    default_key = artifact_builder_default_key(config)
+    options.sort(key=lambda option: option.action_id != default_key)
     return options
+
+
+#: The catalog mode a deployment declares to build artifact pages (FRE-1928). A deployment
+#: without a mode of this name builds in its own default mode, as before.
+ARTIFACT_BUILDER_MODE = "builder"
+
+
+def artifact_builder_mode(definition: "ModelDefinition") -> str | None:
+    """Return the mode the artifact builder asks of a deployment, or ``None`` (FRE-1928).
+
+    On a local thinking model the reasoning counts against the output limit, so a page can
+    be cut off after the model has spent the limit on thinking (trace 483267bb: 16,384 tokens,
+    37,843 characters of reasoning). The deployment therefore declares a ``builder`` mode with a
+    low effort and ``thinking_budget_tokens``, a hard bound that the Qwen4 server honours
+    (docs/reference/SLM_SERVER_CLIENT_SEMANTICS.md), and the builder asks for it. A deployment
+    without that mode is not touched: a cloud builder keeps its measured default mode.
+
+    Args:
+        definition: The catalog definition of the deployment that builds the page.
+
+    Returns:
+        ``"builder"`` when the deployment declares that mode, else ``None``.
+    """
+    return ARTIFACT_BUILDER_MODE if ARTIFACT_BUILDER_MODE in definition.modes else None
+
+
+def artifact_builder_reasoning_bound(definition: "ModelDefinition") -> int | None:
+    """Return the reasoning bound of the deployment's builder mode, in tokens, or ``None``.
+
+    The planning note uses it to state the page's share of the output limit: the reasoning
+    counts against ``max_tokens``, so the page keeps the limit minus this bound (FRE-1928).
+
+    Args:
+        definition: The catalog definition of the deployment that builds the page.
+
+    Returns:
+        ``thinking_budget_tokens`` of the ``builder`` mode, or ``None`` when the deployment
+        has no builder mode or the mode declares no bound.
+    """
+    mode_name = artifact_builder_mode(definition)
+    if mode_name is None:
+        return None
+    return definition.modes[mode_name].thinking_budget_tokens
 
 
 def artifact_builder_default_key(config: "ModelConfig") -> str:

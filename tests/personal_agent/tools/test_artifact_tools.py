@@ -830,9 +830,18 @@ _VALID_HTML = (
 class _FakeSubAgentClient:
     """Mock LLM client for sub-agent inference in artifact_draft tests."""
 
-    def __init__(self, html_content: str = _VALID_HTML, completion_tokens: int = 500) -> None:
+    def __init__(
+        self,
+        html_content: str = _VALID_HTML,
+        completion_tokens: int = 500,
+        *,
+        reasoning_trace: str | None = None,
+        finish_reason: str | None = None,
+    ) -> None:
         self.html_content = html_content
         self.completion_tokens = completion_tokens
+        self.reasoning_trace = reasoning_trace
+        self.finish_reason = finish_reason
         self.respond_calls: list[dict[str, Any]] = []
 
     async def respond(self, **kwargs: Any) -> dict[str, Any]:
@@ -841,9 +850,10 @@ class _FakeSubAgentClient:
             "role": "assistant",
             "content": self.html_content,
             "tool_calls": [],
-            "reasoning_trace": None,
+            "reasoning_trace": self.reasoning_trace,
             "usage": {"prompt_tokens": 100, "completion_tokens": self.completion_tokens},
             "response_id": None,
+            "finish_reason": self.finish_reason,
             "raw": {},
         }
 
@@ -853,6 +863,8 @@ def _install_draft_fakes(
     *,
     html_content: str = _VALID_HTML,
     completion_tokens: int = 500,
+    reasoning_trace: str | None = None,
+    finish_reason: str | None = None,
 ) -> tuple[_FakeStore, _FakeSubAgentClient]:
     """Install fakes for artifact_draft tests: R2/DB/embedding + sub-agent client.
 
@@ -866,7 +878,12 @@ def _install_draft_fakes(
     """
     store = _FakeStore()
     _install_fakes(monkeypatch, store=store)
-    client = _FakeSubAgentClient(html_content=html_content, completion_tokens=completion_tokens)
+    client = _FakeSubAgentClient(
+        html_content=html_content,
+        completion_tokens=completion_tokens,
+        reasoning_trace=reasoning_trace,
+        finish_reason=finish_reason,
+    )
     monkeypatch.setattr(
         "personal_agent.llm_client.factory.get_llm_client",
         lambda role_name="primary": client,
@@ -1063,9 +1080,13 @@ class _KeyFactorySpy:
     def __init__(self, client: _FakeSubAgentClient) -> None:
         self._client = client
         self.calls: list[tuple[str, str]] = []
+        self.modes: list[str | None] = []  # FRE-1928: the mode of each call
 
-    def __call__(self, model_key: str, budget_role: str = "skill_routing") -> _FakeSubAgentClient:
+    def __call__(
+        self, model_key: str, budget_role: str = "skill_routing", mode: str | None = None
+    ) -> _FakeSubAgentClient:
         self.calls.append((model_key, budget_role))
+        self.modes.append(mode)
         return self._client
 
 
@@ -1413,6 +1434,90 @@ async def test_artifact_draft_preference_applied_uses_key_path(
     )
 
     assert key_spy.calls == [("qwen4-35b-a3b", "artifact_builder")]
+
+
+@pytest.mark.asyncio
+async def test_artifact_draft_card_pick_of_a_local_model_asks_for_the_builder_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FRE-1928: a deployment that declares a ``builder`` mode builds the page in that mode."""
+    _store, client = _install_draft_fakes(monkeypatch)
+    _install_builder_decision(resolution="user_choice", action_id="qwen4-35b-a3b")
+    monkeypatch.setattr(
+        "personal_agent.orchestrator.constraint_options.resolve_artifact_builder_key",
+        lambda selected_key, config, **_kw: selected_key,
+    )
+    key_spy = _KeyFactorySpy(client)
+    monkeypatch.setattr("personal_agent.llm_client.factory.get_llm_client_for_key", key_spy)
+
+    await artifact_tools.artifact_draft_executor(
+        slug="x", title="T", summary="S", plan="A plan.", ctx=_ctx()
+    )
+
+    assert key_spy.calls == [("qwen4-35b-a3b", "artifact_builder")]
+    assert key_spy.modes == ["builder"]
+
+
+@pytest.mark.asyncio
+async def test_artifact_draft_card_pick_of_a_cloud_model_sends_no_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FRE-1928: a deployment with no ``builder`` mode keeps its own default mode (FRE-1691)."""
+    _store, client = _install_draft_fakes(monkeypatch)
+    _install_builder_decision(resolution="user_choice", action_id="gpt-6.1-sol")
+    monkeypatch.setattr(
+        "personal_agent.orchestrator.constraint_options.resolve_artifact_builder_key",
+        lambda selected_key, config, **_kw: selected_key,
+    )
+    key_spy = _KeyFactorySpy(client)
+    monkeypatch.setattr("personal_agent.llm_client.factory.get_llm_client_for_key", key_spy)
+
+    await artifact_tools.artifact_draft_executor(
+        slug="x", title="T", summary="S", plan="A plan.", ctx=_ctx()
+    )
+
+    assert key_spy.modes == [None]
+
+
+@pytest.mark.parametrize("resolution", ["timeout_default", "connection_lost"])
+@pytest.mark.asyncio
+async def test_artifact_draft_default_path_uses_the_builder_mode_when_the_default_declares_it(
+    monkeypatch: pytest.MonkeyPatch, resolution: str
+) -> None:
+    """FRE-1928: the no-answer path builds in the builder mode when the default declares one.
+
+    The configured default is a cloud model today, so this binds a local one for the test.
+    """
+    from personal_agent.config.model_loader import load_model_config
+
+    _store, client = _install_draft_fakes(monkeypatch)
+    _install_builder_decision(resolution=resolution, action_id="unused")
+    catalog = load_model_config()
+    local_default = catalog.model_copy(
+        update={
+            "roles": {
+                **catalog.roles,
+                "artifact_builder": catalog.roles["artifact_builder"].model_copy(
+                    update={"deployment": "qwen4-35b-a3b"}
+                ),
+            }
+        }
+    )
+    monkeypatch.setattr(
+        "personal_agent.config.model_loader.load_model_config", lambda: local_default
+    )
+    key_spy = _KeyFactorySpy(client)
+    monkeypatch.setattr("personal_agent.llm_client.factory.get_llm_client_for_key", key_spy)
+    role_factory = MagicMock()
+    monkeypatch.setattr("personal_agent.llm_client.factory.get_llm_client", role_factory)
+
+    await artifact_tools.artifact_draft_executor(
+        slug="x", title="T", summary="S", plan="A plan.", ctx=_ctx()
+    )
+
+    assert key_spy.calls == [("qwen4-35b-a3b", "artifact_builder")]
+    assert key_spy.modes == ["builder"]
+    role_factory.assert_not_called()
 
 
 @pytest.mark.parametrize("resolution", ["timeout_default", "connection_lost", "user_cancel"])
@@ -1840,6 +1945,98 @@ async def test_artifact_draft_logs_output_cap_hit_when_cap_binds(
     assert len(cap_hits) == 1
     assert cap_hits[0][1]["output_tokens"] == 500
     assert cap_hits[0][1]["max_tokens"] == 500
+
+
+@pytest.mark.asyncio
+async def test_artifact_draft_cut_off_output_logs_reasoning_and_page_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FRE-1928 AC-3: a build cut at its limit logs the reasoning and the page sizes apart.
+
+    A local thinking model spends the limit on reasoning: 37,843 characters of reasoning and
+    a page of 10,930 characters with no closing tag (trace 483267bb). The cap-hit event must
+    say so without a trace read, and the failure stays ``malformed_html`` with the cause.
+    """
+    monkeypatch.setattr(artifact_tools.settings, "artifact_draft_max_tokens", 16384)
+    cut_page = "<!DOCTYPE html><html><body>" + "x" * 10_000  # no </html>
+    _store, _client = _install_draft_fakes(
+        monkeypatch,
+        html_content=cut_page,
+        completion_tokens=16384,
+        reasoning_trace="r" * 37_843,
+        finish_reason="length",
+    )
+    events: list[tuple[str, dict[str, Any]]] = []
+    _spy_artifact_log(monkeypatch, events)
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        await artifact_tools.artifact_draft_executor(
+            slug="cut", title="T", summary="S", plan="A plan.", ctx=_ctx()
+        )
+
+    cap_hits = [kw for ev, kw in events if ev == "artifact_draft_output_cap_hit"]
+    assert len(cap_hits) == 1
+    assert cap_hits[0]["reasoning_chars"] == 37_843
+    assert cap_hits[0]["content_chars"] == len(cut_page)
+    assert cap_hits[0]["finish_reason"] == "length"
+    assert cap_hits[0]["cause"] == "reasoning_used_most_of_the_limit"
+    done = [kw for ev, kw in events if ev == "artifact_draft_sub_agent_complete"]
+    assert done[0]["reasoning_chars"] == 37_843
+    assert done[0]["content_chars"] == len(cut_page)
+    assert exc_info.value.code == "malformed_html"
+    assert "output limit of 16384 tokens" in exc_info.value.message
+    assert "37843 characters of reasoning" in exc_info.value.message
+    assert "reasoning used most of the limit" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_artifact_draft_length_finish_below_the_token_count_still_logs_the_cap_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``finish_reason`` of ``length`` is a cap hit even when the usage block is short.
+
+    The local stream may report no usable count. The stop reason is the better signal, and
+    the page that is longer than the reasoning is named as the cause.
+    """
+    cut_page = "<!DOCTYPE html><html><body>" + "x" * 10_000
+    _store, _client = _install_draft_fakes(
+        monkeypatch, html_content=cut_page, completion_tokens=100, finish_reason="length"
+    )
+    events: list[tuple[str, dict[str, Any]]] = []
+    _spy_artifact_log(monkeypatch, events)
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        await artifact_tools.artifact_draft_executor(
+            slug="cut2", title="T", summary="S", plan="A plan.", ctx=_ctx()
+        )
+
+    cap_hits = [kw for ev, kw in events if ev == "artifact_draft_output_cap_hit"]
+    assert len(cap_hits) == 1
+    assert cap_hits[0]["cause"] == "page_longer_than_the_limit"
+    assert exc_info.value.code == "malformed_html"
+    assert "reasoning used most" not in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_artifact_draft_complete_build_logs_sizes_and_no_cap_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A complete build records both sizes on the completion event and logs no cap hit."""
+    _store, _client = _install_draft_fakes(
+        monkeypatch, reasoning_trace="r" * 120, finish_reason="stop"
+    )
+    events: list[tuple[str, dict[str, Any]]] = []
+    _spy_artifact_log(monkeypatch, events)
+
+    await artifact_tools.artifact_draft_executor(
+        slug="ok", title="T", summary="S", plan="A plan.", ctx=_ctx()
+    )
+
+    done = [kw for ev, kw in events if ev == "artifact_draft_sub_agent_complete"]
+    assert done[0]["reasoning_chars"] == 120
+    assert done[0]["content_chars"] == len(_VALID_HTML)
+    assert done[0]["finish_reason"] == "stop"
+    assert not [e for e in events if e[0] == "artifact_draft_output_cap_hit"]
 
 
 @pytest.mark.asyncio

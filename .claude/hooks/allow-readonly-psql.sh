@@ -1,5 +1,24 @@
 #!/usr/bin/env bash
-# PreToolUse hook: auto-allow READ-ONLY psql queries against substrate containers (FRE-867).
+# PreToolUse hook: guard psql in the Postgres containers (FRE-867, FRE-1926).
+#
+# FRE-1926 changed what this hook does. It no longer auto-allows anything for the PRODUCTION container
+# (cloud-sim-postgres). prod_substrate_guard.py denies SQL text there (-c, --command, a pipe, a heredoc,
+# a here-string, `-f`, an interactive session) and gives "ask" for one exact command line only: one
+# `docker exec ... psql [-U -d] < FILE` where FILE is a plain .sql file that git tracks under
+# docker/postgres/ and that equals its blob in HEAD. The same module denies cypher-shell, a graph load
+# and an HTTP query in the production Neo4j container (cloud-sim-neo4j), with no ask form. Production reads go through scripts/diag/seshat-diag pg '<query>'. The
+# FRE-867 read-only shape check below stays for the EVAL container only (cloud-sim-postgres-eval, FRE-1706):
+# it holds no production data. Test-stack containers never reach this hook's decision: no rule or
+# decision names them, and the bare `Bash` allow rule in settings.json runs them.
+#
+# Fail mode, per path. The dispatch policy stays `open`: a missing script must not block every Bash
+# call, and a `closed` policy would do exactly that. A payload that is not JSON, or a command that bash
+# itself cannot parse, says nothing (exit 0): there is nothing to guard. An unexpected error in the guard
+# never exits non-zero. It asks when the raw text names cloud-sim-postgres and psql, and says nothing
+# otherwise. A hook that exits 1 is a non-blocking error in Claude Code, so a crash fails open and loud
+# (stderr); only exit 2 blocks.
+#
+# The text below is the FRE-867 rationale. Read it as the reason for the eval-container check.
 #
 # Why this exists. Worker seats do substrate diagnosis constantly, and every one of those
 # queries hits the `Bash(docker exec:*)` ask-rule and stops the seat dead on a permission

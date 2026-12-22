@@ -183,7 +183,7 @@ Do not start `/usr/local/libexec/seshat-restore-check` by hand without the R2 se
 1. Download the three `.gpg` objects of one night. Decrypt them on the Mac with the private key. Check each SHA-256 against its
    `.sha256` object.
 2. **Postgres.** `pg_restore --clean --if-exists --no-owner -U agent -d personal_agent < seshat-pg-<stamp>.dump` inside the container
-   (`docker exec -i cloud-sim-postgres ...`). Run the migrations and the `ALTER ROLE ... PASSWORD` steps of the deploy for the roles.
+   (`docker exec -i cloud-sim-postgres ...`). `pg_restore` is not `psql`, so a Claude session is not blocked from it. Run the migrations and the `ALTER ROLE ... PASSWORD` steps of the deploy for the roles. A Claude session applies a migration as `docker exec -i cloud-sim-postgres psql -U agent -d personal_agent -v ON_ERROR_STOP=1 < docker/postgres/migrations/NNNN_name.sql`, which asks for approval. The `ALTER ROLE ... PASSWORD` statements are ad hoc SQL: a hook denies them in a Claude session (FRE-1926), so the owner types them in a shell.
 3. **Neo4j.** Stop the container. Put the file in a folder as `neo4j.dump`. Run, with the image of the container:
    `docker run --rm --network none --hostname localhost --volumes-from cloud-sim-neo4j -v <folder>:/backups:ro <image> neo4j-admin database load neo4j --from-path=/backups --overwrite-destination=true`.
    Start the container.

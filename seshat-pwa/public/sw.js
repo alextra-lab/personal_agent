@@ -11,7 +11,7 @@
  * activate handler evicts the previous version.
  */
 
-const CACHE_NAME = 'seshat-v84-fre-1935-security-patch';
+const CACHE_NAME = 'seshat-v85-fre-1928-builder-default-mark';
 
 const PRECACHE_URLS = [
   '/',

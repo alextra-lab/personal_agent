@@ -2,19 +2,23 @@
 
 A forecast is structured data, so it gets its own tool rather than a web_search category.
 Open-Meteo is free and needs no key. A place name is geocoded with Open-Meteo's geocoding
-API; coordinates skip that step. The result text has one line per hour and one per day, each
-with its local time and values with units, and the result's ``url`` is the forecast request,
-so grounding can cite it (``ENTRY_SOURCE_TOOLS``).
+API; coordinates skip that step, except when a name comes with them: then the name is geocoded
+and the coordinates are checked against it (FRE-1940). The result text has one line per hour
+and one per day, each with its local time and values with units, and the result's ``url`` is
+the forecast request, so grounding can cite it (``ENTRY_SOURCE_TOOLS``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 import httpx
 
 from personal_agent.config import settings
+from personal_agent.geo.places import haversine_km
+from personal_agent.geo.turn_place import current_turn_place
 from personal_agent.security import EgressBlockedError, create_guarded_http_client
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.contract import ToolError, error_codes
@@ -85,6 +89,17 @@ _WMO_CODES: Mapping[int, str] = {
     99: "Thunderstorm with heavy hail",
 }
 
+# FRE-1940: coordinates that come with a name must lie within this distance of a geocoded
+# candidate for that name, or the forecast is for the named place.
+_AGREE_KM = 25.0
+# The geocoding candidates that the check reads: the most that Open-Meteo returns. A name can
+# match many towns, and the right one is not always among the first.
+_CHECK_CANDIDATES = 100
+# Coordinates this close to the stored position of the turn are that position. The stored
+# node of a position that moved under 1 km keeps its older coordinates, and the model may cut
+# the digits.
+_SAME_POSITION_KM = 2.0
+
 _RETRY_LATER = (
     "Call weather once more; if it fails again, tell the user the forecast is unavailable."
 )
@@ -111,17 +126,23 @@ weather_tool = ToolDefinition(
         "Get the weather forecast for a place from Open-Meteo: current conditions, one line "
         "per hour and one line per day, in the place's local time, with units. "
         "Use it for any weather, temperature, rain or wind question; do not use web_search "
-        "for a forecast. Pass a place name as location, or latitude and longitude (they win "
-        "when both are given). days is 1 to 7 (default 3). The result's url is citable. "
-        'Examples: weather(location="Lyon"), weather(location="Tokyo", days=1), '
-        "weather(latitude=48.85, longitude=2.35, days=7)."
+        "for a forecast. When the user named a place, pass that name as location and nothing "
+        "else: never add coordinates that you know from memory. Pass latitude and longitude "
+        "only when a tool returned them, as it returned them. If a name and "
+        "coordinates disagree by more than 25 km, the forecast is for the name and the result "
+        "says so. Coordinates alone have no place name: the result says so. Name a place only "
+        "when a tool of this turn returned its name. days is 1 to 7 (default 3). The result's "
+        'url is citable. Examples: weather(location="Lyon"), weather(location="Tokyo", days=1).'
     ),
     category="network",
     parameters=[
         ToolParameter(
             name="location",
             type="string",
-            description="Place name to geocode, e.g. 'Lyon' or 'Berlin'. A bare city name works best.",
+            description=(
+                "Place name to geocode, e.g. 'Lyon' or 'Berlin'. A bare city name works best. "
+                "Pass the name the user gave."
+            ),
             required=False,
             default=None,
             json_schema=None,
@@ -129,7 +150,7 @@ weather_tool = ToolDefinition(
         ToolParameter(
             name="latitude",
             type="number",
-            description="Latitude in degrees (-90 to 90). Use with longitude instead of location.",
+            description="Latitude in degrees (-90 to 90), only as a tool returned it. Use with longitude.",
             required=False,
             default=None,
             json_schema=None,
@@ -137,7 +158,7 @@ weather_tool = ToolDefinition(
         ToolParameter(
             name="longitude",
             type="number",
-            description="Longitude in degrees (-180 to 180). Use with latitude instead of location.",
+            description="Longitude in degrees (-180 to 180), only as a tool returned it. Use with latitude.",
             required=False,
             default=None,
             json_schema=None,
@@ -202,12 +223,13 @@ def _units(data: Mapping[str, object], key: str) -> dict[str, str]:
     return {k: str(v) for k, v in _mapping(data.get(key)).items()}
 
 
-def format_forecast(data: Mapping[str, object], place: str) -> str:
+def format_forecast(data: Mapping[str, object], place: str, note: str | None = None) -> str:
     """Render an Open-Meteo forecast response as text, one line per day and per hour.
 
     Args:
         data: The parsed forecast response.
         place: How to name the place in the header line.
+        note: A sentence for the line after the header (a correction or a caveat), if any.
 
     Returns:
         The text. Times are the place's local time (the request uses ``timezone=auto``).
@@ -216,6 +238,8 @@ def format_forecast(data: Mapping[str, object], place: str) -> str:
     abbr = data.get("timezone_abbreviation")
     zone = f"{tz} ({abbr})" if abbr and abbr != tz else str(tz)
     lines = [f"Weather for {place}. Times are local, {zone}. Source: Open-Meteo."]
+    if note:
+        lines.append(f"Note: {note}")
 
     current = _mapping(data.get("current"))
     if current:
@@ -338,6 +362,182 @@ def _coordinate(value: object, name: str, bound: float) -> float:
     return number
 
 
+def _geocode_url(location: str, count: int) -> str:
+    """Return the geocoding request URL for a place name."""
+    return str(httpx.URL(GEOCODING_URL, params={"name": location, "count": count}))
+
+
+async def _geocode(client: httpx.AsyncClient, url: str, *, trace_id: str) -> list[object]:
+    """Run one geocoding request and return its candidates, best first.
+
+    Args:
+        client: The guarded client.
+        url: The request URL from :func:`_geocode_url`.
+        trace_id: Trace id for logging.
+
+    Returns:
+        The ``results`` list, empty when the name matches no place.
+
+    Raises:
+        WeatherError: The failures of :func:`_get_json`.
+    """
+    results = (await _get_json(client, url, trace_id=trace_id)).get("results")
+    return results if isinstance(results, list) else []
+
+
+def _hit_position(hit: object) -> tuple[float, float] | None:
+    """Return the valid position of one geocoding candidate, or ``None``."""
+    node = _mapping(hit)
+    try:
+        return (
+            _coordinate(node.get("latitude"), "latitude", 90),
+            _coordinate(node.get("longitude"), "longitude", 180),
+        )
+    except WeatherError:
+        return None
+
+
+def _named(hit: Mapping[str, object]) -> str:
+    """Return ``name, region, country`` of a geocoding candidate."""
+    parts = (hit.get("name"), hit.get("admin1"), hit.get("country"))
+    return ", ".join(str(p) for p in parts if p)
+
+
+def _hit_place(hit: Mapping[str, object], lat: float, lon: float) -> dict[str, object]:
+    """Return the ``location`` of the result for a geocoding candidate at ``lat``, ``lon``."""
+    return {
+        "name": hit.get("name"),
+        "admin1": hit.get("admin1"),
+        "country": hit.get("country"),
+        "latitude": lat,
+        "longitude": lon,
+    }
+
+
+@dataclass(frozen=True)
+class _Resolved:
+    """The place that the forecast is for.
+
+    Args:
+        lat: Latitude of the forecast request.
+        lon: Longitude of the forecast request.
+        place: The result's ``location``. It holds a ``name`` only when the place is named.
+        label: How the header line names the place.
+        note: A correction or a caveat for the result, or ``None``.
+    """
+
+    lat: float
+    lon: float
+    place: dict[str, object]
+    label: str
+    note: str | None = None
+
+
+def _resolve_name(hit: Mapping[str, object], lat: float, lon: float) -> _Resolved:
+    """Resolve a place that the model gave by name alone."""
+    return _Resolved(lat, lon, _hit_place(hit, lat, lon), f"{_named(hit)} ({lat:g}, {lon:g})")
+
+
+def _resolve_checked(
+    location: str, lat: float, lon: float, candidates: Sequence[object] | None
+) -> _Resolved:
+    """Resolve a name that came with coordinates (FRE-1940).
+
+    The coordinates stand when they lie within 25 km of a candidate, also one that is not the
+    first hit: the nearest such candidate names the place. Otherwise the forecast is for the
+    first hit, and the note says so. With no usable candidate, the coordinates stand and the
+    note says that they could not be checked.
+
+    Args:
+        location: The place name that the model gave.
+        lat: The model's latitude.
+        lon: The model's longitude.
+        candidates: The geocoding candidates, best first. ``None`` when the call failed.
+
+    Returns:
+        The place for the forecast request.
+    """
+    scored: list[tuple[float, Mapping[str, object], float, float]] = []
+    for hit in candidates or []:
+        position = _hit_position(hit)
+        if position is not None:
+            scored.append((haversine_km(lat, lon, *position), _mapping(hit), *position))
+    if not scored:
+        return _Resolved(
+            lat,
+            lon,
+            {"latitude": lat, "longitude": lon},
+            f"coordinates {lat:g}, {lon:g} (not checked against '{location}')",
+            f"The place name '{location}' could not be checked against the coordinates "
+            "(the geocoding failed or found no match). The forecast is for the coordinates "
+            f"{lat:g}, {lon:g}; it may not be for '{location}'.",
+        )
+    distance, hit, _, _ = min(scored, key=lambda row: row[0])
+    if distance <= _AGREE_KM:
+        return _Resolved(lat, lon, _hit_place(hit, lat, lon), f"{_named(hit)} ({lat:g}, {lon:g})")
+    _, first, first_lat, first_lon = scored[0]
+    return _Resolved(
+        first_lat,
+        first_lon,
+        _hit_place(first, first_lat, first_lon),
+        f"{_named(first)} ({first_lat:g}, {first_lon:g})",
+        f"The coordinates {lat:g}, {lon:g} are {haversine_km(lat, lon, first_lat, first_lon):.0f} "
+        f"km from {_named(first)}, the place that was named ('{location}'). The forecast is "
+        f"for {_named(first)}, not for those coordinates.",
+    )
+
+
+def _resolve_coordinates(lat: float, lon: float) -> _Resolved:
+    """Resolve coordinates that came without a name (FRE-1940).
+
+    The result names a town only when the coordinates are the position that this turn carried
+    and that position has a town.
+
+    Args:
+        lat: The model's latitude.
+        lon: The model's longitude.
+
+    Returns:
+        The place for the forecast request.
+    """
+    turn = current_turn_place.get()
+    if (
+        turn is not None
+        and turn.town
+        and turn.latitude is not None
+        and turn.longitude is not None
+        and haversine_km(lat, lon, turn.latitude, turn.longitude) <= _SAME_POSITION_KM
+    ):
+        town = ", ".join(p for p in (turn.town, turn.country) if p)
+        if turn.town_distance_km is not None:
+            # A nearest-town name, not the commune that holds the position.
+            return _Resolved(
+                lat,
+                lon,
+                {
+                    "nearest_town": turn.town,
+                    "country": turn.country,
+                    "latitude": lat,
+                    "longitude": lon,
+                },
+                f"near {town} ({lat:g}, {lon:g})",
+            )
+        return _Resolved(
+            lat,
+            lon,
+            {"name": turn.town, "country": turn.country, "latitude": lat, "longitude": lon},
+            f"{town} ({lat:g}, {lon:g})",
+        )
+    return _Resolved(
+        lat,
+        lon,
+        {"latitude": lat, "longitude": lon},
+        f"coordinates {lat:g}, {lon:g} (place name not known)",
+        "This tool does not know the place name of these coordinates. The forecast is for the "
+        "coordinates. Name a place only if another tool of this turn returned its name.",
+    )
+
+
 async def weather_executor(
     location: str | None = None,
     latitude: float | None = None,
@@ -349,15 +549,19 @@ async def weather_executor(
     """Fetch a forecast from Open-Meteo for a place name or coordinates.
 
     Args:
-        location: Place name to geocode. Ignored when both coordinates are given.
+        location: Place name to geocode. With both coordinates, it is the check: coordinates
+            more than 25 km from every candidate of the name give the forecast of the first
+            candidate (FRE-1940).
         latitude: Latitude in degrees.
         longitude: Longitude in degrees.
         days: Forecast days, clamped to 1-7 (default 3).
         ctx: Trace context for logging.
 
     Returns:
-        Dict with ``url`` (the forecast request, citable), ``location``, ``timezone``,
-        ``days`` and ``text`` (one line per day and per hour, local time, with units).
+        Dict with ``url`` (the forecast request, citable), ``location`` (a ``name`` only when
+        the place is named), ``timezone``, ``days`` and ``text`` (one line per day and per hour,
+        local time, with units). ``note`` is present when the coordinates were corrected,
+        could not be checked, or have no place name.
 
     Raises:
         WeatherError: No location and no coordinates, invalid coordinates, an unknown place,
@@ -394,17 +598,31 @@ async def weather_executor(
     url = ""
     try:
         async with create_guarded_http_client(timeout=settings.weather_timeout_seconds) as client:
-            place: dict[str, object]
             if latitude is not None and longitude is not None:
                 lat = _coordinate(latitude, "latitude", 90)
                 lon = _coordinate(longitude, "longitude", 180)
-                place = {"latitude": lat, "longitude": lon}
-                label = f"{lat:g}, {lon:g}"
+                if location:
+                    # FRE-1940: the model gave a name and coordinates. Check one against the other.
+                    url = _geocode_url(location, _CHECK_CANDIDATES)
+                    candidates: list[object] | None
+                    try:
+                        candidates = await _geocode(client, url, trace_id=trace_id)
+                    except WeatherError, httpx.HTTPError, EgressBlockedError:
+                        log.warning("weather_place_check_failed", trace_id=trace_id)
+                        candidates = None
+                    resolved = _resolve_checked(location, lat, lon, candidates)
+                    log.info(
+                        "weather_place_checked",
+                        trace_id=trace_id,
+                        corrected=resolved.lat != lat or resolved.lon != lon,
+                        unchecked="name" not in resolved.place,
+                    )
+                else:
+                    resolved = _resolve_coordinates(lat, lon)
             else:
-                url = str(httpx.URL(GEOCODING_URL, params={"name": location, "count": 1}))
-                geo = await _get_json(client, url, trace_id=trace_id)
-                results = geo.get("results")
-                if not isinstance(results, list) or not results:
+                url = _geocode_url(location, 1)
+                results = await _geocode(client, url, trace_id=trace_id)
+                if not results:
                     log.info("weather_unknown_location", trace_id=trace_id, location=location)
                     raise WeatherError(
                         "unknown_location",
@@ -418,22 +636,14 @@ async def weather_executor(
                 hit = _mapping(results[0])
                 lat = _coordinate(hit.get("latitude"), "latitude", 90)
                 lon = _coordinate(hit.get("longitude"), "longitude", 180)
-                place = {
-                    "name": hit.get("name"),
-                    "admin1": hit.get("admin1"),
-                    "country": hit.get("country"),
-                    "latitude": lat,
-                    "longitude": lon,
-                }
-                parts = (hit.get("name"), hit.get("admin1"), hit.get("country"))
-                label = f"{', '.join(str(p) for p in parts if p)} ({lat:g}, {lon:g})"
+                resolved = _resolve_name(hit, lat, lon)
 
             url = str(
                 httpx.URL(
                     FORECAST_URL,
                     params={
-                        "latitude": lat,
-                        "longitude": lon,
+                        "latitude": resolved.lat,
+                        "longitude": resolved.lon,
                         "current": ",".join(_CURRENT_FIELDS),
                         "hourly": ",".join(_HOURLY_FIELDS),
                         "daily": ",".join(_DAILY_FIELDS),
@@ -478,7 +688,7 @@ async def weather_executor(
             next_action="Tell the user the forecast is unavailable.",
         ) from exc
 
-    text = format_forecast(data, label)
+    text = format_forecast(data, resolved.label, resolved.note)
     log.info(
         "weather_completed",
         trace_id=trace_id,
@@ -487,10 +697,13 @@ async def weather_executor(
         days=forecast_days,
         char_count=len(text),
     )
-    return {
+    result: dict[str, object] = {
         "url": url,
-        "location": place,
+        "location": resolved.place,
         "timezone": data.get("timezone"),
         "days": forecast_days,
         "text": text,
     }
+    if resolved.note:
+        result["note"] = resolved.note
+    return result

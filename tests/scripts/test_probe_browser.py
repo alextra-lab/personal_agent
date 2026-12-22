@@ -297,6 +297,16 @@ async def test_result_has_trace_answer_screenshot_and_console_errors(
 
 @needs_browser
 @pytest.mark.asyncio
+async def test_the_answer_is_read_after_a_late_and_stepwise_draw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, _out, _fake, printed = await _run_probe(tmp_path, monkeypatch, "--message", "slow")
+    assert code == 0, printed
+    assert printed.rstrip().endswith("answer:\nfake answer")
+
+
+@needs_browser
+@pytest.mark.asyncio
 async def test_no_file_and_no_output_holds_the_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

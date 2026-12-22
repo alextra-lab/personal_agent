@@ -67,6 +67,22 @@ async function readAnswer(page) {
   });
 }
 
+/**
+ * Read the answer when the page has finished to draw it: the text is not empty and stays the same
+ * for one second. The page draws the last frame after the socket gets it, sometimes much later.
+ */
+async function readSettledAnswer(page) {
+  let text = '';
+  let same = 0;
+  for (let i = 0; i < 40 && same < 4; i += 1) {
+    await page.waitForTimeout(250);
+    const now = (await readAnswer(page)) ?? '';
+    same = now && now === text ? same + 1 : 0;
+    text = now;
+  }
+  return text;
+}
+
 export async function run(config) {
   const redact = buildRedactor(config.secrets);
   const policy = buildPolicy({ allowedOrigins: config.allowedOrigins, headers: config.headers });
@@ -212,8 +228,7 @@ export async function run(config) {
       new Promise((resolve) => setTimeout(() => resolve('TIMEOUT'), config.timeoutMs)),
     ]);
     if (outcome === 'TIMEOUT') result.error = `no DONE frame within ${config.timeoutMs / 1000} s`;
-    await page.waitForTimeout(800); // the page renders the last frame after the socket gets it
-    result.answer = redact((await readAnswer(page)) ?? '');
+    result.answer = redact(await readSettledAnswer(page));
     // Next.js keeps an empty role=alert element for its route announcer: skip empty ones.
     result.alerts = (await page.getByRole('alert').allInnerTexts())
       .filter((t) => t.trim())

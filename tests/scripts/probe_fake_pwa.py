@@ -47,8 +47,13 @@ document.getElementById('send').onclick = async () => {
   ws.onmessage = (event) => {
     const frame = JSON.parse(event.data);
     if (frame.type === 'TEXT_DELTA') {
-      document.getElementById('out').innerHTML =
-        '<div><span class="sr-only">Seshat said</span><p>' + frame.data.text + '</p></div>';
+      const draw = (shown) => { document.getElementById('out').innerHTML =
+        '<div><span class="sr-only">Seshat said</span><p>' + shown + '</p></div>'; };
+      // "slow": the page draws after the DONE frame, in two steps, as the real page can do.
+      if (text === 'slow') {
+        setTimeout(() => draw('fake'), 1500);
+        setTimeout(() => draw(frame.data.text), 1800);
+      } else draw(frame.data.text);
     }
   };
 };

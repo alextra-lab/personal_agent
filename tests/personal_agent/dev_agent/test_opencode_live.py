@@ -411,7 +411,13 @@ class TestAShellCommandThatOpenCodeCannotAnalyse:
 
 
 class TestABackgroundJobThatEndsAfterTheEndEvent:
-    """AC-7: a shell command that outlives its timeout runs on and wakes the session later."""
+    """AC-7: a shell command that outlives its timeout runs on and wakes the session later.
+
+    The live run passes on the old adapter too: OpenCode delivers a prompt that arrives during the
+    wake-up run into that run, so one end event follows both. The narrow race (the wake-up run ends
+    between the new stream and the delivery of the prompt) is tested in
+    ``tests/personal_agent/delegation/test_opencode_adapter.py`` on recorded events.
+    """
 
     async def test_the_adapter_reports_one_end_and_the_next_run_ends_on_its_own_end(
         self, job: Job

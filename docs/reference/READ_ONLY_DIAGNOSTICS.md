@@ -82,8 +82,49 @@ parser reads one inside a name, and a four-digit escape for the letter `a` follo
 `apoc.load.json` in read mode (observed). The cost: a legal query with a comment, a backtick-quoted name or one
 of those words in a string is rejected. Rewrite it without them.
 
+## The hook that denies the old way (FRE-1926)
+
+`.claude/settings.json` holds a bare `Bash` allow rule. A command that no `ask` or `deny` rule names runs
+with no prompt, and no rule names `docker exec cloud-sim-postgres psql -U agent`. So a hook enforces the
+rule. `.claude/hooks/allow-readonly-psql.py` (module `prod_postgres_guard.py`) reads each Bash command
+and judges the commands that it **runs**. A commit message, a PR body, a comment, `grep psql file` and a
+heredoc that writes a document are text, and they pass.
+
+| Command | Decision |
+|---------|----------|
+| `psql` in `cloud-sim-postgres` (or the compose service `postgres`) with `-c`, `--command`, a pipe, a heredoc, `<<<`, a `<` redirect, or no SQL source | **deny**. The message names `seshat-diag pg`. |
+| The same, with `-f` and one `.sql` file that git tracks under `docker/postgres/` | **ask** |
+| The same, with any other `-f` (a file in `/tmp`, `-f -`, two files, `-f` with `-c`) | **deny** |
+| `psql` in a container that the hook cannot name (`"$PG"`, `$(docker ps -q)`, a container id) | **ask** |
+| `psql -l`, `--version`, `--help`; `pg_dump`, `pg_isready` and other tools in the container | no decision |
+| `cloud-sim-postgres-eval`, the test-stack containers, `seshat-diag` | no decision. The eval container keeps the read-only shape check of FRE-867 (`allow`). |
+
+The hook sees through `bash -c`, `sh -c` (also inside the container), `sudo`, `env`, `timeout`, an env
+prefix, `cd x && ...`, `docker container exec`, `docker -H ... exec`, `docker compose ... exec`, `$(...)`,
+backticks, `eval`, and a script that a shell reads from a heredoc, a here-string or an `echo` pipe.
+
+What it does not see: a command that a script runs (`harness.sh`, `seshat-backup`, `make` targets), `python -c`
+that starts a process, `ssh host '...'`, `sudo -u USER docker ...`, `docker run ... psql -h cloud-sim-postgres`,
+and a psql on the host (the `ask` rule `Bash(psql:*)` covers a command that starts with `psql`). The hook
+stops mistakes. It is not a sandbox.
+
+To apply a migration, use the host `psql "$AGENT_DATABASE_ADMIN_URL" -f docker/postgres/migrations/NNNN_name.sql`
+(the `ask` rule prompts). The container mounts `docker/postgres/init.sql` only, so a `-f` path inside the
+container cannot name a migration file, and `docker exec -i cloud-sim-postgres psql < file` is denied.
+
+Fail mode: the dispatch policy is `open`. A missing script, a payload that is not JSON and a command that
+bash cannot parse give no decision, so a hook fault never blocks every Bash call. An unexpected error in
+the guard asks when the text names `cloud-sim-postgres` and `psql`, and gives no decision otherwise.
+
+`docker exec cloud-sim-neo4j cypher-shell` has the same hole and is **not** covered. A matching rule needs
+the same container-keyed deny (exact container `cloud-sim-neo4j`, program `cypher-shell`, with the
+`seshat-diag neo4j` message), and a decision about which `cypher-shell` forms, if any, may ask.
+
 ## Tests
 
 `tests/scripts/test_fre1490_diag_wrapper.py` (argument handling, no database) and
 `tests/scripts/test_fre1490_diag_readonly_live.py` (test stack; acceptance criteria AC-1 to AC-6, with
 the seeded negative that runs the same probes against a wrapper with the filter off).
+`tests/scripts/test_fre1926_prod_psql_hook.py` feeds each form above to the hook, with the seeded negative
+(the hook of commit `1ac27503` auto-allows the five commands of FRE-1926). `.claude/hooks/test_allow_readonly_psql.sh`
+tests the eval-container shape check.

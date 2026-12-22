@@ -60,7 +60,7 @@ is a different claim, and the gap between them is where studies go wrong.
 Code citations remain welcome and expected — as *provenance for an identifier* (below) and as
 explanation for a measured result. What they may not do is stand in for the result.
 
-**Database queries.** Run a query as `docker exec cloud-sim-postgres psql -U agent -d personal_agent -tAc "<SELECT ...>"`. Never put it inside `sh -c`. Never add `2>&1`. The direct form with one single-line read-only statement passes without a prompt. The wrapped form stops the seat on a prompt that the owner can no longer approve from the watch.
+**Database queries.** Run a read of the production Postgres as `/opt/seshat/scripts/diag/seshat-diag pg '<one SELECT>'`. The wrapper runs as a read-only role, in a read-only transaction, and its rule allows it with no prompt. A hook denies `docker exec cloud-sim-postgres psql` with any SQL text (`-c`, a pipe, a heredoc): it ran as the superuser (FRE-1926). Try a new query shape on the test stack first: `seshat-diag pg-test '<query>'`. See `docs/reference/READ_ONLY_DIAGNOSTICS.md`.
 
 ---
 

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# PreToolUse decider for allow-readonly-psql.sh (FRE-867). See that file for the rationale.
+# PreToolUse decider for allow-readonly-psql.sh (FRE-867, FRE-1926). See that file for the rationale.
+#
+# FRE-1926: this decider has two jobs. First it asks prod_postgres_guard.py about SQL in the
+# PRODUCTION container (cloud-sim-postgres): deny, or ask for one tracked migration file. Then, for
+# the disposable eval container only, it keeps the FRE-867 read-only shape check below. It never
+# auto-allows anything for the production container: the shape of a statement does not say who runs
+# it or what a function in it does (`select lo_create(0)`, `-U a -U b`).
 #
 # Why this is a file rather than a heredoc inside the shell wrapper. It used to be carried as
 # `decider=$(cat <<'PY' ... PY)` and passed to `python3 -c`. Under bash 5 that parses fine, but
@@ -17,6 +23,8 @@ import re
 import shlex
 import sys
 
+import prod_postgres_guard
+
 # Segment separators and the operator tokens that disqualify a command outright.
 SEPARATORS = {";", "&&", "||", "|"}
 FORBIDDEN_TOKENS = {"&", ">", ">>", "<", "<<", ">&", "&>", "(", ")"}
@@ -29,9 +37,11 @@ SAFE_COMMANDS = {
     "cut", "tr", "nl", "grep", "column", "jq", "date",
 }
 
-# Containers whose psql may be reached this way. Test-stack containers are omitted on purpose:
-# they already carry blanket allow-rules in settings.json and need no shape check.
-ALLOWED_CONTAINERS = {"cloud-sim-postgres", "cloud-sim-postgres-eval"}
+# Containers whose psql may be auto-allowed after the shape check. Only the eval database (FRE-1706):
+# it holds no production data, and a scratch run may drop and rebuild it. The production container is
+# NOT here (FRE-1926). Test-stack containers are omitted on purpose: they already carry blanket
+# allow-rules in settings.json and need no shape check.
+ALLOWED_CONTAINERS = {"cloud-sim-postgres-eval"}
 
 # `docker exec` flags that cannot change what the statement does.
 SAFE_DOCKER_FLAGS = {"-i", "-t", "-it", "-ti", "--interactive", "--tty"}
@@ -79,11 +89,27 @@ def decline() -> None:
     raise SystemExit(0)
 
 
-def read_command() -> str:
+def read_payload() -> tuple[str, str | None]:
+    """Return the Bash command and the session's working directory from the hook payload."""
     try:
-        return json.load(sys.stdin).get("tool_input", {}).get("command", "") or ""
+        payload = json.load(sys.stdin)
+        command = payload.get("tool_input", {}).get("command", "") or ""
+        cwd = payload.get("cwd")
+        return str(command), cwd if isinstance(cwd, str) else None
     except Exception:
-        decline()
+        decline()  # not a Bash payload: fail open, as before
+
+
+def emit(decision: str, reason: str) -> None:
+    """Print a PreToolUse decision and stop."""
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        }
+    }))
+    raise SystemExit(0)
 
 
 def tokenize(cmd: str) -> list[str]:
@@ -200,7 +226,18 @@ def psql_segment_is_read_only(tokens: list[str]) -> bool:
     return sql is not None and sql_is_read_only(sql)
 
 
-command = read_command()
+command, cwd = read_payload()
+
+# FRE-1926. A bug in the guard must not block every Bash command, so an error never exits non-zero.
+# prod_postgres_guard.fallback decides: ask when the text names the production container and psql,
+# otherwise say nothing.
+try:
+    verdict = prod_postgres_guard.evaluate(command, cwd)
+except Exception:
+    verdict = prod_postgres_guard.fallback(command)
+if verdict is not None:
+    emit(verdict.decision, verdict.reason)
+
 if "psql" not in command or "docker" not in command:
     decline()
 if "`" in command or "$(" in command or "${" in command:

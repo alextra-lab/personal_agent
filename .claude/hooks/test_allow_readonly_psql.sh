@@ -3,13 +3,20 @@
 # Drives the hook with mock PreToolUse payloads and asserts whether it emits an `allow`
 # decision. Never touches a database — the hook only decides.
 #
-# The failure that matters is a FALSE ALLOW: a command that mutates production substrate
-# slipping through as read-only. Most cases below are therefore write/escape shapes that
-# must decline.
+# FRE-1926: the production container (cloud-sim-postgres) is never auto-allowed. The shape check
+# that FRE-867 wrote now applies to the eval container only, so the cases below run against it. The
+# deny and ask table for the production container is tests/scripts/test_fre1926_prod_psql_hook.py;
+# the last block here is a short smoke test of it.
+#
+# The failure that matters is a FALSE ALLOW: a command that mutates substrate slipping through as
+# read-only. Most cases below are therefore write/escape shapes that must decline.
+#
+# Set HOOK to test another copy (the seeded negative runs this file against the old hook).
 set -uo pipefail
 
-HOOK="$(cd "$(dirname "$0")" && pwd)/allow-readonly-psql.sh"
-PROD="docker exec cloud-sim-postgres psql -U agent -d personal_agent"
+HOOK="${HOOK:-$(cd "$(dirname "$0")" && pwd)/allow-readonly-psql.sh}"
+PROD="docker exec cloud-sim-postgres-eval psql -U agent -d personal_agent"
+REAL_PROD="docker exec cloud-sim-postgres psql -U agent -d personal_agent"
 fails=0
 
 decision() { # command -> "allow" or "" (declined)
@@ -42,7 +49,7 @@ assert_allow "CTE" \
 assert_allow "attached -c form" \
   "$PROD -c\"SELECT 1;\""
 assert_allow "docker exec -i" \
-  "docker exec -i cloud-sim-postgres psql -U agent -d personal_agent -c \"SELECT 1;\""
+  "docker exec -i cloud-sim-postgres-eval psql -U agent -d personal_agent -c \"SELECT 1;\""
 # FRE-867 (2026-07-30 06:03 comment): a real 06:01 UTC stall bundled these as one
 # GNU-style short-flag argument; the parser only recognized them written separately.
 assert_allow "bundled boolean flags + command flag (-tAc)" \
@@ -128,7 +135,7 @@ assert_decline "multi-line SQL (falls through to a prompt, as before)" \
   "$PROD -c \"SELECT 1,
 2;\""
 assert_decline "second docker exec that is not read-only" \
-  "$PROD -c \"SELECT 1;\"; docker exec cloud-sim-postgres psql -U agent -c \"DROP TABLE t;\""
+  "$PROD -c \"SELECT 1;\"; docker exec cloud-sim-postgres-eval psql -U agent -c \"DROP TABLE t;\""
 
 # --- declined: out of scope -----------------------------------------------------------------
 assert_decline "eval database container, DROP" \
@@ -138,5 +145,19 @@ assert_decline "container not in the allowlist" \
 assert_decline "psql on the host, not via docker exec" \
   "psql -U agent -d personal_agent -c \"SELECT 1;\""
 assert_decline "unrelated command" "git status"
+
+# --- FRE-1926: the production container is denied or asked, never allowed -------------------
+assert_decision() { # desc, want, command
+  local got; got=$(decision "$3")
+  if [ "$got" = "$2" ]; then echo "ok   - $1"; else echo "FAIL - $1 (expected $2, got '${got:-decline}')"; fails=$((fails+1)); fi
+}
+assert_decision "production SELECT is denied, not allowed" deny "$REAL_PROD -tAc \"SELECT count(*) FROM api_costs;\""
+assert_decision "production lo_create is denied" deny "$REAL_PROD -c \"select lo_create(0)\""
+assert_decision "production -U twice is denied" deny "docker exec cloud-sim-postgres psql -U seshat_diag_ro -U agent -c \"select current_user\""
+assert_decision "production heredoc is denied" deny "docker exec -i cloud-sim-postgres psql -U agent <<'SQL'
+select 1;
+SQL"
+assert_decision "a mention of it passes" "" "grep 'docker exec cloud-sim-postgres psql -c x' README.md"
+assert_decision "the wrapper passes" "" "/opt/seshat/scripts/diag/seshat-diag pg 'select 1'"
 
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

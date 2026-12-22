@@ -104,7 +104,7 @@ def _tool_with(parameters: dict[str, object]) -> dict[str, object]:
 class TestToolSchemaRefs:
     """FRE-1810 review: a ``$ref`` is refused, so no tool schema can grow after the bound.
 
-    litellm (1.106.0, ``sanitize_input_schema_for_anthropic``) replaces each ``$ref`` of a
+    litellm (1.106.0 and 1.114.2, ``sanitize_input_schema_for_anthropic``) replaces each ``$ref`` of a
     schema with ``definitions`` or ``components.schemas`` by a full copy of its target. The
     bound counts the bytes of the request before that. OpenCode 2.2.5 sends no ``$ref``, so the
     route refuses it instead of resolving it.

@@ -382,7 +382,7 @@ class TestDispatch:
 class TestToolsPassLitellmsParameterCheck:
     """FRE-1692 AC-1: tools reach the wire through litellm's real parameter check.
 
-    litellm 1.106.0's scaleway table lists neither ``tools`` nor ``tool_choice`` for these
+    litellm's scaleway table (1.106.0 and 1.114.2) lists neither ``tools`` nor ``tool_choice`` for these
     two models, so it raises ``UnsupportedParamsError`` before it sends anything. The
     fixture replaces only the HTTP send, so that check runs here as it does live.
     """

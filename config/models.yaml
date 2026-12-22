@@ -778,8 +778,8 @@ models:
     # qwen4-35b-a3b; this entry is its rollback) and binds artifact_builder (FRE-1691,
     # owner 2026-10-24), both in config/model_roles.yaml.
     # Reasoning cannot be off (no 'none'), so no mode may set a
-    # temperature or top_p. Tool calls work only on the Responses API, and litellm 1.106.0's
-    # async bridge to it drops the egress-guarded client (FRE-1625). LiteLLMClient therefore
+    # temperature or top_p. Tool calls work only on the Responses API, and litellm's (1.106.0 and
+    # 1.114.2) async bridge to it drops the egress-guarded client (FRE-1625, FRE-1937). LiteLLMClient therefore
     # sends a Sol call with tools on its own guarded Responses route
     # (llm_client/responses_route.py, ADR-0141 D2, FRE-1627); tool-free calls stay on Chat
     # Completions (FRE-1621 note §4.5, §6.3).
@@ -840,7 +840,7 @@ models:
   claude_sonnet_5_5:
     # Anthropic Claude Sonnet 5.5 (FRE-1631, owner 2026-10-20: "yes to sonnet 5.5"). Pickable
     # primary only; binds no role, and `claude_sonnet` (Sonnet 5) keeps every bound role. The
-    # API returns 400 on a forced `tool_choice`, and litellm 1.106.0 refuses it client-side
+    # API returns 400 on a forced `tool_choice`, and litellm (1.106.0 and 1.114.2) refuses it client-side
     # (supports_forced_tool_use: false). The span_extraction, entailment and session_summary
     # producers force a tool elsewhere; on this entry they send `auto` with the same single
     # tool (FRE-1647). A binding to them is the owner's decision, after FRE-1647's

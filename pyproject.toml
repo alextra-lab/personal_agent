@@ -50,7 +50,7 @@ dependencies = [
   # Neo4j (Phase 2.2 - memory graph)
   "neo4j>=5.15.0",        # Neo4j driver for knowledge graph
   "cryptography>=50.0.0",  # FRE-1323 Dependabot — GHSA-g6cj-pr64-35w5, was 48.0.1 (FRE-578); direct dep for test RSA key gen
-  "litellm==1.106.0",  # FRE-1625 — exact pin: first release whose bundled map has gpt-6-luna, gpt-6.1-sol, claude-haiku-5-5, claude-sonnet-5-5 (1.105.1 lacks haiku-5-5); accepts reasoning_effort on gpt-6. Fallback 1.104.x
+  "litellm==1.114.2",  # FRE-1937 — exact pin (1.107.0 shipped a credential stealer and left PyPI, so never a range): 1.110.0 is the first release that allows huggingface-hub 2.x, which lets transformers reach 5.25+ (GHSA-p9cj-vqc4-6qf6). Bundled map holds gpt-6-luna, gpt-6.1-sol, claude-haiku-5-5, claude-sonnet-5-5 (FRE-1625). Fallback 1.110.x
   # Event bus (ADR-0041 — Redis Streams)
   "redis[hiredis]>=5.0.0",
   "python-multipart>=0.0.36",  # FRE-1936 — same floor as the override (was 0.0.30; FRE-578)
@@ -92,7 +92,7 @@ dev = [
 onnx-eval = [
   "onnxruntime>=1.19",
   "onnx>=1.24.0",          # FRE-1936 — GHSA-45c2-8qgc-cgpc (GatherND shape inference OOB read) fixed in 1.24.0 (was 1.16); onnxruntime.quantization.quantize_dynamic (int8) depends on the onnx proto lib
-  "transformers>=4.51",
+  "transformers>=5.25",  # FRE-1937 — GHSA-p9cj-vqc4-6qf6 fixed in 5.25.0, which needs huggingface-hub>=2.4 (litellm 1.114.2 allows it; 1.106.0 capped <2.0) (was 4.51)
 ]
 
 # Note: Backend inference servers (MLX, llama.cpp) have been moved to the slm_server project.

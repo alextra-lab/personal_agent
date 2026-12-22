@@ -12,7 +12,7 @@ actually builds one:
 - AsyncHTTPHandler route (``anthropic``, ``ovhcloud``): litellm's own
   ``AsyncHTTPHandler.create_async_transport`` staticmethod, patched to
   return a deterministic ``httpx.MockTransport`` — the real default is an
-  **aiohttp**-backed transport (verified against litellm 1.98.0 and 1.106.0), not
+  **aiohttp**-backed transport (verified against litellm 1.98.0, 1.106.0 and 1.114.2), not
   ``httpx.AsyncHTTPTransport``, so patching the httpx one would never fire
   for this route and could pass a broken guard for the wrong reason (a real
   failed network call in a sandboxed CI environment also raises). FRE-1625:

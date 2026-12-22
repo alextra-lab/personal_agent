@@ -186,8 +186,8 @@ def check_egress_guard(guard: DomainGuard, provider_urls: Sequence[str]) -> None
 def check_price_map(config: BrokerConfig, model_config: ModelConfig) -> None:
     """Refuse to start if a model of the broker has a ``tiered_pricing`` table in the price map.
 
-    litellm 1.106.0 reads that table before the ``_above_<N>k_tokens`` keys
-    (``_get_tiered_base_costs``) and picks a tier of its own. The reservation reads only the
+    litellm reads that table before the ``_above_<N>k_tokens`` keys and picks a tier
+    of its own (1.106.0 in ``_get_tiered_base_costs``; 1.114.2 in its Rust price engine, FRE-1937). The reservation reads only the
     keys (:mod:`personal_agent.dev_broker.worst_case`), so a model with such a table could be
     under-reserved without any sign.
 

@@ -2,13 +2,13 @@
 
 Three producers force their single tool so the model cannot answer in prose:
 ``span_extraction``, ``entailment`` and ``session_summary``. ``claude-sonnet-5-5``
-returns 400 on a forced ``tool_choice``, and litellm 1.106.0 refuses it client-side
+returns 400 on a forced ``tool_choice``, and litellm 1.106.0 and 1.114.2 refuse it client-side
 (``supports_forced_tool_use: false`` in its map). On such a deployment the producers
 send ``"auto"`` with the same single tool. Their prompts already say to answer only
 through the tool, and a reply with no tool call goes through each producer's existing
 fail-closed path.
 
-Strict tool use is not an option here: litellm 1.106.0 drops ``function.strict`` on the
+Strict tool use is not an option here: litellm 1.106.0 and 1.114.2 drop ``function.strict`` on the
 Anthropic chat path, so the request would not carry it.
 """
 

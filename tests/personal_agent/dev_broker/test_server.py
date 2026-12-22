@@ -536,8 +536,9 @@ class TestSignals:
 class TestPriceMapCheck:
     """FRE-1810 review: a model with a ``tiered_pricing`` table would be under-reserved.
 
-    litellm 1.106.0 reads that table before the ``_above_<N>k_tokens`` keys
-    (``_get_tiered_base_costs``), and the reservation reads only the keys.
+    litellm reads that table before the ``_above_<N>k_tokens`` keys (1.106.0 in
+    ``_get_tiered_base_costs``; 1.114.2 in its Rust price engine, FRE-1937), and the reservation
+    reads only the keys.
     """
 
     def test_the_committed_models_have_no_tiered_pricing(self) -> None:

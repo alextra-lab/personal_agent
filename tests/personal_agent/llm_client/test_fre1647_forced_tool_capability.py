@@ -1,7 +1,7 @@
 """FRE-1647 — which deployments can force a tool, read from litellm's own map.
 
 Offline: ``LITELLM_LOCAL_MODEL_COST_MAP`` is in force (``tests/conftest.py``). litellm
-1.106.0 flags ``claude-sonnet-5-5`` with ``supports_forced_tool_use: false`` and refuses a
+1.106.0 and 1.114.2 flag ``claude-sonnet-5-5`` with ``supports_forced_tool_use: false`` and refuses a
 forced ``tool_choice`` for it client-side. Every other catalog deployment either says
 ``true`` or says nothing, and both keep today's forced request.
 """

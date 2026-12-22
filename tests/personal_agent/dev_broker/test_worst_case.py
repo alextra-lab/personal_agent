@@ -1,8 +1,8 @@
 # ruff: noqa: D101, D102, D103
 """The highest price that a call can bill, by the prompt bound (FRE-1808 review C; FRE-1810).
 
-litellm 1.106.0 picks a prompt-size tier in ``_get_token_base_cost``
-(``litellm_core_utils/llm_cost_calc/utils.py``). It compares ``usage.prompt_tokens`` with N and
+litellm 1.114.2 picks a prompt-size tier in its Rust price engine (``litellm/cost``; on 1.106.0 it was
+``_get_token_base_cost`` in ``litellm_core_utils/llm_cost_calc/utils.py``). It compares ``usage.prompt_tokens`` with N and
 applies the tier of ``input_cost_per_token_above_<N>k_tokens`` when the count is ABOVE N, not at N.
 Only for xAI is it at or above N. These tests pin the reservation to that rule, and one of them
 runs litellm's own cost function on both sides of the 272,000 boundary of ``gpt-6.1-sol``.
@@ -16,7 +16,7 @@ from decimal import ROUND_UP, Decimal
 import litellm
 import pytest
 from litellm import ModelResponse
-from litellm.litellm_core_utils.llm_cost_calc.utils import _uses_inclusive_token_thresholds
+from litellm.cost.shared.utils import uses_inclusive_token_thresholds
 from litellm.types.utils import PromptTokensDetailsWrapper, Usage
 
 from personal_agent.config import load_model_config
@@ -224,7 +224,7 @@ class TestWhatCounts:
         ["xai", "openai", "anthropic", "scaleway", "azure", "gemini", "vertex_ai", None],
     )
     def test_the_inclusive_providers_are_the_ones_of_litellm(self, provider: str | None) -> None:
-        assert tier_is_inclusive(provider) is _uses_inclusive_token_thresholds(provider)
+        assert tier_is_inclusive(provider) is uses_inclusive_token_thresholds(provider)
 
     def test_a_cache_write_counts_as_input(self, monkeypatch: pytest.MonkeyPatch) -> None:
         rates = self._rates_with(monkeypatch, 1, {"cache_creation_input_token_cost": 2.5e-06})

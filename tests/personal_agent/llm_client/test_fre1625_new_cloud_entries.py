@@ -1,8 +1,8 @@
-"""FRE-1625 — gpt-6-luna, gpt-6.1-sol and claude_haiku_5_5 on litellm 1.106.0 (AC-1, AC-3).
+"""FRE-1625 — gpt-6-luna, gpt-6.1-sol and claude_haiku_5_5 on litellm 1.106.0, rechecked on 1.114.2 (FRE-1937) (AC-1, AC-3).
 
-The eight ticket tests, offline. litellm reads its cost map once, at import; on
-1.106.0 the bundled map already carries all four new models, so these results do
-not depend on the remote fetch. ``test_bundled_map_carries_the_new_models`` pins
+The eight ticket tests, offline. litellm serves the bundled cost map at import; on
+1.106.0 and 1.114.2 it already carries all four new models, so these results do
+not depend on the remote fetch (1.114.2 fetches it on a background thread). ``test_bundled_map_carries_the_new_models`` pins
 that premise rather than assuming it.
 
 No test here reaches the network: the test-7 group replaces
@@ -10,8 +10,8 @@ No test here reaches the network: the test-7 group replaces
 guarded client, litellm's own handlers, its aiohttp transport) sends through,
 and asserts the request it caught.
 
-Test 7 deviates from the ticket text by owner decision (2026-10-20): litellm
-1.106.0's async Responses bridge drops the guarded client, and the translation is
+Test 7 deviates from the ticket text by owner decision (2026-10-20): litellm's
+async Responses bridge (1.106.0 and 1.114.2) drops the guarded client, and the translation is
 proven at litellm's own boundary (7a). FRE-1627 gives ``LiteLLMClient`` its own
 guarded Responses route, so a Sol tool call now dispatches through it (7b).
 """
@@ -100,10 +100,11 @@ def _config_dict() -> dict[str, Any]:
 
 def test_the_remote_cost_map_is_off() -> None:
     """The ticket's premise: ``LITELLM_LOCAL_MODEL_COST_MAP`` is in force, so no fetch ran."""
-    from litellm.litellm_core_utils.get_model_cost_map import _cost_map_source_info
+    from litellm.litellm_core_utils.get_model_cost_map import get_model_cost_map_source_info
 
-    assert _cost_map_source_info.is_env_forced is True
-    assert _cost_map_source_info.source == "local"
+    info = get_model_cost_map_source_info()
+    assert info["is_env_forced"] is True
+    assert info["source"] == "local"
 
 
 def test_bundled_map_carries_the_new_models() -> None:
@@ -116,7 +117,7 @@ class TestLunaParameters:
     """Tests 1 and 2: Luna's temperature pin works only at effort ``none``."""
 
     def test_1_effort_none_with_temperature_passes_both(self) -> None:
-        """Litellm 1.98.0 raised UnsupportedParamsError here; 1.106.0 passes both."""
+        """Litellm 1.98.0 raised UnsupportedParamsError here; 1.106.0 and 1.114.2 pass both."""
         params = get_optional_params(
             model="gpt-6-luna",
             custom_llm_provider="openai",
@@ -177,7 +178,7 @@ def test_4_registered_prices_match_the_official_prices(
 
 
 class TestResponsesRoute:
-    """Tests 5 and 6: which wire API a tool call takes on litellm 1.106.0."""
+    """Tests 5 and 6: which wire API a tool call takes on litellm 1.114.2 (1.106.0 the same)."""
 
     def test_5_luna_at_effort_none_with_a_tool_stays_on_chat(self) -> None:
         """Luna's tool calls depend on Chat Completions at effort none."""
@@ -261,7 +262,7 @@ async def test_7a_the_bridge_translates_a_sol_responses_tool_call(
 ) -> None:
     """Litellm's bridge turns a Responses function_call into a chat tool call.
 
-    Called at litellm's own boundary: on 1.106.0 the async bridge drops the
+    Called at litellm's own boundary: on 1.106.0 and 1.114.2 the async bridge drops the
     ``client=`` that carries egress-guard layer 2, so ``LiteLLMClient`` refuses
     a bridged request (test 7b, owner decision 2026-10-20). This keeps the
     translation itself proven for the follow-up that gives the bridge a guarded

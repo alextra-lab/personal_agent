@@ -392,12 +392,10 @@ services:
       AGENT_OTEL_EXPORTER_ENDPOINT: otel-collector:4317
       AGENT_TEMPO_URL: http://tempo:3200
       # ── Docker-specific paths and hardcoded production values ─────────────────
-      AGENT_MCP_GATEWAY_COMMAND: '["/app/docker/mcp/run-gateway.sh"]'
       AGENT_DEPLOYMENT_PROFILE: cloud
       # FRE-1736: the real name of the seshat_workspace_cloud volume. Compose prefixes it with the
       # project name, and `-p` overrides follow.
       AGENT_SANDBOX_SCRATCH_VOLUME: ${COMPOSE_PROJECT_NAME:-seshat}_seshat_workspace_cloud
-      MCP_SECRETS_FILE: /opt/seshat/mcp-secrets.env
       AGENT_GATEWAY_AUTH_ENABLED: "true"
       API_HOST: 0.0.0.0
       API_PORT: "9001"
@@ -434,7 +432,8 @@ services:
       otel-collector:
         condition: service_started
     volumes:
-      # Docker socket — allows run-gateway.sh to spawn docker/mcp-gateway container
+      # Docker socket — the run_python and bash sandbox starts its containers through it
+      # (tools/primitives/sandbox.py)
       - /var/run/docker.sock:/var/run/docker.sock
       # FRE-910: durable-by-default parent mount. Every Path("telemetry/...") writer
       # in src (nine today, any future one) lands under a mounted path automatically —

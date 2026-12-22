@@ -4,9 +4,9 @@
 # Uses docker/mcp-gateway public image via Docker socket mount.
 # Secrets are read from MCP_SECRETS_FILE (a host-path .env file) by the gateway.
 #
-# Required env vars (set in docker-compose.cloud.yml):
+# Optional env var (docker-compose.cloud.yml no longer sets it; put it in .env to change it):
 #   MCP_SECRETS_FILE  — absolute HOST path to the .env file with API keys
-#                       (e.g. /opt/seshat/mcp-secrets.env)
+#                       (default /opt/seshat/mcp-secrets.env)
 #
 # The inner `docker run -v` must reference a HOST path, not a container path.
 # MCP_SECRETS_FILE is the same path from both the host and the gateway container

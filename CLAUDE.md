@@ -76,7 +76,7 @@ Orchestrator (orchestrator/executor.py)
     ↓ calls LLM
 LiteLLMClient → the deployment bound to the role (config/model_roles.yaml); local models run on llama.cpp on the owner's Mac, at AGENT_SLM_BASE_URL
     ↓ tool calls
-Tools: native Python tools (tools/) + MCP gateway (mcp/)
+Tools: native Python tools (tools/). The MCP client (mcp/) is kept but off: no MCP server runs (ADR-0156 D7.5)
     ↓
 Response → Captain's Log + Elasticsearch telemetry
 ```

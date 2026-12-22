@@ -322,7 +322,7 @@ def test_a_seeded_secret_in_an_output_file_fails_the_run_and_deletes_the_file(
     monkeypatch.setattr(browser_turn, "read_gateway_log", lambda _c: "")
 
     def child_that_leaks(config: dict[str, Any], _t: int) -> dict[str, Any]:
-        (Path(config["outDir"]) / "console.txt").write_text(CLIENT_SECRET)
+        (Path(config["outDir"]) / "console.txt").write_text(json.dumps(config))
         return {"ok": True, "answer": "x"}
 
     monkeypatch.setattr(browser_turn, "_run_child", child_that_leaks)

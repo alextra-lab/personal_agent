@@ -152,7 +152,7 @@ class FakePwa:
     async def redir(self, request: web.Request) -> web.Response:
         """Redirect to the same port under another host name (``localhost``)."""
         self._record(request)
-        raise web.HTTPFound(f"http://localhost:{request.url.port}/seen")
+        raise web.HTTPFound(f"{self.sibling_origin}/seen")
 
     async def seen_after_redirect(self, request: web.Request) -> web.Response:
         """The redirect target."""

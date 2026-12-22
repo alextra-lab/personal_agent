@@ -128,7 +128,7 @@ weather_tool = ToolDefinition(
         "Use it for any weather, temperature, rain or wind question; do not use web_search "
         "for a forecast. When the user named a place, pass that name as location and nothing "
         "else: never add coordinates that you know from memory. Pass latitude and longitude "
-        "only when a tool returned them (get_location), as it returned them. If a name and "
+        "only when a tool returned them, as it returned them. If a name and "
         "coordinates disagree by more than 25 km, the forecast is for the name and the result "
         "says so. Coordinates alone have no place name: the result says so. Name a place only "
         "when a tool of this turn returned its name. days is 1 to 7 (default 3). The result's "

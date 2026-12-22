@@ -33,6 +33,14 @@ or a monitor attaches with `telemetry/es_attach.retry_es_attach`, so a 401 or a 
 Elasticsearch never blocks the start. The model never holds a credential: it reads through
 `es-read:9200`, the read proxy of Caddy. Full guide: `docs/guides/ES_SECURITY.md`.
 
+## Failed recall (FRE-1120)
+
+A turn whose memory recall failed emits one `memory_recall_failed` event (`events.MEMORY_RECALL_FAILED`)
+with `trace_id` and `cause`. The cause is the one in the turn's evidence record
+(`recall_admission.memory_state_cause`). A recall that completed and found nothing emits no such event.
+The embedder retries a recall query once (`memory/embeddings.py`) and skips the retry on a permanent
+error such as a 401.
+
 ## Rejected log writes (FRE-1899)
 
 When Elasticsearch rejects a log document, `es_write_failures.py` counts it per event name, error

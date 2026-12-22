@@ -756,6 +756,7 @@ calendar_create_tool = ToolDefinition(
             required=True,
             default=None,
             json_schema=None,
+            private=True,
         ),
         ToolParameter(
             name="start",
@@ -788,6 +789,7 @@ calendar_create_tool = ToolDefinition(
             required=False,
             default=None,
             json_schema=None,
+            private=True,
         ),
         ToolParameter(
             name="location",
@@ -796,6 +798,7 @@ calendar_create_tool = ToolDefinition(
             required=False,
             default=None,
             json_schema=None,
+            private=True,
         ),
         ToolParameter(
             name="reminder",
@@ -1022,6 +1025,7 @@ calendar_update_tool = ToolDefinition(
             required=False,
             default=None,
             json_schema=None,
+            private=True,
         ),
         ToolParameter(
             name="start",
@@ -1054,6 +1058,7 @@ calendar_update_tool = ToolDefinition(
             required=False,
             default=None,
             json_schema=None,
+            private=True,
         ),
         ToolParameter(
             name="location",
@@ -1062,6 +1067,7 @@ calendar_update_tool = ToolDefinition(
             required=False,
             default=None,
             json_schema=None,
+            private=True,
         ),
     ],
     risk_level="high",

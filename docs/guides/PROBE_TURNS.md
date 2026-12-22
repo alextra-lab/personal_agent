@@ -278,9 +278,8 @@ change, the plugin runs `@latest`, and criterion 4 of FRE-1919 is open.
 
 ### Authority
 
-The trust ladder row of "Authority" names `make probe-turn` and `make probe-read`. The owner approved
-the browser probe in FRE-1919. Whether the row must also name `make probe-browser` is the owner's call.
-Only the owner moves a ladder row.
+The trust ladder row of "Authority" names `make probe-turn`, `make probe-read` and, since 2026-12-22,
+`make probe-browser`. The owner approved the addition on that date. Only the owner moves a ladder row.
 
 ## Read a turn back
 

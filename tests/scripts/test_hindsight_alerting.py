@@ -68,7 +68,7 @@ def test_one_webhook_contact_point_with_the_url_from_the_environment(doc: dict[s
     (point,) = doc["contactPoints"]
     (receiver,) = point["receivers"]
     assert receiver["type"] == "webhook"
-    assert receiver["settings"]["url"] == "${HINDSIGHT_ALERT_NTFY_URL}?template=grafana"
+    assert receiver["settings"]["url"] == "${HINDSIGHT_ALERT_NTFY_URL}?template=grafana&priority=high"
     assert receiver["settings"]["httpMethod"] == "POST"
     assert receiver["disableResolveMessage"] is True, "one push per incident, no resolved push"
     text = _FILE.read_text(encoding="utf-8")

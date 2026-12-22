@@ -208,7 +208,13 @@ def _handler_for(s3: S3State, ntfy: NtfyState) -> type[BaseHTTPRequestHandler]:
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length).decode() if length else ""
             if self.path == f"/{_TOPIC}":
-                ntfy.posts.append({"title": self.headers.get("Title", ""), "body": body})
+                ntfy.posts.append(
+                    {
+                        "title": self.headers.get("Title", ""),
+                        "priority": self.headers.get("Priority", ""),
+                        "body": body,
+                    }
+                )
             self._reply(ntfy.status)
 
     return Handler
@@ -768,6 +774,7 @@ def test_the_size_push_goes_out_once_above_the_threshold_and_is_armed_again_belo
     assert rig.run(**big).returncode == 0
     assert len(rig.ntfy.posts) == 1
     assert "1 GB" in rig.ntfy.posts[0]["body"] and rig.ntfy.posts[0]["title"]
+    assert rig.ntfy.posts[0]["priority"] == "high"
     assert rig.run(**big, HINDSIGHT_BACKUP_TIMESTAMP="20261216T023000Z").returncode == 0
     assert len(rig.ntfy.posts) == 1, "one message when it passes, not one every night"
     assert rig.run(HINDSIGHT_BACKUP_TIMESTAMP="20261217T023000Z").returncode == 0  # small again

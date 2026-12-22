@@ -6,7 +6,7 @@
 #
 # Contact point. Grafana has no native ntfy type, so it is a webhook. The URL comes from the environment
 # (HINDSIGHT_ALERT_NTFY_URL; docker-compose.cloud.yml sets it to ${AGENT_OWNER_NTFY_URL:-}). The topic name is the secret
-# of the ntfy server, so it is never written here. The suffix `?template=grafana` selects the predefined ntfy template
+# of the ntfy server, so it is never written here. The suffix `?template=grafana&priority=high` selects the predefined ntfy template
 # that turns the Grafana webhook body into a readable message. The suffix also keeps the URL non-empty: Grafana refuses
 # to start when a webhook has an empty `url` (measured on 13.1.10: "required field 'url' is not specified"), and the local
 # compose file (docker-compose.yml) sets no variable. With no URL the push goes nowhere and Grafana still starts.
@@ -38,7 +38,7 @@ contactPoints:
     type: webhook
     disableResolveMessage: true
     settings:
-      url: ${HINDSIGHT_ALERT_NTFY_URL}?template=grafana
+      url: ${HINDSIGHT_ALERT_NTFY_URL}?template=grafana&priority=high
       httpMethod: POST
 groups:
 - orgId: 1

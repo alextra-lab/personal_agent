@@ -87,7 +87,7 @@ push() { # push TITLE MESSAGE
     echo "hindsight-backup: no ntfy URL is set, so the push was not sent" >&2
     return 1
   fi
-  if ! printf 'url = "%s"\nrequest = "POST"\nheader = "Title: %s"\nheader = "Tags: warning"\ndata = "%s"\n' \
+  if ! printf 'url = "%s"\nrequest = "POST"\nheader = "Title: %s"\nheader = "Tags: warning"\nheader = "Priority: high"\ndata = "%s"\n' \
     "$NTFY_URL" "$title" "$message" |
     curl -4 -sS --fail --max-time 20 -K - -o /dev/null; then
     echo "hindsight-backup: the ntfy push failed" >&2

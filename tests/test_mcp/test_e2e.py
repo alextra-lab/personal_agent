@@ -1,4 +1,4 @@
-"""End-to-end tests for MCP Gateway integration."""
+"""End-to-end test of the MCP client adapter: a failed client start leaves the built-in tools in place."""
 
 from unittest.mock import patch
 

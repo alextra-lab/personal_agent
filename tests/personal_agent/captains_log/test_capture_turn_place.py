@@ -105,6 +105,7 @@ def test_a_capture_without_a_place_writes_a_null_place_to_elasticsearch(
 ) -> None:
     _, doc = _written(_capture(), tmp_path)
 
+    # null means no record (the capture predates the field), not "unknown".
     assert doc["turn_place"] is None
 
 

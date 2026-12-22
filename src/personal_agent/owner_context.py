@@ -54,27 +54,26 @@ def is_owner_turn() -> bool:
     return _OWNER_TURN.get()
 
 
-def bind_owner_turn(owner_turn: bool) -> Token[bool] | None:
-    """Mark the current context as an owner turn.
+def bind_owner_turn(owner_turn: bool) -> Token[bool]:
+    """Mark the current context as an owner turn, or as not one.
+
+    The value is always set, ``False`` included. A context that inherits an owner turn (a task
+    that an owner turn started) and then binds a turn of another identity is therefore not an
+    owner turn.
 
     Args:
-        owner_turn: ``is_owner_email`` of the request's verified identity. ``False`` binds
-            nothing.
+        owner_turn: ``is_owner_email`` of the request's verified identity.
 
     Returns:
-        The token for :func:`reset_owner_turn`, or ``None`` when ``owner_turn`` is false.
+        The token for :func:`reset_owner_turn`.
     """
-    if not owner_turn:
-        return None
-    return _OWNER_TURN.set(True)
+    return _OWNER_TURN.set(owner_turn)
 
 
-def reset_owner_turn(token: Token[bool] | None) -> None:
+def reset_owner_turn(token: Token[bool]) -> None:
     """Undo :func:`bind_owner_turn`. Call it in a ``finally``.
 
     Args:
         token: The value that :func:`bind_owner_turn` returned.
     """
-    if token is None:
-        return
     _OWNER_TURN.reset(token)

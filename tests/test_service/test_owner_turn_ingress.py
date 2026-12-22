@@ -17,7 +17,7 @@ import pytest
 from tests._helpers.request_tasks import run_turn
 
 from personal_agent.config import settings
-from personal_agent.owner_context import is_owner_turn
+from personal_agent.owner_context import bind_owner_turn, is_owner_turn, reset_owner_turn
 from personal_agent.service.app import chat
 from personal_agent.service.auth import RequestUser
 
@@ -133,3 +133,30 @@ async def test_the_stream_task_marks_the_turn_of_the_owner_and_no_other(
     assert seen == [expected]
     assert record.task is not None
     assert record.task.get_context().run(is_owner_turn) is False
+
+
+@pytest.mark.asyncio
+@patch("personal_agent.orchestrator.Orchestrator")
+@patch("personal_agent.service.app.SessionRepository")
+async def test_chat_of_a_stranger_inside_an_inherited_owner_context_is_not_an_owner_turn(
+    mock_repo_cls: MagicMock, mock_orchestrator_cls: MagicMock
+) -> None:
+    """The marker is set to False, not left as the inherited True."""
+    session_id = uuid4()
+    mock_repo_cls.return_value = _repo(session_id)
+    seen: list[bool] = []
+    mock_orchestrator_cls.return_value = _orchestrator(seen)
+
+    outer = bind_owner_turn(True)
+    try:
+        await chat(
+            message="Tell me about Python",
+            session_id=str(session_id),
+            request_user=RequestUser(user_id=_USER_ID, email="other@example.invalid"),
+            db=AsyncMock(),
+        )
+        assert is_owner_turn() is True
+    finally:
+        reset_owner_turn(outer)
+
+    assert seen == [False]

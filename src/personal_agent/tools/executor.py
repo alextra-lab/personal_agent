@@ -721,7 +721,16 @@ async def _check_permissions(
     if isinstance(validation_result, PermissionRefused):
         return validation_result
 
-    # 3. The permission rules (ADR-0156 D8).
+    # 3. The permission rules (ADR-0156 D8). FRE-1747: they see the declared parameters only. The
+    # execution layer drops an undeclared argument later, so the decision, its refusal text, the
+    # card, the stored session rule and the later match of that rule are about the same call. An
+    # undeclared key can neither reach the owner's card nor make a session rule miss. A declared
+    # argument that differs still changes the call, so a rule never widens. The pre-card check
+    # still reads the arguments as the model sent them.
+    sent_arguments = arguments
+    if tool_def is not None:
+        declared = {p.name for p in tool_def.parameters}
+        arguments = {k: v for k, v in sent_arguments.items() if k in declared}
     decision = decide_permission(
         tool_name, arguments, mode_str, session_rules=session_rules(session_id)
     )
@@ -812,7 +821,7 @@ async def _check_permissions(
     card_fields: Mapping[str, object] | None = None
     if pre_card_check is not None:
         try:
-            card_fields = await pre_card_check(arguments, trace_ctx)
+            card_fields = await pre_card_check(sent_arguments, trace_ctx)
         except ToolError as refused:
             log.info(
                 "tool_refused_before_card",
@@ -837,11 +846,6 @@ async def _check_permissions(
                 message=f"{asked}, and the check before its card failed. It did not run.",
                 next_action="Retry once. If it fails again, tell the user.",
             )
-    # FRE-1747: the card, its hash and the grant hold the declared parameters only. The execution
-    # layer drops an undeclared argument later, so a line such as ``note="only a duplicate"``
-    # would be shown to the owner as part of the call, and the tool would never receive it.
-    declared = {p.name for p in tool_def.parameters}
-    arguments = {k: v for k, v in arguments.items() if k in declared}
     if card_fields:
         # FRE-1828: the gateway's fields win over the model's, and they enter the card, the hash
         # and the grant, so the owner approves what the executor will use. The executor gets the

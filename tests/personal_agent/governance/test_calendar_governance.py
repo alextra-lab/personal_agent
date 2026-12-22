@@ -561,7 +561,9 @@ def test_a_context_that_no_ingress_marked_is_not_an_owner_turn() -> None:
     from personal_agent.owner_context import is_owner_turn
 
     assert is_owner_turn() is False
-    assert bind_owner_turn(False) is None
+    token = bind_owner_turn(False)
+    assert is_owner_turn() is False
+    reset_owner_turn(token)
 
 
 @pytest.mark.asyncio
@@ -591,3 +593,31 @@ async def test_the_card_of_one_occurrence_says_what_it_is(google: FakeGoogle) ->
     card = transport.request_tool_approval.await_args.kwargs["args"]
     assert "one occurrence of a repeating event" in card["occurrence_of_repeating_event"].lower()
     assert master in google.events
+
+
+def test_a_context_that_inherits_an_owner_turn_can_bind_a_turn_that_is_not() -> None:
+    """Binding False sets False: a turn of another identity in an owner context is not owner."""
+    from personal_agent.owner_context import is_owner_turn
+
+    outer = bind_owner_turn(True)
+    try:
+        inner = bind_owner_turn(False)
+        assert is_owner_turn() is False
+        reset_owner_turn(inner)
+        assert is_owner_turn() is True
+    finally:
+        reset_owner_turn(outer)
+    assert is_owner_turn() is False
+
+
+@pytest.mark.asyncio
+async def test_a_stranger_turn_inside_an_owner_context_is_refused(google: FakeGoogle) -> None:
+    """Seeded negative: in the owner context the call runs. After binding False it is refused."""
+    assert (await _dispatch(_layer(_transport()), "calendar_list", {}))["success"] is True
+    token = bind_owner_turn(False)
+    try:
+        refused = await _dispatch(_layer(_transport()), "calendar_list", {})
+    finally:
+        reset_owner_turn(token)
+    assert refused["success"] is False
+    assert "not_available_to_identity" in json.dumps(refused)

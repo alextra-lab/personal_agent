@@ -1,4 +1,4 @@
-"""Judge a Bash command for SQL that runs in the production Postgres container (FRE-1926).
+"""Judge a Bash command for a query or a load in the production Postgres or Neo4j container (FRE-1926).
 
 ``evaluate(command, cwd)`` returns a ``Verdict`` (``deny`` or ``ask``) or ``None``. ``None`` means
 "say nothing": the normal permission flow decides.
@@ -16,19 +16,26 @@ rule is by container, not by statement text:
   that git tracks under ``docker/postgres/`` and that equals its blob in HEAD. Nothing may stand
   before it: an earlier command can ``cd`` or write the file. ``psql -f`` is always denied: it
   names a path inside the container, and the container mounts no migrations.
-* Production reads go through ``scripts/diag/seshat-diag pg '<query>'``.
-* A target that the hook cannot resolve (``"$PG"``, a container id) gives ``ask`` when ``psql`` runs
-  in it.
+* Neo4j has the same hole. ``cypher-shell`` in ``cloud-sim-neo4j`` (compose service ``neo4j``) is
+  denied in every form, with no ask form. So are ``neo4j-admin`` subcommands that write (``database
+  load``, ``import``, ``copy``, ``migrate``, and every other one except ``database info|check|dump``,
+  ``server report`` and ``--version``) and an HTTP call to a ``/db/``, ``/tx`` or ``/query/v2`` path
+  with ``curl`` or ``wget``. ``neo4j --version`` and ``cat`` of a log pass.
+* Production reads go through ``scripts/diag/seshat-diag pg|neo4j '<query>'``.
+* A target that the hook cannot resolve (``"$PG"``, a container id) gives ``ask`` when ``psql`` or a Neo4j
+  client runs in it.
 
 What counts as "a command that executes". ``role_commands.simple_commands`` reads the program and the
 arguments of each simple command, so a commit message, a PR body, ``grep psql file``, a comment, or a
 heredoc that writes a document never matches. This module adds the pieces that it does not follow:
-``$(...)`` and backtick substitutions, ``eval``, and a bundled ``-lc`` for a shell.
+``$(...)`` and backtick substitutions, ``eval``, a bundled ``-lc`` for a shell, a script that a
+shell reads on stdin, and a wrapper option with a value (``sudo -u root docker ...``).
 
 Limits. This stops mistakes. It is not a sandbox. It does not see a command that a script runs
 (``harness.sh``, ``make`` targets), ``python -c`` that starts a process, ``ssh host '...'``,
-``sudo -u USER docker ...``, a container that is addressed by a name other than
-``cloud-sim-postgres``, or a psql on the host. Cypher-shell in ``cloud-sim-neo4j`` is not covered.
+a container that is addressed by a name other than
+``cloud-sim-postgres``, or a psql on the host. A Neo4j query by another client (``python -c`` with the
+bolt driver, ``nc``) and one that reaches the HTTP API by another tool is not matched.
 """
 
 from __future__ import annotations
@@ -45,8 +52,10 @@ from typing import Literal
 from role_commands import _HEREDOC, _tokens, simple_commands
 
 PROD_CONTAINER = "cloud-sim-postgres"
+NEO4J_CONTAINER = "cloud-sim-neo4j"
 # The service name in docker-compose.cloud.yml. The test and eval services have other names.
 PROD_COMPOSE_SERVICE = "postgres"
+NEO4J_COMPOSE_SERVICE = "neo4j"
 MIGRATION_ROOT = "docker/postgres/"
 MAX_DEPTH = 4
 
@@ -60,6 +69,12 @@ DENY_MESSAGE = (
     "and nothing else may stand before or around it). psql -f is denied: it names a path inside the "
     "container, and the container mounts no migrations."
 )
+DENY_NEO4J_MESSAGE = (
+    "cypher-shell, a graph load or import, and an HTTP query inside the production Neo4j container "
+    "are denied (FRE-1926). Read with: /opt/seshat/scripts/diag/seshat-diag neo4j '<one query>' "
+    "(docs/reference/READ_ONLY_DIAGNOSTICS.md). Try a new query shape on the test stack first "
+    "(seshat-diag neo4j-test). A repair goes in a reviewed script, or the owner types it in a shell."
+)
 ASK_FILE_MESSAGE = (
     "psql in the production Postgres container reads a migration file from the host: a plain .sql "
     "file that git tracks under docker/postgres/ and that equals its blob in HEAD. Confirm that this "
@@ -71,9 +86,9 @@ ASK_UNRESOLVED_MESSAGE = (
     "/opt/seshat/scripts/diag/seshat-diag pg '<one query>' (FRE-1926)."
 )
 ASK_FAULT_MESSAGE = (
-    "The production-Postgres guard could not analyze this command, and the text names "
-    "cloud-sim-postgres and psql. Confirm it, or use /opt/seshat/scripts/diag/seshat-diag pg "
-    "'<one query>' (FRE-1926)."
+    "The production-substrate guard could not analyze this command, and the text names a "
+    "production container and its client. Confirm it, or use /opt/seshat/scripts/diag/seshat-diag "
+    "(pg or neo4j) '<one query>' (FRE-1926)."
 )
 
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -125,6 +140,7 @@ class Verdict:
 
 
 _DENY = Verdict("deny", DENY_MESSAGE)
+_DENY_NEO4J = Verdict("deny", DENY_NEO4J_MESSAGE)
 _ASK_FILE = Verdict("ask", ASK_FILE_MESSAGE)
 _ASK_UNRESOLVED = Verdict("ask", ASK_UNRESOLVED_MESSAGE)
 
@@ -332,14 +348,43 @@ def _exec_target(words: Sequence[str]) -> tuple[str, list[str], bool] | None:
     return args[0], args[1:], compose
 
 
-def _psql_calls(inside: Sequence[str]) -> Iterator[list[str]]:
-    """Yield the arguments of each ``psql`` that the command inside a container runs."""
+def _programs_in(inside: Sequence[str]) -> Iterator[tuple[str, list[str]]]:
+    """Yield ``(program, arguments)`` for each command that the command inside a container runs.
+
+    A shell script (``sh -c '...'``), a prefix (``env``, ``exec``) and a user switch (``gosu``) are
+    followed, so ``sh -c 'exec cypher-shell -u "${NEO4J_AUTH%%/*}" ...'`` reads as ``cypher-shell``.
+    """
     for words in _commands(shlex.join(inside), 1):
         candidates = words if words[0] in _EXTRA_WRAPPERS else words[:1]
         for start, word in enumerate(candidates):
-            if _base(word) == "psql":
-                yield words[start + 1 :]
+            yield _base(word), words[start + 1 :]
+            if _base(word) in {"psql", "cypher-shell", "neo4j-admin", "curl", "wget"}:
                 break
+
+
+# `neo4j-admin` subcommands that do not write the database or the server. Every other one is denied.
+_NEO4J_ADMIN_READ_ONLY = {
+    ("database", "info"), ("database", "check"), ("database", "dump"), ("server", "report"),
+    ("--version",), ("version",), ("--help",), ("help",),
+}  # fmt: skip
+# A Neo4j HTTP API path: a transaction, a database, a v2 query.
+_NEO4J_HTTP_PATH = re.compile(r"/db/|/tx(?:/|$)|/query/v2")
+
+
+def _judge_neo4j(program: str, args: Sequence[str]) -> Verdict | None:
+    """Judge one command that runs in the production Neo4j container."""
+    if program == "cypher-shell":
+        return _DENY_NEO4J
+    if program == "neo4j-admin":
+        words = tuple(a for a in args if not a.startswith("-") or a in {"--version", "--help"})
+        return (
+            None
+            if words[:2] in _NEO4J_ADMIN_READ_ONLY or words[:1] in _NEO4J_ADMIN_READ_ONLY
+            else _DENY_NEO4J
+        )
+    if program in {"curl", "wget"} and any(_NEO4J_HTTP_PATH.search(arg) for arg in args):
+        return _DENY_NEO4J
+    return None
 
 
 def _is_committed_migration(path: str, cwd: str | None) -> bool:
@@ -505,17 +550,22 @@ def _findings(command: str, cwd: str | None) -> Iterator[Verdict]:
         if target is None:
             continue
         name, inside, compose = target
-        production = name == (PROD_COMPOSE_SERVICE if compose else PROD_CONTAINER)
+        postgres = name == (PROD_COMPOSE_SERVICE if compose else PROD_CONTAINER)
+        neo4j = name == (NEO4J_COMPOSE_SERVICE if compose else NEO4J_CONTAINER)
         unresolved = (
             "$" in name or "`" in name or (not compose and bool(_CONTAINER_ID.fullmatch(name)))
         )
-        if not production and not unresolved:
+        if not (postgres or neo4j or unresolved):
             continue
-        for args in _psql_calls(inside):
-            verdict = _judge_psql(args)
-            if verdict is None:
-                continue
-            yield verdict if production else _ASK_UNRESOLVED
+        for program, args in _programs_in(inside):
+            verdicts = []
+            if postgres or unresolved:
+                verdicts.append(_judge_psql(args) if program == "psql" else None)
+            if neo4j or unresolved:
+                verdicts.append(_judge_neo4j(program, args))
+            for verdict in verdicts:
+                if verdict is not None:
+                    yield verdict if not unresolved else _ASK_UNRESOLVED
 
 
 def evaluate(command: str, cwd: str | None = None) -> Verdict | None:
@@ -533,7 +583,7 @@ def evaluate(command: str, cwd: str | None = None) -> Verdict | None:
     found = set(_findings(command, cwd))
     if found == {_DENY} and _is_exact_migration_command(command, cwd):
         return _ASK_FILE
-    for verdict in (_DENY, _ASK_FILE, _ASK_UNRESOLVED):
+    for verdict in (_DENY, _DENY_NEO4J, _ASK_FILE, _ASK_UNRESOLVED):
         if verdict in found:
             return verdict
     return None
@@ -543,8 +593,13 @@ def fallback(command: str) -> Verdict | None:
     """Judge a command after ``evaluate`` raised an unexpected error.
 
     Fail open for a command that cannot be the target (nothing to block, and an error must not stop
-    every Bash call). Ask when the raw text names the production container and ``psql``.
+    every Bash call). Ask when the raw text names a production container and its client: ``psql`` in
+    ``cloud-sim-postgres``, ``cypher-shell`` or ``neo4j-admin`` in ``cloud-sim-neo4j``.
     """
     if re.search(r"cloud-sim-postgres(?![\w-])", command) and "psql" in command:
+        return Verdict("ask", ASK_FAULT_MESSAGE)
+    if re.search(r"cloud-sim-neo4j(?![\w-])", command) and re.search(
+        r"cypher-shell|neo4j-admin|/db/", command
+    ):
         return Verdict("ask", ASK_FAULT_MESSAGE)
     return None

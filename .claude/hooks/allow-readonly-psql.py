@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # PreToolUse decider for allow-readonly-psql.sh (FRE-867, FRE-1926). See that file for the rationale.
 #
-# FRE-1926: this decider has two jobs. First it asks prod_postgres_guard.py about SQL in the
-# PRODUCTION container (cloud-sim-postgres): deny, or ask for one tracked migration file. Then, for
+# FRE-1926: this decider has two jobs. First it asks prod_substrate_guard.py about SQL in the
+# PRODUCTION container (cloud-sim-postgres): deny, or ask for one exact `< migration file` command
+# line; and about cypher-shell, a graph load or an HTTP query in cloud-sim-neo4j: deny, no ask form. Then, for
 # the disposable eval container only, it keeps the FRE-867 read-only shape check below. It never
 # auto-allows anything for the production container: the shape of a statement does not say who runs
 # it or what a function in it does (`select lo_create(0)`, `-U a -U b`).
@@ -23,7 +24,7 @@ import re
 import shlex
 import sys
 
-import prod_postgres_guard
+import prod_substrate_guard
 
 # Segment separators and the operator tokens that disqualify a command outright.
 SEPARATORS = {";", "&&", "||", "|"}
@@ -229,12 +230,12 @@ def psql_segment_is_read_only(tokens: list[str]) -> bool:
 command, cwd = read_payload()
 
 # FRE-1926. A bug in the guard must not block every Bash command, so an error never exits non-zero.
-# prod_postgres_guard.fallback decides: ask when the text names the production container and psql,
+# prod_substrate_guard.fallback decides: ask when the text names the production container and psql,
 # otherwise say nothing.
 try:
-    verdict = prod_postgres_guard.evaluate(command, cwd)
+    verdict = prod_substrate_guard.evaluate(command, cwd)
 except Exception:
-    verdict = prod_postgres_guard.fallback(command)
+    verdict = prod_substrate_guard.fallback(command)
 if verdict is not None:
     emit(verdict.decision, verdict.reason)
 

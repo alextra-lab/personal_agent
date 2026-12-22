@@ -262,6 +262,53 @@ ASKED = [
     "docker exec 3f2a9c1b4d5e psql -U agent -c 'select 1'",
 ]
 
+# AC-5: cypher-shell, a graph load and an HTTP query in the production Neo4j container are denied.
+NEO4J = "docker exec cloud-sim-neo4j"
+NEO4J_DENIED = [
+    f"{NEO4J} cypher-shell -u neo4j -p x 'match (n) return n'",
+    f"{NEO4J} cypher-shell",
+    f"{NEO4J} cypher-shell --access-mode read 'match (n) return n'",
+    f"{NEO4J} /var/lib/neo4j/bin/cypher-shell -u neo4j 'return 1'",
+    f"docker exec -i {NEO4J[len('docker exec ') :]} cypher-shell < /tmp/q.cypher",
+    f"echo 'match (n) detach delete n' | docker exec -i {NEO4J[len('docker exec ') :]} cypher-shell",
+    "docker exec -i cloud-sim-neo4j cypher-shell <<'Q'\nmatch (n) detach delete n;\nQ",
+    # a shell inside, with the password taken from NEO4J_AUTH
+    f"""{NEO4J} sh -c 'cypher-shell -u "${{NEO4J_AUTH%%/*}}" -p "${{NEO4J_AUTH#*/}}" "match (n) return n"'""",
+    f"""{NEO4J} bash -c 'export NEO4J_USERNAME="${{NEO4J_AUTH%%/*}}" NEO4J_PASSWORD="${{NEO4J_AUTH#*/}}"; exec cypher-shell --format plain "return 1"'""",
+    f"{NEO4J} sh -c 'echo \"return 1\" | cypher-shell -u neo4j'",
+    f"{NEO4J} env NEO4J_USERNAME=neo4j cypher-shell 'return 1'",
+    f"{NEO4J} gosu neo4j cypher-shell 'return 1'",
+    # wrapping, as for Postgres
+    f"bash -c \"{NEO4J} cypher-shell 'return 1'\"",
+    f"sudo {NEO4J} cypher-shell 'return 1'",
+    f"sudo -u root {NEO4J} cypher-shell 'return 1'",
+    f"cd /tmp && {NEO4J} cypher-shell 'return 1'",
+    f"echo \"$({NEO4J} cypher-shell 'return 1')\"",
+    "docker container exec cloud-sim-neo4j cypher-shell 'return 1'",
+    "docker compose -f docker-compose.cloud.yml exec -T neo4j cypher-shell 'return 1'",
+    "docker compose exec neo4j cypher-shell -u neo4j -p x 'return 1'",
+    "docker-compose exec neo4j cypher-shell 'return 1'",
+    # a load, an import, a copy, an unknown neo4j-admin command
+    f"{NEO4J} neo4j-admin database load neo4j --from-path=/backups --overwrite-destination=true",
+    f"{NEO4J} neo4j-admin database import full neo4j --nodes=/x.csv",
+    f"{NEO4J} neo4j-admin database copy neo4j neo4j2",
+    f"{NEO4J} neo4j-admin database migrate neo4j",
+    f"{NEO4J} neo4j-admin dbms set-initial-password x",
+    f"{NEO4J} neo4j-admin server unbind-system-db",
+    f"{NEO4J} neo4j-admin",
+    f"{NEO4J} sh -c 'neo4j-admin database load neo4j --from-path=/backups'",
+    # an HTTP query sent from inside the container
+    f"{NEO4J} curl -s -u neo4j:x -H 'Content-Type: application/json' -d '{{}}' http://localhost:7474/db/neo4j/tx/commit",
+    f"{NEO4J} curl -s -X POST http://localhost:7474/db/neo4j/query/v2 -d '{{}}'",
+    f"{NEO4J} wget -qO- --post-data='{{}}' http://localhost:7474/db/neo4j/tx",
+    f"{NEO4J} sh -c 'curl -s http://localhost:7474/db/neo4j/tx/commit -d x'",
+    # a target that cannot be named: ask, not pass
+]
+NEO4J_ASKED = [
+    "docker exec \"$N\" cypher-shell 'return 1'",
+    "docker exec 3f2a9c1b4d5e cypher-shell 'return 1'",
+]
+
 # Text that mentions the container and psql does not execute it. The guard must say nothing.
 PASSED = [
     "grep psql file.txt",
@@ -295,7 +342,25 @@ PASSED = [
     "docker compose -f docker-compose.cloud.yml exec seshat-gateway sh -c 'echo psql'",
     "docker compose exec -u postgres hindsight-db psql -U hindsight -c 'select 1'",
     "docker exec cloud-sim-postgres-eval psql -U agent -d personal_agent -c 'drop table t'",
-    "docker exec cloud-sim-neo4j cypher-shell -u neo4j -p x 'match (n) return n'",
+    "docker exec cloud-sim-neo4j neo4j --version",
+    "docker exec cloud-sim-neo4j neo4j-admin --version",
+    "docker exec cloud-sim-neo4j neo4j-admin database info neo4j",
+    "docker exec cloud-sim-neo4j neo4j-admin database check neo4j",
+    "docker exec cloud-sim-neo4j cat /logs/neo4j.log",
+    "docker exec cloud-sim-neo4j ls /data/databases",
+    "docker exec cloud-sim-neo4j sh -c 'tail -n 20 /logs/debug.log | grep -i cypher-shell'",
+    "docker exec cloud-sim-neo4j curl -s http://localhost:7474/",
+    "docker exec cloud-sim-neo4j wget -qO- http://localhost:7474",
+    "docker exec cloud-sim-neo4j env",
+    "docker exec cloud-sim-neo4j-eval cypher-shell -u neo4j -p x 'match (n) return n'",
+    "docker exec build-neo4j-test-1 cypher-shell -u neo4j -p x 'match (n) detach delete n'",
+    "docker compose -f docker-compose.test.yml exec neo4j-test cypher-shell 'return 1'",
+    "docker exec cloud-sim-seshat-gateway sh -c 'echo cypher-shell'",
+    "grep -rn 'docker exec cloud-sim-neo4j cypher-shell' docs/",
+    "git commit -m 'Deny docker exec cloud-sim-neo4j cypher-shell'",
+    "echo 'docker exec cloud-sim-neo4j cypher-shell -u neo4j'",
+    "/opt/seshat/scripts/diag/seshat-diag neo4j 'MATCH (n) RETURN count(n)'",
+    "/opt/seshat/scripts/diag/seshat-diag neo4j-test 'MATCH (n) RETURN count(n)'",
     "/opt/seshat/scripts/diag/seshat-diag pg 'select count(*) from sessions'",
     "/opt/seshat/scripts/diag/seshat-diag pg-test 'select 1'",
     "/opt/seshat/scripts/diag/seshat-diag pg 'select 1 -- docker exec cloud-sim-postgres psql -c x'",
@@ -314,6 +379,28 @@ def test_ac1_the_five_ticket_commands_are_denied(command: str) -> None:
 @pytest.mark.parametrize("command", DENIED)
 def test_ac4_each_form_of_sql_in_the_production_container_is_denied(command: str) -> None:
     assert decide(command) == "deny"
+
+
+@pytest.mark.parametrize("command", NEO4J_DENIED)
+def test_ac5_cypher_shell_and_a_load_in_the_production_neo4j_container_are_denied(
+    command: str,
+) -> None:
+    assert decide(command) == "deny"
+
+
+@pytest.mark.parametrize("command", NEO4J_ASKED)
+def test_a_neo4j_client_in_a_container_that_cannot_be_named_asks(command: str) -> None:
+    assert decide(command) == "ask"
+
+
+def test_the_neo4j_message_names_the_wrapper_and_the_owner() -> None:
+    payload = {"tool_name": "Bash", "tool_input": {"command": f"{NEO4J} cypher-shell 'return 1'"}}
+    done = subprocess.run(
+        ["bash", str(HOOK)], input=json.dumps(payload), capture_output=True, text=True, env=ENV
+    )
+    reason = json.loads(done.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "scripts/diag/seshat-diag neo4j" in reason
+    assert "reviewed script" in reason and "owner" in reason
 
 
 @pytest.mark.parametrize("command", ASKED)
@@ -465,7 +552,7 @@ def _guard_module() -> object:
     sys.path.insert(0, str(HOOKS))
     try:
         spec = importlib.util.spec_from_file_location(
-            "prod_postgres_guard", HOOKS / "prod_postgres_guard.py"
+            "prod_substrate_guard", HOOKS / "prod_substrate_guard.py"
         )
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
@@ -480,6 +567,9 @@ def test_a_bug_in_the_guard_asks_for_the_production_container_and_is_silent_othe
     guard = _guard_module()
     named = guard.fallback(f"{PROD} -c 'select 1'")  # type: ignore[attr-defined]
     assert named is not None and named.decision == "ask"
+    neo4j = guard.fallback(f"{NEO4J} cypher-shell 'return 1'")  # type: ignore[attr-defined]
+    assert neo4j is not None and neo4j.decision == "ask"
+    assert guard.fallback("docker exec cloud-sim-neo4j cat /logs/neo4j.log") is None  # type: ignore[attr-defined]
     assert guard.fallback("git status") is None  # type: ignore[attr-defined]
     assert guard.fallback("docker exec cloud-sim-postgres-eval psql -c x") is None  # type: ignore[attr-defined]
     assert guard.fallback("grep psql file") is None  # type: ignore[attr-defined]
@@ -488,7 +578,7 @@ def test_a_bug_in_the_guard_asks_for_the_production_container_and_is_silent_othe
 def test_the_hook_exits_zero_when_the_guard_raises(tmp_path: Path) -> None:
     for name in ("allow-readonly-psql.sh", "allow-readonly-psql.py", "role_commands.py"):
         shutil.copy(HOOKS / name, tmp_path / name)
-    (tmp_path / "prod_postgres_guard.py").write_text(
+    (tmp_path / "prod_substrate_guard.py").write_text(
         "import re\n"
         "from dataclasses import dataclass\n"
         "@dataclass\nclass Verdict:\n    decision: str\n    reason: str\n"
@@ -510,6 +600,17 @@ def test_the_dispatch_policy_stays_open() -> None:
         if "allow-readonly-psql" in h["command"]
     ]
     assert len(commands) == 1 and commands[0].endswith("allow-readonly-psql.sh open")
+
+
+@pytest.mark.parametrize("command", NEO4J_DENIED[:3])
+def test_ac5_seeded_negative_the_old_hook_says_nothing_about_cypher_shell(
+    command: str, tmp_path: Path
+) -> None:
+    old = _old_hook(tmp_path)
+    if old is None:
+        pytest.skip(f"commit {OLD_COMMIT} is not in this clone (shallow checkout)")
+    assert decide(command, hook=old) == ""  # the hole: nothing stops it
+    assert decide(command) == "deny"
 
 
 # AC-2: the seeded negative. The old hook auto-allows every one of the five.

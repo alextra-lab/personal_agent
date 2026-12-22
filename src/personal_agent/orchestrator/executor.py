@@ -2964,6 +2964,7 @@ def _log_source_registry_snapshot(ctx: ExecutionContext) -> None:
     text and any PII it carries into a text-indexed store. This is the surface that makes the
     registry observable before anything consumes it (FRE-1280 AC-1). A referent is the URL a
     citation links to (FRE-1662), an address and not retrieved text.
+    The log copy of a tool with a private parameter has no query string (FRE-1941).
 
     Best-effort like its two siblings, and more load-bearing than either: this runs from
     the turn-scoped ``finally`` in :func:`execute_task`, so an exception escaping here

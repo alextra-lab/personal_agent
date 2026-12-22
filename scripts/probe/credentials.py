@@ -12,6 +12,8 @@ The file holds ``KEY=VALUE`` lines. A line that starts with ``#`` is a comment.
 * ``CF_PROBE_CLIENT_SECRET`` — client secret of the service token.
 * ``PROBE_WS_ORIGIN`` — optional. The ``Origin`` of the WebSocket upgrade. It defaults to the
   origin of ``PROBE_BASE_URL`` and must be in the gateway's ``allowed_ws_origins``.
+* ``PROBE_PWA_URL`` — optional. The public origin of the PWA, for the browser probe (FRE-1919).
+  It defaults to ``PROBE_BASE_URL``, because the PWA and the gateway share one host.
 
 Error messages name the keys. They never print a value.
 """
@@ -47,12 +49,23 @@ class ProbeCredentials:
         client_id: Cloudflare Access client id of the probe token.
         client_secret: Cloudflare Access client secret of the probe token.
         ws_origin: ``Origin`` header of the WebSocket upgrade.
+        pwa_url: Public origin of the PWA. Empty means the PWA shares the host of ``base_url``.
     """
 
     base_url: str
     client_id: str
     client_secret: str = field(repr=False)
     ws_origin: str
+    pwa_url: str = ""
+
+    @property
+    def pwa_origin(self) -> str:
+        """Return the origin of the PWA that the browser probe opens.
+
+        Returns:
+            ``pwa_url`` when the file sets it, else ``base_url``.
+        """
+        return self.pwa_url or self.base_url
 
     def headers(self) -> dict[str, str]:
         """Return the Cloudflare Access headers. Cloudflare turns them into a signed JWT.
@@ -175,9 +188,16 @@ def load_credentials(path: Path) -> ProbeCredentials:
     base_url = values["PROBE_BASE_URL"].rstrip("/")
     _validate_base_url(base_url)
     ws_origin = values.get("PROBE_WS_ORIGIN") or _origin_of(base_url)
+    pwa_url = values.get("PROBE_PWA_URL", "").rstrip("/")
+    if pwa_url:
+        try:
+            _validate_base_url(pwa_url)
+        except ProbeConfigError as exc:
+            raise ProbeConfigError(str(exc).replace("PROBE_BASE_URL", "PROBE_PWA_URL")) from exc
     return ProbeCredentials(
         base_url=base_url,
         client_id=values["CF_PROBE_CLIENT_ID"],
         client_secret=values["CF_PROBE_CLIENT_SECRET"],
         ws_origin=ws_origin,
+        pwa_url=pwa_url,
     )

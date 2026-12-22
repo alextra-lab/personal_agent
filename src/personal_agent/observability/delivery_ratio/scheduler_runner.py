@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from personal_agent.config.settings import get_settings
 from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
+from personal_agent.observability import outage_latch
 from personal_agent.observability.delivery_ratio.collect import collect_report
 from personal_agent.observability.delivery_ratio.result import (
     DeliveryRatioResultDoc,
@@ -73,12 +74,15 @@ async def run_scheduled_delivery_ratio_probe(
     try:
         ctx = SystemTraceContext.new("delivery_ratio_probe")
         if es_client is None:
-            log.warning(
-                "delivery_ratio_probe_skipped_no_es_client",
-                trace_id=ctx.trace_id,
-                component="delivery_ratio",
-            )
+            # Once per outage, not per tick (FRE-1851).
+            if outage_latch.first_miss("delivery_ratio_probe_skipped_no_es_client"):
+                log.warning(
+                    "delivery_ratio_probe_skipped_no_es_client",
+                    trace_id=ctx.trace_id,
+                    component="delivery_ratio",
+                )
             return None
+        outage_latch.present("delivery_ratio_probe_skipped_no_es_client")
 
         run_at = datetime.now(timezone.utc)
         yesterday = (run_at - timedelta(days=1)).date()

@@ -115,6 +115,19 @@ read `AGENT_ELASTICSEARCH_USERNAME` and `AGENT_ELASTICSEARCH_PASSWORD` (set both
 - A plain `POST /_security/user/_password` as a read-only user changes that user's own password.
   Only the Caddy proxy stops it.
 
+## Elasticsearch down or not ready at the gateway start (FRE-1851)
+
+The gateway starts without Elasticsearch. The container command waits for it at most 60 seconds
+(Neo4j, which memory needs, has no limit), then starts and prints one line. The handler attach
+retries in the background without an end: fast at first, then every 60 seconds, with one log line
+(`elasticsearch_attach_continuing`) and no line per try. After the attach, the brainstem jobs and
+the Captain's Log backfill write again (`brainstem_es_client_attached`). `/health` answers 200 with
+`elasticsearch: disconnected` meanwhile, and the container health check does not fail on it.
+
+What is lost while there is no attach: the application logs of that time in `agent-logs-*`, and the
+documents that have no copy on disk (sub-agent captures, cache-reset cadence documents, the
+Elasticsearch copy of a turn rating). Captures and reflections are replayed by the backfill.
+
 ## Not covered
 
 Ad hoc scripts under `scripts/audit/`, `scripts/archive/`, `scripts/eval_04*.py` and the research

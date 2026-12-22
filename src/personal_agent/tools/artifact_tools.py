@@ -1649,6 +1649,31 @@ def _strip_code_fences(text: str) -> str:
     return stripped
 
 
+def _role_builder_client(deployment_key: str, builder_mode: str | None) -> Any:
+    """Return the client of the ``artifact_builder`` role binding, in the builder mode if any.
+
+    The role-name path (a missed prediction, or a card that nobody answered) resolves the
+    configured default. When that deployment declares a ``builder`` mode (FRE-1928), the
+    client is made for the key with that mode, as the card path does, so both paths build
+    the same way. Otherwise the role-name client is returned unchanged.
+
+    Args:
+        deployment_key: The catalog key that the role binding resolved to.
+        builder_mode: The mode from :func:`artifact_builder_mode`, or ``None``.
+
+    Returns:
+        An LLM client.
+    """
+    from personal_agent.llm_client.factory import (  # noqa: PLC0415
+        get_llm_client,
+        get_llm_client_for_key,
+    )
+
+    if builder_mode is None:
+        return get_llm_client(role_name="artifact_builder")
+    return get_llm_client_for_key(deployment_key, budget_role="artifact_builder", mode=builder_mode)
+
+
 async def artifact_draft_executor(
     slug: str,
     title: str,
@@ -1691,7 +1716,6 @@ async def artifact_draft_executor(
     import asyncio  # noqa: PLC0415
     import time  # noqa: PLC0415
 
-    from personal_agent.llm_client.factory import get_llm_client  # noqa: PLC0415
     from personal_agent.llm_client.types import ModelRole  # noqa: PLC0415
     from personal_agent.telemetry.trace import TraceContext  # noqa: PLC0415
 
@@ -1758,6 +1782,7 @@ async def artifact_draft_executor(
     from personal_agent.config.model_loader import load_model_config  # noqa: PLC0415
     from personal_agent.llm_client.factory import get_llm_client_for_key  # noqa: PLC0415
     from personal_agent.orchestrator.constraint_options import (  # noqa: PLC0415
+        artifact_builder_mode,
         build_model_offered,
         build_provider_availability,
         get_artifact_builder_resolution,
@@ -1776,6 +1801,12 @@ async def artifact_draft_executor(
         is_model_offered=build_model_offered(builder_catalog),
     )
 
+    # FRE-1928: a deployment that declares a ``builder`` mode builds pages in it (a local
+    # thinking model, whose reasoning would otherwise use the output limit). Passed only when
+    # declared, so every other deployment is built exactly as before.
+    builder_mode = artifact_builder_mode(builder_catalog.models[resolved_deployment_key])
+    mode_kwargs: dict[str, str] = {"mode": builder_mode} if builder_mode is not None else {}
+
     if builder_decision is None:
         # Missed prediction (§3b/AC-11): the turn-start ask never ran for this turn, yet
         # a build was reached. Degrade to the configured default (pre-card behaviour) and
@@ -1789,7 +1820,7 @@ async def artifact_draft_executor(
             title=title,
             task_id=task_id,
         )
-        builder_client = get_llm_client(role_name="artifact_builder")
+        builder_client = _role_builder_client(resolved_deployment_key, builder_mode)
     elif builder_decision.resolution in ("user_choice", "preference_applied"):
         if resolved_deployment_key != builder_decision:
             log.warning(
@@ -1802,12 +1833,12 @@ async def artifact_draft_executor(
                 substituted_key=resolved_deployment_key,
             )
         builder_client = get_llm_client_for_key(
-            resolved_deployment_key, budget_role="artifact_builder"
+            resolved_deployment_key, budget_role="artifact_builder", **mode_kwargs
         )
     else:
         # Timeout / disconnected / cancelled — a decision was raised but not answered;
         # keep today's role-name path and its already-shipped default binding (FRE-879).
-        builder_client = get_llm_client(role_name="artifact_builder")
+        builder_client = _role_builder_client(resolved_deployment_key, builder_mode)
         # FRE-928 AC-3: a default applied WITHOUT a user decision must be stated in the
         # turn output, naming the model that ran — silence is what made the original
         # occurrence invisible. A user_cancel IS a decision (they pressed Stop), so it
@@ -1919,6 +1950,13 @@ async def artifact_draft_executor(
 
     # --- Extract content from LLMResponse ---
     html_content: str = response.get("content", "") if isinstance(response, dict) else str(response)
+    # FRE-1928: the sizes of the two parts of one output, read before anything edits the page.
+    # On a local thinking model the reasoning counts against ``max_tokens``, so the page alone
+    # can look short while the call used the whole limit.
+    content_chars = len(html_content)
+    reasoning_trace = response.get("reasoning_trace") if isinstance(response, dict) else None
+    reasoning_chars = len(reasoning_trace) if isinstance(reasoning_trace, str) else 0
+    finish_reason = response.get("finish_reason") if isinstance(response, dict) else None
     html_content = _strip_code_fences(html_content)
 
     # --- Output-token accounting + cap-hit detection (FRE-478) ---
@@ -1926,6 +1964,9 @@ async def artifact_draft_executor(
     # omits it, so guard the type before comparing against the cap.
     usage = response.get("usage") or {} if isinstance(response, dict) else {}
     output_tokens = usage.get("completion_tokens")
+    # A cloud model reports its reasoning as a token count and keeps the text; a local model
+    # streams the text and reports no count. Both are logged as the call gave them.
+    reasoning_tokens = usage.get("reasoning_tokens")
 
     log.info(
         "artifact_draft_sub_agent_complete",
@@ -1936,13 +1977,27 @@ async def artifact_draft_executor(
         success=True,
         html_length=len(html_content),
         output_tokens=output_tokens,
+        content_chars=content_chars,
+        reasoning_chars=reasoning_chars,
+        reasoning_tokens=reasoning_tokens,
+        finish_reason=finish_reason,
     )
 
-    if isinstance(output_tokens, int) and output_tokens >= draft_max_tokens:
+    cut_off_note = ""
+    if finish_reason == "length" or (
+        isinstance(output_tokens, int) and output_tokens >= draft_max_tokens
+    ):
         # The generation hit the configured ceiling — the artifact was likely
         # truncated and spilled into a continuation call (FRE-478). This is the
         # trip-wire for raising the cap or routing to structural sectioning
         # (FRE-476).
+        # FRE-1928: the reasoning and the page are logged apart, and the log names which one
+        # used most of the limit, so the cause reads without a trace.
+        cap_cause = (
+            "reasoning_used_most_of_the_limit"
+            if reasoning_chars > content_chars
+            else "page_longer_than_the_limit"
+        )
         log.warning(
             "artifact_draft_output_cap_hit",
             trace_id=trace_id,
@@ -1951,6 +2006,22 @@ async def artifact_draft_executor(
             task_id=task_id,
             output_tokens=output_tokens,
             max_tokens=draft_max_tokens,
+            deployment=resolved_deployment_key,
+            finish_reason=finish_reason,
+            content_chars=content_chars,
+            reasoning_chars=reasoning_chars,
+            reasoning_tokens=reasoning_tokens,
+            cause=cap_cause,
+        )
+        cut_off_note = (
+            f"The builder stopped at its output limit of {draft_max_tokens} tokens "
+            f"({reasoning_chars} characters of reasoning, {content_chars} characters of page"
+            + (
+                "; the reasoning used most of the limit"
+                if cap_cause == "reasoning_used_most_of_the_limit"
+                else ""
+            )
+            + "), so the page is cut off. "
         )
 
     # --- Render Mermaid blocks → inline SVG (FRE-396, portability lane — ADR-0089 D7) ---
@@ -1960,7 +2031,20 @@ async def artifact_draft_executor(
 
     # --- Validate HTML output (ADR-0077 D9) — malformation only, never a security
     # decision on the bytes (ADR-0089 D1: the served-CSP envelope is the boundary).
-    _validate_html_output(html_content)
+    try:
+        _validate_html_output(html_content)
+    except ArtifactDraftError as exc:
+        # FRE-1928: a page cut off at the output limit stays a ``malformed_html`` failure. The
+        # message now names the cause, so the primary and the log do not read it as a model
+        # that forgot a closing tag.
+        if cut_off_note and exc.code == "malformed_html":
+            raise ArtifactDraftError(
+                "malformed_html",
+                cut_off_note + exc.message,
+                retryable=False,
+                next_action=exc.next_action,
+            ) from exc
+        raise
 
     log.info(
         "artifact_draft_html_validated",

@@ -119,6 +119,12 @@ class ModeSpec(BaseModel):
             ``thinking: {type: adaptive}`` + ``output_config.effort``).
         budget_tokens: anthropic_budget's thinking lever (native
             ``thinking: {type: enabled, budget_tokens}``).
+        thinking_budget_tokens: llamacpp_qwen4's hard bound on the reasoning of one call, in
+            tokens (FRE-1928). The server ends the reasoning at this count and goes on to the
+            answer, so the rest of ``max_tokens`` stays for the answer. Measured on the Qwen4
+            server: a bound of 300, 1000 and 2048 gave 299, 994 and 2021 reasoning tokens
+            (docs/reference/SLM_SERVER_CLIENT_SEMANTICS.md). The older ``llamacpp_qwen``
+            server ignored this field (FRE-1430 F2), so that dialect does not accept it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -135,6 +141,7 @@ class ModeSpec(BaseModel):
     reasoning_effort: Literal["none", "low", "medium", "high", "xhigh", "max"] | None = None
     effort: Literal["low", "medium", "high"] | None = None
     budget_tokens: int | None = Field(None, ge=1)
+    thinking_budget_tokens: int | None = Field(None, ge=1)
 
     @property
     def resolved_reasoning_effort(self) -> str | None:
@@ -174,6 +181,7 @@ DIALECT_FIELDS: dict[Dialect, frozenset[str]] = {
         {
             "enable_thinking",
             "reasoning_effort",
+            "thinking_budget_tokens",  # FRE-1928: a hard bound on the reasoning, measured
             "temperature",
             "top_p",
             "top_k",

@@ -118,6 +118,8 @@ class MemoryServiceAdapter:
                     # gates on, in the same two field names the broad-recall path already
                     # carries (FRE-1479), so one predicate reads both.
                     **_relevance_fields(result, "turn", c.turn_id),
+                    # FRE-1884: where and when the turn took place, only when stored.
+                    **({"place": c.place_text_fields} if c.place_text_fields else {}),
                 }
                 for c in result.conversations
             ],

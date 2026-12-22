@@ -260,6 +260,19 @@ stored node). An unknown place sets `place_status: "unknown"` and writes no edge
 before FRE-1884) gets no place property: there is no backfill. The startup creates `location_point_index` and
 `location_lat_lon_index` (both `IF NOT EXISTS`).
 
+**Recall by place (FRE-1884 part B).** A recalled turn carries `place` (town, country, local time, zone; never a
+coordinate) when the graph stores one: `MemoryService.get_turn_places` reads it, `TurnNode.place` holds it, and the episode
+line that the model reads adds `in <town>, <country>, <HH:MM> local` after the UTC time (nothing when no place is stored).
+`search_memory` returns `place` on each `matched_turns` item. `recall_personal_history` returns `place` on each turn and has
+a `place` parameter (a town): a stored town that matches by name (`geo.geocoding.normalize_name`) wins and nothing is looked
+up; only when none matches does the name go through `geo.geocoding.lookup_place`, and the turns within `AGREE_KM` of the
+place found count. Nothing matches: no turns, and `place_filter.matched_by` is `none`. The ranking: `memory/place_proximity.py`
+adds to the score of a memory a gain of at most `PROXIMITY_WEIGHT` (5 percent) of the score range of the result, falling
+with the distance from the place of the turn (`exp(-d / 50 km)`), and then reorders. It never adds or drops a memory, and
+it never changes a relevance value that the gate reads. It runs on the multipath entity-match path after the rerank and
+the gate, and on the legacy path. A turn with no place keeps today's order. `app.py` builds the place of the turn before
+the gateway pipeline and binds it in `current_turn_place`, so that the recall of the pipeline can read it.
+
 **Session workspace (FRE-1862).** In a chat session, `read`, `write`, `edit` and `run_python` share one folder, which the model
 names `/workspace`. In the gateway it is `<session_workspace_root>/<session-uuid>`
 (`/app/agent_workspace/sessions/<uuid>`). `run_python` mounts it as `/workspace` and starts in it, by the same volume subpath

@@ -230,6 +230,8 @@ async def search_memory_executor(
                         "user_message": mark_truncated(t.user_message, 400),
                         "summary": t.summary or "",
                         "key_entities": t.key_entities,
+                        # FRE-1884: where and when the turn took place, only when stored.
+                        **({"place": t.place_text_fields} if t.place_text_fields else {}),
                     }
                     for t in result.conversations
                 ],

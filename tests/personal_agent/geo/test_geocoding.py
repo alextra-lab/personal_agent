@@ -428,3 +428,27 @@ async def test_a_fetch_failure_passes_through() -> None:
 
     with pytest.raises(RuntimeError):
         await lookup_place("Paris", failing)
+
+
+@pytest.mark.asyncio
+async def test_a_place_with_a_population_figure_beats_one_without() -> None:
+    """A missing population counts as zero: the place with a figure wins when it is 5 times larger."""
+    fetch = _synthetic(_dale("North", 50.0, 10.0, 12_000), _dale("South", 45.0, 10.0, None))
+    result = await lookup_place("Dale", fetch)
+    assert (result.place.admin1, result.matched_by) == ("North", "population")
+
+
+@pytest.mark.asyncio
+async def test_places_without_any_figure_do_not_decide() -> None:
+    """No figure on either place: nothing decides, so the lookup asks."""
+    fetch = _synthetic(_dale("North", 50.0, 10.0, None), _dale("South", 45.0, 10.0, None))
+    with pytest.raises(AmbiguousPlaceError):
+        await lookup_place("Dale", fetch)
+
+
+@pytest.mark.asyncio
+async def test_a_short_code_that_two_countries_share_asks_instead_of_guessing() -> None:
+    """CA is a US state code and a country code: both places are listed, none is chosen."""
+    with pytest.raises(AmbiguousPlaceError) as info:
+        await lookup_place("Springfield", _Fetch(), region="CA")
+    assert {c.country_code for c in info.value.candidates} == {"US", "CA"}

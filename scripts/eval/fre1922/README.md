@@ -50,3 +50,12 @@ uv run python -m scripts.eval.fre1922.run report    --dir $D --runs r1 r2
 - **Numbers:** `scoring.py`. Precision and recall with 95% Wilson intervals (`fre1537.score`),
   class B report, wrong merges, order sensitivity, noise between runs, and the best-case interval
   that shows what 36 positives can decide.
+
+## Result of the first run (2026-12-22)
+
+The bar was **not met** (rule: every run must meet both numbers at the point estimate). Local
+Qwen4, mode `default` (thinking on, effort `high`), 148 pairs (A 36, B 16, C 95, D 1), two runs:
+precision 0.970 and 0.971, recall 0.889 and 0.917, and 5 of the 16 class B pairs came back
+`ALIAS_OF` in both runs. The tables, the wrong merges and the limits are on FRE-1922 and FRE-1126
+(Linear). A second prompt, or another mode, is a second run on a seen set and must be reported as
+that. This README keeps no name and no pair of the owner's graph.

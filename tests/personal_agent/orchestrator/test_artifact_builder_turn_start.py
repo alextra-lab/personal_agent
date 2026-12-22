@@ -147,6 +147,33 @@ async def test_step_init_populates_planning_note_with_resolved_deployment_budget
     assert "128000" in ctx.artifact_builder_planning_note  # gpt-5.4-mini's context_length
 
 
+async def test_step_init_planning_note_states_the_page_budget_of_a_bounded_builder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FRE-1928: the reasoning counts against the output limit, so the note names the page's share.
+
+    The local builder mode bounds its reasoning at 2048 of 16384 tokens: the page may use 14336.
+    """
+    sm = SessionManager()
+    ctx = _ctx(sm, signals=["tool_intent_pattern", "artifact_build_intent"])
+    decision = ConstraintDecision("qwen4-35b-a3b", "user_choice")
+    monkeypatch.setattr(
+        executor_mod, "_maybe_pause_for_constraint", AsyncMock(return_value=decision)
+    )
+    monkeypatch.setattr(
+        "personal_agent.orchestrator.constraint_options.resolve_artifact_builder_key",
+        lambda selected_key, config, **_kw: selected_key,
+    )
+
+    await executor_mod.step_init(ctx, sm, TraceContext.new_trace())
+
+    note = ctx.artifact_builder_planning_note
+    assert note is not None
+    assert "16384" in note
+    assert "the page may use 14336" in note
+    assert "bounded at 2048" in note
+
+
 async def test_step_init_no_planning_note_without_signal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

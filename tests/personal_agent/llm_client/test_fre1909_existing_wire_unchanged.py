@@ -34,6 +34,10 @@ GOLDEN: dict[tuple[str, str], str] = {
     ("qwen4-35b-a3b", "fast"): (
         '{"cache_prompt": true, "chat_template_kwargs": {"enable_thinking": true, "preserve_thinking": false, "reasoning_effort": "low"}, "max_tokens": 16384, "min_p": 0.0, "model": "unsloth/qwen4-35b-a3b", "presence_penalty": 0.0, "repetition_penalty": 1.0, "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_k": 20, "top_p": 0.95}'
     ),
+    # FRE-1928: the artifact builder's mode. Its wire is the `fast` wire plus the reasoning bound.
+    ("qwen4-35b-a3b", "builder"): (
+        '{"cache_prompt": true, "chat_template_kwargs": {"enable_thinking": true, "preserve_thinking": false, "reasoning_effort": "low"}, "max_tokens": 16384, "min_p": 0.0, "model": "unsloth/qwen4-35b-a3b", "presence_penalty": 0.0, "repetition_penalty": 1.0, "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "thinking_budget_tokens": 2048, "top_k": 20, "top_p": 0.95}'
+    ),
     ("qwen4-35b-a3b", "deep"): (
         '{"cache_prompt": true, "chat_template_kwargs": {"enable_thinking": true, "preserve_thinking": false, "reasoning_effort": "xhigh"}, "max_tokens": 16384, "min_p": 0.0, "model": "unsloth/qwen4-35b-a3b", "presence_penalty": 0.0, "repetition_penalty": 1.0, "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_k": 20, "top_p": 0.95}'
     ),

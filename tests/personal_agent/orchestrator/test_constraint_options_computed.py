@@ -123,6 +123,44 @@ def test_computed_options_empty_when_role_pinned() -> None:
     assert options == []
 
 
+def test_configured_default_comes_first_in_the_option_list() -> None:
+    """FRE-1928 AC-2: the configured default leads the list, whatever the catalog order is.
+
+    The options used to come in catalog order, so a local model ahead of the configured
+    default (gpt-6.1-sol) was the first button on the card. The rest keep catalog order.
+    """
+    config = _catalog()
+    config.roles["artifact_builder"] = RoleBinding(deployment="m_cloud_up", open=True)
+    assert list(config.models)[0] == "m_local"  # catalog order puts the local model first
+    options = co.compute_artifact_builder_options(config, is_provider_available=lambda _p: True)
+    assert [o.action_id for o in options] == ["m_cloud_up", "m_local", "m_cloud_down"]
+    assert options[0].action_id == co.artifact_builder_default_key(config)
+
+
+def test_option_list_has_no_default_when_the_default_is_not_offered() -> None:
+    """The default is dropped when its provider is down: the rest stay in catalog order."""
+    config = _catalog()
+    config.roles["artifact_builder"] = RoleBinding(deployment="m_cloud_down", open=True)
+    options = co.compute_artifact_builder_options(
+        config, is_provider_available=lambda p: p != "cloud_down"
+    )
+    assert [o.action_id for o in options] == ["m_local", "m_cloud_up"]
+
+
+def test_resolve_options_and_default_lists_the_default_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pause helper's own entry returns the default as the first option id."""
+    config = _catalog()
+    config.roles["artifact_builder"] = RoleBinding(deployment="m_cloud_up", open=True)
+    monkeypatch.setattr("personal_agent.config.model_loader.load_model_config", lambda: config)
+    monkeypatch.setattr(co, "build_provider_availability", lambda _c, _s: lambda _p: True)
+    monkeypatch.setattr(co, "build_model_offered", lambda _c: lambda _k: True)
+    ids, default = co.resolve_options_and_default("artifact_builder")
+    assert default == "m_cloud_up"
+    assert ids[0] == default
+
+
 def test_computed_option_carries_catalog_display_detail() -> None:
     """The card detail (cost, context, max output, summary) is projected from the catalog."""
     config = _catalog()

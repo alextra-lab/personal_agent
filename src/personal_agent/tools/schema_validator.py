@@ -16,7 +16,6 @@ Usage::
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from typing import Any
 
 import jsonschema  # type: ignore[import-untyped]
@@ -63,15 +62,12 @@ def _build_json_schema(tool_def: ToolDefinition) -> dict[str, Any]:
 def validate_tool_arguments(
     tool_def: ToolDefinition,
     arguments: dict[str, Any],
-    private: Collection[str] = (),
 ) -> list[str]:
     """Validate *arguments* against *tool_def* parameter schemas.
 
     Args:
         tool_def: The tool's registered definition.
         arguments: Parsed argument dict from the LLM.
-        private: Names of private parameters (FRE-1941). An error about one of them names the
-            rule that failed and not the value, so the message is safe for a log record.
 
     Returns:
         List of concise human-readable error strings.  Empty list means valid.
@@ -84,10 +80,6 @@ def validate_tool_arguments(
     errors: list[str] = []
     for err in raw_errors:
         path = ".".join(str(p) for p in err.absolute_path) if err.absolute_path else "(root)"
-        if err.absolute_path and str(err.absolute_path[0]) in private:
-            # jsonschema's message repeats the instance ("'x' is not of type 'number'").
-            errors.append(f"{path}: fails {err.validator} {err.validator_value!r} (value withheld)")
-            continue
         errors.append(f"{path}: {err.message}")
 
     return errors

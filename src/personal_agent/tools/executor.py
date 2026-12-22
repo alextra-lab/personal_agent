@@ -1404,12 +1404,14 @@ class ToolExecutionLayer:
         from personal_agent.tools.schema_validator import validate_tool_arguments
 
         private = private_names(tool_def)
-        schema_errors = validate_tool_arguments(tool_def, filtered_arguments, private)
+        schema_errors = validate_tool_arguments(tool_def, filtered_arguments)
         if schema_errors:
             log.warning(
                 TOOL_SCHEMA_VALIDATION_FAILED,
                 tool_name=tool_name,
-                schema_errors=schema_errors,
+                # jsonschema repeats the value ("'x' is not of type 'number'"). The model keeps the
+                # full text below; only the log record is scrubbed.
+                schema_errors=[scrub_text(e, filtered_arguments, private) for e in schema_errors],
                 arguments_preview={
                     k: repr(v)[:80] for k, v in mask_arguments(filtered_arguments, private).items()
                 },

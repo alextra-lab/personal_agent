@@ -304,7 +304,7 @@ async def test_an_untyped_failure_leaves_no_value_in_its_traceback(
 async def test_a_schema_failure_holds_no_private_value_in_the_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AC-1: the schema error names the rule that failed and not the value."""
+    """AC-1: the log of a schema failure holds the failed rule and not the value."""
     use_rules(monkeypatch, allow=["probe"])
     tool = _Tool()
     arguments = {**_arguments(), "latitude": "ZQXJ-not-a-number"}
@@ -314,10 +314,11 @@ async def test_a_schema_failure_holds_no_private_value_in_the_log(
     assert tool.received == []
     failed = next(e for e in logs if e.get("event") == "tool_schema_validation_failed")
     assert _leaks(logs) == []
-    # The log and the model both still learn which parameter failed, and why.
+    # The log still says which parameter failed, and why.
     assert any("latitude" in err and "number" in err for err in failed["schema_errors"])
+    # The model reads the full text, so it can correct its call. Only the log is scrubbed.
     assert "latitude" in (result.error or "")
-    assert "ZQXJ" not in (result.error or "")
+    assert "ZQXJ-not-a-number" in (result.error or "")
     assert failed["arguments_preview"]["query"].strip("'") == SEARCH
 
 
@@ -326,7 +327,6 @@ async def test_a_policy_violation_holds_no_private_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """AC-1: a refused ask logs its subject with the private values masked."""
-    """An ask with no approval surface is refused. The refusal logs the call's subject."""
     use_rules(monkeypatch, ask=["probe"])
     tool = _Tool()
     result, logs = await _run(_layer(tool, transport=None))
@@ -506,3 +506,66 @@ async def test_the_weather_tool_error_that_repeats_a_coordinate_is_not_logged(
         "latitude": "[private:float:10]",
         "longitude": "[private:float:10]",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_short_whole_number_coordinate_is_cut_out_of_the_error_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``latitude=95`` is two characters. A number is cut out as a whole number."""
+    from personal_agent.tools.weather import weather_executor, weather_tool
+
+    use_rules(monkeypatch, allow=["weather"])
+    registry = ToolRegistry()
+    registry.register(weather_tool, weather_executor)
+    mode_manager = MagicMock()
+    mode_manager.get_current_mode.return_value = Mode.NORMAL
+    layer = ToolExecutionLayer(
+        registry=registry,
+        governance_config=load_governance_config(),
+        mode_manager=mode_manager,
+    )
+    with capture_log_records() as logs:
+        await layer.execute_tool(
+            "weather", {"latitude": 95, "longitude": 10}, TraceContext.new_trace(), session_id="s"
+        )
+
+    failed = next(e for e in logs if e.get("event") == "tool_call_failed")
+    assert "got 95" not in failed["error"]
+    assert "[private:int:2]" in failed["error"]
+    # The bounds that the message names are not private and stay readable.
+    assert "-90 to 90" in failed["error"]
+
+
+def test_a_number_is_cut_out_only_as_a_whole_number() -> None:
+    """A coordinate of 95 does not eat the digits of 1950 or 95.5."""
+    text = "got 95. year 1950 and 95.5 and 195"
+    assert scrub_text(text, {"latitude": 95}, {"latitude"}) == (
+        "got [private:int:2]. year 1950 and 95.5 and 195"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_real_transport_logs_no_private_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The card holds the real values for the owner. No log record of the transport does."""
+    from personal_agent.transport.agui import transport as agui
+
+    async def waiter(*, on_registered: Any = None, **_kw: Any) -> ApprovalDecision:
+        if on_registered is not None:
+            await on_registered()
+        return ApprovalDecision(decision="approve_session")
+
+    pushed = AsyncMock(return_value=True)
+    monkeypatch.setattr(agui, "register_waiter", waiter)
+    monkeypatch.setattr(agui, "_push_event", pushed)
+    monkeypatch.setattr(agui.AGUITransport, "record_approval_decision", AsyncMock())
+    use_rules(monkeypatch)
+    tool = _Tool()
+    result, logs = await _run(_layer(tool, transport=agui.AGUITransport()))  # type: ignore[arg-type]
+
+    assert result.success is True
+    assert any(e.get("event") == "transport.approval_request_queued" for e in logs)
+    assert _leaks(logs) == []
+    card = pushed.await_args_list[0].args[0]
+    assert card.args["title"] == TITLE
+    assert card.args["latitude"] == LAT

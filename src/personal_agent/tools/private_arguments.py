@@ -12,13 +12,15 @@ says which parameter is private.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Collection, Mapping
 from typing import Any, Final
 
 from personal_agent.tools.types import ToolDefinition
 
-#: A private value shorter than this is not cut out of an error text. A value of one or two
-#: characters would mangle the text and tells nothing. The argument fields mask it anyway.
+#: A private text shorter than this is not cut out of an error text. A text of one or two
+#: characters would mangle the message and tells nothing. The argument fields mask it anyway. A
+#: number is always cut out, but only as a whole number (``95`` in ``got 95.``, not in ``1950``).
 _MIN_SCRUBBED_LENGTH: Final = 3
 
 
@@ -72,9 +74,9 @@ def _written_forms(value: Any) -> set[str]:
     if isinstance(value, str):
         for ensure_ascii in (True, False):
             forms.add(json.dumps(value, ensure_ascii=ensure_ascii)[1:-1])
-    else:
-        forms.add(json.dumps(value, default=str))
-    return {form for form in forms if len(form) >= _MIN_SCRUBBED_LENGTH}
+        return {form for form in forms if len(form) >= _MIN_SCRUBBED_LENGTH}
+    forms.add(json.dumps(value, default=str))
+    return {form for form in forms if form}
 
 
 def scrub_text(text: str, arguments: Mapping[str, Any], names: Collection[str]) -> str:
@@ -98,5 +100,8 @@ def scrub_text(text: str, arguments: Mapping[str, Any], names: Collection[str]) 
         value = arguments[name]
         mask = mask_value(value)
         for form in sorted(_written_forms(value), key=len, reverse=True):
-            text = text.replace(form, mask)
+            if isinstance(value, str):
+                text = text.replace(form, mask)
+            else:
+                text = re.sub(rf"(?<![\w.]){re.escape(form)}(?!\w|\.\d)", mask, text)
     return text

@@ -108,6 +108,9 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
       Phase 3, FRE-1297)
     - Linear tools: create/find/list (FRE-224, Tier-1)
 
+    Registered when the Google Calendar key and calendar id are both set (FRE-1747):
+    - calendar_list, calendar_create, calendar_update, calendar_delete
+
     When ``settings.primitive_tools_enabled`` is True (opt-in, default False),
     the four FRE-261 primitive tools are also registered:
     - read: Low-level file reader
@@ -196,6 +199,12 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
 
         registry.register(get_location_tool, get_location_executor)
         log.info("location_tool_registered")
+
+    # FRE-1747 — Google Calendar tools, only when the service account key and the calendar id
+    # are both set. With them empty the model is never offered a calendar tool.
+    from personal_agent.tools.calendar_tools import register_calendar_tools  # noqa: PLC0415
+
+    register_calendar_tools(registry)
 
     # FRE-261 PIVOT-2 — primitive tools (ADR-0063 Phase 2).
     # Lazy imports inside the guard to avoid circular-import issues and to

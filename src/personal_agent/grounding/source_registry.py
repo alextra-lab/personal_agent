@@ -364,6 +364,7 @@ TYPED_RETRIEVAL_TOOLS: frozenset[str] = frozenset(
         "artifact_list",
         "expand_tool_result",
         "notes_search",
+        "calendar_list",
         # Memory and history
         "search_memory",
         "recall_personal_history",
@@ -830,6 +831,7 @@ field, most-restrictive is the only sound rule and the flat denial is correct.
 AGENT_WRITABLE_STORE_TOOLS: frozenset[str] = frozenset(
     {
         "notes_search",
+        "calendar_list",
         "expand_tool_result",
         "artifact_read",
         "artifact_list",
@@ -866,6 +868,10 @@ retrieval?" but "can this return text the model itself authored?"
 
 * ``notes_search`` — yes. ``notes_write`` is the store's only writer: durable scratch space for
   the agent (``tools/notes_tools.py``). No external-author half at all.
+* ``calendar_list`` (FRE-1747) — yes. ``calendar_create`` and ``calendar_update`` set ``title``,
+  ``description`` and ``location`` verbatim from model-authored arguments, and the calendar is also
+  edited by hand, so the store is mixed. The result keeps no author field (the service account
+  address is not requested), so most-restrictive is the only sound rule.
 * ``artifact_list`` — yes. Queries ``type = 'artifact'`` only, so it lists exactly what
   ``artifact_write``/``artifact_draft``/``workspace_publish`` produced. No external-author half.
 * ``expand_tool_result`` — yes, and this denial is load-bearing rather than precautionary. It

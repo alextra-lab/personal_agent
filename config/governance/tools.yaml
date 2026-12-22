@@ -203,6 +203,37 @@ sub_agent_tools:
       outbound tool. The planner prompt does not list it (owner decision on FRE-1780,
       2026-11-21).
 
+  calendar_list:
+    granted: false
+    reason: >-
+      FRE-1747, 2026-12-22. It reads the owner's own calendar through a service account. The
+      rows enter the sub-agent's message stream and go to the configured sub-agent provider,
+      which may be a cloud deployment, and a worker that holds web_search could place them in
+      a model-authored query. A worker task is written by the planner, so no deterministic
+      check shows that the owner asked for a calendar read. The primary holds the tool.
+
+  calendar_create:
+    granted: false
+    reason: >-
+      FRE-1747, 2026-12-22. It writes an event into the owner's calendar with no approval card,
+      on the rule that the owner asked for it in the current message. A worker has no such
+      message, only a task that a planner wrote. A worker never holds a write tool that runs
+      without a card.
+
+  calendar_update:
+    granted: false
+    reason: >-
+      FRE-1747, 2026-12-22. It changes an event of the owner's calendar. Each call shows an
+      approval card, but a card from a worker would name the worker and not the owner's own
+      request. Calendar changes are made by the primary, in the owner's turn.
+
+  calendar_delete:
+    granted: false
+    reason: >-
+      FRE-1747, 2026-12-22. It deletes an event of the owner's calendar. Each call shows an
+      approval card, but a delete is the one calendar action that cannot be undone from the
+      tool, so it stays with the primary, in the owner's turn.
+
   recall_personal_history:
     granted: true
     param_ceilings:
@@ -267,6 +298,8 @@ sub_agent_tools:
 #                            session row, and the model is not offered that tool. The filter
 #                            above still refuses a call to it (not_available_to_probe), so a
 #                            reveal opens no tool for the probe.
+# The four calendar_* tools (FRE-1747) are not listed: the probe identity has no calendar of its
+# own, and the tools reach the owner's.
 probe_tools:
   - web_search
   - weather
@@ -291,6 +324,30 @@ tools:
     allowed_in_modes: ["NORMAL", "ALERT"]
     risk_level: "low"
     timeout_seconds: 10
+
+  # Native Google Calendar tools (FRE-1747). Registered only when the key and the calendar id are
+  # set. Whether a call runs or asks is decided in permissions.yaml: calendar_update and
+  # calendar_delete have explicit ask rules. Reads stay open in ALERT and DEGRADED; writes are
+  # NORMAL only.
+  calendar_list:
+    allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
+    risk_level: "low"
+    timeout_seconds: 30
+
+  calendar_create:
+    allowed_in_modes: ["NORMAL"]
+    risk_level: "medium"
+    timeout_seconds: 30
+
+  calendar_update:
+    allowed_in_modes: ["NORMAL"]
+    risk_level: "high"
+    timeout_seconds: 30
+
+  calendar_delete:
+    allowed_in_modes: ["NORMAL"]
+    risk_level: "high"
+    timeout_seconds: 30
 
   # Native full-page fetch, finishing ADR-0028 Phase 3 for ADR-0138 D2 (FRE-1297).
   # Fetched page content is citable; the model-chosen url argument is not.

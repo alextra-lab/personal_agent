@@ -147,11 +147,15 @@ objects of the three stores; the gateway answers a read of memory after the Neo4
 
 ```bash
 make test-infra-up                                          # the test stack: Postgres :5433, Neo4j :7688, Elasticsearch :9201
-sudo /usr/local/libexec/seshat-restore-check               # all three stores; --store NAME for one; --no-remote skips the R2 hash check
+sudo systemctl start seshat-backup-restore-check.service   # all three stores; the unit loads /etc/seshat-backup/backup.env
+journalctl -u seshat-backup-restore-check -n 100             # the counts
 sudo infrastructure/backup/install-seshat-backup.sh --enable-restore-timer   # the monthly run, after one manual run worked
 ```
 
 It prints counts only. Record them on the ticket.
+
+Do not start `/usr/local/libexec/seshat-restore-check` by hand without the R2 settings: it fails with
+`SESHAT_BACKUP_S3_ENDPOINT is empty`. By hand, `--no-remote` checks the local copies only, and `--store NAME` checks one store.
 
 - **Cleanup is part of the check.** A scratch database, a `restorecheck-*` index or a saved Neo4j graph that cannot be removed or put
   back fails the check with a non-zero exit, and the message starts with `LEFT BEHIND:` and names what stays in the test stack.

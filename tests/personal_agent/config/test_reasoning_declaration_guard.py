@@ -80,13 +80,21 @@ class TestProviderWireShape:
         assert shape["reasoning_effort"] == "none"
         assert "thinking" not in shape
 
-    def test_none_is_dropped_on_anthropic_so_it_declares_nothing(self) -> None:
+    def test_none_is_dropped_on_a_budget_thinking_anthropic_model(self) -> None:
         """``none`` satisfies the letter of the rule while sending nothing."""
+        from personal_agent.config.config_guard import reasoning_wire_shape
+
+        shape, error = reasoning_wire_shape("claude-haiku-4-5-20251001", "anthropic", {}, "none")
+        assert error is None
+        assert shape == {}
+
+    def test_none_is_sent_as_disabled_thinking_on_an_adaptive_anthropic_model(self) -> None:
+        """litellm 1.114.2 (FRE-1937): ``none`` is no longer dropped there; 1.106.0 dropped it."""
         from personal_agent.config.config_guard import reasoning_wire_shape
 
         shape, error = reasoning_wire_shape("claude-sonnet-5", "anthropic", {}, "none")
         assert error is None
-        assert shape == {}
+        assert shape == {"thinking": {"type": "disabled"}}
 
     def test_effort_beside_pinned_temperature_zero_is_rejected_by_the_provider(self) -> None:
         """The failure that would have been an outage, not a cost change."""
@@ -207,7 +215,7 @@ class TestSeededNegatives:
         assert "claude_sonnet" in messages[0]
 
     def test_decorative_declaration_fails(self) -> None:
-        """``none`` on Anthropic — present in config, absent from the request."""
+        """``none`` on a budget-thinking Anthropic model — present in config, absent from the request."""
         messages = _checks(_FIXTURES / "reasoning_ineffective", "reasoning_declaration_ineffective")
         assert len(messages) == 1
         assert "sends nothing" in messages[0]

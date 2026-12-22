@@ -46,9 +46,10 @@ def clean_tools(tools: object) -> list[dict[str, object]] | None:
     ``function.description``, ``function.parameters`` and ``function.strict`` and nothing else, so
     a marker, a hosted-tool field or an Anthropic-native ``input_schema`` cannot ride along.
 
-    A schema with a ``$ref`` is refused (FRE-1810 review). litellm 1.106.0 replaces each ``$ref``
-    of an Anthropic tool schema that has ``definitions`` or ``components.schemas`` by a full copy
-    of its target (``sanitize_input_schema_for_anthropic``). The prompt bound counts the request
+    A schema with a ``$ref`` is refused (FRE-1810 review). litellm 1.106.0 and 1.114.2 replace each
+    ``$ref`` of an Anthropic tool schema that has ``definitions`` or ``components.schemas`` by a full
+    copy of its target (``sanitize_input_schema_for_anthropic``). FRE-1937 measured 35 refs to a 2 KB
+    definition on 1.114.2: 3.9 KB in, 90 KB out. A root ``$defs`` is left as it is. The prompt bound counts the request
     before that, so the schema would leave larger than the bound. OpenCode 2.2.5 and 2.6.6 send no ``$ref`` (FRE-1934).
 
     Args:

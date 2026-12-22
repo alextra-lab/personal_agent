@@ -1429,6 +1429,23 @@ class TestMidStreamTransportRetry:
         assert len(calls) == 1, case
 
     @pytest.mark.asyncio
+    async def test_a_stream_that_ends_cleanly_without_a_finish_reason_is_an_error(self) -> None:
+        """FRE-1937: litellm 1.114.2 raises where 1.106.0 returned a truncated answer.
+
+        A tunnel that closes the body cleanly in the middle of an answer sends no
+        ``finish_reason`` chunk. 1.106.0 treated the partial text as a finished reply.
+        1.114.2 raises ``MidStreamFallbackError`` (a ``RemoteProtocolError`` inside), and this
+        layer maps it to ``LLMServerError``. It is not sent a second time: the cause chain
+        does not reach ``_stream_transport_error_shape``'s httpx classes, so the FRE-1602
+        retry does not fire, and the failure counts toward the role failure alert.
+        """
+        with _count_acompletion() as calls, pytest.raises(LLMServerError) as raised:
+            await _dispatch(stream=_sse(_chunk(delta={"content": "half an answ"})), max_retries=1)
+
+        assert len(calls) == 1
+        assert "Stream ended before a finish_reason" in str(raised.value)
+
+    @pytest.mark.asyncio
     async def test_the_callers_wall_clock_timeout_is_not_retried(self) -> None:
         """AC-2 — the budget the caller set ends the call, not a second attempt."""
         await _dispatch()  # warm-up, for the reason given in TestGenerationWallClockBudget
@@ -1818,7 +1835,13 @@ class TestInflightRegistry:
         """AC-1 — a dispatched call that received nothing reports a growing age."""
         await _dispatch()  # warm-up, for the reason given in TestGenerationWallClockBudget
         reset_inflight_registry()
-        silent = _paced_sse(_chunk(delta={"content": "late"}), first_delay=0.4)
+        # The stream ends with a finish_reason chunk, as llama-server's does: litellm 1.114.2
+        # raises on a stream that ends cleanly without one (FRE-1937).
+        silent = _paced_sse(
+            _chunk(delta={"content": "late"}),
+            _chunk(delta={}, finish_reason="stop"),
+            first_delay=0.4,
+        )
 
         watch = await _watched_dispatch(stream=silent)
 

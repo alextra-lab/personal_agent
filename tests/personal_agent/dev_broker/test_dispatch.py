@@ -887,7 +887,7 @@ def _answer_for(model_key: str) -> dict[str, object]:
 class TestToolSchemasDoNotGrowAfterTheBound:
     """FRE-1810 review: the bound counts what leaves, so a schema cannot expand after it.
 
-    litellm 1.106.0 inlines each ``$ref`` of a schema that has ``definitions`` or
+    litellm 1.106.0 and 1.114.2 inline each ``$ref`` of a schema that has ``definitions`` or
     ``components.schemas`` (``sanitize_input_schema_for_anthropic``, then ``unpack_legacy_defs``
     in ``litellm_core_utils/prompt_templates/common_utils.py``). The route refuses a ``$ref``.
     """

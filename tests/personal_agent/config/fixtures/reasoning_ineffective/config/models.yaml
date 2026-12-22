@@ -1,5 +1,7 @@
-# Fixture (FRE-1007): 'none' is a real value on OpenAI but litellm DROPS it for
-# The provider default applies at call time, chosen by omission.
+# Fixture (FRE-1007): 'none' is a real value on OpenAI but litellm DROPS it for a budget-thinking
+# Anthropic model (claude-haiku-4-5). The provider default applies at call time, chosen by omission.
+# FRE-1937: litellm 1.114.2 no longer drops it for claude-sonnet-5 (it sends thinking: disabled),
+# so the fixture names the haiku model.
 providers:
   anthropic: { auth_env: anthropic_api_key, placement: cloud, max_concurrency: 50 }
   openai:    { auth_env: openai_api_key,    placement: cloud, max_concurrency: 50 }
@@ -7,7 +9,7 @@ providers:
   slm_local: { auth: none, placement: local, max_concurrency: 2 }
 models:
   claude_sonnet:
-    id: "claude-sonnet-5"
+    id: "claude-haiku-4-5-20251001"
     provider: "anthropic"
     context_length: 200000
     max_concurrency: 10

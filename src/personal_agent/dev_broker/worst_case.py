@@ -17,8 +17,10 @@ not a price of this route.
 
 A prompt-size tier counts only when the call's prompt bound reaches it. The bound is an upper bound
 on the prompt tokens, so a tier above N tokens is out of reach when the bound is not above N. The
-rule is the one of litellm 1.106.0 (``litellm_core_utils/llm_cost_calc/utils.py``,
-``_get_token_base_cost``), which settles the cost of the call:
+rule is the one of litellm 1.114.2, which settles the cost of the call. Its price engine is in Rust
+(``litellm/cost``); the xAI exception is ``uses_inclusive_token_thresholds`` in
+``litellm/cost/shared/utils.py``. On 1.106.0 the rule was ``_get_token_base_cost`` in
+``litellm_core_utils/llm_cost_calc/utils.py``. A test runs litellm's own cost on both sides of a boundary.
 
 - A tier exists when ``input_cost_per_token_above_<N>k_tokens`` has a value. The output and the
   cache-write rates of the same N belong to that tier.

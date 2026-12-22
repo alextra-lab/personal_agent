@@ -1,7 +1,7 @@
 """FRE-1631 — ``claude_sonnet_5_5`` as a picker-only catalog entry (AC-1, AC-2, AC-3).
 
 Offline: ``LITELLM_LOCAL_MODEL_COST_MAP`` is in force, and every check asks
-litellm 1.106.0's own request build what the declared mode becomes. Nothing is
+litellm 1.106.0's and 1.114.2's own request build what the declared mode becomes. Nothing is
 sent. The entry binds no role, so ``claude_sonnet`` (Sonnet 5) keeps every
 bound producer, including the three that force a tool.
 """

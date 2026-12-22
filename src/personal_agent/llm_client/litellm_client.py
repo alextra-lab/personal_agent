@@ -131,7 +131,7 @@ _CATALOG_DECLARED_TOOL_PROVIDERS = frozenset({"scaleway"})
 # FRE-1627: providers whose bridged requests take the guarded Responses route
 # (responses_route.aresponses_as_chat). Only `openai` has a native litellm
 # Responses config, whose handler keeps an AsyncHTTPHandler client=
-# (llm_http_handler.async_response_api_handler, litellm 1.106.0). A provider
+# (llm_http_handler.async_response_api_handler, litellm 1.106.0; 1.114.2 unchanged, FRE-1937). A provider
 # without one falls back to litellm's Responses-to-chat transformation, which
 # is not verified to keep the client, so its bridged requests stay refused.
 _RESPONSES_ROUTE_PROVIDERS = frozenset({"openai"})
@@ -527,7 +527,7 @@ def _gate_model_effort_domain(
 def _refuse_unguarded_responses_bridge(request: Mapping[str, Any], *, trace_id: str) -> None:
     """Fail closed on a request litellm would bridge to the Responses API (ADR-0141 D2).
 
-    litellm 1.106.0's async Responses bridge does not forward ``client=``
+    litellm 1.106.0's and 1.114.2's async Responses bridge does not forward ``client=``
     (``completion_extras/litellm_responses_transformation/handler.py``), so a
     bridged request leaves through litellm's own HTTP client, without the
     egress-guard layer-2 hook. Layer 1 still ran, but ADR-0141 D2 treats an
@@ -1351,7 +1351,7 @@ class LiteLLMClient:
         """Whether this deployment accepts a forced ``tool_choice`` (FRE-1647).
 
         Read from litellm's own map, the same record that makes litellm refuse a
-        forced choice client-side. Measured offline on litellm 1.106.0:
+        forced choice client-side. Measured offline on litellm 1.106.0 and 1.114.2:
         ``claude-sonnet-5-5`` is ``False``, ``claude-haiku-5-5`` is ``True``, and
         ``claude-sonnet-5`` has no key.
 

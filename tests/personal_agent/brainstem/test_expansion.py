@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from personal_agent.brainstem.expansion import (
     ContractionState,
     compute_expansion_budget,
@@ -109,3 +111,18 @@ class TestDetectContraction:
             idle_threshold=30.0,
         )
         assert state == ContractionState.COOLING
+
+
+def test_missing_metrics_event_names_its_fallback_fallback_action() -> None:
+    """FRE-1904: ``fallback`` is a boolean in the log index, so the text goes in ``fallback_action``."""
+    with patch("personal_agent.brainstem.expansion.logger") as mock_log:
+        assert compute_expansion_budget({}, max_budget=3) == 3
+
+    events = [
+        c.kwargs
+        for c in mock_log.warning.call_args_list
+        if c.args[0] == "expansion_budget_missing_metrics"
+    ]
+    assert len(events) == 1
+    assert events[0]["fallback_action"] == "max_budget"
+    assert "fallback" not in events[0]

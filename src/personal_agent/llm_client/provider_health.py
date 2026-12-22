@@ -382,6 +382,6 @@ async def log_served_catalog_drift(*, trace_id: str | None = None) -> None:
     if findings:
         log.warning(
             "served_catalog_drift",
-            findings=[str(finding) for finding in findings],
+            catalog_findings=[str(finding) for finding in findings],
             trace_id=trace_id,
         )

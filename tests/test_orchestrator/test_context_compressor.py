@@ -202,6 +202,32 @@ class TestCompressTurns:
         assert result2 == FALLBACK_MARKER
         assert cc_module._compressor_role_missing_logged is True
 
+    @pytest.mark.asyncio
+    async def test_missing_role_event_names_its_fallback_fallback_action(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FRE-1904: ``fallback`` is a boolean in the log index, so the text is ``fallback_action``."""
+        import personal_agent.orchestrator.context_compressor as cc_module
+
+        monkeypatch.setattr(cc_module, "_compressor_role_missing_logged", False)
+        with (
+            patch(
+                "personal_agent.orchestrator.context_compressor.resolve_role_model_key",
+                side_effect=cc_module.ModelRoleError("role 'compressor' is not declared"),
+            ),
+            patch("personal_agent.orchestrator.context_compressor.log") as mock_log,
+        ):
+            await compress_turns([_msg("user", "hello")], trace_id="t-1")
+
+        events = [
+            c.kwargs
+            for c in mock_log.warning.call_args_list
+            if c.args[0] == "context_compressor_role_missing"
+        ]
+        assert len(events) == 1
+        assert events[0]["fallback_action"] == "static_marker"
+        assert "fallback" not in events[0]
+
 
 class TestClassifyCompressionFailure:
     """FRE-941 — stable cause categorisation of compaction fallbacks."""

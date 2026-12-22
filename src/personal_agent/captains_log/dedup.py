@@ -73,8 +73,8 @@ def _normalize_text(text: str) -> str:
     Returns:
         Space-joined, sorted, deduplicated lowercase tokens.
     """
-    # Defensive: DSPy or async LM can leave coroutines in result fields (e.g. when
-    # reflection runs in asyncio.to_thread). re.findall expects str/bytes.
+    # Defensive: a result field can hold an unawaited coroutine (the reflection ran under dspy
+    # in asyncio.to_thread until FRE-1938). re.findall expects str/bytes.
     if not isinstance(text, str):
         return ""
     if inspect.iscoroutine(text):

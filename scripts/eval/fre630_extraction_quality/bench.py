@@ -10,7 +10,7 @@ global-config mutation (concurrency-safe).
 This is a DATA-gathering benchmark (measure-don't-assert): it records per-cell quality
 (the FRE-630 metrics + case-level claim recall), std bands, cost (usage×cell-rates),
 latency, and reasoning-token counts. It does NOT pick a winner or change prod config —
-the production choice is deferred (batch + DSPy + cost analysis).
+the production choice is deferred (batch + structured output + cost analysis).
 
 Usage::
 

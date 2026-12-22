@@ -161,7 +161,7 @@ def _trace_id_from_entry(entry: CaptainLogEntry) -> str | None:
     Returns:
         The first telemetry-ref trace_id when present and a string; ``None``
         otherwise (including when the field carries an unawaited coroutine
-        from a DSPy-in-to_thread reflection).
+        from the dspy-in-to_thread reflection that FRE-1938 removed).
     """
     if not entry.telemetry_refs:
         return None
@@ -180,7 +180,7 @@ def _sanitize_filename(title: str) -> str:
     Returns:
         Sanitized filename-safe string.
     """
-    # Defensive: title can be non-string (e.g. coroutine) from DSPy in to_thread context.
+    # Defensive: title can be non-string (e.g. coroutine); dspy in to_thread did this until FRE-1938.
     if not isinstance(title, str) or hasattr(title, "__await__"):
         title = "task"
     # Convert to lowercase, replace spaces and special chars with hyphens

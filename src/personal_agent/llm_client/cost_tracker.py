@@ -567,8 +567,8 @@ async def record_vendor_cost(
     """Best-effort record a paid call made outside ``LiteLLMClient`` (FRE-974).
 
     Originally for the OVH-embedding / Voyage-reranker cost paths; FRE-989
-    widened it to every non-``LiteLLMClient`` paid path, which now also covers
-    the cloud DSPy channel (background reflection). What they share is more
+    widened it to every non-``LiteLLMClient`` paid path. The cloud dspy channel of the
+    background reflection used it until FRE-1938 moved that call onto the client. What they share is more
     varied identity availability than the chat path
     (:meth:`CostTrackerService.record_api_call` raises
     :class:`MissingIdentityError` on a missing ``trace_id``/``session_id``).

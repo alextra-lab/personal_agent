@@ -57,7 +57,7 @@ endif
         tunnel-up tunnel-down tunnel-status _tunnel-guard \
         sandbox-build dev-agent-build dev-agent-toolkit dev-agent-verify dev-broker-verify prompt-show \
         test test-integration test-all test-file test-verbose test-k test-cov eval \
-        test-pwa test-pwa-e2e probe-turn probe-read \
+        test-pwa test-pwa-e2e probe-turn probe-read probe-browser \
         verify-envelope verify-lib verify-share verify-share-boundary verify-artifact-e2e \
         mypy ruff-check ruff-format \
         eval-recovery-survey eval-recovery \
@@ -355,6 +355,19 @@ probe-turn:  ## Send one probe turn. MSG="..." required; SESSION=<uuid> MODEL=<k
 		$(if $(TIMEOUT),--timeout "$(TIMEOUT)") \
 		$(if $(TZ_NAME),--timezone "$(TZ_NAME)") \
 		$(if $(POSITION),--position "$(POSITION)") \
+		$(if $(PROBE_CREDENTIALS),--credentials "$(PROBE_CREDENTIALS)")
+
+# Send one turn through the real PWA in a headless browser, as the probe user (FRE-1919).
+# docs/guides/PROBE_TURNS.md. The browser library is the Playwright of seshat-pwa (its lock pins it).
+# No secret is in argv or in the environment: the Python side reads the credentials file and hands
+# them to the browser process on stdin. One browser at a time (a lock inside the script).
+probe-browser:  ## Send one probe turn through the real PWA. MSG="..." required; SESSION=<uuid> TIMEOUT=<s, default 240> VIEWPORT=WxH optional.
+	@if [ -z "$$MSG" ]; then echo 'MSG="..." is required'; exit 2; fi
+	@test -d seshat-pwa/node_modules/playwright || (cd seshat-pwa && npm ci --prefer-offline --no-audit --no-fund)
+	@uv run python -m scripts.probe.browser_turn --message="$$MSG" \
+		$(if $(SESSION),--session "$(SESSION)") \
+		$(if $(TIMEOUT),--timeout "$(TIMEOUT)") \
+		$(if $(VIEWPORT),--viewport "$(VIEWPORT)") \
 		$(if $(PROBE_CREDENTIALS),--credentials "$(PROBE_CREDENTIALS)")
 
 probe-read:  ## Read a probe turn back (ES as seshat_tools_ro, Postgres as grafana_ro). TRACE=<id> required.

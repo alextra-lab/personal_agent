@@ -100,7 +100,7 @@ body {
    undersized viewport at launch (measured 62px short of the true screen on
    an affected device), while 100vh alone reports the correct physical
    height and forcing a layout recalculation against it corrects the stuck
-   values too. Confirmed via a live on-device toggle before shipping this:
+   values too. Confirmed via a live on-device toggle (since removed, FRE-1274) before shipping this:
    composer/footer reach the true screen bottom with no overshoot, no
    scroll/overflow introduced, and no change to the header's position.
    Scoped to display-mode:standalone only — the Safari-tab launch path

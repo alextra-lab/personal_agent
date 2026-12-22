@@ -2,7 +2,8 @@
 
 > **Ticket:** FRE-1888 (stage 3 of 3). Stage 1 is FRE-1886 (a probe turn never reaches the owner's
 > memory). Stage 2 is FRE-1887 (a Cloudflare Access service token that the gateway maps to the probe
-> user). **Pinned:** aiohttp 3.14.5, asyncpg 0.32.0 (`uv.lock`).
+> user). The browser probe is FRE-1919 (see "Browser probe"). **Pinned:** aiohttp 3.14.5, asyncpg
+> 0.32.0 (`uv.lock`); Playwright 1.60.0 (`seshat-pwa/package-lock.json`).
 
 A probe turn is a real chat turn that master sends as the probe user. It checks what a deploy
 changed, without the owner's phone. Two commands do the work:
@@ -11,6 +12,7 @@ changed, without the owner's phone. Two commands do the work:
 |---|---|
 | `make probe-turn MSG="..."` | Sends one turn to the public hostname. Prints the result. |
 | `make probe-read TRACE=<trace_id>` | Reads the turn back with read-only credentials. |
+| `make probe-browser MSG="..."` | Sends one turn through the real PWA in a headless browser. See "Browser probe". |
 
 The runner needs stage 1 and stage 2 on the host. Without stage 2, the gateway answers 401. Without
 stage 1, a probe turn reaches memory. Master may send a probe turn only when the trust ladder in
@@ -117,6 +119,168 @@ It sends a `PING` every 20 s on a fixed timer, as the PWA does. The gateway clos
 
 A turn can pause for a decision (a tool approval or a constraint). The probe cannot answer it. The
 runner prints a `note:` line and waits until the timeout (`--timeout`, default 240 s).
+
+## Browser probe
+
+> **Ticket:** FRE-1919. **Pinned:** Playwright 1.60.0 and its Chromium build 1223 (the lock file of
+> `seshat-pwa`; the browsers are in `~/.cache/ms-playwright`).
+
+`make probe-browser MSG="..."` opens the real PWA on its public hostname in a headless Chromium, as the
+probe user, and sends one turn through the page. The probe turn of the runner above never renders
+anything. This one shows what the owner's phone would show, at the viewport of a phone.
+
+```bash
+make probe-browser MSG="Show a two-line Python code block, then a link to https://example.com"
+make probe-browser MSG="And tomorrow?" SESSION=<session_id of the first run>
+make probe-browser MSG="Hello" VIEWPORT=1280x800 TIMEOUT=600
+```
+
+Output (the answer is last). The screenshot path is a PNG that master reads with the Read tool:
+
+```
+session_id: <uuid>
+trace_id: <32 hex>
+total_time_s: 6.008
+screenshot: /tmp/seshat-probe-browser-<random>/screenshot.png
+websocket_opened: 1
+cookies_after_load: CF_Authorization
+requests_with_access_headers: 27
+header_leaks: 0
+other_origins_without_headers: none
+console_errors: <n>
+  - <text> (<origin>/<path>)
+page_errors: <n>
+alerts: <n>
+failed_requests: <n>
+  - 403 GET <origin>/api/v1/sessions
+answer:
+<the text of the last "Seshat said" block, as the page shows it>
+```
+
+`make probe-read TRACE=<trace_id>` reads the turn back. The trace id is the one of the `DONE` frame that
+the page received. The output holds `<origin>` where the hostname would stand, so a report that
+quotes it holds no hostname. Exit code 0 means a `DONE` frame came and the page shows an answer. Exit
+code 1 means the run failed or a secret was found in a file it wrote. Exit code 2 means a
+precondition failed (credentials, lock, owner turn, missing browser).
+
+### One-time setup
+
+The credentials file is the one above. The PWA and the gateway share one host, so nothing else is
+needed. Add `PROBE_PWA_URL=https://<public hostname of the PWA>` only when the PWA has another host.
+`seshat-pwa/node_modules` must exist (the target runs `npm ci` when it does not). The Chromium of the
+pinned Playwright must be in `~/.cache/ms-playwright`; if it is not, run
+`cd seshat-pwa && npx playwright install chromium`.
+
+### Before a run
+
+* The probe row of the trust ladder applies: probe user, local model, and stop when the owner uses
+  Seshat or a measurement window is open on the Mac model server. The script cannot see a
+  measurement window. Master must.
+* The script reads the gateway log (`docker logs` of the container whose name ends with
+  `seshat-gateway`; set `PROBE_GATEWAY_CONTAINER` to name it) and refuses to start when a `CHAT`
+  task without `probe_turn=True` runs, or started less than 300 s ago (`--owner-quiet`), or when any
+  task is in flight. When it cannot read the log, it does not start.
+* One browser at a time: an exclusive lock on `/tmp/seshat-browser-probe.lock`. A second run exits at
+  once with code 2. The browser closes at the end of each run, also on an error. When the child
+  hangs, the script sends SIGTERM, waits 5 s, then kills the whole process group. A check with `ps`
+  after a SIGTERM and after a SIGKILL of the group found no Chromium process left. A watchdog inside
+  the child stops a run that hangs.
+
+### Where the Access headers go
+
+| Path of a request | Gets `CF-Access-Client-Id` and `CF-Access-Client-Secret`? | How, and the proof |
+|---|---|---|
+| HTTP request of the page to the PWA origin or the gateway origin (exact scheme, host and port) | Yes | A route handler on the browser context (`scripts/probe/browser/run.mjs`). `scripts/probe/browser/policy.mjs` decides by exact origin. Suffix, parent, sibling host, trailing dot, `user@host`, another port and another scheme all fail (`policy.test.mjs`). |
+| HTTP request to any other host | No | The handler sends it on unchanged. The run prints `other_origins_without_headers`. |
+| Redirect, to the same host or to another | No | The handler answers an allowed request itself (`route.fetch` with `maxRedirects: 0`, then `route.fulfill`). The browser follows the redirect without the headers. `route.continue` with headers keeps them on a redirect in Chromium: a test shows it (`test_wire_check_catches_a_leak_when_the_handler_is_unsafe`). A same-host redirect carries only the cookie below. |
+| Service worker | No | Service workers are blocked (`serviceWorkers: 'block'`): the page never requests `/sw.js` (`test_service_worker_is_blocked`). A service worker would fetch outside the route handler. The probe does not need one. |
+| WebSocket upgrade | No header. The cookie. | Playwright cannot add a header to an upgrade (`WebSocketRoute.connectToServer` takes no options), and the route handler never sees it. The first HTTP answer of Cloudflare Access sets the `CF_Authorization` cookie, and the browser sends it, for that host only, on every later request including the upgrade. The run prints `cookies_after_load` and `access_cookie_host_only` (the cookie domain is the exact host, not a parent domain; `True` on the real host, trace `fe34af215ca30898faf56fb09bfbe6d2`). On the real host the socket opened and the answer came through it. |
+
+A wire check backs the handler. For every request the browser makes, including redirect hops and
+failed ones, it reads the headers as sent. A request to another origin that carries an Access header
+sets `header_leaks` above 0 and fails the run. A seeded test proves that the check fires.
+
+### Limits of the fidelity
+
+* A request to an allowed origin goes through the request client of Playwright (`route.fetch`), not
+  through the network stack of Chromium, and service workers are blocked. So this probe cannot check a
+  fix of caching, of the service worker, of HTTP/2 behaviour or of anything the network stack does.
+* The viewport is a size only. The browser is a desktop Chromium: no touch, no iOS.
+
+### Secrets
+
+* The credentials go from the Python script to the browser process on its standard input, as JSON.
+  They are not in argv, in the environment, in a log line or on disk.
+* The run enables no Playwright trace, no HAR file and no video. Those formats hold request headers.
+  The output folder holds one file: `screenshot.png`.
+* The printed report replaces the hostname with `<origin>` or `<host>`, in any scheme (`https`, `wss`).
+* Every text from the page (console, errors, the answer) passes a redactor. It hides the id, the
+  secret, their URL-encoded and base64 forms, and any `ticket=` value. URLs in the output carry no
+  query string.
+* After the run, the script scans the output folder for the id, the secret and the two encoded
+  forms. A hit deletes the file and fails the run. A screenshot holds pixels, and the page never
+  shows a credential.
+* The cookie `CF_Authorization` is a signed token that Cloudflare issues. The run does not save the
+  browser state, so the token lives only in the browser process.
+
+### What the page shows for the probe user
+
+The gateway lets the probe user call only the routes of `PROBE_ALLOWED_ROUTES` (`auth.py`). The PWA
+calls more routes, and each of those answers 403. That is by design. Every run shows these, and they
+are not findings:
+
+* 403 on `GET /api/v1/sessions`, `/api/v1/sessions/<id>`, `/api/v1/sessions/<id>/messages`,
+  `/api/v1/sessions/<id>/config`, `/api/v1/preferences/location`, and `POST /api/v1/turns/<trace>/rating`.
+* 404 on the first `POST /api/ws-ticket` of a new session. The page retries.
+
+| Check | With the probe user | Evidence |
+|---|---|---|
+| The answer renders: markdown, tables, lists | Yes | Runs of 2026-12-22, traces `3e8f4cacace3ad1a3b545f3ef6213584`, `8a708d9f89956d83e164e420f209c196` |
+| Code block colours and the copy button | Yes. Read the screenshot. | A Python block rendered with a header bar and highlighted tokens |
+| Links render and look like links | Yes. The `href` is not read; the screenshot shows it. | A markdown link rendered as an underlined link |
+| The composer, the status bar, the layout at a phone size | Yes (`VIEWPORT=WxH`) | Screenshot |
+| A tool call line (`tools n/50`, the turn summary) | Yes, when the turn calls a tool. A failed tool call needs a prompt that makes a probe tool fail: not shown yet. | Trace `6085fbb26eda9241e2022876a25e3fd2` (a web search turn) showed `tools 1/50` |
+| Console errors and failed requests of a PWA change | Yes, minus the expected 403 and 404 above | Printed on every run |
+| Reload with the history | **No.** The history comes from `GET /api/v1/sessions/<id>/messages` (403). After a reload the page is empty. | A run that reloaded the page, trace `6085fbb26eda9241e2022876a25e3fd2`: the page showed no messages. The reload option is not in the script. |
+| The session list, settings, model picker, rating, location consent | **No**, the same 403 | Console errors above |
+| Reconnect of a dropped socket | Not built. `context.setOffline` in `run.mjs` would do it. Not proven. | None |
+| An approval card | Only if a probe turn raises one. The script clicks nothing but Send. Not shown. | None |
+| Push notifications, iOS standalone mode, safe areas, the keyboard, a service worker update, "add to home screen" | **No.** A desktop Chromium, service workers blocked. These stay with the owner. | n/a |
+
+### Pin the Playwright MCP (for the MCP tools of master and builders)
+
+The Claude Code plugin `playwright@claude-plugins-official` starts `npx @playwright/mcp@latest`
+from a file in the plugin cache (`~/.claude/plugins/cache/.../.mcp.json`). An update of the plugin
+overwrites that file, and a hand edit would not last. A pin that survives needs a change to the
+owner's Claude Code settings. The browser probe does not depend on it: it uses the library of
+`seshat-pwa`, which the lock file pins.
+
+`@playwright/mcp@0.0.87` is the version in the npx cache of this host, so it is the one that the plugin
+runs now. (`0.0.88` has been `latest` since 2026-12-17.) It starts: a stdio handshake with `npx -y @playwright/mcp@0.0.87 --headless`
+answered `initialize` with server `Playwright 1.66.0-alpha-2026-12-10` and listed 25 tools. Its two
+dependencies are exact versions. `0.0.88` (2026-12-17) needs Playwright `1.67.0-alpha-2026-12-17`.
+
+The change, for the owner's settings (master applies it, or sends it to the owner):
+
+1. In `~/.claude/settings.json`, set `"playwright@claude-plugins-official": false` under
+   `enabledPlugins`.
+2. Add a user-scope MCP server that runs the pinned version:
+   `claude mcp add --scope user playwright -- npx -y @playwright/mcp@0.0.87`
+3. The tool names change from `mcp__plugin_playwright_playwright__*` to `mcp__playwright__*`.
+   Rename the `mcp__plugin_playwright_playwright__*` entries of `.claude/settings.local.json` to
+   match, or name the server `plugin_playwright_playwright` in step 2. The second keeps every
+   existing rule. Not tested.
+
+A project `.mcp.json` entry is not enough on its own. The plugin server stays enabled and keeps
+running `@latest`, and the project server only adds a second one. Raise the pin on purpose, after a
+read of the release notes, as for any library (`LIBRARY_UPDATES.md`). Until the owner applies the
+change, the plugin runs `@latest`, and criterion 4 of FRE-1919 is open.
+
+### Authority
+
+The trust ladder row of "Authority" names `make probe-turn` and `make probe-read`. The owner approved
+the browser probe in FRE-1919. Whether the row must also name `make probe-browser` is the owner's call.
+Only the owner moves a ladder row.
 
 ## Read a turn back
 

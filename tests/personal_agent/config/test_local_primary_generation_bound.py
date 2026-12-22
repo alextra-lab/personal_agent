@@ -25,7 +25,11 @@ from pathlib import Path
 
 import pytest
 
-from personal_agent.config.model_loader import load_model_config, resolve_role_definition
+from personal_agent.config.model_loader import (
+    load_model_config,
+    resolve_role_definition,
+    resolve_role_model_key,
+)
 from personal_agent.llm_client.models import Placement
 
 _CATALOG = Path(__file__).resolve().parents[3] / "config" / "models.yaml"
@@ -90,7 +94,12 @@ def test_the_primary_role_resolves_to_a_bounded_definition() -> None:
     """The PRIMARY role's effective definition carries the bound (what the client is built from)."""
     definition = resolve_role_definition("primary")
     assert definition is not None
-    assert definition.max_tokens == 16384
+    # The role adds no override of its own, so the client gets the deployment's own bound.
+    assert definition.max_tokens is not None
+    assert (
+        definition.max_tokens
+        == load_model_config().models[resolve_role_model_key("primary")].max_tokens
+    )
 
 
 def test_cloud_entries_keep_their_max_tokens(catalog) -> None:  # type: ignore[no-untyped-def]

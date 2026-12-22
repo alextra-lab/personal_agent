@@ -28,7 +28,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from personal_agent.config import settings
+from personal_agent.config import resolve_role_model_key, settings
 from personal_agent.observability.artifact_envelope.spec import load_lib_manifest
 from personal_agent.orchestrator.constraint_options import (
     ConstraintDecision,
@@ -2058,7 +2058,7 @@ async def test_artifact_draft_start_log_names_the_default_deployment(
 
     starts = [kw for ev, kw in events if ev == "artifact_draft_sub_agent_start"]
     assert len(starts) == 1
-    assert starts[0]["deployment"] == "gpt-6.1-sol"
+    assert starts[0]["deployment"] == resolve_role_model_key("artifact_builder")
 
 
 @pytest.mark.asyncio

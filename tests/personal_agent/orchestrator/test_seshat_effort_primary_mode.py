@@ -138,7 +138,7 @@ class TestStepLlmCallPassesTheMode:
             await step_llm_call(ctx, session, TraceContext.new_trace())  # type: ignore[arg-type]
 
         primary_key = _CONFIG.roles["primary"].deployment
-        assert spy.call_args.kwargs["mode"] == _expected("fast", primary_key)
+        assert spy.call_args.kwargs["mode"] == _declared_mode("fast", primary_key)
         assert ctx.primary_mode == "fast"  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
@@ -178,5 +178,5 @@ class TestStepLlmCallPassesTheMode:
             await step_llm_call(ctx, session, TraceContext.new_trace())  # type: ignore[arg-type]
 
         escalated_key = spy.call_args.args[0]
-        assert spy.call_args.kwargs["mode"] == _expected("fast", escalated_key)
+        assert spy.call_args.kwargs["mode"] == _declared_mode("fast", escalated_key)
         assert ctx.primary_mode == "fast"  # type: ignore[attr-defined]

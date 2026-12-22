@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from personal_agent.config import settings
+from personal_agent.config import resolve_role_model_key, settings
 from personal_agent.config.selection import set_current_selection
 from personal_agent.governance.models import Mode
 from personal_agent.llm_client.models import Dialect
@@ -254,13 +254,16 @@ async def test_the_emits_say_what_the_replaced_mechanisms_no_longer_do(
 def test_a_local_primary_with_an_image_answers_from_the_vision_model_and_has_the_paid_cap(
     select: Any,
 ) -> None:
-    """An image pins the turn to the ``vision`` role (claude_sonnet): a priced model."""
+    """An image pins the turn to the ``vision`` role: a priced model."""
     select(_LOCAL)
     assert ex._resolve_max_iterations(_ctx()) == 50
     image_turn = _ctx(attachments=(_IMAGE,))
     assert ex._resolve_max_iterations(image_turn) == 25
     assert ex._answering_is_local(image_turn) is False
-    assert ex._resolve_answering_deployment(image_turn).deployment_key == _PAID  # type: ignore[union-attr]
+    assert (
+        ex._resolve_answering_deployment(image_turn).deployment_key  # type: ignore[union-attr]
+        == resolve_role_model_key("vision")
+    )
 
 
 @pytest.mark.asyncio

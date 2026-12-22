@@ -1,8 +1,8 @@
 """FRE-958/ADR-0145 D1 (FRE-1445) regression guard.
 
 The ``sub_agent`` role binds ``inherit``: it resolves to whatever the
-``primary`` binding resolves to (today, ``qwen3.8-flash-next``), never to a
-hardcoded literal. Before FRE-1443/FRE-1445 that meant a *different* catalog
+``primary`` binding resolves to, never to a hardcoded literal. Before
+FRE-1443/FRE-1445 that meant a *different* catalog
 key from primary's (a dedicated local instruct twin, or a background model);
 under `inherit` the two roles now DELIBERATELY resolve to the same catalog
 key. The FRE-958 bug this file guards against — the sub-agent dispatch client
@@ -28,13 +28,16 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from personal_agent.config.model_loader import resolve_role_target
+from personal_agent.config.model_loader import load_model_config, resolve_role_target
 from personal_agent.llm_client.factory import get_llm_client
 from personal_agent.llm_client.litellm_client import LiteLLMClient
 from personal_agent.llm_client.models import Placement
 from personal_agent.llm_client.types import ModelRole
 from personal_agent.security import DomainGuard
 from personal_agent.telemetry.trace import SystemTraceContext
+
+# A local Qwen4 deployment, used as an input where the property under test belongs to it.
+_LOCAL_QWEN4 = "qwen4-35b-a3b"
 
 
 class TestSubAgentResolution:
@@ -45,22 +48,23 @@ class TestSubAgentResolution:
         sub_key, sub_def = resolve_role_target("sub_agent")
         primary_key, _ = resolve_role_target("primary")
 
-        assert sub_key == primary_key == "qwen4-35b-a3b"
+        assert sub_key == primary_key
         assert sub_def is not None
         assert sub_def.default_mode == "worker"
 
     def test_builds_local_client_matching_its_deployment_placement(self) -> None:
-        """sub_agent dispatches at local placement — qwen3.8-flash-next's.
+        """sub_agent dispatches at the placement of its resolved deployment.
 
-        Corroborating only, same as before FRE-1445: both roles are
-        ``slm_local``, so a fallback to primary's binding would satisfy this
-        assertion too. Kept because it still catches a client built for the
-        wrong *placement* (a cloud client for a local deployment).
+        Corroborating only, same as before FRE-1445: both roles resolve to the same
+        deployment, so a fallback to primary's binding would satisfy this assertion too.
+        Kept because it still catches a client built for the wrong *placement* (a cloud
+        client for a local deployment).
         """
+        key, _ = resolve_role_target("sub_agent")
         client = get_llm_client(role_name=ModelRole.SUB_AGENT.value)
 
         assert isinstance(client, LiteLLMClient)
-        assert client.placement is Placement.LOCAL
+        assert client.placement is load_model_config().placement_of(key)
 
     def test_sub_agent_mode_differs_from_primarys_even_though_the_key_is_shared(self) -> None:
         """The FRE-958 bug's successor assertion, stated for the `inherit` shape.
@@ -72,8 +76,10 @@ class TestSubAgentResolution:
         resolved definition, distinctly from primary's own `default` mode —
         a fallback to primary's binding would collapse this to `default` too.
         """
-        _, sub_def = resolve_role_target("sub_agent")
-        _, primary_def = resolve_role_target("primary")
+        # Both roles land on a local Qwen4 deployment, an input here: "worker turns thinking off
+        # while the default mode turns it on" is a property of Qwen4, not of the live primary.
+        _, sub_def = resolve_role_target("sub_agent", model_key=_LOCAL_QWEN4)
+        _, primary_def = resolve_role_target("primary", model_key=_LOCAL_QWEN4)
 
         sub_mode = sub_def.resolve_mode()
         primary_mode = primary_def.resolve_mode()
@@ -116,7 +122,7 @@ class TestSubAgentWorkerPresetReachesTheWire:
     the model's default (thinking on, billed)". Reading ``resolve_mode()`` back
     (as ``TestSubAgentResolution`` above does) cannot rule that out on its own —
     the client still has to actually build the request from it. This asserts
-    the real primary deployment's ``worker`` mode (``qwen4-35b-a3b`` since FRE-1804) against the
+    the real catalog's ``worker`` mode of a local Qwen4 deployment against the
     kwargs ``litellm.acompletion`` receives when a real ``sub_agent`` client
     dispatches, mirroring the deleted ``qwen3.8-flash-next-instruct`` entry's
     preset exactly.
@@ -125,13 +131,17 @@ class TestSubAgentWorkerPresetReachesTheWire:
     async def test_worker_thinking_and_sampler_preset_dispatched_on_the_real_catalog(
         self,
     ) -> None:
-        _, model_def = resolve_role_target("sub_agent")
+        # The property under test is the worker preset of a local Qwen4 deployment on the wire,
+        # so the deployment is an input here and the bound primary is not read (FRE-1920).
+        _, model_def = resolve_role_target("sub_agent", model_key=_LOCAL_QWEN4)
         assert model_def is not None
         assert model_def.provider is not None
+        mode = model_def.resolve_mode()
+        assert mode.enable_thinking is False  # the worker preset turns thinking off
 
         client = LiteLLMClient(
             model_id=model_def.id,
-            model_key="qwen4-35b-a3b",
+            model_key=_LOCAL_QWEN4,
             provider=model_def.provider,
             max_tokens=model_def.max_tokens,
             budget_role="sub_agent",
@@ -151,14 +161,15 @@ class TestSubAgentWorkerPresetReachesTheWire:
             )
         kwargs = dict(acompletion.call_args.kwargs)
 
+        # What the worker mode declares is what reaches the wire.
         assert kwargs["extra_body"]["chat_template_kwargs"] == {
             "preserve_thinking": False,
             "enable_thinking": False,
         }
-        assert kwargs["temperature"] == 0.7
-        assert kwargs["top_p"] == 0.8
-        assert kwargs["presence_penalty"] == 1.5
-        assert kwargs["extra_body"]["top_k"] == 20
-        assert kwargs["extra_body"]["min_p"] == 0.0
-        assert kwargs["extra_body"]["repetition_penalty"] == 1.0
-        assert kwargs["max_tokens"] == 8192
+        assert kwargs["temperature"] == mode.temperature
+        assert kwargs["top_p"] == mode.top_p
+        assert kwargs["presence_penalty"] == mode.presence_penalty
+        assert kwargs["extra_body"]["top_k"] == mode.top_k
+        assert kwargs["extra_body"]["min_p"] == mode.min_p
+        assert kwargs["extra_body"]["repetition_penalty"] == mode.repeat_penalty
+        assert kwargs["max_tokens"] == model_def.max_tokens

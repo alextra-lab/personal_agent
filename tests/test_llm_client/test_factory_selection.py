@@ -16,10 +16,10 @@ from collections.abc import Iterator
 import pytest
 
 from personal_agent.config import load_model_config
+from personal_agent.config.model_loader import resolve_role_model_key
 from personal_agent.config.selection import _current_selection, set_current_selection
 from personal_agent.llm_client.factory import get_llm_client
 from personal_agent.llm_client.litellm_client import LiteLLMClient
-from personal_agent.llm_client.models import Placement
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +30,11 @@ def _reset_context() -> Iterator[None]:
         yield
     finally:
         _current_selection.reset(s_token)
+
+
+def _other_than(default_key: str) -> str:
+    """A cloud chat deployment that is not ``default_key``, to inject as a selection."""
+    return "claude_sonnet" if default_key != "claude_sonnet" else "claude_haiku"
 
 
 class TestPrimarySelectionDispatch:
@@ -53,21 +58,20 @@ class TestPrimarySelectionDispatch:
         assert client.model_id == load_model_config().models["claude_sonnet"].id
 
     def test_noncatalog_selection_falls_back_to_default(self) -> None:
-        """AC-4c — a non-catalog key for primary → the local default, not empty/arbitrary."""
+        """AC-4c — a non-catalog key for primary → the bound default, not empty/arbitrary."""
         client = get_llm_client("primary", selection_key="no_such_model_xyz")
 
-        # primary's default (qwen4-35b-a3b) is local. Since ADR-0141 D1
-        # the class is the same for both placements, so what identifies the
-        # fallback is the client's placement, not its type.
+        # Since ADR-0141 D1 the class is the same for both placements, so what identifies the
+        # fallback is the deployment that the client was built for.
         assert isinstance(client, LiteLLMClient)
-        assert client.placement is Placement.LOCAL
+        assert client.model_id == load_model_config().models[resolve_role_model_key("primary")].id
 
     def test_wrong_kind_selection_falls_back_to_default(self) -> None:
-        """A wrong-kind catalog key (embedding) for primary → the local default."""
+        """A wrong-kind catalog key (embedding) for primary → the bound default."""
         client = get_llm_client("primary", selection_key="embedding")
 
         assert isinstance(client, LiteLLMClient)
-        assert client.placement is Placement.LOCAL
+        assert client.model_id == load_model_config().models[resolve_role_model_key("primary")].id
 
 
 class TestPinnedRoleGuardrail:
@@ -75,18 +79,22 @@ class TestPinnedRoleGuardrail:
 
     def test_pinned_role_ignores_explicit_selection_key(self) -> None:
         """entity_extraction (pinned) resolves to its default even with a selection_key."""
-        client = get_llm_client("entity_extraction", selection_key="claude_sonnet")
+        default_key = resolve_role_model_key("entity_extraction")
+        injected = _other_than(default_key)
+        client = get_llm_client("entity_extraction", selection_key=injected)
 
         assert isinstance(client, LiteLLMClient)
         assert client.budget_role == "entity_extraction"
-        # Its configured default (gpt-5.4-mini), NOT the injected claude_sonnet.
-        assert client.model_id == load_model_config().models["gpt-5.4-mini"].id
+        # Its configured default, NOT the injected key.
+        assert client.model_id == load_model_config().models[default_key].id
+        assert client.model_id != load_model_config().models[injected].id
 
     def test_pinned_role_ignores_selection_context(self) -> None:
         """A selection context entry for a pinned role is structurally ignored."""
-        set_current_selection({"entity_extraction": "claude_sonnet"})
+        default_key = resolve_role_model_key("entity_extraction")
+        set_current_selection({"entity_extraction": _other_than(default_key)})
 
         client = get_llm_client("entity_extraction")
 
         assert isinstance(client, LiteLLMClient)
-        assert client.model_id == load_model_config().models["gpt-5.4-mini"].id
+        assert client.model_id == load_model_config().models[default_key].id

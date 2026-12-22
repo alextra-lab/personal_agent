@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 
 from personal_agent.config.model_loader import (
+    CATALOG_PATH,
     ModelRoleError,
     _load_role_matrix,
+    load_model_config,
     resolve_role_model_key,
 )
 
@@ -29,56 +31,15 @@ def _clear_matrix_cache():
     _load_role_matrix.cache_clear()
 
 
-class TestRolesResolveToTheAllValue:
-    """AC-1's mechanism half: every role resolves to its single `all:` value.
-
-    FRE-916 phase 2 collapsed the divergence axis, so there is no longer a
-    per-profile variant to compare against — the assertion is simply that each
-    role dereferences to its declared key.
-    """
-
-    @pytest.mark.parametrize(
-        ("role", "expected"),
-        [
-            # `sub_agent` is deliberately absent: ADR-0121 T5 (FRE-920, master
-            # gate 2026-07-20) removed its matrix entry as a stale duplicate of
-            # the Layer-3 binding — it was never actually resolved through this
-            # matrix (see TestUndeclaredRole below for the now-undeclared case).
-            ("primary", "qwen4-35b-a3b"),
-            ("entity_extraction", "gpt-5.4-mini"),
-            ("captains_log", "qwen4-35b-a3b"),
-            ("insights", "claude_sonnet"),
-            ("compressor", "gpt-5.4-mini"),
-            ("embedding", "embedding"),
-            ("reranker", "reranker"),
-            ("reranker_fallback", "reranker_fallback"),
-        ],
-    )
-    def test_resolves_to_declared_key(self, role: str, expected: str) -> None:
-        assert resolve_role_model_key(role, config_path=_CATALOG) == expected
-
-
-class TestCompressorNoLongerDiverges:
-    """`compressor` resolves to one model (ADR-0121, FRE-916).
-
-    It used to resolve to its own role name as a catalog key — gpt-5.4-nano
-    locally, gpt-5.4-mini in cloud. That split was the clearest case of a role
-    name masquerading as a model: `compressor` was never a model, and the two
-    files disagreed about which one it meant. With nano retired it binds to
-    gpt-5.4-mini, and phase 2 removed the second file entirely, so there is no
-    per-profile value left to diverge.
-    """
-
-    def test_resolves_to_gpt_5_4_mini(self) -> None:
-        assert resolve_role_model_key("compressor", config_path=_CATALOG) == "gpt-5.4-mini"
-
-
 class TestConfigPathDefaultsToTheSingleCatalog:
     def test_config_path_none_uses_the_catalog_constant(self) -> None:
         """No settings monkeypatch: the catalog is a module constant since
         FRE-916 phase 2 deleted settings.model_config_path.
+
+        Every production call site passes no path, and the golden snapshot passes the
+        catalog explicitly, so this is the one check that the default path is that catalog.
         """
-        assert resolve_role_model_key("entity_extraction") == "gpt-5.4-mini"
+        assert CATALOG_PATH == _CATALOG
 
 
 class TestUndeclaredRole:
@@ -99,16 +60,14 @@ class TestPreviouslyBindingOnlyRolesNowResolve:
     shape of the fold, not a regression.
     """
 
-    @pytest.mark.parametrize(
-        ("role", "expected"),
-        [
-            ("artifact_builder", "gpt-6.1-sol"),
-            ("sub_agent", "qwen4-35b-a3b"),
-            ("vision", "claude_sonnet"),
-        ],
-    )
-    def test_resolves_via_bindings(self, role: str, expected: str) -> None:
-        assert resolve_role_model_key(role, config_path=_CATALOG) == expected
+    @pytest.mark.parametrize("role", ["artifact_builder", "sub_agent", "vision"])
+    def test_resolves_via_bindings(self, role: str) -> None:
+        """The role resolves, and to a deployment that the catalog defines.
+
+        Which deployment it is belongs to ``catalog_snapshot_golden.json`` (FRE-1920).
+        """
+        key = resolve_role_model_key(role, config_path=_CATALOG)
+        assert key in load_model_config(_CATALOG).models
 
 
 class TestMatrixMissing:

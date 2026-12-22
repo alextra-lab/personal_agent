@@ -19,6 +19,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from personal_agent.config import load_model_config, resolve_role_model_key
 from personal_agent.gateway.app import create_gateway_router
 
 _TEST_USER_ID = UUID("00000000-0000-0000-0000-000000000001")
@@ -526,7 +527,7 @@ def test_get_session_stale_stored_key_provenance_is_default() -> None:
             resp = client.get(f"/api/v1/sessions/{sid}", headers=_AUTH_HEADERS)
 
     body = resp.json()
-    assert body["primary_selection"] == "qwen4-35b-a3b"  # guardrail fell back to default
+    assert body["primary_selection"] == resolve_role_model_key("primary")  # fell back to default
     assert body["selection_provenance"] == "default"  # NOT 'server-hydrated'
 
 
@@ -584,7 +585,7 @@ def test_get_session_selection_defaults_when_no_row() -> None:
             resp = client.get(f"/api/v1/sessions/{sid}", headers=_AUTH_HEADERS)
 
     body = resp.json()
-    assert body["primary_selection"] == "qwen4-35b-a3b"
+    assert body["primary_selection"] == resolve_role_model_key("primary")
     assert body["selection_provenance"] == "default"
 
 
@@ -642,8 +643,9 @@ def test_get_session_context_max_defaults_when_no_selection() -> None:
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["primary_selection"] == "qwen4-35b-a3b"
-    assert body["context_max"] == 131072  # qwen4, full pooled --ctx-size (--kv-unified), FRE-1427
+    primary_key = resolve_role_model_key("primary")
+    assert body["primary_selection"] == primary_key
+    assert body["context_max"] == load_model_config().models[primary_key].context_length
 
 
 def test_get_session_context_max_resolution_failure_surfaces_as_500() -> None:
@@ -1073,6 +1075,9 @@ def test_get_session_config_ignores_a_stored_row_that_no_turn_reads() -> None:
     db_session = AsyncMock()
     sid = str(uuid4())
     session_model = _make_session_model(session_id=sid, execution_profile="local")
+    default = resolve_role_model_key("artifact_builder")
+    # A stored key that is not the binding default, so that showing it would be visible.
+    stored = "claude_sonnet" if default != "claude_sonnet" else "claude_haiku"
 
     with ExitStack() as stack:
         stack.enter_context(_patched_user_resolver())
@@ -1081,7 +1086,7 @@ def test_get_session_config_ignores_a_stored_row_that_no_turn_reads() -> None:
             patch(
                 _SELECTION_GET_ALL,
                 new_callable=AsyncMock,
-                return_value={"primary": "claude_sonnet", "artifact_builder": "claude_sonnet"},
+                return_value={"primary": "claude_sonnet", "artifact_builder": stored},
             )
         )
         stack.enter_context(
@@ -1094,7 +1099,8 @@ def test_get_session_config_ignores_a_stored_row_that_no_turn_reads() -> None:
 
     builder = resp.json()["roles"]["artifact_builder"]
     assert builder["provenance"] == "default"
-    assert builder["resolved"] != "claude_sonnet"
+    assert builder["resolved"] == default
+    assert builder["resolved"] != stored
     assert builder["candidates"]  # the DecisionCard still reads the builder candidates
 
 
@@ -1156,11 +1162,10 @@ def test_get_session_config_no_selection_row_falls_back_to_binding_default() -> 
             resp = client.get(f"/api/v1/sessions/{sid}/config", headers=_AUTH_HEADERS)
 
     roles = resp.json()["roles"]
-    assert roles["primary"]["resolved"] == "qwen4-35b-a3b"
-    assert roles["artifact_builder"]["resolved"] == "gpt-6.1-sol"
-    assert (
-        roles["sub_agent"]["resolved"] == "qwen4-35b-a3b"
-    )  # ADR-0145 D1 (FRE-1445): sub_agent inherits the primary's resolved deployment
+    assert roles["primary"]["resolved"] == resolve_role_model_key("primary")
+    assert roles["artifact_builder"]["resolved"] == resolve_role_model_key("artifact_builder")
+    # ADR-0145 D1 (FRE-1445): sub_agent inherits the primary's resolved deployment
+    assert roles["sub_agent"]["resolved"] == roles["primary"]["resolved"]
 
 
 def test_get_session_config_selection_store_failure_logs_trace_id() -> None:

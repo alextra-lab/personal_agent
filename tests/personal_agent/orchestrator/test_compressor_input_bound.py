@@ -1,7 +1,8 @@
 """FRE-1863: the compaction summary call must not itself pass the compressor's window.
 
 The compressor role is its own deployment (``config/model_roles.yaml``): on a Qwen4 session it is
-a paid cloud model with a 128,000-token window, not the Mac pool. The call carries a system
+a paid cloud model, not the Mac pool. Its window is read from the bound deployment (FRE-1920). The
+middle band below is sized to exceed twice a window of about 128,000 tokens. The call carries a system
 prompt, the formatted middle band and an output cap of 320 tokens. The formatted band is bounded
 to what remains of the window. The real client is never reached: ``get_llm_client_for_key`` is
 patched in every test.
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from personal_agent.config.model_loader import resolve_role_definition
 from personal_agent.llm_client.token_counter import estimate_tokens
 from personal_agent.orchestrator.context_compressor import (
     _COMPRESSOR_SYSTEM_PROMPT,
@@ -28,7 +30,7 @@ from personal_agent.orchestrator.context_compressor import (
 from personal_agent.orchestrator.within_session_compression import compact_turn_in_place
 
 _WORDS = "alpha bravo charlie delta echo foxtrot golf hotel india juliet "
-_COMPRESSOR_WINDOW = 128_000  # gpt-5.4-mini, config/models.yaml
+_COMPRESSOR_WINDOW = resolve_role_definition("compressor").context_length  # type: ignore[union-attr]
 _OUTPUT = 320
 
 

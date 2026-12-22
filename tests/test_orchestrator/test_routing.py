@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from personal_agent.config import resolve_role_model_key
 from personal_agent.exceptions import AttachmentUnsupportedError
 from personal_agent.governance.models import Mode
 from personal_agent.llm_client import ModelRole
@@ -156,9 +157,7 @@ class TestRoutingFlow:
         assert "What is Python?" in str(call.kwargs["messages"])
 
     @patch("personal_agent.llm_client.factory.get_llm_client")
-    async def test_single_model_mode_uses_primary_for_chat(
-        self, mock_client_class: Any
-    ) -> None:
+    async def test_single_model_mode_uses_primary_for_chat(self, mock_client_class: Any) -> None:
         """PRIMARY is always used for chat requests in two-tier model (ADR-0033)."""
         mock_client = AsyncMock()
         configure_mock_llm_client_model_configs(mock_client)
@@ -264,12 +263,12 @@ class TestVisionRouting:
     def test_no_image_attachment_is_noop(self) -> None:
         """No raster image attachment — returns the calling role's own resolved key."""
         ctx = self._make_ctx(())
-        assert _resolve_vision_routing_key(ctx, "primary") == "qwen4-35b-a3b"
+        assert _resolve_vision_routing_key(ctx, "primary") == resolve_role_model_key("primary")
 
     def test_non_raster_attachment_is_noop(self) -> None:
         """A PDF attachment (ADR-0102 territory) never triggers vision routing."""
         ctx = self._make_ctx((self._make_attachment(content_type="application/pdf"),))
-        assert _resolve_vision_routing_key(ctx, "primary") == "qwen4-35b-a3b"
+        assert _resolve_vision_routing_key(ctx, "primary") == resolve_role_model_key("primary")
 
     def test_image_attachment_resolves_to_pinned_vision_role(self) -> None:
         """A raster image always resolves via the pinned ``vision`` binding —

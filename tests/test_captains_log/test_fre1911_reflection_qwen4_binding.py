@@ -1,11 +1,14 @@
-"""FRE-1911: ``captains_log`` binds local Qwen4 in its ``default`` mode.
+"""FRE-1911: the reflection call site reads its mode from the ``captains_log`` binding.
 
 The reflection resolves its role to a DEPLOYMENT key (``resolve_role_model_key`` returns the
 key, not the binding), so the binding's ``mode`` reaches the call only because the call site
-passes it. These tests pin what the owner chose: thinking on, effort high, BACKGROUND priority,
-and a request budget above the measured worst case (104 s). Since FRE-1938 the reflection is one
-call through the real ``LiteLLMClient``; the requests are captured at ``litellm.acompletion`` and
-no socket opens and no model is called.
+passes it. FRE-1920: which deployment and mode the binding names is stated in
+``catalog_snapshot_golden.json``. The wire tests here take a local Qwen4 deployment as an input,
+because "thinking on, effort high" and the BACKGROUND slot are properties of a local Qwen4 call and
+not of the binding. The request budget reads the bound deployment, because it is a rule for any
+model (above the measured worst case, 104 s). Since FRE-1938 the reflection is one call through the
+real ``LiteLLMClient``; the requests are captured at ``litellm.acompletion`` and no socket opens and
+no model is called.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from uuid import uuid4
 import pytest
 
 from personal_agent.captains_log import reflection
-from personal_agent.config import load_model_config, settings
+from personal_agent.config import load_model_config, resolve_role_model_key, settings
 from personal_agent.llm_client.concurrency import (
     InferenceConcurrencyController,
     InferencePriority,
@@ -28,6 +31,7 @@ from personal_agent.llm_client.concurrency import (
 )
 from tests._helpers.reflection_call import RATIONALE, reflection_text
 
+# A local Qwen4 deployment, used as an input (see the module docstring).
 _DEPLOYMENT = "qwen4-35b-a3b"
 _THINKING_ON = {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": "high"}
 _THINKING_OFF = {"preserve_thinking": False, "enable_thinking": False}
@@ -73,9 +77,19 @@ class _RecordingController(InferenceConcurrencyController):
 
 
 async def _reflect(
-    *, mode: str | None = "default", controller: _RecordingController | None = None
+    *,
+    mode: str | None = "default",
+    controller: _RecordingController | None = None,
+    deployment: str | None = None,
 ) -> tuple[dict[str, Any], Any]:
-    """Run the real reflection on the real Qwen4 client; return what reached litellm."""
+    """Run the real reflection; return what reached litellm.
+
+    Args:
+        mode: The binding mode that the call site passes.
+        controller: A recording concurrency controller, or ``None``.
+        deployment: A deployment key that the reflection resolves instead of the bound one, or
+            ``None`` to use the bound deployment.
+    """
     captured: dict[str, Any] = {}
 
     def _fake_acompletion(**kwargs: Any) -> Any:
@@ -106,6 +120,10 @@ async def _reflect(
             patch.object(settings, "slm_base_url", "http://slm.invalid"),
         ):
             stack.enter_context(p)
+        if deployment is not None:
+            stack.enter_context(
+                patch("personal_agent.config.resolve_role_model_key", return_value=deployment)
+            )
         if controller is not None:
             set_inference_concurrency_controller(controller)
             stack.callback(set_inference_concurrency_controller, None)
@@ -127,19 +145,10 @@ def _template_kwargs(captured: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
-def test_binding_is_local_qwen4_in_default_mode() -> None:
-    """The committed binding names Qwen4 and its default mode."""
-    binding = load_model_config().roles["captains_log"]
-
-    assert binding.deployment == _DEPLOYMENT
-    assert binding.mode == "default"
-    assert reflection._binding_mode() == "default"
-
-
 @pytest.mark.asyncio
 async def test_reflection_sends_thinking_on_and_high_effort() -> None:
-    """AC-1: the reflection request carries enable_thinking true and reasoning_effort high."""
-    captured, entry = await _reflect()
+    """AC-1: on local Qwen4 in default mode, the request carries thinking on and effort high."""
+    captured, entry = await _reflect(deployment=_DEPLOYMENT)
 
     assert _template_kwargs(captured) == _THINKING_ON
     assert entry.rationale == RATIONALE, "the canned answer was read as the reflection"
@@ -148,7 +157,7 @@ async def test_reflection_sends_thinking_on_and_high_effort() -> None:
 @pytest.mark.asyncio
 async def test_the_bindings_mode_is_what_the_call_site_passes() -> None:
     """The control: another mode changes the wire, so the mode is read from the binding."""
-    captured, _ = await _reflect(mode="worker")
+    captured, _ = await _reflect(mode="worker", deployment=_DEPLOYMENT)
 
     assert _template_kwargs(captured) == _THINKING_OFF
 
@@ -158,7 +167,7 @@ async def test_reflection_takes_a_background_slot_on_the_local_deployment() -> N
     """AC-2: the local call ranks as BACKGROUND, so owner chat is served first."""
     controller = _RecordingController()
 
-    await _reflect(controller=controller)
+    await _reflect(controller=controller, deployment=_DEPLOYMENT)
 
     assert [(r["role"], r["priority"]) for r in controller.requests] == [
         (_DEPLOYMENT, InferencePriority.BACKGROUND)
@@ -171,6 +180,7 @@ async def test_reflection_request_budget_is_above_the_measured_worst_case() -> N
     """FRE-1902 measured a maximum of 104 s per reflection; the request budget stays above 150 s."""
     captured, _ = await _reflect()
 
-    assert load_model_config().models[_DEPLOYMENT].default_timeout >= 150
+    bound = resolve_role_model_key("captains_log")
+    assert load_model_config().models[bound].default_timeout >= 150
     assert captured["timeout"].read >= 150
     assert captured["max_tokens"] >= 8192, "thinking counts toward max_tokens"

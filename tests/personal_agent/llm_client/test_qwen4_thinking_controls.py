@@ -275,10 +275,6 @@ class TestEntry:
         """ADR-0154 D7 admits a planner mode per deployment by a passing probe. None ran here."""
         assert "planner" not in real_catalog.models[QWEN4].modes
 
-    def test_the_primary_is_qwen4(self, real_catalog: ModelConfig) -> None:
-        """FRE-1804: the owner moved the primary to Qwen4 on 2026-12-05."""
-        assert real_catalog.roles["primary"].deployment == QWEN4
-
 
 # ── AC-2: the request of each mode, and of each effort level, on the wire ────────────────
 
@@ -461,9 +457,9 @@ class TestLoadRefusesBadModes:
 # ── The one-line swap, on a copy of the real files ──────────────────────────────────────
 
 
-_BINDING_LINE = re.compile(
-    r"^(  primary:\s+\{ deployment: )(?:qwen3\.8-flash-next|qwen4-35b-a3b)(, open: true \})$", re.M
-)
+# The primary line, whichever deployment it names: the copy is swapped TO Qwen4, so the test does
+# not depend on the live binding (FRE-1920).
+_BINDING_LINE = re.compile(r"^(  primary:\s+\{ deployment: )[\w.\-]+(, open: true \})$", re.M)
 
 
 def _swapped_root(tmp_path: Path) -> Path:

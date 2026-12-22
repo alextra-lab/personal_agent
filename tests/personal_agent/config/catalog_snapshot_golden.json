@@ -1,4 +1,118 @@
 {
+  "bindings": {
+    "artifact_builder": {
+      "default_timeout": null,
+      "deployment": "gpt-6.1-sol",
+      "max_tokens": null,
+      "mode": null,
+      "open": true,
+      "priority": "USER_FACING"
+    },
+    "captains_log": {
+      "default_timeout": null,
+      "deployment": "qwen4-35b-a3b",
+      "max_tokens": null,
+      "mode": "default",
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "compressor": {
+      "default_timeout": null,
+      "deployment": "gpt-5.4-mini",
+      "max_tokens": null,
+      "mode": null,
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "embedding": {
+      "default_timeout": null,
+      "deployment": "embedding",
+      "max_tokens": null,
+      "mode": null,
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "entailment": {
+      "default_timeout": null,
+      "deployment": "claude_sonnet",
+      "max_tokens": null,
+      "mode": null,
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "entity_extraction": {
+      "default_timeout": null,
+      "deployment": "gpt-5.4-mini",
+      "max_tokens": null,
+      "mode": null,
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "insights": {
+      "default_timeout": null,
+      "deployment": "claude_sonnet",
+      "max_tokens": null,
+      "mode": null,
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "primary": {
+      "default_timeout": null,
+      "deployment": "qwen4-35b-a3b",
+      "max_tokens": null,
+      "mode": null,
+      "open": true,
+      "priority": "USER_FACING"
+    },
+    "reranker": {
+      "default_timeout": null,
+      "deployment": "reranker",
+      "max_tokens": null,
+      "mode": null,
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "reranker_fallback": {
+      "default_timeout": null,
+      "deployment": "reranker_fallback",
+      "max_tokens": null,
+      "mode": null,
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "session_summary": {
+      "default_timeout": null,
+      "deployment": "qwen4-35b-a3b",
+      "max_tokens": null,
+      "mode": "worker",
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "span_extraction": {
+      "default_timeout": null,
+      "deployment": "claude_sonnet",
+      "max_tokens": null,
+      "mode": null,
+      "open": false,
+      "priority": "USER_FACING"
+    },
+    "sub_agent": {
+      "default_timeout": 600,
+      "deployment": "inherit",
+      "max_tokens": 8192,
+      "mode": "worker",
+      "open": true,
+      "priority": "ELEVATED"
+    },
+    "vision": {
+      "default_timeout": null,
+      "deployment": "claude_sonnet",
+      "max_tokens": null,
+      "mode": null,
+      "open": false,
+      "priority": "USER_FACING"
+    }
+  },
   "concurrency": {
     "concurrency": {
       "models": {
@@ -415,6 +529,77 @@
       },
       "key": "embedding"
     },
+    "binding|entailment": {
+      "definition": {
+        "context_length": 200000,
+        "default_timeout": 180,
+        "dialect": "anthropic_adaptive",
+        "endpoint": null,
+        "id": "claude-sonnet-5",
+        "input_cost_per_token": 2e-06,
+        "input_cost_per_token_eur": null,
+        "max_concurrency": 10,
+        "max_tokens": 128000,
+        "min_concurrency": 1,
+        "modes": {
+          "default": {
+            "budget_tokens": null,
+            "effort": "high",
+            "enable_thinking": null,
+            "frequency_penalty": null,
+            "min_p": null,
+            "presence_penalty": null,
+            "reasoning_effort": null,
+            "repeat_penalty": null,
+            "seed": null,
+            "temperature": null,
+            "thinking_budget_tokens": null,
+            "top_k": null,
+            "top_p": null
+          },
+          "fast": {
+            "budget_tokens": null,
+            "effort": "low",
+            "enable_thinking": null,
+            "frequency_penalty": null,
+            "min_p": null,
+            "presence_penalty": null,
+            "reasoning_effort": null,
+            "repeat_penalty": null,
+            "seed": null,
+            "temperature": null,
+            "thinking_budget_tokens": null,
+            "top_k": null,
+            "top_p": null
+          },
+          "worker": {
+            "budget_tokens": null,
+            "effort": "low",
+            "enable_thinking": null,
+            "frequency_penalty": null,
+            "min_p": null,
+            "presence_penalty": null,
+            "reasoning_effort": null,
+            "repeat_penalty": null,
+            "seed": null,
+            "temperature": null,
+            "thinking_budget_tokens": null,
+            "top_k": null,
+            "top_p": null
+          }
+        },
+        "output_cost_per_token": 1e-05,
+        "parallel_tool_calls": true,
+        "placement": "cloud",
+        "provider": "anthropic",
+        "quantization": null,
+        "supports_function_calling": true,
+        "supports_pdf_document": true,
+        "supports_vision": true,
+        "tool_calling_strategy": "native"
+      },
+      "key": "claude_sonnet"
+    },
     "binding|entity_extraction": {
       "definition": {
         "context_length": 128000,
@@ -692,6 +877,178 @@
         "tool_calling_strategy": "disabled"
       },
       "key": "reranker_fallback"
+    },
+    "binding|session_summary": {
+      "definition": {
+        "context_length": 131072,
+        "default_timeout": 600,
+        "dialect": "llamacpp_qwen4",
+        "endpoint": "http://localhost:9099/v1",
+        "id": "unsloth/qwen4-35b-a3b",
+        "input_cost_per_token": null,
+        "input_cost_per_token_eur": null,
+        "max_concurrency": 3,
+        "max_tokens": 16384,
+        "min_concurrency": 1,
+        "modes": {
+          "builder": {
+            "budget_tokens": null,
+            "effort": null,
+            "enable_thinking": true,
+            "frequency_penalty": null,
+            "min_p": 0.0,
+            "presence_penalty": 0.0,
+            "reasoning_effort": "low",
+            "repeat_penalty": 1.0,
+            "seed": null,
+            "temperature": 1.0,
+            "thinking_budget_tokens": 2048,
+            "top_k": 20,
+            "top_p": 0.95
+          },
+          "deep": {
+            "budget_tokens": null,
+            "effort": null,
+            "enable_thinking": true,
+            "frequency_penalty": null,
+            "min_p": 0.0,
+            "presence_penalty": 0.0,
+            "reasoning_effort": "xhigh",
+            "repeat_penalty": 1.0,
+            "seed": null,
+            "temperature": 1.0,
+            "thinking_budget_tokens": null,
+            "top_k": 20,
+            "top_p": 0.95
+          },
+          "default": {
+            "budget_tokens": null,
+            "effort": null,
+            "enable_thinking": true,
+            "frequency_penalty": null,
+            "min_p": 0.0,
+            "presence_penalty": 0.0,
+            "reasoning_effort": "high",
+            "repeat_penalty": 1.0,
+            "seed": null,
+            "temperature": 1.0,
+            "thinking_budget_tokens": null,
+            "top_k": 20,
+            "top_p": 0.95
+          },
+          "fast": {
+            "budget_tokens": null,
+            "effort": null,
+            "enable_thinking": true,
+            "frequency_penalty": null,
+            "min_p": 0.0,
+            "presence_penalty": 0.0,
+            "reasoning_effort": "low",
+            "repeat_penalty": 1.0,
+            "seed": null,
+            "temperature": 1.0,
+            "thinking_budget_tokens": null,
+            "top_k": 20,
+            "top_p": 0.95
+          },
+          "worker": {
+            "budget_tokens": null,
+            "effort": null,
+            "enable_thinking": false,
+            "frequency_penalty": null,
+            "min_p": 0.0,
+            "presence_penalty": 1.5,
+            "reasoning_effort": null,
+            "repeat_penalty": 1.0,
+            "seed": null,
+            "temperature": 0.7,
+            "thinking_budget_tokens": null,
+            "top_k": 20,
+            "top_p": 0.8
+          }
+        },
+        "output_cost_per_token": null,
+        "parallel_tool_calls": true,
+        "placement": "local",
+        "provider": "slm_local",
+        "quantization": "UD-Q8_K_XL",
+        "supports_function_calling": true,
+        "supports_pdf_document": false,
+        "supports_vision": true,
+        "tool_calling_strategy": "native"
+      },
+      "key": "qwen4-35b-a3b"
+    },
+    "binding|span_extraction": {
+      "definition": {
+        "context_length": 200000,
+        "default_timeout": 180,
+        "dialect": "anthropic_adaptive",
+        "endpoint": null,
+        "id": "claude-sonnet-5",
+        "input_cost_per_token": 2e-06,
+        "input_cost_per_token_eur": null,
+        "max_concurrency": 10,
+        "max_tokens": 128000,
+        "min_concurrency": 1,
+        "modes": {
+          "default": {
+            "budget_tokens": null,
+            "effort": "high",
+            "enable_thinking": null,
+            "frequency_penalty": null,
+            "min_p": null,
+            "presence_penalty": null,
+            "reasoning_effort": null,
+            "repeat_penalty": null,
+            "seed": null,
+            "temperature": null,
+            "thinking_budget_tokens": null,
+            "top_k": null,
+            "top_p": null
+          },
+          "fast": {
+            "budget_tokens": null,
+            "effort": "low",
+            "enable_thinking": null,
+            "frequency_penalty": null,
+            "min_p": null,
+            "presence_penalty": null,
+            "reasoning_effort": null,
+            "repeat_penalty": null,
+            "seed": null,
+            "temperature": null,
+            "thinking_budget_tokens": null,
+            "top_k": null,
+            "top_p": null
+          },
+          "worker": {
+            "budget_tokens": null,
+            "effort": "low",
+            "enable_thinking": null,
+            "frequency_penalty": null,
+            "min_p": null,
+            "presence_penalty": null,
+            "reasoning_effort": null,
+            "repeat_penalty": null,
+            "seed": null,
+            "temperature": null,
+            "thinking_budget_tokens": null,
+            "top_k": null,
+            "top_p": null
+          }
+        },
+        "output_cost_per_token": 1e-05,
+        "parallel_tool_calls": true,
+        "placement": "cloud",
+        "provider": "anthropic",
+        "quantization": null,
+        "supports_function_calling": true,
+        "supports_pdf_document": true,
+        "supports_vision": true,
+        "tool_calling_strategy": "native"
+      },
+      "key": "claude_sonnet"
     },
     "binding|sub_agent": {
       "definition": {

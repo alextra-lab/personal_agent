@@ -40,3 +40,17 @@ recall (FRE-1338's incident). Drive eval-gateway turns through
 `scripts/eval/eval_isolation.py`'s `IsolatedArmRunner` instead of a bare HTTP POST — it
 wipes and, if given a `reseed` coroutine, replays any fixture state before every turn, so
 a new eval script inherits isolation without writing wipe/restore code of its own.
+
+**Model bindings (FRE-1920):** `tests/personal_agent/config/catalog_snapshot_golden.json` is the only
+place that states which deployment each role uses, in which mode, and whether it is open. Another test
+that needs a role's model reads the key with `resolve_role_model_key(role)` and names no model. When
+the property under test belongs to a model (local or cloud, thinking mode, price), the test passes that
+deployment as an explicit input and says so. A swap of a binding edits `config/model_roles.yaml` and the
+golden (hand-edit the changed cells; `--write` outside pytest reads the local `.env`). Policy tests
+(for example "only `artifact_builder` binds Sol", "`entity_extraction` is pinned to temperature 0.0")
+stay, and they fail only when their rule breaks.
+
+Known residue (FRE-1920): the tests of local-primary behaviour (`test_local_turn_limits.py`,
+`test_content_widening.py`, `test_fre1515_primary_request_parity.py`, the vision branch of
+`test_seshat_effort_primary_mode.py`) still read the bound primary. A move of `primary` from a local to
+a cloud deployment breaks them. A swap inside the same placement does not.

@@ -2500,7 +2500,7 @@ async def _select_enforcement(ctx: ExecutionContext) -> None:
         trace_id=ctx.trace_id,
         session_id=ctx.session_id,
         model_key=model_key,
-        applied=selection.applied.value,
+        applied_level=selection.applied.value,
         standing=selection.standing.level.value,
         reason=selection.reason.value,
         probation=selection.probation,

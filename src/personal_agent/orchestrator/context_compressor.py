@@ -124,7 +124,7 @@ def _log_role_missing_once(trace_id: str) -> None:
         log.warning(
             "context_compressor_role_missing",
             cause=CAUSE_ROLE_MISSING,
-            fallback="static_marker",
+            fallback_action="static_marker",
             trace_id=trace_id,
             remedy="Add 'compressor' role to config/model_roles.yaml to enable summarisation",
         )

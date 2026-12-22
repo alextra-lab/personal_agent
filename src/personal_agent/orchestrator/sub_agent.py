@@ -1996,7 +1996,7 @@ def _score_schema_landing(
             "structured_landing_invalid",
             provider=provider,
             dialect=getattr(dialect, "value", None),
-            refused=bool(refusal),
+            refused_flag=bool(refusal),
             task=task,
             trace_id=trace_id,
             session_id=session_id,

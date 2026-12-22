@@ -126,7 +126,9 @@ def _clean_slm_cache():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "expected"), [("up", True), ("degraded", True), ("down", False)])
+@pytest.mark.parametrize(
+    ("status", "expected"), [("up", True), ("degraded", True), ("down", False)]
+)
 async def test_local_provider_follows_published_verdict(_clean_slm_cache, status, expected):
     """Only a published 'down' excludes a local provider; 'up'/'degraded' still serve."""
     from personal_agent.observability.slm_health.cache import set_cached_snapshot
@@ -715,3 +717,31 @@ async def test_log_served_catalog_drift_never_raises_on_unreachable_host():
         ),
     ):
         await log_served_catalog_drift(trace_id="t")  # must not raise
+
+
+@pytest.mark.asyncio
+async def test_log_served_catalog_drift_names_its_messages_catalog_findings():
+    """FRE-1904: ``findings`` is a number in the log index, so the messages go in ``catalog_findings``."""
+    config = _local_config(quantization="4bit")
+    served = {
+        "unsloth/qwen3.8-flash-next": ServedModel(
+            id="unsloth/qwen3.8-flash-next", context_length=131072, quantization="UD-IQ4_XS"
+        )
+    }
+    with (
+        patch("personal_agent.config.model_loader.load_model_config", return_value=config),
+        patch(
+            f"{_PKG}.check_local_served_models",
+            new_callable=AsyncMock,
+            return_value={"slm_local": served},
+        ),
+        patch(f"{_PKG}.log") as mock_log,
+    ):
+        await log_served_catalog_drift(trace_id="t")
+
+    events = [
+        c.kwargs for c in mock_log.warning.call_args_list if c.args[0] == "served_catalog_drift"
+    ]
+    assert len(events) == 1
+    assert "UD-IQ4_XS" in events[0]["catalog_findings"][0]
+    assert "findings" not in events[0]

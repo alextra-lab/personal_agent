@@ -502,6 +502,19 @@ async def test_update_changes_only_the_named_fields(google: FakeGoogle) -> None:
 
 
 @pytest.mark.asyncio
+async def test_update_started_event_names_its_fields_changed_fields(google: FakeGoogle) -> None:
+    """FRE-1904: ``changed`` is a boolean in the log index, so the field names go in ``changed_fields``."""
+    event_id = _timed(google, "2027-06-04T09:00:00+02:00", "2027-06-04T10:00:00+02:00")
+    card = await _card(google, event_id)
+    with structlog.testing.capture_logs() as logs:
+        await calendar_update_executor(event_id=event_id, title="Renamed", ctx=_CTX, approval=card)
+    started = [e for e in logs if e["event"] == "calendar_update_started"]
+    assert len(started) == 1
+    assert started[0]["changed_fields"] == ["title"]
+    assert "changed" not in started[0]
+
+
+@pytest.mark.asyncio
 async def test_a_new_start_keeps_the_length_across_the_spring_change(google: FakeGoogle) -> None:
     """A new start keeps the length across the spring change."""
     friday = SPRING - timedelta(days=2)

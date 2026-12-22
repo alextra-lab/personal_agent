@@ -42,6 +42,27 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
+
+def _clamp_value_field(name: str, value: object) -> dict[str, object]:
+    """Name a clamp value by its type, so one log field holds one type (FRE-1904).
+
+    The log index maps ``requested`` and ``applied`` as numbers. A flag goes under ``<name>_flag``
+    and any other value under ``<name>_text``, or Elasticsearch rejects the whole event.
+
+    Args:
+        name: ``requested`` or ``applied``.
+        value: The value before or after the clamp.
+
+    Returns:
+        A one-entry mapping from the field name to the value.
+    """
+    if isinstance(value, bool):
+        return {f"{name}_flag": value}
+    if isinstance(value, (int, float)):
+        return {name: value}
+    return {f"{name}_text": str(value)}
+
+
 _tool_execution_layer: "ToolExecutionLayer | None" = None
 
 
@@ -325,8 +346,8 @@ async def dispatch_tool_call(
                 tool_name=tool_name,
                 principal=principal,
                 param=clamp.param,
-                requested=clamp.requested,
-                applied=clamp.applied,
+                **_clamp_value_field("requested", clamp.requested),
+                **_clamp_value_field("applied", clamp.applied),
             )
 
         # ADR-0156 D9.4: a worker reads only the files its task names. A worker path that

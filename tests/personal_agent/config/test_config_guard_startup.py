@@ -79,7 +79,9 @@ class TestPolicyWarnsAndBoots:
         assert warnings
         event, kwargs = warnings[0]
         assert event == "config_guard_orphan_env_keys"
-        assert any("AGENT_TOTALLY_MADE_UP_KEY" in msg for msg in kwargs["findings"])
+        # FRE-1904: ``findings`` is a number in the log index, so the messages are `orphan_findings`.
+        assert any("AGENT_TOTALLY_MADE_UP_KEY" in msg for msg in kwargs["orphan_findings"])
+        assert "findings" not in kwargs
 
     def test_no_warning_against_real_repo(self, monkeypatch: pytest.MonkeyPatch) -> None:
         warnings: list[tuple[str, dict]] = []

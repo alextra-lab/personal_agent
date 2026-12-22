@@ -441,6 +441,29 @@ class TestAC4FalseDialectReportsAsText:
         assert len(warnings) == 1
 
 
+class TestFRE1904InvalidLandingFieldTypes:
+    """FRE-1904: ``refused`` is a number in the log index, so the boolean is ``refused_flag``."""
+
+    @pytest.mark.asyncio
+    async def test_invalid_landing_names_its_refusal_flag_refused_flag(self) -> None:
+        def _landing(kwargs: dict[str, Any]) -> dict[str, Any]:
+            return _llm_response("prose, not the report schema")
+
+        client = _stub_client(_landing)
+        p1, p2 = _patches()
+        with p1, p2, patch("personal_agent.orchestrator.sub_agent.logger") as mock_log:
+            await run_sub_agent(spec=_researcher_spec(), llm_client=client, trace_id="t")
+
+        events = [
+            c.kwargs
+            for c in mock_log.warning.call_args_list
+            if c.args[0] == "structured_landing_invalid"
+        ]
+        assert len(events) == 1
+        assert events[0]["refused_flag"] is False
+        assert "refused" not in events[0]
+
+
 class TestFRE1500ResponseFormatIsJSONSerializable:
     """FRE-1500 — a nested MappingProxyType survived a shallow ``dict()`` copy.
 

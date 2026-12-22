@@ -250,6 +250,49 @@ async def _generate_vectors(
         ]
 
 
+#: HTTP statuses of a 4xx answer that a second try can still fix: request timeout, too many
+#: requests. Every other 4xx (400, 401, 403, 404, 422) is the same answer next time.
+_RETRYABLE_CLIENT_STATUSES = frozenset({408, 429})
+
+
+def _is_permanent_failure(exc: BaseException) -> bool:
+    """Say whether a second attempt cannot change the outcome (FRE-1120).
+
+    A rejected credential, a bad request and an unresolved role or credential give the same
+    answer on the second try, so the retry would only add latency. A timeout, a refused
+    connection, a 5xx, a 408 and a 429 are transient. A malformed response
+    (:class:`EmbeddingResponseError`) is treated as transient, because a server that answers
+    at the wrong width once can answer correctly the next time.
+
+    The status is read from ``exc.status_code`` (the OpenAI SDK's ``APIStatusError``) or from
+    ``exc.response.status_code`` (``httpx.HTTPStatusError``, the managed path).
+
+    Args:
+        exc: The exception that the first attempt raised.
+
+    Returns:
+        ``True`` when the retry must be skipped.
+    """
+    from personal_agent.config.model_loader import ModelConfigError  # noqa: PLC0415
+
+    if isinstance(exc, ModelConfigError):
+        return True
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    return (
+        isinstance(status, int)
+        and not isinstance(status, bool)
+        and 400 <= status < 500
+        and status not in _RETRYABLE_CLIENT_STATUSES
+    )
+
+
+def _has_zero_vector(vectors: list[list[float]]) -> bool:
+    """Say whether any vector is all zeros, the shape of a failed embedding."""
+    return any(not any(v) for v in vectors)
+
+
 async def _generate_query_vectors(
     texts: list[str],
     settings: AppConfig,
@@ -263,8 +306,11 @@ async def _generate_query_vectors(
     memory. The FRE-1116 analysis caught one that succeeded 37 seconds later, so a transient
     blip is worth one more attempt. The retry waits ``_QUERY_RETRY_DELAY_S``, then runs under a
     ``_QUERY_RETRY_TIMEOUT_S`` deadline. It stacks on the retries the provider client and the
-    managed fallback already make. A second failure propagates to the caller, which returns the
-    zero vector exactly as before.
+    managed fallback already make. A permanent error (:func:`_is_permanent_failure`, for
+    example a 401) is not retried. An all-zero vector in the answer counts as a failed attempt,
+    because the local path returns it without raising. A second failure propagates to the
+    caller, which returns the zero vector exactly as before. A second all-zero answer is
+    returned as it is, for the caller to read as a failure.
 
     Args:
         texts: Already mode-prefixed query texts.
@@ -276,26 +322,33 @@ async def _generate_query_vectors(
         One vector per text.
 
     Raises:
-        Exception: Whatever the second attempt raised. ``asyncio.TimeoutError`` when it hung
-            past the deadline.
+        Exception: The permanent error of the first attempt, or whatever the second attempt
+            raised. ``asyncio.TimeoutError`` when it hung past the deadline.
     """
     try:
-        return await _generate_vectors(texts, settings, trace_id=trace_id, session_id=session_id)
-    except Exception as first_error:
-        logger.warning(
-            "embedding_query_retry",
-            error=str(first_error) or type(first_error).__name__,
-            delay_s=_QUERY_RETRY_DELAY_S,
-            timeout_s=_QUERY_RETRY_TIMEOUT_S,
-            trace_id=trace_id,
-        )
-        await asyncio.sleep(_QUERY_RETRY_DELAY_S)
-        vectors = await asyncio.wait_for(
-            _generate_vectors(texts, settings, trace_id=trace_id, session_id=session_id),
-            timeout=_QUERY_RETRY_TIMEOUT_S,
-        )
+        vectors = await _generate_vectors(texts, settings, trace_id=trace_id, session_id=session_id)
+        if not _has_zero_vector(vectors):
+            return vectors
+        first_error = "the embedder returned a zero vector"
+    except Exception as exc:
+        if _is_permanent_failure(exc):
+            raise
+        first_error = str(exc) or type(exc).__name__
+    logger.warning(
+        "embedding_query_retry",
+        error=first_error,
+        delay_s=_QUERY_RETRY_DELAY_S,
+        timeout_s=_QUERY_RETRY_TIMEOUT_S,
+        trace_id=trace_id,
+    )
+    await asyncio.sleep(_QUERY_RETRY_DELAY_S)
+    vectors = await asyncio.wait_for(
+        _generate_vectors(texts, settings, trace_id=trace_id, session_id=session_id),
+        timeout=_QUERY_RETRY_TIMEOUT_S,
+    )
+    if not _has_zero_vector(vectors):
         logger.info("embedding_query_retry_recovered", trace_id=trace_id)
-        return vectors
+    return vectors
 
 
 async def generate_embedding(

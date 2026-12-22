@@ -39,6 +39,10 @@ MODEL_CALL_ERROR = "model_call_error"
 MODEL_CALL_RETRIED = "model_call_retried"
 HISTORY_SANITISED = "history_sanitised"
 
+# FRE-1120 (ADR-0148): a turn's memory recall failed, as opposed to finding nothing. One event
+# per turn, carrying the cause the turn's evidence record holds. A real empty recall emits none.
+MEMORY_RECALL_FAILED = "memory_recall_failed"
+
 # FRE-1527: a primary-turn call was rejected for exceeding the model's context
 # window and was retried once on a trimmed message list.
 PRIMARY_CONTEXT_WINDOW_TRIMMED = "primary_context_window_trimmed"

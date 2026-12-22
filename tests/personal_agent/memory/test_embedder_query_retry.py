@@ -16,9 +16,12 @@ from contextlib import AbstractContextManager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import openai
 import pytest
 import structlog
 
+from personal_agent.config.model_loader import ModelRoleError
 from personal_agent.memory import embeddings
 from personal_agent.memory.embeddings import generate_embedding, generate_embeddings_batch
 
@@ -111,6 +114,118 @@ class TestQueryEmbeddingRetries:
 
         assert p.await_count == 2
         assert all(any(x != 0.0 for x in v) for v in vectors)
+
+
+def _status_error(status: int) -> openai.APIStatusError:
+    """The error the OpenAI SDK raises for an HTTP *status* (the local and role path)."""
+    request = httpx.Request("POST", "http://localhost:8503/v1/embeddings")
+    response = httpx.Response(status, request=request)
+    return openai.APIStatusError("provider said no", response=response, body=None)
+
+
+def _http_status_error(status: int) -> httpx.HTTPStatusError:
+    """The error ``raise_for_status`` raises on the managed path."""
+    request = httpx.Request("POST", "http://embedder.invalid/v1/embeddings")
+    response = httpx.Response(status, request=request)
+    return httpx.HTTPStatusError("provider said no", request=request, response=response)
+
+
+class TestAPermanentErrorIsNotRetried:
+    """A retry cannot fix a rejected credential or a bad request. It only adds latency."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [400, 401, 403, 404, 422])
+    async def test_an_sdk_client_error_makes_one_attempt(self, status: int) -> None:
+        with _config(), _provider(_status_error(status)) as provider:
+            vector = await generate_embedding("my medication", mode="query")
+
+        assert provider.await_count == 1
+        assert all(x == 0.0 for x in vector)
+
+    @pytest.mark.asyncio
+    async def test_a_managed_path_401_makes_one_attempt(self) -> None:
+        with _config(), _provider(_http_status_error(401)) as provider:
+            await generate_embedding("my medication", mode="query")
+
+        assert provider.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_missing_credential_makes_no_second_resolution(self) -> None:
+        with (
+            patch(
+                "personal_agent.memory.embeddings._get_embedding_config",
+                side_effect=ModelRoleError("credential unset"),
+            ) as config,
+            _provider([_response([0.5] * _DIMS)]) as provider,
+        ):
+            vector = await generate_embedding("my medication", mode="query")
+
+        assert config.call_count == 1
+        assert provider.await_count == 0
+        assert all(x == 0.0 for x in vector)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [408, 429, 500, 502, 503])
+    async def test_a_transient_status_is_retried(self, status: int) -> None:
+        with (
+            _config(),
+            _provider([_status_error(status), _response([0.5] * _DIMS)]) as provider,
+        ):
+            vector = await generate_embedding("my medication", mode="query")
+
+        assert provider.await_count == 2
+        assert any(x != 0.0 for x in vector)
+
+    @pytest.mark.asyncio
+    async def test_a_permanent_error_on_the_retry_still_gives_up(self) -> None:
+        with _config(), _provider([ConnectionError("blip"), _status_error(401)]) as provider:
+            vector = await generate_embedding("my medication", mode="query")
+
+        assert provider.await_count == 2
+        assert all(x == 0.0 for x in vector)
+
+
+class TestAZeroVectorIsAFailedAttempt:
+    """A provider that answers 200 with an all-zero vector raises nothing, yet recall is dead."""
+
+    @pytest.mark.asyncio
+    async def test_a_zero_vector_then_a_real_one_returns_the_real_one(self) -> None:
+        with (
+            _config(),
+            _provider([_response([0.0] * _DIMS), _response([0.5] * _DIMS)]) as provider,
+        ):
+            vector = await generate_embedding("my medication", mode="query")
+
+        assert provider.await_count == 2
+        assert any(x != 0.0 for x in vector)
+
+    @pytest.mark.asyncio
+    async def test_two_zero_vectors_give_up_after_two_attempts(self) -> None:
+        with (
+            _config(),
+            _provider([_response([0.0] * _DIMS), _response([0.0] * _DIMS)]) as provider,
+        ):
+            vector = await generate_embedding("my medication", mode="query")
+
+        assert provider.await_count == 2
+        assert all(x == 0.0 for x in vector)
+
+    @pytest.mark.asyncio
+    async def test_a_batch_with_one_zero_row_is_retried(self) -> None:
+        bad = _response([0.5] * _DIMS, [0.0] * _DIMS)
+        good = _response([0.5] * _DIMS, [0.4] * _DIMS)
+        with _config(), _provider([bad, good]) as provider:
+            vectors = await generate_embeddings_batch(["a", "b"], mode="query")
+
+        assert provider.await_count == 2
+        assert all(any(x != 0.0 for x in v) for v in vectors)
+
+    @pytest.mark.asyncio
+    async def test_a_document_zero_vector_is_not_retried(self) -> None:
+        with _config(), _provider([_response([0.0] * _DIMS)]) as provider:
+            await generate_embedding("a fact", mode="document")
+
+        assert provider.await_count == 1
 
 
 class TestTheRetryIsBounded:

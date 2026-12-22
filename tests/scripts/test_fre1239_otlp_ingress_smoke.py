@@ -171,6 +171,9 @@ def otlp_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Stack]:
         test_block = block.replace("remote_ip 172.25.0.0/16", f"remote_ip {subnet}").replace(
             "not remote_ip 172.25.0.1/32", "not remote_ip 192.0.2.1/32"
         )
+        # The snippet of this import is outside the block. test_caddy_broker_refuse.py tests it.
+        assert "\timport broker_refuse\n" in test_block, "the broker guard import changed"
+        test_block = test_block.replace("\timport broker_refuse\n", "")
         under_test_caddyfile = tmp_dir / "under-test-Caddyfile"
         under_test_caddyfile.write_text(test_block + "\n")
 

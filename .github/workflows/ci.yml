@@ -432,7 +432,7 @@ jobs:
         run: |
           docker run --rm \
             -v "$PWD/config/cloud-sim/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2.11.2-alpine@sha256:fce4f15aad23222c0ac78a1220adf63bae7b94355d5ea28eee53910624acedfa caddy validate --config /etc/caddy/Caddyfile
+            caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 caddy validate --config /etc/caddy/Caddyfile
 
   # ── PWA unit tests ──────────────────────────────────────────────────────────
   # WS2 (Vitest component tests) — added once `make test-pwa` is wired in PR2.

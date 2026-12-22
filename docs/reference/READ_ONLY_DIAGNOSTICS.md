@@ -92,9 +92,9 @@ heredoc that writes a document are text, and they pass.
 
 | Command | Decision |
 |---------|----------|
-| `psql` in `cloud-sim-postgres` (or the compose service `postgres`) with `-c`, `--command`, a pipe, a heredoc, `<<<`, a `<` redirect, or no SQL source | **deny**. The message names `seshat-diag pg`. |
-| The same, with `-f` and one `.sql` file that git tracks under `docker/postgres/` | **ask** |
-| The same, with any other `-f` (a file in `/tmp`, `-f -`, two files, `-f` with `-c`) | **deny** |
+| `psql` in `cloud-sim-postgres` (or the compose service `postgres`) with `-c`, `--command`, a pipe, a heredoc, `<<<`, `<(...)`, or no SQL source | **deny**. The message names `seshat-diag pg`. |
+| The same, with one `-f FILE` or one `< FILE`, where FILE is a plain `.sql` file that git tracks under `docker/postgres/` and that equals its blob in `HEAD` | **ask** |
+| The same, with any other `-f` or `<` (an untracked or edited or staged file, a file in `/tmp`, `-f -`, a symlink to another file, a second input, `<` with `-c` or `-f`, a variable as the path) | **deny** |
 | `psql` in a container that the hook cannot name (`"$PG"`, `$(docker ps -q)`, a container id) | **ask** |
 | `psql -l`, `--version`, `--help`; `pg_dump`, `pg_isready` and other tools in the container | no decision |
 | `cloud-sim-postgres-eval`, the test-stack containers, `seshat-diag` | no decision. The eval container keeps the read-only shape check of FRE-867 (`allow`). |
@@ -108,9 +108,15 @@ that starts a process, `ssh host '...'`, `sudo -u USER docker ...`, `docker run 
 and a psql on the host (the `ask` rule `Bash(psql:*)` covers a command that starts with `psql`). The hook
 stops mistakes. It is not a sandbox.
 
-To apply a migration, use the host `psql "$AGENT_DATABASE_ADMIN_URL" -f docker/postgres/migrations/NNNN_name.sql`
-(the `ask` rule prompts). The container mounts `docker/postgres/init.sql` only, so a `-f` path inside the
-container cannot name a migration file, and `docker exec -i cloud-sim-postgres psql < file` is denied.
+To apply a migration from a Claude session, use
+`docker exec -i cloud-sim-postgres psql -U agent -d personal_agent -v ON_ERROR_STOP=1 < docker/postgres/migrations/NNNN_name.sql`.
+It asks, and the owner approves the committed content. The container mounts `docker/postgres/init.sql` only,
+so a `-f` path inside the container cannot name a migration file. The redirect is the form that works. The hook
+checks the file on the host: a plain `.sql` file under `docker/postgres/`, tracked by git in the repository of the
+session's working directory, equal to its blob in `HEAD` (a symlink is resolved first; an edit, a staged change or a
+new file is denied). The file can change between the check and the run, and the owner sees the command when it asks.
+The host form `psql "$AGENT_DATABASE_ADMIN_URL" -f docker/postgres/migrations/NNNN_name.sql` is not seen by the hook;
+the `ask` rule `Bash(psql:*)` covers it.
 
 Fail mode: the dispatch policy is `open`. A missing script, a payload that is not JSON and a command that
 bash cannot parse give no decision, so a hook fault never blocks every Bash call. An unexpected error in

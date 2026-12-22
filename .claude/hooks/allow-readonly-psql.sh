@@ -3,8 +3,8 @@
 #
 # FRE-1926 changed what this hook does. It no longer auto-allows anything for the PRODUCTION container
 # (cloud-sim-postgres). prod_postgres_guard.py denies SQL text there (-c, --command, a pipe, a heredoc,
-# a here-string, a redirect, an interactive session) and gives "ask" for one `-f` with a file that git
-# tracks under docker/postgres/. Production reads go through scripts/diag/seshat-diag pg '<query>'. The
+# a here-string, an interactive session) and gives "ask" for one `-f FILE` or one `< FILE`, where FILE is
+# a plain .sql file that git tracks under docker/postgres/ and that equals its blob in HEAD. Production reads go through scripts/diag/seshat-diag pg '<query>'. The
 # FRE-867 read-only shape check below stays for the EVAL container only (cloud-sim-postgres-eval, FRE-1706):
 # it holds no production data. Test-stack containers never reach this hook's decision: no rule or
 # decision names them, and the bare `Bash` allow rule in settings.json runs them.

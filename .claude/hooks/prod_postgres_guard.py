@@ -9,10 +9,11 @@ is such a command, and ``agent`` is the superuser. Judging the SQL text cannot m
 (``select lo_create(0)``, ``select pg_reload_conf()`` and ``-U a -U b`` all read as a SELECT). So the
 rule is by container, not by statement text:
 
-* ``psql`` in the production container is denied. One exception: a single ``-f`` that names a file
-  git tracks under ``docker/postgres/`` gives ``ask``. That one rule also covers ``-c``,
-  ``--command``, a pipe, ``<<<``, a heredoc, a ``<`` redirect and an interactive session. The hook
-  does not detect each SQL source, so a source that it does not model is denied too.
+* ``psql`` in the production container is denied. One exception: a single ``-f FILE``, or a single
+  ``< FILE`` redirect, where FILE is a plain ``.sql`` file that git tracks under ``docker/postgres/``
+  and that equals its blob in HEAD, gives ``ask``. Everything else is denied: ``-c``, ``--command``,
+  a pipe, ``<<<``, a heredoc, ``<(...)``, a second input, an interactive session. The hook does not
+  detect each SQL source, so a source that it does not model is denied too.
 * Production reads go through ``scripts/diag/seshat-diag pg '<query>'``.
 * A target that the hook cannot resolve (``"$PG"``, a container id) gives ``ask`` when ``psql`` runs
   in it.
@@ -39,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from role_commands import _HEREDOC, simple_commands
+from role_commands import _ASSIGNMENT, _HEREDOC, _PREFIXES, _tokens, simple_commands
 
 PROD_CONTAINER = "cloud-sim-postgres"
 # The service name in docker-compose.cloud.yml. The test and eval services have other names.
@@ -225,21 +226,81 @@ def _shell_script(words: Sequence[str]) -> str | None:
     return None
 
 
-def _commands(text: str, depth: int = 0) -> Iterator[list[str]]:
-    """Yield the words of every command that ``text`` runs, including nested ones."""
+def _groups(text: str) -> list[tuple[list[str], list[tuple[str, str]]]]:
+    """Split ``text`` into simple commands. Each has its words and its redirects ``(operator, target)``.
+
+    ``role_commands.simple_commands`` drops the redirects. A ``<`` decides whether a ``psql`` in a
+    container reads a committed migration file, so this keeps them.
+    """
+    words: list[str] = []
+    redirects: list[tuple[str, str]] = []
+    groups = [(words, redirects)]
+    operator: str | None = None
+    for token in _tokens(text):
+        if token and set(token) <= set("();<>|&"):
+            if "<" in token or ">" in token:
+                if words and words[-1].isdigit():  # the 2 in 2>&1
+                    words.pop()
+                operator = token
+            else:
+                words, redirects, operator = [], [], None
+                groups.append((words, redirects))
+        elif operator is not None:
+            redirects.append((operator, token))
+            operator = None
+        else:
+            words.append(token)
+    return groups
+
+
+def _strip_prefix(words: Sequence[str]) -> list[str]:
+    """Drop the assignments and the prefix words (``sudo``, ``env``, ``timeout 5``) before a program."""
+    i = 0
+    while i < len(words):
+        if _ASSIGNMENT.match(words[i]):
+            i += 1
+        elif words[i] in _PREFIXES:
+            values = _PREFIXES[words[i]]
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 1
+            i += values
+        else:
+            break
+    return list(words[i:])
+
+
+def _commands(
+    text: str, depth: int = 0, inherited: Sequence[tuple[str, str]] = ()
+) -> Iterator[tuple[list[str], list[tuple[str, str]]]]:
+    """Yield the words and the redirects of every command that ``text`` runs, including nested ones.
+
+    ``inherited`` holds the ``<`` redirects of a shell that runs ``text`` as a ``-c`` script. A command
+    in the script that has no input of its own reads them.
+    """
     if depth > MAX_DEPTH:
         return
-    # Bash drops the heredoc bodies before it reads a substitution, and so does this.
-    flat, inner = _split_substitutions(_HEREDOC.sub(r" \3\n", text))
-    for _assignments, words in simple_commands(flat):
-        yield words
-        program = _base(words[0])
-        if program in _SHELLS or program in _SU:
-            script = _shell_script(words)
+    # Bash drops the heredoc bodies before it reads a substitution, and so does this. The heredoc stays
+    # as a here-string of a dummy word, so that a redirect scan still sees an input that is not a file.
+    flat, inner = _split_substitutions(
+        _HEREDOC.sub(lambda m: f" <<< __heredoc__ {m.group(3)}\n", text)
+    )
+    for raw, own in _groups(flat):
+        if not raw:
+            continue
+        redirects = list(own)
+        if not any("<" in operator for operator, _ in own):
+            redirects += [r for r in inherited if "<" in r[0]]
+        rest = _strip_prefix(raw)
+        if rest and (_base(rest[0]) in _SHELLS or _base(rest[0]) in _SU):
+            script = _shell_script(rest)
             if script is not None:
-                yield from _commands(script, depth + 1)
-        elif program == "eval":
-            yield from _commands(" ".join(words[1:]), depth + 1)
+                yield from _commands(script, depth + 1, redirects)
+                continue
+        for _assignments, words in simple_commands(shlex.join(raw)):
+            yield words, redirects
+            if _base(words[0]) == "eval":
+                yield from _commands(" ".join(words[1:]), depth + 1)
     for text_inside in inner:
         yield from _commands(text_inside, depth + 1)
     for script in _scripts_for_a_shell(text):
@@ -292,7 +353,7 @@ def _exec_target(words: Sequence[str]) -> tuple[str, list[str], bool] | None:
 
 def _psql_calls(inside: Sequence[str]) -> Iterator[list[str]]:
     """Yield the arguments of each ``psql`` that the command inside a container runs."""
-    for words in _commands(shlex.join(inside), 1):
+    for words, _redirects in _commands(shlex.join(inside), 1):
         candidates = words if words[0] in _EXTRA_WRAPPERS else words[:1]
         for start, word in enumerate(candidates):
             if _base(word) == "psql":
@@ -300,11 +361,13 @@ def _psql_calls(inside: Sequence[str]) -> Iterator[list[str]]:
                 break
 
 
-def _is_tracked_migration(path: str, cwd: str | None) -> bool:
-    """True when ``path`` is a ``.sql`` file that git tracks under ``docker/postgres/``.
+def _is_committed_migration(path: str, cwd: str | None) -> bool:
+    """True when ``path`` is a plain ``.sql`` file that git tracks under ``docker/postgres/``, as committed.
 
-    The repository is the one of the session's working directory, not the one that the path names,
-    so a file in a repository that someone planted elsewhere does not count.
+    The owner approves the committed content, so the file must equal its blob in ``HEAD``: an edited,
+    staged or new file is refused. The repository is the one of the session's working directory, not
+    the one that the path names, so a file in a repository that someone planted elsewhere does not
+    count. A symlink is resolved first, so it cannot lead to another file.
     """
     if not path or "$" in path or "`" in path:
         return False
@@ -316,29 +379,43 @@ def _is_tracked_migration(path: str, cwd: str | None) -> bool:
         real = Path(os.path.realpath(candidate))  # resolves "..", and a symlink to elsewhere
         if real.suffix != ".sql" or not real.is_file():
             return False
-        top = subprocess.run(
-            ["git", "-C", base, "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=5, check=False,
-        )  # fmt: skip
+
+        def git(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", "-C", base, *args], capture_output=True, text=True, timeout=5, check=False
+            )
+
+        top = git("rev-parse", "--show-toplevel")
         if top.returncode != 0:
             return False
-        relative = real.relative_to(Path(os.path.realpath(top.stdout.strip()))).as_posix()
+        root = top.stdout.strip()
+        relative = real.relative_to(Path(os.path.realpath(root))).as_posix()
         if not relative.startswith(MIGRATION_ROOT):
             return False
-        tracked = subprocess.run(
-            ["git", "-C", top.stdout.strip(), "ls-files", "--error-unmatch", "--", relative],
-            capture_output=True, text=True, timeout=5, check=False,
-        )  # fmt: skip
-        return tracked.returncode == 0
-    except Exception:  # any failure to prove "tracked" means "not tracked"
+        if git("ls-files", "--error-unmatch", "--", str(real)).returncode != 0:
+            return False
+        committed = git("rev-parse", f"HEAD:{relative}")
+        on_disk = git("hash-object", "--", str(real))
+        return (
+            committed.returncode == 0
+            and on_disk.returncode == 0
+            and committed.stdout.strip() == on_disk.stdout.strip()
+        )
+    except Exception:  # any failure to prove "committed" means "not committed"
         return False
 
 
-def _judge_psql(args: Sequence[str], cwd: str | None) -> Verdict | None:
-    """Judge one ``psql`` that runs in the production container."""
+def _judge_psql(
+    args: Sequence[str], redirects: Sequence[tuple[str, str]], cwd: str | None
+) -> Verdict | None:
+    """Judge one ``psql`` that runs in the production container.
+
+    ``redirects`` are the redirects of the command line that starts it. Only a ``<`` matters here.
+    """
     statements: list[str] = []
     files: list[str] = []
     informational = False
+    stdin = [(operator, target) for operator, target in redirects if "<" in operator]
     i = 0
     while i < len(args):
         arg = args[i]
@@ -373,8 +450,12 @@ def _judge_psql(args: Sequence[str], cwd: str | None) -> Verdict | None:
                 informational = True
     if statements:
         return _DENY
-    if files:
-        if len(files) == 1 and _is_tracked_migration(files[0], cwd):
+    if files:  # exactly one committed file, and no other input
+        if len(files) == 1 and not stdin and _is_committed_migration(files[0], cwd):
+            return _ASK_FILE
+        return _DENY
+    if stdin:  # exactly one `< file`: a heredoc, a here-string and `<(...)` are not files
+        if len(stdin) == 1 and stdin[0][0] == "<" and _is_committed_migration(stdin[0][1], cwd):
             return _ASK_FILE
         return _DENY
     if informational:
@@ -383,7 +464,7 @@ def _judge_psql(args: Sequence[str], cwd: str | None) -> Verdict | None:
 
 
 def _findings(command: str, cwd: str | None) -> Iterator[Verdict]:
-    for words in _commands(command):
+    for words, redirects in _commands(command):
         target = _exec_target(words)
         if target is None:
             continue
@@ -395,7 +476,7 @@ def _findings(command: str, cwd: str | None) -> Iterator[Verdict]:
         if not production and not unresolved:
             continue
         for args in _psql_calls(inside):
-            verdict = _judge_psql(args, cwd)
+            verdict = _judge_psql(args, redirects, cwd)
             if verdict is None:
                 continue
             yield verdict if production else _ASK_UNRESOLVED

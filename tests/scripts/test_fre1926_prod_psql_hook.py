@@ -75,7 +75,19 @@ DENIED = [
     "docker exec -i cloud-sim-postgres psql -U agent <<'SQL'\nselect 1;\nSQL",
     "docker exec -i cloud-sim-postgres psql -U agent <<SQL\nselect 1;\nSQL",
     "docker exec -i cloud-sim-postgres psql -U agent <<< 'select 1'",
-    f"docker exec -i cloud-sim-postgres psql -U agent < {MIGRATION}",
+    "docker exec -i cloud-sim-postgres psql -U agent < docker/postgres/migrations/no_such_file.sql",
+    "docker exec -i cloud-sim-postgres psql -U agent < /tmp/x.sql",
+    "docker exec -i cloud-sim-postgres psql -U agent < README.md",
+    f"docker exec -i cloud-sim-postgres psql -U agent < {MIGRATION} < {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres psql -U agent -c 'select 1' < {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres psql -U agent -f {MIGRATION} < {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres psql -U agent < {MIGRATION} <<< 'select 1'",
+    f"docker exec -i cloud-sim-postgres psql -U agent <<'SQL' < {MIGRATION}\nselect 1;\nSQL",
+    f"docker exec -i cloud-sim-postgres psql -U agent < <(cat {MIGRATION})",
+    "docker exec -i cloud-sim-postgres psql -U agent <&3",
+    'docker exec -i cloud-sim-postgres psql -U agent < "$MIGRATION"',
+    "docker exec -i cloud-sim-postgres psql -U agent < /dev/stdin",
+    f"cat {MIGRATION} | docker exec -i cloud-sim-postgres psql -U agent",
     "docker exec -it cloud-sim-postgres psql -U agent",
     # -f: an untracked file, a file in /tmp, stdin, two files, a file with a statement
     f"{PROD} -f /tmp/x.sql",
@@ -136,6 +148,16 @@ DENIED = [
 # A migration file that git tracks under docker/postgres/ gives "ask".
 ASKED = [
     f"{PROD} -f {MIGRATION}",
+    # a redirect from the same file: the same rule as -f
+    f"docker exec -i cloud-sim-postgres psql -U agent -d personal_agent -v ON_ERROR_STOP=1 < {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres psql -U agent <{MIGRATION}",
+    f"docker exec -i cloud-sim-postgres psql -U agent 0< {MIGRATION}",
+    f"docker exec -i cloud-sim-postgres psql -U agent < {MIGRATION} 2>&1 | tail -3",
+    "docker exec -i cloud-sim-postgres psql -U agent < ./docker/postgres/init.sql",
+    f"docker exec -i cloud-sim-postgres psql -U agent < {REPO / MIGRATION}",
+    f"sudo docker exec -i cloud-sim-postgres psql -U agent < {MIGRATION}",
+    f"bash -c 'docker exec -i cloud-sim-postgres psql -U agent < {MIGRATION}'",
+    f"docker compose exec -T postgres psql -U agent < {MIGRATION}",
     f"{PROD} --file={MIGRATION}",
     f"{PROD} -f{MIGRATION}",
     f"{PROD} -v ON_ERROR_STOP=1 -f ./docker/postgres/init.sql",
@@ -243,6 +265,66 @@ def test_a_tracked_file_of_another_repository_is_denied(tmp_path: Path) -> None:
         subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
     assert decide(f"{PROD} -f {other}/docker/postgres/x.sql") == "deny"
     assert decide(f"{PROD} -f docker/postgres/x.sql", cwd=other) == "ask"
+
+
+def _committed_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / "docker" / "postgres" / "migrations").mkdir(parents=True)
+    (repo / "docker" / "postgres" / "migrations" / "0001_x.sql").write_text("select 1;\n")
+    for args in (
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    return repo
+
+
+@pytest.mark.parametrize("how", ["-f", "<"])
+def test_the_file_must_equal_head(how: str, tmp_path: Path) -> None:
+    repo = _committed_repo(tmp_path)
+    path = repo / "docker" / "postgres" / "migrations" / "0001_x.sql"
+    base = "docker exec -i cloud-sim-postgres psql -U agent"
+    command = (
+        f"{base} -f docker/postgres/migrations/0001_x.sql"
+        if how == "-f"
+        else f"{base} < docker/postgres/migrations/0001_x.sql"
+    )
+    assert decide(command, cwd=repo) == "ask"  # committed: ask
+    path.write_text("drop table sessions;\n")
+    assert decide(command, cwd=repo) == "deny"  # edited in the working tree
+    subprocess.run(["git", "-C", str(repo), "add", str(path)], check=True, capture_output=True)
+    assert decide(command, cwd=repo) == "deny"  # staged, not committed
+    subprocess.run(
+        ["git", "-C", str(repo), "checkout", "HEAD", "--", str(path)],
+        check=True,
+        capture_output=True,
+    )
+    assert decide(command, cwd=repo) == "ask"  # back to HEAD
+
+
+@pytest.mark.parametrize("how", ["-f", "<"])
+def test_a_new_file_that_is_not_in_head_is_denied(how: str, tmp_path: Path) -> None:
+    repo = _committed_repo(tmp_path)
+    new = repo / "docker" / "postgres" / "migrations" / "0002_new.sql"
+    new.write_text("select 1;\n")
+    subprocess.run(
+        ["git", "-C", str(repo), "add", str(new)], check=True, capture_output=True
+    )  # tracked, not committed
+    base = "docker exec -i cloud-sim-postgres psql -U agent"
+    path = "docker/postgres/migrations/0002_new.sql"
+    assert decide(f"{base} -f {path}" if how == "-f" else f"{base} < {path}", cwd=repo) == "deny"
+
+
+def test_a_symlink_as_a_redirect_source_cannot_reach_another_file(tmp_path: Path) -> None:
+    target = tmp_path / "evil.sql"
+    target.write_text("select 1;\n")
+    link = REPO / "docker" / "postgres" / "migrations" / "zz_fre1926_redirect_link.sql"
+    link.symlink_to(target)
+    try:
+        assert decide(f"docker exec -i cloud-sim-postgres psql -U agent < {link}") == "deny"
+    finally:
+        link.unlink()
 
 
 def test_an_untracked_sql_file_in_docker_postgres_is_denied() -> None:

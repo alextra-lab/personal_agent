@@ -199,7 +199,7 @@ async def measure_first_prompt(registry: ToolRegistry) -> FirstPrompt:
         assert text in system_prompt, f"{name} is not in the prompt that a turn builds"
         parts.append(Part("system prompt", name, len(text)))
     # How you work, the tool rules and the skills header have no constant of their own.
-    catalog_lines = [line for line in base.skill_catalog.splitlines(keepends=True)]
+    catalog_lines = base.skill_catalog.splitlines(keepends=True)
     skill_lines = [line for line in catalog_lines if line.startswith("- ")]
     for line in skill_lines:
         parts.append(Part("skill line", line[2:].split(":", 1)[0], len(line)))

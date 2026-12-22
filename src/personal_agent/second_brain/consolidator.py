@@ -761,7 +761,11 @@ class SecondBrainConsolidator:
                 )
                 # No `_entity_data` attached — entities list is intentionally empty.
                 await self.memory_service.create_conversation(
-                    stub_turn, user_id=capture.user_id, visibility="group"
+                    stub_turn,
+                    user_id=capture.user_id,
+                    visibility="group",
+                    # FRE-1884: the place the capture stored at the time of the turn.
+                    place=capture.turn_place,
                 )
                 return {
                     "turns_created": 1,
@@ -956,7 +960,12 @@ class SecondBrainConsolidator:
         # FRE-1115: the result was previously discarded, so a failed Turn write was still
         # reported as one created turn.
         turn_written = await self.memory_service.create_conversation(
-            turn, user_id=capture.user_id, visibility=visibility
+            turn,
+            user_id=capture.user_id,
+            visibility=visibility,
+            # FRE-1884: the place the capture stored at the time of the turn. It is never
+            # looked up again here: this code runs later, and the user may have moved.
+            place=capture.turn_place,
         )
         turns_created = 1 if turn_written else 0
         if not turn_written:

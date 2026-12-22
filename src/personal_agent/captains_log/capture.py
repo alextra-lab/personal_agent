@@ -26,6 +26,7 @@ from personal_agent.captains_log.turn_evidence import (
 )
 from personal_agent.config import get_settings as _get_settings
 from personal_agent.config.settings import Thoroughness
+from personal_agent.geo.turn_place import TurnPlaceRecord
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import get_logger
 from personal_agent.telemetry.redaction import redact_mapping
@@ -113,6 +114,11 @@ class TaskCapture(BaseModel):
     # indistinguishable from a capture gap, which is the failure the contract
     # exists to prevent. All three default so legacy on-disk captures still read.
     evidence_presence: dict[str, EvidenceState] = Field(default_factory=dict)
+    # FRE-1884 (ADR-0035 P2): where the turn took place, taken from the turn's own request at
+    # the time of the turn. Consolidation runs later and reads this, never the current
+    # position. ``None`` means the capture predates the field. An unknown place is a record
+    # with ``place_status="unknown"``.
+    turn_place: TurnPlaceRecord | None = None
 
     @field_validator("user_id", mode="before")
     @classmethod
@@ -284,6 +290,10 @@ def stored_capture_doc(
     a marker, or an empty dict or list for a container), and a warning names the field. The
     record is not lost, and the raw text is not stored.
 
+    **Coordinates stay on disk (FRE-1884).** The ``json`` document, which goes to Elasticsearch,
+    carries the town, the country, the zone and the local time of ``turn_place``, and not the
+    latitude or the longitude. The consolidation reads the file.
+
     The ``*_chars``, ``*_original_bytes`` and ``truncation_ratio`` fields count the original
     text. They do not change, so after a replacement they can differ from the length of the
     stored text. No field of these records holds an offset into a text.
@@ -307,6 +317,11 @@ def stored_capture_doc(
                 error_type=type(exc).__name__,
             )
             stored[key] = _failed_field(capture, key, value)
+    place = stored.get("turn_place")
+    if mode == "json" and isinstance(place, dict):
+        stored["turn_place"] = {
+            k: v for k, v in place.items() if k not in ("latitude", "longitude")
+        }
     return stored
 
 

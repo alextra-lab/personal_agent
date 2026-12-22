@@ -187,7 +187,7 @@ Read the log output. These events show the loading steps:
 
 ```json
 {"event": "loading_app_config", "environment": "development"}
-{"event": "env_files_loaded", "files": [".env"], "environment": "development"}
+{"event": "env_files_loaded", "loaded_files": [".env"], "environment": "development"}
 {"event": "app_config_loaded", "environment": "development", "log_level": "INFO"}
 ```
 

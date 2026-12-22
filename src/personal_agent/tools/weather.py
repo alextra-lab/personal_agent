@@ -17,6 +17,14 @@ from typing import Literal
 import httpx
 
 from personal_agent.config import settings
+from personal_agent.geo.geocoding import (
+    AmbiguousPlaceError,
+    PlaceNotFoundError,
+    RegionNotFoundError,
+    Resolution,
+    describe,
+    lookup_place,
+)
 from personal_agent.geo.places import haversine_km
 from personal_agent.geo.turn_place import current_turn_place
 from personal_agent.security import EgressBlockedError, create_guarded_http_client
@@ -30,6 +38,8 @@ WeatherCode = Literal[
     "missing_location",
     "invalid_coordinates",
     "unknown_location",
+    "ambiguous_location",
+    "region_not_found",
     "http_error",
     "connect_failed",
     "upstream_timeout",
@@ -89,12 +99,6 @@ _WMO_CODES: Mapping[int, str] = {
     99: "Thunderstorm with heavy hail",
 }
 
-# FRE-1940: coordinates that come with a name must lie within this distance of a geocoded
-# candidate for that name, or the forecast is for the named place.
-_AGREE_KM = 25.0
-# The geocoding candidates that the check reads: the most that Open-Meteo returns. A name can
-# match many towns, and the right one is not always among the first.
-_CHECK_CANDIDATES = 100
 # Coordinates this close to the stored position of the turn are that position. The stored
 # node of a position that moved under 1 km keeps its older coordinates, and the model may cut
 # the digits.
@@ -128,11 +132,19 @@ weather_tool = ToolDefinition(
         "Use it for any weather, temperature, rain or wind question; do not use web_search "
         "for a forecast. When the user named a place, pass that name as location and nothing "
         "else: never add coordinates that you know from memory. Pass latitude and longitude "
-        "only when a tool returned them, as it returned them. If a name and "
-        "coordinates disagree by more than 25 km, the forecast is for the name and the result "
-        "says so. Coordinates alone have no place name: the result says so. Name a place only "
-        "when a tool of this turn returned its name. days is 1 to 7 (default 3). The result's "
-        'url is citable. Examples: weather(location="Lyon"), weather(location="Tokyo", days=1).'
+        "only when a tool returned them, as it returned them. "
+        "Many places share a name. When the user or the conversation makes clear which region, "
+        "state or country is meant, pass it as region, or write it after the name "
+        "('Paris, Texas'); never invent one. If the name alone is not enough, the result is an "
+        "error that lists the places: ask the user which one, then call again with region. "
+        "When several places match and one is chosen, the note says why: say which place the "
+        "forecast is for. matched_by says how the place was decided. "
+        "If a name and coordinates disagree by more than 25 km, the forecast is for the name and "
+        "the result says so. Coordinates alone have no place name: the result says so. Name a "
+        "place only when a tool of this turn returned its name. days is 1 to 7 (default 3). "
+        "The result's url is citable. "
+        'Examples: weather(location="Lyon"), weather(location="Tokyo", days=1), '
+        'weather(location="Springfield", region="Illinois").'
     ),
     category="network",
     parameters=[
@@ -142,6 +154,17 @@ weather_tool = ToolDefinition(
             description=(
                 "Place name to geocode, e.g. 'Lyon' or 'Berlin'. A bare city name works best. "
                 "Pass the name the user gave."
+            ),
+            required=False,
+            default=None,
+            json_schema=None,
+        ),
+        ToolParameter(
+            name="region",
+            type="string",
+            description=(
+                "Region, state or country of the place, only when the user or the conversation "
+                "made it clear, e.g. 'Texas' or 'France'. It narrows the places of that name."
             ),
             required=False,
             default=None,
@@ -307,7 +330,12 @@ async def _get_json(client: httpx.AsyncClient, url: str, *, trace_id: str) -> Ma
             reason = str(_mapping(resp.json()).get("reason") or "")
         except ValueError:
             pass
-        log.error("weather_http_error", trace_id=trace_id, status=resp.status_code, url=url)
+        log.error(
+            "weather_http_error",
+            trace_id=trace_id,
+            status=resp.status_code,
+            url=_endpoint(url),
+        )
         temporary = resp.status_code == 429 or resp.status_code >= 500
         raise WeatherError(
             "http_error",
@@ -367,6 +395,15 @@ def _geocode_url(location: str, count: int) -> str:
     return str(httpx.URL(GEOCODING_URL, params={"name": location, "count": count}))
 
 
+def _endpoint(url: str) -> str:
+    """Return a request URL without its query, for a log record.
+
+    The query of a forecast request holds the position of the forecast, and coordinates are
+    private (FRE-230).
+    """
+    return str(httpx.URL(url).copy_with(query=None))
+
+
 async def _geocode(client: httpx.AsyncClient, url: str, *, trace_id: str) -> list[object]:
     """Run one geocoding request and return its candidates, best first.
 
@@ -385,35 +422,6 @@ async def _geocode(client: httpx.AsyncClient, url: str, *, trace_id: str) -> lis
     return results if isinstance(results, list) else []
 
 
-def _hit_position(hit: object) -> tuple[float, float] | None:
-    """Return the valid position of one geocoding candidate, or ``None``."""
-    node = _mapping(hit)
-    try:
-        return (
-            _coordinate(node.get("latitude"), "latitude", 90),
-            _coordinate(node.get("longitude"), "longitude", 180),
-        )
-    except WeatherError:
-        return None
-
-
-def _named(hit: Mapping[str, object]) -> str:
-    """Return ``name, region, country`` of a geocoding candidate."""
-    parts = (hit.get("name"), hit.get("admin1"), hit.get("country"))
-    return ", ".join(str(p) for p in parts if p)
-
-
-def _hit_place(hit: Mapping[str, object], lat: float, lon: float) -> dict[str, object]:
-    """Return the ``location`` of the result for a geocoding candidate at ``lat``, ``lon``."""
-    return {
-        "name": hit.get("name"),
-        "admin1": hit.get("admin1"),
-        "country": hit.get("country"),
-        "latitude": lat,
-        "longitude": lon,
-    }
-
-
 @dataclass(frozen=True)
 class _Resolved:
     """The place that the forecast is for.
@@ -423,68 +431,150 @@ class _Resolved:
         lon: Longitude of the forecast request.
         place: The result's ``location``. It holds a ``name`` only when the place is named.
         label: How the header line names the place.
-        note: A correction or a caveat for the result, or ``None``.
+        matched_by: How the place was decided (the result's ``matched_by``).
+        note: A choice, a correction or a caveat for the result, or ``None``.
     """
 
     lat: float
     lon: float
     place: dict[str, object]
     label: str
+    matched_by: str
     note: str | None = None
 
 
-def _resolve_name(hit: Mapping[str, object], lat: float, lon: float) -> _Resolved:
-    """Resolve a place that the model gave by name alone."""
-    return _Resolved(lat, lon, _hit_place(hit, lat, lon), f"{_named(hit)} ({lat:g}, {lon:g})")
+def _from_resolution(res: Resolution) -> _Resolved:
+    """Turn the decision of :func:`lookup_place` into the place of the forecast."""
+    place = res.place
+    return _Resolved(
+        res.latitude,
+        res.longitude,
+        {
+            "name": place.name,
+            "admin1": place.admin1,
+            "country": place.country,
+            "latitude": res.latitude,
+            "longitude": res.longitude,
+        },
+        f"{place.label} ({res.latitude:g}, {res.longitude:g})",
+        res.matched_by,
+        res.note,
+    )
 
 
-def _resolve_checked(
-    location: str, lat: float, lon: float, candidates: Sequence[object] | None
+def _unchecked(location: str, lat: float, lon: float) -> _Resolved:
+    """The coordinates stand, because the name could not be checked against them."""
+    return _Resolved(
+        lat,
+        lon,
+        {"latitude": lat, "longitude": lon},
+        f"coordinates {lat:g}, {lon:g} (not checked against '{location}')",
+        "coordinates",
+        f"The place name '{location}' could not be checked against the coordinates "
+        "(the geocoding failed or found no match). The forecast is for the coordinates "
+        f"{lat:g}, {lon:g}; it may not be for '{location}'.",
+    )
+
+
+def _turn_position() -> tuple[float, float] | None:
+    """Return the position that this turn carried, or ``None``."""
+    turn = current_turn_place.get()
+    if turn is None or turn.latitude is None or turn.longitude is None:
+        return None
+    return turn.latitude, turn.longitude
+
+
+def _ambiguous(exc: AmbiguousPlaceError) -> WeatherError:
+    """Build the error for a name that several places bear and nothing decides."""
+    first = exc.candidates[0]
+    example = first.admin1 or first.country or ""
+    return WeatherError(
+        "ambiguous_location",
+        f"'{exc.request}' names several places, and nothing in the request tells which one. "
+        f"The largest: {describe(exc.candidates)}.",
+        retryable=False,
+        next_action=(
+            "Do not guess. Ask the user which place they mean. Then call weather again with "
+            f"the same name and region set to its region or country, e.g. "
+            f'weather(location="{exc.request}", region="{example}").'
+        ),
+    )
+
+
+def _region_missing(exc: RegionNotFoundError) -> WeatherError:
+    """Build the error for a region that no place of the name lies in."""
+    listed = f" Places with that name: {describe(exc.candidates)}." if exc.candidates else ""
+    return WeatherError(
+        "region_not_found",
+        f"Open-Meteo has no place '{exc.request}' in '{exc.hint}'.{listed}",
+        retryable=False,
+        next_action=(
+            "Do not guess. Tell the user that no such place was found in that region, and "
+            "ask which place they mean. Or call weather again without the region."
+        ),
+    )
+
+
+async def _resolve_named(
+    client: httpx.AsyncClient,
+    location: str,
+    region: str | None,
+    coordinates: tuple[float, float] | None,
+    *,
+    trace_id: str,
 ) -> _Resolved:
-    """Resolve a name that came with coordinates (FRE-1940).
-
-    The coordinates stand when they lie within 25 km of a candidate, also one that is not the
-    first hit: the nearest such candidate names the place. Otherwise the forecast is for the
-    first hit, and the note says so. With no usable candidate, the coordinates stand and the
-    note says that they could not be checked.
+    """Decide which place a name means (FRE-1940), with the coordinates as one more witness.
 
     Args:
-        location: The place name that the model gave.
-        lat: The model's latitude.
-        lon: The model's longitude.
-        candidates: The geocoding candidates, best first. ``None`` when the call failed.
+        client: The guarded client.
+        location: The place name, with an optional qualifier.
+        region: The region hint, or ``None``.
+        coordinates: The model's coordinates when it gave both.
+        trace_id: Trace id for logging.
 
     Returns:
-        The place for the forecast request.
+        The place for the forecast. With coordinates, a name that cannot be looked up or checked
+        gives the coordinates, with a note.
+
+    Raises:
+        WeatherError: ``unknown_location``, ``ambiguous_location``, ``region_not_found``, or an
+            Open-Meteo failure (only without coordinates).
     """
-    scored: list[tuple[float, Mapping[str, object], float, float]] = []
-    for hit in candidates or []:
-        position = _hit_position(hit)
-        if position is not None:
-            scored.append((haversine_km(lat, lon, *position), _mapping(hit), *position))
-    if not scored:
-        return _Resolved(
-            lat,
-            lon,
-            {"latitude": lat, "longitude": lon},
-            f"coordinates {lat:g}, {lon:g} (not checked against '{location}')",
-            f"The place name '{location}' could not be checked against the coordinates "
-            "(the geocoding failed or found no match). The forecast is for the coordinates "
-            f"{lat:g}, {lon:g}; it may not be for '{location}'.",
+
+    async def fetch(name: str, count: int) -> list[object]:
+        return await _geocode(client, _geocode_url(name, count), trace_id=trace_id)
+
+    try:
+        res = await lookup_place(
+            location,
+            fetch,
+            region=region,
+            coordinates=coordinates,
+            turn_position=_turn_position(),
         )
-    distance, hit, _, _ = min(scored, key=lambda row: row[0])
-    if distance <= _AGREE_KM:
-        return _Resolved(lat, lon, _hit_place(hit, lat, lon), f"{_named(hit)} ({lat:g}, {lon:g})")
-    _, first, first_lat, first_lon = scored[0]
-    return _Resolved(
-        first_lat,
-        first_lon,
-        _hit_place(first, first_lat, first_lon),
-        f"{_named(first)} ({first_lat:g}, {first_lon:g})",
-        f"The coordinates {lat:g}, {lon:g} are {haversine_km(lat, lon, first_lat, first_lon):.0f} "
-        f"km from {_named(first)}, the place that was named ('{location}'). The forecast is "
-        f"for {_named(first)}, not for those coordinates.",
-    )
+    except AmbiguousPlaceError as exc:
+        raise _ambiguous(exc) from exc
+    except RegionNotFoundError as exc:
+        raise _region_missing(exc) from exc
+    except PlaceNotFoundError as exc:
+        if coordinates is not None:
+            return _unchecked(location, *coordinates)
+        log.info("weather_unknown_location", trace_id=trace_id, location=location)
+        raise WeatherError(
+            "unknown_location",
+            f"Open-Meteo found no place named '{location}'.",
+            retryable=False,
+            next_action=(
+                "Call weather again with a bare city name (no region or country "
+                "words), or with latitude and longitude."
+            ),
+        ) from exc
+    except WeatherError, httpx.HTTPError, EgressBlockedError:
+        if coordinates is None:
+            raise
+        log.warning("weather_place_check_failed", trace_id=trace_id)
+        return _unchecked(location, *coordinates)
+    return _from_resolution(res)
 
 
 def _resolve_coordinates(lat: float, lon: float) -> _Resolved:
@@ -521,18 +611,21 @@ def _resolve_coordinates(lat: float, lon: float) -> _Resolved:
                     "longitude": lon,
                 },
                 f"near {town} ({lat:g}, {lon:g})",
+                "turn_position",
             )
         return _Resolved(
             lat,
             lon,
             {"name": turn.town, "country": turn.country, "latitude": lat, "longitude": lon},
             f"{town} ({lat:g}, {lon:g})",
+            "turn_position",
         )
     return _Resolved(
         lat,
         lon,
         {"latitude": lat, "longitude": lon},
         f"coordinates {lat:g}, {lon:g} (place name not known)",
+        "coordinates",
         "This tool does not know the place name of these coordinates. The forecast is for the "
         "coordinates. Name a place only if another tool of this turn returned its name.",
     )
@@ -543,32 +636,41 @@ async def weather_executor(
     latitude: float | None = None,
     longitude: float | None = None,
     days: int | None = None,
+    region: str | None = None,
     *,
     ctx: TraceContext,
 ) -> dict[str, object]:
     """Fetch a forecast from Open-Meteo for a place name or coordinates.
 
+    A name is looked up with :func:`personal_agent.geo.geocoding.lookup_place` (FRE-1940): the
+    qualifier and ``region`` filter the candidates, coordinates that the model gave are a
+    witness, and the position of the turn is the weakest source.
+
     Args:
-        location: Place name to geocode. With both coordinates, it is the check: coordinates
-            more than 25 km from every candidate of the name give the forecast of the first
-            candidate (FRE-1940).
+        location: Place name to geocode, with an optional qualifier ("Paris, Texas").
         latitude: Latitude in degrees.
         longitude: Longitude in degrees.
         days: Forecast days, clamped to 1-7 (default 3).
+        region: Region, state or country that the conversation made clear. It filters the
+            candidates of ``location``.
         ctx: Trace context for logging.
 
     Returns:
         Dict with ``url`` (the forecast request, citable), ``location`` (a ``name`` only when
-        the place is named), ``timezone``, ``days`` and ``text`` (one line per day and per hour,
-        local time, with units). ``note`` is present when the coordinates were corrected,
-        could not be checked, or have no place name.
+        the place is named), ``matched_by`` (how the place was decided: ``name``, ``region``,
+        ``population``, ``nearest``, ``coordinates``, ``turn_position`` or ``name_unmatched``),
+        ``timezone``, ``days`` and ``text`` (one line per day and per hour, local time, with
+        units). ``note`` is present when a choice among several places, a correction or a
+        caveat needs saying.
 
     Raises:
         WeatherError: No location and no coordinates, invalid coordinates, an unknown place,
-            or an Open-Meteo failure (timeout, HTTP error, connection, blocked, bad body).
+            a name that several places bear (``ambiguous_location``), a region that holds no
+            such place (``region_not_found``), or an Open-Meteo failure (timeout, HTTP error, connection, blocked, bad body).
     """
     trace_id = ctx.trace_id
     location = (location or "").strip()
+    region = (region or "").strip() or None
     forecast_days = max(1, min(_DEFAULT_DAYS if days is None else int(days), _MAX_DAYS))
 
     if latitude is None and longitude is None and not location:
@@ -590,53 +692,35 @@ async def weather_executor(
         "weather_started",
         trace_id=trace_id,
         location=location or None,
-        latitude=latitude,
-        longitude=longitude,
+        region=region,
+        has_coordinates=latitude is not None or longitude is not None,
         days=forecast_days,
     )
 
-    url = ""
+    url = GEOCODING_URL if location else FORECAST_URL  # only for the log: no query
     try:
         async with create_guarded_http_client(timeout=settings.weather_timeout_seconds) as client:
             if latitude is not None and longitude is not None:
                 lat = _coordinate(latitude, "latitude", 90)
                 lon = _coordinate(longitude, "longitude", 180)
                 if location:
-                    # FRE-1940: the model gave a name and coordinates. Check one against the other.
-                    url = _geocode_url(location, _CHECK_CANDIDATES)
-                    candidates: list[object] | None
-                    try:
-                        candidates = await _geocode(client, url, trace_id=trace_id)
-                    except WeatherError, httpx.HTTPError, EgressBlockedError:
-                        log.warning("weather_place_check_failed", trace_id=trace_id)
-                        candidates = None
-                    resolved = _resolve_checked(location, lat, lon, candidates)
+                    resolved = await _resolve_named(
+                        client, location, region, (lat, lon), trace_id=trace_id
+                    )
                     log.info(
                         "weather_place_checked",
                         trace_id=trace_id,
+                        matched_by=resolved.matched_by,
                         corrected=resolved.lat != lat or resolved.lon != lon,
                         unchecked="name" not in resolved.place,
                     )
                 else:
                     resolved = _resolve_coordinates(lat, lon)
             else:
-                url = _geocode_url(location, 1)
-                results = await _geocode(client, url, trace_id=trace_id)
-                if not results:
-                    log.info("weather_unknown_location", trace_id=trace_id, location=location)
-                    raise WeatherError(
-                        "unknown_location",
-                        f"Open-Meteo found no place named '{location}'.",
-                        retryable=False,
-                        next_action=(
-                            "Call weather again with a bare city name (no region or country "
-                            "words), or with latitude and longitude."
-                        ),
-                    )
-                hit = _mapping(results[0])
-                lat = _coordinate(hit.get("latitude"), "latitude", 90)
-                lon = _coordinate(hit.get("longitude"), "longitude", 180)
-                resolved = _resolve_name(hit, lat, lon)
+                resolved = await _resolve_named(client, location, region, None, trace_id=trace_id)
+                log.info(
+                    "weather_place_resolved", trace_id=trace_id, matched_by=resolved.matched_by
+                )
 
             url = str(
                 httpx.URL(
@@ -656,7 +740,7 @@ async def weather_executor(
     except WeatherError:
         raise
     except EgressBlockedError as exc:
-        log.warning("weather_blocked", trace_id=trace_id, url=url, reason=exc.reason)
+        log.warning("weather_blocked", trace_id=trace_id, url=_endpoint(url), reason=exc.reason)
         raise WeatherError(
             "blocked_by_domain_guard",
             f"Open-Meteo is blocked by the domain guard [{exc.reason}].",
@@ -664,7 +748,7 @@ async def weather_executor(
             next_action="Do not retry. Tell the user the forecast service is blocked.",
         ) from exc
     except httpx.ConnectError as exc:
-        log.error("weather_connect_failed", trace_id=trace_id, url=url)
+        log.error("weather_connect_failed", trace_id=trace_id, url=_endpoint(url))
         raise WeatherError(
             "connect_failed",
             "Cannot connect to Open-Meteo.",
@@ -672,7 +756,7 @@ async def weather_executor(
             next_action=_RETRY_LATER,
         ) from exc
     except httpx.TimeoutException as exc:
-        log.error("weather_timeout", trace_id=trace_id, url=url)
+        log.error("weather_timeout", trace_id=trace_id, url=_endpoint(url))
         raise WeatherError(
             "upstream_timeout",
             f"Open-Meteo did not answer within {settings.weather_timeout_seconds}s.",
@@ -680,7 +764,9 @@ async def weather_executor(
             next_action=_RETRY_LATER,
         ) from exc
     except Exception as exc:
-        log.error("weather_failed", trace_id=trace_id, url=url, error=str(exc), exc_info=True)
+        log.error(
+            "weather_failed", trace_id=trace_id, url=_endpoint(url), error=str(exc), exc_info=True
+        )
         raise WeatherError(
             "weather_failed",
             f"The forecast request failed: {type(exc).__name__}: {exc}",
@@ -692,7 +778,7 @@ async def weather_executor(
     log.info(
         "weather_completed",
         trace_id=trace_id,
-        url=url,
+        url=_endpoint(url),
         timezone=data.get("timezone"),
         days=forecast_days,
         char_count=len(text),
@@ -700,6 +786,7 @@ async def weather_executor(
     result: dict[str, object] = {
         "url": url,
         "location": resolved.place,
+        "matched_by": resolved.matched_by,
         "timezone": data.get("timezone"),
         "days": forecast_days,
         "text": text,

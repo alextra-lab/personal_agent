@@ -34,6 +34,7 @@ from personal_agent.config.seshat_effort import (
     set_current_effort,
 )
 from personal_agent.config.settings import get_settings
+from personal_agent.geo.turn_place import TurnPlace, current_turn_place
 from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
 from personal_agent.memory.service import MemoryService
 from personal_agent.observability.first_token import (
@@ -78,6 +79,7 @@ from personal_agent.service.turn_place_ingress import build_turn_place
 from personal_agent.sysgraph import SysgraphRepository, set_default_sysgraph_repo
 from personal_agent.telemetry import add_elasticsearch_handler, get_logger
 from personal_agent.telemetry.es_handler import ElasticsearchHandler
+from personal_agent.telemetry.es_logger import ElasticsearchLogger
 from personal_agent.telemetry.spans import close_root_span, open_root_span
 from personal_agent.telemetry.trace import SystemTraceContext, read_or_mint_trace_id
 from personal_agent.transport.agui.live_stream import (
@@ -448,6 +450,8 @@ async def _process_chat_stream_background(
     # FRE-1747: the owner mark binds the same way, from the verified email, so a tool of the
     # owner's own account is offered and run for the owner's turn only.
     owner_token = bind_owner_turn(is_owner_email(user_email))
+    # FRE-1884: the place of this turn, bound before the gateway recall so that recall can rank by it.
+    place_token: contextvars.Token[TurnPlace | None] | None = None
     # FRE-1543: the seq this turn's events follow, once the turn is registered as in flight,
     # and the recorder of the events this turn sends (its call history).
     turn_after_seq: int | None = None
@@ -591,6 +595,17 @@ async def _process_chat_stream_background(
                 log.warning("chat_stream.expansion_budget_failed", trace_id=trace_id, exc_info=True)
                 expansion_budget = 0
 
+            # FRE-1883: where this turn takes place, built once, here, from the request. Built
+            # before the gateway pipeline (FRE-1884) so the recall of the pipeline can use it.
+            turn_place = await build_turn_place(
+                user_id=user_id,
+                trace_id=trace_id,
+                client_timezone=client_timezone,
+                client_position=client_position,
+                memory=memory_service,
+            )
+            place_token = current_turn_place.set(turn_place)
+
             gateway_output = None
             try:
                 from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
@@ -656,14 +671,6 @@ async def _process_chat_stream_background(
                     scheduler.notify_request_start()
                     request_started = True
 
-                # FRE-1883: where this turn takes place, built once, here, from the request.
-                turn_place = await build_turn_place(
-                    user_id=user_id,
-                    trace_id=trace_id,
-                    client_timezone=client_timezone,
-                    client_position=client_position,
-                    memory=memory_service,
-                )
                 result = await orchestrator.handle_user_request(
                     session_id=session_id,
                     user_message=message,
@@ -858,6 +865,8 @@ async def _process_chat_stream_background(
         clear_first_token_clock()
         reset_probe_turn(probe_token)
         reset_owner_turn(owner_token)
+        if place_token is not None:
+            current_turn_place.reset(place_token)
         structlog.contextvars.clear_contextvars()
 
 
@@ -934,6 +943,22 @@ async def _shutdown_es_delivery(handler: ElasticsearchHandler) -> None:
     CaptainLogManager.set_default_es_handler(None)
     set_es_indexer(None)
     await detach_elasticsearch_handler(handler)
+
+
+def _connected_es_logger() -> ElasticsearchLogger | None:
+    """Return the Elasticsearch logger of the gateway handler while it is connected (FRE-1851).
+
+    The brainstem scheduler calls this at each use, so it follows a handler that attaches late
+    (FRE-361) and lets go of one that was closed at shutdown. ``connect()`` sets the client
+    before the server has answered, so ``_connected`` is the check, not the client.
+
+    Returns:
+        The logger, or ``None`` when there is no handler or it is not connected.
+    """
+    handler = es_handler
+    if handler is None or not handler._connected:
+        return None
+    return handler.es_logger
 
 
 async def _wire_es_handler(app: FastAPI, handler: ElasticsearchHandler) -> None:
@@ -1196,8 +1221,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         else:
             # FRE-361: a refusal at this moment (Elasticsearch still starting, or a 401) used to
             # lose Elasticsearch logging until the next restart. Retry in the background, as the
-            # dev broker does. Startup does not wait for it. Components below that take the client
-            # at start (the brainstem jobs) keep running without it until the next start.
+            # dev broker does. Startup does not wait for it. The brainstem scheduler reads the
+            # client through ``_connected_es_logger`` (FRE-1851), so it follows this attach.
             from personal_agent.telemetry.es_attach import retry_es_attach
 
             es_attach_task = asyncio.create_task(
@@ -1340,6 +1365,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     log.info("neo4j_turn_user_id_index_ensured")
                 except Exception as turn_uid_idx_e:
                     log.warning("neo4j_turn_user_id_index_setup_failed", error=str(turn_uid_idx_e))
+                # Ensure the :Location point and (latitude, longitude) indexes (FRE-1884).
+                # Idempotent and additive; the label holds a few hundred nodes.
+                try:
+                    await memory_service.ensure_location_indexes()
+                    log.info("neo4j_location_indexes_ensured")
+                except Exception as loc_idx_e:
+                    log.warning("neo4j_location_indexes_setup_failed", error=str(loc_idx_e))
                 # Ensure Source.source_id uniqueness (ADR-0098 Amendment A4b / FRE-1346).
                 # Idempotent; a plain MERGE guarantees existence but not uniqueness under
                 # concurrency, and a duplicated :Source would read as two distinct sources
@@ -1469,19 +1501,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         or getattr(settings, "promotion_pipeline_enabled", True)
         or getattr(settings, "feedback_polling_enabled", True)
     ):
-        es_client = (
-            es_handler.es_logger.client
-            if (es_handler and getattr(es_handler, "_connected", False))
-            else None
-        )
-        backfill_logger = (
-            es_handler.es_logger
-            if (es_handler and getattr(es_handler, "_connected", False))
-            else None
-        )
+        # FRE-1851: a getter, not a copy of the client. The handler may attach after this point.
         scheduler = BrainstemScheduler(
-            lifecycle_es_client=es_client,
-            backfill_es_logger=backfill_logger,
+            es_logger_getter=_connected_es_logger,
             memory_service=memory_service,
             metrics_daemon=metrics_daemon,
             linear_client=linear_client,
@@ -2791,6 +2813,8 @@ async def chat(
         clear_first_token_clock()
         reset_probe_turn(probe_token)
         reset_owner_turn(owner_token)
+        # FRE-1884: `_chat_impl` binds the place of the turn. Clear it with the other marks.
+        current_turn_place.set(None)
         structlog.contextvars.clear_contextvars()
 
 
@@ -2988,6 +3012,16 @@ async def _chat_impl(
         log.warning("expansion_budget_computation_failed", trace_id=trace_id, exc_info=True)
         expansion_budget = 0
 
+    # FRE-1883, FRE-1884: the place of this turn, built before the gateway recall that uses it.
+    turn_place = await build_turn_place(
+        user_id=request_user.user_id,
+        trace_id=trace_id,
+        client_timezone=client_timezone,
+        client_position=None,
+        memory=memory_service,
+    )
+    current_turn_place.set(turn_place)
+
     gateway_output = None
     try:
         memory_adapter = (
@@ -3058,13 +3092,7 @@ async def _chat_impl(
             eval_mode=(channel.upper() == "EVAL"),
             authenticated=True,
             expansion_budget=expansion_budget,
-            turn_place=await build_turn_place(
-                user_id=request_user.user_id,
-                trace_id=trace_id,
-                client_timezone=client_timezone,
-                client_position=None,
-                memory=memory_service,
-            ),
+            turn_place=turn_place,
             probe_turn=request_user.is_probe,
         )
 

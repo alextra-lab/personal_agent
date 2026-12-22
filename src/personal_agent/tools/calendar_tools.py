@@ -1301,7 +1301,7 @@ async def calendar_update_executor(
     }
     client, zone, source, existing = await _approved_event(event_id, approval, ctx)
     body, changed, note = _plan_update(existing, arguments, zone)
-    log.info("calendar_update_started", trace_id=ctx.trace_id, changed=changed)
+    log.info("calendar_update_started", trace_id=ctx.trace_id, changed_fields=changed)
     updated = await client.patch_event(check_event_id(event_id), body, ctx.trace_id)
     result: dict[str, object] = {**_view(updated, zone), "changed": changed, "timezone": zone.key}
     for note_key, text in (("note", note), ("timezone_note", _zone_note(source, zone))):

@@ -61,7 +61,7 @@ def _open_meteo(request: httpx.Request) -> httpx.Response:
 def test_tool_parameters() -> None:
     """AC-1: location, latitude, longitude and days, all optional."""
     params = {p.name: p for p in weather_tool.parameters}
-    assert set(params) == {"location", "latitude", "longitude", "days"}
+    assert set(params) == {"location", "latitude", "longitude", "days", "region"}
     assert not any(p.required for p in params.values())
 
 
@@ -76,7 +76,7 @@ async def test_location_is_geocoded(monkeypatch: pytest.MonkeyPatch) -> None:
         f"{geo.scheme}://{geo.host}{geo.path}" == "https://geocoding-api.open-meteo.com/v1/search"
     )
     assert geo.params["name"] == "Lyon"
-    assert geo.params["count"] == "1"
+    assert geo.params["count"] == "100"
     forecast = seen[1].url
     assert forecast.params["latitude"] == "45.74906"
     assert forecast.params["longitude"] == "4.84789"

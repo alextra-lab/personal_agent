@@ -248,6 +248,31 @@ from the request to the stored zone to `Europe/Paris`. A request without a posit
 (`geo.api.gouv.fr`, then cities500) runs only when the position moved more than 1 km from the stored one. Coordinates
 stay out of logs and prompts.
 
+**Where a turn took place, in memory (FRE-1884, ADR-0035 P2).** The place of the turn is stored with the turn, so that the
+consolidation, which runs later and outside the turn, never reads the current position. `_write_task_capture` stamps
+`TaskCapture.turn_place` (a `TurnPlaceRecord`: `place_status` `known` or `unknown`, town, country, the node coordinates at
+the `location_precision` of the deployment, the zone that the request carried and the local time of the turn). The capture
+file keeps the coordinates. The Elasticsearch copy has the town, country, zone and local time, and no coordinates. The
+consolidator passes the record to `MemoryService.create_conversation(place=...)`, which sets `Turn.place_status`,
+`Turn.timezone`, `Turn.local_time` and, for a known place with coordinates, links `(:Turn)-[:OCCURRED_AT]->(:Location)`.
+The edge points at the `:Location` node that ingress wrote or reused (a fix within 1 km of the stored position shares the
+stored node). An unknown place sets `place_status: "unknown"` and writes no edge. A capture without `turn_place` (written
+before FRE-1884) gets no place property: there is no backfill. The startup creates `location_point_index` and
+`location_lat_lon_index` (both `IF NOT EXISTS`).
+
+**Recall by place (FRE-1884 part B).** A recalled turn carries `place` (town, country, local time, zone; never a
+coordinate) when the graph stores one: `MemoryService.get_turn_places` reads it, `TurnNode.place` holds it, and the episode
+line that the model reads adds `in <town>, <country>, <HH:MM> local` after the UTC time (nothing when no place is stored).
+`search_memory` returns `place` on each `matched_turns` item. `recall_personal_history` returns `place` on each turn and has
+a `place` parameter (a town): a stored town that matches by name (`geo.geocoding.normalize_name`) wins and nothing is looked
+up; only when none matches does the name go through `geo.geocoding.lookup_place`, and the turns within `AGREE_KM` of the
+place found count. Nothing matches: no turns, and `place_filter.matched_by` is `none`. The ranking: `memory/place_proximity.py`
+adds to the score of a memory a gain of at most `PROXIMITY_WEIGHT` (5 percent) of the score range of the result, falling
+with the distance from the place of the turn (`exp(-d / 50 km)`), and then reorders. It never adds or drops a memory, and
+it never changes a relevance value that the gate reads. It runs on the multipath entity-match path after the rerank and
+the gate, and on the legacy path. A turn with no place keeps today's order. `app.py` builds the place of the turn before
+the gateway pipeline and binds it in `current_turn_place`, so that the recall of the pipeline can read it.
+
 **Session workspace (FRE-1862).** In a chat session, `read`, `write`, `edit` and `run_python` share one folder, which the model
 names `/workspace`. In the gateway it is `<session_workspace_root>/<session-uuid>`
 (`/app/agent_workspace/sessions/<uuid>`). `run_python` mounts it as `/workspace` and starts in it, by the same volume subpath

@@ -1,5 +1,7 @@
 """Tests for conversation context window truncation."""
 
+from unittest.mock import patch
+
 from personal_agent.orchestrator.context_window import (
     TRUNCATION_MARKER,
     _sanitize_tool_pairs,
@@ -244,3 +246,18 @@ def test_estimate_message_tokens_includes_tool_calls() -> None:
         ],
     }
     assert estimate_message_tokens(with_tools) > estimate_message_tokens(plain)
+
+
+def test_unsupported_strategy_event_names_its_fallback_fallback_action() -> None:
+    """FRE-1904: ``fallback`` is a boolean in the log index, so the text goes in ``fallback_action``."""
+    with patch("personal_agent.orchestrator.context_window.log") as mock_log:
+        apply_context_window([_message("user", 10)], 1000, strategy="summarise")
+
+    events = [
+        c.kwargs
+        for c in mock_log.warning.call_args_list
+        if c.args[0] == "unsupported_context_strategy_fallback"
+    ]
+    assert len(events) == 1
+    assert events[0]["fallback_action"] == "truncate"
+    assert "fallback" not in events[0]

@@ -55,7 +55,7 @@ def compute_expansion_budget(
         logger.warning(
             "expansion_budget_missing_metrics",
             metrics=list(metrics.keys()),
-            fallback="max_budget",
+            fallback_action="max_budget",
         )
         return max_budget
 

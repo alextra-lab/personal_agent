@@ -5,7 +5,7 @@ import functools
 import re
 import statistics
 import time
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
@@ -25,7 +25,8 @@ from personal_agent.events import (
     get_event_bus,
 )
 from personal_agent.exceptions import RecallArmFailedError
-from personal_agent.geo.places import Place
+from personal_agent.geo.places import Place, haversine_km
+from personal_agent.geo.turn_place import TurnPlaceRecord, current_turn_place
 from personal_agent.grounding.source_registry import USER_STATED_EXTRACTOR_SENTINEL
 from personal_agent.llm_client import InferencePriority, ModelRole
 from personal_agent.llm_client.cost_tracker import SYSTEM_SESSION_ID
@@ -54,12 +55,14 @@ from personal_agent.memory.models import (
     EntityNode,
     MemoryQuery,
     MemoryQueryResult,
+    RecalledPlace,
     Relationship,
     RelevanceValue,
     SessionNode,
     Stance,
     TurnNode,
 )
+from personal_agent.memory.place_proximity import adjust_scores, reorder_by_proximity
 from personal_agent.memory.provenance import SourceRecord
 from personal_agent.memory.session_digest import (
     TERMINAL_ELIGIBLE_REASONS,
@@ -1331,6 +1334,7 @@ class MemoryService:
         conversation: TurnNode,
         user_id: UUID | None = None,
         visibility: str = "public",
+        place: TurnPlaceRecord | None = None,
     ) -> bool:
         """Create a Turn node in the graph and (optionally) link the participating user.
 
@@ -1358,6 +1362,12 @@ class MemoryService:
             visibility: Visibility scope for the Turn node (FRE-229). Defaults
                 to "public" for backward compatibility; callers should pass
                 "group" for authenticated sessions.
+            place: Where the turn took place, as the capture stored it at the time of the turn
+                (FRE-1884, ADR-0035 P2). ``None`` means the capture has no place record (it
+                predates the field): the Turn gets no place property and no edge. A record
+                with ``place_status="unknown"`` sets ``place_status`` and writes no edge. A
+                known place also links ``(:Turn)-[:OCCURRED_AT]->(:Location)``. This method
+                never reads the current position.
 
         Returns:
             True if successful, False otherwise.
@@ -1414,6 +1424,25 @@ class MemoryService:
                     originating_trace_id=conversation.trace_id,
                     originating_session_id=conversation.session_id,
                 )
+
+                if place is not None:
+                    # The place must never cost a memory: the Turn is written, and the user
+                    # edge and the entities below still have to be. Log the error type only.
+                    try:
+                        await self._write_turn_place(
+                            session,
+                            turn_id=turn_id,
+                            timestamp=conversation.timestamp,
+                            place=place,
+                            trace_id=conversation.trace_id,
+                        )
+                    except Exception as place_exc:
+                        log.warning(
+                            "turn_place_write_failed",
+                            turn_id=turn_id,
+                            trace_id=conversation.trace_id,
+                            error_type=type(place_exc).__name__,
+                        )
 
                 # FRE-343: provenance edge linking the user to this Turn.
                 # MATCH (not MERGE) on :Person — the node must exist
@@ -3699,6 +3728,40 @@ class MemoryService:
             log.error("turn_session_id_index_creation_failed", error=str(e), exc_info=True)
             return False
 
+    async def ensure_location_indexes(self) -> bool:
+        """Create the two ``:Location`` indexes that FRE-1884 needs. Idempotent and additive.
+
+        - ``location_point_index``: a point index on ``Location.point``. ADR-0035 P2 asks
+          for it, and the proximity ranking of the next stage uses it.
+        - ``location_lat_lon_index``: a range index on ``(latitude, longitude)``. The
+          ``OCCURRED_AT`` write matches a node on these two properties on every turn that has
+          a place. Without the index that match scans every ``:Location`` node.
+
+        Both are ``IF NOT EXISTS`` and run on a label with a few hundred nodes (the positions
+        of the owner), so the build is short and takes no lock on the rest of the graph.
+        No existing node is changed.
+
+        Returns:
+            True if both indexes exist or were created.
+        """
+        if not self.connected or not self.driver:
+            return False
+        try:
+            async with self.driver.session() as session:
+                await session.run(
+                    "CREATE POINT INDEX location_point_index IF NOT EXISTS "
+                    "FOR (l:Location) ON (l.point)"
+                )
+                await session.run(
+                    "CREATE INDEX location_lat_lon_index IF NOT EXISTS "
+                    "FOR (l:Location) ON (l.latitude, l.longitude)"
+                )
+            log.info("location_indexes_ensured")
+            return True
+        except Exception as e:
+            log.error("location_indexes_creation_failed", error=str(e), exc_info=True)
+            return False
+
     async def bootstrap_owner_identity(
         self,
         agent_id: str,
@@ -4066,6 +4129,83 @@ class MemoryService:
                 source=source,
                 error=str(e),
             )
+
+    async def _write_turn_place(
+        self,
+        session: Any,
+        *,
+        turn_id: str,
+        timestamp: datetime,
+        place: TurnPlaceRecord,
+        trace_id: str | None,
+    ) -> None:
+        """Write the place of one Turn (FRE-1884, ADR-0035 P2).
+
+        The Turn gets ``place_status`` and, when the turn carried a zone, ``timezone`` and
+        ``local_time``. A known place with coordinates also gets ``OCCURRED_AT`` to the
+        ``:Location`` node at those coordinates. An unknown place gets no edge. The place
+        is the one that the capture stored. Nothing here reads the current position.
+
+        The node is matched on its coordinates, as ``update_person_location`` does. The
+        coordinates are the ones of the node that ingress wrote or reused, so a turn within
+        one km of the stored position shares the stored node. A node that is missing (the
+        position write failed) is created with its point and town.
+
+        Args:
+            session: Open Neo4j session.
+            turn_id: The Turn to update. The Turn is written before this call.
+            timestamp: The time of the turn, for the edge.
+            place: The stored place of the turn.
+            trace_id: Request trace identifier for log correlation.
+        """
+        await session.run(
+            """
+            MATCH (t:Turn {turn_id: $turn_id})
+            SET t.place_status = $place_status,
+                t.timezone = $timezone,
+                t.local_time = $local_time
+            """,
+            turn_id=turn_id,
+            place_status=place.place_status,
+            timezone=place.timezone,
+            local_time=place.local_time,
+        )
+        if place.place_status != "known" or place.latitude is None or place.longitude is None:
+            log.info(
+                "turn_place_written",
+                trace_id=trace_id,
+                turn_id=turn_id,
+                edge=False,
+                **place.log_fields(),
+            )
+            return
+        await session.run(
+            """
+            MATCH (t:Turn {turn_id: $turn_id})
+            MERGE (l:Location {latitude: $latitude, longitude: $longitude})
+              ON CREATE SET l.point = point({latitude: $latitude, longitude: $longitude}),
+                            l.source = 'turn',
+                            l.resolved_at = datetime()
+            SET l.city = coalesce(l.city, $town),
+                l.country = coalesce(l.country, $country),
+                l.point = coalesce(l.point, point({latitude: $latitude, longitude: $longitude}))
+            MERGE (t)-[r:OCCURRED_AT]->(l)
+              ON CREATE SET r.created_at = $timestamp
+            """,
+            turn_id=turn_id,
+            latitude=place.latitude,
+            longitude=place.longitude,
+            town=place.town,
+            country=place.country,
+            timestamp=timestamp.isoformat(),
+        )
+        log.info(
+            "turn_place_written",
+            trace_id=trace_id,
+            turn_id=turn_id,
+            edge=True,
+            **place.log_fields(),
+        )
 
     async def get_person_location(self, user_id: str, trace_id: str) -> dict[str, object] | None:
         """Return a person's current client-provided location.
@@ -4673,6 +4813,18 @@ class MemoryService:
                     reranker_scores=reranker_scores,
                     trace_id=trace_id,
                 )
+
+                # FRE-1884: the legacy path takes the same bounded place gain as the multipath
+                # path, on the score that orders the result. No place for this turn: no change.
+                conversations = await self._with_turn_places(conversations)
+                place_distances = self._distances_from_here(conversations)
+                if place_distances:
+                    relevance_scores = {
+                        turn_id: min(score, 1.0)
+                        for turn_id, score in adjust_scores(
+                            [c.turn_id for c in conversations], relevance_scores, place_distances
+                        ).items()
+                    }
 
                 candidate_set_size = len(conversations)
                 if relevance_bounded and entity_recall:
@@ -5926,6 +6078,146 @@ class MemoryService:
                     return ordered, arms_failed
         return ordered, arms_failed
 
+    async def get_turn_places(self, turn_ids: Sequence[str]) -> dict[str, RecalledPlace]:
+        """Return where and when each of the given turns took place (FRE-1884).
+
+        Read through the ``OCCURRED_AT`` edge of each turn. A turn with no stored place, no
+        town and no local time is absent from the result. A failure gives an empty result:
+        the place is an addition to a recall and never a reason to lose the recall.
+
+        Args:
+            turn_ids: The turns that a recall returned.
+
+        Returns:
+            Turn id to its stored place.
+        """
+        if not turn_ids or not self.connected or not self.driver:
+            return {}
+        places: dict[str, RecalledPlace] = {}
+        try:
+            async with self.driver.session() as session:
+                result = await session.run(
+                    """
+                    UNWIND $ids AS tid
+                    MATCH (t:Turn {turn_id: tid})
+                    OPTIONAL MATCH (t)-[:OCCURRED_AT]->(l:Location)
+                    RETURN t.turn_id AS id, l.city AS town, l.country AS country,
+                           t.local_time AS local_time, t.timezone AS timezone,
+                           l.latitude AS latitude, l.longitude AS longitude
+                    """,
+                    ids=list(turn_ids),
+                )
+                rows = await result.data()
+            for row in rows:
+                if not (
+                    row.get("town") or row.get("local_time") or row.get("latitude") is not None
+                ):
+                    continue
+                places[row["id"]] = RecalledPlace(
+                    town=row.get("town"),
+                    country=row.get("country"),
+                    local_time=row.get("local_time"),
+                    timezone=row.get("timezone"),
+                    latitude=row.get("latitude"),
+                    longitude=row.get("longitude"),
+                )
+        except Exception as exc:
+            log.warning("turn_places_read_failed", error_type=type(exc).__name__)
+            return {}
+        return places
+
+    async def _with_turn_places(self, conversations: list[TurnNode]) -> list[TurnNode]:
+        """Return the conversations with the stored place of each (FRE-1884).
+
+        The order and the set are unchanged.
+
+        Args:
+            conversations: The turns that a recall returned.
+
+        Returns:
+            Copies that carry ``place`` where the graph holds one.
+        """
+        places = await self.get_turn_places([c.turn_id for c in conversations])
+        if not places:
+            return conversations
+        return [
+            c.model_copy(update={"place": places[c.turn_id]}) if c.turn_id in places else c
+            for c in conversations
+        ]
+
+    @staticmethod
+    def _distances_from_here(conversations: Sequence[TurnNode]) -> dict[str, float]:
+        """Return the distance in km from the place of this turn to each recalled turn.
+
+        Empty when this turn has no place. That is the case where the order must stay as it
+        is today. A recalled turn with no stored coordinates is absent.
+
+        Args:
+            conversations: Turns that carry ``place`` (see ``_with_turn_places``).
+
+        Returns:
+            Turn id to distance in km.
+        """
+        here = current_turn_place.get()
+        if here is None or here.latitude is None or here.longitude is None:
+            return {}
+        return {
+            c.turn_id: haversine_km(
+                here.latitude, here.longitude, c.place.latitude, c.place.longitude
+            )
+            for c in conversations
+            if c.place is not None
+            and c.place.latitude is not None
+            and c.place.longitude is not None
+        }
+
+    def _order_turns_by_place(
+        self,
+        conversations: list[TurnNode],
+        relevance_scores: Mapping[str, float],
+        relevance_values: Mapping[str, RelevanceValue],
+        *,
+        trace_id: str | None,
+    ) -> list[TurnNode]:
+        """Reorder the recalled turns by relevance plus a bounded place gain (FRE-1884).
+
+        Runs after the rerank and after the choice of the result set, so it changes neither
+        the set nor any relevance value that a gate reads. It only reorders turns whose
+        relevance is close (see ``place_proximity``). A turn without a place returns the
+        order unchanged.
+
+        Args:
+            conversations: The result set, with ``place``, in recall order.
+            relevance_scores: Fused-rank score of each turn.
+            relevance_values: The reranker value of each item, keyed by kind and id.
+            trace_id: Request trace identifier for log correlation.
+
+        Returns:
+            The same turns in the new order.
+        """
+        distances = self._distances_from_here(conversations)
+        if len(conversations) < 2 or not distances:
+            return conversations
+        ids = [c.turn_id for c in conversations]
+        reranked = {
+            i: relevance_values[relevance_value_key("turn", i)].score
+            for i in ids
+            if relevance_value_key("turn", i) in relevance_values
+        }
+        # One score space for the whole set: reranker scores when every turn has one, else rank.
+        scores = reranked if len(reranked) == len(ids) else dict(relevance_scores)
+        order = reorder_by_proximity(ids, scores, distances)
+        by_id = {c.turn_id: c for c in conversations}
+        if order != ids:
+            log.info(
+                "place_proximity_reordered",
+                trace_id=trace_id,
+                candidates=len(ids),
+                with_place=len(distances),
+                moved=sum(1 for a, b in zip(ids, order, strict=True) if a != b),
+            )
+        return [by_id[i] for i in order]
+
     @staticmethod
     def _turn_node_from_node(node: Any) -> TurnNode:
         """Build a TurnNode from a raw Neo4j Turn node (shared resolver helper)."""
@@ -6042,6 +6334,13 @@ class MemoryService:
                     _record_relevance_value(relevance_values, "entity", entity.entity_id, item)
                 if len(conversations) + len(entities) >= query.limit:
                     break
+
+        # FRE-1884: where and when each turn took place, then a bounded reorder by the place of
+        # this turn. After the rerank and the result limit: the set and every gate value stay.
+        conversations = await self._with_turn_places(conversations)
+        conversations = self._order_turns_by_place(
+            conversations, relevance_scores, relevance_values, trace_id=trace_id
+        )
 
         accessed_entity_ids = list(query.entity_names or [])
         for conversation in conversations:

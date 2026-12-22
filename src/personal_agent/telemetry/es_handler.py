@@ -709,7 +709,7 @@ class ElasticsearchHandler(logging.Handler):
             raise ESHandlerLoopError(f"{action} called from a loop that does not own this handler")
         return owner
 
-    async def connect(self) -> bool:
+    async def connect(self, *, log_failure: bool = True) -> bool:
         """Connect to Elasticsearch and take ownership of the running loop.
 
         Calling this on an already-connected handler is a defined transition,
@@ -726,6 +726,9 @@ class ElasticsearchHandler(logging.Handler):
         drain is not attempted-and-suppressed in that case: it would raise
         :class:`ESHandlerLoopError` and take the reconnect down with it.
 
+        Args:
+            log_failure: Log a failed connect. ``False`` for a quiet retry (FRE-1851).
+
         Returns:
             True if connected successfully.
         """
@@ -739,7 +742,9 @@ class ElasticsearchHandler(logging.Handler):
             await self._stop_consumer()
 
         self._connect_attempted = True
-        self._connected = await self.es_logger.connect()
+        self._connected = await (
+            self.es_logger.connect() if log_failure else self.es_logger.connect(log_failure=False)
+        )
         if not self._connected:
             return False
 

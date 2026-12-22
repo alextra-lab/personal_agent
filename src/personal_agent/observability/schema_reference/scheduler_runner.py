@@ -17,6 +17,7 @@ import httpx
 
 from personal_agent.config.settings import get_settings
 from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
+from personal_agent.observability import outage_latch
 from personal_agent.observability.schema_reference import policy
 from personal_agent.observability.schema_reference.collect import (
     AsyncElasticsearchReader,
@@ -75,12 +76,15 @@ async def run_scheduled_schema_reference_check(
     try:
         ctx = SystemTraceContext.new("schema_reference_check")
         if es_client is None:
-            log.warning(
-                "schema_reference_check_skipped_no_es_client",
-                trace_id=ctx.trace_id,
-                component="schema_reference",
-            )
+            # Once per outage, not per retry (FRE-1851).
+            if outage_latch.first_miss("schema_reference_check_skipped_no_es_client"):
+                log.warning(
+                    "schema_reference_check_skipped_no_es_client",
+                    trace_id=ctx.trace_id,
+                    component="schema_reference",
+                )
             return None
+        outage_latch.present("schema_reference_check_skipped_no_es_client")
         pg_conn = await _open_pg_conn()
         neo4j_driver = _open_neo4j_driver()
         http = create_guarded_http_client(

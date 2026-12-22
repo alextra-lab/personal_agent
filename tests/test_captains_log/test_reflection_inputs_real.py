@@ -40,6 +40,7 @@ from personal_agent.captains_log.reflection import (
     _build_failure_path_input,
     _summarize_telemetry,
 )
+from tests._helpers.reflection_call import reflection_response
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 _TRACES: dict[str, list[dict[str, Any]]] = json.loads(
@@ -434,44 +435,20 @@ class TestEvalReflectionLeavesSysgraphAlone:
         assert len(repo.writes) == 1
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("dspy_available", [True, False])
-    async def test_generate_reflection_entry_threads_eval_mode(self, dspy_available: bool) -> None:
-        """Both generation paths (DSPy and the manual fallback) honour ``eval_mode``."""
+    async def test_generate_reflection_entry_threads_eval_mode(self) -> None:
+        """The generation path honours ``eval_mode``: no sysgraph write for an eval turn."""
         from personal_agent.captains_log import reflection
 
         repo = _StubSysgraphRepo()
-        manual_reply = json.dumps(
-            {
-                "rationale": "r",
-                "proposed_change": {
-                    "what": "Add retry logic",
-                    "why": "w",
-                    "how": "h",
-                    "category": "reliability",
-                    "scope": "llm_client",
-                },
-                "supporting_metrics": [],
-                "impact_assessment": None,
-            }
+        answer = reflection_response(
+            proposed_change_what="Add retry logic",
+            proposed_change_category="reliability",
+            proposed_change_scope="llm_client",
         )
-        client = SimpleNamespace(respond=AsyncMock(return_value={"content": manual_reply}))
-
-        async def _to_thread(fn: Any, **kwargs: Any) -> Any:
-            return fn(**kwargs)
-
-        def _dspy(**_: Any) -> tuple[CaptainLogEntry, list[str]]:
-            return _entry_with_proposal(), []
-
-        model_def = SimpleNamespace(provider="local", id="m", max_tokens=100)
+        client = SimpleNamespace(respond=AsyncMock(return_value=answer))
         with ExitStack() as stack:
             for p in (
                 patch.object(reflection, "_fetch_trace_events", AsyncMock(return_value=[])),
-                patch.object(reflection, "DSPY_AVAILABLE", dspy_available),
-                patch.object(reflection, "generate_reflection_dspy", new=_dspy),
-                patch.object(reflection.asyncio, "to_thread", new=_to_thread),
-                patch.object(
-                    reflection, "resolve_dspy_target", return_value=("k", model_def, False)
-                ),
                 patch.object(reflection, "get_llm_client_for_key", return_value=client),
             ):
                 stack.enter_context(p)

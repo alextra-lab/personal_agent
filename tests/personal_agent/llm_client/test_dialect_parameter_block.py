@@ -234,19 +234,17 @@ class TestNoSamplerReachesSonnet:
         assert [field for field in _ALL_SAMPLERS if field in captured] == []
 
     @pytest.mark.asyncio
-    async def test_the_reflection_fallback_sends_no_sampler(self) -> None:
+    async def test_the_reflection_call_sends_no_sampler(self) -> None:
         """The live latent defect: reflection sent temperature=0.3 to a model that rejects it.
 
-        Driven through ``generate_reflection_entry`` itself with DSPy unavailable,
-        because the ticket rules out adjudicating this from a completed Sonnet
-        turn — the factory path already sends no sampler, so such a turn passes
-        while this path still leaks.
+        Driven through ``generate_reflection_entry`` itself, because the ticket rules
+        out adjudicating this from a completed Sonnet turn. Since FRE-1938 the
+        reflection has this one call path, and it sends no sampler.
         """
         from personal_agent.captains_log import reflection
 
         captured: dict[str, Any] = {}
         with (
-            patch.object(reflection, "DSPY_AVAILABLE", False),
             patch(
                 "personal_agent.captains_log.reflection._fetch_trace_events",
                 AsyncMock(return_value=[]),
@@ -262,7 +260,7 @@ class TestNoSamplerReachesSonnet:
                 reply_length=5,
             )
 
-        assert captured, "the fallback never dispatched — the test proves nothing"
+        assert captured, "the reflection never dispatched — the test proves nothing"
         assert [field for field in _ALL_SAMPLERS if field in captured] == []
 
 

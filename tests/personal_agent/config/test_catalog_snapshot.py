@@ -386,7 +386,7 @@ _BEHAVIOUR_FIELDS: tuple[str, ...] = (
     "id",
     "provider",
     # Placement decides local vs cloud parameter shape within LiteLLMClient
-    # (factory.py, dspy_adapter.py). Its predecessor `provider_type` was added to this list
+    # (factory.py). Its predecessor `provider_type` was added to this list
     # after a code review found that omitting it let a local<->cloud flip pass
     # green — local inference silently billed through LiteLLM, or cloud
     # inference posted at the SLM tunnel. FRE-916 phase 2 deleted the field in

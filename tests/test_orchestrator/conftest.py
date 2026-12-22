@@ -1,8 +1,8 @@
 """Conftest for orchestrator tests.
 
 Prevents reflection from calling the live primary model in unit tests.
-The reflection path (executor → generate_reflection_entry → reflection_dspy →
-ModelRole.PRIMARY) resolves its own LLM client internally, bypassing any
+The reflection path (executor → generate_reflection_entry → LiteLLMClient →
+the captains_log role) resolves its own LLM client internally, bypassing any
 executor-level patches. This fixture blocks that path for all non-integration tests.
 """
 

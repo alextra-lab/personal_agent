@@ -499,7 +499,6 @@ class TestAdr0105SourceDiscriminatorConvergence:
         producer_files = [
             src_root / "insights" / "engine.py",
             src_root / "captains_log" / "reflection.py",
-            src_root / "captains_log" / "reflection_dspy.py",
         ]
         for f in producer_files:
             text = f.read_text(encoding="utf-8")

@@ -1,5 +1,8 @@
 # DSPy Prototype Evaluation (E-008)
 
+> **FRE-1938 (2026-12-22):** DSPy was removed from the project. The prototype scripts of this
+> directory were deleted with the dependency. The write-ups below stay as the record of E-008.
+
 This directory contains the prototype evaluation comparing DSPy vs manual approaches for:
 1. Captain's Log reflection generation
 2. Router decision logic

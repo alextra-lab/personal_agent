@@ -138,7 +138,7 @@ class FunctionEntry(NamedTuple):
 
 
 class ClassDocEntry(NamedTuple):
-    """DSPy signature — docstring is the prompt contract."""
+    """Pydantic model — its docstring and its field descriptions are the prompt contract."""
 
     component_id: str
     filepath: Path
@@ -219,16 +219,22 @@ LEAF_PROMPTS: list[ConstantEntry | FunctionEntry | ClassDocEntry] = [
             "per connected user. Cannot be extracted statically."
         ),
     ),
-    ClassDocEntry(
-        "reflection_dspy_signature",
-        SRC_ROOT / "captains_log" / "reflection_dspy.py",
-        "GenerateReflection",
+    ConstantEntry(
+        "reflection_objective",
+        SRC_ROOT / "captains_log" / "reflection_output.py",
+        "REFLECTION_OBJECTIVE",
         "STATIC",
     ),
-    ConstantEntry(
-        "reflection_manual_fallback",
-        SRC_ROOT / "captains_log" / "reflection.py",
-        "REFLECTION_PROMPT",
+    ClassDocEntry(
+        "reflection_input_texts",
+        SRC_ROOT / "captains_log" / "reflection_output.py",
+        "ReflectionInputs",
+        "STATIC",
+    ),
+    ClassDocEntry(
+        "reflection_output_schema",
+        SRC_ROOT / "captains_log" / "reflection_output.py",
+        "ReflectionOutput",
         "STATIC",
     ),
     ConstantEntry(
@@ -298,12 +304,12 @@ ORCHESTRATOR_COMPONENTS = [
 
 
 # ---------------------------------------------------------------------------
-# DSPy signature extraction
+# Pydantic model text extraction
 # ---------------------------------------------------------------------------
 
 
-def _extract_dspy_signature_doc(filepath: Path, classname: str) -> str:
-    """Extract the docstring + field descriptors from a DSPy Signature class."""
+def _extract_model_field_texts(filepath: Path, classname: str) -> str:
+    """Extract the docstring + ``Field(description=...)`` texts from a Pydantic model class."""
     source = filepath.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(filepath))
     for node in ast.walk(tree):
@@ -314,7 +320,7 @@ def _extract_dspy_signature_doc(filepath: Path, classname: str) -> str:
         docstring = ast.get_docstring(node)
         if docstring:
             parts.append(f"[Class docstring]\n{docstring}")
-        # Field descriptors (dspy.InputField / dspy.OutputField with desc=)
+        # Field descriptions (pydantic.Field with description=)
         for stmt in node.body:
             if not isinstance(stmt, ast.AnnAssign):
                 continue
@@ -322,7 +328,7 @@ def _extract_dspy_signature_doc(filepath: Path, classname: str) -> str:
             if not isinstance(stmt.value, ast.Call):
                 continue
             for kw in stmt.value.keywords:
-                if kw.arg == "desc" and isinstance(kw.value, ast.Constant):
+                if kw.arg == "description" and isinstance(kw.value, ast.Constant):
                     parts.append(f"[{field_name}] {kw.value.value}")
         return "\n\n".join(parts)
     raise ValueError(f"Class {classname!r} not found in {filepath}")
@@ -482,7 +488,7 @@ def _render_corpus() -> str:
                     line = node.lineno
                     break
             try:
-                text = _extract_dspy_signature_doc(filepath, entry.classname)
+                text = _extract_model_field_texts(filepath, entry.classname)
             except ValueError as exc:
                 warnings.append(f"⚠ {exc}")
                 text = "(extraction failed)"
@@ -496,7 +502,7 @@ def _render_corpus() -> str:
                 f"| | |\n"
                 f"|---|---|\n"
                 f"| **Cache tier** | {tier_sym} {cache_tier} — {TIER_NOTE[cache_tier]} |\n"
-                f"| **Token count** | {token_count:,} (docstring + field descriptors) |\n"
+                f"| **Token count** | {token_count:,} (docstring + field descriptions) |\n"
                 f"| **Source** | {source_ref} |\n\n"
                 f"```\n{text}\n```\n"
             )

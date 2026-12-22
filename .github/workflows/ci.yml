@@ -126,7 +126,7 @@ jobs:
 
       # config/governance/budget.yaml is gitignored (FRE-1238) — real spend caps
       # do not live in a public repo — so a CI checkout has only the template.
-      # Several unit tests exercise production paths (dspy_gate, the migration
+      # Several unit tests exercise production paths (the cost-gated client tests, the migration
       # scripts' cost-gate setup) that call load_budget_config() internally, and
       # that loader is deliberately strict: no fallback, so a gateway missing its
       # real caps fails loudly instead of silently running on placeholders. CI is

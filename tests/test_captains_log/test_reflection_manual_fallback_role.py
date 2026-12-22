@@ -1,11 +1,11 @@
-"""FRE-1037: the manual-JSON reflection fallback must route through the factory.
+"""FRE-1037: the reflection call routes through the factory with the resolved captains_log key.
 
 The now-deleted local-only dispatch class (no auth headers) could not honor
 captains_log's configured model when it resolved to a cloud deployment
-(claude_sonnet) — the fallback must construct its client via
-get_llm_client_for_key using the already-resolved captains_log role key, and
-label the call role=ModelRole.CAPTAINS_LOG rather than the old
-role=ModelRole.PRIMARY mislabel.
+(claude_sonnet). The call constructs its client via get_llm_client_for_key using the
+already-resolved captains_log role key, and labels the call role=ModelRole.CAPTAINS_LOG
+rather than the old role=ModelRole.PRIMARY mislabel. Since FRE-1938 this is the only call
+path (DSPy and the manual fallback beneath it are gone).
 """
 
 from __future__ import annotations
@@ -16,13 +16,13 @@ import pytest
 
 from personal_agent.captains_log import reflection
 from personal_agent.llm_client.types import ModelRole
+from tests._helpers.reflection_call import RATIONALE, reflection_response
 
 
 @pytest.mark.asyncio
-async def test_manual_fallback_routes_via_factory_with_captains_log_role() -> None:
-    """DSPy unavailable -> manual fallback resolves+labels the captains_log role."""
+async def test_reflection_routes_via_factory_with_captains_log_role() -> None:
+    """The call resolves the captains_log role key and labels the call with that role."""
     with (
-        patch.object(reflection, "DSPY_AVAILABLE", False),
         patch(
             "personal_agent.captains_log.reflection._fetch_trace_events",
             AsyncMock(return_value=[]),
@@ -33,9 +33,7 @@ async def test_manual_fallback_routes_via_factory_with_captains_log_role() -> No
         ) as mock_resolve,
         patch("personal_agent.captains_log.reflection.get_llm_client_for_key") as mock_get_client,
     ):
-        mock_get_client.return_value.respond = AsyncMock(
-            return_value={"content": '{"rationale": "r"}'}
-        )
+        mock_get_client.return_value.respond = AsyncMock(return_value=reflection_response())
 
         entry = await reflection.generate_reflection_entry(
             user_message="hi",
@@ -52,4 +50,4 @@ async def test_manual_fallback_routes_via_factory_with_captains_log_role() -> No
         )
         _, respond_kwargs = mock_get_client.return_value.respond.call_args
         assert respond_kwargs["role"] is ModelRole.CAPTAINS_LOG
-        assert entry.rationale == "r"
+        assert entry.rationale == RATIONALE

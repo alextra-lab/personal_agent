@@ -7,17 +7,14 @@ This document tracks known dependency vulnerabilities and mitigations.
 | Package      | CVE            | Status | Notes |
 |-------------|----------------|--------|--------|
 | cryptography | CVE-2026-26007 | **Fixed** | Overridden to `>=50.0.0` in `[tool.uv] override-dependencies` (pyproject.toml). |
-| diskcache    | CVE-2025-69872 | **No fix yet** | Transitive via `dspy`. Unsafe pickle deserialization; no patched release on PyPI. |
+| diskcache    | CVE-2025-69872 | **Removed** | Was transitive via `dspy`. FRE-1938 removed `dspy`, so `diskcache` left `uv.lock`. |
 
 ## diskcache (CVE-2025-69872)
 
-- **Affected:** diskcache through 5.6.3 (used by dspy for caching).
-- **Issue:** Default pickle serialization allows arbitrary code execution if an attacker can write to the cache directory.
-- **Mitigation:** No fixed version exists. When upstream releases a patched version, add it to `[tool.uv] override-dependencies` and run `uv lock`.
-- **Audit:** To run `pip-audit` without failing on this CVE until a fix is released:
-  ```bash
-  uv run pip-audit --ignore-vuln CVE-2025-69872
-  ```
+- **History:** `diskcache` 5.6.3 had no patched release. Only `dspy` pulled it in.
+- **Status:** FRE-1938 (2026-12-22) removed `dspy`. `diskcache` is no longer in `uv.lock`, so
+  `pip-audit` needs no `--ignore-vuln CVE-2025-69872`. If a dependency brings it back, restore
+  the ignore flag or an override until upstream ships a fix.
 
 ## Auditing
 

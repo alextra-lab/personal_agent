@@ -49,7 +49,7 @@ The design rule (ADR-0138) is that a model may generate but may not assert. Code
               |                           |
               |   Conversational core     |
               |   Tool calling (native    |
-              |     tools + MCP)          |
+              |     tools)                |
               |   Delegation composer     |
               +--+----------+--------+----+
                  |          |        |
@@ -57,8 +57,8 @@ The design rule (ADR-0138) is that a model may generate but may not assert. Code
     |   TOOLS       |  |  SESHAT |  |   EXPANSION LAYER          |
     |               |  | MEMORY  |  |                             |
     |  Native tools |  |         |  |  Internal sub-agents        |
-    |  MCP Gateway  |  | Protocol|  |  (ephemeral, task-scoped)   |
-    |  (extensible) |  | Neo4j   |  |  External delegation        |
+    |  (MCP client  |  | Protocol|  |  (ephemeral, task-scoped)   |
+    |  kept, off)   |  | Neo4j   |  |  External delegation        |
     |               |  |         |  |  (Claude Code, Codex, etc.) |
     +---------------+  +----+----+  +-------------+---------------+
                             |                     |
@@ -104,7 +104,7 @@ Slice 3 was completed on 2026-03-29. Follow-on work is tracked in Linear.
 - **Service Architecture**: FastAPI-based persistent service
 - **Session Management**: PostgreSQL storage with async SQLAlchemy
 - **Structured Logging**: Elasticsearch, with Grafana dashboards
-- **Tools**: native Python tools, with an MCP gateway for tool discovery and execution
+- **Tools**: native Python tools. The MCP client is kept for a later server, and no MCP server runs today
 - **Brainstem**: homeostasis loop, sensors, consolidation scheduler, quality monitoring
 - **Captain's Log**: self-improvement data capture and reflection
 - **Persistent Cost Tracking**: PostgreSQL-backed API cost monitoring
@@ -280,7 +280,7 @@ personal_agent/
 │   ├── insights/             # Cross-data analysis engine
 │   ├── brainstem/            # Homeostasis & monitoring
 │   ├── llm_client/           # LLM client (LiteLLM, role-bound)
-│   ├── mcp/                  # MCP Gateway integration
+│   ├── mcp/                  # MCP client (kept, off by default)
 │   ├── tools/                # Native tools
 │   ├── telemetry/            # Logging & metrics
 │   ├── captains_log/         # Self-improvement

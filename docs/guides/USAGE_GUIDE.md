@@ -287,7 +287,7 @@ AGENT_DATABASE_URL=postgresql+asyncpg://<user>:<password>@localhost:5432/persona
 # Elasticsearch
 AGENT_ELASTICSEARCH_URL=http://localhost:9200
 
-# MCP gateway (optional)
+# MCP client (off; no MCP server runs today)
 AGENT_MCP_GATEWAY_ENABLED=false
 AGENT_MCP_GATEWAY_COMMAND='["docker", "mcp", "gateway", "run"]'
 ```
@@ -402,11 +402,14 @@ curl -X POST "http://localhost:9000/chat" \
 
 ### MCP tools
 
-If the MCP gateway is enabled, the agent can use containerized MCP tools:
+No MCP server runs today (ADR-0156 D7.5), so the agent has no MCP tool. The MCP client code is kept
+for a later server. To start it, see `.env.example` (section "MCP CLIENT"):
 
 ```bash
-# Enable in .env
+# In .env, with a server that ADR-0028 justifies
 AGENT_MCP_GATEWAY_ENABLED=true
+AGENT_MCP_GATEWAY_COMMAND=<launch command>
+AGENT_MCP_GATEWAY_ENABLED_SERVERS=["<server>"]
 
 # Restart the service, then ask for an MCP tool
 ```
@@ -449,19 +452,19 @@ curl "$AGENT_SLM_BASE_URL/health"
 
 If the command fails, check that `AGENT_SLM_BASE_URL` is set and that the llama.cpp server runs on the Mac. The model server logs are on the Mac, not on this host. Source: `settings.py`, property `resolved_slm_health_url`.
 
-### MCP gateway issues
+### MCP client issues
 
-**Issue**: MCP tools are not available.
+**Issue**: MCP tools are not available. This is the normal state: no MCP server runs today.
 
-**Solutions**:
-1. Verify that Docker runs: `docker ps`
+**Solutions** (only when you started the client on purpose):
+1. Verify that the launch command works and that Docker runs: `docker ps`
 2. Check the setting: `AGENT_MCP_GATEWAY_ENABLED=true` in `.env`
-3. Check the logs for initialization errors
+3. Check the logs for `mcp_gateway_init_failed`
 
 **Known limitations**:
 - MCP integration needs async execution. The service handles this automatically.
 - Some async cleanup warnings can appear in the logs. They are harmless.
-- Docker must run for the MCP gateway to work.
+- The default launch command (`docker mcp gateway run`) needs Docker Desktop. The cloud host uses `docker/mcp/run-gateway.sh`.
 
 ### Memory service issues
 

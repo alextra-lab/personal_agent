@@ -525,9 +525,9 @@ a secret, a file content or an environment value.
   until someone adds its name and checks its fields. No shipped event holds the text of an exception
   (a provider error can echo request content), only its class name. The broker needs
   `AGENT_ELASTICSEARCH_URL` (set in `docker-compose.cloud.yml`). The attach runs in the background and
-  retries with a bounded backoff (about nine minutes in all), so an Elasticsearch that starts late does
-  not delay the broker, and the broker has no compose dependency on it. After the last retry the broker
-  runs without the handler (`dev_broker_es_gave_up`).
+  retries with a growing wait for about nine minutes, so an Elasticsearch that starts late does not
+  delay the broker, and the broker has no compose dependency on it. After that it logs
+  `dev_broker_es_attach_continuing` once and tries again every 60 seconds until it attaches.
 - **Shell actions.** The gateway emits one `dev_job_shell_action` event for each ended shell action:
   `command_label`, `exit_code`, `test_run` and `test_unknown`. The label names a program only when it is
   in `dev_agent.telemetry.KNOWN_PROGRAMS`. Every other word that stands where a program would stand is

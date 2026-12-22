@@ -25,8 +25,8 @@ from tests.personal_agent.llm_client.test_worker_mode_dispatch_per_dialect impor
     _dispatch_stack,
 )
 
-from personal_agent.config import get_settings, load_model_config, resolve_role_model_key
 from personal_agent.captains_log import reflection
+from personal_agent.config import get_settings, load_model_config, resolve_role_model_key
 from personal_agent.config.selection import _current_selection
 from personal_agent.llm_client.concurrency import (
     InferencePriority,

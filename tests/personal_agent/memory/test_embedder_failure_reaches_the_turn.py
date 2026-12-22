@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import structlog
 
 from personal_agent.config.settings import get_settings
 from personal_agent.memory import embeddings
@@ -32,6 +33,7 @@ from personal_agent.request_gateway.memory_status import (
     RecallOutcome,
 )
 from personal_agent.request_gateway.types import Complexity, IntentResult, TaskType
+from personal_agent.telemetry.events import MEMORY_RECALL_FAILED
 from tests.personal_agent.orchestrator.test_memory_state_line import (
     _dispatched_memory_text,
     _make_ctx,
@@ -254,6 +256,43 @@ class TestTheModelAndTheEvidenceRecordSeeIt:
         recall = ctx.turn_evidence.recall
         assert recall.memory_state == "nothing_relevant"
         assert recall.memory_state_cause is None
+
+
+class TestTheTurnEmitsOneEventForAFailedRecall:
+    """(b) the telemetry half: one event per failed turn, none for a real empty recall."""
+
+    @pytest.mark.asyncio
+    async def test_a_failed_embedder_emits_one_event_with_the_cause(self, monkeypatch) -> None:
+        adapter = _service(monkeypatch, embed=AsyncMock(side_effect=RuntimeError("embedder down")))
+
+        with structlog.testing.capture_logs() as logs:
+            result = await _assemble(adapter)
+
+        events = [e for e in logs if e["event"] == MEMORY_RECALL_FAILED]
+        assert len(events) == 1
+        assert events[0]["trace_id"] == "t-1120"
+        assert events[0]["cause"] == "recall_arms_failed:dense"
+        # The event and the evidence record read the same cause.
+        assert events[0]["cause"] == result.memory_status.recall.cause
+
+    @pytest.mark.asyncio
+    async def test_a_zero_vector_emits_the_event_too(self, monkeypatch) -> None:
+        adapter = _service(monkeypatch, embed=AsyncMock(return_value=[0.0] * _DIMENSIONS))
+
+        with structlog.testing.capture_logs() as logs:
+            await _assemble(adapter)
+
+        assert [e for e in logs if e["event"] == MEMORY_RECALL_FAILED]
+
+    @pytest.mark.asyncio
+    async def test_a_real_empty_result_emits_no_failure_event(self, monkeypatch) -> None:
+        adapter = _service(monkeypatch, embed=AsyncMock(return_value=[0.1] * _DIMENSIONS))
+
+        with structlog.testing.capture_logs() as logs:
+            result = await _assemble(adapter)
+
+        assert result.memory_status.status is MemoryStatus.NOTHING_RELEVANT
+        assert not [e for e in logs if e["event"] == MEMORY_RECALL_FAILED]
 
 
 class TestARetryRecoversTheRecall:

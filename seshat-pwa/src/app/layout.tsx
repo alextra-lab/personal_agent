@@ -4,7 +4,6 @@ import Script from 'next/script';
 import './globals.css';
 import { RegisterSW } from '@/components/RegisterSW';
 import { RuntimeConfigProvider } from '@/components/RuntimeConfigProvider';
-import { SafeAreaDebugOverlay } from '@/components/SafeAreaDebugOverlay';
 import { ShareSheetProvider } from '@/components/ShareSheetProvider';
 import { THEME_INIT_SCRIPT } from '@/lib/theme';
 // Curated artifact toolkit alignment (FRE-532): bundle our own pinned copies of
@@ -95,7 +94,6 @@ export default function RootLayout({ children }: RootLayoutProps) {
       </head>
       <body className="h-full bg-bg text-ink antialiased">
         <RegisterSW />
-        <SafeAreaDebugOverlay />
         <RuntimeConfigProvider
           seshatUrl={seshatUrl}
           gatewayToken={gatewayToken}

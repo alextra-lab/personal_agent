@@ -1340,6 +1340,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     log.info("neo4j_turn_user_id_index_ensured")
                 except Exception as turn_uid_idx_e:
                     log.warning("neo4j_turn_user_id_index_setup_failed", error=str(turn_uid_idx_e))
+                # Ensure the :Location point and (latitude, longitude) indexes (FRE-1884).
+                # Idempotent and additive; the label holds a few hundred nodes.
+                try:
+                    await memory_service.ensure_location_indexes()
+                    log.info("neo4j_location_indexes_ensured")
+                except Exception as loc_idx_e:
+                    log.warning("neo4j_location_indexes_setup_failed", error=str(loc_idx_e))
                 # Ensure Source.source_id uniqueness (ADR-0098 Amendment A4b / FRE-1346).
                 # Idempotent; a plain MERGE guarantees existence but not uniqueness under
                 # concurrency, and a duplicated :Source would read as two distinct sources

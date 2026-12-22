@@ -26,6 +26,7 @@ from personal_agent.events import (
 )
 from personal_agent.exceptions import RecallArmFailedError
 from personal_agent.geo.places import Place
+from personal_agent.geo.turn_place import TurnPlaceRecord
 from personal_agent.grounding.source_registry import USER_STATED_EXTRACTOR_SENTINEL
 from personal_agent.llm_client import InferencePriority, ModelRole
 from personal_agent.llm_client.cost_tracker import SYSTEM_SESSION_ID
@@ -1331,6 +1332,7 @@ class MemoryService:
         conversation: TurnNode,
         user_id: UUID | None = None,
         visibility: str = "public",
+        place: TurnPlaceRecord | None = None,
     ) -> bool:
         """Create a Turn node in the graph and (optionally) link the participating user.
 
@@ -1358,6 +1360,12 @@ class MemoryService:
             visibility: Visibility scope for the Turn node (FRE-229). Defaults
                 to "public" for backward compatibility; callers should pass
                 "group" for authenticated sessions.
+            place: Where the turn took place, as the capture stored it at the time of the turn
+                (FRE-1884, ADR-0035 P2). ``None`` means the capture has no place record (it
+                predates the field): the Turn gets no place property and no edge. A record
+                with ``place_status="unknown"`` sets ``place_status`` and writes no edge. A
+                known place also links ``(:Turn)-[:OCCURRED_AT]->(:Location)``. This method
+                never reads the current position.
 
         Returns:
             True if successful, False otherwise.
@@ -1414,6 +1422,25 @@ class MemoryService:
                     originating_trace_id=conversation.trace_id,
                     originating_session_id=conversation.session_id,
                 )
+
+                if place is not None:
+                    # The place must never cost a memory: the Turn is written, and the user
+                    # edge and the entities below still have to be. Log the error type only.
+                    try:
+                        await self._write_turn_place(
+                            session,
+                            turn_id=turn_id,
+                            timestamp=conversation.timestamp,
+                            place=place,
+                            trace_id=conversation.trace_id,
+                        )
+                    except Exception as place_exc:
+                        log.warning(
+                            "turn_place_write_failed",
+                            turn_id=turn_id,
+                            trace_id=conversation.trace_id,
+                            error_type=type(place_exc).__name__,
+                        )
 
                 # FRE-343: provenance edge linking the user to this Turn.
                 # MATCH (not MERGE) on :Person — the node must exist
@@ -3699,6 +3726,40 @@ class MemoryService:
             log.error("turn_session_id_index_creation_failed", error=str(e), exc_info=True)
             return False
 
+    async def ensure_location_indexes(self) -> bool:
+        """Create the two ``:Location`` indexes that FRE-1884 needs. Idempotent and additive.
+
+        - ``location_point_index``: a point index on ``Location.point``. ADR-0035 P2 asks
+          for it, and the proximity ranking of the next stage uses it.
+        - ``location_lat_lon_index``: a range index on ``(latitude, longitude)``. The
+          ``OCCURRED_AT`` write matches a node on these two properties on every turn that has
+          a place. Without the index that match scans every ``:Location`` node.
+
+        Both are ``IF NOT EXISTS`` and run on a label with a few hundred nodes (the positions
+        of the owner), so the build is short and takes no lock on the rest of the graph.
+        No existing node is changed.
+
+        Returns:
+            True if both indexes exist or were created.
+        """
+        if not self.connected or not self.driver:
+            return False
+        try:
+            async with self.driver.session() as session:
+                await session.run(
+                    "CREATE POINT INDEX location_point_index IF NOT EXISTS "
+                    "FOR (l:Location) ON (l.point)"
+                )
+                await session.run(
+                    "CREATE INDEX location_lat_lon_index IF NOT EXISTS "
+                    "FOR (l:Location) ON (l.latitude, l.longitude)"
+                )
+            log.info("location_indexes_ensured")
+            return True
+        except Exception as e:
+            log.error("location_indexes_creation_failed", error=str(e), exc_info=True)
+            return False
+
     async def bootstrap_owner_identity(
         self,
         agent_id: str,
@@ -4066,6 +4127,83 @@ class MemoryService:
                 source=source,
                 error=str(e),
             )
+
+    async def _write_turn_place(
+        self,
+        session: Any,
+        *,
+        turn_id: str,
+        timestamp: datetime,
+        place: TurnPlaceRecord,
+        trace_id: str | None,
+    ) -> None:
+        """Write the place of one Turn (FRE-1884, ADR-0035 P2).
+
+        The Turn gets ``place_status`` and, when the turn carried a zone, ``timezone`` and
+        ``local_time``. A known place with coordinates also gets ``OCCURRED_AT`` to the
+        ``:Location`` node at those coordinates. An unknown place gets no edge. The place
+        is the one that the capture stored. Nothing here reads the current position.
+
+        The node is matched on its coordinates, as ``update_person_location`` does. The
+        coordinates are the ones of the node that ingress wrote or reused, so a turn within
+        one km of the stored position shares the stored node. A node that is missing (the
+        position write failed) is created with its point and town.
+
+        Args:
+            session: Open Neo4j session.
+            turn_id: The Turn to update. The Turn is written before this call.
+            timestamp: The time of the turn, for the edge.
+            place: The stored place of the turn.
+            trace_id: Request trace identifier for log correlation.
+        """
+        await session.run(
+            """
+            MATCH (t:Turn {turn_id: $turn_id})
+            SET t.place_status = $place_status,
+                t.timezone = $timezone,
+                t.local_time = $local_time
+            """,
+            turn_id=turn_id,
+            place_status=place.place_status,
+            timezone=place.timezone,
+            local_time=place.local_time,
+        )
+        if place.place_status != "known" or place.latitude is None or place.longitude is None:
+            log.info(
+                "turn_place_written",
+                trace_id=trace_id,
+                turn_id=turn_id,
+                edge=False,
+                **place.log_fields(),
+            )
+            return
+        await session.run(
+            """
+            MATCH (t:Turn {turn_id: $turn_id})
+            MERGE (l:Location {latitude: $latitude, longitude: $longitude})
+              ON CREATE SET l.point = point({latitude: $latitude, longitude: $longitude}),
+                            l.source = 'turn',
+                            l.resolved_at = datetime()
+            SET l.city = coalesce(l.city, $town),
+                l.country = coalesce(l.country, $country),
+                l.point = coalesce(l.point, point({latitude: $latitude, longitude: $longitude}))
+            MERGE (t)-[r:OCCURRED_AT]->(l)
+              ON CREATE SET r.created_at = $timestamp
+            """,
+            turn_id=turn_id,
+            latitude=place.latitude,
+            longitude=place.longitude,
+            town=place.town,
+            country=place.country,
+            timestamp=timestamp.isoformat(),
+        )
+        log.info(
+            "turn_place_written",
+            trace_id=trace_id,
+            turn_id=turn_id,
+            edge=True,
+            **place.log_fields(),
+        )
 
     async def get_person_location(self, user_id: str, trace_id: str) -> dict[str, object] | None:
         """Return a person's current client-provided location.

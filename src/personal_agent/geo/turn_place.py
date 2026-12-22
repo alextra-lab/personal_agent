@@ -110,6 +110,43 @@ def parse_client_position(raw: str | None) -> ClientPosition | None:
         return None
 
 
+class TurnPlaceRecord(BaseModel):
+    """Where one turn took place, as stored with its capture and read by consolidation (FRE-1884).
+
+    The consolidation runs later and outside the turn. It reads this record and nothing else.
+    It never asks for the current position.
+
+    Args:
+        place_status: ``known`` when the turn carried a position, else ``unknown``.
+        town: Town name, when the position was named.
+        country: Country name, when known.
+        latitude: Latitude of the ``:Location`` node of the turn, at the ``location_precision``
+            of the deployment. Private. Kept in the capture file, not in the Elasticsearch copy.
+        longitude: Longitude of that node. Private.
+        timezone: IANA zone that the request carried, or ``None``.
+        local_time: The time of the turn in ``timezone`` (ISO 8601 with offset), or ``None``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    place_status: Literal["known", "unknown"]
+    town: str | None = None
+    country: str | None = None
+    latitude: float | None = Field(default=None, repr=False)
+    longitude: float | None = Field(default=None, repr=False)
+    timezone: str | None = None
+    local_time: str | None = None
+
+    def log_fields(self) -> dict[str, object]:
+        """Return the fields that may go in a log record: the town, never the position."""
+        return {
+            "place_status": self.place_status,
+            "place_town": self.town,
+            "place_country": self.country,
+            "place_timezone": self.timezone,
+        }
+
+
 class TurnPlace(BaseModel):
     """Where one turn takes place. Frozen: built once, read by every model call of the turn.
 
@@ -128,6 +165,10 @@ class TurnPlace(BaseModel):
         longitude: Position longitude. Private.
         accuracy_m: Reported accuracy in metres. Private.
         captured_at: When the device took the fix, when the client said so.
+        location_latitude: Latitude of the ``:Location`` node that ingress wrote or reused for
+            this position (FRE-1884). It can differ from ``latitude``: a position within one
+            km of the stored one reuses the stored node. Private.
+        location_longitude: Longitude of that node. Private.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -141,11 +182,47 @@ class TurnPlace(BaseModel):
     longitude: float | None = Field(default=None, repr=False)
     accuracy_m: float | None = Field(default=None, repr=False)
     captured_at: datetime | None = None
+    location_latitude: float | None = Field(default=None, repr=False)
+    location_longitude: float | None = Field(default=None, repr=False)
 
     @property
     def position_known(self) -> bool:
         """True when this turn carried a position."""
         return self.latitude is not None and self.longitude is not None
+
+    def record(self, at: datetime) -> TurnPlaceRecord:
+        """Build the record that is stored with the turn (FRE-1884).
+
+        The record holds what the turn itself carried. A time zone that came from the stored
+        position or from the default is not a fact of this turn, so it is left out, and so is
+        the local time.
+
+        Args:
+            at: The time of the turn. A time without a zone counts as UTC.
+
+        Returns:
+            The record. It is ``unknown`` when the turn carried no position.
+        """
+        zone = self.timezone if self.timezone_source == "request" else None
+        local_time = None
+        if zone is not None:
+            moment = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+            local_time = moment.astimezone(ZoneInfo(zone)).isoformat(timespec="seconds")
+        if not self.position_known:
+            return TurnPlaceRecord(place_status="unknown", timezone=zone, local_time=local_time)
+        latitude = self.location_latitude if self.location_latitude is not None else self.latitude
+        longitude = (
+            self.location_longitude if self.location_longitude is not None else self.longitude
+        )
+        return TurnPlaceRecord(
+            place_status="known",
+            town=self.town,
+            country=self.country,
+            latitude=latitude,
+            longitude=longitude,
+            timezone=zone,
+            local_time=local_time,
+        )
 
     def log_fields(self) -> dict[str, object]:
         """Return the fields that may go in a log record: the town, never the position.

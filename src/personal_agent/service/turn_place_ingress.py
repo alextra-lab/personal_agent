@@ -19,7 +19,7 @@ Rules:
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Final, Protocol
+from typing import Final, NamedTuple, Protocol
 from uuid import UUID
 
 from personal_agent.config import settings
@@ -61,6 +61,16 @@ class _PlaceMemory(Protocol):
         place: Place | None = None,
     ) -> None:
         """Store the user's current location."""
+
+
+class _Named(NamedTuple):
+    """The town of a position, and the position of the ``:Location`` node that holds it."""
+
+    town: str | None
+    country: str | None
+    distance_km: float | None
+    node_latitude: float
+    node_longitude: float
 
 
 def _number(value: object) -> float | None:
@@ -172,7 +182,7 @@ async def _build(
     if settings.location_precision == "coarse":
         latitude, longitude = round(latitude, 2), round(longitude, 2)
     zone = request_zone or stored_zone
-    town, country, distance = await _name_and_store(
+    named = await _name_and_store(
         memory=memory,
         user_id=uid,
         trace_id=trace_id,
@@ -184,13 +194,15 @@ async def _build(
     place = TurnPlace(
         timezone=zone or TurnPlace().timezone,
         timezone_source="request" if request_zone else ("stored" if stored_zone else "default"),
-        town=town,
-        country=country,
-        town_distance_km=distance,
+        town=named.town,
+        country=named.country,
+        town_distance_km=named.distance_km,
         latitude=latitude,
         longitude=longitude,
         accuracy_m=position.accuracy_m,
         captured_at=_not_future(position.captured_at),
+        location_latitude=named.node_latitude,
+        location_longitude=named.node_longitude,
     )
     log.info("turn_place_built", trace_id=trace_id, **place.log_fields())
     return place
@@ -237,7 +249,7 @@ async def _name_and_store(
     longitude: float,
     zone: str | None,
     stored: dict[str, object] | None,
-) -> tuple[str | None, str | None, float | None]:
+) -> _Named:
     """Name the position and write ``CURRENTLY_AT``.
 
     A position within ``_MOVE_KM`` of the stored one reuses the stored town and rewrites the
@@ -246,7 +258,9 @@ async def _name_and_store(
     a town, goes through ``resolve_place`` once and is stored as a new position.
 
     Returns:
-        Town, country and distance to the town (``None`` for a commune).
+        Town, country, distance to the town (``None`` for a commune), and the position of the
+        node that was written or reused. The turn points at that node (FRE-1884), so that GPS
+        jitter inside one km does not make a new ``:Location`` node for every turn.
     """
     stored_lat = _number(stored.get("latitude")) if stored else None
     stored_lon = _number(stored.get("longitude")) if stored else None
@@ -261,12 +275,18 @@ async def _name_and_store(
         await memory.update_person_location(
             user_id, stored_lat, stored_lon, zone, "client", trace_id, place=None
         )
-        return stored_city, _text(stored.get("country")), _number(stored.get("place_distance_km"))
+        return _Named(
+            stored_city,
+            _text(stored.get("country")),
+            _number(stored.get("place_distance_km")),
+            stored_lat,
+            stored_lon,
+        )
 
     place = await resolve_place(latitude, longitude, trace_id=trace_id)
     await memory.update_person_location(
         user_id, latitude, longitude, zone, "client", trace_id, place=place
     )
     if place is None:
-        return None, None, None
-    return place.city, place.country, place.distance_km
+        return _Named(None, None, None, latitude, longitude)
+    return _Named(place.city, place.country, place.distance_km, latitude, longitude)

@@ -885,3 +885,18 @@ def test_setup_script_continues_after_a_failed_month_index_patch() -> None:
     assert len(calls) >= 3
     for tail in calls:
         assert tail.strip() == "|| true"
+
+
+def test_captures_pins_the_turn_place_without_coordinates() -> None:
+    """FRE-1884: the place of the turn is mapped, and the coordinates are not in the index.
+
+    The types equal what dynamic mapping gives the current monthly index (checked against a
+    live Elasticsearch), so one month does not disagree with the next.
+    """
+    place = _props(_load("captains-captures-index-template.json"))["turn_place"]["properties"]
+
+    assert set(place) == {"place_status", "town", "country", "timezone", "local_time"}
+    for name in ("place_status", "town", "country", "timezone"):
+        assert place[name]["type"] == "keyword", name
+    assert place["local_time"]["type"] == "date"
+    assert place["local_time"]["ignore_malformed"] is True

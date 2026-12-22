@@ -19,6 +19,7 @@ import structlog
 
 import personal_agent.service.app as app_module
 from personal_agent.brainstem.scheduler import BrainstemScheduler
+from personal_agent.telemetry.es_attach import retry_es_attach
 from personal_agent.telemetry.es_handler import ElasticsearchHandler
 
 _RUN_BACKFILL = "personal_agent.captains_log.backfill.run_backfill"
@@ -140,6 +141,36 @@ class TestLateAttach:
 
         names = [e["event"] for e in cap if str(e["event"]).startswith("brainstem_es_client")]
         assert names == ["brainstem_es_client_attached"]
+
+    async def test_the_real_retry_attach_reaches_the_scheduler(
+        self, scheduler: BrainstemScheduler, handler: ElasticsearchHandler
+    ) -> None:
+        """The path of production: ``retry_es_attach`` connects the handler, the tick then writes."""
+        client = AsyncMock()
+        attempts = 0
+
+        async def connect() -> bool:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:  # Elasticsearch is still down for two tries
+                return False
+            handler.es_logger.client = client
+            return True
+
+        async def no_sleep(_: float) -> None:
+            return None
+
+        async def wired(_: ElasticsearchHandler) -> None:
+            return None
+
+        with patch.object(handler.es_logger, "connect", new=connect):
+            attached = await retry_es_attach(handler, wired, delays=(0, 0, 0, 0), sleep=no_sleep)
+        assert attached is True
+        assert handler._connected is True
+
+        await _tick(scheduler)
+
+        client.index.assert_awaited_once()
 
     async def test_a_static_client_still_works(self) -> None:
         """The arguments of the old form are kept: a caller that passes a client gets it."""

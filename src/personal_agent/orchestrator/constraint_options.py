@@ -309,9 +309,9 @@ def artifact_builder_mode(definition: "ModelDefinition") -> str | None:
 
     On a local thinking model the reasoning counts against the output limit, so a page can
     be cut off after the model has spent the limit on thinking (trace 483267bb: 16,384 tokens,
-    37,843 characters of reasoning). The local server has no request field that bounds the
-    reasoning (docs/reference/SLM_SERVER_CLIENT_SEMANTICS.md), so the deployment declares a
-    ``builder`` mode that sets the reasoning depth, and the builder asks for it. A deployment
+    37,843 characters of reasoning). The deployment therefore declares a ``builder`` mode with a
+    low effort and ``thinking_budget_tokens``, a hard bound that the Qwen4 server honours
+    (docs/reference/SLM_SERVER_CLIENT_SEMANTICS.md), and the builder asks for it. A deployment
     without that mode is not touched: a cloud builder keeps its measured default mode.
 
     Args:

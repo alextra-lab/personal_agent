@@ -186,9 +186,10 @@ async def _resolve_place(
     if matching:
         return matching, None, "stored_town"
 
-    async def fetch(candidate: str, count: int) -> list[object]:
+    async def fetch(candidate: str, count: int, language: str | None = None) -> list[object]:
         async with create_guarded_http_client(timeout=settings.weather_timeout_seconds) as client:
-            return await _geocode(client, _geocode_url(candidate, count), trace_id=trace_id)
+            url = _geocode_url(candidate, count, language)
+            return await _geocode(client, url, trace_id=trace_id)
 
     here = current_turn_place.get()
     try:

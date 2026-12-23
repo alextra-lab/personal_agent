@@ -159,3 +159,46 @@ async def test_a_district_or_an_airport_with_the_name_in_front_is_no_namesake() 
     result = await lookup_place("Frankfurt", _Fetch("frankfurt"))
     assert result.note is not None
     assert "Flughafen" not in result.note
+
+
+@pytest.mark.asyncio
+async def test_the_history_search_can_ask_for_a_region_in_the_local_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The personal history uses the same lookup. "Frankfurt, Hessen" must not crash there."""
+    from personal_agent.tools import personal_history  # noqa: PLC0415
+
+    asked: list[str] = []
+
+    async def fake_geocode(client: object, url: str, *, trace_id: str) -> list[object]:
+        asked.append(url)
+        if "Hessen" in url:
+            return []
+        return _load("frankfurt_de" if "language=de" in url else "frankfurt")
+
+    class _Result:
+        async def data(self) -> list[dict[str, str]]:
+            return []
+
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def run(self, *args: object, **kwargs: object) -> _Result:
+            return _Result()
+
+    class _Service:
+        class driver:  # noqa: N801 — the attribute name of the memory service
+            session = staticmethod(lambda: _Session())
+
+    monkeypatch.setattr(personal_history, "_geocode", fake_geocode)
+    _, position, how = await personal_history._resolve_place(
+        _Service(), "user", "Frankfurt, Hessen", "trace"
+    )
+
+    assert how == "geocoded"
+    assert position is not None and round(position[0], 1) == 50.1
+    assert any("language=de" in url for url in asked)

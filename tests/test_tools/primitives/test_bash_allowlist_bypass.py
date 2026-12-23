@@ -282,9 +282,11 @@ class TestEveryBypassNeedsApproval:
         assert _needs_approval(command)
 
     def test_the_governance_list_no_longer_holds_them(self) -> None:
-        first_words = {rule.bash_words[0] for rule in _RULES.allow if rule.bash_words}
-        assert "psql" not in first_words
-        assert "redis-cli" not in first_words
+        # FRE-1957 allows the exact `psql --version`. No prefix rule names psql or redis-cli.
+        prefix_words = {r.bash_words[0] for r in _RULES.allow if r.bash_words and r.bash_prefix}
+        assert "psql" not in prefix_words
+        assert "redis-cli" not in prefix_words
+        assert not any(r.bash_words and r.bash_words[0] == "redis-cli" for r in _RULES.allow)
 
     @pytest.mark.parametrize(
         "command",
@@ -404,9 +406,9 @@ _NORMAL_USE = [
 _NOW_ASK = {
     "echo done > /tmp/out.txt": "redirect to a file",
     "echo more >> /tmp/sub/out.txt": "redirect to a file",
-    'echo "$HOME"': "parameter expansion",
+    'echo "$USER"': "parameter expansion",
     'curl -H "Authorization: Bearer $SESHAT_API_TOKEN" https://example.com': "parameter expansion",
-    "sed -n '1,10p' f": "sed can run a program (owner, 2026-10-10)",
+    "sed -n '1,10p;w x' f": "sed can run a program (owner, 2026-10-10)",
     "sed 's/a/b/g' f": "sed can run a program (owner, 2026-10-10)",
     "sed -e 's/x/y/' -e 's/we/us/' f": "sed can run a program (owner, 2026-10-10)",
     "sed -r 's/\\x1b\\[[0-9;]*m//g' f": "sed can run a program (owner, 2026-10-10)",

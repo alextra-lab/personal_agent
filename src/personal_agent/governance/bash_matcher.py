@@ -6,10 +6,13 @@ only under D8.2's closed condition:
 
 - the parser classifies it as a simple command;
 - every word is a literal after quote removal: no parameter, arithmetic or command expansion, no
-  glob, no brace or tilde expansion;
+  glob, no brace or tilde expansion. Two forms stay as raw text (FRE-1957): a file pattern in the
+  argument of a command that only reads (``bash_globs``), and ``$?``, ``$PWD`` and ``$HOME`` in the
+  argument of ``echo``;
 - no variable assignment stands in front of it;
 - no argument is ``-exec``, ``-execdir``, ``-ok`` or ``-okdir``;
-- its only redirections send output or errors to ``/dev/null``, or are exactly ``2>&1``;
+- its only redirections send output or errors to ``/dev/null``, or are exactly ``2>&1``. A
+  redirection at the end of a pipeline or a list binds to the last command, as bash binds it;
 - FRE-1572's option rules find no run-a-command, read-a-file or write-a-file option.
 
 A subcommand whose first word is an indirect-execution word can match only an exact allow rule.
@@ -26,12 +29,15 @@ from __future__ import annotations
 
 import posixpath
 import shlex
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
+from personal_agent.governance.bash_globs import GLOB_COMMANDS, pattern_refusal
 from personal_agent.tools.primitives.bash_allowlist import (
     _command_words,
     option_hazard,
@@ -86,6 +92,10 @@ _EXPANSION_NODES = frozenset(
         "brace_expression",
     }
 )
+
+#: The only expansions that stay in an argument of ``echo`` (FRE-1957). Each is a fixed value of
+#: the process or of the last command, not a secret. ``${…}`` and every other name stay refused.
+_ECHO_EXPANSIONS = frozenset({"$?", "$PWD", "$HOME"})
 
 #: Characters that bash treats specially in an unquoted word.
 _UNQUOTED_SPECIAL = {
@@ -279,6 +289,55 @@ def _literal(node: Node) -> tuple[str | None, str | None]:
     return None, f"not_a_literal:{kind}"
 
 
+def _bash_workdir() -> Path:
+    """Return the directory where the bash tool starts a command (``/app`` in the image).
+
+    Returns:
+        This process's working directory, which ``bash.py`` passes on to every command.
+    """
+    return Path.cwd()
+
+
+def _relaxed_word(node: Node, command: str) -> str | None:
+    """Return the raw text of a word that may stay although it is not a literal (FRE-1957).
+
+    Two forms, both only as an argument and never as the command name:
+
+    - an unquoted file pattern, for a command of :data:`bash_globs.GLOB_COMMANDS`, when
+      :func:`bash_globs.pattern_refusal` accepts it;
+    - ``$?``, ``$PWD`` or ``$HOME``, bare or inside a double-quoted string, for ``echo``. The
+      string may hold nothing else that bash expands.
+
+    The text is the word as the second parser (``shlex``) reads it, so the two agree.
+
+    Args:
+        node: The word node that :func:`_literal` refused.
+        command: The command name, the first word.
+
+    Returns:
+        The word's text after quote removal, or ``None`` when the word may not stay.
+    """
+    text = _text(node)
+    if node.type == "word" and "*" in text:
+        if command in GLOB_COMMANDS and pattern_refusal(text, _bash_workdir()) is None:
+            return text
+        return None
+    if command != "echo":
+        return None
+    if node.type == "simple_expansion":
+        return text if text in _ECHO_EXPANSIONS else None
+    if node.type != "string" or "\\" in text or "`" in text:
+        return None
+    for child in node.named_children:
+        if child.type == "simple_expansion":
+            if _text(child) not in _ECHO_EXPANSIONS:
+                return None
+        elif child.type != "string_content":
+            return None
+    value = text[1:-1]
+    return None if _has_control_character(value) else value
+
+
 def _redirect_refusal(node: Node) -> str | None:
     """Return why a redirection fails the closed condition, or ``None``.
 
@@ -360,6 +419,8 @@ def _subcommand(node: Node, redirects: list[Node]) -> Subcommand:
             literal = False
             continue
         value, reason = _literal(target)
+        if value is None and words and literal:
+            value = _relaxed_word(target, words[0])
         if value is None:
             refuse(reason or "not_a_literal")
             literal = False
@@ -406,29 +467,44 @@ def _all_commands(root: Node) -> list[Subcommand]:
     return found
 
 
-def _top_level(node: Node, out: list[tuple[Node, list[Node]]]) -> tuple[str | None, str | None]:
+def _top_level(
+    node: Node, out: list[tuple[Node, list[Node]]], trailing: Sequence[Node] = ()
+) -> tuple[str | None, str | None]:
     """Collect the top-level simple commands of a list of statements.
+
+    tree-sitter wraps ``a | b 2>&1`` and ``a && b 2>&1`` in one ``redirected_statement`` around
+    the pipeline or the list. Bash binds that redirection to the last command only (``b``), so
+    the redirections go to the last command that this walk collects, and each one is judged like
+    a redirection beside a plain command (FRE-1957).
 
     Args:
         node: A ``program``, ``list`` or ``pipeline`` node.
         out: Receives each command node with its separate redirections.
+        trailing: Redirections that follow ``node`` in the source and bind to its last command.
 
     Returns:
         A refusal and the text it names, or ``(None, None)``.
     """
-    for child in node.children:
+    children = [c for c in node.children if c.is_named and c.type != "comment"]
+    for position, child in enumerate(children):
+        # ; & && || | |& and newlines join commands: they are not named nodes
+        tail = list(trailing) if position == len(children) - 1 else []
         kind = child.type
-        if not child.is_named or kind == "comment":
-            continue  # ; & && || | |& and newlines join commands
         if kind == "command":
-            out.append((child, []))
+            out.append((child, tail))
         elif kind == "redirected_statement":
             body = child.child_by_field_name("body")
-            if body is None or body.type != "command":
+            if body is None or body.type not in ("command", "list", "pipeline"):
                 return f"redirect_on_{body.type if body else 'nothing'}", _text(child)
-            out.append((body, [c for c in child.named_children if c.id != body.id]))
+            redirects = [c for c in child.named_children if c.id != body.id]
+            if body.type == "command":
+                out.append((body, [*redirects, *tail]))
+            else:
+                refusal = _top_level(body, out, [*redirects, *tail])
+                if refusal[0] is not None:
+                    return refusal
         elif kind in ("list", "pipeline"):
-            refusal = _top_level(child, out)
+            refusal = _top_level(child, out, tail)
             if refusal[0] is not None:
                 return refusal
         else:

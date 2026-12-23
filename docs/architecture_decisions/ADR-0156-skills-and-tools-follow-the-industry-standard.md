@@ -563,6 +563,40 @@ These are the ADR's own criteria. They are adjudicated on FRE-1573 after T1–T9
 - `cypher.py` sends model-written Cypher to Neo4j in a read transaction. It can read any node of the graph. That is its purpose.
 - A command before the script in a pipeline is judged by its own rule. The scripts only filter and print their input.
 
+### 2026-12-23 - Amendment to D8.2: harmless reads run without a card (FRE-1957)
+**Changed By:** Owner (decision), `build` seat (author)
+**Reason:** between 2026-12-05 and 2026-12-23, 24 `bash` commands got a session approval, and a session approval holds only for exactly the same command. On the morning of 2026-12-23, 9 of 9 commands only read. Each asked for one of five reasons: a metadata path of Elasticsearch that `curl_read` did not list, a file pattern, `$?` or `$PWD`, a `2>/dev/null` at the end of a pipeline, or a plain helper (`pwd`, `whoami`, `hostname`, `cut`, `sed -n`, `command -v`, `--version`).
+
+**Owner decision (2026-12-23, FRE-1957):** "Permit harmless reads". Everything that writes, sends data out, starts another program or reads a secret still asks. `find -exec`, `env`, `xargs`, `awk`, `tee` and `cd` stay as they are.
+
+**What D8.2 allows now, in addition:**
+
+| Form | Runs without a card | Still asks |
+| -- | -- | -- |
+| Elasticsearch metadata (`curl_read`, `es-read:9200`) | `GET` of `_mapping`, `_mapping/field/<fields>`, `_field_caps`, `_cluster/health`, `_cat/...`, with index patterns and comma lists. The query holds only the listed names (`fields`, `h`, `s`, `v`, `format`, `pretty`, `bytes`, `local`, `expand_wildcards`, `ignore_unavailable`) with plain values. `@` is allowed in the query and in a field list. | A body, another method, another host or port, user info, a second URL, `--next`, `-o`/`-O`/`-K`/`--config`/`@file`, `-L`, a proxy, `-G` with data, a query name that is not listed, `%`, `;`, `$`, a space, a fragment, a dot segment, `_mapping/field/` with no field or with a `/` |
+| File pattern | One unquoted `*` in the last segment of a path that starts with `/` or `./`, in the argument of `grep`, `cat`, `ls`, `head`, `tail` or `wc`. The directory is literal, with no dot or hidden segment, under `/app/src`, `/app/config` or `/app/skills`. The last segment ends with `.py .md .yaml .yml .json .toml .txt .sh`. No part below the root names a secret (`secret`, `credential`, `passw`, `token`, `private`, `key`, `cert`, `shadow`, `.env`, `.ssh`, `.aws`, `.gnupg`, `netrc`, `pgpass`, `kube`). | `?`, `[`, `{`, `~`, `**`, a wildcard before the last segment, no extension, any other command (`sed`, `uniq`, `jq`, `find`, `awk`, `echo`), a pattern that does not start with `/` or `./`, `/proc`, `/etc`, `/run/secrets`, `/root`, `/tmp` |
+| `$?`, `$PWD`, `$HOME` | As a whole argument of `echo`, or inside a double-quoted argument of `echo` | `${…}`, any other name, a concatenation (`$HOME/x`), any other command (`ls "$HOME"` still asks) |
+| Redirect at the end of a pipeline | `2>/dev/null` and `2>&1` on any command of a pipeline or a list. Bash binds a redirect at the end to the last command, and so does the matcher. | Any other redirect, a compound body (`{ …; } 2>&1`, `( … ) 2>&1`), a word after the redirect target |
+| Helpers | `pwd`, `whoami`, `hostname` with no argument; `cut *`; `command -v NAME...`; `sed -n 57,66p FILE...` (or `12p`); `python3 --version`, `node --version`, `nodejs --version`, `psql --version` | `hostname NAME`, `hostname -F`, `pwd -P`, `command -V`, `command -p`, any `sed` form with another option or script, and any other word after `--version` |
+
+**The race between the check and the expansion.** The shell expands a pattern after the permission check, in another process. A check that expanded the pattern first would see the directory at one moment and the shell at another. The check does not expand: its verdict depends on the pattern text only (`governance/bash_globs.py`). What the shell can make from an accepted pattern is bounded by the text. The word starts with `/` or `./`, so no expansion is an option. A glob never crosses `/` and never matches a leading dot, so each expansion is one name in the named directory that ends with the listed extension. A file or a link that appears between the check and the run changes the names, never the bound. The residual is a symbolic link inside `/app/src`, `/app/config` or `/app/skills` that points at a secret. A literal path follows it today (`cat /app/src/link.py`), no command that runs without a card creates a link, and the bash child cannot read the secrets of the host (D8, FRE-1505). The pattern adds no reach that a literal path lacks.
+
+**`command -v` and `sed -n`.** Both words can run another program, so the loader still refuses `bash(command *)` and `bash(sed *)`. Exactly two prefix rules load: `bash(command -v *)` and `bash(sed -n *)`. `governance/read_forms.py` checks the words after them. `command -v` takes plain names (no path, no option). `sed -n` takes one word of digits, an optional `,` and digits, and `p`, then files that do not start with `-`. GNU getopt permutes the arguments: `sed -n 12p f -i` edits `f` in place (measured with sed 4.9 in the gateway image), so a file word may not start with `-`.
+
+**Options read in the manual of each added command (Debian image: coreutils 9.7, sed 4.9, hostname 3.25, bash 5.2; the image has no busybox, whose `sed`, `hostname`, `cut`, `whoami` and `pwd` have the same dangerous options):**
+- `sed`: `-i`/`--in-place` (writes), `-f`/`--file` (reads a script that can hold `w`, `e`), `-e`/`--expression`, `-s`, `-z`, `--debug`, `--sandbox`, `--follow-symlinks`, `-E`; script commands `w`, `W`, `e`, `r`, `R`, and the flags `s///w`, `s///e`. None passes.
+- `hostname`: `hostname NAME` and `-F FILE`/`--file` set the host name, `-b` sets a default. Only the form with no argument passes.
+- `cut`: no option writes a file or starts a program (`-b -c -d -f -n -s -z --complement --output-delimiter`). It reads its file arguments like `cat`.
+- `pwd`, `whoami`: no option changes anything. Only the form with no argument passes.
+- `command`: `-p` (default PATH), `-V`, and the form without `-v` run a program. Only `-v` with plain names passes.
+- `python3`, `node`, `psql`: any word but `--version` runs a program or a query. Only the exact `--version` passes.
+
+**Not changed:** "allow for this session" is still the exact call. Sub-agents hold no `bash` (`sub_agent_tools` in `tools.yaml`), so none of these rules reaches a helper.
+
+**Accepted residual risks:**
+- `jq` and `cut` read any file that a literal path names, as `cat` does. `jq -f FILE`, `--rawfile` and `$ENV` read a file or the environment of the bash child (an allowlist since FRE-1505). Found in this change, not changed.
+- On a developer machine (`make dev`) `$HOME` and `./` name the developer's home and checkout. `./` patterns ask there, because the directory is not under `/app`.
+
 ### 2026-10-12 - Amendment to D1, D5, D7 and D9: skills named by objective in a top-level folder, and tools that their skill reveals (FRE-1591)
 **Changed By:** Owner (decisions), `adr` seat (author), `master` (the location question and its research)
 **Reason:** the telemetry skills and the tool are named after products (Elasticsearch, Tempo) or after the word "telemetry", and the tool and the skills cover the same tasks. The owner, on FRE-1591: "They specify a product - not an objective. Only "telemetry" - this is a word game and we have muddied the water." A second owner question, relayed by master on 2026-10-12: "why are skills stored in docs/? They should have their own top level directory."

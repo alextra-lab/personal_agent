@@ -55,8 +55,16 @@ _OUTPUT_TARGETS = frozenset({"/dev/null", "/dev/stdout"})
 _WRITE_OUT = re.compile(r"(?:[^%@\\]|%%|%\{[a-z_]+\}|\\[nrt])*")
 _URL = re.compile(r"http://(?P<authority>[^/?]*)(?P<path>/[^?]*)?(?:\?(?P<query>.*))?", re.DOTALL)
 _AUTHORITY = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*:[0-9]+")
-_PATH_CHARS = re.compile(r"/[A-Za-z0-9._*,/-]*")
-_URL_FORBIDDEN = frozenset("#\\{}[]@ ")
+_PATH_CHARS = re.compile(r"/[A-Za-z0-9._*,@/-]*")
+# `@` is not here (FRE-1957): a field name such as `@timestamp` stands in a path or a query. User
+# info in the authority is still refused, because `_AUTHORITY` takes only `host:port`.
+_URL_FORBIDDEN = frozenset("#\\{}[] ")
+# A query is a list of `name` or `name=value` parts. The value holds no `%`, `?`, `;`, `$` or `=`.
+_QUERY_PART = re.compile(r"(?P<name>[A-Za-z_][A-Za-z0-9_.]*)(?:=(?P<value>[A-Za-z0-9._*,:@-]*))?")
+#: A path segment of field names, written ``{fields}`` in ``curl_read`` paths: letters, digits,
+#: ``@ . _ * , -``, with no leading ``.`` or ``_`` (so never ``..`` and never an API word).
+_FIELDS_SEGMENT = re.compile(r"[A-Za-z0-9@*,-][A-Za-z0-9@._*,-]*")
+FIELDS_TOKEN = "{fields}"
 
 
 @dataclass(frozen=True)
@@ -68,12 +76,17 @@ class CurlRequest:
         method: ``GET`` or ``POST``.
         path: The URL path, without the query and without one trailing ``/``.
         body: Whether the call sends a request body.
+        query: The query as ``(name, value)`` pairs, empty when the URL has none, or ``None`` when
+            it is not a plain list of names and plain values.
+        url_data: Whether ``-G`` turns the call's data into more query text that nothing here reads.
     """
 
     authority: str
     method: str
     path: str
     body: bool
+    query: tuple[tuple[str, str], ...] | None = ()
+    url_data: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,14 +131,35 @@ def _check_value(option: str, value: str) -> str | None:
     return None
 
 
-def _parse_url(url: str) -> tuple[str, str] | CurlRefusal:
-    """Split an allowed URL into its authority and its path.
+def _parse_query(query: str | None) -> tuple[tuple[str, str], ...] | None:
+    """Split a URL query into its parts.
+
+    Args:
+        query: The text after the first ``?``, or ``None`` when there is none.
+
+    Returns:
+        The ``(name, value)`` pairs, or ``None`` when a part is not a plain ``name`` or
+        ``name=value``.
+    """
+    if not query:
+        return ()
+    pairs: list[tuple[str, str]] = []
+    for part in query.split("&"):
+        match = _QUERY_PART.fullmatch(part)
+        if match is None:
+            return None
+        pairs.append((match["name"], match["value"] or ""))
+    return tuple(pairs)
+
+
+def _parse_url(url: str) -> tuple[str, str, str | None] | CurlRefusal:
+    """Split an allowed URL into its authority, its path and its query.
 
     Args:
         url: The URL word, after quote removal.
 
     Returns:
-        ``(authority, path)``, or a refusal.
+        ``(authority, path, query)``, or a refusal.
     """
     if any(c in _URL_FORBIDDEN or ord(c) < 32 or ord(c) == 127 for c in url):
         return CurlRefusal(f"URL {url!r} holds a character that is not allowed")
@@ -145,7 +179,7 @@ def _parse_url(url: str) -> tuple[str, str] | CurlRefusal:
     segments = path.split("/")[1:]
     if path != "/" and any(s in ("", ".", "..") for s in segments):
         return CurlRefusal(f"URL path {path!r} has an empty or dot segment")
-    return authority, path
+    return authority, path, match.group("query")
 
 
 def parse_curl_request(args: Sequence[str]) -> CurlRequest | CurlRefusal:
@@ -223,17 +257,25 @@ def parse_curl_request(args: Sequence[str]) -> CurlRequest | CurlRefusal:
     parsed = _parse_url(urls[0])
     if isinstance(parsed, CurlRefusal):
         return parsed
-    authority, path = parsed
+    authority, path, query = parsed
     if method is None:
         method = "GET" if get or not data else "POST"
-    return CurlRequest(authority=authority, method=method, path=path, body=data and not get)
+    return CurlRequest(
+        authority=authority,
+        method=method,
+        path=path,
+        body=data and not get,
+        query=_parse_query(query),
+        url_data=data and get,
+    )
 
 
 def path_matches(pattern: str, path: str) -> bool:
     """Report whether a URL path matches a ``curl_read`` path pattern.
 
-    A literal segment matches itself. ``*`` matches one segment that does not start with ``_``
-    (an index name or a trace id, never an API word). Every path is a fixed list of segments, so
+    A literal segment matches itself. ``*`` matches one segment that does not start with ``_`` and
+    holds no ``@`` (an index name or a trace id, never an API word). ``{fields}`` matches one
+    segment of field names (:data:`_FIELDS_SEGMENT`). Every path is a fixed list of segments, so
     a route that a server adds later under a listed prefix asks.
 
     Args:
@@ -251,7 +293,10 @@ def path_matches(pattern: str, path: str) -> bool:
         return False
     for w, h in zip(want, have, strict=True):
         if w == "*":
-            if h.startswith("_"):
+            if h.startswith("_") or "@" in h:
+                return False
+        elif w == FIELDS_TOKEN:
+            if _FIELDS_SEGMENT.fullmatch(h) is None:
                 return False
         elif w != h:
             return False
@@ -269,6 +314,9 @@ class CurlReadRule:
         paths: The path patterns.
         body: Whether a request body is allowed.
         modes: The modes the entry applies in, or ``None`` for every mode.
+        params: The query parameter names that the entry allows, or ``None`` for no check
+            (FRE-1957). With a list, every name must be on it, each value must be plain, and
+            ``-G`` with data is refused, because it builds a query that nothing here reads.
     """
 
     text: str
@@ -277,6 +325,7 @@ class CurlReadRule:
     paths: tuple[str, ...]
     body: bool = False
     modes: frozenset[str] | None = None
+    params: frozenset[str] | None = None
 
     def applies_in(self, mode: str) -> bool:
         """Report whether the entry applies in a mode.
@@ -296,9 +345,15 @@ class CurlReadRule:
             request: The request from :func:`parse_curl_request`.
 
         Returns:
-            ``True`` when the host, the method and the path match, and a body is allowed if
-            the request has one.
+            ``True`` when the host, the method and the path match, a body is allowed if
+            the request has one, and the query passes the entry's parameter list.
         """
+        if self.params is not None and (
+            request.url_data
+            or request.query is None
+            or any(name not in self.params for name, _ in request.query)
+        ):
+            return False
         return (
             request.authority in self.hosts
             and request.method in self.methods

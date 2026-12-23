@@ -92,8 +92,9 @@ def test_every_successful_call_is_allowed_or_an_adr_ask() -> None:
     # The counts the PR reports: 346 successful calls; 21 run_python network and 17 bash asks.
     # FRE-1583 moved 5 curl calls from allow to ask: 4 to an outside host (site.api.espn.com,
     # fn_s2 and gm_s2) and 1 POST to /_esql, which the curl_read table does not list (gm_s3).
-    assert allowed == 303
-    assert sum(classes.values()) == 43
+    # FRE-1957 moved 1 call from ask to allow: a `sed -n 169,215p FILE` line-range print.
+    assert allowed == 304
+    assert sum(classes.values()) == 42
     # The class holds 6: those 5, and 1 call that asked before for its `$?` and now names its
     # first subcommand, a curl to the outside host.
     assert classes["curl is not a listed telemetry read"] == 6

@@ -12,6 +12,10 @@
 # A bash subcommand can match an allow rule only if it is a plain command: literal words, no
 # expansion or glob, no assignment, no -exec, and no redirection except to /dev/null or 2>&1
 # (D8.2). Deny and ask rules also apply inside subshells, substitutions and loop bodies.
+# FRE-1957 (D8.2 amendment) allows three more forms in a plain command: a file pattern in the
+# argument of grep, cat, ls, head, tail and wc (governance/bash_globs.py: a path under /app/src,
+# /app/config or /app/skills, one * in the last segment, a fixed extension); $?, $PWD and $HOME in
+# the argument of echo; and a 2>/dev/null or 2>&1 after any command of a pipeline.
 #
 # Whether a tool is available in a mode stays in tools.yaml (allowed_in_modes,
 # forbidden_in_modes). This file decides only whether an available call runs, asks or is refused.
@@ -157,6 +161,23 @@ allow:
   - {rule: "bash(which *)", modes: [NORMAL]}
   - {rule: "bash(mmdc *)", modes: [NORMAL]}  # FRE-315: mermaid-cli for diagram validation
 
+  # FRE-1957 (owner, 2026-12-23: "Permit harmless reads"): helpers that only read.
+  # pwd, whoami and hostname are exact: `hostname NAME` and `hostname -F FILE` set the name.
+  - {rule: "bash(pwd)", modes: [NORMAL, ALERT, DEGRADED]}
+  - {rule: "bash(whoami)", modes: [NORMAL, ALERT, DEGRADED]}
+  - {rule: "bash(hostname)", modes: [NORMAL, ALERT, DEGRADED]}
+  - {rule: "bash(cut *)", modes: [NORMAL]}  # filters text; no option writes a file or runs a program
+  # `command` and `sed` can run another program. The loader accepts these two prefixes only, and
+  # governance/read_forms.py checks the words after them: `command -v` takes plain names, and
+  # `sed -n` takes one line-range print (57,66p or 12p) and files that do not start with '-'.
+  - {rule: "bash(command -v *)", modes: [NORMAL, ALERT, DEGRADED]}
+  - {rule: "bash(sed -n *)", modes: [NORMAL]}
+  # Exact: a version query with no other word. The interpreters run programs with any other word.
+  - {rule: "bash(python3 --version)", modes: [NORMAL]}
+  - {rule: "bash(node --version)", modes: [NORMAL]}
+  - {rule: "bash(nodejs --version)", modes: [NORMAL]}
+  - {rule: "bash(psql --version)", modes: [NORMAL]}
+
   # Reviewed skill scripts run without a card (owner, 2026-10-11, FRE-1585; ADR-0156 D8.2
   # amendment). The form is 'bash(python3 skills/<skill>/scripts/<file>.py *)'. The loader
   # accepts it only for one regular file under skills/*/scripts/, with no glob, no dot
@@ -190,9 +211,13 @@ allow:
 # redirects (-L), proxies, --resolve, --connect-to, --url, -K, and every other option.
 #
 # Path patterns: a literal segment matches itself, '*' matches one segment that does not start
-# with '_' (an index or a trace id). There is no open prefix: a route added later asks. A
-# 'bash(curl … *)' allow rule is refused when the rules load.
+# with '_' and holds no '@' (an index or a trace id), and '{fields}' matches one segment of field
+# names (letters, digits and @ . _ * , -; FRE-1957). There is no open prefix: a route added later
+# asks. A 'bash(curl … *)' allow rule is refused when the rules load.
 # 'body: true' allows a request body (-d). Without it, a body asks.
+# 'params' lists the query parameter names that the entry allows (FRE-1957). With it, every query
+# name must be on the list, each value is plain text, and -G with data asks. Without it, a query
+# is not checked.
 #
 # Elasticsearch (FRE-361): the host is `es-read:9200`, the read proxy of Caddy. The model never holds an
 # Elasticsearch credential: Caddy adds the read-only user's credential, and refuses every other route.
@@ -206,9 +231,11 @@ curl_read:
   - hosts: ["es-read:9200", "localhost:9200"]
     methods: [GET]
     paths: ["/", "/_cat", "/_cat/*", "/_cat/*/*", "/_cluster/health", "/_cluster/health/*",
-            "/_mapping", "/*/_mapping", "/_field_caps", "/*/_field_caps"]
+            "/_mapping", "/*/_mapping", "/_mapping/field/{fields}", "/*/_mapping/field/{fields}",
+            "/_field_caps", "/*/_field_caps"]
+    params: [fields, h, s, v, format, pretty, bytes, local, expand_wildcards, ignore_unavailable]
     modes: [NORMAL, ALERT, DEGRADED]
-    reason: "Elasticsearch reads: cluster health, _cat, mappings, field capabilities."
+    reason: "Elasticsearch metadata reads: cluster health, _cat, mappings, field mappings, field capabilities."
   # _query is ES|QL, which has no write command (owner, 2026-10-10, FRE-1583 build seat).
   - hosts: ["es-read:9200", "localhost:9200"]
     methods: [GET, POST]

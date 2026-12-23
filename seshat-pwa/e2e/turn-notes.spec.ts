@@ -29,7 +29,7 @@ const ANSWER =
 /** Where each note stands: the number of tool calls that had started before it. */
 const TOOLS_BEFORE = [0, 2, 3, 4];
 
-async function frames(page: Page, ws: Parameters<typeof serverSend>[0]): Promise<void> {
+function sendTurn(ws: Parameters<typeof serverSend>[0]): void {
   let seq = 0;
   const send = (type: string, data: object) =>
     serverSend(ws, { type, seq: ++seq, session_id: TEST_SESSION, data });
@@ -47,7 +47,6 @@ async function frames(page: Page, ws: Parameters<typeof serverSend>[0]): Promise
   }
   send('TEXT_DELTA', { text: ANSWER });
   serverSend(ws, { type: 'DONE', seq: null, session_id: TEST_SESSION, trace_id: 'trace-notes' });
-  await page.waitForTimeout(0);
 }
 
 const storedHistory = () => [
@@ -100,7 +99,7 @@ test.describe('Notes of a turn (FRE-1953)', () => {
 
       await sendChatMessage(page, 'The proxy shows a certificate error. Why?');
       const ws = await wsReady;
-      await frames(page, ws);
+      sendTurn(ws);
 
       // Live: note, tool steps, note, tool steps, answer.
       await expect(page.getByText(ANSWER)).toBeVisible();

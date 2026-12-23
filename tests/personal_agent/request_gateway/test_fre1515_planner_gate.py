@@ -238,13 +238,13 @@ class TestTheGateResolvesTheTurnsPrimary:
 
 
 #: The deployments whose ``planner`` mode passed ADR-0154 D7 (Amendment 1, section 1.2, and
-#: AC-10). qwen3.8-flash-next: FRE-1581 (18 tools), then FRE-1590's long-history and paired arms
-#: with the FRE-1515 decide rerun (24 tools, 44/48), on the earlier prompt (d13f0dca...); it was
-#: not re-probed on the FRE-1837 prompt. qwen4-35b-a3b passed D7 on FRE-1837, but the owner
-#: closed its gate again after 2 live turns (2026-12-06).
-#: gemma-4-26b-a4b failed D7 (11/13, decline-correct 24/30), so by the owner's decision "A."
-#: on FRE-1581 its planner mode is removed. A new planner mode needs a passing D7 run first.
-QUALIFIED_PLANNER_DEPLOYMENTS = {"qwen3.8-flash-next"}
+#: AC-10). None is left in the catalog. qwen3.8-flash-next passed on FRE-1581, FRE-1590 and the
+#: FRE-1515 decide rerun, and left the catalog in FRE-1970. qwen4-35b-a3b passed D7 on FRE-1837,
+#: but the owner closed its gate again after 2 live turns (2026-12-06), and it declares no
+#: planner mode. gemma-4-26b-a4b failed D7 (11/13, decline-correct 24/30), and its planner mode
+#: was removed on the owner's decision "A." on FRE-1581. A new planner mode needs a passing D7
+#: run first.
+QUALIFIED_PLANNER_DEPLOYMENTS: set[str] = set()
 
 #: The deployments whose ``planner`` mode the owner admitted without a D7 run (ADR-0154
 #: Amendment 4, FRE-1696, 2026-10-25: "Enable both now"). Reasoning is always on for both on

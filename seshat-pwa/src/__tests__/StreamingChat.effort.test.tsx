@@ -57,8 +57,8 @@ const mockSetSessionEffort = setSessionEffort as Mock;
 
 // The session's model declares `fast` and no `deep`.
 const MODEL = {
-  key: 'qwen3.8-flash-next',
-  id: 'unsloth/qwen3.8-flash-next',
+  key: 'qwen4-35b-a3b',
+  id: 'unsloth/qwen4-35b-a3b',
   provider: 'slm_local',
   placement: 'local',
   kind: 'llm',

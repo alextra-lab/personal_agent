@@ -1,5 +1,7 @@
 # SLM server — client semantics for Qwen3.6-35B and Qwen3.8-Flash-Next
 
+> **Status (FRE-1970, 2026-12-23):** this document describes models that are not served now. Both left the catalog. Qwen4-35B-A3B is the served primary.
+
 > **Source:** measured by the slm_server session against a live server on 2026-09-03/04.
 > llama.cpp build 10770 (pinned, PR #28243), MTP depth 1, temperature 0.
 > Relayed to Seshat 2026-09-04. **Measurements, not inference** — do not re-derive them

@@ -6,7 +6,11 @@ The model call itself is not tested here. It is a gated live step.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
+import pytest
+
+from scripts.eval.fre1537 import llama
 from scripts.eval.fre1564 import telemetry_routing_probe as probe
 
 _SURFACE = (
@@ -21,6 +25,29 @@ _SURFACE = (
     "search_logs",
     "measure_model_latency",
 )
+
+
+@pytest.fixture(autouse=True)
+def _frozen_planner_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FRE-1970: the deployment of this frozen probe left the live catalog, and the script reads it.
+
+    The probe is history and its script stays. The test supplies the ``planner`` mode that the
+    deployment declared (thinking off, the default sampling), so that it checks the request
+    builder and not today's catalog.
+    """
+    sampling = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
+    sampling |= {"presence_penalty": 0.0, "repeat_penalty": 1.0}
+    modes = {
+        "default": {"enable_thinking": True, **sampling},
+        "planner": {"enable_thinking": False, **sampling},
+    }
+    path = tmp_path / "models.yaml"
+    path.write_text(  # JSON is YAML
+        json.dumps(
+            {"models": {llama.CATALOG_DEPLOYMENT: {"default_mode": "default", "modes": modes}}}
+        )
+    )
+    monkeypatch.setattr(llama, "CATALOG", path)
 
 
 def _row(types: list[str], *, parsed: bool = True, strategy: str = "HYBRID") -> dict[str, object]:

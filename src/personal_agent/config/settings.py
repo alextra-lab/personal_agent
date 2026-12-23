@@ -690,7 +690,7 @@ class AppConfig(BaseSettings):
         ge=2000,
         description=(
             "Maximum context budget limit. Aligned to the SLM context_length "
-            "(131K for qwen3.8-flash-next, FRE-1427) minus the 32768 generation "
+            "(131K for qwen4-35b-a3b, FRE-1427) minus the 32768 generation "
             "reserve."
         ),
     )
@@ -1302,7 +1302,7 @@ class AppConfig(BaseSettings):
             "FRE-1427: down from 96000 now that the served window is 131072, not 262144 — "
             "the freed KV budget buys conversation_max_history_messages depth (10 -> 20) "
             "instead of a window ceiling real turns never reached. Leaves headroom against "
-            "the primary qwen3.8-flash-next's 131k window for system prompt, tool "
+            "the primary qwen4-35b-a3b's 131k window for system prompt, tool "
             "definitions, skill blocks, memory slab, and response generation. Calibrate per "
             "model profile via env override."
         ),

@@ -47,7 +47,8 @@
  *    in the console (AbortController cancels the in-flight request).
  *
  * 9. An HTML artifact shows live in the message (FRE-1870). Ask the agent for a page with a
- *    button that counts clicks.
+ *    button that counts clicks. A Markdown artifact shows live too (FRE-1949): publish a Markdown
+ *    file, and the formatted page shows in the message with no tap, in the same frame.
  *    Expected: the page shows inside the card with no click, 320 px high on a phone and 384 px
  *    from md up, and the button works at once. The card keeps Expand, Open ↗ and Share. A page
  *    taller than the frame scrolls inside the frame.
@@ -57,8 +58,8 @@
  *    600 px). A card far above or below shows an empty box of the same size. A page that was
  *    far away starts fresh when it comes back.
  *
- * 11. Only HTML shows live. A Markdown, CSV, JSON, SVG or image card keeps the compact card,
- *    with no frame in the message (steps 1-7 hold for it).
+ * 11. Only HTML and Markdown show live. A CSV, JSON, SVG, image or PDF card keeps the compact
+ *    card, with no frame in the message (steps 1-7 hold for it).
  */
 
 'use client';
@@ -68,7 +69,7 @@ import { useEffect, useState } from 'react';
 import { getArtifactMetadata, postCardClick } from '@/lib/agui-client';
 import type { ArtifactSummary } from '@/lib/agui-client';
 import { ArtifactDownloadButton } from './ArtifactDownloadButton';
-import { isHtmlArtifact } from './ArtifactFrame';
+import { isHtmlArtifact, isMarkdownArtifact } from './ArtifactFrame';
 import { ArtifactInlinePreview } from './ArtifactInlinePreview';
 import { ArtifactViewer, canExpand, isDownloadOnly } from './ArtifactViewer';
 import { useShareSheet } from './ShareSheetProvider';
@@ -184,7 +185,7 @@ export function ArtifactCard({
   }
 
   const label = contentTypeLabel(meta.content_type);
-  const live = isHtmlArtifact(meta.content_type);
+  const live = isHtmlArtifact(meta.content_type) || isMarkdownArtifact(meta.content_type);
 
   const handleExpand = () => {
     postCardClick(artifactId, 'inline', sessionId);
@@ -193,7 +194,7 @@ export function ArtifactCard({
 
   return (
     <>
-      {/* Inline card. An HTML artifact is wider: it shows the live page (FRE-1870). */}
+      {/* Inline card. An HTML or Markdown artifact is wider: it shows the live page (FRE-1870, FRE-1949). */}
       <div
         className={`inline-flex flex-col gap-1 rounded-xl border border-line/60 bg-surface/60 px-3 py-2.5 my-1 w-full ${
           live ? 'max-w-xl' : 'max-w-sm'

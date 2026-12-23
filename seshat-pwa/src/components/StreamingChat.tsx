@@ -265,7 +265,18 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     // list scrolls) within view, it computes zero movement — so in practice
     // the document itself never moves (FRE-1266 AC-1).
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [messages, activeTools, phases, pendingConstraint, classifiedError, devJob]);
+  }, [
+    messages,
+    activeTools,
+    phases,
+    pendingConstraint,
+    // FRE-1974: both cards stand in the message list and arrive last. Without them here, the
+    // card stays below the visible area while the footer says "Waiting for your choice".
+    pendingQuestion,
+    pendingInterrupt,
+    classifiedError,
+    devJob,
+  ]);
 
   // FRE-1874: the composer waits for a live question card; the card reports its own expiry.
   const [expiredQuestionId, setExpiredQuestionId] = useState<string | null>(null);

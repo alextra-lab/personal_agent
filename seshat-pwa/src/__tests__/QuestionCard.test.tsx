@@ -266,6 +266,16 @@ describe('StreamingChat question card (FRE-1874)', () => {
     expect(screen.getByTestId('composer')).toHaveAttribute('data-disabled', 'true');
   });
 
+  it('scrolls to the card when it arrives with no other change (FRE-1974)', async () => {
+    await startTurn();
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+
+    deliver(questionRequest('2026-12-16T10:03:00.000Z'));
+
+    expect(scroll).toHaveBeenCalled();
+  });
+
   it('posts one APPROVAL_DECISION with all answers, then shows them read-only', async () => {
     await startTurn();
     deliver(questionRequest('2026-12-16T10:03:00.000Z'));

@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -411,6 +412,35 @@ def has_pending_approval_waiter(session_id: str, request_id: str) -> bool:
     """
     waiter = _session_approval_waiters.get(session_id, {}).get(request_id)
     return waiter is not None and not waiter.event.is_set()
+
+
+def _is_answered_request(session_id: str, payload: dict[str, Any]) -> bool:
+    """Return whether a stored event is an approval request that nobody waits on any more.
+
+    A replay leaves such a request out (FRE-1914). The server sends no "resolved" event, and a
+    page with its own storage cannot know that another page answered the card.
+
+    "No pending waiter" means "answered, timed out, cancelled, or the turn died" and not "not yet
+    registered". :func:`register_waiter` registers the waiter **before** ``on_registered`` stores
+    the request, so a stored request always had a waiter. The waiter leaves the registry only
+    when its request ends (the ``finally`` there), and a request that no waiter was ever
+    registered for was refused at once. A request that is not stored yet is not in a replay, and
+    the live queue sends it.
+
+    Call this where no ``await`` falls between the read of the stored events and the check.
+
+    Args:
+        session_id: The session of the replay.
+        payload: A stored event envelope.
+
+    Returns:
+        ``True`` for a ``tool_approval_request`` (any tool, ``ask_owner`` included) with no
+        pending waiter. ``False`` for every other event, and for a request with a pending waiter.
+    """
+    if payload.get("type") != "tool_approval_request":
+        return False
+    request_id = payload.get("request_id")
+    return not (isinstance(request_id, str) and has_pending_approval_waiter(session_id, request_id))
 
 
 def _discard_approval_waiter(session_id: str, request_id: str) -> None:
@@ -906,6 +936,10 @@ async def _stop_sender(conn: _ConnectionState) -> None:
 _SENDER_STOP_TIMEOUT_S = 2.0
 
 
+#: The shape of a page id: a UUID that the page makes at load (FRE-1914).
+_PAGE_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
 @dataclass(frozen=True)
 class _ConnectRequest:
     """The client's CONNECT handshake.
@@ -935,7 +969,18 @@ async def _receive_connect(ws: WebSocket, session_id: str) -> _ConnectRequest | 
 
     last_seq: int = msg.get("last_seq", 0)
     attach = msg.get("attach") is True
-    log.debug("ws.connect_received", session_id=session_id, last_seq=last_seq, attach=attach)
+    # FRE-1914: a random id per page load and the display mode, only to tell pages apart in the
+    # log. An older client sends neither. A value that is not of the expected shape is dropped.
+    page_id = msg.get("page_id")
+    display_mode = msg.get("display_mode")
+    log.debug(
+        "ws.connect_received",
+        session_id=session_id,
+        last_seq=last_seq,
+        attach=attach,
+        page_id=page_id if isinstance(page_id, str) and _PAGE_ID_RE.fullmatch(page_id) else None,
+        display_mode=display_mode if display_mode in ("standalone", "browser") else None,
+    )
     return _ConnectRequest(last_seq=last_seq, attach=attach)
 
 
@@ -977,6 +1022,8 @@ async def _send_attach_replay(conn: _ConnectionState) -> int | None:
        from the job row and goes last, so it wins over a replayed older event), and close the
        replay with
        ``REPLAY_COMPLETE`` carrying the highest seq sent and whether a turn is still running.
+       The replay leaves out a ``tool_approval_request`` that nobody waits on (FRE-1914,
+       :func:`_is_answered_request`). The watermark still covers its seq.
 
     Args:
         conn: The attaching connection.
@@ -1043,8 +1090,12 @@ async def _send_attach_replay(conn: _ConnectionState) -> int | None:
         seq = int(evt["seq"])
         payload["seq"] = seq
         saw_done = saw_done or payload.get("type") == "DONE"
-        frames.append(payload)
+        # FRE-1914: the watermark covers a request that is left out, so the live loop does not
+        # send it again. The client takes the hole (REPLAY_COMPLETE flushes behind it).
         max_sent_seq = max(max_sent_seq, seq)
+        if _is_answered_request(session_id, payload):
+            continue
+        frames.append(payload)
     if job_card is not None:
         # After the replayed events: the row is newer than any persisted event, so it wins.
         frames.append(
@@ -1133,6 +1184,11 @@ async def _sender(conn: _ConnectionState, last_seq: int, *, attach: bool = False
             if seq <= max_sent_seq:
                 continue
             payload["seq"] = seq
+            if _is_answered_request(session_id, payload):
+                # FRE-1914: left out. The watermark moves past it, so the live loop does not
+                # send it again, and REPLAY_COMPLETE below tells the client about the hole.
+                max_sent_seq = seq
+                continue
             try:
                 await ws.send_text(json.dumps(payload, default=str))
             except RuntimeError:

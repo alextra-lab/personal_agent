@@ -7,6 +7,10 @@
  * request with a stored decision shows no card: the decision goes out again. The server ignores
  * a decision for a resolved waiter (`ws.resolve_unknown_waiter`).
  *
+ * The server also leaves an answered request out of the replay (`_is_answered_request` in
+ * `ws_endpoint.py`). This store stays as the second guard: a page of the same storage sends the
+ * decision again when the server is older, or when the first send was lost on a half-open socket.
+ *
  * One key for the whole origin: a `request_id` is a UUID, so it does not collide across
  * sessions. Another tab of the same session can only send the owner's own decision for the same
  * request again, and the server ignores a second decision.

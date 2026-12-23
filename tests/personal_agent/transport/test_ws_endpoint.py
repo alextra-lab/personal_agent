@@ -14,6 +14,8 @@ from personal_agent.transport.agui.ws_endpoint import (
     _ApprovalWaiter,
     _ConnectionState,
     _get_or_create_cancel_event,
+    _is_answered_request,
+    _receive_connect,
     _receiver,
     _resolve_all_waiters_user_cancel,
     _resolve_waiter,
@@ -381,3 +383,134 @@ class TestLivenessDetection:
         assert ws.closed_with is not None, "half-open connection was held, never closed"
         assert ws.closed_with[0] == 1001
         assert elapsed < 2.0, f"detection took {elapsed:.2f}s — not bounded by the ping timeout"
+
+
+class TestAnsweredRequestRule:
+    """FRE-1914: a replay leaves out an approval request that no waiter waits on."""
+
+    @staticmethod
+    def _request(request_id: str, tool: str = "bash") -> dict[str, object]:
+        return {"type": "tool_approval_request", "request_id": request_id, "tool": tool}
+
+    @pytest.mark.asyncio
+    async def test_a_pending_request_is_kept_and_a_resolved_one_is_left_out(self) -> None:
+        sid = f"rule-{uuid4()}"
+        _mark_connected_before(sid)
+        task = asyncio.create_task(register_waiter(sid, "req-1", 5.0))
+        await asyncio.sleep(0.05)
+        assert _is_answered_request(sid, self._request("req-1")) is False
+
+        _resolve_waiter(_make_conn(sid), "req-1", {"decision": "approve"})
+        # Set but not yet discarded: already answered.
+        assert _is_answered_request(sid, self._request("req-1")) is True
+        await task
+        assert _is_answered_request(sid, self._request("req-1")) is True
+
+    @pytest.mark.asyncio
+    async def test_a_request_of_a_turn_that_died_is_left_out(self) -> None:
+        sid = f"rule-died-{uuid4()}"
+        _mark_connected_before(sid)
+        task = asyncio.create_task(register_waiter(sid, "req-d", 5.0))
+        await asyncio.sleep(0.05)
+        assert _is_answered_request(sid, self._request("req-d")) is False
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert _is_answered_request(sid, self._request("req-d")) is True
+
+    @pytest.mark.asyncio
+    async def test_a_request_that_timed_out_is_left_out(self) -> None:
+        sid = f"rule-timeout-{uuid4()}"
+        _mark_connected_before(sid)
+        result = await register_waiter(sid, "req-t", 0.05)
+        assert result.decision == "timeout"
+        assert _is_answered_request(sid, self._request("req-t")) is True
+
+    @pytest.mark.asyncio
+    async def test_the_waiter_of_another_session_does_not_keep_a_request(self) -> None:
+        """The check is bound to the session of the replay, as the resolve is."""
+        mine, other = f"rule-mine-{uuid4()}", f"rule-other-{uuid4()}"
+        _mark_connected_before(other)
+        task = asyncio.create_task(register_waiter(other, "req-x", 5.0))
+        await asyncio.sleep(0.05)
+        assert _is_answered_request(mine, self._request("req-x")) is True
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    def test_the_question_card_of_ask_owner_follows_the_same_rule(self) -> None:
+        assert _is_answered_request("rule-q", self._request("req-q", tool="ask_owner")) is True
+
+    def test_other_events_are_never_left_out(self) -> None:
+        for event_type in ("TEXT_DELTA", "CONSTRAINT_PAUSE", "CONSTRAINT_RESOLVED", "DONE"):
+            assert _is_answered_request("rule-o", {"type": event_type, "request_id": "r"}) is False
+
+
+class _OneMessageSocket:
+    """A socket that holds one CONNECT text."""
+
+    def __init__(self, message: dict[str, object]) -> None:
+        import json
+
+        self._text = json.dumps(message)
+
+    async def receive_text(self) -> str:
+        return self._text
+
+
+class TestConnectNamesThePage:
+    """FRE-1914: the CONNECT names the page and its display mode for the log."""
+
+    @pytest.mark.asyncio
+    async def test_the_log_holds_the_page_id_and_the_display_mode(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from personal_agent.transport.agui import ws_endpoint
+
+        fake_log = MagicMock()
+        monkeypatch.setattr(ws_endpoint, "log", fake_log)
+        page_id = str(uuid4())
+        connect = await _receive_connect(
+            _OneMessageSocket(  # type: ignore[arg-type]
+                {
+                    "type": "CONNECT",
+                    "last_seq": 4,
+                    "attach": True,
+                    "page_id": page_id,
+                    "display_mode": "standalone",
+                }
+            ),
+            "s-1",
+        )
+        assert connect is not None and (connect.last_seq, connect.attach) == (4, True)
+        kwargs = fake_log.debug.call_args.kwargs
+        assert kwargs["page_id"] == page_id
+        assert kwargs["display_mode"] == "standalone"
+
+    @pytest.mark.asyncio
+    async def test_an_older_client_sends_neither_and_a_bad_value_is_dropped(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from personal_agent.transport.agui import ws_endpoint
+
+        fake_log = MagicMock()
+        monkeypatch.setattr(ws_endpoint, "log", fake_log)
+        await _receive_connect(
+            _OneMessageSocket({"type": "CONNECT", "last_seq": 0}),  # type: ignore[arg-type]
+            "s-2",
+        )
+        kwargs = fake_log.debug.call_args.kwargs
+        assert kwargs["page_id"] is None and kwargs["display_mode"] is None
+
+        await _receive_connect(
+            _OneMessageSocket(  # type: ignore[arg-type]
+                {"type": "CONNECT", "page_id": "x" * 500, "display_mode": "<script>"}
+            ),
+            "s-3",
+        )
+        kwargs = fake_log.debug.call_args.kwargs
+        assert kwargs["page_id"] is None and kwargs["display_mode"] is None

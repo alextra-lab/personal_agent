@@ -23,6 +23,7 @@ import type {
   SettingValue,
 } from './types';
 import { collectTurnPlace } from './turn-place';
+import { generateUUID } from './uuid';
 
 /**
  * Base URL for the Seshat backend.
@@ -357,6 +358,18 @@ export interface ConnectWebSocketOpts {
   attach?: boolean;
 }
 
+/** A random id for this page load. It tells the pages of one owner apart in the server log. */
+const PAGE_ID = generateUUID();
+
+/** `standalone` for a home-screen app, else `browser`. */
+function displayMode(): 'standalone' | 'browser' {
+  if (typeof window === 'undefined') return 'browser';
+  const standalone =
+    window.matchMedia?.('(display-mode: standalone)').matches === true ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return standalone ? 'standalone' : 'browser';
+}
+
 /**
  * Connect to the AG-UI WebSocket for a session.
  *
@@ -553,7 +566,13 @@ export function connectWebSocket(
         if (attachPending) setAckSeq(0);
         const lastSeq = getAckSeq();
         // FRE-236: include hidden_duration_ms when reconnecting after a visibility hide.
-        const connectPayload: Record<string, unknown> = { type: 'CONNECT', last_seq: lastSeq };
+        const connectPayload: Record<string, unknown> = {
+          type: 'CONNECT',
+          last_seq: lastSeq,
+          // FRE-1914: names the page in the server log. Random per page load, no personal data.
+          page_id: PAGE_ID,
+          display_mode: displayMode(),
+        };
         if (attachPending) connectPayload['attach'] = true;
         if (hiddenAt !== null) {
           connectPayload['hidden_duration_ms'] = Date.now() - hiddenAt;

@@ -20,7 +20,7 @@ const MODAL = { name: /Tool approval required/ };
 type Sent = Record<string, unknown>;
 
 /** The attach replay of a running turn: the request, then REPLAY_COMPLETE. */
-function replayFrames(expiresAt: string): object[] {
+function replayFrames(expiresAt: string): Array<{ type: string } & Record<string, unknown>> {
   return [
     {
       type: 'tool_approval_request',
@@ -39,8 +39,19 @@ function replayFrames(expiresAt: string): object[] {
   ];
 }
 
-/** Stub REST (with a history, so that the page attaches) and the socket (as the server does). */
-async function stubServer(page: Page, expiresAt: string, received: Sent[]): Promise<void> {
+/**
+ * Stub REST (with a history, so that the page attaches) and the socket (as the server does).
+ *
+ * With `leaveOutAnswered` the stub does what the server does (FRE-1914): the replay holds no
+ * request that a decision was received for. Without it the stub is a server that replays every
+ * request, so that the page's own stored decision is the only guard.
+ */
+async function stubServer(
+  page: Page,
+  expiresAt: string,
+  received: Sent[],
+  leaveOutAnswered = false,
+): Promise<void> {
   await stubRest(page);
   await page.route(`${BACKEND}/api/v1/sessions/${TEST_SESSION}/messages*`, (route) =>
     route.fulfill({
@@ -52,7 +63,11 @@ async function stubServer(page: Page, expiresAt: string, received: Sent[]): Prom
       const msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString()) as Sent;
       received.push(msg);
       if (msg.type === 'CONNECT' && msg.attach === true) {
-        for (const frame of replayFrames(expiresAt)) ws.send(JSON.stringify(frame));
+        const answered = leaveOutAnswered && decisions(received).length > 0;
+        for (const frame of replayFrames(expiresAt)) {
+          if (answered && frame.type === 'tool_approval_request') continue;
+          ws.send(JSON.stringify(frame));
+        }
       }
     });
   });
@@ -106,17 +121,14 @@ test.describe('Approval card after the page loads again (FRE-1914)', () => {
   });
 
   test('a second page with its own storage shows no card for an answered request', async ({ browser }) => {
-    // Known fault, not fixed here. Two pages that do not share localStorage (the home-screen
-    // app and a Safari tab on an iPhone) cannot share the decisions. Page A answers the card.
-    // Page B attaches to the same turn and reads the replay: it holds no decision, so it
-    // shows the card again and sends nothing. The server has no "resolved" event to tell it.
-    // The test states the wanted result and is expected to fail until the server tells the page.
-    test.fail();
+    // Two pages that do not share localStorage (the home-screen app and a Safari tab on an
+    // iPhone) cannot share the decisions. Page A answers the card. Page B attaches to the same
+    // turn. The server leaves the answered request out of the replay, so page B shows no card.
     const received: Sent[] = [];
     const pageOf = async (b: Browser): Promise<Page> => {
       const context = await b.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
       const p = await context.newPage();
-      await stubServer(p, inMinutes(10), received);
+      await stubServer(p, inMinutes(10), received, true);
       return p;
     };
     const a = await pageOf(browser);
@@ -130,5 +142,16 @@ test.describe('Approval card after the page loads again (FRE-1914)', () => {
     await expect.poll(() => received.filter((m) => m.type === 'CONNECT' && m.attach === true).length).toBe(2);
     await b.waitForTimeout(500);
     await expect(b.getByRole('dialog', MODAL)).toHaveCount(0);
+    expect(decisions(received)).toHaveLength(1);
+  });
+
+  test('a second page with its own storage shows the card when the request is still open', async ({ browser }) => {
+    // The other side of the rule: a request that nobody answered stays in the replay.
+    const received: Sent[] = [];
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+    const p = await context.newPage();
+    await stubServer(p, inMinutes(10), received, true);
+    await p.goto(CHAT_URL);
+    await expect(p.getByRole('dialog', MODAL)).toBeVisible();
   });
 });

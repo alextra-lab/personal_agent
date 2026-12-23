@@ -4,12 +4,17 @@ Each tool call in a request is evaluated against three signals:
   1. Call identity: same (tool, args) pair called more than loop_max_per_signature times
   2. Output identity: same (tool, args) produced identical output on ≥2 prior executions
   3. Consecutiveness: same tool called N times in a row (loop_max_consecutive)
+     — a terminal stop (loop_consecutive_terminal) counts FAILED calls in a row instead
 
 Signal severity (ADR-0063 §D5):
   - Output identity: terminal (BLOCK_OUTPUT). Identical output is pathological.
   - Call identity: advisory (ADVISE_IDENTITY) up to max+2, then terminal (BLOCK_IDENTITY).
     Retries after transient errors are often legitimate.
   - Consecutiveness: advisory only (WARN_CONSECUTIVE). Reading N files in a row is legitimate.
+    Exception (FRE-279, FRE-1956): a tool with loop_consecutive_terminal (bash, run_python)
+    is stopped (BLOCK_CONSECUTIVE) after loop_max_consecutive FAILED calls in a row. A call
+    that succeeds sets that count back to zero, so a long row of successful shell work is
+    never a loop. The rounds limit of the turn is the upper bound for that work.
 
 The gate is a registry of per-tool ToolFSM instances. ExecutionContext
 holds one ToolLoopGate per request. All decisions are returned as GateResult
@@ -51,7 +56,7 @@ class GateDecision(str, Enum):
     BLOCK_IDENTITY = "block_identity"  # terminal: same args > max + IDENTITY_TERMINAL_OFFSET
     BLOCK_OUTPUT = "block_output"  # terminal: same output hash seen ≥2x
     BLOCK_CONSECUTIVE = (
-        "block_consecutive"  # terminal: N consecutive calls when loop_consecutive_terminal=True
+        "block_consecutive"  # terminal: N failed calls in a row when loop_consecutive_terminal=True
     )
 
 
@@ -66,6 +71,8 @@ class GateResult:
     reason: str
     consecutive_count: int
     total_calls: int
+    #: Failed calls of this tool in a row, as recorded before this check (FRE-1956).
+    consecutive_failures: int = 0
 
 
 @dataclass
@@ -76,7 +83,7 @@ class ToolLoopPolicy:
     loop_max_consecutive: int = 2  # WARN_CONSECUTIVE fires at N consecutive calls
     loop_output_sensitive: bool = False  # if True, skip output-identity blocking
     loop_consecutive_terminal: bool = (
-        False  # if True, WARN_CONSECUTIVE escalates to BLOCK_CONSECUTIVE
+        False  # if True, loop_max_consecutive FAILED calls in a row block (BLOCK_CONSECUTIVE)
     )
 
 
@@ -87,6 +94,8 @@ class ToolFSM:
     state: ToolCallState = ToolCallState.IDLE
     total_calls: int = 0
     consecutive_count: int = 0
+    # Failed calls in a row, set back to 0 by a success (FRE-1956). Read by the terminal stop.
+    consecutive_failures: int = 0
     # args_hash → call count (incremented in check_before before any blocking)
     signature_counts: dict[str, int] = field(default_factory=dict)
     # args_hash → [output_hash, ...] populated by record_output after each execution
@@ -106,6 +115,37 @@ def stable_hash(value: Any) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()[:16]
 
 
+#: Exit code of a process that SIGPIPE ended (128 + 13). Benign in a pipeline (FRE-470).
+_SIGPIPE_EXIT_CODE = 141
+
+
+def call_failed(success: bool, output: Any) -> bool:
+    """Say whether one executed call counts as a failure for the terminal stop (FRE-1956).
+
+    A call failed when the tool layer refused it or raised (``success`` is False), or when
+    the command ran and exited with a non-zero ``exit_code``. The second case matters:
+    ``bash`` and ``run_python`` return a non-zero exit as a normal result, so the tool layer
+    reports ``success=True`` for an unknown command (exit 127) or a script that raised.
+    An exit 141 that carries the ``note`` of a benign pipe close (``bash``, FRE-470) is not
+    a failure.
+
+    Args:
+        success: The ``success`` flag of the tool result.
+        output: The ``output`` of the tool result.
+
+    Returns:
+        True when the call counts as one failure in a row.
+    """
+    if not success:
+        return True
+    if not isinstance(output, dict):
+        return False
+    exit_code = output.get("exit_code")
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code == 0:
+        return False
+    return not (exit_code == _SIGPIPE_EXIT_CODE and bool(output.get("note")))
+
+
 @dataclass
 class ToolLoopGate:
     """Per-request registry of per-tool FSMs for deterministic loop detection.
@@ -122,6 +162,9 @@ class ToolLoopGate:
     # Tools already counted toward consecutive_count in the current turn.
     # Populated by begin_turn(); ignored when _in_turn is False (legacy path).
     _tools_called_in_turn: set[str] = field(default_factory=set)
+    # Tools whose results of the current round were already recorded, by outcome.
+    _failed_in_turn: set[str] = field(default_factory=set)
+    _succeeded_in_turn: set[str] = field(default_factory=set)
     _in_turn: bool = False
 
     def begin_turn(self) -> None:
@@ -137,6 +180,8 @@ class ToolLoopGate:
         its own consecutive event) so existing tests remain valid.
         """
         self._tools_called_in_turn = set()
+        self._failed_in_turn = set()
+        self._succeeded_in_turn = set()
         self._in_turn = True
 
     def _get_or_create_fsm(self, tool_name: str) -> ToolFSM:
@@ -155,7 +200,9 @@ class ToolLoopGate:
         Evaluation order (first match wins):
           1. Call identity terminal: count > max + IDENTITY_TERMINAL_OFFSET → BLOCK_IDENTITY
           2. Call identity advisory: count > max → ADVISE_IDENTITY (execute + hint)
-          3. Consecutive advisory: count >= loop_max_consecutive → WARN_CONSECUTIVE (execute + hint)
+          3. Consecutive: count >= loop_max_consecutive → WARN_CONSECUTIVE (execute + hint).
+             With loop_consecutive_terminal the signal counts FAILED calls in a row instead
+             (see record_result) and blocks at loop_max_consecutive failures → BLOCK_CONSECUTIVE.
           4. Output identity: ≥2 prior identical outputs for same args → BLOCK_OUTPUT
           5. Allow
         """
@@ -195,6 +242,7 @@ class ToolLoopGate:
                 ),
                 consecutive_count=fsm.consecutive_count,
                 total_calls=fsm.total_calls,
+                consecutive_failures=fsm.consecutive_failures,
             )
 
         # Signal 1b: Call identity advisory — allow execution but inject hint
@@ -210,11 +258,13 @@ class ToolLoopGate:
                 ),
                 consecutive_count=fsm.consecutive_count,
                 total_calls=fsm.total_calls,
+                consecutive_failures=fsm.consecutive_failures,
             )
 
-        # Signal 3: Consecutive — terminal when opted-in, advisory otherwise
-        if fsm.consecutive_count >= policy.loop_max_consecutive:
-            if policy.loop_consecutive_terminal:
+        # Signal 3: Consecutive. A terminal tool counts failed calls in a row (FRE-1956);
+        # any other tool warns on calls in a row (advisory).
+        if policy.loop_consecutive_terminal:
+            if fsm.consecutive_failures >= policy.loop_max_consecutive:
                 fsm.state = ToolCallState.BLOCKED
                 return GateResult(
                     decision=GateDecision.BLOCK_CONSECUTIVE,
@@ -222,13 +272,15 @@ class ToolLoopGate:
                     state_before=state_before,
                     state_after=ToolCallState.BLOCKED,
                     reason=(
-                        f"Consecutive terminal threshold reached "
-                        f"({fsm.consecutive_count}/{policy.loop_max_consecutive}); "
+                        f"Failed calls in a row reached the terminal threshold "
+                        f"({fsm.consecutive_failures}/{policy.loop_max_consecutive}); "
                         "loop_consecutive_terminal=True"
                     ),
                     consecutive_count=fsm.consecutive_count,
                     total_calls=fsm.total_calls,
+                    consecutive_failures=fsm.consecutive_failures,
                 )
+        elif fsm.consecutive_count >= policy.loop_max_consecutive:
             return GateResult(
                 decision=GateDecision.WARN_CONSECUTIVE,
                 tool_name=tool_name,
@@ -240,6 +292,7 @@ class ToolLoopGate:
                 ),
                 consecutive_count=fsm.consecutive_count,
                 total_calls=fsm.total_calls,
+                consecutive_failures=fsm.consecutive_failures,
             )
 
         # Signal 2: Output identity (skipped for output-sensitive tools)
@@ -258,6 +311,7 @@ class ToolLoopGate:
                     ),
                     consecutive_count=fsm.consecutive_count,
                     total_calls=fsm.total_calls,
+                    consecutive_failures=fsm.consecutive_failures,
                 )
 
         # Allow — transition IDLE → ACTIVE on first call
@@ -271,6 +325,7 @@ class ToolLoopGate:
             reason="within thresholds",
             consecutive_count=fsm.consecutive_count,
             total_calls=fsm.total_calls,
+            consecutive_failures=fsm.consecutive_failures,
         )
 
     def record_output(
@@ -289,3 +344,30 @@ class ToolLoopGate:
         if args_hash not in fsm.output_history:
             fsm.output_history[args_hash] = []
         fsm.output_history[args_hash].append(output_hash)
+
+    def record_result(self, tool_name: str, *, failed: bool) -> None:
+        """Post-execution hook. Records whether one executed call failed (FRE-1956).
+
+        Feeds the terminal stop of a ``loop_consecutive_terminal`` tool. A success sets the
+        failures in a row back to zero. A failure adds one.
+
+        Parallel calls of one round are one event, as in ``begin_turn``. A round whose
+        calls all failed adds one failure. A round with at least one success sets the count
+        back to zero, whatever the order of its results. A blocked or refused call never ran
+        and is not recorded. Without ``begin_turn``, every call is its own event.
+
+        Args:
+            tool_name: The tool that ran.
+            failed: True when the call counts as failed (see ``call_failed``).
+        """
+        fsm = self._get_or_create_fsm(tool_name)
+        if not failed:
+            fsm.consecutive_failures = 0
+            self._succeeded_in_turn.add(tool_name)
+            return
+        if self._in_turn and (
+            tool_name in self._succeeded_in_turn or tool_name in self._failed_in_turn
+        ):
+            return
+        fsm.consecutive_failures += 1
+        self._failed_in_turn.add(tool_name)

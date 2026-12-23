@@ -111,7 +111,10 @@ class ToolPolicy(BaseModel):
     loop_max_consecutive: int = Field(
         default=3,
         ge=1,
-        description="Consecutive calls before warning; hard-block fires at this + 1",
+        description=(
+            "Consecutive calls of the tool before the advisory warning. With "
+            "loop_consecutive_terminal it is the count of FAILED calls in a row that blocks the tool."
+        ),
     )
     loop_output_sensitive: bool = Field(
         default=False,
@@ -120,9 +123,10 @@ class ToolPolicy(BaseModel):
     loop_consecutive_terminal: bool = Field(
         default=False,
         description=(
-            "If True, WARN_CONSECUTIVE escalates to terminal BLOCK_CONSECUTIVE at loop_max_consecutive. "
-            "For tools whose consecutive-different-args mode is dominantly pathological (e.g. query_elasticsearch "
-            "guessing wrong index names, bash retrying unknown commands). Default False preserves ADR-0063 §D5."
+            "If True, the tool is blocked (terminal BLOCK_CONSECUTIVE) after loop_max_consecutive FAILED "
+            "calls in a row. A success sets the count back to zero, and the advisory warning is off. "
+            "For tools that fail in a row when they loop (bash retrying unknown commands, run_python "
+            "with a script that raises). Default False keeps the advisory of ADR-0063 §D5 (FRE-1956)."
         ),
     )
 

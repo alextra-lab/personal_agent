@@ -217,15 +217,22 @@ def test_two_tools_alternating_do_not_trigger_consecutive():
 
 
 def test_consecutive_terminal_when_flag_set():
-    """BLOCK_CONSECUTIVE fires at threshold when loop_consecutive_terminal=True (different args each call)."""
+    """BLOCK_CONSECUTIVE fires at threshold when loop_consecutive_terminal=True (different args each call).
+
+    FRE-1956: the stop counts FAILED calls in a row, so each result is recorded.
+    """
     gate = ToolLoopGate()
-    # With terminal=True, threshold hit on call #2 (consecutive_count=2 >= loop_max_consecutive=2)
+    # With terminal=True, the threshold is hit when 2 calls in a row failed (loop_max_consecutive=2)
     policy = ToolLoopPolicy(loop_max_per_signature=10, loop_max_consecutive=2, loop_consecutive_terminal=True)
-    r1 = gate.check_before("query_elasticsearch", "hash_a", policy)  # consecutive=1, ALLOW
+    r1 = gate.check_before("query_elasticsearch", "hash_a", policy)
     assert r1.decision == GateDecision.ALLOW
-    r2 = gate.check_before("query_elasticsearch", "hash_b", policy)  # consecutive=2, BLOCK_CONSECUTIVE
-    assert r2.decision == GateDecision.BLOCK_CONSECUTIVE
-    assert r2.state_after == ToolCallState.BLOCKED
+    gate.record_result("query_elasticsearch", failed=True)
+    r2 = gate.check_before("query_elasticsearch", "hash_b", policy)
+    assert r2.decision == GateDecision.ALLOW
+    gate.record_result("query_elasticsearch", failed=True)
+    r3 = gate.check_before("query_elasticsearch", "hash_c", policy)  # 2 failures in a row
+    assert r3.decision == GateDecision.BLOCK_CONSECUTIVE
+    assert r3.state_after == ToolCallState.BLOCKED
 
 
 def test_consecutive_terminal_default_false_preserves_warn():
@@ -245,8 +252,11 @@ def test_consecutive_terminal_blocked_tool_stays_blocked():
     gate = ToolLoopGate()
     policy = ToolLoopPolicy(loop_max_per_signature=10, loop_max_consecutive=2, loop_consecutive_terminal=True)
     gate.check_before("run_python", "hash_a", policy)  # ALLOW
-    gate.check_before("run_python", "hash_b", policy)  # BLOCK_CONSECUTIVE (consecutive=2)
-    # All further calls (different args) also terminate — consecutive_count stays >= threshold
+    gate.record_result("run_python", failed=True)
+    gate.check_before("run_python", "hash_b", policy)  # ALLOW
+    gate.record_result("run_python", failed=True)
+    gate.check_before("run_python", "hash_x", policy)  # BLOCK_CONSECUTIVE (2 failures in a row)
+    # All further calls (different args) also terminate — the failure count stays >= threshold
     r3 = gate.check_before("run_python", "hash_c", policy)
     assert r3.decision == GateDecision.BLOCK_CONSECUTIVE
     assert r3.state_after == ToolCallState.BLOCKED
@@ -413,7 +423,10 @@ def test_begin_turn_skips_consecutive_for_within_turn_repeats():
 
 
 def test_consecutive_still_increments_across_turns_with_begin_turn():
-    """Cross-turn repeats of the same tool still accumulate consecutive_count."""
+    """Cross-turn repeats of the same tool still accumulate consecutive_count.
+
+    FRE-1956: the terminal stop reads the failures in a row, so each round fails here.
+    """
     gate = ToolLoopGate()
     policy = ToolLoopPolicy(
         loop_max_per_signature=10,
@@ -424,16 +437,23 @@ def test_consecutive_still_increments_across_turns_with_begin_turn():
     r1 = gate.check_before("bash", "hash_a", policy)
     assert r1.decision == GateDecision.ALLOW
     assert gate._fsms["bash"].consecutive_count == 1
+    gate.record_result("bash", failed=True)
 
     gate.begin_turn()
     r2 = gate.check_before("bash", "hash_b", policy)
     assert r2.decision == GateDecision.ALLOW
     assert gate._fsms["bash"].consecutive_count == 2
+    gate.record_result("bash", failed=True)
 
     gate.begin_turn()
-    r3 = gate.check_before("bash", "hash_c", policy)
-    assert r3.decision == GateDecision.BLOCK_CONSECUTIVE
+    r3 = gate.check_before("bash", "hash_c", policy)  # still allowed: 2 failures < 3
+    assert r3.decision == GateDecision.ALLOW
     assert gate._fsms["bash"].consecutive_count == 3
+    gate.record_result("bash", failed=True)
+
+    gate.begin_turn()
+    r4 = gate.check_before("bash", "hash_d", policy)  # 3 failures in a row
+    assert r4.decision == GateDecision.BLOCK_CONSECUTIVE
 
 
 def test_begin_turn_default_off_preserves_legacy_semantics():
@@ -445,8 +465,11 @@ def test_begin_turn_default_off_preserves_legacy_semantics():
         loop_consecutive_terminal=True,
     )
     gate.check_before("bash", "hash_a", policy)  # consecutive=1, ALLOW
-    r2 = gate.check_before("bash", "hash_b", policy)  # consecutive=2, BLOCK
-    assert r2.decision == GateDecision.BLOCK_CONSECUTIVE
+    gate.record_result("bash", failed=True)
+    gate.check_before("bash", "hash_b", policy)  # consecutive=2, ALLOW (1 failure)
+    gate.record_result("bash", failed=True)  # no begin_turn: each call is its own event
+    r3 = gate.check_before("bash", "hash_c", policy)  # 2 failures in a row
+    assert r3.decision == GateDecision.BLOCK_CONSECUTIVE
 
 
 def test_begin_turn_resets_within_turn_set_each_call():
@@ -487,7 +510,7 @@ def test_begin_turn_does_not_affect_signature_terminal_block():
     [
         (GateDecision.BLOCK_IDENTITY, "Already retrieved these results"),
         (GateDecision.BLOCK_OUTPUT, "Retrieved the same result before"),
-        (GateDecision.BLOCK_CONSECUTIVE, "too many times consecutively"),
+        (GateDecision.BLOCK_CONSECUTIVE, "again in this turn"),
     ],
 )
 def test_gate_blocked_result_is_a_loop_blocked_failure(decision: GateDecision, hint: str) -> None:

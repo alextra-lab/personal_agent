@@ -313,3 +313,15 @@ Linear write tools.
 | A5 | **Replaced** by ADR-0156 D8: the deny, ask and allow rules decide which calls prompt. |
 
 The last consequence of Amendment A ("A deployment that does not set it true stays open") no longer holds after ADR-0156's T2 ships.
+
+## Amendment C — The terminal consecutive stop counts failures (FRE-1956, 2026-12-23)
+
+D5 made the consecutive signal advisory. FRE-279 added an opt-in terminal stop (`loop_consecutive_terminal`) for `bash` and `run_python`, and it counted calls. A shell task is a row of different, successful `bash` calls by nature. The stop ended good work at the tenth call.
+
+The terminal stop now counts **failed calls in a row** of the tool. `loop_max_consecutive` keeps its value (10): the tool is refused when that many calls in a row have failed. A success sets the count to zero.
+
+- **Failed** means: the tool layer refused or raised (`success` false), or the command ran and exited non-zero. `bash` and `run_python` return a non-zero exit as a normal result, so the tool layer reports success for it. A benign pipe close (exit 141 with the `note` of FRE-470) is not a failure.
+- **A round** (parallel calls in one assistant message) is one event, as in D5. A round whose calls all failed adds one failure. A round with at least one success sets the count to zero.
+- Another tool between two failures does not reset the count.
+- Call identity and output identity are unchanged. The limit on the rounds of a turn is the upper bound for a long run of successful calls.
+- A refused call tells the model what was refused, why, and that other tools still work. The `tool_loop_gate` log event carries `consecutive_failures`.

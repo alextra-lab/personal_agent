@@ -604,6 +604,28 @@ describe('DevJobCard — the owner stops a job (ADR-0159 Amendment 2, FRE-1948)'
     expect((screen.getByRole('button', { name: /stop job/i }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('keeps saying "stopping" after the server accepted, when a later card has no stop result', () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(<DevJobCard card={card()} onStop={() => undefined} />);
+      fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+      rerender(
+        <DevJobCard card={card({ stop_answer: { result: 'accepted' } })} onStop={() => undefined} />,
+      );
+      // The next step event is a card without the result, and the reply timer runs out.
+      rerender(<DevJobCard card={card({ step: 'tool shell' })} onStop={() => undefined} />);
+      act(() => {
+        vi.advanceTimersByTime(11_000);
+      });
+      expect(screen.getByText(/stopping/i)).toBeDefined();
+      expect((screen.getByRole('button', { name: /stop job/i }) as HTMLButtonElement).disabled).toBe(
+        true,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('treats a second stop as already under way', () => {
     render(
       <DevJobCard

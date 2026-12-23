@@ -130,18 +130,22 @@ export function DevJobCard({ card, onBudgetDecision, onStop, reconnecting = fals
   // refused the request, when no reply comes in time, and on reconnect (the request may be lost).
   const [stopSent, setStopSent] = useState(false);
   const stopReply = card.stop_answer?.result ?? null;
+  // An accepted stop stays accepted: the next card (a step event) has no stop result.
+  const [stopAccepted, setStopAccepted] = useState(false);
   useEffect(() => {
     if (!stopSent) return undefined;
     const timer = setTimeout(() => setStopSent(false), ANSWER_REPLY_MS);
     return () => clearTimeout(timer);
   }, [stopSent]);
   useEffect(() => {
-    if (stopReply !== null && !STOPPING_RESULTS.has(stopReply)) setStopSent(false);
+    if (stopReply === null) return;
+    if (STOPPING_RESULTS.has(stopReply)) setStopAccepted(true);
+    else setStopSent(false);
   }, [stopReply]);
   useEffect(() => {
     if (reconnecting) setStopSent(false);
   }, [reconnecting]);
-  const stopping = stopReply !== null && STOPPING_RESULTS.has(stopReply);
+  const stopping = stopAccepted || (stopReply !== null && STOPPING_RESULTS.has(stopReply));
   const stopRefusal =
     stopReply === null || stopping ? null : (STOP_REFUSED_TEXT[stopReply] ?? STOP_FAILED_TEXT);
   const canStop = card.state === 'running' && !card.ended && onStop !== undefined;

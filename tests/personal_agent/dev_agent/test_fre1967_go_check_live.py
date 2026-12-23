@@ -658,7 +658,13 @@ class TestGoodRepos:
         self, live, checker, stored
     ) -> None:  # type: ignore[no-untyped-def]
         files = chi_files(live)
+        before = live.proxy_connects()
         first = await _check(live, checker, stored, files)
+        # The control of the no-download tests: the same log counts a real fetch. A log that the test
+        # cannot read would show no change in those tests for the wrong reason.
+        opened = live.proxy_connects()[len(before) :]
+        assert opened, "the access log of the test proxy shows no tunnel of a real fetch"
+        assert any("proxy.golang.org:443" in line.split() for line in opened), opened
         second = await _check(live, checker, stored, files)
         assert first.passed and second.passed, [first.failed(), second.failed()]
         assert [(n, s["passed"]) for n, s in first.steps.items()] == [

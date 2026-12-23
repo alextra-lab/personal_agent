@@ -95,7 +95,7 @@ and digest together) and `ARG GO_VERSION` (inventory entries `go-toolchain-image
 | `seshat-dev-go-agent` | 821 MB | 950 MB |
 
 The four toolchain images share the layers of their base and of the Python 3 install. Counted once, the four images are about
-1.78 GB. AC-18 allows 2.4 GB. `make dev-agent-verify` checks each image against its own limit and does not add the four
+1.78 GB (an estimate from the layer sums, not a measurement of the shared layers). AC-18 allows 2.4 GB. `make dev-agent-verify` checks each image against its own limit and does not add the four
 together.
 
 The `golang` image (1.3 GB) is only a build source. `make dev-agent-build` pulls it by digest, so it is stored with no tag. After

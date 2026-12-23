@@ -90,6 +90,7 @@ from personal_agent.transport.agui.live_stream import (
 )
 from personal_agent.transport.events import TextDeltaEvent
 from personal_agent.transport.turn_summary import (
+    TurnNote,
     build_turn_summary,
     start_turn_recording,
     stop_turn_recording,
@@ -175,32 +176,39 @@ async def _append_assistant_message_background(
     session_id: UUID,
     content: str,
     trace_id: str,
+    notes: Sequence[TurnNote] = (),
 ) -> None:
     """Append assistant message in a dedicated DB session (fire-and-forget).
 
     Used so the /chat response can return immediately; rapid follow-ups await
     this task before loading session history.
+
+    Args:
+        session_id: The session.
+        content: The reply.
+        trace_id: The turn's trace.
+        notes: The turn's notes (FRE-1953), stored on the message in order.
     """
     sid = str(session_id)
     primary_model_id, config_path_str = _resolve_active_model_attribution(trace_id=trace_id)
     try:
+        message: dict[str, Any] = {
+            "role": "assistant",
+            "content": content,
+            "trace_id": trace_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "metadata": {
+                "source": "service.app",
+                "model": primary_model_id,
+                "model_role": "primary",
+                "model_config_path": config_path_str,
+            },
+        }
+        if notes:
+            message["notes"] = [note.model_dump() for note in notes]
         async with AsyncSessionLocal() as db:
             repo = SessionRepository(db)
-            await repo.append_message(
-                session_id,
-                {
-                    "role": "assistant",
-                    "content": content,
-                    "trace_id": trace_id,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "metadata": {
-                        "source": "service.app",
-                        "model": primary_model_id,
-                        "model_role": "primary",
-                        "model_config_path": config_path_str,
-                    },
-                },
-            )
+            await repo.append_message(session_id, message)
     except Exception as e:
         log.error(
             "db_append_assistant_message_background_failed",
@@ -733,6 +741,9 @@ async def _process_chat_stream_background(
             # FRE-1543: the folded call history, built from the events this turn sent (every
             # phase span has closed by now), stored with the assistant message.
             turn_summary = build_turn_summary(turn_recorder.events, now=datetime.now(timezone.utc))
+            # FRE-1953: the notes of the turn, kept as they were written. They are stored whether
+            # the turn ended with an answer, a stop or an error: the user saw them.
+            turn_notes = list(turn_recorder.notes)
 
             async def _append_assistant_directly() -> None:
                 """Append the assistant reply to Postgres directly (no consumer involved)."""
@@ -754,6 +765,8 @@ async def _process_chat_stream_background(
                     }
                     if turn_summary is not None:
                         assistant_message["turn_summary"] = turn_summary.model_dump()
+                    if turn_notes:
+                        assistant_message["notes"] = [note.model_dump() for note in turn_notes]
                     async with AsyncSessionLocal() as db:
                         repo = SessionRepository(db)
                         await repo.append_message(session_uuid, assistant_message)
@@ -788,6 +801,7 @@ async def _process_chat_stream_background(
                             source_component="service.app",
                             user_id=user_id,
                             turn_summary=turn_summary,
+                            notes=turn_notes or None,
                             primary_model=_resolve_active_model_attribution(trace_id=trace_id)[0],
                         ),
                     )
@@ -3061,6 +3075,8 @@ async def _chat_impl(
     result: Any = {}
     response_content = ""
     request_started = False
+    # FRE-1953: the turn keeps the notes of the model in this recorder, as /chat/stream does.
+    chat_recorder = start_turn_recording()
     try:
         from personal_agent.orchestrator import Orchestrator
 
@@ -3119,11 +3135,13 @@ async def _chat_impl(
         # information exposure; full context is in the structured log.
         response_content = f"An error occurred processing your request. (Error ID: {error_id})"
     finally:
+        stop_turn_recording()
         if scheduler and request_started:
             scheduler.notify_request_end()
         # Release the dedup entry so retries work immediately (FRE-392).
         if session_id:
             get_deduplicator().release(session_id, message)
+    turn_notes = list(chat_recorder.notes)
 
     # Durable side effects: Redis Streams (FRE-158) or legacy fire-and-forget (NoOp bus).
     bus = get_event_bus()
@@ -3145,6 +3163,7 @@ async def _chat_impl(
                     source_component="service.app",
                     eval_mode=(channel.upper() == "EVAL"),
                     user_id=request_user.user_id,
+                    notes=turn_notes or None,
                     primary_model=_resolve_active_model_attribution(trace_id=trace_id)[0],
                 ),
             )
@@ -3154,7 +3173,9 @@ async def _chat_impl(
     else:
         session_uuid = session.session_id
         task = asyncio.create_task(
-            _append_assistant_message_background(session_uuid, response_content, trace_id)
+            _append_assistant_message_background(
+                session_uuid, response_content, trace_id, notes=turn_notes
+            )
         )
         _pending_append_tasks[sid] = task
 

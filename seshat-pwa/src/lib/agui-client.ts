@@ -768,6 +768,11 @@ export interface ServerMessage {
    * message (FRE-1543). Raw network shape — parse with `parseTurnSummary`.
    */
   turn_summary?: unknown;
+  /**
+   * The notes of the turn: texts before tool calls, with their place among the tool steps
+   * (FRE-1953). Raw network shape — parse with `parseTurnNotes`.
+   */
+  notes?: unknown;
 }
 
 /**

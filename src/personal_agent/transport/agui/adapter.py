@@ -6,6 +6,7 @@ to an AG-UI event kind:
 
 * ``TEXT_DELTA``     — streaming text chunk
 * ``TEXT_SNAPSHOT``  — the full current answer text; the client replaces its answer (FRE-675)
+* ``TEXT_NOTE``      — a text before a tool call that stays in the conversation (FRE-1953)
 * ``THINKING_DELTA`` — live-only chunk of the model's reasoning (FRE-675); never persisted
 * ``TOOL_CALL_START`` — tool invocation begun
 * ``TOOL_CALL_END``  — tool invocation complete
@@ -31,6 +32,7 @@ from personal_agent.transport.events import (
     PhaseStartEvent,
     StateUpdateEvent,
     TextDeltaEvent,
+    TextNoteEvent,
     TextSnapshotEvent,
     ThinkingDeltaEvent,
     ToolApprovalRequestEvent,
@@ -61,6 +63,12 @@ def to_agui_event(event: InternalEvent, *, seq: int | None = None) -> dict[str, 
             envelope = {"type": "TEXT_DELTA", "data": {"text": text}, "session_id": sid}
         case TextSnapshotEvent(text=text, session_id=sid):
             envelope = {"type": "TEXT_SNAPSHOT", "data": {"text": text}, "session_id": sid}
+        case TextNoteEvent(text=text, tools_before=tools_before, session_id=sid):
+            envelope = {
+                "type": "TEXT_NOTE",
+                "data": {"text": text, "tools_before": tools_before},
+                "session_id": sid,
+            }
         case ThinkingDeltaEvent(text=text, session_id=sid):
             envelope = {"type": "THINKING_DELTA", "data": {"text": text}, "session_id": sid}
         case ToolStartEvent(tool_name=name, args=args, session_id=sid, tool_call_id=call_id):

@@ -127,6 +127,7 @@ from personal_agent.orchestrator.tool_dispatch import (
     tool_exception_error,
     undispatched_failure,
 )
+from personal_agent.orchestrator.turn_notes import clean_note_text, history_with_turn_notes
 from personal_agent.orchestrator.types import (
     ConstraintResolutionRecord,
     ExecutionContext,
@@ -1661,6 +1662,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from personal_agent.orchestrator.sub_agent_types import SubAgentResult
     from personal_agent.service.repositories.session_repository import SessionRepository
     from personal_agent.transport.events import ConstraintName
+    from personal_agent.transport.turn_summary import TurnNote
 
 _mcp_adapter: "MCPGatewayAdapter | None" = None
 
@@ -4504,6 +4506,34 @@ def _forced_synthesis_tool_overrides(
     return None, None
 
 
+def _keep_note(ctx: ExecutionContext, content: str) -> "TurnNote | None":
+    """Keep the text of an accepted tool-call reply as a note of the turn (FRE-1953).
+
+    The text passes the same filter as the answer: no reasoning, no tool-call markup. A blank
+    text and an exact repeat of the previous note make no note. The log line holds counts only.
+
+    Args:
+        ctx: Execution context.
+        content: The content of the reply.
+
+    Returns:
+        The note, or ``None`` when the text is no note or the turn records none.
+    """
+    from personal_agent.transport.turn_summary import record_turn_note  # noqa: PLC0415
+
+    text = clean_note_text(content)
+    note = record_turn_note(text) if text else None
+    if note is not None:
+        log.info(
+            "turn_note_kept",
+            trace_id=ctx.trace_id,
+            session_id=ctx.session_id,
+            note_chars=len(note.text),
+            tools_before=note.tools_before,
+        )
+    return note
+
+
 def _unwrap_embedded_response_json(response_content: str) -> str:
     """Best-effort: unwrap models that emit router-style JSON with a `response` field."""
     candidate = response_content.strip()
@@ -6400,7 +6430,8 @@ async def step_init(
     session = session_manager.get_session(ctx.session_id)
     if session:
         # FRE-1918: each replayed earlier user message carries its stored time.
-        ctx.messages = stamp_replayed_turns(session.messages)
+        # FRE-1953: the notes of earlier turns are part of what the model reads.
+        ctx.messages = stamp_replayed_turns(history_with_turn_notes(session.messages))
         session_message_count = len(ctx.messages)
         messages_dropped_by_window = session.messages_dropped_by_window
 
@@ -7667,6 +7698,76 @@ async def _finalize_llm_call_success(
     provider: str | None = None,
     forced_answer: bool = False,
 ) -> TaskState:
+    """Apply a successful primary ``respond()`` result, then end the streamed generation.
+
+    The body is :func:`_apply_llm_call_success`. This wrapper ends the generation of the answer
+    stream after it, whatever the body did (FRE-675, FRE-1953). A reply with tool calls takes
+    its streamed text back, as the turn drops the preface. When the body accepted the reply and
+    kept its text as a note, the note goes out first and the stream waits until it was sent, so
+    that the note comes before the first ``TOOL_CALL_START`` of the round. Every other exit (a
+    cut, a discarded or a broken reply) leaves no note.
+
+    Args and returns are those of :func:`_apply_llm_call_success`.
+    """
+    ctx.pending_note = None
+    try:
+        return await _apply_llm_call_success(
+            ctx,
+            response,
+            model_role=model_role,
+            trace_ctx=trace_ctx,
+            span_id=span_id,
+            cite_only_retry=cite_only_retry,
+            tool_strategy=tool_strategy,
+            step_start_time=step_start_time,
+            generation_bound=generation_bound,
+            output_cap=output_cap,
+            provider=provider,
+            forced_answer=forced_answer,
+        )
+    finally:
+        from personal_agent.transport.agui.live_stream import (  # noqa: PLC0415
+            current_answer_stream,
+        )
+
+        note, ctx.pending_note = ctx.pending_note, None
+        _streamed_answer = current_answer_stream()
+        queued = False
+        if _streamed_answer is not None:
+            queued = _streamed_answer.end_generation(
+                ends_in_tool_call=bool(response["tool_calls"]), note=note
+            )
+            await _streamed_answer.drain()
+        if note is not None and not queued and ctx.session_id:
+            await _push_note_without_stream(ctx.session_id, note)
+
+
+async def _push_note_without_stream(session_id: str, note: "TurnNote") -> None:
+    """Send a note of a turn that has no answer stream (grounding in ``enforce`` mode)."""
+    from personal_agent.transport.agui.transport import _push_event  # noqa: PLC0415
+    from personal_agent.transport.events import TextNoteEvent  # noqa: PLC0415
+
+    await _push_event(
+        TextNoteEvent(text=note.text, tools_before=note.tools_before, session_id=session_id),
+        session_id,
+    )
+
+
+async def _apply_llm_call_success(
+    ctx: ExecutionContext,
+    response: "LLMResponse",
+    *,
+    model_role: ModelRole,
+    trace_ctx: TraceContext,
+    span_id: str,
+    cite_only_retry: bool,
+    tool_strategy: "ToolCallingStrategy",
+    step_start_time: float,
+    generation_bound: int | None = None,
+    output_cap: int | None = None,
+    provider: str | None = None,
+    forced_answer: bool = False,
+) -> TaskState:
     """Apply a successful primary ``respond()`` result to ``ctx`` and pick the next state.
 
     Shared by the normal call in :func:`step_llm_call` and its one context-window
@@ -7707,14 +7808,6 @@ async def _finalize_llm_call_success(
     response_content = response["content"] or ""
     response_tool_calls = response["tool_calls"] or []
     raw_tool_calls = response_tool_calls
-
-    # FRE-675: the generation is over. Text before a tool call is not the answer (the turn
-    # never shows it), so the client's answer goes back to what it was before this call.
-    from personal_agent.transport.agui.live_stream import current_answer_stream  # noqa: PLC0415
-
-    _streamed_answer = current_answer_stream()
-    if _streamed_answer is not None:
-        _streamed_answer.end_generation(ends_in_tool_call=bool(response_tool_calls))
 
     # ADR-0151 D3 (FRE-1509): the cite-only retry never executes a tool. The request
     # pins tool_choice="none", but a non-native strategy cannot carry the pin and a
@@ -7898,6 +7991,12 @@ async def _finalize_llm_call_success(
         return _answer_cut_tool_calls(
             ctx, assistant_message, model_role=model_role, trace_ctx=trace_ctx, span_id=span_id
         )
+
+    # FRE-1953: the text before a tool call stays as a note. Only a reply that goes on to run its
+    # calls gets here: a cut, a discarded and a broken reply have returned above. The wrapper
+    # sends the note and takes the streamed text back.
+    if response_tool_calls:
+        ctx.pending_note = _keep_note(ctx, response_content)
 
     # ADR-0074 §I3: emit STEP_PLANNING_COMPLETED on every success exit so
     # the planning event pairs cleanly. Status indicates branch taken.

@@ -155,6 +155,7 @@ Event messages have this shape: `{"type": "<TYPE>", "data": {...}, "session_id":
 | `type` | `data` | When |
 |--------|--------|------|
 | `TEXT_DELTA` | `{"text"}` | The text of the reply |
+| `TEXT_NOTE` | `{"text", "tools_before"}` | A text that the model wrote before a tool call stays in the conversation as a note (FRE-1953). `tools_before` is the number of tool calls that the turn had started before the note. A `TEXT_SNAPSHOT` with empty text follows it and takes the streamed text back from the answer. A client that does not know `TEXT_NOTE` ignores it and shows what it showed before. |
 | `TOOL_CALL_START` | `{"tool_name", "args"}` and an optional `tool_call_id` | A tool starts |
 | `TOOL_CALL_END` | `{"tool_name", "result"}`, an optional `tool_call_id` and, on a failed call, `error` | A tool ends. `result` is a summary. A failed call has `result: "failed"` and `error: {"code", "message"}`, the code and the message of the tool contract (ADR-0156 D6). The message is at most 2,000 characters. The call arguments are never in the event (FRE-1930). |
 | `PHASE_START` | `{"phase", "phase_id", "started_at", "detail", "parent_id"}` | A phase of the turn starts |
@@ -187,6 +188,14 @@ Source: `src/personal_agent/transport/agui/adapter.py` (function `to_agui_event`
 ```
 
 **Current behavior**: The reply arrives whole in one `TEXT_DELTA` event. The server does not stream tokens to the client. Source: `service/app.py`, function `_process_chat_stream_background` (the comment "the reply goes out whole").
+
+### `TEXT_NOTE`
+
+```json
+{"type": "TEXT_NOTE", "data": {"text": "I will check the proxy settings first.", "tools_before": 0}, "session_id": "...", "seq": 3}
+```
+
+The server says that a text becomes a note. The client does not infer it from an empty snapshot. The note is the cleaned text of the reply (no `<think>` content and no tool-call markup), and only a reply that goes on to run its tool calls makes one. A discarded, cut, failed or restarted call makes none. An exact repeat of the previous note is dropped. The note is persisted like a text delta, so a reconnect replay gives the same notes in the same order. The turn stores the notes on the assistant message as `notes` (see the `messages` element schema in the Schema Reference). Source: `transport/events.py` (`TextNoteEvent`), `transport/turn_summary.py` (`record_turn_note`), `orchestrator/executor.py` (`_finalize_llm_call_success`).
 
 ### `TOOL_CALL_START` and `TOOL_CALL_END`
 
@@ -231,11 +240,12 @@ Source: `ws_endpoint.py` (functions `_sender` and `_send_attach_replay`), `src/p
 
 ## Internal Event Types
 
-The backend defines 12 event classes in `src/personal_agent/transport/events.py`. Each class is a frozen dataclass.
+The backend defines 13 event classes in `src/personal_agent/transport/events.py`. Each class is a frozen dataclass.
 
 | Class | Wire `type` |
 |-------|-------------|
 | `TextDeltaEvent` | `TEXT_DELTA` |
+| `TextNoteEvent` | `TEXT_NOTE` |
 | `ToolStartEvent` | `TOOL_CALL_START` |
 | `ToolEndEvent` | `TOOL_CALL_END` |
 | `PhaseStartEvent` | `PHASE_START` |

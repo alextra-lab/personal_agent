@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 
 import Link from 'next/link';
@@ -16,6 +16,7 @@ import { loadTurnStatus } from '@/lib/turn-status-store';
 import { formatAnswersAsMessage } from '@/lib/ask-owner';
 import { resolutionLabel } from '@/lib/constraint-options';
 import { isTurnCollapsed, parseTurnSummary } from '@/lib/phase-summary';
+import { parseTurnNotes } from '@/lib/turn-notes';
 
 import { ApprovalModal } from './ApprovalModal';
 import { QuestionCard } from './QuestionCard';
@@ -195,6 +196,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
             // FRE-1543: the server stores the call history, so a reload renders
             // the same folded panel the live turn did.
             phaseSummary: parseTurnSummary(m.turn_summary),
+            // FRE-1953: the notes of the turn, in their place among the tool steps.
+            notes: parseTurnNotes(m.notes),
           })),
         );
         // FRE-1543: a reloaded page holds nothing in memory. Open the session's
@@ -240,6 +243,18 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
       cancelled = true;
     };
   }, [sessionId, seedMessages, seedTurnStatus, attach]);
+
+  // FRE-1953: true while the turn in flight has notes. Its tool steps then show between the
+  // notes, in the message, and not in the footer.
+  const liveNotesMessage = useMemo(() => {
+    const last = messages[messages.length - 1];
+    return (
+      last?.role === 'assistant' &&
+      !last.complete &&
+      last.phaseSummary == null &&
+      (last.notes?.length ?? 0) > 0
+    );
+  }, [messages]);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -448,8 +463,14 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           </div>
         ) : (
           <>
-            {messages.map((msg) => (
-              <ChatMessage key={msg.id} message={msg} sessionId={sessionId} />
+            {messages.map((msg, i) => (
+              <ChatMessage
+                key={msg.id}
+                message={msg}
+                sessionId={sessionId}
+                // FRE-1953: the live turn shows its tool steps between its notes.
+                liveTools={liveNotesMessage && i === messages.length - 1 ? activeTools : undefined}
+              />
             ))}
             {isStreaming && (
               // No avatar/role label (FRE-1264 AC-5) — matches ChatMessage's
@@ -594,7 +615,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           <>
             <ThinkingLine text={isStreaming ? thinking : ''} />
             <PhaseIndicator phases={phases} />
-            <ToolIndicator tools={activeTools} />
+            {/* FRE-1953: a live turn with notes shows its tool steps between the notes. */}
+            {!liveNotesMessage && <ToolIndicator tools={activeTools} />}
           </>
         )}
         <ChatInput

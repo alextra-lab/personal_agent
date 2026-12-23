@@ -62,6 +62,11 @@ function tryParseDownloadId(href: string | undefined): string | null {
 
 interface MarkdownContentProps {
   content: string;
+  /**
+   * `note` reads a little quieter than the answer (FRE-1953): the same serif prose, a size
+   * smaller, in the soft ink. Default `answer`.
+   */
+  tone?: 'answer' | 'note';
 }
 
 function CopyIcon() {
@@ -215,10 +220,15 @@ const markdownComponents: Components = {
  * Uses react-markdown + remark-gfm with syntax highlighting.
  * Code blocks include a language label and copy button.
  */
-export function MarkdownContent({ content }: MarkdownContentProps) {
+export function MarkdownContent({ content, tone = 'answer' }: MarkdownContentProps) {
   return (
     <div
+      data-tone={tone}
       className={[
+        // A note (FRE-1953): 15px in the soft ink, still readable text and not a caption.
+        tone === 'note'
+          ? 'prose-p:text-[15px] prose-li:text-[15px] prose-p:text-ink/75 prose-li:text-ink/75 prose-strong:text-ink/75'
+          : '',
         // Serif prose (FRE-1264 AC-4): 17px/1.6 on paragraphs and list items,
         // targeted the same way spacing already is below rather than a bare
         // container text-size override (which a plugin-scale utility like

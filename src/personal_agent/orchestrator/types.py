@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from personal_agent.orchestrator.constraint_options import ConstraintDecision
     from personal_agent.orchestrator.expansion_types import ExpansionPlan, PhaseResult, SkipReason
     from personal_agent.orchestrator.sub_agent_types import SubAgentResult
+    from personal_agent.transport.turn_summary import TurnNote
 
 
 class TaskState(str, Enum):
@@ -443,6 +444,10 @@ class ExecutionContext:
     # this reply. History cannot say which message it was: a reply from the reasoning channel
     # has empty content there, and earlier turns of the session sit in the same list.
     reply_before_cite_retry: str | None = None
+    # FRE-1953: the note that the accepted tool-call reply of the call in flight became
+    # (``_finalize_llm_call_success`` sets it, and its wrapper hands it to the answer stream and
+    # clears it). ``None`` between calls and for a reply that is no note.
+    pending_note: TurnNote | None = None
     # ADR-0076: extra iterations granted when the user picks "Continue" at a
     # tool_iteration_limit constraint pause. Added on top of the resolved max.
     tool_iteration_bonus: int = 0

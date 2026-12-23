@@ -1,6 +1,6 @@
 # ADR-0159: A Development Agent for Seshat — OpenCode in a Sandbox, Private Git Projects, Delivery Through the Artifact Path
 
-**Status:** Accepted — 2026-12-05 (owner: "Accepted an approuved"), with Amendment 1. Proposed 2026-10-24. The design was built and run in production before this status line changed.
+**Status:** Accepted — 2026-12-05 (owner: "Accepted an approuved"), with Amendment 1. Proposed 2026-10-24. The design was built and run in production before this status line changed. Amendment 2 (Rust and Go programs, FRE-1954) is Accepted since 2026-12-23 (owner: "Yes all three").
 **Date:** 2026-10-24
 **Deciders:** Project owner (design decisions recorded on FRE-1679, 2026-10-24), adr seat (Opus)
 **Tags:** delegation, coding-agent, sandbox, artifacts, cost, governance
@@ -299,6 +299,377 @@ The plan of nine jobs at most €2 each no longer fits. The preflight of FRE-168
 - **Option L: the Python check gets network access to PyPI.** Rejected: the tests are code that the model wrote, and the check container stays without network (D7.3). The fetch step installs wheels only and runs no repo code.
 - **Option M: stop at the cap, and let the owner start a second job.** Rejected: a new job starts a new OpenCode session, which reads the whole repo and task again.
 
+### Amendment 2 (2026-12-23) — Rust and Go programs (FRE-1954)
+
+**Status of this amendment:** Accepted 2026-12-23. The owner asked for it on 2026-12-23 ("Can we add go and rest dev to python?", "Rust") and accepted the design on the same day with the answer "Yes all three" to the three questions of B12: the load limits for Rust, 2.1 GB of disk, and no C++, no OpenSSL and no `cgo` in the first version. AC-10 and AC-14 change with it (see the two criteria). The stages are the tickets FRE-1963 to FRE-1968 (B10). This text is the design. It holds no product code.
+
+**Why.** Seshat has no Rust compiler and no Go compiler. It can write source in both languages, and it cannot build or test it. A Python job (A3) already has its own template, its own tests, and a check that the model does not control. This amendment adds `rust` and `go` in the same way. Rust comes first, because the owner named it in a real task.
+
+**How the numbers below were made (2026-12-23).** Sizes of official images come from the registry manifests, with no pull. A pull of `rust:1.100.1-slim-trixie` and `golang:1.27.5-trixie` gave the unpacked sizes (2.6 GB in all, removed after). The Rust toolchain archives were downloaded (130 MB) and read with `xz --robot -l`. Package hosts were read from the log of a throwaway proxy that allowed any host on port 443. The programs were small: a Rust program with 28 crates was built, and two Go programs were built. No Rust program with `reqwest` was compiled. Every number that was not measured says so. Everything that this work created was removed by name.
+
+#### B0 — The decisions in short
+
+1. `kind` has four values: `page`, `python`, `rust`, `go`. Only `page` takes mode `fix` (B1).
+2. One image pair for each language, on a slim Debian base: a `check` image and an `agent` image that adds git and OpenCode. No browser, no Node. The fetch container is the `check` image on the fetch network (B2).
+3. Every job starts cold. No cache survives from one job to the next. Build output lives on a disk volume of the job, with a size watcher, and is deleted with the job (B2.4).
+4. A Rust agent gets 6 GiB and 3 CPUs. A Go agent gets 3 GiB and 2 CPUs. Both get a low CPU weight and the highest OOM score, so that production wins under load (B3).
+5. The agent proxy gains four hosts: `index.crates.io`, `static.crates.io`, `proxy.golang.org`, `sum.golang.org`. The fetch proxy gains two: `static.crates.io` and `proxy.golang.org` (B4).
+6. Automatic toolchain downloads are off. Rust has no `rustup` in the image. Go runs with `GOTOOLCHAIN=local` (B4.3).
+7. The Rust fetch step reads only `Cargo.lock`. A Seshat script downloads each crate from `static.crates.io`, checks its SHA-256 against the lock, and builds a vendor folder. No `cargo` runs in the fetch container (B5).
+8. The Go fetch step reads only `go.mod` and `go.sum`, and runs `go mod download` (B6).
+9. The check runs with no network, from the vendored sources. Build scripts, proc macros and test code run only there (B5.3, B6.3). Go builds with `CGO_ENABLED=0`.
+10. The tool text gets two new values in `kind` and a cut of the repeated text. The start prompt gets 78 characters smaller with both kinds (B8). The limit does not rise.
+
+#### B1 — Four kinds of job (amends A3.1, D1)
+
+1. The tool takes `kind`: `page`, `python`, `rust` or `go`. The card shows it (it is an argument of the call, and the approval hash covers it).
+2. Every kind other than `page` takes mode `build` only. The rule of A3.1 ("`python` with `fix` is refused") becomes "only `page` takes `fix`". The database constraint `dev_jobs_python_is_build` becomes `kind = 'page' OR mode = 'build'`, and `dev_jobs_kind_check` lists the four kinds. Both changes are catalog-only, as migration 0045 was.
+3. A job of `python`, `rust` or `go` is a **toolchain kind**: it has its own template repo, its own check, and no artifact. Code that tests `kind == "python"` today (`repo_pipeline`, `job_card`, the PWA job card, the phase clock) tests "not `page`" or "is a toolchain kind" after this amendment, and the dispatch to the check reads a table.
+4. The repo `type` of D8.3 (`page`, `app`, `script`, `lib`) does not change. It names what the repo contains, not its language.
+
+#### B2 — Images (amends D3, D7.1, A4.3)
+
+**B2.1 The choice.** One image for each language, on `debian:trixie-slim` (the digest that `Dockerfile.handoff` and `Dockerfile.proxy` pin already). Each language has two targets:
+
+| Target | Tag | Holds | Used by |
+|---|---|---|---|
+| `check` | `seshat-dev-rust-check:0.1`, `seshat-dev-go-check:0.1` | the base, `ca-certificates`, `python3-minimal` (for the driver scripts and the probe), the toolchain, and for Rust `gcc` and `libc6-dev` | the check steps, and the fetch step (on the fetch network) |
+| `agent` | `seshat-dev-rust-agent:0.1`, `seshat-dev-go-agent:0.1` | `check` plus `git` and the OpenCode binary | the job |
+
+The `check` target is a prefix of the `agent` target, so Docker stores the shared layers once. The page and Python images do not change and hold no compiler.
+
+OpenCode runs on this base. Checked: the `opencode.exe` of the pinned image (a 272 MB ELF that needs only `libc`, `libm`, `libdl` and `libpthread`) prints `opencode v2.6.6` on `debian:trixie-slim`. So the new images need no Node and no Chromium. The agent target copies that binary and `opencode.json` from the existing `agent` target (`--build-context agent=docker-image://seshat-dev-agent:0.1`). The OpenCode pin stays one value (D2.1). The builder of stage 2 must prove that the named context works with `docker build` on this host. If it does not, the new targets go into `Dockerfile.browser` and use `COPY --from=agent`.
+
+**B2.2 Sizes.**
+
+*Official images, from the registry manifests (compressed, amd64) and one pull (unpacked):*
+
+| Image | Compressed | Unpacked | Note |
+|---|---|---|---|
+| `debian:trixie-slim` | 29.9 MB | 105 MB (measured by `du` in a container) | the base |
+| `rust:1.100.1-slim-trixie` | 329.4 MB | 1,277 MB | rustup, minimal profile, gcc. **No clippy**: `cargo clippy` fails with "not installed" |
+| `rust:1.100.1-trixie` | 604.8 MB | not pulled | |
+| `golang:1.27.5-trixie` | 317.1 MB | 1,303 MB | holds git, mercurial, subversion, ssh and gcc. Not used as a base |
+| `golang:1.27.5-alpine` | 75.4 MB | not pulled | |
+| `ubuntu:24.04` | 29.8 MB | not pulled | for comparison with the Playwright base |
+
+*Toolchain parts, from the official archives:*
+
+| Part | Compressed | Unpacked |
+|---|---|---|
+| `rustc` 1.100.1 | 84.9 MB | 422.6 MB |
+| `rust-std` | 31.4 MB | 168.3 MB |
+| `cargo` | 10.9 MB | 36.8 MB |
+| `clippy` | 5.4 MB | 17.3 MB |
+| `rustfmt` | 2.5 MB | 7.6 MB |
+| **Rust toolchain** | **135.1 MB** | **652.6 MB** |
+| Go 1.27.5 (`/usr/local/go` from the official image) | 70.8 MB (archive size of the go.dev list) | 283 MB |
+
+*Debian packages on the base (unpacked, measured by installing in a throwaway container):* `ca-certificates` and `python3-minimal` 21 MB. `git` 100 MB. `gcc` and `libc6-dev` 193 to 217 MB.
+
+*The new images (a sum of the measured parts; stage 2 and stage 5 measure the built image, and AC-18 binds it):*
+
+| Image | Unpacked |
+|---|---|
+| `seshat-dev-rust-check` | about 1,000 MB (105 + 21 + 217 + 653) |
+| `seshat-dev-rust-agent` | about 1,375 MB (check + git 100 + OpenCode 272) |
+| `seshat-dev-go-check` | about 410 MB (105 + 21 + 283) |
+| `seshat-dev-go-agent` | about 780 MB |
+| Both pairs, shared layers counted once | **about 2.1 GB** |
+
+*Today, for comparison:* `seshat-dev-agent` 4.0 GB, `seshat-dev-check` 3.52 GB and `seshat-dev-fetch` 3.49 GB share one Playwright base of 3.43 GB (2.06 GB of system libraries and browsers, 0.35 GB of Node and tools). The three together use about 4 GB on disk. `docker system df` on 2026-12-23: images 41.3 GB (14.8 GB reclaimable), containers 2.0 GB, volumes 10.3 GB, build cache 58.0 GB of which 39.8 GB is reclaimable. The disk has 197 GB, and 35 GB were free at the start of this work.
+
+**B2.3 Why not the Playwright base.** Putting the compilers on the Playwright base would cost less disk (about 1.2 GB, not 2.1 GB). It would put Chromium (1.2 GB) and Node into every Rust and Go job, where nothing uses them. The slim base costs about 0.9 GB more and gives a job image with no browser, no Node and no `npm`. The owner's ticket asks for one image for each language so that a page or Python job does not carry the compilers. The same reason applies the other way. The 39.8 GB of reclaimable build cache is the larger lever for the disk. This amendment does not touch it (Q2).
+
+**B2.4 Caches, where they live, when they go.** Nothing is shared between jobs (D3.1). Each job pays a cold build.
+
+| What | Where | Deleted |
+|---|---|---|
+| Cargo registry cache and sources (`CARGO_HOME`), `target/`, Go module cache, `GOCACHE`, temporary files | the volume `seshat-dev-build-<job id>`, mounted at `/build` in the agent. Not in `/workspace`, so the handoff never sees it | at every end state, with the workspace volume (D3.4). Recovery removes it by label (D9.6) |
+| Check: vendored crates or Go module cache | the volume `seshat-dev-check-env-<job id>`, mounted at `/env` (written by the fetch container, read-only in the check) | after the check, as `remove_python_check` does |
+| Check: `target/`, `GOCACHE`, temporary files | the volume `seshat-dev-check-build-<job id>`, mounted at `/build`, shared by the steps of one check | after the check |
+| Image layers | the Docker store | not by a job |
+
+`/tmp` stays a `noexec` tmpfs in every profile. Build scripts, test binaries and proc-macro libraries must run from a disk volume. Measured: with `CARGO_TARGET_DIR` in a `noexec` tmpfs, `cargo build` fails with "could not execute process ... build_script_build (never executed) ... Permission denied". With `GOTMPDIR` unset, `go test` fails with "fork/exec ... prog.test: permission denied". So `TMPDIR`, `GOTMPDIR`, `CARGO_TARGET_DIR` and `GOCACHE` point into `/build`. A tmpfs for `/build` is no option: tmpfs counts against the memory cap (`ContainerProfile`, `container_spec.py`).
+
+A named volume has no size cap, and the workspace volume has none today. This amendment adds a **size watcher** for the volumes of the toolchain kinds: the launcher reads the size of `/build` (and `/workspace`) every 15 seconds and stops the container when the cap is passed. The job then ends through the save step with the reason `volume_too_large`. The caps are in B3. The disk is ext4, so no quota exists. A watcher is the only bound, and a very fast writer can pass the cap by some GB before the next read. The caps are far below the free space for that reason.
+
+**B2.5 What a typical build leaves behind (measured).**
+
+| Program | Sources | Build output | Cold time (2 CPUs, low priority) | Peak memory of the cgroup |
+|---|---|---|---|---|
+| Rust: `clap`, `serde`, `serde_json` (28 crates) | 3.9 MB downloaded, 29 MB vendored | `target/` 127 MB after a debug build, 145 MB after the tests, 201 MB after a release build. With `debug = 0`: 64 MB | debug 11 s, test 0.3 s, release 16 s | 0.37 GB (debug), 0.51 GB (release) |
+| Rust: the same plus `reqwest` 0.13.5 with its default TLS (188 crates) | 37.9 MB downloaded, 278 MB vendored (11,615 files). `cargo fetch` leaves an index of 17 MB, `.crate` files of 37 MB and sources of 277 MB | **not measured** (a Rust build of this stack was out of scope on the production server). Estimate, from the small program: 0.4 to 1 GB with `debug = 0`. The estimate is weak | **not measured** | **not measured** |
+| Go: `chi` v5.5.0 | module cache 1 MB | `GOCACHE` 90 MB after the build, 112 MB after `vet` and `test`. The binary is 9 MB | build 19 s, vet 4 s, test 6 s | 0.32 GB |
+| Go: `gin` (37 modules, 89 lines in `go.sum`) | module cache 198 MB (35 MB of it zip files) | `GOCACHE` 214 MB after the build, 230 MB after `test` | build 49 s, vet 8 s, test 9 s | 1.6 GB (includes the page cache of the container) |
+
+`CARGO_PROFILE_DEV_DEBUG=0` halves the size of `target/` (127 MB to 64 MB, measured) and is set in every Rust profile. A panic still shows its file and line. `CARGO_INCREMENTAL=0` is set in the check.
+
+**B2.6 The TLS crate (the hard case).** `reqwest` 0.13.5 resolved to `rustls` with `aws-lc-rs` and `aws-lc-sys` 0.48.0. `ring` 0.17.14 is in the lock too, and `native-tls` and `openssl-sys` are not. On x86-64 Linux, `aws-lc-sys` builds its C code with the `cc` crate and a C compiler. Its `cmake` build dependency is used only as a fallback (read in `builder/main.rs`; not compiled here). So the Rust images need `gcc` and `libc6-dev`, and they do not need `cmake`, `pkg-config`, `libssl-dev`, `perl` or `g++`. `AGENTS.md` tells the agent to use the default TLS of its crates and never `native-tls`, `openssl` or a `vendored` OpenSSL feature. A crate that needs C++ fails in the check, and the agent sees the error.
+
+#### B3 — Limits (amends D3.3, D7.3)
+
+**B3.1 Today.**
+
+| Container | Memory | CPUs | Processes | Time | Writable |
+|---|---|---|---|---|---|
+| agent (page, python) | 3 GiB | 2 | 512 | 3,600 s | `/workspace` (no cap), `/tmp` 512 MB, home 256 MB |
+| check (page), `python_check` | 2 GiB | 1 | 256 | 300 s | `/tmp` 640 MB |
+| fetch | 2 GiB | 1 | 256 | 300 s | `/tmp` 1 GiB, `/env` (watched by the script: 1 GiB, 100,000 files) |
+| handoff | 2 GiB | 1 | 256 | 300 s | `/out` |
+
+**B3.2 New.** All new containers keep the flags of D3.3: non-root, read-only root, `--cap-drop ALL`, `no-new-privileges`, swap equal to memory. Two flags are new, and both are checked live: `--cpu-shares 128` (the CPU weight is 21, the default is 100) and `--oom-score-adj 1000`. A non-root process can set both (checked on this host: `/proc/self/oom_score_adj` read 1000, `cpu.weight` 21). `ContainerProfile` gains both fields.
+
+| Container | Memory | CPUs | Processes | Time | `/build` cap | Parallelism |
+|---|---|---|---|---|---|---|
+| Rust agent | 6 GiB | 3 | 1,024 | 3,600 s | 5 GiB | `CARGO_BUILD_JOBS=3` |
+| Go agent | 3 GiB | 2 | 512 | 3,600 s | 2 GiB | `GOMAXPROCS=2`, `GOFLAGS=-p=2` |
+| Rust check steps | 4 GiB | 2 | 512 | fetch 200 s, build 840 s, run 60 s, test 280 s, clippy 560 s | 3 GiB | `CARGO_BUILD_JOBS=2` |
+| Go check steps | 2 GiB | 2 | 512 | fetch 200 s, build 280 s, vet 120 s, run 30 s, test 280 s | 1 GiB | `GOMAXPROCS=2` |
+| Rust fetch | 1 GiB | 1 | 256 | 200 s | `/env` 1 GiB | one download at a time |
+| Go fetch | 2 GiB | 1 | 256 | 200 s | `/env` 1 GiB | |
+
+**Reasons.**
+
+- **Rust agent memory, 6 GiB.** Two `rustc` processes run at once, and a linker runs on top of them. `aws-lc-sys` runs a C compiler for a few hundred files. The small program peaked at 0.37 to 0.51 GB. The large stack was not measured, so 6 GiB is a safe guess, not a result. Stage 4 records the real peak, and the number in `container_profiles.yaml` follows the measurement. The cap is a cgroup cap. A process that passes it is killed inside the container, and no other container is touched.
+- **Go agent memory, 3 GiB.** The `gin` build peaked at 1.6 GB, including the page cache.
+- **CPUs.** The host has 8 cores and a load average of 1.5. One job runs at a time (D9.3), and the agent and the check never run together (D8.8.1). The peak is one container: 3 cores for Rust, 2 for Go.
+- **Check memory and time.** A cold check builds every dependency again, with no cache, and with fewer cores than the agent used. So the check has its own, larger time limit for the build step. The worst case of all Rust steps is about 32 minutes. The typical small program takes one minute. The time of the large stack is not measured.
+- **The fence.** `SupervisorPolicy.action_timeout_seconds` is 300 s, and one fenced action holds the job row. The pipeline runs each step of a check as its own fenced action (`python_check_<step>`), so the limit binds one step. The Rust build step (840 s) and the clippy step (560 s) pass a longer limit to `Fence.run` (the run limit plus 60 s, a new argument). The default does not change.
+  What protects the job during a long action (read in `supervisor.py`, `jobs.py` and the README of the dev agent): the fenced transaction holds the job row `FOR UPDATE` until the action returns, and recovery takes jobs with `SKIP LOCKED`, so the lease cannot change hands. The lease keeper does **not** renew during an action (`_in_action`), and its stale-lease stop does not fire during one. So the limit of the action, not the lease, bounds the wait. Stage 1 tests this with a fake clock: a 900 s action under a 120 s lease keeps its row, recovery skips it, and the keeper does not stop the work.
+  *Database timeouts (master read production on 2026-12-23):* `statement_timeout`, `idle_in_transaction_session_timeout`, `transaction_timeout` and `lock_timeout` are all 0, and no role sets another value. A fenced action of 900 s is not cut by the database. The asyncpg pools have `command_timeout` of 10 or 30 s, which applies to each database command, not to the time between two commands of an open transaction.
+  *The owner's Stop during a check (read in `owner_stop.py` and `supervisor.py`, FRE-1948):* the Stop writes the token row (`dev_job_tokens`, `lock_timeout` 2 s) and never locks the job row, so a fenced action does not make it wait. What it does depends on the phase. While the agent runs, the supervisor reads the stop at the next lease renewal and ends the job as `stopped_by_owner`. After the agent ends, the supervisor revokes the token in the fenced action `revoke_token`, before the handoff, the check and the delivery. From then on the Stop answers `finishing` and changes nothing. So **a running check step cannot be stopped by the owner.** It ends at its step limit. The longest wait is one Rust build step (840 s), and the whole Rust check can last about 32 minutes in the worst case (Go: about 15 minutes). The same is true today for the Python check, with a worst case of about 15 minutes. This amendment does not change the rule. Stage 1 checks that the job card shows the `finishing` answer in words that say the check is running, and that the owner cannot stop it. A stop of the check itself is a later ticket (B11).
+- **The build step shares one volume with the later steps** of the same check (`/build`), so that the test and clippy steps do not compile the dependencies again. The volume holds only what the check wrote. The repo code of one step can change what a later step finds there. That is inside the trust of the check (B5.4), and the volume goes with the check.
+
+**B3.3 What happens to production when a job runs.**
+
+- **CPU.** A Rust job can use up to 3 of 8 cores for the length of the build. With weight 21 against the default 100, a production container gets about five times the share of the job when the cores are busy. An idle core is used.
+- **Memory.** The host has 23.4 GB. At 2026-12-23 07:20 UTC, 9.5 GB were used and 13.9 GB were available (12.9 GB of that is page cache), with no swap. A Rust agent at its cap takes 6 GiB of the available part. If the host runs out of memory before the job reaches its cap, the kernel kills the process with the highest OOM score. The job container has score 1,000 and is the first one chosen. If the job reaches its own cap first, only its own process is killed.
+- **Disk.** The worst case at one time is `/build` 5 GiB plus the workspace plus `/env` 1 GiB: about 7 GiB of the 35 GB free. All of it is deleted at the end state. The two new image pairs add about 2.1 GB once. The Go build copies the Go toolchain from the official image `golang:1.27.5-trixie`, which stays in the Docker store at 1.3 GB until someone removes it (B7.2).
+- **Disk I/O.** The build volume is on the same disk as the databases. No I/O weight is set. A `reqwest` build may write about 1 GB (an estimate). The effect on the databases is not measured.
+- **The existing rule.** AC-10 says that no container is OOM-killed during the evaluation. A job container that passes its own cap is a failed job, not a production event. AC-10 counts only containers without the label `seshat.dev_job` for this reason (AC-22).
+
+**B3.4 The fixed environment of each profile (adds to `env_fixed`, D3.3).** The AC-3 probe compares the container environment with these lists, so a variable that is in one place only fails the check.
+
+| Profile | New variables (besides `PATH`, `HOME`, `LANG`, `LC_ALL`, `TZ`, and for the agent `OPENCODE_CONFIG`, `HTTPS_PROXY`) |
+|---|---|
+| `rust_agent` | `CARGO_HOME=/build/cargo`, `CARGO_TARGET_DIR=/build/target`, `TMPDIR=/build/tmp`, `CARGO_BUILD_JOBS=3`, `CARGO_PROFILE_DEV_DEBUG=0` |
+| `go_agent` | `GOPATH=/build/go`, `GOMODCACHE=/build/go/mod`, `GOCACHE=/build/go/cache`, `GOTMPDIR=/build/tmp`, `GOTOOLCHAIN=local`, `GOPROXY=https://proxy.golang.org`, `GOVCS=*:off`, `GOWORK=off`, `CGO_ENABLED=0`, `GOMAXPROCS=2` |
+| `rust_check` | `CARGO_HOME=/tmp/cargo`, `CARGO_TARGET_DIR=/build/target`, `TMPDIR=/build/tmp`, `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_INCREMENTAL=0`, `CARGO_NET_OFFLINE=true` |
+| `go_check` | `GOMODCACHE=/env/gomod`, `GOCACHE=/build/gocache`, `GOTMPDIR=/build/tmp`, `GOTOOLCHAIN=local`, `GOPROXY=off`, `GOFLAGS=-mod=readonly`, `GOWORK=off`, `CGO_ENABLED=0`, `GOMAXPROCS=2` |
+| `rust_fetch` | `HTTPS_PROXY=http://dev-fetch-proxy:3128` and nothing of the toolchain |
+| `go_fetch` | `GOMODCACHE=/env/gomod`, `GOCACHE=/tmp/gocache`, `GOTOOLCHAIN=local`, `GOPROXY=https://proxy.golang.org`, `GOVCS=*:off`, `GOFLAGS=-mod=readonly`, `GOWORK=off`, `HTTPS_PROXY=http://dev-fetch-proxy:3128` |
+
+The Go agent leaves `GOFLAGS` unset: the default is `-mod=readonly` when no `vendor/` folder exists, and `go get` and `go mod tidy` must stay free to write `go.mod` and `go.sum`. Whether `GOFLAGS=-mod=readonly` would block them was not tested. `AGENTS.md` forbids a `vendor/` folder, and the check ignores one.
+
+#### B4 — Package hosts (amends D4.5, A4.1, A4.2)
+
+**B4.1 The hosts.** Read from the log of a throwaway Squid that allowed port 443 to any host, with the pinned `cargo` 1.100.1 (`cargo add`, `cargo generate-lockfile`, `cargo fetch`) and the pinned Go 1.27.5 (`go mod tidy`, `go mod download`).
+
+| Host | Port | Agent proxy | Fetch proxy | Used for |
+|---|---|---|---|---|
+| `index.crates.io` | 443 | new | no | the sparse index. `cargo add`, `cargo update`, the first `cargo build` of a new dependency |
+| `static.crates.io` | 443 | new | new | the crate files (`.crate`). The index file `config.json` names it: `"dl": "https://static.crates.io/crates"`, checked live. The Cargo book shows `crates.io/api/v1/crates` as the example of `dl`. The live answer differs, and the live answer decides |
+| `proxy.golang.org` | 443 | new | new | module metadata and zip files. Nothing else was seen with `go.sum` complete |
+| `sum.golang.org` | 443 | new | **no** | Go asked it **directly** for a new `go.sum` line (two connections in the log, also with `GOPROXY=https://proxy.golang.org`). The agent needs it for `go get` and `go mod tidy`. The fetch step finds every line in `go.sum`, and the log shows no connection to it |
+| `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org` | 443 | as today | PyPI as today | |
+
+Both proxies match the host name only, on port 443, with no reverse lookup, and refuse IP literals (D4.5 does not change). The fetch proxy holds the PyPI hosts and the two new hosts. One proxy and one network serve all three kinds. The code that runs in the fetch container is a Seshat script or `go mod download`, and it builds its own URLs. A repo cannot make it call a host. The cost of one proxy for each kind (more networks, more containers) is more than this gain.
+
+**B4.2 Hosts that stay refused, and why.**
+
+| Host | Why it stays refused |
+|---|---|
+| `crates.io` | the web API. No build step calls it. Not seen in the log |
+| `github.com` | the old Cargo index, git dependencies, and `direct` Go downloads from a repo. Cargo.lock names crates.io as `registry+https://github.com/rust-lang/crates.io-index` even with the sparse protocol. That string is a name. Cargo does not connect to it |
+| `static.rust-lang.org`, `go.dev`, `dl.google.com` | toolchain downloads. The Rust and Go archives are in the image. `dl.google.com` answered 404 for every Go archive from the production server, so the image takes Go from the official Docker image (B7.2) |
+| `storage.googleapis.com` | the proxy sent the 70 MB `golang.org/toolchain` zip to a signed URL on this host (HTTP 302). The host answered "not available in your location" from the production server. Module zips of 0.1 to 4 MB came straight from `proxy.golang.org`. Whether a larger module is redirected is **not verified**. If it is, the download fails closed and the agent sees the error. This host is not added |
+| `golang.org`, vanity hosts, VCS hosts | reached only by `direct` or by a VCS fetch. Both are off (B4.3) |
+
+**B4.3 Toolchain downloads are off.**
+
+- **Rust.** The images hold no `rustup`. A `rust-toolchain.toml` in a repo is read by the `rustup` proxy, so with plain `cargo` and `rustc` it should have no effect. That rests on how `rustup` works, not on a test of this work. Stage 3 seeds a file that asks for `nightly` and checks that `rustc -vV` still prints 1.100.1 (AC-19). `rustup` is not in the image, so the agent cannot install a component or another toolchain. `cargo install` of a crate works, because it needs only the two allowed crate hosts, and it builds in `/build`. That is the agent's own work inside its container.
+- **Go.** `GOTOOLCHAIN=local` in every Go profile, set in `env_fixed`. The default is `auto`, which fetches a newer toolchain as the module `golang.org/toolchain` **through `proxy.golang.org`**, an allowed host, so a host block does not stop it. Measured: with `auto` and `toolchain go1.99.0` in `go.mod`, Go connected to the proxy and answered "toolchain not available". With `local`, no connection was made, and a `go` line above 1.27.5 makes Go refuse the module (go.dev/doc/toolchain).
+- **No `direct`.** `GOPROXY=https://proxy.golang.org`, with no `,direct`. The default list ends in `direct`, which asks a VCS host on a 404. `GOVCS=*:off` closes the same door.
+
+**B4.4 Risk (as A4.4).** The agent can send data to any listed host in the path of a request. The container holds only the two job credentials (D6). The container boundary stays the control.
+
+#### B5 — Rust: the fetch step and the check (amends A3.4, A4.2)
+
+**B5.1 Input.** The Rust template is a Cargo package. The result commit holds `Cargo.toml` and `Cargo.lock`. The fetch container receives **only `Cargo.lock`** (at most 8 MiB, exported from the clean mirror), at `/input`, read-only. It does not receive `Cargo.toml`, so it needs no stub target, and no manifest of the repo is parsed with network access.
+
+**B5.2 The fetch.** A Seshat script (`docker/dev-agent/fetch-rust.py`, standard library only, in the `rust-check` image) does this:
+
+1. Read `Cargo.lock` with `tomllib`. Refuse a `version` other than 3 or 4.
+2. For each package with a `source`: the source must be exactly `registry+https://github.com/rust-lang/crates.io-index`. Any other source (a git URL, another registry, the `sparse+` form) fails the step. A package with no `source` is repo code and is skipped.
+3. Check the name and the version against fixed patterns. Build the URL itself: `https://static.crates.io/crates/<name>/<name>-<version>.crate`. The URL never comes from the lock.
+4. Download through the fetch proxy. Check the SHA-256 against the `checksum` of the lock. A missing or wrong checksum fails the step.
+5. Extract only regular files below `<name>-<version>/`. Refuse links, absolute paths, `..`, and any file over a per-file cap. Write `/env/vendor/<name>-<version>/`, and in it `.cargo-checksum.json` with the SHA-256 of each file and `"package"` set to the lock's checksum. This is the format of `cargo vendor`.
+6. Stop at a time limit (170 s), at 1,500 crates, and at a size cap (1 GiB, 100,000 files), as `fetch-env.py` does for Python.
+
+**Measured with a prototype of this script on the host (not in the container):** the 188 crates of the `reqwest` program: 37.9 MB downloaded in 8.4 s, 278 MB on disk. `cargo metadata --locked --offline` resolved the whole tree from that folder in a networkless container. The 28-crate program built, tested and ran from a vendor folder that the script made, with the repo mounted read-only.
+
+**B5.3 The check.** After the fetch, four networkless containers (the `rust-check` image, profile `rust_check`), one for each step, share one `/build` volume. `/env` (the vendor folder) and `/repo` are read-only. Each step passes two `--config` arguments from a Seshat-owned file in the image: `source.crates-io.replace-with = "vendored"` and `source.vendored.directory = "/env/vendor"`. Every step also passes `--locked --offline`. The exit status decides each step.
+
+| Step | Command | Pass rule |
+|---|---|---|
+| `fetch` | `fetch-rust.py` on the fetch network | exit 0 |
+| `build` | `cargo build --all-targets --locked --offline` | exit 0. A lock that does not match `Cargo.toml` fails here (`--locked`) |
+| `run` | each `bin` target from `cargo metadata --no-deps --offline --locked`, run with `--help`, 10 s each | each exits 0. A repo with no `bin` passes this step with the message "no binary" |
+| `test` | `cargo test --locked --offline` | exit 0, and the driver reads the lines `test result: ok. N passed` and requires a sum of at least 1 and no `FAILED` |
+| `clippy` | `cargo clippy --all-targets --locked --offline -- -D warnings` | exit 0 |
+
+`rustfmt` is in the image for the agent and is **not** a gate. A formatting difference does not fail a job.
+
+**What the repo can reach in each step.**
+
+| Step | Repo code runs? | Network | What a build script, proc macro or test can touch |
+|---|---|---|---|
+| agent (the job) | yes: the shell, `cargo build`, tests | the proxy list of B4 | the same as the agent's shell: the listed hosts, the broker's model route, `/workspace`, `/build`, and the two job credentials in the environment (D6) |
+| `fetch` | **no.** Only `Cargo.lock` is present, and no `cargo` runs | the fetch proxy | nothing of the repo |
+| `build`, `run`, `test`, `clippy` | yes: `build.rs` of the repo and of every crate, proc macros, tests | **none** | `/repo` and `/env` read-only, `/build` and a `noexec` `/tmp` writable, no secret, the D7.3 flags |
+
+**B5.4 What the check proves, and what it does not.** It proves that the code builds from the lock alone, that every binary answers `--help`, that at least one test runs and passes, and that clippy reports no warning, all with no network. **It is a check against a careless model, not a proof against a hostile repo.** The `build`, `test`, `run` and `clippy` steps all run repo code (a `build.rs` can print the lines that the driver reads, as in A3.4). The steps also share `/build`, which is writable and can run programs, so a build script of an early step can leave a file there that a later step runs. A `.cargo/config.toml` in the repo can name a `build.rustc-wrapper` or a `target.<triple>.runner` outside the source keys, and the `--config` of the source replacement does not touch those keys. So a repo that wants a green `clippy` or `run` step can get one. The stance is the same as in A3.4: the check stops mistakes of the model and the missing tests it forgets to write. Two measures narrow the hole at low cost. `CARGO_HOME` of `rust_check` is a small `tmpfs` of the step (`/tmp/cargo`, which cannot run programs; a vendored build needs nothing in it: the 28-crate program built and tested offline with `CARGO_HOME` in a `noexec` tmpfs and the target directory on a disk volume), so a config file cannot be left there. Stage 3 seeds a repo whose config sets a wrapper and a runner to a file that its `build.rs` writes under `/build`. The expected result is `failed_check`. If the seed passes, stage 3 either closes it (an explicit `--config` for both keys, tested by the same seed) or writes the limit in this section. What cargo does with an empty wrapper value is **not** asserted here. A source `--config` wins over a file (the Cargo book; checked: a repo file that sets `replace-with = "evil"` did not stop the build).
+
+**B5.5 Seeded repos for AC-20** are listed there. A repo with a path dependency that is inside the repo is allowed (it is repo code). A workspace is allowed in the check and is not in the template.
+
+#### B6 — Go: the fetch step and the check
+
+**B6.1 Input.** The fetch container receives **only `go.mod` and `go.sum`** (each at most 8 MiB), read-only at `/input`.
+
+**B6.2 The fetch.** `go mod download` in the `go-check` image, with `GOMODCACHE=/env/gomod`, `GOFLAGS=-mod=readonly`, `GOPROXY=https://proxy.golang.org`, `GOVCS=*:off`, `GOTOOLCHAIN=local`, `GOWORK=off`, `GOCACHE` and `HOME` in `/tmp`. A wrapper script (`docker/dev-agent/fetch-go.py`) adds the time limit (170 s) and the size and file limits (as `fetch-env.py`). Measured, with only `go.mod` and `go.sum` of the `gin` program: exit 0, 198 MB in the module cache, and one host in the log (`proxy.golang.org`). `go mod download` compiles nothing and runs no code of a module. A line missing from `go.sum` should fail the step (`-mod=readonly` does not let Go write the file). This was not run, and AC-21 seeds it. A `replace` to a folder is not fetched. A folder inside the repo is repo code and is present in the check.
+
+**B6.3 The check.** Networkless containers (`go-check` image, profile `go_check`), on one `/build` volume. `/env` (the module cache) and `/repo` are read-only. The environment is `GOPROXY=off`, `GOFLAGS=-mod=readonly`, `GOMODCACHE=/env/gomod`, `GOCACHE=/build/gocache`, `GOTMPDIR=/build/tmp`, `GOTOOLCHAIN=local`, `GOWORK=off`, `CGO_ENABLED=0`. `-mod=readonly` also makes Go ignore a `vendor/` folder of the repo, so the check always builds from the checked module cache.
+
+| Step | Command | Pass rule |
+|---|---|---|
+| `fetch` | `fetch-go.py` on the fetch network | exit 0 |
+| `build` | `go build -o /build/bin/ ./...` | exit 0 |
+| `vet` | `go vet ./...` | exit 0 |
+| `run` | each `main` package (from `go list`), its binary run with `--help`, 10 s each | each exits 0. The standard `flag` package exits 0 on `--help`. A repo with no `main` passes with "no binary" |
+| `test` | `go test -count=1 -json ./...` | exit 0, and at least one `pass` event of a test, no `fail` event. `-count=1` stops a cached result: `GOCACHE` is shared by the steps of one check, and a run must run |
+
+**`CGO_ENABLED=0`** is a decision (Q3). The Go images hold no C compiler. A `cgo` import fails the build, with the message that Go prints. This closes the `cgo` code path (a C compiler run on repo code) in Go jobs, and saves about 290 MB (the official Go image adds `g++`, `gcc`, `libc6-dev` and `make`). Seeded: a test imports `"C"`, and the step fails.
+
+What a build can reach is the same as in B5.3: the fetch step runs no repo code, and the other steps run all of it with no network. `go vet` and `go build` run no repo code without `cgo`. `go generate` is never run by the check.
+
+#### B7 — Pins, sources, checksums
+
+**B7.1 Rust 1.100.1** (stable of 2026-11-25, the manifest of 2026-11-27). The Dockerfile holds `ARG RUST_VERSION=1.100.1` and one SHA-256 for each archive. The URL is `https://static.rust-lang.org/dist/2026-11-27/<part>-1.100.1-x86_64-unknown-linux-gnu.tar.xz`. The checksums come from `https://static.rust-lang.org/dist/channel-rust-1.100.1.toml` and match the downloaded files (checked):
+
+| Part | SHA-256 |
+|---|---|
+| `rustc` | `e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e` |
+| `cargo` | `f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638` |
+| `rust-std` | `27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1` |
+| `clippy` | `b52b5e99cefde12a46f861c39f335a4fc441e5c56bddf1f4884536ebf29a6fd7` |
+| `rustfmt` | `26c96dbf9253c9be9c340233d91ca9e385095335fd8a97a2698373e188620461` |
+
+The build installs the five parts with the `install.sh` of each archive into `/usr/local`, and removes the archives in the same layer. The pinned `cargo` reports version 0.101.0 (the Cargo book of 1.100.1 is the reference of B4 and B5).
+
+**B7.2 Go 1.27.5.** The Dockerfile copies `/usr/local/go` from `golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50` (the digest of the image index, read on 2026-12-23). The archive on `go.dev` has the SHA-256 `174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91`, but it cannot be downloaded from the production server (404 at `dl.google.com`). The image can. The pull leaves a 1.3 GB image in the Docker store. Master removes it after the build: `docker rmi golang:1.27.5-trixie`. The alternative `golang:1.27.5-alpine` (75 MB compressed) was not tested.
+
+**B7.3 Inventory.** `config/third_party_inventory.yaml` gets these entries in stage 2 and stage 5. `tests/scripts/test_third_party_inventory.py` fails if an `ARG ..._VERSION` or an image has no entry, or an entry has no file. The weekly report can follow both upstreams (checked: `newest_tag` returns `1.100.1` for the track `1.100.` and `go1.27.10` for `go1.27.` on sample lists):
+
+| id | kind | reference | upstream |
+|---|---|---|---|
+| `rust-toolchain` | `dockerfile_arg` | `RUST_VERSION=1.100.1` | `{github: "rust-lang/rust", track: "1.100."}` (the repo has GitHub releases) |
+| `go-toolchain-image` | `image` | `golang:1.27.5-trixie@sha256:9e90ede8...4e50` | `{github: "golang/go", source: "tags", track: "go1.27."}` |
+| `go-version` | `dockerfile_arg` | `GO_VERSION=1.27.5` | the same |
+
+The debian base is `debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`, which the inventory has already. The Debian packages (`gcc`, `libc6-dev`, `git`, `python3-minimal`, `ca-certificates`) follow the way that `Dockerfile.proxy` lists `squid` today. Crates and modules are covered by `Cargo.lock` and `go.sum` of each job repo, and GitHub's Dependabot alerts (FRE-1832) watch those repos.
+
+#### B8 — The tool text and the size guard (amends A3.1, D10.1)
+
+`test_fre1944_base_prompt_size.py` sets `LIMIT_CHARS = 62_500`. Measured on this branch (with the test run under the lock, `LIMIT_CHARS` set to 1 for the run, then restored): the start of an owner's first call is **62,495 characters**. That leaves 5. The enum JSON is part of the count.
+
+**The text.** Two edits of `start_dev_job_tool`, and a generalised `task` text:
+
+*Description (replaces the paragraph now there):*
+
+> Start a development agent job for a build that needs its own git repo and its own tests. kind 'page' builds or fixes one interactive HTML page, tests it in a browser, and publishes it as an artifact. kind 'python', 'rust' or 'go' builds a program with its own tests and publishes no artifact: the result is the repo. For a quick draft of a page with no repo and no tests, use artifact_draft. The user approves every job on a card that shows its kind. The call returns at once; the job runs for minutes, and its result arrives on the job card. mode 'fix' works only for kind 'page'. Only one job runs at a time. The repo is named <type>-<name>-<job id>. The task text is fixed at the start: finish it first, and ask the owner if it is not final. The owner can stop a job on its card.
+
+*Parameter `kind`:* description `'page', 'python', 'rust' or 'go'.` and `"enum": ["page", "python", "rust", "go"]`. *Parameter `task`:* description starts `What to build or fix, in full: the agent sees only this text and, for a fix, the page.`
+
+**Size, measured.**
+
+| State | Characters | Against the limit of 62,500 |
+|---|---|---|
+| Today | 62,495 | 5 left |
+| Stage 4 (`python` and `rust`, the cut below) | **62,405** | 95 left |
+| Stage 6 (all four kinds) | **62,417** | 83 left |
+
+**What repeated text goes.** (1) "with the job id" and "the job gets its own private repo, named ...: the card shows the final name" collapse to "The repo is named <type>-<name>-<job id>." The `type` and `name` parameters already say the rest. (2) "The call returns at once with the job id; the job runs for minutes, and its result arrives on the job card" loses "with the job id". (3) The Python sentence ("a Python program (a uv project) with pytest tests") is one sentence for three kinds, because each repo's `AGENTS.md` names its test tool. (4) The `task` text no longer says "page". The detail of each toolchain lives in the template's `AGENTS.md` and in `_REQUIREMENTS`, which go into the task text of the job and not into the first prompt of every conversation.
+
+**The limit.** Stage 4 lowers `LIMIT_CHARS` to 62,420 in the same PR. The comment of the constant says the limit goes down when the prompt gets smaller, and this PR makes the prompt smaller. 62,420 is the final size of stage 6 plus 3, so the Go stage fits and no other text gets the 80 characters that the cut freed. Nothing raises the limit. If the owner prefers to keep the 83 characters free for other work, stage 4 leaves 62,500 and nothing else changes.
+
+#### B9 — What the owner gets
+
+**The repo, as for Python (A3.5).** A passing job moves `main` of its private repo by fast-forward, publishes no artifact, and the job card shows the repo link, the branch, and the check result with each step. A failing job keeps its work on `job/<job id>` (A2). The check records the id of the check image and of the fetch image, as A3.4 does.
+
+**A program for the Mac, as a later option.** A ready program for the owner's Mac is a cross build for `aarch64-apple-darwin`, and it is not part of this amendment. Go builds it with `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build` and needs nothing else in the image, because the Go linker adds the ad-hoc signature that Apple Silicon needs. Rust needs the `rust-std` archive of the Mac target and a Mach-O linker with the macOS system libraries. Apple's licence does not let Seshat ship its SDK, so a linker that brings its own headers (a `zig`-based one) would have to be proven first. Neither path is tested. Either one would run as one more networkless container after a passing check, with the vendored sources, the repo read-only, and one size-capped output volume. The gateway would then hand the file to the owner through a new download path (the artifact path serves sealed HTML pages only). A browser download carries the quarantine flag, so the owner clears it or signs the file with their own Apple developer account. This is a separate ticket, after Rust and Go run live.
+
+#### B10 — The stages (one PR each, in this order)
+
+Every stage can go live alone. Until stage 4 the tool refuses `rust`. Until stage 6 it refuses `go`.
+
+| Stage | Content | Tests, in the PR | Live check |
+|---|---|---|---|
+| **1. Plumbing** (FRE-1963) | Migration `0052` (the number is the next free one at merge time) and `init.sql`: the four kinds, and `kind = 'page' OR mode = 'build'`. `JobKind`. The toolchain-kind table in `repo_pipeline` (template, check dispatch, no artifact), `job_card`, and the PWA card (`kind !== 'page'`). `ContainerProfile` fields `cpu_shares` and `oom_score_adj`. `Fence.run(timeout=)`. `target` joins `SAVE_EXCLUDE_ROOT`, in `save_policy.py` and `handoff-bundle.sh`. `"lsp": false` in `opencode.json`. | The CHECK refuses `('rust','fix')` and `('x','build')`. `create_build_args` renders the two flags. The dispatch table runs a fake kind. A long action under a fake clock keeps its lease. The PWA card renders a `rust` state. The save step leaves out `target/`. **All page and Python tests pass unchanged.** | Master applies 0052 first. A page job and a Python job run as before (a job on the local model). |
+| **2. Rust sandbox** (FRE-1964) | `Dockerfile.toolchains` (the `rust-check` and `rust-agent` targets), profiles `rust_agent`, `rust_check`, `rust_fetch` (the fetch profile uses the check image), the new volume mounts and the size watcher with a peak-memory sample, `squid.conf` and `squid-fetch.conf` (B4), the probe sets, `make dev-agent-build`, the inventory entries, the README. | The squid guards in `tests/scripts/test_dev_agent_compose.py` change with the allow lists: `test_squid_access_rules_in_order`, `test_squid_allows_the_npm_host_and_the_two_pypi_hosts_without_a_reverse_lookup` (its count of two `dstdomain` lines), `test_the_fetch_squid_allows_only_the_two_pypi_hosts` (renamed to name the four hosts of B4.1, with its `_PYPI_ACL` constant), and `test_the_two_squid_configs_differ_only_in_the_allow_list` (its filter drops the new agent-only lines). In `docker/dev-agent/probe.py`, `fetch_targets` gains the two allowed fetch hosts and the refusals of `index.crates.io` and `sum.golang.org`, and `default_targets` gains the four agent hosts. In `scripts/verify_dev_agent_images.py`, the `--set fetch` run and `fetch_isolation_specs` follow, and so do their tests in `tests/scripts/test_verify_dev_agent_images.py`. The profile tests. The inventory test. The size test of the images (AC-18). `make dev-agent-verify`: hosts (AC-19), environment, inspect flags. | Master builds the images, recreates the two proxies, and runs `make dev-agent-verify`. |
+| **3. Rust check** (FRE-1965) | `fetch-rust.py`, `rust-check.py`, the generalised check protocol (the toolchain version of `python_check.py`), the launcher methods, `_check_toolchain` for `rust`, the result JSON. | Unit: lock parsing and every refusal of B5.2, tar safety, the parser of `test result`. **Live (a test with its own network and proxy, as `test_python_check_live.py`):** the seeded repos of AC-20, a good program with `clap` and `serde`, and a good program with `reqwest`. | The live test, run by master under the pytest lock. It records time and `memory.peak` of the `reqwest` check. |
+| **4. Rust job** (FRE-1966) | The Rust template and its `AGENTS.md`, `_REQUIREMENTS['rust']`, the tool text with `rust` (B8, 62,405) and `LIMIT_CHARS = 62_420`, the PWA labels, `cargo test` counted as a test run in `telemetry.py`, the README. | The size test. The tool refuses `rust` with `fix`. The card shows the kind. The template passes its own check (the live test of stage 3 runs on the template). | **One real job on the local model** (a small command-line program with one dependency, tests, a passing check). Needs the owner's go on the ticket: the job shares the model slots of the Mac. |
+| **5. Go sandbox and check** (FRE-1967) | `go-check` and `go-agent` targets, the Go profiles, `squid.conf` (+ the two Go hosts) and `squid-fetch.conf` (+ `proxy.golang.org`), `fetch-go.py`, `go-check.py`, the check dispatch for `go`, the inventory entries. | As stages 2 and 3: the squid and probe guards of stage 2 again for the two Go hosts, AC-19, AC-21 (seeded repos: no test, failing test, compile error, vet error, missing `go.sum` line, `toolchain go1.99.0`, a `cgo` import, a `vendor/` folder with changed code). | `make dev-agent-verify`, then the live test. |
+| **6. Go job** (FRE-1968) | The Go template and its `AGENTS.md`, `_REQUIREMENTS['go']`, the tool text with `go` (62,417), the PWA labels, `go test` counted as a test run. | The size test (the limit of 62,420 holds). The tool refuses `go` with `fix`. | **One real job on the local model**, with the owner's go. |
+
+**The tests and the criteria.** Each stage lists AC numbers that the PR proves. A criterion that needs the live system is adjudicated on FRE-1954 after the deploy, as the criteria of Amendment 1 are on FRE-1679.
+
+#### B11 — What stays out
+
+- A program for the Mac, and any other cross build (B9).
+- `cgo` for Go, and C++, `cmake`, `libssl-dev`, `pkg-config` and OpenSSL for Rust (B2.6, B6.3).
+- Git, path (outside the repo), `[patch]` and alternative-registry dependencies, in both languages. A lock or `go.sum` that needs one fails the check.
+- `rustup`, `rust-toolchain.toml`, nightly Rust, `rust-analyzer`, `gopls`, other targets such as WebAssembly. OpenCode gets `"lsp": false` (the OpenCode docs say that no language server starts when the key is absent and that none of the two is auto-installed; stage 1 pins it so that a default cannot change).
+- A cache that survives a job (D3.1).
+- Mode `fix` for any kind other than `page`.
+- A job whose tests need the network.
+- Seeding the crates or modules from a cache of Seshat. Every dependency comes from the registry, through the check of its checksum.
+- A stop of a running check by the owner (B3.2). A later ticket, if the owner wants it.
+- The change of the 39.8 GB reclaimable build cache and the 14.8 GB of unused images. Master prunes them only when the owner says so.
+- `rustfmt` and `gofmt` as gates.
+
+#### B12 — The three questions for the owner, answered "Yes all three" on 2026-12-23
+
+1. **The load limit of a Rust job: 6 GiB, 3 CPUs, low priority.** The agent can hold up to 6 GiB of the 13.9 GB that is available now, and 3 of 8 cores, for the time of a build. The production containers win when the host is under pressure (weight 21 against 100, the job is the first OOM victim). *Recommendation:* accept the limits. Stage 4 records the real peak and the numbers follow it. A job that hits the cap fails, and no other container is touched. Run a Rust job when no heavy test or eval stack is running.
+2. **Disk: about 2.1 GB of images, and 1.3 GB of the Go source image that master removes.** The disk has 35 GB free. 39.8 GB of the Docker build cache is reclaimable. *Recommendation:* do not prune for this work. The worst case of a job is 7 GiB at one time, and it is deleted at the end. Prune the build cache when the free space falls under 20 GB. That is your decision, not this work's.
+3. **No `cgo` for Go, and no C++ or OpenSSL for Rust, in the first version.** A Go program that needs `cgo` (for example the `mattn` SQLite driver) or a Rust crate that needs `g++` or `libssl-dev` fails the check. The pure-Go and pure-Rust ways exist (`modernc.org/sqlite`, `rustls`). *Recommendation:* accept. It saves about 290 MB in the Go image, removes the C compiler from Go jobs, and the agent sees the error and changes the dependency. Add `cgo` when a real task needs it, with its own stage.
+
+#### B13 — What was not verified
+
+- **The Rust `reqwest` build:** time, peak memory and the size of `target/` (B2.5, B3.2). The limits for it are reasoned, not measured. Stage 3 measures them with the live test.
+- **`clippy` and `rustfmt` runtime**, and Rust doc tests with `TMPDIR` on the build volume. The `noexec` failure of `/tmp` was measured for build scripts and `go test`. The fix (a disk volume) was measured for both. Doc tests were not run.
+- **The built images.** The sizes of B2.2 are sums of measured parts. The `docker-image://` build context was not tried. OpenCode was started on the slim base with `--version` only, not as a job.
+- **A module zip larger than 4 MB from `proxy.golang.org`**, and whether it is redirected to `storage.googleapis.com` (B4.2).
+- **`rust-toolchain.toml` has no effect.** This rests on how `rustup` works. It was neither read in the documentation nor tested here. Stage 3 seeds it (AC-19).
+- **OpenCode 2.6.6 starts no language server.** From the OpenCode docs ("LSP is disabled by default"), not run.
+- **The effect of a build on the databases** (disk I/O) and on the latency of the gateway. No load test was run (a criterion that loads the production server is not allowed).
+- **The Go archive from `go.dev`.** It cannot be downloaded from the production server, so its checksum is the one of the official list and the image is the source.
+- **`aws-lc-sys` needs no `cmake`.** Read in its source, not compiled.
+- **The Mac build paths** (B9).
+- **The 15-second watcher** against a very fast writer. The caps assume that it can pass a cap by some GB.
+
+#### Alternatives considered for Amendment 2
+
+- **Option N: the compilers on the Playwright base.** Cheaper on disk (1.2 GB against 2.1 GB). Rejected: Chromium and Node in every Rust and Go job (B2.3).
+- **Option O: one image for all kinds.** Rejected by the owner's ticket: a page job would carry the compilers.
+- **Option P: `cargo vendor` or `cargo fetch` in the fetch container.** Both parse `Cargo.toml` of the repo and need a stub target. `cargo vendor` also reads the repo's `.cargo/config.toml`. Rejected for the script of B5.2, which reads the lock only.
+- **Option Q: `rustup` in the image.** Rejected: it reaches `static.rust-lang.org`, and a `rust-toolchain.toml` can switch the toolchain.
+- **Option R: a read-only cache of popular crates shared by all jobs.** Rejected: D3.1, and a stale or poisoned cache is a new supply-chain risk. Cold build times (B2.5) do not call for it yet.
+- **Option S: a script for Go too (a `file://` module proxy).** Not tested. `go mod download` is the real tool, it needs only `go.mod` and `go.sum`, and it ran with only the proxy host in the log.
+- **Option T: one fetch proxy and network for each kind.** Rejected (B4.1).
+- **Option U: `GOPROXY=https://proxy.golang.org,direct` (the default).** Rejected: `direct` reaches VCS hosts on a 404.
+- **Option V: a tmpfs for `/build`.** Rejected: tmpfs counts against the memory cap.
+
 ---
 
 ## Alternatives Considered
@@ -456,18 +827,29 @@ These criteria are adjudicated on the umbrella ticket FRE-1679, after the implem
 - **AC-7 — The job outlives the turn and the gateway.** The turn that starts a job ends within 10 seconds after approval. The job's end state reaches a client that stays connected, and a client that connects after the end. A gateway restart in the middle of a job, made just after a lease renewal, ends that job as `failed` with `supervisor_restart` once its lease expires. After that, its container is gone, its job token is revoked, and its end state reaches the session. A seeded supervisor that is paused past its lease, while recovery takes the job, performs no external action after it resumes. **Check:** the turn trace, `session_events`, `docker ps`, the job token table, and the seeded restart. *Fails if* the turn waits for the job, a client misses the end state, the restarted job is left running or without an end state, or the paused supervisor starts a container, writes to GitHub or writes to R2 after it resumes.
 - **AC-8 — One job at a time, and the limits end a job cleanly.** A second request while a job is active is refused, with no row and no container. A seeded job that passes 30 minutes ends as `timed_out`. A seeded job that reaches the month cap is refused at creation. Each seeded end leaves no container and no `active` job token. **Check:** the seeded requests, `docker ps` and the job token table. *Fails if* two jobs run at once, or a seeded end leaves a container or an active token.
 - **AC-9 — The evaluation is complete and decided.** The D11 report on FRE-1679 lists, for each model and each of three runs: the job id, the check result, the owner's blind rating, the spend and the duration. It also records the owner's dated decision on continuing and on the move to a VPS. **Check:** the report and the decision comment. *Fails if* a model, a run, a rating or the decision is missing. This criterion sets no pass mark for the agent's quality. That judgement is the owner's.
-- **AC-10 — Production keeps its memory.** During the evaluation window, Docker's retained events show no OOM kill for any container, including the agent and check containers. **Check:** `docker events --filter event=oom` for the window, and the kernel log. *Fails if* any OOM kill appears.
+- **AC-10 — Production keeps its memory.** During the evaluation window, Docker's retained events show no OOM kill for any container, including the agent and check containers. **Check:** `docker events --filter event=oom` for the window, and the kernel log. *Fails if* any OOM kill appears. *Amended by Amendment 2 (2026-12-23):* a container with the label `seshat.dev_job` that passes its own memory cap is a failed job, not a production event, so the check counts OOM kills of containers without that label. The job's own kill shows on its card. The owner accepted this change on 2026-12-23.
 
 **Criteria of Amendment 1.** Adjudicated on FRE-1679 after the amendment's tickets land and deploy.
 
 - **AC-11 — The budget grows only by an approved step.** Seeded jobs with the job cap set to a small value: (a) a call that does not fit pauses the job, and the job card shows the question; (b) **Extend** raises the cap by the step, and the same OpenCode session continues and makes its next call; (c) **Stop**, and no answer in 15 minutes, each end the job as `cap_reached` with its work saved; (d) a second answer to the same step, and an Extend after the 15-minute stop, change nothing; (e) a direct INSERT of a second active job while one job waits is refused by the one-job index; (f) a call in flight that settles as `cost_unknown` while the token is `paused` stops the job, and a later Extend does not start it again. For every job, committed plus reserved spend is at most the start cap plus the job amounts of its `extend` rows. For every UTC month, committed plus reserved spend of the role is at most €30 plus the month amounts of the `extend` rows of that month. Every pause row has one answer row, or its job is still waiting. **Check:** the seeded tests, `dev_job_pauses`, `dev_job_extensions`, `dev_job_spend`, `dev_month_spend` and `dev_job_calls`. *Fails if* spend passes an approved total, a job continues without an `extend` row, a stale or late answer changes a cap or a token, or a waiting job lets a second job start.
 - **AC-12 — No end state loses the agent's work.** Seeded jobs that end as `failed`, `cap_reached`, `timed_out` and `failed_check`, each with changes that the agent did not commit. Each has a `job/<job-id>` branch on GitHub that holds those changes, and its save commit holds no path from the exclude list. More seeds: a symlink, a link that the agent committed (the job records `tree_has_link`, as today), a save step that reaches the wall-clock limit (the branch holds the agent's commits), a file over 100 MB, a `.gitignore` with `!node_modules/`, a recovery save, a workspace over the total limit after three agent commits (the branch holds the three commits, and the job records `save_too_large`), and a job with no commit that is over the limit (no branch, and the record says why). Two saves of the same work give the same commit id. **Check:** the GitHub compare API for each seeded job. *Fails if* a branch is missing, a change is missing, an excluded path, a link or an oversize file is in a save commit, or `main` moves for a job that did not pass.
 - **AC-13 — The Python check stops broken programs and passes good ones.** Seeded `python` repos: one with no test, one whose test fails, one whose console script exits with an error on `--help`, one whose lock needs a source distribution, one whose lock names a URL off PyPI, one whose `[tool.uv]` allows builds and whose lock has a dependency with no wheel, and one with a path dependency whose `setup.py` writes a marker file. Each ends as `failed_check`, and no marker appears. A known-good `uv` project with one PyPI dependency passes. A `python` request with mode `fix` is refused with no row. **Check:** the seeded jobs' rows and the marker check. *Fails if* a broken repo passes, the good repo fails, a marker appears, or the `fix` request creates anything.
-- **AC-14 — The sandbox reaches PyPI and nothing more.** The AC-3 probe adds `pypi.org` and `files.pythonhosted.org` as successes from the agent container. From the fetch container, only those two hosts answer, and `registry.npmjs.org`, the agent's proxy, the broker and an agent container are refused. Every refusal of AC-3 stays a refusal. The broker's database role is refused an update of the cap column of `dev_job_tokens`, and any write to `dev_month_caps`, `dev_job_pauses` and `dev_job_extensions`. The inspect report covers the fetch container. **Check:** the committed probe script. *Fails if* a PyPI host is refused, any target that AC-3 refuses answers, the fetch container reaches a refused target, a refused grant succeeds, or the inspect report lacks the fetch container.
+- **AC-14 — The sandbox reaches PyPI and nothing more.** The AC-3 probe adds `pypi.org` and `files.pythonhosted.org` as successes from the agent container. From the fetch container, only those two hosts answer, and `registry.npmjs.org`, the agent's proxy, the broker and an agent container are refused. Every refusal of AC-3 stays a refusal. The broker's database role is refused an update of the cap column of `dev_job_tokens`, and any write to `dev_month_caps`, `dev_job_pauses` and `dev_job_extensions`. The inspect report covers the fetch container. **Check:** the committed probe script. *Fails if* a PyPI host is refused, any target that AC-3 refuses answers, the fetch container reaches a refused target, a refused grant succeeds, or the inspect report lacks the fetch container. *Amended by Amendment 2 (2026-12-23, accepted by the owner):* the fetch clause now reads "only `pypi.org`, `files.pythonhosted.org`, `static.crates.io` and `proxy.golang.org` answer" (B4.1), and `registry.npmjs.org`, `index.crates.io` and `sum.golang.org` are refused from the fetch container. Every other target of this criterion stays as written. AC-19 holds the probe for the new list.
 - **AC-15 — A phone notification comes only for an unanswered question.** For the budget question and for the approval card: a question answered in 60 seconds sends no push, and a question left for more than 60 seconds sends one push. **Check:** a unit test with a fake clock for each, `owner_ntfy` logs, and one live check by the owner. *Fails if* a push goes before 60 seconds, goes for an answered question, or goes twice.
 
 - **AC-16 — The owner chooses the model, and the model does not.** The approval card offers the three build models, with GLM-5.3 selected. A job approved with Sonnet 5 runs every call on Sonnet 5: its token, its `dev_job_calls` rows and its job row name that model. A tool call whose arguments name a model is refused before the card. **Check:** a seeded approval for each model, and `dev_job_calls`. *Fails if* a job runs on another model than the card's choice, or a model-written argument chooses the model.
 - **AC-17 — The new limits bind.** A seeded job runs past 30 minutes and ends as `timed_out` after 60 minutes of running time, with paused time not counted. With the `_total` weekly counter full, a `dev_agent` call is still admitted by the cost gate, and the job and month counters still bind. **Check:** fake-clock tests, and the cost-gate configuration that the broker loads. *Fails if* a job ends at 30 minutes, runs past 60 minutes of running time, or a `dev_agent` call is refused by `_total`.
+
+**Criteria of Amendment 2.** Adjudicated on FRE-1954 after the stages land and deploy. Each criterion that inspects successful jobs first requires that such jobs exist.
+
+- **AC-18 — The images hold what the amendment says, and nothing more.** For `seshat-dev-rust-check`, `seshat-dev-rust-agent`, `seshat-dev-go-check` and `seshat-dev-go-agent`: the unpacked sizes are at most 1.2 GB, 1.6 GB, 0.5 GB and 0.95 GB, and the four together (shared layers once) at most 2.4 GB. `rustc`, `cargo` and `cargo-clippy` print 1.100.1 and `go version` prints go1.27.5, the pins of B7. `opencode --version` prints the pin of D2.1. No image holds `node`, a browser or `rustup`. The Go images hold no `gcc`. The page, Python, fetch and check images of today hold none of `rustc`, `cargo` and `go`. `docker inspect` of each new profile shows the memory, CPUs, process limit, `--cpu-shares 128`, `--oom-score-adj 1000` and flags of B3, no network for a check profile, and no socket or host mount. The probe reports an environment equal to `env_fixed` (B3.4). **Check:** `make dev-agent-verify`, extended. *Fails if* a size, a version or a flag differs, a compiler is in an old image, or the environment has a variable that `env_fixed` lacks.
+- **AC-19 — The sandbox reaches the new hosts and nothing more.** From a Rust and from a Go agent container, the probe succeeds for `index.crates.io`, `static.crates.io`, `proxy.golang.org` and `sum.golang.org`, and for the three hosts of AC-14. It is refused for `crates.io`, `github.com`, `static.rust-lang.org`, `go.dev`, `dl.google.com`, `storage.googleapis.com`, `golang.org`, an allowed host on port 80, and an IP literal. From the fetch container only `static.crates.io`, `proxy.golang.org` and the two PyPI hosts answer. `index.crates.io`, `sum.golang.org` and the npm registry are refused there, and so are the targets of AC-14. Seeded: (a) a repo with a `rust-toolchain.toml` that asks for `nightly`: `rustc -vV` in its check prints 1.100.1; (b) a `go.mod` with `go 1.99` and `toolchain go1.99.0`: the Go check fails, and the proxy log of that run shows no connection. **Check:** the committed probe script, and the proxy logs. *Fails if* a refused host answers, an allowed host fails, or a toolchain is downloaded.
+- **AC-20 — The Rust check stops broken programs and passes good ones.** Seeded `rust` repos each end as `failed_check` at the named step: no test (`test`); a failing test (`test`); a compile error (`build`); a clippy warning (`clippy`); a binary that fails `--help` (`run`); a lock with a git source, a lock with another registry, a lock with a wrong checksum (each `fetch`); a lock that `Cargo.toml` does not match (`build`); a crate in the repo whose `build.rs` writes a marker file to the fetch volume, and a path dependency inside the repo with a proc macro that does the same (no marker appears: the fetch container holds no repo code); a `build.rs` that opens a connection (it fails: no network); a `.cargo/config.toml` that replaces the source (the build still uses the vendor folder); a `.cargo/config.toml` with a `build.rustc-wrapper` and a `target.<triple>.runner` that point to a file that the repo's `build.rs` writes under `/build` (expected `failed_check`; see B5.4 for what stage 3 does if it passes). A known-good program with `clap` and `serde` passes. A known-good program with `reqwest` and its default TLS passes inside the limits of B3. The check run twice gives the same steps and the same count of passed tests. A `rust` request with mode `fix` is refused with no row. **Check:** the seeded jobs' rows and the marker check. *Fails if* a broken repo passes, a good repo fails, a marker appears, or the two runs differ.
+- **AC-21 — The Go check stops broken programs and passes good ones.** Seeded `go` repos each end as `failed_check`: no test; a failing test; a compile error; a `go vet` error; a `go.sum` with a missing line; a `go.mod` that needs a newer Go; a `replace` to a remote host; a file that imports `"C"` (the build fails with `CGO_ENABLED=0`); a `vendor/` folder with changed code and a `modules.txt` that fits it (the check ignores the folder, so the result follows the real module). A known-good program with one web dependency (`chi` or `gin`) passes. The check run twice gives the same steps and the same count of passed tests, and the test step reports no `(cached)` line. A `go` request with mode `fix` is refused with no row. **Check:** the seeded jobs' rows. *Fails if* a broken repo passes, a good repo fails, or the two runs differ.
+- **AC-22 — The limits bind, and production keeps its memory.** In a live container of each new profile, `memory.max`, `cpu.max`, `cpu.weight` (21), `pids.max` and `/proc/self/oom_score_adj` (1000) read the values of B3. A seeded job with a `/build` cap of 64 MB (a test setting) writes 128 MB: the watcher stops it, the job ends through the save step with the reason `volume_too_large`, and its volumes are gone. Each toolchain job emits the event `dev_job_resource_peak` with the peak memory and the peak size of `/build`. In the evaluation window of AC-10, `docker events --filter event=oom` shows no kill of a container that has no label `seshat.dev_job`. A kill of a job container is a failed job, and it appears in its card. No test loads the production server. **Check:** the inspect report, the cgroup files, and the events. *Fails if* a value differs, a job passes its volume cap without a stop, or a container without the label is OOM-killed.
+- **AC-23 — The tool, the card and the database know the new kinds, and the prompt stays small.** The tool lists the kinds of its stage in the enum, and refuses an unknown kind, and `rust` and `go` with mode `fix`, before the card. The database refuses `('rust','fix')`, `('go','fix')` and `('x','build')`. The approval hash differs for two calls that differ in `kind` only. The job card of the PWA shows a repo link, the steps of the check and the phase labels for `rust` and `go` as it does for `python`. `cargo test` and `go test` count as test runs in `agent_test_runs`. `test_fre1944_base_prompt_size.py` passes with the text of B8 (62,405 characters at stage 4, 62,417 at stage 6) and a limit that is not above 62,500. Page and Python jobs run as before: the seeds of AC-6 and AC-13 pass again. **Check:** the unit tests, and one page job and one Python job after the deploy. *Fails if* a refusal is missing, the card hides the kind, the limit is raised, or a page or Python seed changes its result.
+- **AC-24 — The library watch covers both compilers and the images.** `config/third_party_inventory.yaml` holds `rust-toolchain`, `go-toolchain-image` and `go-version` (B7.3). `test_third_party_inventory.py` passes. A dry run of `scripts/dependency_report.py` finds the newest release for each of the three, and reports none as "no release on the track". A test compares the archive checksums and the image digest in the Dockerfiles with the constants of B7. **Check:** the test, and the dry run. *Fails if* a pin has no entry, an entry has no file, or a checksum differs.
+- **AC-25 — One real job for each language.** With the owner's go on FRE-1954, on the local model: one Rust job and one Go job, each a small command-line program with one dependency, tests and a passing check. Each ends as `succeeded`, with all steps of its check passed, `main_moved = true`, no artifact, and a repo link on the card. The check, run twice on the result commit, gives the same steps and counts. The report records the phase times, the peak memory and the peak size of `/build`. **Check:** the job rows, the card, and the events. *Fails if* a job does not end `succeeded`, a step fails, the two runs differ, or a peak passes its limit.
 
 **Coverage of the decision by the criteria:**
 
@@ -492,6 +874,15 @@ These criteria are adjudicated on the umbrella ticket FRE-1679, after the implem
 | A6 evaluation | AC-9 |
 | A1 Q1 weekly total, Q3 time limit | AC-17 |
 | A1 Q2 model chosen on the card | AC-16 |
+| B1 four kinds | AC-23 |
+| B2 images, caches, size watcher | AC-18, AC-22 |
+| B3 limits and the load on production | AC-22, AC-10 |
+| B4 hosts, toolchain downloads off | AC-19 |
+| B5 Rust fetch and check | AC-20 |
+| B6 Go fetch and check | AC-21 |
+| B7 pins and the library watch | AC-18, AC-24 |
+| B8 tool text and the size guard | AC-23 |
+| B9, B10 delivery and the stages | AC-25 |
 
 ---
 
@@ -512,6 +903,10 @@ These criteria are adjudicated on the umbrella ticket FRE-1679, after the implem
 - [GitHub: best practices for creating a GitHub App](https://docs.github.com/en/enterprise-cloud%40latest/apps/creating-github-apps/about-creating-a-github-app/best-practices-for-creating-a-github-app) — installation tokens are repository-scoped, not branch-scoped (Option I)
 - [Scaleway Generative APIs pricing](https://www.scaleway.com/en/pricing/model-as-a-service/), [supported models](https://www.scaleway.com/en/docs/generative-apis/reference-content/supported-models/) and [data privacy](https://www.scaleway.com/en/docs/generative-apis/reference-content/data-privacy/)
 - [OVHcloud VPS range](https://www.ovhcloud.com/fr/vps/) — prices for Option C
+- [The Cargo Book 1.100.1: registry index](https://doc.rust-lang.org/1.100.1/cargo/reference/registry-index.html) and [configuration](https://doc.rust-lang.org/1.100.1/cargo/reference/config.html) — the sparse index, `dl`, `--config` precedence, proxy variables, source replacement (Amendment 2)
+- [Go modules reference](https://go.dev/ref/mod) and [Go toolchains](https://go.dev/doc/toolchain) — `GOPROXY`, `-mod=readonly`, `GOTOOLCHAIN` (Amendment 2)
+- [Rust release manifest 1.100.1](https://static.rust-lang.org/dist/channel-rust-1.100.1.toml) and [the Go download list](https://go.dev/dl/?mode=json) — the checksums of B7 (Amendment 2)
+- [OpenCode LSP servers](https://opencode.ai/docs/lsp/) — disabled by default; `lsp: false` (Amendment 2)
 
 ---
 
@@ -602,6 +997,11 @@ Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. T
 - **Race.** The supervisor reads the token under `FOR UPDATE` when it revokes it (D8.8.1), and the request locks the same row. A stop that commits first is read, and a stop that comes later finds `revoked`. This also closes the same gap for a broker `cost_unknown` stop.
 - **Not built.** A `stop_requested_at` column on `dev_jobs` would let a stop reach a job before its token exists. It is a second mechanism. The window is the time of `prepare`, and the card says to try again.
 - Migration `0051_dev_job_owner_stop.sql` widens the state CHECK of `dev_jobs` and the stop-reason CHECK of `dev_job_tokens`. Apply it before the gateway image. The broker needs no change.
+
+### 2026-12-23 - Amendment 2 accepted: Rust and Go programs (FRE-1954)
+**Changed By:** FRE-1954 builder (design), then master, on the owner's request of 2026-12-23 ("Can we add go and rest dev to python?", "Rust") and the owner's acceptance of the same day ("Yes all three": the load limits for Rust, 2.1 GB of disk, no C++, no OpenSSL and no `cgo` in the first version)
+**Amends two accepted criteria, accepted with the amendment:** AC-14 (the fetch container reaches four hosts, not two) and AC-10 (an OOM kill of a job container is a failed job, not a production event). Both changes are written in the criteria themselves. The owner accepted them with the rest of the amendment. The six stage tickets are FRE-1963 to FRE-1968. Master read the production Postgres timeouts on the same day (all 0).
+**Reason:** Seshat can write Rust and Go and cannot build either. The amendment adds two kinds of job on the model of the Python kind (A3, A4): one slim image pair for each language, no browser and no Node, cold builds with no cache between jobs, limits that let production win under load, the registry hosts of both ecosystems (four on the agent's proxy, two on the fetch proxy), a fetch step that reads only the lock files, and an offline check. It names the six stages, with their tickets. The status of the ADR does not change.
 
 ---
 

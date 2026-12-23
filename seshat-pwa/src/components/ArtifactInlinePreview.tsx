@@ -1,5 +1,7 @@
 /**
- * ArtifactInlinePreview — an HTML artifact shown live inside the chat message (FRE-1870).
+ * ArtifactInlinePreview — an HTML or Markdown artifact shown live inside the chat message
+ * (FRE-1870, FRE-1949). The artifact host sends Markdown as a formatted page, so the frame is the
+ * same for both.
  *
  * The page runs in ArtifactFrame, the same sandboxed iframe as the viewer overlay, so the sandbox
  * and the content rules are the same. This component only decides WHEN the frame is live.
@@ -28,7 +30,7 @@ interface ArtifactInlinePreviewProps {
   title: string;
 }
 
-/** A live, lazy, fixed-height frame for one HTML artifact. */
+/** A live, lazy, fixed-height frame for one HTML or Markdown artifact. */
 export function ArtifactInlinePreview({ publicUrl, title }: ArtifactInlinePreviewProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const supportsObserver = typeof IntersectionObserver !== 'undefined';

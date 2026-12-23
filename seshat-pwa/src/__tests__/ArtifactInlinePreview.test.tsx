@@ -1,6 +1,7 @@
 /**
  * FRE-1870: an HTML artifact shows live inside the chat message, in the same sandboxed frame as
- * the viewer (ADR-0089). Other content types keep the compact card.
+ * the viewer (ADR-0089). FRE-1949: a Markdown artifact does the same. Other content types keep
+ * the compact card.
  */
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -9,19 +10,21 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { ArtifactSummary } from '@/lib/agui-client';
 
 const getArtifactMetadata = vi.fn();
+const postCardClick = vi.fn();
 vi.mock('@/lib/agui-client', async () => {
   const actual = await vi.importActual<typeof import('@/lib/agui-client')>('@/lib/agui-client');
   return {
     ...actual,
     getArtifactMetadata: (...args: unknown[]) => getArtifactMetadata(...args),
     listShareLinks: () => Promise.reject(new Error('forbidden')),
-    postCardClick: vi.fn(),
+    postCardClick: (...args: unknown[]) => postCardClick(...args),
     fetchArtifactExport: vi.fn(),
   };
 });
 
 import { ArtifactCard } from '@/components/ArtifactCard';
 import { ArtifactViewer } from '@/components/ArtifactViewer';
+import { ShareSheetProvider } from '@/components/ShareSheetProvider';
 
 const PUBLIC_URL = 'https://artifacts.example.com/a-1';
 const HTML = 'text/html; charset=utf-8';
@@ -118,8 +121,65 @@ describe('HTML artifact card: live frame with no click', () => {
 });
 
 describe.each([
-  ['application/pdf'],
   ['text/markdown; charset=utf-8'],
+  ['text/markdown'],
+  ['Text/Markdown; Charset=UTF-8'],
+])('%s card (FRE-1949)', (contentType) => {
+  it('renders a live frame with no click, with the same rules as the HTML card', async () => {
+    const html = await renderCard(HTML);
+    const htmlRules = frameRules(html.container.querySelector('iframe'));
+    html.unmount();
+
+    const { container } = await renderCard(contentType);
+    const frame = container.querySelector('iframe');
+    expect(frame).not.toBeNull();
+    expect(screen.getByTestId('artifact-inline-preview').className).toContain('h-80');
+    expect(frameRules(frame)).toEqual(htmlRules);
+    expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+  });
+});
+
+describe('Markdown card keeps its actions (FRE-1949)', () => {
+  it('keeps Expand, Open and Share', async () => {
+    getArtifactMetadata.mockResolvedValue({
+      ...artifact('text/markdown; charset=utf-8'),
+      can_share_link: true,
+    });
+    const { container } = render(
+      <ShareSheetProvider>
+        <ArtifactCard artifactId="a-1" fallbackHref={PUBLIC_URL} />
+      </ShareSheetProvider>,
+    );
+    await screen.findByRole('link', { name: 'Open ↗' });
+    expect(screen.getByRole('link', { name: 'Open ↗' })).toHaveAttribute('href', PUBLIC_URL);
+    expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.querySelector('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
+    expect(container.querySelectorAll('iframe')).toHaveLength(2);
+  });
+
+  it('records the same card_click event as an HTML card: only Expand, none for the frame', async () => {
+    for (const type of [HTML, 'text/markdown; charset=utf-8']) {
+      postCardClick.mockClear();
+      getArtifactMetadata.mockResolvedValue(artifact(type));
+      const { unmount } = render(<ArtifactCard artifactId="a-1" fallbackHref={PUBLIC_URL} />);
+      await screen.findByRole('link', { name: 'Open ↗' });
+      expect(postCardClick).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+      expect(postCardClick).toHaveBeenCalledTimes(1);
+      expect(postCardClick).toHaveBeenCalledWith('a-1', 'inline', undefined);
+      unmount();
+    }
+  });
+});
+
+describe.each([
+  ['application/pdf'],
+  ['text/markdown-extra'],
+  ['text/x-markdown'],
+  ['text/plain'],
   ['text/csv; charset=utf-8'],
   ['application/json'],
   ['image/png'],

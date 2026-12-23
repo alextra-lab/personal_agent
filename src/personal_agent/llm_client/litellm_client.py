@@ -59,10 +59,12 @@ from personal_agent.llm_client.models import (
     Placement,
     dialect_accepts,
 )
+from personal_agent.llm_client.prefix_start_record import get_prefix_start_record
 from personal_agent.llm_client.prefix_warm_state import get_prefix_warm_state
 from personal_agent.llm_client.prompt_identity import (
     PromptIdentity,
     derive_fallback_prompt_identity,
+    derive_wire_start_hash,
 )
 from personal_agent.llm_client.responses_route import (
     aresponses_as_chat,
@@ -2448,6 +2450,67 @@ class LiteLLMClient:
             max_tokens=effective_max_tokens,
         )
 
+    def _wire_start_hash(self, request: _LocalRequest) -> str:
+        """Hash the start of a built local request (FRE-1955).
+
+        Args:
+            request: The request from :meth:`_build_local_request`.
+
+        Returns:
+            The ``wire_start_hash`` of the request.
+        """
+        extra_body = request.litellm_kwargs.get("extra_body") or {}
+        return derive_wire_start_hash(
+            deployment=self.model_key,
+            request_messages=request.request_messages,
+            tools=request.tools,
+            chat_template_kwargs=extra_body.get("chat_template_kwargs"),
+        )
+
+    def wire_start_hash(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        system_prompt: str | None,
+        tools: list[dict[str, Any]] | None,
+        trace_id: str,
+    ) -> str:
+        """Return the ``wire_start_hash`` of the request that a call with these inputs sends.
+
+        Builds the request with :meth:`_build_local_request`, as a turn and
+        :meth:`prefill_only` do, and sends nothing (FRE-1955).
+
+        Args:
+            messages: OpenAI-format messages.
+            system_prompt: The static system prompt.
+            tools: The tool definitions.
+            trace_id: The trace id, for logging and the egress guard.
+
+        Returns:
+            The hash.
+
+        Raises:
+            LLMClientError: This client is not a local-placement client.
+        """
+        from personal_agent.llm_client.types import LLMClientError, ModelRole  # noqa: PLC0415
+
+        if not self._is_local:
+            raise LLMClientError("wire_start_hash is for a local-placement deployment")
+        request = self._build_local_request(
+            role=ModelRole.PRIMARY,
+            messages=messages,
+            trace_id=trace_id,
+            tools=tools,
+            tool_choice=None,
+            response_format=None,
+            system_prompt=system_prompt,
+            max_tokens=1,
+            temperature=None,
+            timeout_s=None,
+            max_retries=0,
+        )
+        return self._wire_start_hash(request)
+
     async def prefill_only(
         self,
         *,
@@ -2636,6 +2699,7 @@ class LiteLLMClient:
         warm_state = get_prefix_warm_state()
         if priority <= InferencePriority.USER_FACING:
             warm_state.cancel_warmups(self.model_key)
+        wire_start_hash = self._wire_start_hash(request)
         if prompt_identity is not None and prompt_identity.callsite == "orchestrator.primary":
             warm_state.note_real_primary_call(
                 self.model_key, self._mode_name(), trace_ctx.session_id
@@ -2883,9 +2947,29 @@ class LiteLLMClient:
                         "attempts": attempts,
                         # ADR-0157 D8: the catalog mode of the call.
                         "mode": self._mode_name(),
+                        # FRE-1955: the hash of the wire start (system prompt, tools and
+                        # template kwargs). ``prompt_static_prefix_hash`` holds no tool text.
+                        "wire_start_hash": wire_start_hash,
                     },
                 )
                 duration_ms = int((time.monotonic() - dispatch_start) * 1000)
+
+        # FRE-1955: the call succeeded, so the server has read this start. Confirm it in the
+        # record only when it is the one that the check at gateway start computed for the owner's
+        # own form. A probe turn, a turn with a revealed tool and the turn of another user send
+        # other starts, so they never reach the record. A failed or cancelled call never gets here.
+        if (
+            prompt_identity is not None
+            and prompt_identity.callsite == "orchestrator.primary"
+            and warm_state.expected_start(self.model_key, self._mode_name()) == wire_start_hash
+            and get_prefix_start_record().get(self.model_key, self._mode_name()) != wire_start_hash
+        ):
+            await asyncio.to_thread(
+                get_prefix_start_record().put,
+                self.model_key,
+                self._mode_name(),
+                wire_start_hash,
+            )
 
         # FRE-1614: after the slot is released, so the file write never holds the
         # deployment's concurrency slot.

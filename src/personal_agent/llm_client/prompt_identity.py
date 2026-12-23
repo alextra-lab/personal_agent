@@ -199,6 +199,53 @@ def _serialize_dynamic_content(
     return "\n".join(parts)
 
 
+def derive_wire_start_hash(
+    *,
+    deployment: str,
+    request_messages: Sequence[Mapping[str, Any]],
+    tools: Sequence[Mapping[str, Any]] | None,
+    chat_template_kwargs: Mapping[str, Any] | None,
+) -> str:
+    """Hash the part of a local wire request that comes before the first user message (FRE-1955).
+
+    The model server reuses its saved prompt state only up to the first byte that differs. On a
+    hybrid model it can restore a state only at a checkpoint, and the checkpoints sit at user
+    messages and near the end of the prompt. A change before the first user message therefore
+    leaves nothing to reuse. This hash covers that part of the request, and only that part:
+
+    * the deployment that serves it (each deployment has its own saved states);
+    * the messages before the first user message (the system prompt);
+    * the tool definitions, in their order (the chat template writes them into the start);
+    * the ``chat_template_kwargs`` (the Qwen4 template writes the effort level early).
+
+    Sampler values do not change the rendered prompt, so they stay out. The hash is of the built
+    wire request, so the turn, the warm-up and the startup check use one function on one input
+    and cannot drift. ``prompt_static_prefix_hash`` is a different field: it covers the system
+    prompt text and no tool text.
+
+    Args:
+        deployment: The deployment key of the model server.
+        request_messages: The wire messages, system message first.
+        tools: The wire tool definitions, or ``None``.
+        chat_template_kwargs: The ``chat_template_kwargs`` of the request, or ``None``.
+
+    Returns:
+        16 hex characters (SHA-256).
+    """
+    start: list[Mapping[str, Any]] = []
+    for message in request_messages:
+        if message.get("role") == "user":
+            break
+        start.append(message)
+    payload = {
+        "deployment": deployment,
+        "messages": start,
+        "tools": list(tools or []),
+        "chat_template_kwargs": dict(chat_template_kwargs or {}),
+    }
+    return _short_hash(json.dumps(payload, default=str))
+
+
 def derive_orchestrator_prompt_identity(
     *,
     static_prefix: str,

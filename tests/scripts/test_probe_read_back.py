@@ -180,6 +180,7 @@ async def test_the_reported_model_and_fingerprint_are_listed_when_the_event_hold
             "model": "requested-name",
             "response_model": "served-name",
             "system_fingerprint": "b1-abc",
+            "inference_server": "llama.cpp",
             "input_tokens": 5,
         },
         {"event": "model_call_completed", "trace_id": TRACE_HEX, "model": "cloud", "role": "x"},
@@ -191,6 +192,7 @@ async def test_the_reported_model_and_fingerprint_are_listed_when_the_event_hold
             "model": "requested-name",
             "response_model": "served-name",
             "system_fingerprint": "b1-abc",
+            "inference_server": "llama.cpp",
         },
         {"role": "x", "model": "cloud"},
     ]

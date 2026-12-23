@@ -148,6 +148,17 @@ replaces each streamed chunk's `model` with the requested model, so the engine's
 value cannot be observed. Do not "fix" this by reading the chunk `model`. That value
 is configuration.
 
+`inference_server` (FRE-1972) names the server that the provider entry expects
+(`providers.<name>.server` in `config/models.yaml`: `llama.cpp` or `splash`). It is
+configuration, so it is a field of its own beside the reported `system_fingerprint`.
+The one never fills the other. A local provider with a server that is not named stays
+`null`. When the report names the other server (`b<number>-<hash>` is llama.cpp,
+`splash-<version>-<hash>` is Splash), the emit adds one `inference_server_mismatch`
+warning (`llm_client/inference_server.py`). A missing report, or one in a form that
+no server uses, is unknown and gives no warning. The provider key stays `slm_local`:
+stored data and cost rows use it. A second local server at the same time is a second
+provider entry (FRE-1972 part 4, not built).
+
 Caution for a new cloud provider: litellm pre-sets a non-streamed response `model` to
 `<provider>/<requested model>` for any OpenAI-SDK-route provider other than `openai`
 (`litellm/llms/openai/openai.py`). If the response omits `model`, `response_model`

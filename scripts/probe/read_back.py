@@ -5,7 +5,8 @@ Run it as ``make probe-read TRACE=<trace_id>``. It prints one JSON document:
 * ``model_call_completed``: the turn's log events from Elasticsearch (``agent-logs-*``).
 * ``reported``: one entry for each ``model_call_completed`` event, with ``role``, ``model`` (the
   requested name), ``response_model`` and ``system_fingerprint`` (what the response itself
-  reported). A key that the event does not hold is left out (FRE-1910).
+  reported), and ``inference_server`` (the server that the catalog routes to, FRE-1972). A key
+  that the event does not hold is left out (FRE-1910).
 * ``route_traces``: the turn's row from Postgres, without the message preview.
 * ``api_costs``: the turn's cost rows from Postgres.
 * ``joinability_newest``: the newest result of the hourly joinability probe
@@ -221,7 +222,13 @@ async def read_back(
     return out
 
 
-_REPORTED_KEYS: Final = ("role", "model", "response_model", "system_fingerprint")
+_REPORTED_KEYS: Final = (
+    "role",
+    "model",
+    "response_model",
+    "system_fingerprint",
+    "inference_server",
+)
 
 
 def reported_models(events: Any) -> list[dict[str, Any]]:

@@ -517,6 +517,11 @@ def required_kind_for_role(role: str) -> ModelKind:
     return ROLE_KIND_REQUIREMENTS.get(role, ModelKind.LLM)
 
 
+#: The inference servers that a local provider can name (FRE-1972). One provider entry is one
+#: backend, so one server answers it. Add a name here when a new server joins the Mac.
+InferenceServer = Literal["llama.cpp", "splash"]
+
+
 class ProviderDefinition(BaseModel):
     """A backend we talk to — one entry per provider, not per model (ADR-0121 Layer 1).
 
@@ -537,6 +542,10 @@ class ProviderDefinition(BaseModel):
             this provider's deployments. The laptop-contention ceiling lives
             here rather than being frozen into a role binding.
         summary: One line describing the provider, for the config read API.
+        server: The inference server that answers this local provider (FRE-1972), as
+            configured. ``None`` for a cloud provider. Every model call records it as
+            ``inference_server``. It is configuration: the version that the server itself
+            reported is the separate field ``system_fingerprint``, and the one never fills the other.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -546,6 +555,9 @@ class ProviderDefinition(BaseModel):
     placement: Placement = Field(..., description="local | cloud")
     max_concurrency: int = Field(..., ge=1, description="Total in-flight cap across deployments")
     summary: str = Field("", description="One-line description for the config read API")
+    server: InferenceServer | None = Field(
+        None, description="Inference server of a local provider: llama.cpp | splash (FRE-1972)"
+    )
     dialect: Dialect | None = Field(
         None,
         description=(

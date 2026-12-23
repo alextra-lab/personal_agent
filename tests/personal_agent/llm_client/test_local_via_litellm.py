@@ -301,6 +301,7 @@ async def _dispatch(
     guard: DomainGuard | None = None,
     concurrent_calls: int = 1,
     tracer: Any = None,
+    server: str | None = None,
     **respond_kwargs: Any,
 ) -> Captured:
     """Run a local-placement call through the factory and real litellm dispatch.
@@ -325,6 +326,7 @@ async def _dispatch(
             call that raises does not end the others, and every outcome is kept in
             ``Captured.outcomes``.
         tracer: Replaces the real SDK tracer, for a test of the non-recording span.
+        server: The ``server`` that the catalog's local provider names (FRE-1972).
         capture: A caller-owned :class:`Captured` to fill in, so a test that
             expects the dispatch to raise can still read what the transport saw.
         **respond_kwargs: Passed through to ``respond()``.
@@ -335,6 +337,10 @@ async def _dispatch(
     from personal_agent.llm_client.factory import get_llm_client_for_key
 
     catalog = _local_catalog()
+    if server is not None:
+        catalog.providers["slm_local"] = catalog.providers["slm_local"].model_copy(
+            update={"server": server}
+        )
     captured = capture if capture is not None else Captured()
 
     async def _handle(_self: Any, request: httpx.Request) -> httpx.Response:
@@ -868,6 +874,50 @@ class TestTelemetryParity:
         assert "system_fingerprint" in event
         assert event["system_fingerprint"] is None
         assert event["response_model"] is None
+
+    @pytest.mark.asyncio
+    async def test_completed_event_names_the_configured_server_and_the_reported_build(
+        self,
+    ) -> None:
+        """FRE-1972 AC-1: the server name is configuration, the build is the report."""
+        stream = self._engine_stream(fingerprint="b9999-test", wire_model="m")
+        captured = await _dispatch(stream=stream, server="llama.cpp")
+        event = captured.completed_event()
+        assert (event["inference_server"], event["system_fingerprint"]) == (
+            "llama.cpp",
+            "b9999-test",
+        )
+        assert not [n for n, _ in captured.events if n == "inference_server_mismatch"]
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_reports_no_build_is_unknown_and_not_a_mismatch(self) -> None:
+        """FRE-1972: Splash reports none today. The name stays, the report stays null."""
+        captured = await _dispatch(server="splash")
+        event = captured.completed_event()
+        assert (event["inference_server"], event["system_fingerprint"]) == ("splash", None)
+        assert not [n for n, _ in captured.events if n == "inference_server_mismatch"]
+
+    @pytest.mark.asyncio
+    async def test_the_reported_splash_build_is_recorded_as_reported(self) -> None:
+        """FRE-1972: the build that Splash will report reaches the event through real litellm."""
+        stream = self._engine_stream(fingerprint="splash-1.9.1-4250b866", wire_model="m")
+        event = (await _dispatch(stream=stream, server="splash")).completed_event()
+        assert (event["inference_server"], event["system_fingerprint"]) == (
+            "splash",
+            "splash-1.9.1-4250b866",
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_route_to_the_wrong_server_warns_once_on_the_real_path(self) -> None:
+        """FRE-1972 AC-3: the catalog says llama.cpp and Splash answered."""
+        stream = self._engine_stream(fingerprint="splash-1.9.1-4250b866", wire_model="m")
+        captured = await _dispatch(stream=stream, server="llama.cpp")
+        warnings = [p for n, p in captured.events if n == "inference_server_mismatch"]
+        assert len(warnings) == 1
+        assert (warnings[0]["inference_server"], warnings[0]["answered_by"]) == (
+            "llama.cpp",
+            "splash",
+        )
 
     @pytest.mark.asyncio
     async def test_started_event_is_emitted_with_the_same_span(self) -> None:

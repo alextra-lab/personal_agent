@@ -22,7 +22,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from personal_agent.telemetry.events import MODEL_CALL_COMPLETED, MODEL_CALL_STARTED
+from personal_agent.llm_client.inference_server import mismatched_server
+from personal_agent.telemetry.events import (
+    INFERENCE_SERVER_MISMATCH,
+    MODEL_CALL_COMPLETED,
+    MODEL_CALL_STARTED,
+)
 
 if TYPE_CHECKING:
     import structlog.stdlib
@@ -110,6 +115,7 @@ def emit_model_call_completed(
     cache_read_tokens: int | None = None,
     system_fingerprint: str | None = None,
     response_model: str | None = None,
+    inference_server: str | None = None,
     extra: dict[str, Any] | None = None,
 ) -> None:
     """Emit the canonical ``model_call_completed`` event (ADR-0074 §I2).
@@ -141,6 +147,10 @@ def emit_model_call_completed(
         response_model: The model name the response itself reported, or
             ``None``. Distinct from ``model``, which is the requested name
             that cost rows join on. Never filled from configuration (FRE-1588).
+        inference_server: The server that the provider entry names (``llama.cpp`` or
+            ``splash``), or ``None``. This is configuration, and it is recorded beside the
+            reported ``system_fingerprint``, never in its place (FRE-1972). When the report
+            names the other server, one ``inference_server_mismatch`` warning follows.
         extra: Provider-specific fields to merge into the emit
             (e.g. ``{"api_type": ..., "fallback_used": ..., "cost_usd": ...}``).
 
@@ -162,6 +172,7 @@ def emit_model_call_completed(
         "cache_read_tokens": cache_read_tokens,
         "system_fingerprint": system_fingerprint,
         "response_model": response_model,
+        "inference_server": inference_server,
         "prompt_callsite": prompt_identity.callsite,
         "prompt_component_ids": list(prompt_identity.component_ids),
         "prompt_static_prefix_hash": prompt_identity.static_prefix_hash,
@@ -171,3 +182,15 @@ def emit_model_call_completed(
     if extra:
         payload.update(extra)
     log.info(MODEL_CALL_COMPLETED, **payload)
+    answered_by = mismatched_server(inference_server, system_fingerprint)
+    if answered_by is not None:
+        log.warning(
+            INFERENCE_SERVER_MISMATCH,
+            inference_server=inference_server,
+            answered_by=answered_by,
+            system_fingerprint=system_fingerprint,
+            model=model,
+            provider=provider,
+            role=role,
+            **_identity_fields(trace_ctx=trace_ctx, span_id=span_id),
+        )

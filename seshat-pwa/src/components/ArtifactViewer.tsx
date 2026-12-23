@@ -66,7 +66,7 @@
  *    Expected: "This photo did not load. Use Open ↗ to see it." After Open and
  *    sign-in, close the viewer and expand again: the photo shows.
  *
- * 11. Expand an HTML artifact that the chat already shows live (FRE-1870).
+ * 11. Expand an HTML or Markdown artifact that the chat already shows live (FRE-1870, FRE-1949).
  *    Expected: the viewer holds the same page in the same sandbox as the chat frame (both come
  *    from ArtifactFrame). The page in the viewer starts fresh; it does not keep the state of the
  *    chat frame.

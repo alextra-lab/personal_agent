@@ -42,6 +42,7 @@ from personal_agent.dev_agent.save_policy import (
     SAVE_FAILED,
     SAVE_TOO_LARGE,
 )
+from personal_agent.dev_agent.toolchain_check import RUST_CHECK_STEPS, ToolchainCheckSetup
 from personal_agent.dev_agent.toolkit import (
     ToolkitAsset,
     check_toolkit_contents,
@@ -220,6 +221,73 @@ def python_check_command(step: PythonStepName) -> tuple[str, ...]:
         The container command.
     """
     return ("python3", "/opt/check/py-check.py", step)
+
+
+def toolchain_volume_names(job_id: UUID) -> dict[str, str]:
+    """Return the volume of each mount target of a toolchain check (ADR-0159 Amendment 2, B2.4, B5).
+
+    ``/input`` holds ``Cargo.lock`` for the fetch container. ``/env`` is the vendor folder that the
+    fetch container builds and the check containers read. ``/repo`` is the exported repo, read-only
+    in the check containers. ``/build`` holds the target folder and the temporary files, and the
+    steps of one check share it.
+
+    Args:
+        job_id: The job.
+
+    Returns:
+        The mount targets ``/input``, ``/env``, ``/repo`` and ``/build`` to their volume names.
+    """
+    return {
+        "/input": f"seshat-dev-tcin-{job_id}",
+        "/env": f"seshat-dev-tcenv-{job_id}",
+        "/repo": f"seshat-dev-tcrepo-{job_id}",
+        "/build": f"seshat-dev-tcbuild-{job_id}",
+    }
+
+
+def toolchain_fetch_container_name(job_id: UUID) -> str:
+    """Return the name of a job's toolchain fetch container.
+
+    Args:
+        job_id: The job.
+
+    Returns:
+        A Docker name.
+    """
+    return f"seshat-dev-tcfetch-{job_id}"
+
+
+def toolchain_check_container_name(job_id: UUID, step: str) -> str:
+    """Return the name of one step container of a job's toolchain check.
+
+    Args:
+        job_id: The job.
+        step: A step of the check, for example ``build``.
+
+    Returns:
+        A Docker name. Each step has its own container (ADR-0159 B5.3).
+    """
+    return f"seshat-dev-tccheck-{step}-{job_id}"
+
+
+def _toolchain_helper_name(job_id: UUID) -> str:
+    return f"seshat-dev-tcin-helper-{job_id}"
+
+
+#: The command of the Rust fetch container (``docker/dev-agent/fetch-rust.py``).
+RUST_FETCH_COMMAND: tuple[str, ...] = ("python3", "/opt/fetch/fetch-rust.py")
+
+
+def rust_check_command(step: str) -> tuple[str, ...]:
+    """Return the command of one Rust check step (``docker/dev-agent/rust-check.py``).
+
+    Args:
+        step: ``build``, ``run``, ``test`` or ``clippy``.
+
+    Returns:
+        The container command.
+    """
+    return ("python3", "/opt/check/rust-check.py", step)
 
 
 #: The command of the check container. The mode is the last argument.
@@ -515,6 +583,8 @@ class DockerLauncher:
         python_check_profile: ContainerProfile | None = None,
         fetch_profile: ContainerProfile | None = None,
         fetch_network_name: str | None = None,
+        rust_check_profile: ContainerProfile | None = None,
+        rust_fetch_profile: ContainerProfile | None = None,
         runner: CommandRunner = run_command,
         bytes_runner: BytesRunner | None = None,
     ) -> None:
@@ -532,7 +602,10 @@ class DockerLauncher:
                 Python job (ADR-0159 A3.4, FRE-1827).
             fetch_profile: The ``fetch`` profile. Required for the check of a Python job.
             fetch_network_name: The real name of the ``dev-fetch`` network (project-prefixed).
-                Required for the check of a Python job.
+                Required for the check of a Python job and of a Rust job.
+            rust_check_profile: The ``rust_check`` profile. Required for the check of a Rust job
+                (ADR-0159 Amendment 2, B5.3, FRE-1965).
+            rust_fetch_profile: The ``rust_fetch`` profile. Required for the check of a Rust job.
             runner: Runs the ``docker`` CLI. Tests pass a fake.
             bytes_runner: Runs the ``docker`` CLI with binary input or output. Defaults to
                 :func:`run_bytes`.
@@ -547,6 +620,8 @@ class DockerLauncher:
         self._python_check = python_check_profile
         self._fetch = fetch_profile
         self._fetch_network = fetch_network_name
+        self._rust_check = rust_check_profile
+        self._rust_fetch = rust_fetch_profile
         self._run = runner
         self._run_bytes: BytesRunner = bytes_runner or run_bytes
 
@@ -1205,4 +1280,204 @@ class DockerLauncher:
             if result.returncode != 0:
                 raise DevAgentLaunchError(
                     f"python check volume remove failed: {result.stderr.strip()[:300]}"
+                )
+
+    # ---- The check of a toolchain job (ADR-0159 Amendment 2, B5; FRE-1965) ------------------------
+
+    def _toolchain_profiles(self, kind: str) -> tuple[ContainerProfile, ContainerProfile, str]:
+        """Return the check profile, the fetch profile and the fetch network of a kind."""
+        if kind != "rust":
+            raise DevAgentLaunchError(f"the kind {kind!r} has no toolchain check yet")
+        if self._rust_check is None or self._rust_fetch is None or self._fetch_network is None:
+            raise DevAgentLaunchError("the launcher has no rust check, rust fetch or fetch network")
+        return self._rust_check, self._rust_fetch, self._fetch_network
+
+    async def prepare_toolchain_check(
+        self, job_id: UUID, kind: str, fetch_inputs: bytes, repo: bytes
+    ) -> ToolchainCheckSetup:
+        """Resolve both image ids, and fill the input volumes of a toolchain check (B5).
+
+        The volumes carry the job labels. A helper container that never starts (no network) mounts
+        the two input volumes and receives the two tars with ``docker cp``. The fetch container later
+        mounts ``/input`` read-only and builds ``/env``. The check containers mount ``/env`` and
+        ``/repo`` read-only and share ``/build``. No toolkit is involved.
+
+        Args:
+            job_id: The job.
+            kind: The kind of the job, for example ``rust``.
+            fetch_inputs: The tar of ``Cargo.lock``, for ``/input``.
+            repo: The tar of the exported repo, for ``/repo``.
+
+        Returns:
+            The ids of the check image and the fetch image.
+
+        Raises:
+            DevAgentLaunchError: If a profile is not set or a Docker call fails.
+        """
+        check, fetch, _ = self._toolchain_profiles(kind)
+        ids: list[str] = []
+        for image in (check.image, fetch.image):
+            ids.append(
+                (
+                    await self._require(
+                        "toolchain check image inspect",
+                        "image", "inspect", "--format", "{{.Id}}", image,
+                    )
+                ).strip()
+            )  # fmt: skip
+        # A resumed check starts clean: a volume of an earlier attempt could hold stale files.
+        await self._remove_toolchain_resources(job_id)
+        volumes = toolchain_volume_names(job_id)
+        for volume in volumes.values():
+            await self._require(
+                "toolchain check volume create",
+                "volume", "create",
+                "--label", f"{JOB_LABEL}={job_id}", "--label", f"{SCOPE_LABEL}={self._scope}",
+                volume,
+            )  # fmt: skip
+        helper = _toolchain_helper_name(job_id)
+        labels: list[str] = []
+        for key, value in self._job_labels(job_id, "toolchain-check-input").items():
+            labels += ["--label", f"{key}={value}"]
+        mounts = ["-v", f"{volumes['/input']}:/input", "-v", f"{volumes['/repo']}:/repo"]
+        await self._docker("rm", "-f", helper)
+        try:
+            await self._require(
+                "toolchain check input container create",
+                "create", "--name", helper, "--network", "none", *labels, *mounts, ids[0],
+            )  # fmt: skip
+            for target, data in (("/input", fetch_inputs), ("/repo", repo)):
+                await self._bytes(
+                    "toolchain check input copy",
+                    "cp", "-", f"{helper}:{target}",
+                    stdin=data, timeout=DOCKER_TIMEOUT_SECONDS, max_stdout=65536,
+                )  # fmt: skip
+        finally:
+            await asyncio.shield(self._docker("rm", "-f", helper))
+        return ToolchainCheckSetup(image_id=ids[0], fetch_image_id=ids[1])
+
+    async def run_toolchain_fetch(
+        self, job_id: UUID, kind: str, setup: ToolchainCheckSetup, timeout: float
+    ) -> BytesResult:
+        """Run the fetch container of a toolchain check to its end, then remove it (B5.2).
+
+        The container has the fetch profile of the kind and starts from the fetch image id of
+        ``setup``. It is on the ``dev-fetch`` network and mounts ``/input`` read-only and ``/env``.
+
+        Args:
+            job_id: The job. :meth:`prepare_toolchain_check` ran for it.
+            kind: The kind of the job.
+            setup: What :meth:`prepare_toolchain_check` returned.
+            timeout: The time limit of the run. A timeout returns exit status 124.
+
+        Returns:
+            The output of the run. A nonzero exit is returned, not raised.
+
+        Raises:
+            DevAgentLaunchError: If the profiles are not set, the container cannot be created, or
+                Docker cannot start it.
+        """
+        _, fetch, network = self._toolchain_profiles(kind)
+        profile = fetch.model_copy(update={"image": setup.fetch_image_id})
+        name = toolchain_fetch_container_name(job_id)
+        await self._docker("rm", "-f", name)
+        try:
+            args = build_create_args(
+                profile,
+                name=name,
+                network_name=network,
+                labels=self._job_labels(job_id, "toolchain-fetch"),
+                volumes=toolchain_volume_names(job_id),
+            )
+            await self._require("toolchain fetch create", *args[1:], *RUST_FETCH_COMMAND)
+        except BaseException:
+            await asyncio.shield(self._docker("rm", "-f", name))
+            raise
+        result = await self._start_to_end(name, "toolchain fetch", timeout)
+        log.info(
+            "dev_agent_toolchain_fetch_run",
+            job_id=str(job_id),
+            kind=kind,
+            returncode=result.returncode,
+            trace_id=None,
+        )
+        return result
+
+    async def run_toolchain_step(
+        self, job_id: UUID, kind: str, setup: ToolchainCheckSetup, step: str, timeout: float
+    ) -> BytesResult:
+        """Run one step of a toolchain check in its own container, then remove it (B5.3).
+
+        The container has the check profile of the kind: no network, ``/env`` and ``/repo``
+        read-only, ``/build`` writable, and the check image id of ``setup``. The exit status
+        decides the step.
+
+        Args:
+            job_id: The job. The fetch ran for it.
+            kind: The kind of the job.
+            setup: What :meth:`prepare_toolchain_check` returned.
+            step: ``build``, ``run``, ``test`` or ``clippy``.
+            timeout: The time limit of the run. A timeout returns exit status 124.
+
+        Returns:
+            The output of the run. A nonzero exit is returned, not raised.
+
+        Raises:
+            DevAgentLaunchError: If the profile is not set, the step is not one of the kind, the
+                container cannot be created, or Docker cannot start it.
+        """
+        check, _, _ = self._toolchain_profiles(kind)
+        if step not in RUST_CHECK_STEPS:
+            raise DevAgentLaunchError(f"{step!r} is not a step of the {kind} check")
+        profile = check.model_copy(update={"image": setup.image_id})
+        name = toolchain_check_container_name(job_id, step)
+        await self._docker("rm", "-f", name)
+        try:
+            args = build_create_args(
+                profile,
+                name=name,
+                network_name="none",
+                labels=self._job_labels(job_id, "toolchain-check"),
+                volumes=toolchain_volume_names(job_id),
+            )
+            await self._require("toolchain check create", *args[1:], *rust_check_command(step))
+        except BaseException:
+            await asyncio.shield(self._docker("rm", "-f", name))
+            raise
+        result = await self._start_to_end(name, "toolchain check", timeout)
+        log.info(
+            "dev_agent_toolchain_check_run",
+            job_id=str(job_id),
+            kind=kind,
+            step=step,
+            returncode=result.returncode,
+            trace_id=None,
+        )
+        return result
+
+    async def remove_toolchain_check(self, job_id: UUID, kind: str) -> None:
+        """Remove the containers and volumes of the toolchain check of the job.
+
+        Args:
+            job_id: The job.
+            kind: The kind of the job.
+
+        Raises:
+            DevAgentLaunchError: If a volume cannot be removed.
+        """
+        del kind  # one set of names for every toolchain kind
+        await self._remove_toolchain_resources(job_id)
+
+    async def _remove_toolchain_resources(self, job_id: UUID) -> None:
+        names = [
+            toolchain_fetch_container_name(job_id),
+            *(toolchain_check_container_name(job_id, step) for step in RUST_CHECK_STEPS),
+            _toolchain_helper_name(job_id),
+        ]
+        await self._docker("rm", "-f", *names)
+        for volume in toolchain_volume_names(job_id).values():
+            result = await self._docker("volume", "rm", "-f", volume)
+            if result.returncode != 0:
+                raise DevAgentLaunchError(
+                    f"toolchain check volume remove failed: {result.stderr.strip()[:300]}"
                 )

@@ -692,12 +692,17 @@ def pinned_rust_version(dockerfile_text: str) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+#: The scripts of the Rust publish check in the images (``Dockerfile.toolchains``, FRE-1965).
+RUST_CHECK_SCRIPTS = ("/opt/fetch/fetch-rust.py", "/opt/check/rust-check.py")
+
+
 def check_rust_images(profiles: ContainerProfiles) -> dict[str, object]:
     """AC-18: the Rust images hold what the amendment says, and nothing more.
 
     Sizes against the limits, the three tools at the pinned version, the OpenCode pin in the agent
     image, no Node, browser, rustup, downloader or C++ compiler in either, no Git and no OpenCode in
-    the check image, and no compiler in the images of today.
+    the check image, the two scripts of the Rust check present and parsing, and no compiler in the
+    images of today.
     """
     violations: list[str] = []
     check_image = profiles.rust_check.image
@@ -731,6 +736,17 @@ def check_rust_images(profiles: ContainerProfiles) -> dict[str, object]:
         violations.append(
             f"{agent_image}: opencode prints {opencode!r}, the pin is {profiles.opencode_version!r}"
         )
+    for image in (check_image, agent_image):
+        # FRE-1965: the two scripts of the Rust check are in the image, where the launcher runs them.
+        parsed = docker(
+            "run", "--rm", "--network", "none", "--entrypoint", "python3", image, "-c",
+            "import ast, sys\nfor p in sys.argv[1:]:\n    ast.parse(open(p).read())\nprint('ok')",
+            *RUST_CHECK_SCRIPTS, check=False,
+        ).stdout.strip()  # fmt: skip
+        if parsed != "ok":
+            violations.append(
+                f"{image}: {', '.join(RUST_CHECK_SCRIPTS)} are missing or do not parse"
+            )
     in_check = [n for n in _which_all(check_image, ("git", "opencode"))]
     violations += [f"{check_image} holds {name}, only the agent image may" for name in in_check]
     old: dict[str, list[str]] = {}

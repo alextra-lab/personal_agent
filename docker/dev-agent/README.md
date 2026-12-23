@@ -49,6 +49,37 @@ The profiles are `rust_agent`, `rust_check` and `rust_fetch` in `config/dev_agen
 image runs the fetch step too (profile `rust_fetch`, on `dev-fetch`). No Rust job can start yet: the tool refuses `rust`
 until stage 4 (FRE-1966).
 
+### The Rust publish check (ADR-0159 Amendment 2, B5; FRE-1965)
+
+Two scripts in the check image (so also in the agent image) run the check. The gateway side is
+`personal_agent.dev_agent.toolchain_check`, `DockerLauncher.*_toolchain_*` and `GitHubRepoPipeline._check_rust`.
+
+| Step | Container | Script | Time limit | Passes when |
+|---|---|---|---|---|
+| `fetch` | profile `rust_fetch`, on `dev-fetch`, `/input` (only `Cargo.lock`) and `/env` | `/opt/fetch/fetch-rust.py` | 200 s | every crate of the lock was downloaded from `static.crates.io`, its SHA-256 matches the lock, and it is vendored in `/env/vendor` |
+| `build` | profile `rust_check`, no network | `/opt/check/rust-check.py build` | 840 s | `cargo build --all-targets --message-format short --locked --offline` exits 0 |
+| `run` | same | `rust-check.py run` | 60 s | each `bin` target answers `--help` with exit 0 in 10 s (no `bin`: passes with "no binary") |
+| `test` | same | `rust-check.py test` | 280 s | `cargo test --locked --offline` exits 0, at least one test passed, none failed |
+| `clippy` | same | `rust-check.py clippy` | 560 s | `cargo clippy --all-targets --message-format short -- -D warnings` exits 0 |
+
+The fetch script refuses a lock of another version than 3 or 4, any source but the crates.io registry, a name, version or
+checksum that does not match a fixed pattern, and an archive with a link, an absolute path, `..`, a path outside
+`<name>-<version>/`, a duplicate path or a file over 32 MiB. It builds the URL itself and never takes one from the lock.
+It stops at 170 s, at 1,500 crates, and at 1 GiB or 100,000 files. A failed fetch runs no other step, and a failed `build`
+runs no step after it. The check steps share one `/build` volume. The script stops a step that fills `/build` past 3 GiB.
+
+Cargo reads `.cargo/config.toml` from its working folder and the folders above it, not from the folder of `--manifest-path`.
+So `rust-check.py` starts cargo in `/opt/check` (read-only root of the image) and names the repo with `--manifest-path`: no
+config file of the repo is read, and no step can leave one where a later step reads it. Every call also passes two
+`--config` arguments that replace crates.io with `/env/vendor`. Every step prints a last line `resources: ...` with its time,
+the peak memory of its cgroup (this includes the page cache), the resident size of its largest process, and the size of
+`/build`. The fetch step prints the peak memory of its cgroup. The check runs only on the repo of a job: a `rust` job cannot
+start yet.
+
+The live test `tests/personal_agent/dev_agent/test_fre1965_rust_check_live.py` runs the seeded repos of AC-20 and a good
+program with `clap` and `serde` in real containers on its own network. With `SESHAT_LIVE_RUST_REQWEST=1` it also runs the
+`reqwest` program and prints its time, memory and disk use.
+
 ### The size watcher (ADR-0159 B2.4, AC-22)
 
 A named volume has no size cap. For a profile with `volume_caps_mb` (the Rust agent: `/build` 5 GiB), the supervisor starts
@@ -139,8 +170,8 @@ The same script covers ADR-0159 AC-14. `--up` starts both proxies. These parts a
 - `rust_images` (AC-18) measures the unpacked size of the two Rust images against the limits, and runs `rustc`, `cargo` and
   `cargo clippy` in both (rustc and cargo print the `RUST_VERSION` of `Dockerfile.toolchains`). It runs `opencode --version`
   in the agent image (the pin), and requires that neither image holds `node`, `npm`, `rustup`, `curl`, `wget`, `g++`, `cmake` or
-  `pkg-config`, that the check image holds no `git` and no `opencode`, and that the agent, check, fetch and handoff images of
-  today hold no `rustc`, `cargo` or `go`.
+  `pkg-config`, that the check image holds no `git` and no `opencode`, that the agent, check, fetch and handoff images of
+  today hold no `rustc`, `cargo` or `go`, and that `fetch-rust.py` and `rust-check.py` are in both Rust images and parse.
 - `rust_agent_network` (AC-19) runs the agent probe in a `rust_agent` container. `index.crates.io` and `static.crates.io`
   must answer, and `crates.io`, `static.rust-lang.org`, `go.dev`, `dl.google.com`, `storage.googleapis.com`, `golang.org`,
   both crate hosts on port 80 and the address of each allowed host as a literal must be refused.

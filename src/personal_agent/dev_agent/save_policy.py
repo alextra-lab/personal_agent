@@ -26,6 +26,7 @@ SAVE_EXCLUDE_ANY_DEPTH: tuple[str, ...] = (
 
 #: Build output that the save step leaves out at the top of the workspace only. A folder of the
 #: same name deeper down can be source code. ``dist/`` is never on this list: it is the page.
+#: ``target`` is the output of ``cargo`` (ADR-0159 Amendment 2, B10).
 SAVE_EXCLUDE_ROOT: tuple[str, ...] = (
     "build",
     "out",
@@ -34,6 +35,7 @@ SAVE_EXCLUDE_ROOT: tuple[str, ...] = (
     ".nuxt",
     ".svelte-kit",
     ".turbo",
+    "target",
 )
 
 #: A file over this size is left out. GitHub refuses a file over 100 MB.

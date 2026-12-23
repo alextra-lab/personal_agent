@@ -73,8 +73,30 @@ _END_STATE_VALUES: list[str] = sorted(s.value for s in END_STATES)
 _NOT_ENDED = f"state <> ALL('{{{','.join(_END_STATE_VALUES)}}}'::text[])"
 
 JobMode = Literal["build", "fix"]
-#: What a job builds (ADR-0159 Amendment 1 A3): an interactive page, or a Python program.
-JobKind = Literal["page", "python"]
+#: What a job builds (ADR-0159 Amendment 1 A3, Amendment 2 B1): an interactive page, or a program
+#: in Python, Rust or Go.
+JobKind = Literal["page", "python", "rust", "go"]
+
+#: The kinds that a job can have today. ``rust`` and ``go`` are in the schema and the code, and
+#: their sandbox arrives in later stages (FRE-1964 to FRE-1968). A kind that is not here is
+#: refused before the card, and again when the job is prepared and checked.
+LIVE_KINDS: frozenset[JobKind] = frozenset({"page", "python"})
+
+
+def is_toolchain_kind(kind: JobKind) -> bool:
+    """Return whether a job of this kind builds a program with its own tests.
+
+    A toolchain kind has its own template repo and its own check, and publishes no artifact: the
+    result is the repo (ADR-0159 A3.5, Amendment 2 B1.3). Every kind except ``page`` is one.
+
+    Args:
+        kind: The kind of the job.
+
+    Returns:
+        ``False`` for ``page``, ``True`` for every other kind.
+    """
+    return kind != "page"
+
 
 #: Why :meth:`JobStore.create_approved_job` wrote no row.
 RefusalReason = Literal["job_active", "month_cap_reached", "approval_missing", "approval_used"]
@@ -132,7 +154,7 @@ class DevJob:
         result_artifact_id: The preallocated result artifact id (D9.8).
         repo: The repo name in the GitHub organization, once ``prepare`` stored it (D8.3).
         base_commit: The commit that the agent started from, once ``prepare`` stored it (D8.4).
-        kind: ``page`` or ``python`` (ADR-0159 A3.1).
+        kind: ``page``, ``python``, ``rust`` or ``go`` (ADR-0159 A3.1, Amendment 2 B1).
         planned_repo: The repo name that the approved card showed (FRE-1828), or ``None`` for a
             job that was created before migration 0047. ``repo`` stays ``None`` until ``prepare``
             stores it.
@@ -338,7 +360,7 @@ class JobStore:
             task_text: The task.
             model_id: The catalog key of the model.
             source_artifact_id: The artifact to fix, required for ``fix``.
-            kind: ``page`` or ``python``.
+            kind: ``page``, ``python``, ``rust`` or ``go``.
             planned_repo: The repo name of the card (FRE-1828), or ``None``.
 
         Returns:
@@ -421,7 +443,8 @@ class JobStore:
             month: The first day of the current UTC month, from the broker's ``month_start``.
             month_cap_usd: The broker's per-month cap in USD.
             source_artifact_id: The artifact to fix, required for ``fix``.
-            kind: ``page`` or ``python``. The table refuses ``python`` with ``fix``.
+            kind: ``page``, ``python``, ``rust`` or ``go``. The table refuses every kind but
+                ``page`` with ``fix``.
             planned_repo: The repo name that the approved card showed (FRE-1828). ``prepare``
                 creates that repo.
 

@@ -285,6 +285,7 @@ class Fence:
         operation: Callable[[asyncpg.Connection], Awaitable[T]],
         *,
         mark_started: bool = False,
+        timeout: float | None = None,
     ) -> T:
         """Run one action under the lease. See :meth:`JobStore.fenced`.
 
@@ -292,14 +293,22 @@ class Fence:
             action: The action name for the log.
             operation: The action. It receives the fenced transaction's connection.
             mark_started: Set ``started_at`` (the container start).
+            timeout: The limit of this one action in seconds, or ``None`` for the policy's
+                ``action_timeout_seconds``. A step that must run longer than the default asks for
+                it here, for example a Rust build (ADR-0159 Amendment 2, B3.2). The row stays
+                locked for that time. The keeper does not renew meanwhile, and recovery skips the
+                locked row, so the lease cannot change hands.
 
         Returns:
             What ``operation`` returned.
 
         Raises:
+            ValueError: If ``timeout`` is not positive.
             LeaseLostError: If the lease is not held. The action did not run.
         """
-        timeout = self._policy.action_timeout_seconds
+        if timeout is not None and timeout <= 0:
+            raise ValueError(f"the limit of a fenced action must be positive, not {timeout}")
+        timeout = self._policy.action_timeout_seconds if timeout is None else timeout
 
         async def bounded(conn: asyncpg.Connection) -> T:
             async with asyncio.timeout(timeout):

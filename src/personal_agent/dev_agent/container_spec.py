@@ -15,7 +15,7 @@ from typing import Literal
 from uuid import UUID
 
 import yaml  # type: ignore[import-untyped]
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 #: The committed spec, resolved from the package and not from the working directory.
 DEFAULT_PROFILES_PATH: Path = (
@@ -81,6 +81,12 @@ class ContainerProfile(_Frozen):
         env_fixed: The whole non-secret environment, with values.
         env_from_launcher: Names of variables whose value the launcher passes at start.
         wall_clock_seconds: Time limit that the supervisor enforces. Docker does not.
+        cpu_shares: The CPU weight when the host is busy, or ``None`` for Docker's default (1024).
+            A low value lets other containers win the cores under load (ADR-0159 Amendment 2,
+            B3.2). An idle core is still used.
+        oom_score_adj: The kernel's OOM score adjustment, or ``None`` for the default. ``1000``
+            makes the container the first one that the kernel kills when the host runs out of
+            memory. A non-root process may raise it.
     """
 
     name: Literal["agent", "check", "python_check", "handoff", "fetch"]
@@ -99,6 +105,8 @@ class ContainerProfile(_Frozen):
     env_fixed: Mapping[str, str]
     env_from_launcher: tuple[str, ...]
     wall_clock_seconds: int
+    cpu_shares: int | None = Field(default=None, ge=2, le=262144)
+    oom_score_adj: int | None = Field(default=None, ge=-1000, le=1000)
 
 
 class ContainerProfiles(_Frozen):
@@ -206,6 +214,10 @@ def build_create_args(
         "-u",
         profile.user,
     ]
+    if profile.cpu_shares is not None:
+        args += ["--cpu-shares", str(profile.cpu_shares)]
+    if profile.oom_score_adj is not None:
+        args += ["--oom-score-adj", str(profile.oom_score_adj)]
     for key, value in labels.items():
         args += ["--label", f"{key}={value}"]
     if profile.read_only_root:

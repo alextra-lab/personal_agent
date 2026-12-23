@@ -41,7 +41,7 @@ clean="${HANDOFF_CLEAN:-/tmp/handoff.git}"
 
 # Kept in step with personal_agent.dev_agent.save_policy. A test fails if they differ.
 EXCLUDE_ANY_DEPTH="node_modules .venv __pycache__ .cache .npm .uv-cache .pytest_cache .mypy_cache .ruff_cache"
-EXCLUDE_ROOT="build out coverage .next .nuxt .svelte-kit .turbo"
+EXCLUDE_ROOT="build out coverage .next .nuxt .svelte-kit .turbo target"
 MAX_FILE_BYTES=52428800
 MAX_TOTAL_BYTES=67108864
 MAX_FILES=20000

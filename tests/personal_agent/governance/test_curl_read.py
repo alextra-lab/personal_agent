@@ -338,7 +338,11 @@ def test_the_parser_reduces_a_search_to_one_request() -> None:
         ]
     )
     assert request == CurlRequest(
-        authority="es-read:9200", method="POST", path="/agent-logs-*/_search", body=True
+        authority="es-read:9200",
+        method="POST",
+        path="/agent-logs-*/_search",
+        body=True,
+        query=(("size", "1"),),
     )
 
 

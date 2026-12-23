@@ -46,6 +46,7 @@ from personal_agent.governance.curl_request import (
     parse_curl_request,
 )
 from personal_agent.governance.models import Mode
+from personal_agent.governance.read_forms import CHECKED_PREFIX_FORMS
 
 #: JSON scalar values a parameter pattern can hold.
 JsonScalar = str | int | float | bool | None
@@ -91,9 +92,10 @@ _NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 _LIST_KEYS = ("deny", "ask", "allow")
 _ITEM_KEYS = frozenset({"rule", "modes", "reason"})
 _CURL_READ_KEY = "curl_read"
-_CURL_READ_KEYS = frozenset({"hosts", "methods", "paths", "body", "modes", "reason"})
+_CURL_READ_KEYS = frozenset({"hosts", "methods", "paths", "body", "modes", "reason", "params"})
+_CURL_PARAM = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _CURL_HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*:[0-9]+")
-_CURL_PATH = re.compile(r"/|(?:/(?:[A-Za-z0-9._,-]+|\*))+")
+_CURL_PATH = re.compile(r"/|(?:/(?:[A-Za-z0-9._,-]+|\*|\{fields\}))+")
 _VALID_MODES = frozenset(mode.value for mode in Mode)
 #: The only path form that a ``bash(python3 <path> *)`` allow rule may name (FRE-1585): relative,
 #: one skill, its ``scripts/`` directory, one ``.py`` file. No dot segment, no glob, no prefix.
@@ -259,10 +261,12 @@ class PermissionRule:
         """
         if sub.refusal is not None or sub.words is None or self.bash_words is None:
             return False
-        if sub.indirect and self.bash_prefix:
+        checked = CHECKED_PREFIX_FORMS.get(self.bash_words) if self.bash_prefix else None
+        if sub.indirect and self.bash_prefix and checked is None:
             return False
         if _words_match(sub.words, self.bash_words, self.bash_prefix):
-            return True
+            # FRE-1957: the words after a checked prefix must pass that form's own check.
+            return checked is None or checked(sub.words[len(self.bash_words) :])
         return (
             self._is_skill_script_rule
             and _bash_workdir() == Path(_IMAGE_WORKDIR)
@@ -484,7 +488,8 @@ def _check_allow_rule(rule: PermissionRule) -> None:
 
     One prefix form of a program-running word loads: ``bash(python3 <path> *)``, when
     ``<path>`` names one reviewed script under ``skills/*/scripts/`` (FRE-1585). The words
-    after the script are the script's own arguments.
+    after the script are the script's own arguments. Two more load (FRE-1957):
+    ``bash(command -v *)`` and ``bash(sed -n *)``, and the matcher checks the words after them.
 
     Args:
         rule: A parsed allow rule.
@@ -501,6 +506,8 @@ def _check_allow_rule(rule: PermissionRule) -> None:
             f"{rule.text!r}: an allow rule for every bash command is not allowed"
         )
     first = rule.bash_words[0].rsplit("/", 1)[-1]
+    if rule.bash_prefix and rule.bash_words in CHECKED_PREFIX_FORMS:
+        return  # FRE-1957: `command -v *` and `sed -n *`, each checked in read_forms.py
     if rule.bash_prefix and rule.bash_words[0] == "python3" and len(rule.bash_words) == 2:
         refusal = _skill_script_refusal(rule.bash_words[1])
         if refusal is None:
@@ -599,8 +606,14 @@ def _parse_curl_read(item: object, *, source: str) -> CurlReadRule:
     paths = _string_list(item.get("paths"))
     if paths is None or not all(_CURL_PATH.fullmatch(p) for p in paths):
         raise PermissionRuleError(
-            f"{source}: curl_read paths must start with '/' and hold literal or '*' segments"
+            f"{source}: curl_read paths must start with '/' and hold literal, '*' or "
+            "'{fields}' segments"
         )
+    params = item.get("params")
+    if params is not None and (
+        _string_list(params) is None or not all(_CURL_PARAM.fullmatch(n) for n in params)
+    ):
+        raise PermissionRuleError(f"{source}: curl_read params must be a list of parameter names")
     body = item.get("body", False)
     if not isinstance(body, bool):
         raise PermissionRuleError(f"{source}: curl_read body must be true or false")
@@ -620,6 +633,7 @@ def _parse_curl_read(item: object, *, source: str) -> CurlReadRule:
         paths=tuple(paths),
         body=body,
         modes=frozenset(modes) if modes is not None else None,
+        params=frozenset(params) if params is not None else None,
     )
 
 

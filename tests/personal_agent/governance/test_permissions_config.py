@@ -40,7 +40,8 @@ def _bash(command: str, mode: str = "NORMAL") -> str:
         "curl -K /tmp/c http://x",
         "curl --config /tmp/c http://x",
         "env ls",
-        "sed -n 1p f",
+        "sed -i 1d f",
+        "sed -n '1p;w x' f",
         "python3 -c 'print(1)'",
     ],
 )
@@ -55,7 +56,15 @@ def test_ac2_a_plain_curl_is_allowed() -> None:
 def test_ac2_no_prefix_rule_for_a_program_running_word() -> None:
     """The one exception is a reviewed skill script (FRE-1585): python3 plus its exact path."""
     prefix_rules = [r.bash_words for r in RULES.allow if r.bash_words and r.bash_prefix]
-    assert not {words[0] for words in prefix_rules} & {"env", "awk", "sed"}
+    # FRE-1957: `sed -n` and `command -v` load, and read_forms.py checks the words after them.
+    checked = {("sed", "-n"), ("command", "-v")}
+    assert not {words[0] for words in prefix_rules if words not in checked} & {
+        "env",
+        "awk",
+        "sed",
+        "command",
+    }
+    assert checked <= set(prefix_rules)
     for words in prefix_rules:
         if words[0] == "python3":
             assert len(words) == 2 and words[1].startswith("skills/"), words

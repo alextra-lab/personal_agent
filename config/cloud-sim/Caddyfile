@@ -557,7 +557,8 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 #
 # What it allows: only the routes of `curl_read` for `es-read:9200` in
 # config/governance/permissions.yaml, as anchored path_regexp. A literal segment matches itself, and `*`
-# is one segment that starts with a letter, a digit, `*`, `,` or `-` (so not `_`, and not `.`). Everything
+# is one segment that starts with a letter, a digit, `*`, `,` or `-` (so not `_`, and not `.`). The field list
+# of `_mapping/field/<fields>` (FRE-1957) is one such segment that may also hold `@`. Everything
 # else gets 403, including every /_security/... path, every write and every method but GET and POST.
 # tests/scripts/test_caddyfile_es_read.py derives both regular expressions from `curl_read` and fails when
 # they drift. The regular expressions see a decoded and cleaned path, but reverse_proxy sends the raw
@@ -588,7 +589,7 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 	}
 	# path_regexp sees the decoded path (measured on Caddy 2.11.2 and 2.11.9: /%5Fsearch matches /_search), but
 	# Elasticsearch decodes it again, and %2F is a slash to one and part of a name to the other. No read
-	# route needs a percent sign (curl_read paths hold only letters, digits and . _ * , / -), so refuse it.
+	# route needs a percent sign (curl_read paths hold only letters, digits and . _ * , @ / -), so refuse it.
 	@es_read_encoded_path expression {http.request.uri}.matches('^[^?]*%')
 	handle @es_read_encoded_path {
 		respond "Forbidden" 403
@@ -603,7 +604,7 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 	}
 	@es_read_get {
 		method GET
-		path_regexp es_read_get ^(?:/|/_cat|/_cat/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*|/_cat/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*|/_cluster/health|/_cluster/health/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*|/_mapping|/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/_mapping|/_field_caps|/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/_field_caps)$
+		path_regexp es_read_get ^(?:/|/_cat|/_cat/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*|/_cat/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*|/_cluster/health|/_cluster/health/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*|/_mapping|/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/_mapping|/_mapping/field/[A-Za-z0-9@*,-][A-Za-z0-9@._*,-]*|/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/_mapping/field/[A-Za-z0-9@*,-][A-Za-z0-9@._*,-]*|/_field_caps|/[A-Za-z0-9*,-][A-Za-z0-9._*,-]*/_field_caps)$
 	}
 	@es_read_search {
 		method GET POST

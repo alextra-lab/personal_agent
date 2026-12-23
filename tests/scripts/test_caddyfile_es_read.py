@@ -31,6 +31,7 @@ CADDYFILE = REPO_ROOT / "config" / "cloud-sim" / "Caddyfile"
 PERMISSIONS = REPO_ROOT / "config" / "governance" / "permissions.yaml"
 
 _SEGMENT = r"[A-Za-z0-9*,-][A-Za-z0-9._*,-]*"
+_FIELDS_SEGMENT = r"[A-Za-z0-9@*,-][A-Za-z0-9@._*,-]*"  # FRE-1957: a field list may hold `@`
 _ES_HOST = "es-read:9200"
 _SUBNET = "10.210.0.0/24"
 _BRIDGE_GATEWAY = "10.210.0.1/32"
@@ -43,7 +44,8 @@ def _regexp_for(paths: list[str]) -> str:
         if path == "/":
             parts.append("/")
         else:
-            parts.append("".join("/" + (_SEGMENT if s == "*" else s) for s in path.split("/")[1:]))
+            segment = {"*": _SEGMENT, "{fields}": _FIELDS_SEGMENT}
+            parts.append("".join("/" + segment.get(s, s) for s in path.split("/")[1:]))
     return "^(?:" + "|".join(parts) + ")$"
 
 
@@ -119,6 +121,9 @@ class TestRouteListMirrorsCurlRead:
             "/agent-logs-*/_mapping",
             "/_field_caps",
             "/agent-logs-*/_field_caps",
+            "/_mapping/field/error",
+            "/agent-logs-*/_mapping/field/@timestamp,level,event_type",
+            "/agent-logs-2026-12,agent-captains-*/_mapping/field/a.b",
             "/_search",
             "/agent-logs-*/_search",
             "/agent-logs-2026-12,agent-captains-*/_count",
@@ -175,6 +180,18 @@ class TestRouteListMirrorsCurlRead:
             "/_tasks",
             "/_reindex",
             "/_license",
+            "/_mapping/field/",
+            "/_mapping/field/a/b",
+            "/_mapping/field/..",
+            "/_mapping/field/.hidden",
+            "/_mapping/field/_security",
+            "/_mapping/field/a%2Fb",
+            "/x/_mapping/field/a/_search",
+            "/_security/_mapping/field/a",
+            "/@evil/_mapping/field/a",
+            "/@evil/_mapping",
+            "/_cat/@x",
+            "/_search/@x",
         ],
     )
     def test_everything_else_matches_no_route(self, path: str) -> None:
@@ -216,6 +233,9 @@ class TestRouteListMirrorsCurlRead:
         candidates += [
             f"/{a}/{b}/{c}" for a in ["_cat", "_cluster"] for b in segments for c in words
         ]
+        fields = [*segments, "@timestamp", "a@b", "@", "_id", "a,@b"]
+        candidates += [f"/{a}/_mapping/field/{b}" for a in segments for b in fields]
+        candidates += [f"/_mapping/field/{b}" for b in fields]
         listed = [p for e in _es_read_entries() for p in e["paths"]]  # type: ignore[attr-defined]
         for path in candidates:
             if any(re.fullmatch(rx, path) for _, rx in _caddy_matchers().values()):

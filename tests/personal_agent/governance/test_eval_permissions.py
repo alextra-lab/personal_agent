@@ -92,6 +92,7 @@ def test_every_successful_call_is_allowed_or_an_adr_ask() -> None:
     # The counts the PR reports: 346 successful calls; 21 run_python network and 17 bash asks.
     # FRE-1583 moved 5 curl calls from allow to ask: 4 to an outside host (site.api.espn.com,
     # fn_s2 and gm_s2) and 1 POST to /_esql, which the curl_read table does not list (gm_s3).
+    # FRE-1957 allows a line-range `sed -n` in permissions.yaml. The eval file keeps sed denied.
     assert allowed == 303
     assert sum(classes.values()) == 43
     # The class holds 6: those 5, and 1 call that asked before for its `$?` and now names its
@@ -106,3 +107,11 @@ def test_seeded_negative_without_the_eval_file_a_call_is_unexplained() -> None:
     decision = evaluate_permission("bash", args, "NORMAL", base)
     assert decision.decision == "ask"
     assert _adr_ask_class("bash", args, decision) is None
+
+
+def test_sed_stays_denied_on_eval_and_runs_in_production() -> None:
+    """The owner's decision of 2026-10-10 holds on eval after FRE-1957."""
+    base = load_permission_rules([_ROOT / "config" / "governance" / "permissions.yaml"])
+    args = {"command": "sed -n 5,9p /app/README.md"}
+    assert evaluate_permission("bash", args, "NORMAL", base).decision == "allow"
+    assert evaluate_permission("bash", args, "NORMAL", _RULES).decision == "ask"

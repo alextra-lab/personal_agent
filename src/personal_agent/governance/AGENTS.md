@@ -81,6 +81,11 @@ allow:
   - rule: "filesystem_write"
 # curl has no allow rule. A curl call runs without asking only when curl_request.py reduces it
 # to one request that a curl_read entry lists (FRE-1583). A bash(curl … *) allow rule is refused.
+# An entry may list `params` (the query names that it allows), and a path may hold the
+# `{fields}` segment of field names (FRE-1957).
+# bash_globs.py decides the file patterns that may stay in a reading command, and read_forms.py
+# checks the words after `command -v` and `sed -n`, the two prefix rules of a program-running word
+# that load (FRE-1957).
 # python3 asks, except a reviewed skill script (FRE-1585): the loader accepts
 # bash(python3 skills/<skill>/scripts/<file>.py *) only for one regular file there.
 # In /app (the image), the matcher also accepts that path with a /app/ prefix (FRE-1589).

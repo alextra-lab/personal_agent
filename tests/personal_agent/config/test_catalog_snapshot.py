@@ -336,6 +336,12 @@ cell or price changed.** The other test files read a role's deployment through
 ``test_fre1911_reflection_qwen4_binding.py``) describe the time before FRE-1920: those files no longer
 assert it.
 
+**Rebaselined a twenty-fifth time, deliberately, for FRE-1970 (owner decision, 2026-12-23).**
+Hand-edited, not regenerated, for the same reasons as the fourteenth. One explicit delta: **the
+``qwen3.8-flash-next`` concurrency cell (limit 3) is removed**, the one of the deleted catalog entry.
+**No resolution cell, role binding, other concurrency cell or price changed:** no role bound the
+entry, and it had no pricing cell.
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

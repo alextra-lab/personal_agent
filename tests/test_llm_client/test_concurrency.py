@@ -628,15 +628,15 @@ class TestConcurrencyWideningAfterTheRoleCollapse:
     async def test_ac2_after_the_collapse_two_primary_turns_run_concurrently(self) -> None:
         """The REAL, currently checked-in catalog — not a synthetic value.
 
-        Primary's collapsed `qwen3.8-flash-next` entry now carries
-        max_concurrency=3 (FRE-1445). Two overlapped "primary" sessions both
-        hold — `active` reaches >= 2.
+        Primary's `qwen4-35b-a3b` entry carries max_concurrency=3 (FRE-1445 set it
+        on its predecessor, which FRE-1970 removed). Two overlapped "primary"
+        sessions both hold — `active` reaches >= 2.
         """
         set_inference_concurrency_controller(None)
         try:
             ctrl = get_inference_concurrency_controller()
 
-            peak = await self._peak_active_across_two_sessions(ctrl, "qwen3.8-flash-next")
+            peak = await self._peak_active_across_two_sessions(ctrl, "qwen4-35b-a3b")
 
             assert peak >= 2, (
                 "expected the collapsed catalog entry to let two overlapped primary "

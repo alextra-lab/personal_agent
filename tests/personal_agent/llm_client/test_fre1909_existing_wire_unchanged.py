@@ -7,8 +7,11 @@ the real factory door, the real client and the real ``litellm.acompletion()``. O
 is stubbed. Each value is the whole request body without ``messages``, as canonical JSON (sorted
 keys).
 
-A deliberate change to a sampler, a cap or a thinking control of these two entries updates the
+A deliberate change to a sampler, a cap or a thinking control of this entry updates the
 golden in the same commit.
+
+FRE-1970 removed the four ``qwen3.8-flash-next`` lines with the entry (the plain ``llamacpp_qwen``
+wire has no catalog model now). The ``qwen4-35b-a3b`` lines did not change.
 """
 
 from __future__ import annotations
@@ -41,18 +44,6 @@ GOLDEN: dict[tuple[str, str], str] = {
     ("qwen4-35b-a3b", "deep"): (
         '{"cache_prompt": true, "chat_template_kwargs": {"enable_thinking": true, "preserve_thinking": false, "reasoning_effort": "xhigh"}, "max_tokens": 16384, "min_p": 0.0, "model": "unsloth/qwen4-35b-a3b", "presence_penalty": 0.0, "repetition_penalty": 1.0, "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_k": 20, "top_p": 0.95}'
     ),
-    ("qwen3.8-flash-next", "default"): (
-        '{"cache_prompt": true, "max_tokens": 12288, "min_p": 0.0, "model": "unsloth/qwen3.8-flash-next", "presence_penalty": 0.0, "repetition_penalty": 1.0, "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_k": 20, "top_p": 0.95}'
-    ),
-    ("qwen3.8-flash-next", "worker"): (
-        '{"cache_prompt": true, "chat_template_kwargs": {"enable_thinking": false}, "max_tokens": 12288, "min_p": 0.0, "model": "unsloth/qwen3.8-flash-next", "presence_penalty": 1.5, "repetition_penalty": 1.0, "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 0.7, "top_k": 20, "top_p": 0.8}'
-    ),
-    ("qwen3.8-flash-next", "fast"): (
-        '{"cache_prompt": true, "chat_template_kwargs": {"enable_thinking": false}, "max_tokens": 12288, "min_p": 0.0, "model": "unsloth/qwen3.8-flash-next", "presence_penalty": 1.5, "repetition_penalty": 1.0, "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 0.7, "top_k": 20, "top_p": 0.8}'
-    ),
-    ("qwen3.8-flash-next", "planner"): (
-        '{"cache_prompt": true, "chat_template_kwargs": {"enable_thinking": false}, "max_tokens": 12288, "min_p": 0.0, "model": "unsloth/qwen3.8-flash-next", "presence_penalty": 0.0, "repetition_penalty": 1.0, "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_k": 20, "top_p": 0.95}'
-    ),
 }
 
 
@@ -70,11 +61,7 @@ async def test_the_wire_request_is_byte_identical(
     assert wire_without_messages(body) == GOLDEN[(key, mode)]
 
 
-def test_the_golden_covers_every_declared_mode_of_both_entries(real_catalog: ModelConfig) -> None:
-    """A mode added later to either entry must come with a golden line."""
-    declared = {
-        (k, m)
-        for k in ("qwen4-35b-a3b", "qwen3.8-flash-next")
-        for m in real_catalog.models[k].modes
-    }
+def test_the_golden_covers_every_declared_mode_of_the_entry(real_catalog: ModelConfig) -> None:
+    """A mode added later to the entry must come with a golden line."""
+    declared = {(k, m) for k in ("qwen4-35b-a3b",) for m in real_catalog.models[k].modes}
     assert declared == set(GOLDEN)

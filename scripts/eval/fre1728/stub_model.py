@@ -30,7 +30,7 @@ import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
-MODEL = "unsloth/qwen3.8-flash-next"
+MODEL = "unsloth/qwen4-35b-a3b"
 PORT = 8700
 ECHO_PREFIX = "ECHO-MEMORY:"
 NO_RECALL = "I do not recall that."

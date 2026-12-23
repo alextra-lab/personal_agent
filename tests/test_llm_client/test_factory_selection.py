@@ -66,6 +66,24 @@ class TestPrimarySelectionDispatch:
         assert isinstance(client, LiteLLMClient)
         assert client.model_id == load_model_config().models[resolve_role_model_key("primary")].id
 
+    @pytest.mark.parametrize("role", ["primary", "sub_agent"])
+    def test_the_removed_flash_next_selection_falls_back_to_the_bound_model(
+        self, role: str
+    ) -> None:
+        """FRE-1970 AC-2: a stored selection of the removed entry still answers, on the bound model.
+
+        The key is a literal: the entry is gone from the catalog, and a session row may still
+        name it. The turn must build a client for the role's own binding, not raise.
+        """
+        removed = "qwen3.8-flash-next"
+        assert removed not in load_model_config().models
+
+        client = get_llm_client(role, selection_key=removed)
+
+        assert isinstance(client, LiteLLMClient)
+        assert client.model_key == resolve_role_model_key(role)
+        assert client.model_key != removed
+
     def test_wrong_kind_selection_falls_back_to_default(self) -> None:
         """A wrong-kind catalog key (embedding) for primary → the bound default."""
         client = get_llm_client("primary", selection_key="embedding")

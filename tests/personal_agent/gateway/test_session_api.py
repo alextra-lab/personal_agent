@@ -546,6 +546,32 @@ _SELECTION_UPSERT = (
 _EMIT_SELECTION = "personal_agent.transport.agui.transport.emit_session_selection"
 
 
+def test_get_session_stored_flash_next_selection_opens_on_the_bound_primary() -> None:
+    """FRE-1970 AC-2: a session that stored the removed entry still opens, on the bound primary.
+
+    The key is a literal: the entry left the catalog, and old session rows may still name it.
+    """
+    db_session = AsyncMock()
+    db_session.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=0.0)))
+    sid = str(uuid4())
+    session_model = _make_session_model(session_id=sid, execution_profile="cloud")
+
+    with ExitStack() as stack:
+        stack.enter_context(_patched_user_resolver())
+        stack.enter_context(patch(_SESSION_GET, new_callable=AsyncMock, return_value=session_model))
+        stack.enter_context(
+            patch(_SELECTION_GET, new_callable=AsyncMock, return_value="qwen3.8-flash-next")
+        )
+        app = _build_app_with_db_factory(db_session)
+        with TestClient(app, raise_server_exceptions=True) as client:
+            resp = client.get(f"/api/v1/sessions/{sid}", headers=_AUTH_HEADERS)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["primary_selection"] == resolve_role_model_key("primary")
+    assert body["selection_provenance"] == "default"
+
+
 def test_get_session_includes_primary_selection_hydration() -> None:
     """GET /sessions/{id} surfaces the resolved primary selection + provenance."""
     db_session = AsyncMock()
@@ -838,7 +864,7 @@ _LOCAL_DOWN = {**_ALL_PROVIDERS_UP, "slm_local": False}
 # served-id dimension doesn't change tests that aren't about it.
 _ALL_LOCAL_SERVED = {
     "slm_local": frozenset(
-        {"unsloth/qwen3.6-35-A3B", "unsloth/qwen3.8-flash-next", "Qwen/Qwen3-Reranker-4B-mxfp8"}
+        {"unsloth/qwen3.6-35-A3B", "unsloth/qwen4-35b-a3b", "Qwen/Qwen3-Reranker-4B-mxfp8"}
     )
 }
 
@@ -908,30 +934,35 @@ def test_get_session_config_ac5_candidates_exclude_down_provider_both_directions
     # cloud provider, so a down slm_local does not remove it. That is the point of
     # the deployment: it stays selectable exactly when the local model cannot serve.
     assert candidates == _CLOUD_PRIMARY_CANDIDATES
-    assert "qwen3.8-flash-next" not in candidates
     assert "qwen4-35b-a3b" not in candidates
     assert "embedding" not in candidates
     assert "reranker" not in candidates
 
 
-def test_get_session_config_fre1415_single_model_host_hides_unloaded_local_deployments() -> None:
-    """FRE-1415 AC-1/AC-3 — the owner's exact reported scenario.
+@pytest.mark.parametrize(
+    ("served_ids", "qwen4_offered"),
+    [
+        (frozenset({"unsloth/qwen4-35b-a3b"}), True),
+        (frozenset({"Qwen/Qwen3-Reranker-4B-mxfp8"}), False),
+    ],
+)
+def test_get_session_config_fre1415_single_model_host_hides_unloaded_local_deployments(
+    served_ids: frozenset[str], qwen4_offered: bool
+) -> None:
+    """FRE-1415 AC-1/AC-3 — a reachable local host offers only the ids it serves.
 
-    slm_local reachable, but the host serves only ``unsloth/qwen3.8-flash-next``.
-    That deployment stays a candidate; the other local deployment
-    (``qwen4-35b-a3b``), whose id is not served (AC-1), does not; cloud
-    candidates are untouched (AC-3).
+    slm_local is reachable. When the host serves the id of ``qwen4-35b-a3b``, that deployment
+    is a candidate (AC-1). When the host serves another id only, it is not (AC-1). Cloud
+    candidates are untouched either way (AC-3).
 
-    ADR-0145 D1 (FRE-1445) deleted ``qwen3.8-flash-next-instruct`` — the second
-    catalog key AC-2 originally exercised, sharing ``qwen3.8-flash-next``'s
-    served id — so that arm of FRE-1415 no longer has a real-catalog fixture.
-    Its coverage lives on synthetically in
+    FRE-1970 removed ``qwen3.8-flash-next``, the entry that this test used for the served arm.
+    The id-versus-key matching of two keys on one id lives on synthetically in
     ``tests/personal_agent/config/test_role_candidates.py``.
     """
     db_session = AsyncMock()
     sid = str(uuid4())
     session_model = _make_session_model(session_id=sid, execution_profile="local")
-    single_model_served = {"slm_local": frozenset({"unsloth/qwen3.8-flash-next"})}
+    single_model_served = {"slm_local": served_ids}
 
     with ExitStack() as stack:
         stack.enter_context(_patched_user_resolver())
@@ -946,10 +977,11 @@ def test_get_session_config_fre1415_single_model_host_hides_unloaded_local_deplo
             resp = client.get(f"/api/v1/sessions/{sid}/config", headers=_AUTH_HEADERS)
 
     candidates = {c["key"] for c in resp.json()["roles"]["primary"]["candidates"]}
-    # AC-1: the served flash-next stays a candidate; the un-served Qwen4 does not,
+    # AC-1: a served id keeps its deployment a candidate; an unserved id removes it,
     # despite slm_local being reachable.
-    assert "qwen3.8-flash-next" in candidates
-    assert "qwen4-35b-a3b" not in candidates
+    assert ("qwen4-35b-a3b" in candidates) is qwen4_offered
+    # FRE-1970 AC-1: the removed entry is never offered, whatever the host serves.
+    assert "qwen3.8-flash-next" not in candidates
     # AC-3: cloud candidates are unaffected by the local served-id filter.
     assert {"claude_sonnet", "claude_haiku", "gpt-5.4-mini"} <= candidates
 
@@ -1063,7 +1095,7 @@ def test_get_session_config_ac9_slice_reports_stored_selection_not_raw_default()
             resp = client.get(f"/api/v1/sessions/{sid}/config", headers=_AUTH_HEADERS)
 
     primary = resp.json()["roles"]["primary"]
-    assert primary["resolved"] == "claude_sonnet"  # NOT the raw default qwen3.8-flash-next
+    assert primary["resolved"] == "claude_sonnet"  # NOT the raw default qwen4-35b-a3b
     assert primary["provenance"] == "server-hydrated"
 
 
@@ -1135,7 +1167,7 @@ def test_get_session_config_inherit_role_shows_the_sessions_stored_primary() -> 
 
     roles = resp.json()["roles"]
     assert roles["primary"]["resolved"] == "glm-5.3-scaleway"
-    assert roles["sub_agent"]["resolved"] == "glm-5.3-scaleway"  # NOT qwen3.8-flash-next
+    assert roles["sub_agent"]["resolved"] == "glm-5.3-scaleway"  # NOT qwen4-35b-a3b
     assert roles["sub_agent"]["provenance"] == "server-hydrated"
 
 

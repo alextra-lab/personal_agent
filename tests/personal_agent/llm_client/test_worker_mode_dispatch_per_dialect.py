@@ -210,12 +210,15 @@ class TestAC2WorkerModeReachesTheWirePerDialect:
     """AC-2 — one primary per dialect; the dispatched call carries the declared worker value."""
 
     @pytest.mark.asyncio
-    async def test_llamacpp_qwen_worker_mode_dispatched(self) -> None:
-        """Regression pin — FRE-1445 already proved this one; kept here for a complete set."""
-        captured, mode = await _dispatch_sub_agent_as("qwen3.8-flash-next")
+    async def test_llamacpp_qwen4_worker_mode_dispatched(self) -> None:
+        """FRE-1970: the local arm runs on Qwen4; the plain llamacpp_qwen dialect has no model."""
+        captured, mode = await _dispatch_sub_agent_as("qwen4-35b-a3b")
 
         assert mode == "worker"
-        assert captured["extra_body"]["chat_template_kwargs"] == {"enable_thinking": False}
+        assert captured["extra_body"]["chat_template_kwargs"] == {
+            "preserve_thinking": False,
+            "enable_thinking": False,
+        }
         assert captured["temperature"] == 0.7
         assert captured["top_p"] == 0.8
         assert captured["presence_penalty"] == 1.5

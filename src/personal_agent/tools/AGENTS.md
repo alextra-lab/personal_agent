@@ -20,7 +20,7 @@ tools/
 ├── registry.py          # Tool registration
 ├── filesystem.py        # File operation tools
 ├── web.py               # Web search tools
-├── weather.py           # Open-Meteo forecast tool (FRE-1769)
+├── weather.py           # Open-Meteo forecast tool (FRE-1769); short answer, hourly=true for hours (FRE-1962)
 └── system_health.py     # System health tools
 ```
 

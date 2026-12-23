@@ -37,6 +37,7 @@ SECRET = "ZQXJ-recall-1969"
 
 
 def test_the_definition_names_the_search_text_query() -> None:
+    """AC-2: the parameter is `query`, it is required, and `query_text` is gone."""
     names = [p.name for p in search_memory_tool.parameters]
     assert "query" in names
     assert "query_text" not in names
@@ -75,6 +76,7 @@ def test_the_definition_is_not_longer_than_before() -> None:
 
 
 def test_the_old_name_is_mapped_to_the_new_one() -> None:
+    """The old name becomes `query`; other arguments stay."""
     assert canonical_arguments("search_memory", {"query_text": "Athens", "limit": 3}) == {
         "query": "Athens",
         "limit": 3,
@@ -82,16 +84,19 @@ def test_the_old_name_is_mapped_to_the_new_one() -> None:
 
 
 def test_a_call_with_the_new_name_is_unchanged() -> None:
+    """A call that says `query` needs no mapping."""
     arguments = {"query": "Athens"}
     assert canonical_arguments("search_memory", arguments) == {"query": "Athens"}
 
 
 def test_when_both_names_are_present_the_new_one_wins() -> None:
+    """A call with both names keeps the value of `query`."""
     result = canonical_arguments("search_memory", {"query": "new", "query_text": "old"})
     assert result == {"query": "new"}
 
 
 def test_the_mapping_does_not_change_the_input_and_leaves_other_tools_alone() -> None:
+    """The input stays as it was, and another tool keeps its own arguments."""
     arguments = {"query_text": "Athens"}
     canonical_arguments("search_memory", arguments)
     assert arguments == {"query_text": "Athens"}
@@ -100,6 +105,7 @@ def test_the_mapping_does_not_change_the_input_and_leaves_other_tools_alone() ->
 
 
 def test_a_value_that_is_not_an_object_passes_through() -> None:
+    """A JSON list is not an argument object: the schema check refuses it as before."""
     assert canonical_arguments("search_memory", ["query_text"]) == ["query_text"]  # type: ignore[arg-type]
 
 
@@ -151,6 +157,7 @@ async def _call(
 async def test_a_call_with_either_name_reaches_the_tool_as_query(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """AC-1: the tool gets `query`, nothing is dropped as unknown, and the log says `query`."""
     use_rules(monkeypatch, allow=["search_memory"])
     tool = _Recorder()
     result, logs = await _call(_layer(tool), {name: "Athens", "limit": 3})
@@ -169,6 +176,7 @@ async def test_a_call_with_either_name_reaches_the_tool_as_query(
 async def test_a_call_without_the_search_text_still_fails_the_schema_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The mapping does not make `query` optional."""
     use_rules(monkeypatch, allow=["search_memory"])
     tool = _Recorder()
     result, _ = await _call(_layer(tool), {"limit": 3})
@@ -209,6 +217,7 @@ async def test_the_redaction_covers_both_names(name: str, monkeypatch: pytest.Mo
 async def test_the_primary_loop_hands_the_dispatch_one_form_and_one_hash(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """AC-1: the primary loop dispatches `query` and hashes `query`, whatever the model wrote."""
     import personal_agent.orchestrator.executor as ex
     from personal_agent.orchestrator.channels import Channel
     from personal_agent.orchestrator.types import ExecutionContext
@@ -274,6 +283,7 @@ async def test_the_primary_loop_hands_the_dispatch_one_form_and_one_hash(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["query", "query_text"])
 async def test_a_worker_call_with_either_name_passes_the_schema_check(name: str) -> None:
+    """AC-1: a worker call with either name reaches the real tool."""
     from personal_agent.orchestrator.sub_agent_types import SubAgentSpec
     from personal_agent.orchestrator.worker_types import WorkerType
     from tests._helpers.worker_run import run_worker, shared_layer, worker_layer

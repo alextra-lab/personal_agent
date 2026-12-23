@@ -10,13 +10,12 @@ that writes, starts a program, reads a secret, reaches another host or hides an 
 from __future__ import annotations
 
 import glob
+import itertools
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
 
 from personal_agent.governance import bash_globs
 from personal_agent.governance.bash_matcher import parse_bash
@@ -566,22 +565,49 @@ def test_c_a_symlink_in_the_directory_is_the_documented_residual(tmp_path: Path)
 _PATH_ALPHABET = "/.*?[]{}~$@-_abc.pyenv"
 
 
-@settings(max_examples=400, deadline=None)
-@given(st.text(alphabet=_PATH_ALPHABET, min_size=1, max_size=40))
-def test_c_property_an_accepted_pattern_has_the_closed_shape(word: str) -> None:
-    if bash_globs.pattern_refusal(word, Path("/app")) is not None:
-        return
-    assert word.startswith(("/", "./"))
-    directory, _, last = word.rpartition("/")
-    assert "*" not in directory
-    assert last.count("*") >= 1
-    assert last.endswith(bash_globs.ALLOWED_EXTENSIONS)
-    assert not any(ch in word for ch in "?[]{}~$@\\")
-    parts = [p for p in word.split("/")[1:] if p != ""]
-    assert all(p not in (".", "..") and not p.startswith(".") for p in parts[:-1])
-    assert not last.startswith(".")
-    resolved = os.path.normpath("/app/" + word[2:]) if word.startswith("./") else word
-    assert any(resolved == r or resolved.startswith(r + "/") for r in bash_globs.ALLOWED_ROOTS)
+_PATTERN_PIECES = (
+    [
+        "/app/src",
+        "/app/config",
+        "/app/skills",
+        "./src",
+        "./config",
+        "/app",
+        "/etc",
+        "/proc",
+        "/tmp",
+        ".",
+        "",
+    ],
+    ["/", "/pkg/", "/../", "/./", "/.git/", "//", "/a*/", "/keys/", "/pkg/sub/", ""],
+    ["*", "x*", "*x", "**", "?", "[a]*", "{a,b}*", ".*", "a", "~*", "$HOME*", "*secret*"],
+    [".py", ".md", ".yaml", ".env", ".pem", "", ".py*", ".PY", ".json", ".py/"],
+)
+
+
+def test_c_property_an_accepted_pattern_has_the_closed_shape() -> None:
+    accepted = 0
+    words = ["".join(parts) for parts in itertools.product(*_PATTERN_PIECES)]
+    for word in words:
+        if bash_globs.pattern_refusal(word, Path("/app")) is not None:
+            continue
+        accepted += 1
+        assert word.startswith(("/", "./")), word
+        directory, _, last = word.rpartition("/")
+        assert "*" not in directory, word
+        assert last.count("*") >= 1, word
+        assert last.endswith(bash_globs.ALLOWED_EXTENSIONS), word
+        assert not any(ch in word for ch in "?[]{}~$@\\"), word
+        parts = [part for part in word.split("/")[1:] if part != ""]
+        assert all(part not in (".", "..") and not part.startswith(".") for part in parts[:-1]), (
+            word
+        )
+        assert not last.startswith("."), word
+        resolved = os.path.normpath("/app/" + word[2:]) if word.startswith("./") else word
+        assert any(resolved == r or resolved.startswith(r + "/") for r in bash_globs.ALLOWED_ROOTS)
+    # Not vacuous: both verdicts occur often.
+    assert accepted >= 40
+    assert len(words) - accepted >= 1000
 
 
 # --------------------------------------------------------------------------------------

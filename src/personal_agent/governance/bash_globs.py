@@ -18,7 +18,8 @@ produce from an accepted pattern is bounded by the pattern itself:
   crosses ``/`` and never matches a leading dot, so every expansion is one name in that directory
   that ends with the extension: not ``.env``, not a key file, not ``/proc/…`` and not a file of
   another directory;
-- no part of the path below the root names a secret (:data:`SECRET_TOKENS`).
+- no part of the pattern text below the root names a secret (:data:`SECRET_TOKENS`). This checks
+  the text only: ``*.py`` can reach a source file with such a word in its name.
 
 The residual risk is a file or a symbolic link inside an allowed directory that is not in the
 repository (the image builds from the build context, so an untracked file can be there). A literal

@@ -9,10 +9,16 @@
 # What stays denied on eval, by the owner's decision of 2026-10-10 (FRE-1574, "Deny on eval, per
 # ADR"): run_python with network: true; bash python3, awk, sed and env; and any bash subcommand
 # that is not a plain command (here-docs, $ expansion, substitution, redirection to a file).
+# FRE-1957 permits a line-range `sed -n` and `echo $?`, `echo $PWD`, `echo $HOME` in
+# permissions.yaml. The ask rule below keeps every `sed` denied here. The three echo forms run.
 #
 # Evidence: the FRE-1517 stage-3 runs (tests/fixtures/fre1574_stage3_calls.json). Every call that
 # ran successfully there comes out allow under this file, or is one of the classes above
 # (tests/personal_agent/governance/test_eval_permissions.py).
+
+ask:
+  - rule: "bash(sed *)"
+    reason: "sed stays denied on eval (owner, 2026-10-10, FRE-1574)."
 
 allow:
   # FRE-1572 (owner, 2026-10-10) removed redis-cli from the allow list, because plain arguments

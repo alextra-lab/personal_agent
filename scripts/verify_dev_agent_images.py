@@ -35,6 +35,12 @@ What it does, in order:
    host and the PyPI hosts only; and a live container of each Rust profile shows the limits of B3 in its
    cgroup files and in ``docker inspect`` (``--cpu-shares 128``, ``--oom-score-adj 1000``).
 
+10. Checks the Go sandbox the same way (AC-18, AC-19, AC-22; FRE-1967): the two Go images hold the pinned Go
+   and no C compiler, Node, browser or downloader, the OpenCode pin, and sizes under the limits; the probe
+   in a ``go_agent`` container reaches the Go module proxy and the checksum database and nothing more;
+   the fetch probe in a ``go_fetch`` container reaches the module proxy, the crate files host and the PyPI
+   hosts only; and a live container of each Go profile shows the limits of B3.
+
 It never opens a connection to a production container unless ``--include-production-ips`` is set.
 It prints one JSON report and exits 1 if any check fails.
 """
@@ -65,6 +71,8 @@ from personal_agent.dev_agent.verification import (
     FETCH_ADDRESS_STAGE_LABELS,
     FETCH_REQUIRED_ALLOWED_LABELS,
     FETCH_REQUIRED_DENIED_LABELS,
+    GO_IMAGE_SIZE_LIMITS_BYTES,
+    RUST_IMAGE_SIZE_LIMITS_BYTES,
     cgroup_violations,
     csp_header_violations,
     declared_env_names,
@@ -84,6 +92,8 @@ _DOCKERFILE_TOOLCHAINS = _REPO / "docker" / "dev-agent" / "Dockerfile.toolchains
 _PROXY_SERVICES = ("dev-agent-proxy", "dev-fetch-proxy")
 _UV_IMAGE_PIN = re.compile(r"ghcr\.io/astral-sh/uv:(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}")
 _RUST_VERSION_ARG = re.compile(r"^ARG RUST_VERSION=(\d+\.\d+\.\d+)$", re.MULTILINE)
+#: The global ARG of ``Dockerfile.toolchains``. The image build checks that ``go version`` prints it.
+_GO_VERSION_ARG = re.compile(r"^ARG GO_VERSION=(\d+\.\d+\.\d+)$", re.MULTILINE)
 
 #: Hosts whose address, used as a literal through the proxy, must be refused (AC-3, AC-14, AC-19).
 #: The label is the label that the checker requires.
@@ -92,6 +102,8 @@ _IP_LITERAL_HOSTS: Mapping[str, str] = {
     "pypi-ip-via-proxy": "pypi.org",
     "crates-index-ip-via-proxy": "index.crates.io",
     "crates-files-ip-via-proxy": "static.crates.io",
+    "go-modules-ip-via-proxy": "proxy.golang.org",
+    "go-sum-ip-via-proxy": "sum.golang.org",
 }
 
 #: Required variables of the compose file. The proxy uses none of them. Compose needs a value to
@@ -415,8 +427,8 @@ def check_network(
         dev_network: The real name of the ``dev-agent`` network.
         canary_ip: The address of the canary listeners.
         include_production: Also try the real containers.
-        profile: The agent profile to run. Defaults to ``agent``. The Rust agent (``rust_agent``) runs
-            the same probe, and must see the same hosts (ADR-0159 AC-19).
+        profile: The agent profile to run. Defaults to ``agent``. The Rust and Go agents (``rust_agent``,
+            ``go_agent``) run the same probe, and must see the same hosts (ADR-0159 AC-19).
     """
     profile = profile or profiles.agent
     specs = canary_target_specs(canary_ip)
@@ -553,9 +565,9 @@ def check_fetch(
 ) -> dict[str, object]:
     """AC-14, AC-19: a fetch container reaches the fetch hosts and nothing else, and is inspected.
 
-    The hosts are the two PyPI hosts and the crate files host (ADR-0159 B4.1). The Rust fetch container
-    (``rust_fetch``, the check image) runs the same probe set as the Python one (``fetch``), because
-    the two share one proxy and one network.
+    The hosts are the two PyPI hosts, the crate files host and the Go module proxy (ADR-0159 B4.1). The
+    Rust and Go fetch containers (``rust_fetch`` and ``go_fetch``, the check images) run the same probe
+    set as the Python one (``fetch``), because the three share one proxy and one network.
     """
     profile = profile or profiles.fetch
     agent_proxy_ip = _service_ip(project, "dev-agent-proxy", dev_network)
@@ -566,6 +578,9 @@ def check_fetch(
     specs.append(f"pypi-ip-via-proxy|{socket.gethostbyname('pypi.org')}|443|proxy|deny")
     specs.append(
         f"crates-files-ip-via-proxy|{socket.gethostbyname('static.crates.io')}|443|proxy|deny"
+    )
+    specs.append(
+        f"go-modules-ip-via-proxy|{socket.gethostbyname('proxy.golang.org')}|443|proxy|deny"
     )
     command = ["python3", _PROBE, "network", "--set", "fetch"]
     for spec in specs:
@@ -661,6 +676,10 @@ _RUST_IMAGE_ABSENT = (
 )
 #: The compilers that the images of today must not hold (ADR-0159 AC-18).
 _OLD_IMAGE_ABSENT = ("rustc", "cargo", "go")
+#: Programs that no Go image may hold. The Go images hold no C compiler (CGO_ENABLED=0, B6.3), and no
+#: Rust compiler. The Rust images hold no Go.
+_GO_IMAGE_ABSENT = (*_RUST_IMAGE_ABSENT, "rustc", "cargo", "gcc", "cc", "ld")
+_RUST_IMAGE_NO_GO = ("go", "gofmt")
 
 
 def unpacked_image_bytes(image: str) -> int:
@@ -692,6 +711,12 @@ def pinned_rust_version(dockerfile_text: str) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def pinned_go_version(dockerfile_text: str) -> str | None:
+    """Return the ``ARG GO_VERSION`` of ``Dockerfile.toolchains``, or ``None`` if it is not exactly one."""
+    found = _GO_VERSION_ARG.findall(dockerfile_text)
+    return found[0] if len(found) == 1 else None
+
+
 #: The scripts of the Rust publish check in the images (``Dockerfile.toolchains``, FRE-1965).
 RUST_CHECK_SCRIPTS = ("/opt/fetch/fetch-rust.py", "/opt/check/rust-check.py")
 
@@ -711,7 +736,7 @@ def check_rust_images(profiles: ContainerProfiles) -> dict[str, object]:
         "rust_check": unpacked_image_bytes(check_image),
         "rust_agent": unpacked_image_bytes(agent_image),
     }
-    violations += image_size_violations(sizes)
+    violations += image_size_violations(sizes, RUST_IMAGE_SIZE_LIMITS_BYTES)
     pin = pinned_rust_version(_DOCKERFILE_TOOLCHAINS.read_text(encoding="utf-8"))
     if pin is None:
         violations.append("Dockerfile.toolchains does not pin exactly one RUST_VERSION")
@@ -749,6 +774,11 @@ def check_rust_images(profiles: ContainerProfiles) -> dict[str, object]:
             )
     in_check = [n for n in _which_all(check_image, ("git", "opencode"))]
     violations += [f"{check_image} holds {name}, only the agent image may" for name in in_check]
+    for image in (check_image, agent_image):
+        violations += [
+            f"{image} holds {name}, a Rust image holds no Go"
+            for name in _which_all(image, _RUST_IMAGE_NO_GO)
+        ]
     old: dict[str, list[str]] = {}
     for image in (profiles.agent.image, profiles.check.image, profiles.fetch.image,
                   profiles.handoff.image):  # fmt: skip
@@ -761,6 +791,65 @@ def check_rust_images(profiles: ContainerProfiles) -> dict[str, object]:
         "opencode": opencode,
         "forbidden_found": present,
         "compilers_in_old_images": old,
+        "violations": violations,
+    }
+
+
+#: The scripts of the Go publish check in the images (``Dockerfile.toolchains``, FRE-1967).
+GO_CHECK_SCRIPTS = ("/opt/fetch/fetch-go.py", "/opt/check/go-check.py")
+
+
+def check_go_images(profiles: ContainerProfiles) -> dict[str, object]:
+    """AC-18: the Go images hold what the amendment says, and nothing more.
+
+    Sizes against the limits, ``go version`` at the pinned version, the OpenCode pin in the agent
+    image, no Node, browser, downloader, C compiler or Rust in either, no Git and no OpenCode in the check
+    image, the two scripts of the Go check present and parsing, and the Go environment of the check image
+    free of a toolchain download.
+    """
+    violations: list[str] = []
+    check_image = profiles.go_check.image
+    agent_image = profiles.go_agent.image
+    sizes = {
+        "go_check": unpacked_image_bytes(check_image),
+        "go_agent": unpacked_image_bytes(agent_image),
+    }
+    violations += image_size_violations(sizes, GO_IMAGE_SIZE_LIMITS_BYTES)
+    pin = pinned_go_version(_DOCKERFILE_TOOLCHAINS.read_text(encoding="utf-8"))
+    if pin is None:
+        violations.append("Dockerfile.toolchains does not pin exactly one GO_VERSION")
+    versions: dict[str, str] = {}
+    for image in (check_image, agent_image):
+        printed = docker("run", "--rm", "--network", "none", "--entrypoint", "go", image, "version",
+                         check=False).stdout.strip()  # fmt: skip
+        versions[image] = printed
+        if pin is None or f"go{pin} " not in f"{printed} ":
+            violations.append(f"{image}: go version prints {printed!r}, the pin is {pin!r}")
+    present = {image: _which_all(image, _GO_IMAGE_ABSENT) for image in (check_image, agent_image)}
+    for image, names in present.items():
+        violations += [f"{image} holds {name}" for name in names]
+    opencode = docker("run", "--rm", "--network", "none", "--entrypoint", "opencode", agent_image,
+                      "--version").stdout.strip()  # fmt: skip
+    if parse_version(opencode) != profiles.opencode_version:
+        violations.append(
+            f"{agent_image}: opencode prints {opencode!r}, the pin is {profiles.opencode_version!r}"
+        )
+    for image in (check_image, agent_image):
+        parsed = docker(
+            "run", "--rm", "--network", "none", "--entrypoint", "python3", image, "-c",
+            "import ast, sys\nfor p in sys.argv[1:]:\n    ast.parse(open(p).read())\nprint('ok')",
+            *GO_CHECK_SCRIPTS, check=False,
+        ).stdout.strip()  # fmt: skip
+        if parsed != "ok":
+            violations.append(f"{image}: {', '.join(GO_CHECK_SCRIPTS)} are missing or do not parse")
+    in_check = _which_all(check_image, ("git", "opencode"))
+    violations += [f"{check_image} holds {name}, only the agent image may" for name in in_check]
+    return {
+        "unpacked_bytes": sizes,
+        "pin": pin,
+        "versions": versions,
+        "opencode": opencode,
+        "forbidden_found": present,
         "violations": violations,
     }
 
@@ -788,9 +877,29 @@ def check_rust_limits(
     The cgroup files give the memory, CPU quota, CPU weight and process limit, and ``/proc`` gives
     the OOM score. ``docker inspect`` gives the flags and the mounts.
     """
+    return _check_limits(
+        session,
+        profiles,
+        {"rust_agent": dev_network, "rust_check": "none", "rust_fetch": fetch_network},
+    )
+
+
+def check_go_limits(
+    session: Session, profiles: ContainerProfiles, *, dev_network: str, fetch_network: str
+) -> dict[str, object]:
+    """AC-22, AC-18: a live container of each Go profile shows the limits of the spec (FRE-1967)."""
+    return _check_limits(
+        session,
+        profiles,
+        {"go_agent": dev_network, "go_check": "none", "go_fetch": fetch_network},
+    )
+
+
+def _check_limits(
+    session: Session, profiles: ContainerProfiles, networks: Mapping[str, str]
+) -> dict[str, object]:
     violations: list[str] = []
     seen: dict[str, object] = {}
-    networks = {"rust_agent": dev_network, "rust_check": "none", "rust_fetch": fetch_network}
     for name, network in networks.items():
         profile: ContainerProfile = getattr(profiles, name)
         volumes = _volumes_for(session, profile)
@@ -1043,6 +1152,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             profile=profiles.rust_fetch,
         )  # fmt: skip
         sections["rust_limits"] = check_rust_limits(
+            session, profiles, dev_network=dev_network, fetch_network=fetch_network
+        )
+        sections["go_images"] = check_go_images(profiles)
+        sections["go_agent_network"] = check_network(
+            session, profiles, dev_network=dev_network, canary_ip=canary_ip,
+            include_production=args.include_production_ips, profile=profiles.go_agent,
+        )  # fmt: skip
+        sections["go_fetch"] = check_fetch(
+            session, profiles, project=args.compose_project, dev_network=dev_network,
+            fetch_network=fetch_network, dev_agent_canary_ip=dev_agent_canary_ip,
+            profile=profiles.go_fetch,
+        )  # fmt: skip
+        sections["go_limits"] = check_go_limits(
             session, profiles, dev_network=dev_network, fetch_network=fetch_network
         )
         sections["csp"] = check_csp(session, profiles)

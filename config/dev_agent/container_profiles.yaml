@@ -311,3 +311,140 @@ rust_fetch:
   wall_clock_seconds: 200
   cpu_shares: 128
   oom_score_adj: 1000
+
+# ── Go (ADR-0159 Amendment 2, B2-B4, B6; FRE-1967) ───────────────────────────────────────────────
+# Three more profiles, with the same two flags and the same rules for the build volume as the Rust ones.
+# The images hold Go and no C compiler: `CGO_ENABLED=0` is in every environment (B6.3). No toolchain
+# comes from a host: `GOTOOLCHAIN=local` is in every environment (B4.3). `GOPROXY` has no `direct`, and
+# `GOVCS=*:off` closes the same door (B4.3). The agent leaves GOFLAGS unset (B3.4): the default is
+# `-mod=readonly` when no `vendor/` folder exists, and `go get` and `go mod tidy` must stay free to write
+# go.mod and go.sum.
+
+# The job. 3 GiB (B3.2): the `gin` build peaked at 1.6 GB, including the page cache.
+go_agent:
+  name: go_agent
+  image: seshat-dev-go-agent:0.1
+  user: "10001:10001"
+  network: dev-agent
+  memory_mb: 3072
+  cpus: 2.0
+  pids_limit: 512
+  read_only_root: true
+  cap_drop: [ALL]
+  no_new_privileges: true
+  init: true
+  tmpfs:
+    - {path: /tmp, size_mb: 512, mode: "1777", exec: false}
+    # HOME. It holds the state of OpenCode.
+    - {path: /devagent-home, size_mb: 256, mode: "0700", exec: true}
+  mounts:
+    - {target: /workspace, read_only: false}
+    # Not in /workspace, so the handoff never sees it.
+    - {target: /build, read_only: false}
+  env_fixed:
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    HOME: /devagent-home
+    LANG: C.UTF-8
+    LC_ALL: C.UTF-8
+    TZ: UTC
+    OPENCODE_CONFIG: /etc/opencode/opencode.json
+    HTTPS_PROXY: http://dev-agent-proxy:3128
+    GOPATH: /build/go
+    GOMODCACHE: /build/go/mod
+    GOCACHE: /build/go/cache
+    GOTMPDIR: /build/tmp
+    GOTOOLCHAIN: local
+    GOPROXY: https://proxy.golang.org
+    GOVCS: "*:off"
+    GOWORK: "off"
+    CGO_ENABLED: "0"
+    GOMAXPROCS: "2"
+  env_from_launcher: [SESHAT_JOB_TOKEN, OPENCODE_SERVER_PASSWORD]
+  wall_clock_seconds: 3600
+  cpu_shares: 128
+  oom_score_adj: 1000
+  volume_caps_mb:
+    /build: 2048
+
+# One step of the check of a Go job. No network. /env holds the module cache (written by the fetch
+# container) and /repo the exported repo, both read-only. /build is shared by the steps of one check.
+# wall_clock_seconds is the longest step (build and test, 280 s). The limits of the steps are: fetch 200 s,
+# build 280 s, vet 120 s, run 30 s, test 280 s.
+go_check:
+  name: go_check
+  image: seshat-dev-go-check:0.1
+  user: "10001:10001"
+  network: none
+  memory_mb: 2048
+  cpus: 2.0
+  pids_limit: 512
+  read_only_root: true
+  cap_drop: [ALL]
+  no_new_privileges: true
+  init: true
+  tmpfs:
+    - {path: /tmp, size_mb: 256, mode: "1777", exec: false}
+  mounts:
+    - {target: /env, read_only: true}
+    - {target: /repo, read_only: true}
+    - {target: /build, read_only: false}
+  env_fixed:
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    HOME: /tmp
+    LANG: C.UTF-8
+    LC_ALL: C.UTF-8
+    TZ: UTC
+    GOMODCACHE: /env/gomod
+    GOCACHE: /build/gocache
+    GOTMPDIR: /build/tmp
+    GOTOOLCHAIN: local
+    GOPROXY: "off"
+    GOFLAGS: -mod=readonly
+    GOWORK: "off"
+    CGO_ENABLED: "0"
+    GOMAXPROCS: "2"
+  env_from_launcher: []
+  wall_clock_seconds: 280
+  cpu_shares: 128
+  oom_score_adj: 1000
+  volume_caps_mb:
+    /build: 1024
+
+# Downloads the modules that go.mod and go.sum name, from proxy.golang.org through dev-fetch-proxy
+# (B6.2). It runs the check image: the script `fetch-go.py` is in it. /input holds go.mod and go.sum
+# only, and /env gets the module cache. The script holds its own limits on /env (1 GiB, 100,000 files).
+go_fetch:
+  name: go_fetch
+  image: seshat-dev-go-check:0.1
+  user: "10001:10001"
+  network: dev-fetch
+  memory_mb: 2048
+  cpus: 1.0
+  pids_limit: 256
+  read_only_root: true
+  cap_drop: [ALL]
+  no_new_privileges: true
+  init: false
+  tmpfs:
+    - {path: /tmp, size_mb: 256, mode: "1777", exec: false}
+  mounts:
+    - {target: /input, read_only: true}
+    - {target: /env, read_only: false}
+  env_fixed:
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    HOME: /tmp
+    LANG: C.UTF-8
+    LC_ALL: C.UTF-8
+    TZ: UTC
+    GOMODCACHE: /env/gomod
+    GOCACHE: /tmp/gocache
+    GOTOOLCHAIN: local
+    GOPROXY: https://proxy.golang.org
+    GOVCS: "*:off"
+    GOFLAGS: -mod=readonly
+    GOWORK: "off"
+    HTTPS_PROXY: http://dev-fetch-proxy:3128
+  env_from_launcher: []
+  wall_clock_seconds: 200
+  cpu_shares: 128
+  oom_score_adj: 1000

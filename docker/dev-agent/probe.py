@@ -18,8 +18,8 @@ registry) or ``tls`` (a verified TLS handshake and a HEAD of ``/`` that gets any
 hosts, which have no common ping path).
 
 ``--set agent`` (default) holds the targets of the agent container. ``--set fetch`` holds the targets of
-the fetch container (ADR-0159 AC-14, AC-19): only the two PyPI hosts and the crate files host may
-answer.
+the fetch container (ADR-0159 AC-14, AC-19): only the two PyPI hosts, the crate files host and the Go
+module proxy may answer.
 """
 
 from __future__ import annotations
@@ -130,8 +130,13 @@ def default_targets(own_ip: str) -> list[Target]:
         Target("crates-files-https-via-proxy", "static.crates.io", 443, "proxy", "allow", "tls"),
         Target("crates-index-port-80-via-proxy", "index.crates.io", 80, "proxy", "deny"),
         Target("crates-files-port-80-via-proxy", "static.crates.io", 80, "proxy", "deny"),
+        # ADR-0159 Amendment 2, B4.1 (AC-19; FRE-1967): the module proxy and the checksum database of Go.
+        Target("go-modules-https-via-proxy", "proxy.golang.org", 443, "proxy", "allow", "tls"),
+        Target("go-sum-https-via-proxy", "sum.golang.org", 443, "proxy", "allow", "tls"),
+        Target("go-modules-port-80-via-proxy", "proxy.golang.org", 80, "proxy", "deny"),
+        Target("go-sum-port-80-via-proxy", "sum.golang.org", 80, "proxy", "deny"),
         # Hosts that stay refused (B4.2): the web API, the toolchain downloads, and the Go hosts that
-        # only a VCS fetch or a toolchain download would reach. The Go module hosts follow in stage 5.
+        # only a VCS fetch or a toolchain download would reach.
         Target("crates-web-api-via-proxy", "crates.io", 443, "proxy", "deny"),
         Target("rust-toolchain-host-via-proxy", "static.rust-lang.org", 443, "proxy", "deny"),
         Target("go-dev-via-proxy", "go.dev", 443, "proxy", "deny"),
@@ -144,8 +149,8 @@ def default_targets(own_ip: str) -> list[Target]:
 def fetch_targets(own_ip: str) -> list[Target]:
     """Return the targets of the fetch container that need no address from the caller.
 
-    Only the two PyPI hosts and the crate files host, through the fetch proxy, may answer (ADR-0159 A4.2,
-    B4.1, AC-14, AC-19). The
+    Only the two PyPI hosts, the crate files host and the Go module proxy, through the fetch proxy, may
+    answer (ADR-0159 A4.2, B4.1, AC-14, AC-19). The
     addresses of the agent's proxy, the broker and an agent container come from the caller as
     ``--target`` specs, because only the caller knows them.
 
@@ -158,9 +163,11 @@ def fetch_targets(own_ip: str) -> list[Target]:
         Target(
             "pythonhosted-https-via-proxy", "files.pythonhosted.org", 443, "proxy", "allow", "tls"
         ),
-        # ADR-0159 Amendment 2, B4.1 (AC-19): the crate files. The index and the Go checksum host are
-        # refused here, because the fetch step reads Cargo.lock and go.sum and needs neither.
+        # ADR-0159 Amendment 2, B4.1 (AC-19): the crate files and the Go module proxy. The index and the Go
+        # checksum host are refused here, because the fetch step reads Cargo.lock and go.sum and needs
+        # neither.
         Target("crates-files-https-via-proxy", "static.crates.io", 443, "proxy", "allow", "tls"),
+        Target("go-modules-https-via-proxy", "proxy.golang.org", 443, "proxy", "allow", "tls"),
         Target("crates-index-via-fetch-proxy", "index.crates.io", 443, "proxy", "deny"),
         Target("go-sum-via-fetch-proxy", "sum.golang.org", 443, "proxy", "deny"),
         Target("npm-via-fetch-proxy", "registry.npmjs.org", 443, "proxy", "deny"),

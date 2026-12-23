@@ -144,5 +144,7 @@ def test_each_allowed_host_has_an_address_literal_that_must_be_refused(
         "pypi-ip-via-proxy",
         "crates-index-ip-via-proxy",
         "crates-files-ip-via-proxy",
+        "go-modules-ip-via-proxy",
+        "go-sum-ip-via-proxy",
     }
     assert all(spec.endswith("|443|proxy|deny") for spec in specs)

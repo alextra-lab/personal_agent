@@ -1,7 +1,7 @@
 # Development agent: network, proxy and images
 
 ADR-0159 (D3.3, D4.1, D4.2, D4.5, D2.1, D7.1, D7.3, D8.8). Ticket FRE-1682. The Rust images, hosts and
-size watcher are Amendment 2, stage 2 (FRE-1964).
+size watcher are Amendment 2, stage 2 (FRE-1964). The Go images, hosts and check are stage 5 (FRE-1967).
 
 The gateway starts one agent container for each job. It also starts a check container and a handoff
 container. This directory holds the images and the egress proxy. The container boundary is data in
@@ -17,11 +17,13 @@ container. This directory holds the images and the egress proxy. The container b
 | `seshat-dev-handoff:0.1` | `Dockerfile.handoff` | git, `handoff-bundle.sh` | none |
 | `seshat-dev-rust-check:0.1` | `Dockerfile.toolchains`, target `rust-check` | Debian slim, Python 3, gcc, libc6-dev, Rust 1.100.1 (rustc, cargo, clippy, rustfmt), probe. No Node, no browser, no rustup, no git. The fetch step and the check steps of a Rust job run it (stage 3). | none, or `dev-fetch` for the fetch step |
 | `seshat-dev-rust-agent:0.1` | `Dockerfile.toolchains`, target `rust-agent` | `rust-check` + git + the OpenCode binary and `opencode.json` of `seshat-dev-agent:0.1` | `dev-agent` |
+| `seshat-dev-go-check:0.1` | `Dockerfile.toolchains`, target `go-check` | Debian slim, Python 3, Go 1.27.5 (`/usr/local/go`, copied from the official `golang` image by digest), probe. No gcc, no cgo, no Node, no browser, no git. The fetch step and the check steps of a Go job run it (stage 5). | none, or `dev-fetch` for the fetch step |
+| `seshat-dev-go-agent:0.1` | `Dockerfile.toolchains`, target `go-agent` | `go-check` + git + the OpenCode binary and `opencode.json` of `seshat-dev-agent:0.1` | `dev-agent` |
 | `seshat-dev-proxy:0.1` | `Dockerfile.proxy` | Squid, `squid.conf` | `dev-agent` and `dev-agent-egress` |
 | `seshat-dev-fetch-proxy:0.1` | `Dockerfile.proxy` with `--build-arg SQUID_CONF=squid-fetch.conf` | Squid, `squid-fetch.conf` | `dev-fetch` and `dev-fetch-egress` |
 
-Build all eight: `make dev-agent-build`. The two proxies also build with `docker compose up` because they are compose services.
-The Rust agent copies the OpenCode binary from `seshat-dev-agent:0.1` through a named build context
+Build all ten: `make dev-agent-build`. The two proxies also build with `docker compose up` because they are compose services.
+The Rust and Go agents copy the OpenCode binary from `seshat-dev-agent:0.1` through a named build context
 (`--build-context agent=docker-image://seshat-dev-agent:0.1`), so that image must exist first. The Makefile builds it
 first. The OpenCode pin stays one value.
 
@@ -80,6 +82,63 @@ The live test `tests/personal_agent/dev_agent/test_fre1965_rust_check_live.py` r
 program with `clap` and `serde` in real containers on its own network. With `SESHAT_LIVE_RUST_REQWEST=1` it also runs the
 `reqwest` program and prints its time, memory and disk use.
 
+### The Go images (ADR-0159 Amendment 2, B2, B7; FRE-1967)
+
+`Dockerfile.toolchains` builds both on the same Debian digest. A stage `go-dist` is the official `golang:1.27.5-trixie`
+image, pinned by tag and digest. Only `/usr/local/go` is copied from it, so the images hold no `apt` Go and no C compiler. The
+build runs `go version` and requires `go version go1.27.5 linux/amd64`. To move the version, change the `FROM golang:` line (tag
+and digest together) and `ARG GO_VERSION` (inventory entries `go-toolchain-image` and `go-version`).
+
+| Image | Unpacked (layer sum) | Limit (AC-18) |
+|-------|----------------------|---------------|
+| `seshat-dev-go-check` | 435 MB | 500 MB |
+| `seshat-dev-go-agent` | 821 MB | 950 MB |
+
+The four toolchain images share the layers of their base and of the Python 3 install. Counted once, the four images are about
+1.78 GB (an estimate from the layer sums, not a measurement of the shared layers). AC-18 allows 2.4 GB. `make dev-agent-verify` checks each image against its own limit and does not add the four
+together.
+
+The `golang` image (1.3 GB) is only a build source. `make dev-agent-build` pulls it by digest, so it is stored with no tag. After
+the build, remove it with `docker image ls golang` (read the id) and `docker rmi <id>`. BuildKit can keep the layers in its
+build cache.
+
+The profiles are `go_agent`, `go_check` and `go_fetch`. The environment of each is the list of B3.4. All three set
+`GOTOOLCHAIN=local`, so Go never downloads a toolchain, and a `go` or `toolchain` line that asks for a newer one fails at once
+(`go.mod requires go >= 1.99 (running go 1.27.5; GOTOOLCHAIN=local)`). The agent leaves `GOFLAGS` unset so that `go get` can
+write `go.mod` (B3.2 says `-p=2`, B3.4 says unset: this follows B3.4). The Go job starts only in stage 6 (FRE-1968).
+
+### The Go publish check (ADR-0159 Amendment 2, B6; FRE-1967)
+
+The same gateway code runs the check of a Rust job and of a Go job (`ToolchainSpec` in `toolchain_check.py`). Go differs in the
+files, the steps and the scripts.
+
+| Step | Container | Script | Time limit | Passes when |
+|---|---|---|---|---|
+| `fetch` | profile `go_fetch`, on `dev-fetch`, `/input` (only `go.mod` and `go.sum`) and `/env` | `/opt/fetch/fetch-go.py` | 200 s | `go mod download` exits 0 with `GOSUMDB=off` and a read-only `/input`: every module has a line in `go.sum`, and the hash matches |
+| `build` | profile `go_check`, no network | `/opt/check/go-check.py build` | 280 s | `go build -buildvcs=false -o /build/bin/ ./...` exits 0 |
+| `vet` | same | `go-check.py vet` | 120 s | `go vet ./...` exits 0 |
+| `run` | same | `go-check.py run` | 30 s | each `main` package answers `--help` with exit 0 in 10 s (no `main`: passes with "no binary") |
+| `test` | same | `go-check.py test` | 280 s | `go test -count=1 -json ./...` exits 0, at least one test passed, none failed, no result cached |
+
+The fetch container gets two files, so no code of the repo runs there. The check steps run with `GOPROXY=off`,
+`GOFLAGS=-mod=readonly`, `GOTOOLCHAIN=local`, `GOWORK=off` and `CGO_ENABLED=0` (the scripts set these again). A failed fetch runs
+no other step. A failed build runs no `vet`, `run` or `test` step.
+
+- The module cache is `/env/gomod`, mounted read-only in the check steps. A `vendor/` folder is ignored (`-mod=readonly`), so a
+  changed copy of a module in `vendor/` does not change the result.
+- Go uses `go.sum` as the checksum record, so the fetch step does not ask `sum.golang.org`. The host is allowed on the agent
+  network for `go get` and `go mod tidy`.
+- A `replace` to a folder of the repo fails in the fetch step, because only `go.mod` and `go.sum` are there. A `replace` to
+  another module path is fetched through `proxy.golang.org` like any module. A path that the proxy does not know fails.
+- cgo is off. A `.go` file that imports `"C"` is left out of the build. The build fails only when `main.go` imports `"C"` (no main
+  package) or when other code needs a symbol from the file (`undefined: ...`). A cgo file that nothing needs does not fail the
+  build.
+- `go test -json` counts each `pass` event of a test. A package that does not compile gives a failed package with its compiler
+  output. A result with `(cached)` fails the step.
+
+The live test `tests/personal_agent/dev_agent/test_fre1967_go_check_live.py` runs the seeded repos of AC-21 and a program with
+`chi` in real containers on its own network. It prints the time and memory of the program (`GOCHI-REPORT`).
+
 ### The size watcher (ADR-0159 B2.4, AC-22)
 
 A named volume has no size cap. For a profile with `volume_caps_mb` (the Rust agent: `/build` 5 GiB), the supervisor starts
@@ -98,7 +157,7 @@ with the reason `volume_unreadable`: a job must not escape its cap by making the
 - `dev-agent` is `internal: true`. It has no route to the internet, the data stores, Caddy or the gateway.
 - Only `dev-agent-proxy` joins it from compose. The gateway starts the job containers on it.
 - `dev-agent-egress` is the proxy's way out. Only the proxy joins it.
-- The proxy tunnels HTTPS (`CONNECT`) to `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `index.crates.io` and `static.crates.io` on port 443 (PyPI: ADR-0159 A4.1; crates: Amendment 2, B4.1). It matches the host name only, never a subdomain. It refuses `crates.io`, `github.com`, `static.rust-lang.org` and the other hosts of B4.2. It refuses plain HTTP, other ports, other hosts and any IP address.
+- The proxy tunnels HTTPS (`CONNECT`) to `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `index.crates.io` and `static.crates.io` on port 443 (PyPI: ADR-0159 A4.1; crates: Amendment 2, B4.1; Go: `proxy.golang.org` and `sum.golang.org`, B4.1). It matches the host name only, never a subdomain. It refuses `crates.io`, `github.com`, `static.rust-lang.org` and the other hosts of B4.2. It also tunnels `proxy.golang.org` and `sum.golang.org` (Amendment 2, B4.1; stage 5). It refuses plain HTTP, other ports, other hosts and any IP address.
 - The agent uses it through `HTTPS_PROXY=http://dev-agent-proxy:3128`.
 
 ### The fetch network (ADR-0159 A4.2, FRE-1825)
@@ -180,6 +239,17 @@ The same script covers ADR-0159 AC-14. `--up` starts both proxies. These parts a
 - `rust_limits` (AC-22, AC-18) starts a container of each Rust profile and reads `memory.max`, `cpu.max`, `cpu.weight`,
   `pids.max` and `oom_score_adj`, then compares `docker inspect` (flags, mounts, environment names) with the profile.
 
+- `go_images` (AC-18) measures the unpacked size of the two Go images against 500 MB and 950 MB, and runs `go version` in both
+  (it must print the `GO_VERSION` of `Dockerfile.toolchains`). It requires that neither image holds `node`, `npm`, `rustc`,
+  `cargo`, `gcc`, `cc`, `curl` or `wget`, that the check image holds no `git` and no `opencode`, that the Rust images hold no
+  `go`, and that `fetch-go.py` and `go-check.py` are in both Go images and parse.
+- `go_agent_network` (AC-19) runs the agent probe in a `go_agent` container. `proxy.golang.org` and `sum.golang.org` must
+  answer, and both on port 80 and the address of each as a literal must be refused. `go.dev`, `dl.google.com`,
+  `storage.googleapis.com` and `golang.org` stay refused.
+- `go_fetch` (AC-19) runs the fetch probe in a `go_fetch` container (the check image). `proxy.golang.org` must answer, and
+  `sum.golang.org` and the targets of AC-14 must be refused.
+- `go_limits` (AC-22, AC-18) starts a container of each Go profile and reads the same cgroup values as `rust_limits`.
+
 AC-14 also names refusals of grants for the broker's database role. This script does not check them. See
 `make dev-broker-verify`.
 
@@ -199,7 +269,7 @@ AC-14 also names refusals of grants for the broker's database role. This script 
 - **Chromium.** Playwright starts Chromium with `--no-sandbox` by default. The container is the boundary. `/dev/shm` is 64 MB, so tests pass `--disable-dev-shm-usage`.
 - **Handoff.** `handoff-bundle.sh` sets every git setting that can run a program on the command line. The container has no network and no secret. Both layers apply.
 - **Residual risk.** The proxy decides by the host name of the `CONNECT` target. It cannot read the encrypted tunnel.
-  The agent can send data to `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `index.crates.io` and `static.crates.io`. It cannot send it anywhere else.
+  The agent can send data to `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `index.crates.io`, `static.crates.io`, `proxy.golang.org` and `sum.golang.org`. It cannot send it anywhere else.
 - **Observed on 2026-11-06.** On `dev-agent`, external names do not resolve (no DNS path out). A connection to the network's `.1` address on port 22 times out.
 
 ## The broker (FRE-1683)

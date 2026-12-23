@@ -95,15 +95,14 @@ from personal_agent.dev_agent.python_check import (
 from personal_agent.dev_agent.save_policy import SAVE_FAILED
 from personal_agent.dev_agent.supervisor import Fence, PreparedJob
 from personal_agent.dev_agent.toolchain_check import (
-    RUST_FENCE_SECONDS,
-    RUST_RUN_SECONDS,
-    RUST_STEPS,
-    RustStepName,
+    GO_SPEC,
+    RUST_SPEC,
     ToolchainCheckLauncher,
     ToolchainCheckResult,
     ToolchainCheckSetup,
-    lock_inputs_tar,
-    rust_check_result,
+    ToolchainSpec,
+    toolchain_check_result,
+    toolchain_inputs_tar,
 )
 from personal_agent.exceptions import (
     DevAgentLaunchError,
@@ -846,6 +845,7 @@ class GitHubRepoPipeline:
         checks: dict[JobKind, Callable[[DevJob, str, Fence], Awaitable[bool]]] = {
             "python": self._check_python,
             "rust": self._check_rust,
+            "go": self._check_go,
         }
         try:
             return checks[kind]
@@ -934,12 +934,7 @@ class GitHubRepoPipeline:
     async def _check_rust(self, job: DevJob, result_commit: str, fence: Fence) -> bool:
         """Run the publish check of a ``rust`` job and store its result (ADR-0159 B5).
 
-        Fenced runs: prepare (the image ids and the input volumes), the fetch, and four steps, each
-        in its own container within its own time limit. A failed fetch runs no step, and a failed
-        ``build`` runs none of the three steps after it (they would judge a program that does not
-        build). Any other failed step does not stop the rest, so the result shows every problem at
-        once. The build and clippy steps ask the fence for a longer action limit (B3.2). The result is stored in a last fenced action, and the
-        containers and volumes are removed after.
+        See :meth:`_check_toolchain`. The fetch container gets ``Cargo.lock``.
 
         Args:
             job: The job, with ``repo``.
@@ -950,21 +945,70 @@ class GitHubRepoPipeline:
             Whether all five steps passed. A fail ends the job ``failed_check``.
 
         Raises:
+            DevJobRefusedError: ``check_unavailable`` when the check could not run, and the reasons
+                of :meth:`_locked_files`.
+        """
+        return await self._check_toolchain(job, result_commit, fence, RUST_SPEC)
+
+    async def _check_go(self, job: DevJob, result_commit: str, fence: Fence) -> bool:
+        """Run the publish check of a ``go`` job and store its result (ADR-0159 B6).
+
+        See :meth:`_check_toolchain`. The fetch container gets ``go.mod`` and ``go.sum``.
+
+        Args:
+            job: The job, with ``repo``.
+            result_commit: The result commit.
+            fence: The fence of the job's lease.
+
+        Returns:
+            Whether all five steps passed. A fail ends the job ``failed_check``.
+
+        Raises:
+            DevJobRefusedError: ``check_unavailable`` when the check could not run, and the reasons
+                of :meth:`_locked_files`.
+        """
+        return await self._check_toolchain(job, result_commit, fence, GO_SPEC)
+
+    async def _check_toolchain(
+        self, job: DevJob, result_commit: str, fence: Fence, spec: ToolchainSpec
+    ) -> bool:
+        """Run the publish check of a toolchain job and store its result (ADR-0159 B5, B6).
+
+        Fenced runs: prepare (the image ids and the input volumes), the fetch, and the networkless
+        steps of the kind, each in its own container within its own time limit. A failed fetch runs no
+        step, and a failed ``build`` runs none of the steps that judge a built program (they would
+        judge a program that does not build). Any other failed step does not stop the rest, so the
+        result shows every problem at once. A step that runs longer than the fence's default action
+        limit asks for a longer one (B3.2). The result is stored in a last fenced action, and the
+        containers and volumes are removed after.
+
+        Args:
+            job: The job, with ``repo``.
+            result_commit: The result commit.
+            fence: The fence of the job's lease.
+            spec: The kind of the check: its steps, limits and fetch files.
+
+        Returns:
+            Whether all steps passed. A fail ends the job ``failed_check``.
+
+        Raises:
             DevJobRefusedError: ``check_unavailable`` when the check could not run (a Docker
                 failure, or the fence's action limit), and the reasons of :meth:`_locked_files`.
         """
         checker: ToolchainCheckLauncher = self._checker  # type: ignore[assignment]
-        (lock,), files, problem = await self._locked_files(job, result_commit, ("Cargo.lock",))
+        blobs, files, problem = await self._locked_files(job, result_commit, spec.fetch_files)
         if problem is not None:
-            await self._record_check(job, fence, rust_check_result(None, [], problem=problem))
+            await self._record_check(
+                job, fence, toolchain_check_result(spec, None, [], problem=problem)
+            )
             return False
         try:
-            inputs, repo = lock_inputs_tar(lock), repo_tar(files)
+            inputs, repo = toolchain_inputs_tar(spec, blobs), repo_tar(files)
         except ValueError as exc:
             # A committed file name that cannot be a path in the tar (a backslash, for example).
             # This is a problem of the repo, so the check fails and the job does not end in error.
             await self._record_check(
-                job, fence, rust_check_result(None, [], problem=str(exc)[:300])
+                job, fence, toolchain_check_result(spec, None, [], problem=str(exc)[:300])
             )
             return False
 
@@ -973,11 +1017,11 @@ class GitHubRepoPipeline:
             return await checker.prepare_toolchain_check(job.id, job.kind, inputs, repo)
 
         def run_step(
-            setup: ToolchainCheckSetup, name: RustStepName
+            setup: ToolchainCheckSetup, name: str
         ) -> Callable[[asyncpg.Connection], Awaitable[CheckStep]]:
             async def run(conn: asyncpg.Connection) -> CheckStep:
                 del conn
-                seconds = RUST_RUN_SECONDS[name]
+                seconds = spec.run_seconds[name]
                 if name == "fetch":
                     output = await checker.run_toolchain_fetch(job.id, job.kind, setup, seconds)
                 else:
@@ -990,20 +1034,20 @@ class GitHubRepoPipeline:
 
         steps: list[CheckStep] = []
         try:
-            setup = await fence.run("rust_check_prepare", prepare)
-            for name in RUST_STEPS:
+            setup = await fence.run(f"{spec.kind}_check_prepare", prepare)
+            for name in spec.steps:
                 if name != "fetch" and not steps[0].passed:
                     steps.append(CheckStep(name, False, ("not run: the fetch step failed",)))
                     continue
-                if name in ("run", "test", "clippy") and not steps[1].passed:
+                if name in spec.needs_build and not steps[1].passed:
                     steps.append(CheckStep(name, False, ("not run: the build step failed",)))
                     continue
                 fence.phases.enter("fetch" if name == "fetch" else "check")
                 steps.append(
                     await fence.run(
-                        f"rust_check_{name}",
+                        f"{spec.kind}_check_{name}",
                         run_step(setup, name),
-                        timeout=RUST_FENCE_SECONDS.get(name),
+                        timeout=spec.fence_seconds.get(name),
                     )
                 )
         except (DevAgentLaunchError, TimeoutError) as exc:
@@ -1017,7 +1061,7 @@ class GitHubRepoPipeline:
             raise DevJobRefusedError("check_unavailable") from exc
         finally:
             await self._remove_toolchain_check(job, fence)
-        result = rust_check_result(setup, steps)
+        result = toolchain_check_result(spec, setup, steps)
         await self._record_check(job, fence, result)
         return result.passed
 

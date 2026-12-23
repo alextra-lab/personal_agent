@@ -256,7 +256,7 @@ class TestTheLauncher:
     async def test_a_kind_without_a_toolchain_check_is_refused(self) -> None:
         with pytest.raises(DevAgentLaunchError, match="no toolchain check"):
             await _rust_launcher(ImageIds(), FakeBytes()).prepare_toolchain_check(
-                uuid4(), "go", b"", b""
+                uuid4(), "python", b"", b""
             )
 
     async def test_a_cancelled_step_still_removes_its_container(self) -> None:
@@ -495,7 +495,7 @@ class TestTheRustCheckInThePipeline:
     async def test_a_kind_without_a_check_is_still_refused(self) -> None:
         pipeline = _pipeline(FakeRustChecker(), FakeMirror(GOOD_FILES))
         with pytest.raises(DevJobRefusedError) as refused:
-            pipeline._toolchain_check("go")
+            pipeline._toolchain_check("page")  # a page job has no toolchain check
         assert refused.value.reason == "kind_not_live"
 
     async def test_a_good_repo_runs_five_steps_and_stores_a_passing_result(

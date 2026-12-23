@@ -1,4 +1,4 @@
-"""The publish check of a ``rust`` job, gateway side (ADR-0159 Amendment 2, B3.2, B5; FRE-1965).
+"""The publish check of a ``rust`` or ``go`` job, gateway side (ADR-0159 Amendment 2, B3.2, B5, B6).
 
 This is the toolchain version of :mod:`personal_agent.dev_agent.python_check`. A check has one
 ``fetch`` step and several networkless steps, each in its own container, and the exit status of each
@@ -10,11 +10,14 @@ one decides it:
 * ``build``, ``run``, ``test`` and ``clippy`` run ``docker/dev-agent/rust-check.py`` in networkless
   containers. They mount ``/env`` and ``/repo`` read-only and share one ``/build`` volume.
 
+The Go check (FRE-1967) has the same shape. Its fetch step receives only ``go.mod`` and ``go.sum``
+(``docker/dev-agent/fetch-go.py``), and its steps are ``build``, ``vet``, ``run`` and ``test``
+(``docker/dev-agent/go-check.py``). A :class:`ToolchainSpec` holds what differs between the kinds.
+
 This module holds the pure parts: the steps and their limits, the one-file tar for the fetch container,
 and the result that the job stores. The Docker calls are :class:`ToolchainCheckLauncher`, which
 :class:`~personal_agent.dev_agent.launcher.DockerLauncher` implements. The tars come from
-:mod:`personal_agent.dev_agent.python_check`. The Go check of stage 5 adds its own step names and
-limits here.
+:mod:`personal_agent.dev_agent.python_check`.
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ RUST_CHECK_STEPS: tuple[RustStepName, ...] = ("build", "run", "test", "clippy")
 #: The time limit of each run in seconds (B3.2). The limits in ``fetch-rust.py`` and
 #: ``rust-check.py`` are a little below these, so the script reports its own timeout before the
 #: launcher cuts the container (exit status 124).
-RUST_RUN_SECONDS: Mapping[RustStepName, float] = {
+RUST_RUN_SECONDS: Mapping[str, float] = {
     "fetch": 200.0,
     "build": 840.0,
     "run": 60.0,
@@ -50,12 +53,77 @@ RUST_RUN_SECONDS: Mapping[RustStepName, float] = {
 #: The steps that run longer than the fence's default action limit
 #: (``SupervisorPolicy.action_timeout_seconds``, 300 s) ask for their run limit plus 60 s (B3.2).
 #: The other steps stay inside the default.
-RUST_FENCE_SECONDS: Mapping[RustStepName, float] = {
+RUST_FENCE_SECONDS: Mapping[str, float] = {
     "build": RUST_RUN_SECONDS["build"] + 60.0,
     "clippy": RUST_RUN_SECONDS["clippy"] + 60.0,
 }
 #: The file that the fetch container receives (B5.1).
 RUST_FETCH_FILES = ("Cargo.lock",)
+
+GoStepName = Literal["fetch", "build", "vet", "run", "test"]
+
+#: The steps of the Go check, in order (B6.3).
+GO_STEPS: tuple[GoStepName, ...] = ("fetch", "build", "vet", "run", "test")
+#: The steps that run in a networkless container.
+GO_CHECK_STEPS: tuple[GoStepName, ...] = ("build", "vet", "run", "test")
+#: The time limit of each run in seconds (B3.2). The limits in ``fetch-go.py`` and ``go-check.py`` are
+#: a little below these. The vet limit of the ADR is 120 s, and the run limit 30 s.
+GO_RUN_SECONDS: Mapping[str, float] = {
+    "fetch": 200.0,
+    "build": 280.0,
+    "vet": 120.0,
+    "run": 30.0,
+    "test": 280.0,
+}
+#: No Go step runs longer than the fence's default action limit (300 s), so none asks for more.
+GO_FENCE_SECONDS: Mapping[str, float] = {}
+#: The files that the Go fetch container receives (B6.1).
+GO_FETCH_FILES = ("go.mod", "go.sum")
+
+
+@dataclass(frozen=True)
+class ToolchainSpec:
+    """What differs between the toolchain kinds in the check (the rest is shared).
+
+    Attributes:
+        kind: The kind of the job.
+        steps: The steps of a complete check, in order. The first is ``fetch``.
+        check_steps: The steps that run in a networkless container.
+        run_seconds: The time limit of each step.
+        fence_seconds: The action limit that a step asks of the fence, when the default is too short.
+        fetch_files: The top-level files of the result commit for the fetch container.
+        needs_build: The steps that judge a program that builds. A failed ``build`` step skips them.
+    """
+
+    kind: str
+    steps: tuple[str, ...]
+    check_steps: tuple[str, ...]
+    run_seconds: Mapping[str, float]
+    fence_seconds: Mapping[str, float]
+    fetch_files: tuple[str, ...]
+    needs_build: tuple[str, ...]
+
+
+RUST_SPEC = ToolchainSpec(
+    kind="rust",
+    steps=RUST_STEPS,
+    check_steps=RUST_CHECK_STEPS,
+    run_seconds=RUST_RUN_SECONDS,
+    fence_seconds=RUST_FENCE_SECONDS,
+    fetch_files=RUST_FETCH_FILES,
+    needs_build=("run", "test", "clippy"),
+)
+GO_SPEC = ToolchainSpec(
+    kind="go",
+    steps=GO_STEPS,
+    check_steps=GO_CHECK_STEPS,
+    run_seconds=GO_RUN_SECONDS,
+    fence_seconds=GO_FENCE_SECONDS,
+    fetch_files=GO_FETCH_FILES,
+    needs_build=("vet", "run", "test"),
+)
+#: The spec of each toolchain kind that has a check.
+TOOLCHAIN_SPECS: Mapping[str, ToolchainSpec] = {"rust": RUST_SPEC, "go": GO_SPEC}
 
 
 @dataclass(frozen=True)
@@ -117,6 +185,26 @@ def lock_inputs_tar(lock: bytes | None) -> bytes:
     return repo_tar({"Cargo.lock": lock} if lock else {})
 
 
+def toolchain_inputs_tar(spec: ToolchainSpec, blobs: Sequence[bytes | None]) -> bytes:
+    """Return the tar for the fetch container of a kind: its named files, nothing else (B5.1, B6.1).
+
+    A file that the result commit lacks is left out, and the fetch step then fails with its own
+    message (or, for a Go program with no dependency, has no ``go.sum`` to read). No other file of the
+    repo can enter: this function takes no other bytes.
+
+    Args:
+        spec: The kind.
+        blobs: The bytes of each file of ``spec.fetch_files`` at the result commit, in that order, or
+            ``None`` for a file that is not there.
+
+    Returns:
+        The tar bytes, for ``docker cp``.
+    """
+    return repo_tar(
+        {name: blob for name, blob in zip(spec.fetch_files, blobs, strict=True) if blob}
+    )
+
+
 @dataclass(frozen=True)
 class ToolchainCheckResult:
     """The result that the job stores for a toolchain job (B5.3).
@@ -159,15 +247,17 @@ class ToolchainCheckResult:
         }
 
 
-def rust_check_result(
+def toolchain_check_result(
+    spec: ToolchainSpec,
     setup: ToolchainCheckSetup | None,
     steps: Sequence[CheckStep],
     *,
     problem: str | None = None,
 ) -> ToolchainCheckResult:
-    """Combine the runs of a Rust check into the stored result.
+    """Combine the runs of a toolchain check into the stored result.
 
     Args:
+        spec: The kind of the check.
         setup: The image ids, or ``None`` when the check could not start.
         steps: The steps that ran.
         problem: Why the check could not start (a cap on the repo). With it, every step fails with
@@ -177,11 +267,31 @@ def rust_check_result(
         The result.
     """
     if problem is not None:
-        steps = [CheckStep(name, False, _clip([problem])) for name in RUST_STEPS]
+        steps = [CheckStep(name, False, _clip([problem])) for name in spec.steps]
     return ToolchainCheckResult(
-        kind="rust",
-        expected=RUST_STEPS,
+        kind=spec.kind,
+        expected=spec.steps,
         steps=tuple(steps),
         image_digest=setup.image_id if setup is not None else None,
         fetch_image_digest=setup.fetch_image_id if setup is not None else None,
     )
+
+
+def rust_check_result(
+    setup: ToolchainCheckSetup | None,
+    steps: Sequence[CheckStep],
+    *,
+    problem: str | None = None,
+) -> ToolchainCheckResult:
+    """Combine the runs of a Rust check into the stored result (see :func:`toolchain_check_result`)."""
+    return toolchain_check_result(RUST_SPEC, setup, steps, problem=problem)
+
+
+def go_check_result(
+    setup: ToolchainCheckSetup | None,
+    steps: Sequence[CheckStep],
+    *,
+    problem: str | None = None,
+) -> ToolchainCheckResult:
+    """Combine the runs of a Go check into the stored result (see :func:`toolchain_check_result`)."""
+    return toolchain_check_result(GO_SPEC, setup, steps, problem=problem)

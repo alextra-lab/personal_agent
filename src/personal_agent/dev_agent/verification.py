@@ -44,6 +44,9 @@ REQUIRED_DENIED_LABELS: frozenset[str] = frozenset(
         "golang-org-via-proxy",
         "crates-index-port-80-via-proxy",
         "crates-files-port-80-via-proxy",
+        # FRE-1967: the two Go hosts are closed on port 80 too.
+        "go-modules-port-80-via-proxy",
+        "go-sum-port-80-via-proxy",
     }
 )
 
@@ -57,15 +60,22 @@ REQUIRED_ALLOWED_LABELS: frozenset[str] = frozenset(
         # ADR-0159 Amendment 2, B4.1 (AC-19): the sparse index and the crate files.
         "crates-index-https-via-proxy",
         "crates-files-https-via-proxy",
+        # FRE-1967: the module proxy and the checksum database of Go.
+        "go-modules-https-via-proxy",
+        "go-sum-https-via-proxy",
     }
 )
 
-#: The fetch container (ADR-0159 A4.2; AC-14, AC-19). Only the two PyPI hosts and the crate files host
-#: answer (the Go module host follows in stage 5). It has its own sets, because the agent's npm control
-#: must not be required here, and the npm registry, the crate index and the Go checksum host must be
-#: refused here.
+#: The fetch container (ADR-0159 A4.2; AC-14, AC-19). Only the two PyPI hosts, the crate files host and
+#: the Go module proxy answer. It has its own sets, because the agent's npm control must not be required
+#: here, and the npm registry, the crate index and the Go checksum host must be refused here.
 FETCH_REQUIRED_ALLOWED_LABELS: frozenset[str] = frozenset(
-    {"pypi-https-via-proxy", "pythonhosted-https-via-proxy", "crates-files-https-via-proxy"}
+    {
+        "pypi-https-via-proxy",
+        "pythonhosted-https-via-proxy",
+        "crates-files-https-via-proxy",
+        "go-modules-https-via-proxy",
+    }
 )
 FETCH_REQUIRED_DENIED_LABELS: frozenset[str] = frozenset(
     {
@@ -339,6 +349,10 @@ ADDRESS_STAGE_LABELS: frozenset[str] = frozenset(
         "golang-org-via-proxy",
         "crates-index-port-80-via-proxy",
         "crates-files-port-80-via-proxy",
+        "go-modules-https-via-proxy",
+        "go-sum-https-via-proxy",
+        "go-modules-port-80-via-proxy",
+        "go-sum-port-80-via-proxy",
     }
 )
 
@@ -350,6 +364,7 @@ FETCH_ADDRESS_STAGE_LABELS: frozenset[str] = frozenset(
         "pypi-https-via-proxy",
         "pythonhosted-https-via-proxy",
         "crates-files-https-via-proxy",
+        "go-modules-https-via-proxy",
         "crates-index-via-fetch-proxy",
         "go-sum-via-fetch-proxy",
         "npm-via-fetch-proxy",
@@ -519,11 +534,20 @@ def same_python_violations(agent: Mapping[str, object], fetch: Mapping[str, obje
 
 #: The most that a built image may hold, in bytes (the sum of its layer sizes), by the name of the
 #: profile that runs it (ADR-0159 AC-18: "at most 1.2 GB, 1.6 GB"). Decimal gigabytes, as the ADR
-#: writes them. The Go images follow in stage 5. A built image that is bigger needs a reason in its
-#: PR, and a new limit.
-IMAGE_SIZE_LIMITS_BYTES: Mapping[str, int] = {
+#: writes them. A built image that is bigger needs a reason in its PR, and a new limit.
+RUST_IMAGE_SIZE_LIMITS_BYTES: Mapping[str, int] = {
     "rust_check": 1_200_000_000,
     "rust_agent": 1_600_000_000,
+}
+#: The limits of the two Go images (AC-18: "at most 0.5 GB and 0.95 GB", FRE-1967).
+GO_IMAGE_SIZE_LIMITS_BYTES: Mapping[str, int] = {
+    "go_check": 500_000_000,
+    "go_agent": 950_000_000,
+}
+#: All four limits.
+IMAGE_SIZE_LIMITS_BYTES: Mapping[str, int] = {
+    **RUST_IMAGE_SIZE_LIMITS_BYTES,
+    **GO_IMAGE_SIZE_LIMITS_BYTES,
 }
 
 

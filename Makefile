@@ -418,7 +418,7 @@ sandbox-build:  ## Build the Python sandbox image for run_python
 
 # ─── Development agent images (ADR-0159, FRE-1682) ────────────────────────────
 
-dev-agent-build:  ## Build the eight dev-agent images (check, agent, fetch, handoff, agent proxy, fetch proxy, rust check, rust agent)
+dev-agent-build:  ## Build the ten dev-agent images (check, agent, fetch, handoff, agent proxy, fetch proxy, rust check, rust agent, go check, go agent)
 	docker build -t seshat-dev-check:0.1 --target check --build-context csp=e2e/artifact-lib \
 		-f docker/dev-agent/Dockerfile.browser docker/dev-agent/
 	docker build -t seshat-dev-agent:0.1 --target agent --build-context csp=e2e/artifact-lib \
@@ -434,6 +434,14 @@ dev-agent-build:  ## Build the eight dev-agent images (check, agent, fetch, hand
 	docker build -t seshat-dev-rust-check:0.1 --target rust-check \
 		-f docker/dev-agent/Dockerfile.toolchains docker/dev-agent/
 	docker build -t seshat-dev-rust-agent:0.1 --target rust-agent \
+		--build-context agent=docker-image://seshat-dev-agent:0.1 \
+		-f docker/dev-agent/Dockerfile.toolchains docker/dev-agent/
+	# The Go images (FRE-1967). The go-check target copies /usr/local/go from the pinned golang image, which
+	# the first build pulls by digest (1.3 GB; B7.2), so the image has no tag. After the build, read its id with
+	# docker image ls golang and remove it with docker rmi <id>.
+	docker build -t seshat-dev-go-check:0.1 --target go-check \
+		-f docker/dev-agent/Dockerfile.toolchains docker/dev-agent/
+	docker build -t seshat-dev-go-agent:0.1 --target go-agent \
 		--build-context agent=docker-image://seshat-dev-agent:0.1 \
 		-f docker/dev-agent/Dockerfile.toolchains docker/dev-agent/
 

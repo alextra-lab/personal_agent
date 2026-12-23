@@ -85,6 +85,16 @@ components:
       - docker-compose.yml
     upstream: {github: "elastic/elasticsearch", track: "v8.19."}
     last_checked: "2026-12-05"
+  - id: go-toolchain-image
+    kind: "image"
+    reference: "golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50"
+    version: "1.27.5"
+    status: "pinned"
+    pinned_in:
+      - docker/dev-agent/Dockerfile.toolchains
+    upstream: {github: "golang/go", source: "tags", track: "go1.27."}
+    note: "FRE-1967, ADR-0159 Amendment 2 B7.2. Only /usr/local/go is copied from it, into the go-check and go-agent images. go.dev cannot be downloaded from the production server (404 at dl.google.com), so Go comes from this image. The pull leaves a 1.3 GB image in the Docker store: remove it after the build (docker image ls golang). The archive go1.27.5.linux-amd64.tar.gz on go.dev has the SHA-256 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91. To move the version, read the release notes between the old and the new version, then change the tag, the digest and GO_VERSION together."
+    last_checked: "2026-12-23"
   - id: docker-cli
     kind: "image"
     reference: "docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25"
@@ -242,6 +252,16 @@ components:
       - docker/dev-agent/Dockerfile.toolchains
     upstream: {github: "rust-lang/rust", track: "1.100."}
     note: "FRE-1964, ADR-0159 Amendment 2 B7.1. The official stable archives of rustc, cargo, rust-std, clippy and rustfmt (x86_64-unknown-linux-gnu), from the dated folder RUST_DIST_DATE of static.rust-lang.org. Each archive is checked against its SHA-256 (the RUST_SHA256_* arguments, from https://static.rust-lang.org/dist/channel-rust-<version>.toml). To move the version: read the release notes between the old and the new version, then change RUST_VERSION, RUST_DIST_DATE and the five checksums together, and rebuild with make dev-agent-build. No rustup in the image, so a job cannot install another toolchain."
+    last_checked: "2026-12-23"
+  - id: go-version
+    kind: "dockerfile_arg"
+    reference: "GO_VERSION=1.27.5"
+    version: "1.27.5"
+    status: "pinned"
+    pinned_in:
+      - docker/dev-agent/Dockerfile.toolchains
+    upstream: {github: "golang/go", source: "tags", track: "go1.27."}
+    note: "FRE-1967, ADR-0159 Amendment 2 B7.3. The build of the go-check target fails when `go version` does not print this number, so it cannot drift from the tag of go-toolchain-image. GOTOOLCHAIN=local is in every Go profile, so a job never downloads another toolchain."
     last_checked: "2026-12-23"
   - id: sandbox-nodejs
     kind: "dockerfile_arg"

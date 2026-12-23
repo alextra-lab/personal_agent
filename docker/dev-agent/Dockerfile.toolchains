@@ -1,20 +1,33 @@
-# Toolchain images of the development agent (ADR-0159 Amendment 2, B2, B7; FRE-1964). Two targets for Rust:
+# Toolchain images of the development agent (ADR-0159 Amendment 2, B2, B7; FRE-1964, FRE-1967). Two targets
+# for each language. Rust:
 #
 #   rust-check  The base, ca-certificates, python3 (the probe and the driver scripts), gcc and
 #               libc6-dev (the `cc` crate and the linker), and the Rust toolchain. Used for the check steps
 #               and for the fetch step (on the fetch network). The profiles rust_check and rust_fetch.
 #   rust-agent  rust-check + git + the OpenCode binary and its config. Used for the job (rust_agent).
 #
-# The go-check and go-agent targets follow in stage 5 (FRE-1967).
+# Go (FRE-1967):
+#
+#   go-check    The base, ca-certificates, python3 (the probe and the driver scripts) and Go. No C compiler:
+#               every Go profile sets CGO_ENABLED=0 (B6.3). Used for the check steps and for the fetch step.
+#               The profiles go_check and go_fetch.
+#   go-agent    go-check + git + the OpenCode binary and its config. Used for the job (go_agent).
 #
 # Build (the OpenCode binary comes from the existing agent image, a named build context): make dev-agent-build
 #
 # What the images do not hold: Node, npm, a browser, rustup, a downloader (curl, wget), a C++ compiler,
-# cmake, pkg-config, OpenSSL headers. The download stage below holds curl and xz-utils, and only the files
-# of the toolchain leave it. A job has no way to fetch or install another toolchain (B4.3).
+# cmake, pkg-config, OpenSSL headers, and in the Go images any C compiler. The download stage below holds
+# curl and xz-utils, and only the files of the toolchain leave it. A job has no way to fetch or install
+# another toolchain (B4.3).
 #
 # No ENV line: config/dev_agent/container_profiles.yaml holds the whole environment (env_fixed), and the AC-3
-# probe compares the container environment with it. Cargo and rustc are in /usr/local/bin, which is in PATH.
+# probe compares the container environment with it. Cargo and rustc are in /usr/local/bin, which is in PATH,
+# and so are the two links to go and gofmt.
+
+# The Go version (B7.2). The FROM line of the go-dist stage holds the same version in its tag, with the
+# digest of the image index. The go-check target checks that `go version` prints this number, so the two
+# cannot drift apart. config/third_party_inventory.yaml (go-version, go-toolchain-image) holds both.
+ARG GO_VERSION=1.27.5
 
 # ── Download stage. Not part of an image. ───────────────────────────────────────────────────────
 FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS rust-dist
@@ -107,6 +120,69 @@ COPY --from=agent --chmod=0755 /usr/lib/node_modules/@opencode/cli/bin/opencode.
 RUN mkdir -p /etc/opencode
 COPY --from=agent --chown=root:root --chmod=0444 /etc/opencode/opencode.json /etc/opencode/opencode.json
 # The version check writes its state to HOME. A throwaway HOME, removed in the same layer, keeps it out of the image.
+RUN HOME=/tmp/oc-home opencode --version && rm -rf /tmp/oc-home
+
+USER 10001:10001
+
+
+# ── Download stage of Go. Not part of an image. ─────────────────────────────────────────────────
+# go.dev cannot be downloaded from the production server (404 at dl.google.com), so Go comes from the
+# official Docker image (B7.2). Only /usr/local/go is copied from it. To move the version: read the release
+# notes between the old and the new version, then change the tag, the digest and GO_VERSION together
+# (docs/reference/LIBRARY_UPDATES.md). The archive of go1.27.5 on go.dev has the SHA-256
+# 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91.
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go-dist
+
+
+# ── go-check ────────────────────────────────────────────────────────────────────────────────────
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS go-check
+
+# python3, not python3-minimal, for the same reason as in rust-check. No gcc and no libc6-dev: Go runs with
+# CGO_ENABLED=0, and a `cgo` import fails in the build (B6.3, Q3).
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends ca-certificates python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# The toolchain, and two links so that `go` is in the PATH that every profile shares. Go finds its own root
+# from the real path of the binary, so the links work.
+COPY --from=go-dist /usr/local/go /usr/local/go
+RUN ln -s /usr/local/go/bin/go /usr/local/bin/go \
+    && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+
+ARG GO_VERSION
+RUN GOTOOLCHAIN=local go version | grep -q "go version go${GO_VERSION} linux/amd64"
+
+RUN groupadd -g 10001 devagent \
+    && useradd -u 10001 -g 10001 -m -d /devagent-home -s /bin/bash devagent
+
+# The probe, and the two scripts of the Go publish check (B6): the fetch step (profile go_fetch) and one
+# step of the networkless check (profile go_check).
+COPY probe.py /opt/probe/probe.py
+COPY fetch-go.py /opt/fetch/fetch-go.py
+COPY go-check.py /opt/check/go-check.py
+
+# Mount points, as in rust-check. /build/tmp is GOTMPDIR: a test binary runs from the disk volume, not
+# from the noexec /tmp (B2.4).
+RUN mkdir -p /workspace /build/tmp /env /repo /input \
+    && chown 10001:10001 /workspace /build /build/tmp /env /input
+
+USER 10001:10001
+WORKDIR /workspace
+CMD ["python3", "/opt/probe/probe.py", "network"]
+
+
+# ── go-agent ────────────────────────────────────────────────────────────────────────────────────
+FROM go-check AS go-agent
+
+USER root
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+# The one OpenCode pin (D2.1), as in rust-agent.
+COPY --from=agent --chmod=0755 /usr/lib/node_modules/@opencode/cli/bin/opencode.exe /usr/local/bin/opencode
+RUN mkdir -p /etc/opencode
+COPY --from=agent --chown=root:root --chmod=0444 /etc/opencode/opencode.json /etc/opencode/opencode.json
 RUN HOME=/tmp/oc-home opencode --version && rm -rf /tmp/oc-home
 
 USER 10001:10001

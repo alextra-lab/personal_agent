@@ -224,6 +224,12 @@ def test_logs_pins_engine_identity_fields_as_keyword() -> None:
         assert props.get(field) == {"type": "keyword"}, f"{field} must be an explicit keyword"
 
 
+def test_logs_pins_inference_server_as_keyword() -> None:
+    """FRE-1972: the configured server name is aggregable, so a panel can split by server."""
+    props = _props(_load("index-template.json"))
+    assert props.get("inference_server") == {"type": "keyword"}
+
+
 # --------------------------------------------------------------------------- #
 # agent-logs field-growth bound (FRE-544 / ADR-0090 Guarded-dynamic + cap).
 # --------------------------------------------------------------------------- #

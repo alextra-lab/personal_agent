@@ -94,6 +94,8 @@ FAMILY_TIME_FIELD: Mapping[str, str] = MappingProxyType(
 # after a sample of their values (2026-11-20) held no personal data. ``reason`` was added on
 # 2026-11-21 by owner decision: one value in all logs held a model-guessed home-directory path,
 # the same risk that ``path``, ``message`` and ``error`` already carry.
+# FRE-1972 added inference_server and system_fingerprint: a server name and the build that it
+# reported. Both are identifiers of the model server, and neither holds personal data.
 # ``scripts/monitors/search_logs_field_drift`` reports listed fields that no longer exist and
 # unlisted fields that hold data.
 ALLOWED_FIELDS: Mapping[str, frozenset[str]] = MappingProxyType(
@@ -120,6 +122,8 @@ ALLOWED_FIELDS: Mapping[str, frozenset[str]] = MappingProxyType(
                 "model_id",
                 "role",
                 "provider",
+                "inference_server",
+                "system_fingerprint",
                 "input_tokens",
                 "output_tokens",
                 "cache_read_tokens",

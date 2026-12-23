@@ -977,3 +977,10 @@ def test_the_log_search_skill_carries_the_same_rule() -> None:
     body = skill.read_text(encoding="utf-8")
     assert "`message` holds only the event name" in body
     assert "proves nothing about that service" in body
+
+
+def test_search_logs_can_read_the_server_name_and_the_reported_build() -> None:
+    """FRE-1972: a split of calls by server needs both fields on the allowlist."""
+    from personal_agent.tools.telemetry_query import ALLOWED_FIELDS
+
+    assert {"inference_server", "system_fingerprint"} <= ALLOWED_FIELDS["agent-logs"]

@@ -164,6 +164,7 @@
         "model":               { "type": "keyword" },
         "response_model":      { "type": "keyword" },
         "system_fingerprint":  { "type": "keyword" },
+        "inference_server":    { "type": "keyword" },
         "provider":            { "type": "keyword" },
         "endpoint":            { "type": "keyword" },
         "api_type":            { "type": "keyword" },

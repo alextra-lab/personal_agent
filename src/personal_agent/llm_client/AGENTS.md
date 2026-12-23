@@ -92,6 +92,14 @@ client class handles the call:
 The catalog/telemetry provider name (`slm_local`) and the litellm dispatch
 prefix (`openai/`) are different things — the prefix never leaves the client.
 
+A local request sends every tool as `function.strict: true` (FRE-1971). Splash holds a model to
+the declared field names only for a strict tool; llama.cpp ignores the key and renders the same
+prompt. `_build_local_request` sets it on copies, so a turn, a sub-agent, the session summary
+and the prefix warm-up send the same start, and `wire_start_hash` covers the strict form. A cloud
+request never gets it: the paid providers have their own rules for strict schemas. The tool
+schemas stay as they are. Splash forces only the `required` fields, in the order of
+`properties`, and can leave out an optional one.
+
 ## Egress Guard (ADR-0132 D2)
 
 Every dispatch route is guarded: a pre-dispatch check
@@ -147,6 +155,17 @@ Limit: on the local (streamed) path `response_model` is always `null`. litellm
 replaces each streamed chunk's `model` with the requested model, so the engine's
 value cannot be observed. Do not "fix" this by reading the chunk `model`. That value
 is configuration.
+
+`inference_server` (FRE-1972) names the server that the provider entry expects
+(`providers.<name>.server` in `config/models.yaml`: `llama.cpp` or `splash`). It is
+configuration, so it is a field of its own beside the reported `system_fingerprint`.
+The one never fills the other. A local provider with a server that is not named stays
+`null`. When the report names the other server (`b<number>-<hash>` is llama.cpp,
+`splash-<version>-<hash>` is Splash), the emit adds one `inference_server_mismatch`
+warning (`llm_client/inference_server.py`). A missing report, or one in a form that
+no server uses, is unknown and gives no warning. The provider key stays `slm_local`:
+stored data and cost rows use it. A second local server at the same time is a second
+provider entry (FRE-1972 part 4, not built).
 
 Caution for a new cloud provider: litellm pre-sets a non-streamed response `model` to
 `<provider>/<requested model>` for any OpenAI-SDK-route provider other than `openai`

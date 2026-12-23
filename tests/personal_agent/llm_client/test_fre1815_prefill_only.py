@@ -129,6 +129,8 @@ async def test_prefill_only_sends_the_prefix_of_a_real_call_with_one_output_toke
     assert differing <= {"messages", "max_tokens"}
     assert warm["cache_prompt"] is True
     assert warm["tools"] == real["tools"]
+    # FRE-1971: the warm-up sends the strict form that a real turn sends.
+    assert all(tool["function"]["strict"] is True for tool in warm["tools"])
     # The warm-up carries its own trace id and no session id: its span stays out of turn tables.
     assert wire.headers[1]["x-trace-id"] == "a" * 32
     assert "x-session-id" not in wire.headers[1]

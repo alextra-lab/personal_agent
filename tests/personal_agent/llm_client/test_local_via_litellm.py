@@ -669,6 +669,88 @@ class TestCostGateSkipped:
         assert captured.response.get("cost_usd", 0.0) == 0.0
 
 
+# ── FRE-1971 — strict tool definitions on the local wire ──────────────────
+
+
+class TestStrictTools:
+    """Every tool of a local request holds ``strict: true`` (FRE-1971 AC-1).
+
+    The proof reads the bytes that the transport saw, so a litellm that dropped the key would
+    fail it. Splash holds a model to the declared field names only for a strict tool, and
+    llama.cpp ignores the word.
+    """
+
+    _TOOLS = [
+        {
+            "type": "function",
+            "function": {
+                "name": "search_memory",
+                "description": "Search.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query_text": {"type": "string"}},
+                    "required": ["query_text"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {"name": "t2", "description": "Other.", "parameters": {"type": "object"}},
+        },
+    ]
+
+    @pytest.mark.asyncio
+    async def test_each_tool_on_the_wire_is_strict(self) -> None:
+        sent = (await _dispatch(tools=self._TOOLS)).body["tools"]
+        assert [t["function"]["name"] for t in sent] == ["search_memory", "t2"]
+        assert all(t["function"]["strict"] is True for t in sent)
+        # nothing else of a tool changes
+        assert [{k: v for k, v in t["function"].items() if k != "strict"} for t in sent] == [
+            t["function"] for t in self._TOOLS
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_callers_tool_list_is_not_changed(self) -> None:
+        """The executor keeps the list and sends it again on the next round."""
+        import copy
+
+        tools = copy.deepcopy(self._TOOLS)
+        await _dispatch(tools=tools)
+        assert tools == self._TOOLS
+
+    @pytest.mark.asyncio
+    async def test_a_tool_that_says_strict_false_is_sent_strict(self) -> None:
+        tool = copy_with_function(self._TOOLS[0], strict=False)
+        assert (await _dispatch(tools=[tool])).body["tools"][0]["function"]["strict"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_forced_tool_call_keeps_its_choice_and_is_strict(self) -> None:
+        """The session summary forces one digest tool through the same builder."""
+        choice = {"type": "function", "function": {"name": "t2"}}
+        body = (await _dispatch(tools=self._TOOLS, tool_choice=choice)).body
+        assert body["tool_choice"] == choice
+        assert all(t["function"]["strict"] is True for t in body["tools"])
+
+    @pytest.mark.asyncio
+    async def test_a_request_with_no_tools_gets_none(self) -> None:
+        body = (await _dispatch()).body
+        assert "tools" not in body
+        assert "tool_choice" not in body
+
+    @pytest.mark.asyncio
+    async def test_the_start_hash_covers_the_strict_form_that_was_sent(self) -> None:
+        """The check at gateway start and the warm-up build the same request as a turn."""
+        captured = await _dispatch(system_prompt="S", tools=self._TOOLS)
+        assert captured.completed_event()["wire_start_hash"] == TestWireStartHash._recomputed(
+            captured
+        )
+
+
+def copy_with_function(tool: dict[str, Any], **function: Any) -> dict[str, Any]:
+    """Return a copy of ``tool`` with extra ``function`` keys."""
+    return {**tool, "function": {**tool["function"], **function}}
+
+
 # ── AC-d — telemetry parity ───────────────────────────────────────────────
 
 

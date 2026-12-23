@@ -18,7 +18,7 @@ from personal_agent.dev_agent.jobs import DevJob
 
 from .conftest import TEST_APPROVAL_PREFIX, MakeJob
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 _INSERT = """
     INSERT INTO dev_jobs (id, user_id, session_id, trace_id, approval_request_id, mode, kind,

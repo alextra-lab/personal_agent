@@ -64,6 +64,9 @@ const REASON_TEXT: Record<string, string> = {
   check_failed: 'The page did not pass the check.',
   time_limit: 'The job reached its time limit.',
   no_result: 'The agent ended without a result.',
+  volume_too_large: 'The build files grew too large for the job. The job was stopped. Committed work is kept.',
+  volume_unreadable:
+    'The size of the build files could not be read, so the job was stopped. Committed work is kept.',
 };
 
 /** What the card says for the server's result of a Stop request. `accepted` shows "Stopping". */

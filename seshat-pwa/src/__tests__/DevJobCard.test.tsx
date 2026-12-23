@@ -157,6 +157,26 @@ describe('DevJobCard — a job that ended', () => {
     expect(screen.getByText(/gateway restarted/i)).toBeDefined();
   });
 
+  it('says in plain words that a job stopped because its build files grew too large (FRE-1964)', () => {
+    render(
+      <DevJobCard
+        card={card({ event: 'end', state: 'failed', ended: true, failure_reason: 'volume_too_large' })}
+      />,
+    );
+    expect(screen.getByText(/build files grew too large/i)).toBeDefined();
+    expect(screen.queryByText(/volume_too_large/)).toBeNull();
+  });
+
+  it('says in plain words that the size of the build files could not be read (FRE-1964)', () => {
+    render(
+      <DevJobCard
+        card={card({ event: 'end', state: 'failed', ended: true, failure_reason: 'volume_unreadable' })}
+      />,
+    );
+    expect(screen.getByText(/could not be read/i)).toBeDefined();
+    expect(screen.queryByText(/volume_unreadable/)).toBeNull();
+  });
+
   it('shows an unknown failure reason as it is', () => {
     render(
       <DevJobCard

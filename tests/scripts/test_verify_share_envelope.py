@@ -225,6 +225,7 @@ class TestBoundary:
         assert _boundary(handler) == 1
 
     def test_missing_mermaid_fails(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """FRE-1950: a share host that does not hold the file fails, and the output names it."""
         handler, _ = _share_host(
             {
                 f"/{verify_share_envelope.MERMAID_LIB_PATH}": httpx.Response(

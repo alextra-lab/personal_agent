@@ -256,7 +256,7 @@ A diagram draws in three places. It does not depend on the interface that you ta
 |---|---|---|
 | The chat | a ```` ```mermaid ```` fence in the answer | The PWA draws it, with buttons to download and copy. |
 | An HTML page (`artifact_draft`) | `<pre class="mermaid">` in the HTML | The gateway draws it to a static SVG before the upload. |
-| A Markdown page (a Markdown artifact, a note or a Markdown upload) | a ```` ```mermaid ```` fence in the Markdown | The page draws it when the owner opens it, in the viewer, with **Open** and on a share link. The stored file stays Markdown. |
+| A Markdown page (a Markdown artifact, a note or a Markdown upload) | a ```` ```mermaid ```` fence in the Markdown | The page draws it when the owner opens it: in the viewer, with **Open**, in the live card in the chat, and on a share link. The stored file stays Markdown. |
 
 What holds on a Markdown page:
 - A diagram that fails shows its source text and one short note. Validate it first, as for the chat.

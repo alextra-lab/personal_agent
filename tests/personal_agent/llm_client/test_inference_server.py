@@ -46,7 +46,8 @@ def test_an_unknown_server_name_is_refused_at_load() -> None:
 
 def test_the_real_catalog_names_llama_cpp_for_the_local_provider() -> None:
     providers = load_model_config().providers
-    assert providers["slm_local"].server == "llama.cpp"
+    # Which of the two is a switch of the owner (FRE-1971), so the test does not pin it.
+    assert providers["slm_local"].server in ("llama.cpp", "splash")
     assert all(p.server is None for name, p in providers.items() if name != "slm_local")
 
 

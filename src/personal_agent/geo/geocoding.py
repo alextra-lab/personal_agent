@@ -13,7 +13,10 @@ Sources, from the strongest to the weakest:
 1. **The name**, with its qualifier (``"Paris, Texas"``) and the ``region`` hint. They filter
    real candidates only: ``admin1`` to ``admin4``, the country, the country code, and the
    usual short forms (US state codes, ``USA``, ``UK``). They never create a place. A hint
-   that matches no candidate is an error that lists the candidates.
+   that matches no candidate is tried once more in the language of the country ("Hessen" for
+   "Hesse"), then it is an error that lists the candidates. A place bears the name when its
+   name is the request, or the request with a locative qualifier: "Frankfurt am Main",
+   "Frankfurt (Oder)" (FRE-1962).
 2. **Coordinates that the caller holds** (from a tool). A candidate of the name within
    :data:`AGREE_KM` km of them is the place. Coordinates that agree with none lose: the name wins.
 3. **A local place**: a person who names a small place usually means the one nearby. The
@@ -39,9 +42,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, Protocol
 
 from personal_agent.geo.places import haversine_km
 
@@ -71,6 +74,44 @@ MatchedBy = Literal["name", "region", "population", "nearest", "coordinates", "n
 #: Feature codes of a settlement or an administrative area. Airports, parks, hills and the like
 #: are not places to forecast for. A candidate without a code stays.
 _ELIGIBLE_PREFIXES: Final = ("PPL", "PCL", "ADM")
+
+#: The word after the request that makes a longer name one more place of that name: "Frankfurt
+#: *am* Main", "Newcastle *upon* Tyne", "Aix-*en*-Provence". "Richmond Hill" or "Santiago de
+#: Cuba" are other places and do not qualify. A qualifier in parentheses ("Frankfurt (Oder)")
+#: qualifies too.
+_LOCATIVES: Final = frozenset(
+    {"am", "an", "im", "in", "bei", "ob", "auf", "upon", "on", "sur", "sous", "en", "lez"}
+)
+#: The language of the names of a country's regions, where it is not the lower-case country code.
+#: ``en`` means that the geocoder's default already is the local language.
+_LOCAL_LANGUAGE: Final = {
+    "AT": "de",
+    "CH": "de",
+    "LI": "de",
+    "BR": "pt",
+    "MX": "es",
+    "AR": "es",
+    "CL": "es",
+    "CO": "es",
+    "PE": "es",
+    "UA": "uk",
+    "GR": "el",
+    "JP": "ja",
+    "CN": "zh",
+    "KR": "ko",
+    "SE": "sv",
+    "DK": "da",
+    "CZ": "cs",
+    "US": "en",
+    "GB": "en",
+    "CA": "en",
+    "AU": "en",
+    "NZ": "en",
+    "IE": "en",
+    "IN": "en",
+}
+#: At most this many extra requests in a local language for one lookup.
+_MAX_LOCAL_REQUESTS: Final = 2
 
 _SAINT: Final = {"st": "saint", "ste": "sainte"}
 _GENERIC_REGION_WORDS: Final = frozenset(
@@ -235,8 +276,12 @@ class RegionNotFoundError(PlaceLookupError):
         self.candidates = tuple(candidates)
 
 
-Fetch = Callable[[str, int], Awaitable[object]]
-"""``fetch(name, count)`` returns the ``results`` of one geocoding request (a list)."""
+class Fetch(Protocol):
+    """``fetch(name, count, language=None)`` returns the ``results`` of one geocoding request."""
+
+    def __call__(self, name: str, count: int, language: str | None = None) -> Awaitable[object]:
+        """Return the ``results`` list. ``language`` names the regions in that language."""
+        ...
 
 
 def describe(candidates: Sequence[Candidate]) -> str:
@@ -325,11 +370,29 @@ def _eligible(candidates: Sequence[Candidate]) -> list[Candidate]:
 def _name_matches(request: str, candidate: Candidate) -> bool:
     """Say whether a candidate bears the requested name.
 
-    The names are equal in comparison form, or the candidate is a national capital whose name
-    begins with the request ("Washington" and "Washington D.C.").
+    The names are equal in comparison form; or the candidate is a national capital whose name
+    begins with the request ("Washington" and "Washington D.C."); or it is a settlement whose
+    name is the request with a qualifier in parentheses ("Frankfurt (Oder)") or a locative
+    word ("Frankfurt am Main", FRE-1962). A longer name of another kind ("Richmond Hill",
+    "Santiago de Cuba", a district or an airport) is another place.
     """
     name = normalize_name(candidate.name)
-    return name == request or (candidate.feature_code == "PPLC" and name.startswith(f"{request} "))
+    if name == request:
+        return True
+    if candidate.feature_code == "PPLC" and name.startswith(f"{request} "):
+        return True
+    if candidate.feature_code is not None and (
+        not candidate.feature_code.startswith("PPL") or candidate.feature_code == "PPLX"
+    ):
+        return False
+    if "(" in candidate.name and normalize_name(candidate.name.split("(", 1)[0]) == request:
+        return True
+    words, wanted = name.split(), request.split()
+    return (
+        len(words) > len(wanted)
+        and words[: len(wanted)] == wanted
+        and words[len(wanted)] in _LOCATIVES
+    )
 
 
 def _region_matches(candidate: Candidate, hints: Sequence[str]) -> bool:
@@ -445,11 +508,19 @@ async def lookup_place(
     pool = named or candidates
     narrowed = [c for c in pool if _region_matches(c, hints)] if hints else pool
     if not narrowed:
-        if qualifiers and not region:
-            return await _whole_text(request, qualifiers, pool, fetch, count, coordinates)
-        raise RegionNotFoundError(
+        # The whole text first (the geocoder reads "Washington, D.C." itself), then the region in
+        # the local language ("Hessen"), then the error.
+        failure = RegionNotFoundError(
             request, ", ".join(hints), _largest_first(_distinct(pool))[:MAX_LISTED]
         )
+        if qualifiers and not region:
+            try:
+                return await _whole_text(request, qualifiers, pool, fetch, count, coordinates)
+            except RegionNotFoundError as exc:
+                failure = exc
+        narrowed = await _in_local_language(head, pool, hints, fetch, count)
+        if not narrowed:
+            raise failure
 
     if not named:
         return _unmatched(request, narrowed[0], coordinates)
@@ -462,6 +533,53 @@ async def lookup_place(
     if len(places) > 1:
         chosen, how, note = _decide(head, places, coordinates, turn_position)
     return _finish(chosen, how, note, coordinates, head)
+
+
+def _spot(candidate: Candidate) -> tuple[float, float]:
+    """Return a position to about a kilometre, to recognise one place in two answers."""
+    return round(candidate.latitude, 2), round(candidate.longitude, 2)
+
+
+async def _in_local_language(
+    head: str,
+    pool: Sequence[Candidate],
+    hints: Sequence[str],
+    fetch: Fetch,
+    count: int,
+) -> list[Candidate]:
+    """Find the places of ``pool`` whose region matches ``hints`` when written in the local language.
+
+    The geocoder names regions in English by default ("Hesse"); a person may write "Hessen".
+    When no region of ``pool`` matches, the name is requested again in the language of the
+    country of each larger place (at most :data:`_MAX_LOCAL_REQUESTS` requests; none for an
+    English-speaking country). The match is made on that answer, and the places that come back
+    are the ones of ``pool``, so labels stay in English.
+
+    Args:
+        head: The place name, without a qualifier.
+        pool: The places that bear the name.
+        hints: The region texts that matched none of them.
+        fetch: The geocoder request.
+        count: Candidates to read.
+
+    Returns:
+        The places of ``pool`` that a local-language region matches. Empty when none does.
+    """
+    if not hints:
+        return []
+    languages: list[str] = []
+    for place in _largest_first(_distinct(pool)):
+        code = (place.country_code or "").upper()
+        language = _LOCAL_LANGUAGE.get(code, code.lower())
+        if language and language != "en" and language not in languages:
+            languages.append(language)
+    for language in languages[:_MAX_LOCAL_REQUESTS]:
+        local = _eligible(parse_candidates(await fetch(head, count, language)))
+        spots = {_spot(c) for c in local if _region_matches(c, hints)}
+        found = [c for c in pool if _spot(c) in spots]
+        if found:
+            return found
+    return []
 
 
 def _region_parts(region: str | None) -> tuple[str, ...]:
@@ -518,12 +636,17 @@ def _decide(
             )
     if sized is not None:
         top, nxt = sized
+        rest = [c for c in _largest_first(places) if c is not top and c is not nxt][
+            : MAX_LISTED - 2
+        ]
+        others = f" Others: {'; '.join(c.label for c in rest)}." if rest else ""
         return (
             top,
             "population",
             (
                 f"Several places are named '{head}'. Chose {top.label} ({_figure(top)}): at least "
-                f"{CLEAR_RATIO:g} times larger than the next, {nxt.label} ({_figure(nxt)}). {ask}"
+                f"{CLEAR_RATIO:g} times larger than the next, {nxt.label} ({_figure(nxt)}).{others} "
+                f"{ask}"
             ),
         )
     if turn_position is not None:

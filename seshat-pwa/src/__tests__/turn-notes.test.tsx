@@ -6,6 +6,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, it, expect } from 'vitest';
 
+import { TurnNotes } from '@/components/TurnNotes';
 import { ChatMessage } from '@/components/ChatMessage';
 import { layOutTurn, parseLiveNote, parseTurnNotes } from '@/lib/turn-notes';
 import type { ChatMessage as ChatMessageType } from '@/lib/types';
@@ -127,5 +128,19 @@ describe('ChatMessage with notes', () => {
 
     expect(screen.getByText('Checking.')).toBeInTheDocument();
     expect(screen.queryByLabelText('Copy message')).toBeNull();
+  });
+});
+
+describe('TurnNotes — a tool step that did not finish', () => {
+  it('shows no success mark and says so to a screen reader', () => {
+    render(
+      <TurnNotes
+        notes={[{ text: 'I will read the file.', toolsBefore: 0 }]}
+        tools={[{ name: 'read_file', status: 'unknown' }]}
+      />,
+    );
+    const step = screen.getByTestId('note-tool-step');
+    expect(step.textContent).not.toContain('\u2713');
+    expect(step.textContent).toContain('not finished');
   });
 });

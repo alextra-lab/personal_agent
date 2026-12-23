@@ -11,6 +11,13 @@ interface TurnNotesProps {
   tools: readonly NoteToolStep[];
 }
 
+const STEP_STATUS_TEXT: Record<NoteToolStep['status'], string> = {
+  running: 'running',
+  completed: 'done',
+  failed: 'failed',
+  unknown: 'not finished',
+};
+
 function ToolStep({ tool }: { tool: NoteToolStep }) {
   return (
     <span data-testid="note-tool-step" data-status={tool.status} className="inline-flex items-center gap-1">
@@ -18,13 +25,15 @@ function ToolStep({ tool }: { tool: NoteToolStep }) {
         <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-amber-500 dark:bg-amber-400 animate-pulse" />
       ) : tool.status === 'failed' ? (
         <span aria-hidden="true" className="text-red-600 dark:text-red-400">&#10005;</span>
+      ) : tool.status === 'unknown' ? (
+        <span aria-hidden="true">&ndash;</span>
       ) : (
         <span aria-hidden="true" className="text-emerald-700 dark:text-emerald-400">&#10003;</span>
       )}
       <span data-testid="note-tool-name" className={`font-mono ${tool.status === 'failed' ? 'text-red-600 dark:text-red-400' : ''}`}>
         {tool.name}
       </span>
-      <span className="sr-only">{tool.status === 'running' ? 'running' : tool.status === 'failed' ? 'failed' : 'done'}</span>
+      <span className="sr-only">{STEP_STATUS_TEXT[tool.status]}</span>
     </span>
   );
 }

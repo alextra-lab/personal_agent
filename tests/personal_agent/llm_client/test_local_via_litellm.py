@@ -755,6 +755,48 @@ class TestWireStartHash:
             reset_prefix_warm_state()
             reset_prefix_start_record()
 
+    @pytest.mark.asyncio
+    async def test_a_failed_call_never_confirms_the_start(self, tmp_path: Path) -> None:
+        """The Mac is off: the server read nothing, so the record must not say that it did."""
+        from personal_agent.llm_client.prefix_start_record import (
+            get_prefix_start_record,
+            reset_prefix_start_record,
+        )
+        from personal_agent.llm_client.prefix_warm_state import (
+            get_prefix_warm_state,
+            reset_prefix_warm_state,
+        )
+        from personal_agent.llm_client.prompt_identity import derive_orchestrator_prompt_identity
+
+        identity = derive_orchestrator_prompt_identity(
+            static_prefix="S", request_messages=[], tools=[self._TOOL]
+        )
+        reset_prefix_warm_state()
+        reset_prefix_start_record()
+        try:
+            with patch(
+                "personal_agent.llm_client.prefix_start_record.prefix_start_record_path",
+                return_value=tmp_path / "rec.json",
+            ):
+                ok = await _dispatch(
+                    system_prompt="S", tools=[self._TOOL], prompt_identity=identity
+                )
+                mode = ok.completed_event()["mode"]
+                get_prefix_warm_state().expect_start(BUDGET_KEY, mode, self._recomputed(ok))
+                get_prefix_start_record().put(BUDGET_KEY, mode, "oldstart00000000")
+                with pytest.raises(LLMConnectionError):
+                    await _dispatch(
+                        system_prompt="S",
+                        tools=[self._TOOL],
+                        prompt_identity=identity,
+                        transport_error=httpx.ConnectError("refused"),
+                        capture=Captured(),
+                    )
+                assert get_prefix_start_record().get(BUDGET_KEY, mode) == "oldstart00000000"
+        finally:
+            reset_prefix_warm_state()
+            reset_prefix_start_record()
+
 
 class TestTelemetryParity:
     @pytest.mark.asyncio

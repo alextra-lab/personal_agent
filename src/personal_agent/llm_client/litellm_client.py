@@ -2704,20 +2704,6 @@ class LiteLLMClient:
             warm_state.note_real_primary_call(
                 self.model_key, self._mode_name(), trace_ctx.session_id
             )
-            # FRE-1955: confirm the start only when it is the one that the check at gateway
-            # start computed for the owner's own form. A probe turn, a turn with a revealed tool
-            # and the turn of another user send other starts, so they never reach the record.
-            if (
-                warm_state.expected_start(self.model_key, self._mode_name()) == wire_start_hash
-                and get_prefix_start_record().get(self.model_key, self._mode_name())
-                != wire_start_hash
-            ):
-                await asyncio.to_thread(
-                    get_prefix_start_record().put,
-                    self.model_key,
-                    self._mode_name(),
-                    wire_start_hash,
-                )
 
         async with get_inference_concurrency_controller().request_slot(
             role=self.model_key,
@@ -2967,6 +2953,23 @@ class LiteLLMClient:
                     },
                 )
                 duration_ms = int((time.monotonic() - dispatch_start) * 1000)
+
+        # FRE-1955: the call succeeded, so the server has read this start. Confirm it in the
+        # record only when it is the one that the check at gateway start computed for the owner's
+        # own form. A probe turn, a turn with a revealed tool and the turn of another user send
+        # other starts, so they never reach the record. A failed or cancelled call never gets here.
+        if (
+            prompt_identity is not None
+            and prompt_identity.callsite == "orchestrator.primary"
+            and warm_state.expected_start(self.model_key, self._mode_name()) == wire_start_hash
+            and get_prefix_start_record().get(self.model_key, self._mode_name()) != wire_start_hash
+        ):
+            await asyncio.to_thread(
+                get_prefix_start_record().put,
+                self.model_key,
+                self._mode_name(),
+                wire_start_hash,
+            )
 
         # FRE-1614: after the slot is released, so the file write never holds the
         # deployment's concurrency slot.

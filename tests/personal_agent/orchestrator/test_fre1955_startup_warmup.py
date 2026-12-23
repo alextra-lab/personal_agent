@@ -19,6 +19,7 @@ import pytest
 
 from personal_agent.config import settings
 from personal_agent.config.env_loader import Environment
+from personal_agent.governance.models import Mode
 from personal_agent.llm_client.litellm_client import LiteLLMClient, PrefillResult
 from personal_agent.llm_client.prefix_start_record import (
     PrefixStartRecord,
@@ -31,13 +32,23 @@ from personal_agent.llm_client.prefix_warm_state import (
     reset_prefix_warm_state,
 )
 from personal_agent.llm_client.prompt_identity import derive_wire_start_hash
-from personal_agent.orchestrator import prefix_warmup
+from personal_agent.orchestrator import Channel, prefix_warmup
+from personal_agent.orchestrator.executor import execute_task_safe
 from personal_agent.orchestrator.prefix_warmup import (
     cancel_startup_warmup,
     schedule_startup_warmup,
     warm_at_gateway_start,
 )
-from personal_agent.owner_context import is_owner_turn
+from personal_agent.orchestrator.session import SessionManager
+from personal_agent.orchestrator.types import ExecutionContext
+from personal_agent.owner_context import (
+    bind_owner_turn,
+    is_owner_email,
+    is_owner_turn,
+    reset_owner_turn,
+)
+from personal_agent.telemetry.trace import TraceContext
+from tests.test_orchestrator.conftest import configure_mock_llm_client_model_configs
 
 # The fixture patches the module's function: keep the real one for the test of the path.
 _REAL_PATH_FN = prefix_start_record_path
@@ -364,10 +375,11 @@ async def test_a_mac_that_is_off_gives_one_log_line_and_one_later_try(
         await task
     failed = [kw for event, kw in lines if event == "prefix_warmup_failed"]
     assert len(recorder.calls) == 2  # the start, and one later try; not a loop
-    assert len(failed) == 2
-    assert all(
-        kw["trigger"] == "startup" and kw["error_type"] == "ConnectionError" for kw in failed
-    )
+    # One warning line for this gateway start. The failure of the later try is a debug line.
+    assert len(failed) == 1
+    assert failed[0]["trigger"] == "startup"
+    assert failed[0]["error_type"] == "ConnectionError"
+    assert failed[0]["retry_in_s"] == prefix_warmup._STARTUP_RETRY_DELAY_S
     client = prefix_warmup._local_primary_client(None, "standard")
     assert isinstance(client, LiteLLMClient)
     stored = _record().get(client.model_key, client.mode_name)
@@ -511,39 +523,42 @@ def test_the_hash_changes_with_each_part_of_the_start() -> None:
 
 
 # ── The trap: the warm-up must not cut the slot of a live chat ────────────
+#
+# Two steps decide the harm, and the tests model them apart:
+#   1. which slot a request lands in (the longest common prefix wins, else the first slot);
+#   2. what that slot was worth to the next request of the owner (a hybrid model restores a state
+#      only at a checkpoint, and the checkpoints sit at user messages and near the prompt end).
+# The warm-up then replaces the slot's content with its own short prompt.
 
 
-def _reusable_tokens(
-    old_prompt: list[str], new_prompt: list[str], old_checkpoints: list[int]
-) -> int:
-    """How much of an old saved state a new request can use, on a hybrid model.
-
-    The model keeps a recurrent state, so the server can restore a state only at a checkpoint.
-    FRE-1952 read the checkpoint rule in the engine source: checkpoints sit at user messages and
-    near the end of the prompt. A request can use the last checkpoint that sits at or before the
-    first position where the two prompts differ.
-    """
-    common = 0
-    for a, b in zip(old_prompt, new_prompt, strict=False):
-        if a != b:
+def _common(a: list[str], b: list[str]) -> int:
+    n = 0
+    for x, y in zip(a, b, strict=False):
+        if x != y:
             break
-        common += 1
-    return max((c for c in old_checkpoints if c <= common), default=0)
+        n += 1
+    return n
+
+
+def _reusable_tokens(slot_prompt: list[str], request: list[str], checkpoints: list[int]) -> int:
+    """What a slot is worth to a request: the last checkpoint at or before the first difference."""
+    common = _common(slot_prompt, request)
+    return max((c for c in checkpoints if c <= common), default=0)
 
 
 def _render(
     system: str, tools: list[dict[str, Any]], turns: list[tuple[str, str]], order: str
 ) -> list[str]:
-    """A rendered prompt as one unit per character, with the chat template's two orders."""
+    """A rendered prompt, one unit per character, in the two orders that a template may use."""
     tool_text = json.dumps(tools)
     start = f"{tool_text}{system}" if order == "tools_first" else f"{system}{tool_text}"
-    text = start + "".join(f"<{role}>{content}</{role}>" for role, content in turns)
-    return list(text)
+    return list(start + "".join(f"<{role}>{content}</{role}>" for role, content in turns))
 
 
-def _start_and_checkpoints(
+def _slot(
     system: str, tools: list[dict[str, Any]], order: str, turns: list[tuple[str, str]]
 ) -> tuple[list[str], list[int], int]:
+    """A slot's prompt, its checkpoints, and the length of its start."""
     start_len = len(_render(system, tools, [], order))
     prompt = _render(system, tools, turns, order)
     checkpoints: list[int] = []
@@ -552,70 +567,138 @@ def _start_and_checkpoints(
         position += len(f"<{role}>{content}</{role}>")
         if role == "user":
             checkpoints.append(position)
-    checkpoints.append(len(prompt))  # near the end of the prompt
+    checkpoints.append(len(prompt))
     return prompt, checkpoints, start_len
+
+
+_CHAT = [("user", "q1"), ("assistant", "a1"), ("user", "q2")]
+_NEXT = [*_CHAT, ("assistant", "a2"), ("user", "q3")]
+_SYSTEM = "You are Seshat."
+_SLOT_TOOLS = [{"name": "a", "description": "Do a."}]
 
 
 @pytest.mark.parametrize("order", ["tools_first", "system_first"])
 def test_a_changed_start_cannot_use_or_cut_any_old_slot(order: str) -> None:
-    """The proof of the rule, for both orders of the template.
+    """New start N differs from old start O before the end of O, so every O slot is worth nothing.
 
-    An old slot holds the old start O and a chat. The new start N differs from O at position d,
-    and d is smaller than the length of O. Every checkpoint of the slot sits after O. So the slot
-    gives a request that begins with N nothing to reuse, and the warm-up has nothing to cut.
+    Every checkpoint of an O slot sits after the end of O. The warm-up lands in an O slot (the
+    longest common prefix), and the content that it replaces gave the next request of this version
+    (which begins with N) nothing to reuse.
     """
-    chat = [("user", "q1"), ("assistant", "a1"), ("user", "q2")]
-    old_system, new_system = "You are Seshat.", "You are Seshat. A new rule."
-    old_tools = [{"name": "a", "description": "Do a."}]
-    new_tools = [{"name": "a", "description": "Do a, then b."}]
-    old_prompt, old_checkpoints, old_start_len = _start_and_checkpoints(
-        old_system, old_tools, order, chat
-    )
-    assert min(old_checkpoints) > old_start_len  # every checkpoint sits after the start
-
-    for system, tools in ((new_system, old_tools), (old_system, new_tools)):
-        new_prompt = _render(system, tools, [("user", "ready")], order)
-        assert _reusable_tokens(old_prompt, new_prompt, old_checkpoints) == 0
+    for system, tools in (
+        (_SYSTEM + " A new rule.", _SLOT_TOOLS),
+        (_SYSTEM, [{"name": "a", "description": "Do a, b."}]),
+    ):
+        slots = [_slot(_SYSTEM, _SLOT_TOOLS, order, _CHAT) for _ in range(3)]
+        assert min(min(cp) for _p, cp, _n in slots) > slots[0][2]
+        warm = _render(system, tools, [("user", "ready")], order)
+        landed = max(range(3), key=lambda i: _common(slots[i][0], warm))
+        nxt = _render(system, tools, _NEXT, order)  # the next question of the owner, version N
+        assert _reusable_tokens(slots[landed][0], nxt, slots[landed][1]) == 0
+        assert all(_reusable_tokens(p, nxt, cp) == 0 for p, cp, _n in slots)
 
 
 @pytest.mark.parametrize("order", ["tools_first", "system_first"])
-def test_an_unchanged_start_would_match_the_slot_of_a_live_chat(order: str) -> None:
-    """The other half: with an equal start the warm-up would land in a live slot. It is not sent."""
-    chat = [("user", "q1"), ("assistant", "a1"), ("user", "q2")]
-    system, tools = "You are Seshat.", [{"name": "a", "description": "Do a."}]
-    old_prompt, checkpoints, _ = _start_and_checkpoints(system, tools, order, chat)
-    # The warm-up request is the start, then one short user message. The old slot has the start
-    # and the first user message "q1": the first checkpoint is after "<user>q1</user>".
-    warm = _render(system, tools, [("user", "q1")], order)
-    assert _reusable_tokens(old_prompt, warm, checkpoints) > 0
+def test_an_unchanged_start_would_cut_the_slot_of_a_live_chat(order: str) -> None:
+    """With an equal start the warm-up lands in the live slot and ruins it. So it is not sent."""
+    live, live_cp, _n = _slot(_SYSTEM, _SLOT_TOOLS, order, _CHAT)
+    idle, idle_cp, _m = _slot("Another chat.", _SLOT_TOOLS, order, _CHAT)
+    slots = [(idle, idle_cp), (live, live_cp)]
+    warm = _render(_SYSTEM, _SLOT_TOOLS, [("user", "ready")], order)
+    landed = max(range(2), key=lambda i: _common(slots[i][0], warm))
+    assert landed == 1  # the live chat's slot has the longest common prefix
+    nxt = _render(_SYSTEM, _SLOT_TOOLS, _NEXT, order)
+    before = _reusable_tokens(live, nxt, live_cp)
+    assert before > 0  # the live chat was about to reuse its history
+    cut, cut_cp, _k = _slot(
+        _SYSTEM, _SLOT_TOOLS, order, [("user", "ready")]
+    )  # the slot, after the warm-up
+    assert _reusable_tokens(cut, nxt, cut_cp) == 0
 
 
 @pytest.mark.asyncio
-async def test_the_start_that_the_check_reads_is_the_start_of_a_turn(recorder: _Recorder) -> None:
-    """The hash and the request come from one builder: the warm-up sends what it hashed."""
+async def test_the_startup_hash_equals_the_hash_of_a_real_owner_turn(recorder: _Recorder) -> None:
+    """The property that the confirm rule and the live check rest on.
+
+    A real turn of the owner (the owner mark bound, the stanza set) goes through ``execute_task_safe``.
+    The arguments that it hands to the client, hashed by the client that the check uses, give the
+    hash that the check computed and expects.
+    """
+    mock_client = AsyncMock()
+    configure_mock_llm_client_model_configs(mock_client)
+    mock_client.respond.return_value = {
+        "role": "assistant",
+        "content": "Done.",
+        "tool_calls": [],
+        "reasoning_trace": None,
+        "usage": {"total_tokens": 10, "prompt_tokens": 8, "completion_tokens": 2},
+        "raw": {},
+        "cost_usd": 0.0,
+    }
+    manager = SessionManager()
+    session_id = manager.create_session(Mode.NORMAL, Channel.CHAT)
+    ctx = ExecutionContext(
+        session_id=session_id,
+        trace_id=TraceContext.new_trace().trace_id,
+        user_message="What is today's date?",
+        mode=Mode.NORMAL,
+        channel=Channel.CHAT,
+        operator_stanza=_STANZA,
+    )
+    with (
+        patch.object(settings, "gateway_auth_enabled", True),
+        patch.object(settings, "agent_owner_email", _OWNER_EMAIL),
+        patch("personal_agent.llm_client.factory.get_llm_client", return_value=mock_client),
+    ):
+        token = bind_owner_turn(is_owner_email(_OWNER_EMAIL))
+        try:
+            await execute_task_safe(ctx, manager)
+        finally:
+            reset_owner_turn(token)
+    real = mock_client.respond.call_args_list[0].kwargs
+    assert await _start() == "skipped_start_recorded"
+    client = prefix_warmup._local_primary_client(None, "standard")
+    assert isinstance(client, LiteLLMClient)
+    expected = get_prefix_warm_state().expected_start(client.model_key, client.mode_name)
+    real_hash = client.wire_start_hash(
+        messages=real["messages"],
+        system_prompt=real["system_prompt"],
+        tools=real["tools"],
+        trace_id="t",
+    )
+    assert expected is not None
+    assert real_hash == expected
+
+
+@pytest.mark.asyncio
+async def test_the_startup_events_name_the_hash_that_the_owners_call_logs(
+    recorder: _Recorder,
+) -> None:
+    """The live check compares ``wire_start_hash`` of the warm-up with the one of the first call."""
     assert await _start() == "skipped_start_recorded"
     reset_prefix_warm_state()
     reset_prefix_start_record()
-    with patch("personal_agent.orchestrator.prompts.WHO_YOU_ARE_PROMPT", "Changed."):
-        assert await _start() == "sent"
-    call = recorder.calls[0]
-    client: LiteLLMClient = call["client"]
-    sent_hash = client.wire_start_hash(
-        messages=call["messages"],
-        system_prompt=call["system_prompt"],
-        tools=call["tools"],
-        trace_id="t",
-    )
-    # A real turn: the same system prompt and tools, a long chat after them.
-    turn_hash = client.wire_start_hash(
-        messages=[
-            {"role": "user", "content": "What is today's date?"},
-            {"role": "assistant", "content": "x"},
-            {"role": "user", "content": "And tomorrow?"},
-        ],
-        system_prompt=call["system_prompt"],
-        tools=call["tools"],
-        trace_id="t",
-    )
-    assert sent_hash == turn_hash
-    assert _record().get(client.model_key, client.mode_name) == sent_hash
+    seen: list[tuple[str, dict[str, Any]]] = []
+    real_info = prefix_warmup.log.info
+
+    def _spy(event: str, **kw: Any) -> Any:
+        seen.append((event, kw))
+        return real_info(event, **kw)
+
+    with (
+        patch("personal_agent.orchestrator.prompts.WHO_YOU_ARE_PROMPT", "Changed."),
+        patch.object(prefix_warmup.log, "info", _spy),
+    ):
+        details: dict[str, str] = {}
+        assert (
+            await warm_at_gateway_start(effort_level="standard", trace_id="t", details=details)
+            == "sent"
+        )
+    client = prefix_warmup._local_primary_client(None, "standard")
+    assert isinstance(client, LiteLLMClient)
+    expected = get_prefix_warm_state().expected_start(client.model_key, client.mode_name)
+    events = {event: kw for event, kw in seen if event.startswith("prefix_warmup_")}
+    assert events["prefix_warmup_started"]["wire_start_hash"] == expected
+    assert events["prefix_warmup_completed"]["wire_start_hash"] == expected
+    assert details["wire_start_hash"] == expected
+    assert details["recorded_start_hash"] != expected  # the old start, which the record held

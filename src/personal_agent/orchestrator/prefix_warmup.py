@@ -428,6 +428,7 @@ async def _send(
     trace_id: str,
     tools: list[dict[str, Any]],
     system_prompt: str,
+    start_hash: str | None = None,
 ) -> None:
     """Register the warm-up, send the prefill-only request and log it.
 
@@ -439,6 +440,7 @@ async def _send(
         trace_id: The warm-up's trace id.
         tools: The tool definitions.
         system_prompt: The static system prompt.
+        start_hash: The ``wire_start_hash`` of the request, logged on the events (gateway start).
 
     Raises:
         Exception: Any failure of the request. The prefix is then marked as not warm.
@@ -447,6 +449,7 @@ async def _send(
     state = get_prefix_warm_state()
     key = client.model_key
     mode_name = client.mode_name
+    hash_field: dict[str, str] = {} if start_hash is None else {"wire_start_hash": start_hash}
     task = asyncio.current_task()
     if task is not None:
         state.start_warmup(key, mode_name, session_id, task)
@@ -459,6 +462,7 @@ async def _send(
         trigger=trigger,
         tool_count=len(tools),
         trace_id=trace_id,
+        **hash_field,
     )
     try:
         result = await client.prefill_only(
@@ -488,6 +492,7 @@ async def _send(
         input_tokens=result.prompt_tokens,
         cache_read_tokens=result.cached_tokens,
         trace_id=trace_id,
+        **hash_field,
     )
 
 
@@ -571,14 +576,18 @@ async def _run_startup() -> None:
     used the start itself. Every failure is caught and logged.
     """
     await asyncio.sleep(_STARTUP_DELAY_S)
-    retry = await _startup_pass()
+    retry = await _startup_pass(first_try=True)
     if retry:
         await asyncio.sleep(_STARTUP_RETRY_DELAY_S)
-        await _startup_pass()
+        await _startup_pass(first_try=False)
 
 
-async def _startup_pass() -> bool:
+async def _startup_pass(*, first_try: bool) -> bool:
     """Run the start-up warm-up for each level once.
+
+    Args:
+        first_try: True for the first pass. Its failure is the one warning line of this start.
+            The failure of the later try goes to the debug log.
 
     Returns:
         True when the one later try is worth it.
@@ -586,8 +595,11 @@ async def _startup_pass() -> bool:
     retry = False
     for level in _STARTUP_LEVELS:
         trace_id = uuid4().hex
+        details: dict[str, str] = {}
         try:
-            outcome = await warm_at_gateway_start(effort_level=level, trace_id=trace_id)
+            outcome = await warm_at_gateway_start(
+                effort_level=level, trace_id=trace_id, details=details
+            )
         except asyncio.CancelledError:
             log.info(
                 "prefix_warmup_cancelled",
@@ -595,11 +607,14 @@ async def _startup_pass() -> bool:
                 seshat_effort=level,
                 trigger="startup",
                 trace_id=trace_id,
+                **details,
             )
             raise
         except Exception as exc:
-            # The Mac being off lands here: one line, then the one later try.
-            log.warning(
+            # The Mac being off lands here. One warning line per gateway start, then the one
+            # later try. The failure of that try is logged at debug level.
+            emit = log.warning if first_try else log.debug
+            emit(
                 "prefix_warmup_failed",
                 session_id=_STARTUP_SESSION,
                 seshat_effort=level,
@@ -607,6 +622,8 @@ async def _startup_pass() -> bool:
                 error_type=type(exc).__name__,
                 error=str(exc)[:200],
                 trace_id=trace_id,
+                **({"retry_in_s": _STARTUP_RETRY_DELAY_S} if first_try else {}),
+                **details,
             )
             retry = True
             continue
@@ -618,12 +635,15 @@ async def _startup_pass() -> bool:
                 seshat_effort=level,
                 trigger="startup",
                 trace_id=trace_id,
+                **details,
             )
         retry = retry or outcome in _RETRY_OUTCOMES
     return retry
 
 
-async def warm_at_gateway_start(*, effort_level: EffortLevel, trace_id: str) -> WarmupOutcome:
+async def warm_at_gateway_start(
+    *, effort_level: EffortLevel, trace_id: str, details: dict[str, str] | None = None
+) -> WarmupOutcome:
     """Read the owner's prompt start of one level once, when it changed since the last version.
 
     The start is built as a turn of the owner builds it (:func:`_build_start`) and hashed from
@@ -633,6 +653,9 @@ async def warm_at_gateway_start(*, effort_level: EffortLevel, trace_id: str) -> 
     Args:
         effort_level: The level whose start to read.
         trace_id: The warm-up's own trace id.
+        details: A dict that the function fills for the caller's log line, once it knows them:
+            ``wire_start_hash`` (the start that it computed) and ``recorded_start_hash`` (the
+            hash that the record held, when it held one).
 
     Returns:
         The outcome: ``SENT``, or one ``SKIPPED_*`` member. ``SKIPPED_START_RECORDED`` means that
@@ -680,6 +703,10 @@ async def warm_at_gateway_start(*, effort_level: EffortLevel, trace_id: str) -> 
     get_prefix_warm_state().expect_start(key, mode_name, start_hash)
     record = get_prefix_start_record()
     stored = await asyncio.to_thread(record.get, key, mode_name)
+    if details is not None:
+        details["wire_start_hash"] = start_hash
+        if stored is not None:
+            details["recorded_start_hash"] = stored
     if stored is None:
         # The first start with this record (or a lost file). The live slots probably hold this
         # very start, and a warm-up would then cut their history. Record it and send nothing.
@@ -698,6 +725,7 @@ async def warm_at_gateway_start(*, effort_level: EffortLevel, trace_id: str) -> 
         trace_id=trace_id,
         tools=tools,
         system_prompt=system_prompt,
+        start_hash=start_hash,
     )
     await asyncio.to_thread(record.put, key, mode_name, start_hash)
     return WarmupOutcome.SENT

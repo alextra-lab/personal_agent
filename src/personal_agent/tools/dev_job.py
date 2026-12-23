@@ -1,7 +1,8 @@
 """The tool that starts a dev-agent job (ADR-0159 D10.1–D10.5; FRE-1687).
 
-``start_dev_job`` hands a build or a fix of an interactive page, or a build of a Python program, to
-the development agent (``kind`` ``page`` or ``python``, ADR-0159 Amendment 1 A3). Every
+``start_dev_job`` hands a build or a fix of an interactive page, or a build of a Python or Rust
+program, to the development agent (``kind`` ``page``, ``python`` or ``rust``, ADR-0159 Amendments 1
+and 2). Every
 call asks: ``config/governance/permissions.yaml`` holds an explicit ``ask`` rule for it in every
 mode, so the card offers "allow once" only (D10.2).
 
@@ -64,7 +65,7 @@ MAX_TASK_CHARS = 8000
 _ARGUMENT_NAMES = frozenset({"task", "mode", "kind", "artifact_id", "type", "name"})
 
 #: The kinds of job (ADR-0159 A3.1).
-_KINDS: tuple[JobKind, ...] = ("page", "python")
+_KINDS: tuple[JobKind, ...] = ("page", "python", "rust")
 
 #: Added to every task text, after the model's own text (ADR-0159 A3.2). It states the rule that
 #: each ``AGENTS.md`` states too, so the agent reads it in the task and in the repo.
@@ -78,6 +79,12 @@ _REQUIREMENTS: dict[JobKind, str] = {
         "that fit this program, and run them before you end. Run the tests with no install, "
         "through PYTHONPATH, with no test that starts a console script by name or reads "
         "installed package metadata. The repo's AGENTS.md says how."
+    ),
+    "rust": (
+        "Requirements that apply to this job: this is a Cargo project. Write tests and a "
+        "validation that fit this program, and run them before you end. Use only crates from "
+        "crates.io, commit Cargo.lock, and pass cargo clippy with warnings as errors. The "
+        "repo's AGENTS.md says how."
     ),
 }
 
@@ -104,15 +111,14 @@ start_dev_job_tool = ToolDefinition(
     description=(
         "Start a development agent job for a build that needs its own git repo and its own "
         "tests. kind 'page' builds or fixes one interactive HTML page, tests it in a browser, and "
-        "publishes it as an artifact. kind 'python' builds a Python program (a uv project) with "
-        "pytest tests, and publishes no artifact: the result is the repo. For a quick draft of a "
-        "page with no repo and no tests, use artifact_draft. The user approves every job on a "
-        "card that shows its kind. The call returns at once with the job id; the job runs for "
-        "minutes, and its result arrives on the job card. mode 'fix' works only for kind 'page'. "
-        "Only one job runs at a time. The job gets its own private repo, named "
-        "<type>-<name>-<job id>: the card shows the final name. The task text is fixed at the "
-        "start: finish it first, and ask the owner if it is not final. The owner can stop a job "
-        "on its card."
+        "publishes it as an artifact. kind 'python' or 'rust' builds a program with its own "
+        "tests and publishes no artifact: the result is the repo. Rust code is built only with "
+        "this tool: no other tool has cargo. For a quick draft of a page with no repo and no "
+        "tests, use artifact_draft. The user approves every job on a card that shows its kind. "
+        "The call returns at once; the job runs for minutes, and its result arrives on the job "
+        "card. mode 'fix' works only for kind 'page'. Only one job runs at a time. The repo is "
+        "named <type>-<name>-<job id>. The task text is fixed at the start: finish it first, and "
+        "ask the owner if it is not final. The owner can stop a job on its card."
     ),
     category="dev_agent",
     parameters=[
@@ -120,7 +126,7 @@ start_dev_job_tool = ToolDefinition(
             name="task",
             type="string",
             description=(
-                "What the page must do or what to fix, in full: the agent sees only this text "
+                "What to build or fix, in full: the agent sees only this text "
                 f"and, for a fix, the page. At most {MAX_TASK_CHARS} characters."
             ),
             required=True,
@@ -135,9 +141,9 @@ start_dev_job_tool = ToolDefinition(
         ToolParameter(
             name="kind",
             type="string",
-            description="'page' for an interactive HTML page, or 'python' for a Python program.",
+            description="'page', 'python' or 'rust'.",
             required=True,
-            json_schema={"type": "string", "enum": ["page", "python"]},
+            json_schema={"type": "string", "enum": ["page", "python", "rust"]},
         ),
         ToolParameter(
             name="artifact_id",
@@ -239,10 +245,10 @@ def _artifact_uuid(mode: str, artifact_id: str | None) -> UUID | None:
 
 
 def _job_kind(kind: object, mode: str) -> JobKind:
-    """Validate the kind, and refuse a Python job with mode ``fix`` (ADR-0159 A3.1).
+    """Validate the kind, and refuse a program job with mode ``fix`` (ADR-0159 A3.1, Amendment 2 B8).
 
-    A ``rust`` or ``go`` job is a kind of the code and the schema (Amendment 2, B1), and it is
-    refused here until its stage is live (``LIVE_KINDS``). The tool text does not offer it.
+    A ``go`` job is a kind of the code and the schema (Amendment 2, B1), and it is refused here
+    until its stage is live (``LIVE_KINDS``). The tool text does not offer it.
 
     Args:
         kind: The kind argument.
@@ -253,28 +259,28 @@ def _job_kind(kind: object, mode: str) -> JobKind:
 
     Raises:
         DevJobError: ``invalid_arguments`` for a missing or unknown kind, a kind that is not live
-            yet, or ``python`` with ``fix``.
+            yet, or a program kind (``python``, ``rust``) with ``fix``.
     """
-    if kind in ("rust", "go") and kind not in LIVE_KINDS:
+    if kind == "go" and kind not in LIVE_KINDS:
         raise _refuse(
             "invalid_arguments",
-            f"kind '{kind}' is not available yet: its sandbox is not live.",
-            "Call again with kind 'page' for an interactive page, or 'python' for a program. "
-            "Tell the user that the other kind is not available yet.",
+            "kind 'go' is not available yet: its sandbox is not live.",
+            "Call again with kind 'page' for an interactive page, 'python' or 'rust' for a "
+            "program. Tell the user that Go is not available yet.",
         )
-    if kind == "python" and mode == "fix":
+    if kind in ("python", "rust") and mode == "fix":
         raise _refuse(
             "invalid_arguments",
-            "kind 'python' takes mode 'build' only: a Python job publishes no artifact that a "
+            f"kind '{kind}' takes mode 'build' only: a program job publishes no artifact that a "
             "fix could name.",
             "Call again with mode 'build', or with kind 'page' to fix a page.",
         )
-    if kind == "page" or kind == "python":
+    if kind == "page" or kind == "python" or kind == "rust":
         return kind
     raise _refuse(
         "invalid_arguments",
-        "kind must be 'page' or 'python'.",
-        "Call again with kind 'page' for an interactive page, or 'python' for a program.",
+        "kind must be 'page', 'python' or 'rust'.",
+        "Call again with kind 'page' for an interactive page, 'python' or 'rust' for a program.",
     )
 
 
@@ -423,8 +429,8 @@ async def start_dev_job_pre_card_check(
 
     Raises:
         DevJobError: ``not_available``, ``invalid_arguments`` (also for an argument that is not
-            one of the tool's six, for a type or name that breaks a rule, and for ``python`` with
-            ``fix``), ``job_active`` or ``month_cap_reached``.
+            one of the tool's six, for a type or name that breaks a rule, and for ``python`` or ``rust``
+            with ``fix``), ``job_active`` or ``month_cap_reached``.
     """
     extra = sorted(str(name) for name in arguments if name not in _ARGUMENT_NAMES)
     if extra:
@@ -537,7 +543,7 @@ async def start_dev_job_executor(
     Args:
         task: The task for the agent.
         mode: ``build`` or ``fix``.
-        kind: ``page`` or ``python``. ``python`` takes mode ``build`` only.
+        kind: ``page``, ``python`` or ``rust``. ``python`` and ``rust`` take mode ``build`` only.
         artifact_id: The artifact to fix, for ``fix``.
         type: What the new repo contains: ``page``, ``app``, ``script`` or ``lib``.
         name: The repo's content in 2 to 5 words.

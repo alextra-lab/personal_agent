@@ -24,7 +24,7 @@ import os
 import tarfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
 
 import structlog
@@ -50,6 +50,10 @@ from personal_agent.dev_agent.toolkit import (
     toolkit_digest,
 )
 from personal_agent.exceptions import DevAgentLaunchError
+
+if TYPE_CHECKING:
+    # jobs imports git_mirror, which imports this module: the import is for the annotations only.
+    from personal_agent.dev_agent.jobs import JobKind
 
 log = structlog.get_logger(__name__)
 
@@ -98,6 +102,22 @@ def workspace_volume_name(job_id: UUID) -> str:
         A Docker volume name.
     """
     return f"seshat-dev-ws-{job_id}"
+
+
+def build_volume_name(job_id: UUID) -> str:
+    """Return the name of a Rust job's build volume (ADR-0159 Amendment 2, B2.4).
+
+    It holds ``CARGO_HOME``, the target folder and the temporary files of the agent, outside the
+    workspace, so the handoff never reads it. A named volume has no size cap of its own: the size
+    watcher enforces ``volume_caps_mb`` of the ``rust_agent`` profile.
+
+    Args:
+        job_id: The job.
+
+    Returns:
+        A Docker volume name.
+    """
+    return f"seshat-dev-build-{job_id}"
 
 
 def handoff_container_name(job_id: UUID) -> str:
@@ -535,10 +555,12 @@ class AgentLauncher(Protocol):
         job_token: str,
         server_password: str,
         workspace: bytes | None = None,
+        kind: JobKind = "page",
     ) -> None:
         """Start the job's agent container with a new workspace volume.
 
-        ``workspace`` is a tar that is copied into the volume before the container starts.
+        ``workspace`` is a tar that is copied into the volume before the container starts. ``kind``
+        picks the profile: a ``rust`` job runs in the ``rust_agent`` profile, with a build volume.
         """
         ...
 
@@ -585,6 +607,7 @@ class DockerLauncher:
         fetch_network_name: str | None = None,
         rust_check_profile: ContainerProfile | None = None,
         rust_fetch_profile: ContainerProfile | None = None,
+        rust_agent_profile: ContainerProfile | None = None,
         runner: CommandRunner = run_command,
         bytes_runner: BytesRunner | None = None,
     ) -> None:
@@ -606,6 +629,8 @@ class DockerLauncher:
             rust_check_profile: The ``rust_check`` profile. Required for the check of a Rust job
                 (ADR-0159 Amendment 2, B5.3, FRE-1965).
             rust_fetch_profile: The ``rust_fetch`` profile. Required for the check of a Rust job.
+            rust_agent_profile: The ``rust_agent`` profile. Required to start a Rust job
+                (ADR-0159 Amendment 2, B3, FRE-1966).
             runner: Runs the ``docker`` CLI. Tests pass a fake.
             bytes_runner: Runs the ``docker`` CLI with binary input or output. Defaults to
                 :func:`run_bytes`.
@@ -622,6 +647,7 @@ class DockerLauncher:
         self._fetch_network = fetch_network_name
         self._rust_check = rust_check_profile
         self._rust_fetch = rust_fetch_profile
+        self._rust_agent = rust_agent_profile
         self._run = runner
         self._run_bytes: BytesRunner = bytes_runner or run_bytes
 
@@ -668,6 +694,7 @@ class DockerLauncher:
         job_token: str,
         server_password: str,
         workspace: bytes | None = None,
+        kind: JobKind = "page",
     ) -> None:
         """Start the job's agent container (D3.1–D3.3).
 
@@ -677,30 +704,47 @@ class DockerLauncher:
             server_password: The new OpenCode server password (D6).
             workspace: A tar of the gateway's clone (D8.4). ``docker cp -a`` copies it into the
                 new workspace volume, with the tar's owners, before the container starts.
+            kind: The kind of the job. A ``rust`` job runs in the ``rust_agent`` profile: its own
+                image, a build volume at ``/build`` and no toolkit. Any other kind runs in the
+                ``agent`` profile.
 
         Raises:
-            DevAgentLaunchError: If the toolkit volume is missing or a Docker call fails.
+            DevAgentLaunchError: If the toolkit volume is missing, a ``rust`` job has no
+                ``rust_agent`` profile, or a Docker call fails.
             DevAgentToolkitError: If a file of the toolkit volume is missing, changed or extra.
         """
-        await self._verify_toolkit()
         volume = workspace_volume_name(job_id)
-        await self._require(
-            "workspace volume create",
-            "volume",
-            "create",
-            "--label",
-            f"{JOB_LABEL}={job_id}",
-            "--label",
-            f"{SCOPE_LABEL}={self._scope}",
-            volume,
-        )
+        volumes = {"/workspace": volume}
+        if kind == "rust":
+            if self._rust_agent is None:
+                raise DevAgentLaunchError("the launcher has no rust_agent profile")
+            profile = self._rust_agent
+            volumes["/build"] = build_volume_name(job_id)
+        else:
+            # The toolkit is mounted in the agent profile only. A Rust job does not mount it.
+            await self._verify_toolkit()
+            profile = self._profile
+            volumes["/srv/artifact-lib"] = self._toolkit
+        for created in (volume, volumes.get("/build")):
+            if created is None:
+                continue
+            await self._require(
+                "workspace volume create",
+                "volume",
+                "create",
+                "--label",
+                f"{JOB_LABEL}={job_id}",
+                "--label",
+                f"{SCOPE_LABEL}={self._scope}",
+                created,
+            )
         name = agent_container_name(job_id)
         args = build_create_args(
-            self._profile,
+            profile,
             name=name,
             network_name=self._network,
             labels={JOB_LABEL: str(job_id), SCOPE_LABEL: self._scope, f"{JOB_LABEL}.kind": "agent"},
-            volumes={"/workspace": volume, "/srv/artifact-lib": self._toolkit},
+            volumes=volumes,
         )
         env = dict(os.environ)
         env["SESHAT_JOB_TOKEN"] = job_token

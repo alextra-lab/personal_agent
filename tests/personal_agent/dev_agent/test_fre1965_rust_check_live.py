@@ -711,6 +711,26 @@ class TestGoodRepos:
         crates = re.search(r"fetched (\d+) crates", first.messages("fetch"))
         assert crates and int(crates.group(1)) > 10
 
+    async def test_the_rust_template_of_the_job_passes_its_own_check(
+        self,
+        live,
+        checker,
+        stored,  # type: ignore[no-untyped-def]  # noqa: F811
+    ) -> None:
+        """FRE-1966 (B10, stage 4): the repo that a Rust job starts from passes the check as it is."""
+        from personal_agent.dev_agent.repo_pipeline import DEFAULT_RUST_TEMPLATE_DIR
+
+        files = {
+            str(path.relative_to(DEFAULT_RUST_TEMPLATE_DIR)): path.read_text()
+            for path in sorted(DEFAULT_RUST_TEMPLATE_DIR.rglob("*"))
+            if path.is_file()
+        }
+        assert {"Cargo.toml", "Cargo.lock", "src/main.rs", "src/lib.rs", "AGENTS.md"} <= set(files)
+        out = await _check(live, checker, stored, files)
+        assert out.passed, [(n, out.messages(n)) for n in out.failed()]
+        assert _tests_passed(out.messages("test")) == 3
+        assert "fetched 0 crates" in out.messages("fetch")
+
     async def test_the_sandbox_facts_hold_inside_the_check(self, live, checker, stored) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
         """The repo's own tests assert: no network, read-only repo and vendor folder, not root."""
         out = await _check(live, checker, stored, nodep(**{"tests/sandbox.rs": SANDBOX_TESTS}))

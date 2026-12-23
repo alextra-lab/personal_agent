@@ -68,8 +68,9 @@ class TestTheKindsInTheCode:
     def test_the_job_kind_names_four_kinds(self) -> None:
         assert set(jobs.JobKind.__args__) == {"page", "python", "rust", "go"}  # type: ignore[attr-defined]
 
-    def test_only_page_and_python_are_live(self) -> None:
-        assert jobs.LIVE_KINDS == frozenset({"page", "python"})
+    def test_only_go_is_not_live(self) -> None:
+        # FRE-1966 made rust live. FRE-1968 makes go live.
+        assert jobs.LIVE_KINDS == frozenset({"page", "python", "rust"})
 
     @pytest.mark.parametrize(
         ("kind", "toolchain"),
@@ -117,7 +118,7 @@ class TestNotAPageIsTheRule:
             checker=checker,  # type: ignore[arg-type]
         )
 
-    @pytest.mark.parametrize("kind", ["rust", "go"])
+    @pytest.mark.parametrize("kind", ["go"])
     async def test_a_job_of_a_kind_that_is_not_live_is_refused_at_prepare(self, kind: str) -> None:
         fence = MagicMock()
         with pytest.raises(DevJobRefusedError) as refused:
@@ -125,7 +126,7 @@ class TestNotAPageIsTheRule:
         assert refused.value.reason == "kind_not_live"
         fence.run.assert_not_called()
 
-    @pytest.mark.parametrize("kind", ["rust", "go"])
+    @pytest.mark.parametrize("kind", ["go"])
     async def test_a_job_of_a_kind_that_is_not_live_is_refused_at_the_check(
         self, kind: str
     ) -> None:

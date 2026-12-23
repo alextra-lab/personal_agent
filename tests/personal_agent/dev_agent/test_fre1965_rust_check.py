@@ -703,10 +703,10 @@ class TestTheWiring:
         assert '"100000"' in fetch
         assert '"1500"' in fetch  # crates (B5.2 step 6)
 
-    def test_the_stage_1_guard_still_holds_rust_is_not_live(self) -> None:
+    def test_the_stage_1_guard_still_holds_go_is_not_live(self) -> None:
         from personal_agent.dev_agent.jobs import LIVE_KINDS
 
-        assert LIVE_KINDS == frozenset({"page", "python"})
+        assert LIVE_KINDS == frozenset({"page", "python", "rust"})
 
     def test_the_check_image_is_the_image_of_both_profiles(self) -> None:
         profiles = load_profiles()

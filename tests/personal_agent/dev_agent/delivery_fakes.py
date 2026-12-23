@@ -99,9 +99,14 @@ class CommittingLauncher(FakeLauncher):
         job_token: str,
         server_password: str,
         workspace: bytes | None = None,
+        kind: str = "page",
     ) -> None:
         await super().start(
-            job_id, job_token=job_token, server_password=server_password, workspace=workspace
+            job_id,
+            job_token=job_token,
+            server_password=server_password,
+            workspace=workspace,
+            kind=kind,
         )
         seed = self.seeds[job_id]
         ws = unpack(workspace or b"", self.tmp / f"ws-{job_id}")

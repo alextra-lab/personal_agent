@@ -796,7 +796,11 @@ class JobSupervisor:
         async def start(conn: asyncpg.Connection) -> None:
             del conn
             await self._launcher.start(
-                job.id, job_token=token, server_password=password, workspace=prepared.workspace
+                job.id,
+                job_token=token,
+                server_password=password,
+                workspace=prepared.workspace,
+                kind=job.kind,
             )
 
         await fence.run("start_container", start, mark_started=True)

@@ -61,7 +61,7 @@ def _open_meteo(request: httpx.Request) -> httpx.Response:
 def test_tool_parameters() -> None:
     """AC-1: location, latitude, longitude and days, all optional."""
     params = {p.name: p for p in weather_tool.parameters}
-    assert set(params) == {"location", "latitude", "longitude", "days", "region"}
+    assert set(params) == {"location", "latitude", "longitude", "days", "region", "hourly"}
     assert not any(p.required for p in params.values())
 
 
@@ -113,9 +113,9 @@ async def test_days_is_clamped_to_1_7(
 
 @pytest.mark.asyncio
 async def test_forecast_request_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    """AC-2: the forecast asks for current, hourly and daily fields with timezone=auto."""
+    """AC-2: the forecast asks for current, hourly (FRE-1962: on request) and daily fields."""
     seen = _install(monkeypatch, _open_meteo)
-    await weather_executor(latitude=45.75, longitude=4.85, ctx=_CTX)
+    await weather_executor(latitude=45.75, longitude=4.85, hourly=True, ctx=_CTX)
 
     url = seen[0].url
     assert f"{url.scheme}://{url.host}{url.path}" == "https://api.open-meteo.com/v1/forecast"
@@ -140,7 +140,7 @@ async def test_forecast_request_fields(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_the_15_00_values_sit_on_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
     """The saved response holds 19.6 °C, 0.0 mm, 10 %, 14.0 km/h, code 3 at 15:00 on 11 Nov."""
     _install(monkeypatch, _open_meteo)
-    out = await weather_executor(location="Lyon", ctx=_CTX)
+    out = await weather_executor(location="Lyon", hourly=True, ctx=_CTX)
 
     lines = [ln for ln in out["text"].splitlines() if ln.startswith("2026-11-11 15:00")]
     assert len(lines) == 1
@@ -151,9 +151,9 @@ async def test_the_15_00_values_sit_on_one_line(monkeypatch: pytest.MonkeyPatch)
 
 @pytest.mark.asyncio
 async def test_one_line_per_hour_and_per_day(monkeypatch: pytest.MonkeyPatch) -> None:
-    """AC-2: every hour and every day of the saved response has exactly one line."""
+    """AC-2: every hour (on request) and every day of the saved response has one line."""
     _install(monkeypatch, _open_meteo)
-    out = await weather_executor(location="Lyon", ctx=_CTX)
+    out = await weather_executor(location="Lyon", hourly=True, ctx=_CTX)
     text = out["text"]
 
     for stamp in _FORECAST["hourly"]["time"]:

@@ -3,9 +3,10 @@
 A forecast is structured data, so it gets its own tool rather than a web_search category.
 Open-Meteo is free and needs no key. A place name is geocoded with Open-Meteo's geocoding
 API; coordinates skip that step, except when a name comes with them: then the name is geocoded
-and the coordinates are checked against it (FRE-1940). The result text has one line per hour
-and one per day, each with its local time and values with units, and the result's ``url`` is
-the forecast request, so grounding can cite it (``ENTRY_SOURCE_TOOLS``).
+and the coordinates are checked against it (FRE-1940). The result text has the present weather
+and one line per day, each with its local time and values with units; ``hourly=true`` adds one
+line per hour (FRE-1962: the hourly lines were 80 % of a 4,300 token answer). The result's
+``url`` is the forecast request, so grounding can cite it (``ENTRY_SOURCE_TOOLS``).
 """
 
 from __future__ import annotations
@@ -56,6 +57,8 @@ GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 
 _DEFAULT_DAYS = 3
+#: Hourly lines for a day cost as much as the rest of the answer, so an hourly ask is for today.
+_DEFAULT_HOURLY_DAYS = 1
 _MAX_DAYS = 7
 _CURRENT_FIELDS = ("temperature_2m", "precipitation", "wind_speed_10m", "weather_code")
 _HOURLY_FIELDS = (
@@ -127,23 +130,24 @@ def describe_weather_code(code: object) -> str:
 weather_tool = ToolDefinition(
     name="weather",
     description=(
-        "Get the weather forecast for a place from Open-Meteo: current conditions, one line "
-        "per hour and one line per day, in the place's local time, with units. "
-        "Use it for any weather, temperature, rain or wind question; do not use web_search "
-        "for a forecast. When the user named a place, pass that name as location and nothing "
-        "else: never add coordinates that you know from memory. Pass latitude and longitude "
-        "only when a tool returned them, as it returned them. "
-        "Many places share a name. When the user or the conversation makes clear which region, "
-        "state or country is meant, pass it as region, or write it after the name "
+        "Get the weather forecast for a place from Open-Meteo: current conditions and one line "
+        "per day, in local time, with units. hourly=true adds one line per hour, only for a "
+        "question about hours of the day. "
+        "Use it for any weather, temperature, rain or wind question, not web_search. "
+        "When the user named a place, pass it as location and nothing else: never add "
+        "coordinates from memory. Pass latitude and longitude only when a tool returned them, "
+        "as returned. "
+        "When the user or the conversation makes clear which region, state or country is meant, "
+        "pass it as region (English or local name), or write it after the name "
         "('Paris, Texas'); never invent one. If the name alone is not enough, the result is an "
         "error that lists the places: ask the user which one, then call again with region. "
-        "When several places match and one is chosen, the note says why: say which place the "
-        "forecast is for. matched_by says how the place was decided. "
+        "When several places match, the note names the chosen place and the others: say which "
+        "place the forecast is for. matched_by says how the place was decided. "
         "If a name and coordinates disagree by more than 25 km, the forecast is for the name and "
-        "the result says so. Coordinates alone have no place name: the result says so. Name a "
-        "place only when a tool of this turn returned its name. days is 1 to 7 (default 3). "
+        "the result says so. Coordinates alone have no place name: name a place only when a "
+        "tool of this turn returned its name. days is 1 to 7 (default 3, 1 with hourly). "
         "The result's url is citable. "
-        'Examples: weather(location="Lyon"), weather(location="Tokyo", days=1), '
+        'Examples: weather(location="Lyon"), weather(location="Tokyo", hourly=true), '
         'weather(location="Springfield", region="Illinois").'
     ),
     category="network",
@@ -151,10 +155,7 @@ weather_tool = ToolDefinition(
         ToolParameter(
             name="location",
             type="string",
-            description=(
-                "Place name to geocode, e.g. 'Lyon' or 'Berlin'. A bare city name works best. "
-                "Pass the name the user gave."
-            ),
+            description=("The place name the user gave, e.g. 'Lyon'. A bare city name works best."),
             required=False,
             default=None,
             json_schema=None,
@@ -163,8 +164,8 @@ weather_tool = ToolDefinition(
             name="region",
             type="string",
             description=(
-                "Region, state or country of the place, only when the user or the conversation "
-                "made it clear, e.g. 'Texas' or 'France'. It narrows the places of that name."
+                "Region, state or country, only when made clear, e.g. 'Texas'. It narrows the "
+                "places of that name."
             ),
             required=False,
             default=None,
@@ -173,7 +174,7 @@ weather_tool = ToolDefinition(
         ToolParameter(
             name="latitude",
             type="number",
-            description="Latitude in degrees (-90 to 90), only as a tool returned it. Use with longitude.",
+            description="Degrees, only as a tool returned it. Use with longitude.",
             required=False,
             default=None,
             json_schema=None,
@@ -182,7 +183,7 @@ weather_tool = ToolDefinition(
         ToolParameter(
             name="longitude",
             type="number",
-            description="Longitude in degrees (-180 to 180), only as a tool returned it. Use with latitude.",
+            description="Degrees, only as a tool returned it. Use with latitude.",
             required=False,
             default=None,
             json_schema=None,
@@ -192,6 +193,14 @@ weather_tool = ToolDefinition(
             name="days",
             type="number",
             description="Forecast days, 1 to 7 (default 3).",
+            required=False,
+            default=None,
+            json_schema=None,
+        ),
+        ToolParameter(
+            name="hourly",
+            type="boolean",
+            description="One line per hour (default false).",
             required=False,
             default=None,
             json_schema=None,
@@ -206,7 +215,7 @@ weather_tool = ToolDefinition(
     timeout_seconds=30,
     error_codes=error_codes(WeatherError),
     max_result_tokens=12_000,
-    truncation_next_action="Call weather again with fewer days.",
+    truncation_next_action="Call weather again with fewer days or without hourly.",
 )
 
 
@@ -248,13 +257,16 @@ def _units(data: Mapping[str, object], key: str) -> dict[str, str]:
     return {k: str(v) for k, v in _mapping(data.get(key)).items()}
 
 
-def format_forecast(data: Mapping[str, object], place: str, note: str | None = None) -> str:
-    """Render an Open-Meteo forecast response as text, one line per day and per hour.
+def format_forecast(
+    data: Mapping[str, object], place: str, note: str | None = None, *, hourly: bool = False
+) -> str:
+    """Render an Open-Meteo forecast response as text: the present weather and one line per day.
 
     Args:
         data: The parsed forecast response.
         place: How to name the place in the header line.
         note: A sentence for the line after the header (a correction or a caveat), if any.
+        hourly: Also write one line per hour (FRE-1962: they are most of the size of an answer).
 
     Returns:
         The text. Times are the place's local time (the request uses ``timezone=auto``).
@@ -290,11 +302,14 @@ def format_forecast(data: Mapping[str, object], place: str, note: str | None = N
             f"precipitation {_with_unit(row['precipitation_sum'], du.get('precipitation_sum', ''))}"
         )
 
-    hourly = _mapping(data.get("hourly"))
+    if not hourly:
+        return "\n".join(lines)
+
+    hourly_block = _mapping(data.get("hourly"))
     hu = _units(data, "hourly_units")
-    cols = {name: _column(hourly, name) for name in _HOURLY_FIELDS}
+    cols = {name: _column(hourly_block, name) for name in _HOURLY_FIELDS}
     lines.append("Hourly:")
-    for i, stamp in enumerate(_column(hourly, "time")):
+    for i, stamp in enumerate(_column(hourly_block, "time")):
         row = {name: (col[i] if i < len(col) else None) for name, col in cols.items()}
         probability = _with_unit(
             row["precipitation_probability"], hu.get("precipitation_probability", "")
@@ -392,9 +407,12 @@ def _coordinate(value: object, name: str, bound: float) -> float:
     return number
 
 
-def _geocode_url(location: str, count: int) -> str:
-    """Return the geocoding request URL for a place name."""
-    return str(httpx.URL(GEOCODING_URL, params={"name": location, "count": count}))
+def _geocode_url(location: str, count: int, language: str | None = None) -> str:
+    """Return the geocoding request URL for a place name, with the names in ``language``."""
+    params: dict[str, str | int] = {"name": location, "count": count}
+    if language:
+        params["language"] = language
+    return str(httpx.URL(GEOCODING_URL, params=params))
 
 
 def _endpoint(url: str) -> str:
@@ -543,8 +561,8 @@ async def _resolve_named(
             Open-Meteo failure (only without coordinates).
     """
 
-    async def fetch(name: str, count: int) -> list[object]:
-        return await _geocode(client, _geocode_url(name, count), trace_id=trace_id)
+    async def fetch(name: str, count: int, language: str | None = None) -> list[object]:
+        return await _geocode(client, _geocode_url(name, count, language), trace_id=trace_id)
 
     try:
         res = await lookup_place(
@@ -639,6 +657,7 @@ async def weather_executor(
     longitude: float | None = None,
     days: int | None = None,
     region: str | None = None,
+    hourly: bool = False,
     *,
     ctx: TraceContext,
 ) -> dict[str, object]:
@@ -652,17 +671,19 @@ async def weather_executor(
         location: Place name to geocode, with an optional qualifier ("Paris, Texas").
         latitude: Latitude in degrees.
         longitude: Longitude in degrees.
-        days: Forecast days, clamped to 1-7 (default 3).
+        days: Forecast days, clamped to 1-7 (default 3, or 1 with ``hourly``).
         region: Region, state or country that the conversation made clear. It filters the
             candidates of ``location``.
+        hourly: Also return one line per hour. The default answer has the present weather and
+            one line per day only.
         ctx: Trace context for logging.
 
     Returns:
         Dict with ``url`` (the forecast request, citable), ``location`` (a ``name`` only when
         the place is named), ``matched_by`` (how the place was decided: ``name``, ``region``,
         ``population``, ``nearest``, ``coordinates``, ``turn_position`` or ``name_unmatched``),
-        ``timezone``, ``days`` and ``text`` (one line per day and per hour, local time, with
-        units). ``note`` is present when a choice among several places, a correction or a
+        ``timezone``, ``days`` and ``text`` (the present weather and one line per day, plus one
+        line per hour with ``hourly``; local time, with units). ``note`` is present when a choice among several places, a correction or a
         caveat needs saying.
 
     Raises:
@@ -673,7 +694,9 @@ async def weather_executor(
     trace_id = ctx.trace_id
     location = (location or "").strip()
     region = (region or "").strip() or None
-    forecast_days = max(1, min(_DEFAULT_DAYS if days is None else int(days), _MAX_DAYS))
+    hourly = bool(hourly)
+    default_days = _DEFAULT_HOURLY_DAYS if hourly else _DEFAULT_DAYS
+    forecast_days = max(1, min(default_days if days is None else int(days), _MAX_DAYS))
 
     if latitude is None and longitude is None and not location:
         raise WeatherError(
@@ -697,6 +720,7 @@ async def weather_executor(
         region=region,
         has_coordinates=latitude is not None or longitude is not None,
         days=forecast_days,
+        hourly=hourly,
     )
 
     url = GEOCODING_URL if location else FORECAST_URL  # only for the log: no query
@@ -731,7 +755,7 @@ async def weather_executor(
                         "latitude": resolved.lat,
                         "longitude": resolved.lon,
                         "current": ",".join(_CURRENT_FIELDS),
-                        "hourly": ",".join(_HOURLY_FIELDS),
+                        **({"hourly": ",".join(_HOURLY_FIELDS)} if hourly else {}),
                         "daily": ",".join(_DAILY_FIELDS),
                         "timezone": "auto",
                         "forecast_days": forecast_days,
@@ -776,7 +800,7 @@ async def weather_executor(
             next_action="Tell the user the forecast is unavailable.",
         ) from exc
 
-    text = format_forecast(data, resolved.label, resolved.note)
+    text = format_forecast(data, resolved.label, resolved.note, hourly=hourly)
     log.info(
         "weather_completed",
         trace_id=trace_id,

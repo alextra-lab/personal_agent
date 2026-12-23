@@ -36,6 +36,7 @@ from personal_agent.telemetry import (
 )
 from personal_agent.telemetry.events import TOOL_SCHEMA_VALIDATION_FAILED
 from personal_agent.telemetry.spans import tool_call_span
+from personal_agent.tools.argument_aliases import canonical_arguments
 from personal_agent.tools.contract import (
     DispatchCode,
     ToolError,
@@ -1232,6 +1233,10 @@ class ToolExecutionLayer:
         Returns:
             ToolResult with execution outcome.
         """
+        # FRE-1969: a caller that did not map an old parameter name (a test, a script) is mapped
+        # here, before the permission rules, the logs and the schema check read the arguments.
+        arguments = canonical_arguments(tool_name, arguments)
+
         # 0. FRE-1886: a probe turn holds only the tools of ``probe_tools``. This is the one
         # call path of the primary and of every sub-agent, so a denied call is refused here
         # even when the model names a tool it was never offered.

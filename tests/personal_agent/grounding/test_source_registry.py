@@ -594,7 +594,7 @@ def test_search_memory_with_no_claims_key_stays_external() -> None:
 
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": "tinned tuna"},
+        arguments={"query": "tinned tuna"},
         content=_search_memory_content(),
     )
 
@@ -608,7 +608,7 @@ def test_search_memory_with_empty_claims_stays_external() -> None:
 
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": "tinned tuna"},
+        arguments={"query": "tinned tuna"},
         content=_search_memory_content(claims=[]),
     )
 
@@ -621,7 +621,7 @@ def test_search_memory_all_user_claims_is_user_stated() -> None:
 
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": "lease"},
+        arguments={"query": "lease"},
         content=_search_memory_content(
             claims=[
                 _claim("c1", "the lease ends in june", "user"),
@@ -645,7 +645,7 @@ def test_search_memory_one_agent_claim_denies_whole_result() -> None:
 
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": "lease"},
+        arguments={"query": "lease"},
         content=_search_memory_content(
             claims=[
                 _claim("c1", "the lease ends in june", "user"),
@@ -664,7 +664,7 @@ def test_search_memory_legacy_claim_with_no_asserted_by_denies() -> None:
 
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": "lease"},
+        arguments={"query": "lease"},
         content=_search_memory_content(claims=[_claim("c1", "the lease ends in june", None)]),
     )
 
@@ -678,7 +678,7 @@ def test_search_memory_claims_history_alone_denies() -> None:
 
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": "lease", "include_history": True},
+        arguments={"query": "lease", "include_history": True},
         content=_search_memory_content(
             claims_history=[_claim("c1", "the lease used to end in march", "agent")]
         ),
@@ -699,7 +699,7 @@ def test_search_memory_mixed_claims_and_claims_history_denies_on_either() -> Non
 
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": "lease", "include_history": True},
+        arguments={"query": "lease", "include_history": True},
         content=_search_memory_content(
             claims=[_claim("c2", "the lease ends in june", "user")],
             claims_history=[_claim("c1", "the lease used to end in march", "agent")],
@@ -729,7 +729,7 @@ def test_search_memory_malformed_shapes_deny_rather_than_crash(content: str) -> 
 
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": "lease"},
+        arguments={"query": "lease"},
         content=content,
     )
 

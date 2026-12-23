@@ -363,7 +363,7 @@ class TestMemorySearchToolAccessContext:
             create=True,
         ):
             await search_memory_executor(
-                query_text="Python async",
+                query="Python async",
                 entity_names=["Python"],
                 ctx=ctx,
             )
@@ -394,7 +394,7 @@ class TestMemorySearchToolAccessContext:
         ):
             # "everything" triggers broad-recall heuristic with no entity_types filter
             await search_memory_executor(
-                query_text="show me everything",
+                query="show me everything",
                 entity_types=[],
                 ctx=ctx,
             )

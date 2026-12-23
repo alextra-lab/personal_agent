@@ -92,7 +92,7 @@ async def test_ac5_sorbet_stance_chain_reachable_via_search_memory_tool(
     with patch.dict("sys.modules", {"personal_agent.service.app": fake_app}):
         ctx = TraceContext(trace_id="ac5-trace", user_id=_OWNER_UID, authenticated=True)
         output = await search_memory_executor(
-            query_text="FRE1018_Sorbet",
+            query="FRE1018_Sorbet",
             entity_names=["FRE1018_Sorbet"],
             include_history=True,
             ctx=ctx,
@@ -133,7 +133,7 @@ async def test_ac5_history_not_exposed_when_flag_is_off(owner_service: MemorySer
     with patch.dict("sys.modules", {"personal_agent.service.app": fake_app}):
         ctx = TraceContext(trace_id="ac5-off-trace", user_id=_OWNER_UID, authenticated=True)
         output = await search_memory_executor(
-            query_text="FRE1018_Sorbet", entity_names=["FRE1018_Sorbet"], ctx=ctx
+            query="FRE1018_Sorbet", entity_names=["FRE1018_Sorbet"], ctx=ctx
         )
 
     assert "stance_history" not in output
@@ -163,7 +163,7 @@ async def test_ac5_query_text_only_reaches_sorbet_history(owner_service: MemoryS
     with patch.dict("sys.modules", {"personal_agent.service.app": fake_app}):
         ctx = TraceContext(trace_id="ac5-qtext-trace", user_id=_OWNER_UID, authenticated=True)
         output = await search_memory_executor(
-            query_text="FRE1018_Sorbet", include_history=True, ctx=ctx
+            query="FRE1018_Sorbet", include_history=True, ctx=ctx
         )
 
     assert "FRE1018_Sorbet" in output["stance_history"]

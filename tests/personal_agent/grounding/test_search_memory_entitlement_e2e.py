@@ -111,7 +111,7 @@ def _run_chain(*, claim_content: str, asserted_by: str | None) -> tuple[Entitlem
     registry = SourceRegistry(turn_id=TURN)
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": claim_content[:20]},
+        arguments={"query": claim_content[:20]},
         content=content,
     )
     assert registration.source is not None
@@ -175,7 +175,7 @@ def _run_entity_chain(
     registry = SourceRegistry(turn_id=TURN)
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": mention_text[:20]},
+        arguments={"query": mention_text[:20]},
         content=content,
     )
     assert registration.source is not None
@@ -297,7 +297,7 @@ def test_malformed_entities_shape_denies() -> None:
     registry = SourceRegistry(turn_id=TURN)
     registration = registry.register_tool_result(
         tool_name="search_memory",
-        arguments={"query_text": "whatever"},
+        arguments={"query": "whatever"},
         content=content,
     )
 

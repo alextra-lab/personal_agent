@@ -39,14 +39,14 @@ search_memory_tool = ToolDefinition(
         "world that memory does not hold, use web_search. "
         "Results default to the past 90 days and 10 items; set include_history=true to see "
         "how a stance or claim changed over time. "
-        'Examples: search_memory(query_text="Acropolis"), '
-        'search_memory(query_text="travel planning", recency_days=30), '
-        'search_memory(query_text="Python async patterns", include_history=true).'
+        'Examples: search_memory(query="Acropolis"), '
+        'search_memory(query="travel planning", recency_days=30), '
+        'search_memory(query="Python async patterns", include_history=true).'
     ),
     category="memory",
     parameters=[
         ToolParameter(
-            name="query_text",
+            name="query",
             type="string",
             description=(
                 "Free-text query describing what to find. "
@@ -73,7 +73,7 @@ search_memory_tool = ToolDefinition(
             type="array",
             description=(
                 "Optional: specific entity names to match, e.g. ['Santorini', 'Athens']. "
-                "Combines with query_text if both provided."
+                "Combines with query if both provided."
             ),
             required=False,
             default=None,
@@ -125,7 +125,7 @@ search_memory_tool = ToolDefinition(
 
 
 async def search_memory_executor(
-    query_text: str = "",
+    query: str = "",
     entity_types: list[str] | None = None,
     entity_names: list[str] | None = None,
     recency_days: int | None = None,
@@ -136,7 +136,7 @@ async def search_memory_executor(
     """Execute a memory graph query and return structured results.
 
     Args:
-        query_text: Free-text query describing what to find.
+        query: Free-text query describing what to find.
         entity_types: Optional filter by entity type.
         entity_names: Optional specific entity names to match.
         recency_days: Only return results from the past N days. Omitted (None) = the
@@ -154,6 +154,8 @@ async def search_memory_executor(
         Dict with matched_turns (entity path) or entities/sessions/recent_turns (broad path).
         Raises ToolExecutionError when memory service is unavailable.
     """
+    # FRE-1969: the model's name is ``query``; the recall code below says ``query_text``.
+    query_text = query
     entity_types = entity_types or []
     entity_names = entity_names or []
     # FRE-658: an explicit positive window is a hard time bound; the omitted default
@@ -200,7 +202,7 @@ async def search_memory_executor(
             )
 
         if entity_names or not _looks_like_broad_query(query_text, entity_types):
-            query = MemoryQuery(
+            memory_query = MemoryQuery(
                 entity_names=entity_names or _extract_keywords(query_text),
                 entity_types=entity_types,
                 limit=limit,
@@ -210,7 +212,7 @@ async def search_memory_executor(
                 hard_recency_days=window_days if explicit_window else None,
             )
             result = await memory_service.query_memory(
-                query,
+                memory_query,
                 query_text=query_text,
                 access_context=AccessContext.TOOL_CALL,
                 trace_id=trace_id,
@@ -341,7 +343,7 @@ async def search_memory_executor(
             "search_failed",
             f"The memory search failed: {type(e).__name__}: {e}",
             retryable=False,
-            next_action="Change query_text or the filters, or tell the user memory is failing.",
+            next_action="Change the query or the filters, or tell the user memory is failing.",
         ) from e
 
 

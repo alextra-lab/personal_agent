@@ -11,7 +11,7 @@
  * activate handler evicts the previous version.
  */
 
-const CACHE_NAME = 'seshat-v86-fre-1274-remove-safe-area-overlay';
+const CACHE_NAME = 'seshat-v87-fre-1914-answered-cards';
 
 const PRECACHE_URLS = [
   '/',

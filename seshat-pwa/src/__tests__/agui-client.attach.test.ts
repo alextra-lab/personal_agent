@@ -86,7 +86,7 @@ describe('FRE-1543 attach', () => {
     await settle();
     latest().triggerOpen();
 
-    expect(JSON.parse(latest().send.mock.calls[0][0] as string)).toEqual({
+    expect(JSON.parse(latest().send.mock.calls[0][0] as string)).toMatchObject({
       type: 'CONNECT',
       last_seq: 0,
       attach: true,
@@ -127,7 +127,7 @@ describe('FRE-1543 attach', () => {
     expect(wsInstances).toHaveLength(2);
 
     latest().triggerMessage({ type: 'REPLAY_COMPLETE', seq: null, last_seq: 9, turn_in_flight: false });
-    expect(await drop()).toEqual({ type: 'CONNECT', last_seq: 9 });
+    expect(await drop()).toMatchObject({ type: 'CONNECT', last_seq: 9 });
     expect(wsInstances).toHaveLength(3);
   });
 
@@ -142,5 +142,79 @@ describe('FRE-1543 attach', () => {
     old.triggerMessage({ type: 'STATE_DELTA', seq: null, data: { key: 'turn_status', value: {} } });
 
     expect(received).toEqual([]);
+  });
+});
+
+describe('FRE-1914 a replay that leaves out an answered request', () => {
+  it('a reconnect with a watermark takes the hole, delivers what is behind it, and continues live', async () => {
+    // The server holds 11 (an approval request that was answered). It leaves 11 out.
+    localStorage.setItem(SEQ_KEY, '10');
+    const received: Array<{ type: string; seq?: number | null }> = [];
+    connectWebSocket(SESSION, (ev) => received.push(ev as { type: string; seq?: number | null }));
+    await settle();
+    latest().triggerOpen();
+    expect(JSON.parse(latest().send.mock.calls[0][0] as string)).toMatchObject({ last_seq: 10 });
+
+    latest().triggerMessage(makeEvent(12));
+    latest().triggerMessage(makeEvent(13));
+    // Behind the hole: nothing is delivered before the server says that the replay is complete.
+    expect(received).toHaveLength(0);
+    latest().triggerMessage({ type: 'REPLAY_COMPLETE', seq: null });
+
+    expect(received.map((e) => [e.type, e.seq])).toEqual([
+      ['TEXT_DELTA', 12],
+      ['TEXT_DELTA', 13],
+      ['REPLAY_COMPLETE', null],
+    ]);
+    expect(localStorage.getItem(SEQ_KEY)).toBe('13');
+    latest().triggerMessage(makeEvent(14));
+    expect(received[received.length - 1]).toMatchObject({ seq: 14 });
+  });
+
+  it('an attach takes a hole inside the replay and adopts the server watermark that covers it', async () => {
+    const received: Array<{ type: string; seq?: number | null }> = [];
+    connectWebSocket(SESSION, (ev) => received.push(ev as { type: string; seq?: number | null }), undefined, {
+      attach: true,
+    });
+    await settle();
+    latest().triggerOpen();
+    latest().triggerMessage(makeEvent(5));
+    latest().triggerMessage(makeEvent(7)); // 6 was left out
+    latest().triggerMessage({ type: 'REPLAY_COMPLETE', seq: null, last_seq: 9, turn_in_flight: true });
+
+    expect(received.filter((e) => e.seq != null).map((e) => e.seq)).toEqual([5, 7]);
+    // 9 is the highest seq that the server held, left-out ones included.
+    expect(localStorage.getItem(SEQ_KEY)).toBe('9');
+    latest().triggerMessage(makeEvent(10));
+    expect(received[received.length - 1]).toMatchObject({ seq: 10 });
+  });
+});
+
+describe('FRE-1914 the CONNECT names the page', () => {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+  it('carries one random page id for every socket of the page, and the display mode', async () => {
+    connectWebSocket(SESSION, () => {});
+    await settle();
+    latest().triggerOpen();
+    const first = JSON.parse(latest().send.mock.calls[0][0] as string) as Record<string, unknown>;
+    connectWebSocket('another-session', () => {});
+    await settle();
+    latest().triggerOpen();
+    const second = JSON.parse(latest().send.mock.calls[0][0] as string) as Record<string, unknown>;
+
+    expect(first.page_id).toMatch(UUID_RE);
+    expect(second.page_id).toBe(first.page_id);
+    expect(first.display_mode).toBe('browser');
+  });
+
+  it('says standalone for a home-screen app', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === '(display-mode: standalone)' }));
+    connectWebSocket(SESSION, () => {});
+    await settle();
+    latest().triggerOpen();
+    expect(JSON.parse(latest().send.mock.calls[0][0] as string)).toMatchObject({
+      display_mode: 'standalone',
+    });
   });
 });

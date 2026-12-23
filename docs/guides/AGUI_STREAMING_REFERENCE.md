@@ -136,7 +136,7 @@ Every message is a JSON text frame with a `type` field.
 
 | `type` | Fields | Purpose |
 |--------|--------|---------|
-| `CONNECT` | `last_seq` (integer, default 0), `attach` (boolean) | The first message. `last_seq` is the replay watermark. `attach: true` is for a page that holds nothing in memory. |
+| `CONNECT` | `last_seq` (integer, default 0), `attach` (boolean), `page_id` (a UUID that the page makes at load), `display_mode` (`standalone` or `browser`) | The first message. `last_seq` is the replay watermark. `attach: true` is for a page that holds nothing in memory. `page_id` and `display_mode` only tell the pages apart in the log (`ws.connect_received`). An older server ignores them. |
 | `PING` | none | Heartbeat. The server answers with `PONG`. |
 | `APPROVAL_DECISION` or `INTERRUPT_RESPONSE` | `request_id`, `decision` | The answer to a tool approval request. An approval of a card that offers a model choice also carries `model`, the `id` that the owner chose. A message with no `model` means the card's default. A `model` that the card did not offer refuses the call. The answer to the question card of the `ask_owner` tool (FRE-1874) is an approval with `decision` `approve` and `answers`: a list with one `{"selected": [labels], "other": text or null}` object for each question, in order. The tool checks `answers` against the questions of the card. |
 | `CONSTRAINT_DECISION` | `request_id`, `decision`, `remember` (boolean) | The answer to a `CONSTRAINT_PAUSE`. An unknown `decision` is replaced by the default option. |
@@ -230,6 +230,7 @@ The turn is complete. The live `DONE` message has `"seq": null`. The stored `DON
 The server stores every event in the Postgres table `session_events` before it pushes the event. The client keeps the highest contiguous `seq` that it handled (`last_seq`).
 
 - **Reconnect.** The client sends `CONNECT` with `last_seq`. If `last_seq` is greater than 0, the server replays all stored events after it, and then sends `REPLAY_COMPLETE`.
+- **Answered requests.** A replay (reconnect and attach) leaves out a `tool_approval_request` that nobody waits on: it was answered, it timed out, or its turn ended or was cancelled (`_is_answered_request`, FRE-1914). A request that waits for the owner stays. The left-out event is a hole in the `seq` numbers. The watermark in `REPLAY_COMPLETE` and in the live loop covers it, and the client takes the hole when `REPLAY_COMPLETE` arrives. The cards of `ask_owner` follow the same rule. A constraint pause is not left out: its `CONSTRAINT_RESOLVED` event is in the replay and closes it.
 - **Gap.** If the server swept events after `last_seq`, it sends `REPLAY_GAP` with `oldest_available_seq` before the replay. The client must then fetch the session history again.
 - **Attach.** A page that holds nothing in memory (load, reload, session switch) sends `CONNECT` with `attach: true`. The server sends the `turn_status` snapshot (only when one exists), the `session_effort` state, the events of the turn that is in flight, and `REPLAY_COMPLETE` with `last_seq` and `turn_in_flight`.
 - **Keepalive.** The client sends `PING` every 25 seconds. The server closes a socket that is silent for `ws_ping_timeout_seconds`.

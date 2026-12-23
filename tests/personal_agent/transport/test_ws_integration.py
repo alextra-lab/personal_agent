@@ -1240,3 +1240,189 @@ class TestDevJobCard:
         with ws_connect(client, str(uuid4()), attach=True) as ws:
             assert ws.receive_json()["data"]["key"] == "session_effort"
             assert ws.receive_json()["type"] == "REPLAY_COMPLETE"
+
+
+# ── An answered approval request is not replayed (FRE-1914) ───────────────────
+
+
+def _frames_until_complete(ws: Any, max_msgs: int = 40) -> list[dict[str, Any]]:
+    """Receive frames up to and including REPLAY_COMPLETE."""
+    frames: list[dict[str, Any]] = []
+    for _ in range(max_msgs):
+        frame = ws.receive_json()
+        frames.append(frame)
+        if frame["type"] == "REPLAY_COMPLETE":
+            return frames
+    raise AssertionError("no REPLAY_COMPLETE frame")
+
+
+def _ask_and_answer(
+    client: TestClient, session_id: str, request_id: str, decision: str = "approve"
+) -> dict[str, Any]:
+    """Run one approval round trip on a live socket. Return the card frame."""
+    with ws_connect(client, session_id) as ws:
+        _wait_for_connection(session_id)
+        client.post("/__test/open_turn", params={"session_id": session_id})
+        client.post("/__test/approval", params={"session_id": session_id, "request_id": request_id})
+        card = _receive_until(ws, "tool_approval_request")
+        ws.send_json({"type": "APPROVAL_DECISION", "request_id": request_id, "decision": decision})
+        assert _approval_decision(client, request_id, timeout_s=3.0) == decision
+    _wait_for_no_connection(session_id)
+    return card
+
+
+class TestAnsweredApprovalIsNotReplayed:
+    """The replay leaves out a request whose waiter is gone: answered, timed out, or ended.
+
+    A page with its own storage cannot know that another page answered the card (FRE-1914).
+    """
+
+    def test_attach_leaves_out_an_answered_request_and_keeps_the_watermark(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer]
+    ) -> None:
+        client, _ = harness
+        session_id, request_id = str(uuid4()), str(uuid4())
+        card = _ask_and_answer(client, session_id, request_id)
+
+        with ws_connect(client, session_id, attach=True) as ws:
+            frames = _frames_until_complete(ws)
+
+        assert [f for f in frames if f["type"] == "tool_approval_request"] == []
+        # The left-out seq is a hole in the numbers. The watermark still covers it, so that the
+        # live loop does not send the same request again.
+        assert frames[-1]["last_seq"] >= card["seq"]
+        assert frames[-1]["turn_in_flight"] is True
+        client.post("/__test/close_turn", params={"session_id": session_id})
+
+    def test_attach_keeps_a_request_that_waits_for_the_owner(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer]
+    ) -> None:
+        """A live card must never be left out."""
+        client, _ = harness
+        session_id, request_id = str(uuid4()), str(uuid4())
+        with ws_connect(client, session_id) as first:
+            _wait_for_connection(session_id)
+            client.post("/__test/open_turn", params={"session_id": session_id})
+            client.post(
+                "/__test/approval", params={"session_id": session_id, "request_id": request_id}
+            )
+            _receive_until(first, "tool_approval_request")
+
+            with ws_connect(client, session_id, attach=True) as ws:
+                frames = _frames_until_complete(ws)
+                cards = [f for f in frames if f["type"] == "tool_approval_request"]
+                assert [c["request_id"] for c in cards] == [request_id]
+                ws.send_json(
+                    {"type": "APPROVAL_DECISION", "request_id": request_id, "decision": "deny"}
+                )
+                assert _approval_decision(client, request_id, timeout_s=3.0) == "deny"
+        client.post("/__test/close_turn", params={"session_id": session_id})
+
+    def test_reconnect_with_a_watermark_leaves_out_an_answered_request(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer]
+    ) -> None:
+        client, _ = harness
+        session_id, request_id = str(uuid4()), str(uuid4())
+        with ws_connect(client, session_id) as ws:
+            _wait_for_connection(session_id)
+            client.post("/__test/text_delta", params={"session_id": session_id, "text": "a"})
+            watermark = ws.receive_json()["seq"]
+        _wait_for_no_connection(session_id)
+        card = _ask_and_answer(client, session_id, request_id)
+        client.post("/__test/text_delta", params={"session_id": session_id, "text": "b"})
+
+        with ws_connect(client, session_id, last_seq=watermark) as ws:
+            frames = _frames_until_complete(ws)
+            client.post("/__test/text_delta", params={"session_id": session_id, "text": "c"})
+            live = ws.receive_json()
+
+        assert [f["type"] for f in frames if f["type"] == "tool_approval_request"] == []
+        replayed_text = [f["data"]["text"] for f in frames if f["type"] == "TEXT_DELTA"]
+        assert replayed_text == ["b"]
+        # The next frame is the live "c": the answered request is not sent again by the live loop.
+        assert live["type"] == "TEXT_DELTA" and live["data"]["text"] == "c"
+        assert live["seq"] > card["seq"]
+        client.post("/__test/close_turn", params={"session_id": session_id})
+
+    def test_a_request_that_timed_out_is_left_out(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer]
+    ) -> None:
+        client, _ = harness
+        session_id, request_id = str(uuid4()), str(uuid4())
+        with ws_connect(client, session_id) as ws:
+            _wait_for_connection(session_id)
+            client.post("/__test/open_turn", params={"session_id": session_id})
+            client.post(
+                "/__test/approval",
+                params={"session_id": session_id, "request_id": request_id, "timeout_s": 0.1},
+            )
+            _receive_until(ws, "tool_approval_request")
+            assert _approval_decision(client, request_id, timeout_s=3.0) == "timeout"
+
+        with ws_connect(client, session_id, attach=True) as ws:
+            frames = _frames_until_complete(ws)
+        assert [f for f in frames if f["type"] == "tool_approval_request"] == []
+        client.post("/__test/close_turn", params={"session_id": session_id})
+
+    def test_the_waiter_exists_before_the_request_is_stored(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The order that makes "no waiter" mean "answered": register first, then store."""
+        from personal_agent.transport.agui import transport as tr
+        from personal_agent.transport.agui.ws_endpoint import has_pending_approval_waiter
+
+        client, _ = harness
+        session_id, request_id = str(uuid4()), str(uuid4())
+        seen: list[bool] = []
+        original = tr._push_event
+
+        async def _spy(event: Any, sid: str) -> bool:
+            if getattr(event, "request_id", None) == request_id:
+                seen.append(has_pending_approval_waiter(sid, request_id))
+            return await original(event, sid)
+
+        monkeypatch.setattr(tr, "_push_event", _spy)
+        _ask_and_answer(client, session_id, request_id)
+        assert seen == [True]
+
+    def test_an_attach_between_the_waiter_and_the_stored_request_gets_the_card_live(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The race: the waiter is registered, the request is not stored yet, a page attaches."""
+        import asyncio
+        import threading
+
+        from personal_agent.transport.agui import transport as tr
+
+        client, _ = harness
+        session_id, request_id = str(uuid4()), str(uuid4())
+        gate = threading.Event()
+        original = tr._push_event
+
+        async def _held(event: Any, sid: str) -> bool:
+            if getattr(event, "request_id", None) == request_id:
+                while not gate.is_set():
+                    await asyncio.sleep(0.01)
+            return await original(event, sid)
+
+        monkeypatch.setattr(tr, "_push_event", _held)
+        with ws_connect(client, session_id) as first:
+            _wait_for_connection(session_id)
+            client.post("/__test/open_turn", params={"session_id": session_id})
+            client.post(
+                "/__test/approval", params={"session_id": session_id, "request_id": request_id}
+            )
+            time.sleep(0.2)  # the waiter is registered, the push is held
+            with ws_connect(client, session_id, attach=True) as ws:
+                frames = _frames_until_complete(ws)
+                assert [f for f in frames if f["type"] == "tool_approval_request"] == []
+                gate.set()
+                card = _receive_until(ws, "tool_approval_request")
+                assert card["request_id"] == request_id  # live, and not left out
+                assert card["seq"] > frames[-1]["last_seq"]
+                ws.send_json(
+                    {"type": "APPROVAL_DECISION", "request_id": request_id, "decision": "approve"}
+                )
+                assert _approval_decision(client, request_id, timeout_s=3.0) == "approve"
+        del first
+        client.post("/__test/close_turn", params={"session_id": session_id})

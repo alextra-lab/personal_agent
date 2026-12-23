@@ -59,6 +59,7 @@ components:
     pinned_in:
       - docker/dev-agent/Dockerfile.handoff
       - docker/dev-agent/Dockerfile.proxy
+      - docker/dev-agent/Dockerfile.toolchains
       - docker/hermes/Dockerfile.proxy
       - docker/hermes/Dockerfile.signal-cli
     note: "No release feed. Compare the tag by hand."
@@ -232,6 +233,16 @@ components:
     upstream: {npm: "@opencode/cli"}
     note: "config/dev_agent/container_profiles.yaml (opencode_version) must match."
     last_checked: "2026-12-22"
+  - id: rust-toolchain
+    kind: "dockerfile_arg"
+    reference: "RUST_VERSION=1.100.1"
+    version: "1.100.1"
+    status: "pinned"
+    pinned_in:
+      - docker/dev-agent/Dockerfile.toolchains
+    upstream: {github: "rust-lang/rust", track: "1.100."}
+    note: "FRE-1964, ADR-0159 Amendment 2 B7.1. The official stable archives of rustc, cargo, rust-std, clippy and rustfmt (x86_64-unknown-linux-gnu), from the dated folder RUST_DIST_DATE of static.rust-lang.org. Each archive is checked against its SHA-256 (the RUST_SHA256_* arguments, from https://static.rust-lang.org/dist/channel-rust-<version>.toml). To move the version: read the release notes between the old and the new version, then change RUST_VERSION, RUST_DIST_DATE and the five checksums together, and rebuild with make dev-agent-build. No rustup in the image, so a job cannot install another toolchain."
+    last_checked: "2026-12-23"
   - id: sandbox-nodejs
     kind: "dockerfile_arg"
     reference: "NODE_VERSION=26.15.0"
@@ -505,6 +516,7 @@ components:
       - docker/sandbox/Dockerfile.python
       - docker/dev-agent/Dockerfile.handoff
       - docker/dev-agent/Dockerfile.proxy
+      - docker/dev-agent/Dockerfile.toolchains
       - docker/hermes/Dockerfile.proxy
       - docker/hermes/Dockerfile.signal-cli
     note: "Debian packages float by design. The base image digest sets the Debian release, and each build takes the packages of that day. The gateway installs Debian's nodejs and npm."

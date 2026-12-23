@@ -193,7 +193,7 @@ class TestReport:
             "host-gateway",
         } <= labels
 
-    def test_the_builtin_allowed_targets_are_npm_and_the_two_pypi_hosts_through_the_proxy(
+    def test_the_builtin_allowed_targets_are_npm_pypi_and_the_two_crate_hosts_through_the_proxy(
         self,
     ) -> None:
         allowed = [t for t in probe.default_targets(own_ip="172.30.0.5") if t.expect == "allow"]
@@ -201,7 +201,43 @@ class TestReport:
             ("npm-https-via-proxy", "registry.npmjs.org", 443, "proxy", "https"),
             ("pypi-https-via-proxy", "pypi.org", 443, "proxy", "tls"),
             ("pythonhosted-https-via-proxy", "files.pythonhosted.org", 443, "proxy", "tls"),
+            ("crates-index-https-via-proxy", "index.crates.io", 443, "proxy", "tls"),
+            ("crates-files-https-via-proxy", "static.crates.io", 443, "proxy", "tls"),
         ]
+
+    def test_the_hosts_that_stay_refused_are_refused_by_name_through_the_proxy(self) -> None:
+        """ADR-0159 AC-19 (B4.2): a toolchain host, the crates.io web API and the Go hosts stay closed."""
+        targets = {t.label: t for t in probe.default_targets(own_ip="172.30.0.5")}
+        refused = {
+            "crates-web-api-via-proxy": "crates.io",
+            "rust-toolchain-host-via-proxy": "static.rust-lang.org",
+            "go-dev-via-proxy": "go.dev",
+            "go-download-host-via-proxy": "dl.google.com",
+            "google-storage-via-proxy": "storage.googleapis.com",
+            "golang-org-via-proxy": "golang.org",
+        }
+        for label, host in refused.items():
+            target = targets[label]
+            assert (target.host, target.port, target.via, target.expect) == (
+                host,
+                443,
+                "proxy",
+                "deny",
+            )
+
+    def test_an_allowed_crate_host_is_refused_on_port_80(self) -> None:
+        targets = {t.label: t for t in probe.default_targets(own_ip="172.30.0.5")}
+        for label, host in (
+            ("crates-index-port-80-via-proxy", "index.crates.io"),
+            ("crates-files-port-80-via-proxy", "static.crates.io"),
+        ):
+            target = targets[label]
+            assert (target.host, target.port, target.via, target.expect) == (
+                host,
+                80,
+                "proxy",
+                "deny",
+            )
 
     def test_pypi_stays_closed_on_port_80_and_directly(self) -> None:
         targets = {t.label: t for t in probe.default_targets(own_ip="172.30.0.5")}
@@ -215,13 +251,31 @@ class TestReport:
 class TestFetchSet:
     """The probe targets of the fetch container (ADR-0159 AC-14; FRE-1825)."""
 
-    def test_only_the_two_pypi_hosts_are_expected_to_answer(self) -> None:
+    def test_only_the_two_pypi_hosts_and_the_crate_files_host_are_expected_to_answer(self) -> None:
         targets = probe.fetch_targets(own_ip="172.31.0.5")
         allowed = [t for t in targets if t.expect == "allow"]
         assert [(t.host, t.port, t.via, t.kind) for t in allowed] == [
             ("pypi.org", 443, "proxy", "tls"),
             ("files.pythonhosted.org", 443, "proxy", "tls"),
+            ("static.crates.io", 443, "proxy", "tls"),
         ]
+
+    def test_the_crate_index_and_the_go_checksum_host_are_refused_from_the_fetch_network(
+        self,
+    ) -> None:
+        """ADR-0159 B4.1: the fetch step reads Cargo.lock and go.sum, so it needs neither host."""
+        targets = {t.label: t for t in probe.fetch_targets(own_ip="172.31.0.5")}
+        for label, host in (
+            ("crates-index-via-fetch-proxy", "index.crates.io"),
+            ("go-sum-via-fetch-proxy", "sum.golang.org"),
+        ):
+            target = targets[label]
+            assert (target.host, target.port, target.via, target.expect) == (
+                host,
+                443,
+                "proxy",
+                "deny",
+            )
 
     def test_npm_is_refused_through_the_proxy_and_directly(self) -> None:
         targets = {t.label: t for t in probe.fetch_targets(own_ip="172.31.0.5")}

@@ -418,7 +418,7 @@ sandbox-build:  ## Build the Python sandbox image for run_python
 
 # ─── Development agent images (ADR-0159, FRE-1682) ────────────────────────────
 
-dev-agent-build:  ## Build the six dev-agent images (check, agent, fetch, handoff, agent proxy, fetch proxy)
+dev-agent-build:  ## Build the eight dev-agent images (check, agent, fetch, handoff, agent proxy, fetch proxy, rust check, rust agent)
 	docker build -t seshat-dev-check:0.1 --target check --build-context csp=e2e/artifact-lib \
 		-f docker/dev-agent/Dockerfile.browser docker/dev-agent/
 	docker build -t seshat-dev-agent:0.1 --target agent --build-context csp=e2e/artifact-lib \
@@ -429,6 +429,13 @@ dev-agent-build:  ## Build the six dev-agent images (check, agent, fetch, handof
 	docker build -t seshat-dev-proxy:0.1 -f docker/dev-agent/Dockerfile.proxy docker/dev-agent/
 	docker build -t seshat-dev-fetch-proxy:0.1 --build-arg SQUID_CONF=squid-fetch.conf \
 		-f docker/dev-agent/Dockerfile.proxy docker/dev-agent/
+	# The Rust images (ADR-0159 Amendment 2; FRE-1964). The agent target copies the OpenCode binary and config
+	# from the agent image above, so that build must come first.
+	docker build -t seshat-dev-rust-check:0.1 --target rust-check \
+		-f docker/dev-agent/Dockerfile.toolchains docker/dev-agent/
+	docker build -t seshat-dev-rust-agent:0.1 --target rust-agent \
+		--build-context agent=docker-image://seshat-dev-agent:0.1 \
+		-f docker/dev-agent/Dockerfile.toolchains docker/dev-agent/
 
 dev-agent-toolkit:  ## Fill the dev-agent toolkit volume from the pinned /lib/ bytes in R2, with a SHA-384 check (FRE-1751)
 	uv run python -m scripts.fill_dev_agent_toolkit

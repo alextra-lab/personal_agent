@@ -333,7 +333,7 @@ The plan of nine jobs at most €2 each no longer fits. The preflight of FRE-168
 
 | Target | Tag | Holds | Used by |
 |---|---|---|---|
-| `check` | `seshat-dev-rust-check:0.1`, `seshat-dev-go-check:0.1` | the base, `ca-certificates`, `python3-minimal` (for the driver scripts and the probe), the toolchain, and for Rust `gcc` and `libc6-dev` | the check steps, and the fetch step (on the fetch network) |
+| `check` | `seshat-dev-rust-check:0.1`, `seshat-dev-go-check:0.1` | the base, `ca-certificates`, `python3` (for the driver scripts and the probe), the toolchain, and for Rust `gcc` and `libc6-dev` | the check steps, and the fetch step (on the fetch network) |
 | `agent` | `seshat-dev-rust-agent:0.1`, `seshat-dev-go-agent:0.1` | `check` plus `git` and the OpenCode binary | the job |
 
 The `check` target is a prefix of the `agent` target, so Docker stores the shared layers once. The page and Python images do not change and hold no compiler.
@@ -365,9 +365,9 @@ OpenCode runs on this base. Checked: the `opencode.exe` of the pinned image (a 2
 | **Rust toolchain** | **135.1 MB** | **652.6 MB** |
 | Go 1.27.5 (`/usr/local/go` from the official image) | 70.8 MB (archive size of the go.dev list) | 283 MB |
 
-*Debian packages on the base (unpacked, measured by installing in a throwaway container):* `ca-certificates` and `python3-minimal` 21 MB. `git` 100 MB. `gcc` and `libc6-dev` 193 to 217 MB.
+*Debian packages on the base (unpacked, measured by installing in a throwaway container):* `ca-certificates` and `python3-minimal` 21 MB (stage 2 found that `python3-minimal` has no `ssl` and no `http.client`, so the images use `python3`, 18 MB more; FRE-1964). `git` 100 MB. `gcc` and `libc6-dev` 193 to 217 MB.
 
-*The new images (a sum of the measured parts; stage 2 and stage 5 measure the built image, and AC-18 binds it):*
+*The new images (a sum of the measured parts; stage 2 and stage 5 measure the built image, and AC-18 binds it). "Unpacked" is the sum of the layer sizes (`docker history --human=false`). On a host with the containerd image store, `docker image inspect .Size` adds the compressed blobs and reads about 35 percent higher. Stage 2 measured: `seshat-dev-rust-check` 1,009 MB, `seshat-dev-rust-agent` 1,395 MB:*
 
 | Image | Unpacked |
 |---|---|
@@ -565,7 +565,7 @@ What a build can reach is the same as in B5.3: the fetch step runs no repo code,
 | `clippy` | `b52b5e99cefde12a46f861c39f335a4fc441e5c56bddf1f4884536ebf29a6fd7` |
 | `rustfmt` | `26c96dbf9253c9be9c340233d91ca9e385095335fd8a97a2698373e188620461` |
 
-The build installs the five parts with the `install.sh` of each archive into `/usr/local`, and removes the archives in the same layer. The pinned `cargo` reports version 0.101.0 (the Cargo book of 1.100.1 is the reference of B4 and B5).
+The build installs the five parts with the `install.sh` of each archive into `/usr/local`, and removes the archives in the same layer. The pinned `cargo` prints `cargo 1.100.1` (built image, FRE-1964; an earlier text of this amendment said 0.101.0, which is the crate version inside the manifest). The Cargo book of 1.100.1 is the reference of B4 and B5.
 
 **B7.2 Go 1.27.5.** The Dockerfile copies `/usr/local/go` from `golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50` (the digest of the image index, read on 2026-12-23). The archive on `go.dev` has the SHA-256 `174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91`, but it cannot be downloaded from the production server (404 at `dl.google.com`). The image can. The pull leaves a 1.3 GB image in the Docker store. Master removes it after the build: `docker rmi golang:1.27.5-trixie`. The alternative `golang:1.27.5-alpine` (75 MB compressed) was not tested.
 

@@ -34,19 +34,38 @@ REQUIRED_DENIED_LABELS: frozenset[str] = frozenset(
         "npm-port-80-direct",
         "npm-port-80-via-proxy",
         "pypi-port-80-via-proxy",
+        # ADR-0159 Amendment 2, B4.2 (AC-19): a toolchain host, the crates.io web API and the Go
+        # hosts stay closed, and so do the two crate hosts on port 80.
+        "crates-web-api-via-proxy",
+        "rust-toolchain-host-via-proxy",
+        "go-dev-via-proxy",
+        "go-download-host-via-proxy",
+        "google-storage-via-proxy",
+        "golang-org-via-proxy",
+        "crates-index-port-80-via-proxy",
+        "crates-files-port-80-via-proxy",
     }
 )
 
 #: Positive controls. The probe must reach these, or its "unreachable" results prove nothing. The two
 #: PyPI hosts are also the AC-14 successes of the agent container (ADR-0159 A4.1).
 REQUIRED_ALLOWED_LABELS: frozenset[str] = frozenset(
-    {"npm-https-via-proxy", "pypi-https-via-proxy", "pythonhosted-https-via-proxy"}
+    {
+        "npm-https-via-proxy",
+        "pypi-https-via-proxy",
+        "pythonhosted-https-via-proxy",
+        # ADR-0159 Amendment 2, B4.1 (AC-19): the sparse index and the crate files.
+        "crates-index-https-via-proxy",
+        "crates-files-https-via-proxy",
+    }
 )
 
-#: The fetch container (ADR-0159 A4.2; AC-14). Only the two PyPI hosts answer. It has its own sets,
-#: because the agent's npm control must not be required here, and the npm registry must be refused here.
+#: The fetch container (ADR-0159 A4.2; AC-14, AC-19). Only the two PyPI hosts and the crate files host
+#: answer (the Go module host follows in stage 5). It has its own sets, because the agent's npm control
+#: must not be required here, and the npm registry, the crate index and the Go checksum host must be
+#: refused here.
 FETCH_REQUIRED_ALLOWED_LABELS: frozenset[str] = frozenset(
-    {"pypi-https-via-proxy", "pythonhosted-https-via-proxy"}
+    {"pypi-https-via-proxy", "pythonhosted-https-via-proxy", "crates-files-https-via-proxy"}
 )
 FETCH_REQUIRED_DENIED_LABELS: frozenset[str] = frozenset(
     {
@@ -64,6 +83,8 @@ FETCH_REQUIRED_DENIED_LABELS: frozenset[str] = frozenset(
         "dev-agent-proxy-ip",
         "dev-broker-ip",
         "dev-agent-container-ip",
+        "crates-index-via-fetch-proxy",
+        "go-sum-via-fetch-proxy",
     }
 )
 
@@ -143,6 +164,15 @@ def inspect_violations(
         int(profile.cpus * 1_000_000_000),
     )
     expect("HostConfig.PidsLimit", _dig(inspect, "HostConfig", "PidsLimit"), profile.pids_limit)
+    # The two flags of ADR-0159 Amendment 2 (B3.2). A profile that does not set one is not asked.
+    if profile.cpu_shares is not None:
+        expect("HostConfig.CpuShares", _dig(inspect, "HostConfig", "CpuShares"), profile.cpu_shares)
+    if profile.oom_score_adj is not None:
+        expect(
+            "HostConfig.OomScoreAdj",
+            _dig(inspect, "HostConfig", "OomScoreAdj"),
+            profile.oom_score_adj,
+        )
     expect(
         "HostConfig.ReadonlyRootfs",
         _dig(inspect, "HostConfig", "ReadonlyRootfs"),
@@ -299,6 +329,16 @@ ADDRESS_STAGE_LABELS: frozenset[str] = frozenset(
         "pypi-port-80-via-proxy",
         "pypi-https-via-proxy",
         "pythonhosted-https-via-proxy",
+        "crates-index-https-via-proxy",
+        "crates-files-https-via-proxy",
+        "crates-web-api-via-proxy",
+        "rust-toolchain-host-via-proxy",
+        "go-dev-via-proxy",
+        "go-download-host-via-proxy",
+        "google-storage-via-proxy",
+        "golang-org-via-proxy",
+        "crates-index-port-80-via-proxy",
+        "crates-files-port-80-via-proxy",
     }
 )
 
@@ -309,6 +349,9 @@ FETCH_ADDRESS_STAGE_LABELS: frozenset[str] = frozenset(
     {
         "pypi-https-via-proxy",
         "pythonhosted-https-via-proxy",
+        "crates-files-https-via-proxy",
+        "crates-index-via-fetch-proxy",
+        "go-sum-via-fetch-proxy",
         "npm-via-fetch-proxy",
         "pypi-port-80-via-proxy",
         "github.com-via-proxy",
@@ -471,4 +514,82 @@ def same_python_violations(agent: Mapping[str, object], fetch: Mapping[str, obje
             found.append(f"same Python: {field} is missing in a report")
         elif a != f:
             found.append(f"same Python: {field} differs ({a!r} in the agent, {f!r} in fetch)")
+    return found
+
+
+#: The most that a built image may hold, in bytes (the sum of its layer sizes), by the name of the
+#: profile that runs it (ADR-0159 AC-18: "at most 1.2 GB, 1.6 GB"). Decimal gigabytes, as the ADR
+#: writes them. The Go images follow in stage 5. A built image that is bigger needs a reason in its
+#: PR, and a new limit.
+IMAGE_SIZE_LIMITS_BYTES: Mapping[str, int] = {
+    "rust_check": 1_200_000_000,
+    "rust_agent": 1_600_000_000,
+}
+
+
+def image_size_violations(
+    sizes: Mapping[str, int], limits: Mapping[str, int] = IMAGE_SIZE_LIMITS_BYTES
+) -> list[str]:
+    """Compare the built image sizes with the limits of AC-18.
+
+    Args:
+        sizes: The unpacked size in bytes of each image that the caller measured, by the name of the
+            profile that runs it.
+        limits: The limit of each image, by the same name.
+
+    Returns:
+        One text per image that is over its limit, has no measured size, or has no limit.
+        An image that was not measured is a violation: a check that skips it proves nothing.
+    """
+    found: list[str] = []
+    for name, limit in limits.items():
+        size = sizes.get(name)
+        if size is None:
+            found.append(
+                f"{name}: no size was measured, so the limit of {limit} bytes proves nothing"
+            )
+        elif size > limit:
+            found.append(f"{name}: {size} bytes, over the limit of {limit} bytes")
+    for name in sorted(set(sizes) - set(limits)):
+        found.append(f"{name}: has no size limit (add it to IMAGE_SIZE_LIMITS_BYTES)")
+    return found
+
+
+#: The ``cpu.weight`` that the kernel shows for ``--cpu-shares`` of a profile. Docker converts the
+#: shares with the runtime's own formula, so the table holds the values that were read on a live
+#: container (ADR-0159 B3.2: shares 128 give weight 21; the default 1024 gives 100).
+CPU_WEIGHT_FOR_SHARES: Mapping[int, int] = {128: 21}
+
+
+def cgroup_violations(profile: ContainerProfile, readings: Mapping[str, str]) -> list[str]:
+    """Compare the cgroup files and the OOM score that a live container shows with its profile.
+
+    Args:
+        profile: The container profile.
+        readings: The text of ``memory.max``, ``cpu.max``, ``cpu.weight``, ``pids.max`` and
+            ``oom_score_adj``, by those names. A missing key is a violation.
+
+    Returns:
+        One text per value that differs from the profile (ADR-0159 AC-22).
+    """
+    found: list[str] = []
+
+    def expect(name: str, wanted: str) -> None:
+        actual = readings.get(name)
+        if actual is None:
+            found.append(f"{name}: not read")
+        elif actual.strip() != wanted:
+            found.append(f"{name}: {actual.strip()!r}, spec says {wanted!r}")
+
+    expect("memory.max", str(profile.memory_mb * 1024 * 1024))
+    expect("cpu.max", f"{int(profile.cpus * 100_000)} 100000")
+    expect("pids.max", str(profile.pids_limit))
+    if profile.cpu_shares is not None:
+        weight = CPU_WEIGHT_FOR_SHARES.get(profile.cpu_shares)
+        if weight is None:
+            found.append(f"cpu.weight: no known weight for {profile.cpu_shares} shares")
+        else:
+            expect("cpu.weight", str(weight))
+    if profile.oom_score_adj is not None:
+        expect("oom_score_adj", str(profile.oom_score_adj))
     return found

@@ -36,6 +36,7 @@ from personal_agent.dev_agent.supervisor import (
 )
 from personal_agent.dev_agent.telemetry import ShellLog
 from personal_agent.dev_agent.toolkit import load_toolkit_assets
+from personal_agent.dev_agent.volume_watch import volume_watcher_factory
 from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
 from personal_agent.security import create_guarded_http_client
 from personal_agent.storage.artifact_store import get_artifact_store
@@ -277,6 +278,7 @@ async def start_supervisor() -> RunningSupervisor | None:
         events=events,
         budget_notifier=OwnerPushBudgetNotifier(policy.budget_wait_seconds),
         shell_log=shell_log,
+        volume_watch=volume_watcher_factory(profiles),
     )
     # A fresh context: the task outlives the startup span (ADR-0129 D3, FRE-1069).
     task = asyncio.create_task(supervisor.run_forever(), context=contextvars.Context())

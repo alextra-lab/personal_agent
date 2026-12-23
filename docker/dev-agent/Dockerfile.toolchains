@@ -1,0 +1,109 @@
+# Toolchain images of the development agent (ADR-0159 Amendment 2, B2, B7; FRE-1964). Two targets for Rust:
+#
+#   rust-check  The base, ca-certificates, python3 (the probe and the driver scripts), gcc and
+#               libc6-dev (the `cc` crate and the linker), and the Rust toolchain. Used for the check steps
+#               and for the fetch step (on the fetch network). The profiles rust_check and rust_fetch.
+#   rust-agent  rust-check + git + the OpenCode binary and its config. Used for the job (rust_agent).
+#
+# The go-check and go-agent targets follow in stage 5 (FRE-1967).
+#
+# Build (the OpenCode binary comes from the existing agent image, a named build context): make dev-agent-build
+#
+# What the images do not hold: Node, npm, a browser, rustup, a downloader (curl, wget), a C++ compiler,
+# cmake, pkg-config, OpenSSL headers. The download stage below holds curl and xz-utils, and only the files
+# of the toolchain leave it. A job has no way to fetch or install another toolchain (B4.3).
+#
+# No ENV line: config/dev_agent/container_profiles.yaml holds the whole environment (env_fixed), and the AC-3
+# probe compares the container environment with it. Cargo and rustc are in /usr/local/bin, which is in PATH.
+
+# ── Download stage. Not part of an image. ───────────────────────────────────────────────────────
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS rust-dist
+
+# One pin (B7.1). The date is the folder of the manifest that holds these archives. To move the version:
+# read the release notes between the old and the new version, then change RUST_VERSION, RUST_DIST_DATE and
+# the five checksums together. The checksums come from the manifest
+# https://static.rust-lang.org/dist/channel-rust-<version>.toml. config/third_party_inventory.yaml
+# (rust-toolchain) holds the same version.
+ARG RUST_VERSION=1.100.1
+ARG RUST_DIST_DATE=2026-11-27
+ARG RUST_SHA256_RUSTC=e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e
+ARG RUST_SHA256_CARGO=f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638
+ARG RUST_SHA256_RUST_STD=27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1
+ARG RUST_SHA256_CLIPPY=b52b5e99cefde12a46f861c39f335a4fc441e5c56bddf1f4884536ebf29a6fd7
+ARG RUST_SHA256_RUSTFMT=26c96dbf9253c9be9c340233d91ca9e385095335fd8a97a2698373e188620461
+
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Each archive is checked against its SHA-256 before it is unpacked. install.sh puts the files under
+# /stage/usr/local, and the archives are removed in the same layer. The five parts together are 135 MB
+# compressed and 653 MB unpacked.
+RUN set -eu; \
+    base="https://static.rust-lang.org/dist/${RUST_DIST_DATE}"; \
+    target="x86_64-unknown-linux-gnu"; \
+    mkdir /dl /stage; cd /dl; \
+    for part in rustc cargo rust-std clippy rustfmt; do \
+        case "$part" in \
+            rustc) sum="$RUST_SHA256_RUSTC" ;; \
+            cargo) sum="$RUST_SHA256_CARGO" ;; \
+            rust-std) sum="$RUST_SHA256_RUST_STD" ;; \
+            clippy) sum="$RUST_SHA256_CLIPPY" ;; \
+            rustfmt) sum="$RUST_SHA256_RUSTFMT" ;; \
+        esac; \
+        file="${part}-${RUST_VERSION}-${target}.tar.xz"; \
+        curl --proto '=https' --tlsv1.2 -fsSL -o "$file" "${base}/${file}"; \
+        echo "${sum}  ${file}" | sha256sum -c -; \
+        tar -xJf "$file"; \
+        "./${part}-${RUST_VERSION}-${target}/install.sh" --prefix=/usr/local --destdir=/stage \
+            --disable-ldconfig; \
+        rm -rf "$file" "./${part}-${RUST_VERSION}-${target}"; \
+    done
+
+# ── rust-check ──────────────────────────────────────────────────────────────────────────────────
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS rust-check
+
+# python3, not python3-minimal: the probe needs ssl, http.client and urllib, which python3-minimal lacks
+# (it adds 18 MB). gcc and libc6-dev: the linker driver and the C compiler of the `cc` crate (aws-lc-sys, B2.6). No C++, no
+# cmake, no pkg-config and no OpenSSL headers: a crate that needs them fails in the check.
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends ca-certificates python3 gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=rust-dist /stage/usr/local/ /usr/local/
+
+RUN groupadd -g 10001 devagent \
+    && useradd -u 10001 -g 10001 -m -d /devagent-home -s /bin/bash devagent
+
+# The probe of the live check (make dev-agent-verify). The driver scripts of the check come in stage 3.
+COPY probe.py /opt/probe/probe.py
+
+# Mount points, so that a named volume starts with the right owner. /build/tmp is TMPDIR of every
+# profile: a build script, a proc macro and a test binary run from the disk volume, not from the noexec
+# /tmp (B2.4). /workspace is the job's, /env and /repo are the check's, /input is the fetch step's.
+RUN mkdir -p /workspace /build/tmp /env /repo /input \
+    && chown 10001:10001 /workspace /build /build/tmp /env /input
+
+USER 10001:10001
+WORKDIR /workspace
+CMD ["python3", "/opt/probe/probe.py", "network"]
+
+
+# ── rust-agent ──────────────────────────────────────────────────────────────────────────────────
+FROM rust-check AS rust-agent
+
+USER root
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+# The one OpenCode pin (D2.1): the binary and the config of the existing agent image, a named build
+# context (`--build-context agent=docker-image://seshat-dev-agent:0.1`). The binary is a static-enough ELF
+# that needs only libc, libm, libdl and libpthread. The config file is read-only to the job (D2.4).
+COPY --from=agent --chmod=0755 /usr/lib/node_modules/@opencode/cli/bin/opencode.exe /usr/local/bin/opencode
+RUN mkdir -p /etc/opencode
+COPY --from=agent --chown=root:root --chmod=0444 /etc/opencode/opencode.json /etc/opencode/opencode.json
+# The version check writes its state to HOME. A throwaway HOME, removed in the same layer, keeps it out of the image.
+RUN HOME=/tmp/oc-home opencode --version && rm -rf /tmp/oc-home
+
+USER 10001:10001

@@ -15,7 +15,7 @@ from typing import Literal
 from uuid import UUID
 
 import yaml  # type: ignore[import-untyped]
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 #: The committed spec, resolved from the package and not from the working directory.
 DEFAULT_PROFILES_PATH: Path = (
@@ -87,9 +87,22 @@ class ContainerProfile(_Frozen):
         oom_score_adj: The kernel's OOM score adjustment, or ``None`` for the default. ``1000``
             makes the container the first one that the kernel kills when the host runs out of
             memory. A non-root process may raise it.
+        volume_caps_mb: The size cap in megabytes of a mounted volume, by mount target. The
+            size watcher (``volume_watch``) stops a container whose volume passes its cap
+            (ADR-0159 Amendment 2, B2.4). A named volume has no cap of its own. A mount that is
+            not listed has no cap.
     """
 
-    name: Literal["agent", "check", "python_check", "handoff", "fetch"]
+    name: Literal[
+        "agent",
+        "check",
+        "python_check",
+        "handoff",
+        "fetch",
+        "rust_agent",
+        "rust_check",
+        "rust_fetch",
+    ]
     image: str
     user: str
     network: Literal["dev-agent", "dev-fetch", "none"]
@@ -107,6 +120,17 @@ class ContainerProfile(_Frozen):
     wall_clock_seconds: int
     cpu_shares: int | None = Field(default=None, ge=2, le=262144)
     oom_score_adj: int | None = Field(default=None, ge=-1000, le=1000)
+    volume_caps_mb: Mapping[str, int] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _caps_name_a_mount_and_are_positive(self) -> ContainerProfile:
+        targets = {mount.target for mount in self.mounts}
+        for target, cap in self.volume_caps_mb.items():
+            if target not in targets:
+                raise ValueError(f"volume cap for {target}, which is not a mount of the profile")
+            if cap <= 0:
+                raise ValueError(f"volume cap for {target} must be positive, not {cap}")
+        return self
 
 
 class ContainerProfiles(_Frozen):
@@ -119,6 +143,9 @@ class ContainerProfiles(_Frozen):
         python_check: One step of the publish check of a Python job (ADR-0159 A3.4).
         handoff: The handoff container.
         fetch: The Python fetch container, on its own network (ADR-0159 A4.2).
+        rust_agent: The agent container of a Rust job (ADR-0159 Amendment 2, B3).
+        rust_check: One step of the check of a Rust job (B3, B5.3). It has no network.
+        rust_fetch: The Rust fetch container. It runs the ``rust_check`` image on the fetch network.
     """
 
     opencode_version: str
@@ -127,6 +154,9 @@ class ContainerProfiles(_Frozen):
     python_check: ContainerProfile
     handoff: ContainerProfile
     fetch: ContainerProfile
+    rust_agent: ContainerProfile
+    rust_check: ContainerProfile
+    rust_fetch: ContainerProfile
 
 
 def agent_container_name(job_id: UUID) -> str:

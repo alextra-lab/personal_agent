@@ -181,7 +181,12 @@ def test_engine_comes_from_the_reported_fingerprint() -> None:
     assert report.engine_of(None) == "unknown"
     assert report.engine_of("") == "unknown"
     assert report.engine_of("zzz") == "other"
-    assert report.engine_of("b400-x", "splash") == "splash"  # FRE-1972's field wins
+
+
+def test_the_reported_build_decides_and_not_the_configured_server() -> None:
+    """During a switch the configuration can still name the other server (FRE-1972)."""
+    call = report.parse_call(_call(1, fingerprint="b400-cecd421", server="splash"))
+    assert call is not None and call.engine == "llama.cpp"
 
 
 @pytest.mark.asyncio

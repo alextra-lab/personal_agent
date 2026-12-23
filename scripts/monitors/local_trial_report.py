@@ -26,8 +26,8 @@ the day of its first local primary call.
 
 The engine of a turn comes from the ``system_fingerprint`` that the server reported on its calls
 (never from configuration): ``b<digits>-<hash>`` is ``llama.cpp``, ``splash-...`` is ``splash``,
-no value is ``unknown``, and two engines in one turn give ``mixed``. When FRE-1972 lands, the
-field ``inference_server`` on the call wins over the fingerprint.
+no value is ``unknown``, and two engines in one turn give ``mixed``. The configured field
+``inference_server`` (FRE-1972) is never used: during a switch it can name the wrong server.
 
 The four measures, with the exact field and what it cannot see
 --------------------------------------------------------------
@@ -250,19 +250,16 @@ class Row:
             setattr(self, name, getattr(self, name) + getattr(other, name))
 
 
-def engine_of(fingerprint: str | None, server: str | None = None) -> str:
+def engine_of(fingerprint: str | None) -> str:
     """Name the engine that a call reports.
 
     Args:
         fingerprint: ``system_fingerprint`` of the call, as the server reported it.
-        server: ``inference_server`` of the call, when the log has the field (FRE-1972).
 
     Returns:
-        ``server`` when given, else ``llama.cpp`` for ``b<digits>-...``, ``splash`` for
-        ``splash-...``, ``other`` for another value and ``unknown`` for none.
+        ``llama.cpp`` for ``b<digits>-...``, ``splash`` for ``splash-...``, ``other`` for
+        another value and ``unknown`` for none.
     """
-    if server:
-        return server
     if not fingerprint:
         return "unknown"
     if _FINGERPRINT_LLAMACPP.match(fingerprint):
@@ -650,7 +647,6 @@ _CALL_FIELDS: Final = (
     "input_tokens",
     "cache_read_tokens",
     "system_fingerprint",
-    "inference_server",
     "probe_turn",
 )
 
@@ -677,7 +673,7 @@ def parse_call(doc: Mapping[str, Any]) -> LocalCall | None:
         reasoning_chars=_int(doc, "reasoning_content_chars"),
         input_tokens=_int(doc, "input_tokens"),
         cache_read_tokens=_int(doc, "cache_read_tokens"),
-        engine=engine_of(_str(doc, "system_fingerprint"), _str(doc, "inference_server")),
+        engine=engine_of(_str(doc, "system_fingerprint")),
         probe=bool(doc.get("probe_turn")),
     )
 

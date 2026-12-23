@@ -282,6 +282,12 @@ sources:
       total_tokens: integer
       trace_id: keyword
       truncation_ratio: float
+      turn_place: object
+      turn_place.country: keyword
+      turn_place.local_time: date
+      turn_place.place_status: keyword
+      turn_place.timezone: keyword
+      turn_place.town: keyword
       type: keyword
       user_id: keyword
       user_message: text
@@ -827,6 +833,7 @@ sources:
         - approve
         - approve_session
         - ask
+        - block_consecutive
         - continue_turn
         - glm-5.3-scaleway
         - qwen4-35b-a3b
@@ -886,6 +893,7 @@ sources:
       duplicate_rate: float
       duration_ms: float
       duration_seconds: float
+      edge: boolean
       edge_count_10min: long
       effective_max_tokens: long
       effective_model_key: keyword
@@ -974,17 +982,20 @@ sources:
         - PHASE_START
         - STATE_DELTA
         - TEXT_DELTA
+        - TEXT_SNAPSHOT
         - TOOL_CALL_END
         - TOOL_CALL_START
         - api_cost_recorded
         - approval_decision_persisted
         - approval_granted
         - approval_session_rule_added
+        - artifact_build_intent_missed
         - artifact_builder_resolved_at_turn_start
         - artifact_card_click
         - artifact_download
         - artifact_draft_completed
         - artifact_draft_html_validated
+        - artifact_draft_output_cap_hit
         - artifact_draft_start
         - artifact_draft_sub_agent_complete
         - artifact_draft_sub_agent_start
@@ -1002,6 +1013,7 @@ sources:
         - bash_started
         - batch_child_trace_opened
         - brainstem_bus_producers_wired
+        - brainstem_es_client_attached
         - brainstem_scheduler_started
         - brainstem_scheduler_stopped
         - budget_config_loaded
@@ -1010,6 +1022,9 @@ sources:
         - cache_erosion_probe_completed
         - cache_erosion_result_indexed
         - cache_reset_decision
+        - calendar_create_completed
+        - calendar_create_started
+        - calendar_tools_registered
         - captains_log_backfill_checkpoint_updated
         - captains_log_backfill_completed
         - captains_log_backfill_started
@@ -1115,6 +1130,7 @@ sources:
         - edit_executor_called
         - edit_executor_success
         - egress_blocked
+        - elasticsearch_attach_retry_succeeded
         - elasticsearch_logging_enabled
         - embedding_generated
         - entity_class_index_ensured
@@ -1201,6 +1217,7 @@ sources:
         - llm_step_completed
         - loading_budget_config
         - loading_governance_config
+        - location_indexes_ensured
         - location_preference_coordinates_stored
         - location_preference_read
         - location_preference_updated
@@ -1237,6 +1254,7 @@ sources:
         - neo4j_disconnected
         - neo4j_entity_class_index_ensured
         - neo4j_fulltext_index_ensured
+        - neo4j_location_indexes_ensured
         - neo4j_session_id_index_ensured
         - neo4j_source_id_constraint_ensured
         - neo4j_turn_session_id_index_ensured
@@ -1273,6 +1291,7 @@ sources:
         - proactive_memory_suggest_complete
         - proactive_memory_suggest_empty
         - proactive_memory_suggest_start
+        - probe_route_refused
         - probe_services_completed
         - probe_services_started
         - projector_events_rolling
@@ -1411,6 +1430,7 @@ sources:
         - turn_created
         - turn_degraded
         - turn_place_built
+        - turn_place_written
         - turn_projector_registered
         - turn_session_id_index_ensured
         - turn_user_id_index_ensured
@@ -1425,6 +1445,7 @@ sources:
         - vector_index_ensured
         - vision_routing_decision
         - weather_completed
+        - weather_place_resolved
         - weather_started
         - weather_unknown_location
         - web_search_completed
@@ -1514,6 +1535,7 @@ sources:
       group: keyword
       had_errors: boolean
       handler_count: long
+      has_coordinates: boolean
       has_digest: boolean
       has_doctype: boolean
       has_memory: boolean
@@ -1614,6 +1636,7 @@ sources:
       longitude: float
       manifest_available: boolean
       marginal_hold_cost: float
+      matched_by: keyword
       matched_entry: keyword
       max_age_seconds: float
       max_attempts: long
@@ -1704,6 +1727,7 @@ sources:
         - exa/search
         - gpt-5.4-mini
         - openai/gpt-5.4-mini
+        - openai/gpt-6.1-sol
         - qwen4-35b-a3b
         - rerank-3
         - scaleway/glm-5.3
@@ -1825,6 +1849,7 @@ sources:
       place_country: keyword
       place_position_known: boolean
       place_source: keyword
+      place_status: keyword
       place_timezone: keyword
       place_timezone_source: keyword
       place_town: keyword
@@ -1935,6 +1960,7 @@ sources:
       refused_origin_admissibility: keyword
       refused_subject: keyword
       refused_tool_origins: keyword
+      region: keyword
       registered_urls: long
       relationship_bearing_pairs: long
       relationship_count: long
@@ -1956,6 +1982,7 @@ sources:
       relevance_bounded_enabled: boolean
       remaining: long
       remaining_s: float
+      reminder: boolean
       replay_after: long
       replayed: long
       reply_length: long
@@ -2249,6 +2276,10 @@ sources:
         - artifact_write
         - ask_owner
         - bash
+        - calendar_create
+        - calendar_delete
+        - calendar_list
+        - calendar_update
         - create_linear_issue
         - create_linear_project
         - edit
@@ -2355,10 +2386,12 @@ sources:
       window_samples: long
       window_size: long
       window_start: date
+      wire_start_hash: keyword
       worker: keyword
       worker_type: keyword
       write_failures: long
       writer: keyword
+      zone_source: keyword
   elasticsearch/agent-monitors-cache-erosion:
     kind: elasticsearch
     fields:
@@ -2692,7 +2725,6 @@ sources:
         type: String
         values:
         - AnatomicalStructure
-        - Branch
         - CellType
         - DomainOrTopic
         - Event
@@ -2835,13 +2867,16 @@ sources:
     fields:
       assistant_response: String
       key_entities: StringArray
+      local_time: String
       originating_session_id: String
       originating_trace_id: String
+      place_status: String
       properties: String
       sequence_number: Long
       session_id: String
       summary: String
       timestamp: String
+      timezone: String
       trace_id: String
       turn_id: String
       user_id: String
@@ -2924,6 +2959,10 @@ sources:
   neo4j/relationship/NEXT:
     kind: neo4j
     fields: {}
+  neo4j/relationship/OCCURRED_AT:
+    kind: neo4j
+    fields:
+      created_at: String
   neo4j/relationship/OPERATED_BY:
     kind: neo4j
     fields: {}
@@ -3515,9 +3554,6 @@ sources:
       event_type:
         type: text
         values:
-        - CANCELLED
-        - CONSTRAINT_PAUSE
-        - CONSTRAINT_RESOLVED
         - DONE
         - PHASE_END
         - PHASE_START
@@ -3671,6 +3707,7 @@ sources:
       span.gen_ai.operation.name:
         type: string
         values:
+        - artifact_builder
         - chat
         - entity_extraction
         - primary
@@ -3681,6 +3718,7 @@ sources:
         values:
         - anthropic/claude-sonnet-5
         - openai/gpt-5.4-mini
+        - openai/gpt-6.1-sol
         - unsloth/qwen4-35b-a3b
       span.gen_ai.system:
         type: string
@@ -3720,9 +3758,11 @@ sources:
       span.personal_agent.tool.name:
         type: string
         values:
+        - artifact_draft
         - artifact_write
         - ask_owner
         - bash
+        - calendar_create
         - edit
         - fetch_url
         - get_location

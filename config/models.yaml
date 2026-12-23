@@ -123,126 +123,9 @@ providers:
 
 models:
   # ── Tier 1: Primary Agent ───────────────────────────────────────
-  qwen3.8-flash-next:
-    # Orchestrator brain, replacing the Qwen3.6-35B entry on the owner's swap of
-    # 2026-08-28. It had a NEW catalog key rather than an id-swap under the old
-    # one: a key naming 3.6 while serving a Qwen3.8 (qwen4exp preview) model would
-    # mislead every later reader of telemetry. FRE-1818 (owner, 2026-12-05) removed
-    # the Qwen3.6 entry and the other old local entries; this entry stays as the
-    # revert path for the primary (config/model_roles.yaml).
-    #
-    # The MBP holds only one model at this size (87 GiB), so qwen3.6-35-A3B and
-    # its -subagent sibling are disabled on the host; `sub_agent` moved to the
-    # OVH-managed entry (owner decision 2026-08-28) rather than self-pairing here,
-    # which would serialise concurrent HYBRID sub-agents behind this single
-    # llama-server at 21 t/s decode.
-    #
-    # Measured on the box 2026-08-28 (llama-bench, M4 Max, build 90c26fc, 3 reps):
-    # pp16384 285 t/s, tg256 21.1 t/s -- against the outgoing qwen3.6-35-A3B Q6_K
-    # at 923 / 62.3. ~3x slower per token; whether that costs TURN latency is
-    # unmeasured and depends on tokens-per-turn. qwen4exp kernels were two days
-    # old at benchmark time.
-    provider: slm_local
-    id: "unsloth/qwen3.8-flash-next"
-    context_length: 131072       # FRE-1427: down from 262144. Per-call max observed under the
-                                 # full window was 91.3K (Sept) vs 91.0K under a 131K window
-                                 # (Aug) — the larger window bought 0.3K of extra use. Full
-                                 # --ctx-size, still. slm_server runs --kv-unified, which POOLS
-                                 # the KV cache across slots instead of partitioning it, so a
-                                 # single request may use the whole window — do NOT divide by
-                                 # --parallel. The real constraint is aggregate KV across
-                                 # concurrent requests, which this per-deployment field cannot
-                                 # express; concurrent large requests contend for one pool.
-    quantization: "UD-IQ4_XS"
-    min_concurrency: 1
-    # ADR-0145 D1 (FRE-1445): 1 -> 3, the box's real slot count (slm_local's own
-    # max_concurrency above), carried from qwen3.8-flash-next-instruct — the
-    # paired deployment this collapse deletes.
-    max_concurrency: 3
-    default_timeout: 600
-    # FRE-1562: bound on every local generation. 12288 = 1.42x the largest completed local
-    # primary call of the last 30 days (8,654 output tokens) and 1.20x the all-time maximum
-    # (10,263), measured in agent-logs-* (model_call_completed, role primary, slm_local); the
-    # query and rationale: docs/superpowers/plans/2026-10-10-fre-1562-local-primary-generation-bound.md.
-    # At the Flash-Next median 26 tok/s this fires at ~470 s, before the 600 s client budget.
-    # A runaway ends with finish_reason=length and an honest reply (executor
-    # _stop_turn_for_length_bound). Raise it only from a new measurement, and never below the
-    # largest normal call: a low value truncates answers (ADR-0141 D5, 2026-09-02).
-    max_tokens: 12288
-    # ADR-0145 D3a: sampler/thinking values move into modes:, field for field.
-    # `thinking_budget_tokens` (was 32768) has no home in llamacpp_qwen's
-    # dialect and is dropped: wire-inert on this server (FRE-1430 F2, FRE-1423).
-    default_mode: default
-    modes:
-      default:
-        # Sampling per the Qwen3.8-Flash-Next card, "Thinking Mode" preset. NOT
-        # carried over from the old Qwen3.6-35B entry's temperature 0.6: that value was
-        # chosen on EVAL-2026-05-11 evidence for a different model, and pairing it
-        # with this card's other parameters would rebuild exactly the two-preset
-        # hybrid this file records fixing on 2026-08-05.
-        enable_thinking: true   # thinking was on by default (no disable_thinking set)
-        temperature: 1.0
-        top_p: 0.95
-        top_k: 20
-        min_p: 0.0
-        presence_penalty: 0.0
-        repeat_penalty: 1.0     # llama.cpp's wire name (FRE-1430 F2); was `repetition_penalty`
-      # ADR-0145 D1 (FRE-1445): the non-thinking preset qwen3.8-flash-next-instruct
-      # carried, preserved here so `sub_agent`'s `mode: worker` binding (inherited
-      # onto this entry, the currently served primary) does not silently strand
-      # onto the `default` mode's thinking preset above.
-      worker:
-        enable_thinking: false  # was disable_thinking: true — hard disable via chat_template_kwargs (ADR-0023)
-        temperature: 0.7
-        top_p: 0.8
-        top_k: 20
-        min_p: 0.0
-        presence_penalty: 1.5
-        repeat_penalty: 1.0     # llama.cpp's wire name (FRE-1430 F2); was `repetition_penalty`
-      # ADR-0157 D5 (FRE-1622): the Seshat effort Fast level's primary mode. Thinking off,
-      # with a COPY of this entry's `worker` sampling (the Qwen card's non-thinking preset), so a
-      # later `worker` change does not move Fast. Unmeasured with tools and the full prompt
-      # (ADR-0157 D5): Fast trades answer quality for speed, and the owner judges it.
-      fast:
-        enable_thinking: false
-        temperature: 0.7
-        top_p: 0.8
-        top_k: 20
-        min_p: 0.0
-        presence_penalty: 1.5
-        repeat_penalty: 1.0
-      # ADR-0154 D4 (FRE-1541): the planner call's mode. The `default` mode's sampling with
-      # thinking off, NOT `worker`'s (which also changes the sampling). Admitted on this
-      # deployment only because the committed probe (scripts/eval/fre1537) passed on it in
-      # this mode: the scorer output and fingerprint are on FRE-1541 (ADR-0154 D7). A change
-      # to any value here is a routing change and needs a new passing run. The current planner
-      # prompt (sha256 ffe08113…) passed on FRE-1581 (18 tools) and, on production's 24 tools,
-      # with FRE-1590's long-history and paired arms and the FRE-1515 decide rerun (44/48).
-      # FRE-1837 (2026-12-06): the planner prompt changed (sha256 360fa1a1…, qualified on
-      # qwen4-35b-a3b only). This deployment is the revert path of the primary and was NOT
-      # re-probed, so a revert runs an unprobed prompt in this mode.
-      planner:
-        enable_thinking: false
-        temperature: 1.0
-        top_p: 0.95
-        top_k: 20
-        min_p: 0.0
-        presence_penalty: 0.0
-        repeat_penalty: 1.0
-    supports_function_calling: true
-    supports_vision: true         # SLM catalog reports model_type: multimodal
-    supports_pdf_document: false  # No native PDF document block on the local SLM (ADR-0102 §3)
-    tool_calling_strategy: "native"
-    endpoint: "https://slm.example.com/v1"
-
   # ── Qwen4-35B-A3B (FRE-1804) ────────────────────────────────────
-  # Bound as the primary since 2026-12-05 (owner decision), in place of qwen3.8-flash-next.
-  # The swap and its revert, from the repo root:
-  #
-  #   START: in config/model_roles.yaml, change the `primary:` line to
-  #            primary:            { deployment: qwen4-35b-a3b, open: true }
-  #   REVERT: change the same line back to
-  #            primary:            { deployment: qwen3.8-flash-next, open: true }
+  # Bound as the primary since 2026-12-05 (owner decision). Its predecessor, qwen3.8-flash-next,
+  # left the catalog on 2026-12-23 (FRE-1970): no way back is kept.
   #
   # `sub_agent` binds `inherit` with mode `worker`, so it follows the primary. The server side
   # is the slm_server session's: it must serve this entry's `id` (llama.cpp b13000 or later;
@@ -257,8 +140,8 @@ models:
   #   thinking on : {"preserve_thinking": false, "enable_thinking": true,
   #                  "reasoning_effort": "<xhigh|high|low>"}
   #   thinking off: {"preserve_thinking": false, "enable_thinking": false}   (no effort key)
-  # `medium` cannot be declared here. The plain `llamacpp_qwen` dialect (qwen3.8-flash-next) is
-  # unchanged and still refuses a reasoning_effort.
+  # `medium` cannot be declared here. The plain `llamacpp_qwen` dialect is unchanged and still
+  # refuses a reasoning_effort.
   #
   # Modes (owner, 2026-12-05). The Seshat effort levels (config/seshat_effort.yaml) request
   # `fast` and `deep`; `standard` requests none and gets `default`:
@@ -266,8 +149,8 @@ models:
   #   fast:               thinking on, effort low
   #   deep:               thinking on, effort xhigh
   #   worker (helpers):   thinking off
-  # Every thinking-on mode carries the Qwen card's thinking sampler (the `default` values of
-  # qwen3.8-flash-next); `worker` carries its non-thinking sampler. No `planner` mode: the
+  # Every thinking-on mode carries the Qwen card's thinking sampler; `worker` carries its
+  # non-thinking sampler. No `planner` mode: the
   # planner gate (ADR-0154 D2) opens per deployment on a passing probe (D7). FRE-1837 run 2
   # passed D7 (prompt 360fa1a1…), but on the owner's first 2 live turns the planner made a
   # one-task helper plan for a single action and for a reply about an earlier answer. The owner
@@ -282,7 +165,12 @@ models:
     provider: slm_local
     dialect: llamacpp_qwen4
     id: "unsloth/qwen4-35b-a3b"
-    context_length: 131072       # served --ctx-size 131072, as qwen3.8-flash-next (pooled KV: see its note)
+    # Served --ctx-size 131072 (FRE-1427: down from 262144; the largest call seen was 91.3K).
+    # slm_server runs --kv-unified, which POOLS the KV cache across slots instead of
+    # partitioning it, so a single request may use the whole window: do NOT divide by
+    # --parallel. The real constraint is aggregate KV across concurrent requests, which this
+    # per-deployment field cannot express; concurrent large requests contend for one pool.
+    context_length: 131072
     quantization: "UD-Q8_K_XL"
     min_concurrency: 1
     max_concurrency: 3           # served --parallel 3

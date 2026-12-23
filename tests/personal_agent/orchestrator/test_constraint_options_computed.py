@@ -330,11 +330,10 @@ def test_static_constraints_unchanged() -> None:
 def test_resolve_options_and_default_artifact_builder_against_real_catalog() -> None:
     """The computed path dispatches to the real catalog; served local llm keys are present."""
     om.clear_offered_models()
-    om.record_local_served("slm_local", {"unsloth/qwen4-35b-a3b", "unsloth/qwen3.8-flash-next"})
+    om.record_local_served("slm_local", {"unsloth/qwen4-35b-a3b"})
     opts, default = co.resolve_options_and_default("artifact_builder")
     # slm_local has no auth_env, and both ids are recorded as served above
     assert "qwen4-35b-a3b" in opts
-    assert "qwen3.8-flash-next" in opts
     # non-llm deployments are never options
     assert "embedding" not in opts
     assert "reranker" not in opts
@@ -345,7 +344,7 @@ def test_resolve_options_and_default_artifact_builder_against_real_catalog() -> 
 def test_valid_preference_actions_artifact_builder_against_real_catalog() -> None:
     actions = co.valid_preference_actions("artifact_builder")
     assert "always_pause" in actions
-    assert {"qwen4-35b-a3b", "qwen3.8-flash-next"} <= actions
+    assert "qwen4-35b-a3b" in actions
     assert "claude_sonnet" in actions  # llm, unfiltered by availability
     assert "embedding" not in actions
     assert "reranker" not in actions
@@ -427,9 +426,10 @@ def test_effective_max_tokens_no_declared_cap_uses_ceiling_alone() -> None:
     assert co.effective_artifact_builder_max_tokens(None, 12345) == 12345
 
 
-#: The four old local catalog keys that FRE-1818 removed.
+#: The old local catalog keys that FRE-1818 and FRE-1970 removed.
 _REMOVED_LOCAL_KEYS = frozenset(
     {
+        "qwen3.8-flash-next",
         "qwen3.6-35b-thinking",
         "qwen3.8-27b-mtplx",
         "qwen3.8-flash-next-mtplx",
@@ -439,16 +439,16 @@ _REMOVED_LOCAL_KEYS = frozenset(
 
 
 def test_artifact_builder_card_options_list_no_removed_local_key() -> None:
-    """FRE-1818 AC-3: the options computed from the real catalog name no removed key.
+    """FRE-1818 AC-3, FRE-1970 AC-1: the options from the real catalog name no removed key.
 
-    The two kept local entries stay on the card.
+    The kept local entry stays on the card.
     """
     om.clear_offered_models()
-    om.record_local_served("slm_local", {"unsloth/qwen4-35b-a3b", "unsloth/qwen3.8-flash-next"})
+    om.record_local_served("slm_local", {"unsloth/qwen4-35b-a3b"})
     opts, _default = co.resolve_options_and_default("artifact_builder")
     assert not _REMOVED_LOCAL_KEYS & set(opts)
     assert not _REMOVED_LOCAL_KEYS & co.valid_preference_actions("artifact_builder")
-    assert {"qwen4-35b-a3b", "qwen3.8-flash-next"} <= set(opts)
+    assert "qwen4-35b-a3b" in opts
 
 
 # ── FRE-1816: the card offers only served and listed models ──

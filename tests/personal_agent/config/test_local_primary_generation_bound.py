@@ -40,7 +40,6 @@ OBSERVED_NORMAL_MAX_30D = 8654
 OBSERVED_NORMAL_MAX_ALL_TIME = 10263
 
 _LOCAL_LLM_KEYS = (
-    "qwen3.8-flash-next",
     "qwen4-35b-a3b",  # FRE-1804
     "nemochonk",  # FRE-1909, a study entry that no role binds
 )
@@ -59,7 +58,7 @@ def catalog():  # type: ignore[no-untyped-def]
     return load_model_config(_CATALOG)
 
 
-def test_the_two_local_llm_entries_are_the_whole_local_llm_set(catalog) -> None:  # type: ignore[no-untyped-def]
+def test_the_local_llm_entries_are_the_whole_local_llm_set(catalog) -> None:  # type: ignore[no-untyped-def]
     """Guard the guard: a new local ``kind: llm`` entry must be added to this module's list."""
     local_llm = {
         key
@@ -78,12 +77,8 @@ def test_every_local_llm_entry_declares_a_bound_above_every_normal_call(catalog,
 
 
 def test_each_local_entry_has_its_measured_bound(catalog) -> None:  # type: ignore[no-untyped-def]
-    """FRE-1834: Qwen4 has its own bound, from its own largest call (11,497 tokens x 1.42).
-
-    Flash-Next keeps 12,288: at its ~26 tok/s, 16,384 tokens would pass the 600 s timeout.
-    """
+    """FRE-1834: Qwen4 has its own bound, from its own largest call (11,497 tokens x 1.42)."""
     assert {key: catalog.models[key].max_tokens for key in _LOCAL_LLM_KEYS} == {
-        "qwen3.8-flash-next": 12288,
         "qwen4-35b-a3b": 16384,
         # FRE-1909: not measured. The Qwen4 cap, for a like-for-like study; no role binds it.
         "nemochonk": 16384,

@@ -418,7 +418,6 @@ class TestSupportsVisionDeployedConfig:
 
     _VISION_ROLES = (
         "qwen4-35b-a3b",
-        "qwen3.8-flash-next",
         "claude_sonnet",
         "claude_haiku",
     )
@@ -451,7 +450,7 @@ class TestSupportsPdfDocumentDeployedConfig:
     """
 
     _PDF_CAPABLE_ROLES = ("claude_sonnet", "claude_haiku")
-    _PDF_INCAPABLE_ROLES = ("qwen4-35b-a3b", "qwen3.8-flash-next")
+    _PDF_INCAPABLE_ROLES = ("qwen4-35b-a3b",)
 
     @pytest.mark.parametrize(
         "config_path",

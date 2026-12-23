@@ -30,6 +30,7 @@ ARTIFACT_ID = "0f0e0d0c-0b0a-4908-8706-050403020100"
 TOKEN = "A" * 43
 KATEX = b"/* pinned katex bytes */"
 MARKDOWN_IT = b"/* pinned markdown-it bytes */"
+MERMAID = b"/* pinned mermaid bytes */"
 
 
 def _headers(name: str) -> list[tuple[str, str]]:
@@ -58,6 +59,8 @@ def _share_host(
             return httpx.Response(200, headers=_lib_headers(), content=KATEX)
         if path == f"/{verify_share_envelope.MARKDOWN_IT_LIB_PATH}":
             return httpx.Response(200, headers=_lib_headers(), content=MARKDOWN_IT)
+        if path == f"/{verify_share_envelope.MERMAID_LIB_PATH}":
+            return httpx.Response(200, headers=_lib_headers(), content=MERMAID)
         if path == f"/s/{TOKEN}":
             if request.method != "GET":
                 return httpx.Response(405, headers=_headers("method_405"), content=b"<p>405</p>")
@@ -81,6 +84,7 @@ def _pin_katex_sri(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(verify_share_envelope, "load_substitution_map", lambda: fake)
     monkeypatch.setattr(verify_share_envelope, "MARKDOWN_IT_SRI", compute_sri(MARKDOWN_IT))
+    monkeypatch.setattr(verify_share_envelope, "MERMAID_SRI", compute_sri(MERMAID))
 
 
 def _run(argv: list[str], handler: Handler) -> int:
@@ -186,6 +190,7 @@ class TestBoundary:
         assert {r.url.path for r in seen} == {
             f"/{SHARE_LIB_PROBE_PATH}",
             f"/{verify_share_envelope.MARKDOWN_IT_LIB_PATH}",
+            f"/{verify_share_envelope.MERMAID_LIB_PATH}",
             "/",
             f"/{ARTIFACT_ID}",
             f"/internal/artifacts/{ARTIFACT_ID}",
@@ -212,6 +217,24 @@ class TestBoundary:
         )
         assert _boundary(handler) == 1
         assert "markdown-it" in capsys.readouterr().out
+
+    def test_changed_mermaid_bytes_fail(self) -> None:
+        """FRE-1950: the Markdown page draws diagrams with this file, so its bytes are pinned."""
+        tampered = httpx.Response(200, headers=_lib_headers(), content=b"/* other mermaid */")
+        handler, _ = _share_host({f"/{verify_share_envelope.MERMAID_LIB_PATH}": tampered})
+        assert _boundary(handler) == 1
+
+    def test_missing_mermaid_fails(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """FRE-1950: a share host that does not hold the file fails, and the output names it."""
+        handler, _ = _share_host(
+            {
+                f"/{verify_share_envelope.MERMAID_LIB_PATH}": httpx.Response(
+                    404, headers=_headers("not_found_404"), content=b"<p>404</p>"
+                )
+            }
+        )
+        assert _boundary(handler) == 1
+        assert "mermaid" in capsys.readouterr().out
 
     def test_toolkit_with_credentials_header_fails(self) -> None:
         headers = [*_lib_headers(), ("Access-Control-Allow-Credentials", "true")]

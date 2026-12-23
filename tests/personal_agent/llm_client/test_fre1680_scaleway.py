@@ -412,6 +412,8 @@ class TestToolsPassLitellmsParameterCheck:
         assert len(_caught) == 1
         body = json.loads(_caught[0].request.content)
         assert body["tools"] == self._TOOLS
+        # FRE-1971: strict is for the local wire only. A cloud tool keeps its own form.
+        assert all("strict" not in tool["function"] for tool in body["tools"])
         assert "reasoning_effort" in body
 
     @pytest.mark.asyncio

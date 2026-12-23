@@ -92,6 +92,14 @@ client class handles the call:
 The catalog/telemetry provider name (`slm_local`) and the litellm dispatch
 prefix (`openai/`) are different things — the prefix never leaves the client.
 
+A local request sends every tool as `function.strict: true` (FRE-1971). Splash holds a model to
+the declared field names only for a strict tool; llama.cpp ignores the key and renders the same
+prompt. `_build_local_request` sets it on copies, so a turn, a sub-agent, the session summary
+and the prefix warm-up send the same start, and `wire_start_hash` covers the strict form. A cloud
+request never gets it: the paid providers have their own rules for strict schemas. The tool
+schemas stay as they are. Splash forces only the `required` fields, in the order of
+`properties`, and can leave out an optional one.
+
 ## Egress Guard (ADR-0132 D2)
 
 Every dispatch route is guarded: a pre-dispatch check

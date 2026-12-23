@@ -36,6 +36,7 @@ from uuid import UUID, uuid4
 from personal_agent.config import settings
 from personal_agent.dev_agent.github_app import check_repo_parts, repo_name
 from personal_agent.dev_agent.jobs import (
+    LIVE_KINDS,
     ApprovalEvidence,
     JobCreated,
     JobKind,
@@ -240,6 +241,9 @@ def _artifact_uuid(mode: str, artifact_id: str | None) -> UUID | None:
 def _job_kind(kind: object, mode: str) -> JobKind:
     """Validate the kind, and refuse a Python job with mode ``fix`` (ADR-0159 A3.1).
 
+    A ``rust`` or ``go`` job is a kind of the code and the schema (Amendment 2, B1), and it is
+    refused here until its stage is live (``LIVE_KINDS``). The tool text does not offer it.
+
     Args:
         kind: The kind argument.
         mode: The mode, already checked.
@@ -248,9 +252,16 @@ def _job_kind(kind: object, mode: str) -> JobKind:
         The kind.
 
     Raises:
-        DevJobError: ``invalid_arguments`` for a missing or unknown kind, or ``python`` with
-            ``fix``.
+        DevJobError: ``invalid_arguments`` for a missing or unknown kind, a kind that is not live
+            yet, or ``python`` with ``fix``.
     """
+    if kind in ("rust", "go") and kind not in LIVE_KINDS:
+        raise _refuse(
+            "invalid_arguments",
+            f"kind '{kind}' is not available yet: its sandbox is not live.",
+            "Call again with kind 'page' for an interactive page, or 'python' for a program. "
+            "Tell the user that the other kind is not available yet.",
+        )
     if kind == "python" and mode == "fix":
         raise _refuse(
             "invalid_arguments",

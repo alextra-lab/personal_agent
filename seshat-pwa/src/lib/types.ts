@@ -258,8 +258,11 @@ export interface DevJobCardData {
   event: 'state' | 'step' | 'end';
   job_id: string;
   mode: 'build' | 'fix';
-  /** A3: `python` builds a program with its own tests and publishes no page. Absent on older cards. */
-  kind?: 'page' | 'python';
+  /**
+   * A3: every kind but `page` builds a program with its own tests and publishes no page. Absent on
+   * older cards. `rust` and `go` come with ADR-0159 Amendment 2 (FRE-1963).
+   */
+  kind?: 'page' | 'python' | 'rust' | 'go';
   state: DevJobState;
   ended: boolean;
   /** The latest step of the OpenCode event stream; null when none arrived. */

@@ -692,7 +692,7 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     -- A1.7 (FRE-1826, migration 0046): the time that the job waited for a budget answer, in
     -- seconds. It does not count against the job's time limit.
     paused_seconds      DOUBLE PRECISION NOT NULL DEFAULT 0,
-    -- A3.1 (FRE-1827, migration 0045): what the job builds. A Python job takes mode 'build' only.
+    -- A3.1 (FRE-1827, migration 0045): what the job builds. Only a page takes mode 'fix'.
     kind                TEXT NOT NULL DEFAULT 'page',
     -- D8.3 (FRE-1828, migration 0047): the repo name that the approval card showed,
     -- '<type>-<name>-<8 hex of the job id>'. `repo` is stored by `prepare` from it.
@@ -702,8 +702,10 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     agent_test_runs     INTEGER,
     agent_test_failures INTEGER,
     agent_test_unknown  INTEGER,
-    CONSTRAINT dev_jobs_kind_check CHECK (kind IN ('page', 'python')),
-    CONSTRAINT dev_jobs_python_is_build CHECK (kind <> 'python' OR mode = 'build'),
+    -- FRE-1963 (migration 0052): rust and go join page and python. Only a page may take mode 'fix'.
+    -- The constraint keeps the name that migration 0045 gave it.
+    CONSTRAINT dev_jobs_kind_check CHECK (kind IN ('page', 'python', 'rust', 'go')),
+    CONSTRAINT dev_jobs_python_is_build CHECK (kind = 'page' OR mode = 'build'),
     CHECK (mode <> 'fix' OR source_artifact_id IS NOT NULL)
 );
 

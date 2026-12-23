@@ -7,9 +7,10 @@
  * At the end it shows the artifact card (success) or the failure with the repo link and the
  * check result, and the branch link when the gateway pushed a head (A2.5). A running job has a Stop
  * button (ADR-0159 Amendment 2, FRE-1948); a job that the owner stopped is not a failure. When main did not move
- * to the result (D8.9), it says so. For a Python job it says so whenever `main_moved` is not true,
- * because `main` is the only delivery of that kind. A Python job (A3.5, FRE-1827) shows the repo link and the
- * result of its check, and no artifact card.
+ * to the result (D8.9), it says so. For a program job (every kind but `page`: Python, Rust, Go) it says so
+ * whenever `main_moved` is not true, because `main` is the only delivery of that kind. A program job (A3.5,
+ * FRE-1827; ADR-0159 Amendment 2, FRE-1963) shows the repo link and the result of its check, and no artifact
+ * card. While any check runs, the card says that the check ends by itself and cannot be stopped.
  */
 
 import { useEffect, useState } from 'react';
@@ -53,8 +54,8 @@ const STATE_LABELS: Record<DevJobState, string> = {
   stopped_by_owner: 'Stopped by you',
 };
 
-/** A3.5: a Python job builds a program, not a page. */
-const PYTHON_STATE_LABELS: Partial<Record<DevJobState, string>> = {
+/** A3.5: a job of any kind but `page` builds a program, not a page. */
+const PROGRAM_STATE_LABELS: Partial<Record<DevJobState, string>> = {
   checking: 'Checking the program',
 };
 
@@ -68,7 +69,8 @@ const REASON_TEXT: Record<string, string> = {
 /** What the card says for the server's result of a Stop request. `accepted` shows "Stopping". */
 const STOP_REFUSED_TEXT: Record<string, string> = {
   not_started: 'The job is still starting. Try again in a moment.',
-  finishing: 'The job is finishing and cannot be stopped now.',
+  finishing:
+    'The job is finishing: it saves the work and runs the check. The check ends by itself and cannot be stopped.',
   already_ended: 'The job has ended already.',
 };
 const STOP_FAILED_TEXT = 'The stop did not take. Try again.';
@@ -163,8 +165,9 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
     onStop(card.job_id);
   };
   const deadline = budget === null ? null : answerBy(budget.answer_by);
-  const python = card.kind === 'python';
-  const stateLabel = (python && PYTHON_STATE_LABELS[card.state]) || STATE_LABELS[card.state];
+  // Every kind but `page` builds a program (ADR-0159 Amendment 2, B1.3). A card with no kind is a page.
+  const program = card.kind !== undefined && card.kind !== 'page';
+  const stateLabel = (program && PROGRAM_STATE_LABELS[card.state]) || STATE_LABELS[card.state];
   const failed = card.ended && card.state !== 'succeeded' && card.state !== 'stopped_by_owner';
   const spend =
     card.cap_usd === null
@@ -235,6 +238,12 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
         </div>
       )}
 
+      {card.state === 'checking' && (
+        <p className="mt-2 text-xs text-ink-muted" data-testid="dev-job-check-note">
+          The check runs and ends by itself. It cannot be stopped.
+        </p>
+      )}
+
       {card.state === 'stopped_by_owner' && (
         <p className="mt-2 text-xs text-ink-muted">You stopped the job. The work so far is saved.</p>
       )}
@@ -243,7 +252,7 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
         <div className="mt-2 space-y-1 text-xs">
           {card.failure_reason !== null && (
             <p>
-              {python && card.failure_reason === 'check_failed'
+              {program && card.failure_reason === 'check_failed'
                 ? 'The program did not pass the check.'
                 : (REASON_TEXT[card.failure_reason] ?? card.failure_reason)}
             </p>
@@ -256,7 +265,7 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
         </div>
       )}
 
-      {python && card.state === 'succeeded' && card.check_result?.passed === true && (
+      {program && card.state === 'succeeded' && card.check_result?.passed === true && (
         <p className="mt-2 text-xs text-ink-muted">
           Check passed: {(card.check_result.steps ?? []).map((s) => s.name).join(', ')}.
         </p>
@@ -290,7 +299,7 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
         </p>
       )}
 
-      {card.ended && (card.main_moved === false || (python && card.main_moved !== true)) && (
+      {card.ended && (card.main_moved === false || (program && card.main_moved !== true)) && (
         <p className="mt-2 text-xs text-ink-muted">main did not move to this result.</p>
       )}
 

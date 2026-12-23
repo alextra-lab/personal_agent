@@ -341,6 +341,8 @@ check reads bytes, not a label, so a half-copied volume never reaches an agent.
 - `GitHubRepoPipeline` (`personal_agent.dev_agent.repo_pipeline`) holds `prepare`, `handoff` and
   `advance_main` (FRE-1685). Add `check` and `deliver` to it. Do every external action through
   `fence.run(action, operation)`, and bound it: `SupervisorPolicy.action_timeout_seconds` cancels it.
+  One step that must run longer passes `timeout=` to `fence.run` (ADR-0159 Amendment 2, B3.2). The row stays
+  locked and the keeper does not renew meanwhile, so recovery skips the job (`SKIP LOCKED`).
 - `deliver` must be idempotent (D9.8). Recovery calls it again for a job that crashed in `delivering`,
   and `advance_main` runs after it on both paths.
 - Read `dist/` and `tests/` at the result commit from a clean mirror (`GitMirror.open()`, then
@@ -468,6 +470,18 @@ ADR-0159 D7.3–D7.7 and D9.8–D9.10. `GitHubRepoPipeline.check` and `deliver`.
    `result_artifact_id` exist since `0039_dev_jobs.sql`.
 3. Check: `docker run --rm --network none seshat-dev-check:0.1 ls /opt/check` lists
    `node_modules`, `publish-check.mjs` and `repo-tests.config.mjs`.
+
+### Kinds of job (ADR-0159 Amendment 2, B1; FRE-1963)
+
+`dev_jobs.kind` takes `page`, `python`, `rust` and `go` (migration `0052`). Every kind but `page` is a
+toolchain kind (`is_toolchain_kind`): its own template, its own check, no artifact, mode `build` only. The
+code lists the kinds that can start in `LIVE_KINDS` (`jobs.py`): `page` and `python`. A call that names
+`rust` or `go` is refused before the card ("is not available yet"), and `prepare` and `check` refuse such a
+job again with the reason `kind_not_live`. The stages FRE-1964 to FRE-1968 add the sandbox of each kind and
+then flip the list. A container profile can set `cpu_shares` and `oom_score_adj`; no committed profile does
+yet. The save step leaves out `target/` at the workspace root, and `opencode.json` sets `"lsp": false`.
+The owner's Stop answers `finishing` once the agent has ended, and the card says that the check ends by
+itself and cannot be stopped (B3.2).
 
 ### The check of a Python job (ADR-0159 Amendment 1, A3.4; FRE-1827)
 

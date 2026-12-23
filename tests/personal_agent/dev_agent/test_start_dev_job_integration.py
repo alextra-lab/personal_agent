@@ -605,7 +605,7 @@ class TestTheKindOfJob:
                 """
                 INSERT INTO dev_jobs (id, user_id, session_id, trace_id, approval_request_id, mode,
                                       kind, task_text, model_id, state, created_at)
-                VALUES ($1, $2, $3, $4, $5, 'build', 'rust', 't', 'm', 'failed', clock_timestamp())
+                VALUES ($1, $2, $3, $4, $5, 'build', 'java', 't', 'm', 'failed', clock_timestamp())
                 """,
                 uuid4(),
                 turn.user_id,

@@ -22,6 +22,7 @@
   },
   "model": "seshat/qwen4-35b-a3b",
   "automations": false,
+  "lsp": false,
   "warming": false,
   "permissions": [
     {"action": "*", "resource": "*", "effect": "deny"},

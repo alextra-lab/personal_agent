@@ -51,7 +51,15 @@ import structlog
 
 from personal_agent.dev_agent.git_mirror import MAX_PAGE_BYTES, GitMirror
 from personal_agent.dev_agent.github_app import GitRemote, RepoHost, repo_description
-from personal_agent.dev_agent.jobs import SOURCE_BUILT_SQL, SOURCE_PAGE_SQL, DevJob, JobStore
+from personal_agent.dev_agent.jobs import (
+    LIVE_KINDS,
+    SOURCE_BUILT_SQL,
+    SOURCE_PAGE_SQL,
+    DevJob,
+    JobKind,
+    JobStore,
+    is_toolchain_kind,
+)
 from personal_agent.dev_agent.launcher import AgentLauncher, SaveResult
 from personal_agent.dev_agent.publish_check import (
     MAX_TEST_BYTES,
@@ -248,8 +256,7 @@ class GitHubRepoPipeline:
         self._pages = pages
         self._checker = checker
         self._notify = notify
-        self._template = template_dir
-        self._python_template = python_template_dir
+        self._templates: dict[JobKind, Path] = {"page": template_dir, "python": python_template_dir}
         self._mirror = mirror
 
     async def _resolve_source(self, job: DevJob) -> _AgentSource | _PageSource:
@@ -277,6 +284,39 @@ class GitHubRepoPipeline:
             raise DevJobRefusedError("source_too_large")
         return _PageSource(html=html)
 
+    @staticmethod
+    def _require_live(job: DevJob) -> None:
+        """Refuse a job whose kind has no sandbox yet (ADR-0159 Amendment 2, B10).
+
+        The tool refuses such a kind before the card, so no job of it should exist. This is the
+        second guard, for a row that the table accepts and that nothing else has stopped.
+
+        Args:
+            job: The job.
+
+        Raises:
+            DevJobRefusedError: ``kind_not_live`` when the kind is not in ``LIVE_KINDS``.
+        """
+        if job.kind not in LIVE_KINDS:
+            log.warning(
+                "dev_job_kind_not_live",
+                job_id=str(job.id),
+                kind=job.kind,
+                trace_id=job.trace_id.hex,
+            )
+            raise DevJobRefusedError("kind_not_live")
+
+    def _template_of(self, kind: JobKind) -> Path:
+        """Return the template repo of a kind that is live.
+
+        Args:
+            kind: The kind of the job. It is in ``LIVE_KINDS``.
+
+        Returns:
+            The template folder.
+        """
+        return self._templates[kind]
+
     async def prepare(self, job: DevJob, fence: Fence) -> PreparedJob:
         """Make the repo, store the base, and return the workspace tar (D8.4–D8.7).
 
@@ -291,6 +331,7 @@ class GitHubRepoPipeline:
             DevJobRefusedError: If the fix source is refused, its repo is no longer private, or its
                 commit is not in its repo.
         """
+        self._require_live(job)
         source = None if job.mode == "build" else await self._resolve_source(job)
         branch = job_branch(job.id)
         if isinstance(source, _AgentSource):
@@ -322,9 +363,7 @@ class GitHubRepoPipeline:
 
             await fence.run("create_repo", create)
             async with self._mirror() as mirror:
-                base = await mirror.commit_template(
-                    self._python_template if job.kind == "python" else self._template
-                )
+                base = await mirror.commit_template(self._template_of(job.kind))
                 if source is not None:
                     base = await mirror.commit_page(base, source.html)
                 remote = await self._host.remote(repo)
@@ -650,10 +689,12 @@ class GitHubRepoPipeline:
                 Docker or toolkit failure, or the fence's action limit). Then the page was not
                 judged, and the job ends ``failed``.
         """
+        self._require_live(job)
         if self._checker is None:
             raise DevJobRefusedError("check_unavailable")
-        if job.kind == "python":
-            return await self._check_python(job, result_commit, fence)
+        if is_toolchain_kind(job.kind):
+            # One check for each toolchain kind. A kind with no entry has no check yet.
+            return await self._toolchain_check(job.kind)(job, result_commit, fence)
         checker = self._checker
         page, tests, tests_problem = await self._result_files(job, result_commit, with_tests=True)
         page_problem = page_problem_of(page)
@@ -745,6 +786,26 @@ class GitHubRepoPipeline:
             except DevAgentRepoError as exc:
                 return None, None, {}, str(exc)[:300]
         return pyproject, lock, files, None
+
+    def _toolchain_check(self, kind: JobKind) -> Callable[[DevJob, str, Fence], Awaitable[bool]]:
+        """Return the check of a toolchain kind (ADR-0159 Amendment 2, B1.3).
+
+        Args:
+            kind: A kind for which :func:`is_toolchain_kind` is true.
+
+        Returns:
+            The method that runs the check and stores its result.
+
+        Raises:
+            DevJobRefusedError: ``kind_not_live`` when the kind has no check yet.
+        """
+        checks: dict[JobKind, Callable[[DevJob, str, Fence], Awaitable[bool]]] = {
+            "python": self._check_python,
+        }
+        try:
+            return checks[kind]
+        except KeyError:
+            raise DevJobRefusedError("kind_not_live") from None
 
     async def _check_python(self, job: DevJob, result_commit: str, fence: Fence) -> bool:
         """Run the publish check of a ``python`` job and store its result (ADR-0159 A3.4).
@@ -908,9 +969,9 @@ class GitHubRepoPipeline:
 
         if job.repo is None or job.result_commit is None:
             raise DevJobRefusedError("no_result")
-        if job.kind == "python":
-            # A3.5: a Python job publishes no artifact. Nothing is preallocated, so the job has no
-            # result artifact id. The supervisor then moves main and ends the job.
+        if is_toolchain_kind(job.kind):
+            # A3.5: a toolchain job publishes no artifact. Nothing is preallocated, so the job has
+            # no result artifact id. The supervisor then moves main and ends the job.
             log.info(
                 "dev_job_no_artifact", job_id=str(job.id), kind=job.kind, trace_id=job.trace_id.hex
             )

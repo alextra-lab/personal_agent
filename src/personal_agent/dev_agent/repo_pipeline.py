@@ -38,7 +38,7 @@ import asyncio
 import html as html_lib
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -94,6 +94,17 @@ from personal_agent.dev_agent.python_check import (
 )
 from personal_agent.dev_agent.save_policy import SAVE_FAILED
 from personal_agent.dev_agent.supervisor import Fence, PreparedJob
+from personal_agent.dev_agent.toolchain_check import (
+    RUST_FENCE_SECONDS,
+    RUST_RUN_SECONDS,
+    RUST_STEPS,
+    RustStepName,
+    ToolchainCheckLauncher,
+    ToolchainCheckResult,
+    ToolchainCheckSetup,
+    lock_inputs_tar,
+    rust_check_result,
+)
 from personal_agent.exceptions import (
     DevAgentLaunchError,
     DevAgentRepoError,
@@ -759,6 +770,30 @@ class GitHubRepoPipeline:
         Raises:
             DevJobRefusedError: ``no_result``, ``result_moved`` or ``result_unreadable``.
         """
+        blobs, files, problem = await self._locked_files(job, commit, ("pyproject.toml", "uv.lock"))
+        return blobs[0], blobs[1], files, problem
+
+    async def _locked_files(
+        self, job: DevJob, commit: str, names: Sequence[str]
+    ) -> tuple[list[bytes | None], dict[str, bytes], str | None]:
+        """Read the named files and the whole tree at ``commit`` from a clean mirror.
+
+        The job branch on GitHub must still be at ``commit``, as in :meth:`_result_files`.
+
+        Args:
+            job: The job, with ``repo``.
+            commit: The result commit.
+            names: The files for the fetch container (``pyproject.toml`` and ``uv.lock``, or
+                ``Cargo.lock``).
+
+        Returns:
+            The bytes of each named file (``None`` for a missing one), the files of the tree, and
+            why the tree cannot be used (over a cap), or ``None``. A tree that cannot be used fails
+            the check, not the job.
+
+        Raises:
+            DevJobRefusedError: ``no_result``, ``result_moved`` or ``result_unreadable``.
+        """
         if job.repo is None:
             raise DevJobRefusedError("no_result")
         remote = await self._host.remote(job.repo)
@@ -776,16 +811,15 @@ class GitHubRepoPipeline:
             if head != commit:
                 raise DevJobRefusedError("result_moved")
             try:
-                pyproject = await mirror.read_file(
-                    commit, "pyproject.toml", max_bytes=MAX_LOCK_BYTES
-                )
-                lock = await mirror.read_file(commit, "uv.lock", max_bytes=MAX_LOCK_BYTES)
+                blobs = [
+                    await mirror.read_file(commit, name, max_bytes=MAX_LOCK_BYTES) for name in names
+                ]
                 files = await mirror.all_files(
                     commit, max_files=MAX_REPO_FILES, max_bytes=MAX_REPO_BYTES
                 )
             except DevAgentRepoError as exc:
-                return None, None, {}, str(exc)[:300]
-        return pyproject, lock, files, None
+                return [None] * len(names), {}, str(exc)[:300]
+        return blobs, files, None
 
     def _toolchain_check(self, kind: JobKind) -> Callable[[DevJob, str, Fence], Awaitable[bool]]:
         """Return the check of a toolchain kind (ADR-0159 Amendment 2, B1.3).
@@ -801,6 +835,7 @@ class GitHubRepoPipeline:
         """
         checks: dict[JobKind, Callable[[DevJob, str, Fence], Awaitable[bool]]] = {
             "python": self._check_python,
+            "rust": self._check_rust,
         }
         try:
             return checks[kind]
@@ -886,6 +921,114 @@ class GitHubRepoPipeline:
         await self._record_check(job, fence, result)
         return result.passed
 
+    async def _check_rust(self, job: DevJob, result_commit: str, fence: Fence) -> bool:
+        """Run the publish check of a ``rust`` job and store its result (ADR-0159 B5).
+
+        Fenced runs: prepare (the image ids and the input volumes), the fetch, and four steps, each
+        in its own container within its own time limit. A failed fetch runs no step, and a failed
+        ``build`` runs none of the three steps after it (they would judge a program that does not
+        build). Any other failed step does not stop the rest, so the result shows every problem at
+        once. The build and clippy steps ask the fence for a longer action limit (B3.2). The result is stored in a last fenced action, and the
+        containers and volumes are removed after.
+
+        Args:
+            job: The job, with ``repo``.
+            result_commit: The result commit.
+            fence: The fence of the job's lease.
+
+        Returns:
+            Whether all five steps passed. A fail ends the job ``failed_check``.
+
+        Raises:
+            DevJobRefusedError: ``check_unavailable`` when the check could not run (a Docker
+                failure, or the fence's action limit), and the reasons of :meth:`_locked_files`.
+        """
+        checker: ToolchainCheckLauncher = self._checker  # type: ignore[assignment]
+        (lock,), files, problem = await self._locked_files(job, result_commit, ("Cargo.lock",))
+        if problem is not None:
+            await self._record_check(job, fence, rust_check_result(None, [], problem=problem))
+            return False
+        try:
+            inputs, repo = lock_inputs_tar(lock), repo_tar(files)
+        except ValueError as exc:
+            # A committed file name that cannot be a path in the tar (a backslash, for example).
+            # This is a problem of the repo, so the check fails and the job does not end in error.
+            await self._record_check(
+                job, fence, rust_check_result(None, [], problem=str(exc)[:300])
+            )
+            return False
+
+        async def prepare(conn: asyncpg.Connection) -> ToolchainCheckSetup:
+            del conn
+            return await checker.prepare_toolchain_check(job.id, job.kind, inputs, repo)
+
+        def run_step(
+            setup: ToolchainCheckSetup, name: RustStepName
+        ) -> Callable[[asyncpg.Connection], Awaitable[CheckStep]]:
+            async def run(conn: asyncpg.Connection) -> CheckStep:
+                del conn
+                seconds = RUST_RUN_SECONDS[name]
+                if name == "fetch":
+                    output = await checker.run_toolchain_fetch(job.id, job.kind, setup, seconds)
+                else:
+                    output = await checker.run_toolchain_step(
+                        job.id, job.kind, setup, name, seconds
+                    )
+                return step_from_run(name, output)
+
+            return run
+
+        steps: list[CheckStep] = []
+        try:
+            setup = await fence.run("rust_check_prepare", prepare)
+            for name in RUST_STEPS:
+                if name != "fetch" and not steps[0].passed:
+                    steps.append(CheckStep(name, False, ("not run: the fetch step failed",)))
+                    continue
+                if name in ("run", "test", "clippy") and not steps[1].passed:
+                    steps.append(CheckStep(name, False, ("not run: the build step failed",)))
+                    continue
+                fence.phases.enter("fetch" if name == "fetch" else "check")
+                steps.append(
+                    await fence.run(
+                        f"rust_check_{name}",
+                        run_step(setup, name),
+                        timeout=RUST_FENCE_SECONDS.get(name),
+                    )
+                )
+        except (DevAgentLaunchError, TimeoutError) as exc:
+            log.warning(
+                "dev_job_check_unavailable",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                error=str(exc)[:300],
+                trace_id=job.trace_id.hex,
+            )
+            raise DevJobRefusedError("check_unavailable") from exc
+        finally:
+            await self._remove_toolchain_check(job, fence)
+        result = rust_check_result(setup, steps)
+        await self._record_check(job, fence, result)
+        return result.passed
+
+    async def _remove_toolchain_check(self, job: DevJob, fence: Fence) -> None:
+        """Remove a toolchain check's containers and volumes. A failure is left to the cleanup."""
+        checker: ToolchainCheckLauncher = self._checker  # type: ignore[assignment]
+
+        async def remove(conn: asyncpg.Connection) -> None:
+            del conn
+            await checker.remove_toolchain_check(job.id, job.kind)
+
+        try:
+            await asyncio.shield(fence.run("toolchain_check_cleanup", remove))
+        except Exception as exc:  # noqa: BLE001 — the end-state cleanup removes it by label
+            log.warning(
+                "dev_job_check_cleanup_failed",
+                job_id=str(job.id),
+                error_type=type(exc).__name__,
+                trace_id=job.trace_id.hex,
+            )
+
     async def _remove_python_check(self, job: DevJob, fence: Fence) -> None:
         """Remove the Python check's containers and volumes. A failure is left to the cleanup."""
         checker: PythonCheckLauncher = self._checker  # type: ignore[assignment]
@@ -925,7 +1068,10 @@ class GitHubRepoPipeline:
             )
 
     async def _record_check(
-        self, job: DevJob, fence: Fence, result: CheckResult | PythonCheckResult
+        self,
+        job: DevJob,
+        fence: Fence,
+        result: CheckResult | PythonCheckResult | ToolchainCheckResult,
     ) -> None:
         body = result.to_json()
         stored = json.dumps(body)

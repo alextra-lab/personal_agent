@@ -75,8 +75,11 @@ COPY --from=rust-dist /stage/usr/local/ /usr/local/
 RUN groupadd -g 10001 devagent \
     && useradd -u 10001 -g 10001 -m -d /devagent-home -s /bin/bash devagent
 
-# The probe of the live check (make dev-agent-verify). The driver scripts of the check come in stage 3.
+# The probe of the live check (make dev-agent-verify), and the two scripts of the Rust publish check
+# (ADR-0159 B5): the fetch step (profile rust_fetch) and one step of the networkless check (profile rust_check).
 COPY probe.py /opt/probe/probe.py
+COPY fetch-rust.py /opt/fetch/fetch-rust.py
+COPY rust-check.py /opt/check/rust-check.py
 
 # Mount points, so that a named volume starts with the right owner. /build/tmp is TMPDIR of every
 # profile: a build script, a proc macro and a test binary run from the disk volume, not from the noexec

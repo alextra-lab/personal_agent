@@ -142,13 +142,13 @@ def repo_tar(files: Mapping[str, bytes]) -> bytes:
     return _plain_tar(files)
 
 
-def step_from_run(name: PythonStepName, run: BytesResult) -> CheckStep:
+def step_from_run(name: str, run: BytesResult) -> CheckStep:
     """Return the step that one run gives. The exit status decides it.
 
     This function never raises: a check that crashes must not read as a pass.
 
     Args:
-        name: The step.
+        name: The step. The Rust check uses this function too (``toolchain_check.py``).
         run: The output of the run.
 
     Returns:

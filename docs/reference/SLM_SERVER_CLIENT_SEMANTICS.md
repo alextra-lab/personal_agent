@@ -368,7 +368,14 @@ still apply; it never runs in a test or in the eval stack (`AGENT_DEPLOYMENT_PRO
 skips when a call is in flight, takes no concurrency slot, and a real call cancels it. It reads only
 the Standard level: in the 30 days to 2026-12-23 the owner started 574 Standard, 21 Deep and 6 Fast
 sessions. Each more level costs one read of about 15 s and one saved state of about 23 for each deploy
-that changes the start. If the Mac is off, the read fails once (`prefix_warmup_failed`, trigger
-`startup`), and the check tries once more 5 minutes later. There is no loop. Events carry
-`trigger: startup`, and `prefix_warmup_skipped` names the reason (`start_unchanged`,
-`start_recorded`, `no_owner`, `identity_unavailable`, `eval_stack`, and the older ones).
+that changes the start. If the Mac is off, the read fails once (one `prefix_warmup_failed` warning,
+trigger `startup`, with `retry_in_s`), and the check tries once more 5 minutes later; the failure of
+that try is a debug line. There is no loop. A real call that succeeds confirms the start in the record
+only after it has finished, so a failed call never does. Events carry `trigger: startup`.
+`prefix_warmup_started`, `prefix_warmup_completed` and `prefix_warmup_skipped` carry
+`wire_start_hash`, and a skip or a failure also carries `recorded_start_hash` when the record held
+one. `prefix_warmup_skipped` names the reason (`start_unchanged`, `start_recorded`, `no_owner`,
+`identity_unavailable`, `eval_stack`, and the older ones). The live check after a deploy that changes
+the start: the `wire_start_hash` of `prefix_warmup_completed` equals the `wire_start_hash` of the
+owner's first `model_call_completed` (deployment `qwen4-35b-a3b`, mode `default`), and that call has a
+large `cache_read_tokens`.

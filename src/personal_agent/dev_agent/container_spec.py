@@ -102,6 +102,9 @@ class ContainerProfile(_Frozen):
         "rust_agent",
         "rust_check",
         "rust_fetch",
+        "go_agent",
+        "go_check",
+        "go_fetch",
     ]
     image: str
     user: str
@@ -146,6 +149,9 @@ class ContainerProfiles(_Frozen):
         rust_agent: The agent container of a Rust job (ADR-0159 Amendment 2, B3).
         rust_check: One step of the check of a Rust job (B3, B5.3). It has no network.
         rust_fetch: The Rust fetch container. It runs the ``rust_check`` image on the fetch network.
+        go_agent: The agent container of a Go job (ADR-0159 Amendment 2, B3; FRE-1967).
+        go_check: One step of the check of a Go job (B3, B6.3). It has no network.
+        go_fetch: The Go fetch container. It runs the ``go_check`` image on the fetch network.
     """
 
     opencode_version: str
@@ -157,6 +163,9 @@ class ContainerProfiles(_Frozen):
     rust_agent: ContainerProfile
     rust_check: ContainerProfile
     rust_fetch: ContainerProfile
+    go_agent: ContainerProfile
+    go_check: ContainerProfile
+    go_fetch: ContainerProfile
 
 
 def agent_container_name(job_id: UUID) -> str:

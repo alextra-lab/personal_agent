@@ -42,7 +42,10 @@ from personal_agent.dev_agent.save_policy import (
     SAVE_FAILED,
     SAVE_TOO_LARGE,
 )
-from personal_agent.dev_agent.toolchain_check import RUST_CHECK_STEPS, ToolchainCheckSetup
+from personal_agent.dev_agent.toolchain_check import (
+    TOOLCHAIN_SPECS,
+    ToolchainCheckSetup,
+)
 from personal_agent.dev_agent.toolkit import (
     ToolkitAsset,
     check_toolkit_contents,
@@ -308,6 +311,62 @@ def rust_check_command(step: str) -> tuple[str, ...]:
         The container command.
     """
     return ("python3", "/opt/check/rust-check.py", step)
+
+
+#: The command of the Go fetch container (``docker/dev-agent/fetch-go.py``).
+GO_FETCH_COMMAND: tuple[str, ...] = ("python3", "/opt/fetch/fetch-go.py")
+
+
+def go_check_command(step: str) -> tuple[str, ...]:
+    """Return the command of one Go check step (``docker/dev-agent/go-check.py``).
+
+    Args:
+        step: ``build``, ``vet``, ``run`` or ``test``.
+
+    Returns:
+        The container command.
+    """
+    return ("python3", "/opt/check/go-check.py", step)
+
+
+def toolchain_fetch_command(kind: str) -> tuple[str, ...]:
+    """Return the command of the fetch container of a toolchain kind.
+
+    Args:
+        kind: ``rust`` or ``go``.
+
+    Returns:
+        The container command.
+
+    Raises:
+        DevAgentLaunchError: If the kind has no toolchain check.
+    """
+    if kind == "rust":
+        return RUST_FETCH_COMMAND
+    if kind == "go":
+        return GO_FETCH_COMMAND
+    raise DevAgentLaunchError(f"the kind {kind!r} has no toolchain check yet")
+
+
+def toolchain_check_command(kind: str, step: str) -> tuple[str, ...]:
+    """Return the command of one check step of a toolchain kind.
+
+    Args:
+        kind: ``rust`` or ``go``.
+        step: A networkless step of the kind.
+
+    Returns:
+        The container command.
+
+    Raises:
+        DevAgentLaunchError: If the kind has no toolchain check, or the step is not one of its steps.
+    """
+    spec = TOOLCHAIN_SPECS.get(kind)
+    if spec is None:
+        raise DevAgentLaunchError(f"the kind {kind!r} has no toolchain check yet")
+    if step not in spec.check_steps:
+        raise DevAgentLaunchError(f"{step!r} is not a step of the {kind} check")
+    return rust_check_command(step) if kind == "rust" else go_check_command(step)
 
 
 #: The command of the check container. The mode is the last argument.
@@ -608,6 +667,8 @@ class DockerLauncher:
         rust_check_profile: ContainerProfile | None = None,
         rust_fetch_profile: ContainerProfile | None = None,
         rust_agent_profile: ContainerProfile | None = None,
+        go_check_profile: ContainerProfile | None = None,
+        go_fetch_profile: ContainerProfile | None = None,
         runner: CommandRunner = run_command,
         bytes_runner: BytesRunner | None = None,
     ) -> None:
@@ -631,6 +692,9 @@ class DockerLauncher:
             rust_fetch_profile: The ``rust_fetch`` profile. Required for the check of a Rust job.
             rust_agent_profile: The ``rust_agent`` profile. Required to start a Rust job
                 (ADR-0159 Amendment 2, B3, FRE-1966).
+            go_check_profile: The ``go_check`` profile. Required for the check of a Go job
+                (ADR-0159 Amendment 2, B6.3, FRE-1967).
+            go_fetch_profile: The ``go_fetch`` profile. Required for the check of a Go job.
             runner: Runs the ``docker`` CLI. Tests pass a fake.
             bytes_runner: Runs the ``docker`` CLI with binary input or output. Defaults to
                 :func:`run_bytes`.
@@ -648,6 +712,8 @@ class DockerLauncher:
         self._rust_check = rust_check_profile
         self._rust_fetch = rust_fetch_profile
         self._rust_agent = rust_agent_profile
+        self._go_check = go_check_profile
+        self._go_fetch = go_fetch_profile
         self._run = runner
         self._run_bytes: BytesRunner = bytes_runner or run_bytes
 
@@ -1330,11 +1396,17 @@ class DockerLauncher:
 
     def _toolchain_profiles(self, kind: str) -> tuple[ContainerProfile, ContainerProfile, str]:
         """Return the check profile, the fetch profile and the fetch network of a kind."""
-        if kind != "rust":
+        if kind == "rust":
+            check, fetch = self._rust_check, self._rust_fetch
+        elif kind == "go":
+            check, fetch = self._go_check, self._go_fetch
+        else:
             raise DevAgentLaunchError(f"the kind {kind!r} has no toolchain check yet")
-        if self._rust_check is None or self._rust_fetch is None or self._fetch_network is None:
-            raise DevAgentLaunchError("the launcher has no rust check, rust fetch or fetch network")
-        return self._rust_check, self._rust_fetch, self._fetch_network
+        if check is None or fetch is None or self._fetch_network is None:
+            raise DevAgentLaunchError(
+                f"the launcher has no {kind} check, {kind} fetch or fetch network"
+            )
+        return check, fetch, self._fetch_network
 
     async def prepare_toolchain_check(
         self, job_id: UUID, kind: str, fetch_inputs: bytes, repo: bytes
@@ -1433,7 +1505,7 @@ class DockerLauncher:
                 labels=self._job_labels(job_id, "toolchain-fetch"),
                 volumes=toolchain_volume_names(job_id),
             )
-            await self._require("toolchain fetch create", *args[1:], *RUST_FETCH_COMMAND)
+            await self._require("toolchain fetch create", *args[1:], *toolchain_fetch_command(kind))
         except BaseException:
             await asyncio.shield(self._docker("rm", "-f", name))
             raise
@@ -1460,7 +1532,8 @@ class DockerLauncher:
             job_id: The job. The fetch ran for it.
             kind: The kind of the job.
             setup: What :meth:`prepare_toolchain_check` returned.
-            step: ``build``, ``run``, ``test`` or ``clippy``.
+            step: A networkless step of the kind (Rust: ``build``, ``run``, ``test`` or ``clippy``;
+                Go: ``build``, ``vet``, ``run`` or ``test``).
             timeout: The time limit of the run. A timeout returns exit status 124.
 
         Returns:
@@ -1471,8 +1544,7 @@ class DockerLauncher:
                 container cannot be created, or Docker cannot start it.
         """
         check, _, _ = self._toolchain_profiles(kind)
-        if step not in RUST_CHECK_STEPS:
-            raise DevAgentLaunchError(f"{step!r} is not a step of the {kind} check")
+        command = toolchain_check_command(kind, step)  # refuses a step that the kind does not have
         profile = check.model_copy(update={"image": setup.image_id})
         name = toolchain_check_container_name(job_id, step)
         await self._docker("rm", "-f", name)
@@ -1484,7 +1556,7 @@ class DockerLauncher:
                 labels=self._job_labels(job_id, "toolchain-check"),
                 volumes=toolchain_volume_names(job_id),
             )
-            await self._require("toolchain check create", *args[1:], *rust_check_command(step))
+            await self._require("toolchain check create", *args[1:], *command)
         except BaseException:
             await asyncio.shield(self._docker("rm", "-f", name))
             raise
@@ -1515,7 +1587,12 @@ class DockerLauncher:
     async def _remove_toolchain_resources(self, job_id: UUID) -> None:
         names = [
             toolchain_fetch_container_name(job_id),
-            *(toolchain_check_container_name(job_id, step) for step in RUST_CHECK_STEPS),
+            *(
+                toolchain_check_container_name(job_id, step)
+                for step in sorted(
+                    {s for spec in TOOLCHAIN_SPECS.values() for s in spec.check_steps}
+                )
+            ),
             _toolchain_helper_name(job_id),
         ]
         await self._docker("rm", "-f", *names)

@@ -193,7 +193,7 @@ class TestReport:
             "host-gateway",
         } <= labels
 
-    def test_the_builtin_allowed_targets_are_npm_pypi_and_the_two_crate_hosts_through_the_proxy(
+    def test_the_builtin_allowed_targets_are_npm_pypi_the_crate_hosts_and_the_go_hosts_through_the_proxy(
         self,
     ) -> None:
         allowed = [t for t in probe.default_targets(own_ip="172.30.0.5") if t.expect == "allow"]
@@ -203,6 +203,8 @@ class TestReport:
             ("pythonhosted-https-via-proxy", "files.pythonhosted.org", 443, "proxy", "tls"),
             ("crates-index-https-via-proxy", "index.crates.io", 443, "proxy", "tls"),
             ("crates-files-https-via-proxy", "static.crates.io", 443, "proxy", "tls"),
+            ("go-modules-https-via-proxy", "proxy.golang.org", 443, "proxy", "tls"),
+            ("go-sum-https-via-proxy", "sum.golang.org", 443, "proxy", "tls"),
         ]
 
     def test_the_hosts_that_stay_refused_are_refused_by_name_through_the_proxy(self) -> None:
@@ -251,13 +253,16 @@ class TestReport:
 class TestFetchSet:
     """The probe targets of the fetch container (ADR-0159 AC-14; FRE-1825)."""
 
-    def test_only_the_two_pypi_hosts_and_the_crate_files_host_are_expected_to_answer(self) -> None:
+    def test_only_the_pypi_hosts_the_crate_files_host_and_the_go_proxy_are_expected_to_answer(
+        self,
+    ) -> None:
         targets = probe.fetch_targets(own_ip="172.31.0.5")
         allowed = [t for t in targets if t.expect == "allow"]
         assert [(t.host, t.port, t.via, t.kind) for t in allowed] == [
             ("pypi.org", 443, "proxy", "tls"),
             ("files.pythonhosted.org", 443, "proxy", "tls"),
             ("static.crates.io", 443, "proxy", "tls"),
+            ("proxy.golang.org", 443, "proxy", "tls"),
         ]
 
     def test_the_crate_index_and_the_go_checksum_host_are_refused_from_the_fetch_network(
@@ -314,3 +319,49 @@ class TestTlsKind:
         with _fake_proxy("HTTP/1.1 200 Connection established") as port:
             outcome = probe.probe_via_proxy(f"http://127.0.0.1:{port}", "pypi.org", 443, 2.0, "tls")
         assert (outcome.stage, outcome.result) == ("proxy", "failed")
+
+
+class TestTheGoHosts:
+    """ADR-0159 Amendment 2, B4.1 (AC-19; FRE-1967): the module proxy and the checksum database of Go."""
+
+    def test_the_agent_probe_allows_the_two_go_hosts_by_name_through_the_proxy(self) -> None:
+        targets = {t.label: t for t in probe.default_targets(own_ip="172.30.0.5")}
+        for label, host in (
+            ("go-modules-https-via-proxy", "proxy.golang.org"),
+            ("go-sum-https-via-proxy", "sum.golang.org"),
+        ):
+            t = targets[label]
+            assert (t.host, t.port, t.via, t.expect, t.kind) == (host, 443, "proxy", "allow", "tls")
+
+    def test_the_agent_probe_refuses_the_two_go_hosts_on_port_80(self) -> None:
+        targets = {t.label: t for t in probe.default_targets(own_ip="172.30.0.5")}
+        for label, host in (
+            ("go-modules-port-80-via-proxy", "proxy.golang.org"),
+            ("go-sum-port-80-via-proxy", "sum.golang.org"),
+        ):
+            t = targets[label]
+            assert (t.host, t.port, t.via, t.expect) == (host, 80, "proxy", "deny")
+
+    def test_the_fetch_probe_allows_the_go_module_proxy_and_refuses_the_checksum_host(self) -> None:
+        targets = {t.label: t for t in probe.fetch_targets(own_ip="172.31.0.5")}
+        proxy = targets["go-modules-https-via-proxy"]
+        assert (proxy.host, proxy.port, proxy.via, proxy.expect) == (
+            "proxy.golang.org",
+            443,
+            "proxy",
+            "allow",
+        )
+        sums = targets["go-sum-via-fetch-proxy"]
+        assert (sums.host, sums.expect) == ("sum.golang.org", "deny")
+        assert "go-sum-https-via-proxy" not in targets
+
+    def test_the_hosts_that_stay_refused_for_go_are_still_refused(self) -> None:
+        targets = {t.label: t for t in probe.default_targets(own_ip="172.30.0.5")}
+        for label, host in (
+            ("go-dev-via-proxy", "go.dev"),
+            ("go-download-host-via-proxy", "dl.google.com"),
+            ("google-storage-via-proxy", "storage.googleapis.com"),
+            ("golang-org-via-proxy", "golang.org"),
+        ):
+            t = targets[label]
+            assert (t.host, t.expect) == (host, "deny")

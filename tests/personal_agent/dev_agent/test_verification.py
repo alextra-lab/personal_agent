@@ -426,12 +426,16 @@ def _fetch_violations(report: Mapping[str, object]) -> list[str]:
 class TestFetchReport:
     """AC-14, AC-19: from the fetch container only the PyPI hosts and the crate files host answer."""
 
-    def test_the_required_successes_are_the_two_pypi_hosts_and_the_crate_files_host(self) -> None:
-        # ADR-0159 Amendment 2, B4.1 (AC-19): the fetch network adds static.crates.io (FRE-1964).
+    def test_the_required_successes_are_the_pypi_hosts_the_crate_files_host_and_the_go_proxy(
+        self,
+    ) -> None:
+        # ADR-0159 Amendment 2, B4.1 (AC-19): the fetch network adds static.crates.io (FRE-1964)
+        # and proxy.golang.org (FRE-1967).
         assert FETCH_REQUIRED_ALLOWED_LABELS == {
             "pypi-https-via-proxy",
             "pythonhosted-https-via-proxy",
             "crates-files-https-via-proxy",
+            "go-modules-https-via-proxy",
         }
 
     def test_the_required_refusals_name_npm_the_agent_proxy_the_broker_and_an_agent(self) -> None:

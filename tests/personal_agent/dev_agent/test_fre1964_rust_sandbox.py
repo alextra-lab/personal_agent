@@ -28,6 +28,7 @@ from personal_agent.dev_agent.verification import (
     FETCH_REQUIRED_DENIED_LABELS,
     REQUIRED_ALLOWED_LABELS,
     REQUIRED_DENIED_LABELS,
+    RUST_IMAGE_SIZE_LIMITS_BYTES,
     cgroup_violations,
     image_size_violations,
     inspect_violations,
@@ -294,7 +295,8 @@ class TestTheDockerfile:
         self, text: str
     ) -> None:
         code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#")).lower()
-        images = code.split(" as rust-check", 1)[1]  # the download stage is not an image
+        # The download stage is not an image, and the Go stages of FRE-1967 follow the Rust ones.
+        images = code.split(" as rust-check", 1)[1].split("\nfrom golang", 1)[0]
         for word in ("rustup", "nodejs", "npm", "playwright", "chromium", "golang", "curl", "wget"):
             assert word not in images, word
         # The download stage may hold curl and xz-utils, and nothing else of the images may.
@@ -310,7 +312,7 @@ class TestTheDockerfile:
             assert package in check
         assert "python3-minimal" not in check  # it lacks ssl and http (found by the build)
         assert " git" not in check
-        agent = code.split(" AS rust-agent", 1)[1]
+        agent = code.split(" AS rust-agent", 1)[1].split("\nFROM golang", 1)[0]
         assert re.search(r"apt-get install[^\n]*\bgit\b", agent.replace("\\\n", " "))
 
     def test_the_check_target_ends_before_the_agent_so_that_its_layers_are_shared(
@@ -375,28 +377,34 @@ class TestTheSizeRuleOfAc18:
             "rust_check": 1000 * _MB,
             "rust_agent": 1400 * _MB,
         }
-        assert image_size_violations(sizes) == []
+        assert image_size_violations(sizes, RUST_IMAGE_SIZE_LIMITS_BYTES) == []
 
     def test_a_check_image_over_1_2_gb_is_reported(self) -> None:
-        found = image_size_violations({"rust_check": 1201 * _MB, "rust_agent": 1 * _MB})
+        found = image_size_violations(
+            {"rust_check": 1201 * _MB, "rust_agent": 1 * _MB}, RUST_IMAGE_SIZE_LIMITS_BYTES
+        )
         assert len(found) == 1 and "rust_check" in found[0]
 
     def test_an_agent_image_over_1_6_gb_is_reported(self) -> None:
-        found = image_size_violations({"rust_check": 1 * _MB, "rust_agent": 1601 * _MB})
+        found = image_size_violations(
+            {"rust_check": 1 * _MB, "rust_agent": 1601 * _MB}, RUST_IMAGE_SIZE_LIMITS_BYTES
+        )
         assert len(found) == 1 and "rust_agent" in found[0]
 
     def test_the_limits_are_decimal_gigabytes_and_not_gibibytes(self) -> None:
         # 1.2 GB = 1200 MB. 1.2 GiB = 1288 MB would let a 7 percent larger image pass.
-        assert image_size_violations({"rust_check": 1250 * _MB, "rust_agent": 1 * _MB})
+        assert image_size_violations(
+            {"rust_check": 1250 * _MB, "rust_agent": 1 * _MB}, RUST_IMAGE_SIZE_LIMITS_BYTES
+        )
 
     def test_an_image_that_is_not_in_the_list_is_a_violation_and_never_a_pass(self) -> None:
-        found = image_size_violations({})
+        found = image_size_violations({}, RUST_IMAGE_SIZE_LIMITS_BYTES)
         assert len(found) == 2
 
     def test_an_unknown_image_is_reported_so_a_new_one_gets_a_limit(self) -> None:
         sizes = {"rust_check": 1 * _MB, "rust_agent": 1 * _MB}
         sizes["seshat-dev-other:0.1"] = 1 * _MB
-        assert image_size_violations(sizes)
+        assert image_size_violations(sizes, RUST_IMAGE_SIZE_LIMITS_BYTES)
 
 
 class TestTheHostLabelSets:
@@ -437,11 +445,14 @@ class TestTheHostLabelSets:
         }
         assert new <= ADDRESS_STAGE_LABELS
 
-    def test_the_fetch_container_must_reach_only_the_crate_files_host_besides_pypi(self) -> None:
+    def test_the_fetch_container_must_reach_only_the_crate_files_host_and_the_go_proxy_besides_pypi(
+        self,
+    ) -> None:
         assert FETCH_REQUIRED_ALLOWED_LABELS == {
             "pypi-https-via-proxy",
             "pythonhosted-https-via-proxy",
             "crates-files-https-via-proxy",
+            "go-modules-https-via-proxy",
         }
 
     def test_the_fetch_container_must_be_refused_the_crate_index_and_the_go_checksum_host(

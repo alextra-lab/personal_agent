@@ -5,7 +5,7 @@
  * The stub socket acts as the server: on an attach CONNECT it replays the request of the
  * running turn, as the real attach does. The owner answers the card. The page reloads. The
  * replay of the same request must show no card, and the stored decision must go out again.
- * The texts are invented.
+ * The texts are invented. Run it in Chromium and in WebKit: iOS uses WebKit.
  */
 
 import { test, expect, type Browser, type Page } from '@playwright/test';

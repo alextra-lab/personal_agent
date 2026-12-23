@@ -164,10 +164,6 @@
           "active": 0,
           "limit": 25
         },
-        "qwen3.8-flash-next": {
-          "active": 0,
-          "limit": 3
-        },
         "qwen4-35b-a3b": {
           "active": 0,
           "limit": 3

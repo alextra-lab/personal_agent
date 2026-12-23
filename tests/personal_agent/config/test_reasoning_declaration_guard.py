@@ -312,13 +312,13 @@ class TestOpenSelectionWalksEverySelectableEntry:
         qwen4-35b-a3b, raising it to sixteen. FRE-1818 removed the four old local entries
         (qwen3.6, the two MTPLX deployments and Gemma), lowering it to twelve.
         FRE-1909 added the nemochonk study entry (bound to no role), raising it to thirteen.
+        FRE-1970 removed qwen3.8-flash-next, lowering it to twelve.
         """
         catalog = _load_yaml(_REPO_ROOT / "config" / "models.yaml")
         bindings = load_matrix(_REPO_ROOT).get("bindings")
         assert isinstance(bindings, dict)
         reachable = _reachable_llm_deployment_keys(catalog["models"], bindings)
         assert reachable == {
-            "qwen3.8-flash-next",
             "qwen4-35b-a3b",
             "nemochonk",
             "qwen3.8-27b-ovh",

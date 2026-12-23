@@ -91,6 +91,20 @@ async def test_read_of_a_missing_session_fails() -> None:
 # ── the pins ─────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _frozen_catalog_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FRE-1970: the entry of this frozen run left the live catalog; the script reads it there.
+
+    The run is history and its script stays. The test supplies the entry that the run pinned, so
+    that it checks the fingerprint code and not today's catalog.
+    """
+    monkeypatch.setattr(
+        run,
+        "catalog_entry",
+        lambda key, models_file=run.MODELS_FILE: {"id": f"unsloth/{key}", "provider": "slm_local"},
+    )
+
+
 def fingerprint(build: str = "b1") -> dict[str, object]:
     return run.build_fingerprint(
         scenarios=part2.load_scenarios(run.SCENARIOS_FILE),

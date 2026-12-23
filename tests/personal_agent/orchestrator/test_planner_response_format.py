@@ -321,13 +321,13 @@ class TestTheSchemaReachesTheWire:
 
 
 class TestTheLocalRequestIsUnchanged:
-    """AC-2 — qwen3.8-flash-next qualified on the request as it ships on main."""
+    """AC-2 — a local deployment sends the request as it ships on main (FRE-1970: Qwen4)."""
 
     @pytest.mark.asyncio
     async def test_the_local_planner_call_sends_the_bare_json_object(self) -> None:
         from personal_agent.llm_client.factory import get_llm_client_for_key
 
-        client = get_llm_client_for_key("qwen3.8-flash-next", budget_role="main_inference")
+        client = get_llm_client_for_key("qwen4-35b-a3b", budget_role="main_inference")
         local_response = {
             "role": "assistant",
             "content": json.dumps(FULL_PLAN),

@@ -31,7 +31,6 @@ from tests.personal_agent.orchestrator.test_content_widening import (
 _CONFIG = load_model_config()
 _PICKABLE = sorted(k for k, m in _CONFIG.models.items() if m.kind is ModelKind.LLM)
 _FAST = {
-    "qwen3.8-flash-next",
     "qwen3.8-27b-ovh",
     "claude_sonnet",
     # FRE-1625: the three entries it added declare a fast mode (ADR-0157 D5).
@@ -70,8 +69,8 @@ def _expected(level: str, key: str) -> str:
     return _declared_mode(level, key) or "default"
 
 
-def test_there_are_thirteen_pickable_deployments() -> None:
-    assert len(_PICKABLE) == 13
+def test_there_are_twelve_pickable_deployments() -> None:
+    assert len(_PICKABLE) == 12
     assert _FAST <= set(_PICKABLE)
 
 
@@ -120,7 +119,7 @@ class TestStepLlmCallPassesTheMode:
         ctx = _make_minimal_ctx_with_block_content()
         client = MagicMock(spec=LiteLLMClient)
         client.respond = AsyncMock(return_value=_make_minimal_response())
-        client.model_def = _CONFIG.models["qwen3.8-flash-next"].model_copy(
+        client.model_def = _CONFIG.models["qwen4-35b-a3b"].model_copy(
             update={"default_mode": "fast"}
         )
         spy = MagicMock(return_value=client)

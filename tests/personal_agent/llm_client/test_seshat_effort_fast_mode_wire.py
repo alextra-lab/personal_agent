@@ -1,6 +1,8 @@
 """FRE-1622 (ADR-0157 D5): each ``fast`` mode puts its dialect's reasoning field on the wire (AC-4).
 
-* ``chat_template_kwargs.enable_thinking: false`` on the ``llamacpp_qwen`` entry (``qwen3.8-flash-next``; FRE-1818 removed the four others);
+* ``chat_template_kwargs`` with ``reasoning_effort: "low"`` on the ``llamacpp_qwen4`` entry
+  (``qwen4-35b-a3b``). FRE-1818 and FRE-1970 removed the other local entries, so the plain
+  ``llamacpp_qwen`` fast wire (thinking off) has no catalog model and no test here;
 * ``reasoning_effort: "none"`` on ``qwen3.8-27b-ovh``;
 * ``effort: "low"`` on ``claude_sonnet`` (litellm's input name is ``reasoning_effort``, which it
   maps to Anthropic's adaptive ``effort``, as the ``worker`` mode test asserts).
@@ -16,7 +18,7 @@ from typing import Any
 import pytest
 import yaml
 
-from personal_agent.config.model_loader import CATALOG_PATH, load_model_config
+from personal_agent.config.model_loader import CATALOG_PATH
 from personal_agent.config.seshat_effort import (
     effort_spec,
     primary_mode_for,
@@ -33,7 +35,7 @@ from tests.personal_agent.llm_client.test_worker_mode_dispatch_per_dialect impor
     _reset_selection,  # noqa: F401 - autouse fixture
 )
 
-_LOCAL = ("qwen3.8-flash-next",)
+_LOCAL = ("qwen4-35b-a3b",)
 
 
 @pytest.fixture(autouse=True)
@@ -63,10 +65,14 @@ async def _dispatch_primary_as(key: str) -> tuple[dict[str, Any], str | None]:
 class TestTheFastModeReachesTheWire:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("key", _LOCAL)
-    async def test_llamacpp_qwen_turns_thinking_off(self, key: str) -> None:
+    async def test_llamacpp_qwen4_sends_low_effort_with_thinking_on(self, key: str) -> None:
         captured, mode = await _dispatch_primary_as(key)
         assert mode == "fast"
-        assert captured["extra_body"]["chat_template_kwargs"] == {"enable_thinking": False}
+        assert captured["extra_body"]["chat_template_kwargs"] == {
+            "preserve_thinking": False,
+            "enable_thinking": True,
+            "reasoning_effort": "low",
+        }
 
     @pytest.mark.asyncio
     async def test_ovh_qwen_sends_reasoning_effort_none(self) -> None:
@@ -84,12 +90,6 @@ class TestTheFastModeReachesTheWire:
 
 
 class TestTheCatalog:
-    @pytest.mark.parametrize("key", _LOCAL)
-    def test_a_local_fast_mode_is_a_copy_of_the_worker_sampling(self, key: str) -> None:
-        modes = load_model_config().models[key].modes
-        assert modes["fast"] == modes["worker"]
-        assert modes["fast"].enable_thinking is False
-
     def test_the_unchanged_catalog_validates_by_the_same_route(self) -> None:
         """The control for the refusals below: they fail for the field, not the route."""
         ModelConfig.model_validate(yaml.safe_load(CATALOG_PATH.read_text()))
@@ -97,7 +97,7 @@ class TestTheCatalog:
     @pytest.mark.parametrize(
         ("key", "fast"),
         [
-            ("qwen3.8-flash-next", {"reasoning_effort": "none"}),
+            ("qwen4-35b-a3b", {"reasoning_effort": "medium"}),
             ("qwen3.8-27b-ovh", {"effort": "low"}),
             ("qwen3.8-27b-ovh", {"reasoning_effort": "high"}),
             ("claude_sonnet", {"enable_thinking": False}),
@@ -116,7 +116,7 @@ class TestModelCallCompletedNamesTheMode:
     """ADR-0157 D8: ``model_call_completed.extra.mode`` on the local and the cloud branch."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("key", ["qwen3.8-flash-next", "claude_sonnet"])
+    @pytest.mark.parametrize("key", ["qwen4-35b-a3b", "claude_sonnet"])
     async def test_the_event_carries_the_mode_of_the_call(self, key: str) -> None:
         import structlog.testing
 

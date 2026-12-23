@@ -535,6 +535,15 @@ components:
     upstream: {github: "markdown-it/markdown-it"}
     note: "Not in this repository. The artifact Worker (private infrastructure repository, worker/artifacts.js) loads it from /lib/ to show Markdown artifacts as formatted pages (FRE-1829, ADR-0089 note of 2026-12-06). The Worker repository holds the vendored file and a test that pins its hash. scripts/verify_share_envelope.py (make verify-share-boundary) pins the same SHA-384 for the share host. It is not in config/artifact_lib_manifest.json, so it is not offered to agent-built pages. To move the version: read the release notes, change the path in the Worker and in R2, and change the hash in the Worker test and in scripts/verify_share_envelope.py. Upstream has had many quadratic-time advisories, so watch it. FRE-1939 moved it from 15.0.3 to 15.1.1: 15.1.0 fixed GHSA-jhpg-x5vq-g93g (output amplification, default options). The file is dist/browser/markdown-it.umd.min.js of the npm package, as published. The 15.0.3 file stays in R2, because the page of an older deploy may load it."
     last_checked: "2026-12-22"
+  - id: mermaid-artifact-worker
+    kind: "external"
+    reference: "lib/mermaid@11.16.1/mermaid.min.js (sha384-aBQXj4hK6Jm05i7aQAsUV3bLdSUrHX1BGYfMB0166TtWt/RRaw+h0Eelme9OCOvy)"
+    version: "11.16.1"
+    status: "not_in_repo"
+    pinned_in: []
+    upstream: {github: "mermaid-js/mermaid", track: "mermaid@11."}
+    note: "Not in this repository. The artifact Worker (private infrastructure repository, worker/artifacts.js) loads it from /lib/ to draw the mermaid blocks of a Markdown page, and only when the Markdown holds one (FRE-1950, ADR-0089 note of 2026-12-23). The Worker repository holds the vendored file and a test that pins its hash. scripts/verify_share_envelope.py (make verify-share-boundary) pins the same SHA-384 for the share host. It has the version of seshat-pwa/package.json, so that a diagram looks the same in the chat and on a page: move both together. It is not in config/artifact_lib_manifest.json, so it is not offered to agent-built pages. The file is dist/mermaid.min.js of the npm package, as published (tarball integrity sha512-TQsq6u22fAn3rek5VOubrhKPo1g5hwC3FXUN9hiyupTckcYiGuuKGkNQrKYwGJkXUxZdojwRG46gsSCFZMDp4g==). It bundles its own dompurify 3.4.0 and es-toolkit 1.45.1: an override in a package.json does not change that file, and a fix needs a new mermaid release. The page runs it under the D2 CSP with no unsafe-eval, so the new Function of the es-toolkit template (GHSA-mc5p-3gj7-h877) cannot run, and the bundle holds no template function. To move the version: read the release notes, change the path in the Worker and in R2, the hash in the Worker test and in scripts/verify_share_envelope.py, and the PWA version."
+    last_checked: "2026-12-23"
   - id: searxng
     kind: "external"
     reference: "searxng/searxng"

@@ -14,8 +14,9 @@ Two modes, both exit 0 only when every check passes:
   200 with the pinned bytes (SRI from ``config/artifact_lib_substitution_map.json``)
   and the share ``/lib/`` headers; ``/``, ``/{X}``, ``/internal/artifacts/{X}`` and an
   unknown ``/lib/`` path each return the 404 page with the error-page CSP. The artifact
-  Worker's Markdown parser, ``/lib/markdown-it@15.1.1/markdown-it.umd.min.js``, must also
-  serve the pinned bytes (SHA-384 below, FRE-1829)::
+  Worker's Markdown parser, ``/lib/markdown-it@15.1.1/markdown-it.umd.min.js`` (FRE-1829), and
+  the Mermaid file that draws a diagram on a Markdown page, ``/lib/mermaid@11.16.1/mermaid.min.js``
+  (FRE-1950), must also serve the pinned bytes (SHA-384 below)::
 
       uv run python scripts/verify_share_envelope.py --boundary https://share.example.com --artifact-id <X>
 
@@ -54,6 +55,13 @@ _UNKNOWN_LIB_PATH = "lib/katex@0.18.2/not-in-the-toolkit.js"
 #: of the npm package ``markdown-it`` 15.1.1 (15.0.3 until FRE-1939). Change both when the version moves.
 MARKDOWN_IT_LIB_PATH = "lib/markdown-it@15.1.1/markdown-it.umd.min.js"
 MARKDOWN_IT_SRI = "sha384-J1TsftBYi1veNIWEYzvLobEZqmJO//BY8nj0gkGqALiIzpVInMpbqqYg1bGI41Lu"
+#: The file that draws a ``mermaid`` block on a Markdown page (FRE-1950, ADR-0089 note of 2026-12-23).
+#: The page loads it only when the Markdown holds such a block. It is the SHA-384 of
+#: ``dist/mermaid.min.js`` of the npm package ``mermaid`` 11.16.1, the version of the PWA
+#: (``seshat-pwa/package.json``), so that a diagram looks the same in both places. Change the
+#: path and the hash with the Worker test of the private infrastructure repository.
+MERMAID_LIB_PATH = "lib/mermaid@11.16.1/mermaid.min.js"
+MERMAID_SRI = "sha384-aBQXj4hK6Jm05i7aQAsUV3bLdSUrHX1BGYfMB0166TtWt/RRaw+h0Eelme9OCOvy"
 
 
 _DEFAULT_PORTS = {"https": 443, "http": 80}
@@ -157,6 +165,7 @@ def _check_boundary(client: httpx.Client, origin: str, artifact_id: str) -> bool
     results = [
         _check_lib(client, origin, SHARE_LIB_PROBE_PATH, katex_sri),
         _check_lib(client, origin, MARKDOWN_IT_LIB_PATH, MARKDOWN_IT_SRI),
+        _check_lib(client, origin, MERMAID_LIB_PATH, MERMAID_SRI),
     ]
     for label, url in not_found.items():
         results.append(

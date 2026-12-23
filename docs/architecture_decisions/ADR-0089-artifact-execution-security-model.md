@@ -161,6 +161,32 @@ An agent can store `text/markdown` (`artifact_write`, `notes_write`, and uploads
 - The share host served no Markdown when this note was written. Since FRE-1830 (2026-12-06) it does: the page above, with the share sandbox CSP and the parser from `/lib/` of the share host, no `?raw`, no source link (ADR-0153 A1.11). `make verify-share-boundary` checks that the share host serves the pinned parser bytes from `/lib/`.
 - A Markdown file above 1 MiB of stored bytes gets the `?raw` answer (plain text) in place of the page, so the Worker never holds a large file in memory to build a page.
 
+#### Note (2026-12-23, FRE-1950) — Markdown pages draw their mermaid blocks
+
+A Markdown page showed a `mermaid` block as a code block. The chat (FRE-315) and the HTML pages (FRE-396, drawn by the gateway with `mmdc` before the upload) already drew diagrams. The owner's decision for Markdown: the stored file stays Markdown, byte for byte, and the page draws the diagram when it is viewed (way A of the ticket). The CSP does not change.
+
+**What the page does.** After the parser has made the HTML, the page script looks for `pre > code.language-mermaid`. With no such block it stops there, and the page loads no further file. With at least one block, it adds one classic `<script>` for `/lib/mermaid@11.16.1/mermaid.min.js` (D2a: a pinned file of our own host, so on the share host the path is under `https://<share>/lib/`). It then draws the blocks one after the other.
+
+**Settings, and what a diagram cannot change.**
+- `securityLevel: "strict"` and `htmlLabels: false`, so a label is SVG text and never an HTML label. A drawn page has no `foreignObject`.
+- `secure` lists `securityLevel`, `htmlLabels`, `flowchart`, `theme`, `themeCSS`, `themeVariables`, `maxTextSize`, `maxEdges`, `startOnLoad`, `suppressErrorRendering` and `secure`. A `%%{init}%%` directive in the diagram cannot change any of them.
+- Before the SVG goes into the page, the script refuses any SVG that holds `script`, `foreignObject`, `iframe`, `object`, `embed` or a SMIL element, and removes each `on*` attribute and each `href` that is not `http`, `https`, `mailto` or `#`. This is a second layer on top of the sanitizer of Mermaid. The last layer is the sandbox of D2.
+- A page draws its first 12 diagrams. A diagram of more than 50000 characters is not sent to Mermaid.
+- A diagram that fails, or a file that does not load, keeps its source text on the page with one short note. The rest of the page is drawn as before.
+- The colours are those of `MermaidBlock` in the PWA (a dark figure on both themes), and the version is the same as in the PWA, so a diagram looks the same in both places. The figure has a "view source" button. It has no download and no copy button, because the sandbox omits `allow-downloads` and has no clipboard.
+
+**Check that the CSP stays as it is (spike, 2026-12-23).** The real page ran in Chromium 1223, WebKit 2287 and Firefox 1522 (Playwright 1.60.0), top-level (opaque origin) and in an iframe with `sandbox="allow-scripts"`, with the exact CSP of D2 (and the share CSP on the share path). A flowchart, a sequence diagram and a mindmap were drawn with no CSP violation. Thirteen types were drawn, and none of them made a `foreignObject`: flowchart, sequence, mindmap, class, state, ER, Gantt, pie, git graph, timeline, C4, quadrant, XY chart, Sankey and block. Mermaid needs no `unsafe-eval`, no `connect-src` and no `img-src` beyond the existing rule.
+
+**Size and time.** `dist/mermaid.min.js` is 3,566,058 bytes: 971,546 gzip (level 9), 739,349 brotli. Only a page with a diagram loads it. On the artifact host `/lib/` is cached as `immutable`. The share host sends `no-store` (ADR-0153 L7), so a share page with a diagram loads it again at each view. CPU time from the start of the page to three drawn diagrams, local files (no network): about 0.65 s at normal speed, 1.7 s with a 4x CPU slow-down, 2.5 s with 6x (Chromium). The drawing alone took 0.26 to 0.29 s in Chromium, 0.32 to 0.34 s in WebKit and 0.21 to 0.23 s in Firefox on the server CPU. A phone adds the download of about 0.74 MB.
+
+**Audit of the bundle (GHSA-mc5p-3gj7-h877 and others).** The prebuilt file carries its own copies of its dependencies. By the lock file of the upstream tag `mermaid@11.16.1` they are `es-toolkit` 1.45.1 and `dompurify` 3.4.0. An override in a `package.json` does not change that file, and no release of mermaid (11.17.2, 13.0.0) bundles a fixed `es-toolkit`: 11.17.2 has 1.45.1, and 13.0.0 has 1.53.0 (the fix is 1.53.1).
+- GHSA-mc5p-3gj7-h877 is in `template` of `es-toolkit/compat`, which builds a function with `new Function`. Mermaid imports only `clone`, `memoize` and `merge` from `es-toolkit/compat`. The file has no `template` (no `__p +=`, no `sourceURL`). Also, the CSP has no `unsafe-eval`: the Worker test runs `new Function` in the sandboxed page, and the browser throws `EvalError` and reports a `script-src` violation. So the fault cannot run here.
+- The bundled `dompurify` 3.4.0 has advisories (IN_PLACE, `SAFE_FOR_TEMPLATES`, custom elements). The file uses `DOMPurify.sanitize` with the default modes, and neither of these two options. This is why the page keeps its own second layer and the sandbox. The same version is in the PWA: that is a separate finding (see the ticket FRE-1950).
+
+**Where it is checked.** The Worker repository holds the vendored file and the Worker test that pins its SHA-384, with the pin of the page script. `scripts/verify_share_envelope.py` pins the same SHA-384, and `make verify-share-boundary` checks that the share host serves the file. A browser test in the Worker repository (not run by CI) runs the real page in Chromium and WebKit with hostile diagrams: a script in a label, an event handler in a label, a `click` handler, a `javascript:` link, an `init` directive for `securityLevel`, `htmlLabels` and `themeCSS`, HTML in a mindmap node and a message, and a very large diagram. The inventory entry `mermaid-artifact-worker` puts the file in the library watch.
+
+**What does not change.** The CSP (D2), the sandbox, `/lib/` headers, `?raw`, the 1 MiB limit and the rule that raw HTML in the Markdown shows as text. The HTML pages keep the render of the gateway (`mmdc`), and the chat keeps `MermaidBlock`.
+
 ### D3 — The CSP header is the single primary boundary on both delivery paths (tier-1 complete, tier-2 bounded)
 
 There are two delivery paths, and the security model must hold identically on both:

@@ -248,6 +248,25 @@ The PWA renders mermaid fences with a custom dark theme (slate palette, blue-500
 
 ---
 
+## Where a diagram draws
+
+A diagram draws in three places. It does not depend on the interface that you talk through. Never tell the user that the display depends on the interface.
+
+| Place | What you write | What draws it |
+|---|---|---|
+| The chat | a ```` ```mermaid ```` fence in the answer | The PWA draws it, with buttons to download and copy. |
+| An HTML page (`artifact_draft`) | `<pre class="mermaid">` in the HTML | The gateway draws it to a static SVG before the upload. |
+| A Markdown page (a Markdown artifact, a note or a Markdown upload) | a ```` ```mermaid ```` fence in the Markdown | The page draws it when the owner opens it, in the viewer, with **Open** and on a share link. The stored file stays Markdown. |
+
+What holds on a Markdown page:
+- A diagram that fails shows its source text and one short note. Validate it first, as for the chat.
+- A page draws its first 12 diagrams. A diagram above 50,000 characters shows its source text.
+- Mermaid runs in strict mode with no HTML labels, so an HTML tag in a label shows as text, a `%%{init: ...}%%` directive changes nothing, and a `click` handler does nothing. The rules of Seshat PWA Conventions apply to all three places.
+- The page draws the colours of the PWA. The page has a "view source" button and no download or copy button.
+- A page without a diagram loads no extra file, so use a fence only for a real diagram.
+
+---
+
 ## Worked Examples
 
 ### Flowchart — PR merge flow

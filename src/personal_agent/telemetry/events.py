@@ -43,6 +43,11 @@ HISTORY_SANITISED = "history_sanitised"
 # per turn, carrying the cause the turn's evidence record holds. A real empty recall emits none.
 MEMORY_RECALL_FAILED = "memory_recall_failed"
 
+# FRE-1972: a local call went to a provider that names one inference server, and the response
+# reported the build of the other. One event per such call, from the canonical model-call emit.
+# Carries the configured server, the server that the report names and the report, never a prompt.
+INFERENCE_SERVER_MISMATCH = "inference_server_mismatch"
+
 # FRE-1527: a primary-turn call was rejected for exceeding the model's context
 # window and was retried once on a trimmed message list.
 PRIMARY_CONTEXT_WINDOW_TRIMMED = "primary_context_window_trimmed"

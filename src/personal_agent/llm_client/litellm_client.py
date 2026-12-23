@@ -1451,6 +1451,17 @@ class LiteLLMClient:
         """
         return self.model_def.default_mode if self.model_def is not None else None
 
+    def _configured_inference_server(self) -> str | None:
+        """Return the inference server that this client's provider entry names (FRE-1972).
+
+        Returns:
+            ``llama.cpp`` or ``splash``, or ``None`` when the provider names none.
+        """
+        from personal_agent.config import load_model_config  # noqa: PLC0415
+
+        provider_def = load_model_config().providers.get(self.provider)
+        return provider_def.server if provider_def is not None else None
+
     @counts_role_outcome
     async def respond(
         self,
@@ -2940,6 +2951,9 @@ class LiteLLMClient:
                     # the echo would write configuration into a field that
                     # claims to be the response's. Measured on litellm 1.98.0.
                     response_model=None,
+                    # FRE-1972: the server that the provider entry names. It is configuration,
+                    # recorded beside the reported build, and it fills no reported field.
+                    inference_server=self._configured_inference_server(),
                     extra={
                         "tool_calls": len(llm_response["tool_calls"]),
                         "reasoning_content_chars": len(_reasoning_trace),

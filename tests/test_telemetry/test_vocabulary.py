@@ -263,3 +263,9 @@ def test_engine_identity_fields_pass_the_vocabulary_rules() -> None:
     """
     validate_document({"system_fingerprint": "b9999-abc", "response_model": "m-test"})
     validate_document({"system_fingerprint": None, "response_model": None})
+
+
+def test_inference_server_passes_the_vocabulary_rules() -> None:
+    """FRE-1972: ``inference_server`` trips neither Rule 1 nor Rule 2, set or null."""
+    validate_document({"inference_server": "splash", "system_fingerprint": "splash-1.9.1-x"})
+    validate_document({"inference_server": None})

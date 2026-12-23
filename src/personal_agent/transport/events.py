@@ -103,6 +103,28 @@ class TextSnapshotEvent:
 
 
 @dataclass(frozen=True)
+class TextNoteEvent:
+    """A text the model wrote before a tool call, kept as part of the conversation (FRE-1953).
+
+    The server says it: this text is a note, it stays, and it is stored with the turn. It is
+    persisted like a text delta, so a reconnect replay rebuilds the same notes in the same
+    place. The streamed text of the same generation is taken back by the ``TEXT_SNAPSHOT``
+    that follows, as before. An older client that does not know this event shows what it
+    showed before.
+
+    Attributes:
+        text: The note, already cleaned. Never empty.
+        tools_before: How many tool calls the turn had started before this note. It places the
+            note among the tool steps of the turn.
+        session_id: Target session identifier.
+    """
+
+    text: str
+    tools_before: int
+    session_id: str
+
+
+@dataclass(frozen=True)
 class ThinkingDeltaEvent:
     """A chunk of the model's reasoning, for the live thinking line (FRE-675).
 
@@ -436,6 +458,7 @@ class ClassifiedErrorEvent:
 InternalEvent = (
     TextDeltaEvent
     | TextSnapshotEvent
+    | TextNoteEvent
     | ThinkingDeltaEvent
     | ToolStartEvent
     | ToolEndEvent

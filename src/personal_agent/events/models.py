@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from personal_agent.governance.models import Mode
-from personal_agent.transport.turn_summary import TurnSummaryRecord
+from personal_agent.transport.turn_summary import TurnNote, TurnSummaryRecord
 
 # ---------------------------------------------------------------------------
 # Stream and consumer-group constants
@@ -252,6 +252,9 @@ class RequestCompletedEvent(EventBase):
         turn_summary: The turn's folded call history, stored on the assistant message so a
             reloaded page renders the same panel (FRE-1543). ``None`` for a turn with no
             phases and no tools.
+        notes: The texts the model wrote before its tool calls, in order, stored on the
+            assistant message (FRE-1953). ``None`` for a turn with none, and on an event from
+            an older publisher.
         primary_model: Model id of the deployment that served the turn's primary call,
             resolved in the turn's own context (FRE-1773). ``None`` on an event from an
             older publisher; the session writer then falls back to the binding.
@@ -264,6 +267,7 @@ class RequestCompletedEvent(EventBase):
     eval_mode: bool = False
     user_id: UUID | None = None
     turn_summary: TurnSummaryRecord | None = None
+    notes: list[TurnNote] | None = None
     primary_model: str | None = None
 
 

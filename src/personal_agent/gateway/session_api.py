@@ -221,8 +221,12 @@ async def get_session(
     from personal_agent.orchestrator.context_window import (  # noqa: PLC0415
         estimate_messages_tokens,
     )
+    from personal_agent.orchestrator.turn_notes import history_with_turn_notes  # noqa: PLC0415
 
-    result["context_tokens"] = estimate_messages_tokens(list(session.messages or []))
+    # FRE-1953: the notes are part of what the model reads, so the estimate counts them.
+    result["context_tokens"] = estimate_messages_tokens(
+        history_with_turn_notes(list(session.messages or []))
+    )
 
     # ADR-0121 §4: server-authoritative primary model selection + provenance, so
     # a client hydrates the picker on mount (localStorage is a cache, never the

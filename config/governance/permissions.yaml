@@ -233,7 +233,7 @@ curl_read:
     paths: ["/", "/_cat", "/_cat/*", "/_cat/*/*", "/_cluster/health", "/_cluster/health/*",
             "/_mapping", "/*/_mapping", "/_mapping/field/{fields}", "/*/_mapping/field/{fields}",
             "/_field_caps", "/*/_field_caps"]
-    params: [fields, h, s, v, format, pretty, bytes, local, expand_wildcards, ignore_unavailable]
+    params: [fields, h, s, v, format, pretty]
     modes: [NORMAL, ALERT, DEGRADED]
     reason: "Elasticsearch metadata reads: cluster health, _cat, mappings, field mappings, field capabilities."
   # _query is ES|QL, which has no write command (owner, 2026-10-10, FRE-1583 build seat).

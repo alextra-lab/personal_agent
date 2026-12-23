@@ -280,6 +280,13 @@ def test_b_the_metadata_reads_run(command: str) -> None:
         f"curl -s '{_ES}/_cluster/health?wait_for_status=green&timeout=60s'",
         f"curl -s '{_ES}/_field_caps?fields=a&source=x'",
         f"curl -s '{_ES}/_mapping?filter_path=x'",
+        # a name that is real but that nothing here needs: expand_wildcards opens hidden indices
+        f"curl -s '{_ES}/_mapping?expand_wildcards=all'",
+        f"curl -s '{_ES}/*/_field_caps?fields=a&expand_wildcards=hidden'",
+        f"curl -s '{_ES}/_cat/indices?expand_wildcards=hidden'",
+        f"curl -s '{_ES}/_cat/indices?bytes=b'",
+        f"curl -s '{_ES}/_mapping?local=true'",
+        f"curl -s '{_ES}/_mapping?ignore_unavailable=true'",
         f"curl -s '{_ES}/_cat/indices?h=index&h=%00'",
         f"curl -s '{_ES}/_field_caps?fields=a%2Fb'",
         f"curl -s '{_ES}/_field_caps?fields=a b'",
@@ -896,6 +903,12 @@ def test_g_a_deny_rule_still_wins_over_a_new_form() -> None:
     assert _decision("pwd; rm -rf /x") == "deny"
     assert _decision("echo $PWD | sudo ls") == "deny"
     assert _decision("cat /app/src/*.py; wget http://x") == "deny"
+
+
+def test_g_no_worker_type_holds_bash() -> None:
+    from personal_agent.orchestrator.worker_types import worker_types_declaring
+
+    assert worker_types_declaring("bash") == ()
 
 
 def test_g_sub_agents_hold_no_bash_so_the_new_rules_widen_nothing_for_them() -> None:

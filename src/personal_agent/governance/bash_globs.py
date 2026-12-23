@@ -16,12 +16,13 @@ produce from an accepted pattern is bounded by the pattern itself:
   lies under one of :data:`ALLOWED_ROOTS`, the code and configuration of the image;
 - the last segment holds ``*`` and ends with one of :data:`ALLOWED_EXTENSIONS`. A shell glob never
   crosses ``/`` and never matches a leading dot, so every expansion is one name in that directory
-  that ends with the extension: not ``.env``, not a key file, not ``/proc/…`` and not a secret in
+  that ends with the extension: not ``.env``, not a key file, not ``/proc/…`` and not a file of
   another directory;
 - no part of the path below the root names a secret (:data:`SECRET_TOKENS`).
 
-The residual risk is a symbolic link inside an allowed directory that points at a secret. A
-literal path (``cat /app/src/link.py``) already follows it, and no command that runs without a card
+The residual risk is a file or a symbolic link inside an allowed directory that is not in the
+repository (the image builds from the build context, so an untracked file can be there). A literal
+path (``cat /app/src/link.py``) reaches both today, and no command that runs without a card
 creates a link. The bash child also runs without the privilege to read the secret files of the
 host (``tools/primitives/bash.py``). The same holds for a link that appears between the check and
 the expansion: the verdict does not depend on the directory, so the race changes nothing.
@@ -39,7 +40,8 @@ from pathlib import Path
 GLOB_COMMANDS: frozenset[str] = frozenset({"grep", "cat", "ls", "head", "tail", "wc"})
 
 #: The directories of the gateway image that a pattern may name: the code, the configuration and
-#: the skills. They come from the repository, which is public, so no file there holds a secret.
+#: the skills. The image builds them from the repository, which is public. The compose file mounts
+#: no volume at or under them. The name rules below still apply to every file.
 ALLOWED_ROOTS: tuple[str, ...] = ("/app/src", "/app/config", "/app/skills")
 
 #: The fixed endings of the last segment. A key file, a certificate and a log are not here.

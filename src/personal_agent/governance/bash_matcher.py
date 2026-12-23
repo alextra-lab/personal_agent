@@ -118,7 +118,10 @@ class Subcommand:
 
     Attributes:
         text: The command's source text.
-        words: The words after quote removal, or ``None`` when any word is not a literal.
+        words: The words after quote removal, or ``None`` when any word is not a literal. Two forms
+            stay as raw text although bash expands them (FRE-1957): a file pattern after a
+            reading command, and ``$?``, ``$PWD`` or ``$HOME`` after ``echo``. A consumer that
+            runs ``words`` without a shell must not trust them as expanded values.
         literal_prefix: The leading words that are literals. Deny and ask rules match on these
             when ``words`` is ``None``.
         refusal: Why the command fails the closed condition, or ``None``. A command with a

@@ -122,6 +122,7 @@ from personal_agent.orchestrator.worker_types import (
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import BROKEN_TOOL_CALL_REPLY
 from personal_agent.telemetry.trace import TraceContext
+from personal_agent.tools.argument_aliases import canonical_arguments
 from personal_agent.tools.contract import dispatch_error, result_tokens
 from personal_agent.tools.read_skill import ReadSkillError, narrow_read_skill_definition
 
@@ -2660,6 +2661,9 @@ async def _run_tool_loop(
                     ),
                 )
                 continue
+
+            # FRE-1969: an old parameter name becomes the current one before the dispatch.
+            arguments = canonical_arguments(tool_name, arguments)
 
             # ADR-0156 D9.1: a filtered skill is hidden entirely, so it cannot be loaded
             # by name either. The refusal reads as an unknown name.

@@ -848,7 +848,7 @@ class TestToolUsingFlow:
                 {
                     "id": "call_search",
                     "name": "search_memory",
-                    "arguments": json.dumps({"query_text": "Athens", "entity_names": ["Athens"]}),
+                    "arguments": json.dumps({"query": "Athens", "entity_names": ["Athens"]}),
                 }
             ],
             "reasoning_trace": None,

@@ -178,6 +178,7 @@ from personal_agent.telemetry.redaction import round_coordinates
 from personal_agent.telemetry.spans import close_step_span, open_step_span
 from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools import ToolExecutionLayer, get_default_registry
+from personal_agent.tools.argument_aliases import canonical_arguments
 from personal_agent.tools.contract import DispatchCode, dispatch_error
 from personal_agent.tools.executor import argument_length, mode_refusal
 from personal_agent.tools.private_arguments import private_names
@@ -9546,6 +9547,10 @@ async def step_tool_execution(
                 error=f"malformed argument JSON: {e}",
             )
             continue
+
+        # FRE-1969: an old parameter name becomes the current one here, before the skill checks,
+        # the loop gate hash, the logs and the dispatch read the arguments.
+        arguments = canonical_arguments(tool_name, arguments)
 
         # ADR-0156 A5.5 steps 2 and 3: a skill-provided tool runs for the primary only after
         # its reveal, and only in a mode that allows it. Both are checked before the loop

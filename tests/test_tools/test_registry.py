@@ -236,8 +236,8 @@ def test_search_memory_in_llm_tool_definitions() -> None:
     names = [t["function"]["name"] for t in llm_tools if t.get("type") == "function"]
     assert "search_memory" in names
     search_memory_def = next(t for t in llm_tools if t["function"]["name"] == "search_memory")
-    assert "query_text" in search_memory_def["function"]["parameters"]["properties"]
-    assert "query_text" in search_memory_def["function"]["parameters"]["required"]
+    assert "query" in search_memory_def["function"]["parameters"]["properties"]
+    assert "query" in search_memory_def["function"]["parameters"]["required"]
     # self_telemetry_query was deleted in FRE-265 (ADR-0063 PIVOT-6)
 
 

@@ -69,6 +69,11 @@ A parameter marked `private=True` (FRE-1941) is logged as its type and length, f
 text so that a mapped field (`arguments.title` is a keyword) accepts it. See
 `private_arguments.py`.
 
+A renamed parameter keeps working for old calls (FRE-1969): add the old name to
+`LEGACY_ARGUMENT_NAMES` in `argument_aliases.py`. The orchestrator loops and `execute_tool` map it
+before the permission rules, the loop gate, the logs and the schema check. Do not name the old
+parameter in the definition: the prompt would carry it.
+
 ## Dependencies
 
 - `governance`: Permission checks

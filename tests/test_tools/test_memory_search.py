@@ -29,7 +29,8 @@ def test_search_memory_tool_definition() -> None:
     assert search_memory_tool.name == "search_memory"
     assert "memory graph" in search_memory_tool.description
     param_names = {p.name for p in search_memory_tool.parameters}
-    assert "query_text" in param_names
+    assert "query" in param_names
+    assert "query_text" not in param_names
     assert "entity_types" in param_names
     assert "entity_names" in param_names
     assert "recency_days" in param_names
@@ -84,7 +85,7 @@ async def test_search_memory_executor_not_connected_raises() -> None:
     fake_app = _fake_app_module(memory_service=None)
     with patch.dict(sys.modules, {"personal_agent.service.app": fake_app}):
         with pytest.raises(ToolExecutionError) as exc_info:
-            await search_memory_executor(query_text="Athens")
+            await search_memory_executor(query="Athens")
         msg = str(exc_info.value).lower()
         assert "unavailable" in msg or "not connected" in msg
 
@@ -108,7 +109,7 @@ async def test_search_memory_executor_entity_path_returns_matched_turns() -> Non
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
         result = await search_memory_executor(
-            query_text="Athens",
+            query="Athens",
             entity_names=["Athens"],
         )
     assert "matched_turns" in result
@@ -144,7 +145,7 @@ async def test_search_memory_executor_entity_path_returns_entities_with_provenan
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
         result = await search_memory_executor(
-            query_text="SafeCart",
+            query="SafeCart",
             entity_names=["SafeCart"],
         )
 
@@ -177,7 +178,7 @@ async def test_search_memory_executor_long_user_message_is_marked_not_clipped() 
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
         result = await search_memory_executor(
-            query_text="tradeoffs",
+            query="tradeoffs",
             entity_names=["tradeoffs"],
         )
     returned = result["matched_turns"][0]["user_message"]
@@ -201,7 +202,7 @@ async def test_search_memory_executor_broad_path_returns_entities() -> None:
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
         result = await search_memory_executor(
-            query_text="what have I discussed before?",
+            query="what have I discussed before?",
         )
     assert result["query_path"] == "broad_recall"
     assert "entities" in result
@@ -231,7 +232,7 @@ async def test_search_memory_entity_path_threads_identity() -> None:
     ctx = TraceContext(trace_id="t-673", user_id=uid, authenticated=True)
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="Athens", entity_names=["Athens"], ctx=ctx)
+        await search_memory_executor(query="Athens", entity_names=["Athens"], ctx=ctx)
 
     kwargs = mock_service.query_memory.call_args.kwargs
     assert kwargs.get("user_id") == uid
@@ -256,7 +257,7 @@ async def test_search_memory_entity_path_threads_trace_and_session() -> None:
     ctx = TraceContext(trace_id="t-698", session_id="s-698")
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="Athens", entity_names=["Athens"], ctx=ctx)
+        await search_memory_executor(query="Athens", entity_names=["Athens"], ctx=ctx)
 
     kwargs = mock_service.query_memory.call_args.kwargs
     assert kwargs.get("trace_id") == "t-698"
@@ -281,7 +282,7 @@ async def test_search_memory_broad_path_threads_identity() -> None:
     ctx = TraceContext(trace_id="t-673", user_id=uid, authenticated=True)
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="what have I discussed before?", ctx=ctx)
+        await search_memory_executor(query="what have I discussed before?", ctx=ctx)
 
     kwargs = mock_service.query_memory_broad.call_args.kwargs
     assert kwargs.get("user_id") == uid
@@ -303,7 +304,7 @@ async def test_search_memory_explicit_window_sets_hard_recency() -> None:
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
         await search_memory_executor(
-            query_text="last week about Athens", entity_names=["Athens"], recency_days=7
+            query="last week about Athens", entity_names=["Athens"], recency_days=7
         )
 
     query = mock_service.query_memory.call_args.args[0]
@@ -325,7 +326,7 @@ async def test_search_memory_omitted_window_no_hard_recency() -> None:
     mock_service.query_memory = AsyncMock(return_value=MemoryQueryResult())
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="Athens", entity_names=["Athens"])
+        await search_memory_executor(query="Athens", entity_names=["Athens"])
 
     query = mock_service.query_memory.call_args.args[0]
     assert query.hard_recency_days is None
@@ -346,7 +347,7 @@ async def test_search_memory_zero_window_means_no_time_window() -> None:
     mock_service.query_memory = AsyncMock(return_value=MemoryQueryResult())
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="Athens", entity_names=["Athens"], recency_days=0)
+        await search_memory_executor(query="Athens", entity_names=["Athens"], recency_days=0)
 
     query = mock_service.query_memory.call_args.args[0]
     assert query.recency_days is None
@@ -374,7 +375,7 @@ async def test_search_memory_broad_zero_window_is_all_history() -> None:
     mock_service = _broad_service()
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="what have we discussed before?", recency_days=0)
+        await search_memory_executor(query="what have we discussed before?", recency_days=0)
 
     assert mock_service.query_memory_broad.call_args.kwargs["recency_days"] == 3650
 
@@ -385,7 +386,7 @@ async def test_search_memory_broad_omitted_window_is_90_days() -> None:
     mock_service = _broad_service()
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="what have we discussed before?")
+        await search_memory_executor(query="what have we discussed before?")
 
     assert mock_service.query_memory_broad.call_args.kwargs["recency_days"] == 90
 
@@ -396,7 +397,7 @@ async def test_search_memory_broad_positive_window_used_as_given() -> None:
     mock_service = _broad_service()
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="what have we discussed before?", recency_days=30)
+        await search_memory_executor(query="what have we discussed before?", recency_days=30)
 
     assert mock_service.query_memory_broad.call_args.kwargs["recency_days"] == 30
 
@@ -443,7 +444,7 @@ async def test_search_memory_entity_path_includes_claims() -> None:
     )
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        result = await search_memory_executor(query_text="Athens", entity_names=["Athens"])
+        result = await search_memory_executor(query="Athens", entity_names=["Athens"])
 
     assert "claims" in result
     assert result["claims"][0]["content"] == "The lease ends in June."
@@ -478,7 +479,7 @@ async def test_search_memory_broad_path_includes_claims() -> None:
     )
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        result = await search_memory_executor(query_text="what have I discussed before?")
+        result = await search_memory_executor(query="what have I discussed before?")
 
     assert "claims" in result
     assert result["claims"][0]["content"] == "Prefers window seats."
@@ -503,7 +504,7 @@ async def test_search_memory_threads_identity_and_limit_into_query_claims() -> N
     ctx = TraceContext(trace_id="t-1016", session_id="s-1016", user_id=uid, authenticated=True)
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="Athens", entity_names=["Athens"], limit=5, ctx=ctx)
+        await search_memory_executor(query="Athens", entity_names=["Athens"], limit=5, ctx=ctx)
 
     kwargs = mock_service.query_claims.call_args.kwargs
     assert mock_service.query_claims.call_args.args[0] == "Athens"
@@ -523,7 +524,7 @@ async def test_search_memory_claims_key_present_even_when_empty() -> None:
     mock_service.query_claims = AsyncMock(return_value=[])
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        result = await search_memory_executor(query_text="Athens", entity_names=["Athens"])
+        result = await search_memory_executor(query="Athens", entity_names=["Athens"])
 
     assert result["claims"] == []
 
@@ -544,7 +545,7 @@ async def test_include_history_false_omits_history_keys() -> None:
     mock_service.query_claims_history = AsyncMock(return_value=[])
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        result = await search_memory_executor(query_text="Athens", entity_names=["Athens"])
+        result = await search_memory_executor(query="Athens", entity_names=["Athens"])
 
     assert "stance_history" not in result
     assert "claims_history" not in result
@@ -572,7 +573,7 @@ async def test_include_history_true_with_explicit_entity_names_returns_stance_ch
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
         result = await search_memory_executor(
-            query_text="Sorbet", entity_names=["Sorbet"], include_history=True
+            query="Sorbet", entity_names=["Sorbet"], include_history=True
         )
 
     mock_service.query_stance_history.assert_awaited_once()
@@ -582,8 +583,8 @@ async def test_include_history_true_with_explicit_entity_names_returns_stance_ch
 
 
 @pytest.mark.asyncio
-async def test_include_history_true_query_text_only_still_reaches_stance_history() -> None:
-    """Codex finding #3 regression: query_text alone (no entity_names) must still work,
+async def test_include_history_true_query_only_still_reaches_stance_history() -> None:
+    """Codex finding #3 regression: query alone (no entity_names) must still work,
 
     mirroring the ordinary entity-match path's capitalised-word extraction — an explicit
     entity_names=["Sorbet"] must not be the only way to reach Sorbet's history.
@@ -596,7 +597,7 @@ async def test_include_history_true_query_text_only_still_reaches_stance_history
     mock_service.query_stance_history = AsyncMock(return_value=[{"target": "Sorbet"}])
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
-        await search_memory_executor(query_text="Sorbet", include_history=True)
+        await search_memory_executor(query="Sorbet", include_history=True)
 
     mock_service.query_stance_history.assert_awaited_once()
     assert mock_service.query_stance_history.call_args.args[0] == "Sorbet"
@@ -620,7 +621,7 @@ async def test_include_history_true_threads_identity_into_claims_history() -> No
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
         await search_memory_executor(
-            query_text="Athens", entity_names=["Athens"], include_history=True, ctx=ctx
+            query="Athens", entity_names=["Athens"], include_history=True, ctx=ctx
         )
 
     mock_service.query_claims_history.assert_awaited_once()
@@ -644,7 +645,7 @@ async def test_include_history_true_empty_chain_omits_target_from_dict() -> None
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
         result = await search_memory_executor(
-            query_text="Unknown", entity_names=["Unknown"], include_history=True
+            query="Unknown", entity_names=["Unknown"], include_history=True
         )
 
     assert result["stance_history"] == {}
@@ -660,7 +661,7 @@ async def test_search_memory_executor_query_failure_raises_search_failed() -> No
 
     with patch.dict(sys.modules, {"personal_agent.service.app": _fake_app_module(mock_service)}):
         with pytest.raises(ToolExecutionError) as exc_info:
-            await search_memory_executor(query_text="Athens", entity_names=["Athens"])
+            await search_memory_executor(query="Athens", entity_names=["Athens"])
 
     assert exc_info.value.code == "search_failed"
     assert exc_info.value.retryable is False

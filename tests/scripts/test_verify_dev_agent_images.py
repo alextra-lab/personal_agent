@@ -3,15 +3,22 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
+from scripts import verify_dev_agent_images as verify
 from scripts.verify_dev_agent_images import (
     _DOCKERFILE_BROWSER,
+    _DOCKERFILE_TOOLCHAINS,
     _WRAPPER_SCRIPT,
     canary_target_specs,
     fetch_isolation_specs,
+    ip_literal_specs,
     main,
     parse_version,
+    pinned_rust_version,
     pinned_uv_version,
+    unpacked_image_bytes,
     wrapper_git_flags,
 )
 
@@ -95,3 +102,47 @@ def test_the_uv_pin_is_read_from_the_real_dockerfile() -> None:
 def test_a_dockerfile_without_a_digest_pin_gives_no_version() -> None:
     assert pinned_uv_version("COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /bin/uv") is None
     assert pinned_uv_version("") is None
+
+
+# ── The Rust sandbox (ADR-0159 Amendment 2; FRE-1964) ─────────────────────────────────────────────
+
+
+def test_the_rust_pin_is_read_from_the_real_dockerfile() -> None:
+    assert pinned_rust_version(_DOCKERFILE_TOOLCHAINS.read_text(encoding="utf-8")) == "1.100.1"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "ARG RUST_VERSION=1.100.1\nARG RUST_VERSION=1.101.0\n", "ARG RUST_VERSION=latest\n"],
+)
+def test_a_dockerfile_without_exactly_one_rust_pin_gives_none(text: str) -> None:
+    assert pinned_rust_version(text) is None
+
+
+def test_the_unpacked_size_is_the_sum_of_the_layers_and_not_the_store_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, ...]] = []
+
+    def fake(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, "4096\n0\n652000000\n250000000\n", "")
+
+    monkeypatch.setattr(verify, "docker", fake)
+    assert unpacked_image_bytes("img:1") == 4096 + 652_000_000 + 250_000_000
+    assert seen == [("history", "--human=false", "--format", "{{.Size}}", "img:1")]
+
+
+def test_each_allowed_host_has_an_address_literal_that_must_be_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(verify.socket, "gethostbyname", lambda host: "203.0.113.7")
+    specs = ip_literal_specs()
+    labels = {spec.split("|")[0] for spec in specs}
+    assert labels == {
+        "registry-ip-via-proxy",
+        "pypi-ip-via-proxy",
+        "crates-index-ip-via-proxy",
+        "crates-files-ip-via-proxy",
+    }
+    assert all(spec.endswith("|443|proxy|deny") for spec in specs)

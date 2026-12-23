@@ -1,6 +1,7 @@
 # Development agent: network, proxy and images
 
-ADR-0159 (D3.3, D4.1, D4.2, D4.5, D2.1, D7.1, D7.3, D8.8). Ticket FRE-1682.
+ADR-0159 (D3.3, D4.1, D4.2, D4.5, D2.1, D7.1, D7.3, D8.8). Ticket FRE-1682. The Rust images, hosts and
+size watcher are Amendment 2, stage 2 (FRE-1964).
 
 The gateway starts one agent container for each job. It also starts a check container and a handoff
 container. This directory holds the images and the egress proxy. The container boundary is data in
@@ -14,17 +15,59 @@ container. This directory holds the images and the egress proxy. The container b
 | `seshat-dev-fetch:0.1` | `Dockerfile.browser`, target `fetch` | uv (pinned), the image's Python, probe, `fetch-env.py`. No OpenCode, no browser code. The Python check runs it (FRE-1827). | `dev-fetch` |
 | `seshat-dev-check:0.1` | `Dockerfile.browser`, target `check` | Chromium, Playwright, CSP test server, probe, `py-check.py` | none |
 | `seshat-dev-handoff:0.1` | `Dockerfile.handoff` | git, `handoff-bundle.sh` | none |
+| `seshat-dev-rust-check:0.1` | `Dockerfile.toolchains`, target `rust-check` | Debian slim, Python 3, gcc, libc6-dev, Rust 1.100.1 (rustc, cargo, clippy, rustfmt), probe. No Node, no browser, no rustup, no git. The fetch step and the check steps of a Rust job run it (stage 3). | none, or `dev-fetch` for the fetch step |
+| `seshat-dev-rust-agent:0.1` | `Dockerfile.toolchains`, target `rust-agent` | `rust-check` + git + the OpenCode binary and `opencode.json` of `seshat-dev-agent:0.1` | `dev-agent` |
 | `seshat-dev-proxy:0.1` | `Dockerfile.proxy` | Squid, `squid.conf` | `dev-agent` and `dev-agent-egress` |
 | `seshat-dev-fetch-proxy:0.1` | `Dockerfile.proxy` with `--build-arg SQUID_CONF=squid-fetch.conf` | Squid, `squid-fetch.conf` | `dev-fetch` and `dev-fetch-egress` |
 
-Build all six: `make dev-agent-build`. The two proxies also build with `docker compose up` because they are compose services.
+Build all eight: `make dev-agent-build`. The two proxies also build with `docker compose up` because they are compose services.
+The Rust agent copies the OpenCode binary from `seshat-dev-agent:0.1` through a named build context
+(`--build-context agent=docker-image://seshat-dev-agent:0.1`), so that image must exist first. The Makefile builds it
+first. The OpenCode pin stays one value.
+
+### The Rust images (ADR-0159 Amendment 2, B2, B7; FRE-1964)
+
+`Dockerfile.toolchains` builds both on `debian:trixie-slim` (the digest of `Dockerfile.handoff`). A download stage
+fetches the five archives of Rust 1.100.1 from `static.rust-lang.org`, checks each SHA-256, and installs them into a
+staging folder. Only that folder reaches the images, so they hold no `curl` and no `xz`. To move the version, change
+`RUST_VERSION`, `RUST_DIST_DATE` and the five `RUST_SHA256_*` values together (the inventory entry `rust-toolchain` holds
+the version).
+
+| Image | Unpacked (layer sum) | Limit (AC-18) |
+|-------|----------------------|---------------|
+| `seshat-dev-rust-check` | 1,009 MB | 1,200 MB |
+| `seshat-dev-rust-agent` | 1,395 MB | 1,600 MB |
+
+Measure the unpacked size with the sum of the layer sizes (`docker history --human=false --format '{{.Size}}'`),
+which `make dev-agent-verify` does. Do not use `docker image inspect --format '{{.Size}}'` on a host with the containerd
+image store: it adds the compressed blobs and reads about 35 percent high (1.36 GB and 1.92 GB for these two).
+
+The images use `python3`, not `python3-minimal`: the probe needs `ssl`, `http.client` and `urllib`, which `python3-minimal`
+lacks (18 MB more). `/build/tmp` exists in the image, so a fresh `/build` volume starts with the right owner and `TMPDIR` works.
+
+The profiles are `rust_agent`, `rust_check` and `rust_fetch` in `config/dev_agent/container_profiles.yaml`. The check
+image runs the fetch step too (profile `rust_fetch`, on `dev-fetch`). No Rust job can start yet: the tool refuses `rust`
+until stage 4 (FRE-1966).
+
+### The size watcher (ADR-0159 B2.4, AC-22)
+
+A named volume has no size cap. For a profile with `volume_caps_mb` (the Rust agent: `/build` 5 GiB), the supervisor starts
+a watcher with the job (`personal_agent.dev_agent.volume_watch`). Every 15 seconds it runs one `docker exec` in the agent
+container: `du -sk -x /build /workspace` and `cat /sys/fs/cgroup/memory.peak`. When `/build` is over its cap, the watcher
+tells the lease keeper to stop the job with the reason `volume_too_large`. The supervisor then stops the container, runs the
+save step, and ends the job as `failed` with that reason, as for any stop. At the end of the job the watcher logs the event
+`dev_job_resource_peak` (peak memory, peak size of each path, number of reads). The peaks are samples. `/workspace` has no
+cap, because the ADR names no number. A fast writer can pass the cap by some GB before the next read. A failed read is
+logged (`dev_job_volume_read_failed`) and tried again, so one busy moment of Docker does not end the job. Three failed
+reads in a row (a job that makes `du` slow, a `du` that the script kills after 40 s, or Docker that fails) stop the job
+with the reason `volume_unreadable`: a job must not escape its cap by making the read fail.
 
 ## The network
 
 - `dev-agent` is `internal: true`. It has no route to the internet, the data stores, Caddy or the gateway.
 - Only `dev-agent-proxy` joins it from compose. The gateway starts the job containers on it.
 - `dev-agent-egress` is the proxy's way out. Only the proxy joins it.
-- The proxy tunnels HTTPS (`CONNECT`) to `registry.npmjs.org`, `pypi.org` and `files.pythonhosted.org` on port 443 (PyPI: ADR-0159 A4.1). It matches the host name only, never a subdomain. It refuses plain HTTP, other ports, other hosts and any IP address.
+- The proxy tunnels HTTPS (`CONNECT`) to `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `index.crates.io` and `static.crates.io` on port 443 (PyPI: ADR-0159 A4.1; crates: Amendment 2, B4.1). It matches the host name only, never a subdomain. It refuses `crates.io`, `github.com`, `static.rust-lang.org` and the other hosts of B4.2. It refuses plain HTTP, other ports, other hosts and any IP address.
 - The agent uses it through `HTTPS_PROXY=http://dev-agent-proxy:3128`.
 
 ### The fetch network (ADR-0159 A4.2, FRE-1825)
@@ -33,12 +76,12 @@ Build all six: `make dev-agent-build`. The two proxies also build with `docker c
 |------|------------|
 | `dev-fetch` | Internal network, like `dev-agent`, and apart from it. No container is on both. |
 | `dev-fetch-egress` | The fetch proxy's way out. Only the fetch proxy joins it. |
-| `dev-fetch-proxy` | A second Squid instance (`squid-fetch.conf`). The same rules as `squid.conf`, but the list holds only `pypi.org` and `files.pythonhosted.org`. The npm registry is refused. |
+| `dev-fetch-proxy` | A second Squid instance (`squid-fetch.conf`). The same rules as `squid.conf`, but the list holds only `pypi.org`, `files.pythonhosted.org` and `static.crates.io`. The npm registry and the crate index (`index.crates.io`) are refused. |
 | fetch container | Profile `fetch` in `config/dev_agent/container_profiles.yaml`. It uses `HTTPS_PROXY=http://dev-fetch-proxy:3128`. The Python check starts it (FRE-1827). |
 
 The fetch container cannot reach the agent's proxy, the broker or an agent container, because it has no
 network in common with them. The launcher starts it on `dev-fetch` and never on `dev-agent`. The two proxy
-config files differ by the npm host only. A test pins both.
+config files differ by the npm host and the crate index only. A test pins both.
 
 ### uv (ADR-0159 A4.3)
 
@@ -93,6 +136,19 @@ The same script covers ADR-0159 AC-14. `--up` starts both proxies. These parts a
 - `fetch_control` runs the same three isolation targets from an agent container on `dev-agent`. Each must
   answer there. Without it, a refusal from `dev-fetch` could mean only that the canary was down.
 
+- `rust_images` (AC-18) measures the unpacked size of the two Rust images against the limits, and runs `rustc`, `cargo` and
+  `cargo clippy` in both (rustc and cargo print the `RUST_VERSION` of `Dockerfile.toolchains`). It runs `opencode --version`
+  in the agent image (the pin), and requires that neither image holds `node`, `npm`, `rustup`, `curl`, `wget`, `g++`, `cmake` or
+  `pkg-config`, that the check image holds no `git` and no `opencode`, and that the agent, check, fetch and handoff images of
+  today hold no `rustc`, `cargo` or `go`.
+- `rust_agent_network` (AC-19) runs the agent probe in a `rust_agent` container. `index.crates.io` and `static.crates.io`
+  must answer, and `crates.io`, `static.rust-lang.org`, `go.dev`, `dl.google.com`, `storage.googleapis.com`, `golang.org`,
+  both crate hosts on port 80 and the address of each allowed host as a literal must be refused.
+- `rust_fetch` (AC-19) runs the fetch probe in a `rust_fetch` container (the check image). `static.crates.io`, `pypi.org` and
+  `files.pythonhosted.org` must answer, and `index.crates.io`, `sum.golang.org`, the npm registry and the targets of AC-14 must be refused.
+- `rust_limits` (AC-22, AC-18) starts a container of each Rust profile and reads `memory.max`, `cpu.max`, `cpu.weight`,
+  `pids.max` and `oom_score_adj`, then compares `docker inspect` (flags, mounts, environment names) with the profile.
+
 AC-14 also names refusals of grants for the broker's database role. This script does not check them. See
 `make dev-broker-verify`.
 
@@ -112,7 +168,7 @@ AC-14 also names refusals of grants for the broker's database role. This script 
 - **Chromium.** Playwright starts Chromium with `--no-sandbox` by default. The container is the boundary. `/dev/shm` is 64 MB, so tests pass `--disable-dev-shm-usage`.
 - **Handoff.** `handoff-bundle.sh` sets every git setting that can run a program on the command line. The container has no network and no secret. Both layers apply.
 - **Residual risk.** The proxy decides by the host name of the `CONNECT` target. It cannot read the encrypted tunnel.
-  The agent can send data to `registry.npmjs.org`, `pypi.org` and `files.pythonhosted.org`. It cannot send it anywhere else.
+  The agent can send data to `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `index.crates.io` and `static.crates.io`. It cannot send it anywhere else.
 - **Observed on 2026-11-06.** On `dev-agent`, external names do not resolve (no DNS path out). A connection to the network's `.1` address on port 22 times out.
 
 ## The broker (FRE-1683)

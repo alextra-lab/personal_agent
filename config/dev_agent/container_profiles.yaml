@@ -184,3 +184,130 @@ fetch:
     UV_PROJECT_ENVIRONMENT: /env/venv
   env_from_launcher: []
   wall_clock_seconds: 300
+
+# ── Rust (ADR-0159 Amendment 2, B2-B5; FRE-1964) ─────────────────────────────────────────────────
+# Three more profiles. The images have no Node and no browser (Dockerfile.toolchains). Every one
+# has the two new flags: `cpu_shares` 128 (a low CPU weight when the host is busy) and
+# `oom_score_adj` 1000 (the kernel kills this container first when the host runs out of memory).
+# Build output must live on a disk volume, never a tmpfs: tmpfs counts against the memory cap, and
+# `/tmp` is noexec, where a build script cannot run. So `/build` is a named volume, and TMPDIR,
+# CARGO_TARGET_DIR and (in the agent) CARGO_HOME point into it. A named volume has no size cap, so
+# `volume_caps_mb` gives the cap that the size watcher enforces (personal_agent.dev_agent.volume_watch).
+
+# The job. The number 6 GiB is a safe guess (B3.2): the small program peaked at 0.5 GB and the large
+# stack was not measured. Stage 4 records the real peak, and this number follows it.
+rust_agent:
+  name: rust_agent
+  image: seshat-dev-rust-agent:0.1
+  user: "10001:10001"
+  network: dev-agent
+  memory_mb: 6144
+  cpus: 3.0
+  pids_limit: 1024
+  read_only_root: true
+  cap_drop: [ALL]
+  no_new_privileges: true
+  init: true
+  tmpfs:
+    - {path: /tmp, size_mb: 512, mode: "1777", exec: false}
+    # HOME. It holds the state of OpenCode.
+    - {path: /devagent-home, size_mb: 256, mode: "0700", exec: true}
+  mounts:
+    - {target: /workspace, read_only: false}
+    # Not in /workspace, so the handoff never sees it.
+    - {target: /build, read_only: false}
+  env_fixed:
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    HOME: /devagent-home
+    LANG: C.UTF-8
+    LC_ALL: C.UTF-8
+    TZ: UTC
+    OPENCODE_CONFIG: /etc/opencode/opencode.json
+    HTTPS_PROXY: http://dev-agent-proxy:3128
+    CARGO_HOME: /build/cargo
+    CARGO_TARGET_DIR: /build/target
+    TMPDIR: /build/tmp
+    CARGO_BUILD_JOBS: "3"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+  env_from_launcher: [SESHAT_JOB_TOKEN, OPENCODE_SERVER_PASSWORD]
+  wall_clock_seconds: 3600
+  cpu_shares: 128
+  oom_score_adj: 1000
+  volume_caps_mb:
+    /build: 5120
+
+# One step of the check of a Rust job. No network. /env holds the vendored crates (written by the
+# fetch container) and /repo the exported repo, both read-only. /build is shared by the steps of one
+# check. wall_clock_seconds is the longest step (build, 840 s). Stage 3 sets the limit of each step:
+# fetch 200 s, build 840 s, run 60 s, test 280 s, clippy 560 s.
+rust_check:
+  name: rust_check
+  image: seshat-dev-rust-check:0.1
+  user: "10001:10001"
+  network: none
+  memory_mb: 4096
+  cpus: 2.0
+  pids_limit: 512
+  read_only_root: true
+  cap_drop: [ALL]
+  no_new_privileges: true
+  init: true
+  tmpfs:
+    # CARGO_HOME is here, so a config file in it cannot run a program (B5.4).
+    - {path: /tmp, size_mb: 256, mode: "1777", exec: false}
+  mounts:
+    - {target: /env, read_only: true}
+    - {target: /repo, read_only: true}
+    - {target: /build, read_only: false}
+  env_fixed:
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    HOME: /tmp
+    LANG: C.UTF-8
+    LC_ALL: C.UTF-8
+    TZ: UTC
+    CARGO_HOME: /tmp/cargo
+    CARGO_TARGET_DIR: /build/target
+    TMPDIR: /build/tmp
+    CARGO_BUILD_JOBS: "2"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_INCREMENTAL: "0"
+    CARGO_NET_OFFLINE: "true"
+  env_from_launcher: []
+  wall_clock_seconds: 840
+  cpu_shares: 128
+  oom_score_adj: 1000
+  volume_caps_mb:
+    /build: 3072
+
+# Downloads the crates that Cargo.lock names, from static.crates.io through dev-fetch-proxy (B5.2).
+# It runs the check image: the script `fetch-rust.py` of stage 3 is in it. /input holds Cargo.lock
+# only, and /env gets the vendored crates. The script holds its own limits on /env (1 GiB, 100,000
+# files), as fetch-env.py does for Python.
+rust_fetch:
+  name: rust_fetch
+  image: seshat-dev-rust-check:0.1
+  user: "10001:10001"
+  network: dev-fetch
+  memory_mb: 1024
+  cpus: 1.0
+  pids_limit: 256
+  read_only_root: true
+  cap_drop: [ALL]
+  no_new_privileges: true
+  init: false
+  tmpfs:
+    - {path: /tmp, size_mb: 256, mode: "1777", exec: false}
+  mounts:
+    - {target: /input, read_only: true}
+    - {target: /env, read_only: false}
+  env_fixed:
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    HOME: /tmp
+    LANG: C.UTF-8
+    LC_ALL: C.UTF-8
+    TZ: UTC
+    HTTPS_PROXY: http://dev-fetch-proxy:3128
+  env_from_launcher: []
+  wall_clock_seconds: 200
+  cpu_shares: 128
+  oom_score_adj: 1000

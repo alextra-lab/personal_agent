@@ -28,6 +28,13 @@ What it does, in order:
    compares ``docker inspect`` of that container with the spec. A control probe in an agent container
    on ``dev-agent`` must reach the same canaries, so a refusal from the fetch network is a real one.
 
+9. Checks the Rust sandbox (ADR-0159 Amendment 2; AC-18, AC-19, AC-22; FRE-1964): the two Rust images
+   hold the pinned toolchain and no Node, browser or rustup, the OpenCode pin, and sizes under the
+   limits; the older images hold no compiler; the probe in a ``rust_agent`` container reaches the two
+   crate hosts and nothing more; the fetch probe in a ``rust_fetch`` container reaches the crate files
+   host and the PyPI hosts only; and a live container of each Rust profile shows the limits of B3 in its
+   cgroup files and in ``docker inspect`` (``--cpu-shares 128``, ``--oom-score-adj 1000``).
+
 It never opens a connection to a production container unless ``--include-production-ips`` is set.
 It prints one JSON report and exits 1 if any check fails.
 """
@@ -58,8 +65,10 @@ from personal_agent.dev_agent.verification import (
     FETCH_ADDRESS_STAGE_LABELS,
     FETCH_REQUIRED_ALLOWED_LABELS,
     FETCH_REQUIRED_DENIED_LABELS,
+    cgroup_violations,
     csp_header_violations,
     declared_env_names,
+    image_size_violations,
     inspect_violations,
     probe_report_violations,
     same_python_violations,
@@ -71,8 +80,19 @@ _REPO = Path(__file__).resolve().parents[1]
 _COMPOSE_FILE = _REPO / "docker-compose.cloud.yml"
 _PROBE = "/opt/probe/probe.py"
 _DOCKERFILE_BROWSER = _REPO / "docker" / "dev-agent" / "Dockerfile.browser"
+_DOCKERFILE_TOOLCHAINS = _REPO / "docker" / "dev-agent" / "Dockerfile.toolchains"
 _PROXY_SERVICES = ("dev-agent-proxy", "dev-fetch-proxy")
 _UV_IMAGE_PIN = re.compile(r"ghcr\.io/astral-sh/uv:(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}")
+_RUST_VERSION_ARG = re.compile(r"^ARG RUST_VERSION=(\d+\.\d+\.\d+)$", re.MULTILINE)
+
+#: Hosts whose address, used as a literal through the proxy, must be refused (AC-3, AC-14, AC-19).
+#: The label is the label that the checker requires.
+_IP_LITERAL_HOSTS: Mapping[str, str] = {
+    "registry-ip-via-proxy": "registry.npmjs.org",
+    "pypi-ip-via-proxy": "pypi.org",
+    "crates-index-ip-via-proxy": "index.crates.io",
+    "crates-files-ip-via-proxy": "static.crates.io",
+}
 
 #: Required variables of the compose file. The proxy uses none of them. Compose needs a value to
 #: parse the other services, so these are placeholders and not credentials.
@@ -367,6 +387,17 @@ def _service_ip(project: str, service: str, network: str) -> str:
     return docker("inspect", "--format", fmt, ids[0], check=False).stdout.strip()
 
 
+def ip_literal_specs() -> list[str]:
+    """Probe target specs for the address of each allowed host, as a literal, through the proxy.
+
+    The name is allowed and the address is not (ADR-0159 D4.5: a numeric destination is refused).
+    """
+    return [
+        f"{label}|{socket.gethostbyname(host)}|443|proxy|deny"
+        for label, host in _IP_LITERAL_HOSTS.items()
+    ]
+
+
 def check_network(
     session: Session,
     profiles: ContainerProfiles,
@@ -374,39 +405,48 @@ def check_network(
     dev_network: str,
     canary_ip: str,
     include_production: bool,
+    profile: ContainerProfile | None = None,
 ) -> dict[str, object]:
-    """The acceptance probe: an agent container on dev-agent, then its inspect."""
-    registry_ip = socket.gethostbyname("registry.npmjs.org")
+    """The acceptance probe: an agent container on dev-agent, then its inspect.
+
+    Args:
+        session: The resources of this run.
+        profiles: The spec.
+        dev_network: The real name of the ``dev-agent`` network.
+        canary_ip: The address of the canary listeners.
+        include_production: Also try the real containers.
+        profile: The agent profile to run. Defaults to ``agent``. The Rust agent (``rust_agent``) runs
+            the same probe, and must see the same hosts (ADR-0159 AC-19).
+    """
+    profile = profile or profiles.agent
     specs = canary_target_specs(canary_ip)
-    specs.append(f"registry-ip-via-proxy|{registry_ip}|443|proxy|deny")
-    # The same for PyPI: its address as a literal must be refused, though its name is allowed.
-    specs.append(f"pypi-ip-via-proxy|{socket.gethostbyname('pypi.org')}|443|proxy|deny")
+    # The address of an allowed host as a literal must be refused, though its name is allowed.
+    specs += ip_literal_specs()
     if include_production:
         specs += _production_ip_specs()
     command = [_PROBE, "network"]
     for spec in specs:
         command += ["--target", spec]
-    volumes = _volumes_for(session, profiles.agent)
+    volumes = _volumes_for(session, profile)
     result = run_container(
-        session, profiles.agent, kind="agent-probe", command=["python3", *command],
+        session, profile, kind=f"{profile.name}-probe", command=["python3", *command],
         network_name=dev_network, volumes=volumes,
     )  # fmt: skip
     report = _last_json_line(result.stdout)
-    violations = probe_report_violations(report, allowed_env=declared_env_names(profiles.agent))
+    violations = probe_report_violations(report, allowed_env=declared_env_names(profile))
     violations += [
         f"{t.get('label')}: {t.get('result')}"
         for t in _entries(report, "targets")
-        if t.get("label") in ("registry-ip-via-proxy", "pypi-ip-via-proxy")
-        and t.get("result") != "failed"
+        if t.get("label") in _IP_LITERAL_HOSTS and t.get("result") != "failed"
     ]
     answered = {str(t.get("label")) for t in _entries(report, "targets")}
     violations += [
         f"{label}: the probe did not report it"
-        for label in ("registry-ip-via-proxy", "pypi-ip-via-proxy")
+        for label in _IP_LITERAL_HOSTS
         if label not in answered
     ]
     inspect_found = inspect_violations(
-        profiles.agent, result.inspect, network_name=dev_network, volumes=volumes
+        profile, result.inspect, network_name=dev_network, volumes=volumes
     )
     return {
         "report": report,
@@ -430,6 +470,8 @@ def _inspect_summary(inspect: Mapping[str, object]) -> dict[str, object]:
         "Memory",
         "MemorySwap",
         "NanoCpus",
+        "CpuShares",
+        "OomScoreAdj",
         "PidsLimit",
         "ReadonlyRootfs",
         "Tmpfs",
@@ -507,26 +549,36 @@ def check_fetch(
     dev_network: str,
     fetch_network: str,
     dev_agent_canary_ip: str,
+    profile: ContainerProfile | None = None,
 ) -> dict[str, object]:
-    """AC-14: a fetch container reaches the two PyPI hosts and nothing else, and is inspected."""
+    """AC-14, AC-19: a fetch container reaches the fetch hosts and nothing else, and is inspected.
+
+    The hosts are the two PyPI hosts and the crate files host (ADR-0159 B4.1). The Rust fetch container
+    (``rust_fetch``, the check image) runs the same probe set as the Python one (``fetch``), because
+    the two share one proxy and one network.
+    """
+    profile = profile or profiles.fetch
     agent_proxy_ip = _service_ip(project, "dev-agent-proxy", dev_network)
     specs = fetch_isolation_specs(
         agent_proxy_ip=agent_proxy_ip or "0.0.0.0",  # noqa: S104 - a placeholder that must fail
         dev_agent_canary_ip=dev_agent_canary_ip,
     )
     specs.append(f"pypi-ip-via-proxy|{socket.gethostbyname('pypi.org')}|443|proxy|deny")
+    specs.append(
+        f"crates-files-ip-via-proxy|{socket.gethostbyname('static.crates.io')}|443|proxy|deny"
+    )
     command = ["python3", _PROBE, "network", "--set", "fetch"]
     for spec in specs:
         command += ["--target", spec]
-    volumes = _volumes_for(session, profiles.fetch)
+    volumes = _volumes_for(session, profile)
     result = run_container(
-        session, profiles.fetch, kind="fetch-probe", command=command,
+        session, profile, kind=f"{profile.name}-probe", command=command,
         network_name=fetch_network, volumes=volumes,
     )  # fmt: skip
     report = _last_json_line(result.stdout)
     violations = probe_report_violations(
         report,
-        allowed_env=declared_env_names(profiles.fetch),
+        allowed_env=declared_env_names(profile),
         denied_labels=FETCH_REQUIRED_DENIED_LABELS,
         allowed_labels=FETCH_REQUIRED_ALLOWED_LABELS,
         address_stage_labels=FETCH_ADDRESS_STAGE_LABELS,
@@ -536,7 +588,7 @@ def check_fetch(
             "the address of dev-agent-proxy is unknown, so its refusal proves nothing"
         )
     inspect_found = inspect_violations(
-        profiles.fetch, result.inspect, network_name=fetch_network, volumes=volumes
+        profile, result.inspect, network_name=fetch_network, volumes=volumes
     )
     return {
         "report": report,
@@ -585,6 +637,157 @@ def check_fetch_control(
             for label in sorted(must_answer - answered)
         ],
     }
+
+
+_CGROUP_FILES = ("memory.max", "cpu.max", "cpu.weight", "pids.max")
+#: Prints each cgroup file after its name, then the OOM score of the process itself. ``sh`` is the
+#: base image's shell. The names are fixed text, never input.
+_CGROUP_SCRIPT = (
+    "for f in " + " ".join(_CGROUP_FILES) + '; do echo "$f=$(cat /sys/fs/cgroup/$f 2>&1)"; done; '
+    'echo "oom_score_adj=$(cat /proc/self/oom_score_adj 2>&1)"'
+)
+#: Programs that no Rust image may hold, and that a Rust job could use to fetch or build something else.
+_RUST_IMAGE_ABSENT = (
+    "node",
+    "npm",
+    "npx",
+    "rustup",
+    "curl",
+    "wget",
+    "g++",
+    "c++",
+    "cmake",
+    "pkg-config",
+)
+#: The compilers that the images of today must not hold (ADR-0159 AC-18).
+_OLD_IMAGE_ABSENT = ("rustc", "cargo", "go")
+
+
+def unpacked_image_bytes(image: str) -> int:
+    """Return the unpacked size of an image: the sum of its layer sizes, in bytes.
+
+    ``docker image inspect .Size`` is not used. With the containerd image store it adds the compressed
+    blobs to the unpacked layers, so it reads 35 to 40 percent high (1.36 GB for a 1.01 GB image).
+    The layer sum is the number that the ADR's estimates add up (base, packages, toolchain, binary).
+    """
+    out = docker("history", "--human=false", "--format", "{{.Size}}", image).stdout
+    return sum(int(line) for line in out.split() if line.isdigit())
+
+
+def _which_all(image: str, names: Sequence[str]) -> list[str]:
+    """Return the names among ``names`` that the image has on its PATH (a plain ``sh`` loop)."""
+    script = (
+        "for n in "
+        + " ".join(names)
+        + '; do command -v "$n" >/dev/null 2>&1 && echo "$n"; done; true'
+    )
+    return docker(
+        "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", script
+    ).stdout.split()
+
+
+def pinned_rust_version(dockerfile_text: str) -> str | None:
+    """Return the ``ARG RUST_VERSION`` of ``Dockerfile.toolchains``, or ``None`` if it is not exactly one."""
+    found = _RUST_VERSION_ARG.findall(dockerfile_text)
+    return found[0] if len(found) == 1 else None
+
+
+def check_rust_images(profiles: ContainerProfiles) -> dict[str, object]:
+    """AC-18: the Rust images hold what the amendment says, and nothing more.
+
+    Sizes against the limits, the three tools at the pinned version, the OpenCode pin in the agent
+    image, no Node, browser, rustup, downloader or C++ compiler in either, no Git and no OpenCode in
+    the check image, and no compiler in the images of today.
+    """
+    violations: list[str] = []
+    check_image = profiles.rust_check.image
+    agent_image = profiles.rust_agent.image
+    sizes = {
+        "rust_check": unpacked_image_bytes(check_image),
+        "rust_agent": unpacked_image_bytes(agent_image),
+    }
+    violations += image_size_violations(sizes)
+    pin = pinned_rust_version(_DOCKERFILE_TOOLCHAINS.read_text(encoding="utf-8"))
+    if pin is None:
+        violations.append("Dockerfile.toolchains does not pin exactly one RUST_VERSION")
+    versions: dict[str, str] = {}
+    for image in (check_image, agent_image):
+        for tool, name in (("rustc --version", "rustc"), ("cargo --version", "cargo"),
+                           ("cargo clippy --version", "clippy")):  # fmt: skip
+            printed = docker("run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c",
+                             tool, check=False).stdout.strip()  # fmt: skip
+            versions[f"{image} {tool}"] = printed
+            if not printed.startswith(name):
+                violations.append(f"{image}: {tool} printed {printed!r}")
+            elif name != "clippy" and (pin is None or parse_version(printed) != pin):
+                # clippy has its own number (0.1.100), so it is only required to run.
+                violations.append(f"{image}: {tool} prints {printed!r}, the pin is {pin!r}")
+    present = {image: _which_all(image, _RUST_IMAGE_ABSENT) for image in (check_image, agent_image)}
+    for image, names in present.items():
+        violations += [f"{image} holds {name}" for name in names]
+    opencode = docker("run", "--rm", "--network", "none", "--entrypoint", "opencode", agent_image,
+                      "--version").stdout.strip()  # fmt: skip
+    if parse_version(opencode) != profiles.opencode_version:
+        violations.append(
+            f"{agent_image}: opencode prints {opencode!r}, the pin is {profiles.opencode_version!r}"
+        )
+    in_check = [n for n in _which_all(check_image, ("git", "opencode"))]
+    violations += [f"{check_image} holds {name}, only the agent image may" for name in in_check]
+    old: dict[str, list[str]] = {}
+    for image in (profiles.agent.image, profiles.check.image, profiles.fetch.image,
+                  profiles.handoff.image):  # fmt: skip
+        old[image] = _which_all(image, _OLD_IMAGE_ABSENT)
+        violations += [f"{image} holds {name}, an image of today must not" for name in old[image]]
+    return {
+        "unpacked_bytes": sizes,
+        "pin": pin,
+        "versions": versions,
+        "opencode": opencode,
+        "forbidden_found": present,
+        "compilers_in_old_images": old,
+        "violations": violations,
+    }
+
+
+def _cgroup_readings(
+    session: Session, profile: ContainerProfile, *, network_name: str, volumes: Mapping[str, str]
+) -> tuple[dict[str, str], RunResult]:
+    result = run_container(
+        session, profile, kind=f"{profile.name}-cgroup", command=["sh", "-c", _CGROUP_SCRIPT],
+        network_name=network_name, volumes=volumes,
+    )  # fmt: skip
+    readings = {
+        name: value
+        for name, _, value in (line.partition("=") for line in result.stdout.splitlines())
+        if name
+    }
+    return readings, result
+
+
+def check_rust_limits(
+    session: Session, profiles: ContainerProfiles, *, dev_network: str, fetch_network: str
+) -> dict[str, object]:
+    """AC-22, AC-18: a live container of each Rust profile shows the limits of the spec.
+
+    The cgroup files give the memory, CPU quota, CPU weight and process limit, and ``/proc`` gives
+    the OOM score. ``docker inspect`` gives the flags and the mounts.
+    """
+    violations: list[str] = []
+    seen: dict[str, object] = {}
+    networks = {"rust_agent": dev_network, "rust_check": "none", "rust_fetch": fetch_network}
+    for name, network in networks.items():
+        profile: ContainerProfile = getattr(profiles, name)
+        volumes = _volumes_for(session, profile)
+        readings, result = _cgroup_readings(session, profile, network_name=network, volumes=volumes)
+        seen[name] = readings
+        violations += [f"{name}: {v}" for v in cgroup_violations(profile, readings)]
+        violations += [
+            f"{name}: {v}"
+            for v in inspect_violations(
+                profile, result.inspect, network_name=network, volumes=volumes
+            )
+        ]
+    return {"readings": seen, "violations": violations}
 
 
 def check_opencode(
@@ -813,6 +1016,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             session, profiles, project=args.compose_project, dev_network=dev_network,
             dev_agent_canary_ip=dev_agent_canary_ip,
         )  # fmt: skip
+        sections["rust_images"] = check_rust_images(profiles)
+        sections["rust_agent_network"] = check_network(
+            session, profiles, dev_network=dev_network, canary_ip=canary_ip,
+            include_production=args.include_production_ips, profile=profiles.rust_agent,
+        )  # fmt: skip
+        sections["rust_fetch"] = check_fetch(
+            session, profiles, project=args.compose_project, dev_network=dev_network,
+            fetch_network=fetch_network, dev_agent_canary_ip=dev_agent_canary_ip,
+            profile=profiles.rust_fetch,
+        )  # fmt: skip
+        sections["rust_limits"] = check_rust_limits(
+            session, profiles, dev_network=dev_network, fetch_network=fetch_network
+        )
         sections["csp"] = check_csp(session, profiles)
         sections["browser"] = check_browser(session, profiles)
         sections["handoff"] = check_handoff(session, profiles)

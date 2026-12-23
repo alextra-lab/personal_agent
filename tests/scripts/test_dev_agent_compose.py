@@ -106,6 +106,10 @@ def _squid_lines(path: Path = _SQUID) -> list[str]:
 
 
 _PYPI_ACL = "acl pypi_hosts dstdomain -n pypi.org files.pythonhosted.org"
+# ADR-0159 Amendment 2, B4.1 (FRE-1964): the crate files are on both proxies, the sparse index on the
+# agent's proxy only. The Go hosts follow in stage 5 (FRE-1967).
+_CRATE_FILES_ACL = "acl crate_files dstdomain -n static.crates.io"
+_CRATE_INDEX_ACL = "acl crate_index dstdomain -n index.crates.io"
 
 
 def test_squid_access_rules_in_order() -> None:
@@ -115,21 +119,27 @@ def test_squid_access_rules_in_order() -> None:
         "http_access deny numeric_authority",
         "http_access deny !tls_port",
         "http_access allow npm_registry",
+        "http_access allow crate_index",
         "http_access allow pypi_hosts",
+        "http_access allow crate_files",
         "http_access deny all",
     ]
 
 
-def test_squid_allows_the_npm_host_and_the_two_pypi_hosts_without_a_reverse_lookup() -> None:
-    """ADR-0159 A4.1: three host names, by name only, and no wildcard or subdomain."""
+def test_squid_allows_the_npm_host_the_pypi_hosts_and_the_crate_hosts_without_a_reverse_lookup() -> (
+    None
+):
+    """ADR-0159 A4.1, B4.1: five host names, by name only, and no wildcard or subdomain."""
     acls = [ln for ln in _squid_lines() if ln.startswith("acl ")]
     registry = [ln for ln in acls if ln.startswith("acl npm_registry ")]
     assert registry == ["acl npm_registry dstdomain -n registry.npmjs.org"]
     assert [ln for ln in acls if ln.startswith("acl pypi_hosts ")] == [_PYPI_ACL]
+    assert [ln for ln in acls if ln.startswith("acl crate_index ")] == [_CRATE_INDEX_ACL]
+    assert [ln for ln in acls if ln.startswith("acl crate_files ")] == [_CRATE_FILES_ACL]
     numeric = [ln for ln in acls if ln.startswith("acl numeric_authority ")]
     assert len(numeric) == 1 and " -n " in numeric[0]
     assert [ln for ln in acls if ln.startswith("acl tls_port ")] == ["acl tls_port port 443"]
-    assert len([ln for ln in acls if "dstdomain" in ln]) == 2
+    assert len([ln for ln in acls if "dstdomain" in ln]) == 4
 
 
 def test_squid_keeps_no_cache_and_no_second_listener() -> None:
@@ -145,18 +155,21 @@ _FETCH_SQUID = _ROOT / "docker" / "dev-agent" / "squid-fetch.conf"
 _FETCH_PROXY = "dev-fetch-proxy"
 
 
-def test_the_fetch_squid_allows_only_the_two_pypi_hosts() -> None:
+def test_the_fetch_squid_allows_only_the_two_pypi_hosts_and_the_crate_files_host() -> None:
+    """ADR-0159 B4.1: the fetch network has no npm host and no crate index (stage 5 adds a Go host)."""
     lines = _squid_lines(_FETCH_SQUID)
     assert [ln for ln in lines if ln.startswith("http_access")] == [
         "http_access deny !CONNECT",
         "http_access deny numeric_authority",
         "http_access deny !tls_port",
         "http_access allow pypi_hosts",
+        "http_access allow crate_files",
         "http_access deny all",
     ]
     acls = [ln for ln in lines if ln.startswith("acl ")]
-    assert [ln for ln in acls if "dstdomain" in ln] == [_PYPI_ACL]
+    assert [ln for ln in acls if "dstdomain" in ln] == [_PYPI_ACL, _CRATE_FILES_ACL]
     assert "npmjs" not in "\n".join(lines)
+    assert "index.crates.io" not in "\n".join(lines)
     assert [ln for ln in acls if ln.startswith("acl tls_port ")] == ["acl tls_port port 443"]
     assert lines.count("cache deny all") == 1
     assert [ln for ln in lines if ln.startswith("http_port")] == ["http_port 3128"]
@@ -164,7 +177,7 @@ def test_the_fetch_squid_allows_only_the_two_pypi_hosts() -> None:
 
 
 def test_the_two_squid_configs_differ_only_in_the_allow_list() -> None:
-    agent = [ln for ln in _squid_lines() if "npm_registry" not in ln]
+    agent = [ln for ln in _squid_lines() if "npm_registry" not in ln and "crate_index" not in ln]
     assert agent == _squid_lines(_FETCH_SQUID)
 
 

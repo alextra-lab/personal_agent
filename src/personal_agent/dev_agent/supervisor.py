@@ -69,6 +69,7 @@ from personal_agent.dev_agent.job_card import JobEventKind, JobEventSink, NullJo
 from personal_agent.dev_agent.jobs import DevJob, JobState, JobStore, Lease
 from personal_agent.dev_agent.launcher import AgentLauncher
 from personal_agent.dev_agent.telemetry import PhaseClock, ShellLog, ShellTotals
+from personal_agent.dev_agent.volume_watch import WatcherFactory
 from personal_agent.dev_broker.tokens import issue_job_token, revoke_job_token
 from personal_agent.exceptions import DevJobRefusedError, LeaseLostError
 from personal_agent.telemetry.trace import TraceContext
@@ -184,6 +185,23 @@ class LeaseKeeper:
     def renewed(self) -> None:
         """Note a successful renewal (a fence also renews)."""
         self._last_ok = self._clock.monotonic()
+
+    async def stop_for(self, reason: str) -> None:
+        """Stop the job for a reason that the supervisor itself found (for example a full volume).
+
+        The job takes the same path as a token stop: the agent run ends, the supervisor stops the
+        container, saves the workspace, and ends the job with ``reason``. A reason that is already
+        set stays (the first stop wins).
+
+        Args:
+            reason: The failure reason that the job records.
+        """
+        if self.stopped.is_set():
+            return
+        self.stop_reason = reason
+        self.stopped.set()
+        log.info("dev_job_stopped_by_supervisor", stop_reason=reason, job_id=str(self._lease.job_id),
+                 trace_id=None)  # fmt: skip
 
     @contextlib.contextmanager
     def action(self) -> Iterator[None]:
@@ -476,6 +494,7 @@ class JobSupervisor:
         events: JobEventSink | None = None,
         budget_notifier: BudgetNotifier | None = None,
         shell_log: ShellLog | None = None,
+        volume_watch: WatcherFactory | None = None,
     ) -> None:
         """Create the supervisor.
 
@@ -492,6 +511,8 @@ class JobSupervisor:
             budget_notifier: Told when a budget question starts, for the delayed owner push (A5).
             shell_log: Holds the totals of the agent's shell actions. The supervisor writes them to
                 the job row when the job ends (FRE-1831). Without it, the counts stay ``NULL``.
+            volume_watch: Builds the size watcher of a job, or ``None`` for a kind without one
+                (ADR-0159 Amendment 2, B2.4). Without it, no job has a watcher.
         """
         self._store = store
         self._launcher = launcher
@@ -503,6 +524,7 @@ class JobSupervisor:
         self._events = events or NullJobEventSink()
         self._budget_notifier = budget_notifier
         self._shell_log = shell_log
+        self._volume_watch = volume_watch
         self._notifying: set[asyncio.Task[None]] = set()
         self._current: asyncio.Task[None] | None = None
         self._current_job: DevJob | None = None
@@ -714,14 +736,21 @@ class JobSupervisor:
         async def with_keeper() -> None:
             work = asyncio.create_task(guarded())
             keeping = asyncio.create_task(keeper.run(work))
+            watcher = self._volume_watch(job, self._clock) if self._volume_watch else None
+            watching = asyncio.create_task(watcher.run(keeper.stop_for)) if watcher else None
             try:
                 with contextlib.suppress(asyncio.CancelledError):
                     await work
             finally:
                 keeping.cancel()
+                if watching is not None:
+                    watching.cancel()
                 work.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await keeping
+                if watching is not None:
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await watching
                 with contextlib.suppress(asyncio.CancelledError):
                     await work
 

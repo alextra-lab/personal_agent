@@ -15,6 +15,8 @@ export type AGUIEventType =
   | 'TEXT_DELTA'
   /** The full current answer text; the client replaces its answer with it (FRE-675). */
   | 'TEXT_SNAPSHOT'
+  /** A text before a tool call that stays in the conversation (FRE-1953). */
+  | 'TEXT_NOTE'
   /** Live-only chunk of the model's reasoning (FRE-675). Never persisted, so `seq` is null. */
   | 'THINKING_DELTA'
   | 'TOOL_CALL_START'
@@ -497,11 +499,23 @@ export interface TurnSummary {
   terminalState: 'completed' | 'cancelled' | 'error';
 }
 
+/**
+ * A text the model wrote before a tool call, kept as part of the conversation (FRE-1953).
+ * It is shown in its place among the tool steps, and it is not part of the answer.
+ */
+export interface TurnNote {
+  text: string;
+  /** How many tool calls the turn had started before this note. */
+  toolsBefore: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   timestamp: Date;
+  /** The notes of this assistant turn, in order (FRE-1953). Absent for a turn without notes. */
+  notes?: TurnNote[];
   /** Tool calls associated with this assistant turn. */
   toolCalls?: ToolCall[];
   /**

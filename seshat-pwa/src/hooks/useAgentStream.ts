@@ -49,6 +49,7 @@ import { EFFORT_LEVELS } from '@/lib/effort';
 import { parseModelChoice } from '@/lib/model-choice';
 import { reconcilePhaseSnapshot } from '@/lib/phase-state';
 import { buildTurnSummary, parseTurnSummary } from '@/lib/phase-summary';
+import { parseLiveNote, parseTurnNotes } from '@/lib/turn-notes';
 import { clearStoredTools, mergeTurnStatus, persistTurnStatus } from '@/lib/turn-status-store';
 
 /** Server-authoritative model-selection change, from a `session_selection` STATE_DELTA. */
@@ -415,6 +416,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         rating: m.rating,
         // FRE-1543: the stored call history renders the folded panel.
         phaseSummary: parseTurnSummary(m.turn_summary),
+        // FRE-1953: the notes of the turn, in their place among the tool steps.
+        notes: parseTurnNotes(m.notes),
       }));
       setMessages(hydrated);
     }).catch(() => {
@@ -525,6 +528,35 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         break;
       }
 
+      case 'TEXT_NOTE': {
+        // FRE-1953: the server says that a text before a tool call is a note. The text that
+        // streamed as the answer changes role in the same update: it leaves the answer and
+        // joins the notes of the same message, so there is no step where it is gone. The empty
+        // snapshot that follows takes the (now empty) answer back, and keeps this message.
+        const note = parseLiveNote(event.data, activeToolsRef.current.length);
+        if (note === null) break;
+        clearThinking();
+        currentContentRef.current = '';
+        setMessages((prev) => {
+          const last = prev[prev.length - 1];
+          if (last?.role === 'assistant' && !last.complete && !last.phaseSummary) {
+            return [...prev.slice(0, -1), { ...last, content: '', notes: [...(last.notes ?? []), note] }];
+          }
+          return [
+            ...prev,
+            {
+              id: generateUUID(),
+              role: 'assistant' as const,
+              content: '',
+              timestamp: new Date(),
+              toolCalls: [],
+              notes: [note],
+            },
+          ];
+        });
+        break;
+      }
+
       case 'TEXT_SNAPSHOT': {
         // FRE-675: a correction. The server sends the whole current answer text, and it
         // replaces what the client shows. It is persisted like TEXT_DELTA (seq set), so a
@@ -540,7 +572,8 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
           const streamingBubble = last?.role === 'assistant' && !last.complete && !last.phaseSummary;
           if (text === '') {
             // The streaming bubble holds no answer now: drop it, the next delta makes a new one.
-            return streamingBubble ? prev.slice(0, -1) : prev;
+            // A bubble that holds notes stays (FRE-1953): the notes are part of the turn.
+            return streamingBubble && !last.notes?.length ? prev.slice(0, -1) : prev;
           }
           if (last?.role === 'assistant') {
             return [...prev.slice(0, -1), { ...last, content: text }];

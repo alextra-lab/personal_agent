@@ -340,7 +340,7 @@ severity follows ADR-0063 §D5, which revised the first design of ADR-0062:
 |--------|---------|---------------|
 | **Call identity** | Same `(tool, args_hash)` called > `loop_max_per_signature` times | `ADVISE_IDENTITY` (advisory: the call runs, a hint is added) up to max + 2, then `BLOCK_IDENTITY` |
 | **Output identity** | Same `(tool, args_hash)` produced identical output ≥ 2 times | `BLOCK_OUTPUT` |
-| **Consecutiveness** | Same tool called N (`loop_max_consecutive`) times in a row | `WARN_CONSECUTIVE` (advisory). `BLOCK_CONSECUTIVE` at N only for a tool with `loop_consecutive_terminal: true` |
+| **Consecutiveness** | Same tool called N (`loop_max_consecutive`) times in a row | `WARN_CONSECUTIVE` (advisory). A tool with `loop_consecutive_terminal: true` has no warning: `BLOCK_CONSECUTIVE` fires after N *failed* calls in a row (FRE-1956) |
 
 FSM states per tool: `IDLE → ACTIVE → BLOCKED`. An advisory decision leaves the tool `ACTIVE`.
 
@@ -351,7 +351,10 @@ Per-tool thresholds (`loop_max_per_signature`, `loop_max_consecutive`,
 `loop_output_sensitive`, `loop_consecutive_terminal`) live in
 `config/governance/tools.yaml`. A tool with `loop_output_sensitive: true` skips the
 output-identity signal, because its output can change on each call. Today only `bash`
-sets it. `bash` and `run_python` set `loop_consecutive_terminal: true` (FRE-279).
+sets it. `bash` and `run_python` set `loop_consecutive_terminal: true` (FRE-279). For them a call
+fails when the tool layer refuses it or when the command exits non-zero (a benign pipe close,
+exit 141 with a note, is not a failure). A success sets the count to zero. Parallel calls of one
+round are one event: a round of only failures adds one, a round with one success resets.
 
 Every gate decision emits a structured `tool_loop_gate` log event (Level 2 observability).
 

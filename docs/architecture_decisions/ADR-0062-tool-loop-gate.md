@@ -54,7 +54,7 @@ module `src/personal_agent/orchestrator/loop_gate.py`.
 |--------|---------|--------|
 | **Call identity** | `signature_counts[args_hash] > loop_max_per_signature` | `BLOCK_IDENTITY` |
 | **Output identity** | Same (tool, args) produced identical output ≥ 2 times | `BLOCK_OUTPUT` |
-| **Consecutiveness** | Same tool N times in a row | `WARN_CONSECUTIVE` at N, `BLOCK_CONSECUTIVE` at N+1 |
+| **Consecutiveness** | Same tool N times in a row | `WARN_CONSECUTIVE` at N. Changed by ADR-0063 §D5 and FRE-1956: a terminal tool blocks after N failed calls in a row |
 
 Output identity detection is **skippable per tool** via `loop_output_sensitive: true` — for
 tools whose output legitimately changes each call even with identical arguments.

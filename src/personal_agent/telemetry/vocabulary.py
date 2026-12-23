@@ -110,6 +110,8 @@ DECLARED_TYPES: dict[str, type[object]] = {
     "prompt_component_ids": list,
     "prompt_static_prefix_hash": str,
     "prompt_dynamic_hash": str,
+    # FRE-1955: hash of the wire start (system prompt, tools, template kwargs) of a local call.
+    "wire_start_hash": str,
 }
 
 #: Governed names — the canonical sides of :data:`RETIRED_SPELLINGS` plus

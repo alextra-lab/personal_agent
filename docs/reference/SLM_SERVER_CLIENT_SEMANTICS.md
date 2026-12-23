@@ -303,6 +303,7 @@ that part belongs to one session. Memory, the date and the recalled items ride t
 per-session element was a revealed skill tool: it sat in the middle of the tool array and moved every
 tool after it. It now follows the base tools (`orchestrator/prompt_prefix.py`). The
 `prompt_static_prefix_hash` covers the system prompt only, not the tools, so it cannot show this.
+`wire_start_hash` (FRE-1955) can: see the next section.
 
 When a page attaches to a session, or a session changes its effort level, the gateway sends one
 prefill-only request (`max_tokens` 1) with the prompt start of that level
@@ -329,3 +330,45 @@ slm_server session measurements, 2026-09-03/04 · ADR-0141 (one dispatch path) �
 FRE-1365 (the cutover that made `enable_thinking` reach the wire) · FRE-1007 (the
 reasoning-declaration guard) · FRE-1362 (the `thinking_budget` probe verdict) ·
 FRE-1363 (the model A/B this data largely pre-answers)
+
+### The warm-up at gateway start, and `wire_start_hash` (FRE-1955)
+
+The attach rule above never fired in production: 886 attaches were skipped with
+`session_has_history`. FRE-1952 found that 16 of 29 cold first calls came from our own deploys: each
+changed the system prompt or a tool text, and the next question of the owner paid the full read of
+about 15 s.
+
+**The hash.** `wire_start_hash` is on every local `model_call_completed`. It covers the built wire
+request up to the first user message: the deployment, the messages before the first user message
+(the system prompt), the tool definitions in their order, and `chat_template_kwargs` (the effort
+level). It does not cover the user message, the history or the sampler values. A turn and the warm-up
+build the request with one function (`LiteLLMClient._build_local_request`) and hash it with one
+function (`derive_wire_start_hash`), so they cannot drift. `prompt_static_prefix_hash` is unchanged.
+The Elasticsearch template maps the new field as `keyword`. A template applies to a new monthly index
+only, so until then the field is dynamically mapped.
+
+**The check.** Twenty seconds after the gateway has started, a background task builds the start of
+the owner's Standard level (the owner's operator stanza, the owner's tool list, the binding default
+primary) and compares its hash with the record `telemetry/prefix_start_record.json`. The file lies
+on the volume that the gateway mounts over `/app/telemetry`, so it survives a rebuild. Equal: nothing
+is sent. Different: one prefill-only request. No record: the hash is recorded and nothing is sent.
+The record holds the last hash that a start-up warm-up completed or that an owner's real call
+confirmed. A real call confirms only a start that equals the one that the check computed, so a probe
+turn, a turn with a revealed tool and the turn of another user never write the record.
+
+**Why it cannot cut the slot of a live chat.** The warm-up is sent only when the new start N differs
+from the last confirmed start O. The model is hybrid, so the server restores a state only at a
+checkpoint, and its checkpoints sit at user messages and near the end of the prompt, all after the
+end of O. N and O differ before the end of O, so no old slot gives a request that begins with N
+anything to reuse, and every request of this version begins with N. When N equals O, the warm-up
+would match the live slots, so it is not sent. `test_fre1955_startup_warmup.py` pins both halves.
+
+**Rules.** The flag `AGENT_PREFIX_WARMUP_ENABLED`, a local primary and the native tool strategy
+still apply; it never runs in a test or in the eval stack (`AGENT_DEPLOYMENT_PROFILE=eval`). It
+skips when a call is in flight, takes no concurrency slot, and a real call cancels it. It reads only
+the Standard level: in the 30 days to 2026-12-23 the owner started 574 Standard, 21 Deep and 6 Fast
+sessions. Each more level costs one read of about 15 s and one saved state of about 23 for each deploy
+that changes the start. If the Mac is off, the read fails once (`prefix_warmup_failed`, trigger
+`startup`), and the check tries once more 5 minutes later. There is no loop. Events carry
+`trigger: startup`, and `prefix_warmup_skipped` names the reason (`start_unchanged`,
+`start_recorded`, `no_owner`, `identity_unavailable`, `eval_stack`, and the older ones).

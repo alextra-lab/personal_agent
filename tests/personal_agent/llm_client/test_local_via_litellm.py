@@ -672,6 +672,90 @@ class TestCostGateSkipped:
 # ── AC-d — telemetry parity ───────────────────────────────────────────────
 
 
+class TestWireStartHash:
+    """FRE-1955: ``wire_start_hash`` covers the whole start of the wire request."""
+
+    _TOOL = {
+        "type": "function",
+        "function": {"name": "t", "description": "Do t.", "parameters": {"type": "object"}},
+    }
+
+    @staticmethod
+    def _recomputed(captured: Captured) -> str:
+        """The hash from the bytes that the transport saw, with no help from the client."""
+        from personal_agent.llm_client.prompt_identity import derive_wire_start_hash
+
+        body = captured.body
+        return derive_wire_start_hash(
+            deployment=BUDGET_KEY,
+            request_messages=body["messages"],
+            tools=body.get("tools"),
+            chat_template_kwargs=body.get("chat_template_kwargs"),
+        )
+
+    @pytest.mark.asyncio
+    async def test_completed_event_carries_the_hash_of_the_wire_start(self) -> None:
+        captured = await _dispatch(system_prompt="S", tools=[self._TOOL])
+        event = captured.completed_event()
+        assert event["wire_start_hash"] == self._recomputed(captured)
+
+    @pytest.mark.asyncio
+    async def test_a_changed_tool_text_changes_the_hash_and_not_the_static_prefix_hash(
+        self,
+    ) -> None:
+        """AC-4: the old field is blind to tool text, the new one is not."""
+        changed = {
+            **self._TOOL,
+            "function": {**self._TOOL["function"], "description": "Do t, and u."},
+        }
+        first = (await _dispatch(system_prompt="S", tools=[self._TOOL])).completed_event()
+        second = (await _dispatch(system_prompt="S", tools=[changed])).completed_event()
+        assert first["wire_start_hash"] != second["wire_start_hash"]
+        assert first["prompt_static_prefix_hash"] == second["prompt_static_prefix_hash"]
+
+    @pytest.mark.asyncio
+    async def test_a_call_confirms_the_start_only_when_it_is_the_one_the_check_computed(
+        self, tmp_path: Path
+    ) -> None:
+        """Confirm-only: a probe turn, a revealed tool or another user send other starts."""
+        from personal_agent.llm_client.prefix_start_record import (
+            get_prefix_start_record,
+            reset_prefix_start_record,
+        )
+        from personal_agent.llm_client.prefix_warm_state import (
+            get_prefix_warm_state,
+            reset_prefix_warm_state,
+        )
+        from personal_agent.llm_client.prompt_identity import derive_orchestrator_prompt_identity
+
+        identity = derive_orchestrator_prompt_identity(
+            static_prefix="S", request_messages=[], tools=[self._TOOL]
+        )
+        reset_prefix_warm_state()
+        reset_prefix_start_record()
+        try:
+            with patch(
+                "personal_agent.llm_client.prefix_start_record.prefix_start_record_path",
+                return_value=tmp_path / "rec.json",
+            ):
+                probe = await _dispatch(
+                    system_prompt="S", tools=[self._TOOL], prompt_identity=identity
+                )
+                mode = probe.completed_event()["mode"]
+                state = get_prefix_warm_state()
+                # The check computed another start (the owner's form differs from this call's).
+                state.expect_start(BUDGET_KEY, mode, "someotherstart00")
+                await _dispatch(system_prompt="S", tools=[self._TOOL], prompt_identity=identity)
+                assert get_prefix_start_record().get(BUDGET_KEY, mode) is None
+                # The check computed this very start: the call confirms it.
+                state.expect_start(BUDGET_KEY, mode, self._recomputed(probe))
+                await _dispatch(system_prompt="S", tools=[self._TOOL], prompt_identity=identity)
+                assert get_prefix_start_record().get(BUDGET_KEY, mode) == self._recomputed(probe)
+        finally:
+            reset_prefix_warm_state()
+            reset_prefix_start_record()
+
+
 class TestTelemetryParity:
     @pytest.mark.asyncio
     async def test_completed_event_reports_the_catalog_provider_not_the_prefix(self) -> None:

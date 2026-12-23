@@ -206,6 +206,7 @@
         "prompt_component_ids":      { "type": "keyword" },
         "prompt_static_prefix_hash": { "type": "keyword" },
         "prompt_dynamic_hash":       { "type": "keyword" },
+        "wire_start_hash":           { "type": "keyword" },
         "prompt_injected":           { "type": "boolean" },
         "latency_ms":          { "type": "long" },
         "duration_ms":         { "type": "float" },

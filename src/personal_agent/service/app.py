@@ -1901,10 +1901,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
     )
 
+    # FRE-1955: read the owner's new prompt start once, in the background, after the gateway has
+    # started. It waits before it begins, never delays the start, and does nothing in a test or in
+    # the eval stack.
+    from personal_agent.orchestrator.prefix_warmup import (  # noqa: PLC0415
+        cancel_startup_warmup,
+        schedule_startup_warmup,
+    )
+
+    schedule_startup_warmup()
+
     yield
 
     # Shutdown
     log.info("service_shutting_down")
+    await cancel_startup_warmup()
     # FRE-1851: the attach retry goes on for as long as Elasticsearch is down, so it can be alive
     # now. End it first: a late attach in the middle of the teardown would wire a handler, and
     # start a backfill, over components that are being stopped.

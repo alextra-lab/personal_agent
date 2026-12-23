@@ -31,6 +31,7 @@ class PrefixWarmState:
         self._session_calls: dict[str, dict[str, float]] = {}
         self._warmed: dict[tuple[str, str, str], float] = {}
         self._running: dict[str, dict[asyncio.Task[object], _Key]] = {}
+        self._expected_start: dict[_Key, str] = {}
 
     def note_real_primary_call(
         self, deployment_key: str, mode: str | None, session_id: str | None
@@ -46,6 +47,31 @@ class PrefixWarmState:
         self._prefix_used[(deployment_key, mode or "")] = now
         if session_id:
             self._session_calls.setdefault(deployment_key, {})[session_id] = now
+
+    def expect_start(self, deployment_key: str, mode: str | None, start_hash: str) -> None:
+        """Remember the start that the owner's turns should send at this level (FRE-1955).
+
+        The check at gateway start computes it from the same builders as a turn. A real call
+        whose own hash equals it confirms the start (see ``prefix_start_record``).
+
+        Args:
+            deployment_key: The deployment.
+            mode: The catalog mode.
+            start_hash: The ``wire_start_hash`` that the check computed.
+        """
+        self._expected_start[(deployment_key, mode or "")] = start_hash
+
+    def expected_start(self, deployment_key: str, mode: str | None) -> str | None:
+        """Return the hash set by :meth:`expect_start`, or ``None``.
+
+        Args:
+            deployment_key: The deployment.
+            mode: The catalog mode.
+
+        Returns:
+            The expected ``wire_start_hash``, or ``None`` when the check did not run.
+        """
+        return self._expected_start.get((deployment_key, mode or ""))
 
     def cancel_warmups(self, deployment_key: str) -> int:
         """Cancel the warm-ups that run against a deployment.
@@ -78,6 +104,19 @@ class PrefixWarmState:
             mode: The catalog mode.
         """
         self._prefix_used.pop((deployment_key, mode or ""), None)
+
+    def forget_warmed(self, deployment_key: str, mode: str | None, session_id: str) -> None:
+        """Clear the rate-limit mark of a warm-up that read nothing (FRE-1955).
+
+        The warm-up at gateway start makes one later try after a failure. The mark of the failed
+        try would refuse it for the whole window.
+
+        Args:
+            deployment_key: The deployment.
+            mode: The catalog mode.
+            session_id: The session that was warmed.
+        """
+        self._warmed.pop((deployment_key, mode or "", session_id), None)
 
     def prefix_recently_used(self, deployment_key: str, mode: str | None, window_s: float) -> bool:
         """Say whether a call or a warm-up used this prompt start within the window.

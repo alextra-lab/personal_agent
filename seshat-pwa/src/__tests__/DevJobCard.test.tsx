@@ -626,6 +626,18 @@ describe('DevJobCard — the owner stops a job (ADR-0159 Amendment 2, FRE-1948)'
     }
   });
 
+  it('gives a second job in the same chat a working Stop button', () => {
+    const onStop = vi.fn();
+    const { rerender } = render(
+      <DevJobCard card={card({ stop_answer: { result: 'accepted' } })} onStop={onStop} />,
+    );
+    const second = '22222222-2222-2222-2222-222222222222';
+    rerender(<DevJobCard card={card({ job_id: second })} onStop={onStop} />);
+    expect(screen.queryByText(/stopping/i)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+    expect(onStop).toHaveBeenCalledWith(second);
+  });
+
   it('treats a second stop as already under way', () => {
     render(
       <DevJobCard

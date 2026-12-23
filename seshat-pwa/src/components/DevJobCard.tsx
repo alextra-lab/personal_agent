@@ -97,7 +97,15 @@ function amountsText(budget: NonNullable<DevJobCardData['budget']>): string {
   return parts.join(' and ');
 }
 
-export function DevJobCard({ card, onBudgetDecision, onStop, reconnecting = false }: DevJobCardProps) {
+/**
+ * The card of the session's current job. The key gives each job its own state: the answers of one
+ * job (a stop, a budget step) never turn off the buttons of the next job in the same chat.
+ */
+export function DevJobCard(props: DevJobCardProps) {
+  return <DevJobCardForJob key={props.card.job_id} {...props} />;
+}
+
+function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false }: DevJobCardProps) {
   // One answer for each step: the buttons stop working after the first click.
   const [answeredStep, setAnsweredStep] = useState<number | null>(null);
   const budget = card.state === 'awaiting_budget' ? (card.budget ?? null) : null;

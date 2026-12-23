@@ -270,8 +270,8 @@ def test_the_description_says_the_task_text_is_final_and_the_owner_can_stop_the_
 
     description = start_dev_job_tool.description
     assert (
-        "The task text cannot change after the start. "
-        "Finish it first, and ask the owner when it is not final." in description
+        "The task text is fixed at the start: "
+        "finish it first, and ask the owner if it is not final." in description
     )
     assert "The owner can stop a job on its card." in description
 

@@ -591,6 +591,18 @@ Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. T
 - **Request shape.** The model request of 2.6.6 has the same keys as 2.2.5 (`max_completion_tokens`, `model`, `stream`, `stream_options`), no `temperature` and no `$ref`, for each model of the card.
 - **Event stream.** 2.6.4 compresses `/api/event` with `gzip`, with a flush after each frame, when the client asks. The relay's client asks, decodes, and forwards each frame as it arrives (`test_a_compressed_event_stream_reaches_the_gateway_one_event_at_a_time`).
 
+### 2026-12-23 - The owner can stop a running job (FRE-1948)
+**Changed By:** FRE-1948 builder, on the owner's approval of 2026-12-23.
+**Reason:** In one conversation Seshat started a job and then went on to change the plan. The running job kept the old text, and Seshat had no way to stop it. The owner needs a stop that does not depend on the model.
+
+- **D9.2.** A new end state, `stopped_by_owner`. It does not hold the one-job slot. The state of a job that the owner stopped is not `failed` and not `cap_reached`, so the card and the dashboard tell them apart. `failure_reason` is `owner_stop`.
+- **D5.8.** A new token stop reason, `owner_stop`. It is the same signal as `cap_reached`: the token goes to `stopped`, the broker refuses the next model call (`inactive_token`), and the supervisor reads the stop at its next lease renewal (30 s). The existing path then runs: revoke, stop the container, save the work on `job/<job id>` (A2.1), cleanup, end state. No second mechanism.
+- **D10.4.** The only way to request the stop is the Stop button of the job card, the WebSocket message `DEV_JOB_STOP` with the job id. No tool and no model path reaches it. `start_dev_job` tells Seshat that the owner can stop a job on its card. The request uses the connection checks of the budget answer (A1.6): a probe is refused, and the user and the session must be the job's (`not_found` otherwise). The request only writes the token. The supervisor owns the job and ends it.
+- **Which job can be stopped.** A `running` job and a job that waits for a budget answer (the token is `paused`). The button shows on a `running` card only: a waiting card has its own Stop (A1.6), which still ends `cap_reached`. A job with no token yet (queued, or still in `prepare`) answers `not_started`, and the owner taps again. A job that revoked its token already (the save, the check, the delivery) answers `finishing`: the agent has stopped, and delivery is never cut. A second stop answers `already_stopped`. A stop after the end answers `already_ended`. Each of them changes nothing.
+- **Race.** The supervisor reads the token under `FOR UPDATE` when it revokes it (D8.8.1), and the request locks the same row. A stop that commits first is read, and a stop that comes later finds `revoked`. This also closes the same gap for a broker `cost_unknown` stop.
+- **Not built.** A `stop_requested_at` column on `dev_jobs` would let a stop reach a job before its token exists. It is a second mechanism. The window is the time of `prepare`, and the card says to try again.
+- Migration `0051_dev_job_owner_stop.sql` widens the state CHECK of `dev_jobs` and the stop-reason CHECK of `dev_job_tokens`. Apply it before the gateway image. The broker needs no change.
+
 ---
 
 **Template Version:** 1.1

@@ -583,6 +583,15 @@ describe('useAgentStream — outbound sends', () => {
       decision: 'extend',
     });
   });
+
+  it('sendDevJobStop sends the job id and no other field (FRE-1948)', async () => {
+    const hook = renderHook(() => useAgentStream());
+    await startTurn(hook);
+
+    act(() => { hook.result.current.sendDevJobStop('job-1'); });
+
+    expect(mockSend).toHaveBeenCalledWith({ type: 'DEV_JOB_STOP', job_id: 'job-1' });
+  });
 });
 
 describe('useAgentStream — seq dedup', () => {

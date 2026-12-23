@@ -192,3 +192,24 @@ describe('parseDevJobCard — both amounts and the answer result (review notes 2
     expect(card?.budget_answer ?? null).toBeNull();
   });
 });
+
+describe('parseDevJobCard — the owner stops a job (FRE-1948)', () => {
+  it('accepts the stopped_by_owner end state', () => {
+    const card = parseDevJobCard(
+      payload({ event: 'end', state: 'stopped_by_owner', ended: true, failure_reason: 'owner_stop' }),
+    );
+    expect(card?.state).toBe('stopped_by_owner');
+  });
+
+  it('keeps the result of a stop request', () => {
+    expect(parseDevJobCard(payload({ stop_answer: { result: 'accepted' } }))?.stop_answer).toEqual({
+      result: 'accepted',
+    });
+  });
+
+  it('reads a card with no stop result, or a bad one, as none', () => {
+    expect(parseDevJobCard(payload())?.stop_answer).toBeNull();
+    expect(parseDevJobCard(payload({ stop_answer: { result: 3 } }))?.stop_answer).toBeNull();
+    expect(parseDevJobCard(payload({ stop_answer: 'accepted' }))?.stop_answer).toBeNull();
+  });
+});

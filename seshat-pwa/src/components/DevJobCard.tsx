@@ -5,7 +5,8 @@
  *
  * Shows the state, the latest step of the OpenCode event stream and the spend against the cap.
  * At the end it shows the artifact card (success) or the failure with the repo link and the
- * check result, and the branch link when the gateway pushed a head (A2.5). When main did not move
+ * check result, and the branch link when the gateway pushed a head (A2.5). A running job has a Stop
+ * button (ADR-0159 Amendment 2, FRE-1948); a job that the owner stopped is not a failure. When main did not move
  * to the result (D8.9), it says so. For a Python job it says so whenever `main_moved` is not true,
  * because `main` is the only delivery of that kind. A Python job (A3.5, FRE-1827) shows the repo link and the
  * result of its check, and no artifact card.
@@ -24,6 +25,11 @@ export interface DevJobCardProps {
    * and the decision. It names no amount: the server holds the amount of the step.
    */
   onBudgetDecision?: (jobId: string, step: number, decision: 'extend' | 'stop') => void;
+  /**
+   * Ask the server to stop the job (FRE-1948). It names the job and nothing else. The button shows
+   * on a running job only. A job that waits for a budget answer has its own Stop.
+   */
+  onStop?: (jobId: string) => void;
   /** True while the socket reconnects: a send then would be lost, so the buttons stay off. */
   reconnecting?: boolean;
 }
@@ -44,6 +50,7 @@ const STATE_LABELS: Record<DevJobState, string> = {
   cost_unknown: 'Stopped: cost unknown',
   timed_out: 'Stopped: time limit reached',
   cancelled: 'Cancelled',
+  stopped_by_owner: 'Stopped by you',
 };
 
 /** A3.5: a Python job builds a program, not a page. */
@@ -57,6 +64,15 @@ const REASON_TEXT: Record<string, string> = {
   time_limit: 'The job reached its time limit.',
   no_result: 'The agent ended without a result.',
 };
+
+/** What the card says for the server's result of a Stop request. `accepted` shows "Stopping". */
+const STOP_REFUSED_TEXT: Record<string, string> = {
+  not_started: 'The job is still starting. Try again in a moment.',
+  finishing: 'The job is finishing and cannot be stopped now.',
+  already_ended: 'The job has ended already.',
+};
+const STOP_FAILED_TEXT = 'The stop did not take. Try again.';
+const STOPPING_RESULTS = new Set(['accepted', 'already_stopped']);
 
 const SAVE_PROBLEM_TEXT: Record<string, string> = {
   save_too_large: 'The files that were not committed were too large to save. Committed work is kept.',
@@ -81,7 +97,7 @@ function amountsText(budget: NonNullable<DevJobCardData['budget']>): string {
   return parts.join(' and ');
 }
 
-export function DevJobCard({ card, onBudgetDecision, reconnecting = false }: DevJobCardProps) {
+export function DevJobCard({ card, onBudgetDecision, onStop, reconnecting = false }: DevJobCardProps) {
   // One answer for each step: the buttons stop working after the first click.
   const [answeredStep, setAnsweredStep] = useState<number | null>(null);
   const budget = card.state === 'awaiting_budget' ? (card.budget ?? null) : null;
@@ -110,10 +126,34 @@ export function DevJobCard({ card, onBudgetDecision, reconnecting = false }: Dev
     setAnsweredStep(budget.step);
     onBudgetDecision(card.job_id, budget.step, decision);
   };
+  // One stop request: the button stops working after the click. It turns on again when the server
+  // refused the request, when no reply comes in time, and on reconnect (the request may be lost).
+  const [stopSent, setStopSent] = useState(false);
+  const stopReply = card.stop_answer?.result ?? null;
+  useEffect(() => {
+    if (!stopSent) return undefined;
+    const timer = setTimeout(() => setStopSent(false), ANSWER_REPLY_MS);
+    return () => clearTimeout(timer);
+  }, [stopSent]);
+  useEffect(() => {
+    if (stopReply !== null && !STOPPING_RESULTS.has(stopReply)) setStopSent(false);
+  }, [stopReply]);
+  useEffect(() => {
+    if (reconnecting) setStopSent(false);
+  }, [reconnecting]);
+  const stopping = stopReply !== null && STOPPING_RESULTS.has(stopReply);
+  const stopRefusal =
+    stopReply === null || stopping ? null : (STOP_REFUSED_TEXT[stopReply] ?? STOP_FAILED_TEXT);
+  const canStop = card.state === 'running' && !card.ended && onStop !== undefined;
+  const requestStop = (): void => {
+    if (!canStop || stopSent || stopping || reconnecting) return;
+    setStopSent(true);
+    onStop(card.job_id);
+  };
   const deadline = budget === null ? null : answerBy(budget.answer_by);
   const python = card.kind === 'python';
   const stateLabel = (python && PYTHON_STATE_LABELS[card.state]) || STATE_LABELS[card.state];
-  const failed = card.ended && card.state !== 'succeeded';
+  const failed = card.ended && card.state !== 'succeeded' && card.state !== 'stopped_by_owner';
   const spend =
     card.cap_usd === null
       ? formatUsd(card.spend_usd)
@@ -136,6 +176,23 @@ export function DevJobCard({ card, onBudgetDecision, reconnecting = false }: Dev
 
       {card.state === 'running' && card.step !== null && (
         <p className="mt-1 truncate text-xs text-ink-muted">{card.step}</p>
+      )}
+
+      {canStop && (
+        <div className="mt-2 flex items-center gap-3 text-xs" data-testid="dev-job-stop">
+          <button
+            type="button"
+            disabled={stopSent || stopping || reconnecting}
+            onClick={requestStop}
+            className="rounded border border-line px-3 py-1 text-ink disabled:opacity-50"
+          >
+            Stop job
+          </button>
+          {(stopSent || stopping) && stopRefusal === null && (
+            <span className="text-ink-muted">Stopping. The work so far is saved.</span>
+          )}
+          {stopRefusal !== null && <span className="text-ink-muted">{stopRefusal}</span>}
+        </div>
       )}
 
       {budget !== null && (
@@ -164,6 +221,10 @@ export function DevJobCard({ card, onBudgetDecision, reconnecting = false }: Dev
             </button>
           </div>
         </div>
+      )}
+
+      {card.state === 'stopped_by_owner' && (
+        <p className="mt-2 text-xs text-ink-muted">You stopped the job. The work so far is saved.</p>
       )}
 
       {failed && (

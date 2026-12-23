@@ -269,6 +269,12 @@ job and step.
 - **Stop**, no answer in 15 minutes, a token stop (`cost_unknown`, `cost_gate_denied`) and recovery write a
   `stop` row. A late Extend then fails. The job saves its work and ends `cap_reached` (a token stop keeps its
   own reason).
+- **The owner's Stop of a running job** (FRE-1948) is the Stop button of the job card, not a tool. The
+  WebSocket message `DEV_JOB_STOP` carries the job id only. The gateway sets the token to `stopped` with the
+  stop reason `owner_stop`. The broker refuses the next model call at once. The supervisor reads the stop at its
+  next renewal (up to 30 s), saves the work, and ends the job `stopped_by_owner`. The answer on the card is
+  `accepted`, `already_stopped`, `already_ended`, `not_started` (no token yet: try again), `finishing` (the
+  agent has stopped already) or `not_found` (another owner's job). Migration 0051 comes first at a deploy.
 - **The phone push** goes only if the question has no answer 60 s after the pause (A5).
 - **The WebSocket message** `DEV_JOB_BUDGET_DECISION` carries the job, the step and the decision, and no amount.
   The server checks the owner and the session of the connection.
@@ -370,7 +376,7 @@ ADR-0159 D8. The gateway holds the GitHub App key and is the only party that wri
 ### The save step (ADR-0159 Amendment 1, A2; FRE-1822)
 
 At every end state after the agent ran, the handoff keeps the agent's work on `job/<job id>`. This
-holds for `failed`, `cap_reached`, `cost_unknown`, `timed_out`, `failed_check` and a recovered job.
+holds for `failed`, `cap_reached`, `cost_unknown`, `timed_out`, `failed_check`, `stopped_by_owner` and a recovered job.
 Only a job that passes its check moves `main`.
 
 - **Two container runs.** `handoff-bundle.sh <branch>` bundles the agent's last commit. The gateway

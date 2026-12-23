@@ -173,7 +173,7 @@ describe('DevJobCard — a job that ended', () => {
 });
 
 describe('DevJobCard — the saved work (ADR-0159 A2, FRE-1822)', () => {
-  it.each(['failed', 'cap_reached', 'timed_out', 'failed_check'] as const)(
+  it.each(['failed', 'cap_reached', 'timed_out', 'failed_check', 'stopped_by_owner'] as const)(
     'links the repo and the branch when the job ended as %s',
     (state) => {
       render(
@@ -523,5 +523,146 @@ describe('DevJobCard — an answer that did not arrive (review note 3)', () => {
   it('keeps the buttons off while the socket reconnects', () => {
     render(<DevJobCard card={waiting()} onBudgetDecision={() => undefined} reconnecting />);
     expect((screen.getByRole('button', { name: /Extend/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('DevJobCard — the owner stops a job (ADR-0159 Amendment 2, FRE-1948)', () => {
+  const JOB = '11111111-1111-1111-1111-111111111111';
+
+  it('shows a Stop button on a running job and sends the job id, and nothing else', () => {
+    const onStop = vi.fn();
+    render(<DevJobCard card={card()} onStop={onStop} />);
+    fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveBeenCalledWith(JOB);
+  });
+
+  it('sends one request: the button stops working after the first click', () => {
+    const onStop = vi.fn();
+    render(<DevJobCard card={card()} onStop={onStop} />);
+    fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+    fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['queued', 'checking', 'delivering', 'succeeded', 'failed', 'stopped_by_owner'] as const)(
+    'shows no Stop button when the job is %s',
+    (state) => {
+      render(
+        <DevJobCard
+          card={card({ state, ended: ['succeeded', 'failed', 'stopped_by_owner'].includes(state) })}
+          onStop={() => undefined}
+        />,
+      );
+      expect(screen.queryByRole('button', { name: /stop job/i })).toBeNull();
+    },
+  );
+
+  it('shows only the budget buttons while the job waits for a budget answer', () => {
+    render(
+      <DevJobCard
+        card={card({
+          state: 'awaiting_budget',
+          budget: {
+            step: 1,
+            binding_cap: 'job',
+            needed_usd: '0.43',
+            extend_usd: '5.00',
+            answer_by: '2030-01-01T12:15:00+00:00',
+          },
+        })}
+        onBudgetDecision={() => undefined}
+        onStop={() => undefined}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /stop job/i })).toBeNull();
+    expect(screen.getAllByRole('button', { name: /^Stop$/ })).toHaveLength(1);
+  });
+
+  it('shows no button when the page gives no handler', () => {
+    render(<DevJobCard card={card()} />);
+    expect(screen.queryByRole('button', { name: /stop job/i })).toBeNull();
+  });
+
+  it('keeps the button off while the socket reconnects', () => {
+    const onStop = vi.fn();
+    render(<DevJobCard card={card()} onStop={onStop} reconnecting />);
+    fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+    expect(onStop).not.toHaveBeenCalled();
+  });
+
+  it('says that the job is stopping when the server accepted the request', () => {
+    const { rerender } = render(<DevJobCard card={card()} onStop={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+    rerender(
+      <DevJobCard
+        card={card({ stop_answer: { result: 'accepted' } })}
+        onStop={() => undefined}
+      />,
+    );
+    expect(screen.getByText(/stopping/i)).toBeDefined();
+    expect((screen.getByRole('button', { name: /stop job/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('treats a second stop as already under way', () => {
+    render(
+      <DevJobCard
+        card={card({ stop_answer: { result: 'already_stopped' } })}
+        onStop={() => undefined}
+      />,
+    );
+    expect(screen.getByText(/stopping/i)).toBeDefined();
+    expect((screen.getByRole('button', { name: /stop job/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each([
+    ['not_started', /still starting/i],
+    ['finishing', /finishing/i],
+    ['busy', /did not take/i],
+    ['no_supervisor', /did not take/i],
+    ['error', /did not take/i],
+  ])('says why a refused request changed nothing (%s) and turns the button on again', (result, text) => {
+    const onStop = vi.fn();
+    const { rerender } = render(<DevJobCard card={card()} onStop={onStop} />);
+    fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+    rerender(<DevJobCard card={card({ stop_answer: { result } })} onStop={onStop} />);
+    expect(screen.getByText(text)).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+    expect(onStop).toHaveBeenCalledTimes(2);
+  });
+
+  it('turns the button on again when no reply comes in time', () => {
+    vi.useFakeTimers();
+    try {
+      const onStop = vi.fn();
+      render(<DevJobCard card={card()} onStop={onStop} />);
+      fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+      act(() => {
+        vi.advanceTimersByTime(11_000);
+      });
+      fireEvent.click(screen.getByRole('button', { name: /stop job/i }));
+      expect(onStop).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows "Stopped by you" as the end state, not as a failure, with the saved branch', () => {
+    render(
+      <DevJobCard
+        card={card({
+          event: 'end',
+          state: 'stopped_by_owner',
+          ended: true,
+          failure_reason: 'owner_stop',
+          repo_url: 'https://github.com/example-org/page-abc',
+          branch_url: 'https://github.com/example-org/page-abc/tree/job/1',
+        })}
+      />,
+    );
+    expect(screen.getByText('Stopped by you')).toBeDefined();
+    expect(screen.queryByText(/owner_stop/)).toBeNull();
+    expect(screen.getByRole('link', { name: /^branch$/i })).toBeDefined();
+    expect(screen.getByText(/work so far is saved/i)).toBeDefined();
   });
 });

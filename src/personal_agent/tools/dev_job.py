@@ -103,14 +103,14 @@ start_dev_job_tool = ToolDefinition(
     description=(
         "Start a development agent job for a build that needs its own git repo and its own "
         "tests. kind 'page' builds or fixes one interactive HTML page, tests it in a browser, and "
-        "publishes it as an artifact. kind 'python' builds a Python program (a uv project) with "
-        "pytest tests, and publishes no artifact: the result is the repo. For a quick draft of a "
-        "page with no repo and no tests, use artifact_draft. The user approves every job on a "
-        "card that shows its kind. The call returns at once with the job id; the job runs for "
-        "minutes, and its result arrives on the job card. mode 'build' makes something new from "
-        "the task. mode 'fix' changes an existing artifact, needs its artifact_id, and works only "
-        "for kind 'page'. Only one job runs at a time. The job gets its own private repo, named "
-        "<type>-<name>-<job id>: you choose type and name, and the card shows the final name."
+        "publishes it as an artifact. kind 'python' builds a Python program with pytest tests, "
+        "and publishes no artifact: the result is the repo. For a quick draft of a page with no "
+        "repo and no tests, use artifact_draft. The user approves each job on a card. The call "
+        "returns at once; the job runs for minutes, and its result arrives on the job card. "
+        "mode 'fix' works only for kind 'page'. Only one job runs at a time. The job gets its own "
+        "private repo, named <type>-<name>-<job id>; the card shows the final name. "
+        "The task text cannot change after the start. Finish it first, and ask the owner when it "
+        "is not final. The owner can stop a job on its card."
     ),
     category="dev_agent",
     parameters=[

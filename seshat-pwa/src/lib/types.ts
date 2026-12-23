@@ -63,7 +63,8 @@ export type ClientMessageType =
   | 'CONSTRAINT_DECISION'
   | 'USER_CANCEL'
   | 'INTERRUPT_RESPONSE'
-  | 'DEV_JOB_BUDGET_DECISION';
+  | 'DEV_JOB_BUDGET_DECISION'
+  | 'DEV_JOB_STOP';
 
 export interface ClientMessage {
   type: ClientMessageType;
@@ -73,7 +74,7 @@ export interface ClientMessage {
   request_id?: string;
   /** Decision value (APPROVAL_DECISION, DEV_JOB_BUDGET_DECISION, or action_id for CONSTRAINT_DECISION). */
   decision?: string;
-  /** The dev-agent job (DEV_JOB_BUDGET_DECISION). */
+  /** The dev-agent job (DEV_JOB_BUDGET_DECISION, DEV_JOB_STOP). */
   job_id?: string;
   /** The budget step that the card showed (DEV_JOB_BUDGET_DECISION). */
   step?: number;
@@ -197,7 +198,8 @@ export type DevJobState =
   | 'cap_reached'
   | 'cost_unknown'
   | 'timed_out'
-  | 'cancelled';
+  | 'cancelled'
+  | 'stopped_by_owner';
 
 /** One step of the publish check (ADR-0159 D7), as stored in `dev_jobs.check_result`. */
 export interface DevJobCheckStep {
@@ -239,6 +241,11 @@ export interface DevJobBudgetAnswer {
   result: string;
 }
 
+/** The server's result for the owner's Stop request (ADR-0159 Amendment 2, FRE-1948). */
+export interface DevJobStopAnswer {
+  result: string;
+}
+
 /**
  * `dev_job` STATE_DELTA payload — the complete state of the job card (ADR-0159 D10.6, FRE-1688).
  *
@@ -274,6 +281,11 @@ export interface DevJobCardData {
    * the buttons off. Any other result (`busy`, `no_supervisor`, `error`, ...) turns them on again.
    */
   budget_answer?: DevJobBudgetAnswer | null;
+  /**
+   * What the server did with the owner's Stop request (FRE-1948). `accepted` and `already_stopped`
+   * mean that the job is stopping. Any other result changed nothing and turns the button on again.
+   */
+  stop_answer?: DevJobStopAnswer | null;
 }
 
 /**

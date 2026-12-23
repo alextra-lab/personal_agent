@@ -264,6 +264,18 @@ class TestTheKindOfJob:
         assert "quick" in artifact_draft_tool.description.lower()
 
 
+def test_the_description_says_the_task_text_is_final_and_the_owner_can_stop_the_job() -> None:
+    """FRE-1948 part A. The model learns both rules before it starts a job."""
+    from personal_agent.tools.dev_job import start_dev_job_tool  # noqa: PLC0415
+
+    description = start_dev_job_tool.description
+    assert (
+        "The task text cannot change after the start. "
+        "Finish it first, and ask the owner when it is not final." in description
+    )
+    assert "The owner can stop a job on its card." in description
+
+
 def test_the_tool_schema_has_no_model_parameter() -> None:
     from personal_agent.tools.dev_job import start_dev_job_tool
 

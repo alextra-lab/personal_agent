@@ -81,6 +81,7 @@ T = TypeVar("T")
 _STOP_STATES: dict[str, JobState] = {
     "cap_reached": JobState.CAP_REACHED,
     "cost_unknown": JobState.COST_UNKNOWN,
+    "owner_stop": JobState.STOPPED_BY_OWNER,  # the Stop button of the job card (FRE-1948)
 }
 
 #: Refusals that come after the push: the work is on its job branch, but it is no page (A2.3).
@@ -773,8 +774,11 @@ class JobSupervisor:
 
         async def read_and_revoke(conn: asyncpg.Connection) -> str | None:
             # A stop that came after the last renewal is read here, before the revoke overwrites it.
+            # FOR UPDATE: the owner's Stop locks this row too. A stop that commits first is read
+            # here, and one that comes later finds `revoked` and changes nothing (FRE-1948).
             row = await conn.fetchrow(
-                "SELECT status, stop_reason FROM dev_job_tokens WHERE job_id = $1", job.id
+                "SELECT status, stop_reason FROM dev_job_tokens WHERE job_id = $1 FOR UPDATE",
+                job.id,
             )
             await revoke_job_token(conn, job.id)
             if row is not None and row["status"] == "stopped":

@@ -563,7 +563,7 @@ CREATE TABLE IF NOT EXISTS dev_job_tokens (
     trace_id    UUID NOT NULL,
     session_id  UUID NOT NULL,
     status      TEXT NOT NULL CHECK (status IN ('active', 'paused', 'stopped', 'revoked')),
-    stop_reason TEXT CHECK (stop_reason IN ('cap_reached', 'cost_unknown', 'cost_gate_denied')),
+    stop_reason TEXT CHECK (stop_reason IN ('cap_reached', 'cost_unknown', 'cost_gate_denied', 'owner_stop')),
     expires_at  TIMESTAMPTZ NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -672,7 +672,7 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     model_id            TEXT NOT NULL,
     state               TEXT NOT NULL CHECK (state IN (
         'queued', 'running', 'awaiting_budget', 'checking', 'delivering', 'succeeded', 'failed',
-        'failed_check', 'cap_reached', 'cost_unknown', 'timed_out', 'cancelled'
+        'failed_check', 'cap_reached', 'cost_unknown', 'timed_out', 'cancelled', 'stopped_by_owner'
     )),
     spend_usd           NUMERIC(12, 6),
     check_result        JSONB,

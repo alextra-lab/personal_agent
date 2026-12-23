@@ -10,6 +10,7 @@ import type {
   DevJobCheckResult,
   DevJobCheckStep,
   DevJobState,
+  DevJobStopAnswer,
 } from '@/lib/types';
 
 const STATES: readonly DevJobState[] = [
@@ -25,6 +26,7 @@ const STATES: readonly DevJobState[] = [
   'cost_unknown',
   'timed_out',
   'cancelled',
+  'stopped_by_owner',
 ];
 
 function isStringOrNull(value: unknown): value is string | null {
@@ -80,6 +82,14 @@ function parseBudgetAnswer(value: unknown): DevJobBudgetAnswer | null {
   return { step: v.step, result: v.result };
 }
 
+/** Keep the stop result only when it has its shape. */
+function parseStopAnswer(value: unknown): DevJobStopAnswer | null {
+  if (value === null || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.result !== 'string') return null;
+  return { result: v.result };
+}
+
 /**
  * Check the shape of a `dev_job` payload. A malformed payload is ignored, never thrown on.
  *
@@ -117,6 +127,8 @@ export function parseDevJobCard(value: unknown): DevJobCardData | null {
     // Cards before FRE-1826 have no budget field.
     budget: parseBudget(v.budget),
     budget_answer: parseBudgetAnswer(v.budget_answer),
+    // Cards before FRE-1948 have no stop result.
+    stop_answer: parseStopAnswer(v.stop_answer),
   };
 }
 

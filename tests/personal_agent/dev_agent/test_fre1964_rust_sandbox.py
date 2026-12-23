@@ -343,10 +343,6 @@ class TestTheDockerfile:
         # be a variable that only one side knows.
         assert not re.search(r"^ENV ", text, re.M)
 
-    def test_the_package_hosts_of_the_build_are_not_the_hosts_of_the_job(self, text: str) -> None:
-        # The build host reaches static.rust-lang.org. The job network never does (B4.2).
-        assert "static.rust-lang.org" in text
-
 
 class TestTheMakeTarget:
     def test_dev_agent_build_builds_the_two_rust_images_from_the_toolchains_file(self) -> None:

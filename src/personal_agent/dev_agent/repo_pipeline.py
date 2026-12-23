@@ -123,6 +123,10 @@ DEFAULT_TEMPLATE_DIR: Path = (
 DEFAULT_PYTHON_TEMPLATE_DIR: Path = (
     Path(__file__).resolve().parents[3] / "config" / "dev_agent" / "python_template"
 )
+#: The Rust template (ADR-0159 Amendment 2, B8, FRE-1966), resolved the same way.
+DEFAULT_RUST_TEMPLATE_DIR: Path = (
+    Path(__file__).resolve().parents[3] / "config" / "dev_agent" / "rust_template"
+)
 MAIN = "refs/heads/main"
 
 #: The content type of a published page (the artifact path's HTML type).
@@ -244,6 +248,7 @@ class GitHubRepoPipeline:
         notify: ArtifactNotifier = push_artifact_event,
         template_dir: Path = DEFAULT_TEMPLATE_DIR,
         python_template_dir: Path = DEFAULT_PYTHON_TEMPLATE_DIR,
+        rust_template_dir: Path = DEFAULT_RUST_TEMPLATE_DIR,
         mirror: MirrorFactory = _open_mirror,
     ) -> None:
         """Create the pipeline.
@@ -259,6 +264,7 @@ class GitHubRepoPipeline:
             notify: Tells the session that the page is published. A failure is logged only.
             template_dir: The page template.
             python_template_dir: The Python template.
+            rust_template_dir: The Rust template.
             mirror: Opens a clean mirror. Tests pass a recording one.
         """
         self._pool = pool
@@ -267,7 +273,11 @@ class GitHubRepoPipeline:
         self._pages = pages
         self._checker = checker
         self._notify = notify
-        self._templates: dict[JobKind, Path] = {"page": template_dir, "python": python_template_dir}
+        self._templates: dict[JobKind, Path] = {
+            "page": template_dir,
+            "python": python_template_dir,
+            "rust": rust_template_dir,
+        }
         self._mirror = mirror
 
     async def _resolve_source(self, job: DevJob) -> _AgentSource | _PageSource:

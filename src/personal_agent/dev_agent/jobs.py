@@ -77,10 +77,10 @@ JobMode = Literal["build", "fix"]
 #: in Python, Rust or Go.
 JobKind = Literal["page", "python", "rust", "go"]
 
-#: The kinds that a job can have today. ``rust`` and ``go`` are in the schema and the code, and
-#: their sandbox arrives in later stages (FRE-1964 to FRE-1968). A kind that is not here is
-#: refused before the card, and again when the job is prepared and checked.
-LIVE_KINDS: frozenset[JobKind] = frozenset({"page", "python"})
+#: The kinds that a job can have today. ``go`` is in the schema and the code, and its sandbox
+#: arrives in the later stages (FRE-1967, FRE-1968). A kind that is not here is refused before the
+#: card, and again when the job is prepared and checked. ``rust`` joined in FRE-1966.
+LIVE_KINDS: frozenset[JobKind] = frozenset({"page", "python", "rust"})
 
 
 def is_toolchain_kind(kind: JobKind) -> bool:

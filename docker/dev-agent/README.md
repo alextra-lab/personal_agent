@@ -46,8 +46,8 @@ The images use `python3`, not `python3-minimal`: the probe needs `ssl`, `http.cl
 lacks (18 MB more). `/build/tmp` exists in the image, so a fresh `/build` volume starts with the right owner and `TMPDIR` works.
 
 The profiles are `rust_agent`, `rust_check` and `rust_fetch` in `config/dev_agent/container_profiles.yaml`. The check
-image runs the fetch step too (profile `rust_fetch`, on `dev-fetch`). No Rust job can start yet: the tool refuses `rust`
-until stage 4 (FRE-1966).
+image runs the fetch step too (profile `rust_fetch`, on `dev-fetch`). A Rust job starts since stage 4 (FRE-1966): see
+"The Rust job" below.
 
 ### The Rust publish check (ADR-0159 Amendment 2, B5; FRE-1965)
 
@@ -562,13 +562,35 @@ ADR-0159 D7.3–D7.7 and D9.8–D9.10. `GitHubRepoPipeline.check` and `deliver`.
 
 `dev_jobs.kind` takes `page`, `python`, `rust` and `go` (migration `0052`). Every kind but `page` is a
 toolchain kind (`is_toolchain_kind`): its own template, its own check, no artifact, mode `build` only. The
-code lists the kinds that can start in `LIVE_KINDS` (`jobs.py`): `page` and `python`. A call that names
-`rust` or `go` is refused before the card ("is not available yet"), and `prepare` and `check` refuse such a
-job again with the reason `kind_not_live`. The stages FRE-1964 to FRE-1968 add the sandbox of each kind and
-then flip the list. A container profile can set `cpu_shares` and `oom_score_adj`; no committed profile does
+code lists the kinds that can start in `LIVE_KINDS` (`jobs.py`): `page`, `python` and, since FRE-1966, `rust`.
+A call that names `go` is refused before the card ("is not available yet"), and `prepare` and `check` refuse such
+a job again with the reason `kind_not_live`. FRE-1967 and FRE-1968 add the sandbox of Go and then flip the list. A container profile can set `cpu_shares` and `oom_score_adj`; no committed profile does
 yet. The save step leaves out `target/` at the workspace root, and `opencode.json` sets `"lsp": false`.
 The owner's Stop answers `finishing` once the agent has ended, and the card says that the check ends by
 itself and cannot be stopped (B3.2).
+
+### The Rust job (ADR-0159 Amendment 2, B8; FRE-1966)
+
+`start_dev_job` takes `kind: 'rust'` (mode `build` only; `fix` is refused before the card). The job differs from a
+Python job in four places:
+
+- **Template.** `config/dev_agent/rust_template/` (a Cargo project `program` with a library, a binary, three unit
+  tests and an `AGENTS.md` that states the rules of the check). It passes its own check
+  (`test_fre1965_rust_check_live.py::TestGoodRepos::test_the_rust_template_of_the_job_passes_its_own_check`).
+  `Cargo.lock` is committed and `target/`, `.cargo/` and `vendor/` are ignored.
+- **Agent container.** `DockerLauncher.start(kind="rust")` runs the `rust_agent` profile (image
+  `seshat-dev-rust-agent:0.1`, 6 GiB, 3 CPUs, low CPU weight, first OOM victim). It mounts the workspace and a second
+  volume `seshat-dev-build-<job id>` at `/build` (`CARGO_HOME`, `CARGO_TARGET_DIR`, `TMPDIR`). It does not mount the
+  toolkit volume, so the launcher does not read it for a Rust job. Both volumes carry the job label, so the cleanup
+  removes them. The size watcher caps `/build` at 5 GiB and stops the job above it (stage 2).
+- **Check.** The Rust check of stage 3 (fetch, then build, run, test, clippy).
+- **Task text.** `_REQUIREMENTS['rust']` is added to the task text of the job.
+
+The approval card says "This job builds a Rust program." (`seshat-pwa/src/lib/devJobKinds.ts`), and the job card
+shows "Rust program" next to its state. `cargo test` (and `cargo t`) counts as a test run in the shell telemetry.
+
+The agent's OpenCode config denies reads outside the workspace (`external_directory`), so the agent cannot read
+`/build/cargo/registry` with its read tool. It can still read the sources of a crate with `cat` in the shell.
 
 ### The check of a Python job (ADR-0159 Amendment 1, A3.4; FRE-1827)
 

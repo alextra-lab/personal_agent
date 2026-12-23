@@ -61,6 +61,7 @@ class FakeLauncher:
         self.fail_remove = 0
         self.who = "?"
         self.workspaces: dict[UUID, bytes | None] = {}
+        self.kinds: dict[UUID, str] = {}
 
     async def start(
         self,
@@ -69,9 +70,11 @@ class FakeLauncher:
         job_token: str,
         server_password: str,
         workspace: bytes | None = None,
+        kind: str = "page",
     ) -> None:
         assert job_token and server_password
         self.workspaces[job_id] = workspace
+        self.kinds[job_id] = kind
         self.inside_start.set()
         if self.start_gate is not None:
             await self.start_gate.wait()

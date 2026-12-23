@@ -259,6 +259,7 @@ async def start_supervisor() -> RunningSupervisor | None:
         fetch_network_name=settings.dev_agent_fetch_network,
         rust_check_profile=profiles.rust_check,
         rust_fetch_profile=profiles.rust_fetch,
+        rust_agent_profile=profiles.rust_agent,
     )
     events = PoolJobEventSink(pool, emit_dev_job)
     policy = budget_policy(float(profiles.agent.wall_clock_seconds))

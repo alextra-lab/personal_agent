@@ -49,6 +49,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 
+import { jobKindPhrase } from '@/lib/devJobKinds';
 import { formatModelPrice } from '@/lib/model-choice';
 import type { ToolApprovalRequestData } from '@/lib/types';
 
@@ -145,6 +146,8 @@ export function ApprovalModal({
   }, [countdown, data.expires_at, onDeny]);
 
   const prettyArgs = JSON.stringify(data.args, null, 2);
+  // ADR-0159 Amendment 2, B8: the card of a dev job says in plain words what the job builds.
+  const jobKind = data.tool === 'start_dev_job' ? jobKindPhrase(data.args?.kind) : null;
 
   return (
     /* Overlay */
@@ -175,6 +178,12 @@ export function ApprovalModal({
         <p className="text-sm text-ink-muted leading-relaxed">
           {data.reason}
         </p>
+
+        {jobKind !== null && (
+          <p data-testid="approval-job-kind" className="text-sm text-ink">
+            This job builds {jobKind}.
+          </p>
+        )}
 
         {/* Worker that asks (ADR-0156 D8.3) */}
         {data.worker !== null && (

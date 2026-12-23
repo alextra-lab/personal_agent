@@ -17,6 +17,7 @@ import { useEffect, useState } from 'react';
 
 import type { DevJobCardData, DevJobState } from '@/lib/types';
 import { formatUsd } from '@/lib/dev-job';
+import { jobKindLabel } from '@/lib/devJobKinds';
 import { ArtifactCard } from './ArtifactCard';
 
 export interface DevJobCardProps {
@@ -170,6 +171,7 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
   const deadline = budget === null ? null : answerBy(budget.answer_by);
   // Every kind but `page` builds a program (ADR-0159 Amendment 2, B1.3). A card with no kind is a page.
   const program = card.kind !== undefined && card.kind !== 'page';
+  const kindLabel = jobKindLabel(card.kind);
   const stateLabel = (program && PROGRAM_STATE_LABELS[card.state]) || STATE_LABELS[card.state];
   const failed = card.ended && card.state !== 'succeeded' && card.state !== 'stopped_by_owner';
   const spend =
@@ -186,7 +188,14 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
       className="rounded-lg border border-line bg-surface px-4 py-3 text-sm text-ink"
     >
       <div className="flex items-baseline justify-between gap-3">
-        <span className="font-medium">{stateLabel}</span>
+        <span>
+          <span className="font-medium">{stateLabel}</span>
+          {kindLabel !== null && (
+            <span data-testid="dev-job-kind" className="ml-2 text-xs text-ink-muted">
+              {kindLabel}
+            </span>
+          )}
+        </span>
         <span data-testid="dev-job-spend" className="text-xs text-ink-muted tabular-nums">
           {spend}
         </span>

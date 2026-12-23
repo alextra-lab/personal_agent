@@ -160,6 +160,13 @@ describe('Markdown card keeps its actions (FRE-1949)', () => {
     expect(container.querySelectorAll('iframe')).toHaveLength(2);
   });
 
+  it('keeps the MD type chip, the title and the summary above the frame', async () => {
+    await renderCard('text/markdown; charset=utf-8');
+    expect(screen.getByText('MD')).toBeInTheDocument();
+    expect(screen.getByText('Click counter')).toBeInTheDocument();
+    expect(screen.getByText('A button that counts clicks')).toBeInTheDocument();
+  });
+
   it('records the same card_click event as an HTML card: only Expand, none for the frame', async () => {
     for (const type of [HTML, 'text/markdown; charset=utf-8']) {
       postCardClick.mockClear();

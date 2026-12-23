@@ -38,3 +38,28 @@ Other facts that the code relies on:
   first, and "Washington" returns "Washington D.C." first (feature code `PPLC`).
 - "Lisbonne" is not translated: it returns a hamlet of that name in Belgium.
 - Feature codes other than settlements and areas occur in the list (airports, hills, parks).
+
+## FRE-1962: "Frankfurt" and 20 more towns with a smaller namesake
+
+Taken on 2026-12-23: one request per name (`count=100`, default language, generic user agent), and
+one for "Frankfurt" with `language=de`. The files keep the eligible settlements (the feature codes
+that the lookup reads) whose name is the request or begins with it, and the same fields as above.
+The names are well-known cities.
+
+The geocoder lists Frankfurt am Main under a longer name than the request, next to a locality
+named exactly "Frankfurt" in Bavaria without a population. A match on the exact name found only
+the locality, and the region "Hesse" matched nothing. A longer name now counts when the request
+is followed by a parenthesis or a locative word ("am", "an", "im", "upon", "sur" and the like).
+"Richmond Hill", "Santiago de Cuba", a district or an airport do not count. The region
+"Hessen" is the local name: the lookup asks again in the language of the country, and only when
+the English region matched nothing. The geocoder writes regions in English by default.
+
+Choice by name alone, before and after (no position, no region):
+
+| Request | Before | After |
+|---|---|---|
+| Frankfurt | Frankfurt, Bavaria (no population) | Frankfurt am Main, Hesse (650,000), names Frankfurt (Oder) and Frankfurt, Bavaria |
+| Freiburg | Freiburg im Breisgau, matched as "name differs" | Freiburg im Breisgau, by population |
+| Newcastle | asks: NSW, KwaZulu-Natal, Washington | asks: NSW, KwaZulu-Natal, Newcastle upon Tyne |
+| Birmingham, Hamburg, Berlin, Manchester, Athens, Dublin, Moscow, Alexandria, Perth, Sydney, Oxford, Boston, Vienna, Naples, Halle | the largest place, by population | the same |
+| Richmond, Victoria, Toledo | asks | asks |

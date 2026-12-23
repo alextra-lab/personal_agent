@@ -67,7 +67,9 @@ class _Fetch:
         self.calls: list[tuple[str, int]] = []
         self._results = results
 
-    async def __call__(self, name: str, count: int) -> object:
+    async def __call__(self, name: str, count: int, language: str | None = None) -> object:
+        # FRE-1962: a request in a local language is recorded as its own call, with the same
+        # (English) records as the answer: no recorded place has a region in another language.
         self.calls.append((name, count))
         if self._results is not None:
             return self._results.get(name, [])

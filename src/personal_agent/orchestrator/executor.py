@@ -106,6 +106,7 @@ from personal_agent.orchestrator.loop_gate import (
     GateDecision,
     GateResult,
     ToolLoopPolicy,
+    call_failed,
     stable_hash,
 )
 from personal_agent.orchestrator.routing import is_memory_recall_query
@@ -1485,11 +1486,20 @@ def _gate_blocked_result(
             "Retrieved the same result before. Use the previous tool output to answer."
         ),
         GateDecision.BLOCK_CONSECUTIVE: (
-            "Same tool called too many times consecutively without converging. "
-            "Stop and synthesize from results gathered so far, or report what is missing."
+            f"Do not call {tool_name} again in this turn. Read its last errors, use another "
+            "tool, or tell the user what failed."
         ),
     }
     hint = hints.get(gate_result.decision, "Tool call blocked by loop gate.")
+    message = f"{tool_name} was not run: the loop gate blocked it ({gate_result.decision.value})."
+    if gate_result.decision == GateDecision.BLOCK_CONSECUTIVE:
+        # FRE-1956: what was refused, why, and that the rest still works.
+        message = (
+            f"{tool_name} was refused by the loop guard ({gate_result.decision.value}). "
+            f"The last {gate_result.consecutive_failures} calls in a row failed, "
+            f"and that is the limit. {tool_name} stays refused for the rest of this turn. "
+            "Other tools still work."
+        )
     return {
         "tool_call_id": tool_call_id,
         "role": "tool",
@@ -1498,8 +1508,7 @@ def _gate_blocked_result(
             tool_name,
             dispatch_error(
                 "loop_blocked",
-                f"{tool_name} was not run: the loop gate blocked it "
-                f"({gate_result.decision.value}).",
+                message,
                 retryable=False,
                 next_action=hint,
             ),
@@ -9499,6 +9508,7 @@ async def step_tool_execution(
             state_after=gate_result.state_after.value,
             reason=gate_result.reason,
             consecutive_count=gate_result.consecutive_count,
+            consecutive_failures=gate_result.consecutive_failures,
             total_calls=gate_result.total_calls,
         )
         if gate_result.decision in (
@@ -9611,6 +9621,7 @@ async def step_tool_execution(
                 arguments=plan["arguments"],
                 error=f"dispatch raised {type(raw).__name__}: {raw}",
             )
+            ctx.loop_gate.record_result(plan["tool_name"], failed=True)
             continue
 
         dr: dict[str, Any] = raw
@@ -9619,6 +9630,11 @@ async def step_tool_execution(
         # can short-circuit after assembly instead of looping back to the model.
         if terminal_failure is None and dr.get("terminal"):
             terminal_failure = dr
+
+        # FRE-1956: the terminal stop counts failed calls in a row. A success resets it.
+        ctx.loop_gate.record_result(
+            dr["tool_name"], failed=call_failed(dr["success"], dr["tool_layer_output"])
+        )
 
         # Gate: record output for output-identity detection (success only)
         if dr["success"] and dr["output_hash"] is not None:

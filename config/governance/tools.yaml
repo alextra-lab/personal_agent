@@ -697,7 +697,9 @@ tools:
     timeout_seconds: 60
     loop_max_per_signature: 5
     loop_max_consecutive: 10
-    loop_consecutive_terminal: true  # FRE-279: syntax errors → 400s; terminate instead of indefinite retry
+    # FRE-279 / FRE-1956: stop after loop_max_consecutive FAILED calls in a row (a non-zero exit_code
+    # counts as failed); a success sets the count back to zero. Successful calls never trip it.
+    loop_consecutive_terminal: true
 
   # FRE-261 Step 4: sandboxed bash executor with allowlist-based approval model
   # FRE-1574 (ADR-0156 D8): which commands run, ask or are refused is in permissions.yaml.
@@ -708,7 +710,9 @@ tools:
     loop_max_per_signature: 5
     loop_max_consecutive: 10
     loop_output_sensitive: true
-    loop_consecutive_terminal: true  # FRE-279: unknown commands fail; terminate instead of indefinite retry
+    # FRE-279 / FRE-1956: stop after loop_max_consecutive FAILED calls in a row (unknown commands exit
+    # non-zero; a benign pipe close, exit 141, does not count); a success sets the count back to zero.
+    loop_consecutive_terminal: true
 
   # ADR-0028 Phase 2: Replaced by native perplexity_query tool
   perplexity_query:

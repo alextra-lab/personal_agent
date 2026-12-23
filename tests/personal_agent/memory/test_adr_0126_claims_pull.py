@@ -155,7 +155,7 @@ async def test_ac4b_claim_reachable_via_search_memory_tool(owner_service: Memory
         fake_app.memory_service = owner_service
         with patch.dict("sys.modules", {"personal_agent.service.app": fake_app}):
             ctx = TraceContext(trace_id="ac4b-trace", user_id=_OWNER_UID, authenticated=True)
-            output = await search_memory_executor(query_text=_PROBE, ctx=ctx)
+            output = await search_memory_executor(query=_PROBE, ctx=ctx)
 
     assert "claims" in output
     contents = [c["content"] for c in output["claims"]]

@@ -47,16 +47,8 @@ required_secrets:
 # so a role added later is never selectable by omission (ADR-0121 §6). Nothing
 # consumes it yet; the guardrail is declared before the mechanism that reads it.
 bindings:
-  # Owner-directed 2026-08-30: reverted to the Qwen3.6-35B entry (removed by FRE-1818). Flash-Next was
-  # adjudicated on measured turn wall-clock, not benchmark tok/s: on an ordinary
-  # multi-search research turn its context grew 12k -> 83k over six iterations
-  # and, at its measured 285 t/s prefill against this model's 923, an 83k call
-  # needs ~291s to prefill before emitting a token. The turn hit the 900s
-  # orchestrator_task_timeout_seconds deadline (FRE-973) and delivered the
-  # degraded stub instead of an answer. The FRE-1317 note that "wall clock is
-  # not the only factor" stands — this is that measurement, on real work.
-  # FRE-1804 (owner, 2026-12-05): primary moved to Qwen4-35B-A3B. Revert: set this line back
-  # to `{ deployment: qwen3.8-flash-next, open: true }`, with Flash-Next served again.
+  # FRE-1804 (owner, 2026-12-05): primary moved to Qwen4-35B-A3B. FRE-1970 (owner, 2026-12-23):
+  # the previous primary, qwen3.8-flash-next, left the catalog; Qwen4 needs no way back.
   primary:            { deployment: qwen4-35b-a3b, open: true }
   # No default_timeout override: with a profile active — which is every
   # production request — this role already resolved to the sub_agent

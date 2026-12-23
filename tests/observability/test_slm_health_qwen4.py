@@ -27,7 +27,6 @@ from tests.personal_agent.llm_client.test_qwen4_thinking_controls import (
     LOCAL_BASE_URL,
     OFF,
     ON_HIGH,
-    QWEN4,
     QWEN4_MODEL_ID,
     _catalog_at,
     _permissive_guard,
@@ -193,54 +192,3 @@ async def test_generation_probe_sends_a_template_safe_body_and_reads_up(
     assert bodies[0]["model"] == QWEN4_MODEL_ID
     assert bodies[0]["chat_template_kwargs"] == ON_HIGH
     assert_template_safe(bodies[0])
-
-
-@pytest.mark.asyncio
-async def test_generation_probe_body_for_flash_next_is_unchanged(tmp_path: Path) -> None:
-    """The plain llama.cpp dialect adds no chat_template_kwargs to the probe (default thinks).
-
-    FRE-1804: the real primary is Qwen4 since 2026-12-05, so this test reverts the one binding
-    line in a copy, which is the documented revert.
-    """
-    root = _swapped_root(tmp_path)
-    roles = root / "config" / "model_roles.yaml"
-    roles.write_text(
-        roles.read_text().replace(f"deployment: {QWEN4},", "deployment: qwen3.8-flash-next,")
-    )
-    catalog = _catalog_at(root)
-    assert catalog.roles["primary"].deployment == "qwen3.8-flash-next"
-    bodies: list[dict[str, Any]] = []
-
-    def _client(*, timeout: float) -> httpx.AsyncClient:
-        async def _answer(request: httpx.Request) -> httpx.Response:
-            bodies.append(json.loads(request.content))
-            return httpx.Response(
-                200, json={"choices": [{"message": {"content": ""}}]}, request=request
-            )
-
-        return httpx.AsyncClient(transport=httpx.MockTransport(_answer), timeout=timeout)
-
-    flash_id = catalog.models["qwen3.8-flash-next"].id
-    with (
-        patch.object(probe_module, "create_guarded_http_client", _client),
-        patch.object(
-            probe_module,
-            "_resolve_probe_target",
-            AsyncMock(return_value=(("slm_local", flash_id), None)),
-        ),
-        patch("personal_agent.config.model_loader.load_model_config", return_value=catalog),
-    ):
-        ok, _ = await probe_module._probe_generation(
-            base_url=LOCAL_BASE_URL, timeout_s=5.0, trace_id="fre1804"
-        )
-
-    assert ok is True
-    assert bodies == [
-        {
-            "model": flash_id,
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 1,
-            "stream": False,
-        }
-    ]
-    assert QWEN4 not in json.dumps(bodies)

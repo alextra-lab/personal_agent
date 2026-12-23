@@ -260,34 +260,11 @@ class TestAC4RealCatalogEntriesAreBehaviourPreserving:
     before this migration (see the catalog's own inline comments for the
     pre-migration field name).
 
-    ADR-0145 D1 (FRE-1445) later deleted the two `-instruct` entries; their
-    two test methods below now assert the same literal preset survives as a
-    `worker` mode on each entry's surviving local primary instead.
+    ADR-0145 D1 (FRE-1445) deleted the two `-instruct` entries, and FRE-1970 deleted
+    `qwen3.8-flash-next`, the entry that carried their presets. The two test methods
+    that pinned those presets are gone with it; Qwen4's own modes are pinned in
+    `test_qwen4_thinking_controls.py`.
     """
-
-    def test_qwen38_flash_next(self) -> None:
-        """qwen3.8-flash-next's thinking-mode preset carries over unchanged."""
-        mode = load_model_config(_CATALOG).models["qwen3.8-flash-next"].resolve_mode()
-        assert mode.enable_thinking is True
-        assert mode.temperature == 1.0
-        assert mode.top_p == 0.95
-        assert mode.top_k == 20
-        assert mode.min_p == 0.0
-        assert mode.presence_penalty == 0.0
-        assert mode.repeat_penalty == 1.0
-
-    def test_qwen38_flash_next_worker_mode(self) -> None:
-        """ADR-0145 D1 (FRE-1445) — qwen3.8-flash-next's `worker` mode carries the
-        non-thinking preset the deleted qwen3.8-flash-next-instruct entry declared.
-        """
-        mode = load_model_config(_CATALOG).models["qwen3.8-flash-next"].resolve_mode("worker")
-        assert mode.enable_thinking is False
-        assert mode.temperature == 0.7
-        assert mode.top_p == 0.8
-        assert mode.top_k == 20
-        assert mode.min_p == 0.0
-        assert mode.presence_penalty == 1.5
-        assert mode.repeat_penalty == 1.0
 
     def test_qwen38_27b_ovh(self) -> None:
         """FRE-1441 (ADR-0145 D3b): now declares `medium`, closing the gap the

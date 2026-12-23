@@ -298,7 +298,7 @@ def test_a_candidate_outside_the_dialect_is_refused(key: str, candidate: dict[st
 
 def test_a_local_deployment_is_refused() -> None:
     with pytest.raises(ValueError, match="local"):
-        cloud.resolve_target("qwen3.8-flash-next", "default")
+        cloud.resolve_target("qwen4-35b-a3b", "default")
 
 
 def test_a_planner_mode_that_the_catalog_lacks_is_refused() -> None:

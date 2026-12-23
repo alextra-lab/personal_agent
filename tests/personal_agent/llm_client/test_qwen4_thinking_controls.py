@@ -60,7 +60,6 @@ _CATALOG_PATH = _REPO_ROOT / "config" / "models.yaml"
 _ROLES_PATH = _REPO_ROOT / "config" / "model_roles.yaml"
 
 QWEN4 = "qwen4-35b-a3b"
-FLASH_NEXT = "qwen3.8-flash-next"
 QWEN4_MODEL_ID = "unsloth/qwen4-35b-a3b"
 LOCAL_BASE_URL = "https://slm.test.example/v1"
 
@@ -244,18 +243,14 @@ class TestEntry:
         assert entry.dialect is Dialect.LLAMACPP_QWEN4
         assert real_catalog.placement_of(QWEN4) is Placement.LOCAL
 
-    def test_flash_next_keeps_the_provider_dialect(self, real_catalog: ModelConfig) -> None:
-        flash = real_catalog.models[FLASH_NEXT]
-        assert flash.dialect is None
-        assert flash.resolve_dialect(real_catalog.providers["slm_local"]) is Dialect.LLAMACPP_QWEN
-
-    def test_limits_equal_flash_next(self, real_catalog: ModelConfig) -> None:
-        qwen4, flash = real_catalog.models[QWEN4], real_catalog.models[FLASH_NEXT]
-        assert qwen4.context_length == flash.context_length == 131072
+    def test_the_declared_limits(self, real_catalog: ModelConfig) -> None:
+        """FRE-1970: the limits were equal to Flash-Next's; the entry is gone, the values stay."""
+        qwen4 = real_catalog.models[QWEN4]
+        assert qwen4.context_length == 131072
         # FRE-1834: Qwen4 has its own generation bound, from its own largest call.
-        assert (qwen4.max_tokens, flash.max_tokens) == (16384, 12288)
-        assert qwen4.max_concurrency == flash.max_concurrency == 3
-        assert qwen4.default_timeout == flash.default_timeout
+        assert qwen4.max_tokens == 16384
+        assert qwen4.max_concurrency == 3
+        assert qwen4.default_timeout == 600
 
     def test_the_four_modes_and_their_thinking_controls(self, real_catalog: ModelConfig) -> None:
         modes = real_catalog.models[QWEN4].modes
@@ -421,7 +416,7 @@ class TestLoadRefusesBadModes:
             _qwen4_catalog(mode_body)
 
     def test_the_plain_llama_cpp_dialect_still_refuses_an_effort(self) -> None:
-        """Flash-Next's dialect is unchanged: an effort stays refused there (FRE-1430 F16)."""
+        """The plain dialect is unchanged: an effort stays refused there (FRE-1430 F16)."""
         catalog = _qwen4_catalog({"enable_thinking": False})
         provider = catalog.providers["slm_local"]
         with pytest.raises(ValidationError, match="reasoning_effort.*llamacpp_qwen"):
@@ -463,7 +458,7 @@ _BINDING_LINE = re.compile(r"^(  primary:\s+\{ deployment: )[\w.\-]+(, open: tru
 
 
 def _swapped_root(tmp_path: Path) -> Path:
-    """Copy both catalog files and make the one-line change that the catalog comment documents."""
+    """Copy both catalog files and bind the primary to Qwen4 in the copy (a no-op while it is bound)."""
     (tmp_path / "config").mkdir()
     shutil.copy(_CATALOG_PATH, tmp_path / "config" / "models.yaml")
     text = _ROLES_PATH.read_text()
@@ -480,23 +475,6 @@ def _catalog_at(root: Path) -> ModelConfig:
 
 
 class TestOneLineSwap:
-    def test_the_catalog_comment_names_the_start_and_the_revert_lines(self) -> None:
-        """The comment's two lines are the real binding line, and the swapped copy of it."""
-        text = _CATALOG_PATH.read_text()
-        comment = text[text.index("Qwen4-35B-A3B (FRE-1804)") : text.index(f"\n  {QWEN4}:")]
-        quoted = [
-            line.split("#", 1)[1].strip()
-            for line in comment.splitlines()
-            if "primary:" in line and "deployment:" in line
-        ]
-        real_line = next(
-            line.strip()
-            for line in _ROLES_PATH.read_text().splitlines()
-            if line.startswith("  primary:")
-        )
-        # FRE-1804: the primary is bound to Qwen4 since 2026-12-05, so the real line is START.
-        assert quoted == [real_line, real_line.replace(QWEN4, FLASH_NEXT)]
-
     def test_the_swapped_files_load_and_pass_the_startup_checks(self, tmp_path: Path) -> None:
         root = _swapped_root(tmp_path)
         catalog = _catalog_at(root)

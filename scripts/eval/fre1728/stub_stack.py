@@ -54,7 +54,7 @@ STUB_URL = f"http://{MODEL_NAME}:8700"
 #: The host-side URL of the stub, for MemAudit's ``OPENAI_BASE_URL``.
 STUB_OPENAI_BASE_URL = f"http://127.0.0.1:{MODEL_PORT}/v1"
 PLACEHOLDER = "fre1728-stub-unused"
-LOCAL_DEPLOYMENT = "qwen3.8-flash-next"
+LOCAL_DEPLOYMENT = "qwen4-35b-a3b"
 #: Bindings that are not a model of their own: ``inherit`` follows the primary. The embedder and the reranker
 #: stay bound, because the managed endpoint and the blocked hosts cover them.
 _KEEP_DEPLOYMENTS = frozenset({"inherit", "embedding", "reranker", "reranker_fallback"})

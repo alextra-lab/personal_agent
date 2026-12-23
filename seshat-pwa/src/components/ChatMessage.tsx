@@ -3,7 +3,9 @@
 import { useState } from 'react';
 
 import type { ChatMessage as ChatMessageType, ToolCall } from '@/lib/types';
+import type { NoteToolStep } from '@/lib/turn-notes';
 import { MarkdownContent } from './MarkdownContent';
+import { TurnNotes } from './TurnNotes';
 import { TurnRating } from './TurnRating';
 import { TurnSummaryPanel } from './TurnSummaryPanel';
 
@@ -11,6 +13,25 @@ interface ChatMessageProps {
   message: ChatMessageType;
   /** Session ID forwarded to TurnRating for ownership scoping (FRE-407). */
   sessionId?: string;
+  /**
+   * The tool calls of the turn that is still running (FRE-1953). Only the message of the live
+   * turn gets them. After the turn, the notes read the tools of the stored call history.
+   */
+  liveTools?: readonly ToolCall[];
+}
+
+/** The tool steps that the notes of a message are placed among. */
+function noteToolSteps(message: ChatMessageType, liveTools: readonly ToolCall[] | undefined): NoteToolStep[] {
+  if (message.phaseSummary) {
+    return message.phaseSummary.tools.map((t) => ({
+      name: t.name,
+      status: t.status === 'failed' ? 'failed' : t.status === 'unfinished' ? 'unknown' : 'completed',
+    }));
+  }
+  return (liveTools ?? []).map((t) => ({
+    name: t.name,
+    status: t.status === 'running' ? 'running' : t.result === 'failed' ? 'failed' : 'completed',
+  }));
 }
 
 function ToolCallBadge({ tool }: { tool: ToolCall }) {
@@ -72,7 +93,7 @@ function CopyButton({ content }: { content: string }) {
  * User messages render as a right-aligned bubble capped at ~75% width.
  * Assistant messages render full-width serif markdown with no bubble.
  */
-export function ChatMessage({ message, sessionId }: ChatMessageProps) {
+export function ChatMessage({ message, sessionId, liveTools }: ChatMessageProps) {
   const isUser = message.role === 'user';
 
   // Gate: show TurnRating only for completed assistant turns with a traceId.
@@ -87,6 +108,7 @@ export function ChatMessage({ message, sessionId }: ChatMessageProps) {
 
   // A placeholder row (e.g. a turn cancelled before any output) has nothing
   // meaningful to copy (ADR-0123 T4, FRE-937).
+  // The copy button takes the answer, never the notes (FRE-1953).
   const hasCopyable = message.content.length > 0;
 
   const controls = (
@@ -128,7 +150,12 @@ export function ChatMessage({ message, sessionId }: ChatMessageProps) {
   return (
     <div className="group px-4 py-4">
       <span className="sr-only">Seshat said</span>
-      <MarkdownContent content={message.content} />
+      {message.notes && message.notes.length > 0 && (
+        <TurnNotes notes={message.notes} tools={noteToolSteps(message, liveTools)} />
+      )}
+      {(message.content.length > 0 || !message.notes?.length) && (
+        <MarkdownContent content={message.content} />
+      )}
 
       {/* Tool call badges — message.toolCalls is not populated by the live
           stream today (useAgentStream routes tool state through activeTools /

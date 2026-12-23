@@ -49,6 +49,9 @@ def build_session_writer_handler() -> Any:
         # reloaded page renders the panel the live turn showed.
         if event.turn_summary is not None:
             message["turn_summary"] = event.turn_summary.model_dump()
+        # FRE-1953: the notes ride on the message in order (a JSON array keeps its order).
+        if event.notes:
+            message["notes"] = [note.model_dump() for note in event.notes]
         try:
             async with AsyncSessionLocal() as db:
                 repo = SessionRepository(db)

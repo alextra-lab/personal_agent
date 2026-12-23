@@ -35,9 +35,11 @@ from personal_agent.transport.agui.ws_endpoint import get_active_connection, get
 from personal_agent.transport.events import (
     InternalEvent,
     TextDeltaEvent,
+    TextNoteEvent,
     TextSnapshotEvent,
     ThinkingDeltaEvent,
 )
+from personal_agent.transport.turn_summary import TurnNote
 
 log = structlog.get_logger(__name__)
 
@@ -191,8 +193,9 @@ class StreamTextFilter:
 class _AnswerOp:
     """One queued send of the answer stream."""
 
-    kind: Literal["delta", "snapshot"]
+    kind: Literal["delta", "snapshot", "note"]
     text: str
+    tools_before: int = 0
 
 
 async def _push_persisted(event: InternalEvent, session_id: str) -> bool:
@@ -216,6 +219,10 @@ class AnswerStream:
     must not stay (a tool call follows the preface, or the call failed). :meth:`finish`
     compares the canonical reply with what the client shows, and sends the remainder, or a
     snapshot when the text differs. The saved message is always the canonical reply.
+
+    A preface that the turn keeps as a note (FRE-1953) goes out as a persisted ``TEXT_NOTE``
+    before that snapshot, so the client changes the role of the text it already shows, in
+    place. The snapshot stays, for a client that does not know ``TEXT_NOTE``.
 
     The first delivered delta is the turn's first user-visible token (ADR-0154 D6). Its
     time is kept in :attr:`first_token_at`, and the service records it once the route-trace
@@ -288,20 +295,35 @@ class AnswerStream:
         if self._generation_base is not None:
             self._rewind_to(self._generation_base)
 
-    def end_generation(self, *, ends_in_tool_call: bool) -> None:
+    def end_generation(self, *, ends_in_tool_call: bool, note: TurnNote | None = None) -> bool:
         """End the current generation.
 
         Args:
-            ends_in_tool_call: The reply carries tool calls. Its text was a preface that
-                the turn drops, so the answer goes back to its text before the generation.
+            ends_in_tool_call: The reply carries tool calls. Its text was a preface, so the
+                answer goes back to its text before the generation.
+            note: The preface as the turn keeps it (FRE-1953), when it stays as a note. The
+                note goes out first, after the text that already streamed, and the answer goes
+                back after it. The client changes the role of the text in place. Ignored when
+                the generation is not a preface.
+
+        Returns:
+            ``True`` when the note was queued. ``False`` when there was none, or when no
+            generation was open (grounding in ``enforce`` mode streams no text), so the caller
+            sends the note itself.
         """
         base, self._generation_base = self._generation_base, None
         if base is None:
-            return
+            return False
         if ends_in_tool_call:
+            queued = note is not None
+            if note is not None:
+                self._flush_pending()
+                self._ops.append(_AnswerOp("note", note.text, note.tools_before))
+                self._kick()
             self._rewind_to(base)
-        else:
-            self._flush_pending()
+            return queued
+        self._flush_pending()
+        return False
 
     def abort_generation(self) -> None:
         """End the current generation without a reply (it raised): take its text back."""
@@ -384,11 +406,15 @@ class AnswerStream:
     async def _run(self) -> None:
         while self._ops:
             op = self._ops.popleft()
-            event: InternalEvent = (
-                TextDeltaEvent(text=op.text, session_id=self.session_id)
-                if op.kind == "delta"
-                else TextSnapshotEvent(text=op.text, session_id=self.session_id)
-            )
+            event: InternalEvent
+            if op.kind == "delta":
+                event = TextDeltaEvent(text=op.text, session_id=self.session_id)
+            elif op.kind == "note":
+                event = TextNoteEvent(
+                    text=op.text, tools_before=op.tools_before, session_id=self.session_id
+                )
+            else:
+                event = TextSnapshotEvent(text=op.text, session_id=self.session_id)
             try:
                 delivered = bool(await self._push(event, self.session_id))
             except Exception as exc:

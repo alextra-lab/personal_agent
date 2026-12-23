@@ -261,12 +261,12 @@ The value of each component is a state string. Source: `service/app.py`, functio
 
 ## 2. AG-UI Wire Event Schema
 
-The event envelope, the 12 event types and the control messages are defined once, in [AG-UI Streaming Reference](AGUI_STREAMING_REFERENCE.md). This guide does not repeat them.
+The event envelope, the 13 event types and the control messages are defined once, in [AG-UI Streaming Reference](AGUI_STREAMING_REFERENCE.md). This guide does not repeat them.
 
 Short summary. Source: `src/personal_agent/transport/agui/adapter.py`, function `to_agui_event`.
 
 - Most events have this envelope: `{"type": "<TYPE>", "data": {...}, "session_id": "<id>", "seq": <integer or null>}`.
-- The types are `TEXT_DELTA`, `TOOL_CALL_START`, `TOOL_CALL_END`, `PHASE_START`, `PHASE_END`, `STATE_DELTA`, `INTERRUPT`, `tool_approval_request`, `CONSTRAINT_PAUSE`, `CONSTRAINT_RESOLVED`, `CANCELLED` and `RUN_ERROR`.
+- The types are `TEXT_DELTA`, `TEXT_NOTE`, `TOOL_CALL_START`, `TOOL_CALL_END`, `PHASE_START`, `PHASE_END`, `STATE_DELTA`, `INTERRUPT`, `tool_approval_request`, `CONSTRAINT_PAUSE`, `CONSTRAINT_RESOLVED`, `CANCELLED` and `RUN_ERROR`.
 - The control messages are `DONE`, `PONG`, `REPLAY_COMPLETE` and `REPLAY_GAP`.
 - The Python event classes are frozen dataclasses in `src/personal_agent/transport/events.py`.
 
@@ -435,6 +435,8 @@ Source: `docker/postgres/init.sql`, `src/personal_agent/service/app.py` (the cod
   }
 }
 ```
+
+An assistant message can also carry `turn_summary` (the folded call history, FRE-1543) and `notes` (FRE-1953): an ordered array of `{"text": "<the note>", "tools_before": <integer>}`. A note is a text that the model wrote before a tool call. `tools_before` is the number of tool calls that the turn had started before the note, so it places the note among the rows of `turn_summary.tools`. The key is absent when the turn had no notes. The `content` of the message is the answer only. When the model reads the history, each note comes before the answer, joined by a blank line (`orchestrator/turn_notes.py`). The array needs no schema change: `messages` is JSONB.
 
 Every message that the service persisted after FRE-235 (2026-04-26) carries `trace_id`, `timestamp` and `metadata.source`. These fields link `session_id → trace_id → request trace → Captain's Log reflection`. The `model` key is present on assistant messages from the cloud gateway path. Older messages can omit these fields.
 

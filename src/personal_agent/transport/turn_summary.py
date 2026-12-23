@@ -229,12 +229,32 @@ def build_turn_summary(
     )
 
 
+class TurnNote(BaseModel):
+    """One text the model wrote before a tool call, kept with the turn (FRE-1953).
+
+    Attributes:
+        text: The note, cleaned and never empty.
+        tools_before: How many tool calls the turn had started before the note. It places the
+            note among the rows of ``TurnSummaryRecord.tools``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    text: str
+    tools_before: int
+
+
 class TurnRecorder:
-    """Collects the transport envelopes one turn emitted, in emission order."""
+    """Collects what one turn emitted, in emission order: its envelopes and its notes."""
 
     def __init__(self) -> None:
-        """Start with no events."""
+        """Start with no events and no notes."""
         self.events: list[Mapping[str, object]] = []
+        self.notes: list[TurnNote] = []
+
+    def tool_starts(self) -> int:
+        """Count the ``TOOL_CALL_START`` envelopes recorded so far."""
+        return sum(1 for event in self.events if event.get("type") == "TOOL_CALL_START")
 
 
 _current_recorder: ContextVar[TurnRecorder | None] = ContextVar(
@@ -265,6 +285,31 @@ def record_turn_event(envelope: Mapping[str, object]) -> None:
     recorder = _current_recorder.get()
     if recorder is not None:
         recorder.events.append(envelope)
+
+
+def record_turn_note(text: str) -> TurnNote | None:
+    """Keep a model text before a tool call as a note of the turn running in this context.
+
+    The note takes the number of tool calls the turn has started so far, from the same
+    envelopes that build the call history, so a reload places it where the live turn did. An
+    exact repeat of the previous note is dropped.
+
+    Args:
+        text: The cleaned text. Blank text makes no note.
+
+    Returns:
+        The new note, or ``None`` when there is no recorder in this context, the text is blank
+        or the text repeats the previous note.
+    """
+    recorder = _current_recorder.get()
+    text = text.strip()
+    if recorder is None or not text:
+        return None
+    if recorder.notes and recorder.notes[-1].text == text:
+        return None
+    note = TurnNote(text=text, tools_before=recorder.tool_starts())
+    recorder.notes.append(note)
+    return note
 
 
 def stop_turn_recording() -> None:

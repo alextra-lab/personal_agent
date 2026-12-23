@@ -1200,7 +1200,12 @@ async def _sender(conn: _ConnectionState, last_seq: int, *, attach: bool = False
 
 
 async def _send_current_card(
-    conn: _ConnectionState, job_id: UUID | None, step: int | None, result: str
+    conn: _ConnectionState,
+    job_id: UUID | None,
+    step: int | None,
+    result: str,
+    *,
+    stop_result: str | None = None,
 ) -> None:
     """Send the session's current dev-job card, with the result of the owner's answer.
 
@@ -1213,6 +1218,8 @@ async def _send_current_card(
         job_id: The job named by the message, or ``None`` when the message had no valid job id.
         step: The step named by the message, or ``None``.
         result: ``accepted``, a refusal reason, ``no_supervisor``, ``bad_message`` or ``error``.
+        stop_result: The result of the owner's Stop request (FRE-1948), or ``None`` when the
+            message was a budget answer. It goes on the card as ``stop_answer``.
     """
     from personal_agent.dev_agent.gateway import running_pool  # noqa: PLC0415
     from personal_agent.dev_agent.job_card import (  # noqa: PLC0415
@@ -1249,6 +1256,8 @@ async def _send_current_card(
         if payload is None:
             return
         payload["budget_answer"] = None if step is None else {"step": step, "result": result}
+        if stop_result is not None:
+            payload["stop_answer"] = {"result": stop_result}
         await emit_dev_job(session_id=conn.session_id, payload=payload)
     except Exception as exc:  # noqa: BLE001 — a lost card never ends the receiver
         log.warning(
@@ -1328,6 +1337,55 @@ async def handle_budget_decision(conn: _ConnectionState, msg: dict[str, Any]) ->
     await _send_current_card(conn, job_id, step_no, result_name)
 
 
+async def handle_job_stop(conn: _ConnectionState, msg: dict[str, Any]) -> None:
+    """Record the owner's Stop for a running dev-agent job (ADR-0159 Amendment 2, A6; FRE-1948).
+
+    It uses the authentication and the ownership check of the budget answer: the connection's user
+    and session must be the job's, and a probe connection is refused. The request only records the
+    stop on the job's token. The supervisor owns the job and ends it. The job's current card goes
+    back with the result, so the Stop button never stays off for a request that did not take. It
+    never raises: a bad message must not end the receiver.
+
+    Args:
+        conn: The connection that sent the message.
+        msg: The decoded message: ``job_id``.
+    """
+    from personal_agent.dev_agent.gateway import running_pool  # noqa: PLC0415
+    from personal_agent.dev_agent.owner_stop import request_owner_stop  # noqa: PLC0415
+
+    if conn.user.is_probe:
+        # A stop is an owner control, and a probe starts no dev-agent job (FRE-1887).
+        log.warning("ws.job_stop_refused_for_probe", session_id=conn.session_id)
+        return
+
+    job_id: UUID | None = None
+    try:
+        job_id = UUID(str(msg.get("job_id")))
+        session_id = UUID(conn.session_id)
+    except ValueError:
+        log.warning("ws.job_stop_bad_id", session_id=conn.session_id)
+        await _send_current_card(conn, None, None, "bad_message", stop_result="bad_message")
+        return
+    pool = running_pool()
+    if pool is None:
+        log.warning("ws.job_stop_no_supervisor", session_id=conn.session_id)
+        await _send_current_card(conn, job_id, None, "no_supervisor", stop_result="no_supervisor")
+        return
+    result_name = "error"
+    try:
+        result_name = await request_owner_stop(
+            pool,
+            job_id=job_id,
+            session_id=session_id,
+            user_id=conn.user.user_id,
+            now=datetime.now(timezone.utc),
+        )
+        log.info("ws.job_stop", session_id=conn.session_id, job_id=str(job_id), result=result_name)
+    except Exception as exc:  # noqa: BLE001 — a failed request never ends the receiver
+        log.error("ws.job_stop_failed", session_id=conn.session_id, error_type=type(exc).__name__)
+    await _send_current_card(conn, job_id, None, result_name, stop_result=result_name)
+
+
 async def _receiver(conn: _ConnectionState) -> None:
     """Read inbound WS messages and route to handlers."""
     ws = conn.websocket
@@ -1384,6 +1442,8 @@ async def _receiver(conn: _ConnectionState) -> None:
                     _resolve_waiter(conn, request_id, msg)
             case "DEV_JOB_BUDGET_DECISION":
                 await handle_budget_decision(conn, msg)
+            case "DEV_JOB_STOP":
+                await handle_job_stop(conn, msg)
             case "CONSTRAINT_DECISION":
                 request_id = msg.get("request_id", "")
                 if request_id:

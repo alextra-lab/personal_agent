@@ -198,6 +198,8 @@ export interface UseAgentStreamReturn {
    * server holds the amount of the step.
    */
   sendDevJobBudgetDecision: (jobId: string, step: number, decision: 'extend' | 'stop') => void;
+  /** Ask the server to stop a running job (ADR-0159 Amendment 2, FRE-1948). It names the job only. */
+  sendDevJobStop: (jobId: string) => void;
   disconnect: () => void;
   clearMessages: () => void;
   /** Replace the message list with a server-hydrated history. */
@@ -1278,6 +1280,10 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     [],
   );
 
+  const sendDevJobStop = useCallback((jobId: string): void => {
+    streamRef.current?.send({ type: 'DEV_JOB_STOP', job_id: jobId });
+  }, []);
+
   const dismissClassifiedError = useCallback((): void => {
     setClassifiedError(null);
   }, []);
@@ -1344,6 +1350,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
     sendConstraintDecision,
     sendUserCancel,
     sendDevJobBudgetDecision,
+    sendDevJobStop,
     disconnect,
     clearMessages,
     seedMessages,

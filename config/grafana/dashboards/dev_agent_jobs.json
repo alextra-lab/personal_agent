@@ -26,7 +26,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "pg-ledger"
       },
-      "description": "Coding agent jobs that ended each day, stacked by end state (succeeded, failed, failed_check, cap_reached, timed_out). Read it to see whether jobs finish or fail, and which failure grows.",
+      "description": "Coding agent jobs that ended each day, stacked by end state (succeeded, failed, failed_check, cap_reached, timed_out, stopped_by_owner). Read it to see whether jobs finish or fail, and which failure grows.",
       "fieldConfig": {
         "defaults": {
           "color": {

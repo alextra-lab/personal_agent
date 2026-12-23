@@ -52,6 +52,7 @@ class JobState(StrEnum):
     COST_UNKNOWN = "cost_unknown"
     TIMED_OUT = "timed_out"
     CANCELLED = "cancelled"
+    STOPPED_BY_OWNER = "stopped_by_owner"
 
 
 #: The states that hold the one-job slot (D9.3). Mirrors the index ``dev_jobs_one_active``.
@@ -191,7 +192,7 @@ class TokenSignal:
         status: ``active``, ``paused``, ``stopped`` or ``revoked``, or ``None`` before the token
             exists.
         stop_reason: ``cap_reached``, ``cost_unknown`` or ``cost_gate_denied`` when the broker
-            stopped the token.
+            stopped the token, or ``owner_stop`` when the owner did (FRE-1948).
     """
 
     status: str | None

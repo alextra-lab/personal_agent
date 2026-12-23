@@ -137,6 +137,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     sendConstraintDecision,
     sendUserCancel,
     sendDevJobBudgetDecision,
+    sendDevJobStop,
     seedMessages,
     seedTurnStatus,
     attach,
@@ -470,6 +471,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
                 <DevJobCard
                   card={devJob}
                   onBudgetDecision={sendDevJobBudgetDecision}
+                  onStop={sendDevJobStop}
                   reconnecting={isReconnecting}
                 />
               </div>

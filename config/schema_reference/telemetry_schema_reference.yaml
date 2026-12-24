@@ -3209,28 +3209,6 @@ sources:
         - refunded
       task_id: uuid
       trace_id: uuid
-  postgres/captains_log_captures:
-    kind: postgres
-    fields:
-      duration_ms: integer
-      id: bigint
-      metrics_summary: jsonb
-      outcome: character varying(50)
-      steps: jsonb
-      timestamp: timestamp with time zone
-      tools_used: text[]
-      trace_id: uuid
-      user_message: text
-  postgres/captains_log_reflections:
-    kind: postgres
-    fields:
-      connections_found: text[]
-      entities_extracted: text[]
-      id: bigint
-      proposed_changes: jsonb
-      rationale: text
-      reflection_timestamp: timestamp with time zone
-      trace_id: uuid
   postgres/consolidation_attempts:
     kind: postgres
     fields:

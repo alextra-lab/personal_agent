@@ -72,34 +72,6 @@ CREATE INDEX idx_metrics_timestamp ON metrics(timestamp DESC);
 CREATE INDEX idx_metrics_trace_id ON metrics(trace_id);
 CREATE INDEX idx_metrics_name ON metrics(metric_name);
 
--- Captain's Log captures (fast writes during request)
-CREATE TABLE IF NOT EXISTS captains_log_captures (
-    id BIGSERIAL PRIMARY KEY,
-    trace_id UUID NOT NULL UNIQUE,
-    timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    user_message TEXT,
-    steps JSONB DEFAULT '[]',
-    tools_used TEXT[] DEFAULT '{}',
-    duration_ms INTEGER,
-    metrics_summary JSONB DEFAULT '{}',
-    outcome VARCHAR(50)
-);
-
-CREATE INDEX idx_captures_timestamp ON captains_log_captures(timestamp DESC);
-
--- Captain's Log reflections (written by second brain)
-CREATE TABLE IF NOT EXISTS captains_log_reflections (
-    id BIGSERIAL PRIMARY KEY,
-    trace_id UUID NOT NULL REFERENCES captains_log_captures(trace_id),
-    reflection_timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    rationale TEXT,
-    entities_extracted TEXT[] DEFAULT '{}',
-    connections_found TEXT[] DEFAULT '{}',
-    proposed_changes JSONB DEFAULT '[]'
-);
-
-CREATE INDEX idx_reflections_timestamp ON captains_log_reflections(reflection_timestamp DESC);
-
 -- API cost tracking
 -- trace_id / session_id: identity tuple required by ADR-0074 (FRE-376). The
 -- application-layer raise in CostTracker.record_api_call enforces presence on

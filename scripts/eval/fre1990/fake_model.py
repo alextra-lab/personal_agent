@@ -121,3 +121,65 @@ class FakeModel:
         )
         self.calls.append((session_id, body, stats))
         return stats
+
+
+class FakeStage1:
+    """A stand-in for ``stage1.py`` in a dry run: the same two functions, no model.
+
+    ``ask`` answers right when the history holds a tool result, so the dry run shows that the
+    tool passes the history on.
+    """
+
+    @staticmethod
+    def index(messages: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+        """Index the tool results of a conversation, as ``stage1.index`` does.
+
+        Args:
+            messages: The stored messages.
+
+        Returns:
+            The call id mapped to the call text and the result.
+        """
+        names = {
+            c["id"]: c["function"]["name"] + " " + c["function"]["arguments"]
+            for m in messages
+            for c in (m.get("tool_calls") or [])
+        }
+        return {
+            m["tool_call_id"]: (names.get(m["tool_call_id"], ""), m["content"])
+            for m in messages
+            if m["role"] == "tool"
+        }
+
+    @staticmethod
+    def ask(
+        context: list[dict[str, Any]],
+        question: dict[str, Any],
+        index: dict[str, tuple[str, str]],
+        can_open: bool,
+    ) -> dict[str, Any]:
+        """Answer one question with no model.
+
+        Args:
+            context: The messages before the question.
+            question: The question record.
+            index: The result index.
+            can_open: Unused.
+
+        Returns:
+            A record with the keys that ``stage1.ask`` returns.
+        """
+        del index, can_open
+        has_result = any(m.get("role") == "tool" for m in context)
+        return {
+            "id": question["id"],
+            "kind": question["kind"],
+            "answer": "fake answer",
+            "right": has_result,
+            "accept": has_result,
+            "reject": False,
+            "says_unknown": False,
+            "opened": [],
+            "calls": [{"in": 0, "cached": 0, "out": 0, "s": 0.0, "ttfb": 0.0, "finish": "stop"}],
+            "s": 0.0,
+        }

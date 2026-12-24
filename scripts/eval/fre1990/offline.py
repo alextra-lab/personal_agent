@@ -17,6 +17,7 @@ import os
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -145,13 +146,16 @@ def gateway_output(user_message: str, trace_id: str, session_id: str) -> Any:
     )
 
 
-def history_row(role: str, content: str, trace_id: str) -> dict[str, Any]:
+def history_row(
+    role: str, content: str, trace_id: str, timestamp: datetime | None = None
+) -> dict[str, Any]:
     """Build one stored session row, in the form of the ``sessions.messages`` column.
 
     Args:
         role: ``user`` or ``assistant``.
         content: The text.
         trace_id: The trace of the turn that wrote the row.
+        timestamp: The stored time, or ``None`` for a fixed one.
 
     Returns:
         The row.
@@ -160,19 +164,53 @@ def history_row(role: str, content: str, trace_id: str) -> dict[str, Any]:
         "role": role,
         "content": content,
         "trace_id": trace_id,
-        "timestamp": datetime(2026, 12, 1, 10, 0, tzinfo=UTC).isoformat(),
+        "timestamp": (timestamp or datetime(2026, 12, 1, 10, 0, tzinfo=UTC)).isoformat(),
         "metadata": {"source": "service.app"},
     }
 
 
+def _primitive_definition(name: str) -> Any:
+    """Return the definition of a primitive tool that the default registry does not hold.
+
+    The registry holds the primitive tools only when ``primitive_tools_enabled`` is set at its
+    first build. The definition is the same either way.
+
+    Args:
+        name: ``read``, ``write``, ``edit``, ``bash`` or ``run_python``.
+
+    Returns:
+        The ``ToolDefinition``.
+
+    Raises:
+        KeyError: Any other name.
+    """
+    import importlib
+
+    modules = {
+        "read": ("read", "read_tool"),
+        "write": ("write", "write_tool"),
+        "edit": ("edit", "edit_tool"),
+        "bash": ("bash", "bash_tool"),
+        "run_python": ("run_python", "run_python_tool"),
+    }
+    if name not in modules:
+        raise KeyError(f"no tool definition for {name!r}")
+    module, attribute = modules[name]
+    return getattr(importlib.import_module(f"personal_agent.tools.primitives.{module}"), attribute)
+
+
 def build_registry(
     results: Mapping[str, Callable[[Mapping[str, Any]], str]],
+    *,
+    retention: str | None = None,
 ) -> Any:
     """Build a tool registry with the REAL definitions and fake executors.
 
     Args:
         results: For each tool name, a function from the arguments of the call to the stored
             text of the result.
+        retention: A ``result_retention`` value to set on every definition, or ``None`` to keep
+            the real one.
 
     Returns:
         A ``ToolRegistry``.
@@ -186,17 +224,29 @@ def build_registry(
     real = get_default_registry()
     registry = ToolRegistry()
     for name, make_text in results.items():
-        entry = real.get_tool(name)
-        if entry is None:
-            raise KeyError(f"the default tool registry has no tool {name!r}")
+        found = real.get_tool(name)
+        base = found[0] if found is not None else _primitive_definition(name)
 
         async def _async_executor(
             _make: Callable[[Mapping[str, Any]], str] = make_text, **arguments: Any
         ) -> dict[str, str]:
             return {"text": _make(arguments)}
 
-        registry.register(entry[0], _async_executor)
+        # A skill-provided tool stays hidden until a skill loads it. The replay plays the call
+        # that the stored conversation made, so the definition is shown at once.
+        update: dict[str, Any] = {"skill_provided": False}
+        if retention is not None:
+            update["result_retention"] = retention
+        definition = base.model_copy(update=update)
+        registry.register(definition, _async_executor)
     return registry
+
+
+def _virtual_workspace_path(raw_path: str, *_args: Any, **_kwargs: Any) -> Path:
+    """Map a ``/workspace`` path to a path in the workspace volume, with no folder made."""
+    from personal_agent.tools.primitives.session_workspace import VIRTUAL_ROOT, WORKSPACE_BASE
+
+    return Path(WORKSPACE_BASE) / "offline" / str(raw_path)[len(VIRTUAL_ROOT) :].lstrip("/")
 
 
 async def run_turn(
@@ -279,6 +329,14 @@ async def run_turn(
         # The tool layer would refuse every tool outside ``probe_tools`` (FRE-1886). The turn
         # itself stays a probe turn, so it writes nothing.
         patch("personal_agent.tools.executor.is_probe_turn", return_value=False),
+        # The harness plays the calls of a stored conversation. It loads no skill first.
+        patch("personal_agent.orchestrator.executor._skill_provided_refusal", return_value=None),
+        # ``/workspace`` exists only in a chat session. The harness has none, so the path rule
+        # maps it to a path under the workspace volume, and creates no folder.
+        patch(
+            "personal_agent.tools.primitives.session_workspace.resolve_path",
+            side_effect=_virtual_workspace_path,
+        ),
     ):
         result = await orchestrator.handle_user_request(
             session_id=session_id,

@@ -22,16 +22,15 @@ import importlib.util
 import json
 import sys
 from collections.abc import Sequence
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from scripts.eval.fre1990 import guards
+
 #: The loopback address of the model router on the VPS (the probes use the same one).
 DEFAULT_URL = "http://127.0.0.1:8600/v1/chat/completions"
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-#: No model run from this time until the owner says that the model is back (owner, 2026-12-24).
-_QUIET_FROM = time(21, 30)
-_QUIET_UNTIL = time(6, 0)
+_REPO_ROOT = guards.REPO_ROOT
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -80,17 +79,13 @@ def check_real_run_allowed(args: argparse.Namespace, now: datetime | None = None
     Returns:
         The reason, or ``None`` when the run may start.
     """
-    if args.fake:
-        return None
-    if not args.slot_granted:
-        return "a real run needs --slot-granted: ask the owner of the model for a slot first"
-    if args.polite is None:
-        return "a real run needs --polite PATH: every request must wait while Seshat works"
-    current = (now or datetime.now(timezone.utc)).time()
-    quiet = current >= _QUIET_FROM or current < _QUIET_UNTIL
-    if quiet and not args.qwen_is_back:
-        return "no model run from 21:30 UTC until the owner says that the model is back"
-    return None
+    return guards.real_run_refusal(
+        fake=args.fake,
+        slot_granted=args.slot_granted,
+        wrapper=args.polite,
+        qwen_is_back=args.qwen_is_back,
+        now=now,
+    )
 
 
 def _load_polite(path: Path) -> Any:
@@ -103,9 +98,7 @@ def _load_polite(path: Path) -> Any:
 
 
 def _check_out_path(out: Path) -> None:
-    resolved = out.resolve()
-    if resolved == _REPO_ROOT or _REPO_ROOT in resolved.parents:
-        raise SystemExit("--out must lie outside the repository")
+    guards.check_out_path(out)
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -208,11 +201,7 @@ async def _no_sleep(_seconds: float) -> None:
 
 
 def _deadline(stop_at: str) -> datetime:
-    """Return the next UTC instant with the given ``HH:MM``, today or the day after."""
-    hour, minute = (int(part) for part in stop_at.split(":"))
-    now = datetime.now(timezone.utc)
-    stop = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    return stop if stop > now else stop + timedelta(days=1)
+    return guards.stop_deadline(stop_at)
 
 
 async def _warm_start(

@@ -15,7 +15,7 @@ import pytest
 from scripts.eval.fre1990 import offline, prefix_breaks, wait
 
 from personal_agent.config import settings
-from personal_agent.orchestrator import Orchestrator, evicted_search
+from personal_agent.orchestrator import Orchestrator, evicted_search, session_history
 from personal_agent.orchestrator.session_history import (
     EVICTED_PREFIX,
     LoadedHistory,
@@ -296,17 +296,148 @@ class TestTheSearchInTheRealFlow:
         assert last  # the earlier turns ran
 
 
+class TestOnlyALocalModelReadsThePieces:
+    """The pieces are text of stored results. A paid deployment never gets them."""
+
+    @staticmethod
+    def _deployment(local: bool) -> Any:
+        from personal_agent.config.model_loader import ActiveDeployment
+
+        return ActiveDeployment("some-model", local, 131_072, 16_384)
+
+    async def _run(self, local: bool, session: str) -> Any:
+        registry = offline.build_registry({"fetch_url": lambda _a: "PAGE " * 200})
+        block = '<piece from="result tr_x, fetch_url">\nPIECE-MARK-QX7 of a stored page\n</piece>'
+        with patch(
+            "personal_agent.config.model_loader.resolve_active_deployment",
+            return_value=self._deployment(local),
+        ):
+            return await _turn(
+                Orchestrator(), session, [], "Read it.", "t1", registry, pieces=block
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_local_deployment_gets_the_pieces(self) -> None:
+        """The control: with a local model the exchange is in every request."""
+        turn = await self._run(True, "fre1990-local")
+        for request in turn.requests:
+            assert any(m.get("name") == EARLIER_RESULTS_TOOL for m in request.messages)
+
+    @pytest.mark.asyncio
+    async def test_a_paid_deployment_gets_no_pieces_and_stores_none(self) -> None:
+        """No request holds the exchange, and the sent turn does not either."""
+        turn = await self._run(False, "fre1990-paid")
+        for request in turn.requests:
+            assert "PIECE-MARK-QX7" not in str(request.messages)
+        sent = turn.result.get("sent_turn")
+        assert sent is None or "PIECE-MARK-QX7" not in str(sent.messages)
+
+    @pytest.mark.asyncio
+    async def test_a_move_to_a_paid_deployment_after_the_first_call_removes_them(self) -> None:
+        """The check runs at each request: a later call to a paid model has no pieces."""
+        registry = offline.build_registry({"fetch_url": lambda _a: "PAGE " * 200})
+        block = '<piece from="result tr_x, fetch_url">\nPIECE-MARK-QX7 of a stored page\n</piece>'
+        state = {"local": True}
+
+        async def _after_first_request(_request: Any) -> None:
+            state["local"] = False
+
+        orchestrator = Orchestrator()
+        offline.seed_session(orchestrator, "fre1990-move", [])
+        steps = [
+            offline.ScriptedStep(calls=(("fetch_url", {"url": f"https://example.org/{n}"}),))
+            for n in range(2)
+        ]
+        with patch(
+            "personal_agent.config.model_loader.resolve_active_deployment",
+            side_effect=lambda **_k: self._deployment(state["local"]),
+        ):
+            turn = await offline.run_turn(
+                orchestrator,
+                "fre1990-move",
+                "Read two.",
+                "t1",
+                steps,
+                "Done.",
+                registry,
+                retrieved_pieces=block,
+                on_request=_after_first_request,
+            )
+        assert "PIECE-MARK-QX7" in str(turn.requests[0].messages)
+        assert "PIECE-MARK-QX7" not in str(turn.requests[-1].messages)
+
+
+class TestTheSentTurnIsReadBeforeTheMarkersGo:
+    """The strip of citation markers must not change the bytes that the next request starts with."""
+
+    @pytest.mark.asyncio
+    async def test_the_note_keeps_its_marker_in_the_sent_turn(self) -> None:
+        """The note before a call is stored as the last request sent it."""
+        registry = offline.build_registry({"fetch_url": lambda _a: "PAGE " * 200})
+        note = "Reading the page now [S1@0123456789abcdef]."
+        steps = [
+            offline.ScriptedStep(
+                calls=(("fetch_url", {"url": "https://example.org/a"}),), text=note
+            )
+        ]
+        orchestrator = Orchestrator()
+        offline.seed_session(orchestrator, "fre1990-marker", [])
+        turn = await offline.run_turn(
+            orchestrator, "fre1990-marker", "Read it.", "t1", steps, "Done.", registry
+        )
+        sent_note = next(
+            m["content"] for m in turn.result["sent_turn"].messages if m["role"] == "assistant"
+        )
+        asked_note = next(
+            m["content"] for m in turn.requests[-1].messages if m["role"] == "assistant"
+        )
+        assert sent_note == asked_note == note
+
+
 class TestThePrefixOfALongConversation:
-    """What the code does when the history is full: how often the prefix breaks."""
+    """What the code does when the history is full: how often the prefix breaks.
 
-    def test_without_the_search_a_conversation_of_100k_tokens_breaks_rarely(self) -> None:
-        """72 turns, about 100,000 tokens if never cut: the prefix breaks in at most 3 turns."""
-        result = prefix_breaks.simulate(turns=72, limit_tokens=60_000, search=False)
-        assert result.total_tokens > 95_000
-        assert len(result.breaks) <= 3
+    Every turn carries a recalled-memory exchange and reasoning, as a real turn does.
+    """
 
-    def test_with_the_search_the_prefix_does_not_break_in_every_turn(self) -> None:
-        """The pieces grow the history, so the eviction leaves more room: no two breaks in a row."""
-        result = prefix_breaks.simulate(turns=72, limit_tokens=60_000, search=True)
-        assert len(result.breaks) <= 4
-        assert all(b - a > 3 for a, b in zip(result.breaks, result.breaks[1:], strict=False))
+    @staticmethod
+    def _run(tokens: tuple[int, ...], *, search: bool) -> Any:
+        return prefix_breaks.simulate(
+            turns=60,
+            page_chars=prefix_breaks.pages_of(tokens),
+            limit_tokens=60_000,
+            search=search,
+            memory_chars=6_000,
+            reasoning_chars=3_000,
+        )
+
+    @pytest.mark.parametrize("search", [False, True])
+    def test_small_pages_never_break_the_prefix_in_two_turns_in_a_row(self, search: bool) -> None:
+        """Pages of 1,500 tokens: the conversation is cut in blocks, so a break stays a break."""
+        result = self._run((1_500,), search=search)
+        assert result.total_tokens > 150_000
+        assert result.breaks and result.consecutive == 0
+        assert len(result.breaks) <= 16
+
+    @pytest.mark.parametrize("search", [False, True])
+    def test_the_start_of_the_history_never_moves_back(self, search: bool) -> None:
+        """Whole turns that left the history do not come back in a later turn."""
+        result = self._run((1_500,), search=search)
+        rows = result.dropped_rows
+        assert rows[-1] > 0
+        assert all(b >= a for a, b in zip(rows, rows[1:], strict=False))
+        assert {r % (2 * session_history.DROP_STRIDE_TURNS) for r in rows} == {0}
+
+    @pytest.mark.parametrize("search", [False, True])
+    def test_a_large_result_is_evicted_at_once_and_the_breaks_are_fewer(
+        self, search: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Results of 18,000 and 25,000 tokens: protecting them breaks the prefix in every turn."""
+        sizes = (18_000, 25_000)
+        monkeypatch.setattr(session_history, "PROTECT_NEWEST_RATIO", 1.0)
+        protected = self._run(sizes, search=search)
+        monkeypatch.undo()
+        released = self._run(sizes, search=search)
+        assert len(released.breaks) < len(protected.breaks)
+        assert released.consecutive < protected.consecutive
+        assert sum(released.reread_tokens) < sum(protected.reread_tokens)

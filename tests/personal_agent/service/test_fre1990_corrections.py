@@ -407,12 +407,23 @@ class TestEvictionByResult:
         assert [c.startswith(EVICTED_PREFIX) for c in tools] == [True, False, False, False]
 
     def test_the_newest_result_of_the_newest_turn_is_never_a_stub(self) -> None:
-        """One huge result over the limit stays whole."""
+        """A result that is under a quarter of the limit stays whole, over the limit or not."""
+        rows = [r for n in (1, 2) for r in _turn_rows(n)]
+        exchanges = [_exchange(1, 3_000), _exchange(2, 3_000)]
+        whole = load_history(rows, exchanges, limit_tokens=10**9)
+        limit = int(whole.estimated_tokens * 0.9)
+        loaded = load_history(rows, exchanges, limit_tokens=limit)
+        assert len(loaded.newly_evicted) == 1 and loaded.newly_evicted[0][0] == "t1"
+        tools = [m["content"] for m in loaded.messages if m["role"] == "tool"]
+        assert tools[-1].startswith(REPLAY_HEADER)
+
+    def test_a_result_over_a_quarter_of_the_limit_is_evicted_in_the_turn_after_it(self) -> None:
+        """One huge result over the limit becomes a stub, so the next turn has room."""
         rows = _turn_rows(1)
         loaded = load_history(rows, [_exchange(1, 20_000)], limit_tokens=5_000)
-        assert loaded.newly_evicted == ()
+        assert len(loaded.newly_evicted) == 1
         tools = [m["content"] for m in loaded.messages if m["role"] == "tool"]
-        assert len(tools) == 1 and tools[0].startswith(REPLAY_HEADER)
+        assert len(tools) == 1 and tools[0].startswith(EVICTED_PREFIX)
 
     def test_an_earlier_stub_keeps_its_bytes_when_a_later_load_evicts_more(self) -> None:
         """The prefix is stable: the stub of the first load is the stub of the second."""
@@ -569,6 +580,52 @@ class TestPaidCompressorReadsTheHistoryOfToday:
             await _compact_within_turn_if_needed(ctx)
         assert client.respond.await_count == 0
         assert not any(m["role"] == "tool" for m in ctx.messages)
+
+
+class TestThePiecesAreNotReadByThePaidCompressor:
+    """The pieces of earlier results are stored text. The paid compressor never reads them."""
+
+    @pytest.mark.asyncio
+    async def test_the_pieces_stay_verbatim_and_out_of_the_compressor_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The exchange is kept by its id: the compressor request holds no piece text."""
+        monkeypatch.setattr(settings, "conversation_keep_tool_results", True)
+        from personal_agent.orchestrator.executor import _compact_within_turn_if_needed
+        from personal_agent.orchestrator.untrusted_channel import (
+            EARLIER_RESULTS_TOOL,
+            earlier_results_result,
+            harness_call_id,
+            harness_tool_exchange,
+        )
+
+        ctx = _replayed_ctx(turns=3, words=1_500, overhead=50_000, current_words=60_000)
+        assert ctx.turn_request_index is not None
+        call_id = harness_call_id("fnd", ctx.trace_id)
+        exchange = harness_tool_exchange(
+            call_id=call_id,
+            tool_name=EARLIER_RESULTS_TOOL,
+            content=earlier_results_result("<piece>PIECE-MARK-QX7 of a stored page</piece>"),
+        )
+        at = ctx.turn_request_index + 1
+        ctx.messages = [*ctx.messages[:at], *exchange, *ctx.messages[at:]]
+        client = _compressor_client()
+        with (
+            patch(
+                "personal_agent.orchestrator.context_compressor.get_llm_client_for_key",
+                return_value=client,
+            ),
+            patch(
+                "personal_agent.orchestrator.within_session_compression.record_compression",
+                AsyncMock(),
+            ),
+            _local_qwen_window(),
+        ):
+            await _compact_within_turn_if_needed(ctx)
+        assert client.respond.await_count >= 1
+        for call in client.respond.await_args_list:
+            assert "PIECE-MARK-QX7" not in json.dumps(call.kwargs, default=str)
+        assert "PIECE-MARK-QX7" in json.dumps(ctx.messages, default=str)
 
 
 # ---------------------------------------------------------------------------

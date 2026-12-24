@@ -499,6 +499,10 @@ class ExecutionContext:
     # FRE-1990: the ids of the tool results that carry a note of the harness. The store does not
     # keep such a result as sent.
     noted_call_ids: set[str] = field(default_factory=set)
+    # FRE-1990: what the last request sent, read before the citation markers were removed from
+    # the assistant messages. ``sent_turn_taken`` tells that the read happened.
+    sent_turn: SentTurn | None = None
+    sent_turn_taken: bool = False
     # FRE-1990: pieces of earlier results that the service found for this turn's question, as the
     # text of the earlier_results tool result. None when the search is off or found nothing.
     retrieved_pieces: str | None = None

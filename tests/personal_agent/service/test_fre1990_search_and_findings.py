@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from personal_agent.orchestrator import evicted_search
+from personal_agent.orchestrator import evicted_search, session_history
 from personal_agent.orchestrator.session_history import (
     EVICTED_PREFIX,
     PLAIN_CONTENT_KEY,
@@ -329,8 +329,11 @@ class TestTheMemoryResult:
         assert memory and all(not m["content"].startswith(EVICTED_PREFIX) for m in memory)
         assert all(trace != "t1" for trace, _ in loaded.newly_evicted)
 
-    def test_the_memory_result_does_not_take_the_protection_of_the_newest_result(self) -> None:
+    def test_the_memory_result_does_not_take_the_protection_of_the_newest_result(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The newest memory result comes last. The newest page must still be the one that stays."""
+        monkeypatch.setattr(session_history, "PROTECT_NEWEST_RATIO", 1.0)
         rows, exchanges = self._three(memory_first=False)
         whole = load_history(rows, exchanges, limit_tokens=1_000_000)
         loaded = load_history(rows, exchanges, limit_tokens=int(whole.estimated_tokens * 0.8))
@@ -472,8 +475,8 @@ class TestTheSearchInTheLoad:
 
     def test_a_result_of_a_dropped_turn_is_in_the_corpus(self) -> None:
         """A result of a dropped turn is in the corpus."""
-        rows, exchanges = self._long(6)
-        loaded = load_history(rows, exchanges, limit_tokens=7_500, question="walnut")
+        rows, exchanges = self._long(16)
+        loaded = load_history(rows, exchanges, limit_tokens=6_900, question="walnut")
         assert loaded.dropped_rows > 0
         assert any("walnut" in r.content for r in loaded.search_results)
 
@@ -556,13 +559,154 @@ class TestTheSearchReadsTheDecodedText:
 
         assert _searchable_text(REPLAY_HEADER + self._json_page()).startswith("Row 0")
 
-    def test_a_payload_with_no_text_stays_as_it_is(self) -> None:
-        """A failure or a result of another shape is searched as stored."""
+    def test_a_payload_with_no_text_is_read_by_its_string_values(self) -> None:
+        """A payload with a stdout field is decoded. A payload with no string stays as stored."""
         from personal_agent.orchestrator.session_history import _searchable_text
 
-        raw = json.dumps({"ok": True, "stdout": "a b c", "exit_code": 0})
-        assert _searchable_text(raw) == raw
+        raw = json.dumps({"ok": True, "stdout": "a b\nc", "exit_code": 0})
+        assert _searchable_text(raw) == "a b\nc"
+        numbers = json.dumps({"ok": True, "n": 3})
+        assert _searchable_text(numbers) == numbers
         assert _searchable_text("plain words") == "plain words"
+
+
+class TestABashResultInItsStoredForm:
+    """A command result is JSON with stdout. The search decodes it and keeps the pieces small."""
+
+    def _listing(self) -> str:
+        files = "\n".join(f"./dir{n % 40}/file{n}.csv {n * 13} bytes" for n in range(4_000))
+        return json.dumps({"exit_code": 0, "stdout": files, "stderr": "", "command": "ls -R"})
+
+    def test_every_string_value_of_the_payload_is_decoded(self) -> None:
+        """The stdout has real line ends in the text that the search reads."""
+        from personal_agent.orchestrator.session_history import _searchable_text
+
+        text = _searchable_text(self._listing())
+        assert "\\n" not in text
+        assert text.count("\n") > 3_000
+        assert "ls -R" in text
+
+    def test_a_listing_gives_small_pieces_and_a_block_in_the_reserve(self) -> None:
+        """No piece is longer than the size, and the block fits the reserve."""
+        from personal_agent.request_gateway.budget import estimate_tokens
+
+        exchanges = [
+            _plain(f"t{k}", "bash", self._listing(), {"command": "ls -R"}) for k in (1, 2, 3)
+        ]
+        rows = [r for k in (1, 2, 3) for r in _rows(f"t{k}")]
+        loaded = load_history(rows, exchanges, limit_tokens=20_000, question="file1234.csv bytes")
+        assert loaded.search_block
+        assert "file1234.csv 16042 bytes" in loaded.search_block
+        assert estimate_tokens(loaded.search_block) <= evicted_search.SEARCH_RESERVE_TOKENS
+        assert all(
+            len(body) <= evicted_search.PIECE_CHARS + 130
+            for body in evicted_search.seen_pieces([loaded.search_block])
+        )
+
+    def test_a_csv_on_one_line_in_a_json_payload_is_cut(self) -> None:
+        """A value with no line end at all still becomes small pieces."""
+        csv = ",".join(f"{n}" for n in range(30_000))
+        raw = json.dumps({"exit_code": 0, "stdout": csv, "stderr": ""})
+        exchanges = [_plain(f"t{k}", "bash", raw, {"command": "seq"}) for k in (1, 2, 3)]
+        rows = [r for k in (1, 2, 3) for r in _rows(f"t{k}")]
+        loaded = load_history(rows, exchanges, limit_tokens=20_000, question="29999 seq")
+        assert loaded.search_block
+        assert loaded.search_block.count("<piece from=") <= evicted_search.TOP_PIECES
+        assert len(loaded.search_block) < 20_000
+
+
+class TestTheRelevanceFloorInTheLoad:
+    """A question that matches nothing brings no block, and no piece comes twice."""
+
+    def _long(self) -> tuple[list[dict[str, Any]], list[StoredExchange]]:
+        exchanges = [_plain(f"t{k}", "fetch_url", _page("walnut", 200)) for k in range(1, 6)]
+        rows = [r for k in range(1, 6) for r in _rows(f"t{k}")]
+        return rows, exchanges
+
+    def test_thanks_brings_no_block(self) -> None:
+        """A question with no word of the stubs brings nothing."""
+        rows, exchanges = self._long()
+        loaded = load_history(rows, exchanges, limit_tokens=9_000, question="Thanks.")
+        assert loaded.newly_evicted
+        assert loaded.search_block is None
+
+    def test_a_piece_in_view_is_not_added_again(self) -> None:
+        """A piece that an earlier earlier_results block holds stays out of the new block."""
+        from dataclasses import replace
+
+        rows, exchanges = self._long()
+        first = load_history(rows, exchanges, limit_tokens=9_000, question="walnut sentence 150")
+        assert first.search_block and first.newly_evicted
+        stubbed = [
+            replace(e, evicted=e.evicted | {c for t, c in first.newly_evicted if t == e.trace_id})
+            for e in exchanges
+        ]
+        shown = store_turn(
+            [[RetainedCall("fetch_url", {"url": "u"}, _page("fresh", 100), "c1")]],
+            "t6",
+            capture_sent_turn(
+                [
+                    {"role": "user", "content": _FENCE},
+                    _call("p1", EARLIER_RESULTS_TOOL, {}),
+                    _result("p1", EARLIER_RESULTS_TOOL, first.search_block),
+                    _call("c1", "fetch_url", {"url": "u"}),
+                    _result("c1", "fetch_url", _page("fresh", 100)),
+                ],
+                0,
+            ),
+        )
+        assert shown is not None
+        again = load_history(
+            [*rows, *_rows("t6")],
+            [*stubbed, shown],
+            limit_tokens=100_000,
+            question="walnut sentence 150",
+        )
+        assert any(
+            m.get("name") == EARLIER_RESULTS_TOOL and not m["content"].startswith(EVICTED_PREFIX)
+            for m in again.messages
+        ), "the earlier block is whole in the history"
+        held = evicted_search.seen_pieces([first.search_block])
+        block = again.search_block or ""
+        assert held and block, "other pieces still match, so a block comes back"
+        assert not held & evicted_search.seen_pieces([block])
+
+
+class TestTurnDropsGoDownToTheTarget:
+    """A cut of whole turns ends at the target, so the next turn does not cut again."""
+
+    def test_the_history_after_a_drop_is_at_or_under_the_target(self) -> None:
+        """Dropped turns leave the history at the target, not just under the limit."""
+        exchanges = [_plain(f"t{k}", "fetch_url", _page(f"w{k}", 60)) for k in range(1, 13)]
+        rows = [r for k in range(1, 13) for r in _rows(f"t{k}")]
+        limit = 1_500
+        loaded = load_history(rows, exchanges, limit_tokens=limit)
+        assert loaded.dropped_rows > 0
+        assert loaded.estimated_tokens <= int(limit * 0.7)
+
+
+class TestACompleteTurnHasNoPlainRoundAfterIt:
+    """The notes leave the answer row only when the whole turn is stored as sent."""
+
+    def test_a_retained_call_that_the_sent_turn_does_not_hold_makes_it_incomplete(self) -> None:
+        """A round that follows in the plain form leaves the notes on the answer row."""
+        messages = [
+            {"role": "user", "content": _FENCE},
+            _call("c1", "fetch_url", {"url": "https://example.org/a"}, content="Reading a."),
+            _result("c1", "fetch_url", "PAGE-A " * 50),
+        ]
+        rounds = [
+            [RetainedCall("fetch_url", {"url": "https://example.org/a"}, "PAGE-A " * 50, "c1")],
+            [RetainedCall("fetch_url", {"url": "https://example.org/b"}, "PAGE-B " * 50, "c2")],
+        ]
+        exchange = store_turn(rounds, "t1", capture_sent_turn(messages, 0))
+        assert exchange is not None
+        assert not exchange.sent_complete
+        assert sum(1 for m in exchange.body if m["role"] == "tool") == 2
+        rows = _rows("t1")
+        rows[1]["notes"] = [{"text": "Reading a."}]
+        history = load_history(rows, [exchange], limit_tokens=100_000).messages
+        assert history[-1].get("notes") == [{"text": "Reading a."}]
 
 
 class TestOldPiecesInALaterTurn:

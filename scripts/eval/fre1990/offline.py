@@ -68,10 +68,12 @@ class ScriptedStep:
     Attributes:
         calls: The tool calls, as ``(name, arguments)``. Empty means: the model answers.
         reasoning: The reasoning text that the call carries, or ``None``.
+        text: The text before the calls (a note of the model), empty for none.
     """
 
     calls: tuple[tuple[str, Mapping[str, Any]], ...] = ()
     reasoning: str | None = None
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -310,7 +312,7 @@ async def run_turn(
         ]
         return {
             "role": "assistant",
-            "content": "" if calls else final_text,
+            "content": step.text if calls else final_text,
             "tool_calls": calls,
             "reasoning_trace": step.reasoning if calls else None,
             "usage": {"total_tokens": 10},

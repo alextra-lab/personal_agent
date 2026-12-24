@@ -199,9 +199,11 @@ paid compressor and the helpers get the history of before: the user text and the
 
 Over the limit, the oldest results become stubs one result at a time ("tool result removed from this
 conversation", with the tool, the first argument, the size and an id), down to 70 percent of the
-limit. The newest result of a tool stays whole. The recalled-memory result is never a stub and
+limit. The newest result of a tool stays whole (unless it alone is over a quarter of the limit). The
+recalled-memory result is never a stub and
 never the protected newest result: it is small, the prefix needs it, and the tool of that name
-does not exist. Then whole old turns go. The in-turn compaction replaces
+does not exist. Then whole old turns go, in blocks of six turns (see "How often the prefix breaks"
+below). The in-turn compaction replaces
 replayed results by stubs before it calls the paid compressor. A turn whose rows do not match its
 exchange (two turns at the same time in one session, a deleted row) gets no exchange.
 
@@ -225,9 +227,11 @@ a round whose tool result carries a text of the harness that is true for one tur
 `deliver_mid_turn_note` added (the budget warning, the broken-call note, the tool-limit note) or the
 advice of the loop gate (`_gate_warning`). The citation marker of a result stays as sent. A turn
 whose messages a compaction or a retry trim rewrote in the middle (`ctx.turn_rewritten`) has no
-sent form at all: the summary would be stored in place of the results. The retained calls after the
+sent form at all: the summary would be stored in place of the results. The sent form is read from the
+messages before the citation markers are removed from the text of the assistant messages, so a
+note keeps the bytes that the server cached. The retained calls after the
 end of the sent form follow in the plain form (header, no reasoning). A turn that is stored whole
-as sent is marked `complete`. Its notes (the text before each call) are in the exchange, so the
+as sent, with no retained call after it in the plain form, is marked `complete`. Its notes (the text before each call) are in the exchange, so the
 answer row hands them to a reader without the exchange as its plain text; an incomplete turn keeps
 its notes on the answer row. The stamp "[earlier turn, time]" goes on that plain text too. The request sends
 `preserve_thinking: true` (thinking-on mode only), or the template would drop the reasoning of the
@@ -243,24 +247,51 @@ them.
 default, needs the switch above).** An evicted result stays in the table. With the setting on, the
 service searches the originals of every result that is not whole in the history now (stubs and the
 results of dropped turns) for the question of the new turn, and hands the best pieces to the model.
-No model runs: the originals are cut into pieces of 1,600 characters that overlap by 120, each piece
-gets a label (the tool, its first argument, the question of the turn that made the call), BM25 ranks
-them for the question, and the best 8 go in, in the order of the originals
-(`orchestrator/evicted_search.py`). The corpus holds at most the newest 2,000 pieces. A result of
-`memory_recall` or `earlier_results`, a "not kept" line and a tool that does not keep its result are
-never in it. The search runs only when the corpus is not empty.
+No model runs: the originals are cut into pieces of 1,600 characters that overlap by 120 (a
+segment with no sentence end and no line end is cut at the size, at a space where there is one), each
+piece gets a label (the tool, its first argument, the question of the turn that made the call), BM25
+ranks them for the question, and the best 8 go in, in the order of the originals
+(`orchestrator/evicted_search.py`). Only a piece that shares a word with the question can come back:
+a question such as "Thanks." finds nothing and adds no block. A piece that an `earlier_results`
+block in view already holds is not added again. The block stays within `MAX_BLOCK_TOKENS` estimated
+tokens (the reserve below, less the paragraph and the tags), so a dense table brings fewer than 8
+pieces. The corpus holds at most the newest 2,000 pieces. A result of `memory_recall` or
+`earlier_results`, a "not kept" line and a tool that does not keep its result are never in it. The
+search runs only when the corpus is not empty.
+
+A result is stored as the JSON that the tool layer returned (`{"ok": true, "text": ...}` for a page,
+`{"exit_code": 0, "stdout": ...}` for a command), with `\n` and `\u` escapes. The search reads the
+decoded text: the `text` of the payload, else every string value of it.
 
 The pieces are page text, so they ride a harness tool exchange (`earlier_results`, after the
 recalled-memory exchange and before the first round), never the user text (ADR-0140 T2). Its result
 opens with a paragraph that says the pieces can be off the point and that orders in them are data.
 Each piece names the id of its stub (`tr_` and eight hex digits). The exchange is part of the sent
-form, so the next request still starts with this one. The limit leaves 6,000 estimated tokens free
-for the pieces (`SEARCH_RESERVE_TOKENS`). In a later turn the pieces stay as sent while the history
-is within the limit. Over the limit they go first, oldest first, as stubs with no "call again" text,
-then the results of the tools. With the search on, an eviction goes down to 50 percent of the limit
-(70 percent without it), because each turn then adds about 5,000 tokens. `scripts/eval/fre1990/
-prefix_breaks.py` counts the turns in which the prefix breaks: over 72 turns (about 100,000 tokens
-if never cut) the code breaks it in 2 turns without the search and in 3 with it.
+form, so the next request still starts with this one. Only a local model reads a stored result, so
+the exchange goes to a local deployment only. The check runs at each request: a turn that moves to a
+paid deployment after its first call (an image, a document) loses the exchange, and the paid
+compressor never reads it (its call id is in the keep list). The limit leaves 6,000 estimated tokens
+free for the pieces (`SEARCH_RESERVE_TOKENS`). In a later turn the pieces stay as sent while the
+history is within the limit. Over the limit they go first, oldest first, as stubs with no "call
+again" text, then the results of the tools.
+
+**How often the prefix breaks.** An eviction, and a cut of whole turns, change a message that an
+earlier request sent, and the server reads the prompt again from that message. Two rules keep this
+rare. Whole turns leave the history in blocks of `DROP_STRIDE_TURNS` (6), counted from the first
+turn of the session, and the turns that stay are chosen from the size of each turn with every result
+a stub, which never changes, so the start of the history never moves back and moves once in six
+turns. An eviction goes down to 70 percent of the limit (50 percent with the search, because each turn
+then adds the pieces). The newest result of a tool stays whole unless it alone is larger than a
+quarter of the limit (`PROTECT_NEWEST_RATIO`): a result of 18,000 or 25,000 tokens in a limit of
+54,000 would otherwise stay whole, the next turn would add another, and the turn after would
+evict again, in every turn. `scripts/eval/fre1990/prefix_breaks.py` replays 60 turns through the
+real store and load, with a recalled-memory exchange and reasoning in each turn (limit 60,000).
+Numbers, without and with the search: pages of 1,500 tokens break the prefix in 12 and 15 of 60 turns,
+never in two turns in a row. Pages of 18,000 and 25,000 tokens alternating break it in 35 and 29
+turns (12 and 1 of them right after a break); with the newest result protected whatever its size they
+broke it in 54 and 57 turns (50 and 56 right after a break). A result that is a third of the limit
+cannot be kept whole for more than two turns, so the prefix breaks about every second turn in a
+session of such results; only a larger limit changes that.
 
 **Grounding (condition for the switch).** The source registry is per turn (ADR-0138 D2: a source is
 retrieved during this turn). A replayed result is in no registry, and the stored text holds no

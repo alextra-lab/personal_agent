@@ -79,7 +79,7 @@ class TestFind:
 
     def test_at_most_eight_pieces_in_the_order_of_the_originals(self) -> None:
         """At most eight pieces in the order of the originals."""
-        found = es.find_pieces("harbour ferry fee", self._corpus())
+        found = es.find_pieces("filler particular", self._corpus())
         assert len(found) == es.TOP_PIECES
         order = [("tr_aaaaaaaa", "tr_bbbbbbbb", "tr_cccccccc").index(p.result_id) for p in found]
         assert order == sorted(order)
@@ -144,3 +144,51 @@ class TestRender:
         assert len(label) < 400
         assert label.startswith('fetch_url "')
         assert "| asked:" in label
+
+
+class TestAPieceHasASizeLimit:
+    """A segment with no sentence end and no line end is cut at the size, never kept whole."""
+
+    def test_a_long_run_with_no_sentence_end_is_cut(self) -> None:
+        """A CSV on one line has no sentence end and no line end."""
+        text = ",".join(str(n) for n in range(12_000))
+        pieces = es.split_pieces(text)
+        assert len(pieces) > 10
+        assert all(len(p) <= es.PIECE_CHARS + 120 + 2 for p in pieces)
+
+    def test_a_cut_prefers_a_space(self) -> None:
+        """Where a space is near, the cut falls on it, so no word is split."""
+        text = " ".join(f"word{n}" for n in range(1_500))
+        pieces = es.split_pieces(text)
+        assert all(len(p) <= es.PIECE_CHARS + 120 + 2 for p in pieces)
+        assert all(not p.strip().endswith("wor") for p in pieces)
+
+    def test_the_block_stays_in_the_reserve_for_a_dense_text(self) -> None:
+        """A table counts about one token for each character: eight pieces would not fit."""
+        from personal_agent.request_gateway.budget import estimate_tokens
+
+        rows = "\n".join(f"{n},{n * 3},{n % 7},ab{n},{n * 11}" for n in range(3_000))
+        results = [_result("tr_a", rows, "bash | asked: q")]
+        found = es.find_pieces("ab1500 rows", results)
+        assert found
+        block = es.render_pieces(found)
+        assert estimate_tokens(block) <= es.SEARCH_RESERVE_TOKENS
+
+
+class TestARelevanceFloor:
+    """Only a piece that shares a word with the question can come back."""
+
+    def test_a_question_with_no_shared_word_finds_nothing(self) -> None:
+        """A question such as thanks finds nothing, not the eight oldest pieces."""
+        text = " ".join(f"Sentence {n} about harbour fees." for n in range(300))
+        assert es.find_pieces("Thanks.", [_result("tr_a", text)]) == ()
+
+    def test_a_piece_that_a_block_in_view_holds_is_not_found_again(self) -> None:
+        """The same piece does not enter the history twice."""
+        text = " ".join(f"Sentence {n} about harbour fees." for n in range(300))
+        results = [_result("tr_a", text)]
+        first = es.find_pieces("harbour fees sentence 150", results)
+        assert first
+        block = es.render_pieces(first)
+        again = es.find_pieces("harbour fees sentence 150", results, seen=es.seen_pieces([block]))
+        assert not set(p.text for p in first) & set(p.text for p in again)

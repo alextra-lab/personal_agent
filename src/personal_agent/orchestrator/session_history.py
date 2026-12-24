@@ -74,6 +74,18 @@ EVICT_TARGET_RATIO = 0.7
 #: eviction must leave more room. ``scripts/eval/fre1990/prefix_breaks.py`` counts the breaks.
 EVICT_TARGET_RATIO_WITH_SEARCH = 0.5
 
+#: Whole turns leave the history in blocks of this many turns, counted from the first turn of the
+#: session. A cut that follows the limit turn by turn moves the start of the history in every
+#: turn, and the server then reads the whole prompt again in every turn. With blocks the start
+#: moves once in this many turns.
+DROP_STRIDE_TURNS = 6
+
+#: The newest result of a tool stays whole, unless it alone is larger than this share of the
+#: limit. A result of 18,000 or 25,000 tokens in a limit of 54,000 would otherwise stay whole while
+#: the next turn adds another, and then it would be evicted in the turn after: the prefix would
+#: break in every turn. ``scripts/eval/fre1990/prefix_breaks.py`` counts it.
+PROTECT_NEWEST_RATIO = 0.25
+
 #: The tools whose kept result depends on a path: only a path in the session workspace is kept.
 _PATH_TOOLS = frozenset({"read", "write", "edit"})
 _WORKSPACE_PREFIX = "/workspace/"
@@ -596,6 +608,10 @@ def store_turn(
             call.call_id for calls in rounds for call in calls if call.call_id and call.kept
         )
         stored, covered, complete = _store_sent_groups(sent, kept_ids, prefix, trace_id)
+        # The turn is complete only when no retained round follows in the plain form. A round
+        # that follows is stored without the text before its calls, so the notes must stay on
+        # the answer row.
+        complete = complete and all(call.call_id in covered for calls in rounds for call in calls)
         messages.append({"role": "user", "content": sent.user, "complete": complete})
         messages.extend(stored)
     number = sum(len(m.get("tool_calls") or ()) for m in messages)
@@ -811,6 +827,26 @@ def _estimate(messages: Sequence[dict[str, Any]]) -> int:
     return sum(estimate_message_tokens(m) for m in messages)
 
 
+def _all_stubs(unit: _Unit) -> _Unit:
+    """Return the unit as it is when every result that may be a stub is one.
+
+    The recalled-memory result and a line of the harness stay, as they do in the eviction.
+    """
+    if unit.exchange is None:
+        return unit
+    ids = {
+        str(m["tool_call_id"])
+        for m in unit.exchange.body
+        if m["role"] == "tool" and not m.get(_LINE_KEY) and m.get("name") != MEMORY_RECALL_TOOL
+    }
+    return _Unit(
+        messages=unit.messages,
+        exchange=unit.exchange,
+        evicted=unit.evicted | ids,
+        rows=unit.rows,
+    )
+
+
 def _unit_size(unit: _Unit) -> int:
     """Estimate the tokens of one turn as it is rendered now.
 
@@ -945,46 +981,66 @@ def _flatten(units: Sequence[_Unit]) -> list[dict[str, Any]]:
     return out
 
 
-def _eviction_order(tools: Sequence[tuple[int, Mapping[str, Any]]]) -> list[tuple[int, str]]:
+def _eviction_order(
+    tools: Sequence[tuple[int, Mapping[str, Any]]], limit: int
+) -> list[tuple[int, str]]:
     """Order the results that the limit may turn into stubs.
 
     The pieces of earlier results go first, oldest first: a search found them, and it can find
     them again. Then the results of the tools, oldest first. The newest result of a tool stays,
-    whatever its size. The recalled-memory result, a line of the harness and a stub are never
+    unless it is larger than ``PROTECT_NEWEST_RATIO`` of the limit. The recalled-memory result, a line of the harness and a stub are never
     here: the memory result is small, the prefix needs it, and it is not a result of a tool that
     the owner can ask for again.
 
     Args:
         tools: ``(unit index, tool message)`` in the order of the history.
+        limit: The history limit, in estimated tokens.
 
     Returns:
         ``(unit index, call id)`` in the order of eviction.
     """
     pieces: list[tuple[int, str]] = []
-    results: list[tuple[int, str]] = []
+    results: list[tuple[int, str, Mapping[str, Any]]] = []
     for index, message in tools:
         name = message.get("name")
         if message.get(_LINE_KEY) or name == MEMORY_RECALL_TOOL:
             continue
-        target = pieces if name == EARLIER_RESULTS_TOOL else results
-        target.append((index, str(message["tool_call_id"])))
-    return pieces + results[:-1]
+        if name == EARLIER_RESULTS_TOOL:
+            pieces.append((index, str(message["tool_call_id"])))
+        else:
+            results.append((index, str(message["tool_call_id"]), message))
+    newest_tokens = int(results[-1][2].get(_RESULT_TOKENS_KEY) or 0) if results else 0
+    if newest_tokens > PROTECT_NEWEST_RATIO * limit:
+        return pieces + [(i, c) for i, c, _ in results]
+    return pieces + [(i, c) for i, c, _ in results[:-1]]
+
+
+def _strings_of(value: Any) -> list[str]:
+    """Return every non-empty string value of a decoded JSON document, in order."""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings_of(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings_of(item)]
+    return []
 
 
 def _searchable_text(content: str) -> str:
     """Return the text of a stored result, as the search should read it.
 
-    A tool result is stored as the JSON that the tool layer returned: ``{"ok": true, "text": ...}``.
-    In that form the line ends are the two characters backslash and ``n``, and a non-ASCII
-    character is an escape with a backslash and ``u``, so the splitter finds no line end and a pattern for a value
-    with such a character cannot match. The search reads the decoded text. Any other form (a
-    failure, text that is no JSON, a payload with no ``text``) stays as it is.
+    A tool result is stored as the JSON that the tool layer returned: ``{"ok": true, "text": ...}``
+    for a page, ``{"exit_code": 0, "stdout": ...}`` for a command. In that form the line ends are
+    the two characters backslash and ``n``, and a non-ASCII character is an escape with a backslash
+    and ``u``, so the splitter finds no line end and a pattern for a value with such a character
+    cannot match. The search reads the decoded text: the ``text`` of the payload, else every string
+    value of it, one for each line. Text that is no JSON stays as it is.
 
     Args:
         content: The stored result, with or without the replay header.
 
     Returns:
-        The decoded ``text`` of the payload, or ``content`` without the header.
+        The decoded text, or ``content`` without the header.
     """
     body = _without_header(content)
     try:
@@ -993,7 +1049,7 @@ def _searchable_text(content: str) -> str:
         return body
     if isinstance(payload, dict) and isinstance(payload.get("text"), str):
         return str(payload["text"])
-    return body
+    return "\n".join(_strings_of(payload)) or body
 
 
 def _search_results(
@@ -1059,11 +1115,13 @@ def load_history(
     """Build the history of the next turn from the stored rows and exchanges.
 
     Within the limit, every result is replayed whole. Over the limit, results become stubs one at
-    a time, until the history is at ``EVICT_TARGET_RATIO`` of the limit (``EVICT_TARGET_RATIO_WITH_SEARCH`` with a question): the pieces of earlier
-    results first, then the results of the tools, oldest first. The newest result of a tool never
-    does, and neither does a recalled-memory result (results that were evicted before stay
-    stubs). If the history is still over the limit, whole old turns go, from a user row on, and
-    the newest turn always stays.
+    a time, until the history is at ``EVICT_TARGET_RATIO`` of the limit
+    (``EVICT_TARGET_RATIO_WITH_SEARCH`` with a question): the pieces of earlier results first,
+    then the results of the tools, oldest first. The newest result of a tool does not (unless it
+    is larger than ``PROTECT_NEWEST_RATIO`` of the limit), and neither does a recalled-memory
+    result (results that were evicted before stay stubs). When the turns, with every result a stub,
+    fill more than the target, whole old turns go first, from a user row on, in blocks of
+    ``DROP_STRIDE_TURNS`` turns. The newest turn always stays.
 
     With ``question``, the originals of the results that are not whole in the history are searched
     for it, and the best pieces come back in ``search_block``. The pieces join the history when
@@ -1088,9 +1146,25 @@ def load_history(
     # stored with it. A turn changes size only when one of its results becomes a stub.
     sizes = [_unit_size(unit) for unit in units]
     total = sum(sizes)
+    ratio = EVICT_TARGET_RATIO if question is None else EVICT_TARGET_RATIO_WITH_SEARCH
+    target = int(limit_tokens * ratio)
+    dropped = 0
+    if total > target:
+        # The turns that stay are chosen first, and only from what no later turn can change: the
+        # size of each turn when every result of it is a stub. That size never changes, so the
+        # start of the history never moves back, and whole turns go in blocks, so it moves once in
+        # several turns. A result in a turn that is gone is not evicted: it would change nothing.
+        floor = [_unit_size(_all_stubs(unit)) for unit in units]
+        rest = sum(floor)
+        first = 0
+        while first < len(units) - 1 and (rest > target or first % DROP_STRIDE_TURNS):
+            rest -= floor[first]
+            dropped += units[first].rows
+            first += 1
+        if first:
+            units, sizes = units[first:], sizes[first:]
+            total = sum(sizes)
     if total > limit_tokens:
-        ratio = EVICT_TARGET_RATIO if question is None else EVICT_TARGET_RATIO_WITH_SEARCH
-        target = int(limit_tokens * ratio)
         candidates = _eviction_order(
             [
                 (index, message)
@@ -1098,7 +1172,8 @@ def load_history(
                 if unit.exchange is not None
                 for message in unit.exchange.body
                 if message["role"] == "tool"
-            ]
+            ],
+            limit_tokens,
         )
         for index, call_id in candidates:
             if total <= target:
@@ -1116,18 +1191,24 @@ def load_history(
             size = _unit_size(units[index])
             total += size - sizes[index]
             sizes[index] = size
-    dropped = 0
-    while total > limit_tokens and len(units) > 1:
-        dropped += units[0].rows
-        total -= sizes[0]
-        units, sizes = units[1:], sizes[1:]
     messages = _flatten(units)
     results = _search_results(units, exchanges, rows) if question is not None else ()
-    search_block = (
-        evicted_search.render_pieces(evicted_search.find_pieces(question, results)) or None
-        if question is not None
-        else None
-    )
+    search_block = None
+    if question is not None:
+        in_view = evicted_search.seen_pieces(
+            [
+                str(m.get("content", ""))
+                for m in messages
+                if m.get("name") == EARLIER_RESULTS_TOOL
+                and not str(m.get("content", "")).startswith(EVICTED_PREFIX)
+            ]
+        )
+        search_block = (
+            evicted_search.render_pieces(
+                evicted_search.find_pieces(question, results, seen=in_view)
+            )
+            or None
+        )
     if dropped:
         log.info("session_history_turns_dropped", trace_id=trace_id, rows=dropped)
         kept = {unit.exchange.trace_id for unit in units if unit.exchange is not None}

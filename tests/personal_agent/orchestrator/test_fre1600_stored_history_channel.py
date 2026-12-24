@@ -7,7 +7,9 @@ stored session. In every turn-2 request, each marker may appear only in a tool r
 answers an earlier tool call: never in a system, user or assistant message.
 
 The service's own write path is inline code in ``service/app.py`` that this test cannot call.
-``_store_turn`` and ``_load_session`` mirror it, with the lines cited.
+``_store_turn`` mirrors it. ``_load_session`` calls the real history window of the service
+(``_apply_history_window``, FRE-1990). The kept tool results of FRE-1990 have their own tests in
+``tests/personal_agent/service/test_fre1990_keep_tool_results.py``, which call the real functions.
 """
 
 from __future__ import annotations
@@ -167,9 +169,10 @@ def _load_session(orchestrator: Any, stored: Sequence[dict[str, Any]]) -> None:
     from personal_agent.config import settings
     from personal_agent.governance.models import Mode
     from personal_agent.orchestrator import Channel
+    from personal_agent.service.app import _apply_history_window
 
-    max_history = settings.conversation_max_history_messages
-    prior = list(stored)[-max_history:] if max_history > 0 else list(stored)
+    # FRE-1990: the real window function of the service, not a copy of its slice.
+    prior, _ = _apply_history_window(stored, settings.conversation_max_history_messages)
     manager = orchestrator.session_manager
     if manager.get_session(_SESSION) is None:
         manager.create_session(Mode.NORMAL, Channel.CHAT, session_id=_SESSION)

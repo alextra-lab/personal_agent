@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from personal_agent.orchestrator.channels import Channel
     from personal_agent.orchestrator.constraint_options import ConstraintDecision
     from personal_agent.orchestrator.expansion_types import ExpansionPlan, PhaseResult, SkipReason
+    from personal_agent.orchestrator.session_history import RetainedCall
     from personal_agent.orchestrator.sub_agent_types import SubAgentResult
     from personal_agent.transport.turn_summary import TurnNote
 
@@ -485,6 +486,13 @@ class ExecutionContext:
     # of the current messages, so it stays right after the list is compacted. 0 before the
     # turn's first call.
     prompt_overhead_tokens: int = 0
+    # FRE-1990: the calls of this turn whose results a later turn may read, one list for each
+    # assistant message. Filled only when ``conversation_keep_tool_results`` is on. The service
+    # stores them after the turn.
+    turn_tool_rounds: list[list[RetainedCall]] = field(default_factory=list)
+    # FRE-1990: ``(trace_id, call_id)`` of each replayed result that this turn replaced by a stub
+    # before the compressor ran. The service stores the mark.
+    evicted_results: list[tuple[str, str]] = field(default_factory=list)
     # FRE-1863: set when a within-turn compaction left the prompt at or over the trigger and the
     # turn was sent to its answer. The gate then does not compact again on the answering call.
     compaction_gave_up: bool = False
@@ -819,9 +827,15 @@ class OrchestratorResult(TypedDict, total=False):
         trace_id: Trace ID for telemetry correlation.
         error_category: ``ClassifiedError.category`` when the turn ended on an error. Absent
             for a turn that did not.
+        tool_rounds: The calls of the turn whose results a later turn may read (FRE-1990). Absent
+            when ``conversation_keep_tool_results`` is off.
+        evicted_results: ``(trace_id, call_id)`` of each result of an earlier turn that this turn
+            replaced by a stub (FRE-1990). Absent when none.
     """
 
     reply: str
     steps: list[OrchestratorStep]
     trace_id: str | None
     error_category: str
+    tool_rounds: list[list[RetainedCall]]
+    evicted_results: list[tuple[str, str]]

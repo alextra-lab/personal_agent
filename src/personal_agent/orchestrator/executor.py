@@ -111,6 +111,7 @@ from personal_agent.orchestrator.loop_gate import (
 )
 from personal_agent.orchestrator.routing import is_memory_recall_query
 from personal_agent.orchestrator.session import SessionManager
+from personal_agent.orchestrator.session_history import EVICTED_PREFIX
 from personal_agent.orchestrator.skills import skills_for_tools, tools_revealed_by
 from personal_agent.orchestrator.time_anchor import (
     format_utc_minute,
@@ -1427,6 +1428,133 @@ async def _maybe_pause_for_constraint(
         )
 
     return ConstraintDecision(action_id, resolution)
+
+
+def _withhold_history(ctx: "ExecutionContext", reader: str, model_key: str | None = None) -> bool:
+    """Give a reader that may not see kept tool results the history of before FRE-1990.
+
+    The service loads the history for the local model that the session binds, up to the history
+    limit. A turn with an image or a PDF answers from the vision role, which can be paid. The
+    paid compressor and a helper read the history too. Each of them gets the user text and the
+    answers, cut to ``conversation_max_history_messages``, and no replayed tool exchange. With the
+    switch off nothing was loaded, so nothing changes.
+
+    Args:
+        ctx: Execution context. ``messages`` and ``turn_request_index`` change when it cuts.
+        reader: Who reads the history, for the log.
+        model_key: The deployment key that answers. ``None`` means the reader is paid by rule
+            (the compressor). A deployment that cannot be resolved counts as paid.
+
+    Returns:
+        True when messages were removed.
+    """
+    from personal_agent.config.model_loader import resolve_active_deployment  # noqa: PLC0415
+    from personal_agent.orchestrator.session_history import withhold_history  # noqa: PLC0415
+
+    if not settings.conversation_keep_tool_results:
+        return False
+    if model_key is not None:
+        deployment = resolve_active_deployment(model_key=model_key)
+        if deployment is not None and deployment.is_local:
+            return False
+    removed = withhold_history(
+        ctx.messages, ctx.turn_request_index, settings.conversation_max_history_messages
+    )
+    if removed and ctx.turn_request_index is not None:
+        ctx.turn_request_index -= removed
+    if removed:
+        log.info(
+            "kept_tool_results_withheld",
+            trace_id=ctx.trace_id,
+            session_id=ctx.session_id,
+            reader=reader,
+            model_key=model_key,
+            messages_removed=removed,
+        )
+    return removed > 0
+
+
+def _evict_replayed_results(
+    ctx: "ExecutionContext", target_tokens: int, trigger_tokens: int
+) -> bool:
+    """Replace the results of earlier turns by stubs, oldest first, one result at a time.
+
+    Runs before the in-turn compaction. It stops at the first result after which the prompt is
+    under the target, so the stubs stay as few as the size needs. The newest replayed result
+    stays.
+
+    Args:
+        ctx: Execution context. ``messages`` changes in place, and ``evicted_results`` grows.
+        target_tokens: The size to reach.
+        trigger_tokens: The size under which no compaction is needed.
+
+    Returns:
+        True when the prompt is under the trigger now, so the compaction is not needed.
+    """
+    from personal_agent.orchestrator.session_history import evict_replayed_results  # noqa: PLC0415
+
+    def _size() -> int:
+        return ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages)
+
+    done = evict_replayed_results(
+        ctx.messages, ctx.turn_request_index, fits=lambda: _size() < target_tokens
+    )
+    if not done:
+        return False
+    ctx.evicted_results.extend(mark for mark in done if mark not in ctx.evicted_results)
+    log.info(
+        "replayed_tool_results_evicted",
+        trace_id=ctx.trace_id,
+        session_id=ctx.session_id,
+        results=len(done),
+        estimated_prompt_tokens=_size(),
+        trigger_tokens=trigger_tokens,
+    )
+    return _size() < trigger_tokens
+
+
+def _record_retained_calls(
+    ctx: "ExecutionContext",
+    tool_calls: list[dict[str, Any]],
+    raw_contents: dict[str, str],
+    registry: ToolRegistry,
+) -> None:
+    """Note the calls of one round whose results a later turn may read (FRE-1990).
+
+    A call is kept when its tool declares ``result_retention="session"`` (``read`` only for a
+    ``/workspace`` path), the tool layer ran it, and its arguments are a JSON object. A call that
+    the gate blocked or that failed before dispatch has no raw result here and is left out.
+
+    Args:
+        ctx: Execution context. ``turn_tool_rounds`` gets one list for the round.
+        tool_calls: The tool calls of the assistant message.
+        raw_contents: The result of each dispatched call, by call id, as the tool layer returned it.
+        registry: The registry that holds the tool definitions.
+    """
+    from personal_agent.orchestrator.session_history import (  # noqa: PLC0415
+        RetainedCall,
+        is_retained,
+    )
+
+    kept: list[RetainedCall] = []
+    for tool_call in tool_calls:
+        content = raw_contents.get(tool_call.get("id", ""))
+        function = tool_call.get("function", {})
+        name = function.get("name", "")
+        if content is None or not name:
+            continue
+        try:
+            arguments = json.loads(function.get("arguments", "{}"))
+        except json.JSONDecodeError:
+            continue
+        found = registry.get_tool(name)
+        if not isinstance(arguments, dict) or not is_retained(
+            found[0] if found else None, name, arguments
+        ):
+            continue
+        kept.append(RetainedCall(name=name, arguments=arguments, content=content))
+    if kept:
+        ctx.turn_tool_rounds.append(kept)
 
 
 def _build_assistant_tool_calls(
@@ -3485,6 +3613,8 @@ def _emit_conversation_context_loaded(
         messages_dropped_by_window: Messages that history window cut (FRE-1673). Unlike
             ``messages_truncated``, this is measured on every path.
     """
+    # FRE-1990: the replayed tool results of earlier turns carry the ``trace_id`` of their turn.
+    replayed = [m for m in ctx.messages if m.get("role") == "tool" and "trace_id" in m]
     log.info(
         "conversation_context_loaded",
         trace_id=ctx.trace_id,
@@ -3495,6 +3625,10 @@ def _emit_conversation_context_loaded(
         estimated_tokens=estimated_tokens,
         stored_messages_before_window=stored_messages_before_window,
         messages_dropped_by_window=messages_dropped_by_window,
+        replayed_tool_results=len(replayed),
+        evicted_tool_results=sum(
+            1 for m in replayed if str(m.get("content", "")).startswith(EVICTED_PREFIX)
+        ),
     )
 
 
@@ -7703,6 +7837,10 @@ async def _apply_llm_call_success(
         span_id=span_id,
         model_role=model_role.value,
         tokens=total_tokens,
+        # FRE-1990: what the estimate cannot see (system prompt, tool definitions, estimator
+        # error). The history limit is set against it.
+        input_tokens=prompt_tokens,
+        prompt_overhead_tokens=ctx.prompt_overhead_tokens,
     )
     # Record step
     step: OrchestratorStep = {
@@ -7959,6 +8097,17 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
 
     _trigger = hard_compression_trigger(_window, _reserve)
     _target = int(_trigger * _COMPACTION_TARGET_RATIO)
+    # FRE-1990: results that an earlier turn left in the history go first, as stubs. They are
+    # stored data that the owner can fetch again, and the compressor is a paid call. The
+    # compaction runs only when the stubs are not enough.
+    if _evict_replayed_results(ctx, _target, _trigger):
+        return
+    # The compressor is a paid call. It reads the history of today, not the stored rows or the
+    # replayed pairs. When that cut is enough, no compressor call is needed.
+    if _withhold_history(ctx, "compressor") and (
+        ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages) < _trigger
+    ):
+        return
     # The most a prompt can hold while a full-size reply still fits the window.
     _hard_limit = max(
         int(_window * settings.within_session_hard_threshold_ratio), _window - _max_out
@@ -8204,6 +8353,7 @@ async def step_llm_call(
             model_key=get_current_selection(model_role.value),
         )
         effective_model_key = _effective_attachment_routing_key(ctx, model_role.value)
+        _withhold_history(ctx, "answering_model", effective_model_key)
 
         # ADR-0074 §8c / FRE-693: log the routing decision only when this turn
         # carries a raster image (always evaluated by _resolve_vision_routing_key,
@@ -9349,6 +9499,7 @@ async def step_tool_execution(
     # tool_call_id — the success bit + path arg the transcript message does not
     # carry, needed by the intra-turn digest pass for read→write pinning.
     digest_sidecar: dict[str, dict[str, Any]] = {}
+    raw_contents: dict[str, str] = {}
 
     for tool_call in tool_calls:
         tool_call_id = tool_call.get("id", "")
@@ -9598,6 +9749,9 @@ async def step_tool_execution(
             )
 
         content: str = dr["content"]
+        # FRE-1990: the result as the tool layer returned it, before the gate advice and the
+        # citation marker of this turn. A later turn reads this form.
+        raw_contents[dr["tool_call_id"]] = content
 
         # Inject gate advisory hint into content for advisory decisions
         _ADVISORY_DECISIONS = frozenset(
@@ -9727,6 +9881,10 @@ async def step_tool_execution(
                 store=_digest_store,
                 bus=None,
             )
+
+    # FRE-1990: keep the results that a later turn may read.
+    if settings.conversation_keep_tool_results:
+        _record_retained_calls(ctx, tool_calls, raw_contents, tool_layer.registry)
 
     # Append all tool results to messages (digested in place above when enabled).
     ctx.messages.extend(tool_results)
@@ -9934,6 +10092,12 @@ async def execute_task_safe(
             "steps": ctx.steps,
             "trace_id": ctx.trace_id,
         }
+        # FRE-1990: what the service stores for the next turns. Keys are absent when the
+        # switch is off, so the result is the one of today.
+        if ctx.turn_tool_rounds:
+            result["tool_rounds"] = ctx.turn_tool_rounds
+        if ctx.evicted_results:
+            result["evicted_results"] = ctx.evicted_results
 
         if ctx.error:
             # FRE-398: use pre-classified error when available (set by step_llm_call);

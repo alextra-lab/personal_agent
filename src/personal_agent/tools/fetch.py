@@ -772,6 +772,7 @@ async def _extract_pdf_text(body: bytes, url: str) -> str:
 
 
 fetch_url_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="fetch_url",
     description=(
         "Fetch one web page by URL and return its readable text, with HTML tags, scripts, "

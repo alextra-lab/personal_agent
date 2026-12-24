@@ -576,6 +576,33 @@ class SessionModelSelectionModel(Base):
     )
 
 
+class SessionToolExchangeModel(Base):
+    """SQLAlchemy model for the session_tool_exchanges table (FRE-1990).
+
+    One row for each turn of a session that used a tool whose result a later turn may read.
+    ``messages`` holds whole pairs only: an assistant message with its tool calls and the tool
+    messages that answer them. ``evicted_at`` is set when the history limit first replaced the
+    results of the row by a short stub. The row goes with its session (ON DELETE CASCADE).
+    """
+
+    __tablename__ = "session_tool_exchanges"
+
+    session_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("sessions.session_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    trace_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=datetime.now, server_default=func.now()
+    )
+    messages: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
+    tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    evicted_calls: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default="{}"
+    )
+
+
 class ConsolidationAttemptModel(Base):
     """SQLAlchemy model for the consolidation_attempts table.
 

@@ -69,6 +69,7 @@ class EditError(ToolError[EditCode]):
 # ---------------------------------------------------------------------------
 
 edit_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="edit",
     description=(
         "Replace one exact string in an existing file with new text. "

@@ -69,6 +69,7 @@ from personal_agent.orchestrator.expansion_types import (
     SubAgentInterval,
 )
 from personal_agent.orchestrator.fallback_planner import generate_fallback_plan
+from personal_agent.orchestrator.session_history import without_replayed_exchanges
 from personal_agent.orchestrator.sub_agent import run_sub_agent
 from personal_agent.orchestrator.sub_agent_types import SubAgentResult, SubAgentSpec
 from personal_agent.orchestrator.tool_dispatch import get_shared_tool_execution_layer
@@ -1951,8 +1952,11 @@ class ExpansionController:
                 # cannot carry them to the worker.
                 task=_render_worker_task(task),
                 # FRE-1564: a type that can send text out is briefed by the task text alone.
+                # FRE-1990: the tool exchanges that earlier turns left in the history are not
+                # for a helper, which can be bound to a paid model. It gets the last four
+                # messages of today's history.
                 context=(
-                    messages[-4:]
+                    without_replayed_exchanges(messages)[-4:]
                     if messages and carries_conversation_context(WORKER_TYPES[task.type])
                     else []
                 ),

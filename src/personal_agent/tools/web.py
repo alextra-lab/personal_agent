@@ -39,6 +39,7 @@ class WebSearchError(ToolError[WebSearchCode]):
 
 
 web_search_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="web_search",
     description=(
         "Search the live web when you need a fact about the real world that you are not "

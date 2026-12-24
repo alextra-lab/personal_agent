@@ -1323,6 +1323,26 @@ class AppConfig(BaseSettings):
         ge=1,
         description="Maximum number of historical session messages to hydrate into orchestrator memory.",
     )
+    # FRE-1990: the tool results of earlier turns stay in the conversation.
+    conversation_keep_tool_results: bool = Field(
+        default=False,
+        description=(
+            "True keeps the tool results of earlier turns in the conversation until the history "
+            "limit (FRE-1990). False keeps today's form: the user text and the answer of the last "
+            "conversation_max_history_messages messages, and no tool result."
+        ),
+    )
+    conversation_history_limit_tokens: int = Field(
+        default=60_000,
+        ge=1_000,
+        description=(
+            "Largest history, in estimated tokens (tiktoken cl100k, which reads 12 to 23 percent "
+            "below the Qwen count), that a local model reads when conversation_keep_tool_results "
+            "is on (FRE-1990). Older tool results become short stubs, then whole old turns go. "
+            "A paid model reads no kept tool result: that is a rule, not a setting."
+        ),
+    )
+
     context_window_max_tokens: int = Field(
         default=48000,
         ge=500,

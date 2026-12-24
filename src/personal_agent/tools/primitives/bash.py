@@ -154,6 +154,7 @@ class BashError(ToolError[BashCode]):
 
 
 bash_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="bash",
     description=(
         "Run a shell command in the agent's container with /bin/bash -o pipefail -c; pipes, "

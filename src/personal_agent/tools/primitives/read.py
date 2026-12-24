@@ -81,6 +81,7 @@ class ReadError(ToolError[ReadCode]):
 # ---------------------------------------------------------------------------
 
 read_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="read",
     description=(
         "Read a text file and return its lines. By default it returns the first 200 lines "

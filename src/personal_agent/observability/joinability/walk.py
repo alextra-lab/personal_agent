@@ -56,6 +56,9 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
+# Reason text of the Elasticsearch capture check (FRE-1351): it counts, it does not compare.
+_ES_CAPTURES_NOT_BUILT = "not_built: capture documents are counted, not compared with another store"
+
 
 # ---------------------------------------------------------------------------
 # Helper — coerce UUID-shaped values to strings consistently.
@@ -95,7 +98,7 @@ class JoinabilityWalk:
 
     Attributes:
         pg_pool: asyncpg pool for Postgres (sessions / api_costs / metrics
-            / captures / reflections / consolidation / budget / artifacts).
+            / consolidation / budget / artifacts).
         es: AsyncElasticsearch client for agent-logs-* and agent-captains-*.
         neo4j_driver: Neo4j async driver for ``(:Turn)`` / ``(:Entity)``.
         redis: ``redis.asyncio`` client for stream best-effort checks.
@@ -172,8 +175,6 @@ class JoinabilityWalk:
         # 2. Postgres walks.
         await self._walk_api_costs(session_id, trace_ids, checks, orphans)
         await self._walk_metrics(trace_ids, checks, orphans)
-        await self._walk_captures(trace_ids, checks, orphans)
-        await self._walk_reflections(trace_ids, checks, orphans)
         await self._walk_consolidation(trace_ids, checks)
         await self._walk_budget_reservations(session_id, trace_ids, checks, orphans)
         await self._walk_artifacts(session_id, checks)
@@ -420,85 +421,6 @@ class JoinabilityWalk:
                 duration_ms=dur,
             )
         )
-
-    async def _walk_captures(
-        self,
-        trace_ids: set[str],
-        checks: list[SubstrateCheck],
-        orphans: list[Orphan],
-    ) -> None:
-        substrate = "postgres.captains_log_captures"
-        if self.pg_pool is None or not trace_ids:
-            checks.append(_skipped(substrate, "conditional", reason="no_trace_ids"))
-            return
-        t0 = time.perf_counter()
-        try:
-            uuid_list = [_to_uuid(t) for t in trace_ids]
-            async with self.pg_pool.acquire() as conn:
-                rows = await conn.fetch(
-                    "SELECT trace_id FROM captains_log_captures WHERE trace_id = ANY($1::uuid[])",
-                    uuid_list,
-                )
-        except Exception as exc:  # noqa: BLE001
-            checks.append(_errored(substrate, "conditional", exc, t0))
-            return
-        dur = _dur_ms(t0)
-        status: Literal["green", "yellow", "red", "skipped"] = "green"
-        for r in rows:
-            if r["trace_id"] is None:
-                status = "red"
-                orphans.append(
-                    Orphan(
-                        substrate=substrate,
-                        kind="missing_identity",
-                        detail={"row": "captures"},
-                        severity="red",
-                    )
-                )
-        checks.append(
-            SubstrateCheck(
-                substrate=substrate,
-                expected="conditional",
-                observed_count=len(rows),
-                status=status,
-                duration_ms=dur,
-            )
-        )
-
-    async def _walk_reflections(
-        self,
-        trace_ids: set[str],
-        checks: list[SubstrateCheck],
-        orphans: list[Orphan],
-    ) -> None:
-        substrate = "postgres.captains_log_reflections"
-        if self.pg_pool is None or not trace_ids:
-            checks.append(_skipped(substrate, "conditional", reason="no_trace_ids"))
-            return
-        t0 = time.perf_counter()
-        try:
-            uuid_list = [_to_uuid(t) for t in trace_ids]
-            async with self.pg_pool.acquire() as conn:
-                rows = await conn.fetch(
-                    "SELECT trace_id FROM captains_log_reflections WHERE trace_id = ANY($1::uuid[])",
-                    uuid_list,
-                )
-        except Exception as exc:  # noqa: BLE001
-            checks.append(_errored(substrate, "conditional", exc, t0))
-            return
-        dur = _dur_ms(t0)
-        checks.append(
-            SubstrateCheck(
-                substrate=substrate,
-                expected="conditional",
-                observed_count=len(rows),
-                status="green",
-                duration_ms=dur,
-            )
-        )
-        # Foreign key is enforced by the schema (REFERENCES captures(trace_id))
-        # so we don't dereference orphans here; a missing capture would have
-        # been caught in the previous check.
 
     async def _walk_consolidation(
         self,
@@ -883,18 +805,20 @@ class JoinabilityWalk:
             checks.append(_errored(substrate, "conditional", exc, t0))
             return
         hits = int(response.get("hits", {}).get("total", {}).get("value", 0))
+        # This check counts documents. It compares them with no other store: the Postgres
+        # capture table never held a row and was dropped (FRE-1351), and the disk store is a
+        # Docker volume that this process cannot read. A count is not a verified join, so the
+        # status is "skipped" (neutral for the run outcome), not "green". The count stays.
         checks.append(
             SubstrateCheck(
                 substrate=substrate,
                 expected="conditional",
                 observed_count=hits,
-                status="green",
+                status="skipped",
                 duration_ms=_dur_ms(t0),
+                error=_ES_CAPTURES_NOT_BUILT,
             )
         )
-        # ES↔PG reconciliation deferred to a dedicated check once the
-        # Captain's Log canonicalization FRE lands and the doc_id contract
-        # is firmer. Mark orphans variable to silence linters.
         _ = orphans
 
     async def _walk_es_reflections(

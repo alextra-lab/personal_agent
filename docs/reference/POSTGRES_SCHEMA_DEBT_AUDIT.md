@@ -18,26 +18,21 @@ is cheap and safe. Removed from `docker/postgres/init.sql` (fresh installs) and 
 for existing databases via `docker/postgres/migrations/0024_drop_dead_embeddings_table.sql`.
 The `vector` extension itself stays enabled — `artifacts.embedding` still depends on it.
 
-## `captains_log_captures` / `captains_log_reflections` — **KEEP**, document
+## `captains_log_captures` / `captains_log_reflections` — **DROP** (done, FRE-1351)
 
-Live Captain's Log data goes to **Elasticsearch**, not these Postgres tables
-(`captains_log/capture.py:write_capture`, ES-only — no asyncpg call in that module).
-No live write or read path in application logic. However the tables are not dead
-weight to drop:
+Live Captain's Log data goes to **Elasticsearch** and to JSON files on disk, not to these
+Postgres tables. No code ever wrote a row (0 rows in production on 2026-12-24). This audit kept
+them for two consumers (the joinability walk and `scripts/cleanup_eval_data.py`). Both only read
+or deleted rows that did not exist, so FRE-1351 removed both consumers. The tables left
+`docker/postgres/init.sql`, and existing databases drop them with
+`docker/postgres/migrations/0056_drop_dead_captains_log_tables.sql`. The migration counts the rows
+first and stops with an error when a table holds one.
 
-- `observability/joinability/walk.py` cross-references them (`SELECT trace_id FROM
-  captains_log_captures|reflections WHERE trace_id = ANY(...)`) as part of the
-  cross-substrate joinability integrity checker.
-- `scripts/cleanup_eval_data.py` issues `DELETE FROM` both tables as part of eval-data
-  purge (`AGENT_LINEAR_API_KEY`-gated maintenance tooling).
-
-Decision: keep the schema for these two consumers; no migration needed. Note for
-future readers: `telemetry/lifecycle.py` / `lifecycle_manager.py` / `brainstem/scheduler.py`
-also use the strings `"captains_log_captures"` / `"captains_log_reflections"` as labels
-for a **separate, file-based** JSON archive (`telemetry/captains_log/**/*.json`) — that
-code has no Postgres/asyncpg dependency at all and is documented independently in
-[`DATA_LIFECYCLE.md`](DATA_LIFECYCLE.md). Same names, two unrelated data stores — don't
-conflate them when tracing either system.
+Note for future readers: `telemetry/lifecycle.py` / `lifecycle_manager.py` / `brainstem/scheduler.py`
+still use the strings `"captains_log_captures"` / `"captains_log_reflections"` as labels
+for the **file-based** JSON archive (`telemetry/captains_log/**/*.json`) and for the Elasticsearch
+retention. That code has no Postgres dependency and is documented in
+[`DATA_LIFECYCLE.md`](DATA_LIFECYCLE.md). The names are the same, the stores are not.
 
 ## `metrics` — **KEEP**, document (write path not yet live)
 

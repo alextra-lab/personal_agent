@@ -44,8 +44,8 @@ def _active_trace_id() -> str | None:
 
     An OpenTelemetry context with no recording span reports an all-zero trace id
     that ``is_valid`` rejects. Never adopt it: rendered as hex it coerces to the
-    nil UUID, which would collide on every row sharing it and violate
-    ``captains_log_captures.trace_id NOT NULL UNIQUE``.
+    nil UUID, which would collide on every record sharing it and break the
+    uniqueness of a trace id in the stores that key on it.
 
     Returns:
         The active span's trace id as 32 lowercase hex characters, or ``None``

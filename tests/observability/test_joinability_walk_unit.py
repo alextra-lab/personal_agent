@@ -42,12 +42,15 @@ class FakePgConn:
 
     def __init__(self, responses: dict[str, Any]) -> None:
         self.responses = responses
+        self.queries: list[str] = []
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
+        self.queries.append(sql)
         key = _sql_key(sql)
         return self.responses.get(key, None)
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
+        self.queries.append(sql)
         key = _sql_key(sql)
         return self.responses.get(key, [])
 
@@ -72,8 +75,6 @@ def _sql_key(sql: str) -> str:
     for token in (
         "sessions",
         "api_costs",
-        "captains_log_captures",
-        "captains_log_reflections",
         "consolidation_attempts",
         "budget_reservations",
         "artifacts",
@@ -138,8 +139,6 @@ def _green_pg(trace_ids: list[str] = [TRACE_A, TRACE_B]) -> FakePgPool:
                 ),
                 "api_costs": cost_rows,
                 "metrics": [],
-                "captains_log_captures": [_row(trace_id=uuid.UUID(t)) for t in trace_ids],
-                "captains_log_reflections": [],
                 "consolidation_attempts": [],
                 "budget_reservations": [],
                 "artifacts": [],
@@ -235,8 +234,6 @@ def _green_pg_with_user_id(user_id: str = ANCHOR_USER_ID) -> FakePgPool:
                 ),
                 "api_costs": cost_rows,
                 "metrics": [],
-                "captains_log_captures": [],
-                "captains_log_reflections": [],
                 "consolidation_attempts": [],
                 "budget_reservations": [],
                 "artifacts": [],
@@ -411,8 +408,6 @@ async def test_red_when_api_costs_has_null_session_id(ctx: Any) -> None:
                 ),
                 "api_costs": cost_rows,
                 "metrics": [],
-                "captains_log_captures": [],
-                "captains_log_reflections": [],
                 "consolidation_attempts": [],
                 "budget_reservations": [],
                 "artifacts": [],
@@ -450,8 +445,6 @@ def _pg_with_budget_reservations(reservation_rows: list[Any]) -> FakePgPool:
                     _row(id=1, trace_id=uuid.UUID(TRACE_A), session_id=uuid.UUID(SESSION_ID))
                 ],
                 "metrics": [],
-                "captains_log_captures": [],
-                "captains_log_reflections": [],
                 "consolidation_attempts": [],
                 "budget_reservations": reservation_rows,
                 "artifacts": [],
@@ -1152,3 +1145,41 @@ async def test_user_id_check_yellow_when_neo4j_raises(ctx: Any) -> None:
         c for c in doc.substrate_checks if c.substrate == "neo4j.claim_person_user_id"
     )
     assert neo4j_check.status == "yellow"
+
+
+# ---------------------------------------------------------------------------
+# FRE-1351 — the dead Postgres captures/reflections tables are not queried
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_walk_sends_no_query_to_the_dropped_captains_log_tables(ctx: Any) -> None:
+    """The walk neither queries nor reports the two dropped Postgres tables (FRE-1351)."""
+    pg = _green_pg()
+    walk = _build_walk(pg_pool=pg, es=_green_es(), neo4j=_green_neo4j(), ctx=ctx)
+    doc = await walk.run(SESSION_ID, source="cli", window_hours=24, random_seed=0)
+
+    assert pg._conn.queries, "the fake connection must record queries, or this test proves nothing"
+    assert not [q for q in pg._conn.queries if "captains_log" in q.lower()]
+    assert not [c for c in doc.substrate_checks if c.substrate.startswith("postgres.captains_log")]
+
+
+@pytest.mark.asyncio
+async def test_es_captures_check_is_not_reported_green_while_the_comparison_is_not_built(
+    ctx: Any,
+) -> None:
+    """The walk counts ES capture docs but compares them with nothing (FRE-1351).
+
+    The count stays. The status must not claim a verified join: ``skipped`` is neutral for
+    the run outcome and the error text names why.
+    """
+    walk = _build_walk(pg_pool=_green_pg(), es=_green_es(), neo4j=_green_neo4j(), ctx=ctx)
+    doc = await walk.run(SESSION_ID, source="cli", window_hours=24, random_seed=0)
+
+    check = next(
+        c for c in doc.substrate_checks if c.substrate == "elasticsearch.captains_captures"
+    )
+    assert check.status == "skipped"
+    assert check.observed_count == 8
+    assert check.error is not None and check.error.startswith("not_built")
+    assert doc.outcome == "green", "a not-built check must not drag the run outcome"

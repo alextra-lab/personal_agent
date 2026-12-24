@@ -377,14 +377,12 @@ Connection: `AGENT_DATABASE_URL` (the restricted `seshat_app` role). Source: `sr
 
 The schema is in `docker/postgres/init.sql`. Changes for an existing database are in `docker/postgres/migrations/`. The project has no Alembic. Run the migrations as the `agent` superuser with `AGENT_DATABASE_ADMIN_URL`.
 
-The `public` schema has 18 tables, and the `sysgraph` schema has the tables of the self-improvement store.
+The `public` schema has 16 tables, and the `sysgraph` schema has the tables of the self-improvement store.
 
 | Table | Purpose |
 |-------|---------|
 | `sessions` | The conversations |
 | `metrics` | Time-series metrics |
-| `captains_log_captures` | Captain's Log captures |
-| `captains_log_reflections` | Captain's Log reflections |
 | `api_costs` | The cost of each paid API call |
 | `route_traces` | One row for each turn: the decision of the gateway and what the harness did |
 | `budget_policies`, `budget_counters`, `budget_reservations` | The budget gate |

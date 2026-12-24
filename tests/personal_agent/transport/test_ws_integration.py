@@ -1276,9 +1276,7 @@ class TestDevJobCard:
         client, _ = harness
         session_id = str(uuid4())
         client.post("/__test/open_turn", params={"session_id": session_id})
-        client.post(
-            "/__test/dev_job", params={"session_id": session_id}, json=_job_card("checking")
-        )
+        client.post("/__test/dev_job", params={"session_id": session_id}, json=_job_card("checking"))
         FakeJobCardStore.stored[session_id] = _job_card("delivering")
 
         with ws_connect(client, session_id, attach=True) as ws:

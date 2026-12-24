@@ -33,6 +33,9 @@ pytestmark = pytest.mark.integration
 _COLLECTOR_OTLP_HTTP_URL = os.environ.get(
     "FRE1070_COLLECTOR_OTLP_HTTP_URL", "http://localhost:4320"
 )
+# The dev compose stack publishes Tempo's query API here. The collector no longer prints spans
+# to its log (FRE-1982), so AC-1 reads the stored trace instead of the collector's output.
+_TEMPO_URL = os.environ.get("FRE1070_TEMPO_URL", "http://localhost:3200")
 _POLL_ATTEMPTS = 15
 _POLL_INTERVAL_SECONDS = 1
 
@@ -95,15 +98,10 @@ def _inject_span(trace_id: str, blocked_value: str, survives_value: str) -> None
     r.raise_for_status()
 
 
-def _collector_logs_since(seconds_ago: int) -> str:
-    result = subprocess.run(
-        ["docker", "compose", "logs", "--since", f"{seconds_ago}s", "otel-collector"],
-        cwd=repo_root(),
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return result.stdout
+def _stored_trace(trace_id: str) -> str:
+    """Return Tempo's JSON text for the trace, or an empty string while it is not stored yet."""
+    response = requests.get(f"{_TEMPO_URL}/api/traces/{trace_id}", timeout=5)
+    return response.text if response.status_code == 200 else ""
 
 
 class TestAC1RedactionFiresWithPositiveControl:
@@ -114,25 +112,23 @@ class TestAC1RedactionFiresWithPositiveControl:
         trace_id = uuid.uuid4().hex
         survives_value = f"fre1070-survives-{uuid.uuid4().hex}"
         blocked_value = "fre1070-should-be-deleted"
-        elapsed_budget = _POLL_ATTEMPTS * _POLL_INTERVAL_SECONDS + 10
 
         _inject_span(trace_id, blocked_value=blocked_value, survives_value=survives_value)
 
-        logs = ""
+        stored = ""
         for _ in range(_POLL_ATTEMPTS):
-            logs = _collector_logs_since(elapsed_budget)
-            if survives_value in logs:
+            stored = _stored_trace(trace_id)
+            if survives_value in stored:
                 break
             time.sleep(_POLL_INTERVAL_SECONDS)
 
-        assert survives_value in logs, (
-            "the non-matching control attribute never reached the Collector's debug "
-            "exporter — the positive control itself failed, so the redaction result below "
-            "would be meaningless"
+        assert survives_value in stored, (
+            "the non-matching control attribute never reached Tempo — the positive control "
+            "itself failed, so the redaction result below would be meaningless"
         )
-        assert blocked_value not in logs, (
+        assert blocked_value not in stored, (
             "the declared redaction rule did not fire — the blocked attribute survived to "
-            "the Collector's own output"
+            "the stored trace"
         )
 
 

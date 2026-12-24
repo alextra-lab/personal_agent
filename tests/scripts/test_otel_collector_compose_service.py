@@ -160,7 +160,7 @@ class TestOtelCollectorConfigFile:
         for name, spec in exporters.items():
             endpoint = spec.get("endpoint") if isinstance(spec, dict) else None
             if endpoint is None:
-                continue  # e.g. `debug` — stdout, not a network exporter
+                continue  # an exporter with no endpoint (none is declared today)
             host = _exporter_hostname(endpoint)
             assert host in _ALLOWED_EXPORTER_HOSTS, (
                 f"exporter {name!r} addresses off-box host {host!r} (endpoint={endpoint!r})"
@@ -171,7 +171,17 @@ class TestOtelCollectorConfigFile:
     def test_pipeline_wires_redaction_before_export(self) -> None:
         traces = self._config()["service"]["pipelines"]["traces"]
         assert "attributes/redaction" in traces["processors"]
-        assert set(traces["exporters"]) == {"otlp_grpc/tempo", "debug"}
+        assert set(traces["exporters"]) == {"otlp_grpc/tempo"}
+
+    def test_no_debug_exporter_prints_every_trace_to_the_log(self) -> None:
+        """FRE-1982 — a `debug` exporter at `detailed` wrote every span to the container log.
+
+        About 100 MB a day through Docker's log driver, for nobody to read. Tempo holds the
+        traces. The Mac collector keeps `basic` (a count per batch) and its own test pins it.
+        """
+        config = self._config()
+        assert "debug" not in config["exporters"]
+        assert "debug" not in config["service"]["pipelines"]["traces"]["exporters"]
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="requires the docker compose CLI")

@@ -4161,8 +4161,15 @@ def enforce_reasoning_declaration(config: "AppConfig", *, root: Path | None = No
     # Raising on it here would let a network condition refuse to boot the
     # application over a config file that had not changed. CI/pre-commit runs the
     # same check with the map present and blocks the deploy instead (ADR-0099 D4:
-    # safety blocks boot, policy blocks CI).
-    findings = [f for f in check_reasoning_declaration(resolved_root) if f.severity == "safety"]
+    # safety blocks boot, policy blocks CI). Because the boot path drops the policy
+    # half, it does not ask litellm at all (``verify_wire=False``): loading the SDK
+    # for findings that are then thrown away cost about 200 MB and 3 s for every
+    # process that reads the settings (FRE-1982).
+    findings = [
+        f
+        for f in check_reasoning_declaration(resolved_root, verify_wire=False)
+        if f.severity == "safety"
+    ]
     if not findings:
         return
     detail = "\n  ".join(str(finding) for finding in findings)

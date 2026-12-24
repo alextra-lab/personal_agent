@@ -423,3 +423,56 @@ class TestAnthropicBudgetHasNoReasoningLever:
 
     def test_an_anthropic_budget_model_with_no_declaration_is_exempt(self) -> None:
         assert check_reasoning_declaration(_FIXTURES / "anthropic_budget_exempt") == []
+
+
+def _safety(root: Path, *, verify_wire: bool) -> set[tuple[str, str]]:
+    """The safety findings of the reasoning check under *root*, as ``(check, message)`` pairs."""
+    return {
+        (f.check, f.message)
+        for f in check_reasoning_declaration(root, verify_wire=verify_wire)
+        if f.severity == "safety"
+    }
+
+
+class TestBootPathDoesNotAskLitellm:
+    """FRE-1982 — the boot path keeps the safety findings and never loads the SDK for them.
+
+    ``enforce_reasoning_declaration`` raises on safety findings only. Everything the check
+    asks litellm yields policy findings, so a boot that asks anyway loads about 200 MB for
+    findings it then drops. ``verify_wire=False`` stops before that part. These tests pin
+    that the safety result stays the same.
+    """
+
+    @pytest.mark.parametrize(
+        "root",
+        [_REPO_ROOT, *sorted(p for p in _FIXTURES.iterdir() if p.is_dir())],
+        ids=lambda p: p.name,
+    )
+    def test_safety_findings_do_not_depend_on_the_litellm_probe(self, root: Path) -> None:
+        assert _safety(root, verify_wire=False) == _safety(root, verify_wire=True)
+
+    def test_the_seeded_safety_negatives_still_fail_without_the_probe(self) -> None:
+        """A guard that finds nothing is not proved by a clean run: plant the violation."""
+        missing = [
+            f.check
+            for f in check_reasoning_declaration(
+                _FIXTURES / "reasoning_undeclared", verify_wire=False
+            )
+        ]
+        assert "reasoning_declaration_missing" in missing
+
+    @pytest.mark.parametrize("fixture", ["reasoning_ineffective", "reasoning_rejected"])
+    def test_policy_findings_need_the_probe_and_the_default_keeps_them(self, fixture: str) -> None:
+        root = _FIXTURES / fixture
+        assert [f.severity for f in check_reasoning_declaration(root)] == ["policy"]
+        assert check_reasoning_declaration(root, verify_wire=False) == []
+
+    def test_without_the_probe_litellm_is_not_asked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _fail(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("the boot path must not ask litellm")
+
+        monkeypatch.setattr("personal_agent.llm_client.reasoning.provider_reasoning_support", _fail)
+        monkeypatch.setattr("personal_agent.llm_client.reasoning.reasoning_wire_shape", _fail)
+        monkeypatch.setattr("personal_agent.config.config_guard.reasoning_wire_shape", _fail)
+        check_reasoning_declaration(_REPO_ROOT, verify_wire=False)
+        check_reasoning_declaration(_FIXTURES / "reasoning_rejected", verify_wire=False)

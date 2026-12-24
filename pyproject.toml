@@ -34,17 +34,14 @@ dependencies = [
   "jsonschema>=4.20.0",   # tool argument schema validation (ToolDefinition → JSON Schema)
   "typing-extensions>=4.8.0",  # extended type hints (TypedDict, etc.) for compatibility
   "psutil>=5.9.0",        # system metrics for sensor polling
-  "macmon-python>=0.1.0",  # Apple Silicon GPU metrics (no sudo required)
   "tenacity>=9.2.1",     # FRE-1938 — litellm imports it lazily when a call with num_retries fails (litellm.acompletion_with_retries); only dspy brought it in before. Locked 9.2.1
   "mcp>=2.2.0,<3",    # Model Context Protocol SDK for MCP Gateway integration - ADR-0011; FRE-1625 — litellm 1.106.0 imports mcp.types.CacheableResult (2.x) on every tool call (litellm #46045); was >=1.28.1,<2.0.0 (FRE-1323)
-  "pre-commit>=3.5.0",    # git hooks (required for all contributors)
   # Service layer (Phase 2.1)
   "fastapi>=0.165.2",     # async web framework for service API; FRE-1936 — GHSA-f56c-v883-vx8r fixed in 0.163.2, opentelemetry 1.46 needs 0.165.2 (was 0.142.0); FRE-1715 — service/app.py passes telemetry=, new in 0.142 (was 0.109.0)
   "uvicorn[standard]>=0.27.0",  # ASGI server for FastAPI
   # Database (PostgreSQL with async support)
   "sqlalchemy[asyncio]>=2.1.10",  # async ORM for database operations; FRE-1936 — GHSA-r8f3-r58r-x62g (SQL injection via crafted identifiers) fixed in 2.1.10 (was 2.0.25)
   "asyncpg>=0.29.0",      # async PostgreSQL driver
-  "alembic>=1.13.0",      # database migrations
   # Elasticsearch (async logging and search)
   "elasticsearch[async]>=8.11.0,<9.0.0",  # async Elasticsearch client (8.x for ES 8.19)
   # Neo4j (Phase 2.2 - memory graph)
@@ -56,8 +53,6 @@ dependencies = [
   "python-multipart>=0.0.36",  # FRE-1936 — same floor as the override (was 0.0.30; FRE-578)
   # Artifact substrate (ADR-0069 — R2-backed storage via S3 SDK)
   "aiobotocore>=2.13.0",
-  "pytest>=9.0.3",
-  "pytest-asyncio>=1.3.0",
   "pypdfium2>=5.16.0",  # FRE-1936 — PDFium update with CVE fixes in 5.15.0; tools/fetch.py parses web PDFs (was 5.11.0)
   "pillow>=13.0.0",  # FRE-1711 Dependabot — 41 advisories, all fixed in 13.0.0 (major bump; call sites checked) (was 12.3.0; FRE-1323)
   "opentelemetry-sdk>=1.46.2",  # FRE-1936 — routine bump (was 1.45.2); FRE-1793 — opentelemetry-api GHSA-mf5v-w3w3-f6cg is fixed in 1.45.2; the SDK pins the API exactly, so the family moves together (was 1.45.1; FRE-1711)
@@ -108,7 +103,6 @@ override-dependencies = [
   "idna>=3.15",  # FRE-579 Dependabot — PYSEC-2026-215 crafted input DoS
   "pip>=26.2",  # FRE-1530 — PYSEC-2026-3721 doubly-encoded index URLs write outside the target (was 26.1; FRE-579)
   "cryptography>=50.0.0",  # FRE-1323 Dependabot — GHSA-g6cj-pr64-35w5 (was 48.0.1, FRE-578)
-  "mako>=1.4.2",  # FRE-1711 Dependabot — one medium advisory fixed in 1.4.2 (was 1.3.12)
   "python-multipart>=0.0.36",  # FRE-1936 — GHSA-qj86-fwff-p8c8 (parser DoS) and GHSA-2mhv-3mch-9wvq (header parsing) fixed in 0.0.35; floor 0.0.36 (was 0.0.30; FRE-578)
   "pyjwt>=2.15.0",  # FRE-1530 — 13 advisories incl. CVE-2026-101918 (nested-JSON RecursionError) fixed in 2.15.0, CVE-2026-102265..102274 in 2.14.0 (was 2.13.0; FRE-578)
   "starlette>=1.11.2",  # FRE-1936 — GHSA-g2cf-gvmv-xqv6 (multipart charset DoS, 1.11.0), GHSA-r9ph-x68w-rx5r (trailing-newline path match, 1.11.1), GHSA-c375-xmjr-3hg8 (route regex backtracking, 1.11.2) (was 1.3.1; FRE-578)
@@ -118,7 +112,7 @@ override-dependencies = [
   "msgpack>=1.2.3",  # FRE-1711 — CVE-2026-114613 (pip-audit), transitive via cachecontrol (was 1.2.1; GHSA-6v7p-g79w-8964, FRE-1323)
   "anyio>=4.14.2",  # FRE-1530 — CVE-2026-63374, CVE-2026-64847
   "click>=8.3.3",  # FRE-1530 — PYSEC-2026-2132
-  "virtualenv>=21.14.10",  # FRE-1711 Dependabot — 13 advisories fixed through 21.14.9, plus GHSA-4f8h-vr72-p32c fixed in 21.14.10; via pre-commit, which the gateway image installs (was 21.7.13; FRE-1530)
+  "virtualenv>=21.14.10",  # FRE-1711 Dependabot — 13 advisories fixed through 21.14.9, plus GHSA-4f8h-vr72-p32c fixed in 21.14.10; via pre-commit, which is in the dev group since FRE-1982 and no longer in the gateway image (was 21.7.13; FRE-1530)
   "filelock>=4.2.1",  # FRE-1711 Dependabot — CVE-2026-112909/112910/112915/112935/112939, major bump; no src/ import, used by virtualenv and huggingface-hub (was 3.25.2)
   "fsspec>=2026.6.0",  # FRE-1711 Dependabot — PYSEC-2026-4217 (was 2026.2.0)
   "multidict>=6.9.1",  # FRE-1711 Dependabot — PYSEC-2026-4244 (was 6.7.1)
@@ -235,6 +229,10 @@ skips = ["B101"]  # Skip assert_used (fine in tests)
 
 [dependency-groups]
 dev = [
+    "pytest>=9.0.3",  # FRE-1982 — was a runtime dependency; no import in src. CI's `uv sync` installs this group; the gateway image (`--no-dev`) does not
+    "pytest-asyncio>=1.3.0",  # FRE-1982 — same move as pytest
+    "pre-commit>=3.5.0",  # git hooks (required for all contributors); FRE-1982 — was a runtime dependency, and brought virtualenv into the gateway image
+    "macmon-python>=0.1.0; sys_platform == 'darwin'",  # Apple Silicon GPU metrics (no sudo required); FRE-1982 — read only on a Mac, brainstem/sensors/platforms/apple.py falls back to the macmon binary without it
     "mypy>=1.19.1",
     "pytest-xdist==3.9.0",  # FRE-1912 — CI runs the unit tests with `-n auto`; exact pin. CI's `uv sync` installs this group; the gateway image (`--no-dev`) does not
     "numpy>=2.0.0",  # FRE-1715 — tests/evaluation and scripts/eval import numpy; nothing else pulls it in. CI's `uv sync` installs this group; the gateway image (`--no-dev`) does not

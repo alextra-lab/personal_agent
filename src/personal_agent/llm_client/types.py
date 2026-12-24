@@ -7,12 +7,12 @@ This module defines the core types used by the LLM clients:
 - Error classes: Hierarchy of LLM client errors
 """
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
 
-from litellm.exceptions import ContextWindowExceededError
 from typing_extensions import NotRequired, TypedDict
 
 
@@ -308,10 +308,17 @@ def is_context_window_error(exc: BaseException) -> bool:
     Returns:
         True when this is a context-window rejection, at any wrap depth.
     """
+    # litellm is not imported at module scope: it costs about 200 MB and 3 s, and a process
+    # that only reads the settings must not pay for it (FRE-1982). An instance of its
+    # exception can exist only after ``litellm.exceptions`` was imported, so when the module
+    # is absent no instance exists and the check below has nothing to find.
+    context_window_error = getattr(
+        sys.modules.get("litellm.exceptions"), "ContextWindowExceededError", None
+    )
     current: BaseException | None = exc
     seen = 0
     while current is not None and seen < _CONTEXT_WINDOW_ERROR_CHAIN_WALK_LIMIT:
-        if isinstance(current, ContextWindowExceededError):
+        if context_window_error is not None and isinstance(current, context_window_error):
             return True
         if getattr(current, "status_code", None) == 400 and "context_length_exceeded" in str(
             current

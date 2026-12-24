@@ -8,8 +8,13 @@
 # span attribute this project emits — extending it to real sensitive keys is a follow-on,
 # not required by this ticket.
 #
-# Egress: every exporter below addresses either the compose-internal `tempo` service name or
-# stdout (`debug`) — nothing off-box (FRE-1070 AC-4).
+# Egress: every exporter below addresses the compose-internal `tempo` service name — nothing
+# off-box (FRE-1070 AC-4).
+#
+# No `debug` exporter (FRE-1982): at `verbosity: detailed` it printed every span to the
+# container log, about 100 MB a day through Docker's log driver, and nobody read it. Tempo
+# holds the traces. To see spans in the log while you debug, add a `debug` exporter with
+# `verbosity: basic` by hand and take it out again.
 
 receivers:
   otlp:
@@ -31,12 +36,10 @@ exporters:
     endpoint: tempo:4317
     tls:
       insecure: true
-  debug:
-    verbosity: detailed
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
       processors: [attributes/redaction, batch]
-      exporters: [otlp_grpc/tempo, debug]
+      exporters: [otlp_grpc/tempo]

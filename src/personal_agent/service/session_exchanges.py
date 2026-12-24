@@ -115,19 +115,21 @@ async def save_turn_exchange(
 
     Args:
         session_id: The session.
-        result: The orchestrator result. ``tool_rounds`` holds the retained calls, and
-            ``evicted_results`` the ``(trace_id, call_id)`` of each result that the turn replaced
-            by a stub.
+        result: The orchestrator result. ``tool_rounds`` holds the retained calls,
+            ``sent_turn`` what the last request sent after the history (the turn is then stored as
+            sent), and ``evicted_results`` the ``(trace_id, call_id)`` of each result that the turn
+            replaced by a stub.
         trace_id: The trace of the turn.
     """
     if not settings.conversation_keep_tool_results:
         return
     rounds: Sequence[Sequence[RetainedCall]] = result.get("tool_rounds") or ()
     evicted: Collection[tuple[str, str]] = result.get("evicted_results") or ()
-    if not rounds and not evicted:
+    sent = result.get("sent_turn")
+    if not rounds and not evicted and sent is None:
         return
     try:
-        exchange = store_turn(rounds, trace_id)
+        exchange = store_turn(rounds, trace_id, sent)
         async with AsyncSessionLocal() as db:
             repo = SessionRepository(db)
             if exchange is not None:

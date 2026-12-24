@@ -300,6 +300,7 @@ def render_current_datetime_block(
     place: TurnPlace | None = None,
     *,
     get_location_available: bool = False,
+    of_this_turn: bool = False,
 ) -> str:
     """Render the per-turn current-date/time block for the VOLATILE prompt tail.
 
@@ -315,6 +316,9 @@ def render_current_datetime_block(
         get_location_available: True when the model has the ``get_location`` tool (it is
             registered only when ``settings.location_enabled`` is true). Only then does the
             unknown-place line tell the model to call it.
+        of_this_turn: True when earlier turns keep their own block as it was sent (FRE-1990).
+            The block then names its date and time as those of this turn, and says that only the
+            newest block is the present.
 
     Returns:
         A Markdown block naming the current date, time, timezone and place.
@@ -329,6 +333,21 @@ def render_current_datetime_block(
         if place.timezone_source == "default"
         else ""
     )
+    if of_this_turn:
+        return (
+            "## Date & Time of this turn\n"
+            f"Date of this turn: {local.date().isoformat()}\n"
+            f"Time of this turn: {local.strftime('%H:%M:%S')}\n"
+            f"Timezone: {zone.key} (UTC{offset}){zone_note}\n"
+            f"{_render_place_lines(instant, place, get_location_available)}\n"
+            "Use this to interpret relative dates in the request — it is not a "
+            "guarantee of live status beyond this timestamp. Only the newest turn_context "
+            "block of this conversation is the present. The block of an earlier turn shows the "
+            "time of that turn. A recalled memory carries its own stored time in UTC. "
+            "To say when something happened, read that stored time and convert it to the "
+            "zone above. Work out how long ago it was from the time of the newest block. "
+            'If an item shows no time, do not guess one: say "I do not know when".'
+        )
     return (
         "## Current Date & Time\n"
         f"Current date: {local.date().isoformat()}\n"

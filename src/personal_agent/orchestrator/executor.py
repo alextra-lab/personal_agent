@@ -1552,7 +1552,14 @@ def _record_retained_calls(
             found[0] if found else None, name, arguments
         ):
             continue
-        kept.append(RetainedCall(name=name, arguments=arguments, content=content))
+        kept.append(
+            RetainedCall(
+                name=name,
+                arguments=arguments,
+                content=content,
+                call_id=str(tool_call.get("id", "")),
+            )
+        )
     if kept:
         ctx.turn_tool_rounds.append(kept)
 
@@ -8679,6 +8686,8 @@ async def step_llm_call(
             # can still withhold it (FRE-1892): the line names it only when the turn holds it.
             # Both inputs are fixed for the turn, so every model call renders the same line.
             get_location_available=settings.location_enabled and "get_location" in _prompt_tools,
+            # FRE-1990: with the kept turns, an earlier block stays in the request as it was sent.
+            of_this_turn=settings.conversation_keep_tool_results,
         )
 
         # ADR-0081 §D2 (FRE-434): frozen append-only layout — the sole layout since
@@ -10096,6 +10105,14 @@ async def execute_task_safe(
         # switch is off, so the result is the one of today.
         if ctx.turn_tool_rounds:
             result["tool_rounds"] = ctx.turn_tool_rounds
+        if settings.conversation_keep_tool_results:
+            from personal_agent.orchestrator.session_history import (  # noqa: PLC0415
+                capture_sent_turn,
+            )
+
+            _sent = capture_sent_turn(ctx.messages, ctx.turn_request_index)
+            if _sent is not None:
+                result["sent_turn"] = _sent
         if ctx.evicted_results:
             result["evicted_results"] = ctx.evicted_results
 

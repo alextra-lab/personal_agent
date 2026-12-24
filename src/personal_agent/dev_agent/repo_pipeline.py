@@ -1356,7 +1356,9 @@ class GitHubRepoPipeline:
             job_id=str(job.id),
             passed=result.passed,
             kind=job.kind,
-            steps={s.name: s.passed for s in result.steps},
+            # `steps` is a number in the log index (the opencode_run_ended count): an object there
+            # made Elasticsearch reject this whole event (FRE-1991).
+            check_steps={s.name: s.passed for s in result.steps},
             **{k: v for k, v in body.items() if k.endswith("_digest")},
             trace_id=job.trace_id.hex,
         )

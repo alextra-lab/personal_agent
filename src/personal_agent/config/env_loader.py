@@ -86,6 +86,31 @@ def _running_under_pytest() -> bool:
     return os.getenv("PYTEST_VERSION") is not None
 
 
+_LEGACY_EUR_USD_ENV = "AGENT_EUR_USD_RATE"
+_legacy_eur_usd_warned = False
+
+
+def warn_if_legacy_eur_usd_rate_set() -> None:
+    """Warn once that the removed ``AGENT_EUR_USD_RATE`` is set and has no effect (FRE-1927).
+
+    The one EUR to USD rate is ``config/fx/eur_usd.yaml``. The old variable is ignored, and the
+    log line names the variable, never its value.
+
+    Note: uses os.getenv() directly, because the variable is no longer a setting.
+    """
+    global _legacy_eur_usd_warned
+    import os  # noqa: PLC0415
+
+    if _legacy_eur_usd_warned or os.getenv(_LEGACY_EUR_USD_ENV) is None:
+        return
+    _legacy_eur_usd_warned = True
+    log.warning(
+        "legacy_eur_usd_rate_env_ignored",
+        variable=_LEGACY_EUR_USD_ENV,
+        reason="the rate is config/fx/eur_usd.yaml; remove the variable from the environment",
+    )
+
+
 def load_env_files(project_root: Path | None = None) -> None:
     """Load .env files in priority order (idempotent: only loads and logs once per process).
 

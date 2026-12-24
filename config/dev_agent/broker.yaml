@@ -4,9 +4,9 @@
 # boundary: review it as one.
 
 # D5.12: the month ceiling is the owner's number in EUR (FRE-1679, 2026-10-24). The ledger currency
-# is USD, so the broker applies this factor. It is the same factor as the Scaleway prices in
-# config/models.yaml (EUR x 1.18), so a ceiling and a price use one rate.
-eur_to_usd: "1.18"
+# is USD, so the broker converts it with the one EUR to USD rate of Seshat, config/fx/eur_usd.yaml
+# (FRE-1927). It is the rate of the catalog prices and of the cost ledger, so a ceiling, a price and a
+# ledger row use one rate. This file holds no rate: a `eur_to_usd` key here is refused.
 # ADR-0159 Amendment 1, A1.1 (FRE-1826; owner, 2026-12-05): a job starts with USD 5, and each step
 # that the owner approves on the job card adds USD 5. The gateway writes the start cap to the job's
 # token row, and the broker reads the caps from the database, not from this file (A1.9). The month

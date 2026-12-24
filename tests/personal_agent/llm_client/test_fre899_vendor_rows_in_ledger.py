@@ -36,7 +36,6 @@ from personal_agent.tools.perplexity import perplexity_query_executor
 pytestmark = pytest.mark.integration
 
 _INIT_SQL = Path(__file__).resolve().parents[3] / "docker" / "postgres" / "init.sql"
-_EUR_USD = 1.14
 
 
 @pytest_asyncio.fixture
@@ -93,10 +92,9 @@ def _ovh_handler(total_tokens: int) -> httpx.MockTransport:
 
 @pytest.mark.asyncio
 async def test_ovh_embedding_row_converts_eur_and_keeps_the_native_amount(ledger) -> None:
-    """1000 tokens at EUR 0.10 per million tokens = EUR 0.0001 = USD 0.000114 at 1.14."""
+    """1000 tokens at EUR 0.10 per million tokens = EUR 0.0001 = USD 0.000110635 at 1.10635."""
     trace_id, session_id = str(uuid4()), str(uuid4())
-    with patch("personal_agent.memory.embeddings.get_settings") as mock_settings:
-        mock_settings.return_value.eur_usd_rate = _EUR_USD
+    with patch("personal_agent.memory.embeddings.get_settings"):
         async with httpx.AsyncClient(transport=_ovh_handler(1000)) as client:
             await _embed_managed(
                 ["hello"],
@@ -113,7 +111,7 @@ async def test_ovh_embedding_row_converts_eur_and_keeps_the_native_amount(ledger
     assert row["provider"] == "ovh"
     assert row["purpose"] == "embedding"
     assert row["input_tokens"] == 1000
-    assert row["cost_usd"] == Decimal("0.000114000000")
+    assert row["cost_usd"] == Decimal("0.000110635000")
     assert row["cost_native"] == Decimal("0.000100000000")
     assert row["cost_currency"] == "EUR"
     assert row["trace_id"] == UUID(trace_id)
@@ -123,8 +121,7 @@ async def test_ovh_embedding_row_converts_eur_and_keeps_the_native_amount(ledger
 @pytest.mark.asyncio
 async def test_ovh_embedding_cost_follows_the_usage_of_each_response(ledger) -> None:
     """Two responses with different usage give two different costs: the cost is not a constant."""
-    with patch("personal_agent.memory.embeddings.get_settings") as mock_settings:
-        mock_settings.return_value.eur_usd_rate = _EUR_USD
+    with patch("personal_agent.memory.embeddings.get_settings"):
         for tokens in (1000, 4000):
             async with httpx.AsyncClient(transport=_ovh_handler(tokens)) as client:
                 await _embed_managed(
@@ -156,7 +153,6 @@ async def test_scaleway_fallback_row_is_eur_too(ledger) -> None:
         local_fallback_embedding_endpoint="https://api.scaleway.ai/v1",
         local_fallback_embedding_model="qwen3-embedding-8b",
         local_fallback_embedding_token="scw-test-token",
-        eur_usd_rate=_EUR_USD,
     )
     recorded = SimpleNamespace(
         data=[SimpleNamespace(embedding=[0.05] * 4096)],
@@ -182,7 +178,7 @@ async def test_scaleway_fallback_row_is_eur_too(ledger) -> None:
     assert row["input_tokens"] == 2500
     assert row["cost_native"] == Decimal("0.000250000000")
     assert row["cost_currency"] == "EUR"
-    assert row["cost_usd"] == Decimal("0.000285000000")
+    assert row["cost_usd"] == Decimal("0.000276587500")
 
 
 @pytest.mark.asyncio

@@ -46,11 +46,11 @@ _DEEPSEEK = "deepseek-v4.1-flash-scaleway"
 _NEW_KEYS = (_GLM, _DEEPSEEK)
 _SECRET = "scw-test-secret-not-real"
 
-#: USD per million tokens (input, output): the owner's console EUR prices x 1.18, the
-#: rate the OVH chat entry uses. DeepSeek's cached input price (EUR 0.12) is not modelled.
+#: USD per million tokens (input, output): the owner's console EUR prices x 1.10635, the one rate of
+#: config/fx/eur_usd.yaml (FRE-1927). DeepSeek's cached input price (EUR 0.12) is not modelled.
 _PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
-    _GLM: (1.80 * 1.18, 5.50 * 1.18),
-    _DEEPSEEK: (0.60 * 1.18, 1.80 * 1.18),
+    _GLM: (1.80 * 1.10635, 5.50 * 1.10635),
+    _DEEPSEEK: (0.60 * 1.10635, 1.80 * 1.10635),
 }
 _LITELLM_MODEL = {_GLM: "scaleway/glm-5.3", _DEEPSEEK: "scaleway/deepseek-v4.1-flash-1017"}
 

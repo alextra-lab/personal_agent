@@ -28,11 +28,12 @@ class TestCommittedConfig:
         assert config.job_cap_usd == Decimal("5.00")
         assert config.budget_step_usd == Decimal("5.00")
         assert config.month_cap_eur == Decimal("30.00")
-        assert config.month_cap_usd == Decimal("30.00") * config.eur_to_usd
+        # FRE-1927: the one rate of config/fx/eur_usd.yaml (ECB, 2026-11), so USD 33.1905.
+        assert config.month_cap_usd == Decimal("30.00") * Decimal("1.10635")
 
-    def test_conversion_matches_the_rate_of_the_catalog_prices(self, config: BrokerConfig) -> None:
-        # config/models.yaml prices the Scaleway entries at EUR x 1.18.
-        assert config.eur_to_usd == Decimal("1.18")
+    def test_the_file_holds_no_rate_of_its_own(self) -> None:
+        assert not hasattr(BrokerConfig, "eur_to_usd")
+        assert "eur_to_usd" not in BrokerConfig.model_fields
 
     def test_call_limit_ends_before_the_cost_gate_ttl(self, config: BrokerConfig) -> None:
         assert config.call_timeout_seconds == 150

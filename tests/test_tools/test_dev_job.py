@@ -360,10 +360,10 @@ class TestTheCardOffersTheBrokersFiveModels:
         assert prices == {
             # A local model costs nothing per call. It is not "unpriced".
             "qwen4-35b-a3b": ("0.00", "0.00"),
-            "glm-5.3-scaleway": ("2.12", "6.49"),
+            "glm-5.3-scaleway": ("1.99", "6.08"),
             "claude_sonnet": ("2.00", "10.00"),
             "gpt-6.1-sol": ("2.00", "10.00"),
-            "deepseek-v4.1-flash-scaleway": ("0.71", "2.12"),
+            "deepseek-v4.1-flash-scaleway": ("0.66", "1.99"),
         }
 
     async def test_the_list_follows_the_config_not_the_code(self) -> None:

@@ -157,7 +157,6 @@ _Machine-generated — regenerate with `uv run python scripts/audit/config_inven
 | 108 | `es_write_failure_summary_enabled` | `AGENT_ES_WRITE_FAILURE_SUMMARY_ENABLED` | `bool` | `True` |  | — |
 | 109 | `es_write_failure_summary_index_prefix` | `AGENT_ES_WRITE_FAILURE_SUMMARY_INDEX_PREFIX` | `str` | `'agent-monitors-es-write-failures'` |  | — |
 | 110 | `es_write_failure_summary_interval_seconds` | `AGENT_ES_WRITE_FAILURE_SUMMARY_INTERVAL_SECONDS` | `int` | `3600` |  | — |
-| 111 | `eur_usd_rate` | `AGENT_EUR_USD_RATE` | `float` | `1.14` |  | — |
 | 112 | `event_bus_ack_timeout_seconds` | `AGENT_EVENT_BUS_ACK_TIMEOUT_SECONDS` | `int` | `300` |  | ✅ |
 | 113 | `event_bus_consumer_poll_interval_ms` | `AGENT_EVENT_BUS_CONSUMER_POLL_INTERVAL_MS` | `int` | `100` |  | ✅ |
 | 114 | `event_bus_dead_letter_stream` | `AGENT_EVENT_BUS_DEAD_LETTER_STREAM` | `str` | `'stream:dead_letter'` |  | ✅ |
@@ -505,7 +504,6 @@ Fields with no matching env-var line in `.env.example` — the coverage gap ADR-
 - `es_write_failure_summary_enabled`
 - `es_write_failure_summary_index_prefix`
 - `es_write_failure_summary_interval_seconds`
-- `eur_usd_rate`
 - `exa_search_cost_per_call_usd`
 - `expansion_budget_max`
 - `experimental_openai_base_llm_http_handler`

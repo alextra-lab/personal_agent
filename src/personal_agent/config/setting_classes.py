@@ -106,7 +106,6 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
         "entity_match_relevance_bound",
         "entity_match_relevance_gate_enabled",
         "es_write_failure_summary_index_prefix",
-        "eur_usd_rate",
         "event_bus_dead_letter_stream",
         "exa_search_cost_per_call_usd",
         "expansion_budget_max",

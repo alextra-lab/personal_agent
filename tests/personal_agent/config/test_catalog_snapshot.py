@@ -342,6 +342,16 @@ Hand-edited, not regenerated, for the same reasons as the fourteenth. One explic
 **No resolution cell, role binding, other concurrency cell or price changed:** no role bound the
 entry, and it had no pricing cell.
 
+**Rebaselined a twenty-sixth time, deliberately, for FRE-1927 (owner decision, 2026-12-24).**
+Hand-edited, not regenerated, for the same reasons as the fourteenth. One explicit delta: **three
+pricing cells move**, the ones of the entries whose provider bills in EUR. The catalog now holds their
+EUR price and converts it at load with the one rate of ``config/fx/eur_usd.yaml`` (ECB monthly average
+of 2026-11, 1.10635; before, EUR x 1.18 for the two Scaleway entries and the rounded USD price of the
+OVH record). ``scaleway/glm-5.3`` 2.124e-06 / 6.49e-06 -> 1.99143e-06 / 6.084925e-06;
+``scaleway/deepseek-v4.1-flash-1017`` 7.08e-07 / 2.124e-06 -> 6.6381e-07 / 1.99143e-06;
+``ovhcloud/Qwen3.8-27B`` 4.7e-07 / 3.19e-06 -> 4.4254e-07 / 2.987145e-06. **No role binding, resolved
+definition, concurrency cell or other price changed:** no role binds the three entries.
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

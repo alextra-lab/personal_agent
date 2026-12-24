@@ -201,7 +201,6 @@ class TestEmbedManagedCost:
             patch("personal_agent.memory.embeddings.get_settings") as mock_settings,
             patch("personal_agent.memory.embeddings.record_vendor_cost", mock_record),
         ):
-            mock_settings.return_value.eur_usd_rate = 1.14
             mock_settings.return_value.embedding_dimensions = 2
             async with _client(httpx.MockTransport(handler)) as client:
                 await _embed_managed(
@@ -220,7 +219,8 @@ class TestEmbedManagedCost:
         assert kwargs["provider"] == "ovh"
         assert kwargs["model"] == "m"
         assert kwargs["tokens"] == 40
-        assert kwargs["cost_usd"] == pytest.approx(40 * 1e-7 * 1.14)
+        # The rate is config/fx/eur_usd.yaml (FRE-1927): ECB monthly average 2026-11.
+        assert kwargs["cost_usd"] == pytest.approx(40 * 1e-7 * 1.10635)
         assert kwargs["trace_id"] == trace_id
         assert kwargs["session_id"] == session_id
 
@@ -514,9 +514,7 @@ class TestManagedProfileIntegration:
         mock_cost.assert_awaited_once()
         assert mock_cost.call_args.kwargs["provider"] == "scaleway"
         assert mock_cost.call_args.kwargs["tokens"] == 10
-        assert mock_cost.call_args.kwargs["cost_usd"] == pytest.approx(
-            10 * 0.0000001 * settings.eur_usd_rate
-        )
+        assert mock_cost.call_args.kwargs["cost_usd"] == pytest.approx(10 * 0.0000001 * 1.10635)
         assert mock_cost.call_args.kwargs["purpose"] == "embedding"
         assert mock_cost.call_args.kwargs["trace_id"] == trace_id
         assert mock_cost.call_args.kwargs["session_id"] == session_id

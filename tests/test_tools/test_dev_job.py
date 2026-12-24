@@ -602,6 +602,7 @@ class TestAMissingTypeTakesTheDefaultOfTheKind:
     async def test_the_card_shows_the_default_type(
         self, available: MagicMock, kind: str, expected: str
     ) -> None:
+        """A build with no type shows the default of its kind on the card."""
         args = {"task": "Build it.", "mode": "build", "kind": kind, "name": "click-counter"}
         fields = await start_dev_job_pre_card_check(args, _ctx())
         assert fields is not None
@@ -611,10 +612,12 @@ class TestAMissingTypeTakesTheDefaultOfTheKind:
     async def test_a_type_that_the_model_sends_is_not_marked_as_a_default(
         self, available: MagicMock
     ) -> None:
+        """A type that the model sent is its own, and the card marks no default."""
         fields = await start_dev_job_pre_card_check(_ARGS, _ctx())
         assert fields is not None and "type_default" not in fields
 
     async def test_the_default_is_part_of_the_approved_hash(self) -> None:
+        """The default is in the card fields, so it changes the hash of the approval."""
         job = uuid4()
         shown = {
             "task": "Build it.",
@@ -630,6 +633,7 @@ class TestAMissingTypeTakesTheDefaultOfTheKind:
         )
 
     def _call(self, job: UUID, **card: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Build a call with no type and the card that shows its default."""
         args = {"task": "Build it.", "mode": "build", "kind": "go", "name": "click-counter"}
         shown = {
             **args,
@@ -643,6 +647,7 @@ class TestAMissingTypeTakesTheDefaultOfTheKind:
     async def test_the_job_is_created_from_the_card_that_shows_the_default(
         self, available: MagicMock
     ) -> None:
+        """A card that shows the default starts the job in the repo of that default."""
         available.return_value = JobRefused("approval_missing")  # stop after the call is built
         job = uuid4()
         args, shown = self._call(job)
@@ -656,6 +661,7 @@ class TestAMissingTypeTakesTheDefaultOfTheKind:
     async def test_a_card_that_does_not_show_the_default_creates_no_job(
         self, available: MagicMock, tamper: dict[str, Any]
     ) -> None:
+        """A card without the default, or with another one, creates no job."""
         args, shown = self._call(uuid4(), **tamper)
         assert await _code(**args, ctx=_ctx(), approval=_grant(args, card=shown)) == (
             "approval_missing"
@@ -663,6 +669,7 @@ class TestAMissingTypeTakesTheDefaultOfTheKind:
         available.assert_not_called()
 
     def test_the_type_is_optional_and_the_text_says_it_may_be_left_out(self) -> None:
+        """The schema does not require the type, and the text tells the model so."""
         from personal_agent.tools.dev_job import start_dev_job_tool
 
         param = next(p for p in start_dev_job_tool.parameters if p.name == "type")

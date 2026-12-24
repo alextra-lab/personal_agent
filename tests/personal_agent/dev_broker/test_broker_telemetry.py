@@ -115,6 +115,9 @@ class TestWhatAShippedEventHolds:
             "dev_broker_es_unavailable",
             "dev_broker_es_attach_continuing",
             "dev_broker_egress_probes_dropped",
+            # FRE-1988: the owner's edits, read from the view. Parameter names and a class name.
+            "dev_broker_overrides_loaded",
+            "dev_broker_overrides_unread",
         }
         literal = {
             name for _, name, _ in _log_calls() if name.startswith(("dev_broker_", "dev_job_"))

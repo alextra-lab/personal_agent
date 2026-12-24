@@ -31,6 +31,7 @@ from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
 from personal_agent.dev_broker.dispatch import LiteLLMDispatcher
 from personal_agent.dev_broker.ledger import SpendLedger
 from personal_agent.dev_broker.model_route import ModelRoute, build_model_app
+from personal_agent.dev_broker.overrides import BROKER_OVERRIDES_VIEW, PriceOverrides
 from personal_agent.dev_broker.relay import build_control_app, resolve_ipv4
 from personal_agent.dev_broker.telemetry import BrokerEventFilter
 from personal_agent.exceptions import BrokerStartupError
@@ -431,7 +432,13 @@ async def run(config: BrokerConfig) -> None:
 
     budget_config = load_budget_config()
     validate_role_totality(budget_config)
-    gate = CostGate(config=budget_config, db_url=settings.database_url)
+    # The broker's role has no grant on settings_overrides: it reads the owner's caps and prices
+    # through the view broker_overrides (FRE-1988).
+    gate = CostGate(
+        config=budget_config,
+        db_url=settings.database_url,
+        overrides_relation=BROKER_OVERRIDES_VIEW,
+    )
     await gate.connect()
     set_default_gate(gate)
     cost_tracker = get_cost_tracker_service()
@@ -446,6 +453,8 @@ async def run(config: BrokerConfig) -> None:
         max(config.call_timeout_seconds, config.local_call_timeout_seconds) + STALE_MARGIN_SECONDS
     )
     await sweep_before_serving(ledger, clock, older_than_seconds=stale_after)
+    price_overrides = PriceOverrides(pool, clock)
+    await price_overrides.catalog(model_config.models)  # read the owner's edits before serving
     route = ModelRoute(
         config=config,
         ledger=ledger,
@@ -453,6 +462,7 @@ async def run(config: BrokerConfig) -> None:
         catalog=model_config.models,
         clock=clock,
         providers=model_config.providers,
+        overrides=price_overrides,
     )
     control_app = build_control_app(
         secret=secret,

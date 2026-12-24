@@ -73,7 +73,9 @@ class CostGate:
     across every paid LLM call site. The reaper task uses the same instance.
     """
 
-    def __init__(self, config: BudgetConfig, db_url: str) -> None:
+    def __init__(
+        self, config: BudgetConfig, db_url: str, *, overrides_relation: str = "settings_overrides"
+    ) -> None:
         """Initialise the gate.
 
         Args:
@@ -81,12 +83,15 @@ class CostGate:
                 the file states it. See :attr:`config` for the stored caps.
             db_url: Database URL — accepted in either SQLAlchemy or asyncpg
                 form; normalised internally.
+            overrides_relation: Where ``connect`` reads the stored caps. The broker's role has no
+                grant on the table, so it passes ``broker_overrides`` (FRE-1988).
         """
         self.file_config = config
         self._applied_overrides: Mapping[str, JsonValue] = current_overrides()
         self._config = apply_budget_overrides(config, self._applied_overrides)
         self.db_url = _normalize_asyncpg_dsn(db_url)
         self.pool: asyncpg.Pool | None = None
+        self._overrides_relation = overrides_relation
 
     @property
     def config(self) -> BudgetConfig:
@@ -119,7 +124,7 @@ class CostGate:
         shares the counters with the gateway. A failure logs a warning, and the file caps apply.
         """
         try:
-            stored = await read_stored_caps(self.pool)
+            stored = await read_stored_caps(self.pool, relation=self._overrides_relation)
         except Exception as exc:  # noqa: BLE001
             log.warning(
                 "cost_gate_stored_caps_unread", error=str(exc), error_type=type(exc).__name__

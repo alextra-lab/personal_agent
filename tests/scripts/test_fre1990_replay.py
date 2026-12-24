@@ -220,6 +220,16 @@ class TestAsk:
         assert "q3 (absent): RIGHT" in text
         assert replay.tally(results)["right"] == 2
 
+    @pytest.mark.asyncio
+    async def test_the_questions_that_need_a_log_result_are_counted_apart(self) -> None:
+        """q2 needs ``r03``, a ``search_logs`` result. No kept arm can hold it."""
+        conversation = _conversation()
+        built = await replay.build_context(conversation, replay.default_arms()["kept_raised"])
+        results = replay.ask_all(FakeStage1(), conversation, built)
+        assert [r.uses_logs for r in results] == [False, True, False]
+        tally = replay.tally(results)
+        assert (tally["logs_total"], tally["others_total"]) == (1, 2)
+
 
 class TestCommandLine:
     """The tool refuses a real run without a slot, and the fake run writes its files."""
@@ -248,4 +258,5 @@ class TestCommandLine:
         summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
         assert summary["today"]["conv"]["right"] == 0
         assert summary["kept_raised"]["conv"]["right"] == 3
+        assert summary["kept_raised"]["conv"]["logs_total"] == 1  # q2 needs the log result
         assert (out / "review.md").exists()

@@ -240,13 +240,43 @@ def _redact_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
     return redacted
 
 
+#: An error code that is safe to show as a name.
+_ERROR_CODE = re.compile(r"[A-Za-z0-9_.:-]{1,60}")
+
+
+def _failure_line(name: str, content: str) -> str | None:
+    """Return the one-line form of a failed result, or ``None`` when the result is not a failure.
+
+    A failed call stays in the exchange, so the model sees that it was made and why it failed.
+    The error text is dropped: it can be long, and it would repeat in every later request.
+
+    Args:
+        name: The tool name.
+        content: The result as the tool layer returned it.
+
+    Returns:
+        ``[<tool> failed: <code>]``, or ``None`` for a success and for text that is not JSON.
+    """
+    try:
+        payload = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or payload.get("ok") is not False:
+        return None
+    error = payload.get("error")
+    code = error.get("code") if isinstance(error, dict) else None
+    shown = code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else "error"
+    return f"[{name} failed: {shown}]"
+
+
 def store_turn(rounds: Sequence[Sequence[RetainedCall]], trace_id: str) -> StoredExchange | None:
     """Build the stored exchange of one turn.
 
     Each round is the set of calls that one assistant message made. A round becomes one assistant
     message (no text, no reasoning) and the tool messages that answer it. The ids are
     ``call_<hash of trace>_<n>``, so two turns never share an id. The secret filter runs over every
-    argument and every result. A call whose filter fails is dropped, with its result.
+    argument and every result. A failed result is stored as one line with the tool and the error
+    code. A call whose filter fails is dropped, with its result.
 
     Args:
         rounds: The retained calls of the turn, one list for each assistant message.
@@ -264,7 +294,7 @@ def store_turn(rounds: Sequence[Sequence[RetainedCall]], trace_id: str) -> Store
         for call in calls:
             try:
                 arguments = json.dumps(_redact_arguments(call.arguments))
-                content = _redact_text(call.content)
+                content = _failure_line(call.name, call.content) or _redact_text(call.content)
             except Exception as exc:  # noqa: BLE001 - a filter fault drops the call, never stores raw
                 log.warning(
                     "session_tool_exchange_redaction_failed",

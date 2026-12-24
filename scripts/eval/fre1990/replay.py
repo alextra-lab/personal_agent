@@ -372,10 +372,13 @@ class QuestionResult:
     Attributes:
         scored: The record that ``stage1.ask`` returned.
         needs: ``full``, ``stub`` or ``absent`` for each result that the question needs.
+        uses_logs: True when the question needs a ``search_logs`` result. That tool is turn-only
+            by the filter, so no kept arm can hold its result.
     """
 
     scored: dict[str, Any]
     needs: dict[str, str]
+    uses_logs: bool = False
 
 
 def ask_all(
@@ -398,11 +401,24 @@ def ask_all(
     ]
     context = system + built.history
     index = stage1.index(conversation["messages"])
+    log_calls = {
+        c.call_id
+        for turn in split_turns(conversation)
+        for step in turn.steps
+        for c in step
+        if c.probe_name == "search_logs"
+    }
     results = []
     for question in conversation["questions"]:
         scored = stage1.ask(list(context), question, index, False)
         needs = {n: built.coverage.get(n, "absent") for n in question.get("needs", [])}
-        results.append(QuestionResult(scored=scored, needs=needs))
+        results.append(
+            QuestionResult(
+                scored=scored,
+                needs=needs,
+                uses_logs=any(n in log_calls for n in question.get("needs", [])),
+            )
+        )
     return results
 
 
@@ -452,15 +468,22 @@ def tally(results: Sequence[QuestionResult]) -> dict[str, Any]:
         results: The question results.
 
     Returns:
-        The counts: right, total, and by kind.
+        The counts: right and total, the same without and with the questions that need a
+        ``search_logs`` result, and by kind.
     """
     by_kind: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for r in results:
         kind = str(r.scored["kind"])
         by_kind[kind][1] += 1
         by_kind[kind][0] += int(bool(r.scored["right"]))
+    logs = [r for r in results if r.uses_logs]
+    others = [r for r in results if not r.uses_logs]
     return {
         "right": sum(int(bool(r.scored["right"])) for r in results),
         "total": len(results),
+        "logs_right": sum(int(bool(r.scored["right"])) for r in logs),
+        "logs_total": len(logs),
+        "others_right": sum(int(bool(r.scored["right"])) for r in others),
+        "others_total": len(others),
         "by_kind": {k: tuple(v) for k, v in by_kind.items()},
     }

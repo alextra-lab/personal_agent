@@ -183,7 +183,8 @@ switch on, the service stores the tool exchanges of each turn in the table `sess
 answer row of the turn. Only a tool that declares `result_retention="session"` is stored:
 `web_search`, `fetch_url`, `get_library_docs`, `perplexity_query`, `bash`, `run_python`, and `read`,
 `write` and `edit` for a `/workspace` path only. A secret filter runs before the store. A call
-whose filter fails is dropped.
+whose filter fails is dropped. A failed result is stored as one line, `[<tool> failed: <code>]`,
+with the error code and no message text.
 
 Only a local model reads a stored result. The history limit is `conversation_history_limit_tokens`
 (60,000 estimated tokens). For a deployment that is not local the limit is zero, by rule and not by

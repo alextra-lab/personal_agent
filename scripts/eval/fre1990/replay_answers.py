@@ -33,7 +33,7 @@ from typing import Any
 
 from scripts.eval.fre1990 import guards
 
-DEFAULT_ARMS = ("today", "kept_raised", "kept_60k", "kept_60k_all")
+DEFAULT_ARMS = ("today", "kept_raised", "kept_60k")
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -128,7 +128,11 @@ async def run(args: argparse.Namespace) -> int:
     for arm_name in args.arms:
         rows = summary[arm_name].values()
         print(
-            f"TOTAL {arm_name:13} right {sum(r['right'] for r in rows)} of {sum(r['total'] for r in rows)}"
+            f"TOTAL {arm_name:13} right {sum(r['right'] for r in rows)} of "
+            f"{sum(r['total'] for r in rows)}; without search_logs "
+            f"{sum(r['others_right'] for r in rows)} of {sum(r['others_total'] for r in rows)}; "
+            f"with search_logs {sum(r['logs_right'] for r in rows)} of "
+            f"{sum(r['logs_total'] for r in rows)}"
         )
     return 1 if failed else 0
 

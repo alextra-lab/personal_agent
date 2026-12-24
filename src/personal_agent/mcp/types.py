@@ -60,7 +60,7 @@ def mcp_tool_to_definition(
         type_mapping = {
             "string": "string",
             "number": "number",
-            "integer": "number",
+            "integer": "integer",
             "boolean": "boolean",
             "object": "object",
             "array": "array",
@@ -77,7 +77,7 @@ def mcp_tool_to_definition(
             ToolParameter(
                 name=param_name,
                 type=cast(
-                    Literal["string", "number", "boolean", "object", "array"],
+                    Literal["string", "number", "integer", "boolean", "object", "array"],
                     type_mapping.get(param_type, "string"),
                 ),
                 description=param_schema.get("description", ""),

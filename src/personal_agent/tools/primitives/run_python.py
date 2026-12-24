@@ -115,7 +115,7 @@ run_python_tool = ToolDefinition(
         ),
         ToolParameter(
             name="timeout_seconds",
-            type="number",
+            type="integer",
             description=(
                 f"Timeout in seconds (default {_DEFAULT_TIMEOUT}, "
                 f"min {_MIN_TIMEOUT}, max {_MAX_TIMEOUT})"

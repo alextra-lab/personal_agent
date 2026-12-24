@@ -191,7 +191,7 @@ weather_tool = ToolDefinition(
         ),
         ToolParameter(
             name="days",
-            type="number",
+            type="integer",
             description="Forecast days, 1 to 7 (default 3).",
             required=False,
             default=None,

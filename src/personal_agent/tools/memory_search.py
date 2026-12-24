@@ -81,7 +81,7 @@ search_memory_tool = ToolDefinition(
         ),
         ToolParameter(
             name="recency_days",
-            type="number",
+            type="integer",
             description=(
                 "Only return results from the past N days. "
                 "If omitted, the window is the past 90 days. "
@@ -93,7 +93,7 @@ search_memory_tool = ToolDefinition(
         ),
         ToolParameter(
             name="limit",
-            type="number",
+            type="integer",
             description="Maximum number of results to return (1–50, default 10).",
             required=False,
             default=None,

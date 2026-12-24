@@ -62,7 +62,7 @@ recall_personal_history_tool = ToolDefinition(
     parameters=[
         ToolParameter(
             name="days_ago",
-            type="number",
+            type="integer",
             description=(
                 "How many days back to look. 1 = last 24 hours, 7 = past week. Range 1..365."
             ),
@@ -97,7 +97,7 @@ recall_personal_history_tool = ToolDefinition(
         ),
         ToolParameter(
             name="limit",
-            type="number",
+            type="integer",
             description="Max turns to return (1..50, default 10).",
             required=False,
             default=None,

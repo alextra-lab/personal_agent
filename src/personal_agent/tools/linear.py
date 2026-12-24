@@ -138,7 +138,7 @@ create_linear_issue_tool = ToolDefinition(
         ),
         ToolParameter(
             name="priority",
-            type="number",
+            type="integer",
             description="Linear priority: 1=Urgent, 2=High, 3=Normal (default), 4=Low.",
             required=False,
             default=None,
@@ -202,7 +202,7 @@ find_linear_issues_tool = ToolDefinition(
         ),
         ToolParameter(
             name="limit",
-            type="number",
+            type="integer",
             description="Max results to return (default 25, max 50).",
             required=False,
             default=None,

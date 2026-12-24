@@ -39,8 +39,9 @@ class ToolParameter(BaseModel):
     """Parameter definition for a tool."""
 
     name: str = Field(..., description="Parameter name")
-    type: Literal["string", "number", "boolean", "object", "array"] = Field(
-        ..., description="Parameter type"
+    type: Literal["string", "number", "integer", "boolean", "object", "array"] = Field(
+        ...,
+        description="Parameter type. integer for a whole number; number only for a fraction.",
     )
     description: str = Field(..., description="Parameter description for LLM")
     required: bool = Field(True, description="Whether parameter is required")

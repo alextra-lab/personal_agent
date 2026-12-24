@@ -201,7 +201,7 @@ bash_tool = ToolDefinition(
         ),
         ToolParameter(
             name="timeout_seconds",
-            type="number",
+            type="integer",
             description=(
                 f"Execution timeout in seconds (default {_DEFAULT_TIMEOUT}, max {_MAX_TIMEOUT})"
             ),

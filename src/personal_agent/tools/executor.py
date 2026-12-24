@@ -1406,9 +1406,14 @@ class ToolExecutionLayer:
                 )
 
         # 3b. Full schema validation (required fields, types, nested structures)
-        from personal_agent.tools.schema_validator import validate_tool_arguments
+        from personal_agent.tools.schema_validator import (
+            coerce_whole_numbers,
+            validate_tool_arguments,
+        )
 
         private = private_names(tool_def)
+        # FRE-1978: 82.0 for a whole-number field is 82. 82.5 stays and the validator refuses it.
+        filtered_arguments = coerce_whole_numbers(tool_def, filtered_arguments)
         schema_errors = validate_tool_arguments(tool_def, filtered_arguments)
         if schema_errors:
             log.warning(

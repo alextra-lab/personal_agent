@@ -12,10 +12,6 @@ from personal_agent.request_gateway.budget import (
     estimate_tokens,
 )
 from personal_agent.request_gateway.types import AssembledContext
-from personal_agent.telemetry.compaction import (
-    clear_dropped_entities,
-    get_dropped_entities,
-)
 from personal_agent.telemetry.context_quality import (
     reset_incident_tracker,
 )
@@ -363,12 +359,19 @@ class TestContextOccupancyEmit:
 class TestBugAEntitiesDroppedPopulated:
     """Regression tests for FRE-249 Bug A.
 
-    Pre-fix the dropped-entity cache was always empty because
-    ``apply_budget`` passed ``entities_dropped=()`` unconditionally.
+    Pre-fix the ``context.compaction`` record always carried an empty
+    ``entities_dropped`` because ``apply_budget`` passed ``entities_dropped=()``
+    unconditionally.
     """
 
-    def setup_method(self) -> None:
-        clear_dropped_entities("session-bug-a")
+    @staticmethod
+    def _dropped(captured: list[dict[str, Any]]) -> set[str]:
+        """Union of ``entities_dropped`` over every ``context.compaction`` event."""
+        out: set[str] = set()
+        for evt in captured:
+            if evt.get("event") == "context.compaction":
+                out.update(evt["entities_dropped"])
+        return out
 
     def test_entities_dropped_populated_from_entity_name(self) -> None:
         long_text = " ".join(["word"] * 500)
@@ -381,15 +384,16 @@ class TestBugAEntitiesDroppedPopulated:
             messages=[_msg("user", "short question")],
             memory_context=memory,
         )
-        result = apply_budget(
-            ctx,
-            max_tokens=5,
-            trace_id="t-bug-a",
-            session_id="session-bug-a",
-        )
+        with structlog.testing.capture_logs() as captured:
+            result = apply_budget(
+                ctx,
+                max_tokens=5,
+                trace_id="t-bug-a",
+                session_id="session-bug-a",
+            )
 
         assert result.memory_context is None
-        dropped = get_dropped_entities("session-bug-a")
+        dropped = self._dropped(captured)
         assert "redis-config" in dropped
         assert "postgres-replica" in dropped
         assert "session-99" in dropped
@@ -403,13 +407,14 @@ class TestBugAEntitiesDroppedPopulated:
             messages=[_msg("user", long_text), _msg("user", "current")],
             memory_context=memory,
         )
-        apply_budget(
-            ctx,
-            max_tokens=5,
-            trace_id="t-bug-a-2",
-            session_id="session-bug-a",
-        )
-        dropped = get_dropped_entities("session-bug-a")
+        with structlog.testing.capture_logs() as captured:
+            apply_budget(
+                ctx,
+                max_tokens=5,
+                trace_id="t-bug-a-2",
+                session_id="session-bug-a",
+            )
+        dropped = self._dropped(captured)
         assert "ent-1" in dropped
         assert "fallback-name" not in dropped
 
@@ -425,13 +430,14 @@ class TestBugAEntitiesDroppedPopulated:
             messages=[_msg("user", long_text), _msg("user", "current")],
             memory_context=memory,
         )
-        apply_budget(
-            ctx,
-            max_tokens=5,
-            trace_id="t-bug-a-3",
-            session_id="session-bug-a",
-        )
-        dropped = get_dropped_entities("session-bug-a")
+        with structlog.testing.capture_logs() as captured:
+            apply_budget(
+                ctx,
+                max_tokens=5,
+                trace_id="t-bug-a-3",
+                session_id="session-bug-a",
+            )
+        dropped = self._dropped(captured)
         assert dropped == {"ok"}
 
 

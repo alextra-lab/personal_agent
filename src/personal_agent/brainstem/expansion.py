@@ -1,15 +1,13 @@
-"""Brainstem expansion signals — expansion budget and contraction trigger.
+"""Brainstem expansion signal — the expansion budget.
 
 The expansion_budget signal tells the gateway how many concurrent sub-agents
-are safe to run. The contraction trigger detects when expansion is complete
-and the system should return to calm state.
+are safe to run.
 
 See: docs/specs/COGNITIVE_ARCHITECTURE_REDESIGN_v2.md Section 4.8
 """
 
 from __future__ import annotations
 
-from enum import Enum
 from typing import Any
 
 import structlog
@@ -21,15 +19,6 @@ _CPU_HIGH = 70.0
 _CPU_CRITICAL = 90.0
 _MEMORY_HIGH = 75.0
 _MEMORY_CRITICAL = 90.0
-
-
-class ContractionState(Enum):
-    """System contraction readiness."""
-
-    EXPANDING = "expanding"
-    BUSY = "busy"
-    COOLING = "cooling"
-    READY = "ready"
 
 
 def compute_expansion_budget(
@@ -85,29 +74,3 @@ def compute_expansion_budget(
     )
 
     return max(0, budget)
-
-
-def detect_contraction(
-    active_sub_agents: int,
-    pending_requests: int,
-    idle_seconds: float,
-    idle_threshold: float = 30.0,
-) -> ContractionState:
-    """Detect whether the system is ready to contract.
-
-    Args:
-        active_sub_agents: Currently running sub-agent tasks.
-        pending_requests: Queued user requests.
-        idle_seconds: Seconds since last activity.
-        idle_threshold: Minimum idle seconds before contraction.
-
-    Returns:
-        ContractionState indicating readiness.
-    """
-    if active_sub_agents > 0:
-        return ContractionState.EXPANDING
-    if pending_requests > 0:
-        return ContractionState.BUSY
-    if idle_seconds < idle_threshold:
-        return ContractionState.COOLING
-    return ContractionState.READY

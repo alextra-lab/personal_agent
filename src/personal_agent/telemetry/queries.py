@@ -753,46 +753,6 @@ class TelemetryQueries:
             for name, session, trace in raw
         ]
 
-    async def get_error_events(
-        self,
-        days: int,
-        level_filter: Sequence[str] = ("ERROR",),
-    ) -> list[dict[str, Any]]:
-        """Fetch raw ERROR/WARNING log events from Elasticsearch.
-
-        Args:
-            days: Number of days to look back.
-            level_filter: Log levels to include (default: ERROR only).
-
-        Returns:
-            List of ``_source`` dicts from matching ES hits.
-        """
-        client = await self._get_client()
-        now = datetime.now(timezone.utc)
-        start = now - timedelta(days=days)
-        response = await client.search(
-            index=f"{self._logs_index_prefix}-*",
-            query={
-                "bool": {
-                    "must_not": [_NOT_PROBE_TURN],
-                    "filter": [
-                        {"terms": {"level": list(level_filter)}},
-                        {
-                            "range": {
-                                "@timestamp": {
-                                    "gte": start.isoformat(),
-                                    "lte": now.isoformat(),
-                                }
-                            }
-                        },
-                    ],
-                }
-            },
-            size=1000,
-            sort=[{"@timestamp": "desc"}],
-        )
-        return [hit["_source"] for hit in response.get("hits", {}).get("hits", [])]
-
     async def get_low_rating_buckets(self, days: int) -> list[dict[str, Any]]:
         """Aggregate explicit ratings + total turn counts per prompt_callsite (FRE-407).
 
@@ -934,70 +894,6 @@ class TelemetryQueries:
             )
 
         return results
-
-    async def get_mean_rating_by_callsite(self, days: int = 7) -> dict[str, tuple[float, int]]:
-        """Mean explicit user rating per prompt_callsite over the trailing window.
-
-        Aggregates ``user-turn-ratings-*`` by ``prompt_callsite`` (avg value +
-        doc count). Best-effort: returns an empty dict on any ES error.
-
-        Args:
-            days: Lookback window in days.
-
-        Returns:
-            Map of ``prompt_callsite`` → ``(mean_rating, sample_count)``.
-            Excludes the ``"unknown"`` (identity-less) bucket.
-        """
-        try:
-            client = await self._get_client()
-            now = datetime.now(timezone.utc)
-            start = now - timedelta(days=days)
-
-            response = await client.search(
-                index="user-turn-ratings-*",
-                query={
-                    "range": {
-                        "rated_at": {
-                            "gte": start.isoformat(),
-                            "lte": now.isoformat(),
-                        }
-                    }
-                },
-                size=0,
-                aggs={
-                    "by_callsite": {
-                        "terms": {
-                            "field": "prompt_callsite",
-                            "size": 50,
-                            "missing": "unknown",
-                        },
-                        "aggs": {
-                            "avg_rating": {"avg": {"field": "rating"}},
-                        },
-                    }
-                },
-            )
-
-            results: dict[str, tuple[float, int]] = {}
-            for bucket in (
-                response.get("aggregations", {}).get("by_callsite", {}).get("buckets", [])
-            ):
-                callsite = str(bucket.get("key", "") or "unknown")
-                if callsite == "unknown":
-                    continue
-                doc_count = int(bucket.get("doc_count", 0) or 0)
-                avg_val = (bucket.get("avg_rating") or {}).get("value")
-                mean_rating = float(avg_val) if avg_val is not None else 0.0
-                results[callsite] = (mean_rating, doc_count)
-
-            return results
-        except Exception:
-            log.warning(
-                "mean_rating_by_callsite_query_failed",
-                days=days,
-                exc_info=True,
-            )
-            return {}
 
     async def get_prompt_composition_proposal_buckets(self, days: int = 7) -> list[dict[str, Any]]:
         """Fetch recent Captain's Log reflection entries proposing prompt-component changes.

@@ -21,7 +21,7 @@ brainstem/
 ├── mode_manager.py      # ModeManager (state machine)
 ├── scheduler.py         # Second brain consolidation + lifecycle (Phase 2.2/2.3)
 ├── optimizer.py         # Adaptive threshold tuning (Phase 2.3, FRE-11)
-└── sensors.py           # Sensor polling
+└── sensors/             # Sensor polling (package)
 ```
 
 ## Get Current Mode

@@ -37,7 +37,6 @@ async def _fake_es_search(request: web.Request) -> web.Response:
             "took": 1,
             "timed_out": False,
             "hits": {"hits": [], "total": {"value": 0, "relation": "eq"}},
-            "aggregations": {"by_callsite": {"buckets": []}},
         },
         headers={"X-Elastic-Product": "Elasticsearch"},
     )
@@ -105,7 +104,7 @@ def test_detector_sees_a_client_that_is_never_disconnected() -> None:
 
     async def body() -> None:
         queries = TelemetryQueries()
-        await queries.get_mean_rating_by_callsite(days=7)
+        await queries.get_event_count("probe_event", days=7)
 
     leaks, requests = _leaks_from(body)
     assert requests >= 1, "the code under test never reached the fake server"
@@ -119,7 +118,7 @@ def test_detector_is_quiet_for_a_disconnected_client() -> None:
     async def body() -> None:
         queries = TelemetryQueries()
         try:
-            await queries.get_mean_rating_by_callsite(days=7)
+            await queries.get_event_count("probe_event", days=7)
         finally:
             await queries.disconnect()
 

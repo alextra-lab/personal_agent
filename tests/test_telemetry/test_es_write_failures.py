@@ -396,29 +396,6 @@ async def test_log_event_without_a_client_returns_none() -> None:
     assert await es_logger.log_event("some_event", {"component": "x"}, "t") is None
 
 
-@pytest.mark.asyncio
-async def test_latency_breakdown_without_a_client_returns_none() -> None:
-    """The not-connected warning of the latency breakdown must not raise."""
-    es_logger = ElasticsearchLogger("http://localhost:9201")
-    es_logger.client = None
-    assert await es_logger.index_latency_breakdown("t", [{"phase": "p"}]) is None
-
-
-@pytest.mark.asyncio
-async def test_latency_breakdown_write_failures_do_not_raise() -> None:
-    """A failed breakdown write and a failed phase write are logged, not raised."""
-    es_logger = ElasticsearchLogger("http://localhost:9201")
-    client = AsyncMock()
-    es_logger.client = client
-    rows = [{"phase": "init"}]
-
-    client.index = AsyncMock(side_effect=_mapping_error())
-    assert await es_logger.index_latency_breakdown("t1", rows) is None
-
-    client.index = AsyncMock(side_effect=[{"_id": "t2"}, _mapping_error()])
-    assert await es_logger.index_latency_breakdown("t2", rows) == "t2"
-
-
 def test_no_log_call_in_src_passes_event_next_to_the_event_name() -> None:
     """A log call with ``event=`` next to the name raises a TypeError in structlog: none may exist in src."""
     import ast
@@ -481,27 +458,6 @@ def test_a_segment_that_looks_like_data_gives_unknown() -> None:
         "strict_dynamic_mapping_exception",
     )
     assert wf.classify(exc).field == wf.UNKNOWN
-
-
-@pytest.mark.asyncio
-async def test_a_failed_latency_write_logs_no_reason_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The ``elasticsearch_index_failed`` lines log the error type, never ``str(e)``."""
-    mock_log = MagicMock()
-    monkeypatch.setattr(es_logger_module, "log", mock_log)
-    es_logger = ElasticsearchLogger("http://localhost:9201")
-    client = AsyncMock()
-    es_logger.client = client
-    rows = [{"phase": "init"}]
-
-    client.index = AsyncMock(side_effect=_mapping_error())
-    assert await es_logger.index_latency_breakdown("t1", rows) is None
-    client.index = AsyncMock(side_effect=[{"_id": "t2"}, _mapping_error()])
-    assert await es_logger.index_latency_breakdown("t2", rows) == "t2"
-
-    assert mock_log.warning.call_count == 2
-    assert SECRET not in repr(mock_log.mock_calls)
-    for call in mock_log.warning.call_args_list:
-        assert call.kwargs["error_type"] == "document_parsing_exception"
 
 
 def test_no_es_log_call_logs_the_text_of_an_elasticsearch_error() -> None:

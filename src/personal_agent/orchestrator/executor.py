@@ -1655,7 +1655,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from personal_agent.llm_client.litellm_client import LiteLLMClient
     from personal_agent.llm_client.models import ToolCallingStrategy
     from personal_agent.llm_client.types import LLMResponse
-    from personal_agent.mcp.gateway import MCPGatewayAdapter
     from personal_agent.memory.service import MemoryService
     from personal_agent.orchestrator.cache_reset_scheduler import ResetDecision
     from personal_agent.orchestrator.constraint_options import ConstraintDecision
@@ -1664,8 +1663,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from personal_agent.service.repositories.session_repository import SessionRepository
     from personal_agent.transport.events import ConstraintName
     from personal_agent.transport.turn_summary import TurnNote
-
-_mcp_adapter: "MCPGatewayAdapter | None" = None
 
 
 def _normalize_no_think_suffix(suffix: str) -> str:
@@ -1887,35 +1884,6 @@ def _append_no_think_to_last_user_message(messages: list[dict[str, Any]]) -> lis
         # This prevents models from misinterpreting it as a directory path
         out[i]["content"] = f"{trimmed}\n{suffix}"
         return out
-    return out
-
-
-def _append_no_think_synthesis_nudge(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ensure /no_think is the final suffix in post-tool synthesis prompts.
-
-    In synthesis, the last message is often a tool output. To place the suffix at the end of the
-    prompt, we append a short user nudge that ends with the suffix. The original message list is
-    not mutated.
-
-    Important: Only appends if the last message is NOT a user message, to avoid violating
-    conversation alternation rules required by strict models.
-    """
-    suffix = _normalize_no_think_suffix(settings.llm_no_think_suffix)
-    if not settings.llm_append_no_think_to_tool_prompts or not suffix or not _no_think_applies():
-        return messages
-
-    out = deepcopy(messages)
-
-    # Check last message role to avoid violating alternation
-    if len(out) > 0 and out[-1].get("role") == "user":
-        # Last message is already user - just append suffix to it
-        content = out[-1].get("content", "")
-        if isinstance(content, str) and not content.rstrip().endswith(suffix):
-            out[-1]["content"] = f"{content.rstrip()}\n{suffix}"
-        return out
-
-    # Safe to append new user message (last was assistant or tool)
-    out.append({"role": "user", "content": f"Return the final answer now. {suffix}"})
     return out
 
 
@@ -4583,65 +4551,7 @@ def _get_tool_execution_layer() -> ToolExecutionLayer:
         _tool_execution_layer = ToolExecutionLayer(_tool_registry, transport=AGUITransport())
     return _tool_execution_layer
 
-
-async def _initialize_mcp_gateway() -> None:
-    """Initialize MCP Gateway adapter if enabled.
-
-    Called during orchestrator startup to discover and register MCP tools.
-    If gateway fails to initialize, logs warning and continues (graceful degradation).
-    """
-    global _mcp_adapter
-
-    # If already connected, don't re-initialize.
-    # Note: If a previous init attempt failed, adapter.client will be None; allow retry.
-    if _mcp_adapter is not None and getattr(_mcp_adapter, "client", None) is not None:
-        return
-
-    if not settings.mcp_gateway_enabled:
-        log.debug("mcp_gateway_not_enabled")
-        return
-
-    try:
-        from personal_agent.mcp.gateway import (
-            MCPGatewayAdapter,
-            get_active_mcp_gateway_adapter,
-        )
-
-        # Get or create registry
-        global _tool_registry
-        if _tool_registry is None:
-            _tool_registry = get_default_registry()
-
-        existing = get_active_mcp_gateway_adapter()
-        if existing is not None and getattr(existing, "client", None) is not None:
-            _mcp_adapter = existing
-            log.info(
-                "mcp_gateway_reusing_existing_adapter",
-                tools_count=len(existing._mcp_tool_names),
-            )
-            return
-
-        _mcp_adapter = MCPGatewayAdapter(_tool_registry)
-        await _mcp_adapter.initialize()
-
-    except Exception as e:
-        log.error(
-            "mcp_gateway_init_failed", error=str(e), error_type=type(e).__name__, exc_info=True
-        )
-        # Graceful degradation: continue without MCP
-
-
-async def _shutdown_mcp_gateway() -> None:
-    """Shutdown MCP Gateway adapter."""
-    global _mcp_adapter
-
-    if _mcp_adapter:
-        try:
-            await _mcp_adapter.shutdown()
-        except Exception as e:
-            log.error("mcp_gateway_shutdown_failed", error=str(e), exc_info=True)
-        finally:
-            _mcp_adapter = None
+    # Graceful degradation: continue without MCP
 
 
 # ============================================================================

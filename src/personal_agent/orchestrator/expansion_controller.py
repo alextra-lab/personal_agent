@@ -139,7 +139,7 @@ _PLANNER_SCHEMA_LEAD_WITH_DECLINE = (
 )
 _PLANNER_RULES_HEADING = "Rules:\n"
 # ADR-0157 D6: the owner's "prefer SINGLE" policy (P2), word for word, as FRE-1615 measured it
-# (scripts/eval/fre1615/arms/P2.patch): 913 characters, 23 lines. It goes directly before the
+# (the arm files of the FRE-1615 run, removed in FRE-1982): 913 characters, 23 lines. It goes directly before the
 # first `Rules:` heading, followed by one blank line, on a D2 turn (`admit_single`) of a level
 # whose `planner_policy` is `p2` only. The D7 probe carries its own copy
 # (scripts/eval/fre1537/render.py), and a test asserts the two renderings are byte-identical.

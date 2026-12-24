@@ -9,6 +9,7 @@ unread`` at each start. These tests use a fake pool: the grant itself is checked
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta, timezone
@@ -16,12 +17,14 @@ from decimal import Decimal
 from typing import Any
 
 import asyncpg  # type: ignore[import-untyped]
+import litellm
 import pytest
 
 from personal_agent.config import load_model_config
 from personal_agent.config.setting_overrides import current_overrides, replace_overrides
 from personal_agent.cost_gate.policy import read_stored_caps, read_stored_overrides
 from personal_agent.dev_broker.overrides import PriceOverrides
+from personal_agent.llm_client.pricing import price_map_entry, register_model_pricing
 
 from .fakes import FakeClock
 
@@ -54,10 +57,20 @@ class FakePool:
 
 
 @pytest.fixture(autouse=True)
-def _keep_the_process_copy() -> Iterator[None]:
-    before = current_overrides()
-    yield
-    replace_overrides(before)
+def _keep_the_global_state() -> Iterator[None]:
+    """Restore the process copy of the overrides and litellm's price table, also after a failure.
+
+    ``PriceOverrides.refresh`` registers the edited price in litellm's global table. A test that
+    leaves it there changes the answer of every later test that reads the table (FRE-1988 CI).
+    """
+    overrides = current_overrides()
+    table = copy.deepcopy(litellm.model_cost)
+    try:
+        yield
+    finally:
+        replace_overrides(overrides)
+        litellm.model_cost.clear()
+        litellm.model_cost.update(table)
 
 
 def _price(catalog: Any) -> Decimal:
@@ -164,3 +177,19 @@ async def test_the_reservation_uses_the_edited_price() -> None:
     plain = await _reserved_with([])
     edited = await _reserved_with([_PRICE_EDIT])
     assert edited > plain
+
+
+async def test_a_clear_puts_the_file_price_back_in_the_price_table() -> None:
+    """The caveat of FRE-1733: after a Clear, the table must not keep the edited price."""
+    key = "scaleway/glm-5.3"
+    pool = FakePool([_PRICE_EDIT])
+    clock = FakeClock(_NOON)
+    reader = PriceOverrides(pool, clock, max_age_seconds=30)
+    register_model_pricing(load_model_config())  # the broker does this at start
+    file_price = float(price_map_entry(key)["input_cost_per_token"])  # type: ignore[index]
+    await reader.catalog({})
+    assert price_map_entry(key)["input_cost_per_token"] != file_price  # type: ignore[index]
+    pool.rows = []
+    clock.current += timedelta(seconds=31)
+    await reader.catalog({})
+    assert price_map_entry(key)["input_cost_per_token"] == file_price  # type: ignore[index]

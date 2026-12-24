@@ -1033,6 +1033,16 @@ Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. T
 - **Not built.** A program for the Mac (a Rust Mac program needs the Apple SDK, whose licence allows its use on Apple-branded hardware only), any Go program, a run of the program by Seshat, and a download on the `/projects` page. The comparison is in the PR of FRE-1975.
 - Migration `0054_dev_job_programs.sql` adds the table. Apply it before the gateway image, because the job card query reads it. No check image changes.
 
+### 2026-12-24 - The broker runs only while a job needs it (FRE-1984)
+**Changed By:** FRE-1984 builder, on the owner's approval of 2026-12-24 (option 0c of `docs/specs/DEV_BROKER_MEMORY_2026-12.md`, FRE-1980).
+**Reason:** The broker holds about 440 MB all day. Production had 7 coding jobs in 20 days, on 4 days. The money rules do not change.
+
+- **D4.3 and D9.4 (placement of the broker).** The gateway starts the existing broker container (`docker start`, by name) after it claims a job and before the repo work, and stops it (`docker stop -t 180`) when the database shows no active job, no call in flight and an idle time of 10 minutes. It never creates, builds or reconfigures the container: the compose file stays the only definition. `AGENT_DEV_BROKER_ON_DEMAND=false` keeps the broker on, as before.
+- **D5 (the ledger).** Unchanged. The broker settles stale `reserved` calls once before it listens (`sweep_before_serving`), as well as on its 60 s interval.
+- **A failed start** ends the job `failed` with `broker_not_started`, before any token, so no spend row changes.
+- **Cost.** A job's first start adds about 30 to 35 s (read from the production broker's log of its start on 2026-12-22, with its limit of 0.5 CPU: 34 s from container start to `dev_broker_started`).
+- **Not built.** A broker without LiteLLM (options A, B, C of the comparison). The start does not wait for a Docker health state (the compose check has a 30 s interval); the gateway polls `/healthz` itself.
+
 ---
 
 **Template Version:** 1.1

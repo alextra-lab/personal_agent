@@ -707,7 +707,7 @@ def test_status_reports_a_mismatch(harness: Harness) -> None:
     result = harness.script("status", FAKE_RUNNING_CLOUD=running)
     assert result.returncode != 0
     assert "MISMATCH" in result.stderr
-    assert "seshat harness running (1/7): seshat-gateway" in result.stdout
+    assert "seshat harness running (1/6): seshat-gateway" in result.stdout
     harness.set_state("seshat")
     result = harness.script("status", FAKE_RUNNING_HERMES="hermes\n")
     assert result.returncode != 0
@@ -990,22 +990,23 @@ def test_status_both_is_clean_when_every_service_of_both_groups_runs(harness: Ha
     )
     assert result.returncode == 0, result.stderr
     assert "active harness (state file): both" in result.stdout
-    assert "seshat harness running (7/7)" in result.stdout
+    assert "seshat harness running (6/6)" in result.stdout
     assert "hermes harness running (5/5)" in result.stdout
 
 
 @pytest.mark.parametrize(
     ("cloud", "hermes_running", "missing"),
     [
-        (_PLATFORM_UP, _ALL_HERMES, _SESHAT),
+        # FRE-1984: the broker is on demand, so it is never named as a missing service.
+        (_PLATFORM_UP, _ALL_HERMES, [n for n in _SESHAT if n != "seshat-dev-broker"]),
         (_PLATFORM_UP + _ALL_SESHAT, "", _HERMES),
         (_PLATFORM_UP + _ALL_SESHAT, "hermes\nhindsight\n", ["hermes-signal", "hermes-proxy"]),
         (
             _PLATFORM_UP + "seshat-gateway\n",
             _ALL_HERMES,
-            [n for n in _SESHAT if n != "seshat-gateway"],
+            [n for n in _SESHAT if n not in ("seshat-gateway", "seshat-dev-broker")],
         ),
-        ("", "", _SESHAT + _HERMES),
+        ("", "", [n for n in _SESHAT if n != "seshat-dev-broker"] + _HERMES),
     ],
     ids=["seshat-down", "hermes-down", "hermes-partial", "seshat-partial", "both-down"],
 )
@@ -1027,3 +1028,78 @@ def test_status_of_seshat_and_hermes_ignores_the_new_check(harness: Harness) -> 
     assert harness.script("status", FAKE_RUNNING_CLOUD=_PLATFORM_UP).returncode == 0
     harness.set_state("hermes")
     assert harness.script("status", FAKE_RUNNING_HERMES=_ALL_HERMES).returncode == 0
+
+
+# ── FRE-1984: the broker runs only while a job needs it, so a stopped broker is normal ───────────
+
+_ALL_SESHAT_BUT_THE_BROKER = "".join(f"{name}\n" for name in _SESHAT if name != "seshat-dev-broker")
+
+
+def test_switch_both_does_not_start_the_seshat_group_because_the_broker_is_off(
+    harness: Harness,
+) -> None:
+    harness.set_state("both")
+    result = harness.script(
+        "switch",
+        "both",
+        FAKE_RUNNING_CLOUD=_PLATFORM_UP + _ALL_SESHAT_BUT_THE_BROKER,
+        FAKE_RUNNING_HERMES=_ALL_HERMES,
+    )
+    assert result.returncode == 0, result.stderr
+    assert harness.changing_commands() == []
+
+
+def test_status_in_state_both_is_clean_with_the_broker_off(harness: Harness) -> None:
+    harness.set_state("both")
+    result = harness.script(
+        "status",
+        FAKE_RUNNING_CLOUD=_PLATFORM_UP + _ALL_SESHAT_BUT_THE_BROKER,
+        FAKE_RUNNING_HERMES=_ALL_HERMES,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "seshat harness running (6/6)" in result.stdout
+    assert "on demand, stopped is normal: seshat-dev-broker 0/1 running" in result.stdout
+
+
+def test_status_in_state_both_still_reports_another_service_that_is_down(
+    harness: Harness,
+) -> None:
+    harness.set_state("both")
+    result = harness.script(
+        "status",
+        FAKE_RUNNING_CLOUD=_PLATFORM_UP + _ALL_SESHAT_BUT_THE_BROKER.replace("redis\n", ""),
+        FAKE_RUNNING_HERMES=_ALL_HERMES,
+    )
+    assert result.returncode != 0
+    assert "redis" in result.stderr
+
+
+def test_status_shows_a_running_broker_as_running_and_not_as_a_mismatch(harness: Harness) -> None:
+    harness.set_state("seshat")
+    result = harness.script("status", FAKE_RUNNING_CLOUD=_PLATFORM_UP + _ALL_SESHAT)
+    assert result.returncode == 0, result.stderr
+    assert "seshat harness running (6/6)" in result.stdout
+    assert "seshat-dev-broker 1/1 running" in result.stdout
+
+
+def test_a_running_broker_while_hermes_is_active_is_a_mismatch(harness: Harness) -> None:
+    # With Hermes active no gateway runs to stop the broker, so it must not stay up unseen.
+    harness.set_state("hermes")
+    result = harness.script(
+        "status",
+        FAKE_RUNNING_CLOUD="postgres\nseshat-dev-broker\n",
+        FAKE_RUNNING_HERMES=_ALL_HERMES,
+    )
+    assert result.returncode != 0
+    assert "MISMATCH" in result.stderr
+
+
+def test_the_broker_stays_in_the_seshat_list_so_that_up_creates_it_and_switch_hermes_stops_it(
+    harness: Harness,
+) -> None:
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert "ON_DEMAND=(seshat-dev-broker)" in text
+    result = harness.script("switch", "hermes", FAKE_RUNNING_HERMES="")
+    assert result.returncode == 0, result.stderr
+    stop = next(c for c in harness.changing_commands() if c.startswith("cloud stop"))
+    assert "seshat-dev-broker" in _services(stop, "stop")

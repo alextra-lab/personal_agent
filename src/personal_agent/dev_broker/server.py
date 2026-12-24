@@ -365,6 +365,34 @@ async def reconcile_forever(
         await clock.sleep(interval_seconds)
 
 
+async def sweep_before_serving(
+    ledger: SpendLedger, clock: Clock, *, older_than_seconds: float
+) -> int:
+    """Settle the stale reservations once, before any listener binds (FRE-1984).
+
+    The gateway stops the broker when no job needs it and starts it for the next job. A stop that
+    killed a call, or a crash, leaves a ``reserved`` row that nothing settles while the broker is
+    off. This sweep runs first, so the first call of a new job sees settled counters. A failed
+    sweep is logged and the broker still starts: the periodic sweep retries it.
+
+    Args:
+        ledger: The spend ledger.
+        clock: The time source.
+        older_than_seconds: The age past which a ``reserved`` call is stale.
+
+    Returns:
+        The number of calls settled, or 0 when the sweep failed.
+    """
+    try:
+        swept = await ledger.settle_stale(now=clock.now(), older_than_seconds=older_than_seconds)
+    except Exception as exc:  # noqa: BLE001 — the periodic sweep retries
+        log.error("dev_broker_stale_sweep_failed", error_type=type(exc).__name__, trace_id=None)
+        return 0
+    if swept:
+        log.warning("dev_broker_stale_reservations_settled", count=swept, trace_id=None)
+    return swept
+
+
 async def run(config: BrokerConfig) -> None:
     """Start the broker and serve until a signal stops it.
 
@@ -414,6 +442,10 @@ async def run(config: BrokerConfig) -> None:
     es_attach = start_es_attach(settings.elasticsearch_url, settings.elasticsearch_index_prefix)
     clock = SystemClock()
     ledger = SpendLedger(pool, month_cap_usd=config.month_cap_usd)
+    stale_after = (
+        max(config.call_timeout_seconds, config.local_call_timeout_seconds) + STALE_MARGIN_SECONDS
+    )
+    await sweep_before_serving(ledger, clock, older_than_seconds=stale_after)
     route = ModelRoute(
         config=config,
         ledger=ledger,
@@ -480,8 +512,7 @@ async def run(config: BrokerConfig) -> None:
         reconcile_forever(
             ledger,
             clock,
-            older_than_seconds=max(config.call_timeout_seconds, config.local_call_timeout_seconds)
-            + STALE_MARGIN_SECONDS,
+            older_than_seconds=stale_after,
             interval_seconds=SWEEP_INTERVAL_SECONDS,
         )
     )

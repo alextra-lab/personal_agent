@@ -518,6 +518,62 @@ class TestReconciler:
         assert calls == [210, 210, 210]
 
 
+class TestSweepBeforeServing:
+    """FRE-1984: the broker starts for a job. A stopped broker settles nothing, so a start does."""
+
+    @pytest.mark.asyncio
+    async def test_the_start_sweep_settles_stale_calls_with_the_stale_age(self) -> None:
+        from datetime import datetime, timezone
+
+        from personal_agent.dev_broker.server import sweep_before_serving
+
+        from .fakes import FakeClock
+
+        seen: list[float] = []
+
+        class _Ledger:
+            async def settle_stale(self, *, now: datetime, older_than_seconds: float) -> int:
+                seen.append(older_than_seconds)
+                return 3
+
+        swept = await sweep_before_serving(
+            _Ledger(),  # type: ignore[arg-type]
+            FakeClock(datetime(2026, 12, 24, tzinfo=timezone.utc)),
+            older_than_seconds=210,
+        )
+        assert (swept, seen) == (3, [210])
+
+    @pytest.mark.asyncio
+    async def test_a_failed_start_sweep_does_not_stop_the_broker_from_starting(self) -> None:
+        from datetime import datetime, timezone
+
+        from personal_agent.dev_broker.server import sweep_before_serving
+
+        from .fakes import FakeClock
+
+        class _Ledger:
+            async def settle_stale(self, *, now: datetime, older_than_seconds: float) -> int:
+                raise RuntimeError("database down")
+
+        assert (
+            await sweep_before_serving(
+                _Ledger(),  # type: ignore[arg-type]
+                FakeClock(datetime(2026, 12, 24, tzinfo=timezone.utc)),
+                older_than_seconds=210,
+            )
+            == 0
+        )
+
+    def test_run_sweeps_before_it_builds_the_listeners(self) -> None:
+        import inspect
+
+        from personal_agent.dev_broker import server
+
+        source = inspect.getsource(server.run)
+        assert source.index("await sweep_before_serving(") < source.index("servers = [")
+        assert source.index("await sweep_before_serving(") < source.index("asyncio.gather(")
+
+
 class TestSignals:
     def test_the_servers_install_no_signal_handler(self) -> None:
         """One broker handler stops both servers; uvicorn's own capture would kill the process."""

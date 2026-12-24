@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from personal_agent.orchestrator.channels import Channel
     from personal_agent.orchestrator.constraint_options import ConstraintDecision
     from personal_agent.orchestrator.expansion_types import ExpansionPlan, PhaseResult, SkipReason
-    from personal_agent.orchestrator.session_history import RetainedCall
+    from personal_agent.orchestrator.session_history import RetainedCall, SentTurn
     from personal_agent.orchestrator.sub_agent_types import SubAgentResult
     from personal_agent.transport.turn_summary import TurnNote
 
@@ -831,6 +831,9 @@ class OrchestratorResult(TypedDict, total=False):
             when ``conversation_keep_tool_results`` is off.
         evicted_results: ``(trace_id, call_id)`` of each result of an earlier turn that this turn
             replaced by a stub (FRE-1990). Absent when none.
+        sent_turn: What the last request of the turn sent after the history, for the stored turn
+            to keep the same bytes (FRE-1990). Absent when ``conversation_keep_tool_results`` is
+            off or the user message has no ``<turn_context>`` block.
     """
 
     reply: str
@@ -839,3 +842,4 @@ class OrchestratorResult(TypedDict, total=False):
     error_category: str
     tool_rounds: list[list[RetainedCall]]
     evicted_results: list[tuple[str, str]]
+    sent_turn: SentTurn

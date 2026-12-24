@@ -88,6 +88,9 @@ def seen_clause(first_seen: object, last_seen: object) -> str | None:
     return None
 
 
+_SENT_FORM_OPEN = "<turn_context>"
+
+
 def _stamp(timestamp: object) -> str | None:
     rendered = format_utc_minute(timestamp)
     return f"{_REPLAY_MARKER}{rendered}]" if rendered else None
@@ -112,6 +115,10 @@ def stamp_replayed_turns(messages: Sequence[dict[str, Any]]) -> list[dict[str, A
     for message in messages:
         stamp = _stamp(message.get("timestamp")) if message.get("role") == "user" else None
         content = message.get("content")
+        if isinstance(content, str) and content.startswith(_SENT_FORM_OPEN):
+            # FRE-1990: a user message stored as it was sent has its own block with the date and
+            # the time of that turn. A stamp line would change the bytes of the sent form.
+            stamp = None
         if stamp is None:
             out.append(message)
         elif isinstance(content, str):

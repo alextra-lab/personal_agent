@@ -198,6 +198,32 @@ limit. The newest result stays whole. Then whole old turns go. The in-turn compa
 replayed results by stubs before it calls the paid compressor. A turn whose rows do not match its
 exchange (two turns at the same time in one session, a deleted row) gets no exchange.
 
+**The turn as it was sent (FRE-1990, same switch).** The local server keeps the prompt of the
+last request and reuses it up to the first byte that differs. Part 1 of the measurement (14,000
+tokens of results, 3 runs) gave 12.3 s to the first token for a stored turn in the plain form, and
+0.44 s when the next request starts with the last request of the turn before. So with the switch on
+the service stores the turn as it was sent (`SentTurn`, taken by `capture_sent_turn` from the
+messages of the last request):
+
+* the user message of the turn with its `<turn_context>` block, in place of the stored user text
+  (`stamp_replayed_turns` leaves it alone: it has its own time);
+* the recalled-memory exchange of the harness, the text before each call, the reasoning of each
+  round and each result as sent, with no replay header. The secret filter runs over all of it.
+  Only the ids of the calls are rewritten, and the template does not render them;
+* a turn with no retained call is stored too (its user message and its memory exchange), so a plain
+  turn keeps its prefix as well.
+
+The first round that holds a call whose tool does not keep its result ends the sent form. The
+retained calls after it follow in the plain form (header, no reasoning). The request sends
+`preserve_thinking: true` (thinking-on mode only), or the template would drop the reasoning of the
+earlier rounds and the prefix would break after the first one. The block names its date and time as
+"of this turn" and says that only the newest block is the present. When the limit evicts a result,
+the reasoning of the round whose results are all stubs goes with it. A reader that may not see the
+kept results (a helper, the paid compressor) gets the stored user text, with no block. The price
+is the block (about 200 tokens), the memory exchange and the reasoning (median about 2,200 tokens
+for a turn with tools, about 12,000 at p90) for each kept turn, so the history limit needs room for
+them.
+
 **Grounding (condition for the switch).** The source registry is per turn (ADR-0138 D2: a source is
 retrieved during this turn). A replayed result is in no registry, and the stored text holds no
 citation marker. With `grounding_verification_mode` at `observe` or `enforce`, an answer that rests

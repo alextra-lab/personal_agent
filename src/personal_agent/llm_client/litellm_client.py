@@ -290,7 +290,8 @@ def declared_chat_template_kwargs(dialect: Dialect, mode: ModeSpec) -> dict[str,
     template (llama.cpp b13000): thinking on with an effort, thinking off with no effort key
     (FRE-1804). The template answers HTTP 500 for any other combination, so a mode that is
     outside these two forms raises here, as a second line behind the catalog validator.
-    ``llamacpp_nemochonk`` (FRE-1909) sends ``{"reasoning_effort": <value>}`` and nothing else:
+    With ``conversation_keep_tool_results`` on, thinking-on mode sends ``preserve_thinking`` true
+    (FRE-1990). ``llamacpp_nemochonk`` (FRE-1909) sends ``{"reasoning_effort": <value>}`` and nothing else:
     its model has no ``enable_thinking``, and ``preserve_thinking`` is a Qwen4 key.
 
     Args:
@@ -304,6 +305,7 @@ def declared_chat_template_kwargs(dialect: Dialect, mode: ModeSpec) -> dict[str,
         DialectParameterRejected: A ``llamacpp_qwen4`` mode that the template would refuse, or a
             ``llamacpp_nemochonk`` mode with no effort or an effort outside its domain.
     """
+    from personal_agent.config import settings  # noqa: PLC0415
     from personal_agent.llm_client.types import DialectParameterRejected  # noqa: PLC0415
 
     if dialect is Dialect.LLAMACPP_QWEN:
@@ -319,7 +321,14 @@ def declared_chat_template_kwargs(dialect: Dialect, mode: ModeSpec) -> dict[str,
         return None
     effort = mode.reasoning_effort
     if mode.enable_thinking is True and effort in QWEN4_TEMPLATE_EFFORTS:
-        return {"preserve_thinking": False, "enable_thinking": True, "reasoning_effort": effort}
+        # FRE-1990: with the kept turns the template must render the reasoning of the earlier
+        # assistant messages, or the prefix of the last request does not match the next one.
+        # Measured on the Qwen4 template with thinking on and an effort (part 1 of FRE-1990).
+        return {
+            "preserve_thinking": settings.conversation_keep_tool_results,
+            "enable_thinking": True,
+            "reasoning_effort": effort,
+        }
     if mode.enable_thinking is False and effort is None:
         return {"preserve_thinking": False, "enable_thinking": False}
     raise DialectParameterRejected(

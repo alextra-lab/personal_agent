@@ -82,7 +82,8 @@ def _import_litellm_in_a_child(switch: str | None) -> dict[str, Any]:
         timeout=90,
         check=True,
     )
-    return json.loads(result.stdout.strip().splitlines()[-1])
+    out: dict[str, Any] = json.loads(result.stdout.strip().splitlines()[-1])
+    return out
 
 
 def test_with_the_switch_litellm_starts_no_download_and_holds_the_bundled_map() -> None:
@@ -104,7 +105,8 @@ def test_without_the_switch_litellm_would_start_the_download() -> None:
 
 
 def _compose(name: str) -> dict[str, Any]:
-    return yaml.safe_load((_ROOT / name).read_text())
+    doc: dict[str, Any] = yaml.safe_load((_ROOT / name).read_text())
+    return doc
 
 
 def test_the_gateway_and_the_broker_set_the_switch_in_the_cloud_compose_file() -> None:

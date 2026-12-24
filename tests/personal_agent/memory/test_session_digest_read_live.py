@@ -20,7 +20,12 @@ import pytest_asyncio
 
 from personal_agent.memory.models import SessionNode
 from personal_agent.memory.service import MemoryService
-from personal_agent.memory.session_digest import DigestItem, SessionDigest, render_digest
+from personal_agent.memory.session_digest import (
+    DigestItem,
+    SessionDigest,
+    SessionWriteResult,
+    render_digest,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -49,7 +54,7 @@ async def _create_and_publish(
             turn_count=3,
         )
     )
-    accepted = await service.write_session_digest(
+    result = await service.write_session_digest(
         session_id,
         expected_ended_at=_ENDED_AT,
         generated_at=datetime.now(timezone.utc),
@@ -57,7 +62,7 @@ async def _create_and_publish(
         label=label,
         digest=digest,
     )
-    assert accepted is True
+    assert result is SessionWriteResult.ACCEPTED
 
 
 async def _delete_session(service: MemoryService, session_id: str) -> None:

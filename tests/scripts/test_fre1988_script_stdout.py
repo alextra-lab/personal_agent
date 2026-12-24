@@ -9,8 +9,10 @@ here runs the script in a new interpreter, with the network call replaced by a f
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
+from pathlib import Path
 
 from personal_agent.config.config_guard import repo_root
 
@@ -58,9 +60,16 @@ def test_the_rate_check_prints_one_json_object() -> None:
     assert isinstance(data, dict) and data["new"] == {"rate": "1.10635", "month": "2026-11"}
 
 
-def test_the_price_check_prints_one_json_object() -> None:
+def test_the_price_check_prints_one_json_object(tmp_path: Path) -> None:
+    # The Scaleway list of this directory holds no id that the committed catalog can name: every
+    # deepseek id is renamed. The test does not depend on the id in config/models.yaml.
+    for source in _FIXTURES.iterdir():
+        text = source.read_text()
+        if source.name.startswith("scaleway"):
+            text = re.sub(r"deepseek-v4\.1-flash-\d+", "deepseek-v4.1-flash-0000", text)
+        (tmp_path / source.name).write_text(text)
     data = _assert_json_alone(
-        _run("scripts/pricing/check_prices.py", "--from-dir", str(_FIXTURES), "--json")
+        _run("scripts/pricing/check_prices.py", "--from-dir", str(tmp_path), "--json")
     )
     assert isinstance(data, dict)
     statuses = {row["key"]: row["status"] for row in data["rows"]}

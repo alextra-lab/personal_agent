@@ -28,7 +28,7 @@ from personal_agent.config import load_model_config, settings
 from personal_agent.config.config_guard import repo_root
 from personal_agent.cost_gate import load_budget_config
 from personal_agent.dev_broker.config import BrokerConfig, load_broker_config
-from personal_agent.dev_broker.dispatch import LiteLLMDispatcher, refuses_temperature
+from personal_agent.dev_broker.dispatch import LiteLLMDispatcher, ModelRequest, refuses_temperature
 from personal_agent.dev_broker.ledger import Settled
 from personal_agent.dev_broker.model_route import ModelRoute, build_model_app
 from personal_agent.dev_broker.tokens import hash_token
@@ -391,7 +391,7 @@ class TestQwen4Route:
                 "temperature": 0.55,
                 "top_p": 1,
                 "reasoning_effort": "low",
-                "max_tokens": 32_000,
+                "max_tokens": 40_000,
             },
         )
 
@@ -415,9 +415,9 @@ class TestQwen4Route:
         assert body["top_k"] == 20
         assert "reasoning_effort" not in body
         assert body["stream"] is True
-        # The agent asks for more (32,000): the local clamp (local_max_output_tokens) is the
-        # catalog's 16,384, as on the gateway. The paid models keep 8,192.
-        assert body["max_tokens"] == 16384
+        # The agent asks for more (40,000): the local clamp (local_max_output_tokens, FRE-1983) is
+        # 32,768. The catalog's 16,384 binds the chat, not the job route. The paid models keep 8,192.
+        assert body["max_tokens"] == 32768
 
     async def test_a_call_costs_nothing_and_settles_as_a_known_cost_of_zero(
         self, world: _World
@@ -431,7 +431,7 @@ class TestQwen4Route:
         assert response.status_code == 200, response.text
         [(amount, _bound, max_output, _now)] = ledger.reserved
         assert amount == Decimal(0)
-        assert max_output == 16384
+        assert max_output == 32768
         settled = _settled(ledger)
         assert (settled.cost_usd, settled.input_tokens, settled.output_tokens) == (0, 1234, 56)
         assert at(_stream(response.text).usage, "prompt_tokens") == 1234
@@ -773,6 +773,44 @@ def test_a_gpt5_model_keeps_the_temperature_only_at_effort_none(
     client = _StubClient(Dialect.OPENAI_GPT5, effort)
 
     assert refuses_temperature(client) is refuses  # type: ignore[arg-type]
+
+
+class _RecordingClient:
+    """A client that records the keyword arguments of ``respond``."""
+
+    def __init__(self) -> None:
+        self.kwargs: dict[str, object] = {}
+
+    async def respond(self, **kwargs: object) -> object:
+        self.kwargs = kwargs
+        return object()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("timeout", "expected"), [(720.0, 720.0), (None, None)])
+async def test_the_deadline_of_a_local_call_reaches_the_client(
+    timeout: float | None, expected: float | None
+) -> None:
+    """FRE-1983: the catalog's 600 s `default_timeout` is the client's wall-clock bound unless the
+    broker names one. A local call names the broker's own; a paid call names none."""
+    client = _RecordingClient()
+    dispatcher = object.__new__(LiteLLMDispatcher)
+    dispatcher._clients = {"m": client}  # type: ignore[assignment]
+    dispatcher._no_temperature = frozenset()
+    dispatcher._no_forced_choice = frozenset()
+    request = ModelRequest(
+        model_key="m",
+        messages=({"role": "user", "content": "hi"},),
+        tools=None,
+        tool_choice=None,
+        temperature=None,
+        max_tokens=10,
+        timeout_seconds=timeout,
+    )
+
+    await dispatcher.dispatch(request, MagicMock())
+
+    assert client.kwargs["timeout_s"] == expected
 
 
 class TestWhatTheAgentCannotAskFor:

@@ -11,6 +11,7 @@ import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -30,7 +31,13 @@ from personal_agent.dev_broker.ledger import (
     TimedOut,
     _token_refusal,
 )
-from personal_agent.dev_broker.model_route import ModelRoute, build_model_app
+from personal_agent.dev_broker.model_route import (
+    _BYTES_PER_PROMPT_TOKEN,
+    ModelRoute,
+    build_model_app,
+    prompt_payload_bytes,
+)
+from personal_agent.dev_broker.request_filter import clean_messages
 from personal_agent.dev_broker.tokens import hash_token
 from personal_agent.llm_client.models import ModelDefinition
 from personal_agent.llm_client.types import LLMResponse
@@ -43,6 +50,7 @@ pytestmark = pytest.mark.asyncio
 _TOKEN = "job-token-1"
 _QWEN4 = "qwen4-35b-a3b"
 _PAID = "deepseek-v4.1-flash-scaleway"
+_REPO = Path(__file__).resolve().parents[3]
 _NOON = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 _MESSAGES = [{"role": "user", "content": "build a page"}]
 
@@ -273,20 +281,20 @@ def _config(**update: Any) -> BrokerConfig:
 
 
 class TestTheLocalRouteHasItsOwnLimits:
-    """FRE-1864 review: 16,384 output tokens and 600 s for a local model; paid routes keep theirs."""
+    """FRE-1983: 32,768 output tokens and 720 s for a local model; paid routes keep theirs."""
 
     def test_the_committed_values(self) -> None:
         config = load_broker_config()
-        assert config.local_max_output_tokens == 16384
-        assert config.local_call_timeout_seconds == 600
-        assert config.local_prompt_window_tokens == 98304
+        assert config.local_max_output_tokens == 32768
+        assert config.local_call_timeout_seconds == 720
+        assert config.local_prompt_window_tokens == 80000
         assert config.local_max_concurrent_calls == 1
         # The paid bounds are unchanged.
         assert config.max_output_tokens == 8192
         assert config.call_timeout_seconds == 150
 
     def test_a_full_window_of_prefill_and_a_full_output_fit_the_deadline(self) -> None:
-        """98,304 tokens at about 1.2 ms each, then 16,384 tokens at about 57 tok/s."""
+        """A full window at about 1.2 ms a token, then a full output at about 57 tok/s (the slow end)."""
         config = load_broker_config()
         needed = config.local_prompt_window_tokens * 0.0012 + config.local_max_output_tokens / 57
         assert needed < config.local_call_timeout_seconds
@@ -294,8 +302,8 @@ class TestTheLocalRouteHasItsOwnLimits:
     @pytest.mark.parametrize(
         ("model", "asked", "expected"),
         [
-            (_QWEN4, None, 16384),
-            (_QWEN4, 100_000, 16384),
+            (_QWEN4, None, 32768),
+            (_QWEN4, 100_000, 32768),
             (_QWEN4, 300, 300),
             (_PAID, None, 8192),
             (_PAID, 100_000, 8192),
@@ -376,7 +384,7 @@ class TestAPromptAboveTheWindowIsRefused:
         """The estimate is 3 bytes a token, not the worst-case bound of 1 byte a token.
 
         The bound would refuse at about 96 KB. A 200 KB prompt is about 67,000 tokens, inside the
-        98,304 window.
+        80,000 window.
         """
         setup = _Setup()
 
@@ -390,6 +398,60 @@ class TestAPromptAboveTheWindowIsRefused:
         response = await setup.post(messages=_big(4000))
 
         assert response.status_code == 200
+
+
+class TestTheLocalLimitsFitTheContextOfTheModel:
+    """FRE-1983: the largest prompt and the largest output fit the model's context together."""
+
+    def test_the_chat_keeps_the_catalog_cap_of_16384(self) -> None:
+        """The job route has its own output limit. The catalog value binds the chat and is unchanged."""
+        assert load_model_config().models[_QWEN4].max_tokens == 16384
+
+    def test_a_prompt_at_the_window_plus_the_largest_output_fits_the_context(self) -> None:
+        """The estimate counts 3 bytes a token. Dense JSON runs at 2.5, so a prompt that the check
+        admits can hold 1.2 times the window in real tokens. Add the template overhead and the output."""
+        config = load_broker_config()
+        context = load_model_config().models[_QWEN4].context_length
+        densest_bytes_per_token = 2.5
+        worst_prompt = config.local_prompt_window_tokens * _BYTES_PER_PROMPT_TOKEN / densest_bytes_per_token
+        assert (
+            worst_prompt + config.prompt_overhead_tokens + config.local_max_output_tokens <= context
+        )
+
+    def test_opencode_is_told_the_same_window_and_output(self) -> None:
+        """OpenCode compacts against its own limit: it must be the route's, or the route refuses first."""
+        config = load_broker_config()
+        text = (_REPO / "docker" / "dev-agent" / "opencode.json").read_text(encoding="utf-8")
+        limit = json.loads(text)["provider"]["seshat"]["models"][_QWEN4]["limit"]
+        assert limit == {
+            "context": config.local_prompt_window_tokens,
+            "output": config.local_max_output_tokens,
+        }
+
+    async def test_a_prompt_at_the_window_goes_through_and_one_token_above_is_refused(self) -> None:
+        """The committed window, not a small one: the route refuses at 3 bytes a token above it."""
+        config = load_broker_config()
+        edge = config.local_prompt_window_tokens * _BYTES_PER_PROMPT_TOKEN
+        base = prompt_payload_bytes(clean_messages(_big(0)), None)
+
+        at_edge = await _Setup().post(messages=_big(edge + _BYTES_PER_PROMPT_TOKEN - 1 - base))
+        above = await _Setup().post(messages=_big(edge + _BYTES_PER_PROMPT_TOKEN - base))
+
+        assert at_edge.status_code == 200
+        assert above.status_code == 400
+        assert above.json()["error"]["code"] == "context_length_exceeded"
+
+    async def test_a_local_call_carries_its_own_deadline_to_the_client_and_a_paid_call_none(
+        self,
+    ) -> None:
+        local = _Setup()
+        paid = _Setup(_PAID)
+
+        await local.post()
+        await paid.post()
+
+        assert local.dispatcher.calls[0][0].timeout_seconds == 720
+        assert paid.dispatcher.calls[0][0].timeout_seconds is None
 
 
 async def _within(awaitable: Any) -> Any:

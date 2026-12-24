@@ -321,13 +321,15 @@ A local call has its own limits (`local_*` in `broker.yaml`), because it costs n
 
 | | Paid routes | A local model |
 |---|---|---|
-| Output tokens of a call | 8,192 (`max_output_tokens`) | 16,384 (`local_max_output_tokens`) |
-| Call deadline | 150 s (`call_timeout_seconds`) | 600 s (`local_call_timeout_seconds`): a 98,304-token prefill (about 1.2 ms a token) and 16,384 tokens at about 57 tok/s |
-| Prompt | the worst-case bound prices the reserve | above 98,304 tokens: 400 `context_length_exceeded`, so OpenCode compacts (`local_prompt_window_tokens`; an estimate of 3 bytes a token) |
+| Output tokens of a call | 8,192 (`max_output_tokens`), and the catalog's `max_tokens` | 32,768 (`local_max_output_tokens`). The catalog's 16,384 binds the chat, not this route (FRE-1983) |
+| Call deadline | 150 s (`call_timeout_seconds`) | 720 s (`local_call_timeout_seconds`): an 80,000-token prefill (about 1.2 ms a token, 96 s) and 32,768 tokens at the slow end of 57 tok/s (575 s). The route passes it to the client as `timeout_s`, because the catalog's `default_timeout` (600 s) would end the call first |
+| Prompt | the worst-case bound prices the reserve | above 80,000 tokens: 400 `context_length_exceeded`, so OpenCode compacts (`local_prompt_window_tokens`; an estimate of 3 bytes a token). Dense JSON runs at 2.5 bytes a token, so 80,000 x 1.2 + 1,024 + 32,768 = 129,792 fits the 131,072-token pool; 98,304 did not |
 | Calls in flight | no limit | 1 for each local provider, `local_max_concurrent_calls`: the gateway's primary model shares the 3 server slots. A call that waits more than 30 s gets 429 `model_busy` (OpenCode retries it) |
 
-`opencode.json` gives the model `limit: {context: 98304, output: 16384}` (measured on the pinned image: OpenCode
-accepts it and sends `max_completion_tokens: 16384`). The stale sweep and the shutdown wait use the longer deadline.
+`opencode.json` gives the model `limit: {context: 80000, output: 32768}` (FRE-1983; the FRE-1864 measurement on the pinned
+image showed that OpenCode accepts such a limit and sends `max_completion_tokens` equal to `output`). The values are the
+broker's `local_prompt_window_tokens` and `local_max_output_tokens`, and a test pins them together. The file is baked into
+the agent image (`seshat-dev-agent:0.1`, `Dockerfile.browser` target `agent`), so a change needs `make dev-agent-build`. The stale sweep and the shutdown wait use the longer deadline.
 Compose gives the broker 3 minutes to stop, so a restart during a long local call settles that call as `cancelled`
 at the sweep (0 spent).
 The request is the one that the gateway sends for the standard effort level (`default` mode: thinking on, effort

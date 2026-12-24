@@ -63,6 +63,7 @@ endif
         eval-recovery-survey eval-recovery \
         test-infra-up test-infra-down test-infra-reset test-infra-ps \
         eval-infra-up eval-infra-down \
+        eval-mac-up eval-mac-down eval-mac-status eval-mac-remove eval-mac-parity eval-mac-isolation eval-parity-manifest \
         study-infra-up study-infra-down study-infra-reset study-infra-ps
 
 help:
@@ -524,7 +525,11 @@ test-infra-ps:          ## Show test infra container status
 # the one real, current production file, regardless of which worktree's cwd
 # `make eval-infra-up` runs from — a worktree's own `.env` is a stale, partial dev
 # copy (verified missing several FRE-1372/FRE-1498 behaviour keys).
-EVAL_ENV_FILE := --env-file /opt/seshat/.env
+#
+# FRE-1925: the path is a variable, so the Mac stack can read its own env file
+# (`make eval-mac-up EVAL_ENV_FILE=<path>`). The default is the value that stood here before.
+EVAL_ENV_FILE ?= /opt/seshat/.env
+EVAL_ENV_ARG = --env-file $(EVAL_ENV_FILE)
 
 # FRE-1542: the eval stack shares production's compose project name (`seshat`) on purpose —
 # its volumes (`seshat_*_eval`) and its `cloud-sim` network, which carries the DNS name
@@ -545,7 +550,7 @@ EVAL_ENV_FILE := --env-file /opt/seshat/.env
 # Without them, eval ES maps event_type, level and trace_id as text, so a query written for
 # production (a `term` on the field itself, as the skills teach) fails on eval.
 EVAL_PROJECT ?= seshat
-EVAL_COMPOSE := docker compose -p $(EVAL_PROJECT) -f docker-compose.cloud.yml -f docker-compose.eval.yml $(EVAL_ENV_FILE)
+EVAL_COMPOSE := docker compose -p $(EVAL_PROJECT) -f docker-compose.cloud.yml -f docker-compose.eval.yml $(EVAL_ENV_ARG)
 EVAL_SUBSTRATE := postgres-eval neo4j-eval elasticsearch-eval redis-eval
 EVAL_GATEWAYS := seshat-gateway-control seshat-gateway-treatment
 
@@ -562,6 +567,71 @@ eval-infra-down:        ## Stop eval infra (plan guarded — FRE-1542)
 	  || { printf '%s\n' "$$plan" >&2; exit 1; }; \
 	printf '%s\n' "$$plan" | uv run python -m scripts.eval.compose_plan_guard --allow-empty-plan || exit 1; \
 	$(EVAL_COMPOSE) down $(EVAL_GATEWAYS) $(EVAL_SUBSTRATE)
+
+# ─── Eval stack on the Mac (FRE-1925) ────────────────────────────────────────
+# The eval stack runs on the owner's MacBook next to the local model server. Read
+# docs/reference/EVAL_STACK_MAC.md first. What these targets keep from the VPS ones:
+#   * FRE-1542: a dry-run plan goes to compose_plan_guard before any real command, and every
+#     command passes --no-deps. The Mac project loads docker-compose.eval.yml and
+#     docker-compose.eval.mac.yml only. It never loads docker-compose.cloud.yml, so no production
+#     service is in its scope at all.
+#   * FRE-1341: the gateway is always built (`--build`) with the build fingerprint of the tree.
+# What they add:
+#   * every target refuses to run on a host that is not a Mac;
+#   * EVAL_ENV_FILE must name the Mac env file (an existing file, never the production path);
+#   * ONE gateway runs at a time (GATEWAY=control or GATEWAY=treatment). The model server takes one
+#     request in flight, and the concurrency cap is per process. `eval-mac-up` stops the other.
+# Env file: config/eval-mac.env.example lists every name. Build the real file outside the repository.
+EVAL_MAC_PROJECT ?= seshat-eval-mac
+GATEWAY ?= control
+EVAL_MAC_COMPOSE = docker compose -p $(EVAL_MAC_PROJECT) -f docker-compose.eval.yml -f docker-compose.eval.mac.yml $(EVAL_ENV_ARG)
+EVAL_MAC_GW = seshat-gateway-$(GATEWAY)
+EVAL_MAC_OTHER_GW = $(if $(filter control,$(GATEWAY)),seshat-gateway-treatment,seshat-gateway-control)
+EVAL_MAC_PORT = $(if $(filter control,$(GATEWAY)),9002,9003)
+EVAL_MAC_CONTAINER = cloud-sim-seshat-gateway-$(GATEWAY)
+EVAL_MAC_PREFLIGHT = \
+	if [ "$$(uname -s)" != "Darwin" ]; then echo "REFUSED: the Mac eval targets run on a Mac only (this host is $$(uname -s))." >&2; exit 1; fi; \
+	if [ "$(EVAL_ENV_FILE)" = "/opt/seshat/.env" ] || [ ! -f "$(EVAL_ENV_FILE)" ]; then echo "REFUSED: set EVAL_ENV_FILE to the Mac env file (it must exist, and it is never the production path)." >&2; exit 1; fi; \
+	case "$(GATEWAY)" in control|treatment) ;; *) echo "REFUSED: GATEWAY must be control or treatment (one gateway at a time)." >&2; exit 1;; esac;
+
+eval-mac-up:            ## Mac: start the eval substrate and ONE gateway (GATEWAY=control|treatment, EVAL_ENV_FILE=<mac env>); plan guarded, always rebuilds
+	@$(EVAL_MAC_PREFLIGHT) \
+	plan=$$($(EVAL_MAC_COMPOSE) up -d --no-deps --dry-run $(EVAL_SUBSTRATE) $(EVAL_MAC_GW) 2>&1) \
+	  || { printf '%s\n' "$$plan" >&2; exit 1; }; \
+	printf '%s\n' "$$plan" | uv run python -m scripts.eval.compose_plan_guard || exit 1; \
+	$(EVAL_MAC_COMPOSE) stop $(EVAL_MAC_OTHER_GW) || exit 1; \
+	$(EVAL_MAC_COMPOSE) up -d --no-deps --wait $(EVAL_SUBSTRATE) || exit 1; \
+	ES_URL=http://localhost:9202 bash scripts/setup-elasticsearch.sh || exit 1; \
+	BUILD_FINGERPRINT=$$(uv run python -m scripts.eval.gateway_freshness --print-fingerprint) $(EVAL_MAC_COMPOSE) up -d --no-deps --build --wait $(EVAL_MAC_GW)
+
+eval-mac-down:          ## Mac: stop and remove the eval containers (the volumes stay); plan guarded
+	@$(EVAL_MAC_PREFLIGHT) \
+	plan=$$($(EVAL_MAC_COMPOSE) down --dry-run $(EVAL_GATEWAYS) $(EVAL_SUBSTRATE) 2>&1) \
+	  || { printf '%s\n' "$$plan" >&2; exit 1; }; \
+	printf '%s\n' "$$plan" | uv run python -m scripts.eval.compose_plan_guard --allow-empty-plan || exit 1; \
+	$(EVAL_MAC_COMPOSE) down $(EVAL_GATEWAYS) $(EVAL_SUBSTRATE)
+
+eval-mac-status:        ## Mac: container state, memory against the limits, and the build fingerprint of the gateway (GATEWAY=...)
+	@$(EVAL_MAC_PREFLIGHT) \
+	$(EVAL_MAC_COMPOSE) ps -a; \
+	ids=$$($(EVAL_MAC_COMPOSE) ps -q); \
+	if [ -n "$$ids" ]; then docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}' $$ids; fi; \
+	uv run python -m scripts.eval.gateway_freshness http://localhost:$(EVAL_MAC_PORT)
+
+eval-mac-remove:        ## Mac: stop the stack AND delete its volumes (all eval data). Needs CONFIRM=yes
+	@$(EVAL_MAC_PREFLIGHT) \
+	if [ "$(CONFIRM)" != "yes" ]; then echo "REFUSED: this deletes the eval volumes. Run it again with CONFIRM=yes." >&2; exit 1; fi; \
+	$(EVAL_MAC_COMPOSE) down -v
+
+eval-mac-parity:        ## Compare EVAL_ENV_FILE with a production manifest. PROD_MANIFEST=<file>; PARITY_ARGS='--allow-dummy NAME' (AC-3). Prints no secret
+	@uv run python -m scripts.eval.eval_env_parity check --env-file $(EVAL_ENV_FILE) --against $(PROD_MANIFEST) $(PARITY_ARGS)
+
+eval-parity-manifest:   ## VPS: print the parity manifest of EVAL_ENV_FILE (non-secret values, salted digests of secrets). Keep it out of git and tickets
+	@uv run --no-sync python -m scripts.eval.eval_env_parity manifest --env-file $(EVAL_ENV_FILE)
+
+eval-mac-isolation:     ## Mac: from inside the running gateway, production addresses must fail (AC-4). Targets: EVAL_ISOLATION_PROBE_TARGETS in the env or the env file
+	@$(EVAL_MAC_PREFLIGHT) \
+	uv run python -m scripts.eval.eval_mac_isolation --env-file $(EVAL_ENV_FILE) --container $(EVAL_MAC_CONTAINER)
 
 # ─── Study infrastructure (FRE-838, ADR-0114 D1) ─────────────────────────────
 # Isolated Neo4j+GDS sandbox for the decoupled associative-memory research

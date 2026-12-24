@@ -235,6 +235,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "linear_personal_agent_label_id",
         "linear_promotion_project",
         "linear_team_name",
+        "llm_session_id_prefix",
         "local_fallback_embedding_endpoint",
         "local_fallback_embedding_model",
         "log_dir",
@@ -380,6 +381,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
     "timeouts and limits": (
         "llm_max_retries",
         "llm_timeout_seconds",
+        "local_inference_concurrency_cap",
         "orchestrator_creditable_pause_limit",
         "orchestrator_task_timeout_seconds",
         "orchestrator_turn_lifetime_seconds",

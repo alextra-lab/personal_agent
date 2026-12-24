@@ -48,6 +48,7 @@ import time
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
+from personal_agent.llm_client.models import Placement
 from personal_agent.llm_client.priority import InferencePriority
 from personal_agent.telemetry import get_logger
 
@@ -412,16 +413,30 @@ def _build_controller_from_catalog() -> InferenceConcurrencyController:
     Returns:
         A freshly populated :class:`InferenceConcurrencyController`.
     """
-    from personal_agent.config import load_model_config
+    from personal_agent.config import get_settings, load_model_config
 
     config = load_model_config()
+    # FRE-1925: a deployment can clamp the ceilings of its local providers (the Mac evaluation
+    # stack serves one request at a time). Never raises a value, never touches a cloud provider.
+    cap = get_settings().local_inference_concurrency_cap
+
+    def _clamped(declared: int, *, local: bool) -> int:
+        return min(declared, cap) if cap is not None and local else declared
+
     controller = InferenceConcurrencyController()
     for provider_name, provider in config.providers.items():
-        controller.register_provider(provider_name, max_concurrency=provider.max_concurrency)
+        controller.register_provider(
+            provider_name,
+            max_concurrency=_clamped(
+                provider.max_concurrency, local=provider.placement == Placement.LOCAL
+            ),
+        )
     for role_name, model_def in config.models.items():
         controller.register_model(
             role=role_name,
-            max_concurrency=model_def.max_concurrency,
+            max_concurrency=_clamped(
+                model_def.max_concurrency, local=config.placement_of(role_name) == Placement.LOCAL
+            ),
             endpoint=model_def.endpoint,
             provider=model_def.provider,
         )

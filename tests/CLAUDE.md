@@ -46,6 +46,12 @@ AGENT_ALLOW_TEST_WRITES_TO_PROD_SUBSTRATE=1 make test
 `elasticsearch-eval`, `redis-eval` (FRE-1342) services with isolated volumes. Use
 `make eval-infra-up` before running evals.
 
+**Eval stack on the Mac (FRE-1925):** the eval stack can run on the owner's MacBook with
+`docker-compose.eval.mac.yml` layered on `docker-compose.eval.yml` (never on the cloud file), through
+`make eval-mac-up|down|status|remove|parity|isolation`. The targets refuse to run on a host that is not a Mac.
+`EVAL_ENV_FILE` (default `/opt/seshat/.env`) names the env file. Steps, memory limits and what a missing key
+does: `docs/reference/EVAL_STACK_MAC.md`. Tests: `tests/scripts/test_fre1925_*.py`.
+
 **Credentials (FRE-733):** neither stack holds a production database password. The test stack
 uses committed test-only literals (`agent_dev_password`, `neo4j_dev_password`) with no variable.
 The eval stack reads `EVAL_POSTGRES_PASSWORD` and `EVAL_NEO4J_PASSWORD` (dev defaults when

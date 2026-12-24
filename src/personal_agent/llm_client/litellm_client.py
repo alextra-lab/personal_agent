@@ -72,6 +72,7 @@ from personal_agent.llm_client.responses_route import (
     to_responses_request,
 )
 from personal_agent.llm_client.role_failure_alerts import counts_role_outcome
+from personal_agent.llm_client.session_header import session_header_value
 from personal_agent.llm_client.telemetry import (
     emit_model_call_completed,
     emit_model_call_started,
@@ -2770,8 +2771,14 @@ class LiteLLMClient:
                     "X-Span-Id": span_id,
                     **propagation_carrier,
                 }
-                if trace_ctx.session_id:
-                    request_headers["X-Session-Id"] = trace_ctx.session_id
+                # FRE-1925: an evaluation deployment prefixes every session id.
+                from personal_agent.config.settings import get_settings  # noqa: PLC0415
+
+                session_header = session_header_value(
+                    trace_ctx.session_id, prefix=get_settings().llm_session_id_prefix
+                )
+                if session_header:
+                    request_headers["X-Session-Id"] = session_header
                 litellm_kwargs["extra_headers"] = request_headers
 
                 emit_model_call_started(

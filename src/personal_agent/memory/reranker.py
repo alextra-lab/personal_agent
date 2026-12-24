@@ -26,6 +26,7 @@ import structlog
 from personal_agent.config import get_settings
 from personal_agent.config.settings import AppConfig
 from personal_agent.llm_client.cost_tracker import record_vendor_cost
+from personal_agent.llm_client.session_header import session_header_value
 from personal_agent.memory.models import RelevanceValue
 from personal_agent.security import create_guarded_http_client
 
@@ -214,8 +215,9 @@ async def _attempt_rerank(
     # gets them.
     if trace_id is not None and not is_voyage:
         headers = {**headers, "X-Trace-Id": trace_id, "X-Span-Id": span_id}
-        if session_id is not None:
-            headers["X-Session-Id"] = session_id
+        session_header = session_header_value(session_id, prefix=settings.llm_session_id_prefix)
+        if session_header is not None:
+            headers["X-Session-Id"] = session_header
         if task_id is not None:
             headers["X-Task-Id"] = task_id
 

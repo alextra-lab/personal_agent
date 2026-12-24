@@ -30,6 +30,9 @@
 #      reranker (its fallback posts to `/v1/rerank` outside the controller, and the Mac serves chat
 #      only). Without a Voyage key, which no eval gateway holds (FRE-1372), the reranker fell to
 #      passthrough on the VPS stack too.
+#    - The prefix warm-up (FRE-1815) is off. It sends a prefill-only request that carries no
+#      session header on purpose, and it does not take a slot of the controller. It would break both
+#      rules, and it would write test prompts into the shared prompt store of the model server.
 # 3. JVM flags for Apple silicon. Reports of Elasticsearch and Neo4j containers on M4 chips show
 #    SIGILL crashes of the JVM (the SVE probe). `-XX:UseSVE=0` is the workaround in those reports,
 #    and `IgnoreUnrecognizedVMOptions` keeps an older JVM from refusing it. Untested on this Mac:
@@ -42,6 +45,7 @@ x-mac-eval-gateway-env: &mac-eval-gateway-env
   AGENT_LLM_SESSION_ID_PREFIX: seshat-eval-
   AGENT_LOCAL_INFERENCE_CONCURRENCY_CAP: "1"
   AGENT_RERANKER_ENABLED: "false"
+  AGENT_PREFIX_WARMUP_ENABLED: "false"
   AGENT_SLM_HEALTH_PROBE_ENABLED: "false"
   AGENT_SLM_HEALTH_GENERATION_CHECK_ENABLED: "false"
   AGENT_SLM_THINKING_CANARY_ENABLED: "false"

@@ -625,7 +625,7 @@ eval-mac-parity:        ## Compare EVAL_ENV_FILE with a production manifest. PRO
 	@uv run python -m scripts.eval.eval_env_parity check --env-file $(EVAL_ENV_FILE) --against $(PROD_MANIFEST) $(PARITY_ARGS)
 
 eval-parity-manifest:   ## VPS: print the parity manifest of EVAL_ENV_FILE (non-secret values, salted digests of secrets). Keep it out of git and tickets
-	@uv run python -m scripts.eval.eval_env_parity manifest --env-file $(EVAL_ENV_FILE)
+	@uv run --no-sync python -m scripts.eval.eval_env_parity manifest --env-file $(EVAL_ENV_FILE)
 
 eval-mac-isolation:     ## Mac: from inside the running gateway, production addresses must fail (AC-4). Targets: EVAL_ISOLATION_PROBE_TARGETS in the env or the env file
 	@$(EVAL_MAC_PREFLIGHT) \

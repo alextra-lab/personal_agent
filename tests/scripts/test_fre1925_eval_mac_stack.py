@@ -62,6 +62,7 @@ class TestOverrideFile:
         assert env["AGENT_LOCAL_INFERENCE_CONCURRENCY_CAP"] == "1"
         for name in (
             "AGENT_RERANKER_ENABLED",
+            "AGENT_PREFIX_WARMUP_ENABLED",
             "AGENT_SLM_HEALTH_PROBE_ENABLED",
             "AGENT_SLM_HEALTH_GENERATION_CHECK_ENABLED",
             "AGENT_SLM_THINKING_CANARY_ENABLED",
@@ -172,6 +173,25 @@ class TestModelEndpoint:
         assert primary.id == "unsloth/qwen4-35b-a3b"
         assert primary.endpoint == "http://host.docker.internal:8000/v1"
         assert config.providers["slm_local"].base_url == "http://host.docker.internal:8000/v1"
+
+    def test_the_egress_guard_lets_the_gateway_reach_the_mac_endpoint(self, tmp_path: Path) -> None:
+        """The pre-dispatch guard of `_respond_local` runs in the default blocklist mode."""
+        from personal_agent.config.model_loader import load_model_config, resolve_role_definition
+        from personal_agent.config.settings import get_settings
+        from personal_agent.security import DomainGuard, GuardMode, check_egress_or_raise
+
+        settings = get_settings().model_copy(
+            update={"slm_base_url": "http://host.docker.internal:8000"}
+        )
+        primary = resolve_role_definition("primary", config=load_model_config(settings=settings))
+        assert primary is not None and primary.endpoint is not None
+        guard = DomainGuard(
+            cache_path=tmp_path / "blocklist.json", mode=GuardMode(settings.url_guard_mode)
+        )
+        assert settings.url_guard_mode == "blocklist"
+        check_egress_or_raise(
+            primary.endpoint, guard=guard
+        )  # raises EgressBlockedError when refused
 
 
 class TestEnvExample:

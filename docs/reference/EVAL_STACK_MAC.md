@@ -31,8 +31,9 @@ Docker Desktop. The project name is `seshat-eval-mac`.
 * Every model request carries `X-Session-Id` with a value that starts with `seshat-eval-`
   (`AGENT_LLM_SESSION_ID_PREFIX`). A request with no session (a background call) carries
   `seshat-eval-system`.
-* The Mac sets these switches off, because the calls they make bypass the clamp or carry no session:
-  the SLM health probe, its generation check, the thinking canary, and the reranker. The reranker
+* The Mac sets these switches off, because the calls they make bypass the clamp or carry no session
+  (the warm-up sends no session header on purpose and takes no slot):
+  the SLM health probe, its generation check, the thinking canary, the prefix warm-up and the reranker. The reranker
   posts to `/v1/rerank` outside the clamp. No eval gateway holds a Voyage key (FRE-1372), so it fell
   to passthrough on the VPS stack too.
 * No run during a model window or a speed test. Stop when production turns get slow. The test

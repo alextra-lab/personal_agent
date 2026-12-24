@@ -274,15 +274,21 @@ class TestFilter:
         assert exchange is not None
         assert "MAX_KEY=3" in json.dumps(exchange.messages)
 
-    def test_a_filter_fault_drops_the_call_and_stores_no_fault_marker(self) -> None:
+    @pytest.mark.parametrize(
+        ("arguments", "content"),
+        [
+            ({"command": "ls"}, "some file listing"),  # only the result is scanned
+            ({"command": "ls -la /workspace"}, "ok"),  # only the arguments are scanned
+        ],
+    )
+    def test_a_filter_fault_drops_the_call_and_stores_no_fault_marker(
+        self, arguments: dict[str, str], content: str
+    ) -> None:
         """A detector that raises gives the fault marker. The call goes, the marker is not stored."""
         with patch(
             "personal_agent.telemetry.redaction._apply_detectors", side_effect=RuntimeError("x")
         ):
-            kept = store_turn(
-                [[RetainedCall("bash", {"command": "ls -la /workspace"}, "some file listing")]],
-                "t",
-            )
+            kept = store_turn([[RetainedCall("bash", arguments, content)]], "t")
         assert kept is None
 
     def test_a_fault_in_one_call_leaves_the_other_calls_of_the_turn(self) -> None:

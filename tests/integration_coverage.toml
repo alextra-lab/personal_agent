@@ -12,6 +12,14 @@
 # needs a line here. An exception wins over `nightly`. The nightly run also leaves out every test with
 # the mark `requires_llm_server` or `evaluation`, so such a file belongs under `exception`.
 
+# A skipped test did not run. The nightly run counts a skip whose reason names a missing database as a test
+# that did not run, and it counts every other skip too, unless an entry here accepts the reason text. A new
+# silent skip then shows up on the night it starts. Today no skip is expected.
+#
+# [[allowed_skip]]
+# match = "a part of the skip reason"
+# reason = "why this skip is normal"
+
 nightly = [
   "tests/integration/*",
   "tests/migrations/*",

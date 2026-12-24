@@ -45,7 +45,11 @@ async def _dispose_engine_between_tests() -> AsyncGenerator[None, None]:
     ``_postgres_available`` swallows that into a skip, the suite reported green
     while silently running only its first test. Disposing between tests is what
     makes the rest of this file actually execute.
+
+    The same holds for the first test of the file in a long run (the nightly): the pool then holds
+    connections of an earlier file's loop, the probe raised, and the test skipped. FRE-1156.
     """
+    await engine.dispose()
     yield
     await engine.dispose()
 

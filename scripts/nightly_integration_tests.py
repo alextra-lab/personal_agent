@@ -9,8 +9,10 @@ A systemd timer runs this script (`infrastructure/systemd/seshat-nightly-tests.*
 5. runs the files that `tests/integration_coverage.toml` names under `nightly`,
 6. sends ONE push to the owner's phone when something is wrong, and nothing when all is well.
 
-The push says which of four things happened: the disk is full, a setup step failed, the run broke
-without a result, or N tests failed (with the first three names). The ntfy URL holds the secret
+The push says which of five things happened: the disk is full, a setup step failed, the run broke
+without a result, N tests failed (with the first three names), or N tests did not run (a skip whose
+reason names a missing database, or a skip that `[[allowed_skip]]` of the manifest does not list).
+The clone comes over HTTPS from a fixed address of the public repository: no key is needed. The ntfy URL holds the secret
 topic. It goes to curl on standard input, and the test processes never see it.
 
 Standard library only: the unit runs it with the system Python.
@@ -21,20 +23,29 @@ from __future__ import annotations
 import fcntl
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+import tomllib
 import xml.etree.ElementTree as ET  # noqa: S405 - the file is written by pytest, on this host
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path("/opt/seshat")
+#: The repository is public: the clone needs no key and no credential.
+REPO_URL = "https://github.com/alextra-lab/personal_agent.git"
 #: Tests with these marks need more than the databases (a model, the study stack).
 MARKERS = "integration and not requires_llm_server and not evaluation"
 #: The files that `load_env_files` reads. None may exist in the clone.
 ENV_FILES = (".env", ".env.local", ".env.test", ".env.test.local")
+#: A skip whose reason says that a database is not there. Such a test did not run, and the night says so.
+DATABASE_SKIP = re.compile(
+    r"unavailable|not reachable|unreachable|not available|test-infra-up|make up|docker compose up",
+    re.IGNORECASE,
+)
 
 
 class StepFailed(Exception):  # noqa: N818 - reads as the message of the push
@@ -46,7 +57,8 @@ class Config:
     """Where things are. Every value has a default for the VPS; a test sets its own."""
 
     work_dir: Path = Path("/var/lib/seshat-nightly-tests")
-    repo_url: str = ""
+    repo_url: str = REPO_URL
+    branch: str = "main"
     lock: Path = Path("/tmp/seshat-pytest.lock")  # noqa: S108 - the host convention of every run
     uv: str = field(
         default_factory=lambda: shutil.which("uv") or str(Path.home() / ".local/bin/uv")
@@ -61,7 +73,13 @@ class Config:
     def from_env(cls, environ: Mapping[str, str]) -> Config:
         """Build the configuration from the unit's environment."""
         state = environ.get("STATE_DIRECTORY", "/var/lib/seshat-nightly-tests")
-        return cls(work_dir=Path(state), ntfy_url=environ.get("SESHAT_BACKUP_NTFY_URL", ""))
+        return cls(
+            work_dir=Path(state),
+            ntfy_url=environ.get("SESHAT_BACKUP_NTFY_URL", ""),
+            branch=environ.get(
+                "NIGHTLY_BRANCH", "main"
+            ),  # a branch, to try a change before the merge
+        )
 
 
 def disk_used_pct(path: str) -> int:
@@ -131,13 +149,10 @@ def fresh_checkout(cfg: Config) -> tuple[Path, str]:
         raise StepFailed("the checkout folder lies inside the repository.")
     shutil.rmtree(target, ignore_errors=True)
     cfg.work_dir.mkdir(parents=True, exist_ok=True)
-    url = cfg.repo_url or _run(
-        ["git", "config", "--get", "remote.origin.url"], REPO, "reading the remote"
-    )
     _run(
-        ["git", "clone", "-q", "--depth", "1", "--branch", "main", url, str(target)],
+        ["git", "clone", "-q", "--depth", "1", "--branch", cfg.branch, cfg.repo_url, str(target)],
         cfg.work_dir,
-        "the clone of main",
+        f"the clone of {cfg.branch}",
     )
     # CI does the same: the unit tests read the budget file, which is not tracked.
     budget = target / "config/governance/budget.yaml"
@@ -156,6 +171,7 @@ class Outcome:
     total: int
     skipped: int
     failed: list[str]
+    skip_reasons: list[str] = field(default_factory=list)
 
 
 def read_junit(path: Path) -> Outcome:
@@ -163,13 +179,16 @@ def read_junit(path: Path) -> Outcome:
     suite = ET.parse(path).getroot()  # noqa: S314
     total = skipped = 0
     failed = []
+    reasons = []
     for case in suite.iter("testcase"):
         total += 1
-        if case.find("skipped") is not None:
+        skip = case.find("skipped")
+        if skip is not None:
             skipped += 1
+            reasons.append(skip.get("message") or "no reason given")
         elif case.find("failure") is not None or case.find("error") is not None:
             failed.append(f"{case.get('classname', '').split('.')[-1]}::{case.get('name', '')}")
-    return Outcome(total, skipped, failed)
+    return Outcome(total, skipped, failed, reasons)
 
 
 def failure_message(outcome: Outcome, sha: str, disk_pct: int, limit: int) -> str:
@@ -179,6 +198,36 @@ def failure_message(outcome: Outcome, sha: str, disk_pct: int, limit: int) -> st
     if disk_pct > limit:
         text = f"The disk is {disk_pct} percent full now, which may be the cause. " + text
     return text
+
+
+def allowed_skips(checkout: Path) -> list[str]:
+    """Return the reason texts that `[[allowed_skip]]` of the manifest accepts as a normal skip."""
+    path = checkout / "tests/integration_coverage.toml"
+    if not path.exists():
+        return []
+    return [entry["match"] for entry in tomllib.loads(path.read_text()).get("allowed_skip", [])]
+
+
+def skip_message(outcome: Outcome, allowed: Sequence[str]) -> str:
+    """Say how many tests did not run, and the first reason. A skip is a test that did not run.
+
+    A reason that names a missing database counts always. Any other reason counts unless the
+    manifest accepts it, so that a new silent skip shows up on the night it starts.
+    """
+    missing = [r for r in outcome.skip_reasons if DATABASE_SKIP.search(r)]
+    other = [
+        r for r in outcome.skip_reasons if r not in missing and not any(a in r for a in allowed)
+    ]
+    parts = []
+    if missing:
+        parts.append(
+            f"{len(missing)} tests did not run because a database was not reachable. First reason: {missing[0][:120]}."
+        )
+    if other:
+        parts.append(
+            f"{len(other)} tests were skipped for a reason that nobody expected. First reason: {other[0][:120]}."
+        )
+    return " ".join(parts)
 
 
 def run_tests(cfg: Config, checkout: Path) -> tuple[int, Path]:
@@ -263,16 +312,24 @@ def nightly(cfg: Config) -> Alert | None:
             "the start of the test databases",
         )
         code, junit = run_tests(cfg, checkout)
-        if code == 0:
-            return None
-        outcome = read_junit(junit) if code == 1 and junit.exists() else None
-        if outcome is None or not outcome.failed:
+        outcome = read_junit(junit) if code in (0, 1) and junit.exists() else None
+        if outcome is None or (code == 1 and not outcome.failed):
             return Alert(
                 "Nightly tests: no result",
-                f"The nightly integration run on main ({sha}) ended without a result: pytest exit code {code}.",
+                f"The nightly integration run on {cfg.branch} ({sha}) ended without a result: pytest exit code {code}.",
             )
-        text = failure_message(outcome, sha, disk_used_pct(cfg.disk_path), cfg.disk_limit_pct)
-        return Alert("Nightly tests failed", text)
+        parts = []
+        if outcome.failed:
+            parts.append(
+                failure_message(outcome, sha, disk_used_pct(cfg.disk_path), cfg.disk_limit_pct)
+            )
+        parts.append(skip_message(outcome, allowed_skips(checkout)))
+        text = " ".join(p for p in parts if p)
+        if not text:
+            return None
+        return Alert(
+            "Nightly tests failed" if outcome.failed else "Nightly tests did not all run", text
+        )
     except StepFailed as exc:
         return _not_run(str(exc))
     finally:

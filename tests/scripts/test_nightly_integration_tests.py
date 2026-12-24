@@ -20,14 +20,15 @@ REPO = Path(__file__).resolve().parents[2]
 SECRET_URL = "https://ntfy.example.invalid/secret-topic-1234"
 
 
-def _junit(path: Path, failed: int, skipped: int = 0, passed: int = 2) -> Path:
+def _junit(path: Path, failed: int, skipped: int = 0, passed: int = 2, reason: str = "x") -> Path:
     cases = [f'<testcase classname="tests.db.test_f" name="test_ok{i}"/>' for i in range(passed)]
     cases += [
         f'<testcase classname="tests.db.test_f" name="test_bad{i}"><failure message="x"/></testcase>'
         for i in range(failed)
     ]
     cases += [
-        f'<testcase classname="tests.db.test_f" name="test_skip{i}"><skipped message="x"/></testcase>'
+        f'<testcase classname="tests.db.test_f" name="test_skip{i}">'
+        f'<skipped type="pytest.skip" message="{reason}"/></testcase>'
         for i in range(skipped)
     ]
     path.write_text(f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>")
@@ -53,7 +54,7 @@ def steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
 
     def tests(cfg: nightly.Config, checkout: Path) -> tuple[int, Path]:
         log.append("pytest")
-        return 0, tmp_path / "j.xml"
+        return 0, _junit(tmp_path / "j.xml", failed=0)
 
     monkeypatch.setattr(nightly, "disk_used_pct", lambda _path: 50)
     monkeypatch.setattr(nightly, "fresh_checkout", clone)
@@ -230,3 +231,58 @@ def test_the_units_run_the_script_in_the_real_tmp_and_not_at_the_backup_hour() -
     assert (
         "OnCalendar=*-*-* 04:" in timer
     )  # not 01:30 (backup), 02:30 (backup), Sunday 03:00 (prune)
+
+
+HALF_UP = "Test Postgres (:5433) not reachable — run `make test-infra-up`"
+
+
+def test_the_junit_file_gives_the_skip_reasons(tmp_path: Path) -> None:
+    out = nightly.read_junit(_junit(tmp_path / "j.xml", failed=0, skipped=2, reason=HALF_UP))
+    assert out.skip_reasons == [HALF_UP, HALF_UP]
+
+
+def test_a_half_started_stack_gives_a_push_even_when_pytest_says_green(
+    steps: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Seeded negative: the stack is up for two databases only. Pytest exits 0, the tests skip."""
+    junit = _junit(tmp_path / "j.xml", failed=0, skipped=3, passed=7, reason=HALF_UP)
+    monkeypatch.setattr(nightly, "run_tests", lambda cfg, checkout: (0, junit))
+    alert = nightly.nightly(_cfg(tmp_path))
+    assert alert is not None
+    assert alert.title == "Nightly tests did not all run"
+    assert alert.text.startswith("3 tests did not run because a database was not reachable.")
+    assert "First reason: Test Postgres" in alert.text
+
+
+def test_a_new_silent_skip_gives_a_push_unless_the_manifest_accepts_it(
+    steps: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    junit = _junit(tmp_path / "j.xml", failed=0, skipped=2, reason="no docker image")
+    monkeypatch.setattr(nightly, "run_tests", lambda cfg, checkout: (0, junit))
+    alert = nightly.nightly(_cfg(tmp_path))
+    assert alert is not None and "skipped for a reason that nobody expected" in alert.text
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/integration_coverage.toml").write_text(
+        '[[allowed_skip]]\nmatch = "no docker image"\nreason = "seeded"\n'
+    )
+    assert nightly.nightly(_cfg(tmp_path)) is None
+
+
+def test_failures_and_skips_give_one_message(
+    steps: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    junit = _junit(tmp_path / "j.xml", failed=1, skipped=1, reason=HALF_UP)
+    monkeypatch.setattr(nightly, "run_tests", lambda cfg, checkout: (1, junit))
+    alert = nightly.nightly(_cfg(tmp_path))
+    assert alert is not None and alert.title == "Nightly tests failed"
+    assert "1 of 4 integration tests failed" in alert.text
+    assert "1 tests did not run because a database was not reachable" in alert.text
+
+
+def test_the_clone_comes_over_https_from_a_fixed_address() -> None:
+    assert nightly.REPO_URL.startswith("https://")
+    assert nightly.Config().repo_url == nightly.REPO_URL
+    source = (REPO / "scripts/nightly_integration_tests.py").read_text()
+    assert (
+        "remote.origin.url" not in source
+    )  # no read of the remote of /opt/seshat, so no key is needed

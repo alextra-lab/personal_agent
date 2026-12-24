@@ -44,7 +44,7 @@ your new test, put its folder under `nightly`, or its file under `exception`. A 
 is never in the nightly run, so its file belongs under `exception`. The nightly script is `scripts/nightly_integration_tests.py`
 (timer: `infrastructure/systemd/seshat-nightly-tests.*`, installed by master). It works in its own clone of `main` with no
 `.env` file, takes the pytest lock, starts the stack, and sends one push only when something is wrong. A skipped test did not run:
-read the skip lines in `journalctl -u seshat-nightly-tests`. A skip sends no push.
+a test that skips because a database is not reachable counts as "did not run", and so does any skip that `[[allowed_skip]]` in the toml does not accept: the push says how many and the first reason.
 
 **Escape hatch** (acceptance tests against prod-equivalent stack only):
 ```bash

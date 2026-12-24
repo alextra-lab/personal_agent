@@ -53,7 +53,7 @@ def _poll_gpu_via_macmon() -> dict[str, Any]:
 
     # Try macmon-python package first (most reliable)
     try:
-        from macmon import MacMon  # type: ignore[import-untyped]
+        from macmon import MacMon  # type: ignore[import-not-found,import-untyped,unused-ignore]
 
         macmon = MacMon()
         json_str = macmon.get_metrics()

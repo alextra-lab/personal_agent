@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from opentelemetry import trace
 
+from personal_agent.telemetry.redaction import redact_mapping, redact_text
+
 if TYPE_CHECKING:
     # Import-time only: es_handler imports es_logger, which imports this module
     # for get_logger, so a runtime import here would close a cycle.
@@ -158,6 +160,95 @@ def _add_span_context(logger: Any, method_name: str, event_dict: dict[str, Any])
     return event_dict
 
 
+#: Keys of a record that a stand-in record keeps when the filter fails. All hold a level, a name,
+#: a time or an id, never the text of the message.
+_FAIL_CLOSED_KEYS: tuple[str, ...] = (
+    "level",
+    "logger",
+    "component",
+    "timestamp",
+    "trace_id",
+    "span_id",
+    "session_id",
+)
+_FAIL_CLOSED_MARKER = "[REDACTED:error]"
+
+
+def _redact_event_dict(logger: Any, method_name: str, event_dict: dict[str, Any]) -> dict[str, Any]:
+    """Apply the secret filter of the log index to a record before a local handler renders it.
+
+    FRE-1180. ``redact_mapping`` governs ``agent-logs-*`` at ``ElasticsearchLogger._index_agent_log``
+    (FRE-1068). This processor applies the same function with the same rule to every local
+    handler, and :func:`_formatter` is the only way ``configure_logging`` builds one, so a new
+    handler cannot skip it. Keys and non-string values keep their type, so a reader of the
+    rotating file (it filters on ``trace_id`` and reads numbers) sees the same shape.
+
+    Fails closed: when the filter raises, the record becomes a stand-in with the level, the
+    logger name, the time and the ids, and the event ``[REDACTED:error]``. The raw content is
+    never written.
+
+    Args:
+        logger: The stdlib logger of the formatter (unused).
+        method_name: The log method name (unused).
+        event_dict: The record about to be rendered.
+
+    Returns:
+        A new dict with secret-shaped text replaced by markers.
+    """
+    try:
+        return redact_mapping(event_dict)
+    except Exception:
+        stand_in: dict[str, Any] = {
+            key: event_dict[key]
+            for key in _FAIL_CLOSED_KEYS
+            if isinstance(event_dict.get(key), str)
+        }
+        stand_in["event"] = _FAIL_CLOSED_MARKER
+        return stand_in
+
+
+def _json_default(obj: object) -> str:
+    """Render an object that JSON cannot encode, and filter the text.
+
+    ``JSONRenderer`` falls back to ``repr`` for such an object, and the repr can carry text that
+    ``redact_mapping`` never saw (it only reads strings, lists and mappings).
+
+    Args:
+        obj: The object that ``json.dumps`` rejected.
+
+    Returns:
+        The filtered repr, or the fail-closed marker when the repr or the filter raises.
+    """
+    try:
+        return redact_text(repr(obj))
+    except Exception:
+        return _FAIL_CLOSED_MARKER
+
+
+def _formatter(renderer: structlog.typing.Processor) -> structlog.stdlib.ProcessorFormatter:
+    """Build the formatter of a local handler: pre-chain, secret filter, then the renderer.
+
+    Args:
+        renderer: Final processor; returns the string that the handler writes.
+
+    Returns:
+        A formatter in which the secret filter runs before the renderer.
+    """
+    return structlog.stdlib.ProcessorFormatter(
+        processors=[
+            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+            _redact_event_dict,  # type: ignore[list-item]
+            renderer,
+        ],
+        foreign_pre_chain=[
+            structlog.stdlib.add_log_level,
+            structlog.stdlib.add_logger_name,
+            _add_timestamp,  # type: ignore[list-item]
+            _add_component,  # type: ignore[list-item]
+        ],
+    )
+
+
 def _configure_file_handler(log_dir: pathlib.Path) -> logging.handlers.RotatingFileHandler:
     """Configure rotating file handler for JSON logs.
 
@@ -180,17 +271,7 @@ def _configure_file_handler(log_dir: pathlib.Path) -> logging.handlers.RotatingF
     )
 
     # Set formatter to JSON
-    handler.setFormatter(
-        structlog.stdlib.ProcessorFormatter(
-            processor=structlog.processors.JSONRenderer(),
-            foreign_pre_chain=[
-                structlog.stdlib.add_log_level,
-                structlog.stdlib.add_logger_name,
-                _add_timestamp,  # type: ignore[list-item]
-                _add_component,  # type: ignore[list-item]
-            ],
-        )
-    )
+    handler.setFormatter(_formatter(structlog.processors.JSONRenderer(default=_json_default)))
 
     return handler
 
@@ -204,17 +285,7 @@ def _configure_console_handler() -> logging.StreamHandler[Any]:
     handler = logging.StreamHandler(sys.stderr)
 
     # Set formatter to pretty-printed console output
-    handler.setFormatter(
-        structlog.stdlib.ProcessorFormatter(
-            processor=structlog.dev.ConsoleRenderer(colors=True),
-            foreign_pre_chain=[
-                structlog.stdlib.add_log_level,
-                structlog.stdlib.add_logger_name,
-                _add_timestamp,  # type: ignore[list-item]
-                _add_component,  # type: ignore[list-item]
-            ],
-        )
-    )
+    handler.setFormatter(_formatter(structlog.dev.ConsoleRenderer(colors=True)))
 
     return handler
 

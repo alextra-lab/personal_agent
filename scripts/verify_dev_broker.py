@@ -66,6 +66,7 @@ EXPECTED_ENV = frozenset(
 _IMAGE_ENV = frozenset(
     {
         "PATH",
+        "VIRTUAL_ENV",  # set by Dockerfile.gateway since FRE-1981
         "LANG",
         "PYTHON_VERSION",
         "PYTHON_SHA256",

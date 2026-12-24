@@ -6,7 +6,7 @@ Drives a probe set end-to-end against the **test substrate** (FRE-375: Neo4j
 the **retrieval path** (``MemoryServiceAdapter.recall`` → ``MemoryService.query_memory``
 → ``memory.reranker``), then scores the D1 metrics and emits a structured report.
 
-This is the FRE-435 analog of ``scripts/eval/fre433_cache_ab/``. Phase 1 (ADR-0087)
+This is the FRE-435 analog of the FRE-433 cache A/B harness (removed in FRE-1982). Phase 1 (ADR-0087)
 changes no production behaviour: the harness only *calls* existing APIs.
 
 Two write modes:

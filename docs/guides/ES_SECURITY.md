@@ -130,6 +130,6 @@ Elasticsearch copy of a turn rating). Captures and reflections are replayed by t
 
 ## Not covered
 
-Ad hoc scripts under `scripts/audit/`, `scripts/archive/`, `scripts/eval_04*.py` and the research
-probes that call Elasticsearch over plain HTTP need `AGENT_ELASTICSEARCH_*` or their own credential
+Ad hoc scripts under `scripts/audit/` and any other script that calls Elasticsearch over
+plain HTTP need `AGENT_ELASTICSEARCH_*` or their own credential
 after the flip. They are not on a schedule.

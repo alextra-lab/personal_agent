@@ -167,35 +167,6 @@ async def test_dry_run_reports_a_link_to_an_existing_ticket_without_linking(
     assert '"linear_issue_id": null' in on_disk
 
 
-def test_report_shows_the_headroom_and_each_premise() -> None:
-    """The owner reads the premise (why, seen count, first seen) beside each title."""
-    from scripts.fre1611_promotion_dry_run import render
-
-    row = {
-        "action": "file",
-        "entry_id": "CL-1",
-        "title": "[reliability] Reduce retries",
-        "priority": "4",
-        "seen_count": "5",
-        "first_seen": "2026-09-01T00:00:00+00:00",
-        "source": "statistical_detector",
-        "category": "reliability",
-        "scope": "llm_client",
-        "fingerprint": "fp-1",
-        "existing_issue": "",
-        "what": "Reduce retries",
-        "why": "Retries doubled latency.",
-        "how": "Cap at two.",
-    }
-    report = render([row], cap=10, open_count=3)
-    assert "nothing was written" in report
-    assert "headroom=7" in report
-    assert "FILE  [reliability] Reduce retries" in report
-    assert "why: Retries doubled latency." in report
-    assert "seen_count: 5" in report
-    assert "existing_issue" not in report
-
-
 @pytest.mark.asyncio
 async def test_dry_run_creates_no_directory(tmp_path: pathlib.Path) -> None:
     """Reading the suppression file must not create ``telemetry/feedback_history``."""

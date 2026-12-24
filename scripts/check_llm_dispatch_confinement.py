@@ -2,7 +2,7 @@
 
 Two rules: LocalLLMClient cannot be reintroduced anywhere, and litellm's
 acompletion()/completion() are confined to llm_client/. Scoped across
-src/, scripts/, experiments/, tests/ — the ticket's full "executable code"
+src/, scripts/, tests/ — the ticket's full "executable code"
 surface (grepped: zero real call sites exist outside llm_client/ once the
 two eval-script bypasses are migrated, so this scope has no false positives).
 
@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-TARGETS = ["src/personal_agent", "scripts", "experiments", "tests"]
+TARGETS = ["src/personal_agent", "scripts", "tests"]
 RULES_DIR = REPO_ROOT / ".ast-grep" / "llm-dispatch-rules"
 TOMBSTONE_RULE = RULES_DIR / "no-local-llm-client.yml"
 DISPATCH_RULE = RULES_DIR / "no-raw-litellm-dispatch.yml"

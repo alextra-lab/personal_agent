@@ -68,7 +68,7 @@ Pre-LLM Gateway (request_gateway/)   ← deterministic 7-stage pipeline
     Stage 2: session (the caller passes the session messages in; no hydration here)
     Stage 4: intent classification → TaskType enum (runs before Stage 3)
     Stage 3: governance (mode + expansion gating)
-    Stage 5: decomposition assessment → SINGLE/HYBRID/DECOMPOSE/DELEGATE
+    Stage 5: decomposition assessment → SINGLE/HYBRID/DECOMPOSE
     Stage 6: context assembly (memory + session history)
     Stage 7: token-aware budget trimming (trims the gateway's own copy of the history; the executor does not send that copy)
     ↓ GatewayOutput
@@ -83,8 +83,10 @@ Response → Captain's Log + Elasticsearch telemetry
 
 Expansion paths:
 - **HYBRID** — sub-agents spawned concurrently (`orchestrator/sub_agent.py`)
-- **DELEGATE** — structured `DelegationPackage` handed to external agent
 - **DECOMPOSE** — task split into sequential sub-tasks
+
+A coding request stays SINGLE with the primary, which builds in the session workspace or calls
+`start_dev_job` (ADR-0159). The gateway has no route to an outside agent (FRE-1385).
 
 ### Tool integration tiers (ADR-0028)
 

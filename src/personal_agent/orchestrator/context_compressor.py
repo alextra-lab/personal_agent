@@ -59,25 +59,6 @@ CAUSE_LLM_ERROR = "llm_error"
 CAUSE_ASSEMBLY_ERROR = "assembly_error"
 
 
-def _is_role_config_missing(exc: BaseException) -> bool:
-    """Return True for the runtime "compressor key resolved but absent from catalog" error.
-
-    This message shape (``"No configuration found for role"``) was raised as a
-    base ``ModelConfigError`` by the now-deleted ``LocalLLMClient.respond``
-    (ADR-0141 D1). FOUND DURING FRE-1367'S CENSUS, NOT FIXED HERE (pre-existing,
-    introduced by T2/FRE-1365's earlier unification, unrelated to this deletion):
-    the call site below (``get_llm_client_for_key``) now raises ``LLMClientError``
-    with a different message when a resolved key has no catalog definition
-    (``factory.py::_build_client``) — this ``ModelConfigError``-gated branch no
-    longer catches that path, so a runtime role-missing failure now falls through
-    to the generic ``CAUSE_LLM_ERROR`` classification below instead of the
-    graceful ``CAUSE_ROLE_MISSING`` this function exists to produce. Flagged to
-    master; needs its own fix (either a typed exception out of ``_build_client``
-    or a message-based check on ``LLMClientError``), not folded into FRE-1367.
-    """
-    return str(exc).startswith("No configuration found for role")
-
-
 def classify_compression_failure(exc: BaseException) -> str:
     """Map a compressor exception to a stable cause category (FRE-941).
 
@@ -89,13 +70,11 @@ def classify_compression_failure(exc: BaseException) -> str:
         ``budget_denied`` are expected/graceful outcomes; the remainder are
         genuine failures.
     """
-    from personal_agent.config.model_loader import ModelConfigError, ModelRoleError
+    from personal_agent.config.model_loader import ModelRoleError
     from personal_agent.cost_gate.types import BudgetDenied
     from personal_agent.llm_client.types import LLMRateLimit, LLMTimeout
 
-    if isinstance(exc, ModelRoleError) or (
-        isinstance(exc, ModelConfigError) and _is_role_config_missing(exc)
-    ):
+    if isinstance(exc, ModelRoleError):
         return CAUSE_ROLE_MISSING
     if isinstance(exc, BudgetDenied):
         return CAUSE_BUDGET_DENIED
@@ -334,11 +313,9 @@ async def compress_turns(
 
     except Exception as exc:
         cause = classify_compression_failure(exc)
-        # A resolved compressor key with no catalog config (client.py raises a
-        # base ModelConfigError) is the runtime twin of the resolve-time
-        # ModelRoleError above — the same graceful, once-logged role-missing skip,
-        # not a hard failure (FRE-941). Genuine failures keep the warning event,
-        # now carrying a queryable ``cause`` dimension.
+        # A compressor role with no declaration (ModelRoleError) is a graceful,
+        # once-logged skip, not a hard failure (FRE-941). Genuine failures keep the
+        # warning event, carrying a queryable ``cause`` dimension.
         if cause == CAUSE_ROLE_MISSING:
             _log_role_missing_once(trace_id)
             return FALLBACK_MARKER

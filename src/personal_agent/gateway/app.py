@@ -84,15 +84,14 @@ def create_gateway_router() -> APIRouter:
 
 
 # ---------------------------------------------------------------------------
-# KnowledgeGraphProtocol adapter over MemoryService
+# Knowledge-graph adapter over MemoryService
 # ---------------------------------------------------------------------------
 
 
 class _KnowledgeGraphAdapter:
-    """Wraps MemoryService to satisfy KnowledgeGraphProtocol.
+    """Wraps MemoryService for the gateway's knowledge endpoints.
 
-    Full type: :class:`~personal_agent.memory.service.MemoryService` to satisfy
-    :class:`~personal_agent.memory.protocols.KnowledgeGraphProtocol`.
+    Full type: :class:`~personal_agent.memory.service.MemoryService`.
 
     Only the methods required by gateway endpoints are implemented here.
     ``query_memory`` delegates to the full service.

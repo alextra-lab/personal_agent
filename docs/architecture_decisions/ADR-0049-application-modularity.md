@@ -225,3 +225,11 @@ This is a **future** feature — the immediate deliverable is the protocol defin
 
 - **`MemoryProtocol` is the model**: The existing `MemoryProtocol` from Slice 1 is exactly what this ADR prescribes for all modules. It's proven, tested, and understood. New protocols follow the same pattern.
 - **Directory reorganization is optional**: The target directory structure (D2) is a guideline, not a mandate. Protocols can be defined and consumed without physically moving files. Reorganization follows naturally when modules are refactored.
+
+---
+
+## Status Updates
+
+### 2026-12-24 - Five unused protocol files removed (FRE-1982)
+**Changed By:** build session (FRE-1982), on the owner's decision of 2026-12-24
+**Reason:** D2 asked for a `protocols.py` file in each of five packages: `memory`, `request_gateway`, `telemetry`, `tools` and `transport`. The files held nine protocols: `KnowledgeGraphProtocol`, `SessionStoreProtocol`, `SearchIndexProtocol`, `ContextAssemblerProtocol`, `TraceSinkProtocol`, `MetricsCollectorProtocol`, `ToolExecutorProtocol`, `UITransportProtocol` and `VisualizationProtocol`. No module in `src`, `tests` or `scripts` imported any of them. No type-check block, string import or guide named them. Each had one implementation, so none made a swap possible, and the "Only one implementation exists" risk of this ADR held for all of them. The five files (535 lines) are deleted. Git keeps the history. `MemoryProtocol` (`memory/protocol.py`) and the delegation protocols (`delegation/protocols.py`) are in use and stay. The D1 principle is unchanged: a new protocol needs a concrete need (a test seam or a planned alternative), as the Negative consequences already say. The D2 directory sketch and the table of nine protocols above are the original design and no longer describe the code.

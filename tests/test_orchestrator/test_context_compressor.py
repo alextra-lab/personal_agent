@@ -241,17 +241,6 @@ class TestClassifyCompressionFailure:
 
         assert classify_compression_failure(ModelRoleError("undeclared")) == CAUSE_ROLE_MISSING
 
-    def test_model_config_missing_role_is_role_missing(self) -> None:
-        """The runtime 'resolved key absent from catalog' error (client.py) is graceful."""
-        from personal_agent.config.model_loader import ModelConfigError
-        from personal_agent.orchestrator.context_compressor import (
-            CAUSE_ROLE_MISSING,
-            classify_compression_failure,
-        )
-
-        exc = ModelConfigError("No configuration found for role: compressor")
-        assert classify_compression_failure(exc) == CAUSE_ROLE_MISSING
-
     def test_other_model_config_error_is_not_masked_as_role_missing(self) -> None:
         """A genuine config-load/validation error must NOT be graceful (Codex finding 1)."""
         from personal_agent.config.model_loader import ModelConfigError
@@ -324,37 +313,6 @@ class TestClassifyCompressionFailure:
 
 class TestCompressTurnsFailureRouting:
     """FRE-941 — role-missing is a graceful skip; real failures carry ``cause``."""
-
-    @pytest.mark.asyncio
-    async def test_model_config_error_is_graceful_skip_not_failure(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Reproducing test: a runtime compressor-role ModelConfigError must NOT emit
-        ``context_compression_failed`` — it is the graceful role-missing skip (the bug).
-        """
-        import personal_agent.orchestrator.context_compressor as cc_module
-        from personal_agent.config.model_loader import ModelConfigError
-
-        monkeypatch.setattr(cc_module, "_compressor_role_missing_logged", False)
-
-        mock_client = AsyncMock()
-        mock_client.respond.side_effect = ModelConfigError(
-            "No configuration found for role: compressor"
-        )
-
-        with (
-            patch(
-                "personal_agent.orchestrator.context_compressor.get_llm_client_for_key",
-                return_value=mock_client,
-            ),
-            patch.object(cc_module, "log") as mock_log,
-        ):
-            result = await compress_turns([_msg("user", "hello")], trace_id="t-1")
-
-        assert result == FALLBACK_MARKER
-        events = [call.args[0] for call in mock_log.warning.call_args_list]
-        assert "context_compression_failed" not in events
-        assert "context_compressor_role_missing" in events
 
     @pytest.mark.asyncio
     async def test_llm_error_emits_failed_with_cause(self) -> None:

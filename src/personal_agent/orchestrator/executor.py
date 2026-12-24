@@ -4563,8 +4563,8 @@ def _determine_initial_model_role(ctx: ExecutionContext) -> ModelRole:
     """Determine initial model role based on channel.
 
     All channels route to PRIMARY (ADR-0033). Coding tasks no longer have a
-    dedicated local model role — the primary agent decides whether to handle
-    directly or delegate via DelegationPackage (Slice 3).
+    dedicated local model role — the primary agent handles them, or starts a
+    development job with ``start_dev_job``.
 
     Args:
         ctx: Execution context.
@@ -6614,66 +6614,7 @@ async def step_init(
             )
         from personal_agent.request_gateway.types import DecompositionStrategy
 
-        if gw.decomposition.strategy == DecompositionStrategy.DELEGATE:
-            from personal_agent.request_gateway.delegation import compose_delegation_package
-
-            # Build memory excerpt and pitfalls from gateway context
-            mem_items = gw.context.memory_context or []
-            memory_excerpt: list[dict[str, str | float]] = [
-                {
-                    "type": str(item.get("type", "episode")),
-                    "summary": str(
-                        item.get("summary")
-                        or item.get("description")
-                        # A stance item carries no summary/description/name -- only
-                        # target and affect -- so the affect alone would be an
-                        # orphaned preference string with no attribution (ADR-0126 T1,
-                        # T2: behavioural_stance carries the same shape).
-                        or (
-                            f"{item['target']}: {item['affect']}"
-                            if item.get("type") in ("stance", "behavioural_stance")
-                            else None
-                        )
-                        or item.get("name", "")
-                    ),
-                }
-                for item in mem_items[:5]
-            ]
-            known_pitfalls: list[str] = [
-                str(item.get("summary") or item.get("description") or "")
-                for item in mem_items
-                if item.get("type") == "episode"
-            ][:3]
-
-            # Extract acceptance criteria from user message using "with X, Y, Z" split
-            raw = ctx.user_message
-            acceptance_criteria: list[str] = []
-            if " with " in raw.lower():
-                after_with = raw[raw.lower().index(" with ") + 6 :]
-                parts = [
-                    p.strip().rstrip(".,;") for p in after_with.replace(" and ", ",").split(",")
-                ]
-                acceptance_criteria = [p for p in parts if len(p) > 3][:5]
-            if not acceptance_criteria:
-                acceptance_criteria = ["Implementation meets requirements described in the task"]
-
-            relevant_files: list[str] = []
-            for word in raw.split():
-                stripped = word.strip('",.:;!?()')
-                if "/" in stripped and stripped.startswith("src/"):
-                    relevant_files.append(stripped)
-
-            compose_delegation_package(
-                task_description=ctx.user_message,
-                trace_id=ctx.trace_id,
-                acceptance_criteria=acceptance_criteria,
-                known_pitfalls=known_pitfalls or None,
-                memory_excerpt=memory_excerpt or None,
-                relevant_files=relevant_files or None,
-            )
-            # Fall through to LLM call — primary agent responds with delegation package
-
-        elif gw.decomposition.strategy in (
+        if gw.decomposition.strategy in (
             DecompositionStrategy.HYBRID,
             DecompositionStrategy.DECOMPOSE,
         ):

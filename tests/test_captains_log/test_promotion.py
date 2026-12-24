@@ -879,8 +879,8 @@ class TestAdr0105BidirectionalLinkage:
         around CaptainLogEntry.model_validate (promotion.py) turns the
         ValidationError into a soft skip -- this is the behavior that makes
         AC-1 hold for reads of the historical corpus, not just new writes.
-        Bringing this entry back into promotion requires running
-        scripts/migrate_fre1001_captains_log_source_backfill.py first.
+        Bringing this entry back into promotion requires the one-time
+        FRE-1001 migration (since removed) first.
         """
         log_dir = tmp_path / "captains_log"
         log_dir.mkdir()
@@ -912,7 +912,7 @@ class TestAdr0105BidirectionalLinkage:
         0014) and has no slot for a value that isn't a real producer. Without
         this guard, PromotionPipeline._record_sysgraph_linkage would attempt to
         write a CHECK-violating row for every promoted entry that went through
-        scripts/migrate_fre1001_captains_log_source_backfill.py.
+        the one-time FRE-1001 migration (since removed).
         """
         log_dir = tmp_path / "captains_log"
         log_dir.mkdir()

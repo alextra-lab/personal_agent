@@ -490,7 +490,7 @@
         "type": "tempo",
         "uid": "tempo"
       },
-      "description": "FRE-1211 AC-3: span waterfall for a single trace, looked up via the $trace_id dashboard variable against the tempo datasource (TraceQL query '${trace_id}', Tempo's bare-trace-ID lookup mode). Reachable by clicking a trace_id in cost_budget.json's Cost reconciliation table, which links here with var-trace_id set. route_traces.trace_id (dashes removed) is the Tempo trace ID -- verified live. Empty until a trace_id is supplied.",
+      "description": "FRE-1211 AC-3: span waterfall for a single trace, looked up via the $trace_id dashboard variable against the tempo datasource (TraceQL query '${trace_id}', Tempo's bare-trace-ID lookup mode). Reachable by clicking a trace_id in cost_budget.json's Cost reconciliation table, which links here with var-trace_id set. route_traces.trace_id (dashes removed) is the Tempo trace ID -- verified live. The $trace_id variable is a query on route_traces: it opens on the newest turn that Tempo still holds (FRE-1252). The variable's drop-down lists the other turns of the last 13 days.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -535,17 +535,26 @@
   "templating": {
     "list": [
       {
-        "current": {
-          "text": "1beae1e1b4910d1df9370ca6d882c464",
-          "value": "1beae1e1b4910d1df9370ca6d882c464"
+        "allowCustomValue": true,
+        "current": {},
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "pg-ledger"
         },
-        "description": "Defaults to a real trace (2026-08-11, verified live to carry spans) so the waterfall renders on cold open instead of Tempo's 'trace id is required' error -- integration finding, FRE-1211. A trace-id link from cost_budget's Cost reconciliation panel overrides this via the URL var. This default trace will age out of Tempo's 14-day retention; a follow-up should replace it with a query variable that auto-selects a recent trace instead of a static id.",
+        "definition": "SELECT h FROM ( SELECT replace(trace_id::text, '-', '') AS h, created_at AS t FROM route_traces WHERE task_id IS NULL AND created_at > now() - interval '13 days' UNION ALL SELECT 'no-turn-in-the-last-13-days', '-infinity'::timestamptz WHERE NOT EXISTS (SELECT 1 FROM route_traces WHERE task_id IS NULL AND created_at > now() - interval '13 days')) s ORDER BY t DESC LIMIT 500",
+        "description": "The newest turn in route_traces that Tempo still holds (Tempo keeps 14 days, this list covers 13). Grafana picks the first row at every dashboard load, so the waterfall opens on a recent trace. The list holds every turn of the window, newest first. A trace-id link from cost_budget's Cost reconciliation panel sets this variable through the URL. When no turn ran in 13 days, the only value is the hint 'no-turn-in-the-last-13-days' and the waterfall shows no trace (FRE-1252).",
         "hide": 0,
+        "includeAll": false,
         "label": "Trace ID",
+        "multi": false,
         "name": "trace_id",
-        "query": "",
+        "options": [],
+        "query": "SELECT h FROM ( SELECT replace(trace_id::text, '-', '') AS h, created_at AS t FROM route_traces WHERE task_id IS NULL AND created_at > now() - interval '13 days' UNION ALL SELECT 'no-turn-in-the-last-13-days', '-infinity'::timestamptz WHERE NOT EXISTS (SELECT 1 FROM route_traces WHERE task_id IS NULL AND created_at > now() - interval '13 days')) s ORDER BY t DESC LIMIT 500",
+        "refresh": 1,
+        "regex": "",
         "skipUrlSync": false,
-        "type": "textbox"
+        "sort": 0,
+        "type": "query"
       }
     ]
   },

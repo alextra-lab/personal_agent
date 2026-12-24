@@ -236,7 +236,7 @@ async def run_ingest(driver: Neo4jDriver, *, limit: int | None, seed: int) -> di
 
 async def _setup_cost_gate() -> Any:
     """Construct, connect, and register a `CostGate` (mirrors
-    `migrate_fre772_entity_type_v2.py`'s standalone-script shape) — a
+    the FRE-772 migration script's standalone-script shape) — a
     standalone script gets no cost-gate wiring for free.
     """
     from personal_agent.config import settings

@@ -125,7 +125,7 @@ def test_the_old_folder_holds_no_tracked_file() -> None:
         ".env.example",
         "Dockerfile.gateway",
         "docker-compose.test.yml",
-        "scripts/eval/fre1590/docker-compose.fre1590.yml",
+        "scripts/eval/fre1537/docker-compose.fre1537.yml",
         "docs/guides/x.md",
         "docs/plans/x.md",
         "docs/superpowers/specs/x.md",

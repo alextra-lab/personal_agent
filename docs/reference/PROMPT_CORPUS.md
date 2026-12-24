@@ -90,7 +90,7 @@ Tool list + capabilities (see tool_awareness_prompt leaf prompt). ⚠ PREPENDED 
 _TOOL_RULES + TOOL_USE_PROMPT_INJECTED (see leaf prompts).
 
 **`decomposition_instructions`** (🟢 STATIC)  
-Task decomposition guidance for SINGLE/HYBRID/DECOMPOSE/DELEGATE paths.
+Task decomposition guidance for SINGLE/HYBRID/DECOMPOSE paths.
 
 > ⚠ **Cache-erosion risk**: `tool_awareness` (SEMI_STATIC) is prepended at line 2171, **after** `memory_section` (DYNAMIC). This means the DYNAMIC content precedes a SEMI_STATIC block, breaking the stable-prefix invariant that ADR-0038 assumed. See P2 (FRE-406) for the cache-erosion measurement dashboard.
 

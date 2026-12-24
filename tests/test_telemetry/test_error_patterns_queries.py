@@ -24,7 +24,7 @@ def _setup_field_caps_mock(mock_client: AsyncMock) -> None:
         return_value={
             "fields": {
                 "component": {"keyword": {"searchable": True, "aggregatable": True}},
-                "event": {"keyword": {"searchable": True, "aggregatable": True}},
+                "event_type": {"keyword": {"searchable": True, "aggregatable": True}},
                 "error_type": {"keyword": {"searchable": True, "aggregatable": True}},
                 "level": {"keyword": {"searchable": True, "aggregatable": True}},
                 "trace_id": {"keyword": {"searchable": True, "aggregatable": True}},
@@ -230,3 +230,25 @@ class TestGetErrorPatterns:
         components = {c.component for c in clusters}
         assert "tools.fetch_url" in components
         assert "llm_client.main" in components
+
+
+@pytest.mark.asyncio
+async def test_query_names_event_type_not_event_everywhere() -> None:
+    """FRE-1173: the writer stores ``event_type``; no clause of the query may name ``event``."""
+    mock_client = AsyncMock()
+    _setup_field_caps_mock(mock_client)
+    mock_client.search.return_value = _make_composite_agg_response([])
+    queries = TelemetryQueries(es_client=mock_client)
+
+    await queries.get_error_patterns(
+        window_hours=24, min_occurrences=5, warning_allowlist=frozenset({"some_warning"})
+    )
+
+    body = mock_client.search.call_args.kwargs
+    sources = body["aggs"]["error_patterns"]["composite"]["sources"]
+    assert [next(iter(s.values()))["terms"]["field"] for s in sources][:2] == [
+        "component",
+        "event_type",
+    ]
+    should = body["query"]["bool"]["should"]
+    assert {"terms": {"event_type": ["some_warning"]}} in should[1]["bool"]["must"]

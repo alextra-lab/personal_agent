@@ -856,7 +856,8 @@ services:
       - /tmp:rw,size=32m
       # Log files and the guard's caches. Nothing here outlives the container.
       - /app/telemetry:rw,size=64m,uid=65534,gid=65534
-    mem_limit: 512m
+    # Python and LiteLLM hold about 440 MB, and the measured peak was 529 MB on 2026-12-24.
+    mem_limit: 768m
     cpus: 0.5
     pids_limit: 128
     # The broker joins two networks. It must never route between them.

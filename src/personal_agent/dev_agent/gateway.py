@@ -21,6 +21,11 @@ import yaml  # type: ignore[import-untyped]
 
 from personal_agent.config import settings
 from personal_agent.delegation.adapters.opencode import OpenCodeAdapter, opencode_client
+from personal_agent.dev_agent.broker_power import (
+    BrokerPower,
+    PgBrokerPowerStore,
+    healthz_probe,
+)
 from personal_agent.dev_agent.budget import Pause
 from personal_agent.dev_agent.container_spec import load_profiles
 from personal_agent.dev_agent.github_app import GitHubAppConfig, GitHubAppHost
@@ -209,6 +214,25 @@ def relay_adapter_factory(
     return factory
 
 
+def broker_power(pool: asyncpg.Pool) -> BrokerPower:
+    """Build the switch that starts and stops the broker container (FRE-1984).
+
+    Args:
+        pool: The supervisor's database pool.
+
+    Returns:
+        The switch. ``dev_broker_on_demand`` off leaves the broker on: the switch never stops it.
+    """
+    return BrokerPower(
+        container=settings.dev_broker_container,
+        store=PgBrokerPowerStore(pool),
+        probe=healthz_probe(settings.dev_broker_control_url),
+        idle_seconds=settings.dev_broker_idle_stop_seconds,
+        start_timeout_seconds=settings.dev_broker_start_timeout_seconds,
+        on_demand=settings.dev_broker_on_demand,
+    )
+
+
 def github_config() -> GitHubAppConfig | None:
     """Return the GitHub App config from settings, or ``None`` when a value is missing.
 
@@ -300,6 +324,7 @@ async def start_supervisor() -> RunningSupervisor | None:
         budget_notifier=OwnerPushBudgetNotifier(policy.budget_wait_seconds),
         shell_log=shell_log,
         volume_watch=volume_watcher_factory(profiles),
+        broker=broker_power(pool),
     )
     # A fresh context: the task outlives the startup span (ADR-0129 D3, FRE-1069).
     task = asyncio.create_task(supervisor.run_forever(), context=contextvars.Context())

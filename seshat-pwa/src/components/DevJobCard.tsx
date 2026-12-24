@@ -71,6 +71,8 @@ const PROGRAM_STATE_LABELS: Partial<Record<DevJobState, string>> = {
 
 const REASON_TEXT: Record<string, string> = {
   supervisor_restart: 'The gateway restarted during the job.',
+  broker_not_started:
+    'The model service did not start, so the job did not run. No money was spent. Try again in a minute.',
   check_failed: 'The page did not pass the check.',
   time_limit: 'The job reached its time limit.',
   no_result: 'The agent ended without a result.',

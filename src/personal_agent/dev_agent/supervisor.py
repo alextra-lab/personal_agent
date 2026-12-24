@@ -57,6 +57,7 @@ from personal_agent.delegation.protocols import (
     DelegationOutcome,
     DelegationPackage,
 )
+from personal_agent.dev_agent.broker_power import BrokerSwitch
 from personal_agent.dev_agent.budget import (
     BUDGET_WAIT_SECONDS,
     Pause,
@@ -495,6 +496,7 @@ class JobSupervisor:
         budget_notifier: BudgetNotifier | None = None,
         shell_log: ShellLog | None = None,
         volume_watch: WatcherFactory | None = None,
+        broker: BrokerSwitch | None = None,
     ) -> None:
         """Create the supervisor.
 
@@ -513,6 +515,8 @@ class JobSupervisor:
                 the job row when the job ends (FRE-1831). Without it, the counts stay ``NULL``.
             volume_watch: Builds the size watcher of a job, or ``None`` for a kind without one
                 (ADR-0159 Amendment 2, B2.4). Without it, no job has a watcher.
+            broker: Starts the broker for a job and stops it when idle (FRE-1984). Without it, the
+                broker is not managed here: it runs on its own, as before.
         """
         self._store = store
         self._launcher = launcher
@@ -525,6 +529,7 @@ class JobSupervisor:
         self._budget_notifier = budget_notifier
         self._shell_log = shell_log
         self._volume_watch = volume_watch
+        self._broker = broker
         self._notifying: set[asyncio.Task[None]] = set()
         self._current: asyncio.Task[None] | None = None
         self._current_job: DevJob | None = None
@@ -594,6 +599,8 @@ class JobSupervisor:
         if taken is not None:
             job, lease = taken
             self._start(job, lease, self._work)
+        elif self._broker is not None:
+            await self._broker.stop_if_idle()
 
     async def recover(self) -> None:
         """Take every job whose lease expired, and resume or clean it up (D9.6)."""
@@ -780,6 +787,10 @@ class JobSupervisor:
         await self._store.transition(fence.lease, JobState.RUNNING)
         await self._notify(job, "state")
         try:
+            # FRE-1984: the broker starts before the repo work, so a failed start creates no repo.
+            # No token exists yet, so a failed start changes no spend row.
+            if self._broker is not None:
+                await self._broker.ensure_running()
             prepared = await self._pipeline.prepare(job, fence)
         except DevJobRefusedError as refused:
             log.warning(

@@ -335,7 +335,6 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "prefix_warmup_window_minutes",
     ),
     "routing and planner": (
-        "delegation_enabled",
         "expansion_budget_max",
         "expansion_enabled",
         "planner_history_max_chars",

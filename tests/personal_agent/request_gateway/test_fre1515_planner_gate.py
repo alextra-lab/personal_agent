@@ -59,13 +59,13 @@ TODAY: dict[tuple[TaskType, Complexity], tuple[DecompositionStrategy, str]] = {
     (TaskType.PLANNING, Complexity.COMPLEX): (H, "planning_moderate_hybrid"),
 }
 
-#: The types D2 leaves alone, with the gate open or closed (delegation adapter not wired).
+#: The types D2 leaves alone, with the gate open or closed.
 UNCHANGED: dict[tuple[TaskType, Complexity], tuple[DecompositionStrategy, str]] = {
     **{(TaskType.MEMORY_RECALL, c): (S, "memory_recall_always_single") for c in Complexity},
     **{(TaskType.SELF_IMPROVE, c): (S, "self_improve_always_single") for c in Complexity},
-    (TaskType.DELEGATION, Complexity.SIMPLE): (S, "delegation_no_target_single"),
-    (TaskType.DELEGATION, Complexity.MODERATE): (S, "delegation_no_target_single"),
-    (TaskType.DELEGATION, Complexity.COMPLEX): (S, "delegation_no_target_single"),
+    (TaskType.DELEGATION, Complexity.SIMPLE): (S, "coding_single"),
+    (TaskType.DELEGATION, Complexity.MODERATE): (S, "coding_single"),
+    (TaskType.DELEGATION, Complexity.COMPLEX): (S, "coding_single"),
 }
 
 
@@ -119,18 +119,6 @@ class TestTheMatrix:
         )
         assert (result.strategy, result.reason) == UNCHANGED[(task_type, complexity)]
         assert result.planner_gate_reason is None
-
-    def test_a_wired_delegation_adapter_still_delegates(self) -> None:
-        result = assess_decomposition(
-            _intent(TaskType.DELEGATION, Complexity.SIMPLE),
-            _governance(),
-            delegation_enabled=True,
-            planner_mode_declared=True,
-        )
-        assert (result.strategy, result.reason) == (
-            DecompositionStrategy.DELEGATE,
-            "delegation_route_external",
-        )
 
     @pytest.mark.parametrize(
         ("task_type", "complexity", "gate"),

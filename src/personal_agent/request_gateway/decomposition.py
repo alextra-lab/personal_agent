@@ -36,12 +36,11 @@ REGISTER_TASK_TYPES = frozenset(
 def assess_decomposition(
     intent: IntentResult,
     governance: GovernanceContext,
-    delegation_enabled: bool = False,
     expansion_enabled: bool = True,
     planner_mode_declared: bool = False,
     effort_expansion: bool = True,
 ) -> DecompositionResult:
-    """Assess how to handle this request: single, hybrid, decompose, or delegate.
+    """Assess how to handle this request: single, hybrid, or decompose.
 
     Pure function — no LLM call, no side effects. Applies the decision matrix
     from COGNITIVE_ARCHITECTURE_REDESIGN_v2.md Section 3.5.
@@ -52,12 +51,6 @@ def assess_decomposition(
     Args:
         intent: Classified intent from Stage 4.
         governance: Governance context from Stage 3.
-        delegation_enabled: Whether a delegation adapter is actually wired
-            (``settings.delegation_enabled``). When False, TaskType.DELEGATION
-            falls back to SINGLE at every complexity instead of DELEGATE —
-            DELEGATE would otherwise compose a DelegationPackage nothing can
-            receive (FRE-1376). The primary then builds in the session
-            workspace or calls ``start_dev_job`` (FRE-1869).
         expansion_enabled: Whether worker expansion is allowed at all
             (``settings.expansion_enabled``). A study switch (FRE-1520), not a
             governance mode — brainstem modes that disable expansion also
@@ -123,7 +116,6 @@ def assess_decomposition(
     strategy, reason = _apply_matrix(
         intent.task_type,
         intent.complexity,
-        delegation_enabled,
         planner_mode_declared,
     )
     logger.info(
@@ -145,7 +137,6 @@ def assess_decomposition(
 def _apply_matrix(
     task_type: TaskType,
     complexity: Complexity,
-    delegation_enabled: bool,
     planner_mode_declared: bool,
 ) -> tuple[DecompositionStrategy, str]:
     """Apply the decomposition decision matrix.
@@ -153,7 +144,6 @@ def _apply_matrix(
     Args:
         task_type: Classified task type.
         complexity: Estimated complexity.
-        delegation_enabled: Whether a delegation adapter is wired (FRE-1376).
         planner_mode_declared: Whether the session's primary deployment declares a
             ``planner`` mode (ADR-0154 D2).
 
@@ -175,13 +165,12 @@ def _apply_matrix(
             return DecompositionStrategy.SINGLE, "self_improve_always_single"
 
         case TaskType.DELEGATION:
-            if delegation_enabled:
-                return DecompositionStrategy.DELEGATE, "delegation_route_external"
-            # FRE-1869: no external target, so the primary builds. It holds the session
-            # workspace tools and ``start_dev_job``; a helper holds neither ``write``,
-            # ``edit`` nor ``start_dev_job``, and the planner and a helper only add time
-            # before the primary builds the same thing again. SINGLE at every complexity.
-            return DecompositionStrategy.SINGLE, "delegation_no_target_single"
+            # FRE-1869, FRE-1385: a coding request stays with the primary. It holds the
+            # session workspace tools and ``start_dev_job``; a helper holds neither
+            # ``write``, ``edit`` nor ``start_dev_job``, and the planner and a helper only
+            # add time before the primary builds the same thing again. No external agent
+            # receives the work. SINGLE at every complexity.
+            return DecompositionStrategy.SINGLE, "coding_single"
 
         case TaskType.TOOL_USE:
             return DecompositionStrategy.SINGLE, "tool_use_single"

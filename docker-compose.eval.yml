@@ -325,10 +325,6 @@ services:
       AGENT_GATEWAY_AUTH_ENABLED: "false"
       AGENT_MCP_GATEWAY_ENABLED: "false"
       AGENT_PRIMITIVE_TOOLS_ENABLED: "false"
-      # FRE-1376: production defaults delegation off (no adapter wired). The eval
-      # harness's CP-05 path (dataset.py) exercises real DelegationPackage
-      # composition, so enable it here.
-      AGENT_DELEGATION_ENABLED: "true"
       # FRE-1372 (reopen) / FRE-1498 / FRE-1464: production behaviour parity.
       # Every other AGENT_* setting fell to settings.py's defaults — memory graph
       # OFF, proactive memory OFF, every recall arm OFF, substrate profile `private`
@@ -516,10 +512,6 @@ services:
       # scripts/eval/probe_bash_credential_isolation.py.
       AGENT_APPROVAL_UI_ENABLED: "false"
       AGENT_EXTRA_PERMISSION_RULES_PATH: config/governance/permissions.eval.yaml
-      # FRE-1376: production defaults delegation off (no adapter wired). The eval
-      # harness's CP-05 path (dataset.py) exercises real DelegationPackage
-      # composition, so enable it here.
-      AGENT_DELEGATION_ENABLED: "true"
       # FRE-1372 (reopen) / FRE-1498 / FRE-1464: production behaviour parity — same
       # 22 keys, same rationale (including the 3 deliberately-omitted credentials and
       # the live-discovered resource-gating fix), as `seshat-gateway-control` above.

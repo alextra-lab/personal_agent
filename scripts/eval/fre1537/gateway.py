@@ -163,7 +163,6 @@ def gateway_env(host_env: Mapping[str, str]) -> tuple[dict[str, str], frozenset[
         "AGENT_GATEWAY_AUTH_ENABLED": "false",
         "AGENT_MCP_GATEWAY_ENABLED": "false",
         "AGENT_PRIMITIVE_TOOLS_ENABLED": "true",
-        "AGENT_DELEGATION_ENABLED": "false",
         "AGENT_EXPANSION_ENABLED": "false",
         **EVAL_R2_DISABLED,
     }

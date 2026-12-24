@@ -298,7 +298,7 @@ ORCHESTRATOR_COMPONENTS = [
         "STATIC",
         "executor.py",
         "2176–2194",
-        "Task decomposition guidance for SINGLE/HYBRID/DECOMPOSE/DELEGATE paths.",
+        "Task decomposition guidance for SINGLE/HYBRID/DECOMPOSE paths.",
     ),
 ]
 

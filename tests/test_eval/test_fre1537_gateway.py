@@ -111,7 +111,7 @@ def test_gateway_environment_is_eval_only_and_production_shaped() -> None:
     env, secrets = gateway.gateway_env(HOST_ENV)
     assert env["AGENT_DEPLOYMENT_PROFILE"] == "eval" and env["APP_ENV"] == "eval"
     assert env["AGENT_PRIMITIVE_TOOLS_ENABLED"] == "true"
-    assert env["AGENT_DELEGATION_ENABLED"] == "false" and env["AGENT_EXPANSION_ENABLED"] == "false"
+    assert "AGENT_DELEGATION_ENABLED" not in env and env["AGENT_EXPANSION_ENABLED"] == "false"
     assert (
         env["AGENT_MCP_GATEWAY_ENABLED"] == "false" and env["AGENT_GATEWAY_AUTH_ENABLED"] == "false"
     )

@@ -91,7 +91,6 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
         "debug",
         "decided_skip_days",
         "dedup_similarity_threshold",
-        "delegation_enabled",
         "delivery_ratio_probe_index_prefix",
         "delivery_ratio_probe_min_ratio",
         "disk_usage_alert_percent",

@@ -227,45 +227,13 @@ class TestRunGatewayPipeline:
         assert result.decomposition.strategy == DecompositionStrategy.DECOMPOSE
 
     @pytest.mark.asyncio
-    async def test_delegation_produces_delegate_strategy(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Coding/delegation request produces DELEGATE strategy when an adapter is wired.
-
-        Uses 'write a function' keyword (word-boundary match in _CODING_KEYWORD_PATTERN).
-        FRE-1376: DELEGATE is no longer the unconditional default — explicitly enable
-        delegation to exercise the AC-3 positive path.
-        """
-        from personal_agent.config import get_settings
-
-        monkeypatch.setattr(get_settings(), "delegation_enabled", True)
-        result = await run_gateway_pipeline(
-            user_message="write a function to parse and validate JSON schemas",
-            session_id="s",
-            session_messages=[],
-            trace_id="t",
-            mode=Mode.NORMAL,
-            memory_adapter=None,
-        )
-        assert result.intent.task_type == TaskType.DELEGATION
-        assert result.decomposition.strategy == DecompositionStrategy.DELEGATE
-
-    @pytest.mark.asyncio
-    async def test_delegation_without_target_configured_falls_back(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """FRE-1376 AC-1 + AC-2: without a wired adapter, DELEGATION never reaches DELEGATE.
+    async def test_a_coding_message_stays_single(self) -> None:
+        """FRE-1376 AC-1 + FRE-1385: a coding message stays SINGLE, a research query is not coding.
 
         AC-1: the real research-query fixture (session 5014ca54) classifies as ANALYSIS,
         not DELEGATION, once the word-boundary fix lands.
-        AC-2: forcing a genuine coding message to classify as DELEGATION still does not
-        reach DELEGATE when no adapter is configured — it falls back by complexity, and
-        the fallback is recorded in the decomposition reason.
+        A genuine coding message classifies as DELEGATION and routes SINGLE with the primary.
         """
-        from personal_agent.config import get_settings
-
-        monkeypatch.setattr(get_settings(), "delegation_enabled", False)
-
         research_query = (
             "Research how skills, memory, and subagents are actually used in "
             "state-of-the-art AI agent harnesses today, and determine what distinct "
@@ -281,7 +249,6 @@ class TestRunGatewayPipeline:
             memory_adapter=None,
         )
         assert result.intent.task_type == TaskType.ANALYSIS
-        assert result.decomposition.strategy != DecompositionStrategy.DELEGATE
 
         coding_result = await run_gateway_pipeline(
             user_message="Refactor the routing module",
@@ -292,19 +259,14 @@ class TestRunGatewayPipeline:
             memory_adapter=None,
         )
         assert coding_result.intent.task_type == TaskType.DELEGATION
-        assert coding_result.decomposition.strategy != DecompositionStrategy.DELEGATE
-        assert coding_result.decomposition.reason == "delegation_no_target_single"
+        assert coding_result.decomposition.strategy == DecompositionStrategy.SINGLE
+        assert coding_result.decomposition.reason == "coding_single"
 
     @pytest.mark.asyncio
-    async def test_decomposition_assessed_reason_telemetry_reflects_gate(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """FRE-1376 AC-2: the gate's fallback is recorded in telemetry, not just returned."""
+    async def test_decomposition_assessed_reason_telemetry_reflects_gate(self) -> None:
+        """FRE-1376 AC-2: the routing reason is recorded in telemetry, not just returned."""
         import structlog.testing
 
-        from personal_agent.config import get_settings
-
-        monkeypatch.setattr(get_settings(), "delegation_enabled", False)
         with structlog.testing.capture_logs() as cap_logs:
             await run_gateway_pipeline(
                 user_message="Refactor the routing module",
@@ -316,23 +278,8 @@ class TestRunGatewayPipeline:
             )
         events = [e for e in cap_logs if e.get("event") == "decomposition_assessed"]
         assert len(events) >= 1
-        assert all(e["reason"] == "delegation_no_target_single" for e in events)
-        assert all(e["strategy"] != "delegate" for e in events)
-
-        monkeypatch.setattr(get_settings(), "delegation_enabled", True)
-        with structlog.testing.capture_logs() as cap_logs:
-            await run_gateway_pipeline(
-                user_message="Refactor the routing module",
-                session_id="s",
-                session_messages=[],
-                trace_id="t",
-                mode=Mode.NORMAL,
-                memory_adapter=None,
-            )
-        events = [e for e in cap_logs if e.get("event") == "decomposition_assessed"]
-        assert len(events) >= 1
-        assert all(e["reason"] == "delegation_route_external" for e in events)
-        assert all(e["strategy"] == "delegate" for e in events)
+        assert all(e["reason"] == "coding_single" for e in events)
+        assert all(e["strategy"] == "single" for e in events)
 
     @pytest.mark.asyncio
     async def test_expansion_disabled_forces_single(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -559,10 +506,8 @@ class TestInlineBuildStaysSingle:
         self, monkeypatch: pytest.MonkeyPatch, planner_mode_declared: bool
     ) -> None:
         """AC-1: the prompt of trace 9039982242d3 (delegation, moderate) routes SINGLE."""
-        from personal_agent.config import get_settings
         from personal_agent.request_gateway.types import Complexity
 
-        monkeypatch.setattr(get_settings(), "delegation_enabled", False)
         monkeypatch.setattr(
             "personal_agent.config.model_loader.primary_declares_planner_mode",
             lambda **_: planner_mode_declared,
@@ -578,17 +523,15 @@ class TestInlineBuildStaysSingle:
         assert result.intent.task_type == TaskType.DELEGATION
         assert result.intent.complexity == Complexity.MODERATE
         assert result.decomposition.strategy == DecompositionStrategy.SINGLE
-        assert result.decomposition.reason == "delegation_no_target_single"
+        assert result.decomposition.reason == "coding_single"
 
     @pytest.mark.asyncio
     async def test_a_long_complex_coding_prompt_is_single(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """AC-2: the COMPLEX branch no longer decomposes."""
-        from personal_agent.config import get_settings
         from personal_agent.request_gateway.types import Complexity
 
-        monkeypatch.setattr(get_settings(), "delegation_enabled", False)
         _close_planner_gate(monkeypatch)
         result = await run_gateway_pipeline(
             user_message=self._LONG_COMPLEX_BUILD,
@@ -601,28 +544,7 @@ class TestInlineBuildStaysSingle:
         assert result.intent.task_type == TaskType.DELEGATION
         assert result.intent.complexity == Complexity.COMPLEX
         assert result.decomposition.strategy == DecompositionStrategy.SINGLE
-        assert result.decomposition.reason == "delegation_no_target_single"
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("message", [_INLINE_BUILD, _LONG_COMPLEX_BUILD])
-    async def test_delegation_enabled_still_delegates(
-        self, monkeypatch: pytest.MonkeyPatch, message: str
-    ) -> None:
-        """AC-3: with an external target wired, the route is DELEGATE, unchanged."""
-        from personal_agent.config import get_settings
-
-        monkeypatch.setattr(get_settings(), "delegation_enabled", True)
-        _close_planner_gate(monkeypatch)
-        result = await run_gateway_pipeline(
-            user_message=message,
-            session_id="s",
-            session_messages=[],
-            trace_id="t",
-            mode=Mode.NORMAL,
-            memory_adapter=None,
-        )
-        assert result.decomposition.strategy == DecompositionStrategy.DELEGATE
-        assert result.decomposition.reason == "delegation_route_external"
+        assert result.decomposition.reason == "coding_single"
 
 
 class TestStage7BudgetResolvesActiveSelection:

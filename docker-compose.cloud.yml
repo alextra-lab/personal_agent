@@ -374,6 +374,9 @@ services:
       AGENT_ELASTICSEARCH_USERNAME: seshat_gateway
       AGENT_ELASTICSEARCH_PASSWORD: ${ES_GATEWAY_PASSWORD:-}
       AGENT_ELASTICSEARCH_SECURITY_ENABLED: ${ES_SECURITY_ENABLED:-false}
+      # FRE-1985: prices come from the pinned LiteLLM package, never from a download at start. The value
+      # beats env_file, so a .env line cannot turn the download back on (the image sets it too).
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
       # env_file imports .env whole. The passwords of the other Elasticsearch clients are in it, and
       # the gateway needs none of them. An empty value here beats the file (see the note above).
       ES_GATEWAY_PASSWORD: ""
@@ -908,6 +911,9 @@ services:
       AGENT_ELASTICSEARCH_URL: http://elasticsearch:9200
       AGENT_ELASTICSEARCH_USERNAME: seshat_dev_broker
       AGENT_ELASTICSEARCH_PASSWORD: ${ES_DEV_BROKER_PASSWORD:-}
+      # FRE-1985: the worst-case price of a paid call comes from the pinned LiteLLM package, not from a
+      # list that LiteLLM downloads at start, outside this container's egress guard.
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
     command: ["/app/.venv/bin/python", "-m", "personal_agent.dev_broker"]
     # A model call can run 150 s. On stop, the broker lets in-flight calls finish and settle.
     stop_grace_period: 3m

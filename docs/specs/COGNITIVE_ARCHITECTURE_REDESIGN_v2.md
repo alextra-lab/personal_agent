@@ -255,6 +255,10 @@ User message: "Research how Graphiti handles temporal memory and
 
 **Flow 3: External Agent Delegation**
 
+> **Removed (FRE-1385, 2026-12-24).** The gateway has no `DELEGATE` strategy. A coding
+> request stays SINGLE with the primary, which builds in the session workspace or calls
+> `start_dev_job` (ADR-0159). The flow below is the original design, kept as history.
+
 ```
 User message: "I need a new FastAPI endpoint for session export.
               Can you write the spec and have Claude Code implement it?"
@@ -270,11 +274,9 @@ User message: "I need a new FastAPI endpoint for session export.
   -> Background: delegation telemetry -> ES
 ```
 
-> **Live now (FRE-1376):** DELEGATION routes to DELEGATE only when
-> `delegation_enabled` is true. The default is false. Otherwise the request
-> stays SINGLE at every complexity, with reason `delegation_no_target_single`
-> (FRE-1869; `request_gateway/decomposition.py`). The primary builds in the
-> session workspace or calls `start_dev_job`.
+> **Live now (FRE-1869, FRE-1385):** a DELEGATION (coding) request stays SINGLE at every
+> complexity, with reason `coding_single` (`request_gateway/decomposition.py`). The primary
+> builds in the session workspace or calls `start_dev_job`. No route to an outside agent exists.
 
 **Flow 4: Expand -> Contract Cycle**
 
@@ -476,13 +478,13 @@ Decision matrix:
 | ANALYSIS | COMPLEX | DECOMPOSE |
 | PLANNING | SIMPLE | SINGLE |
 | PLANNING | MODERATE+ | HYBRID (agent plans, sub-agents research) |
-| DELEGATION | any | DELEGATE when `delegation_enabled` is true. Otherwise SINGLE at every complexity, reason `delegation_no_target_single` (FRE-1376, FRE-1869) |
+| DELEGATION | any | SINGLE at every complexity, reason `coding_single` (FRE-1869, FRE-1385) |
 | SELF_IMPROVE | any | SINGLE (self-referential) |
 | TOOL_USE | any | SINGLE |
 | any | governance denies expansion, expansion budget 0, `expansion_enabled` false, or the session effort level turns expansion off | Force SINGLE (checked before every row above) |
 
 The rows above are `_apply_matrix()` and `assess_decomposition()` in
-`request_gateway/decomposition.py`. `delegation_enabled` defaults to false. The
+`request_gateway/decomposition.py`. The
 effort level is ADR-0157 D4.
 
 For DECOMPOSE/HYBRID: the gateway does NOT plan the sub-tasks -- it just flags
@@ -496,7 +498,7 @@ For DECOMPOSE/HYBRID: the gateway does NOT plan the sub-tasks -- it just flags
 > planner failure returns the turn to the tool loop. Without that mode, the matrix above
 > applies, and the turn records `planner_gate_reason = planner_mode_absent`.
 
-Output: `DecompositionResult {strategy: SINGLE|HYBRID|DECOMPOSE|DELEGATE,
+Output: `DecompositionResult {strategy: SINGLE|HYBRID|DECOMPOSE,
 reason, constraints, planner_gate_reason}`.
 Telemetry: `decomposition_assessed` event -> ES.
 
@@ -516,7 +518,6 @@ Sources:
 | Seshat memory | Relevant episodic/semantic recall (query shaped by intent) |
 | Skills/knowledge | Loaded on demand by task type (e.g., architecture context for SELF_IMPROVE tasks) |
 | Tool definitions | Filtered by governance mode + task relevance |
-| Delegation context | For DELEGATE: relevant code, conventions, acceptance criteria |
 
 Key principle: **task type shapes what memory to retrieve.** A MEMORY_RECALL
 query gets broad entity recall. An ANALYSIS query gets relevant past analyses.
@@ -814,7 +815,9 @@ The primary agent stays in the loop. It plans the decomposition, spawns
 sub-agents for parallel sub-tasks, receives their results, and synthesizes the
 final answer.
 
-**Mode 3: DELEGATE (External Expansion)**
+**Mode 3: DELEGATE (External Expansion) -- removed (FRE-1385)**
+
+The gateway has no `DELEGATE` strategy. The diagram below is the original design.
 
 ```
 User -> Gateway -> Primary Agent -> composes instructions
@@ -1494,7 +1497,7 @@ Key code changes:
 
 Acceptance criteria:
 
-- [ ] Gateway decomposition stage operational (SINGLE/HYBRID/DECOMPOSE/DELEGATE decisions emitted to ES)
+- [ ] Gateway decomposition stage operational (SINGLE/HYBRID/DECOMPOSE decisions emitted to ES)
 - [ ] Context budget management active: token counts logged, trimming occurs when over budget
 - [ ] At least one successful HYBRID execution: sub-agent spawned, result synthesized
 - [ ] SubAgentSpec/SubAgentResult types implemented with full ES tracing

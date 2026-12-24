@@ -122,7 +122,6 @@ async def run_gateway_pipeline(
     decomposition = assess_decomposition(
         intent=intent,
         governance=governance,
-        delegation_enabled=settings.delegation_enabled,
         expansion_enabled=settings.expansion_enabled,
         planner_mode_declared=primary_declares_planner_mode(trace_id=trace_id),
         # ADR-0157 D4: the turn's level, resolved once at launch by the chat path.

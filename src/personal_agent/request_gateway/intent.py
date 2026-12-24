@@ -242,7 +242,7 @@ def classify_intent(user_message: str) -> IntentResult:
     Priority order (first match wins):
     1. Memory recall (highest priority -- specific intent)
     2. Self-improvement (agent self-referential)
-    3. Coding (maps to DELEGATION -- coding delegates externally)
+    3. Coding (maps to DELEGATION; the primary handles it, FRE-1385)
     4. Planning
     5. Analysis/reasoning
     6. Tool use
@@ -282,7 +282,7 @@ def classify_intent(user_message: str) -> IntentResult:
             signals=signals,
         )
 
-    # 3. Coding -> DELEGATION
+    # 3. Coding -> DELEGATION (stays SINGLE with the primary, FRE-1869)
     if _CODING_PATTERNS.search(user_message) or _CODING_KEYWORD_PATTERN.search(user_message):
         signals.append("coding_pattern")
         task_type = TaskType.DELEGATION

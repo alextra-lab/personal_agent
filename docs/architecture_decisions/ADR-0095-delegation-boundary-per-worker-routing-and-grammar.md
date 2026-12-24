@@ -1,6 +1,6 @@
 # ADR-0095 — Delegation Boundary: Per-Worker Execution-Profile Routing + Grammar-Constrained Sub-Agent Output
 
-**Status:** Proposed — 2026-06-26
+**Status:** Proposed — 2026-06-26. Note (FRE-1385, 2026-12-24): the gateway matrix has no `DELEGATE` strategy any more. Where this ADR says "delegation decision", read HYBRID or DECOMPOSE; a coding request stays SINGLE with the primary
 **Related (dependency map):**
 - **ADR-0094** — deterministic local/cloud execution-profile routing; owns the **turn-level** profile and defers the **per-worker** "cloud brain / local hands" refinement to *this* ADR. Its Phase-1 per-call record is the plumbing this ADR refines.
 - **ADR-0082** — tier-aware model selection; the orthogonal *role* axis (`model_tier` never shipped).

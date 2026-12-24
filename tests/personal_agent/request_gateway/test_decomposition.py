@@ -165,52 +165,32 @@ class TestPlanningMatrix:
         assert result.reason == "planning_moderate_hybrid"
 
 
-class TestDelegationGate:
-    """FRE-1376: DELEGATION only routes to DELEGATE when delegation_enabled=True.
+class TestCodingStaysSingle:
+    """FRE-1869, FRE-1385: a coding request stays SINGLE at every complexity.
 
-    Without a wired adapter, DELEGATE composes a DelegationPackage nothing can
-    receive (three adapters exist, none configured) — so it falls back to the
-    complexity-appropriate strategy, mirroring the ANALYSIS matrix shape.
+    No external agent receives the work, so the route to one is gone. The primary builds in
+    the session workspace or calls ``start_dev_job``.
     """
 
     @pytest.mark.parametrize("complexity", list(Complexity))
     @pytest.mark.parametrize("planner_mode_declared", [False, True])
-    def test_delegation_without_target_is_single_at_every_complexity(
+    def test_delegation_is_single_at_every_complexity(
         self, complexity: Complexity, planner_mode_declared: bool
     ) -> None:
-        """FRE-1869: no external target, so the primary builds inline. No helper, no planner."""
+        """The primary builds inline. No helper, no planner."""
         result = assess_decomposition(
             _intent(TaskType.DELEGATION, complexity),
             _governance(),
             planner_mode_declared=planner_mode_declared,
         )
         assert result.strategy == DecompositionStrategy.SINGLE
-        assert result.reason == "delegation_no_target_single"
+        assert result.reason == "coding_single"
 
-    def test_delegation_with_target_configured_simple_routes_delegate(self) -> None:
-        result = assess_decomposition(
-            _intent(TaskType.DELEGATION, Complexity.SIMPLE),
-            _governance(),
-            delegation_enabled=True,
-        )
-        assert result.strategy == DecompositionStrategy.DELEGATE
-        assert result.reason == "delegation_route_external"
-
-    def test_delegation_with_target_configured_complex_routes_delegate(self) -> None:
-        result = assess_decomposition(
-            _intent(TaskType.DELEGATION, Complexity.COMPLEX),
-            _governance(),
-            delegation_enabled=True,
-        )
-        assert result.strategy == DecompositionStrategy.DELEGATE
-        assert result.reason == "delegation_route_external"
-
-    def test_expansion_denied_overrides_delegation_enabled(self) -> None:
-        """Resource pressure still forces SINGLE even when delegation is enabled."""
+    def test_expansion_denied_keeps_its_reason(self) -> None:
+        """Resource pressure still forces SINGLE with its own reason."""
         result = assess_decomposition(
             _intent(TaskType.DELEGATION, Complexity.COMPLEX),
             _governance(expansion_permitted=False),
-            delegation_enabled=True,
         )
         assert result.strategy == DecompositionStrategy.SINGLE
         assert result.reason == "expansion_denied"
@@ -221,7 +201,7 @@ class TestExpansionEnabledGate:
 
     A separate, non-mode switch for the FRE-1517 A/B study — resource-pressure
     forcings (expansion_denied, zero_budget) must still win when they apply
-    (AC-3), and DELEGATE must stay unreachable even when delegation is wired.
+    (AC-3).
     """
 
     def test_off_forces_single_for_hybrid_routing_intent(self) -> None:
@@ -248,17 +228,6 @@ class TestExpansionEnabledGate:
         result = assess_decomposition(
             intent=_intent(TaskType.CONVERSATIONAL, Complexity.SIMPLE),
             governance=_governance(),
-            expansion_enabled=False,
-        )
-        assert result.strategy == DecompositionStrategy.SINGLE
-        assert result.reason == "expansion_disabled"
-
-    def test_off_suppresses_delegate_even_when_delegation_enabled(self) -> None:
-        """DELEGATE must stay unreachable when expansion is disabled."""
-        result = assess_decomposition(
-            intent=_intent(TaskType.DELEGATION, Complexity.SIMPLE),
-            governance=_governance(),
-            delegation_enabled=True,
             expansion_enabled=False,
         )
         assert result.strategy == DecompositionStrategy.SINGLE

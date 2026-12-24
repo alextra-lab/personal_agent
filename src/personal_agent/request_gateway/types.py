@@ -51,13 +51,11 @@ class DecompositionStrategy(Enum):
     SINGLE: Handle in one context window (calm state).
     HYBRID: Primary agent + sub-agents (moderate expansion).
     DECOMPOSE: Full task decomposition into sub-agents.
-    DELEGATE: Route to external agent (Claude Code, Codex, etc.).
     """
 
     SINGLE = "single"
     HYBRID = "hybrid"
     DECOMPOSE = "decompose"
-    DELEGATE = "delegate"
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,11 @@
 # The value is the monthly average of the European Central Bank for the last complete month, series
 # EXR.M.USD.EUR.SP00.A (USD per EUR). A change is a reviewed commit, so each change of a spending limit
 # has a trace. Amounts that the ledger booked already do not change.
+#
+# To update: `uv run python scripts/fx/update_eur_usd.py --check` shows the new value and the limits it moves
+# (JSON, changes nothing). Without `--check` it writes this file, and commits nothing. A change above 10
+# percent needs `--allow-large-change`. A daily timer warns when the month is over 45 days old
+# (scripts/fx/eur-usd-age-check.sh, infrastructure/systemd/seshat-fx-age-check.timer).
 rate: "1.10635"
 month: "2026-11"
 series: EXR.M.USD.EUR.SP00.A

@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily trigger for seshat-fx-age-check.service
+
+[Timer]
+# Fire at 08:11 UTC every day. The script sends at most one push a week; a failed send is tried again the next day.
+OnCalendar=*-*-* 08:11:00
+# If the VPS was down at that time, run as soon as it comes back up.
+Persistent=true
+RandomizedDelaySec=60
+Unit=seshat-fx-age-check.service
+
+[Install]
+WantedBy=timers.target

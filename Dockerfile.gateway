@@ -100,6 +100,13 @@ RUN uv sync --frozen --no-dev
 ENV VIRTUAL_ENV=/app/.venv
 ENV PATH="/app/.venv/bin:${PATH}"
 
+# FRE-1985: LiteLLM prices from the map that its pinned package carries. Without this setting it starts a
+# background download of a price list from a public code host at each import, with its own client and
+# outside the egress guard, and the broker's spend limits follow that file. Every container of this image
+# loads LiteLLM (the gateway, the dev broker, the eval gateways); the compose file of each cloud service sets
+# the same value, because an `env_file` can override an image value.
+ENV LITELLM_LOCAL_MODEL_COST_MAP=True
+
 # FRE-1341: bakes a fingerprint of the build inputs above into the image so a running
 # gateway can report what it's actually running — a cached image can otherwise silently
 # serve stale code for months (`/health` reports "healthy" regardless). Placed after

@@ -1,0 +1,24 @@
+[Unit]
+Description=Hourly check of the free disk space; one push to the owner's phone above 85 percent used (FRE-1987)
+Documentation=file:///opt/seshat/docs/guides/DOCKER_DISK_HYGIENE.md
+
+[Service]
+Type=oneshot
+User=debian
+Group=debian
+
+# The push goes to the ntfy URL that the backup job keeps (FRE-1881): one root-only file, with a `-` so that a
+# missing file does not stop the unit. systemd reads it as root before it drops to the user above. The script then
+# logs "no ntfy URL" and fails, and `systemctl status` shows it.
+EnvironmentFile=-/etc/seshat-backup/ntfy.env
+# The script removes nothing. It writes only the marker of the last push, in /var/lib/seshat-disk-check.
+ExecStart=/opt/seshat/scripts/disk-space-check.sh
+StateDirectory=seshat-disk-check
+TimeoutStartSec=5min
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+
+StandardOutput=journal
+StandardError=journal

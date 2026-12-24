@@ -31,6 +31,7 @@ ls -la telemetry/soak/                         # dated output files
 |---|---|---|
 | `seshat-soak.service` + `.timer` | FRE-380 Stage 1 daily soak measurement | 09:00 UTC daily |
 | `seshat-docker-prune.service` + `.timer` | Removes Docker build cache older than one week, and logs the free disk space before and after (FRE-1880; `scripts/docker-build-cache-prune.sh`, guide: `docs/guides/DOCKER_DISK_HYGIENE.md`) | 03:00 UTC Sundays |
+| `seshat-disk-check.service` + `.timer` | Checks the free space of `/`; one push to the owner's phone above 85 percent used, at most one a day (FRE-1987; `scripts/disk-space-check.sh`, guide: `docs/guides/DOCKER_DISK_HYGIENE.md`) | every hour, minute 17 |
 | `infrastructure/backup/seshat-backup.service` + `.timer` | FRE-1881 nightly backup of Postgres, Elasticsearch and Neo4j (own folder; installer and guide: `docs/guides/SESHAT_BACKUP.md`) | 01:30 UTC daily |
 | `infrastructure/backup/seshat-backup-restore-check.service` + `.timer` | FRE-1881 monthly restore check into the test stack | 06:00 UTC on the 5th |
 

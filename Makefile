@@ -153,6 +153,7 @@ rebuild:
 	@[ "$(ENV)" != "cloud" ] || bash infrastructure/scripts/harness.sh guard $(SERVICE)
 	@BUILD_FINGERPRINT=$$(uv run python -m scripts.eval.gateway_freshness --print-fingerprint) $(COMPOSE) build $(SERVICE)
 	@BUILD_FINGERPRINT=$$(uv run python -m scripts.eval.gateway_freshness --print-fingerprint) $(COMPOSE) up -d --no-deps $(SERVICE)
+	@bash scripts/docker-rollback-prune.sh || echo "rollback-image prune failed; the deploy is done (FRE-1987)"
 
 # The trust ladder approves a PWA rebuild, so this target runs without a permission prompt (FRE-1798).
 # Keep the compose file and the service fixed. A variable here would open the other services too.
@@ -160,6 +161,7 @@ rebuild-pwa:
 	@bash infrastructure/scripts/harness.sh guard seshat-pwa
 	@docker compose -f docker-compose.cloud.yml build seshat-pwa
 	@docker compose -f docker-compose.cloud.yml up -d --no-deps seshat-pwa
+	@bash scripts/docker-rollback-prune.sh || echo "rollback-image prune failed; the deploy is done (FRE-1987)"
 
 # The Hermes log shipper (FRE-1854). The service sits behind a Compose profile and bakes its config into
 # the image, so no other deploy path rebuilds or recreates it. `rebuild-filebeat-hermes` builds with the

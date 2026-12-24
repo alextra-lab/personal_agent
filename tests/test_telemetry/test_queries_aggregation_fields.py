@@ -216,7 +216,7 @@ class TestAggregationFieldValidity:
             return_value={
                 "fields": {
                     "component": {"keyword": {"searchable": True, "aggregatable": True}},
-                    "event": {"keyword": {"searchable": True, "aggregatable": True}},
+                    "event_type": {"keyword": {"searchable": True, "aggregatable": True}},
                     "error_type": {"keyword": {"searchable": True, "aggregatable": True}},
                     "level": {"keyword": {"searchable": True, "aggregatable": True}},
                     "trace_id": {"keyword": {"searchable": True, "aggregatable": True}},
@@ -269,7 +269,7 @@ class TestAggregationFieldValidity:
 
         event_source = next((s for s in sources if "event" in s), None)
         assert event_source is not None
-        assert event_source["event"]["terms"]["field"] == "event"
+        assert event_source["event"]["terms"]["field"] == "event_type"
 
         level_source = next((s for s in sources if "level" in s), None)
         assert level_source is not None

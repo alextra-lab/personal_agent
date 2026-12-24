@@ -1002,7 +1002,7 @@ class TelemetryQueries:
         """
         # Verify fields exist before querying (FRE-1108)
         await self._field_validator.require_validated(
-            ["component", "event", "error_type", "level", "trace_id", "error.keyword"],
+            ["component", "event_type", "error_type", "level", "trace_id", "error.keyword"],
             f"{self._logs_index_prefix}-*",
             "get_error_patterns",
         )
@@ -1018,7 +1018,7 @@ class TelemetryQueries:
                     "bool": {
                         "must": [
                             {"term": {"level": "WARNING"}},
-                            {"terms": {"event": sorted(warning_allowlist)}},
+                            {"terms": {"event_type": sorted(warning_allowlist)}},
                         ]
                     }
                 }
@@ -1050,7 +1050,10 @@ class TelemetryQueries:
                         "size": 200,
                         "sources": [
                             {"component": {"terms": {"field": "component"}}},
-                            {"event": {"terms": {"field": "event"}}},
+                            # The writer stores the event name as ``event_type``; ``event`` is
+                            # mapped in the template but no document carries it (FRE-1173), and
+                            # a composite drops every document that lacks one of its sources.
+                            {"event": {"terms": {"field": "event_type"}}},
                             {
                                 "error_type_normalised": {
                                     "terms": {

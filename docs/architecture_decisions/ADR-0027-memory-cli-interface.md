@@ -15,7 +15,7 @@ Current options for inspecting memory data:
 | Method | Friction | Requires |
 |---|---|---|
 | Neo4j Browser (localhost:7474) | GUI, manual Cypher | Neo4j running, browser |
-| `python tests/manual/cleanup_graph_noise.py` | Script, hardcoded query | venv activation |
+| `python tests/manual/cleanup_graph_noise.py` (deleted by FRE-805) | Script, hardcoded query | venv activation |
 | `uv run agent "what have I asked about?"` | Routes through full LLM | Service running, LLM loaded |
 
 None of these are suitable for quick, scriptable, offline inspection. The developer needs a single command like:

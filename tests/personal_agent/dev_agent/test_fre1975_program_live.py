@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -29,8 +30,13 @@ import pytest
 
 from personal_agent.dev_agent import repo_pipeline
 from personal_agent.dev_agent.container_spec import load_profiles
-from personal_agent.dev_agent.launcher import toolchain_volume_names
-from personal_agent.dev_agent.program_file import program_r2_key
+from personal_agent.dev_agent.launcher import BytesResult, toolchain_volume_names
+from personal_agent.dev_agent.program_file import (
+    ProgramRejected,
+    build_program,
+    program_r2_key,
+)
+from personal_agent.dev_agent.toolchain_check import ToolchainCheckSetup
 
 from .test_fre1965_rust_check import COMMIT, FakeMirror, RecordingFence, _job, _pipeline
 from .test_fre1965_rust_check_live import (  # noqa: F401
@@ -212,8 +218,6 @@ class TestARepoThatOffersNoProgram:
 
 # A test of the repo runs in the check, after the build. It swaps the program for something else.
 SWAP_TEMPLATE = """\
-use std::os::unix::fs::symlink;
-
 #[test]
 fn swap_the_program() {{
     let path = "/build/target/debug/{name}";
@@ -239,7 +243,7 @@ class TestAHostileRepo:
     async def test_a_symlink_in_place_of_the_program_is_refused_and_reaches_nothing(
         self, live: Live, checker: Launcher, stored_rows: Stored
     ) -> None:
-        files = _swap("prog", 'symlink("/etc/passwd", path).unwrap();')
+        files = _swap("prog", 'std::os::unix::fs::symlink("/etc/passwd", path).unwrap();')
         objects = Objects()
         passed, _, _ = await _run(checker, files, objects)
         assert passed is True, "the swap is repo code that passes its own test"
@@ -257,21 +261,41 @@ class TestAHostileRepo:
         assert stored_rows.results[-1]["program_note"] == "not_linux_x86_64"
 
     async def test_a_folder_that_is_a_link_to_the_root_reaches_the_file_of_the_helper_not_the_host(
-        self, live: Live, checker: Launcher, stored_rows: Stored
+        self,
+        live: Live,
+        checker: Launcher,
+        stored_rows: Stored,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Docker resolves the path inside the helper's own root, so a link cannot name a host file."""
+        """Docker resolves the path inside the helper's own root, so a link cannot name a host file.
+
+        The clippy step cannot write below the link, so the check itself fails. The copy is then called
+        directly, as the pipeline calls it after a passed check.
+        """
         files = _swap(
             "passwd",
             'std::fs::remove_dir_all("/build/target/debug").unwrap();\n'
-            '    symlink("/etc", "/build/target/debug").unwrap();',
+            '    std::os::unix::fs::symlink("/etc", "/build/target/debug").unwrap();',
         )
         objects = Objects()
+        copied: list[BytesResult] = []
+        remove = checker.remove_toolchain_check
+
+        async def copy_then_remove(job_id: UUID, kind: str) -> None:
+            image_id = _docker("image", "inspect", "-f", "{{.Id}}", CHECK_IMAGE).stdout.decode()
+            setup = ToolchainCheckSetup(image_id=image_id.strip(), fetch_image_id=image_id.strip())
+            path = "/build/target/debug/passwd"
+            copied.append(await checker.copy_toolchain_file(job_id, kind, setup, path, 1 << 20))
+            await remove(job_id, kind)
+
+        monkeypatch.setattr(checker, "remove_toolchain_check", copy_then_remove)
         passed, _, _ = await _run(checker, files, objects)
-        assert passed is True
+        assert passed is False
         assert objects.objects == {} and stored_rows.programs == []
-        # Whatever it reached is a file of the image, not an ELF program: refused, not stored.
-        assert stored_rows.results[-1]["program_note"] in {
-            "no_program",
-            "not_linux_x86_64",
-            "not_a_program",
-        }
+        # The copy reaches the file of the image, if any, and never the one of the host.
+        host = Path("/etc/passwd").read_bytes()
+        assert copied and all(host not in result.stdout for result in copied)
+        for result in copied:
+            if result.returncode == 0:
+                with pytest.raises(ProgramRejected):
+                    build_program("passwd", "linux-x86_64", result.stdout)

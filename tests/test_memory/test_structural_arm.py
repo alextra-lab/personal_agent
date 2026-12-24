@@ -169,7 +169,9 @@ async def test_type_scoped_recall_keeps_unenforced_entities(memory_service, monk
     monkeypatch.setattr(get_settings(), "structural_arm_enabled", True, raising=False)
     monkeypatch.setattr(get_settings(), "structural_type_predicate_enabled", True, raising=False)
     try:
-        result = await memory_service.structural_recall_arm(entity_types=["Person"])
+        # The shared test graph holds other tests' entities. A default limit lets them crowd out the seeds.
+        limit = await _uncrowded_limit(memory_service)
+        result = await memory_service.structural_recall_arm(entity_types=["Person"], limit=limit)
         names = {e.name for e in result}
         # The requested type AND both unenforced-type rows survive (AC-4b).
         assert person in names

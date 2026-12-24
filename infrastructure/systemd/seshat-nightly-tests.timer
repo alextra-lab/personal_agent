@@ -1,0 +1,13 @@
+[Unit]
+Description=Nightly trigger for seshat-nightly-tests.service
+
+[Timer]
+# 04:00 UTC. The owner sleeps. The backup runs at 01:30 and 02:30, and the Docker prune at 03:00 on Sundays.
+OnCalendar=*-*-* 04:00:00
+# A host that was down at 04:00 runs it once when it comes back.
+Persistent=true
+RandomizedDelaySec=300
+Unit=seshat-nightly-tests.service
+
+[Install]
+WantedBy=timers.target

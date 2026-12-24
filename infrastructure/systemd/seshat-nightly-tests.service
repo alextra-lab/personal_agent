@@ -1,0 +1,27 @@
+[Unit]
+Description=Nightly run of the integration tests that need only the test databases; one push when something is wrong (FRE-1156)
+Documentation=file:///opt/seshat/tests/CLAUDE.md
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=debian
+Group=debian
+Nice=10
+
+# The push goes to the ntfy URL that the backup job keeps (FRE-1881), as in seshat-disk-check.service. The `-` keeps
+# the unit alive when the file is missing: the script then prints the message and "no ntfy URL" in the journal.
+# The script passes the URL to curl on standard input only. The test processes never receive it.
+EnvironmentFile=-/etc/seshat-backup/ntfy.env
+# The clone of main and the junit file live here, outside /opt/seshat.
+StateDirectory=seshat-nightly-tests
+ExecStart=/usr/bin/python3 /opt/seshat/scripts/nightly_integration_tests.py
+# Up to 90 minutes for the pytest lock, 30 for the install, 120 for the tests.
+TimeoutStartSec=4h
+# NO PrivateTmp and NO ProtectSystem=strict: the pytest lock (/tmp/seshat-pytest.lock) lives in the real /tmp, and
+# the run writes the uv cache in the home directory. The script runs the tests against the test databases only.
+NoNewPrivileges=yes
+
+StandardOutput=journal
+StandardError=journal

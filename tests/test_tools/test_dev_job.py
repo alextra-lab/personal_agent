@@ -227,7 +227,7 @@ class TestTheKindOfJob:
     async def test_a_python_build_passes_before_the_card(self, available: MagicMock) -> None:
         await start_dev_job_pre_card_check({**_ARGS, "kind": "python"}, _ctx())
 
-    @pytest.mark.parametrize("kind", [None, "", "go", "Page", 3])
+    @pytest.mark.parametrize("kind", [None, "", "Go", "Page", 3])
     async def test_a_missing_or_unknown_kind_is_refused_before_the_card(
         self, available: MagicMock, kind: object
     ) -> None:
@@ -239,7 +239,7 @@ class TestTheKindOfJob:
         assert refused.value.code == "invalid_arguments"
         assert "kind" in refused.value.detail.message
 
-    @pytest.mark.parametrize("kind", ["python", "rust"])
+    @pytest.mark.parametrize("kind", ["python", "rust", "go"])
     async def test_a_program_with_fix_is_refused_before_the_card(
         self, available: MagicMock, kind: str
     ) -> None:
@@ -250,7 +250,7 @@ class TestTheKindOfJob:
         assert kind in refused.value.detail.message
         available.assert_not_called()
 
-    @pytest.mark.parametrize("kind", ["python", "rust"])
+    @pytest.mark.parametrize("kind", ["python", "rust", "go"])
     async def test_a_program_with_fix_is_refused_by_the_executor_with_no_row(
         self, available: MagicMock, kind: str
     ) -> None:
@@ -258,7 +258,7 @@ class TestTheKindOfJob:
         assert await _code(**args, ctx=_ctx(), approval=_grant(args)) == "invalid_arguments"
         available.assert_not_called()
 
-    @pytest.mark.parametrize("kind", ["page", "python", "rust"])
+    @pytest.mark.parametrize("kind", ["page", "python", "rust", "go"])
     async def test_the_job_is_created_with_its_kind(self, available: MagicMock, kind: str) -> None:
         args = {**_ARGS, "kind": kind}
         available.return_value = JobRefused("approval_missing")  # stop after the call is built
@@ -269,7 +269,7 @@ class TestTheKindOfJob:
         self, available: MagicMock
     ) -> None:
         stored = {}
-        for kind in ("page", "python", "rust"):
+        for kind in ("page", "python", "rust", "go"):
             args = {**_ARGS, "kind": kind}
             available.return_value = JobRefused("approval_missing")
             await _code(**args, ctx=_ctx(), approval=_grant(args))
@@ -281,6 +281,8 @@ class TestTheKindOfJob:
         assert "uv" not in stored["page"]
         assert "Cargo" in stored["rust"] and "clippy" in stored["rust"]
         assert "uv" not in stored["rust"]
+        assert "go.sum" in stored["go"] and "go vet" in stored["go"]
+        assert "uv" not in stored["go"] and "Cargo" not in stored["go"]
 
     def test_the_tool_descriptions_name_each_others_use(self) -> None:
         from personal_agent.tools.artifact_tools import artifact_draft_tool

@@ -5,7 +5,7 @@
  * ADR-0159 D8.3, status update of 2026-12-24).
  *
  * The card names the system, the file, its size and its SHA-256, says what the program needs, and
- * says how to start it. The button fetches the bytes with the owner's own request headers
+ * says how to start it (a Mac program also says how to get past the first-start block of macOS). The button fetches the bytes with the owner's own request headers
  * (`GET /api/v1/dev-jobs/{job}/programs/{system}`) and hands them to the browser as a file. There is
  * no link to copy: a request without the owner's identity gets nothing.
  */
@@ -67,7 +67,7 @@ export function DevJobProgramDownload({ jobId, program }: DevJobProgramDownloadP
         {`SHA-256 ${program.sha256}`}
       </p>
       <p className="text-ink-muted" data-testid="dev-job-program-start">
-        {programStartText(program.file_name)}
+        {programStartText(program.file_name, program.system)}
       </p>
       <button
         type="button"

@@ -372,21 +372,14 @@ class TestNoDownloadAndTheJobStillPasses:
 
 
 class TestOtherKindsDoNotChange:
-    async def test_only_rust_has_a_program_system_today(self) -> None:
-        assert RUST_SPEC.program_system == "linux-x86_64"
-        assert RUST_SPEC.program_dir == "/build/target/debug"
-        assert GO_SPEC.program_system is None and GO_SPEC.program_dir is None
+    async def test_rust_and_go_have_programs_and_nothing_else_does(self) -> None:
+        # FRE-1968: Go offers two programs (see test_fre1968_go_programs.py). Rust still offers one.
+        assert [(t.system, t.folder) for t in RUST_SPEC.programs] == [
+            ("linux-x86_64", "/build/target/debug")
+        ]
+        assert RUST_SPEC.manifest == "Cargo.toml"
+        assert [t.system for t in GO_SPEC.programs] == ["linux-x86_64", "darwin-arm64"]
         assert set(TOOLCHAIN_SPECS) == {"rust", "go"}
-
-    async def test_a_passed_go_check_reads_nothing(
-        self, stored: list[dict[str, object]], rows: Rows
-    ) -> None:
-        checker, objects = ProgramChecker(), FakeObjects()
-        files = {"go.mod": b"module x\n", "go.sum": b"", "main.go": b"package main\n"}
-        passed, _ = await _run(checker, objects, kind="go", files=files)
-        assert passed is True
-        assert checker.copies == [] and objects.calls == [] and rows.rows == []
-        assert "program_note" not in stored[0]
 
     async def test_a_python_check_never_touches_the_program_path(
         self, rows: Rows, monkeypatch: pytest.MonkeyPatch

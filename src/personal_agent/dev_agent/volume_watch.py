@@ -1,6 +1,6 @@
 """The size watcher of a toolchain job's volumes (ADR-0159 Amendment 2, B2.4, B3.2; AC-22).
 
-A named Docker volume has no size cap, and the disk has no quota (ext4). A Rust build writes
+A named Docker volume has no size cap, and the disk has no quota (ext4). A Rust or Go build writes
 hundreds of megabytes to ``/build``, and a runaway build writes more. So the supervisor reads the
 size of the volumes of a running job every 15 seconds. When a volume passes its cap
 (``volume_caps_mb`` of the profile), the watcher tells the lease keeper to stop the job with the
@@ -290,7 +290,8 @@ def volume_watcher_factory(
     """Return the function that builds a watcher for a job, or ``None`` for a kind without caps.
 
     Args:
-        profiles: The container profiles. The ``rust_agent`` profile gives the caps of a Rust job.
+        profiles: The container profiles. The ``rust_agent`` and ``go_agent`` profiles give the caps
+            of a Rust and a Go job.
         sampler: Reads the container. Defaults to :class:`DockerResourceSampler`.
 
     Returns:
@@ -300,9 +301,13 @@ def volume_watcher_factory(
     reader = sampler or DockerResourceSampler()
 
     def build(job: DevJob, sleeper: Sleeper) -> VolumeWatcher | None:
-        if job.kind != "rust":
+        if job.kind == "rust":
+            profile = profiles.rust_agent
+        elif job.kind == "go":
+            profile = profiles.go_agent
+        else:
             return None
-        caps = {t: mb * _MIB for t, mb in profiles.rust_agent.volume_caps_mb.items()}
+        caps = {t: mb * _MIB for t, mb in profile.volume_caps_mb.items()}
         return VolumeWatcher(job_id=job.id, sampler=reader, sleeper=sleeper, caps_bytes=caps)
 
     return build

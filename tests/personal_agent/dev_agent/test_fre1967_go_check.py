@@ -383,9 +383,9 @@ class TestTheGoCheckInThePipeline:
         assert pipeline._toolchain_check("go").__func__ is GitHubRepoPipeline._check_go  # type: ignore[attr-defined]
         assert pipeline._toolchain_check("rust").__func__ is GitHubRepoPipeline._check_rust  # type: ignore[attr-defined]
 
-    async def test_go_is_still_not_live_so_the_tool_and_the_card_still_refuse_it(self) -> None:
-        """Stage 6 (FRE-1968) makes the kind live. A check with no template and no tool text is not a job."""
-        assert LIVE_KINDS == frozenset({"page", "python", "rust"})
+    async def test_go_is_live_since_stage_6(self) -> None:
+        """FRE-1968 gave the kind its template and its tool text."""
+        assert LIVE_KINDS == frozenset({"page", "python", "rust", "go"})
 
     async def test_a_good_repo_runs_five_steps_and_stores_a_passing_result(
         self,

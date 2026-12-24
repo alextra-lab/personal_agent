@@ -714,6 +714,23 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS dev_jobs_one_active ON dev_jobs ((true))
     WHERE state IN ('queued', 'running', 'awaiting_budget', 'checking', 'delivering');
 
+-- FRE-1975 (migration 0054): the program that a finished Rust job offers for download. One row for
+-- each job and system. The bytes are in the object store under dev-programs/<user>/<job>/<system>,
+-- and the key is rebuilt from ids, so no key is stored. The row holds what the card shows and what
+-- the download checks: the file name, the size and the SHA-256 of the bytes that the gateway took
+-- from the check. No grant for seshat_dev_broker. The default privileges below give seshat_app its
+-- rights.
+CREATE TABLE IF NOT EXISTS dev_job_programs (
+    job_id      UUID NOT NULL REFERENCES dev_jobs (id) ON DELETE CASCADE,
+    system      TEXT NOT NULL CHECK (system ~ '^[a-z0-9]+-[a-z0-9_]+$'),
+    file_name   TEXT NOT NULL CHECK (file_name ~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$'),
+    size_bytes  BIGINT NOT NULL CHECK (size_bytes > 0),
+    sha256      TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    libc_floor  TEXT CHECK (libc_floor IS NULL OR libc_floor ~ '^[0-9]+(\.[0-9]+){1,2}$'),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (job_id, system)
+);
+
 CREATE TABLE IF NOT EXISTS dev_job_actions (
     id          BIGSERIAL PRIMARY KEY,
     job_id      UUID NOT NULL REFERENCES dev_jobs (id),

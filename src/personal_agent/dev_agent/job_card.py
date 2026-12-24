@@ -58,6 +58,10 @@ class EmitDevJob(Protocol):
 JOB_CARD_SQL = """
     SELECT j.id, j.session_id, j.mode, j.kind, j.state, j.failure_reason, j.check_result, j.repo,
            j.result_artifact_id, j.main_moved, j.result_commit, j.save_problem, j.repo_deleted_at,
+           (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                       'system', g.system, 'file_name', g.file_name, 'size_bytes', g.size_bytes,
+                       'sha256', g.sha256, 'libc_floor', g.libc_floor) ORDER BY g.system), '[]'::jsonb)
+              FROM dev_job_programs g WHERE g.job_id = j.id) AS programs,
            COALESCE(j.spend_usd, s.committed_usd) AS spend_usd,
            t.job_cap_usd AS token_cap_usd,
            p.step AS budget_step, p.binding_cap AS budget_binding_cap,
@@ -136,6 +140,43 @@ def _check_result(value: object) -> dict[str, object] | None:
     return {"passed": value.get("passed"), "steps": value.get("steps", [])}
 
 
+def _check_value(value: object) -> dict[str, object] | None:
+    """Return the stored check result as a dict. The pool gives JSONB as text."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def _programs(row: Mapping[str, object], *, offered: bool) -> list[dict[str, object]]:
+    """Return the downloads of a job, for the card (FRE-1975).
+
+    The rows come from ``dev_job_programs``. They show only on a job that succeeded and whose repo
+    the owner did not delete, so a failed or stopped job never offers a file, whatever its row says.
+    A query that does not read the column (an old caller) gives no download. No object key is read.
+
+    Args:
+        row: A row of :data:`JOB_CARD_SQL`.
+        offered: Whether the job state and the repo allow a download.
+
+    Returns:
+        One dict for each system, with the system, the file name, the size, the SHA-256 and the lowest
+        glibc version (or ``None``).
+    """
+    value = row.get("programs")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    if not offered or not isinstance(value, list):
+        return []
+    keys = ("system", "file_name", "size_bytes", "sha256", "libc_floor")
+    return [{key: item.get(key) for key in keys} for item in value if isinstance(item, dict)]
+
+
 def _budget(row: Mapping[str, object]) -> dict[str, object] | None:
     """Return the open budget question of a waiting job, or ``None`` (A1.5).
 
@@ -198,6 +239,10 @@ def card_payload(
     )
     token_cap = row.get("token_cap_usd")
     cap = token_cap if token_cap is not None else context.cap_usd
+    check = _check_value(row["check_result"])
+    # FRE-1975: a program is offered when the job succeeded and the repo is not deleted.
+    offered = state == JobState.SUCCEEDED and deleted_at is None
+    note = check.get("program_note") if check is not None else None
     return {
         "event": event,
         "job_id": str(row["id"]),
@@ -219,6 +264,9 @@ def card_payload(
         "save_problem": row["save_problem"],
         "result_artifact_id": None if artifact is None else str(artifact),
         "main_moved": row["main_moved"],
+        "programs": _programs(row, offered=offered),
+        # Why a job that succeeded has no download: a code that the card turns into a sentence.
+        "program_note": note if offered and isinstance(note, str) else None,
     }
 
 

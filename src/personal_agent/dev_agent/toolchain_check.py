@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
 
+from personal_agent.dev_agent.program_file import SYSTEM_LINUX_X86_64
 from personal_agent.dev_agent.publish_check import CheckStep, _clip
 from personal_agent.dev_agent.python_check import repo_tar
 
@@ -93,6 +94,10 @@ class ToolchainSpec:
         fence_seconds: The action limit that a step asks of the fence, when the default is too short.
         fetch_files: The top-level files of the result commit for the fetch container.
         needs_build: The steps that judge a program that builds. A failed ``build`` step skips them.
+        program_system: The system of the program that a passed check offers for download, or
+            ``None`` for a kind that offers none (FRE-1975).
+        program_dir: The folder of the check volume that holds the built programs, for a kind with
+            a ``program_system``.
     """
 
     kind: str
@@ -102,6 +107,8 @@ class ToolchainSpec:
     fence_seconds: Mapping[str, float]
     fetch_files: tuple[str, ...]
     needs_build: tuple[str, ...]
+    program_system: str | None = None
+    program_dir: str | None = None
 
 
 RUST_SPEC = ToolchainSpec(
@@ -112,6 +119,10 @@ RUST_SPEC = ToolchainSpec(
     fence_seconds=RUST_FENCE_SECONDS,
     fetch_files=RUST_FETCH_FILES,
     needs_build=("run", "test", "clippy"),
+    # The check builds for Linux x86-64: the system of the check image. Cargo puts the debug build
+    # in the target folder of the check profile (CARGO_TARGET_DIR=/build/target).
+    program_system=SYSTEM_LINUX_X86_64,
+    program_dir="/build/target/debug",
 )
 GO_SPEC = ToolchainSpec(
     kind="go",
@@ -165,6 +176,17 @@ class ToolchainCheckLauncher(Protocol):
         """Run one check step in its own container, then remove it. Return its output."""
         ...
 
+    async def copy_toolchain_file(
+        self,
+        job_id: UUID,
+        kind: str,
+        setup: ToolchainCheckSetup,
+        path: str,
+        max_stdout: int,
+    ) -> BytesResult:
+        """Read one file of the check's ``/build`` volume, as the tar that ``docker cp`` prints."""
+        ...
+
     async def remove_toolchain_check(self, job_id: UUID, kind: str) -> None:
         """Remove the containers and volumes of the toolchain check of the job."""
         ...
@@ -215,6 +237,9 @@ class ToolchainCheckResult:
         steps: The steps, in order.
         image_digest: The id of the check image that ran, or ``None`` if the check did not start.
         fetch_image_digest: The id of the fetch image that ran, or ``None``.
+        program_note: Why a passed check offers no program, as a code of
+            :class:`~personal_agent.dev_agent.program_file.ProgramRejected` or ``unavailable``.
+            ``None`` when a program is offered, and for a kind that offers none (FRE-1975).
     """
 
     kind: str
@@ -222,6 +247,7 @@ class ToolchainCheckResult:
     steps: tuple[CheckStep, ...]
     image_digest: str | None
     fetch_image_digest: str | None
+    program_note: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -235,7 +261,7 @@ class ToolchainCheckResult:
 
     def to_json(self) -> dict[str, object]:
         """Return the JSON object for ``dev_jobs.check_result``."""
-        return {
+        body: dict[str, object] = {
             "kind": self.kind,
             "passed": self.passed,
             "steps": [
@@ -245,6 +271,9 @@ class ToolchainCheckResult:
             "image_digest": self.image_digest,
             "fetch_image_digest": self.fetch_image_digest,
         }
+        if self.program_note is not None:
+            body["program_note"] = self.program_note
+        return body
 
 
 def toolchain_check_result(
@@ -253,6 +282,7 @@ def toolchain_check_result(
     steps: Sequence[CheckStep],
     *,
     problem: str | None = None,
+    program_note: str | None = None,
 ) -> ToolchainCheckResult:
     """Combine the runs of a toolchain check into the stored result.
 
@@ -262,6 +292,7 @@ def toolchain_check_result(
         steps: The steps that ran.
         problem: Why the check could not start (a cap on the repo). With it, every step fails with
             this reason, and ``steps`` is ignored.
+        program_note: Why a passed check offers no program (FRE-1975).
 
     Returns:
         The result.
@@ -274,6 +305,7 @@ def toolchain_check_result(
         steps=tuple(steps),
         image_digest=setup.image_id if setup is not None else None,
         fetch_image_digest=setup.fetch_image_id if setup is not None else None,
+        program_note=program_note,
     )
 
 

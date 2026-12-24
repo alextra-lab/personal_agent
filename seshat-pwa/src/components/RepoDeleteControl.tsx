@@ -67,7 +67,8 @@ export function RepoDeleteControl({ jobId, repo, onDeleted }: RepoDeleteControlP
       <p className="text-ink-muted">
         The code and its history go from GitHub. GitHub can restore a deleted repo for 90 days. Only
         an owner of the GitHub organization can do it, in the organization settings. Seshat cannot
-        restore it. The job, its cost and its history stay here. A published page stays too.
+        restore it. A program file that the job built is deleted too, and you cannot download it
+        again. The job, its cost and its history stay here. A published page stays too.
       </p>
       {error !== null && (
         <p role="alert" className="text-red-700 dark:text-red-400">

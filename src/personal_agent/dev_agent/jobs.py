@@ -915,6 +915,57 @@ class JobStore:
             raise LeaseLostError(f"lease {lease.epoch} on job {lease.job_id} is not held")
 
     @staticmethod
+    async def record_program(
+        conn: asyncpg.Connection,
+        lease: Lease,
+        *,
+        system: str,
+        file_name: str,
+        size_bytes: int,
+        sha256: str,
+        libc_floor: str | None,
+    ) -> None:
+        """Store the row of a program that a passed check offers (FRE-1975).
+
+        Call it only inside a fence, with the fence's connection. The row is written only while the
+        lease is held and the job is not at an end state. A second call for the same system
+        replaces the row, so a retry after a crash leaves one row.
+
+        Args:
+            conn: The fenced transaction's connection.
+            lease: The lease of the fence.
+            system: The system of the program, for example ``linux-x86_64``.
+            file_name: The name of the download.
+            size_bytes: The size of the file.
+            sha256: The hex SHA-256 of the file, taken by the gateway.
+            libc_floor: The lowest glibc version that the program needs, or ``None``.
+
+        Raises:
+            LeaseLostError: If the row did not change.
+        """
+        done = await conn.fetchval(
+            f"""
+            INSERT INTO dev_job_programs (job_id, system, file_name, size_bytes, sha256, libc_floor)
+            SELECT id, $4, $5, $6, $7, $8 FROM dev_jobs WHERE {_OWN_ROW}
+            ON CONFLICT (job_id, system) DO UPDATE
+               SET file_name = EXCLUDED.file_name, size_bytes = EXCLUDED.size_bytes,
+                   sha256 = EXCLUDED.sha256, libc_floor = EXCLUDED.libc_floor,
+                   created_at = NOW()
+            RETURNING job_id
+            """,
+            lease.job_id,
+            lease.epoch,
+            lease.owner,
+            system,
+            file_name,
+            size_bytes,
+            sha256,
+            libc_floor,
+        )
+        if done is None:
+            raise LeaseLostError(f"lease {lease.epoch} on job {lease.job_id} is not held")
+
+    @staticmethod
     async def preallocate_artifact(conn: asyncpg.Connection, lease: Lease, candidate: UUID) -> UUID:
         """Return the job's result artifact id, and store ``candidate`` if it has none (D9.8).
 

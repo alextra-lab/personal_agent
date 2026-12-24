@@ -297,6 +297,10 @@ def _toolchain_helper_name(job_id: UUID) -> str:
     return f"seshat-dev-tcin-helper-{job_id}"
 
 
+def _toolchain_copy_helper_name(job_id: UUID) -> str:
+    return f"seshat-dev-tcout-helper-{job_id}"
+
+
 #: The command of the Rust fetch container (``docker/dev-agent/fetch-rust.py``).
 RUST_FETCH_COMMAND: tuple[str, ...] = ("python3", "/opt/fetch/fetch-rust.py")
 
@@ -1571,6 +1575,68 @@ class DockerLauncher:
         )
         return result
 
+    async def copy_toolchain_file(
+        self,
+        job_id: UUID,
+        kind: str,
+        setup: ToolchainCheckSetup,
+        path: str,
+        max_stdout: int,
+    ) -> BytesResult:
+        """Read one path of the ``/build`` volume of the check, as the tar that ``docker cp`` prints.
+
+        The path is read by Docker, not by a program of the repo. A helper container is created from
+        the check image id of ``setup``, with no network and the ``/build`` volume read-only. It is
+        never started, so no code of the repo and no code of the image runs. The caller must treat
+        the tar as untrusted (:func:`personal_agent.dev_agent.program_file.read_single_file`).
+
+        Args:
+            job_id: The job. The check ran for it, and its volumes are still there.
+            kind: The kind of the job.
+            setup: What :meth:`prepare_toolchain_check` returned.
+            path: The absolute path of one file in the container, below ``/build``.
+            max_stdout: The most bytes of tar to accept. More gives exit status 125.
+
+        Returns:
+            The result of ``docker cp``. A missing file gives exit status 1 and a message that says
+            so. The caller decides what that means.
+
+        Raises:
+            DevAgentLaunchError: If the kind has no check, the path is not below ``/build``, or
+                the helper cannot be created.
+        """
+        self._toolchain_profiles(kind)  # refuses a kind with no check
+        if not path.startswith("/build/") or ".." in path.split("/"):
+            raise DevAgentLaunchError("a toolchain file is read from below /build only")
+        volumes = toolchain_volume_names(job_id)
+        helper = _toolchain_copy_helper_name(job_id)
+        labels: list[str] = []
+        for key, value in self._job_labels(job_id, "toolchain-check-output").items():
+            labels += ["--label", f"{key}={value}"]
+        await self._docker("rm", "-f", helper)
+        try:
+            await self._require(
+                "toolchain check output container create",
+                "create", "--name", helper, "--network", "none", *labels,
+                "-v", f"{volumes['/build']}:/build:ro", setup.image_id,
+            )  # fmt: skip
+            result = await self._run_bytes(
+                ["docker", "cp", f"{helper}:{path}", "-"],
+                timeout=DOCKER_TIMEOUT_SECONDS,
+                max_stdout=max_stdout,
+            )
+        finally:
+            await asyncio.shield(self._docker("rm", "-f", helper))
+        log.info(
+            "dev_agent_toolchain_file_copied",
+            job_id=str(job_id),
+            kind=kind,
+            returncode=result.returncode,
+            size=len(result.stdout),
+            trace_id=None,
+        )
+        return result
+
     async def remove_toolchain_check(self, job_id: UUID, kind: str) -> None:
         """Remove the containers and volumes of the toolchain check of the job.
 
@@ -1594,6 +1660,7 @@ class DockerLauncher:
                 )
             ),
             _toolchain_helper_name(job_id),
+            _toolchain_copy_helper_name(job_id),
         ]
         await self._docker("rm", "-f", *names)
         for volume in toolchain_volume_names(job_id).values():

@@ -15,6 +15,7 @@ from __future__ import annotations
 # env vars before running pytest.
 import os
 import sys
+import warnings
 
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("AGENT_NEO4J_URI", "bolt://localhost:7688")
@@ -149,6 +150,41 @@ def pytest_collection_modifyitems(
     for item in items:
         if item.get_closest_marker("requires_llm_server"):
             item.add_marker(skip_mark)
+
+
+#: True once this session asked for the test stack, so the end of the run records its last use.
+_STACK_USED = False
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Start the test databases when this run selected an integration test (FRE-1979).
+
+    The stack runs only while tests need it. A unit run (`-m "not integration"`), a CI run,
+    a collect-only run and an xdist worker start nothing. A start that fails only warns:
+    the tests that need a database then skip, as they did before.
+    """
+    global _STACK_USED
+    from scripts import infra_test_stack  # noqa: PLC0415
+
+    needed = infra_test_stack.session_needs_stack(
+        session.items,
+        collect_only=bool(session.config.getoption("collectonly", False)),
+        is_xdist_worker=hasattr(session.config, "workerinput"),
+        environ=os.environ,
+    )
+    if not needed:
+        return
+    _STACK_USED = True
+    if not infra_test_stack.ensure_up():
+        warnings.warn("the test stack did not start; database tests will skip", stacklevel=1)
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    """Record the end of a run that used the test stack, so the idle clock starts at the end."""
+    if _STACK_USED:
+        from scripts import infra_test_stack  # noqa: PLC0415
+
+        infra_test_stack.touch_stamp(infra_test_stack.DEFAULT_STAMP)
 
 
 # The eval scripts default to the production llama.cpp forward on this host

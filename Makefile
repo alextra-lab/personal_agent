@@ -497,8 +497,11 @@ ruff-format:
 
 TEST_COMPOSE := docker compose -f docker-compose.test.yml
 
-test-infra-up:          ## Start isolated test infra (Postgres:5433, ES:9201, Neo4j:7688)
-	@$(TEST_COMPOSE) up -d
+# FRE-1979: an integration test run starts the stack by itself, and a timer stops it after 30 idle minutes
+# (docker/test-stack/). This target starts it by hand and keeps it up for HOLD minutes more (default 0):
+# `make test-infra-up HOLD=240` to look at the data for four hours. A stop keeps the volumes.
+test-infra-up:          ## Start isolated test infra (Postgres:5433, ES:9201, Neo4j:7688); HOLD=<min> keeps it up
+	@python3 scripts/infra_test_stack.py ensure --hold-minutes $(or $(HOLD),0)
 
 test-infra-down:        ## Stop and remove test infra containers
 	@$(TEST_COMPOSE) down

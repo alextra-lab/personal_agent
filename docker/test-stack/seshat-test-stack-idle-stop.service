@@ -1,0 +1,19 @@
+[Unit]
+Description=Stop the Seshat test databases when no test used them for 30 minutes (FRE-1979)
+Documentation=file:///opt/seshat/tests/CLAUDE.md
+After=docker.service
+
+[Service]
+Type=oneshot
+# The account that runs the tests on this host: it is in the docker group, and it owns the pytest lock file
+# (/tmp/seshat-pytest.lock) that every run holds. Change it to the account of the host.
+User=debian
+# NO PrivateTmp: the lock and the stamp file are in the real /tmp. A private /tmp would hide the lock of a run, and the
+# stop could then hit a running test.
+#
+# The script takes the lock without waiting and does nothing when a run holds it. It stops the three test services
+# only (`stop`, never `down`). Containers and volumes stay, so the data of the test databases survives.
+ExecStart=/usr/bin/python3 /opt/seshat/scripts/infra_test_stack.py idle-stop --idle-minutes 30
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+ProtectHome=read-only

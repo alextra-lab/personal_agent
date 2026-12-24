@@ -1,0 +1,12 @@
+[Unit]
+Description=Look every 5 minutes for an idle Seshat test stack (FRE-1979)
+
+[Timer]
+# 5 minutes after boot, then every 5 minutes. A stack is stopped at most 35 minutes after its last use.
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=seshat-test-stack-idle-stop.service
+
+[Install]
+WantedBy=timers.target

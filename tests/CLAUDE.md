@@ -12,9 +12,26 @@ explicit opt-in. Binds `tests/` and `scripts/eval/`.
 **Running the test substrate:**
 ```bash
 make test-infra-up    # start isolated Neo4j/ES/Postgres (test stack)
-make test-infra-down  # stop
+make test-infra-up HOLD=240  # same, and keep it up 240 minutes after the last use
+make test-infra-down  # stop and remove the containers (the volumes stay)
 make test-infra-reset # stop + wipe volumes
 ```
+
+**The stack runs only while tests need it (FRE-1979).** It holds about 2.3 GB, so it is not left up.
+- A run that selects an `integration` test starts it by itself (`pytest_collection_finish` in `tests/conftest.py`,
+  `scripts/infra_test_stack.py`). A unit run (`-m "not integration"`), a CI run (`CI` set), a `--collect-only`
+  run and an xdist worker start nothing. `SESHAT_TEST_STACK_AUTOSTART=0` turns the start off.
+- A timer stops it when no run used it for 30 minutes (`docker/test-stack/`, installed by master). The stop
+  takes `/tmp/seshat-pytest.lock` without waiting and does nothing when a run holds it. It runs `stop` on the
+  three test services only, never `down`: containers and volumes stay, so the data stays. The compose project
+  name `seshat` is shared with production services, so the code never runs `down` or `--remove-orphans`.
+- Why a timer, not a stop at the end of a run: every run holds the lock until it ends, so the run cannot take
+  the lock to stop the stack. A timer also stops a stack that someone started by hand and forgot.
+- Tests that need a database but do not carry the `integration` mark skip when the stack is down. Mark a new
+  database test `integration`. Do not rely on a stack that happens to be up.
+- A run that does not hold the pytest lock is not protected from the stop for longer than the idle time.
+  Every pytest run on this host holds the lock (`flock /tmp/seshat-pytest.lock ...`).
+- Limits: Neo4j has a 256 MB heap, a 64 MB page cache and a 768 MB cap. Elasticsearch has a 256 MB heap and a 1 GB cap.
 
 **Escape hatch** (acceptance tests against prod-equivalent stack only):
 ```bash

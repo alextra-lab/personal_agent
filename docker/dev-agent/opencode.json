@@ -6,7 +6,8 @@
       "npm": "@ai-sdk/openai-compatible",
       "options": {
         "baseURL": "http://dev-broker:8700/v1",
-        "apiKey": "{env:SESHAT_JOB_TOKEN}"
+        "apiKey": "{env:SESHAT_JOB_TOKEN}",
+        "headerTimeout": 750000
       },
       "models": {
         "qwen4-35b-a3b": {

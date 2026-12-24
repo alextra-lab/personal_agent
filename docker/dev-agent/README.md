@@ -323,7 +323,7 @@ A local call has its own limits (`local_*` in `broker.yaml`), because it costs n
 |---|---|---|
 | Output tokens of a call | 8,192 (`max_output_tokens`), and the catalog's `max_tokens` | 32,768 (`local_max_output_tokens`). The catalog's 16,384 binds the chat, not this route (FRE-1983) |
 | Call deadline | 150 s (`call_timeout_seconds`) | 720 s (`local_call_timeout_seconds`): an 80,000-token prefill (about 1.2 ms a token, 96 s) and 32,768 tokens at the slow end of 57 tok/s (575 s). The route passes it to the client as `timeout_s`, because the catalog's `default_timeout` (600 s) would end the call first |
-| Prompt | the worst-case bound prices the reserve | above 80,000 tokens: 400 `context_length_exceeded`, so OpenCode compacts (`local_prompt_window_tokens`; an estimate of 3 bytes a token). Dense JSON runs at 2.5 bytes a token, so 80,000 x 1.2 + 1,024 + 32,768 = 129,792 fits the 131,072-token pool; 98,304 did not |
+| Prompt | the worst-case bound prices the reserve | above 80,000 tokens: 400 `context_length_exceeded`, so OpenCode compacts (`local_prompt_window_tokens`; an estimate of 3 bytes a token). Dense JSON runs at 2.5 bytes a token, so 80,000 x 1.2 + 1,024 + 32,768 = 129,792 fits the 131,072-token context; 98,304 did not |
 | Calls in flight | no limit | 1 for each local provider, `local_max_concurrent_calls`: the gateway's primary model shares the 3 server slots. A call that waits more than 30 s gets 429 `model_busy` (OpenCode retries it) |
 
 `opencode.json` gives the model `limit: {context: 80000, output: 32768}` (FRE-1983; the FRE-1864 measurement on the pinned
@@ -334,8 +334,28 @@ Compose gives the broker 3 minutes to stop, so a restart during a long local cal
 at the sweep (0 spent).
 The request is the one that the gateway sends for the standard effort level (`default` mode: thinking on, effort
 `high`, `chat_template_kwargs` and the Qwen thinking sampler). OpenCode 2.2.5 and 2.6.6 send no `temperature`, `top_p` or
-`reasoning_effort` for this model; the broker would drop a `temperature` (the mode owns it). The Mac serves one
-131,072-token pool for every caller, so run one harness at a time.
+`reasoning_effort` for this model; the broker would drop a `temperature` (the mode owns it). The model server (Splash) gives each
+request its own 131,072-token context, so a chat turn takes no room from a job (the earlier llama.cpp server pooled
+one context across its slots with `--kv-unified`). Its router has no total limit for a streaming answer, and the local
+client always streams.
+**OpenCode's wait for the answer (FRE-1983, measured 2026-12-24 on `seshat-dev-agent:0.1`, OpenCode 2.6.6).** The broker
+answers only when the model's answer is complete, so OpenCode sees no header and no byte for the whole call. OpenCode
+has `headerTimeout` (milliseconds to wait for response headers; default 300,000, and 600,000 for a model id that
+starts with `gemini` or `deepseek`) and `chunkTimeout` (between streamed chunks; default 900,000). The provider option
+`timeout` has no default and does not change the header wait. A fake server on `127.0.0.1` in the agent image, which
+sent nothing for the whole delay:
+
+| Provider options | Delay of the fake server | OpenCode |
+|---|---|---|
+| none | 330 s | aborts at 300.0 s (`Timed out waiting for response headers`), sends the call again 2 to 7 s later; three retries at 305, 610 and 917 s, each aborted at 300 s; no answer is ever used |
+| none | 700 s | the same |
+| `timeout: 750000` | 330 s | the same: it aborts at 300.0 s |
+| `headerTimeout: 750000` | 330 s | waits, takes the answer at 334 s, ends with exit 0 |
+| `headerTimeout: 750000` | 700 s | waits, takes the answer at 704 s, ends with exit 0 |
+
+So `opencode.json` sets `headerTimeout` to 750,000 ms, above `local_call_timeout_seconds` (720 s). Without it, a call
+longer than 300 s was aborted by OpenCode and sent again while the first one still ran on the Mac. A test pins the
+option above the broker's deadline. A change of the OpenCode version needs the measurement again.
 The broker does not forward the agent's `temperature` to `claude_sonnet` and `gpt-6.1-sol`: their dialects
 refuse a sampler, and the catalog mode owns it. `claude_sonnet` runs with adaptive thinking at effort `high`
 and `gpt-6.1-sol` with reasoning effort `medium` (their `default` modes). Thinking and reasoning tokens count

@@ -37,11 +37,12 @@ max_request_bytes: 2097152
 #   2026-12-24, three calls in a row used all 16,384 tokens on thought and OpenCode stopped with
 #   `output-limit`; with 32,768 both runs delivered. The catalog's `max_tokens` (16,384) binds the chat and
 #   is not applied to this route: a local call takes the smaller of this value and the request.
-# - Prompt window: the Mac serves one 131,072-token pool to every caller (`--parallel 3 --kv-unified`).
-#   A prompt above the window is refused as context_length_exceeded, so that OpenCode compacts. The route
+# - Prompt window: the model server (Splash) gives each request its own 131,072-token context, so a chat
+#   turn takes no room from a job. (The earlier llama.cpp server pooled one context across its slots with
+#   `--kv-unified`.) A prompt above the window is refused as context_length_exceeded, so that OpenCode compacts. The route
 #   estimates a prompt at 3 bytes a token. Dense JSON and non-Latin text run at about 2.5 bytes, so a
 #   prompt that the check admits can hold 1.2 times the window in real tokens. The window, that
-#   factor, `prompt_overhead_tokens` and the output must fit the pool:
+#   factor, `prompt_overhead_tokens` and the output must fit that context:
 #   80,000 x 1.2 + 1,024 + 32,768 = 129,792 <= 131,072. The old window of 98,304 does not fit with
 #   32,768 output (117,965 + 1,024 + 32,768 = 151,757). A test pins the inequality.
 #   opencode.json carries the same window as the model's context limit.
@@ -49,7 +50,11 @@ max_request_bytes: 2097152
 #   the slow end of 57 tok/s (575 s) is about 671 s, so 720 s. The model writes 60 to 120 tok/s, so a
 #   full output takes 273 to 546 s. There is no cost-gate reservation to outlive. The catalog's
 #   `default_timeout` (600 s) is the client's own wall-clock bound, so the route passes this value to the
-#   client (ModelRequest.timeout_seconds). Without that, a long call ended at 600 s.
+#   client (ModelRequest.timeout_seconds). Without that, a long call ended at 600 s. The router of the
+#   model server has no total limit for a streaming answer, and the local client always streams.
+# - OpenCode's own wait: the broker answers only when the model's answer is complete, so OpenCode gets no
+#   header for the whole call. OpenCode 2.6.6 gives up after `headerTimeout` (default 300 s) and sends the
+#   call again (measured 2026-12-24). opencode.json sets `headerTimeout` to 750 s, above this deadline.
 # - Concurrency: the gateway's primary model shares the three server slots, so the broker holds one.
 local_max_output_tokens: 32768
 local_call_timeout_seconds: 720

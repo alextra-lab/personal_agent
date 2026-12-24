@@ -433,6 +433,17 @@ class TestTheLocalLimitsFitTheContextOfTheModel:
             "output": config.local_max_output_tokens,
         }
 
+    def test_opencode_waits_for_the_answer_longer_than_the_broker_does(self) -> None:
+        """OpenCode 2.6.6 gives up after `headerTimeout` (default 300 s) and sends the call again.
+
+        The broker sends no header until the model's answer is complete, so a long call would be
+        aborted and repeated while the first still runs. Measured on the pinned image, FRE-1983.
+        """
+        config = load_broker_config()
+        text = (_REPO / "docker" / "dev-agent" / "opencode.json").read_text(encoding="utf-8")
+        options = json.loads(text)["provider"]["seshat"]["options"]
+        assert options["headerTimeout"] / 1000 > config.local_call_timeout_seconds
+
     async def test_a_prompt_at_the_window_goes_through_and_one_token_above_is_refused(self) -> None:
         """The committed window, not a small one: the route refuses at 3 bytes a token above it."""
         config = load_broker_config()

@@ -512,6 +512,8 @@ def check_control(
     result = run_container(
         session, profiles.agent, kind="control-probe", command=command,
         network_name=canary_net, volumes=_volumes_for(session, profiles.agent),
+        # No proxy is in this network, so each proxy target waits about 9 s for its name (22 targets: 198 s).
+        timeout=600.0,
     )  # fmt: skip
     report = _last_json_line(result.stdout)
     answered = {

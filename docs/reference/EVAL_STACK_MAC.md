@@ -1,8 +1,10 @@
 # The eval stack on the Mac (FRE-1925)
 
-For: the session that runs the eval stack on the owner's MacBook (cc-local-pa). The repo part is
-built on the VPS and was never run on a Mac. Every step below that touches Docker Desktop is
-untested. Report what you see, and fix this file when it is wrong.
+For: the session that runs the eval stack on the owner's MacBook (cc-local-pa). The repo part was
+built on the VPS. On 2026-12-24 the control gateway and the four stores ran on the Mac (see "Run of
+2026-12-24"). Still open: the treatment gateway, a real turn through the gateway's own client
+(AC-2), the parity check with real keys (AC-3) and AC-5. Report what you see, and fix this file when
+it is wrong.
 
 The stack: two gateways (control and treatment), Postgres, Neo4j, Elasticsearch and Redis, all with
 the `-eval` names. It calls the local model server (Splash) at `http://host.docker.internal:8000/v1`.
@@ -45,30 +47,47 @@ Docker Desktop. The project name is `seshat-eval-mac`.
    The clone was behind `main` on 2026-12-21.
 2. **Docker Desktop.** Give the VM at least 8 GiB of memory. The limits of the six containers add up
    to 4.6 GiB (see Memory). `uv` must be on the PATH: the targets run the plan guard through it.
-3. **Build the env file** outside the repository, mode 600, from the secret store. List of names and
-   rules: `config/eval-mac.env.example`. Never print a line of it, never source it. Leave a secret
-   empty or give it a dummy where the file says `DUMMY: yes`.
-4. **Parity (AC-3).** On the VPS, export the manifest of production's env file. It holds non-secret
-   values and salted digests of secrets, and no secret:
-   `ssh <vps alias> 'cd /opt/seshat && make eval-parity-manifest' > <manifest file>`.
-   On the Mac:
+   `uv` needs network access, or a prepared environment. Without network, set
+   `UV_OFFLINE=1 UV_NO_SYNC=1` for the `make` calls.
+3. **Budget file.** `config/governance/budget.yaml` must exist. It is not in git. Copy the example:
+   `cp config/governance/budget.yaml.example config/governance/budget.yaml`. Without it the gateway
+   exits at start with `BudgetConfigError`. Put the real caps in it before you give the stack a paid
+   key.
+4. **Build the env file** outside the repository, mode 600 (`umask 077` before you write it), from
+   the secret store. List of names and rules: `config/eval-mac.env.example`. Never print a line of
+   it, never source it. Where the file says `DUMMY: yes`, you may give a made-up non-empty value.
+   An empty value is not a dummy: the parity check reports it as `MISSING`, and `--allow-dummy` does
+   not change that. Only a made-up non-empty value counts as `DUMMY`.
+   Run `make` in a clean environment, for example
+   `env -i HOME="$HOME" PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" make eval-mac-up ...`
+   (add the few names that Docker needs, such as `DOCKER_HOST`). The shell has priority over
+   `--env-file`: a real key in your shell silently replaces a dummy in the file, with no message.
+5. **Parity (AC-3).** On the VPS, export the manifest of production's env file. It holds non-secret
+   values and salted digests of secrets, and no secret. Over SSH, `make` does not find `uv`, so set
+   the PATH, and use `-s` so that `make` prints no command:
+   `ssh <vps alias> 'cd /opt/seshat && PATH=$HOME/.local/bin:$PATH make -s eval-parity-manifest' > <manifest file>`.
+   On the Mac, run `umask 077` first, so that the manifest file is private. Then:
    `make eval-mac-parity EVAL_ENV_FILE=<mac env> PROD_MANIFEST=<manifest file> PARITY_ARGS='--allow-dummy AGENT_OPENAI_API_KEY'`
-   (one `--allow-dummy NAME` for each secret that you made a dummy on purpose). The output is one
-   line per name: `MATCH`, `DIFF`, `MISSING` or `DUMMY`. Exit code 0 is a pass. Delete the manifest
+   (one `--allow-dummy NAME` for each secret that you made a dummy on purpose, with a non-empty
+   value). The output is one line per name: `MATCH`, `DIFF`, `MISSING` or `DUMMY`. An empty key is
+   `MISSING`, with or without `--allow-dummy`. Exit code 0 is a pass. Delete the manifest
    afterwards. Keep it out of git and out of tickets: a digest of a low-entropy value can be guessed.
-5. **Start (AC-1).** `make eval-mac-up EVAL_ENV_FILE=<mac env> GATEWAY=control`. It checks the host
+6. **Start (AC-1).** `make eval-mac-up EVAL_ENV_FILE=<mac env> GATEWAY=control`. It checks the host
    and the arguments, plans with `--dry-run`, passes the plan to the plan guard, starts the substrate
    with `--wait`, loads the Elasticsearch templates, and builds and starts the gateway with the build
    fingerprint of the tree. Cold starts of Neo4j and Elasticsearch take up to two minutes.
-6. **Status.** `make eval-mac-status EVAL_ENV_FILE=<mac env> GATEWAY=control`: container state, memory
+   With no trace collector on the Mac, the gateway log shows trace export errors to
+   `localhost:4319` and one warning that it cannot connect to "sysgraph". Both are expected. They
+   do not stop the gateway.
+7. **Status.** `make eval-mac-status EVAL_ENV_FILE=<mac env> GATEWAY=control`: container state, memory
    against the limits, and the gateway's build fingerprint against the tree. `http://localhost:9002`
    is control, `http://localhost:9003` is treatment.
-7. **The model (AC-2).** After the first turn, read the gateway log:
+8. **The model (AC-2).** After the first turn, read the gateway log:
    `docker logs cloud-sim-seshat-gateway-control 2>&1 | grep model_call_started`. The `endpoint` field
    must read `http://host.docker.internal:8000/v1`, and the model must be `unsloth/qwen4-35b-a3b`. If
    the container cannot reach Splash, test from inside it:
    `docker exec cloud-sim-seshat-gateway-control python -c "import urllib.request as u; print(u.urlopen('http://host.docker.internal:8000/v1/models', timeout=5).status)"`.
-8. **Isolation (AC-4).** Put `EVAL_ISOLATION_PROBE_TARGETS` (comma-separated `label=host:port`, the
+9. **Isolation (AC-4).** Put `EVAL_ISOLATION_PROBE_TARGETS` (comma-separated `label=host:port`, the
    production Postgres, Neo4j and Elasticsearch as the Mac would reach them) in the env file or in the
    shell. The values come from the production environment, never from the repository. Then
    `make eval-mac-isolation EVAL_ENV_FILE=<mac env> GATEWAY=control`. It opens TCP connections from
@@ -77,8 +96,8 @@ Docker Desktop. The project name is `seshat-eval-mac`.
    inconclusive (a control failed). It prints labels and never addresses. It also probes the
    production compose service names and `host.docker.internal` on the three store ports: an SSH
    forward on the Mac would show up there.
-9. **Switch gateway.** `make eval-mac-up ... GATEWAY=treatment`. It stops control first.
-10. **Run the eval scripts** against `localhost:9002` or `localhost:9003`. Pace them: one request in
+10. **Switch gateway.** `make eval-mac-up ... GATEWAY=treatment`. It stops control first.
+11. **Run the eval scripts** against `localhost:9002` or `localhost:9003`. Pace them: one request in
     flight means a sub-agent fan-out waits in a queue.
 
 The compose project keeps the container names of the VPS stack (`cloud-sim-*`) and the same loopback
@@ -147,16 +166,24 @@ manifest lists, so Docker Desktop pulls the arm64 image of each.
 No image fails. The Python packages in `uv.lock` all have a Linux aarch64 wheel or are pure, except
 `pywin32`, which carries the marker `sys_platform == 'win32'` and never installs on Linux.
 
-**Not tested:** the build itself. The apt packages (chromium, nodejs, npm and others) and the global
-npm install of `@mermaid-js/mermaid-cli` in `Dockerfile.gateway` were not built for arm64, because a
-QEMU build on the production host would load it. The first `make eval-mac-up` is that test. If the
-build fails, report the failing layer.
+**Build (2026-12-24):** the arm64 image builds on the Mac. The first start with the build took
+2 min 46 s. A repeat start took 31 s.
 
 **JVM flag.** Reports of Elasticsearch and Neo4j containers on M4 chips show a JVM crash with SIGILL.
-`docker-compose.eval.mac.yml` passes `-XX:+IgnoreUnrecognizedVMOptions -XX:UseSVE=0` to both JVMs
-(`ES_JAVA_OPTS` and `NEO4J_server_jvm_additional`), the workaround in those reports. It is untested
-here. If a container exits at start with a JVM crash log, the flag is not enough. If Neo4j refuses
-the option, remove its `NEO4J_server_jvm_additional` line.
+`docker-compose.eval.mac.yml` passes `-XX:UseSVE=0`, the workaround in those reports, to both JVMs.
+Elasticsearch takes it in `ES_JAVA_OPTS` together with `-XX:+IgnoreUnrecognizedVMOptions`. Neo4j takes
+it alone in `NEO4J_server_jvm_additional`. Neo4j writes each line of that value as its own setting,
+so a second flag on a new line stops it with `No declared setting with name: -XX`. Both start on
+the Mac with these values. If a container exits at start with a JVM crash log, the flag is not
+enough.
+
+## Run of 2026-12-24
+
+* Memory after 10 minutes, five containers (control gateway and the four stores): 1.6 GiB. Gateway
+  443 MiB, Neo4j 476 MiB, Elasticsearch 704 MiB, Postgres 44 MiB, Redis 11 MiB.
+* The isolation check passed: 13 of 13 production probes were blocked.
+* Still open: the treatment gateway, a real turn through the gateway's own client (AC-2), the
+  parity check with real keys (AC-3) and AC-5.
 
 ## Things that differ from the VPS stack
 

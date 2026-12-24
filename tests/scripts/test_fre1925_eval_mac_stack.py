@@ -80,6 +80,13 @@ class TestOverrideFile:
             env = definition.get("environment", {})
             assert not names & set(env), (service, sorted(names & set(env)))
 
+    def test_the_neo4j_jvm_value_is_one_flag_with_no_line_break(self) -> None:
+        # Neo4j writes each line of this value as its own setting. A second flag on a new line
+        # stops it with "No declared setting with name: -XX" (seen on the Mac, 2026-12-24).
+        value = _load(_MAC)["services"]["neo4j-eval"]["environment"]["NEO4J_server_jvm_additional"]  # type: ignore[index]
+        assert value == "-XX:UseSVE=0"
+        assert "\n" not in value and "\r" not in value and " " not in value
+
     def test_the_prefix_and_cap_are_literals_not_interpolations(self) -> None:
         text = _MAC.read_text()
         for line in text.splitlines():

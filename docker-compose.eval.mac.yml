@@ -34,9 +34,10 @@
 #      session header on purpose, and it does not take a slot of the controller. It would break both
 #      rules, and it would write test prompts into the shared prompt store of the model server.
 # 3. JVM flags for Apple silicon. Reports of Elasticsearch and Neo4j containers on M4 chips show
-#    SIGILL crashes of the JVM (the SVE probe). `-XX:UseSVE=0` is the workaround in those reports,
-#    and `IgnoreUnrecognizedVMOptions` keeps an older JVM from refusing it. Untested on this Mac:
-#    see docs/reference/EVAL_STACK_MAC.md.
+#    SIGILL crashes of the JVM (the SVE probe). `-XX:UseSVE=0` is the workaround in those reports.
+#    Elasticsearch also takes `IgnoreUnrecognizedVMOptions`. Neo4j takes `-XX:UseSVE=0` alone: it
+#    writes each line of its value as a setting, so a second flag stops it. Both start on the Mac
+#    (see docs/reference/EVAL_STACK_MAC.md).
 #
 # The memory limits of the base file hold: 4.7 GiB for all six containers, 3.9 GiB with one gateway.
 
@@ -67,4 +68,6 @@ services:
 
   neo4j-eval:
     environment:
-      NEO4J_server_jvm_additional: "-XX:+IgnoreUnrecognizedVMOptions\n-XX:UseSVE=0"
+      # One flag, no line break. Neo4j writes each line of this value as its own setting, so a second
+      # flag stops it with "No declared setting with name: -XX".
+      NEO4J_server_jvm_additional: "-XX:UseSVE=0"

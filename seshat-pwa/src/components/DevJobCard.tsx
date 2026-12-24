@@ -208,7 +208,7 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
     card.state === 'succeeded' && repoDeletedAt === null ? (card.programs ?? []) : [];
   const programNote =
     card.state === 'succeeded' && repoDeletedAt === null && programs.length === 0
-      ? programNoteText(card.program_note)
+      ? programNoteText(card.program_note, card.kind)
       : null;
   const canDeleteRepo =
     card.ended && repoDeletedAt === null && typeof card.repo === 'string' && card.repo !== '';

@@ -18,7 +18,7 @@ from uuid import uuid4
 import pytest
 
 from personal_agent.config.config_guard import repo_root
-from personal_agent.dev_agent import jobs
+from personal_agent.dev_agent import jobs, repo_pipeline
 from personal_agent.dev_agent.container_spec import (
     ContainerProfile,
     build_create_args,
@@ -68,9 +68,9 @@ class TestTheKindsInTheCode:
     def test_the_job_kind_names_four_kinds(self) -> None:
         assert set(jobs.JobKind.__args__) == {"page", "python", "rust", "go"}  # type: ignore[attr-defined]
 
-    def test_only_go_is_not_live(self) -> None:
-        # FRE-1966 made rust live. FRE-1968 makes go live.
-        assert jobs.LIVE_KINDS == frozenset({"page", "python", "rust"})
+    def test_every_kind_is_live(self) -> None:
+        # FRE-1966 made rust live. FRE-1968 made go live.
+        assert jobs.LIVE_KINDS == frozenset({"page", "python", "rust", "go"})
 
     @pytest.mark.parametrize(
         ("kind", "toolchain"),
@@ -119,7 +119,12 @@ class TestNotAPageIsTheRule:
         )
 
     @pytest.mark.parametrize("kind", ["go"])
-    async def test_a_job_of_a_kind_that_is_not_live_is_refused_at_prepare(self, kind: str) -> None:
+    async def test_a_job_of_a_kind_that_is_not_live_is_refused_at_prepare(
+        self, kind: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Every kind is live today, so the test takes one out. The guard stays for a kind that a
+        # later change adds.
+        monkeypatch.setattr(repo_pipeline, "LIVE_KINDS", frozenset({"page", "python", "rust"}))
         fence = MagicMock()
         with pytest.raises(DevJobRefusedError) as refused:
             await self._pipeline().prepare(_job(kind), fence)
@@ -128,8 +133,9 @@ class TestNotAPageIsTheRule:
 
     @pytest.mark.parametrize("kind", ["go"])
     async def test_a_job_of_a_kind_that_is_not_live_is_refused_at_the_check(
-        self, kind: str
+        self, kind: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(repo_pipeline, "LIVE_KINDS", frozenset({"page", "python", "rust"}))
         fence = MagicMock()
         with pytest.raises(DevJobRefusedError) as refused:
             await self._pipeline().check(_job(kind), "a" * 40, fence)

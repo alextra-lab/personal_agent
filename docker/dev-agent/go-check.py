@@ -28,7 +28,13 @@ again, so a change of the profile cannot open one of them without a change here.
 The steps:
 
 ``build``
-    ``go build -buildvcs=false -o /build/bin/ ./...``. A compile error prints the lines of the compiler.
+    ``go build -buildvcs=false -o /build/bin/ ./...`` (with no ``-o`` for a repo with no ``main`` package,
+    which Go 1.27 refuses with ``-o``). A compile error prints the lines of the compiler.
+    Then the same with ``GOOS=darwin GOARCH=arm64`` into ``/build/bin-darwin-arm64/`` (FRE-1968): the
+    program for the owner's Mac. It has the same limits as the first build (the two share the time limit
+    and the size cap of ``/build``), and both must succeed. No other step touches it, and nothing runs it:
+    it is a Mach-O file that this container cannot run. The Go linker signs an arm64 program ad hoc by
+    itself, and the gateway checks the header and the signature command of the file it takes.
 ``vet``
     ``go vet ./...``.
 ``run``
@@ -58,8 +64,13 @@ REPO = Path(os.environ.get("SESHAT_CHECK_REPO", "/repo"))
 BUILD = Path(os.environ.get("SESHAT_CHECK_BUILD", "/build"))
 GO = os.environ.get("SESHAT_CHECK_GO", "go")
 BIN_DIR = BUILD / "bin"
+#: The programs for macOS on Apple silicon (cross-compiled in the build step, never run).
+MAC_BIN_DIR = BUILD / "bin-darwin-arm64"
 #: Time limits in seconds. The gateway's run limit of each step is above these.
 BUILD_SECONDS = float(os.environ.get("SESHAT_CHECK_BUILD_SECONDS", "250"))
+#: The least time that the macOS build needs. Under it the build step fails and says so, and does not
+#: start a build that cannot end.
+MAC_MIN_SECONDS = float(os.environ.get("SESHAT_CHECK_MAC_MIN_SECONDS", "5"))
 VET_SECONDS = float(os.environ.get("SESHAT_CHECK_VET_SECONDS", "100"))
 TEST_SECONDS = float(os.environ.get("SESHAT_CHECK_TEST_SECONDS", "250"))
 LIST_SECONDS = float(os.environ.get("SESHAT_CHECK_LIST_SECONDS", "8"))
@@ -84,9 +95,15 @@ class StepError(Exception):
     """A reason to fail the step. The message is printed on the line that starts with ``FAIL``."""
 
 
-def child_env() -> dict[str, str]:
-    """Return the environment of ``go``: the fixed one of the container, and five safety values."""
+def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Return the environment of ``go``: the fixed one of the container, and five safety values.
+
+    Args:
+        extra: Values for one call, for example the target system of a cross build. They are set
+            before the safety values, so a call cannot open one of them.
+    """
     env = dict(os.environ)
+    env.update(extra or {})
     env["GOPROXY"] = "off"
     env["GOFLAGS"] = "-mod=readonly"
     env["GOTOOLCHAIN"] = "local"
@@ -208,6 +225,7 @@ def run_limited(
     *,
     watch_build: bool = True,
     summary: GoTestSummary | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> Run:
     """Run a command in its own process group, under a time limit and the size cap of ``/build``.
 
@@ -216,6 +234,7 @@ def run_limited(
         seconds: The time limit.
         watch_build: Whether to kill the command when ``/build`` passes its cap.
         summary: When given, every line of output is fed to it as a ``go test -json`` line.
+        extra_env: Values that this one command adds to the environment (see :func:`child_env`).
 
     Returns:
         What the command did.
@@ -223,7 +242,7 @@ def run_limited(
     proc = subprocess.Popen(  # noqa: S603 — a fixed command, no shell
         args,
         cwd=REPO,
-        env=child_env(),
+        env=child_env(extra_env),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -291,9 +310,11 @@ def tail(lines: list[str]) -> str:
     return "\n".join(lines[-TAIL_LINES:])
 
 
-def go_step(args: list[str], seconds: float, what: str) -> Run | None:
+def go_step(
+    args: list[str], seconds: float, what: str, extra_env: dict[str, str] | None = None
+) -> Run | None:
     """Run one go call and print its tail. Return the run, or ``None`` when the step failed."""
-    run = run_limited(args, seconds)
+    run = run_limited(args, seconds, extra_env=extra_env)
     if run.lines:
         print(tail(run.lines))
     if run.killed is not None:
@@ -305,13 +326,59 @@ def go_step(args: list[str], seconds: float, what: str) -> Run | None:
     return run
 
 
+def build_command(out_dir: Path, *, has_main: bool) -> list[str]:
+    """Return the ``go build`` command for every package.
+
+    ``-o <folder>/`` writes the binary of each ``main`` package into the folder, and Go 1.27 refuses it
+    for a repo with no ``main`` package ("no main packages to build"). So a library is built with no
+    ``-o``: the compiler still checks every package, and no file is written (FRE-1968).
+    """
+    out = ["-o", f"{out_dir}/"] if has_main else []
+    return [GO, "build", "-buildvcs=false", *out, "./..."]
+
+
 def step_build() -> int:
-    """Run ``go build`` for every package and put the binaries in ``/build/bin``."""
+    """Run ``go build`` for every package, then again for the Mac, into ``/build``.
+
+    The two builds share the time limit of the step (``BUILD_SECONDS``): the Mac build gets what the
+    first one left. Both must succeed, because a program that does not build for the Mac is a program
+    that the owner cannot use. A repo with no ``main`` package is a library: it is built for both
+    systems and writes no file.
+    """
+    started = time.monotonic()
+    try:
+        has_main = bool(main_binaries())
+    except StepError as exc:
+        return fail(str(exc))
     BIN_DIR.mkdir(parents=True, exist_ok=True)
-    run = go_step(
-        [GO, "build", "-buildvcs=false", "-o", f"{BIN_DIR}/", "./..."], BUILD_SECONDS, "go build"
+    run = go_step(build_command(BIN_DIR, has_main=has_main), BUILD_SECONDS, "go build")
+    if run is None:
+        return 1
+    left = BUILD_SECONDS - (time.monotonic() - started)
+    if left < MAC_MIN_SECONDS:
+        return fail(f"no time is left for the macOS arm64 build ({left:.0f} s)")
+    print("macOS arm64 build (GOOS=darwin GOARCH=arm64):")
+    MAC_BIN_DIR.mkdir(parents=True, exist_ok=True)
+    mac = go_step(
+        build_command(MAC_BIN_DIR, has_main=has_main),
+        left,
+        "go build for darwin/arm64",
+        {"GOOS": "darwin", "GOARCH": "arm64"},
     )
-    return 0 if run is not None else 1
+    if mac is None:
+        return 1
+    # A package that only builds on Linux is left out of ``./...`` for the Mac with no error when
+    # another package still builds. The two folders must hold the same names, so that every program of
+    # the repo has a Mac version.
+    missing = sorted(
+        entry.name for entry in BIN_DIR.iterdir() if not (MAC_BIN_DIR / entry.name).is_file()
+    )
+    if missing:
+        return fail(
+            f"no macOS arm64 build of {', '.join(missing)}: its files are left out of a build "
+            "for darwin/arm64 (a build constraint), so there is no program for the Mac"
+        )
+    return 0
 
 
 def step_vet() -> int:

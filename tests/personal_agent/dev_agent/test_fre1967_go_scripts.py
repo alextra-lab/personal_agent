@@ -32,13 +32,15 @@ STUB = """\
 # the test file says.
 echo "$@" >> "$STUB_DIR/args.log"
 pwd >> "$STUB_DIR/cwd.log"
-echo "GOSUMDB=$GOSUMDB GOPROXY=$GOPROXY GOFLAGS=$GOFLAGS GOTOOLCHAIN=$GOTOOLCHAIN GOWORK=$GOWORK CGO_ENABLED=$CGO_ENABLED" >> "$STUB_DIR/env.log"
+echo "CALL=$1 GOSUMDB=$GOSUMDB GOPROXY=$GOPROXY GOFLAGS=$GOFLAGS GOTOOLCHAIN=$GOTOOLCHAIN GOWORK=$GOWORK CGO_ENABLED=$CGO_ENABLED GOOS=$GOOS GOARCH=$GOARCH" >> "$STUB_DIR/env.log"
 sub="$1"
 if [ "$sub" = "mod" ]; then sub="$2"; fi
 if [ "$sub" = "list" ]; then
     cat "$STUB_DIR/list.out" 2>/dev/null
     exit "$(cat "$STUB_DIR/list.code" 2>/dev/null || echo 0)"
 fi
+# FRE-1968: a call with GOOS set (the cross build) reads its own script and exit status.
+if [ -n "$GOOS" ]; then sub="$sub-$GOOS"; fi
 if [ -f "$STUB_DIR/$sub.sh" ]; then
     . "$STUB_DIR/$sub.sh"
 fi
@@ -94,6 +96,17 @@ class Rig:
     def calls(self) -> list[str]:
         path = self.stub_dir / "args.log"
         return path.read_text().splitlines() if path.exists() else []
+
+    def build_calls(self) -> list[str]:
+        """The ``go build`` calls: ``calls()`` without the ``go list`` that the build step makes first."""
+        return [call for call in self.calls() if not call.startswith("list ")]
+
+    def build_envs(self) -> list[str]:
+        return [line for line in self.envs() if line.startswith("CALL=build ")]
+
+    def mains(self, *names: str) -> None:
+        """Make ``go list`` report these ``main`` packages (the build step builds with ``-o`` for them)."""
+        (self.stub_dir / "list.out").write_text("\n".join(f"{self.build}/bin/{n}" for n in names))
 
     def envs(self) -> list[str]:
         path = self.stub_dir / "env.log"
@@ -308,18 +321,20 @@ class TestEveryGoCall:
     ) -> None:
         rig.say("test", out='{"Action":"pass","Package":"p","Test":"T"}')
         assert rig.step(step).returncode == 0
-        (call,) = rig.calls()
-        assert call.split()[0] == sub
-        assert (rig.stub_dir / "cwd.log").read_text().split() == [str(rig.repo.resolve())]
-        (line,) = rig.envs()
-        for pair in (
-            "GOPROXY=off",
-            "GOFLAGS=-mod=readonly",
-            "GOTOOLCHAIN=local",
-            "GOWORK=off",
-            "CGO_ENABLED=0",
-        ):
-            assert pair in line.split()
+        calls = rig.build_calls()
+        # The build step builds twice: for Linux, then for the Mac (FRE-1968).
+        assert len(calls) == (2 if step == "build" else 1)
+        assert all(call.split()[0] == sub for call in calls)
+        assert set((rig.stub_dir / "cwd.log").read_text().split()) == {str(rig.repo.resolve())}
+        for line in rig.envs():
+            for pair in (
+                "GOPROXY=off",
+                "GOFLAGS=-mod=readonly",
+                "GOTOOLCHAIN=local",
+                "GOWORK=off",
+                "CGO_ENABLED=0",
+            ):
+                assert pair in line.split()
 
     def test_the_safety_values_hold_even_when_the_environment_says_otherwise(
         self, rig: Rig
@@ -341,6 +356,17 @@ class TestEveryGoCall:
             "CGO_ENABLED=0",
         ):
             assert pair in line.split()
+        # The same holds for both calls of the build step, and the cross build keeps CGO off.
+        assert rig.step("build", **env).returncode == 0
+        for line in rig.envs()[1:]:
+            for pair in (
+                "GOPROXY=off",
+                "GOFLAGS=-mod=readonly",
+                "GOTOOLCHAIN=local",
+                "GOWORK=off",
+                "CGO_ENABLED=0",
+            ):
+                assert pair in line.split()
 
     @pytest.mark.parametrize("step", ["build", "vet", "run", "test"])
     def test_every_step_ends_with_its_time_the_peak_memory_and_the_build_size(
@@ -365,12 +391,133 @@ class TestEveryGoCall:
 
 class TestTheBuildStep:
     def test_the_command_builds_every_package_into_the_build_volume(self, rig: Rig) -> None:
+        rig.mains("prog")
         done = rig.step("build")
         assert done.returncode == 0
-        words = rig.calls()[0].split()
+        words = rig.build_calls()[0].split()
         assert words[:1] == ["build"] and words[-1] == "./..."
         assert "-buildvcs=false" in words
         assert words[words.index("-o") + 1] == f"{rig.build}/bin/"
+
+    def test_the_second_call_builds_the_program_for_the_mac_into_its_own_folder(
+        self, rig: Rig
+    ) -> None:
+        rig.mains("prog")
+        done = rig.step("build")
+        assert done.returncode == 0
+        linux, mac = rig.build_calls()
+        assert linux.split()[linux.split().index("-o") + 1] == f"{rig.build}/bin/"
+        words = mac.split()
+        assert words[:1] == ["build"] and words[-1] == "./..." and "-buildvcs=false" in words
+        assert words[words.index("-o") + 1] == f"{rig.build}/bin-darwin-arm64/"
+        first, second = rig.build_envs()
+        assert first.endswith("GOOS= GOARCH=")
+        assert second.endswith("GOOS=darwin GOARCH=arm64")
+        assert "CGO_ENABLED=0" in second.split()
+        assert (rig.build / "bin-darwin-arm64").is_dir()
+
+    def test_the_folder_of_the_mac_program_is_the_folder_that_the_gateway_reads(self) -> None:
+        from personal_agent.dev_agent.toolchain_check import GO_SPEC
+
+        assert (
+            str(go_check.MAC_BIN_DIR)
+            == dict((t.system, t.folder) for t in GO_SPEC.programs)["darwin-arm64"]
+        )
+        assert (
+            str(go_check.BIN_DIR)
+            == dict((t.system, t.folder) for t in GO_SPEC.programs)["linux-x86_64"]
+        )
+
+    def test_a_failed_first_build_runs_no_build_for_the_mac(self, rig: Rig) -> None:
+        rig.say("build", out="./main.go:5:2: undefined: foo", code=1)
+        done = rig.step("build")
+        assert done.returncode == 1
+        assert len(rig.build_calls()) == 1
+
+    def test_a_repo_with_no_main_package_is_built_for_both_systems_with_no_output_folder(
+        self, rig: Rig
+    ) -> None:
+        # Go 1.27 refuses ``-o <folder>/`` for a library ("no main packages to build").
+        done = rig.step("build")
+        assert done.returncode == 0
+        linux, mac = rig.build_calls()
+        assert "-o" not in linux.split() and "-o" not in mac.split()
+        assert linux.split()[-1] == mac.split()[-1] == "./..."
+        assert rig.build_envs()[1].endswith("GOOS=darwin GOARCH=arm64")
+
+    def test_a_failed_go_list_fails_the_build_step(self, rig: Rig) -> None:
+        rig.say("list", code=1)
+        done = rig.step("build")
+        assert done.returncode == 1 and "go list exited with 1" in fail_line(done)
+        assert rig.build_calls() == []
+
+    def test_a_program_that_does_not_build_for_the_mac_fails_the_step_and_shows_why(
+        self, rig: Rig
+    ) -> None:
+        rig.say("build-darwin", out="./io.go:3:2: undefined: syscall.EpollWait", code=1)
+        done = rig.step("build")
+        assert done.returncode == 1
+        assert "undefined: syscall.EpollWait" in done.stdout
+        assert "macOS arm64 build" in done.stdout
+        assert "go build for darwin/arm64 exited with 1" in fail_line(done)
+
+    def test_the_mac_build_shares_the_time_limit_of_the_step(self, rig: Rig) -> None:
+        import time
+
+        rig.say("build-darwin", script="sleep 30")
+        started = time.monotonic()
+        done = rig.step("build", SESHAT_CHECK_BUILD_SECONDS="3", SESHAT_CHECK_MAC_MIN_SECONDS="1")
+        assert done.returncode == 1 and "time limit" in fail_line(done)
+        assert time.monotonic() - started < 10
+
+    def test_a_first_build_that_uses_the_time_leaves_none_for_the_mac_and_the_step_says_so(
+        self, rig: Rig
+    ) -> None:
+        rig.say("build", script="sleep 2")
+        done = rig.step("build", SESHAT_CHECK_BUILD_SECONDS="3", SESHAT_CHECK_MAC_MIN_SECONDS="5")
+        assert done.returncode == 1 and "no time is left" in fail_line(done)
+        assert len(rig.build_calls()) == 1
+
+    def test_a_program_that_only_the_linux_build_made_fails_the_step(self, rig: Rig) -> None:
+        # The first build writes two programs and the Mac build writes one: a package that
+        # only builds on Linux is left out of ./... for the Mac with no error.
+        rig.say(
+            "build",
+            script=f'mkdir -p "{rig.build}/bin"\ntouch "{rig.build}/bin/a" "{rig.build}/bin/b"',
+        )
+        rig.say(
+            "build-darwin",
+            script=f'mkdir -p "{rig.build}/bin-darwin-arm64"\ntouch "{rig.build}/bin-darwin-arm64/a"',
+        )
+        done = rig.step("build")
+        assert done.returncode == 1
+        assert "no macOS arm64 build of b" in fail_line(done)
+
+    def test_a_library_that_makes_no_program_passes_with_both_folders_empty(self, rig: Rig) -> None:
+        assert rig.step("build").returncode == 0
+
+    def test_two_programs_with_a_mac_version_each_pass(self, rig: Rig) -> None:
+        rig.say(
+            "build",
+            script=f'mkdir -p "{rig.build}/bin"\ntouch "{rig.build}/bin/a" "{rig.build}/bin/b"',
+        )
+        rig.say(
+            "build-darwin",
+            script=f'mkdir -p "{rig.build}/bin-darwin-arm64"\ntouch "{rig.build}/bin-darwin-arm64/a" "{rig.build}/bin-darwin-arm64/b"',
+        )
+        assert rig.step("build").returncode == 0
+
+    def test_a_mac_build_that_fills_the_build_volume_is_killed(self, rig: Rig) -> None:
+        rig.say("build-darwin", script=f'head -c 300000 /dev/zero > "{rig.build}/big"\nsleep 30')
+        done = rig.step("build", SESHAT_CHECK_MAX_BUILD_BYTES="100000")
+        assert done.returncode == 1 and "size cap" in fail_line(done)
+
+    def test_the_other_steps_never_set_a_target_system(self, rig: Rig) -> None:
+        rig.say("test", out='{"Action":"pass","Package":"p","Test":"T"}')
+        for step in ("vet", "test", "run"):
+            assert rig.step(step).returncode == 0, step
+        for line in rig.envs():
+            assert "GOOS= GOARCH=" in line, line
 
     def test_a_build_that_exits_1_fails_and_shows_the_compiler_lines(self, rig: Rig) -> None:
         rig.say("build", out="# x\n./main.go:5:2: undefined: foo", code=1)

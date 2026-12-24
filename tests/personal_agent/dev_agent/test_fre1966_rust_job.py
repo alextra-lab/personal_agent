@@ -235,17 +235,10 @@ class TestTheCommandOfTheTestRun:
         assert "secret" not in result.label
 
 
-class TestRustIsLiveAndGoIsNot:
+class TestRustIsLive:
     def test_the_live_kinds(self) -> None:
-        assert LIVE_KINDS == frozenset({"page", "python", "rust"})
-
-    def test_no_text_of_the_tool_says_that_rust_is_not_available_yet(self) -> None:
-        text = (_ROOT / "src/personal_agent/tools/dev_job.py").read_text()
-        lines = [line for line in text.splitlines() if "not available yet" in line]
-        assert lines, "the refusal of go must stay"
-        for line in lines:
-            assert "rust" not in line.lower(), line
-            assert "'go'" in line or "Go is" in line, line
+        # FRE-1968 made go live too (see test_fre1968_go_job.py).
+        assert {"page", "python", "rust"} <= LIVE_KINDS
 
     def test_the_gateway_gives_the_launcher_the_rust_agent_profile(self) -> None:
         text = (_ROOT / "src/personal_agent/dev_agent/gateway.py").read_text()

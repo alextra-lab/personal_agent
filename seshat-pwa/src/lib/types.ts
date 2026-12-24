@@ -302,14 +302,14 @@ export interface DevJobCardData {
   programs?: DevJobProgram[];
   /**
    * FRE-1975: why a job that succeeded offers no program (`no_program`, `too_large`, `not_a_program`,
-   * `not_linux_x86_64` or `unavailable`), or null.
+   * `not_linux_x86_64`, `not_darwin_arm64` or `unavailable`), or null.
    */
   program_note?: string | null;
 }
 
 /**
- * One program that a finished Rust job offers for download (ADR-0159 D8.3, status update of 2026-12-24, FRE-1975). A job
- * can hold one for each system. The server sends it only for a job that succeeded and whose repo
+ * One program that a finished Rust or Go job offers for download (ADR-0159 D8.3, status update of 2026-12-24, FRE-1975,
+ * FRE-1968). A job can hold one for each system (`linux-x86_64`, `darwin-arm64`). The server sends it only for a job that succeeded and whose repo
  * is not deleted. It holds no storage key.
  */
 export interface DevJobProgram {

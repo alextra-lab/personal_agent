@@ -299,6 +299,7 @@ async def start_supervisor() -> RunningSupervisor | None:
         rust_check_profile=profiles.rust_check,
         rust_fetch_profile=profiles.rust_fetch,
         rust_agent_profile=profiles.rust_agent,
+        go_agent_profile=profiles.go_agent,
         go_check_profile=profiles.go_check,
         go_fetch_profile=profiles.go_fetch,
     )

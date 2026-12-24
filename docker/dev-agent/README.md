@@ -105,7 +105,7 @@ build cache.
 The profiles are `go_agent`, `go_check` and `go_fetch`. The environment of each is the list of B3.4. All three set
 `GOTOOLCHAIN=local`, so Go never downloads a toolchain, and a `go` or `toolchain` line that asks for a newer one fails at once
 (`go.mod requires go >= 1.99 (running go 1.27.5; GOTOOLCHAIN=local)`). The agent leaves `GOFLAGS` unset so that `go get` can
-write `go.mod` (B3.2 says `-p=2`, B3.4 says unset: this follows B3.4). The Go job starts only in stage 6 (FRE-1968).
+write `go.mod` (B3.2 says `-p=2`, B3.4 says unset: this follows B3.4). A Go job starts since stage 6 (FRE-1968): see "The Go job" below.
 
 ### The Go publish check (ADR-0159 Amendment 2, B6; FRE-1967)
 
@@ -115,7 +115,7 @@ files, the steps and the scripts.
 | Step | Container | Script | Time limit | Passes when |
 |---|---|---|---|---|
 | `fetch` | profile `go_fetch`, on `dev-fetch`, `/input` (only `go.mod` and `go.sum`) and `/env` | `/opt/fetch/fetch-go.py` | 200 s | `go mod download` exits 0 with `GOSUMDB=off` and a read-only `/input`: every module has a line in `go.sum`, and the hash matches |
-| `build` | profile `go_check`, no network | `/opt/check/go-check.py build` | 280 s | `go build -buildvcs=false -o /build/bin/ ./...` exits 0 |
+| `build` | profile `go_check`, no network | `/opt/check/go-check.py build` | 280 s | `go build -buildvcs=false -o /build/bin/ ./...` exits 0, then the same with `GOOS=darwin GOARCH=arm64 -o /build/bin-darwin-arm64/` exits 0 and makes a Mac file for each program (FRE-1968). The two builds share the limit |
 | `vet` | same | `go-check.py vet` | 120 s | `go vet ./...` exits 0 |
 | `run` | same | `go-check.py run` | 30 s | each `main` package answers `--help` with exit 0 in 10 s (no `main`: passes with "no binary") |
 | `test` | same | `go-check.py test` | 280 s | `go test -count=1 -json ./...` exits 0, at least one test passed, none failed, no result cached |
@@ -724,10 +724,10 @@ ADR-0159 D7.3–D7.7 and D9.8–D9.10. `GitHubRepoPipeline.check` and `deliver`.
 
 `dev_jobs.kind` takes `page`, `python`, `rust` and `go` (migration `0052`). Every kind but `page` is a
 toolchain kind (`is_toolchain_kind`): its own template, its own check, no artifact, mode `build` only. The
-code lists the kinds that can start in `LIVE_KINDS` (`jobs.py`): `page`, `python` and, since FRE-1966, `rust`.
-A call that names `go` is refused before the card ("is not available yet"), and `prepare` and `check` refuse such
-a job again with the reason `kind_not_live`. FRE-1967 and FRE-1968 add the sandbox of Go and then flip the list. A container profile can set `cpu_shares` and `oom_score_adj`; no committed profile does
-yet. The save step leaves out `target/` at the workspace root, and `opencode.json` sets `"lsp": false`.
+code lists the kinds that can start in `LIVE_KINDS` (`jobs.py`): `page`, `python` and, since FRE-1966 and
+FRE-1968, `rust` and `go`: every kind of the schema. `prepare` and `check` still refuse a job of a kind that is
+not on the list, with the reason `kind_not_live`, for a kind that a later change adds. A container profile can set
+`cpu_shares` and `oom_score_adj`; the toolchain profiles set them. The save step leaves out `target/` at the workspace root, and `opencode.json` sets `"lsp": false`.
 The owner's Stop answers `finishing` once the agent has ended, and the card says that the check ends by
 itself and cannot be stopped (B3.2).
 
@@ -754,9 +754,74 @@ shows "Rust program" next to its state. `cargo test` (and `cargo t`) counts as a
 The agent's OpenCode config denies reads outside the workspace (`external_directory`), so the agent cannot read
 `/build/cargo/registry` with its read tool. It can still read the sources of a crate with `cat` in the shell.
 
+### The Go job (ADR-0159 Amendment 2, B8; FRE-1968)
+
+`start_dev_job` takes `kind: 'go'` (mode `build` only; `fix` is refused before the card). It is the Rust job with
+the Go sandbox of stage 5:
+
+- **Template.** `config/dev_agent/go_template/`: a module `program` with `main.go`, `program.go`, three tests and an
+  `AGENTS.md` that states the rules of the check, including the build for the Mac. It has no dependency, so it has no
+  `go.sum`. It passes its own check (`test_fre1968_go_job_live.py`). `.gitignore` lists `vendor/` and a binary named
+  `program` in the repo root.
+- **Agent container.** `DockerLauncher.start(kind="go")` runs the `go_agent` profile (image `seshat-dev-go-agent:0.1`,
+  3 GiB, 2 CPUs, low CPU weight, first OOM victim) with the workspace and a build volume `seshat-dev-build-<job id>` at
+  `/build` (`GOPATH`, `GOCACHE`, `GOTMPDIR`). No toolkit volume. The size watcher caps `/build` at 2 GiB (the cap of the
+  `go_agent` profile). The gateway passes the profile to the launcher (`go_agent_profile=` in `gateway.py`).
+- **Check.** The Go check of stage 5. Its build step also builds for the Mac (see below).
+- **Task text.** `_REQUIREMENTS['go']` is added to the task text of the job.
+- **Labels.** The approval card says "This job builds a Go program.", and `go test` counts as a test run in the shell
+  telemetry.
+
+The tool text holds `go` in the enum, in the kind text and in one sentence ("Rust and Go are built only with this tool: no
+other tool has cargo or go"). The start prompt is 62,385 characters, 29 under the size before stage 4 (62,414) and 7 under
+`LIMIT_CHARS`, which does not change.
+
+### The programs of a Go job (ADR-0159 Amendment 2, B9; FRE-1968)
+
+A Go job that succeeded offers two downloads: `linux-x86_64` and `darwin-arm64` (macOS on Apple silicon). The owner has a
+MacBook with Apple silicon and no Rust or Go there.
+
+- **Which program.** The program is the binary that has the name of the module: the last element of the module path in
+  `go.mod`, without a major-version element (`example.com/team/tool/v2` gives `tool`). It is the same rule as for Rust (the name
+  of the root package). A repo with more than one `main` package offers the one that has that name, from the module root or
+  from `cmd/<name>`. A library, or a module whose last element is not a plain name (letters, digits, `-`, `_`), offers none, and
+  the card says so (`no_program`).
+- **How the check builds both.** The `build` step runs `go build -buildvcs=false -o /build/bin/ ./...` and then the same with
+  `GOOS=darwin GOARCH=arm64 -o /build/bin-darwin-arm64/ ./...`, in the check container (no network, `CGO_ENABLED=0`, the same
+  memory and the same 1 GiB `/build` cap). The two builds share the time limit of the step (250 s in the script, 280 s at the
+  gateway): the Mac build gets what the first one left. Both must succeed, and the Mac folder must hold a file for each file of the
+  first folder, so a package that only builds on Linux (a build constraint) fails the step with a message, because the
+  owner could not use the program. Nothing runs the Mac file: it is only built. The `run` step runs the Linux file only.
+  A repo with no `main` package (a library) is built with no `-o`, because Go 1.27 refuses `-o <folder>/` for it ("no main
+  packages to build"); the build still compiles every package for both systems and writes no file. The step runs `go list` first
+  to find out. Measured with the template (the real check image, no network): the Linux file is 2,347,762 bytes and the Mac file
+  2,413,474 bytes; the check takes 26 s in all, and the build step 14 s with a peak of 366 MB of memory and 73 MB in `/build`.
+  The Mac file has the ad hoc signature that the Go linker writes (585 page hashes, all matching the file).
+- **How the gateway takes them.** As for Rust (see below): `docker cp` of `/build/bin/<name>` and of
+  `/build/bin-darwin-arm64/<name>` from a helper that never starts, after every step passed, each in its own fenced action. The
+  tar rules are the same. The Linux file passes the ELF header check. The Mac file passes `macho_arm64_check`: 64-bit
+  little-endian Mach-O magic, CPU type arm64 and subtype 0 or 1, file type "executable" (a library, an object file, a universal
+  file and arm64e are refused), a bounded and well-formed table of load commands, and a code-signature command whose data lies
+  inside the file. A system whose file is refused is left out and the others are kept. The note (`program_note`) shows the
+  reason of the first system only when no program at all is stored.
+- **The signature.** An Apple silicon Mac kills an arm64 program that has no signature. The Go linker signs every arm64 program
+  ad hoc, by itself, also when it cross-compiles on Linux (measured on the pinned Go 1.27.5: `LC_CODE_SIGNATURE` present, the
+  code directory has the ad hoc flag, SHA-256 page hashes, and every page hash matches the file; see the live test). The file
+  needs no `codesign`, no Apple developer account and no Apple SDK: `CGO_ENABLED=0` links no system library by file.
+- **What the Mac does at the first start.** The signature is ad hoc, so it is not from an identified developer and the program
+  is not notarized. A browser adds the quarantine flag to the download. At the first start macOS blocks the program. Apple's
+  page "Safely open apps on your Mac" (support.apple.com/102445) gives the way: try to open it once, then open System Settings,
+  Privacy & Security, scroll down, click Open Anyway, and click Open when the prompt comes back. The card says this in two
+  sentences, after `chmod +x <file>`, then `./<file>` (a download has no execute bit). The card shows no glibc line for Go
+  programs: they are static.
+- **Storage and delete.** The table `dev_job_programs` already allows `darwin-arm64`: the `system` pattern is
+  `^[a-z0-9]+-[a-z0-9_]+$`, the file name pattern allows `-` and digits, and `(job_id, system)` is the key. No migration is
+  needed. The delete of the project removes the objects of every row, so it removes both. The download route allows every system in
+  `KNOWN_SYSTEMS`.
+
 ### The program of a Rust job (ADR-0159 D8.3, status update of 2026-12-24; FRE-1975)
 
-A Rust job that succeeded gives the owner the built program as a download on its job card.
+A Rust job that succeeded gives the owner the built program as a download on its job card. A Go job gives two (FRE-1968, above); the gateway steps below are the same, run once for each system.
 
 - **Which program.** The check builds a debug binary for the system of the check image: Linux x86-64. The
   program is the binary that has the name of the root package (`[package].name` of `Cargo.toml`). A repo with
@@ -795,7 +860,7 @@ A Rust job that succeeded gives the owner the built program as a download on its
 - **Deploy.** Apply `0054_dev_job_programs.sql` with `AGENT_DATABASE_ADMIN_URL` BEFORE the gateway image (the job
   card query reads the table). Rebuild `seshat-gateway` and `seshat-pwa`. No check image changes. The R2 settings
   of the gateway must be set, or a passed job shows "could not be saved".
-- **Not built.** A program for the Mac, and any Go program (see the PR for the comparison). Sandbox runs of the
+- **Not built.** A program for the Mac from a Rust job (it needs the Apple SDK). Sandbox runs of the
   program by Seshat. A download list on the `/projects` page.
 
 ### The check of a Python job (ADR-0159 Amendment 1, A3.4; FRE-1827)

@@ -354,6 +354,6 @@ class TestTheFactory:
         assert watcher.exceeded(over) == ["/build"]
         assert watcher.exceeded(under) == []
 
-    @pytest.mark.parametrize("kind", ["page", "python", "go"])
+    @pytest.mark.parametrize("kind", ["page", "python"])
     def test_a_kind_without_a_cap_gets_no_watcher(self, kind: str) -> None:
         assert volume_watcher_factory(load_profiles(), _Sampler())(_job(kind), _Clock()) is None

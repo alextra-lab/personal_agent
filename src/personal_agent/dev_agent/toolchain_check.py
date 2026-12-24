@@ -22,12 +22,17 @@ and the result that the job stores. The Docker calls are :class:`ToolchainCheckL
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
 
-from personal_agent.dev_agent.program_file import SYSTEM_LINUX_X86_64
+from personal_agent.dev_agent.program_file import (
+    SYSTEM_DARWIN_ARM64,
+    SYSTEM_LINUX_X86_64,
+    go_program_name,
+    program_name,
+)
 from personal_agent.dev_agent.publish_check import CheckStep, _clip
 from personal_agent.dev_agent.python_check import repo_tar
 
@@ -83,6 +88,20 @@ GO_FETCH_FILES = ("go.mod", "go.sum")
 
 
 @dataclass(frozen=True)
+class ProgramTarget:
+    """One program that a passed check offers for download (FRE-1975, FRE-1968).
+
+    Attributes:
+        system: The system that the program runs on, for example ``linux-x86_64``.
+        folder: The folder of the check volume that holds the program of that system. The file in it
+            has the name that the kind's ``name_of`` returns.
+    """
+
+    system: str
+    folder: str
+
+
+@dataclass(frozen=True)
 class ToolchainSpec:
     """What differs between the toolchain kinds in the check (the rest is shared).
 
@@ -94,10 +113,11 @@ class ToolchainSpec:
         fence_seconds: The action limit that a step asks of the fence, when the default is too short.
         fetch_files: The top-level files of the result commit for the fetch container.
         needs_build: The steps that judge a program that builds. A failed ``build`` step skips them.
-        program_system: The system of the program that a passed check offers for download, or
-            ``None`` for a kind that offers none (FRE-1975).
-        program_dir: The folder of the check volume that holds the built programs, for a kind with
-            a ``program_system``.
+        programs: The programs that a passed check offers for download, one for each system, in
+            order. Empty for a kind that offers none (FRE-1975, FRE-1968).
+        manifest: The file of the result commit that names the program (``Cargo.toml``, ``go.mod``).
+        name_of: Reads the program name from the bytes of ``manifest``. ``None`` when there is no
+            program.
     """
 
     kind: str
@@ -107,8 +127,9 @@ class ToolchainSpec:
     fence_seconds: Mapping[str, float]
     fetch_files: tuple[str, ...]
     needs_build: tuple[str, ...]
-    program_system: str | None = None
-    program_dir: str | None = None
+    programs: tuple[ProgramTarget, ...] = ()
+    manifest: str | None = None
+    name_of: Callable[[bytes | None], str | None] | None = None
 
 
 RUST_SPEC = ToolchainSpec(
@@ -121,8 +142,9 @@ RUST_SPEC = ToolchainSpec(
     needs_build=("run", "test", "clippy"),
     # The check builds for Linux x86-64: the system of the check image. Cargo puts the debug build
     # in the target folder of the check profile (CARGO_TARGET_DIR=/build/target).
-    program_system=SYSTEM_LINUX_X86_64,
-    program_dir="/build/target/debug",
+    programs=(ProgramTarget(SYSTEM_LINUX_X86_64, "/build/target/debug"),),
+    manifest="Cargo.toml",
+    name_of=program_name,
 )
 GO_SPEC = ToolchainSpec(
     kind="go",
@@ -132,6 +154,15 @@ GO_SPEC = ToolchainSpec(
     fence_seconds=GO_FENCE_SECONDS,
     fetch_files=GO_FETCH_FILES,
     needs_build=("vet", "run", "test"),
+    # The build step writes the Linux programs to /build/bin and, with GOOS=darwin GOARCH=arm64, the
+    # Mac programs to /build/bin-darwin-arm64 (go-check.py). Both come from the check, never from the
+    # agent's container. Only the Linux one is ever run.
+    programs=(
+        ProgramTarget(SYSTEM_LINUX_X86_64, "/build/bin"),
+        ProgramTarget(SYSTEM_DARWIN_ARM64, "/build/bin-darwin-arm64"),
+    ),
+    manifest="go.mod",
+    name_of=go_program_name,
 )
 #: The spec of each toolchain kind that has a check.
 TOOLCHAIN_SPECS: Mapping[str, ToolchainSpec] = {"rust": RUST_SPEC, "go": GO_SPEC}

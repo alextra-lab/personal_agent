@@ -1055,6 +1055,23 @@ class ModelDefinition(BaseModel):
         return self
 
     @property
+    def derived_price_fields(self) -> frozenset[str]:
+        """Return the USD price fields that follow a EUR price at the one rate (FRE-1927).
+
+        The settings menu does not offer these for an edit. It offers the EUR price.
+        """
+        if self.kind is not ModelKind.LLM:
+            return frozenset()
+        return frozenset(
+            usd
+            for eur, usd in (
+                ("input_cost_per_token_eur", "input_cost_per_token"),
+                ("output_cost_per_token_eur", "output_cost_per_token"),
+            )
+            if getattr(self, eur) is not None
+        )
+
+    @property
     def effective_tool_strategy(self) -> ToolCallingStrategy:
         """Return the resolved tool calling strategy (never None)."""
         if self.tool_calling_strategy is not None:

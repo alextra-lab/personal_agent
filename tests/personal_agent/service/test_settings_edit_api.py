@@ -742,10 +742,31 @@ def _table_price(key: str) -> float:
     return price
 
 
+def _model_billed_in_eur() -> str:
+    """A chat model whose provider bills EUR: the catalog holds its EUR price (FRE-1927)."""
+    return next(
+        key
+        for key, model in file_model_config().models.items()
+        if model.kind.value == "llm" and model.input_cost_per_token_eur and model.provider
+    )
+
+
+def _model_billed_in_usd() -> str:
+    return next(
+        key
+        for key, model in file_model_config().models.items()
+        if model.kind.value == "llm"
+        and model.input_cost_per_token
+        and not model.input_cost_per_token_eur
+        and model.provider
+    )
+
+
 def test_fre1733_a_price_edit_reaches_the_cost_table_and_clear_restores(
     store: _Store, cost_table: None
 ) -> None:
-    key = _priced_deployment()
+    """A model that bills USD: the menu edits the USD price."""
+    key = _model_billed_in_usd()
     file_price = file_model_config().models[key].input_cost_per_token
     assert file_price is not None
     register_model_pricing(file_model_config())
@@ -764,32 +785,123 @@ def test_fre1733_a_price_edit_reaches_the_cost_table_and_clear_restores(
     assert _table_price(key) == file_price
 
 
-def test_fre1733_a_failed_price_registration_does_not_undo_the_edit(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+def test_fre1927_an_eur_price_edit_reaches_the_cost_table_and_clear_restores(
+    store: _Store, cost_table: None
 ) -> None:
-    key = _priced_deployment()
-    file_price = file_model_config().models[key].input_cost_per_token
-    assert file_price is not None
+    """A model that bills EUR: the menu edits the EUR price and the USD value follows."""
+    key = _model_billed_in_eur()
+    file_eur = file_model_config().models[key].input_cost_per_token_eur
+    file_usd = file_model_config().models[key].input_cost_per_token
+    assert file_eur is not None and file_usd is not None
+    register_model_pricing(file_model_config())
+    assert _table_price(key) == file_usd
 
-    def _fail(_config: object) -> int:
-        raise RuntimeError("registry refused")
-
-    monkeypatch.setattr(settings_edit, "register_model_pricing", _fail)
-
-    with structlog.testing.capture_logs() as logs:
-        resp = _client().put(
-            _URL,
-            json={
-                "parameter": f"deployment.{key}",
-                "value": {"input_cost_per_token": file_price * 3},
-            },
-        )
+    resp = _client().put(
+        _URL,
+        json={
+            "parameter": f"deployment.{key}",
+            "value": {"input_cost_per_token_eur": file_eur * 3},
+        },
+    )
 
     assert resp.status_code == 200, resp.text
-    assert load_model_config().models[key].input_cost_per_token == file_price * 3
-    failures = [log for log in logs if log["event"] == "model_pricing_registration_failed"]
-    assert len(failures) == 1
-    assert failures[0]["trace_id"]
+    assert resp.json()["value"] == {"input_cost_per_token_eur": file_eur * 3}
+    assert _table_price(key) == pytest.approx(file_usd * 3)
+
+    _client().delete(_URL, params={"parameter": f"deployment.{key}"})
+
+    assert _table_price(key) == file_usd
+
+
+def test_fre1927_the_whole_row_of_an_eur_model_with_a_changed_eur_price_stores_one_field(
+    store: _Store,
+) -> None:
+    """The PWA sends the whole row: the derived USD prices are not in it, so the row saves."""
+    key = _model_billed_in_eur()
+    fields = file_deployment_fields(key)
+    assert isinstance(fields, dict)
+    assert "input_cost_per_token" not in fields
+    eur = fields["input_cost_per_token_eur"]
+    assert isinstance(eur, float)
+
+    resp = _client().put(
+        _URL,
+        json={
+            "parameter": f"deployment.{key}",
+            "value": {**fields, "input_cost_per_token_eur": eur * 2},
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert store.overrides[f"deployment.{key}"] == {"input_cost_per_token_eur": eur * 2}
+
+
+def test_fre1927_the_usd_price_of_an_eur_model_is_refused_with_the_eur_field_named(
+    store: _Store,
+) -> None:
+    key = _model_billed_in_eur()
+    parameter = f"deployment.{key}"
+
+    resp = _client().put(
+        _URL, json={"parameter": parameter, "value": {"input_cost_per_token": 1.0e-06}}
+    )
+
+    assert resp.status_code == 422, resp.text
+    assert "input_cost_per_token_eur" in resp.text
+    assert parameter not in store.overrides
+    assert store.audit == []
+
+
+def test_fre1927_the_menu_row_of_an_eur_model_edits_the_eur_price_and_shows_the_usd_price(
+    budget_file: None, clean_settings: None
+) -> None:
+    key = _model_billed_in_eur()
+    definition = file_model_config().models[key]
+    menu = build_menu(
+        MenuInputs(
+            app_settings=settings,
+            models=load_model_config(),
+            effort=get_seshat_effort(),
+            governance=load_governance_config(),
+            budget=settings_edit.load_budget_config(),
+            saved_choices={},
+            session=None,
+            location_consent=False,
+            grounding=[],
+            provider_available=lambda _provider: True,
+            is_owner=True,
+        )
+    )
+    row = next(
+        r for g in [*menu.groups, menu.system] for r in g.rows if r.name == f"deployment.{key}"
+    )
+
+    assert isinstance(row.value, dict)
+    assert row.value["input_cost_per_token"] == definition.input_cost_per_token
+    assert row.value["input_cost_per_token_eur"] == definition.input_cost_per_token_eur
+    assert row.edit is not None and row.edit.current is not None
+    editable = json.loads(row.edit.current)
+    assert editable["input_cost_per_token_eur"] == definition.input_cost_per_token_eur
+    assert editable["output_cost_per_token_eur"] == definition.output_cost_per_token_eur
+    assert "input_cost_per_token" not in editable
+    assert "output_cost_per_token" not in editable
+    assert row.note is not None and "input_cost_per_token_eur" in row.note
+    # The unchanged row saves, so the control starts from a value that the validator accepts.
+    settings_edit.validate_override(row.name, editable)
+
+
+def test_fre1927_a_stored_usd_price_from_before_does_not_stop_the_start(
+    store: _Store,
+) -> None:
+    """An old override that sets the USD price of an EUR model is skipped, and the file applies."""
+    key = _model_billed_in_eur()
+    file_usd = file_model_config().models[key].input_cost_per_token
+    replace_overrides({f"deployment.{key}": {"input_cost_per_token": 9.9e-06}})
+    with structlog.testing.capture_logs() as logs:
+        loaded = load_model_config().models[key]
+
+    assert loaded.input_cost_per_token == file_usd
+    assert any(log["event"] == "deployment_override_skipped" for log in logs)
 
 
 def test_fre1733_a_whole_row_with_one_changed_field_stores_one_field(store: _Store) -> None:

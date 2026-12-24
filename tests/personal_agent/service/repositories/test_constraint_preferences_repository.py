@@ -23,6 +23,10 @@ from personal_agent.service.repositories.constraint_preferences_repository impor
     ConstraintPreferencesRepository,
 )
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 
 def _postgres_available() -> bool:
     try:

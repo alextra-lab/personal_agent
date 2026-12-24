@@ -179,6 +179,44 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         warnings.warn("the test stack did not start; database tests will skip", stacklevel=1)
 
 
+#: Node ids of unmarked tests that skipped because a test database was not reachable (FRE-1979).
+_UNMARKED_DATABASE_SKIPS: list[str] = []
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Remember a skip of an unmarked test whose reason names an unreachable test database.
+
+    Such a test needs the stack, so it belongs under the `integration` mark. Without the mark a run
+    that never starts the stack skips it, and nothing says so. `report.keywords` crosses xdist.
+    """
+    if not report.skipped or "integration" in report.keywords:
+        return
+    if not isinstance(report.longrepr, tuple) or report.nodeid in _UNMARKED_DATABASE_SKIPS:
+        return
+    from scripts import infra_test_stack  # noqa: PLC0415
+
+    if infra_test_stack.is_database_skip(str(report.longrepr[2])):
+        _UNMARKED_DATABASE_SKIPS.append(report.nodeid)
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    """Name the tests that skipped for an unreachable database and lack the integration mark."""
+    if not _UNMARKED_DATABASE_SKIPS:
+        return
+    terminalreporter.write_sep(
+        "=",
+        f"{len(_UNMARKED_DATABASE_SKIPS)} test(s) skipped: test database not reachable (FRE-1979)",
+    )
+    terminalreporter.write_line(
+        "These tests need the test stack but carry no `integration` mark, so this run did not start it."
+    )
+    terminalreporter.write_line("Mark them `integration`, or run `make test-infra-up` first:")
+    for nodeid in _UNMARKED_DATABASE_SKIPS[:30]:
+        terminalreporter.write_line(f"  {nodeid}")
+    if len(_UNMARKED_DATABASE_SKIPS) > 30:
+        terminalreporter.write_line(f"  ... and {len(_UNMARKED_DATABASE_SKIPS) - 30} more")
+
+
 def pytest_sessionfinish(session: pytest.Session) -> None:
     """Record the end of a run that used the test stack, so the idle clock starts at the end."""
     if _STACK_USED:

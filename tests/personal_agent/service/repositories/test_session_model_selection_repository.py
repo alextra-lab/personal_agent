@@ -79,6 +79,7 @@ async def _cleanup(db, user_id, session_id) -> None:
     await db.commit()
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_get_missing_returns_none():
     """A role with no stored selection reads None (caller applies the default)."""
@@ -93,6 +94,7 @@ async def test_get_missing_returns_none():
             await _cleanup(db, user_id, session_id)
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_upsert_inserts_then_updates_in_place():
     """A second upsert for the same (session, role) updates rather than duplicates."""
@@ -122,6 +124,7 @@ async def test_upsert_inserts_then_updates_in_place():
             await _cleanup(db, user_id, session_id)
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_get_all_returns_role_map():
     """get_all returns every stored role → deployment key for the session."""

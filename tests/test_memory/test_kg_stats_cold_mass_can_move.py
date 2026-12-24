@@ -21,6 +21,10 @@ from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
 from personal_agent.memory.kg_stats_aggregate import aggregate_kg_stats, write_kg_stats
 from personal_agent.memory.service import MemoryService
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 _MARKER = "fre1210_ac3"
 
 

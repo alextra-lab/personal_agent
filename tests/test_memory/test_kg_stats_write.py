@@ -31,6 +31,7 @@ async def pg_conn():
         await conn.close()
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_write_kg_stats_round_trips(pg_conn: asyncpg.Connection) -> None:
     """Every row is written and readable back by its metric_name."""

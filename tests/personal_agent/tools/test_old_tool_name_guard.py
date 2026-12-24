@@ -42,22 +42,11 @@ ALLOWED: Mapping[str, frozenset[str]] = {
     # The FRE-1517 audit reads old events.
     "scripts/eval/fre1517/tool_audit/buckets.py": frozenset({f'LEGACY_TOOL = "{_OLD}"'}),
     "scripts/eval/fre1517/tool_audit/calls.py": frozenset({f'LEGACY_REFUSED = "{_OLD}_refused"'}),
-    # The FRE-1594 spike reads a stored capture of a request that held the old tool.
-    "scripts/eval/fre1594/reveal.py": frozenset({f'REMOVED_TOOL = "{_OLD}"'}),
 }
-# Historical documents: they describe a run on the old tool, or hold the text of the stored
-# capture that the spike transforms. The exact lines are listed, with <OLD> for the old name, so a
+# Historical documents: they describe a run on the old tool. The exact lines are listed, with
+# <OLD> for the old name, so a
 # new use of it in one of these files fails the guard too.
 _HISTORICAL_LINES: Mapping[str, tuple[str, ...]] = {
-    "scripts/eval/fre1594/README.md": (
-        "| 1 | The base request: the captured primary request, without `<OLD>` (the tool and every mention of it), with the `log-search` and `model-latency` catalog lines (`scenarios.yaml`), the old skill names renamed everywhere (the `read_skill` enum and examples, the cross-references), and the prompt. The build refuses a body that still names an old skill or `<OLD>`. | 1: a `read_skill` call names the prompt's skill |",
-        "capture must hold `<OLD>`, and its system prompt must hold the `query-elasticsearch` and",
-    ),
-    "scripts/eval/fre1594/scenarios.yaml": (
-        "# `system_edits` removes the two other mentions of `<OLD>` from the captured system prompt",
-        '- old: "- read_only: <OLD>, read, read_skill"',
-        '- old: "Starts with the <OLD> tool for event data and uses curl for the budget snapshot and the Captain\'s Log, which the tool does not read."',
-    ),
     "scripts/eval/fre1517/spot_retest_stage4.md": (
         "- FRE-1564: workers get read-only tools, `<OLD>` for `general`, and a researcher gets no",
         "- PASS: delivered, and the latency figures come from our own telemetry, through `<OLD>` by a",
@@ -126,11 +115,11 @@ def test_a_seeded_live_use_fails_the_guard(tmp_path: Path) -> None:
 
 
 def test_a_second_use_in_an_allowed_file_fails_the_guard(tmp_path: Path) -> None:
-    path = tmp_path / "scripts" / "eval" / "fre1594"
+    path = tmp_path / "scripts" / "eval" / "fre1517" / "tool_audit"
     path.mkdir(parents=True)
-    (path / "reveal.py").write_text(f'REMOVED_TOOL = "{_OLD}"\nLIVE = "{_OLD}"\n', encoding="utf-8")
+    (path / "buckets.py").write_text(f'LEGACY_TOOL = "{_OLD}"\nLIVE = "{_OLD}"\n', encoding="utf-8")
     found = offences(tmp_path)
-    assert found == [f'scripts/eval/fre1594/reveal.py:2: LIVE = "{_OLD}"']
+    assert found == [f'scripts/eval/fre1517/tool_audit/buckets.py:2: LIVE = "{_OLD}"']
 
 
 def test_the_documents_that_the_ticket_exempts_are_not_scanned(tmp_path: Path) -> None:

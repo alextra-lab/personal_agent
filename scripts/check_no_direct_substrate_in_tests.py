@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail if test/eval scripts contain direct production-substrate access patterns.
 
-Scans Python files under ``tests/``, ``scripts/eval/``, and ``scripts/research/``
+Scans Python files under ``tests/`` and ``scripts/eval/``
 for patterns that indicate raw access to the production Neo4j, Elasticsearch, or
 PostgreSQL substrates, bare ``MemoryService()`` instantiation without mocks, or
 (FRE-1372 AC-3) a ``scripts/eval/`` file driving a turn against the isolated eval
@@ -60,13 +60,12 @@ _EXEMPTION_RE: re.Pattern[str] = re.compile(r"#\s*fre-375-allow")
 # Allowlisted files are skipped entirely — never flagged.
 _ALLOWLISTED_PATHS: frozenset[str] = frozenset(
     {
-        "scripts/research/memory_integration_probe/_common.py",  # read-only research tool
         "scripts/check_no_direct_substrate_in_tests.py",  # this script itself
     }
 )
 
 # Only scan .py files whose path starts with one of these prefixes.
-_SCAN_PREFIXES: tuple[str, ...] = ("tests/", "scripts/eval/", "scripts/research/")
+_SCAN_PREFIXES: tuple[str, ...] = ("tests/", "scripts/eval/")
 
 # Skip any path containing these path segments (e.g. archived experiments).
 _SKIP_SEGMENTS: tuple[str, ...] = ("/archive/",)
@@ -86,12 +85,6 @@ _EVAL_ISOLATION_EXEMPT_PATHS: frozenset[str] = frozenset(
     {
         "scripts/eval/eval_isolation.py",
         "scripts/eval/fre1337_intent_probe/substrate.py",
-        # FRE-1590 Part 2 runs with consolidation off, so it wipes neo4j-eval before every turn
-        # itself and skips IsolatedArmRunner's settle and 150 s idle waits. Each row records
-        # graph_nodes_after, which shows any write that reaches the graph.
-        "scripts/eval/fre1590/help.py",
-        # FRE-1598 reads the arms' /health only; its turns run through fre1590/help.py above.
-        "scripts/eval/fre1598/run.py",
     }
 )
 

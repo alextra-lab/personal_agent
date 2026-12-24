@@ -17,7 +17,7 @@ Three observation layers per case:
    comparisons), expected skills/tools, structural route-mismatch candidate
    (same semantics as the ledger's ``_LABEL_LIE_SQL``; the taxonomy §7.3 *label-lie*
    verdict itself is rubric-derived, not computed here).
-2. **Measurement** (no verdicts) — thinking/tokens/cost/latency per case (spec §7.4).
+2. **Measurement** (no verdicts) — tokens/cost/latency per case (spec §7.4).
 3. **Backend static-prompt surfaces** (observational only — v0.1 prompts, never tuned):
    which surfaces fired (captain's-log capture, reflection, entity extraction,
    within-session compression, tool-result digest) within a bounded ES wait, plus a
@@ -665,7 +665,7 @@ async def sweep_scheduled_surfaces(
 def _measurement_cells(row: RouteTraceRow) -> str:
     """Render the §7.4 measurement columns for one case row."""
     return (
-        f"| {row.gateway_label} | {row.task_type} | {row.thinking_enabled} | "
+        f"| {row.gateway_label} | {row.task_type} | "
         f"{row.input_tokens} | {row.output_tokens} | {row.cost_authoritative_usd:.4f} | "
         f"{row.latency_total_ms} | {row.tool_iteration_count} | {row.sub_agent_count} |"
     )
@@ -806,10 +806,10 @@ def render_markdown(
             lines.append(f"| {f.name} | {f.expected} | {f.actual} | {mark} |")
         lines.append("")
         lines.append(
-            "| gateway_label | task_type | thinking | in_tok | out_tok | cost_usd "
+            "| gateway_label | task_type | in_tok | out_tok | cost_usd "
             "| lat_ms | tool_iters | sub_agents |"
         )
-        lines.append("|---|---|---|---|---|---|---|---|---|")
+        lines.append("|---|---|---|---|---|---|---|---|")
         lines.append(_measurement_cells(row))
         lines.append("")
         lines.extend(_disposition_block(row))

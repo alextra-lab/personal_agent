@@ -31,10 +31,6 @@ DIGEST = "sha256:" + "a" * 64
 # use them. They are not third-party, and a new one needs a review, so each is named here.
 FIRST_PARTY_LATEST_ALLOWLIST = {
     ("docker-compose.eval.yml", "seshat-gateway:latest"),
-    (
-        "scripts/eval/fre1615/docker-compose.fre1615.yml",
-        "${FRE1615_TREATMENT_IMAGE:-seshat-gateway:latest}",
-    ),
 }
 
 

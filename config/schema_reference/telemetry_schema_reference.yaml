@@ -3540,7 +3540,6 @@ sources:
         - planning
         - self_improve
         - tool_use
-      thinking_enabled: boolean
       tool_iteration_count: integer
       tools_used: text[]
       trace_id: uuid

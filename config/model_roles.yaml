@@ -90,7 +90,7 @@ bindings:
   # control (FRE-630 harness): empty_fallback 0.08 vs 0.00, claim_case recall 1/12 vs 3/12.
   entity_extraction:  { deployment: gpt-5.4-mini }
   # FRE-1628: claude_haiku_5_5 was not worse on 7 of 10 blind pairs; the bar was 8
-  # (scripts/eval/fre1628_captains_log_ab).
+  # (the FRE-1628 A/B harness, removed in FRE-1982).
   # FRE-1630 (2026-10-20): gpt-6-luna was not worse on 4 of 10 blind pairs against claude_sonnet;
   # the bar was 8 (same harness, --candidate luna). All 10 Luna reflections stayed on the DSPy
   # path, but only 2 of 10 proposed a change (Sonnet and Haiku: 10 of 10). The judges chose
@@ -122,10 +122,10 @@ bindings:
   # and Amendment B (2026-07-24, summariser is conversation-ONLY — tool metadata
   # removed entirely) had already made false. The binding is still the egress
   # decision because the conversation itself is what egresses.
-  # FRE-1628: claude_haiku_5_5 failed AC-12 of session_digest_eval.py (2 schema_invalid
+  # FRE-1628: claude_haiku_5_5 failed AC-12 of the FRE-1628 session-digest eval (2 schema_invalid
   # digests, recall 7/8), which a same-day Sonnet control passed.
   # FRE-1907 (owner, 2026-12-20): FRE-1902 (2026-12-20) measured local qwen4-35b-a3b in worker
-  # mode as passing AC-8, AC-12 and AC-13 of session_digest_eval.py and as closer to AC-10
+  # mode as passing AC-8, AC-12 and AC-13 of the same eval and as closer to AC-10
   # (0.786, bar 0.85) than the Sonnet control (0.625). Fast mode was worse (0.286). The owner
   # approved the swap. A local outage is a transient MODEL_ERROR/TIMEOUT: retried, never
   # terminal. Rollback: set this back to { deployment: claude_sonnet }.

@@ -340,13 +340,7 @@ AGENT_OWNER_EMAIL=your-cf-access-email@example.com
 # CF_ACCESS_AUD=<application-audience-tag-from-cf-dashboard>
 ```
 
-Before starting the service for the first time after upgrading, run the one-time migration:
-
-```bash
-uv run python scripts/migrate_fre268_add_user_identity.py
-```
-
-This creates the `users` table, adds `user_id` to `sessions`, and backfills all existing sessions to the deployment owner. The script is idempotent — safe to re-run.
+The `users` table and the `sessions.user_id` column are part of `docker/postgres/init.sql` and `docker/postgres/migrations/`. The one-time migration script of FRE-268 was removed (FRE-1982) after it ran in production.
 
 **Without Cloudflare Access** (local dev / CLI): set `AGENT_GATEWAY_AUTH_ENABLED=false` (default) and `AGENT_OWNER_EMAIL`. The CLI will resolve to the owner identity automatically. Session isolation is enforced in production via the CF Access email header.
 

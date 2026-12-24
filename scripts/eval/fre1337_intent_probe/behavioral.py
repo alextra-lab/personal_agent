@@ -1,7 +1,7 @@
 """Arm 3 (optional) — a live full turn, behavioral signals read back from ES (AC-4).
 
 Drives the isolated eval gateway (``docker-compose.eval.yml``'s ``seshat-gateway-control``
-on :9002) the way `fre481_decomposition_ab/harness.py` drives the production gateway
+on :9002) the way the FRE-481 decomposition harness (removed in FRE-1982) drove the production gateway
 (including its `wait_for_trace`-style ES-settle polling — a turn's events lag its HTTP
 response), but targets `elasticsearch-eval` (:9202) instead — never production's ES.
 

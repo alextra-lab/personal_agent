@@ -191,7 +191,7 @@ async def test_reconsolidation_does_not_erase_identity(graph: MemoryService) -> 
 async def test_an_orphan_turn_still_carries_identity(graph: MemoryService) -> None:
     """The orphan case, in the exact shape that produced 1828 of them.
 
-    ``scripts/replay_sessions_to_neo4j.py`` called ``_process_capture`` directly,
+    The session replay script (removed in FRE-1982) called ``_process_capture`` directly,
     so no Session node was ever created and the turn could never be linked. Under
     the old edge-only model such a turn was unattributable forever. Its identity
     must now survive on the turn itself, with no Session node in play.

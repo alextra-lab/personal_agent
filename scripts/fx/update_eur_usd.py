@@ -170,6 +170,8 @@ def _write(path: Path, rate: str, month: str) -> None:
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             stream.write(text)
+        # mkstemp gives mode 0600. The file goes into an image, where another user must read it.
+        os.chmod(temp_name, path.stat().st_mode & 0o777)
         os.replace(temp_name, path)
     except BaseException:
         Path(temp_name).unlink(missing_ok=True)

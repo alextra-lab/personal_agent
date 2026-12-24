@@ -192,6 +192,15 @@ def test_check_with_a_source_that_does_not_answer_says_so_in_json(
 # ── the write ──────────────────────────────────────────────────────────────────────────────────
 
 
+def test_the_written_file_keeps_its_mode_so_the_image_can_read_it(
+    script: ModuleType, fx_file: Path
+) -> None:
+    fx_file.chmod(0o644)
+    code, _, _ = _run(script, fx_file, body=_csv(("2026-12", "1.15")), today="2027-01-03")
+    assert code == 0
+    assert fx_file.stat().st_mode & 0o777 == 0o644
+
+
 def test_it_writes_the_file_and_prints_old_new_and_the_limits(
     script: ModuleType, fx_file: Path
 ) -> None:

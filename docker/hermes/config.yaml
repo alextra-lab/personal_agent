@@ -61,7 +61,7 @@ agent:
   # onto the declared set, and the output cap of the provider is 16,384 tokens (`providers.vendor-scaleway`):
   #   glm-5.3                   `medium` goes to the wire as `medium` (the declared set has it). FRE-1699 saw reasoning use
   #                             the whole cap and return no answer, and the catalog default mode is `low` for that reason.
-  #   deepseek-v4.1-flash-1017  `medium` is not in the declared set {low, high}; `clamp_effort` (agent/reasoning_effort.py
+  #   deepseek-v4.1-flash-1214  `medium` is not in the declared set {low, high}; `clamp_effort` (agent/reasoning_effort.py
   #                             :171-201) returns the nearest WEAKER level, `low`. The catalog runs this model at `high` with a cap of 32,768; here the cap is
   #                             half of that, so `low` is the safer default.
   # Measured in the image: route_effort(medium) gives medium for glm-5.3 and low for deepseek; with these two keys
@@ -71,7 +71,7 @@ agent:
   # disabled config alike; measured), and Qwen3.8-27B takes `medium`, which is its catalog default.
   reasoning_overrides:
     glm-5.3: low
-    deepseek-v4.1-flash-1017: low
+    deepseek-v4.1-flash-1214: low
   disabled_toolsets:
     - a2a
     - browser
@@ -336,9 +336,9 @@ providers:
         context_length: 262144
         # The catalog `reasoning_effort_domain`. The DEFAULT is `low` through `agent.reasoning_overrides` (the `agent:` block above).
         reasoning_efforts: [low, medium, high]
-      deepseek-v4.1-flash-1017:
+      deepseek-v4.1-flash-1214:
         context_length: 262144
-        # No `medium`: Scaleway answers 400 for it on this model (config/models.yaml, FRE-1699).
+        # No `medium`: Scaleway answered 400 for it on this model, measured on version 1017 and not yet on 1214 (config/models.yaml, FRE-1699, FRE-1989).
         reasoning_efforts: [low, high]
 
 # Seshat never sends a top-level reasoning_effort for this dialect. Hermes adds one (default

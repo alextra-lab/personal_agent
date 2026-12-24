@@ -258,7 +258,7 @@
       "mode": "chat",
       "output_cost_per_token": 2.987145e-06
     },
-    "scaleway/deepseek-v4.1-flash-1017": {
+    "scaleway/deepseek-v4.1-flash-1214": {
       "input_cost_per_token": 6.6381e-07,
       "litellm_provider": "scaleway",
       "mode": "chat",

@@ -117,13 +117,20 @@ def compose_command(docker: str, compose_file: Path, project_dir: Path) -> list[
 def touch_stamp(stamp: Path, hold_minutes: int = 0) -> None:
     """Record that the stack is in use now, or hold it for ``hold_minutes`` more.
 
+    The time only moves forward. A later run with no hold does not cut short the hold of a user
+    who started the stack by hand.
+
     Args:
         stamp: The stamp file. Its modification time is the time of the last use.
         hold_minutes: Push the time into the future, so the idle clock starts later.
     """
     try:
-        stamp.touch()
         when = time.time() + hold_minutes * 60
+        try:
+            when = max(when, stamp.stat().st_mtime)
+        except OSError:
+            pass  # no stamp yet
+        stamp.touch()
         os.utime(stamp, (when, when))
     except OSError:
         pass  # a stamp that cannot be written only means an earlier stop; never fail a run

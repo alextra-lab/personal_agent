@@ -31,7 +31,7 @@ make test-infra-reset # stop + wipe volumes
   database test `integration`. Do not rely on a stack that happens to be up.
 - A run that does not hold the pytest lock is not protected from the stop for longer than the idle time.
   Every pytest run on this host holds the lock (`flock /tmp/seshat-pytest.lock ...`).
-- Limits: Neo4j has a 256 MB heap, a 64 MB page cache and a 768 MB cap. Elasticsearch has a 256 MB heap and a 1 GB cap.
+- Limits: Neo4j has a 256 MB heap, a 64 MB page cache and a 1 GB cap. Elasticsearch has a 256 MB heap and a 1 GB cap.
 
 **Escape hatch** (acceptance tests against prod-equivalent stack only):
 ```bash

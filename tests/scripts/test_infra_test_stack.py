@@ -257,6 +257,21 @@ def test_ensure_up_survives_a_missing_docker(tmp_path: Path) -> None:
     assert ok is False
 
 
+def test_a_later_run_does_not_cut_a_hold_short(fake_docker: Path, tmp_path: Path) -> None:
+    """`make test-infra-up HOLD=120`, then another worker's run with no hold (FRE-1979)."""
+    kwargs = {
+        "docker": str(fake_docker),
+        "compose_file": COMPOSE_FILE,
+        "project_dir": REPO,
+        "stamp": tmp_path / "stamp",
+        "probe": lambda: True,
+    }
+    stack.ensure_up(hold_minutes=120, **kwargs)  # type: ignore[arg-type]
+    held_until = (tmp_path / "stamp").stat().st_mtime
+    stack.ensure_up(hold_minutes=0, **kwargs)  # type: ignore[arg-type]
+    assert (tmp_path / "stamp").stat().st_mtime >= held_until - 1
+
+
 def test_a_hold_pushes_the_idle_clock_into_the_future(fake_docker: Path, tmp_path: Path) -> None:
     stack.ensure_up(
         docker=str(fake_docker),
@@ -335,10 +350,15 @@ def test_neo4j_and_elasticsearch_have_a_memory_limit_and_a_small_heap() -> None:
     assert es_opts and "-Xmx" in es_opts[0]
 
 
-def test_the_test_compose_file_pins_the_project_name() -> None:
+def test_the_test_compose_file_does_not_pin_the_project_name() -> None:
+    """A pin would make a raw `compose -f` from a worktree act on the shared stack (FRE-1979).
+
+    The script passes `-p seshat` itself. Without a pin, a raw command from a worktree starts a
+    separate project and stays away from the shared containers and volumes.
+    """
     import yaml  # noqa: PLC0415
 
-    assert yaml.safe_load(COMPOSE_FILE.read_text()).get("name") == "seshat"
+    assert "name" not in yaml.safe_load(COMPOSE_FILE.read_text())
 
 
 # ── The systemd unit runs the script with the system Python ───────────────────

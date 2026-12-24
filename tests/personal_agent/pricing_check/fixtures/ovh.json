@@ -1,0 +1,5 @@
+{"addons": [
+{"planCode":"ai-endpoints.qwen-3-8-27b-input_tokens.unit.consumption","pricings":[{"price":40,"strategy":"tiered","type":"consumption"}],"blobs":{"technical":{"modelUnit":"input tokens","name":"Qwen3.8-27B","quantization":"fp8"}}},
+{"planCode":"ai-endpoints.qwen-3-8-27b-output_tokens.unit.consumption","pricings":[{"price":270,"strategy":"tiered","type":"consumption"}],"blobs":{"technical":{"modelUnit":"output tokens","name":"Qwen3.8-27B","quantization":"fp8"}}},
+{"planCode":"ai-endpoints.qwen3-embedding-8b-input_tokens.unit.consumption","pricings":[{"price":10,"strategy":"tiered","type":"consumption"}],"blobs":{"technical":{"modelUnit":"input tokens","name":"Qwen3-Embedding-8B","quantization":"bf16"}}}
+], "locale": {"currencyCode": "EUR", "subsidiary": "FR", "taxRate": 20}}

@@ -35,9 +35,14 @@ from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
+import structlog
 import yaml  # type: ignore[import-untyped]
 
-from personal_agent.config.fx import DEFAULT_EUR_USD_PATH, EurUsdRate
+# The import of the settings below logs. A log line on stdout breaks the JSON of --check (FRE-1988).
+if __name__ == "__main__":  # a test that imports this file keeps its own logging
+    structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
+
+from personal_agent.config.fx import DEFAULT_EUR_USD_PATH, EurUsdRate  # noqa: E402
 
 #: The one source. It is fixed here and not an argument, so that the script reaches one host only.
 ECB_URL = (

@@ -88,7 +88,6 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
         "context_window_max_tokens",
         "conversation_context_strategy",
         "conversation_history_limit_tokens",
-        "conversation_history_limit_tokens_paid",
         "conversation_keep_tool_results",
         "conversation_max_history_messages",
         "debug",

@@ -415,7 +415,6 @@ def _render_latency_description() -> str:
 _ES_MODES = ["NORMAL", "ALERT", "DEGRADED", "RECOVERY"]
 
 search_logs_tool = ToolDefinition(
-    result_retention="session",  # FRE-1990
     name="search_logs",
     description=_render_search_description(),
     category="read_only",
@@ -512,7 +511,6 @@ search_logs_tool = ToolDefinition(
 )
 
 measure_model_latency_tool = ToolDefinition(
-    result_retention="session",  # FRE-1990
     name="measure_model_latency",
     description=_render_latency_description(),
     category="read_only",

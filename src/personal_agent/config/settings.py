@@ -1338,18 +1338,11 @@ class AppConfig(BaseSettings):
         description=(
             "Largest history, in estimated tokens (tiktoken cl100k, which reads 12 to 23 percent "
             "below the Qwen count), that a local model reads when conversation_keep_tool_results "
-            "is on (FRE-1990). Older tool results become short stubs, then whole old turns go."
+            "is on (FRE-1990). Older tool results become short stubs, then whole old turns go. "
+            "A paid model reads no kept tool result: that is a rule, not a setting."
         ),
     )
-    conversation_history_limit_tokens_paid: int = Field(
-        default=0,
-        ge=0,
-        description=(
-            "Largest history of stored tool exchanges that a paid model reads, in estimated "
-            "tokens (FRE-1990). Zero sends none: a paid model gets the user text and the answers "
-            "only, so a result that a local model read never reaches a paid model."
-        ),
-    )
+
     context_window_max_tokens: int = Field(
         default=48000,
         ge=500,

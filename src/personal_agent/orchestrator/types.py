@@ -490,9 +490,9 @@ class ExecutionContext:
     # assistant message. Filled only when ``conversation_keep_tool_results`` is on. The service
     # stores them after the turn.
     turn_tool_rounds: list[list[RetainedCall]] = field(default_factory=list)
-    # FRE-1990: the traces of earlier turns whose replayed results this turn replaced by stubs
+    # FRE-1990: ``(trace_id, call_id)`` of each replayed result that this turn replaced by a stub
     # before the compressor ran. The service stores the mark.
-    evicted_trace_ids: list[str] = field(default_factory=list)
+    evicted_results: list[tuple[str, str]] = field(default_factory=list)
     # FRE-1863: set when a within-turn compaction left the prompt at or over the trigger and the
     # turn was sent to its answer. The gate then does not compact again on the answering call.
     compaction_gave_up: bool = False
@@ -829,8 +829,8 @@ class OrchestratorResult(TypedDict, total=False):
             for a turn that did not.
         tool_rounds: The calls of the turn whose results a later turn may read (FRE-1990). Absent
             when ``conversation_keep_tool_results`` is off.
-        evicted_trace_ids: The traces of earlier turns whose results this turn replaced by stubs
-            (FRE-1990). Absent when none.
+        evicted_results: ``(trace_id, call_id)`` of each result of an earlier turn that this turn
+            replaced by a stub (FRE-1990). Absent when none.
     """
 
     reply: str
@@ -838,4 +838,4 @@ class OrchestratorResult(TypedDict, total=False):
     trace_id: str | None
     error_category: str
     tool_rounds: list[list[RetainedCall]]
-    evicted_trace_ids: list[str]
+    evicted_results: list[tuple[str, str]]

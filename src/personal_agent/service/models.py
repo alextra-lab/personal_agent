@@ -598,7 +598,9 @@ class SessionToolExchangeModel(Base):
     )
     messages: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
     tokens: Mapped[int] = mapped_column(Integer, nullable=False)
-    evicted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    evicted_calls: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default="{}"
+    )
 
 
 class ConsolidationAttemptModel(Base):

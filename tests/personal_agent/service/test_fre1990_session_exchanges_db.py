@@ -1,6 +1,6 @@
 """FRE-1990 (PR 1) — the tool exchanges on real rows of the test Postgres.
 
-The table comes from migration 0057. The fixture applies the migration file itself (it is
+The table comes from migration 0058. The fixture applies the migration file itself (it is
 idempotent), so the test also proves the file. Every test refuses a database other than the test
 stack, because it writes.
 
@@ -39,7 +39,7 @@ _MIGRATION = (
     / "docker"
     / "postgres"
     / "migrations"
-    / "0057_session_tool_exchanges.sql"
+    / "0058_session_tool_exchanges.sql"
 )
 _LOCAL = ActiveDeployment("local-model", True, 131_072, 16_384)
 _PAID = ActiveDeployment("paid-model", False, 200_000, 8_192)
@@ -53,6 +53,8 @@ async def maker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     # The app role cannot run DDL (FRE-808), so the migration runs as the admin role.
     admin = create_async_engine(settings.database_admin_url, poolclass=NullPool)
     async with admin.begin() as conn:
+        # The table is new in this PR: drop an older copy of the test stack, so the file is proved.
+        await conn.execute(text("DROP TABLE IF EXISTS session_tool_exchanges"))
         code = "\n".join(
             line
             for line in _MIGRATION.read_text().splitlines()
@@ -152,7 +154,7 @@ async def test_a_saved_exchange_is_read_back_after_a_new_connection(
             exchanges = await SessionRepository(db).list_tool_exchanges(sid)
         assert [e.trace_id for e in exchanges] == ["t1"]
         assert exchanges[0].messages[1]["content"] == "a.txt"
-        assert exchanges[0].tokens > 0 and exchanges[0].evicted is False
+        assert exchanges[0].tokens > 0 and exchanges[0].evicted == frozenset()
     finally:
         await _drop(maker, sid)
 
@@ -222,7 +224,9 @@ async def test_an_eviction_is_stored_once_and_read_back(
         assert second.messages == first.messages
         async with maker() as db:
             stored = await SessionRepository(db).list_tool_exchanges(sid)
-        assert [e.trace_id for e in stored if e.evicted] == list(first.newly_evicted)
+        assert sorted((e.trace_id, c) for e in stored for c in e.evicted) == sorted(
+            first.newly_evicted
+        )
     finally:
         await _drop(maker, sid)
 
@@ -258,6 +262,118 @@ async def test_deleting_a_session_deletes_its_rows(
         assert await SessionRepository(db).delete(sid) is True
     assert await _count(maker, sid) == 0
     await _drop(maker, sid)
+
+
+def _whole_pairs_in_their_own_turn(messages: list[dict[str, Any]]) -> None:
+    """Every call has its result after it, and the row before a pair is the user row of its turn."""
+    for index, message in enumerate(messages):
+        if message.get("role") == "assistant" and message.get("tool_calls"):
+            wanted = sorted(c["id"] for c in message["tool_calls"])
+            after = index + 1
+            answered = []
+            while after < len(messages) and messages[after]["role"] == "tool":
+                answered.append(messages[after]["tool_call_id"])
+                after += 1
+            assert sorted(answered) == wanted
+            assert messages[index - 1]["role"] == "user"
+            assert messages[index - 1]["trace_id"] == message["trace_id"]
+
+
+async def test_two_turns_at_the_same_time_leave_no_broken_pair(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two saves run together. The rows of the two turns interleave. The history stays clean."""
+    import asyncio
+
+    monkeypatch.setattr(settings, "conversation_keep_tool_results", True)
+    sid = await _new_session(maker)
+    try:
+        rounds = [[RetainedCall("bash", {"command": "ls"}, "a.txt")]]
+        await asyncio.gather(
+            session_exchanges.save_turn_exchange(sid, {"tool_rounds": rounds}, trace_id="tA"),
+            session_exchanges.save_turn_exchange(sid, {"tool_rounds": rounds}, trace_id="tB"),
+        )
+        assert await _count(maker, sid) == 2
+        rows = [
+            {"role": "user", "content": "qA", "trace_id": "tA"},
+            {"role": "user", "content": "qB", "trace_id": "tB"},
+            {"role": "assistant", "content": "aA", "trace_id": "tA"},
+            {"role": "assistant", "content": "aB", "trace_id": "tB"},
+        ]
+        with patch.object(session_exchanges, "resolve_active_deployment", return_value=_LOCAL):
+            loaded = await session_exchanges.load_turn_history(sid, rows, trace_id="t3")
+        assert loaded is not None
+        _whole_pairs_in_their_own_turn(loaded.messages)
+        assert [
+            m["content"]
+            for m in loaded.messages
+            if m["role"] in ("user", "assistant") and not m.get("tool_calls")
+        ] == ["qA", "qB", "aA", "aB"]
+    finally:
+        await _drop(maker, sid)
+
+
+async def test_a_patch_that_deletes_a_turn_leaves_no_replayed_orphan(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A PATCH replaces ``messages``. The row of the deleted turn may stay. It is not replayed."""
+    from personal_agent.service.models import SessionUpdate
+
+    monkeypatch.setattr(settings, "conversation_keep_tool_results", True)
+    sid = await _new_session(maker)
+    try:
+        rounds = [[RetainedCall("bash", {"command": "ls"}, "PAGE-MARKER")]]
+        for trace in ("t1", "t2", "t3"):
+            await session_exchanges.save_turn_exchange(sid, {"tool_rounds": rounds}, trace_id=trace)
+        rows = _rows("t1", "t2", "t3")
+        kept = [row for row in rows if row["trace_id"] != "t2"]
+        async with maker() as db:
+            patched = await SessionRepository(db).update(sid, SessionUpdate(messages=kept))
+        assert patched is not None and len(patched.messages) == 4
+        with patch.object(session_exchanges, "resolve_active_deployment", return_value=_LOCAL):
+            loaded = await session_exchanges.load_turn_history(
+                sid, list(patched.messages), trace_id="t4"
+            )
+        assert loaded is not None
+        _whole_pairs_in_their_own_turn(loaded.messages)
+        assert {m["trace_id"] for m in loaded.messages if m["role"] == "tool"} == {"t1", "t3"}
+        assert await _count(maker, sid) == 3, "the orphan row may stay until the session goes"
+    finally:
+        await _drop(maker, sid)
+
+
+async def test_evicted_marks_are_added_once_and_never_removed(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The mark is a set of call ids. A second write of one id changes nothing."""
+    sid = await _new_session(maker)
+    try:
+        exchange = _exchange("t1")
+        async with maker() as db:
+            repo = SessionRepository(db)
+            await repo.add_tool_exchange(sid, exchange)
+            await repo.mark_tool_results_evicted(sid, [("t1", "call_a")])
+            await repo.mark_tool_results_evicted(sid, [("t1", "call_a"), ("t1", "call_b")])
+        async with maker() as db:
+            stored = await SessionRepository(db).list_tool_exchanges(sid)
+        assert stored[0].evicted == frozenset({"call_a", "call_b"})
+    finally:
+        await _drop(maker, sid)
+
+
+async def test_the_app_role_holds_the_rights_that_the_grant_names(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The migration grants SELECT, INSERT, UPDATE and DELETE to ``seshat_app`` by name."""
+    async with maker() as db:
+        row = await db.execute(
+            text(
+                "SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) "
+                "FROM information_schema.role_table_grants "
+                "WHERE table_name = 'session_tool_exchanges' AND grantee = 'seshat_app'"
+            )
+        )
+        assert row.scalar_one() == "DELETE,INSERT,SELECT,UPDATE"
 
 
 def test_the_consolidation_never_reads_the_table() -> None:

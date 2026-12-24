@@ -1430,50 +1430,61 @@ async def _maybe_pause_for_constraint(
     return ConstraintDecision(action_id, resolution)
 
 
-def _drop_replayed_exchanges_for_paid(ctx: "ExecutionContext", model_key: str) -> None:
-    """Keep the tool exchanges of earlier turns away from a paid model (FRE-1990).
+def _withhold_history(ctx: "ExecutionContext", reader: str, model_key: str | None = None) -> bool:
+    """Give a reader that may not see kept tool results the history of before FRE-1990.
 
-    The service loads them for the model that the session binds. A turn with an image or a PDF
-    answers from the vision role, which can be paid. A deployment that cannot be resolved counts
-    as paid.
+    The service loads the history for the local model that the session binds, up to the history
+    limit. A turn with an image or a PDF answers from the vision role, which can be paid. The
+    paid compressor and a helper read the history too. Each of them gets the user text and the
+    answers, cut to ``conversation_max_history_messages``, and no replayed tool exchange. With the
+    switch off nothing was loaded, so nothing changes.
 
     Args:
-        ctx: Execution context. ``messages`` and ``turn_request_index`` change when it strips.
-        model_key: The deployment key that answers this call.
+        ctx: Execution context. ``messages`` and ``turn_request_index`` change when it cuts.
+        reader: Who reads the history, for the log.
+        model_key: The deployment key that answers. ``None`` means the reader is paid by rule
+            (the compressor). A deployment that cannot be resolved counts as paid.
+
+    Returns:
+        True when messages were removed.
     """
     from personal_agent.config.model_loader import resolve_active_deployment  # noqa: PLC0415
-    from personal_agent.orchestrator.session_history import (  # noqa: PLC0415
-        strip_replayed_exchanges,
-    )
+    from personal_agent.orchestrator.session_history import withhold_history  # noqa: PLC0415
 
-    if not any("trace_id" in m and m.get("role") == "tool" for m in ctx.messages):
-        return
-    deployment = resolve_active_deployment(model_key=model_key)
-    if deployment is not None and deployment.is_local:
-        return
-    removed = strip_replayed_exchanges(ctx.messages, ctx.turn_request_index)
+    if not settings.conversation_keep_tool_results:
+        return False
+    if model_key is not None:
+        deployment = resolve_active_deployment(model_key=model_key)
+        if deployment is not None and deployment.is_local:
+            return False
+    removed = withhold_history(
+        ctx.messages, ctx.turn_request_index, settings.conversation_max_history_messages
+    )
     if removed and ctx.turn_request_index is not None:
         ctx.turn_request_index -= removed
     if removed:
         log.info(
-            "replayed_tool_exchanges_withheld_from_paid_model",
+            "kept_tool_results_withheld",
             trace_id=ctx.trace_id,
             session_id=ctx.session_id,
+            reader=reader,
             model_key=model_key,
             messages_removed=removed,
         )
+    return removed > 0
 
 
 def _evict_replayed_results(
     ctx: "ExecutionContext", target_tokens: int, trigger_tokens: int
 ) -> bool:
-    """Replace the results of earlier turns by stubs, oldest turn first (FRE-1990).
+    """Replace the results of earlier turns by stubs, oldest first, one result at a time.
 
-    Runs before the in-turn compaction. It stops at the first turn after which the prompt is under
-    the target, so the stubs stay as few as the size needs.
+    Runs before the in-turn compaction. It stops at the first result after which the prompt is
+    under the target, so the stubs stay as few as the size needs. The newest replayed result
+    stays.
 
     Args:
-        ctx: Execution context. ``messages`` changes in place, and ``evicted_trace_ids`` grows.
+        ctx: Execution context. ``messages`` changes in place, and ``evicted_results`` grows.
         target_tokens: The size to reach.
         trigger_tokens: The size under which no compaction is needed.
 
@@ -1490,12 +1501,12 @@ def _evict_replayed_results(
     )
     if not done:
         return False
-    ctx.evicted_trace_ids.extend(t for t in done if t not in ctx.evicted_trace_ids)
+    ctx.evicted_results.extend(mark for mark in done if mark not in ctx.evicted_results)
     log.info(
         "replayed_tool_results_evicted",
         trace_id=ctx.trace_id,
         session_id=ctx.session_id,
-        turns=len(done),
+        results=len(done),
         estimated_prompt_tokens=_size(),
         trigger_tokens=trigger_tokens,
     )
@@ -8091,6 +8102,12 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
     # compaction runs only when the stubs are not enough.
     if _evict_replayed_results(ctx, _target, _trigger):
         return
+    # The compressor is a paid call. It reads the history of today, not the stored rows or the
+    # replayed pairs. When that cut is enough, no compressor call is needed.
+    if _withhold_history(ctx, "compressor") and (
+        ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages) < _trigger
+    ):
+        return
     # The most a prompt can hold while a full-size reply still fits the window.
     _hard_limit = max(
         int(_window * settings.within_session_hard_threshold_ratio), _window - _max_out
@@ -8336,7 +8353,7 @@ async def step_llm_call(
             model_key=get_current_selection(model_role.value),
         )
         effective_model_key = _effective_attachment_routing_key(ctx, model_role.value)
-        _drop_replayed_exchanges_for_paid(ctx, effective_model_key)
+        _withhold_history(ctx, "answering_model", effective_model_key)
 
         # ADR-0074 §8c / FRE-693: log the routing decision only when this turn
         # carries a raster image (always evaluated by _resolve_vision_routing_key,
@@ -10079,8 +10096,8 @@ async def execute_task_safe(
         # switch is off, so the result is the one of today.
         if ctx.turn_tool_rounds:
             result["tool_rounds"] = ctx.turn_tool_rounds
-        if ctx.evicted_trace_ids:
-            result["evicted_trace_ids"] = ctx.evicted_trace_ids
+        if ctx.evicted_results:
+            result["evicted_results"] = ctx.evicted_results
 
         if ctx.error:
             # FRE-398: use pre-classified error when available (set by step_llm_call);

@@ -309,7 +309,7 @@ class SessionRepository:
         """
         rows = await self.db.execute(
             text(
-                "SELECT trace_id, messages, tokens, evicted_at FROM session_tool_exchanges "
+                "SELECT trace_id, messages, tokens, evicted_calls FROM session_tool_exchanges "
                 "WHERE session_id = :sid ORDER BY created_at, trace_id"
             ),
             {"sid": session_id},
@@ -319,30 +319,35 @@ class SessionRepository:
                 trace_id=row.trace_id,
                 messages=tuple(row.messages) if isinstance(row.messages, list) else (),
                 tokens=row.tokens,
-                evicted=row.evicted_at is not None,
+                evicted=frozenset(row.evicted_calls or ()),
             )
             for row in rows
         ]
 
-    async def mark_tool_exchanges_evicted(
-        self, session_id: UUID, trace_ids: Collection[str]
+    async def mark_tool_results_evicted(
+        self, session_id: UUID, marks: Collection[tuple[str, str]]
     ) -> None:
-        """Mark exchanges whose results the history limit replaced by stubs (FRE-1990).
+        """Mark results that the history limit replaced by stubs (FRE-1990).
 
         Args:
             session_id: UUID of the session.
-            trace_ids: The traces of the exchanges. An empty collection changes nothing.
+            marks: ``(trace_id, call_id)`` of each result. An empty collection changes nothing.
+                A mark that is already there stays once.
         """
-        if not trace_ids:
-            return
-        await self.db.execute(
-            text(
-                "UPDATE session_tool_exchanges SET evicted_at = NOW() "
-                "WHERE session_id = :sid AND trace_id = ANY(:traces) AND evicted_at IS NULL"
-            ),
-            {"sid": session_id, "traces": list(trace_ids)},
-        )
-        await self.db.commit()
+        by_trace: dict[str, list[str]] = {}
+        for trace_id, call_id in marks:
+            by_trace.setdefault(trace_id, []).append(call_id)
+        for trace_id, call_ids in by_trace.items():
+            await self.db.execute(
+                text(
+                    "UPDATE session_tool_exchanges SET evicted_calls = ARRAY("
+                    "SELECT DISTINCT x FROM unnest(evicted_calls || CAST(:calls AS text[])) AS x) "
+                    "WHERE session_id = :sid AND trace_id = :trace"
+                ),
+                {"sid": session_id, "trace": trace_id, "calls": call_ids},
+            )
+        if by_trace:
+            await self.db.commit()
 
     async def delete(self, session_id: UUID) -> bool:
         """Delete session (internal — no ownership check).

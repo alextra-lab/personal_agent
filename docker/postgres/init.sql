@@ -526,17 +526,18 @@ CREATE TABLE IF NOT EXISTS session_model_selections (
 
 -- The tool results of earlier turns, kept for the next turns (FRE-1990). One row for each turn
 -- that used a tool whose result a later turn may read. `messages` holds whole pairs (the assistant
--- message with its tool calls and the tool messages that answer them). `evicted_at` is set when the
--- history limit first replaced the results by a short stub. The row goes with its session (ON DELETE
--- CASCADE) and with the retention sweep of old sessions. Mirrors
--- docker/postgres/migrations/0057_session_tool_exchanges.sql.
+-- message with its tool calls and the tool messages that answer them). `evicted_calls` holds the
+-- stored ids of the calls whose results the history limit replaced by a stub, one result at a time.
+-- The row goes with its session (ON DELETE CASCADE) and with the retention sweep of old sessions.
+-- Mirrors docker/postgres/migrations/0058_session_tool_exchanges.sql. The grant to seshat_app is
+-- in the app-role grants at the end of this file (ON ALL TABLES).
 CREATE TABLE IF NOT EXISTS session_tool_exchanges (
-    session_id UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
-    trace_id   TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    messages   JSONB NOT NULL,
-    tokens     INTEGER NOT NULL CHECK (tokens >= 0),
-    evicted_at TIMESTAMPTZ,
+    session_id    UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
+    trace_id      TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    messages      JSONB NOT NULL,
+    tokens        INTEGER NOT NULL CHECK (tokens >= 0),
+    evicted_calls TEXT[] NOT NULL DEFAULT '{}',
     PRIMARY KEY (session_id, trace_id)
 );
 

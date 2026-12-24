@@ -318,10 +318,6 @@ _SESSION_TOOLS = frozenset(
         "fetch_url",
         "get_library_docs",
         "perplexity_query",
-        "find_linear_issues",
-        "list_linear_projects",
-        "search_logs",
-        "measure_model_latency",
     }
 )
 
@@ -545,7 +541,7 @@ def _turn_rows(n: int, *, answer: str = "ok") -> list[dict[str, Any]]:
     return [_row("user", f"question {n}", f"t{n}"), _row("assistant", f"{answer} {n}", f"t{n}")]
 
 
-def _exchange(n: int, words: int, *, evicted: bool = False) -> StoredExchange:
+def _exchange(n: int, words: int, *, evicted: frozenset[str] = frozenset()) -> StoredExchange:
     exchange = store_turn(
         [[RetainedCall("fetch_url", {"url": f"https://example.invalid/{n}"}, "lorem " * words)]],
         f"t{n}",
@@ -623,9 +619,9 @@ class TestLoadHistory:
         limit = int(whole.estimated_tokens * 0.8)
         loaded = load_history(rows, exchanges, limit_tokens=limit)
         assert loaded.estimated_tokens <= int(limit * 0.7) or len(loaded.newly_evicted) == 5
-        assert loaded.newly_evicted == tuple(
+        assert [trace for trace, _ in loaded.newly_evicted] == [
             f"t{n}" for n in range(1, len(loaded.newly_evicted) + 1)
-        )
+        ]
         tools = [m["content"] for m in loaded.messages if m["role"] == "tool"]
         stubs = [c for c in tools if c.startswith(EVICTED_PREFIX)]
         assert len(stubs) == len(loaded.newly_evicted) >= 1
@@ -638,7 +634,12 @@ class TestLoadHistory:
         exchanges = [_exchange(n, 4000) for n in range(1, 4)]
         first = load_history(rows, exchanges, limit_tokens=9_000)
         marked = [
-            StoredExchange(e.trace_id, e.messages, e.tokens, e.trace_id in first.newly_evicted)
+            StoredExchange(
+                e.trace_id,
+                e.messages,
+                e.tokens,
+                frozenset(call for trace, call in first.newly_evicted if trace == e.trace_id),
+            )
             for e in exchanges
         ]
         second = load_history(rows, marked, limit_tokens=9_000)
@@ -700,10 +701,9 @@ class TestPaidModelLimit:
 
         monkeypatch.setattr(settings, "conversation_keep_tool_results", True)
         monkeypatch.setattr(settings, "conversation_history_limit_tokens", 60_000)
-        monkeypatch.setattr(settings, "conversation_history_limit_tokens_paid", 0)
         repo = MagicMock()
         repo.list_tool_exchanges = AsyncMock(return_value=[_exchange(1, 50)])
-        repo.mark_tool_exchanges_evicted = AsyncMock()
+        repo.mark_tool_results_evicted = AsyncMock()
         context = MagicMock()
         context.__aenter__ = AsyncMock(return_value=MagicMock())
         context.__aexit__ = AsyncMock(return_value=False)
@@ -869,7 +869,7 @@ class TestStubsBeforeCompressor:
         ):
             await _compact_within_turn_if_needed(ctx)
         assert client.respond.await_count == 0
-        assert ctx.evicted_trace_ids, "the stubs went first"
+        assert ctx.evicted_results, "the stubs went first"
         tools = [m["content"] for m in ctx.messages if m["role"] == "tool"]
         assert any(c.startswith(EVICTED_PREFIX) for c in tools)
         assert not all(c.startswith(EVICTED_PREFIX) for c in tools) or len(tools) == 6
@@ -895,7 +895,7 @@ class TestStubsBeforeCompressor:
             _local_qwen_window(),
         ):
             await _compact_within_turn_if_needed(ctx)
-        assert ctx.evicted_trace_ids, "the stubs still went first"
+        assert ctx.evicted_results, "the stubs still went first"
         assert client.respond.await_count >= 1
 
     def test_the_eviction_touches_nothing_at_or_after_the_request(self) -> None:
@@ -903,7 +903,7 @@ class TestStubsBeforeCompressor:
         ctx = _replayed_ctx(turns=2, words=500, overhead=0, current_words=500)
         before = list(ctx.messages[ctx.turn_request_index :])
         done = evict_replayed_results(ctx.messages, ctx.turn_request_index)
-        assert done == ["t1", "t2"]
+        assert [trace for trace, _ in done] == ["t1"], "the newest replayed result stays whole"
         assert ctx.messages[ctx.turn_request_index :] == before
 
     def test_the_in_turn_stub_equals_the_stub_of_a_later_load(self) -> None:
@@ -912,8 +912,16 @@ class TestStubsBeforeCompressor:
         exchanges = [_exchange(1, 800), _exchange(2, 800)]
         history = load_history(rows, exchanges, limit_tokens=10**9).messages
         messages = [*history, {"role": "user", "content": "now"}]
-        evict_replayed_results(messages, len(history))
-        marked = [StoredExchange(e.trace_id, e.messages, e.tokens, True) for e in exchanges]
+        done = evict_replayed_results(messages, len(history))
+        marked = [
+            StoredExchange(
+                exchanges[0].trace_id,
+                exchanges[0].messages,
+                exchanges[0].tokens,
+                frozenset(call for _, call in done),
+            ),
+            exchanges[1],
+        ]
         later = load_history(rows, marked, limit_tokens=10**9).messages
         assert messages[:-1] == later
 

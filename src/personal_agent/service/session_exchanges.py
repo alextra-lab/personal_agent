@@ -39,16 +39,17 @@ def history_limit_tokens() -> int:
     """Return the history limit for the model that answers this turn.
 
     The limit is the local one for a deployment that runs on the local server and has no price.
-    Any other deployment, and a deployment that cannot be resolved, gets the paid limit (zero
-    by default), so a result that a local model read never reaches a paid model.
+    Any other deployment, and a deployment that cannot be resolved, gets zero: no stored tool
+    exchange. Zero is a rule, not a setting, so a result that a local model read never reaches a
+    paid model.
 
     Returns:
-        The limit in estimated tokens. Zero or less means: send no stored tool exchange.
+        The limit in estimated tokens. Zero means: send no stored tool exchange.
     """
     deployment = resolve_active_deployment("primary")
     if deployment is not None and deployment.is_local:
         return settings.conversation_history_limit_tokens
-    return settings.conversation_history_limit_tokens_paid
+    return 0
 
 
 async def load_turn_history(
@@ -79,7 +80,7 @@ async def load_turn_history(
             exchanges = await repo.list_tool_exchanges(session_id)
             loaded = load_history(stored_rows, exchanges, limit_tokens=limit, trace_id=trace_id)
             if loaded.newly_evicted:
-                await repo.mark_tool_exchanges_evicted(session_id, loaded.newly_evicted)
+                await repo.mark_tool_results_evicted(session_id, loaded.newly_evicted)
     except Exception as exc:  # noqa: BLE001 - the turn must run without the exchanges
         log.error(
             "session_tool_exchange_load_failed",
@@ -115,13 +116,14 @@ async def save_turn_exchange(
     Args:
         session_id: The session.
         result: The orchestrator result. ``tool_rounds`` holds the retained calls, and
-            ``evicted_trace_ids`` the exchanges that the turn replaced by stubs.
+            ``evicted_results`` the ``(trace_id, call_id)`` of each result that the turn replaced
+            by a stub.
         trace_id: The trace of the turn.
     """
     if not settings.conversation_keep_tool_results:
         return
     rounds: Sequence[Sequence[RetainedCall]] = result.get("tool_rounds") or ()
-    evicted: Collection[str] = result.get("evicted_trace_ids") or ()
+    evicted: Collection[tuple[str, str]] = result.get("evicted_results") or ()
     if not rounds and not evicted:
         return
     try:
@@ -130,7 +132,7 @@ async def save_turn_exchange(
             repo = SessionRepository(db)
             if exchange is not None:
                 await repo.add_tool_exchange(session_id, exchange)
-            await repo.mark_tool_exchanges_evicted(session_id, evicted)
+            await repo.mark_tool_results_evicted(session_id, evicted)
     except Exception as exc:  # noqa: BLE001 - a lost exchange costs one re-read, not the answer
         log.error(
             "session_tool_exchange_save_failed",

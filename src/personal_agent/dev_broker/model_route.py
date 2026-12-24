@@ -42,6 +42,7 @@ from personal_agent.dev_broker.ledger import (
     TimedOut,
     TokenGrant,
 )
+from personal_agent.dev_broker.overrides import PriceOverrides
 from personal_agent.dev_broker.request_filter import (
     clean_messages,
     clean_tool_choice,
@@ -230,6 +231,7 @@ class ModelRoute:
         clock: Clock,
         thinking: ThinkingStore | None = None,
         providers: Mapping[str, ProviderDefinition] | None = None,
+        overrides: PriceOverrides | None = None,
     ) -> None:
         """Initialise the route.
 
@@ -242,11 +244,14 @@ class ModelRoute:
             thinking: The store of Sonnet's thinking blocks. A new one when not given.
             providers: The catalog's providers (``load_model_config().providers``). A model with
                 no dialect of its own takes its provider's, as in the client.
+            overrides: The reader of the owner's price edits (FRE-1988). A call then prices with the
+                catalog that it returns. Without it, the call prices with ``catalog``.
         """
         self.config = config
         self._ledger = ledger
         self._dispatcher = dispatcher
         self._catalog = catalog
+        self._overrides = overrides
         self._clock = clock
         self._thinking = thinking if thinking is not None else ThinkingStore()
         self._providers = providers or {}
@@ -300,7 +305,10 @@ class ModelRoute:
         if isinstance(grant, Refusal):
             return self._refused(grant)
 
-        entry = self._catalog.get(model_key)
+        catalog = self._catalog
+        if self._overrides is not None:
+            catalog = await self._overrides.catalog(catalog)
+        entry = catalog.get(model_key)
         if entry is None:
             log.error("dev_broker_model_unpriced", model_key=model_key, trace_id=grant.trace_id.hex)
             return _error(500, "model_unpriced", "the model has no price; refusing the call")

@@ -79,7 +79,9 @@ class TestMigrationText:
 
     def test_init_sql_mirrors_the_migration(self) -> None:
         migration, init = _sql(_MIGRATION), _sql("docker/postgres/init.sql")
-        assert _view_bodies(init) == {k: v for k, v in _view_bodies(migration).items()}, (
+        # broker_overrides is the view of 0057 (FRE-1988), checked in tests/migrations.
+        init_views = {k: v for k, v in _view_bodies(init).items() if k != "broker_overrides"}
+        assert init_views == {k: v for k, v in _view_bodies(migration).items()}, (
             "the views of init.sql differ from the migration"
         )
         assert (

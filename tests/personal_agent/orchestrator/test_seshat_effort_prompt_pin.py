@@ -41,9 +41,10 @@ QUALIFIED_SURFACE = [
     "web_search",
 ]
 
-#: The granted surface now also holds ``probe_services`` (FRE-1803). The planner prompt does not
-#: list it, so the prompt below is the qualified one: the owner stopped a change of it (FRE-1780).
-GRANTED_SURFACE = sorted([*QUALIFIED_SURFACE, "probe_services"])
+#: The granted surface now also holds ``probe_services`` (FRE-1803) and ``price_check`` (FRE-1988).
+#: The planner prompt lists neither, so the prompt below is the qualified one: the owner stopped a
+#: change of it (FRE-1780).
+GRANTED_SURFACE = sorted([*QUALIFIED_SURFACE, "probe_services", "price_check"])
 
 #: ``prompt_hash`` of the planner prompt that the passing D7 run of FRE-1837 qualified (2026-12-06):
 #: ``qwen4-35b-a3b``, llama.cpp ``b13000-8b8de44c2``, ``UD-Q8_K_XL``, mode ``qwen4_thinking_off``,
@@ -68,6 +69,7 @@ def test_the_planner_prompt_does_not_name_probe_services() -> None:
     finally:
         reset_current_effort(token)
     assert "probe_services" not in prompt
+    assert "price_check" not in prompt  # FRE-1988
 
 
 def test_standards_d2_prompt_is_the_qualified_prompt() -> None:

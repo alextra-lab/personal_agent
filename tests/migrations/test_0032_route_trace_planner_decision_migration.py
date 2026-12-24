@@ -4,7 +4,8 @@ Two ephemeral schemas in the test-stack Postgres:
 
 * schema A holds ``route_traces`` built from the ``CREATE TABLE`` statement in ``init.sql``;
 * schema B holds ``route_traces`` built from the ordered migration chain
-  (0009, 0010, 0031, 0032, and 0035 for ADR-0157 D8, FRE-1622).
+  (0009, 0010, 0031, 0032, 0035 for ADR-0157 D8, FRE-1622, and 0055, which drops
+  ``thinking_enabled``, FRE-1422).
 
 AC-1: applying 0032 twice raises no error, and the two schemas have the same columns,
 types, lengths, nullability and defaults. Skips cleanly if the test stack is not running
@@ -36,6 +37,7 @@ _CHAIN = (
     "0031_route_trace_pause_instrumentation.sql",
     "0032_route_trace_planner_decision.sql",
     "0035_route_trace_seshat_effort.sql",
+    "0055_route_traces_drop_thinking_enabled.sql",
 )
 
 NEW_COLUMNS = {

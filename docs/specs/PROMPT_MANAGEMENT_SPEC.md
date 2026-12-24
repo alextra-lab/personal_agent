@@ -282,7 +282,7 @@ The existing ADR-0057 Insights pattern analysis consumer (`insights/`) gains a `
 - Mean rating per `static_prefix_hash` (prompt version)
 - Sessions with mean rating < 1.5 → flag for Captain's Log review
 
-This is modeled on `detect_delegation_patterns()` (ADR-0057 / FRE-247 reference).
+This follows the shape of the delegation-pattern detector of ADR-0057 / FRE-247 (removed in FRE-1982).
 
 ---
 

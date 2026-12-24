@@ -35,7 +35,7 @@ populated by a probe turn. Given FRE-1115 measured 18.7% of the corpus as
 empty-description, that is the residue class most likely to be non-zero.
 
 Deletion is destructive, so every node is snapshotted durably before any
-mutation — the discipline ``sweep_fre868_evict_system_entities.py`` established.
+mutation — the discipline the FRE-868 sweep script (removed in FRE-1982) established.
 """
 
 from __future__ import annotations

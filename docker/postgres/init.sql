@@ -164,7 +164,6 @@ CREATE TABLE IF NOT EXISTS route_traces (
 
     -- Model path
     model_role VARCHAR(40),
-    thinking_enabled BOOLEAN,
     routing_history JSONB,
 
     -- Tools / skills

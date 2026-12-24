@@ -88,7 +88,7 @@ async def test_the_ledger_binds_both_columns_last() -> None:
     await ledger.write(_row(seshat_effort="deep", primary_mode="default"))
 
     args = conn.execute.call_args.args
-    assert "seshat_effort, primary_mode" in args[0] and "$58, $59" in args[0]
+    assert "seshat_effort, primary_mode" in args[0] and "$57, $58" in args[0]
     assert args[-2:] == ("deep", "default")
 
 

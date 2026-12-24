@@ -53,6 +53,3 @@ V1_TO_V2_DETERMINISTIC: Final[dict[str, str]] = {
 V1_CONCEPT_TARGET_TYPES: Final[frozenset[str]] = frozenset(
     {"MethodOrConcept", "DomainOrTopic", "Phenomenon", "QuantityMeasure", "KnowledgeArtifact"}
 )
-
-# The V1-only types retired by V2 — the ones a migration must leave no remnant of (ADR-0109 AC-4).
-V1_RETIRED_TYPES: Final[frozenset[str]] = V1_ENTITY_TYPES - V2_ENTITY_TYPES

@@ -66,5 +66,5 @@ repos:
         name: ADR-0141 AC-6 LLM dispatch confinement (ast-grep)
         entry: uv run python scripts/check_llm_dispatch_confinement.py
         language: system
-        files: ^(src|scripts|experiments|tests)/.*\.py$
+        files: ^(src|scripts|tests)/.*\.py$
         pass_filenames: false

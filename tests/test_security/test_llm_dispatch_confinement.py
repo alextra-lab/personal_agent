@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RULES_DIR = REPO_ROOT / ".ast-grep" / "llm-dispatch-rules"
 TOMBSTONE_RULE = RULES_DIR / "no-local-llm-client.yml"
 DISPATCH_RULE = RULES_DIR / "no-raw-litellm-dispatch.yml"
-TARGETS = ["src/personal_agent", "scripts", "experiments", "tests"]
+TARGETS = ["src/personal_agent", "scripts", "tests"]
 
 
 def _run_ast_grep(

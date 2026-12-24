@@ -747,7 +747,7 @@ class TestTheRetryPathStillWorks:
 
 # ── DSPy does not return (AC-1) ───────────────────────────────────────────────
 
-_SCANNED = ("src", "scripts", "tests", "experiments")
+_SCANNED = ("src", "scripts", "tests")
 _SELF = Path(__file__).resolve()
 
 

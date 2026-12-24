@@ -146,6 +146,7 @@ class TestTheDelete:
             ("org_policy", 502),
             ("not_private", 502),
             ("github_failed", 502),
+            ("program_failed", 502),
         ],
     )
     def test_a_refusal_has_a_status_and_a_reason_text(
@@ -175,7 +176,8 @@ class TestTheDelete:
         )
 
         assert response.status_code == 200
-        assert set(deleted.call_args.kwargs) == {"job_id", "user_id", "now"}
+        # FRE-1975: the object store is the server's own, never the client's.
+        assert set(deleted.call_args.kwargs) == {"job_id", "user_id", "now", "programs"}
         assert "page-other-owner-deadbeef" not in str(deleted.call_args)
 
     def test_a_job_id_that_is_not_a_uuid_is_422(self, running: SimpleNamespace) -> None:

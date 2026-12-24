@@ -295,6 +295,33 @@ export interface DevJobCardData {
    * mean that the job is stopping. Any other result changed nothing and turns the button on again.
    */
   stop_answer?: DevJobStopAnswer | null;
+  /**
+   * FRE-1975: the programs to download. Absent on older cards and empty for a job that offers none,
+   * so the card shows no download either way.
+   */
+  programs?: DevJobProgram[];
+  /**
+   * FRE-1975: why a job that succeeded offers no program (`no_program`, `too_large`, `not_a_program`,
+   * `not_linux_x86_64` or `unavailable`), or null.
+   */
+  program_note?: string | null;
+}
+
+/**
+ * One program that a finished Rust job offers for download (ADR-0159 D8.3, status update of 2026-12-24, FRE-1975). A job
+ * can hold one for each system. The server sends it only for a job that succeeded and whose repo
+ * is not deleted. It holds no storage key.
+ */
+export interface DevJobProgram {
+  /** The system that the program runs on, for example `linux-x86_64`. */
+  system: string;
+  /** The name of the download. */
+  file_name: string;
+  size_bytes: number;
+  /** The SHA-256 of the file, in hex. */
+  sha256: string;
+  /** The lowest glibc version that the program needs, or null when it names none. */
+  libc_floor: string | null;
 }
 
 /**

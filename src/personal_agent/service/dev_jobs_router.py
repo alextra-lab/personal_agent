@@ -1,9 +1,12 @@
 """The owner's list of old coding jobs, and the delete of a job's repo (ADR-0159 D8.3, FRE-1976).
 
 * ``GET /api/v1/dev-jobs`` lists the caller's jobs that have a repo.
-* ``DELETE /api/v1/dev-jobs/{job_id}/repo`` deletes the repo that the job row names.
+* ``DELETE /api/v1/dev-jobs/{job_id}/repo`` deletes the repo that the job row names, and the
+  program that the job holds for download.
+* ``GET /api/v1/dev-jobs/{job_id}/programs/{system}`` downloads the program that a finished Rust job
+  built (FRE-1975).
 
-Both need a verified identity (``get_request_user``). The probe identity never gets here: the
+All need a verified identity (``get_request_user``). The probe identity never gets here: the
 route is not on its list. The delete takes the job id and nothing else. The repo comes from the
 caller's own job row (:func:`personal_agent.dev_agent.repo_delete.delete_job_repo`), so a client
 cannot name a repo. No tool and no model path calls this module: only the owner's tap does.
@@ -11,17 +14,20 @@ cannot name a repo. No tool and no model path calls this module: only the owner'
 
 from __future__ import annotations
 
+import hashlib
+import re
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
 import asyncpg  # type: ignore[import-untyped]
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict
 
 from personal_agent.dev_agent.github_app import GitHubAppHost
 from personal_agent.dev_agent.job_card import card_context
+from personal_agent.dev_agent.program_file import KNOWN_SYSTEMS, program_r2_key
 from personal_agent.dev_agent.repo_delete import (
     LIST_LIMIT,
     DeleteOutcome,
@@ -29,6 +35,8 @@ from personal_agent.dev_agent.repo_delete import (
     list_owner_repos,
 )
 from personal_agent.service.auth import RequestUser, get_request_user
+from personal_agent.storage import get_artifact_store
+from personal_agent.storage.artifact_store import ArtifactStoreError
 
 log = structlog.get_logger(__name__)
 
@@ -90,6 +98,11 @@ _REFUSALS: dict[str, tuple[int, str]] = {
         "The repo is not a private repo of the organization. Nothing was deleted.",
     ),
     "github_failed": (502, "GitHub could not delete the repo. Nothing changed. {detail}"),
+    "program_failed": (
+        502,
+        "The repo is gone from GitHub, but the program file could not be deleted. "
+        "The project is not marked as deleted. Try again.",
+    ),
 }
 
 
@@ -191,6 +204,7 @@ async def delete_dev_job_repo(
         job_id=job_id,
         user_id=request_user.user_id,
         now=datetime.now(timezone.utc),
+        programs=get_artifact_store(),
     )
     if outcome.result not in ("deleted", "already_gone") or outcome.deleted_at is None:
         raise _refusal(outcome)
@@ -205,4 +219,92 @@ async def delete_dev_job_repo(
         repo=repo,
         repo_deleted_at=outcome.deleted_at,
         message=message,
+    )
+
+
+# FRE-1975: the download of a program that a finished job built.
+
+_FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_PROGRAM_SQL = """
+    SELECT g.file_name, g.size_bytes, g.sha256
+      FROM dev_job_programs g JOIN dev_jobs j ON j.id = g.job_id
+     WHERE g.job_id = $1 AND g.system = $2 AND j.user_id = $3
+       AND j.state = 'succeeded' AND j.repo_deleted_at IS NULL
+"""
+
+
+@router.get(
+    "/api/v1/dev-jobs/{job_id}/programs/{system}",
+    responses={
+        200: {
+            "content": {"application/octet-stream": {}},
+            "description": "The program as an attachment.",
+        },
+        404: {"description": "No such program of the caller, or the job did not succeed."},
+        502: {"description": "The stored file does not match its recorded hash."},
+        503: {"description": "No supervisor, or no object store on this deployment."},
+    },
+)
+async def download_dev_job_program(
+    job_id: UUID,
+    system: str,
+    request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
+) -> Response:
+    """Serve the program that the caller's job built, as an attachment (FRE-1975).
+
+    Only the owner of a job that succeeded can download, and only while the repo is not deleted.
+    The response is an attachment with a content type that a browser never shows or runs in the
+    page (``application/octet-stream``, ``nosniff``). There is no public link and no share link.
+    The bytes are hashed again before they leave, and they must match the hash that the gateway
+    recorded when it took the file from the check.
+
+    Args:
+        job_id: The job.
+        system: The system of the program, for example ``linux-x86_64``.
+        request_user: The verified caller. The job must be this user's.
+
+    Returns:
+        The file bytes with the download headers.
+
+    Raises:
+        HTTPException: 404, 502 or 503 as listed in the route responses.
+    """
+    if system not in KNOWN_SYSTEMS:
+        raise HTTPException(status_code=404, detail="No such program.")
+    pool = _pool()
+    row = await pool.fetchrow(_PROGRAM_SQL, job_id, system, request_user.user_id)
+    if row is None or not _FILE_NAME.fullmatch(row["file_name"]):
+        raise HTTPException(status_code=404, detail="No such program.")
+    store = get_artifact_store()
+    if store is None:
+        raise HTTPException(status_code=503, detail=_NOT_AVAILABLE)
+    key = program_r2_key(request_user.user_id, job_id, system)
+    try:
+        body = await store.get(key)
+    except ArtifactStoreError as exc:
+        log.warning("dev_job_program_read_failed", job_id=str(job_id), trace_id=None)
+        raise HTTPException(status_code=502, detail="The program could not be read.") from exc
+    digest = hashlib.sha256(body).hexdigest()
+    if digest != row["sha256"] or len(body) != row["size_bytes"]:
+        log.error("dev_job_program_hash_mismatch", job_id=str(job_id), trace_id=None)
+        raise HTTPException(
+            status_code=502, detail="The stored program does not match its recorded hash."
+        )
+    log.info(
+        "dev_job_program_download",
+        job_id=str(job_id),
+        user_id=str(request_user.user_id),
+        system=system,
+        size=len(body),
+        trace_id=None,
+    )
+    return Response(
+        content=body,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{row["file_name"]}"',
+            "X-Content-Type-Options": "nosniff",
+            "X-Content-SHA256": digest,
+            "Cache-Control": "private, no-store",
+        },
     )

@@ -255,7 +255,7 @@ class TestTheDelete:
         """AC-4: a caller cannot name a repo, so no caller can name one that no row holds."""
         parameters = inspect.signature(delete_job_repo).parameters
         assert not [name for name in parameters if "repo" in name]
-        assert set(parameters) == {"pool", "host", "job_id", "user_id", "now"}
+        assert set(parameters) == {"pool", "host", "job_id", "user_id", "now", "programs"}
 
     async def test_a_name_in_the_row_that_breaks_the_convention_is_never_sent(
         self, make_job: MakeJob, pool: asyncpg.Pool

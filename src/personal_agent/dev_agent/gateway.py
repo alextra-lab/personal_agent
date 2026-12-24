@@ -293,6 +293,7 @@ async def start_supervisor() -> RunningSupervisor | None:
             host=GitHubAppHost(github, http),
             pages=get_artifact_store(),
             checker=launcher,
+            programs=get_artifact_store(),
         ),
         policy=policy,
         events=events,

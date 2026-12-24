@@ -11,6 +11,9 @@
  * whenever `main_moved` is not true, because `main` is the only delivery of that kind. A program job (A3.5,
  * FRE-1827; ADR-0159 Amendment 2, FRE-1963) shows the repo link and the result of its check, and no artifact
  * card. While any check runs, the card says that the check ends by itself and cannot be stopped.
+ * A Rust job that succeeded shows its program as a download (FRE-1975, ADR-0159 D8.3, status update of 2026-12-24): the
+ * system, the file, its size and hash, what it needs and how to start it. A failed or stopped job, an
+ * old card and a deleted repo show none. When a job that succeeded has no program, a short line says why.
  * An ended job with a repo has a Delete button (FRE-1976, ADR-0159 D8.3). The owner confirms with a
  * second tap. The card then says "Deleted by you" and shows no repo or branch link. The job, its
  * cost and its page stay.
@@ -21,7 +24,9 @@ import { useEffect, useState } from 'react';
 import type { DevJobCardData, DevJobState } from '@/lib/types';
 import { formatUsd } from '@/lib/dev-job';
 import { jobKindLabel } from '@/lib/devJobKinds';
+import { programNoteText } from '@/lib/devJobPrograms';
 import { ArtifactCard } from './ArtifactCard';
+import { DevJobProgramDownload } from './DevJobProgramDownload';
 import { RepoDeleteControl } from './RepoDeleteControl';
 
 export interface DevJobCardProps {
@@ -196,6 +201,13 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
   const repoDeletedAt = card.repo_deleted_at ?? deletedNow;
   const repoUrl = repoDeletedAt === null ? card.repo_url : null;
   const branchUrl = repoDeletedAt === null ? (card.branch_url ?? null) : null;
+  // FRE-1975: the server sends programs only for a job that succeeded. The card checks again.
+  const programs =
+    card.state === 'succeeded' && repoDeletedAt === null ? (card.programs ?? []) : [];
+  const programNote =
+    card.state === 'succeeded' && repoDeletedAt === null && programs.length === 0
+      ? programNoteText(card.program_note)
+      : null;
   const canDeleteRepo =
     card.ended && repoDeletedAt === null && typeof card.repo === 'string' && card.repo !== '';
 
@@ -299,6 +311,16 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
       {program && card.state === 'succeeded' && card.check_result?.passed === true && (
         <p className="mt-2 text-xs text-ink-muted">
           Check passed: {(card.check_result.steps ?? []).map((s) => s.name).join(', ')}.
+        </p>
+      )}
+
+      {programs.map((entry) => (
+        <DevJobProgramDownload key={entry.system} jobId={card.job_id} program={entry} />
+      ))}
+
+      {programNote !== null && (
+        <p className="mt-2 text-xs text-ink-muted" data-testid="dev-job-program-note">
+          {programNote}
         </p>
       )}
 

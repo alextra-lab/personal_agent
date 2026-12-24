@@ -21,9 +21,14 @@ and the database did not record: the next tap finds no repo, and marks the rows.
 The job row, its cost and its history stay. A published page stays too: it is an artifact of its
 own.
 
-FRE-1975 (the program download of a Rust or Go job) comes after this. Its deletion belongs in
-:func:`delete_job_repo`, between step 3 and step 4, so that a mark never says "deleted" while
-a download is left. Nothing of it is built here.
+FRE-1975: a Rust job can hold a program for download (``dev_job_programs`` and one object for each
+row). The delete removes it between step 3 and step 4:
+
+3b. Delete the object of each program of the owner's rows that name the repo. A failure gives
+    ``program_failed`` and changes nothing, so the rows are not marked while a download is left.
+    Deleting an object that is gone is no error, so the next tap, which finds no repo at GitHub
+    (``already_gone``), repeats it safely.
+4.  The program rows go in the same statement that sets ``repo_deleted_at``.
 """
 
 from __future__ import annotations
@@ -38,7 +43,9 @@ import structlog
 
 from personal_agent.dev_agent.github_app import RepoDeleteRefused
 from personal_agent.dev_agent.jobs import ACTIVE_STATES, END_STATES
+from personal_agent.dev_agent.program_file import program_r2_key
 from personal_agent.exceptions import DevAgentRepoError
+from personal_agent.storage.artifact_store import ArtifactStoreError
 
 log = structlog.get_logger(__name__)
 
@@ -54,6 +61,7 @@ DeleteResult = Literal[
     "org_policy",
     "not_private",
     "github_failed",
+    "program_failed",
 ]
 
 _END_STATE_VALUES: list[str] = sorted(state.value for state in END_STATES)
@@ -65,6 +73,14 @@ class RepoDeleter(Protocol):
 
     async def delete_repo(self, name: str) -> Literal["deleted", "already_gone"]:
         """Delete the repo, or report that GitHub has none of that name."""
+        ...
+
+
+class ProgramDeleter(Protocol):
+    """What the delete needs of the object store. :class:`R2ArtifactStore` in production."""
+
+    async def delete(self, r2_key: str, *, trace_id: str | None = None) -> None:
+        """Delete the object. A missing object is no error."""
         ...
 
 
@@ -177,6 +193,7 @@ async def delete_job_repo(
     job_id: UUID,
     user_id: UUID,
     now: datetime,
+    programs: ProgramDeleter | None = None,
 ) -> DeleteOutcome:
     """Delete the repo that one job row of this owner names, and mark the owner's rows of it.
 
@@ -186,6 +203,9 @@ async def delete_job_repo(
         job_id: The job that the owner tapped.
         user_id: The owner of the connection. The row must be this user's.
         now: The instant of the request. It becomes ``repo_deleted_at``.
+        programs: The object store. A repo whose jobs hold a program is deleted only when this
+            deletes the program first. ``None`` is right for a deployment with no object store,
+            where no program exists.
 
     Returns:
         The outcome. Only ``deleted`` and ``already_gone`` changed the rows.
@@ -224,9 +244,16 @@ async def delete_job_repo(
     except DevAgentRepoError as exc:
         log.warning("dev_job_repo_delete_failed", job_id=str(job_id), trace_id=None)
         return DeleteOutcome("github_failed", repo=repo, detail=str(exc))
-    # FRE-1975: the deletion of a program download goes here, before the rows are marked.
+    # FRE-1975: the programs go before the rows are marked. A mark never says "deleted" while a
+    # download is left.
+    if not await _delete_programs(pool, programs, user_id=user_id, repo=repo, job_id=job_id):
+        return DeleteOutcome("program_failed", repo=repo)
+    # One statement: the program rows go in the same step that marks the repo as deleted.
     marked = await pool.execute(
-        "UPDATE dev_jobs SET repo_deleted_at = $3"
+        "WITH gone AS ("
+        " DELETE FROM dev_job_programs WHERE job_id IN"
+        "  (SELECT id FROM dev_jobs WHERE user_id = $1 AND repo = $2))"
+        " UPDATE dev_jobs SET repo_deleted_at = $3"
         " WHERE user_id = $1 AND repo = $2 AND repo_deleted_at IS NULL",
         user_id,
         repo,
@@ -241,3 +268,48 @@ async def delete_job_repo(
         trace_id=None,
     )
     return DeleteOutcome(answer, repo=repo, deleted_at=now)
+
+
+async def _delete_programs(
+    pool: asyncpg.Pool,
+    programs: ProgramDeleter | None,
+    *,
+    user_id: UUID,
+    repo: str,
+    job_id: UUID,
+) -> bool:
+    """Delete the object of each program of the owner's jobs that name ``repo``.
+
+    Args:
+        pool: The gateway's pool.
+        programs: The object store, or ``None`` when the deployment has none.
+        user_id: The owner. The key is built from this id, never from a stored name.
+        repo: The repo that the owner deletes.
+        job_id: The job that the owner tapped, for the log.
+
+    Returns:
+        ``True`` when no program is left, ``False`` when an object could not be deleted.
+    """
+    rows = await pool.fetch(
+        "SELECT p.job_id, p.system FROM dev_job_programs p JOIN dev_jobs j ON j.id = p.job_id"
+        " WHERE j.user_id = $1 AND j.repo = $2",
+        user_id,
+        repo,
+    )
+    if not rows:
+        return True
+    if programs is None:
+        log.warning("dev_job_program_delete_no_store", job_id=str(job_id), trace_id=None)
+        return False
+    for row in rows:
+        try:
+            await programs.delete(program_r2_key(user_id, row["job_id"], row["system"]))
+        except (ArtifactStoreError, ValueError) as exc:
+            log.warning(
+                "dev_job_program_delete_failed",
+                job_id=str(job_id),
+                error_type=type(exc).__name__,
+                trace_id=None,
+            )
+            return False
+    return True

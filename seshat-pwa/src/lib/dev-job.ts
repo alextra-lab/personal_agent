@@ -9,6 +9,7 @@ import type {
   DevJobCardData,
   DevJobCheckResult,
   DevJobCheckStep,
+  DevJobProgram,
   DevJobState,
   DevJobStopAnswer,
 } from '@/lib/types';
@@ -52,6 +53,32 @@ function parseCheckResult(value: unknown): DevJobCheckResult | null {
     steps.push({ name: r.name, passed: r.passed, messages: messages as string[] });
   }
   return { passed: v.passed === true, steps };
+}
+
+/**
+ * Keep the programs of a card (FRE-1975). A program that lacks a field is dropped, so a bad entry
+ * never shows a button that cannot work. A card with no `programs` field (older than FRE-1975)
+ * gives an empty list.
+ */
+function parsePrograms(value: unknown): DevJobProgram[] {
+  if (!Array.isArray(value)) return [];
+  const programs: DevJobProgram[] = [];
+  for (const raw of value) {
+    if (raw === null || typeof raw !== 'object') continue;
+    const r = raw as Record<string, unknown>;
+    if (typeof r.system !== 'string' || r.system.length === 0) continue;
+    if (typeof r.file_name !== 'string' || r.file_name.length === 0) continue;
+    if (typeof r.size_bytes !== 'number' || !Number.isFinite(r.size_bytes)) continue;
+    if (typeof r.sha256 !== 'string') continue;
+    programs.push({
+      system: r.system,
+      file_name: r.file_name,
+      size_bytes: r.size_bytes,
+      sha256: r.sha256,
+      libc_floor: typeof r.libc_floor === 'string' ? r.libc_floor : null,
+    });
+  }
+  return programs;
 }
 
 /** Keep the budget question only when every field has its shape. A bad one is dropped. */
@@ -132,6 +159,9 @@ export function parseDevJobCard(value: unknown): DevJobCardData | null {
     budget_answer: parseBudgetAnswer(v.budget_answer),
     // Cards before FRE-1948 have no stop result.
     stop_answer: parseStopAnswer(v.stop_answer),
+    // Cards before FRE-1975 have neither field.
+    programs: parsePrograms(v.programs),
+    program_note: typeof v.program_note === 'string' ? v.program_note : null,
   };
 }
 

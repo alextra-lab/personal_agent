@@ -582,6 +582,11 @@ must be the caller's.
   did and the database did not record.
 - **After the delete.** `dev_jobs.repo_deleted_at` is set on every row of the owner that names the repo. The row,
   its cost and its history stay. A published page stays. A fix of that page refuses with `source_repo_deleted`.
+- **A program download goes first (FRE-1975).** Between the GitHub call and the mark, the delete removes the
+  object of each program of the owner's rows that name the repo, and the program rows go in the same statement
+  that sets `repo_deleted_at`. If an object cannot be deleted, the answer is `502` and nothing is marked. The next
+  tap finds no repo at GitHub (`already_gone`) and deletes the object again. A repo whose jobs hold a program
+  needs the object store, or the delete refuses.
 - **Restore.** GitHub can restore a deleted repo for 90 days. Only an owner of the organization can, in the
   organization settings. Seshat cannot.
 - **Deploy.** Apply `0053_dev_jobs_repo_deleted_at.sql` (nullable column, no lock of note) BEFORE the gateway
@@ -686,6 +691,50 @@ shows "Rust program" next to its state. `cargo test` (and `cargo t`) counts as a
 
 The agent's OpenCode config denies reads outside the workspace (`external_directory`), so the agent cannot read
 `/build/cargo/registry` with its read tool. It can still read the sources of a crate with `cat` in the shell.
+
+### The program of a Rust job (ADR-0159 D8.3, status update of 2026-12-24; FRE-1975)
+
+A Rust job that succeeded gives the owner the built program as a download on its job card.
+
+- **Which program.** The check builds a debug binary for the system of the check image: Linux x86-64. The
+  program is the binary that has the name of the root package (`[package].name` of `Cargo.toml`). A repo with
+  more than one binary offers that one. A repo that is only a workspace, a library, or a package whose binary has
+  another name offers none, and the card says so (`program_note`: `no_program`).
+- **How the gateway takes it.** After all five steps passed, and before the check volume is removed, the gateway
+  creates a helper container from the check image id (no network, `/build` read-only) that never starts, and runs
+  `docker cp helper:/build/target/debug/<name> -`. No code of the repo and no code of the image runs. The gateway
+  reads the tar itself: exactly one member, a regular file, the expected name, at most 64 MiB, then the ELF header
+  (64-bit, little-endian, x86-64). It computes the SHA-256 of those bytes. Nothing else of the volume leaves it.
+  The file comes from the check, never from the agent's container. The test and clippy steps run repo code in the
+  same volume; the file is read after them (see the risks in the PR).
+- **A failure never fails the job.** A failed or stopped job gets no program: the read runs only after a passed
+  check, and the card and the route also require the state `succeeded`. If the file cannot be taken (no
+  binary, too large, not an ELF for this system, Docker or the object store failed), the job still succeeds, the
+  card shows no download and one line says why, and the log holds the cause.
+- **What it needs.** The Rust check image is `debian:trixie-slim` (glibc 2.41). A program links glibc and
+  `libgcc_s.so.1` dynamically (measured with a program with no dependency: `GLIBC_2.34` is the highest version it
+  names). The gateway reads the version-needs table of each file and shows the highest `GLIBC_x.y` on the card
+  ("Needs glibc 2.34 or newer"). A dependency can raise it. The program runs on a normal Linux server with that
+  glibc or a newer one (Debian 12 has 2.36, Ubuntu 22.04 has 2.35). It does not run on Alpine (musl) or on a
+  system older than the floor.
+- **Storage.** The table `dev_job_programs` (migration 0054) holds one row for each job and system: the file name,
+  the size, the SHA-256 and the glibc floor. The bytes are one object in the object store under
+  `dev-programs/<user id>/<job id>/<system>`. The key is built from ids, never stored, and it is outside every
+  key layout of the artifact store. The program is not an `artifacts` row: no public URL, no share link, no
+  library list and no search or read tool can reach it. `(job_id, system)` is the key, so one job can hold one
+  program for each system. Only `linux-x86_64` is written.
+- **The download.** `GET /api/v1/dev-jobs/{job_id}/programs/{system}` needs the owner's identity. It answers `404`
+  for a job of another user, a job that did not succeed, a deleted repo, an old job with no program and a system
+  that it does not know. It hashes the bytes again and refuses (`502`) when they do not match the stored hash. The
+  response is `application/octet-stream` with `Content-Disposition: attachment`, `nosniff` and `no-store`. The
+  card fetches it with the owner's request headers and saves the file. The card shows the system, the file name,
+  the size, the SHA-256, what the program needs, and `chmod +x <file>, then ./<file>` (a download has no execute bit).
+- **Delete.** See "Delete the repo of an old job".
+- **Deploy.** Apply `0054_dev_job_programs.sql` with `AGENT_DATABASE_ADMIN_URL` BEFORE the gateway image (the job
+  card query reads the table). Rebuild `seshat-gateway` and `seshat-pwa`. No check image changes. The R2 settings
+  of the gateway must be set, or a passed job shows "could not be saved".
+- **Not built.** A program for the Mac, and any Go program (see the PR for the comparison). Sandbox runs of the
+  program by Seshat. A download list on the `/projects` page.
 
 ### The check of a Python job (ADR-0159 Amendment 1, A3.4; FRE-1827)
 

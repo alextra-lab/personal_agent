@@ -1503,3 +1503,23 @@ export async function deleteDevJobRepo(jobId: string): Promise<DevJobRepoDeleted
   if (!resp.ok) throw await devJobRepoError(resp);
   return resp.json() as Promise<DevJobRepoDeleted>;
 }
+
+/**
+ * Fetch the program that a finished job built (FRE-1975, ADR-0159 D8.3, status update of 2026-12-24).
+ *
+ * The gateway serves it as an attachment to the owner of the job only. The request carries
+ * `authHeaders()` and nothing else, and the URL is no link that works without them.
+ *
+ * @param jobId - The job.
+ * @param system - The system of the program, for example `linux-x86_64`.
+ * @returns The bytes as a Blob.
+ * @throws DevJobRepoError with the server's reason text on any non-2xx response.
+ */
+export async function fetchDevJobProgram(jobId: string, system: string): Promise<Blob> {
+  const resp = await fetch(
+    `${SESHAT_API}/api/v1/dev-jobs/${encodeURIComponent(jobId)}/programs/${encodeURIComponent(system)}`,
+    { headers: authHeaders(), cache: 'no-store' },
+  );
+  if (!resp.ok) throw await devJobRepoError(resp);
+  return resp.blob();
+}

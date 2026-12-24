@@ -500,6 +500,9 @@ async def test_vacuum_analyze_table_uses_a_maintenance_sized_timeout(
         def acquire(self) -> _CapturingAcquireCtx:
             return _CapturingAcquireCtx(real_pool.acquire())
 
+        async def close(self) -> None:  # the fixture teardown closes the repository's pool
+            await real_pool.close()
+
     monkeypatch.setattr(sysgraph_repo, "pool", _CapturingPool())
 
     await sysgraph_repo.vacuum_analyze_table("proposal")

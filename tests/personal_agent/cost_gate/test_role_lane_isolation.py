@@ -169,6 +169,9 @@ def _response(cost: float) -> SimpleNamespace:
 def _provider_mocked(acompletion: AsyncMock, cost: float, tracker: AsyncMock) -> ExitStack:
     """Mock ONLY the provider boundary and the ledger sink — gate and DB are real."""
     stack = ExitStack()
+    # The client refuses to dispatch with no key for its provider. The call is mocked, so any value does.
+    for key in ("anthropic_api_key", "openai_api_key"):
+        stack.enter_context(patch.object(settings, key, "test-key"))
     stack.enter_context(
         patch("personal_agent.llm_client.litellm_client.litellm.acompletion", new=acompletion)
     )

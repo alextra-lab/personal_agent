@@ -112,6 +112,16 @@ async def test_backfill_uses_session_user_id_when_set(
     )
     await _upsert_user(pg_engine, uid, email)
 
+    # run_backfill() refuses to start without the owner's :Person, whoever the test is about.
+    from personal_agent.service.auth import get_or_create_user_by_email
+
+    async with AsyncSession(pg_engine) as db:
+        owner_uid = await get_or_create_user_by_email(db, settings.agent_owner_email)
+        await db.commit()
+    await memory_service.get_or_provision_user_person(
+        user_id=owner_uid, email=settings.agent_owner_email, display_name="Owner"
+    )
+
     session_id = str(uuid4())
     await _insert_session(pg_engine, session_id, uid)
 

@@ -20,11 +20,11 @@ from typing import Any
 
 import pytest
 
+from tests.personal_agent.orchestrator.test_fre1489_volatile_duplication import _episode
 from tests.personal_agent.orchestrator.test_fre1600_stored_history_channel import (
     _SESSION,
     _turn,
 )
-from tests.personal_agent.orchestrator.test_fre1489_volatile_duplication import _episode
 
 GOLDEN = Path(__file__).resolve().parents[2] / "fixtures" / "fre1990_flag_off_wire.json"
 _CLOCK = re.compile(r"Current (date|time): [0-9:\-]+")

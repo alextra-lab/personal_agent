@@ -167,9 +167,10 @@ def _load_session(orchestrator: Any, stored: Sequence[dict[str, Any]]) -> None:
     from personal_agent.config import settings
     from personal_agent.governance.models import Mode
     from personal_agent.orchestrator import Channel
+    from personal_agent.service.app import _apply_history_window
 
-    max_history = settings.conversation_max_history_messages
-    prior = list(stored)[-max_history:] if max_history > 0 else list(stored)
+    # FRE-1990: the real window function of the service, not a copy of its slice.
+    prior, _ = _apply_history_window(stored, settings.conversation_max_history_messages)
     manager = orchestrator.session_manager
     if manager.get_session(_SESSION) is None:
         manager.create_session(Mode.NORMAL, Channel.CHAT, session_id=_SESSION)

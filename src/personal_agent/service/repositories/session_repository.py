@@ -379,24 +379,20 @@ class SessionRepository:
         Returns:
             Number of session rows pruned by this sweep.
         """
-        # FRE-1990: the tool exchanges of a session live as long as its messages. They go first,
-        # with the same condition, in the same transaction.
-        await self.db.execute(
-            text(
-                "DELETE FROM session_tool_exchanges WHERE session_id IN ("
-                "SELECT session_id FROM sessions WHERE purged_at IS NULL "
-                "AND last_active_at < NOW() - make_interval(days => :days))"
-            ),
-            {"days": retention_days},
-        )
+        # FRE-1990: the tool exchanges of a session live as long as its messages. One statement:
+        # the exchanges of the expired sessions go in the same step that clears their messages.
         result = cast(
             CursorResult[Any],
             await self.db.execute(
                 text(
+                    "WITH expired AS ("
+                    "SELECT session_id FROM sessions WHERE purged_at IS NULL "
+                    "AND last_active_at < NOW() - make_interval(days => :days)), "
+                    "gone AS (DELETE FROM session_tool_exchanges "
+                    "WHERE session_id IN (SELECT session_id FROM expired)) "
                     "UPDATE sessions "
                     "SET messages = '[]'::jsonb, revealed_tools = '{}', purged_at = NOW() "
-                    "WHERE purged_at IS NULL "
-                    "AND last_active_at < NOW() - make_interval(days => :days)"
+                    "WHERE session_id IN (SELECT session_id FROM expired)"
                 ),
                 {"days": retention_days},
             ),

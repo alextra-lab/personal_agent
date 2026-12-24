@@ -177,6 +177,18 @@ As built, `total_messages_in_db` counts the history after the service's window c
 (the cut, on every path). `messages_truncated` counts only `step_init`'s own
 `apply_context_window` call (FRE-1673).
 
+**Kept tool results (FRE-1990, switch `conversation_keep_tool_results`, off by default).** With the
+switch on, the service stores the tool exchanges of each turn in the table `session_tool_exchanges`
+(migration 0057) and replays them between the user row and the answer row of the turn. Only a tool
+that declares `result_retention="session"` is stored (`read` for a `/workspace` path only). The
+history limit is `conversation_history_limit_tokens` (60,000 estimated tokens) for a local model and
+`conversation_history_limit_tokens_paid` (0, so none) for a paid one. Over the limit, the oldest
+results become stubs ("tool result removed from this conversation", with the tool, the first
+argument, the size and an id), then whole old turns go. The in-turn compaction replaces replayed
+results by stubs before it calls the paid compressor. With the switch off, the history is the
+20-message cut above and the request is the one of before. The gateway keeps the cut for its own copy.
+Code: `orchestrator/session_history.py`, `service/session_exchanges.py`.
+
 ---
 
 ## Files to create/modify

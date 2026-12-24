@@ -8,6 +8,7 @@ in agent sessions.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -91,9 +92,14 @@ async def test_write_issues_idempotent_insert() -> None:
     # ADR-0088 seam key: per-topology rows are keyed by (trace_id, task_id), so the
     # idempotency conflict target migrated from (trace_id) to (trace_id, task_id).
     assert "ON CONFLICT (trace_id, task_id) DO NOTHING" in sql
-    # 59 bound parameters follow the SQL string (43 + the 14 ADR-0154 D6 columns, FRE-1512,
-    # + the 2 ADR-0157 D8 columns, FRE-1622).
-    assert len(conn.execute.call_args.args) == 60
+    # 58 bound parameters follow the SQL string (43 + the 14 ADR-0154 D6 columns, FRE-1512,
+    # + the 2 ADR-0157 D8 columns, FRE-1622, - the always-empty thinking_enabled, FRE-1422).
+    assert len(conn.execute.call_args.args) == 59
+    # Every column has one placeholder, and the placeholders run $1..$58 with no gap.
+    columns = sql.split("INSERT INTO route_traces (")[1].split(") VALUES")[0]
+    assert len([c for c in columns.replace("\n", " ").split(",") if c.strip()]) == 58
+    assert sorted(set(re.findall(r"\$(\d+)", sql)), key=int) == [str(i) for i in range(1, 59)]
+    assert "thinking_enabled" not in sql
     # Identity params are passed first, as UUIDs; task_id is the third bound param.
     assert conn.execute.call_args.args[1] == row.trace_id
     assert conn.execute.call_args.args[2] == row.session_id
@@ -151,7 +157,6 @@ def _record(**overrides: object) -> dict[str, object]:
         channel="chat",
         gateway_label="memory_recall/single",
         model_role="primary",
-        thinking_enabled=None,
         routing_history=None,
         tool_iteration_count=0,
         tools_used=None,

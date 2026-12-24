@@ -64,10 +64,10 @@ class ProposalSource(str, Enum):
     REFLECTION = "reflection"
     # ADR-0125 D1: migration-only sentinel for a stored entry whose original
     # source predates this field and cannot be recovered. No producer may
-    # construct a ProposedChange with this value — only
-    # scripts/migrate_fre1001_captains_log_source_backfill.py emits it, and
-    # tests/test_captains_log/test_models_adr_0105.py's
-    # test_legacy_unattributable_never_used_by_a_real_producer enforces that.
+    # construct a ProposedChange with this value. The one-time FRE-1001 migration
+    # script was the only emitter; it was removed (FRE-1982) after the Captain's Log
+    # reset of FRE-1609. tests/test_captains_log/test_models_adr_0105.py's
+    # test_legacy_unattributable_never_used_by_a_real_producer still enforces that.
     LEGACY_UNATTRIBUTABLE = "legacy_unattributable"
 
 
@@ -176,7 +176,7 @@ class ProposedChange(BaseModel):
     Most later fields are optional for backward compatibility with existing
     entries — ``source`` is the exception (ADR-0125 D1): it is required, so a
     stored payload written before ADR-0105 introduced it no longer validates
-    as-is. See ``scripts/migrate_fre1001_captains_log_source_backfill.py``.
+    as-is.
     """
 
     what: str = Field(..., description="What to change")

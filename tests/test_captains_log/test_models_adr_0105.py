@@ -5,7 +5,7 @@ Covers:
 - source round-trips through JSON serialization.
 - ADR-0125 D1: source is non-nullable — a write that omits it is rejected, not
   defaulted, and a stored legacy payload without it must be migrated (see
-  scripts/migrate_fre1001_captains_log_source_backfill.py) before it validates.
+  the one-time FRE-1001 migration, since removed) before it validates.
 - ADR-0125 D1: the producer -> dimension mapping is total and build-enforced.
 """
 
@@ -130,8 +130,7 @@ class TestProposedChangeSourceField:
         Not silently accepted. This is the behavior that makes AC-1's
         "no durable derived artifact can be written by a producer whose dimension
         is undeclared" hold for reads of the historical corpus too: a stored
-        legacy entry must go through
-        scripts/migrate_fre1001_captains_log_source_backfill.py (which stamps an
+        legacy entry must go through the one-time FRE-1001 migration (since removed; it stamped an
         explicit ProposalSource.LEGACY_UNATTRIBUTABLE) before it validates again.
         PromotionPipeline.scan_promotable_entries and CaptainLogManager's dedup
         merge path already catch this exception and skip the entry rather than

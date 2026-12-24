@@ -405,7 +405,7 @@ test-cov:
 # ADR-0156 AC-1 (FRE-1575): every line that builds a tool failure must be executed by a test.
 # Runs the unit suite under coverage (7+ min), then the check CI runs.
 tool-failure-coverage:
-	@uv run --with "pytest-cov>=5.0.0" python -m pytest -m "not integration" -q \
+	@uv run --with "pytest-cov==7.1.0" python -m pytest -m "not integration" -q \
 		--cov=src/personal_agent/tools \
 		--cov=src/personal_agent/mcp --cov=src/personal_agent/orchestrator \
 		--cov-report=json:coverage-tools.json

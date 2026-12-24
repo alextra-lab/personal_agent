@@ -13,11 +13,10 @@ instructions, travel planning, sports analysis, home maintenance, a health
 note, cost dashboards — none of which false-positived, because
 ``_COMPUTE_CONTEXT_RE`` requires an algorithm/complexity/hashing/sorting term
 in the same sentence as the performance claim. The raw corpus is not
-committed here (it is the owner's real usage and touches personal content);
-``scripts/research/fre1417_unmeasured_claim_probe.py`` reproduces the alert
-*counts* against live data without ever printing ``full_output``. Human
-adjudication of what an alert means is not automated and is not reproduced
-by the script.
+committed here (it is the owner's real usage and touches personal content).
+The probe script that reproduced the alert *counts* against live data was
+removed in FRE-1982. Human adjudication of what an alert means was never
+automated.
 """
 
 from __future__ import annotations
@@ -28,8 +27,7 @@ from personal_agent.orchestrator.unmeasured_claim import detect_unmeasured_claim
 
 # Real captures, verbatim from production Elasticsearch (SUBAGENT_CAPTURES_INDEX_PREFIX),
 # fetched read-only in the build session on 2026-09-06. Each sha256 lets a reviewer
-# confirm the text below matches the live record via
-# scripts/research/fre1417_unmeasured_claim_probe.py replay.
+# confirm the text below matches the live record.
 
 # trace_id=91f974ff50b843f84c56bf80532bbec1 task_id=657c9160-971e-4bb5-815f-918400538e29
 # The 2026-09-05 incident's "compare the execution times" sub-agent: zero tool calls,

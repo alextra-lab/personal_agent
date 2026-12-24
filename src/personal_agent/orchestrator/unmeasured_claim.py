@@ -34,8 +34,7 @@ _MEASUREMENT_CLAIM_RE = re.compile(
 #: unrelated domain (travel time, cleaning instructions, sports pace) using
 #: the same comparative words never matches — measured empirically at 0/103
 #: false positives against real production sub-agent output (see
-#: tests/personal_agent/orchestrator/test_unmeasured_claim.py and
-#: scripts/research/fre1417_unmeasured_claim_probe.py).
+#: tests/personal_agent/orchestrator/test_unmeasured_claim.py).
 _COMPUTE_CONTEXT_RE = re.compile(
     r"\b(algorithm(?:ic)?s?|complexity|big[- ]?o|O\(\s*[nN]|runtime|execution time|"
     r"sort(?:ing)?|hash(?:ing)?|numpy|quickselect|median|cache|constant factors?|"

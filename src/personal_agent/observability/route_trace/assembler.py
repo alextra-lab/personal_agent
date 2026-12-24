@@ -323,7 +323,6 @@ def assemble_route_trace(
         gateway_label=gateway_label,
         # Model path
         model_role=_enum_value(model_role) if model_role is not None else None,
-        thinking_enabled=None,
         routing_history=tuple(_jsonify(getattr(ctx, "routing_history", None) or [])),
         # Tools / skills
         tool_iteration_count=int(getattr(ctx, "tool_iteration_count", 0) or 0),

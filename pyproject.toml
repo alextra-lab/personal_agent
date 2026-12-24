@@ -126,7 +126,7 @@ override-dependencies = [
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
-norecursedirs = ["tests/archive", ".venv", "venv", "build", "dist", ".git"]
+norecursedirs = [".venv", "venv", "build", "dist", ".git"]
 addopts = [
   "-ra",
   "--strict-markers",
@@ -168,8 +168,6 @@ exclude = [
   ".venv",
   "build",
   "dist",
-  "scripts/archive",
-  "tests/archive",
 ]
 
 [[tool.mypy.overrides]]
@@ -185,7 +183,7 @@ target-version = "py314"
 line-length = 100
 src = ["src"]
 # FRE-1715: *.md — ruff 0.17 formats Markdown code blocks, and src/**/AGENTS.md are out of scope.
-exclude = ["venv", ".venv", "build", "dist", "scripts/archive", "tests/archive", "*.md"]
+exclude = ["venv", ".venv", "build", "dist", "*.md"]
 
 [tool.ruff.lint]
 # Core rule families: errors, warnings, bugbear, imports, and docstrings.

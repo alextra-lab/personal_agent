@@ -69,8 +69,6 @@ class RouteTraceRow:
             "what the gateway decided" half of the ADR-0088 critical boundary field.
         model_role: Selected model tier value (``"primary"``/``"sub_agent"``); ``None``
             if no explicit role was selected.
-        thinking_enabled: Whether extended thinking was enabled, when known; ``None``
-            when no reliable turn-level signal exists.
         routing_history: Per-turn routing decisions (stored as JSONB).
         tool_iteration_count: Number of tool-execution iterations.
         tools_used: Distinct tool names invoked during the turn.
@@ -163,7 +161,6 @@ class RouteTraceRow:
 
     # Model path
     model_role: str | None = None
-    thinking_enabled: bool | None = None
     routing_history: Sequence[Mapping[str, object]] = field(default_factory=tuple)
 
     # Tools / skills

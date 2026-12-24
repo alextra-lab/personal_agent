@@ -29,18 +29,16 @@ personal_agent/
 │   ├── postmortems/           # Incident post-mortems
 │   ├── reference/             # Standards and references (this file, CODING_STANDARDS, PATH_PRIVACY, …)
 │   ├── research/              # Dated research and eval write-ups
-│   ├── runbooks/              # Operational runbooks
 │   ├── specs/                 # COGNITIVE_ARCHITECTURE_REDESIGN_v2, SESHAT_PROGRAM_ARCHITECTURE, …
 │   ├── superpowers/           # plans/ (implementation plans, canonical location) and specs/
 │   ├── README.md
 │   └── VISION_DOC.md
 ├── e2e/                       # artifact-lib/ Playwright render harness
-├── experiments/               # Standalone experiment code (concurrency_research, dspy_prototype, langextract_evaluation)
 ├── functional-spec/           # functional_spec_v0.1.md
 ├── governance/                # README only (enforced policies live in config/governance/)
 ├── infrastructure/            # VPS scripts/ (deploy, hardening) and systemd/ unit files
 ├── models/                    # MODEL_STRATEGY.md
-├── scripts/                   # Operational scripts: dispatch/, eval/, study/, audit/, monitors/, check_*.py guards, migrate_*.py
+├── scripts/                   # Operational scripts: eval/, study/, audit/, monitors/, check_*.py guards, migrate_*.py
 ├── seshat-pwa/                # The PWA web client (Next.js)
 ├── skills/                    # Agent skills: skills/<name>/SKILL.md (ADR-0156) and SKILL_TEMPLATE.md
 ├── src/personal_agent/        # Application package (orchestrator, request_gateway, memory, llm_client, tools, …)
@@ -49,7 +47,7 @@ personal_agent/
 ├── tools/                     # TOOLS_OVERVIEW.md and an SLM-server test script
 ├── CLAUDE.md
 ├── Dockerfile.gateway, Dockerfile.pwa, Dockerfile.filebeat
-├── docker-compose.yml, .cloud.yml, .eval.yml, .study.yml, .test.yml
+├── docker-compose.yml, .cloud.yml, .eval.yml, .eval.mac.yml, .study.yml, .test.yml
 ├── Makefile
 ├── pyproject.toml
 ├── uv.lock
@@ -70,7 +68,6 @@ config
 docker
 docs
 e2e
-experiments
 functional-spec
 governance
 infrastructure

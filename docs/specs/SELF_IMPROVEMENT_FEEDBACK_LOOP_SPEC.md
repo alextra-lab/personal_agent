@@ -142,7 +142,7 @@ This means the insights engine can analyze feedback patterns from local history 
 - **Rejected cancels**: The issue moves to `Canceled`, and its fingerprint is suppressed for `AGENT_FEEDBACK_SUPPRESSION_DAYS`.
 - **Duplicate sets the state**: The `Duplicate` handler moves the issue to `Duplicate` of the original, found by fingerprint. It does not suppress.
 - **Approved moves the state**: The `Approved` handler moves the issue to the `Approved` state. Nothing archives it.
-- **Deferred stays active**: The `Defer` handler records the date only. The revisit window (`AGENT_FEEDBACK_DEFER_REVISIT_DAYS`, default 90) has no consumer.
+- **Deferred stays active**: The `Defer` handler records the date only. No revisit window exists: the setting `AGENT_FEEDBACK_DEFER_REVISIT_DAYS` is not in `settings.py`.
 - **The cap**: Promotion refuses at or above `AGENT_SESHAT_OPEN_TICKET_CAP` (default 10) open `pipeline-filed` tickets. The count excludes `completed`, `canceled` and `duplicate` states (FRE-598). The daily feedback poll logs `issue_budget_warning` from 80 % of the cap.
 - **Initial promotion cap**: 5 issues per pipeline run (`AGENT_PROMOTION_INITIAL_CAP`).
 - **Plan**: paid Linear plan (unlimited issues). The cap is review-bandwidth backpressure, not a billing limit. Tune it to match human triage capacity.
@@ -701,11 +701,6 @@ feedback_max_reevaluations: int = Field(
     default=2,
     ge=1,
     description="Max re-evaluations per issue (Deepen/Too Vague)",
-)
-feedback_defer_revisit_days: int = Field(
-    default=90,
-    ge=7,
-    description="Days before a Deferred issue is captured and archived",
 )
 seshat_open_ticket_cap: int = Field(
     default=10,

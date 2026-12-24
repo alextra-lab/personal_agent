@@ -1604,7 +1604,7 @@ old specialist-agent architecture:
 | **FRE-14** | Orchestrator-as-supervisor pattern | Close | Replaced by gateway decomposition + primary agent planning |
 | **FRE-15** | Coder specialist agent (devstral) | Close | No internal coding specialist. Coding delegates externally |
 | **FRE-16** | Analyst specialist agent (qwen3-8b) | Close | No internal analyst. The primary model handles analysis; sub-agents for parallelism |
-| **FRE-26** | LM Studio sequential processing | Review | Partly addressed by ADR-0029. Keep if LM Studio still used. (LM Studio is no longer used: the local model runs on llama.cpp on the owner's Mac.) |
+| **FRE-26** | LM Studio sequential processing | Review | Partly addressed by ADR-0029. Keep if LM Studio still used. (LM Studio is no longer used: the local model runs on a model server on the owner's Mac.) |
 
 New Linear issues will be created for the three slices, each broken into
 concrete tasks during implementation planning.
@@ -1661,7 +1661,7 @@ The current stack is solid for the work ahead. Pressure points to watch:
 | **PostgreSQL** | Session table growth with multi-turn conversations | If query latency degrades or table exceeds ~10M rows |
 | **Elasticsearch** | Index growth with new telemetry (delegation, expansion, sub-agents) | If cluster size exceeds disk budget. Current lifecycle policies should handle this |
 | **Neo4j** | Graph query performance as entity count grows | After Slice 2 Graphiti experiment. Data-driven decision |
-| **Local model server** (llama.cpp on the owner's Mac, at `AGENT_SLM_BASE_URL`) | Single-model bottleneck. Sub-agent spawning adds inference pressure. Sub-agents on the local model run one at a time (FRE-1380) | If sub-agent parallelism is limited by serving throughput. Cloud deployments already run sub-agents side by side (FRE-1635) |
+| **Local model server** (on the owner's Mac, at `AGENT_SLM_BASE_URL`) | Single-model bottleneck. Sub-agent spawning adds inference pressure. Sub-agents on the local model run one at a time (FRE-1380) | If sub-agent parallelism is limited by serving throughput. Cloud deployments already run sub-agents side by side (FRE-1635) |
 
 Principle: don't migrate proactively. Migrate when telemetry shows a
 bottleneck. The observability stack exists precisely to inform these decisions

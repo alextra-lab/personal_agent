@@ -298,7 +298,7 @@ Source: `llm_client/models.py`, class `ModelConfig`.
 | `summary` | string | no | A one-line description |
 | `dialect` | string \| null | no | The wire vocabulary of the provider. The values are the members of `Dialect`. |
 
-The providers in `config/models.yaml` are `slm_local`, `ovh`, `ovhcloud`, `scaleway`, `openai`, `anthropic` and `voyage`. The provider `slm_local` is the local llama.cpp server. Its address comes from `AGENT_SLM_BASE_URL`.
+The providers in `config/models.yaml` are `slm_local`, `ovh`, `ovhcloud`, `scaleway`, `openai`, `anthropic` and `voyage`. The provider `slm_local` is the local model server. Its address comes from `AGENT_SLM_BASE_URL`.
 
 #### `models` entry (`ModelDefinition`)
 

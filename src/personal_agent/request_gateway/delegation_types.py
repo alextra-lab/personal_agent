@@ -38,7 +38,7 @@ class DelegationPackage:
 
     Args:
         task_id: Unique identifier for this delegation.
-        target_agent: Agent to delegate to (e.g., "claude-code", "codex").
+        target_agent: Agent to delegate to (e.g., "opencode").
         task_description: What the external agent should do.
         context: Structured context about the codebase/project.
         created_at: When the package was created.

@@ -1,0 +1,24 @@
+[Unit]
+Description=Daily check of the age of the EUR to USD rate; one push a week to the owner's phone when it is over 45 days old (FRE-1927)
+Documentation=file:///opt/seshat/config/fx/eur_usd.yaml
+
+[Service]
+Type=oneshot
+User=debian
+Group=debian
+
+# The push goes to the ntfy URL that the backup job keeps (FRE-1881): one root-only file, with a `-` so that a
+# missing file does not stop the unit. The script then logs "no ntfy URL" and fails, and `systemctl status`
+# shows it. Same channel as seshat-disk-check.service.
+EnvironmentFile=-/etc/seshat-backup/ntfy.env
+# The script changes nothing. It writes only the marker of the last push, in /var/lib/seshat-fx-age-check.
+ExecStart=/opt/seshat/scripts/fx/eur-usd-age-check.sh
+StateDirectory=seshat-fx-age-check
+TimeoutStartSec=2min
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+
+StandardOutput=journal
+StandardError=journal

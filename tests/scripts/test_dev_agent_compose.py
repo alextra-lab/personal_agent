@@ -293,6 +293,7 @@ def test_the_broker_environment_is_an_explicit_allowlist(broker: dict[str, objec
         "AGENT_ELASTICSEARCH_URL",
         "AGENT_ELASTICSEARCH_USERNAME",  # FRE-361: its own Elasticsearch user, create_doc only
         "AGENT_ELASTICSEARCH_PASSWORD",
+        "LITELLM_LOCAL_MODEL_COST_MAP",  # FRE-1985: prices from the pinned package, no download
     }
     assert environment["AGENT_ELASTICSEARCH_USERNAME"] == "seshat_dev_broker"
     assert str(environment["AGENT_ELASTICSEARCH_PASSWORD"]) == "${ES_DEV_BROKER_PASSWORD:-}"

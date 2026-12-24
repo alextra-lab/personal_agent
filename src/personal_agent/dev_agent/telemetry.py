@@ -312,6 +312,9 @@ def _is_test_run(program: str, args: list[str]) -> bool:
     if program == "cargo":
         # ``cargo test`` and ``cargo t`` run the tests. ``cargo build --tests`` and ``cargo clippy`` do not.
         return args[:1] in (["test"], ["t"])
+    if program == "go":
+        # ``go test`` runs the tests. ``go build``, ``go vet`` and ``go run`` do not.
+        return args[:1] == ["test"]
     return program == "node" and "--test" in args
 
 

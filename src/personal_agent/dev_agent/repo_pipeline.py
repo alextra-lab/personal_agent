@@ -67,7 +67,6 @@ from personal_agent.dev_agent.program_file import (
     ProgramFile,
     ProgramRejected,
     build_program,
-    program_name,
     program_r2_key,
 )
 from personal_agent.dev_agent.publish_check import (
@@ -106,6 +105,7 @@ from personal_agent.dev_agent.supervisor import Fence, PreparedJob
 from personal_agent.dev_agent.toolchain_check import (
     GO_SPEC,
     RUST_SPEC,
+    ProgramTarget,
     ToolchainCheckLauncher,
     ToolchainCheckResult,
     ToolchainCheckSetup,
@@ -135,6 +135,10 @@ DEFAULT_PYTHON_TEMPLATE_DIR: Path = (
 #: The Rust template (ADR-0159 Amendment 2, B8, FRE-1966), resolved the same way.
 DEFAULT_RUST_TEMPLATE_DIR: Path = (
     Path(__file__).resolve().parents[3] / "config" / "dev_agent" / "rust_template"
+)
+#: The Go template (ADR-0159 Amendment 2, B8, FRE-1968), resolved the same way.
+DEFAULT_GO_TEMPLATE_DIR: Path = (
+    Path(__file__).resolve().parents[3] / "config" / "dev_agent" / "go_template"
 )
 MAIN = "refs/heads/main"
 
@@ -284,6 +288,7 @@ class GitHubRepoPipeline:
         template_dir: Path = DEFAULT_TEMPLATE_DIR,
         python_template_dir: Path = DEFAULT_PYTHON_TEMPLATE_DIR,
         rust_template_dir: Path = DEFAULT_RUST_TEMPLATE_DIR,
+        go_template_dir: Path = DEFAULT_GO_TEMPLATE_DIR,
         mirror: MirrorFactory = _open_mirror,
     ) -> None:
         """Create the pipeline.
@@ -296,12 +301,13 @@ class GitHubRepoPipeline:
             checker: Runs the check containers. ``None`` ends every check ``check_unavailable``.
                 For a ``python`` job it must also run the Python check
                 (:class:`~personal_agent.dev_agent.python_check.PythonCheckLauncher`).
-            programs: Stores the program of a passed Rust check (FRE-1975). ``None`` offers no
+            programs: Stores the program of a passed Rust or Go check (FRE-1975, FRE-1968). ``None`` offers no
                 download, and the card says so.
             notify: Tells the session that the page is published. A failure is logged only.
             template_dir: The page template.
             python_template_dir: The Python template.
             rust_template_dir: The Rust template.
+            go_template_dir: The Go template.
             mirror: Opens a clean mirror. Tests pass a recording one.
         """
         self._pool = pool
@@ -315,6 +321,7 @@ class GitHubRepoPipeline:
             "page": template_dir,
             "python": python_template_dir,
             "rust": rust_template_dir,
+            "go": go_template_dir,
         }
         self._mirror = mirror
 
@@ -1095,10 +1102,7 @@ class GitHubRepoPipeline:
                         timeout=spec.fence_seconds.get(name),
                     )
                 )
-            if (
-                spec.program_system is not None
-                and toolchain_check_result(spec, setup, steps).passed
-            ):
+            if spec.programs and toolchain_check_result(spec, setup, steps).passed:
                 # Read while the check volume still exists, and only after every step passed.
                 try:
                     program_note = await self._offer_program(job, fence, spec, setup, files)
@@ -1129,39 +1133,68 @@ class GitHubRepoPipeline:
         setup: ToolchainCheckSetup,
         files: Mapping[str, bytes],
     ) -> str | None:
-        """Take the built program out of the check volume and store it for download (FRE-1975).
+        """Take the built programs out of the check volume and store them for download (FRE-1975, FRE-1968).
 
-        The program is the binary that has the name of the root package. Docker reads it out of the
-        ``/build`` volume of the independent check. The gateway parses the tar, takes only one
-        regular file of the expected name under the size limit, checks the ELF header, hashes the
-        bytes, puts them in the object store and records the row. A failure here never fails the
-        job: the check passed, and the card then shows no download and says why. Only a lost lease
-        raises.
+        The program is the binary that has the name of the root package (Rust) or of the last element
+        of the module path (Go). Docker reads it out of the ``/build`` volume of the independent check,
+        once for each system of the kind. The gateway parses each tar, takes only one regular file of
+        the expected name under the size limit, checks its header for its system, hashes the bytes,
+        puts them in the object store and records the row. A failure here never fails the job: the
+        check passed, and the card then shows no download and says why. A system that fails does not
+        stop the others. Only a lost lease raises.
 
         Args:
             job: The job, with ``repo``.
             fence: The fence of the job's lease.
-            spec: The kind of the check. It names the system and the folder of the programs.
+            spec: The kind of the check. It names the systems and the folders of the programs.
             setup: The image ids of the check that just passed.
-            files: The repo files at the result commit. ``Cargo.toml`` names the program.
+            files: The repo files at the result commit. The manifest names the program.
 
         Returns:
-            ``None`` when a program is stored. Otherwise the reason: ``no_program``, ``too_large``,
-            ``not_a_program``, ``not_linux_x86_64`` or ``unavailable``.
+            ``None`` when at least one program is stored. Otherwise the reason of the first system
+            that failed: ``no_program``, ``too_large``, ``not_a_program``, ``not_linux_x86_64``,
+            ``not_darwin_arm64`` or ``unavailable``.
 
         Raises:
             LeaseLostError: If the job lost its lease.
         """
-        checker: ToolchainCheckLauncher = self._checker  # type: ignore[assignment]
-        system, folder = spec.program_system, spec.program_dir
-        name = program_name(files.get("Cargo.toml"))
-        if system is None or folder is None or name is None:
+        name = spec.name_of(files.get(spec.manifest or "")) if spec.name_of is not None else None
+        if not spec.programs or name is None:
             return "no_program"
+        notes: list[str] = []
+        for target in spec.programs:
+            note = await self._offer_one_program(job, fence, spec, setup, target, name)
+            if note is not None:
+                notes.append(note)
+                log.warning(
+                    "dev_job_program_not_offered",
+                    job_id=str(job.id),
+                    system=target.system,
+                    reason=note,
+                    trace_id=job.trace_id.hex,
+                )
+        return notes[0] if len(notes) == len(spec.programs) else None
+
+    async def _offer_one_program(
+        self,
+        job: DevJob,
+        fence: Fence,
+        spec: ToolchainSpec,
+        setup: ToolchainCheckSetup,
+        target: ProgramTarget,
+        name: str,
+    ) -> str | None:
+        """Read, check and store the program of one system. See :meth:`_offer_program`."""
+        checker: ToolchainCheckLauncher = self._checker  # type: ignore[assignment]
 
         async def read(conn: asyncpg.Connection) -> BytesResult:
             del conn
             return await checker.copy_toolchain_file(
-                job.id, job.kind, setup, f"{folder}/{name}", MAX_PROGRAM_BYTES + TAR_OVERHEAD_BYTES
+                job.id,
+                job.kind,
+                setup,
+                f"{target.folder}/{name}",
+                MAX_PROGRAM_BYTES + TAR_OVERHEAD_BYTES,
             )
 
         try:
@@ -1172,11 +1205,12 @@ class GitHubRepoPipeline:
                 return "no_program"  # a library, or a package whose binary has another name
             if copied.returncode != 0:
                 raise DevAgentLaunchError(f"docker cp exited with {copied.returncode}")
-            program = build_program(name, system, copied.stdout)
+            program = build_program(name, target.system, copied.stdout)
         except ProgramRejected as exc:
             log.warning(
                 "dev_job_program_refused",
                 job_id=str(job.id),
+                system=target.system,
                 code=exc.code,
                 detail=str(exc)[:200],
                 trace_id=job.trace_id.hex,

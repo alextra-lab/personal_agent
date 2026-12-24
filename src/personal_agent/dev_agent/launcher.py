@@ -108,11 +108,12 @@ def workspace_volume_name(job_id: UUID) -> str:
 
 
 def build_volume_name(job_id: UUID) -> str:
-    """Return the name of a Rust job's build volume (ADR-0159 Amendment 2, B2.4).
+    """Return the name of a Rust or Go job's build volume (ADR-0159 Amendment 2, B2.4).
 
-    It holds ``CARGO_HOME``, the target folder and the temporary files of the agent, outside the
-    workspace, so the handoff never reads it. A named volume has no size cap of its own: the size
-    watcher enforces ``volume_caps_mb`` of the ``rust_agent`` profile.
+    It holds ``CARGO_HOME`` and the target folder (Rust), or ``GOPATH`` and the build cache (Go), and
+    the temporary files of the agent, outside the workspace, so the handoff never reads it. A named
+    volume has no size cap of its own: the size watcher enforces ``volume_caps_mb`` of the
+    ``rust_agent`` or ``go_agent`` profile.
 
     Args:
         job_id: The job.
@@ -628,7 +629,8 @@ class AgentLauncher(Protocol):
         """Start the job's agent container with a new workspace volume.
 
         ``workspace`` is a tar that is copied into the volume before the container starts. ``kind``
-        picks the profile: a ``rust`` job runs in the ``rust_agent`` profile, with a build volume.
+        picks the profile: a ``rust`` job runs in the ``rust_agent`` profile and a ``go`` job in the
+        ``go_agent`` profile, each with a build volume.
         """
         ...
 
@@ -676,6 +678,7 @@ class DockerLauncher:
         rust_check_profile: ContainerProfile | None = None,
         rust_fetch_profile: ContainerProfile | None = None,
         rust_agent_profile: ContainerProfile | None = None,
+        go_agent_profile: ContainerProfile | None = None,
         go_check_profile: ContainerProfile | None = None,
         go_fetch_profile: ContainerProfile | None = None,
         runner: CommandRunner = run_command,
@@ -701,6 +704,8 @@ class DockerLauncher:
             rust_fetch_profile: The ``rust_fetch`` profile. Required for the check of a Rust job.
             rust_agent_profile: The ``rust_agent`` profile. Required to start a Rust job
                 (ADR-0159 Amendment 2, B3, FRE-1966).
+            go_agent_profile: The ``go_agent`` profile. Required to start a Go job
+                (ADR-0159 Amendment 2, B3; FRE-1968).
             go_check_profile: The ``go_check`` profile. Required for the check of a Go job
                 (ADR-0159 Amendment 2, B6.3, FRE-1967).
             go_fetch_profile: The ``go_fetch`` profile. Required for the check of a Go job.
@@ -721,6 +726,7 @@ class DockerLauncher:
         self._rust_check = rust_check_profile
         self._rust_fetch = rust_fetch_profile
         self._rust_agent = rust_agent_profile
+        self._go_agent = go_agent_profile
         self._go_check = go_check_profile
         self._go_fetch = go_fetch_profile
         self._run = runner
@@ -779,24 +785,25 @@ class DockerLauncher:
             server_password: The new OpenCode server password (D6).
             workspace: A tar of the gateway's clone (D8.4). ``docker cp -a`` copies it into the
                 new workspace volume, with the tar's owners, before the container starts.
-            kind: The kind of the job. A ``rust`` job runs in the ``rust_agent`` profile: its own
-                image, a build volume at ``/build`` and no toolkit. Any other kind runs in the
-                ``agent`` profile.
+            kind: The kind of the job. A ``rust`` job runs in the ``rust_agent`` profile and a ``go``
+                job in the ``go_agent`` profile: each has its own image, a build volume at ``/build``
+                and no toolkit. Any other kind runs in the ``agent`` profile.
 
         Raises:
-            DevAgentLaunchError: If the toolkit volume is missing, a ``rust`` job has no
-                ``rust_agent`` profile, or a Docker call fails.
+            DevAgentLaunchError: If the toolkit volume is missing, a ``rust`` or ``go`` job has no
+                profile for its kind, or a Docker call fails.
             DevAgentToolkitError: If a file of the toolkit volume is missing, changed or extra.
         """
         volume = workspace_volume_name(job_id)
         volumes = {"/workspace": volume}
-        if kind == "rust":
-            if self._rust_agent is None:
-                raise DevAgentLaunchError("the launcher has no rust_agent profile")
-            profile = self._rust_agent
+        if kind in ("rust", "go"):
+            chosen = self._rust_agent if kind == "rust" else self._go_agent
+            if chosen is None:
+                raise DevAgentLaunchError(f"the launcher has no {kind}_agent profile")
+            profile = chosen
             volumes["/build"] = build_volume_name(job_id)
         else:
-            # The toolkit is mounted in the agent profile only. A Rust job does not mount it.
+            # The toolkit is mounted in the agent profile only. A Rust or Go job does not mount it.
             await self._verify_toolkit()
             profile = self._profile
             volumes["/srv/artifact-lib"] = self._toolkit

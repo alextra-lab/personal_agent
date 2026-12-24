@@ -1,0 +1,6 @@
+vendor/
+# A binary that `go build` writes in the repo. Build with -o /build/bin/ and none appears.
+/program
+*.test
+*.exe
+*.out

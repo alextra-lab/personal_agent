@@ -43,6 +43,7 @@ async def test_script_computes_latency_only_when_filed_at_exists() -> None:
     assert "ctx._source.hours_to_outcome" in _STAMP_OUTCOME_SCRIPT
 
 
+@pytest.mark.integration
 async def test_live_script_on_the_test_stack() -> None:
     """Run the script on the test Elasticsearch: 3.5 h from filing, and none without filed_at."""
     from elasticsearch import AsyncElasticsearch

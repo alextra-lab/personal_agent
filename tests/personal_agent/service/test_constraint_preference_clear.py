@@ -19,6 +19,10 @@ from sqlalchemy import text
 from personal_agent.service.auth import RequestUser
 from personal_agent.service.database import AsyncSessionLocal, engine
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 
 def _postgres_available() -> bool:
     try:

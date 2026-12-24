@@ -31,6 +31,10 @@ from personal_agent.memory.reranker import rerank
 from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools.perplexity import perplexity_query_executor
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 _INIT_SQL = Path(__file__).resolve().parents[3] / "docker" / "postgres" / "init.sql"
 _EUR_USD = 1.14
 

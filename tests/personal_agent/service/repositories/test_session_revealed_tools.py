@@ -24,7 +24,8 @@ from personal_agent.service.database import AsyncSessionLocal, engine
 from personal_agent.service.models import SessionUpdate
 from personal_agent.service.repositories.session_repository import SessionRepository
 
-pytestmark = pytest.mark.asyncio
+# FRE-1979: these tests need the test stack (Postgres :5433). An integration run starts it.
+pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
 def _postgres_available() -> bool:

@@ -25,6 +25,10 @@ from personal_agent.memory.models import MemoryQuery, TurnNode
 from personal_agent.memory.service import MemoryService
 from personal_agent.tools.personal_history import recall_personal_history_executor
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 _MARKER = "fre1884b"
 _NYC = (40.7128, -74.006)
 _TOKYO = (35.6762, 139.6503)

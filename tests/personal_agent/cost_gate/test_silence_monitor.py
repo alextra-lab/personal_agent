@@ -326,6 +326,7 @@ async def test_selection_changed_after_day_is_skipped():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_loop_survives_check_failure_and_keeps_polling(
     monkeypatch: pytest.MonkeyPatch,

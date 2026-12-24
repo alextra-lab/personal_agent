@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -266,6 +267,24 @@ def idle_stop(
         return "stopped" if done.returncode == 0 else "stop-failed"
     finally:
         os.close(fd)  # closing the descriptor releases the flock
+
+
+_DATABASE_SKIP = re.compile(r"postgres|neo4j|elasticsearch|test-infra-up|:5433|:7688|:9201", re.I)
+
+
+def is_database_skip(reason: str) -> bool:
+    """Return True when a skip reason says that a test database is not reachable.
+
+    A test that skips for this reason and carries no `integration` mark would run, with the stack up,
+    in a run that never starts the stack. The root conftest lists such tests at the end of a run.
+
+    Args:
+        reason: The text of a skip.
+
+    Returns:
+        True when the reason names a test database.
+    """
+    return bool(_DATABASE_SKIP.search(reason))
 
 
 def session_needs_stack(

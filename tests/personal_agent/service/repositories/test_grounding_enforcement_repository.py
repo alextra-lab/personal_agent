@@ -65,9 +65,11 @@ def test_updated_at_has_server_default() -> None:
     assert not column.nullable
 
 
-pytestmark = pytest.mark.skipif(
-    not _postgres_available(), reason="test-stack Postgres (:5433) unreachable"
-)
+# FRE-1979: these tests need the test stack (Postgres :5433). An integration run starts it.
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not _postgres_available(), reason="test-stack Postgres (:5433) unreachable"),
+]
 
 
 @pytest_asyncio.fixture(autouse=True)

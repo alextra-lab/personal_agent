@@ -17,6 +17,10 @@ from personal_agent.geo.turn_place import TurnPlace
 from personal_agent.memory.models import TurnNode
 from personal_agent.memory.service import MemoryService
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 _MARKER = "fre1884"
 # New York City and Tokyo. The test graph is separate from production.
 _NYC = (40.7128, -74.006)

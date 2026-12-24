@@ -27,8 +27,10 @@ make test-infra-reset # stop + wipe volumes
   name `seshat` is shared with production services, so the code never runs `down` or `--remove-orphans`.
 - Why a timer, not a stop at the end of a run: every run holds the lock until it ends, so the run cannot take
   the lock to stop the stack. A timer also stops a stack that someone started by hand and forgot.
-- Tests that need a database but do not carry the `integration` mark skip when the stack is down. Mark a new
-  database test `integration`. Do not rely on a stack that happens to be up.
+- A test that needs a database carries the `integration` mark (a module `pytestmark`, a class or a test). A unit
+  run does not start the stack, so an unmarked database test would skip there. Do not rely on a stack that
+  happens to be up. The end of a run lists every unmarked test that skipped because a test database was not
+  reachable (`pytest_terminal_summary` in `tests/conftest.py`). The list is a warning, not a failure.
 - A run that does not hold the pytest lock is not protected from the stop for longer than the idle time.
   Every pytest run on this host holds the lock (`flock /tmp/seshat-pytest.lock ...`).
 - Limits: Neo4j has a 256 MB heap, a 64 MB page cache and a 1 GB cap. Elasticsearch has a 256 MB heap and a 1 GB cap.

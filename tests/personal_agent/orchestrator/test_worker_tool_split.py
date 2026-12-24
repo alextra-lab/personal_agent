@@ -52,7 +52,9 @@ PRIVATE = frozenset(
 )
 # Reads nothing private and sends nothing out. `run_python` is here only because its
 # `network` argument is pinned false for a worker (see the governance decision).
-NEUTRAL = frozenset({"run_python", "read_skill"})
+# `price_check` (FRE-1988) does send requests, but to five fixed hosts, from a file, with no
+# argument: nothing of the task or the conversation goes out, so it cannot carry private data.
+NEUTRAL = frozenset({"run_python", "read_skill", "price_check"})
 
 # Tools that change state, send a message, or drive a browser. None may reach a worker.
 SIDE_EFFECTING = frozenset(
@@ -162,6 +164,7 @@ class TestToolsReachTheWorkers:
             "search_logs",
             "measure_model_latency",
             "probe_services",
+            "price_check",
             "notes_search",
             "read_skill",
             "read",

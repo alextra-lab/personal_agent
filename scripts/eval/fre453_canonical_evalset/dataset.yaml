@@ -36,7 +36,8 @@ coverage:
   # claims all three. start_dev_job (ADR-0159 D10,
   # FRE-1687) starts a paid dev-agent job after an approval card; its evaluation is FRE-1689.
   # weather (FRE-1769) has no pedagogical case yet; its live check is the ticket's post-deploy AC-5.
-  allowlist_tools: [get_location, get_library_docs, expand_tool_result, edit, start_dev_job, weather, workspace_publish, ask_owner, calendar_list, calendar_create, calendar_update, calendar_delete]
+  # price_check (FRE-1988) is skill-provided (spend-and-tokens) and read only; it has no case yet.
+  allowlist_tools: [get_location, get_library_docs, expand_tool_result, edit, start_dev_job, weather, workspace_publish, ask_owner, calendar_list, calendar_create, calendar_update, calendar_delete, price_check]
   # MCP tools are enforced at family granularity (a real browser task exercises many
   # mcp_browser_* micro-tools in one turn; per-method cases are meaningless).
   tool_families:

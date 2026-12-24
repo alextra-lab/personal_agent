@@ -343,6 +343,7 @@ WORKER_TYPES: Mapping[WorkerType, WorkerTypeSpec] = MappingProxyType(
                 "search_logs",
                 "measure_model_latency",
                 "probe_services",  # FRE-1803: tests the four backends through the reviewed script
+                "price_check",  # FRE-1988: held so that `general` still sees `spend-and-tokens`
                 "notes_search",
                 "read_skill",
                 # ADR-0156 D9.4: reads only the files its task names in read_paths

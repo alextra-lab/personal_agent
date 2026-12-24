@@ -1531,6 +1531,7 @@ class TestSubAgentToolGrant:
             "search_logs",
             "measure_model_latency",
             "probe_services",
+            "price_check",
             "notes_search",
             "read_skill",
             "read",

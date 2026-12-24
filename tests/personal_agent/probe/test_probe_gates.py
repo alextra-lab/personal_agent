@@ -404,7 +404,7 @@ async def test_the_error_reader_excludes_log_lines_of_a_probe_turn() -> None:
                 name: {"keyword": {"searchable": True, "aggregatable": True}}
                 for name in (
                     "component",
-                    "event",
+                    "event_type",
                     "error_type",
                     "level",
                     "trace_id",

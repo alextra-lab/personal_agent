@@ -7,7 +7,7 @@ identity flows into the ``TraceContext`` passed to the KG backend, where
 the FRE-229 visibility filter scopes per-user private entries while public
 KG entries (the shared substrate) flow freely.
 
-The router delegates to whatever ``KnowledgeGraphProtocol`` implementation is
+The router delegates to whatever knowledge-graph backend is
 attached to ``request.app.state.knowledge_graph``.  The ``MemoryService`` is
 wired directly.
 """
@@ -68,7 +68,7 @@ class StoreEntityResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Dependency: resolve KnowledgeGraphProtocol from app state
+# Dependency: resolve the knowledge-graph backend from app state
 # ---------------------------------------------------------------------------
 
 
@@ -79,7 +79,7 @@ def _get_kg(request: Request) -> Any:
         request: Incoming FastAPI request.
 
     Returns:
-        Object satisfying ``KnowledgeGraphProtocol`` (typically
+        The knowledge-graph backend (typically
         :class:`~personal_agent.memory.service.MemoryService`).
 
     Raises:

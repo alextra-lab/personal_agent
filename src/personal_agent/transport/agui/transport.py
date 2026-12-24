@@ -1,4 +1,4 @@
-"""AG-UI implementation of UITransportProtocol.
+"""AG-UI transport: WebSocket delivery of UI events.
 
 Durably writes internal events to the Postgres ``session_events`` table via
 :class:`~personal_agent.transport.agui.event_buffer.SessionEventBuffer`, then
@@ -7,9 +7,6 @@ The WebSocket endpoint in
 :mod:`personal_agent.transport.agui.ws_endpoint` drains the queue and
 streams events to the connected client; on reconnect, events are replayed
 from Postgres.
-
-This class satisfies :class:`~personal_agent.transport.protocols.UITransportProtocol`
-via structural typing — no explicit base class is required.
 
 See: docs/architecture_decisions/ADR-0075-websocket-transport.md
 """
@@ -984,7 +981,7 @@ async def emit_dev_job(*, session_id: str, payload: dict[str, object]) -> bool:
 class AGUITransport:
     """AG-UI streaming transport via WebSocket.
 
-    Satisfies ``UITransportProtocol`` (structural typing).  Pushes typed
+    Pushes typed
     internal events through the sequenced dual-write path: Postgres for
     durability, bounded asyncio.Queue for real-time delivery.
 

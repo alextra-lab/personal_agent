@@ -321,6 +321,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "recall_similarity_floor",
         "relevance_bounded_recall_enabled",
         "reranker_enabled",
+        "reranker_fallback_enabled",
         "reranker_input_cap",
         "reranker_top_k",
         "structural_arm_enabled",

@@ -1483,9 +1483,26 @@ def _dialect_has_no_reasoning_lever(effective: JSONDict, provider_def: JSONDict)
 
 
 def _check_one_reasoning_declaration(
-    role: str, deployment_key: str, effective: JSONDict, provider_def: JSONDict
+    role: str,
+    deployment_key: str,
+    effective: JSONDict,
+    provider_def: JSONDict,
+    *,
+    verify_wire: bool = True,
 ) -> list[Finding]:
-    """Validate one role-bound deployment's effective reasoning declaration."""
+    """Validate one role-bound deployment's effective reasoning declaration.
+
+    Args:
+        role: The role (or the ``/``-joined open roles) the deployment is checked for.
+        deployment_key: The catalog key of the deployment.
+        effective: The effective reasoning declaration of the deployment.
+        provider_def: The provider row of the deployment.
+        verify_wire: When ``False``, stop before the questions that go to litellm. Those
+            produce policy findings only, so the safety findings stay the same.
+
+    Returns:
+        The findings for this deployment.
+    """
     findings: list[Finding] = []
     where = f"role '{role}' -> deployment '{deployment_key}'"
     placement = provider_def.get("placement")
@@ -1585,6 +1602,11 @@ def _check_one_reasoning_declaration(
     # forwards it. Where litellm's transformation *is* the wire (Anthropic), its
     # map stays the oracle and the probe below still runs.
     if _dialect_declares_effort(effective, provider_def, effort):
+        return findings
+
+    # Everything below asks litellm and yields policy findings only. A caller that
+    # keeps the safety findings alone (the boot path) must not load litellm for it.
+    if not verify_wire:
         return findings
 
     from personal_agent.llm_client.reasoning import (  # noqa: PLC0415 — SDK stays behind the seam
@@ -1749,7 +1771,7 @@ def _resolve_inherit_deployment_key(bindings: JSONDict) -> str | None:
     return primary_deployment
 
 
-def check_reasoning_declaration(root: Path) -> list[Finding]:
+def check_reasoning_declaration(root: Path, *, verify_wire: bool = True) -> list[Finding]:
     """FRE-1007 — every selectable llm deployment declares its reasoning depth, effectively.
 
     The ticket's rule: a scheduled or background model call with no declared
@@ -1777,10 +1799,16 @@ def check_reasoning_declaration(root: Path) -> list[Finding]:
 
     Args:
         root: Repository (or fixture) root holding ``config/``.
+        verify_wire: Ask litellm what each declared value becomes (policy findings).
+            The boot path passes ``False``: it keeps the safety findings only, which
+            do not need litellm, so reading the settings no longer loads the SDK
+            (about 200 MB and 3 s, FRE-1982). CI and pre-commit keep the default.
 
     Returns:
         One **safety** finding per violation — this fails CI and refuses boot,
         rather than warning. Empty when every selectable deployment has declared.
+        With ``verify_wire=True`` it also holds the policy findings of the
+        litellm probe.
     """
     catalog = _load_yaml(root / "config" / "models.yaml")
     matrix = load_matrix(root)
@@ -1834,6 +1862,7 @@ def check_reasoning_declaration(root: Path) -> list[Finding]:
                 deployment_key,
                 _effective_reasoning(_project_default_mode(deployment), binding),
                 provider_def,
+                verify_wire=verify_wire,
             )
         )
         checked.add(deployment_key)
@@ -1850,6 +1879,7 @@ def check_reasoning_declaration(root: Path) -> list[Finding]:
                 deployment_key,
                 _effective_reasoning(_project_default_mode(deployment), {}),
                 provider_def,
+                verify_wire=verify_wire,
             )
         )
     return findings

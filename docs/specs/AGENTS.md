@@ -8,6 +8,7 @@ Technical specifications for agent components and features.
 - `CONTEXT_INTELLIGENCE_SPEC.md` — Context management evolution (Phases 1-4 implemented, EVAL-10 pending)
 - `SELF_IMPROVEMENT_FEEDBACK_LOOP_SPEC.md` — Linear feedback channel (ADR-0040; Phases 1–2 implemented, Phase 3 meta-learning pending)
 - `CAPTAINS_LOG_ES_BACKFILL_SPEC.md` — Backlog item
+- `DEV_BROKER_MEMORY_2026-12.md` — Measured memory of the job broker and options to lower it (FRE-1980; design only)
 
 ## Phase 4 Design Specs (Proposed — Implementation Pending)
 

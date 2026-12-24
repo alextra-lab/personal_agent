@@ -18,6 +18,10 @@ import personal_agent.memory.service as svc
 from personal_agent.config.settings import get_settings
 from personal_agent.memory.service import MemoryService
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 
 @pytest_asyncio.fixture
 async def memory_service():

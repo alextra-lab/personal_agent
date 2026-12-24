@@ -25,6 +25,10 @@ from personal_agent.config import settings
 from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
 from tests.migrations.test_0034_sessions_seshat_effort_migration import pre_0034_statement
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 _DOCKER_DIR = Path(__file__).resolve().parents[2] / "docker" / "postgres"
 _MIGRATION = _DOCKER_DIR / "migrations" / "0033_sessions_revealed_tools.sql"
 

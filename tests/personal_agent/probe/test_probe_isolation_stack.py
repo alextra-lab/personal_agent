@@ -30,6 +30,10 @@ from personal_agent.orchestrator import Channel, Orchestrator
 from personal_agent.second_brain.consolidator import SecondBrainConsolidator
 from tests.test_orchestrator.conftest import configure_mock_llm_client_model_configs
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 _MOD = "personal_agent.second_brain.consolidator"
 
 

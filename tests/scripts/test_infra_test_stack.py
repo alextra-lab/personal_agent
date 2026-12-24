@@ -399,3 +399,40 @@ def test_the_service_unit_runs_the_script_and_keeps_the_real_tmp() -> None:
             if line.startswith("ExecStart")
         ][0]
     )
+
+
+# ── The guard: an unmarked database test that skips for an unreachable stack is visible ─────
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "test-stack Postgres unavailable (Multiple exceptions: [Errno 111] Connect call failed)",
+        "test Postgres :5433 unreachable — run make test-infra-up",
+        "Test Postgres (port 5433) not reachable — run make test-infra-up",
+        "Neo4j not available (docker compose up -d)",
+        "test Elasticsearch is not reachable",
+        "Skipped: test-stack Postgres (:5433) unreachable",
+    ],
+)
+def test_the_reasons_of_the_unmarked_database_tests_are_recognised(reason: str) -> None:
+    assert stack.is_database_skip(reason)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "LLM server unavailable — LLM server at http://localhost:9099/v1/models not reachable",
+        "requires the docker compose CLI",
+        "root can read any file",
+        "Requires PERSONAL_AGENT_INTEGRATION=1 and a live Docker daemon",
+    ],
+)
+def test_other_skip_reasons_are_not_flagged(reason: str) -> None:
+    assert not stack.is_database_skip(reason)
+
+
+def test_the_root_conftest_reports_the_unmarked_database_skips() -> None:
+    source = (REPO / "tests" / "conftest.py").read_text()
+    assert "is_database_skip" in source
+    assert "pytest_terminal_summary" in source

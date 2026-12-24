@@ -497,6 +497,7 @@ def _postgres_available() -> bool:
         return False
 
 
+@pytest.mark.integration
 async def test_a_new_context_reads_the_reveal_from_postgres(layer: _FakeLayer) -> None:
     """Turn 1 reveals and persists; a fresh context (a new process) loads it in step_init."""
     if not _postgres_available():

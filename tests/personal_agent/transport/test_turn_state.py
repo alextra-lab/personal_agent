@@ -137,6 +137,7 @@ async def seeded_session() -> AsyncIterator[UUID]:
         await engine.dispose()
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_store_survives_a_separate_connection_and_merges(seeded_session: UUID) -> None:
     """AC-3 source: saved on one connection, read back on another (a restarted gateway)."""
@@ -167,6 +168,7 @@ async def test_store_survives_a_separate_connection_and_merges(seeded_session: U
     assert other == 1  # a key-level write never clobbers another metadata key
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_clear_tools_resets_only_the_tools_lane(seeded_session: UUID) -> None:
     from personal_agent.service.database import AsyncSessionLocal
@@ -184,6 +186,7 @@ async def test_clear_tools_resets_only_the_tools_lane(seeded_session: UUID) -> N
     assert (loaded["session_context_tokens"], loaded["context_max"]) == (19000, 128000)
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_clear_tools_with_no_stored_reading_stores_nothing(seeded_session: UUID) -> None:
     from personal_agent.service.database import AsyncSessionLocal
@@ -193,6 +196,7 @@ async def test_clear_tools_with_no_stored_reading_stores_nothing(seeded_session:
         assert await TurnStatusStore(db).load(seeded_session) is None
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_save_for_an_unknown_session_is_a_no_op() -> None:
     if not _postgres_available():

@@ -24,6 +24,10 @@ import pytest_asyncio
 from personal_agent.config import settings
 from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
 
+# FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
+# An integration run starts it. A unit run does not, so they are not unit tests.
+pytestmark = pytest.mark.integration
+
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[2] / "docker" / "postgres" / "migrations" / "0026_kg_stats.sql"
 )

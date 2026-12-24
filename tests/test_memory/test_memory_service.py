@@ -48,6 +48,7 @@ async def clean_test_data(memory_service):
 class TestConnectionHandling:
     """Test connection management."""
 
+    @pytest.mark.integration
     @pytest.mark.asyncio
     async def test_connect_success(self):
         """Test successful connection to Neo4j."""
@@ -62,6 +63,7 @@ class TestConnectionHandling:
 
         await service.disconnect()
 
+    @pytest.mark.integration
     @pytest.mark.asyncio
     async def test_disconnect(self, memory_service):
         """Test disconnection from Neo4j."""
@@ -84,6 +86,7 @@ class TestConnectionHandling:
         assert not service.connected
 
 
+@pytest.mark.integration
 class TestConversationCRUD:
     """Test conversation node creation."""
 
@@ -119,6 +122,7 @@ class TestConversationCRUD:
         assert success is True
 
 
+@pytest.mark.integration
 class TestEntityManagement:
     """Test entity node management."""
 
@@ -309,6 +313,7 @@ class TestEntityManagement:
         assert record["ls_type"] == "DATE_TIME"
 
 
+@pytest.mark.integration
 class TestRelationships:
     """Test relationship creation between nodes."""
 
@@ -471,6 +476,7 @@ class TestRelationships:
         )
 
 
+@pytest.mark.integration
 class TestMemoryQueries:
     """Test memory graph queries."""
 
@@ -907,6 +913,7 @@ class TestErrorHandling:
         # value to the caller unless the path names the cause.
         assert result.arms_failed == ["not_connected"]
 
+    @pytest.mark.integration
     @pytest.mark.asyncio
     async def test_query_memory_healthy_run_leaves_arms_failed_empty(
         self, memory_service, clean_test_data
@@ -927,6 +934,7 @@ class TestErrorHandling:
 
         assert result.arms_failed == []
 
+    @pytest.mark.integration
     @pytest.mark.asyncio
     async def test_query_memory_outer_failure_reports_its_own_name(
         self, memory_service, clean_test_data
@@ -941,6 +949,7 @@ class TestErrorHandling:
 
         assert "query_memory" in result.arms_failed
 
+    @pytest.mark.integration
     @pytest.mark.asyncio
     async def test_query_memory_vector_search_failure_reports_its_own_name(
         self, memory_service, clean_test_data

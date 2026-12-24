@@ -1032,6 +1032,14 @@ GRANT USAGE ON SEQUENCE budget_counters_id_seq TO seshat_dev_broker;
 GRANT INSERT, SELECT (id) ON api_costs TO seshat_dev_broker;
 GRANT USAGE ON SEQUENCE api_costs_id_seq TO seshat_dev_broker;
 
+-- The broker reads the owner's price and cap overrides through a view, and has no grant on
+-- settings_overrides itself (FRE-1988; docker/postgres/migrations/0057_broker_override_view.sql).
+CREATE OR REPLACE VIEW broker_overrides AS
+    SELECT parameter, value
+    FROM settings_overrides
+    WHERE parameter LIKE 'deployment.%' OR parameter LIKE 'cap.%';
+GRANT SELECT ON broker_overrides TO seshat_dev_broker;
+
 -- ===========================================================================
 -- seshat_diag_ro — full-read, zero-write diagnostic role (FRE-1490)
 --

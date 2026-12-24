@@ -82,12 +82,13 @@ class TestMigration:
 
 class TestInitSqlMirror:
     def test_the_grants_match_the_migrations(self) -> None:
-        """init.sql holds the grants of 0038 and of 0046 (the pause columns, the month ceiling)."""
-        later = (
-            repo_root() / "docker/postgres/migrations/0046_dev_job_budget_steps.sql"
-        ).read_text()
+        """init.sql holds the grants of 0038, 0046 (pause columns, month ceiling) and 0057 (FRE-1988)."""
+        later = [
+            (repo_root() / f"docker/postgres/migrations/{name}.sql").read_text()
+            for name in ("0046_dev_job_budget_steps", "0057_broker_override_view")
+        ]
         assert sorted(_broker_grants(_init_sql())) == sorted(
-            [*_broker_grants(_migration()), *_broker_grants(later)]
+            [*_broker_grants(_migration()), *(g for text in later for g in _broker_grants(text))]
         )
 
     def test_the_tables_match_the_migration(self) -> None:

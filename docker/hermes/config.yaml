@@ -338,7 +338,7 @@ providers:
         reasoning_efforts: [low, medium, high]
       deepseek-v4.1-flash-1214:
         context_length: 262144
-        # No `medium`: Scaleway answered 400 for it on this model, measured on version 1017 and not yet on 1214 (config/models.yaml, FRE-1699, FRE-1989).
+        # No `medium`: Scaleway answers 400 for it on this model (measured on 1214; config/models.yaml, FRE-1699, FRE-1989).
         reasoning_efforts: [low, high]
 
 # Seshat never sends a top-level reasoning_effort for this dialect. Hermes adds one (default

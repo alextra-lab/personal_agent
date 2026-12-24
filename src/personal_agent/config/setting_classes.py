@@ -205,6 +205,7 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
         "relevance_bounded_recall_enabled",
         "request_monitoring_enabled",
         "reranker_enabled",
+        "reranker_fallback_enabled",
         "reranker_input_cap",
         "reranker_top_k",
         "route_trace_preview_chars",

@@ -43,6 +43,7 @@ import yaml
 from dotenv import dotenv_values
 
 _COMPOSE_FILE = "docker-compose.eval.yml"
+_MAC_COMPOSE_FILE = "docker-compose.eval.mac.yml"
 _GATEWAYS = ("seshat-gateway-control", "seshat-gateway-treatment")
 _INTERPOLATION = re.compile(r"\$\{([A-Z][A-Z0-9_]*)")
 _MANIFEST_VERSION = 1
@@ -54,6 +55,7 @@ SECRET_NAMES: frozenset[str] = frozenset(
         "AGENT_ANTHROPIC_API_KEY",
         "AGENT_OPENAI_API_KEY",
         "AGENT_MANAGED_EMBEDDING_TOKEN",
+        "AGENT_VOYAGE_API_KEY",
         "AGENT_OWNER_EMAIL",
         "AGENT_OWNER_NAME",
     }
@@ -96,22 +98,29 @@ def parity_names(compose_file: Path | None = None) -> list[str]:
     """List the names that the check compares.
 
     Args:
-        compose_file: Path of ``docker-compose.eval.yml``. Defaults to the one in the repository.
+        compose_file: One compose file to read. Defaults to ``docker-compose.eval.yml`` and the
+            Mac override ``docker-compose.eval.mac.yml`` of the repository (the Mac file adds
+            ``AGENT_VOYAGE_API_KEY``, FRE-1925).
 
     Returns:
         Each variable that an eval gateway reads under its own name, sorted. Variables that the
         stack deliberately keeps apart from production (``EVAL_*``, ``SESHAT_APP_EVAL_PASSWORD``)
         are not read under their own name, so they are not in the list.
     """
-    path = compose_file or repo_root() / _COMPOSE_FILE
-    document = yaml.safe_load(path.read_text())
+    paths = (
+        [compose_file]
+        if compose_file is not None
+        else [repo_root() / _COMPOSE_FILE, repo_root() / _MAC_COMPOSE_FILE]
+    )
     names: set[str] = set()
-    for service in _GATEWAYS:
-        environment = document["services"][service]["environment"]
-        for key, value in environment.items():
-            match = _INTERPOLATION.search(str(value))
-            if match is not None and match.group(1) == key:
-                names.add(key)
+    for path in paths:
+        document = yaml.safe_load(path.read_text())
+        for service in _GATEWAYS:
+            environment = document["services"][service]["environment"]
+            for key, value in environment.items():
+                match = _INTERPOLATION.search(str(value))
+                if match is not None and match.group(1) == key:
+                    names.add(key)
     return sorted(names)
 
 

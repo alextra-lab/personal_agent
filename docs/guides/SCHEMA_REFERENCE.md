@@ -444,7 +444,7 @@ Every message that the service persisted after FRE-235 (2026-04-26) carries `tra
 
 ### `session_events` table
 
-The stored AG-UI events. The WebSocket replays them after a reconnect. A cleanup task deletes rows older than `ws_event_ttl_hours` (24 hours).
+The stored AG-UI events. The WebSocket replays them after a reconnect. A cleanup task deletes rows older than `ws_event_ttl_hours` (168 hours, seven days). A client reads only the rows above its own `seq` watermark, so the longer retention does not send old turns again. The same retention serves the diagnosis of a transport incident.
 
 | Column | PostgreSQL type | Nullable | Description |
 |--------|----------------|----------|-------------|

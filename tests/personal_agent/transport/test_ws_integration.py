@@ -775,6 +775,67 @@ class TestReconnect:
             assert first["type"] == "TEXT_DELTA"
             assert first["data"]["text"] == "live"
 
+    def test_a_connection_without_a_watermark_is_not_sent_the_retained_old_turns(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer]
+    ) -> None:
+        """FRE-1052: a longer retention must not send old turns to a client that holds none.
+
+        The buffer keeps seven days of events. A connect with ``last_seq == 0`` reads none of
+        them: its first frame is the live event, and no REPLAY_COMPLETE precedes it.
+        """
+        client, fake_buf = harness
+        session_id = str(uuid4())
+        fake_buf._store[session_id] = [
+            {
+                "seq": n,
+                "event_type": "TEXT_DELTA",
+                "payload": {
+                    "type": "TEXT_DELTA",
+                    "data": {"text": f"old-turn-{n}"},
+                    "session_id": session_id,
+                    "seq": None,
+                },
+            }
+            for n in (1, 2, 3)
+        ]
+        fake_buf._counter = 3
+
+        with ws_connect(client, session_id, last_seq=0) as ws:
+            client.post("/__test/text_delta", params={"session_id": session_id, "text": "live"})
+            first = ws.receive_json()
+
+        assert first["type"] == "TEXT_DELTA"
+        assert first["data"]["text"] == "live"
+        assert first["seq"] == 4
+
+    def test_a_reconnect_gets_nothing_at_or_below_its_watermark(
+        self, harness: tuple[TestClient, FakeSessionEventBuffer]
+    ) -> None:
+        """FRE-1052: the replay start is the client's watermark, not the age of the buffer."""
+        client, fake_buf = harness
+        session_id = str(uuid4())
+        fake_buf._store[session_id] = [
+            {
+                "seq": n,
+                "event_type": "TEXT_DELTA",
+                "payload": {
+                    "type": "TEXT_DELTA",
+                    "data": {"text": f"turn-{n}"},
+                    "session_id": session_id,
+                    "seq": None,
+                },
+            }
+            for n in (1, 2, 3, 4)
+        ]
+        fake_buf._counter = 4
+
+        with ws_connect(client, session_id, last_seq=3) as ws:
+            only = ws.receive_json()
+            marker = ws.receive_json()
+
+        assert (only["seq"], only["data"]["text"]) == (4, "turn-4")
+        assert marker["type"] == "REPLAY_COMPLETE"
+
 
 # ── Hardening ─────────────────────────────────────────────────────────────────
 

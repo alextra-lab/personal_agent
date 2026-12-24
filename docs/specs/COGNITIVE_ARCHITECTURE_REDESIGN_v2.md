@@ -1058,8 +1058,8 @@ The abstract interface that all memory operations go through.
 > FRE-176, `resolve_message_entities` FRE-1041. These sketch methods do not
 > exist anywhere: `store_procedure`, `get_working_context`, `consolidate`,
 > `demote`, `forget`, `check_contradiction`, `assess_health`,
-> `get_provenance`. A different protocol, `memory/protocols.py`, defines a
-> `store_fact`.
+> `get_provenance`. An older protocol file, `memory/protocols.py`, which
+> defined a `store_fact`, was removed in FRE-1982.
 
 ```python
 class MemoryProtocol(Protocol):

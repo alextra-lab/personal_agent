@@ -438,13 +438,18 @@ class CommandRunner(Protocol):
 
 
 async def run_command(
-    args: Sequence[str], *, env: Mapping[str, str] | None = None
+    args: Sequence[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout_seconds: float = DOCKER_TIMEOUT_SECONDS,
 ) -> CommandResult:
-    """Run a command, bounded by :data:`DOCKER_TIMEOUT_SECONDS`.
+    """Run a command, bounded by ``timeout_seconds``.
 
     Args:
         args: The argument list.
         env: The whole environment of the process, or ``None`` to inherit the gateway's.
+        timeout_seconds: The longest run. A ``docker stop`` with a long grace time needs more
+            than the default (FRE-1984).
 
     Returns:
         The result. A timeout kills the process and returns exit status 124.
@@ -456,10 +461,10 @@ async def run_command(
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=DOCKER_TIMEOUT_SECONDS)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
     except TimeoutError:
         await _kill(proc)
-        return CommandResult(124, "", f"timed out after {DOCKER_TIMEOUT_SECONDS} s")
+        return CommandResult(124, "", f"timed out after {timeout_seconds} s")
     except BaseException:
         # A cancelled caller must not leave the CLI running: it could act after the fence ended.
         await asyncio.shield(_kill(proc))

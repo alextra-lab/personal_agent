@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
+import pytest
 from scripts.verify_dev_broker import EXPECTED_ENV, inspect_violations, scan_violations
 
 
@@ -84,3 +86,59 @@ def test_a_missing_listener_fails() -> None:
 def test_the_other_networks_address_answering_fails() -> None:
     scan = {"172.19.0.3": [8700], "172.25.0.9": [8701]}
     assert scan_violations(scan, own="172.19.0.3", other="172.25.0.9", expected_port=8700)
+
+
+# ── FRE-1984: the broker runs only while a job needs it, so "off" is a normal state ─────────────
+
+
+def _stopped(inspect: dict[str, Any]) -> dict[str, Any]:
+    return {**inspect, "State": {"Running": False}}
+
+
+def test_a_stopped_broker_passes_with_inspect_and_role_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts import verify_dev_broker as verify
+
+    def no_scan(*args: object, **kwargs: object) -> str:
+        raise AssertionError("a scan container must not run while the broker is off")
+
+    monkeypatch.setattr(verify, "_broker_inspect", lambda: _stopped(_good_inspect()))
+    monkeypatch.setattr(verify, "_role_refusals", lambda: {"users": "refused"})
+    monkeypatch.setattr(verify, "_in_scan_container", no_scan)
+    assert verify.main([]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["result"].startswith("PASS (broker off")
+    assert "off, which is normal" in report["live_checks"]
+    assert report["inspect"] == [] and report["role"] == []
+
+
+def test_a_stopped_broker_still_fails_on_a_boundary_change(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts import verify_dev_broker as verify
+
+    bad = _good_inspect()
+    bad["HostConfig"]["Privileged"] = True
+    monkeypatch.setattr(verify, "_broker_inspect", lambda: _stopped(bad))
+    monkeypatch.setattr(verify, "_role_refusals", lambda: {"users": "refused"})
+    assert verify.main([]) == 1
+    assert json.loads(capsys.readouterr().out)["result"] == "FAIL"
+
+
+def test_a_stopped_broker_still_fails_when_a_role_is_allowed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts import verify_dev_broker as verify
+
+    monkeypatch.setattr(verify, "_broker_inspect", lambda: _stopped(_good_inspect()))
+    monkeypatch.setattr(verify, "_role_refusals", lambda: {"users": "ALLOWED"})
+    assert verify.main([]) == 1
+
+
+def test_the_listing_includes_a_stopped_container() -> None:
+    import inspect as pyinspect
+
+    from scripts import verify_dev_broker as verify
+
+    assert '"ps", "-aq"' in pyinspect.getsource(verify._broker_inspect)

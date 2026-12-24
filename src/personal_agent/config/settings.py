@@ -1740,6 +1740,38 @@ class AppConfig(BaseSettings):
             "a job's OpenCode server through its relay (FRE-1684)."
         ),
     )
+    dev_broker_on_demand: bool = Field(
+        default=True,
+        description=(
+            "The gateway starts the dev-agent broker for a job and stops it after an idle time "
+            "(FRE-1984). False keeps the broker on all the time, as before: the gateway never stops "
+            "an idle broker, and still starts it before a job if it is down."
+        ),
+    )
+    dev_broker_container: str = Field(
+        default="seshat-seshat-dev-broker-1",
+        description=(
+            "The name of the broker container that compose created (FRE-1984). The gateway runs "
+            "`docker start` and `docker stop` on it, and only if it is the compose service "
+            "`seshat-dev-broker`. It never creates it."
+        ),
+    )
+    dev_broker_idle_stop_seconds: float = Field(
+        default=600.0,
+        ge=60.0,
+        description=(
+            "How long the broker stays up after the last job, the last call or its own start "
+            "(FRE-1984). Then the gateway stops it."
+        ),
+    )
+    dev_broker_start_timeout_seconds: float = Field(
+        default=120.0,
+        ge=10.0,
+        description=(
+            "The longest wait for the broker to start and answer its health route (FRE-1984). A "
+            "job ends with `broker_not_started` when it passes."
+        ),
+    )
     dev_agent_supervisor_enabled: bool = Field(
         default=False,
         description=(

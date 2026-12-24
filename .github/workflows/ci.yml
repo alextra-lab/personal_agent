@@ -275,7 +275,7 @@ jobs:
       - name: Run integration tests (transport + schema parity + share links)
         run: |
           PERSONAL_AGENT_INTEGRATION=1 uv run python -m pytest -m integration \
-            -k "transport or init_sql or dev_broker or share_link or (dev_agent and budget)" \
+            -k "transport or init_sql or dev_broker or share_link or (dev_agent and budget) or broker_power" \
             -v --tb=short
         env:
           APP_ENV: test

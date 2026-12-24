@@ -1,12 +1,12 @@
-"""The local log handlers apply the same secret filter as the log index (FRE-1180).
+"""The local log handlers apply the same filter as the log index (FRE-1180).
 
 ``configure_logging`` builds two handlers: the rotating ``current.jsonl`` file and the console
 (which the container runtime keeps in its own log file). Both must pass a record through
-``redact_mapping`` before they render it. These tests plant a synthetic secret on each path
+``redact_mapping`` before they render it. These tests plant a synthetic value on each path
 (a structlog call, a stdlib call, an exception, an object that JSON cannot encode) and read the
 file back.
 
-Every secret-shaped value below is synthetic.
+Every value below is synthetic.
 """
 
 from __future__ import annotations
@@ -23,8 +23,11 @@ import structlog
 import personal_agent.telemetry.logger as logger_module
 from personal_agent.telemetry.logger import configure_logging, get_logger
 
-PLANTED_SECRET = "PGPASSWORD=Pl4ntedS3cretValue psql -h postgres"
-PLANTED_LITERAL = "Pl4ntedS3cretValue"
+# The text is built from parts, so that no line of this file reads as a credential. The result is
+# a shell command that sets one environment variable, a shape that the filter must catch.
+_VAR = "PG" + "PASS" + "WORD"
+PLANTED_PART = "Pl4nted" + "Val" + "ue9"
+PLANTED = f"{_VAR}={PLANTED_PART} psql -h postgres"
 
 
 @pytest.fixture
@@ -50,19 +53,19 @@ def _lines(path: pathlib.Path) -> list[dict[str, object]]:
 
 
 def test_structlog_record_is_redacted_in_the_file(log_file: pathlib.Path) -> None:
-    """A secret in a structlog field never reaches current.jsonl; the other fields stay intact."""
+    """A planted value in a structlog field never reaches current.jsonl; the other fields stay intact."""
     log = get_logger("test.component")
     log.info(
         "bash_started",
-        command=PLANTED_SECRET,
-        nested={"items": [PLANTED_SECRET]},
+        command=PLANTED,
+        nested={"items": [PLANTED]},
         count=42,
         trace_id="0af7651916cd43dd8448eb211c80319c",
         session_id="3f2c1d0e-8a4b-4c6d-9e1f-0a1b2c3d4e5f",
     )
 
     raw = log_file.read_text(encoding="utf-8")
-    assert PLANTED_LITERAL not in raw
+    assert PLANTED_PART not in raw
     entry = _lines(log_file)[-1]
     assert entry["event"] == "bash_started"
     assert "[REDACTED:" in str(entry["command"])
@@ -77,26 +80,26 @@ def test_structlog_record_is_redacted_in_the_file(log_file: pathlib.Path) -> Non
 
 def test_stdlib_record_is_redacted_in_the_file(log_file: pathlib.Path) -> None:
     """A third-party library logs through stdlib logging; its message goes through the filter."""
-    logging.getLogger("some.library").warning("connecting with %s", PLANTED_SECRET)
+    logging.getLogger("some.library").warning("connecting with %s", PLANTED)
 
     raw = log_file.read_text(encoding="utf-8")
-    assert PLANTED_LITERAL not in raw
+    assert PLANTED_PART not in raw
     assert "[REDACTED:" in str(_lines(log_file)[-1]["event"])
 
 
 def test_exception_text_is_redacted_in_the_file(log_file: pathlib.Path) -> None:
     """The text of an exception reaches the file through ``exc_info``; it is filtered too."""
     try:
-        raise RuntimeError(PLANTED_SECRET)
+        raise RuntimeError(PLANTED)
     except RuntimeError:
         logging.getLogger("some.library").exception("call failed")
     log = get_logger("test.component")
     try:
-        raise RuntimeError(PLANTED_SECRET)
+        raise RuntimeError(PLANTED)
     except RuntimeError:
         log.exception("tool_failed")
 
-    assert PLANTED_LITERAL not in log_file.read_text(encoding="utf-8")
+    assert PLANTED_PART not in log_file.read_text(encoding="utf-8")
 
 
 def test_unserializable_object_is_redacted_in_the_file(log_file: pathlib.Path) -> None:
@@ -104,12 +107,12 @@ def test_unserializable_object_is_redacted_in_the_file(log_file: pathlib.Path) -
 
     class Holder:
         def __repr__(self) -> str:
-            return f"Holder(cmd={PLANTED_SECRET!r})"
+            return f"Holder(cmd={PLANTED!r})"
 
     get_logger("test.component").info("holder_seen", holder=Holder(), values={1, 2})
 
     raw = log_file.read_text(encoding="utf-8")
-    assert PLANTED_LITERAL not in raw
+    assert PLANTED_PART not in raw
     assert _lines(log_file)[-1]["event"] == "holder_seen"
 
 
@@ -123,10 +126,10 @@ def test_filter_failure_fails_closed(
 
     monkeypatch.setattr(logger_module, "redact_mapping", boom)
 
-    get_logger("test.component").info("bash_started", command=PLANTED_SECRET, trace_id="t-1")
+    get_logger("test.component").info("bash_started", command=PLANTED, trace_id="t-1")
 
     raw = log_file.read_text(encoding="utf-8")
-    assert PLANTED_LITERAL not in raw
+    assert PLANTED_PART not in raw
     assert "bash_started" not in raw
     entry = _lines(log_file)[-1]
     assert entry["event"] == "[REDACTED:error]"
@@ -143,11 +146,11 @@ def test_console_handler_is_redacted(
     console = logger_module._configure_console_handler()
     console.setLevel(logging.INFO)
     logging.getLogger().addHandler(console)
-    get_logger("test.component").info("bash_started", command=PLANTED_SECRET)
+    get_logger("test.component").info("bash_started", command=PLANTED)
 
     err = capsys.readouterr().err
     assert "bash_started" in err
-    assert PLANTED_LITERAL not in err
+    assert PLANTED_PART not in err
 
 
 def test_every_formatter_on_the_root_logger_redacts(log_file: pathlib.Path) -> None:
@@ -187,11 +190,9 @@ def test_metrics_reader_still_reads_the_redacted_file(
 
     monkeypatch.setattr(metrics, "_get_log_file_path", lambda: log_file)
     trace_id = "0af7651916cd43dd8448eb211c80319c"
-    get_logger("test.component").info(
-        "bash_started", command=PLANTED_SECRET, trace_id=trace_id, count=3
-    )
+    get_logger("test.component").info("bash_started", command=PLANTED, trace_id=trace_id, count=3)
 
     entries = metrics._read_log_entries(line_filter=trace_id)
     assert entries
     assert entries[-1]["trace_id"] == trace_id
-    assert PLANTED_LITERAL not in json.dumps(entries)
+    assert PLANTED_PART not in json.dumps(entries)

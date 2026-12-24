@@ -1,0 +1,66 @@
+# FRE-1925 — Mac override of the eval stack.
+#
+# The eval stack runs on the owner's MacBook, next to the local model server (Splash). Layer this
+# file on docker-compose.eval.yml and on nothing else:
+#
+#   docker compose -f docker-compose.eval.yml -f docker-compose.eval.mac.yml ...
+#
+# Never add docker-compose.cloud.yml. docker-compose.eval.yml defines its own services, networks
+# (`cloud-sim`, `es-read-eval`) and volumes, and its `depends_on` names eval services only. Without
+# the cloud file, no production service exists in the project, so no plan can touch one. On the Mac
+# the networks and volumes are local to Docker Desktop. Use the make targets (`make eval-mac-up`),
+# which also refuse to run on any host but a Mac.
+#
+# This file changes only what the Mac needs. The 22 behaviour keys of FRE-1372 stay as in
+# docker-compose.eval.yml, so the two stacks cannot drift apart. `make eval-mac-parity` compares
+# their values with production's.
+#
+# What it changes:
+#
+# 1. The model. `AGENT_SLM_BASE_URL` is an origin without `/v1`: the catalog keeps the path of its
+#    endpoints, so the gateways call `http://host.docker.internal:8000/v1` (Splash). The old value
+#    pointed at the production Caddy, which does not exist here. Port 8502 is the engine: never use it.
+#    `extra_hosts` makes the name resolve on Docker Desktop and on Linux alike.
+# 2. The rules of the model server: one request in flight, and every request carries an
+#    `X-Session-Id` that starts with `seshat-eval-`.
+#    - AGENT_LLM_SESSION_ID_PREFIX sets the prefix (chat client and reranker).
+#    - AGENT_LOCAL_INFERENCE_CONCURRENCY_CAP=1 clamps each gateway to one request in flight. The cap
+#      is per process, so only ONE gateway may run at a time (`make eval-mac-up GATEWAY=control`).
+#    - The background probes that call the model server outside the controller are off, and so is the
+#      reranker (its fallback posts to `/v1/rerank` outside the controller, and the Mac serves chat
+#      only). Without a Voyage key, which no eval gateway holds (FRE-1372), the reranker fell to
+#      passthrough on the VPS stack too.
+# 3. JVM flags for Apple silicon. Reports of Elasticsearch and Neo4j containers on M4 chips show
+#    SIGILL crashes of the JVM (the SVE probe). `-XX:UseSVE=0` is the workaround in those reports,
+#    and `IgnoreUnrecognizedVMOptions` keeps an older JVM from refusing it. Untested on this Mac:
+#    see docs/reference/EVAL_STACK_MAC.md.
+#
+# The memory limits of the base file hold: 4.7 GiB for all six containers, 3.9 GiB with one gateway.
+
+x-mac-eval-gateway-env: &mac-eval-gateway-env
+  AGENT_SLM_BASE_URL: http://host.docker.internal:8000
+  AGENT_LLM_SESSION_ID_PREFIX: seshat-eval-
+  AGENT_LOCAL_INFERENCE_CONCURRENCY_CAP: "1"
+  AGENT_RERANKER_ENABLED: "false"
+  AGENT_SLM_HEALTH_PROBE_ENABLED: "false"
+  AGENT_SLM_HEALTH_GENERATION_CHECK_ENABLED: "false"
+  AGENT_SLM_THINKING_CANARY_ENABLED: "false"
+
+services:
+  seshat-gateway-control:
+    environment: *mac-eval-gateway-env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  seshat-gateway-treatment:
+    environment: *mac-eval-gateway-env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  elasticsearch-eval:
+    environment:
+      ES_JAVA_OPTS: "-Xms256m -Xmx512m -XX:+IgnoreUnrecognizedVMOptions -XX:UseSVE=0"
+
+  neo4j-eval:
+    environment:
+      NEO4J_server_jvm_additional: "-XX:+IgnoreUnrecognizedVMOptions\n-XX:UseSVE=0"

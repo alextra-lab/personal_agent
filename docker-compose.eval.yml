@@ -30,6 +30,11 @@
 # instances (control + treatment) plus isolated eval substrate services.
 # Docker DNS, GNU procps, and /app/* paths all match the prod container.
 #
+# FRE-1925: on the owner's Mac this file is layered on docker-compose.eval.mac.yml INSTEAD of the
+# cloud file (`make eval-mac-up`; docs/reference/EVAL_STACK_MAC.md). It defines its own networks,
+# volumes and `depends_on`, so it stands without the cloud file. Keep it that way: a reference to a
+# production service here would put that service in scope of the Mac stack.
+#
 # Usage:
 #
 #   make eval-infra-up

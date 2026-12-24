@@ -1155,6 +1155,30 @@ class TestPropagationHeaders:
         assert "x-session-id" not in headers
 
     @pytest.mark.asyncio
+    async def test_prefix_setting_prefixes_the_session_header_on_the_wire(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FRE-1925: an evaluation deployment's requests all start with the prefix."""
+        from personal_agent.config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "llm_session_id_prefix", "seshat-eval-")
+        captured = await _dispatch()
+        headers = {k.lower(): v for k, v in captured.header.items()}
+        assert headers["x-session-id"] == "seshat-eval-11111111-1111-4111-8111-111111111111"
+
+    @pytest.mark.asyncio
+    async def test_prefix_setting_gives_a_call_without_a_session_the_prefix_too(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FRE-1925: "every request" holds for a background call that has no session."""
+        from personal_agent.config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "llm_session_id_prefix", "seshat-eval-")
+        captured = await _dispatch(session_id=None)
+        headers = {k.lower(): v for k, v in captured.header.items()}
+        assert headers["x-session-id"].startswith("seshat-eval-")
+
+    @pytest.mark.asyncio
     async def test_span_header_matches_the_emitted_span_id(self) -> None:
         captured = await _dispatch()
         headers = {k.lower(): v for k, v in captured.header.items()}

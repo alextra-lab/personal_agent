@@ -209,6 +209,28 @@ class AppConfig(BaseSettings):
     )
     llm_timeout_seconds: int = Field(default=120, ge=1, description="Request timeout")
     llm_max_retries: int = Field(default=3, ge=0, description="Maximum retry attempts")
+    llm_session_id_prefix: str = Field(
+        default="",
+        description=(
+            "FRE-1925: put this in front of every X-Session-Id value that a model request carries "
+            "(chat client and reranker), so the model server's owner can exclude evaluation "
+            "traffic. A request with no session carries the prefix and `system`. Empty (the "
+            "default) changes nothing: production sends the session id as it is. The Mac "
+            "evaluation stack sets `seshat-eval-`."
+        ),
+    )
+    local_inference_concurrency_cap: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "FRE-1925: an upper bound on the in-flight ceiling of every local-placement provider "
+            "and deployment in the inference concurrency controller. None (the default) leaves "
+            "the catalog values (config/models.yaml). The Mac evaluation stack sets 1: the model "
+            "server there takes one request at a time. The cap applies per process: two gateways "
+            "that share one model server need one running at a time. It never raises a ceiling "
+            "and never touches a cloud provider."
+        ),
+    )
     prefix_warmup_enabled: bool = Field(
         default=True,
         description=(

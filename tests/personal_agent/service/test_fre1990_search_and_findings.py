@@ -524,6 +524,47 @@ class TestTheSearchInTheLoad:
         assert with_search.estimated_tokens < plain.estimated_tokens
 
 
+class TestTheSearchReadsTheDecodedText:
+    """A result is stored as JSON. The search reads its text, not the escaped form."""
+
+    def _json_page(self) -> str:
+        lines = [f"Row {n}\tTank volume {n} m\u00b3\tfee {n}" for n in range(300)]
+        return json.dumps({"ok": True, "text": "\n".join(lines)})
+
+    def test_the_corpus_holds_the_decoded_text_with_real_line_ends(self) -> None:
+        """No backslash-n and no u-escape in the text that the search splits."""
+        exchanges = [_plain(f"t{k}", "fetch_url", self._json_page()) for k in (1, 2, 3)]
+        rows = [r for k in (1, 2, 3) for r in _rows(f"t{k}")]
+        loaded = load_history(rows, exchanges, limit_tokens=9_000, question="tank volume")
+        assert loaded.search_results
+        text = loaded.search_results[0].content
+        assert "\\n" not in text and "\\u00b3" not in text
+        assert "m\u00b3" in text and text.count("\n") > 100
+        assert len(evicted_search.split_pieces(text)) > 3
+
+    def test_a_pattern_with_a_non_ascii_character_matches_a_piece(self) -> None:
+        """The value 149 m3 with its sign is found in the pieces that the model reads."""
+        exchanges = [_plain(f"t{k}", "fetch_url", self._json_page()) for k in (1, 2, 3)]
+        rows = [r for k in (1, 2, 3) for r in _rows(f"t{k}")]
+        loaded = load_history(rows, exchanges, limit_tokens=9_000, question="Tank volume 149")
+        assert loaded.search_block is not None
+        assert "Tank volume 149 m\u00b3" in loaded.search_block
+
+    def test_a_result_with_the_replay_header_is_read_without_it(self) -> None:
+        """The plain form of a stored result has the header. It is no part of the text."""
+        from personal_agent.orchestrator.session_history import _searchable_text
+
+        assert _searchable_text(REPLAY_HEADER + self._json_page()).startswith("Row 0")
+
+    def test_a_payload_with_no_text_stays_as_it_is(self) -> None:
+        """A failure or a result of another shape is searched as stored."""
+        from personal_agent.orchestrator.session_history import _searchable_text
+
+        raw = json.dumps({"ok": True, "stdout": "a b c", "exit_code": 0})
+        assert _searchable_text(raw) == raw
+        assert _searchable_text("plain words") == "plain words"
+
+
 class TestOldPiecesInALaterTurn:
     """The pieces of an earlier turn stay while there is room and go first when there is not."""
 

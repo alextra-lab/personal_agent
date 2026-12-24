@@ -971,6 +971,31 @@ def _eviction_order(tools: Sequence[tuple[int, Mapping[str, Any]]]) -> list[tupl
     return pieces + results[:-1]
 
 
+def _searchable_text(content: str) -> str:
+    """Return the text of a stored result, as the search should read it.
+
+    A tool result is stored as the JSON that the tool layer returned: ``{"ok": true, "text": ...}``.
+    In that form the line ends are the two characters backslash and ``n``, and a non-ASCII
+    character is an escape with a backslash and ``u``, so the splitter finds no line end and a pattern for a value
+    with such a character cannot match. The search reads the decoded text. Any other form (a
+    failure, text that is no JSON, a payload with no ``text``) stays as it is.
+
+    Args:
+        content: The stored result, with or without the replay header.
+
+    Returns:
+        The decoded ``text`` of the payload, or ``content`` without the header.
+    """
+    body = _without_header(content)
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return body
+    if isinstance(payload, dict) and isinstance(payload.get("text"), str):
+        return str(payload["text"])
+    return body
+
+
 def _search_results(
     units: Sequence[_Unit],
     exchanges: Sequence[StoredExchange],
@@ -1017,7 +1042,7 @@ def _search_results(
                         _first_argument(arguments.get(call_id, "{}"), 160),
                         asked.get(exchange.trace_id, ""),
                     ),
-                    content=str(message["content"]),
+                    content=_searchable_text(str(message["content"])),
                 )
             )
     return tuple(results)

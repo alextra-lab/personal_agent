@@ -401,7 +401,7 @@ What each compose file declares is `AGENT_DEPLOYMENT_PROFILE` (`local` | `cloud`
 
 | Provider | Base URL | Purpose | Auth |
 |----------|----------|---------|------|
-| `slm_local` | https://slm.example.com/v1 | Owner's Mac GPU via CF-Access tunnel (llama.cpp + MLX) | none |
+| `slm_local` | https://slm.example.com/v1 | Owner's Mac via CF-Access tunnel (local model server; `server` field of the provider) | none |
 | `ovh` | https://oai.endpoints.kepler.ai.cloud.ovh.net/v1 | OVH AI Endpoints — managed embedding inference | `managed_embedding_token` |
 | `voyage` | https://api.voyageai.com/v1 | Voyage AI — managed reranking service | `voyage_api_key` |
 | `anthropic` | (cloud) | Anthropic Claude models | `anthropic_api_key` |

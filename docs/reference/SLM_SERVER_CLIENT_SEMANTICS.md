@@ -280,12 +280,12 @@ mode builds in its own default mode. A build that still stops at its limit logs
 `artifact_draft_output_cap_hit` with `reasoning_chars`, `content_chars`, `finish_reason` and `cause`,
 and fails as `malformed_html` with the cause in the message.
 
-**The `max_tokens >= 4000` floor belongs to Qwen3.6, not the model we now run.**
+**The `max_tokens >= 4000` floor belongs to Qwen3.6, not to Flash-Next.**
 Flash-Next needs about 1077 tokens for a 600-word answer at `medium` and spends 20-23
-tokens of reasoning on trivial prompts, against Qwen3.6's 143-154. Our primary sets
-`max_tokens: 12288` (`config/models.yaml`, FRE-1562 runaway bound). The instruct entry was deleted
+tokens of reasoning on trivial prompts, against Qwen3.6's 143-154. The primary `qwen4-35b-a3b` sets
+`max_tokens: 16384` (`config/models.yaml`). The instruct entry was deleted
 (FRE-1445), and a non-thinking preset replaced it, where section 3 says there is no floor problem. Both are safe. Anyone
-citing "4000" against the current model is quoting the retired one.
+citing "4000" against the current model is quoting a retired one.
 
 **Context is pooled across concurrent requests.** Section 11 is why `context_length` is 131072 on
 both flash-next entries (FRE-1427, down from 262144) and not `262144 / 3`. The model's native window is 262144. The binding constraint is aggregate KV across

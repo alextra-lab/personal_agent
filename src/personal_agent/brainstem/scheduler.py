@@ -554,10 +554,10 @@ class BrainstemScheduler:
 
         The host-resource guards exist for the **local-inference deployment
         mode** — agent and LLM on the same machine (e.g. Apple-silicon laptop
-        running MLX). There, background consolidation competes with
+        running a local model server). There, background consolidation competes with
         user-facing inference for GPU/CPU/memory, so we defer until the host
         is quiet. Under the current **remote-inference deployment** (VPS +
-        cloud or tunnelled MLX), host metrics don't correlate with inference
+        cloud or a tunnelled model server), host metrics don't correlate with inference
         load, so the gates are disabled via
         ``AGENT_SECOND_BRAIN_RESOURCE_GATING_ENABLED=false`` and only the
         universal guards apply. See ADR-0041 §Update 2026-05-14 (FRE-326).

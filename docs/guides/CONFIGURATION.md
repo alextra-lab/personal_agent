@@ -5,7 +5,7 @@ This document explains how to configure the Personal Agent. Each fact names the 
 ## Quick Start
 
 1. Copy `.env.example` to `.env`. Source: `.env.example`, `src/personal_agent/config/env_loader.py`.
-2. Set `AGENT_SLM_BASE_URL` to the origin of your llama.cpp server. Use an origin with no `/v1` suffix. Source: `settings.py`, field `slm_base_url`.
+2. Set `AGENT_SLM_BASE_URL` to the origin of your local model server. Use an origin with no `/v1` suffix. Source: `settings.py`, field `slm_base_url`.
 3. Add the API keys for the cloud models that you use. See "Secrets".
 4. Start the service. Source: `Makefile`, target `dev`.
 
@@ -74,10 +74,10 @@ A role is a job, such as `primary` or `entity_extraction`. To change the model f
 
 ```bash
 # In .env
-AGENT_SLM_BASE_URL=<origin of the llama.cpp server>
+AGENT_SLM_BASE_URL=<origin of the local model server>
 ```
 
-- The local model runs on llama.cpp. Source: `config/models.yaml`, provider `slm_local`.
+- The local model runs on the server that the provider `slm_local` names in its `server` field (`splash` or `llama.cpp`). Source: `config/models.yaml`, provider `slm_local`.
 - The value is an origin: scheme, host and optional port. Do not add `/v1`. Callers add their own path. Source: `settings.py`, field `slm_base_url`.
 - The cloud compose file uses the internal Caddy egress block. Source: `.env.example`, the comment above `AGENT_SLM_BASE_URL`.
 

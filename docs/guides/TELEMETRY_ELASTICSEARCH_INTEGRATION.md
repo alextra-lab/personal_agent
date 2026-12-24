@@ -77,7 +77,7 @@ log.info(SYSTEM_METRICS_SNAPSHOT, cpu_percent=45.2, memory_percent=62.5)
 
 ### Querying via Grafana
 
-1. Open Grafana: http://localhost:3000 (local compose file; the cloud stack publishes Grafana on host port 3003, and port 3000 is the PWA)
+1. Open Grafana: http://localhost:3000 (local compose file; the cloud stack publishes Grafana on host port `GRAFANA_HOST_PORT` (default 3001), and port 3000 is the PWA)
 2. Go to Explore, select the es-agent-logs datasource (`agent-logs-*`)
 3. Search by:
    - Event type: `event_type: "task_started"`
@@ -238,7 +238,7 @@ for the recipe (tested classifier, guard against sibling-family name collisions)
    curl http://localhost:9200/agent-logs-*/_search?size=10 | jq
    ```
 
-4. Check Grafana: http://localhost:3000 (local compose file; port 3003 on the cloud stack)
+4. Check Grafana: http://localhost:3000 (local compose file; host port `GRAFANA_HOST_PORT` (default 3001) on the cloud stack)
 
 ### Verify Metrics Are Being Sent
 

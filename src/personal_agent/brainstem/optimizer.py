@@ -7,7 +7,7 @@ data-backed proposals for the scheduler's host-resource thresholds
 
 Scope: this module is meaningful only under the **local-inference deployment
 mode** (agent and LLM co-resident on the same host — e.g. Apple-silicon
-laptop running MLX), where host CPU/memory/idle metrics are a useful proxy
+laptop running a local model server), where host CPU/memory/idle metrics are a useful proxy
 for inference saturation and the thresholds that gate consolidation actually
 fire. Under the current **remote-inference deployment** the host-resource
 gates are disabled (see ``BrainstemScheduler._should_consolidate`` and

@@ -74,7 +74,7 @@ Pre-LLM Gateway (request_gateway/)   ← deterministic 7-stage pipeline
     ↓ GatewayOutput
 Orchestrator (orchestrator/executor.py)
     ↓ calls LLM
-LiteLLMClient → the deployment bound to the role (config/model_roles.yaml); local models run on llama.cpp on the owner's Mac, at AGENT_SLM_BASE_URL
+LiteLLMClient → the deployment bound to the role (config/model_roles.yaml); local models run on a model server on the owner's Mac, at AGENT_SLM_BASE_URL
     ↓ tool calls
 Tools: native Python tools (tools/). The MCP client (mcp/) is kept but off: no MCP server runs (ADR-0156 D7.5)
     ↓
@@ -103,7 +103,7 @@ Key settings:
 - `AGENT_DATABASE_URL` — PostgreSQL (asyncpg)
 - `AGENT_ELASTICSEARCH_URL=http://localhost:9200`
 - `AGENT_ELASTICSEARCH_USERNAME` / `AGENT_ELASTICSEARCH_PASSWORD` — the Elasticsearch user of this process; both unset means no credential (security off, FRE-361). Never put them in a URL
-- `AGENT_SLM_BASE_URL` — local model server (llama.cpp); no default, an origin without `/v1`
+- `AGENT_SLM_BASE_URL` — local model server (Splash since 2026-12-23 as a trial, FRE-1971; llama.cpp is the way back); no default, an origin without `/v1`
 
 ### Memory types (`memory/protocol.py`)
 

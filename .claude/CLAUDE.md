@@ -11,7 +11,7 @@ Project-specific rules, policies, and non-obvious patterns. Architecture and com
 **Personal Agent** — cognitive architecture research project: biologically-inspired agentic AI with persistent memory, knowledge graphs, and local LLM inference.
 
 - **Type**: Research & Learning (not production-ready)
-- **Dev environment**: VPS at `/opt/seshat` (Debian); the local model server (llama.cpp) runs on the owner's Mac, not on the VPS
+- **Dev environment**: VPS at `/opt/seshat` (Debian); the local model server runs on the owner's Mac, not on the VPS
 - **Development Model**: Linear issue tracking (FrenchForest team) with approval gates
 
 ---

@@ -54,7 +54,9 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # this line in the same PR, so that the reviewer and the owner see the price (FRE-1944).
 # FRE-1966: the tool text offers ``rust`` and is 25 characters shorter than before (62,414 to 62,389),
 # so the limit goes down to the new size plus 3.
-LIMIT_CHARS = 62_392
+# FRE-1988: the `spend-and-tokens` description names the price check (62,385 to 62,399: 14 characters
+# on every call, as the owner's small version needs the skill to be found). The limit is the new size plus 3.
+LIMIT_CHARS = 62_402
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call

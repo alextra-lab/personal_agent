@@ -216,6 +216,7 @@ class TestTheShippedDecisions:
             ("search_logs", True),
             ("measure_model_latency", True),
             ("probe_services", True),  # FRE-1803
+            ("price_check", True),  # FRE-1988
             ("artifact_read", True),
             # FRE-1467 reversed this one: FRE-1463 refused it because it could
             # not work without an identity, and FRE-1467 threaded the identity.

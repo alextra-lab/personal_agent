@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from personal_agent.llm_client.token_counter import estimate_tokens
 from personal_agent.orchestrator.context_window import estimate_message_tokens
 
 if TYPE_CHECKING:
@@ -57,6 +58,8 @@ _WORKSPACE_PREFIX = "/workspace/"
 EVICTED_PREFIX = "[tool result removed from this conversation"
 
 _STUB_ARGUMENT_CHARS = 80
+_RESULT_TOKENS_KEY = "result_tokens"
+_HEADER_TOKENS = estimate_tokens(REPLAY_HEADER)
 _REPLAY_MARKER_KEY = "trace_id"
 
 
@@ -217,7 +220,15 @@ def store_turn(rounds: Sequence[Sequence[RetainedCall]], trace_id: str) -> Store
                 }
             )
             results.append(
-                {"role": "tool", "tool_call_id": call_id, "name": call.name, "content": content}
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": call.name,
+                    "content": content,
+                    # The size of the result, so that a stub and the size check never tokenize a
+                    # stored page again. The replay drops this key.
+                    _RESULT_TOKENS_KEY: estimate_tokens(content),
+                }
             )
         if tool_calls:
             messages.append({"role": "assistant", "content": "", "tool_calls": tool_calls})
@@ -293,7 +304,13 @@ def _first_argument(arguments_json: str) -> str:
 
 
 def render_evicted(
-    *, trace_id: str, tool_call_id: str, name: str, arguments_json: str, content: str
+    *,
+    trace_id: str,
+    tool_call_id: str,
+    name: str,
+    arguments_json: str,
+    content: str,
+    tokens: int | None = None,
 ) -> str:
     """Return the stub that replaces an evicted result.
 
@@ -307,17 +324,16 @@ def render_evicted(
         name: The tool name.
         arguments_json: The stored arguments of the call.
         content: The stored result, without the replay header.
+        tokens: The stored size of the result. ``None`` counts ``content``.
 
     Returns:
         The one-line stub.
     """
-    from personal_agent.llm_client.token_counter import estimate_tokens  # noqa: PLC0415
-
     first = _first_argument(arguments_json)
     subject = f'{name} "{first}"' if first else name
     return (
         f"{EVICTED_PREFIX}: {subject}, "
-        f"{estimate_tokens(content):,} tokens, id tr_{_short_id(trace_id, tool_call_id)}. "
+        f"{estimate_tokens(content) if tokens is None else tokens:,} tokens, id tr_{_short_id(trace_id, tool_call_id)}. "
         "It is no longer in view; call the tool again if you need it.]"
     )
 
@@ -340,16 +356,34 @@ def _render_exchange(exchange: StoredExchange, *, stubbed: bool) -> list[dict[st
                 name=str(message["name"]),
                 arguments_json=arguments.get(str(message["tool_call_id"]), "{}"),
                 content=content,
+                tokens=message.get(_RESULT_TOKENS_KEY),
             )
             if stubbed
             else REPLAY_HEADER + content
         )
-        out.append({**message, "content": text, _REPLAY_MARKER_KEY: exchange.trace_id})
+        kept = {k: v for k, v in message.items() if k != _RESULT_TOKENS_KEY}
+        out.append({**kept, "content": text, _REPLAY_MARKER_KEY: exchange.trace_id})
     return out
 
 
 def _estimate(messages: Sequence[dict[str, Any]]) -> int:
     return sum(estimate_message_tokens(m) for m in messages)
+
+
+def _unit_size(unit: _Unit) -> int:
+    """Estimate the tokens of one turn as it is rendered now.
+
+    The rows are counted. The exchange is counted from its stored sizes: a whole result is its
+    stored size and the replay header, a stub is counted from its short text.
+    """
+    size = _estimate(unit.messages)
+    exchange = unit.exchange
+    if exchange is None:
+        return size
+    if unit.stubbed:
+        return size + _estimate(_render_exchange(exchange, stubbed=True))
+    results = sum(1 for m in exchange.messages if m["role"] == "tool")
+    return size + exchange.tokens + results * _HEADER_TOKENS
 
 
 def _units(
@@ -451,8 +485,10 @@ def load_history(
         for unit in _units(rows, exchanges, trace_id)
     ]
     newly: list[str] = []
-    messages = _flatten(units)
-    total = _estimate(messages)
+    # The size of each turn, counted once. A stored result is not tokenized again: its size is
+    # stored with it. A turn changes size only when it becomes a stub.
+    sizes = [_unit_size(unit) for unit in units]
+    total = sum(sizes)
     if total > limit_tokens:
         target = int(limit_tokens * EVICT_TARGET_RATIO)
         for index, unit in enumerate(units):
@@ -464,14 +500,15 @@ def load_history(
                 messages=unit.messages, exchange=unit.exchange, stubbed=True, rows=unit.rows
             )
             newly.append(unit.exchange.trace_id)
-            messages = _flatten(units)
-            total = _estimate(messages)
+            size = _unit_size(units[index])
+            total += size - sizes[index]
+            sizes[index] = size
     dropped = 0
     while total > limit_tokens and len(units) > 1:
         dropped += units[0].rows
-        units = units[1:]
-        messages = _flatten(units)
-        total = _estimate(messages)
+        total -= sizes[0]
+        units, sizes = units[1:], sizes[1:]
+    messages = _flatten(units)
     if dropped:
         log.info("session_history_turns_dropped", trace_id=trace_id, rows=dropped)
         kept = {unit.exchange.trace_id for unit in units if unit.exchange is not None}
@@ -549,3 +586,35 @@ def evict_replayed_results(
         if fits is not None and fits():
             break
     return done
+
+
+def strip_replayed_exchanges(messages: list[dict[str, Any]], request_index: int | None) -> int:
+    """Remove the replayed tool exchanges of earlier turns, in place.
+
+    The history is loaded for the model that the session binds. A turn can answer from another
+    deployment (an image or a PDF goes to the vision role, which can be a paid model). A result
+    that a local model read must not reach a paid model, so the caller strips the exchanges when
+    the answering deployment is not local. Only the replayed messages go: a tool message with
+    the ``trace_id`` of its turn, and an assistant message that carries tool calls and that
+    ``trace_id``. The user text and the answers stay.
+
+    Args:
+        messages: The messages of the turn.
+        request_index: Where the request sits, or ``None``. Only earlier messages change.
+
+    Returns:
+        The number of messages removed. Zero for a history that holds no exchange.
+    """
+    end = len(messages) if request_index is None else request_index
+    keep = [
+        message
+        for message in messages[:end]
+        if not (
+            _REPLAY_MARKER_KEY in message
+            and (message.get("role") == "tool" or message.get("tool_calls"))
+        )
+    ]
+    removed = end - len(keep)
+    if removed:
+        messages[:end] = keep
+    return removed

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from personal_agent.config import settings
+from personal_agent.config.model_loader import ActiveDeployment
 from personal_agent.orchestrator.session_history import (
     EVICTED_PREFIX,
     REPLAY_HEADER,
@@ -161,7 +163,10 @@ def _kept_probe(text: str = _KEPT_MARKER) -> Any:
 
 
 async def _two_turns(
-    monkeypatch: pytest.MonkeyPatch, *, keep: bool
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    keep: bool,
+    second_turn: AbstractContextManager[Any] | None = None,
 ) -> tuple[dict[str, Any], list[list[dict[str, Any]]], list[dict[str, Any]]]:
     """Turn 1 calls both tools. Turn 2 is a plain question on the stored session.
 
@@ -194,9 +199,10 @@ async def _two_turns(
     exchange = store_turn(result.get("tool_rounds", ()), "fre1990-turn-1")
     history = load_history(rows, [exchange] if exchange else [], limit_tokens=60_000).messages
     _seed(orchestrator, history)
-    _, wires_2 = await _run_turn(
-        orchestrator, "What was on line 40?", "fre1990-turn-2", [], registry
-    )
+    with second_turn or nullcontext():
+        _, wires_2 = await _run_turn(
+            orchestrator, "What was on line 40?", "fre1990-turn-2", [], registry
+        )
     return result, wires_2, history
 
 
@@ -690,7 +696,6 @@ class TestPaidModelLimit:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A paid deployment gets no stored exchange."""
-        from personal_agent.config.model_loader import ActiveDeployment
         from personal_agent.service import session_exchanges
 
         monkeypatch.setattr(settings, "conversation_keep_tool_results", True)
@@ -721,11 +726,44 @@ class TestPaidModelLimit:
         assert unknown is None, "an unresolved deployment is read as paid"
 
     @pytest.mark.asyncio
+    async def test_a_turn_that_answers_from_a_paid_deployment_sends_no_replayed_exchange(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An image turn answers from the vision role. The history was loaded for the local one.
+
+        The answering deployment is patched to an explicit paid one, and the wire of the call holds
+        no replayed tool message, no replayed call, and still the user text and the answer.
+        """
+        paid = ActiveDeployment("paid-model", False, 200_000, 8_192)
+        with_paid = patch(
+            "personal_agent.config.model_loader.resolve_active_deployment", return_value=paid
+        )
+        _, wires, history = await _two_turns(monkeypatch, keep=True, second_turn=with_paid)
+        assert any(m["role"] == "tool" for m in history), "the history held the exchange"
+        wire = wires[0]
+        assert all(_KEPT_MARKER not in json.dumps(m) for m in wire)
+        assert not any(m["role"] == "tool" and "trace_id" in m for m in wire)
+        assert not any(m.get("tool_calls") and "trace_id" in m for m in wire)
+        texts = [str(m.get("content")) for m in wire]
+        assert any("Look at the first file." in t for t in texts)
+        assert any("Answer to Look at the first file." in t for t in texts)
+
+    @pytest.mark.asyncio
+    async def test_a_deployment_that_cannot_be_resolved_is_read_as_paid(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Fail closed: no deployment, no replayed exchange."""
+        with_none = patch(
+            "personal_agent.config.model_loader.resolve_active_deployment", return_value=None
+        )
+        _, wires, _ = await _two_turns(monkeypatch, keep=True, second_turn=with_none)
+        assert all(_KEPT_MARKER not in json.dumps(m) for m in wires[0])
+
+    @pytest.mark.asyncio
     async def test_the_service_history_of_a_paid_model_equals_the_window_of_today(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The service history of a paid model equals the window of today."""
-        from personal_agent.config.model_loader import ActiveDeployment
         from personal_agent.service import app, session_exchanges
 
         monkeypatch.setattr(settings, "conversation_keep_tool_results", True)
@@ -752,6 +790,15 @@ def _uuid() -> Any:
 # ---------------------------------------------------------------------------
 # In-turn: stubs go before the paid compressor
 # ---------------------------------------------------------------------------
+
+
+# The window is an explicit input, not the bound primary (tests/CLAUDE.md, FRE-1920): the property
+# under test is the order "stubs, then compressor" on a 131,072-token local window.
+def _local_qwen_window() -> Any:
+    return patch(
+        "personal_agent.orchestrator.executor._resolve_answering_deployment",
+        return_value=ActiveDeployment("local-model", True, 131_072, 16_384),
+    )
 
 
 def _replayed_ctx(*, turns: int, words: int, overhead: int, current_words: int = 0) -> Any:
@@ -813,9 +860,12 @@ class TestStubsBeforeCompressor:
         ctx = _replayed_ctx(turns=6, words=9_000, overhead=50_000)
         client = MagicMock()
         client.respond = AsyncMock(return_value={"content": "summary", "usage": {}})
-        with patch(
-            "personal_agent.orchestrator.context_compressor.get_llm_client_for_key",
-            return_value=client,
+        with (
+            patch(
+                "personal_agent.orchestrator.context_compressor.get_llm_client_for_key",
+                return_value=client,
+            ),
+            _local_qwen_window(),
         ):
             await _compact_within_turn_if_needed(ctx)
         assert client.respond.await_count == 0
@@ -842,6 +892,7 @@ class TestStubsBeforeCompressor:
                 "personal_agent.orchestrator.within_session_compression.record_compression",
                 AsyncMock(),
             ),
+            _local_qwen_window(),
         ):
             await _compact_within_turn_if_needed(ctx)
         assert ctx.evicted_trace_ids, "the stubs still went first"
@@ -894,7 +945,6 @@ class TestSwitchOff:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A database fault leaves today history and no error."""
-        from personal_agent.config.model_loader import ActiveDeployment
         from personal_agent.service import session_exchanges
 
         monkeypatch.setattr(settings, "conversation_keep_tool_results", True)

@@ -584,4 +584,7 @@ def test_conversation_context_loaded_helper_emits_full_schema(
         "estimated_tokens": 42,
         "stored_messages_before_window": 5,
         "messages_dropped_by_window": 2,
+        # FRE-1990: no tool result is replayed in this context.
+        "replayed_tool_results": 0,
+        "evicted_tool_results": 0,
     }

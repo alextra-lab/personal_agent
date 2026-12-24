@@ -1430,6 +1430,40 @@ async def _maybe_pause_for_constraint(
     return ConstraintDecision(action_id, resolution)
 
 
+def _drop_replayed_exchanges_for_paid(ctx: "ExecutionContext", model_key: str) -> None:
+    """Keep the tool exchanges of earlier turns away from a paid model (FRE-1990).
+
+    The service loads them for the model that the session binds. A turn with an image or a PDF
+    answers from the vision role, which can be paid. A deployment that cannot be resolved counts
+    as paid.
+
+    Args:
+        ctx: Execution context. ``messages`` and ``turn_request_index`` change when it strips.
+        model_key: The deployment key that answers this call.
+    """
+    from personal_agent.config.model_loader import resolve_active_deployment  # noqa: PLC0415
+    from personal_agent.orchestrator.session_history import (  # noqa: PLC0415
+        strip_replayed_exchanges,
+    )
+
+    if not any("trace_id" in m and m.get("role") == "tool" for m in ctx.messages):
+        return
+    deployment = resolve_active_deployment(model_key=model_key)
+    if deployment is not None and deployment.is_local:
+        return
+    removed = strip_replayed_exchanges(ctx.messages, ctx.turn_request_index)
+    if removed and ctx.turn_request_index is not None:
+        ctx.turn_request_index -= removed
+    if removed:
+        log.info(
+            "replayed_tool_exchanges_withheld_from_paid_model",
+            trace_id=ctx.trace_id,
+            session_id=ctx.session_id,
+            model_key=model_key,
+            messages_removed=removed,
+        )
+
+
 def _evict_replayed_results(
     ctx: "ExecutionContext", target_tokens: int, trigger_tokens: int
 ) -> bool:
@@ -7792,6 +7826,10 @@ async def _apply_llm_call_success(
         span_id=span_id,
         model_role=model_role.value,
         tokens=total_tokens,
+        # FRE-1990: what the estimate cannot see (system prompt, tool definitions, estimator
+        # error). The history limit is set against it.
+        input_tokens=prompt_tokens,
+        prompt_overhead_tokens=ctx.prompt_overhead_tokens,
     )
     # Record step
     step: OrchestratorStep = {
@@ -8298,6 +8336,7 @@ async def step_llm_call(
             model_key=get_current_selection(model_role.value),
         )
         effective_model_key = _effective_attachment_routing_key(ctx, model_role.value)
+        _drop_replayed_exchanges_for_paid(ctx, effective_model_key)
 
         # ADR-0074 §8c / FRE-693: log the routing decision only when this turn
         # carries a raster image (always evaluated by _resolve_vision_routing_key,

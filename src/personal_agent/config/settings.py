@@ -146,8 +146,15 @@ class AppConfig(BaseSettings):
         description="Bounded asyncio.Queue size per session; overflow events are Postgres-only.",
     )
     ws_event_ttl_hours: int = Field(
-        default=24,
-        description="session_events rows older than this are purged by the cleanup task.",
+        default=168,
+        description=(
+            "How long the transport event buffer (session_events) keeps a row, in hours. "
+            "The cleanup task purges older rows. One number for two uses: the replay after a "
+            "reconnect (a client reads only rows above its own watermark, so a longer "
+            "retention does not resend old turns) and the diagnosis of a transport incident. "
+            "Default 168 (seven days, about 20 MB at the volume of 2026-12; FRE-1052). "
+            "A client that was away longer than this gets REPLAY_GAP and refetches its history."
+        ),
     )
     ws_ticket_ttl_seconds: int = Field(
         default=30,

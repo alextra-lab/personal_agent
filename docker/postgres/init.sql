@@ -33,8 +33,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- Per-session AG-UI transport event counter (FRE-1040 / ADR-0075). The
     -- allocator for session_events.seq: the client dispatches only a contiguous
     -- run per session, so the numbers must be per-session, not global. Stored
-    -- rather than derived from MAX(seq) because session_events is swept on a 24h
-    -- TTL and a derived counter would reset and re-issue seqs the client has
+    -- rather than derived from MAX(seq) because session_events is swept on a
+    -- TTL (ws_event_ttl_hours) and a derived counter would reset and re-issue seqs the client has
     -- already acknowledged. Mirrors
     -- docker/postgres/migrations/0023_session_events_per_session_seq.sql.
     last_event_seq INTEGER NOT NULL DEFAULT 0,

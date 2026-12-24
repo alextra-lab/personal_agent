@@ -2188,6 +2188,11 @@ from personal_agent.service.share_links_router import router as share_links_rout
 
 app.include_router(share_links_router)
 
+# FRE-1976 — the owner's list of old coding jobs, and the delete of a job's repo.
+from personal_agent.service.dev_jobs_router import router as dev_jobs_router  # noqa: E402
+
+app.include_router(dev_jobs_router)
+
 # FRE-369 — user upload presign/complete endpoints.
 from personal_agent.service.uploads_router import router as uploads_router  # noqa: E402
 

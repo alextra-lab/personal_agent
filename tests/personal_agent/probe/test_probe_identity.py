@@ -139,6 +139,9 @@ _REFUSED_MAIN_ROUTES = [
     ("GET", "/memory/interests"),
     ("GET", "/api/v1/settings"),
     ("GET", "/api/v1/preferences/location"),
+    # FRE-1976: the owner deletes the repo of an old job. The probe never does.
+    ("GET", "/api/v1/dev-jobs"),
+    ("DELETE", f"/api/v1/dev-jobs/{_PARAM_ID}/repo"),
 ]
 _REFUSED_GATEWAY_ROUTES = [
     ("GET", "/api/v1/sessions"),

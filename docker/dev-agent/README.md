@@ -566,6 +566,31 @@ Only a job that passes its check moves `main`.
 - **Recovery.** A recovered job (`supervisor_restart`) saves its work before its cleanup, when its
   workspace volume still exists and the job has a repo and a base.
 
+### Delete the repo of an old job (ADR-0159 D8.3; FRE-1976)
+
+Only the owner's tap deletes a repo: the Delete button of the job card, or the `/projects` page. No tool and
+no timer does. The page lists `GET /api/v1/dev-jobs` (the caller's jobs that have a repo).
+`DELETE /api/v1/dev-jobs/{job_id}/repo` takes no body. The server reads the repo from the job row, and the row
+must be the caller's.
+
+- **Refusals.** `404` no such job of yours, or it has no repo. `409` the repo is deleted already, or a job that
+  has not ended names it. `502` GitHub refused (for example the organization blocks the deletion, HTTP 403) or
+  failed: nothing changed, and the text names the status. `503` the coding agent is not running.
+- **GitHub.** `delete_repo` mints a token with `administration: write` and no repo list, reads the repo, refuses
+  unless it is private in the organization, then deletes it. A 404 (read or delete) means that GitHub has no such
+  repo. The job rows are marked and the answer is `already_gone`. This is also the retry after a delete that GitHub
+  did and the database did not record.
+- **After the delete.** `dev_jobs.repo_deleted_at` is set on every row of the owner that names the repo. The row,
+  its cost and its history stay. A published page stays. A fix of that page refuses with `source_repo_deleted`.
+- **Restore.** GitHub can restore a deleted repo for 90 days. Only an owner of the organization can, in the
+  organization settings. Seshat cannot.
+- **Deploy.** Apply `0053_dev_jobs_repo_deleted_at.sql` (nullable column, no lock of note) BEFORE the gateway
+  image: the job card query reads the column. Then rebuild `seshat-gateway` and `seshat-pwa`.
+- **Live check (owner's word first).** The server deletes only a repo that a job row of the owner names. So the
+  check needs a new empty private repo named `page-<two words>-<8 hex>`, and one `dev_jobs` row (state `failed`)
+  that names it. Delete it from `/projects`. Then check on GitHub that it is gone, and that the row has
+  `repo_deleted_at`. The PR of FRE-1976 holds the exact steps.
+
 ### Deploy (master)
 
 1. Rebuild the handoff image: `make dev-agent-build` (the new `handoff-bundle.sh`).

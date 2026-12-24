@@ -93,6 +93,7 @@ _ONE_MILLION = Decimal(1_000_000)
 DevJobCode = Literal[
     "approval_required",
     "source_not_found",
+    "source_repo_deleted",
     "not_available",
     "invalid_arguments",
     "job_active",
@@ -428,9 +429,9 @@ async def start_dev_job_pre_card_check(
         ``repo``, the repo that it will use. The approval covers both.
 
     Raises:
-        DevJobError: ``not_available``, ``invalid_arguments`` (also for an argument that is not
-            one of the tool's six, for a type or name that breaks a rule, and for ``python`` or ``rust``
-            with ``fix``), ``job_active`` or ``month_cap_reached``.
+        DevJobError: ``not_available``, ``source_repo_deleted``, ``invalid_arguments`` (also for
+            an argument that is not one of the tool's six, for a type or name that breaks a rule,
+            and for ``python`` or ``rust`` with ``fix``), ``job_active`` or ``month_cap_reached``.
     """
     extra = sorted(str(name) for name in arguments if name not in _ARGUMENT_NAMES)
     if extra:
@@ -458,6 +459,17 @@ async def start_dev_job_pre_card_check(
             "source_not_found",
             "no HTML artifact of this user has that artifact_id.",
             "Find the id of the user's page with artifact_list, then call again.",
+        )
+    if checked.source is not None and await checked.store.fix_source_repo_deleted(
+        checked.source, checked.user_id
+    ):
+        # FRE-1976: the owner deleted the repo of this page. The page stays published, so the
+        # check above finds it. A fix needs that repo.
+        raise _refuse(
+            "source_repo_deleted",
+            "the owner deleted the repo of this page, so it cannot be fixed.",
+            "Tell the user that the repo of this page was deleted. Offer a new build in a new "
+            "repo (mode 'build') if they want the page again.",
         )
     # The job id is minted here so that the card can show the final repo name. A model value of
     # the same name is refused above, and the layer replaces it anyway.

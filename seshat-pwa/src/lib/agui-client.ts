@@ -1426,3 +1426,80 @@ export async function revokeShareLink(linkId: string): Promise<void> {
   });
   if (!resp.ok) throw await shareLinkError(resp);
 }
+
+// ---------------------------------------------------------------------------
+// Coding jobs: the list of projects and the delete of a job's repo (FRE-1976)
+// ---------------------------------------------------------------------------
+
+/** One job of the owner that has a repo (`GET /api/v1/dev-jobs`). */
+export interface DevJobRepoItem {
+  job_id: string;
+  kind: string;
+  mode: string;
+  state: string;
+  repo: string;
+  /** The link to the repo. Null once the repo is deleted. */
+  repo_url: string | null;
+  created_at: string;
+  ended_at: string | null;
+  repo_deleted_at: string | null;
+  spend_usd: string | null;
+  /** The server's answer to "may the owner delete this now": the job ended, the repo is there. */
+  can_delete: boolean;
+}
+
+/** The answer of a delete that marked the job rows. */
+export interface DevJobRepoDeleted {
+  /** `already_gone`: GitHub had no such repo, and the rows were marked. */
+  result: 'deleted' | 'already_gone';
+  repo: string;
+  repo_deleted_at: string;
+  message: string;
+}
+
+/** Raised by the dev-job helpers on a non-2xx response, with the server's reason text. */
+export class DevJobRepoError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'DevJobRepoError';
+    this.status = status;
+  }
+}
+
+async function devJobRepoError(resp: Response): Promise<DevJobRepoError> {
+  const text = await apiErrorText(resp);
+  return new DevJobRepoError(resp.status, text || `request failed: ${resp.status}`);
+}
+
+/**
+ * List the owner's jobs that have a repo, newest first.
+ *
+ * @throws DevJobRepoError on any non-2xx response.
+ */
+export async function listDevJobs(): Promise<DevJobRepoItem[]> {
+  const resp = await fetch(`${SESHAT_API}/api/v1/dev-jobs`, {
+    headers: authHeaders(),
+    cache: 'no-store',
+  });
+  if (!resp.ok) throw await devJobRepoError(resp);
+  const body = (await resp.json()) as { items: DevJobRepoItem[] };
+  return body.items;
+}
+
+/**
+ * Delete the repo of one job. The request names the job and nothing else: the server reads the
+ * repo from the job row, and checks the owner.
+ *
+ * @param jobId - The job that the owner tapped.
+ * @throws DevJobRepoError with the server's reason on any non-2xx response. Nothing changed then.
+ */
+export async function deleteDevJobRepo(jobId: string): Promise<DevJobRepoDeleted> {
+  const resp = await fetch(`${SESHAT_API}/api/v1/dev-jobs/${encodeURIComponent(jobId)}/repo`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  if (!resp.ok) throw await devJobRepoError(resp);
+  return resp.json() as Promise<DevJobRepoDeleted>;
+}

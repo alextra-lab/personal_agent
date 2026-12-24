@@ -355,6 +355,15 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
               <span aria-hidden="true">📎</span>
               Artifacts
             </Link>
+            {/* Projects nav link — FRE-1976: old coding jobs, with delete of their repos */}
+            <Link
+              href="/projects"
+              onClick={() => setIsDrawerOpen(false)}
+              className="flex items-center gap-2 px-4 py-2.5 text-sm text-ink-muted hover:text-ink hover:bg-surface border-b border-line/50 transition-colors"
+            >
+              <span aria-hidden="true">🗂️</span>
+              Projects
+            </Link>
 
             {/* Observe nav link — ADR-0121 §5 (FRE-920): resolved bindings + provider table */}
             <Link

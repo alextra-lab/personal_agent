@@ -244,8 +244,10 @@ _HELD = f"""
 
 #: The fix source of D8.6: the latest succeeded job of the user that built the page. $1 artifact
 #: id, $2 user id. ``repo_pipeline`` and the pre-card check of ``start_dev_job`` share it.
+#: A row whose ``repo_deleted_at`` is set is still the source: the page stays published after the
+#: owner deletes its repo (FRE-1976), so the fix must refuse, not fall back to the page import.
 SOURCE_BUILT_SQL = """
-    SELECT id, repo, result_commit FROM dev_jobs
+    SELECT id, repo, result_commit, repo_deleted_at FROM dev_jobs
      WHERE result_artifact_id = $1 AND user_id = $2 AND state = 'succeeded'
        AND repo IS NOT NULL AND result_commit IS NOT NULL
      ORDER BY ended_at DESC LIMIT 1
@@ -550,6 +552,23 @@ class JobStore:
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(SOURCE_BUILT_SQL, artifact_id, user_id)
         return None if row is None else row["repo"]
+
+    async def fix_source_repo_deleted(self, artifact_id: UUID, user_id: UUID) -> bool:
+        """Return whether the repo of the agent-built page was deleted by the owner (FRE-1976).
+
+        ``start_dev_job`` calls it before the card. A fix of such a page refuses: the page stays
+        published, but the repo that the fix would continue is gone. The pipeline checks again.
+
+        Args:
+            artifact_id: The artifact to fix.
+            user_id: The requesting user.
+
+        Returns:
+            ``True`` when the latest job that built the page has a deleted repo.
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(SOURCE_BUILT_SQL, artifact_id, user_id)
+        return row is not None and row["repo_deleted_at"] is not None
 
     async def refusal_before_card(
         self, month: date, month_cap_usd: Decimal

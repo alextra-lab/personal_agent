@@ -284,13 +284,18 @@ class GitHubRepoPipeline:
 
         Raises:
             DevJobRefusedError: ``source_not_found`` when no page of the user matches,
-                ``artifact_store_unavailable`` without R2, ``source_too_large`` over 5 MB.
+                ``source_repo_deleted`` when the owner deleted the repo of the job that built the
+                page, ``artifact_store_unavailable`` without R2, ``source_too_large`` over 5 MB.
         """
         source_id = job.source_artifact_id
         if source_id is None:
             raise DevJobRefusedError("source_not_found")
         built = await self._pool.fetchrow(SOURCE_BUILT_SQL, source_id, job.user_id)
         if built is not None:
+            if built["repo_deleted_at"] is not None:
+                # FRE-1976: the page stays published after its repo is deleted. Do not fall back
+                # to the page import: the owner chose to remove the project, not to move it.
+                raise DevJobRefusedError("source_repo_deleted")
             return _AgentSource(
                 job_id=built["id"], repo=built["repo"], commit=built["result_commit"]
             )

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,7 +21,6 @@ from personal_agent.telemetry.context_quality import (
     get_incident_tracker,
     record_incident,
     reset_incident_tracker,
-    schedule_record_incident,
 )
 
 
@@ -142,48 +140,6 @@ class TestRecordIncident:
         await record_incident(incident, bus, output_dir=tmp_path)
         tracker = get_incident_tracker()
         assert tracker.count_in_window("session-tracker-1", hours=24) == 1
-
-
-class TestScheduleRecordIncident:
-    def test_runs_synchronously_when_no_loop(self, tmp_path: Path) -> None:
-        reset_incident_tracker()
-        incident = _make_incident(session_id="sync-1")
-
-        from personal_agent.telemetry import context_quality as cq
-
-        original_default_dir = cq._default_output_dir
-
-        try:
-            cq._default_output_dir = lambda: tmp_path  # type: ignore[assignment]
-            schedule_record_incident(incident, None)
-        finally:
-            cq._default_output_dir = original_default_dir  # type: ignore[assignment]
-
-        day = incident.detected_at.astimezone(timezone.utc).strftime("%Y-%m-%d")
-        fp = tmp_path / f"CQ-{day}.jsonl"
-        assert fp.exists()
-        assert get_incident_tracker().count_in_window("sync-1", hours=24) == 1
-
-    @pytest.mark.asyncio
-    async def test_schedules_task_when_loop_running(self, tmp_path: Path) -> None:
-        reset_incident_tracker()
-        bus = AsyncMock()
-        incident = _make_incident(session_id="async-1")
-
-        from personal_agent.telemetry import context_quality as cq
-
-        original_default_dir = cq._default_output_dir
-        try:
-            cq._default_output_dir = lambda: tmp_path  # type: ignore[assignment]
-            schedule_record_incident(incident, bus)
-            for _ in range(50):
-                await asyncio.sleep(0.01)
-                if (tmp_path / f"CQ-{incident.detected_at.strftime('%Y-%m-%d')}.jsonl").exists():
-                    break
-        finally:
-            cq._default_output_dir = original_default_dir  # type: ignore[assignment]
-
-        bus.publish.assert_awaited()
 
 
 # ---------------------------------------------------------------------------

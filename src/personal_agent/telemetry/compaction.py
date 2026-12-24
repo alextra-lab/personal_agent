@@ -3,10 +3,6 @@
 Provides a structured CompactionRecord dataclass and log_compaction() emitter.
 Records are emitted to Elasticsearch via the structlog pipeline whenever context
 compaction is triggered by the budget stage.
-
-A module-level dropped-entity cache (session_id -> set[entity_id]) is maintained
-so that the recall controller can detect when a recalled entity was recently
-dropped by compaction (compaction quality feedback loop).
 """
 
 from __future__ import annotations
@@ -19,20 +15,12 @@ import structlog
 
 log = structlog.get_logger(__name__)
 
-# ---------------------------------------------------------------------------
-# Dropped-entity cache — compaction quality feedback (ADR-0047 D3)
-# Maps session_id → set of entity_ids dropped in the most recent compaction.
-# Cleared at session start/end by the caller.
-# ---------------------------------------------------------------------------
-_dropped_entities_by_session: dict[str, set[str]] = {}
-
 
 @dataclass(frozen=True)
 class CompactionRecord:
     """Structured record of a context compaction event.
 
     Emitted to Elasticsearch via structlog whenever compaction is triggered.
-    Used by the recall controller for compaction quality feedback.
 
     Attributes:
         trace_id: Request trace identifier.
@@ -66,9 +54,6 @@ class CompactionRecord:
 def log_compaction(record: CompactionRecord) -> None:
     """Emit a compaction record to the structured log (Elasticsearch sink).
 
-    Also updates the module-level dropped-entity cache so that the recall
-    controller can detect poor-quality recalls of dropped entities.
-
     Args:
         record: The compaction event to log.
     """
@@ -86,35 +71,3 @@ def log_compaction(record: CompactionRecord) -> None:
         entities_preserved=list(record.entities_preserved),
         entities_dropped=list(record.entities_dropped),
     )
-
-    # Update dropped-entity cache for compaction quality feedback
-    if record.entities_dropped:
-        session_dropped = _dropped_entities_by_session.setdefault(record.session_id, set())
-        session_dropped.update(record.entities_dropped)
-
-
-def get_dropped_entities(session_id: str) -> set[str]:
-    """Return the set of entity IDs/names dropped in compaction for this session.
-
-    Used by the recall controller to detect when a recalled entity was recently
-    compacted out (compaction quality feedback, ADR-0047 D3).
-
-    Args:
-        session_id: Client session identifier.
-
-    Returns:
-        Set of entity identifiers that were dropped by compaction this session.
-        Empty set if no compaction has occurred.
-    """
-    return _dropped_entities_by_session.get(session_id, set())
-
-
-def clear_dropped_entities(session_id: str) -> None:
-    """Clear the dropped-entity cache for a session.
-
-    Should be called at session end to prevent unbounded memory growth.
-
-    Args:
-        session_id: Client session identifier to clear.
-    """
-    _dropped_entities_by_session.pop(session_id, None)

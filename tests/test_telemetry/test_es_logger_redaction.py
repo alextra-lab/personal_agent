@@ -7,7 +7,8 @@ without routing through the chokepoint.
 
 ADR-0129 D3 / FRE-1067 retired ``index_request_trace_from_snapshot`` (the
 ``RequestTimer``-backed request_trace path) along with ``RequestTimer``
-itself — four write paths remain, not five.
+itself. FRE-1982 removed ``index_latency_breakdown`` (no caller) — three
+write paths remain.
 
 Every secret-shaped value below is synthetic.
 """
@@ -44,7 +45,7 @@ def _indexed_documents(client: AsyncMock) -> list[dict[str, Any]]:
 
 @pytest.mark.asyncio
 async def test_log_event_redacts_before_indexing() -> None:
-    """Path 1 of 4: the structlog handler path."""
+    """Path 1 of 3: the structlog handler path."""
     logger, client = _logger_with_mock_client()
 
     await logger.log_event("bash_started", {"command": PLANTED_SECRET}, trace_id="t1")
@@ -56,7 +57,7 @@ async def test_log_event_redacts_before_indexing() -> None:
 
 @pytest.mark.asyncio
 async def test_log_batch_redacts_every_action_source() -> None:
-    """Path 2 of 4: the bulk path, which never touched log_event."""
+    """Path 2 of 3: the bulk path, which never touched log_event."""
     logger = ElasticsearchLogger()
     logger.client = AsyncMock()
     captured: list[dict[str, Any]] = []
@@ -76,59 +77,6 @@ async def test_log_batch_redacts_every_action_source() -> None:
 
     assert captured, "bulk path indexed nothing"
     assert PLANTED_LITERAL not in captured[0]["_source"]["command"]
-
-
-@pytest.mark.asyncio
-async def test_latency_breakdown_redacts_summary_and_phase_docs() -> None:
-    """Path 3 and 4 of 4: latency summary plus its flat per-phase documents."""
-    logger, client = _logger_with_mock_client()
-
-    await logger.index_latency_breakdown(
-        trace_id="t3",
-        breakdown=[
-            {"phase": "total_request_to_reply", "duration_ms": 9.0},
-            {
-                "phase": "tool_execution",
-                "duration_ms": 4.0,
-                "description": f"ran {PLANTED_SECRET}",
-            },
-        ],
-        session_id="s1",
-    )
-
-    docs = _indexed_documents(client)
-    assert docs, "latency path indexed nothing"
-    summary = docs[0]
-    assert PLANTED_LITERAL not in summary["phases"][0]["description"]
-
-
-@pytest.mark.asyncio
-async def test_latency_breakdown_drops_retired_duration_ms_field() -> None:
-    """FRE-1219 AC-1: index_latency_breakdown bypasses validate_document() (it
-    builds ES documents by hand, not via log_event), so a structural search over
-    log/logger kwargs cannot see this site's literal "duration_ms" document keys.
-    Regression-tested directly instead: neither the summary's per-phase entries
-    nor the flat per-phase documents may carry the retired field.
-    """
-    logger, client = _logger_with_mock_client()
-
-    await logger.index_latency_breakdown(
-        trace_id="t4",
-        breakdown=[
-            {"phase": "total_request_to_reply", "duration_ms": 9.0},
-            {"phase": "tool_execution", "duration_ms": 4.0},
-        ],
-        session_id="s1",
-    )
-
-    docs = _indexed_documents(client)
-    assert docs, "latency path indexed nothing"
-    summary = docs[0]
-    assert "duration_ms" not in summary["phases"][0]
-    flat_docs = docs[1:]
-    assert flat_docs, "no flat per-phase documents indexed"
-    for flat_doc in flat_docs:
-        assert "duration_ms" not in flat_doc
 
 
 # --------------------------------------------------------------------------
@@ -181,7 +129,7 @@ async def test_negative_control_clean_record_is_unchanged() -> None:
 def test_no_agent_logs_write_bypasses_the_chokepoint() -> None:
     """No write to the agent-logs index may sidestep _index_agent_log.
 
-    The FRE-1068 hole was exactly this: four write paths reaching
+    The FRE-1068 hole was exactly this: write paths reaching
     ``agent-logs-*`` without passing the seam. This fails if a new one appears.
     """
     source = pathlib.Path("src/personal_agent/telemetry/es_logger.py").read_text()

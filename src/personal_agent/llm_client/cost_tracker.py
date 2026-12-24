@@ -308,77 +308,6 @@ class CostTrackerService:
             )
             return None
 
-    async def get_total_cost(self, provider: str | None = None) -> float:
-        """Get total API costs across all time.
-
-        Args:
-            provider: Optional provider filter
-
-        Returns:
-            Total cost in USD
-        """
-        if not self.pool:
-            return 0.0
-
-        try:
-            async with self.pool.acquire() as conn:
-                if provider:
-                    result = await conn.fetchval(
-                        "SELECT COALESCE(SUM(cost_usd), 0) FROM api_costs WHERE provider = $1",
-                        provider,
-                    )
-                else:
-                    result = await conn.fetchval("SELECT COALESCE(SUM(cost_usd), 0) FROM api_costs")
-
-                return float(result) if result else 0.0
-
-        except Exception as e:
-            log.error("total_cost_fetch_failed", error=str(e), exc_info=True)
-            return 0.0
-
-    async def get_weekly_cost(self, provider: str | None = None, weeks: int = 1) -> float:
-        """Get API costs for the last N weeks.
-
-        Args:
-            provider: Optional provider filter
-            weeks: Number of weeks to look back (default: 1)
-
-        Returns:
-            Cost in USD for the specified period
-        """
-        if not self.pool:
-            return 0.0
-
-        try:
-            cutoff = datetime.now(timezone.utc) - timedelta(days=7 * weeks)
-
-            async with self.pool.acquire() as conn:
-                if provider:
-                    result = await conn.fetchval(
-                        """
-                        SELECT COALESCE(SUM(cost_usd), 0)
-                        FROM api_costs
-                        WHERE provider = $1 AND timestamp >= $2
-                        """,
-                        provider,
-                        cutoff,
-                    )
-                else:
-                    result = await conn.fetchval(
-                        """
-                        SELECT COALESCE(SUM(cost_usd), 0)
-                        FROM api_costs
-                        WHERE timestamp >= $1
-                        """,
-                        cutoff,
-                    )
-
-                return float(result) if result else 0.0
-
-        except Exception as e:
-            log.error("weekly_cost_fetch_failed", error=str(e), exc_info=True)
-            return 0.0
-
     async def get_cost_since(self, providers: Sequence[str], since: datetime) -> float:
         """Sum the ``api_costs`` of some providers from a point in time (FRE-1768).
 
@@ -409,26 +338,6 @@ class CostTrackerService:
         except Exception as e:
             log.error("cost_since_fetch_failed", error=str(e), exc_info=True)
             return 0.0
-
-    async def get_cost_summary(self, provider: str | None = None) -> dict[str, Any]:
-        """Get comprehensive cost summary.
-
-        Args:
-            provider: Optional provider filter
-
-        Returns:
-            Dict with total, weekly, and monthly costs
-        """
-        total = await self.get_total_cost(provider)
-        weekly = await self.get_weekly_cost(provider, weeks=1)
-        monthly = await self.get_weekly_cost(provider, weeks=4)
-
-        return {
-            "total_cost_usd": total,
-            "weekly_cost_usd": weekly,
-            "monthly_cost_usd": monthly,
-            "provider": provider if provider else "all",
-        }
 
     async def _get_cost_breakdown_by(
         self,

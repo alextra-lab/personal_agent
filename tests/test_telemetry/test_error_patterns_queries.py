@@ -1,4 +1,4 @@
-"""Tests for TelemetryQueries.get_error_events and get_error_patterns (ADR-0056 §step 3).
+"""Tests for TelemetryQueries.get_error_patterns (ADR-0056 §step 3).
 
 RED phase: methods don't exist yet.
 """
@@ -230,31 +230,3 @@ class TestGetErrorPatterns:
         components = {c.component for c in clusters}
         assert "tools.fetch_url" in components
         assert "llm_client.main" in components
-
-
-@pytest.mark.asyncio
-class TestGetErrorEvents:
-    """Tests for TelemetryQueries.get_error_events."""
-
-    async def test_get_error_events_returns_raw_hits(self) -> None:
-        """get_error_events returns list of _source dicts from ES hits."""
-        mock_client = AsyncMock()
-        mock_client.search.return_value = {
-            "hits": {"hits": [{"_source": {"event": "fetch_url_timeout", "level": "ERROR"}}]}
-        }
-        queries = TelemetryQueries(es_client=mock_client)
-
-        events = await queries.get_error_events(days=1)
-
-        assert len(events) == 1
-        assert events[0]["event"] == "fetch_url_timeout"
-
-    async def test_get_error_events_empty_returns_empty_list(self) -> None:
-        """Empty hits list → empty result."""
-        mock_client = AsyncMock()
-        mock_client.search.return_value = {"hits": {"hits": []}}
-        queries = TelemetryQueries(es_client=mock_client)
-
-        events = await queries.get_error_events(days=1)
-
-        assert events == []

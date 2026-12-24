@@ -345,6 +345,10 @@ These are the ADR's own criteria. They are checked on the umbrella ticket FRE-16
 
 ## Status Updates
 
+### 2026-12-24 - Leftover code removed (FRE-1982)
+**Changed By:** build session (FRE-1982), on the owner's approval of step 1
+**Reason:** `src/personal_agent/tools/passages.py` stayed only because the FRE-1641 harness imported it, and the harness had no other user. Both are deleted, with `scripts/eval/fre1641_anchor_retention/` and their tests (3,069 lines). Git keeps the history. The recorded fixtures were never in the repository.
+
 ### 2026-10-21 - Implementation stopped after T1
 **Changed By:** master, on the owner's decision
 **Reason:** The owner: "cancel the rest of adr-0158. I don't think it is necessary." T1 (FRE-1641) shipped the harness and the passage module and found no search cell and no fetch cell at the 95% bar. The post-mortem on FRE-1641 found that today's fetch (the first 10,000 characters) keeps 97.5% of the supported facts, more than any focused cell (best: R2 × 4,000 at 92.2%), and that most of the search drift is real vendor variation. Meanwhile FRE-1639 (the landing-call cache, D7) and FRE-1635 (parallel cloud helpers) cut the owner's research turn from about 10 min and $2.08 to 3 min 53 s and $0.87, and the owner accepted that performance. T2 (FRE-1642) and T3 (FRE-1643) are canceled. D2, D3, D4 and D6 are not implemented. `src/personal_agent/tools/passages.py` stays only because the FRE-1641 harness imports it. AC-1 to AC-7 of this ADR are not adjudicated.

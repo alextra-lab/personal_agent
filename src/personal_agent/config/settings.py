@@ -812,6 +812,15 @@ class AppConfig(BaseSettings):
         default=True,
         description="Enable cross-attention reranker in memory query pipeline",
     )
+    reranker_fallback_enabled: bool = Field(
+        default=True,
+        description=(
+            "Try the reranker_fallback role (a /v1/rerank call to the model server) after the "
+            "primary reranker fails (FRE-851). False skips it and returns the order as it came "
+            "(passthrough), with a log line. The Mac eval stack sets False: that call goes "
+            "around the one-request limit of the model server (FRE-1925)."
+        ),
+    )
     reranker_top_k: int = Field(
         default=10,
         description="Number of top candidates to re-score with reranker",

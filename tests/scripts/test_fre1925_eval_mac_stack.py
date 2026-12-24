@@ -61,7 +61,7 @@ class TestOverrideFile:
         assert env["AGENT_LLM_SESSION_ID_PREFIX"] == "seshat-eval-"
         assert env["AGENT_LOCAL_INFERENCE_CONCURRENCY_CAP"] == "1"
         for name in (
-            "AGENT_RERANKER_ENABLED",
+            "AGENT_RERANKER_FALLBACK_ENABLED",
             "AGENT_PREFIX_WARMUP_ENABLED",
             "AGENT_SLM_HEALTH_PROBE_ENABLED",
             "AGENT_SLM_HEALTH_GENERATION_CHECK_ENABLED",
@@ -74,11 +74,38 @@ class TestOverrideFile:
         extra = _load(_MAC)["services"][service]["extra_hosts"]  # type: ignore[index]
         assert "host.docker.internal:host-gateway" in extra
 
-    def test_it_does_not_touch_a_parity_key(self) -> None:
-        names = set(parity.parity_names())
+    def test_it_does_not_touch_a_parity_key_of_the_base_file(self) -> None:
+        names = set(parity.parity_names(_EVAL))
         for service, definition in _load(_MAC)["services"].items():
             env = definition.get("environment", {})
             assert not names & set(env), (service, sorted(names & set(env)))
+
+    @pytest.mark.parametrize("service", _GATEWAYS)
+    def test_the_reranker_runs_on_the_voyage_key_alone_and_never_falls_back(
+        self, service: str
+    ) -> None:
+        # The owner allowed the managed reranker for this stack (2026-12-24). The key comes from
+        # the env file with an empty default (`:-`, never `:?`). Reranking stays on, and with no
+        # key the primary fails at once and the order stays as it came. The fallback posts
+        # `/v1/rerank` to the model server, outside the one-request limit: it must stay off.
+        env = _load(_MAC)["services"][service]["environment"]  # type: ignore[index]
+        assert env["AGENT_VOYAGE_API_KEY"] == "${AGENT_VOYAGE_API_KEY:-}"
+        assert env["AGENT_RERANKER_FALLBACK_ENABLED"] == "false"
+        assert "AGENT_RERANKER_ENABLED" not in env  # the default (on) holds; no key means no call
+        assert "AGENT_RERANKER_ENDPOINT" not in env
+
+    def test_the_voyage_key_stays_out_of_the_base_eval_file(self) -> None:
+        # FRE-1372: the VPS eval gateways hold no tool credential. Only the Mac file adds this one.
+        env = _load(_EVAL)["services"]["seshat-gateway-treatment"]["environment"]  # type: ignore[index]
+        assert "AGENT_VOYAGE_API_KEY" not in env
+        assert "AGENT_VOYAGE_API_KEY" in parity.parity_names()
+
+    def test_the_neo4j_jvm_value_is_one_flag_with_no_line_break(self) -> None:
+        # Neo4j writes each line of this value as its own setting. A second flag on a new line
+        # stops it with "No declared setting with name: -XX" (seen on the Mac, 2026-12-24).
+        value = _load(_MAC)["services"]["neo4j-eval"]["environment"]["NEO4J_server_jvm_additional"]  # type: ignore[index]
+        assert value == "-XX:UseSVE=0"
+        assert "\n" not in value and "\r" not in value and " " not in value
 
     def test_the_prefix_and_cap_are_literals_not_interpolations(self) -> None:
         text = _MAC.read_text()

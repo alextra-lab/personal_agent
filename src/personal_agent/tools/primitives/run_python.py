@@ -60,6 +60,7 @@ _OUTPUT_TAIL_CHARS = 800
 # ---------------------------------------------------------------------------
 
 run_python_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="run_python",
     description=(
         "Run a Python script in an isolated Docker sandbox and return stdout, stderr and "

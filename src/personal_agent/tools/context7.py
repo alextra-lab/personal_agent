@@ -44,6 +44,7 @@ _TIMEOUT = 30.0
 
 
 get_library_docs_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="get_library_docs",
     description=(
         "Fetch current documentation for a software library from Context7: it resolves the "

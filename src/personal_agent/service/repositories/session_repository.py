@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from personal_agent.config.seshat_effort import EffortLevel, effort_spec
 from personal_agent.exceptions import InvalidMessageError
+from personal_agent.orchestrator.session_history import StoredExchange
 from personal_agent.service.models import SessionCreate, SessionModel, SessionUpdate
 
 # ADR-0074 (FRE-376) — every persisted assistant message must carry these
@@ -273,6 +274,76 @@ class SessionRepository:
         )
         return result.scalar_one_or_none()
 
+    async def add_tool_exchange(self, session_id: UUID, exchange: StoredExchange) -> None:
+        """Store the tool exchange of one turn (FRE-1990).
+
+        One row for each turn. A second write for the same trace changes nothing.
+
+        Args:
+            session_id: UUID of the session.
+            exchange: The whole pairs of the turn.
+        """
+        await self.db.execute(
+            text(
+                "INSERT INTO session_tool_exchanges (session_id, trace_id, messages, tokens) "
+                "VALUES (:sid, :trace, CAST(:messages AS jsonb), :tokens) "
+                "ON CONFLICT (session_id, trace_id) DO NOTHING"
+            ),
+            {
+                "sid": session_id,
+                "trace": exchange.trace_id,
+                "messages": json.dumps(list(exchange.messages)),
+                "tokens": exchange.tokens,
+            },
+        )
+        await self.db.commit()
+
+    async def list_tool_exchanges(self, session_id: UUID) -> list[StoredExchange]:
+        """Return the tool exchanges of a session, oldest first (FRE-1990).
+
+        Args:
+            session_id: UUID of the session.
+
+        Returns:
+            The stored exchanges. Empty for a session that has none.
+        """
+        rows = await self.db.execute(
+            text(
+                "SELECT trace_id, messages, tokens, evicted_at FROM session_tool_exchanges "
+                "WHERE session_id = :sid ORDER BY created_at, trace_id"
+            ),
+            {"sid": session_id},
+        )
+        return [
+            StoredExchange(
+                trace_id=row.trace_id,
+                messages=tuple(row.messages) if isinstance(row.messages, list) else (),
+                tokens=row.tokens,
+                evicted=row.evicted_at is not None,
+            )
+            for row in rows
+        ]
+
+    async def mark_tool_exchanges_evicted(
+        self, session_id: UUID, trace_ids: Collection[str]
+    ) -> None:
+        """Mark exchanges whose results the history limit replaced by stubs (FRE-1990).
+
+        Args:
+            session_id: UUID of the session.
+            trace_ids: The traces of the exchanges. An empty collection changes nothing.
+        """
+        if not trace_ids:
+            return
+        await self.db.execute(
+            text(
+                "UPDATE session_tool_exchanges SET evicted_at = NOW() "
+                "WHERE session_id = :sid AND trace_id = ANY(:traces) AND evicted_at IS NULL"
+            ),
+            {"sid": session_id, "traces": list(trace_ids)},
+        )
+        await self.db.commit()
+
     async def delete(self, session_id: UUID) -> bool:
         """Delete session (internal — no ownership check).
 
@@ -308,6 +379,16 @@ class SessionRepository:
         Returns:
             Number of session rows pruned by this sweep.
         """
+        # FRE-1990: the tool exchanges of a session live as long as its messages. They go first,
+        # with the same condition, in the same transaction.
+        await self.db.execute(
+            text(
+                "DELETE FROM session_tool_exchanges WHERE session_id IN ("
+                "SELECT session_id FROM sessions WHERE purged_at IS NULL "
+                "AND last_active_at < NOW() - make_interval(days => :days))"
+            ),
+            {"days": retention_days},
+        )
         result = cast(
             CursorResult[Any],
             await self.db.execute(

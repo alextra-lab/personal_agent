@@ -111,6 +111,7 @@ from personal_agent.orchestrator.loop_gate import (
 )
 from personal_agent.orchestrator.routing import is_memory_recall_query
 from personal_agent.orchestrator.session import SessionManager
+from personal_agent.orchestrator.session_history import EVICTED_PREFIX
 from personal_agent.orchestrator.skills import skills_for_tools, tools_revealed_by
 from personal_agent.orchestrator.time_anchor import (
     format_utc_minute,
@@ -1427,6 +1428,88 @@ async def _maybe_pause_for_constraint(
         )
 
     return ConstraintDecision(action_id, resolution)
+
+
+def _evict_replayed_results(
+    ctx: "ExecutionContext", target_tokens: int, trigger_tokens: int
+) -> bool:
+    """Replace the results of earlier turns by stubs, oldest turn first (FRE-1990).
+
+    Runs before the in-turn compaction. It stops at the first turn after which the prompt is under
+    the target, so the stubs stay as few as the size needs.
+
+    Args:
+        ctx: Execution context. ``messages`` changes in place, and ``evicted_trace_ids`` grows.
+        target_tokens: The size to reach.
+        trigger_tokens: The size under which no compaction is needed.
+
+    Returns:
+        True when the prompt is under the trigger now, so the compaction is not needed.
+    """
+    from personal_agent.orchestrator.session_history import evict_replayed_results  # noqa: PLC0415
+
+    def _size() -> int:
+        return ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages)
+
+    done = evict_replayed_results(
+        ctx.messages, ctx.turn_request_index, fits=lambda: _size() < target_tokens
+    )
+    if not done:
+        return False
+    ctx.evicted_trace_ids.extend(t for t in done if t not in ctx.evicted_trace_ids)
+    log.info(
+        "replayed_tool_results_evicted",
+        trace_id=ctx.trace_id,
+        session_id=ctx.session_id,
+        turns=len(done),
+        estimated_prompt_tokens=_size(),
+        trigger_tokens=trigger_tokens,
+    )
+    return _size() < trigger_tokens
+
+
+def _record_retained_calls(
+    ctx: "ExecutionContext",
+    tool_calls: list[dict[str, Any]],
+    raw_contents: dict[str, str],
+    registry: ToolRegistry,
+) -> None:
+    """Note the calls of one round whose results a later turn may read (FRE-1990).
+
+    A call is kept when its tool declares ``result_retention="session"`` (``read`` only for a
+    ``/workspace`` path), the tool layer ran it, and its arguments are a JSON object. A call that
+    the gate blocked or that failed before dispatch has no raw result here and is left out.
+
+    Args:
+        ctx: Execution context. ``turn_tool_rounds`` gets one list for the round.
+        tool_calls: The tool calls of the assistant message.
+        raw_contents: The result of each dispatched call, by call id, as the tool layer returned it.
+        registry: The registry that holds the tool definitions.
+    """
+    from personal_agent.orchestrator.session_history import (  # noqa: PLC0415
+        RetainedCall,
+        is_retained,
+    )
+
+    kept: list[RetainedCall] = []
+    for tool_call in tool_calls:
+        content = raw_contents.get(tool_call.get("id", ""))
+        function = tool_call.get("function", {})
+        name = function.get("name", "")
+        if content is None or not name:
+            continue
+        try:
+            arguments = json.loads(function.get("arguments", "{}"))
+        except json.JSONDecodeError:
+            continue
+        found = registry.get_tool(name)
+        if not isinstance(arguments, dict) or not is_retained(
+            found[0] if found else None, name, arguments
+        ):
+            continue
+        kept.append(RetainedCall(name=name, arguments=arguments, content=content))
+    if kept:
+        ctx.turn_tool_rounds.append(kept)
 
 
 def _build_assistant_tool_calls(
@@ -3485,6 +3568,8 @@ def _emit_conversation_context_loaded(
         messages_dropped_by_window: Messages that history window cut (FRE-1673). Unlike
             ``messages_truncated``, this is measured on every path.
     """
+    # FRE-1990: the replayed tool results of earlier turns carry the ``trace_id`` of their turn.
+    replayed = [m for m in ctx.messages if m.get("role") == "tool" and "trace_id" in m]
     log.info(
         "conversation_context_loaded",
         trace_id=ctx.trace_id,
@@ -3495,6 +3580,10 @@ def _emit_conversation_context_loaded(
         estimated_tokens=estimated_tokens,
         stored_messages_before_window=stored_messages_before_window,
         messages_dropped_by_window=messages_dropped_by_window,
+        replayed_tool_results=len(replayed),
+        evicted_tool_results=sum(
+            1 for m in replayed if str(m.get("content", "")).startswith(EVICTED_PREFIX)
+        ),
     )
 
 
@@ -7959,6 +8048,11 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
 
     _trigger = hard_compression_trigger(_window, _reserve)
     _target = int(_trigger * _COMPACTION_TARGET_RATIO)
+    # FRE-1990: results that an earlier turn left in the history go first, as stubs. They are
+    # stored data that the owner can fetch again, and the compressor is a paid call. The
+    # compaction runs only when the stubs are not enough.
+    if _evict_replayed_results(ctx, _target, _trigger):
+        return
     # The most a prompt can hold while a full-size reply still fits the window.
     _hard_limit = max(
         int(_window * settings.within_session_hard_threshold_ratio), _window - _max_out
@@ -9349,6 +9443,7 @@ async def step_tool_execution(
     # tool_call_id — the success bit + path arg the transcript message does not
     # carry, needed by the intra-turn digest pass for read→write pinning.
     digest_sidecar: dict[str, dict[str, Any]] = {}
+    raw_contents: dict[str, str] = {}
 
     for tool_call in tool_calls:
         tool_call_id = tool_call.get("id", "")
@@ -9598,6 +9693,9 @@ async def step_tool_execution(
             )
 
         content: str = dr["content"]
+        # FRE-1990: the result as the tool layer returned it, before the gate advice and the
+        # citation marker of this turn. A later turn reads this form.
+        raw_contents[dr["tool_call_id"]] = content
 
         # Inject gate advisory hint into content for advisory decisions
         _ADVISORY_DECISIONS = frozenset(
@@ -9727,6 +9825,10 @@ async def step_tool_execution(
                 store=_digest_store,
                 bus=None,
             )
+
+    # FRE-1990: keep the results that a later turn may read.
+    if settings.conversation_keep_tool_results:
+        _record_retained_calls(ctx, tool_calls, raw_contents, tool_layer.registry)
 
     # Append all tool results to messages (digested in place above when enabled).
     ctx.messages.extend(tool_results)
@@ -9934,6 +10036,12 @@ async def execute_task_safe(
             "steps": ctx.steps,
             "trace_id": ctx.trace_id,
         }
+        # FRE-1990: what the service stores for the next turns. Keys are absent when the
+        # switch is off, so the result is the one of today.
+        if ctx.turn_tool_rounds:
+            result["tool_rounds"] = ctx.turn_tool_rounds
+        if ctx.evicted_trace_ids:
+            result["evicted_trace_ids"] = ctx.evicted_trace_ids
 
         if ctx.error:
             # FRE-398: use pre-classified error when available (set by step_llm_call);

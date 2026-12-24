@@ -97,6 +97,16 @@ class ToolDefinition(BaseModel):
         "Narrow the request (fewer results or a smaller range) and call again.",
         description="Told to the model when a result is truncated at max_result_tokens.",
     )
+    result_retention: Literal["session", "turn"] = Field(
+        "turn",
+        description=(
+            "How long a later turn reads the result of this tool (FRE-1990). 'session': the "
+            "result stays in the conversation until the history limit. 'turn': only the turn "
+            "that made the call reads it (the default, so a new tool fails closed). A result "
+            "that holds personal data, or that the tool can fetch again at once and cheaply, "
+            "stays 'turn'."
+        ),
+    )
 
     worker_only: bool = Field(
         False,

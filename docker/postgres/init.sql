@@ -524,6 +524,22 @@ CREATE TABLE IF NOT EXISTS session_model_selections (
     PRIMARY KEY (session_id, role)
 );
 
+-- The tool results of earlier turns, kept for the next turns (FRE-1990). One row for each turn
+-- that used a tool whose result a later turn may read. `messages` holds whole pairs (the assistant
+-- message with its tool calls and the tool messages that answer them). `evicted_at` is set when the
+-- history limit first replaced the results by a short stub. The row goes with its session (ON DELETE
+-- CASCADE) and with the retention sweep of old sessions. Mirrors
+-- docker/postgres/migrations/0057_session_tool_exchanges.sql.
+CREATE TABLE IF NOT EXISTS session_tool_exchanges (
+    session_id UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
+    trace_id   TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    messages   JSONB NOT NULL,
+    tokens     INTEGER NOT NULL CHECK (tokens >= 0),
+    evicted_at TIMESTAMPTZ,
+    PRIMARY KEY (session_id, trace_id)
+);
+
 -- The dev-agent broker's ledger (ADR-0159 D5 / FRE-1683). Mirrors
 -- docker/postgres/migrations/0038_dev_broker.sql. The role seshat_dev_broker and its grants are at
 -- the end of this file, after every table they name.

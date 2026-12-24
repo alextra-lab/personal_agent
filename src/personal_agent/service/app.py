@@ -3,7 +3,7 @@
 import asyncio
 import contextvars
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, AsyncGenerator, cast
@@ -75,6 +75,7 @@ from personal_agent.service.models import (
 from personal_agent.service.probe_cap import refuse_when_probe_cap_spent
 from personal_agent.service.repositories.session_repository import SessionRepository
 from personal_agent.service.request_tasks import current_request_task, get_request_task_registry
+from personal_agent.service.session_exchanges import load_turn_history, save_turn_exchange
 from personal_agent.service.turn_place_ingress import build_turn_place
 from personal_agent.sysgraph import SysgraphRepository, set_default_sysgraph_repo
 from personal_agent.telemetry import add_elasticsearch_handler, get_logger
@@ -136,6 +137,37 @@ def _apply_history_window(
     """
     kept = list(stored_messages[-max_history:] if max_history > 0 else stored_messages)
     return kept, len(stored_messages) - len(kept)
+
+
+async def _history_for_orchestrator(
+    session_id: UUID,
+    stored_rows: Sequence[dict[str, Any]],
+    window_messages: list[dict[str, Any]],
+    window_dropped: int,
+    *,
+    trace_id: str,
+) -> tuple[list[dict[str, Any]], int]:
+    """Return the history that the orchestrator session starts from (FRE-1990).
+
+    With ``conversation_keep_tool_results`` off, or when the answering model reads no stored tool
+    exchange, this is the cut of :func:`_apply_history_window`, unchanged. Otherwise it is the
+    stored rows with the tool exchanges of earlier turns between them, within the history limit.
+    The gateway keeps the cut: it uses its own copy for intent and context assembly.
+
+    Args:
+        session_id: The session.
+        stored_rows: Every stored row, before this turn's message.
+        window_messages: The rows that the 20-message cut kept.
+        window_dropped: The number of rows that cut dropped.
+        trace_id: The trace of this turn.
+
+    Returns:
+        The history and the number of stored rows it left out.
+    """
+    loaded = await load_turn_history(session_id, stored_rows, trace_id=trace_id)
+    if loaded is None:
+        return window_messages, window_dropped
+    return loaded.messages, loaded.dropped_rows
 
 
 def _resolve_active_model_attribution(
@@ -504,7 +536,9 @@ async def _process_chat_stream_background(
             # ── Session ──────────────────────────────────────────────────────
             session_uuid = UUID(session_id)
             prior_messages: list[dict[str, Any]] = []
+            stored_rows: list[dict[str, Any]] = []
             messages_dropped_by_window = 0
+            turn_result: Mapping[str, Any] = {}
 
             async with AsyncSessionLocal() as db:
                 repo = SessionRepository(db)
@@ -570,8 +604,9 @@ async def _process_chat_stream_background(
                             deployment_key=primary_selection_key,
                         )
 
+                stored_rows = list(session.messages or [])
                 prior_messages, messages_dropped_by_window = _apply_history_window(
-                    list(session.messages or []), settings.conversation_max_history_messages
+                    stored_rows, settings.conversation_max_history_messages
                 )
                 await repo.append_message(
                     session_uuid,
@@ -668,11 +703,20 @@ async def _process_chat_stream_background(
                     session_mgr.create_session(
                         get_current_mode(), Channel.CHAT, session_id=session_id
                     )
-                if prior_messages:
+                # FRE-1990: the tool exchanges of earlier turns join the history here, once the
+                # turn's model selection is set.
+                orchestrator_history, history_dropped = await _history_for_orchestrator(
+                    session_uuid,
+                    stored_rows,
+                    prior_messages,
+                    messages_dropped_by_window,
+                    trace_id=trace_id,
+                )
+                if orchestrator_history:
                     session_mgr.update_session(
                         session_id,
-                        messages=prior_messages,
-                        messages_dropped_by_window=messages_dropped_by_window,
+                        messages=orchestrator_history,
+                        messages_dropped_by_window=history_dropped,
                     )
 
                 if scheduler:
@@ -696,6 +740,7 @@ async def _process_chat_stream_background(
                     probe_turn=probe_turn,
                 )
                 response_content = result.get("reply", "No response generated")
+                turn_result = result
                 # FRE-1697: the orchestrator returns normally when a call spends its whole output
                 # cap, so no exception stamps the ending. The owner got no answer: record it.
                 # FRE-1801: a model that wrote a broken tool call twice is the same case.
@@ -776,6 +821,10 @@ async def _process_chat_stream_background(
                         trace_id=trace_id,
                         error=sanitize_error_message(e),
                     )
+
+            # FRE-1990: the tool exchange of the turn is stored before its answer, so the answer row
+            # never exists without it.
+            await save_turn_exchange(session_uuid, turn_result, trace_id=trace_id)
 
             # FRE-1033: durable side effects — Redis Streams (consumer appends +
             # indexes) or direct writes (NoOp bus, no consumer running). Mirrors
@@ -2954,8 +3003,9 @@ async def _chat_impl(
     structlog.contextvars.bind_contextvars(session_id=sid)
 
     # --- Phase: session_hydration ---
+    stored_rows = list(session.messages or [])
     prior_messages, messages_dropped_by_window = _apply_history_window(
-        list(session.messages or []), settings.conversation_max_history_messages
+        stored_rows, settings.conversation_max_history_messages
     )
 
     # --- Phase: db_append_user_message ---
@@ -3107,11 +3157,20 @@ async def _chat_impl(
                 get_current_mode(), Channel.CHAT, session_id=str(session.session_id)
             )
 
-        if prior_messages:
+        # FRE-1990: the tool exchanges of earlier turns join the history here, after the turn's
+        # model selection is set.
+        orchestrator_history, history_dropped = await _history_for_orchestrator(
+            session.session_id,
+            stored_rows,
+            prior_messages,
+            messages_dropped_by_window,
+            trace_id=trace_id,
+        )
+        if orchestrator_history:
             session_manager.update_session(
                 str(session.session_id),
-                messages=prior_messages,
-                messages_dropped_by_window=messages_dropped_by_window,
+                messages=orchestrator_history,
+                messages_dropped_by_window=history_dropped,
             )
 
         if scheduler:
@@ -3158,6 +3217,9 @@ async def _chat_impl(
         if session_id:
             get_deduplicator().release(session_id, message)
     turn_notes = list(chat_recorder.notes)
+
+    # FRE-1990: the tool exchange of the turn is stored before its answer.
+    await save_turn_exchange(session.session_id, result, trace_id=trace_id)
 
     # Durable side effects: Redis Streams (FRE-158) or legacy fire-and-forget (NoOp bus).
     bus = get_event_bus()

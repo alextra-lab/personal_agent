@@ -170,6 +170,7 @@ create_linear_issue_tool = ToolDefinition(
 )
 
 find_linear_issues_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="find_linear_issues",
     description=(
         "Search Linear issues by title text, or list the issues in one workflow state, "
@@ -218,6 +219,7 @@ find_linear_issues_tool = ToolDefinition(
 )
 
 list_linear_projects_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="list_linear_projects",
     description=(
         "List the FrenchForest team's Linear projects with id, name, state, URL and the first "

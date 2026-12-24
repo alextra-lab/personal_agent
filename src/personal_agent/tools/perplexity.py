@@ -173,6 +173,7 @@ async def _record_cost(
 
 
 perplexity_query_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="perplexity_query",
     # FRE-1929: the text of the final prompt review. The answer is background, not a citable
     # source, and it cannot replace a failed web_search. tests/.../test_fre1929_primary_prompt.py

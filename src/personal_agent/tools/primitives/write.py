@@ -57,6 +57,7 @@ class WriteError(ToolError[WriteCode]):
 # ---------------------------------------------------------------------------
 
 write_tool = ToolDefinition(
+    result_retention="session",  # FRE-1990
     name="write",
     description=(
         "Write text to a file and create its parent directories. "

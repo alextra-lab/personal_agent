@@ -408,12 +408,17 @@ class TestTheLocalLimitsFitTheContextOfTheModel:
         assert load_model_config().models[_QWEN4].max_tokens == 16384
 
     def test_a_prompt_at_the_window_plus_the_largest_output_fits_the_context(self) -> None:
-        """The estimate counts 3 bytes a token. Dense JSON runs at 2.5, so a prompt that the check
-        admits can hold 1.2 times the window in real tokens. Add the template overhead and the output."""
+        """The largest admitted prompt and the largest output fit the pool.
+
+        The estimate counts 3 bytes a token. Dense JSON runs at 2.5, so a prompt that the check
+        admits can hold 1.2 times the window in real tokens. Add the template overhead and the output.
+        """
         config = load_broker_config()
         context = load_model_config().models[_QWEN4].context_length
         densest_bytes_per_token = 2.5
-        worst_prompt = config.local_prompt_window_tokens * _BYTES_PER_PROMPT_TOKEN / densest_bytes_per_token
+        worst_prompt = (
+            config.local_prompt_window_tokens * _BYTES_PER_PROMPT_TOKEN / densest_bytes_per_token
+        )
         assert (
             worst_prompt + config.prompt_overhead_tokens + config.local_max_output_tokens <= context
         )

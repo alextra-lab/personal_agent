@@ -791,8 +791,10 @@ class _RecordingClient:
 async def test_the_deadline_of_a_local_call_reaches_the_client(
     timeout: float | None, expected: float | None
 ) -> None:
-    """FRE-1983: the catalog's 600 s `default_timeout` is the client's wall-clock bound unless the
-    broker names one. A local call names the broker's own; a paid call names none."""
+    """A local call names the broker's deadline (FRE-1983); a paid call names none.
+
+    The catalog's 600 s `default_timeout` is the client's wall-clock bound unless the broker names one.
+    """
     client = _RecordingClient()
     dispatcher = object.__new__(LiteLLMDispatcher)
     dispatcher._clients = {"m": client}  # type: ignore[assignment]

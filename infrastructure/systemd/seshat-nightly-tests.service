@@ -2,6 +2,7 @@
 Description=Nightly run of the integration tests that need only the test databases; one push when something is wrong (FRE-1156)
 Documentation=file:///opt/seshat/tests/CLAUDE.md
 After=docker.service network-online.target
+Wants=network-online.target
 
 [Service]
 Type=oneshot

@@ -23,6 +23,14 @@ pytestmark = [
 
 
 _SETUP_SCRIPT = str(Path(__file__).resolve().parents[2] / "scripts" / "setup-elasticsearch.sh")
+# The script reads the production Elasticsearch password from /opt/seshat/.env.elasticsearch by default
+# and sends it to ES_URL. The test stack has security off: name no file and no password.
+_SETUP_ENV = {
+    **os.environ,
+    "ES_URL": "http://localhost:9201",
+    "ES_SETUP_ENV_FILE": "/nonexistent",
+    "ELASTIC_PASSWORD": "",
+}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -34,7 +42,7 @@ def _policy_and_template_applied() -> None:
     """
     done = subprocess.run(
         ["bash", _SETUP_SCRIPT],
-        env={**os.environ, "ES_URL": "http://localhost:9201"},
+        env=_SETUP_ENV,
         capture_output=True,
         text=True,
         check=False,
@@ -193,7 +201,7 @@ def test_setup_script_is_idempotent(es_url: str) -> None:
     # Run once
     result1 = subprocess.run(
         ["bash", script],
-        env={**os.environ, "ES_URL": es_url},
+        env=_SETUP_ENV,
         capture_output=True,
         text=True,
     )
@@ -202,7 +210,7 @@ def test_setup_script_is_idempotent(es_url: str) -> None:
     # Run again (idempotent)
     result2 = subprocess.run(
         ["bash", script],
-        env={**os.environ, "ES_URL": es_url},
+        env=_SETUP_ENV,
         capture_output=True,
         text=True,
     )

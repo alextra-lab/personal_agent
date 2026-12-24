@@ -5,7 +5,8 @@ Caddy logs every request header. It redacts `Cookie` and `Authorization` by itse
 Cloudflare Access JWT headers, the Worker's `X-Internal-Token`, or `Cf-Access-Authenticated-User-Email`
 (a user's email address: PII, not a credential). Those values went to
 `/var/log/caddy/access.log` and, through Filebeat, to `caddy-access-*`. Every inbound logger must
-delete them. The egress loggers log the gateway's own outbound requests, which carry none of them.
+delete them. The egress loggers log the gateway's own requests, which carry none of them, but a
+client of those ports can send any header, so they delete the list too (FRE-1981).
 
 Adapts the Caddyfile with the real `caddy` binary, as `test_caddyfile_logs_to_fixed_path.py` does.
 """

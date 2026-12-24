@@ -706,34 +706,34 @@ def test_the_log_holds_no_credential_and_keeps_the_rest_of_the_request(scratch: 
     assert leaked == [], f"values in the access log: {leaked}"
 
 
-def test_seeded_negative_the_same_request_leaks_where_no_filter_applies(scratch: _Scratch) -> None:
-    """The grep above can fail.
-
-    The listener :8600 logs in plain JSON with no filter, and the grep must find the access token there.
-    """
-    scratch.hermes_side(
-        [
-            _req(
-                "leak",
-                "/leak",
-                port=8600,
-                host="caddy",
-                headers={
-                    "Cf-Access-Client-Id": _SECRETS["access_id"],
-                    "Cf-Access-Client-Secret": _SECRETS["access_secret"],
-                    "Sec-WebSocket-Protocol": _SECRETS["protocol"],
-                },
-            )
-        ]
-    )  # fmt: skip
-    log = scratch.caddy_log()
-    assert _SECRETS["access_id"] in log and _SECRETS["protocol"] in log
-
-
 def _neg_log(name: str) -> str:
     return _docker(
         "exec", name, "sh", "-c", "cat /var/log/caddy/access.log 2>/dev/null || true"
     ).stdout
+
+
+def test_seeded_negative_the_same_request_leaks_where_no_filter_applies(
+    scratch: _Scratch, tmp_path: Path
+) -> None:
+    """The grep above can fail.
+
+    Before FRE-1981 the listener :8600 logged plain JSON, and it was the leak that this test showed.
+    Every block filters now, so a copy of the Caddyfile turns the filter of the Webapp block into
+    plain JSON, and the grep must find the access token and the protocol value there.
+    """
+
+    def no_filter(text: str) -> str:
+        start = text.index("\t\tformat filter {\n", text.index("{$HERMES_WEB_HOST"))
+        end = text.index("\t\t\twrap json\n\t\t}\n", start) + len("\t\t\twrap json\n\t\t}\n")
+        return text[:start] + "\t\tformat json\n" + text[end:]
+
+    name = _negative_caddy(scratch, tmp_path, no_filter)
+    try:
+        scratch.tunnel([{**_secret_request(), "target": "negcaddy"}])
+        log = _neg_log(name)
+        assert _SECRETS["access_id"] in log and _SECRETS["protocol"] in log
+    finally:
+        _docker("rm", "-f", name, check=False)
 
 
 def test_seeded_negative_the_response_filter_under_the_wrong_name_leaks_the_protocol_value(

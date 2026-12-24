@@ -12,6 +12,40 @@
 	local_certs
 	# Loopback only: the admin API can show this config, and every container shares the network (FRE-1732).
 	admin localhost:2019
+	# FRE-1981: the log of Caddy itself (stderr, `docker logs`). Every log block below deletes the same
+	# request headers, and so does this one. A message of `reverse_proxy` carries the whole request, with
+	# the headers that `header_up` set: "aborting with incomplete response" (a client that closes a streamed
+	# answer early) would show the Cloudflare Access service token of the model route, unless this filter
+	# deletes it. The same holds for the error log of a refused or failed upstream. The access log blocks
+	# do not catch these lines.
+	# The full list is the union of what the blocks delete. tests/scripts/test_caddyfile_every_log_deletes_the_credential_headers.py
+	# adapts this file and fails when a log block, this one included, misses a header of the list.
+	# The Hermes ticket in the query string goes too: the Webapp socket carries it in the URI.
+	log default {
+		format filter {
+			request>headers>Cf-Access-Jwt-Assertion delete
+			request>headers>X-Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Client-Id delete
+			request>headers>Cf-Access-Client-Secret delete
+			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Sec-Websocket-Protocol delete
+			request>headers>X-Hermes-Window-Ticket delete
+			request>headers>Es-Security-Runas-User delete
+			request>headers>Es-Secondary-Authorization delete
+			resp_headers>Set-Cookie delete
+			resp_headers>Sec-Websocket-Protocol delete
+			request>uri query {
+				delete ticket
+				delete token
+				delete relay_ticket
+				delete display_ticket
+			}
+			wrap json
+		}
+	}
 }
 
 # Shared routing — gateway handles API paths, PWA handles everything else
@@ -33,12 +67,20 @@
 			roll_uncompressed
 		}
 		format filter {
-			# Credential headers (FRE-1786). Caddy already redacts Cookie and Authorization.
+			# Credential headers (FRE-1786, FRE-1981). Every log block deletes the same list (the global `log default` too).
 			# Cf-Access-Authenticated-User-Email is PII (a user's email address), not a credential.
 			request>headers>Cf-Access-Jwt-Assertion delete
 			request>headers>X-Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Client-Id delete
+			request>headers>Cf-Access-Client-Secret delete
 			request>headers>X-Internal-Token delete
 			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Sec-Websocket-Protocol delete
+			request>headers>X-Hermes-Window-Ticket delete
+			request>headers>Es-Security-Runas-User delete
+			request>headers>Es-Secondary-Authorization delete
 			wrap json
 		}
 	}
@@ -179,12 +221,20 @@ localhost {
 			roll_uncompressed
 		}
 		format filter {
-			# Credential headers (FRE-1786). Caddy already redacts Cookie and Authorization.
+			# Credential headers (FRE-1786, FRE-1981). Every log block deletes the same list (the global `log default` too).
 			# Cf-Access-Authenticated-User-Email is PII (a user's email address), not a credential.
 			request>headers>Cf-Access-Jwt-Assertion delete
 			request>headers>X-Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Client-Id delete
+			request>headers>Cf-Access-Client-Secret delete
 			request>headers>X-Internal-Token delete
 			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Sec-Websocket-Protocol delete
+			request>headers>X-Hermes-Window-Ticket delete
+			request>headers>Es-Security-Runas-User delete
+			request>headers>Es-Secondary-Authorization delete
 			wrap json
 		}
 	}
@@ -225,11 +275,17 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 		}
 		format filter {
 			request>headers>Cf-Access-Jwt-Assertion delete
+			request>headers>X-Cf-Access-Jwt-Assertion delete
 			request>headers>Cf-Access-Client-Id delete
 			request>headers>Cf-Access-Client-Secret delete
-			request>headers>X-Cf-Access-Jwt-Assertion delete
 			request>headers>X-Internal-Token delete
 			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Sec-Websocket-Protocol delete
+			request>headers>X-Hermes-Window-Ticket delete
+			request>headers>Es-Security-Runas-User delete
+			request>headers>Es-Secondary-Authorization delete
 			wrap json
 		}
 	}
@@ -257,12 +313,20 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 			roll_uncompressed
 		}
 		format filter {
-			# Credential headers (FRE-1786). Caddy already redacts Cookie and Authorization.
+			# Credential headers (FRE-1786, FRE-1981). Every log block deletes the same list (the global `log default` too).
 			# Cf-Access-Authenticated-User-Email is PII (a user's email address), not a credential.
 			request>headers>Cf-Access-Jwt-Assertion delete
 			request>headers>X-Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Client-Id delete
+			request>headers>Cf-Access-Client-Secret delete
 			request>headers>X-Internal-Token delete
 			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Sec-Websocket-Protocol delete
+			request>headers>X-Hermes-Window-Ticket delete
+			request>headers>Es-Security-Runas-User delete
+			request>headers>Es-Secondary-Authorization delete
 			wrap json
 		}
 	}
@@ -387,15 +451,17 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 		}
 		format filter {
 			request>headers>Cf-Access-Jwt-Assertion delete
+			request>headers>X-Cf-Access-Jwt-Assertion delete
 			request>headers>Cf-Access-Client-Id delete
 			request>headers>Cf-Access-Client-Secret delete
-			request>headers>X-Cf-Access-Jwt-Assertion delete
 			request>headers>X-Internal-Token delete
 			request>headers>Cf-Access-Authenticated-User-Email delete
 			request>headers>Cookie delete
 			request>headers>Authorization delete
 			request>headers>Sec-Websocket-Protocol delete
 			request>headers>X-Hermes-Window-Ticket delete
+			request>headers>Es-Security-Runas-User delete
+			request>headers>Es-Secondary-Authorization delete
 			resp_headers>Set-Cookie delete
 			resp_headers>Sec-Websocket-Protocol delete
 			request>uri query {
@@ -501,7 +567,21 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 			mode 644
 			roll_uncompressed
 		}
-		format json
+		format filter {
+			request>headers>Cf-Access-Jwt-Assertion delete
+			request>headers>X-Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Client-Id delete
+			request>headers>Cf-Access-Client-Secret delete
+			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Sec-Websocket-Protocol delete
+			request>headers>X-Hermes-Window-Ticket delete
+			request>headers>Es-Security-Runas-User delete
+			request>headers>Es-Secondary-Authorization delete
+			wrap json
+		}
 	}
 }
 
@@ -536,7 +616,21 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 			mode 644
 			roll_uncompressed
 		}
-		format json
+		format filter {
+			request>headers>Cf-Access-Jwt-Assertion delete
+			request>headers>X-Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Client-Id delete
+			request>headers>Cf-Access-Client-Secret delete
+			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Sec-Websocket-Protocol delete
+			request>headers>X-Hermes-Window-Ticket delete
+			request>headers>Es-Security-Runas-User delete
+			request>headers>Es-Secondary-Authorization delete
+			wrap json
+		}
 	}
 }
 
@@ -623,7 +717,16 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 			roll_uncompressed
 		}
 		format filter {
+			request>headers>Cf-Access-Jwt-Assertion delete
+			request>headers>X-Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Client-Id delete
+			request>headers>Cf-Access-Client-Secret delete
+			request>headers>X-Internal-Token delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
+			request>headers>Cookie delete
 			request>headers>Authorization delete
+			request>headers>Sec-Websocket-Protocol delete
+			request>headers>X-Hermes-Window-Ticket delete
 			request>headers>Es-Security-Runas-User delete
 			request>headers>Es-Secondary-Authorization delete
 			wrap json

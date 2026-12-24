@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS api_costs (
     latency_ms INTEGER,
     -- FRE-899 (ADR-0120 T0): a vendor that bills outside USD (OVH and Scaleway embeddings: EUR)
     -- keeps the billed amount and its currency here; cost_usd is that amount converted at write
-    -- time with settings.eur_usd_rate. NULL in both = billed in USD (cost_usd is the bill).
+    -- time with the rate of config/fx/eur_usd.yaml. NULL in both = billed in USD (cost_usd is the bill).
     cost_native DECIMAL(18, 12),
     cost_currency VARCHAR(3)
 );

@@ -26,10 +26,15 @@
 #    - AGENT_LLM_SESSION_ID_PREFIX sets the prefix (chat client and reranker).
 #    - AGENT_LOCAL_INFERENCE_CONCURRENCY_CAP=1 clamps each gateway to one request in flight. The cap
 #      is per process, so only ONE gateway may run at a time (`make eval-mac-up GATEWAY=control`).
-#    - The background probes that call the model server outside the controller are off, and so is the
-#      reranker (its fallback posts to `/v1/rerank` outside the controller, and the Mac serves chat
-#      only). Without a Voyage key, which no eval gateway holds (FRE-1372), the reranker fell to
-#      passthrough on the VPS stack too.
+#    - The background probes that call the model server outside the controller are off.
+#    - The reranker is the managed service of production (Voyage rerank-3). The owner allowed it for
+#      this stack on 2026-12-24. `AGENT_VOYAGE_API_KEY` comes from the env file and is set here, not
+#      in `docker-compose.eval.yml`, which keeps it out of the VPS eval stack (FRE-1372: a primitive
+#      tool of the treatment gateway runs `curl` with no approval). Without the key, the primary
+#      call fails at once and the order stays as it came (passthrough), with a log line. The
+#      fallback to `/v1/rerank` on the model server is off (`AGENT_RERANKER_FALLBACK_ENABLED`): it
+#      goes around the one-request limit, and the Mac serves chat only. If Voyage fails, the result
+#      is passthrough with a log line.
 #    - The prefix warm-up (FRE-1815) is off. It sends a prefill-only request that carries no
 #      session header on purpose, and it does not take a slot of the controller. It would break both
 #      rules, and it would write test prompts into the shared prompt store of the model server.
@@ -45,7 +50,8 @@ x-mac-eval-gateway-env: &mac-eval-gateway-env
   AGENT_SLM_BASE_URL: http://host.docker.internal:8000
   AGENT_LLM_SESSION_ID_PREFIX: seshat-eval-
   AGENT_LOCAL_INFERENCE_CONCURRENCY_CAP: "1"
-  AGENT_RERANKER_ENABLED: "false"
+  AGENT_VOYAGE_API_KEY: ${AGENT_VOYAGE_API_KEY:-}
+  AGENT_RERANKER_FALLBACK_ENABLED: "false"
   AGENT_PREFIX_WARMUP_ENABLED: "false"
   AGENT_SLM_HEALTH_PROBE_ENABLED: "false"
   AGENT_SLM_HEALTH_GENERATION_CHECK_ENABLED: "false"

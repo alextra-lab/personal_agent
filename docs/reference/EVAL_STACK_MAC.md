@@ -35,9 +35,12 @@ Docker Desktop. The project name is `seshat-eval-mac`.
   `seshat-eval-system`.
 * The Mac sets these switches off, because the calls they make bypass the clamp or carry no session
   (the warm-up sends no session header on purpose and takes no slot):
-  the SLM health probe, its generation check, the thinking canary, the prefix warm-up and the reranker. The reranker
-  posts to `/v1/rerank` outside the clamp. No eval gateway holds a Voyage key (FRE-1372), so it fell
-  to passthrough on the VPS stack too.
+  the SLM health probe, its generation check, the thinking canary and the prefix warm-up.
+* The reranker is the managed service of production (Voyage rerank-3), as the owner allowed on
+  2026-12-24. Its fallback is off (`AGENT_RERANKER_FALLBACK_ENABLED=false`). That fallback posts to
+  `/v1/rerank` on the model server, outside the clamp, and the Mac serves chat only. If Voyage fails
+  or the key is empty, the candidates keep their order (passthrough) and the gateway logs
+  `reranker_failed` and `reranker_fallback_disabled`.
 * No run during a model window or a speed test. Stop when production turns get slow. The test
   conversations share the prompt store of Splash with production and can push saved prompts out.
 
@@ -136,12 +139,14 @@ keys). The calls that need the key fail at call time.
 | Without | Effect |
 |---|---|
 | `AGENT_MANAGED_EMBEDDING_TOKEN` | Every embedding call fails. The failure is swallowed (fail-open) and a zero vector is stored. A memory evaluation is **not valid**. There is no local embedder on the Mac, and no fallback endpoint is passed. |
-| Reranker | Off on the Mac (see Rules). It was passthrough on the VPS. No key is involved. |
+| `AGENT_VOYAGE_API_KEY` | Reranking is off: the candidates keep their order, and each recall logs `reranker_failed` and `reranker_fallback_disabled`. The key must equal production's, or the recall order differs. The VPS eval stack never held this key (FRE-1372); only `docker-compose.eval.mac.yml` passes it. |
 | `AGENT_OPENAI_API_KEY` | The `compressor` role (gpt-5.4-mini today) fails and the context falls back to the static `[Earlier messages truncated]` marker. A compaction study (FRE-1986) is not valid. `entity_extraction` is bound to the same model: nothing is written to the knowledge graph, so a memory evaluation is not valid either. |
 | `AGENT_ANTHROPIC_API_KEY` | Roles bound to an Anthropic deployment fail. An evaluation of the local model alone calls none. |
 | Web search | The Exa and Brave keys are not passed to the eval gateways. Each provider fails with `no API key configured` and the tool returns no result. |
 
-A real key is a paid call. The owner decides before one goes into the Mac env file.
+A real key is a paid call. The owner decides before one goes into the Mac env file. The owner
+allowed the managed embedding token and the Voyage key on 2026-12-24 ("Embedding and reranking costs
+very little"). The OpenAI key is not included.
 
 **Place for a local page server (FRE-1986).** Nothing is built. The two provider addresses are the
 constants `EXA_SEARCH_URL` and `BRAVE_LLM_CONTEXT_URL` in `src/personal_agent/tools/web.py`, called

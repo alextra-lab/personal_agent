@@ -386,6 +386,15 @@ async def rerank(
             candidate_count=len(documents),
             input_cap=input_cap,
         )
+        if not settings.reranker_fallback_enabled:
+            log.warning(
+                "reranker_fallback_disabled",
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+                span_id=span_id,
+            )
+            return _passthrough(documents)
         return await _rerank_fallback(
             query,
             documents,

@@ -40,6 +40,11 @@ class TestNames:
         names = set(parity.parity_names())
         assert {"AGENT_OPENAI_API_KEY", "AGENT_ANTHROPIC_API_KEY"} <= names
 
+    def test_the_list_covers_the_voyage_key_that_only_the_mac_file_passes(self) -> None:
+        # FRE-1925: the reranker key is in docker-compose.eval.mac.yml, not in the base file.
+        assert "AGENT_VOYAGE_API_KEY" in set(parity.parity_names())
+        assert "AGENT_VOYAGE_API_KEY" in parity.SECRET_NAMES
+
     def test_stack_local_credentials_are_not_compared_with_production(self) -> None:
         assert not [n for n in parity.parity_names() if "EVAL" in n.split("_")]
 

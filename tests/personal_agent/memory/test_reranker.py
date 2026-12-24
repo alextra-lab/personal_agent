@@ -792,6 +792,55 @@ class TestFallbackToMacTunnel:
         assert "voyage_api_key" in failed[0].kwargs["error"]
 
 
+class TestFallbackSwitchedOff:
+    """FRE-1925 — with the switch off, a primary failure never reaches the model server."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("voyage_key", [None, "test-voyage-key"])
+    async def test_primary_failure_returns_passthrough_and_posts_nothing_to_the_fallback(
+        self, voyage_key: str | None
+    ) -> None:
+        """A failed Voyage call (or no key) ends in passthrough with a log line, no fallback post."""
+        client = AsyncMock()
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=False)
+        client.post = AsyncMock(side_effect=httpx.ConnectError("voyage down"))
+
+        with (
+            patch(
+                "personal_agent.memory.reranker._get_reranker_config",
+                return_value=("rerank-3", "https://api.voyageai.com/v1"),
+            ),
+            patch(
+                "personal_agent.memory.reranker._get_reranker_fallback_config",
+                return_value=("Qwen/Qwen3-Reranker-4B-mxfp8", "http://model-server.invalid/v1"),
+            ),
+            patch("personal_agent.memory.reranker.create_guarded_http_client", return_value=client),
+            patch("personal_agent.memory.reranker.get_settings") as mock_settings,
+            patch("personal_agent.memory.reranker.log") as mock_log,
+        ):
+            mock_settings.return_value.reranker_enabled = True
+            mock_settings.return_value.reranker_fallback_enabled = False
+            mock_settings.return_value.reranker_input_cap = 25
+            mock_settings.return_value.voyage_api_key = voyage_key
+            mock_settings.return_value.llm_session_id_prefix = ""
+            results = await rerank("q", ["a", "b"], top_k=5)
+
+        assert [r.document for r in results] == ["a", "b"]  # passthrough keeps the order
+        # At most the one Voyage attempt. No request to the fallback endpoint.
+        assert client.post.call_count == (0 if voyage_key is None else 1)
+        for call in client.post.call_args_list:
+            assert "model-server.invalid" not in str(call)
+        events = [c.args[0] for c in mock_log.warning.call_args_list if c.args]
+        assert "reranker_failed" in events
+        assert "reranker_fallback_disabled" in events
+        assert "reranker_fallback_failed" not in events
+
+    def test_the_switch_is_on_by_default_so_production_keeps_its_fallback(self) -> None:
+        """The default is True, so production behaves as before."""
+        assert settings.__class__.model_fields["reranker_fallback_enabled"].default is True
+
+
 class TestPassthrough:
     def test_preserves_order(self) -> None:
         results = _passthrough(["first", "second", "third"])

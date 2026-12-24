@@ -124,7 +124,7 @@ Source: `ws_endpoint.py`, functions `_authenticate_ws`, `_validate_origin`, `ws_
 | `4001` | Superseded by a newer connection for the same session |
 | `4002` | The turn closed (the turn deadline) |
 
-**Limits** (defaults from `settings.py`): the maximum inbound message size is 8192 characters (`ws_max_message_size`). The inbound rate limit is 20 messages per second (`ws_rate_limit_per_second`). The server keeps events for 24 hours (`ws_event_ttl_hours`).
+**Limits** (defaults from `settings.py`): the maximum inbound message size is 8192 characters (`ws_max_message_size`). The inbound rate limit is 20 messages per second (`ws_rate_limit_per_second`). The server keeps events for seven days (`ws_event_ttl_hours`, 168 hours).
 
 Source: `ws_endpoint.py` (constants `WS_CLOSE_SUPERSEDED` and `WS_CLOSE_TURN_DEADLINE`, function `_receiver`), `settings.py` (fields `ws_ping_timeout_seconds`, `ws_max_message_size`, `ws_rate_limit_per_second`, `ws_event_ttl_hours`).
 
@@ -391,6 +391,6 @@ Source: `config/cloud-sim/Caddyfile` (the `routing` snippet).
 | Limitation | Status |
 |------------|--------|
 | The whole reply arrives in one `TEXT_DELTA`. The server does not stream tokens to the client. | Current. Source: `service/app.py`. |
-| The session queue is in memory. A gateway restart loses queued items. | The client replays from Postgres with `last_seq`. The server keeps events for 24 hours. |
+| The session queue is in memory. A gateway restart loses queued items. | The client replays from Postgres with `last_seq`. The server keeps events for seven days. |
 | One active socket per session. | A second connection evicts the first with code `4001`. |
 | The server closes the socket after each `DONE`. | The client reconnects for the next turn. |

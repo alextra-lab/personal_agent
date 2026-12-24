@@ -170,6 +170,8 @@ CREATE INDEX idx_session_events_replay ON session_events (session_id, seq);
 
 A background cleanup task (runs every hour) deletes events older than 24 hours. The 24-hour TTL covers the iOS PWA backgrounding case and short-term device sleep; it is not intended as long-term archival (the `session_messages` table already provides durable conversation history).
 
+> **Amended 2026-12-24 (FRE-1052):** the default of `ws_event_ttl_hours` is now 168 (seven days), so that the events of a transport incident stay for the diagnosis. One number serves the replay and the diagnosis. A client reads only the rows above its own `last_seq`, so the longer retention does not send old turns again. A client that was away longer than the retention still gets `REPLAY_GAP`. Read "24 hours" in this ADR as the retention setting.
+
 ### iOS PWA lifecycle
 
 iOS aggressively suspends PWA processes when the app is backgrounded or the screen locks. The WebSocket will silently die — no `close` event fires reliably. The design assumes this as the normal case, not an edge case.

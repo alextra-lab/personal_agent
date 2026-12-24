@@ -14,7 +14,8 @@ session's series and the client stalled forever on a hole that could never
 be filled on its own socket.
 
 A background cleanup task deletes rows older than the configured TTL
-(default 24 hours).
+(``ws_event_ttl_hours``, default 168 hours = seven days: it serves the replay after a
+reconnect and the diagnosis of a transport incident).
 
 See: docs/architecture_decisions/ADR-0075-websocket-transport.md
 """
@@ -163,7 +164,7 @@ class SessionEventBuffer:
         row = result.first()
         return int(row[0]) if row is not None else 0
 
-    async def cleanup_expired(self, ttl_hours: int = 24) -> int:
+    async def cleanup_expired(self, ttl_hours: int = 168) -> int:
         """Delete events older than *ttl_hours*.
 
         Returns:

@@ -59,6 +59,15 @@ HERMES_FILE="$REPO_ROOT/docker/hermes/docker-compose.yml"
 PLATFORM=(postgres elasticsearch tempo otel-collector grafana caddy filebeat cloudflared)
 SESHAT=(seshat-gateway seshat-pwa neo4j redis seshat-dev-broker dev-agent-proxy dev-fetch-proxy)
 HERMES=(hermes hermes-signal hermes-proxy hindsight hindsight-db)
+# FRE-1984: the gateway starts the broker for a coding job and stops it after an idle time, so "stopped" is
+# a normal state of it. It stays in SESHAT: `up -d` must still create it, and `switch hermes` stops it. But
+# no check below counts it as down. `up`, `switch seshat` and a deploy start it, and the gateway stops it
+# again after the idle time (`dev_broker_idle_stop_seconds`, default 10 minutes).
+ON_DEMAND=(seshat-dev-broker)
+ALWAYS_ON=()
+for _name in "${SESHAT[@]}"; do
+  [[ " ${ON_DEMAND[*]} " == *" $_name "* ]] || ALWAYS_ON+=("$_name")
+done
 # Services of the cloud file with a Compose profile. `up` with no name never starts them (the Hermes
 # volume may not exist yet), and neither harness owns them.
 ADDONS=(filebeat-hermes)
@@ -233,7 +242,7 @@ cmd_switch() {
         hindsight_preflight
       fi
       write_state both
-      if any_down "$cloud_running" "${SESHAT[@]}"; then
+      if any_down "$cloud_running" "${ALWAYS_ON[@]}"; then
         cloud up -d "${SESHAT[@]}"
       fi
       if any_down "$hermes_running" "${HERMES[@]}"; then
@@ -256,11 +265,15 @@ running() { # running cloud|hermes -> the running service names, one on a line
 
 cmd_status() {
   local state cloud_running hermes_running name seshat_up=() hermes_up=() platform_up=() addon_up=()
+  local on_demand_up=()
   state="$(read_state)"
   cloud_running="$(running cloud)"
   hermes_running="$(running hermes)"
-  for name in "${SESHAT[@]}"; do
+  for name in "${ALWAYS_ON[@]}"; do
     grep -qx "$name" <<<"$cloud_running" && seshat_up+=("$name")
+  done
+  for name in "${ON_DEMAND[@]}"; do
+    grep -qx "$name" <<<"$cloud_running" && on_demand_up+=("$name")
   done
   for name in "${PLATFORM[@]}"; do
     grep -qx "$name" <<<"$cloud_running" && platform_up+=("$name")
@@ -273,10 +286,12 @@ cmd_status() {
   done
   echo "active harness (state file): $state"
   echo "platform running (${#platform_up[@]}/${#PLATFORM[@]}): ${platform_up[*]:-none}"
-  echo "seshat harness running (${#seshat_up[@]}/${#SESHAT[@]}): ${seshat_up[*]:-none}"
+  echo "seshat harness running (${#seshat_up[@]}/${#ALWAYS_ON[@]}): ${seshat_up[*]:-none}"
+  echo "on demand, stopped is normal: ${ON_DEMAND[*]} ${#on_demand_up[@]}/${#ON_DEMAND[@]} running"
   echo "hermes harness running (${#hermes_up[@]}/${#HERMES[@]}): ${hermes_up[*]:-none}"
   echo "add-ons running (${#addon_up[@]}/${#ADDONS[@]}): ${addon_up[*]:-none}"
-  if [ "$state" = hermes ] && [ "${#seshat_up[@]}" -gt 0 ]; then
+  # With Hermes active no gateway runs to stop the broker, so a running broker is a mismatch too.
+  if [ "$state" = hermes ] && [ "$((${#seshat_up[@]} + ${#on_demand_up[@]}))" -gt 0 ]; then
     die "MISMATCH: Hermes is active, but Seshat services run. Run: make harness HARNESS=hermes"
   fi
   if [ "$state" = seshat ] && [ "${#hermes_up[@]}" -gt 0 ]; then
@@ -284,7 +299,7 @@ cmd_status() {
   fi
   if [ "$state" = both ]; then
     local down=()
-    for name in "${SESHAT[@]}"; do
+    for name in "${ALWAYS_ON[@]}"; do
       grep -qx "$name" <<<"$cloud_running" || down+=("$name")
     done
     for name in "${HERMES[@]}"; do

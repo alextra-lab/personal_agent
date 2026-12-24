@@ -117,8 +117,18 @@ def stamp_replayed_turns(messages: Sequence[dict[str, Any]]) -> list[dict[str, A
         content = message.get("content")
         if isinstance(content, str) and content.startswith(_SENT_FORM_OPEN):
             # FRE-1990: a user message stored as it was sent has its own block with the date and
-            # the time of that turn. A stamp line would change the bytes of the sent form.
-            stamp = None
+            # the time of that turn. A stamp line would change the bytes of the sent form. The
+            # plain text that a reader without kept results gets is stamped as before.
+            plain = message.get("plain_content")
+            if (
+                stamp is not None
+                and isinstance(plain, str)
+                and not plain.startswith(_REPLAY_MARKER)
+            ):
+                out.append({**message, "plain_content": f"{stamp}\n{plain}"})
+            else:
+                out.append(message)
+            continue
         if stamp is None:
             out.append(message)
         elif isinstance(content, str):

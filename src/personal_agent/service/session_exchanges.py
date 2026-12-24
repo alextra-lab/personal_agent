@@ -15,6 +15,7 @@ history, or stores no exchange.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 from uuid import UUID
@@ -57,6 +58,7 @@ async def load_turn_history(
     stored_rows: Sequence[dict[str, Any]],
     *,
     trace_id: str,
+    question: str | None = None,
 ) -> LoadedHistory | None:
     """Build the history of the turn from the stored rows and the stored tool exchanges.
 
@@ -64,6 +66,8 @@ async def load_turn_history(
         session_id: The session.
         stored_rows: Every user and answer row stored for the session, before this turn's message.
         trace_id: The trace of this turn.
+        question: The user text of this turn. With ``conversation_search_evicted_results`` on, the
+            removed originals are searched for it.
 
     Returns:
         The history, or ``None`` when the caller keeps today's form: the switch is off, the
@@ -78,7 +82,15 @@ async def load_turn_history(
         async with AsyncSessionLocal() as db:
             repo = SessionRepository(db)
             exchanges = await repo.list_tool_exchanges(session_id)
-            loaded = load_history(stored_rows, exchanges, limit_tokens=limit, trace_id=trace_id)
+            search = settings.conversation_search_evicted_results and question is not None
+            loaded = await asyncio.to_thread(
+                load_history,
+                stored_rows,
+                exchanges,
+                limit_tokens=limit,
+                trace_id=trace_id,
+                question=question if search else None,
+            )
             if loaded.newly_evicted:
                 await repo.mark_tool_results_evicted(session_id, loaded.newly_evicted)
     except Exception as exc:  # noqa: BLE001 - the turn must run without the exchanges
@@ -98,6 +110,7 @@ async def load_turn_history(
         exchange_count=loaded.exchange_count,
         newly_evicted=len(loaded.newly_evicted),
         dropped_rows=loaded.dropped_rows,
+        search_block_chars=len(loaded.search_block or ""),
     )
     return loaded
 

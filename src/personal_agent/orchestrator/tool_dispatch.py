@@ -92,7 +92,7 @@ def get_shared_tool_execution_layer() -> "ToolExecutionLayer":
     return _tool_execution_layer
 
 
-def deliver_mid_turn_note(messages: list[dict[str, Any]], note: str) -> None:
+def deliver_mid_turn_note(messages: list[dict[str, Any]], note: str) -> str | None:
     """Add a harness note to the history without opening a new user turn (FRE-1524, FRE-1865).
 
     A ``user`` message after the tool results becomes the turn's last user turn. With
@@ -108,15 +108,21 @@ def deliver_mid_turn_note(messages: list[dict[str, Any]], note: str) -> None:
     Args:
         messages: The turn's history. Extended or changed at its tail, in place.
         note: The note text for the model.
+
+    Returns:
+        The ``tool_call_id`` of the tool result that carries the note, or ``None`` when the note
+        went in as a user message. The caller keeps the id: a result with a note is not what the
+        tool returned, and the store does not keep it as sent (FRE-1990).
     """
     last = messages[-1] if messages else None
     if last is not None and last.get("role") == "tool" and isinstance(last.get("content"), str):
         messages[-1] = {**last, "content": f"{last['content']}\n\n{note}"}
-        return
+        return str(last.get("tool_call_id") or "") or None
     # No tool result ends the list. Either no round has run yet, so no earlier assistant
     # reasoning follows the user's query and there is no cached turn prefix to protect, or the
     # tail is a user message that already ended the cached prefix. The note keeps its old form.
     messages.append({"role": "user", "content": note})
+    return None
 
 
 def not_revealed_error(tool_name: str) -> ToolErrorDetail:

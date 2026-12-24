@@ -225,8 +225,9 @@ class TestReplay:
         holder = next(m for m in wire if _KEPT_MARKER in str(m.get("content")))
         assert str(holder["content"]).startswith(REPLAY_HEADER)
         roles = [m["role"] for m in wire]
-        # system, user, assistant call, tool result, answer, then the new request.
-        assert roles[:6] == ["system", "user", "assistant", "tool", "assistant", "user"]
+        # system, user, assistant call, the kept result and the line of the result that the
+        # turn-only tool did not keep, answer, then the new request.
+        assert roles[:7] == ["system", "user", "assistant", "tool", "tool", "assistant", "user"]
         assert wire[2]["tool_calls"][0]["id"] == holder["tool_call_id"]
 
     @pytest.mark.asyncio
@@ -236,8 +237,11 @@ class TestReplay:
         """Retention ``turn`` is the default: the result lives for its own turn only."""
         result, wires_2, _ = await _two_turns(monkeypatch, keep=True)
         assert all(_TURN_MARKER not in json.dumps(w) for w in wires_2)
-        kept = [call.name for round_ in result["tool_rounds"] for call in round_]
+        kept = [call.name for round_ in result["tool_rounds"] for call in round_ if call.kept]
         assert kept == [_KEPT_TOOL]
+        # The call stays, with one line in place of the result (FRE-1990).
+        line = next(m for m in wires_2[0] if m.get("name") == _TURN_TOOL)
+        assert line["content"] == f"[{_TURN_TOOL} result not kept; call it again if you need it]"
 
     @pytest.mark.asyncio
     async def test_the_executor_marks_leave_the_stored_form(
@@ -461,7 +465,7 @@ class TestRetentionClasses:
                 gateway_output=_gateway("read two files", [], "fre1990-read"),
                 probe_turn=False,
             )
-        kept = [(c.name, dict(c.arguments)) for r in result["tool_rounds"] for c in r]
+        kept = [(c.name, dict(c.arguments)) for r in result["tool_rounds"] for c in r if c.kept]
         assert kept == [("read", {"path": "/workspace/y"})]
 
 
@@ -774,9 +778,10 @@ class TestPaidModelLimit:
             "resolve_active_deployment",
             return_value=ActiveDeployment("paid-model", False, 200_000, 8_192),
         ):
-            history, history_dropped = await app._history_for_orchestrator(
+            history, history_dropped, pieces = await app._history_for_orchestrator(
                 _uuid(), rows, window, dropped, trace_id="t"
             )
+        assert pieces is None
         assert history == window
         assert history_dropped == dropped
 

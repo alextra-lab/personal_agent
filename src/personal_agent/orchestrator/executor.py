@@ -138,8 +138,10 @@ from personal_agent.orchestrator.types import (
 )
 from personal_agent.orchestrator.unmeasured_claim import detect_unmeasured_claim
 from personal_agent.orchestrator.untrusted_channel import (
+    EARLIER_RESULTS_TOOL,
     MEMORY_RECALL_TOOL,
     WORKER_REPORTS_TOOL,
+    earlier_results_result,
     harness_call_id,
     harness_tool_exchange,
     is_harness_tool_result,
@@ -1548,9 +1550,22 @@ def _record_retained_calls(
         except json.JSONDecodeError:
             continue
         found = registry.get_tool(name)
-        if not isinstance(arguments, dict) or not is_retained(
-            found[0] if found else None, name, arguments
-        ):
+        definition = found[0] if found else None
+        if not isinstance(arguments, dict):
+            continue
+        if not is_retained(definition, name, arguments):
+            # A read tool whose result is not kept leaves the call and one line (FRE-1990). The
+            # arguments of a tool that writes are never stored.
+            if definition is not None and definition.category == "read_only":
+                kept.append(
+                    RetainedCall(
+                        name=name,
+                        arguments=arguments,
+                        content="",
+                        call_id=str(tool_call.get("id", "")),
+                        kept=False,
+                    )
+                )
             continue
         kept.append(
             RetainedCall(
@@ -2024,6 +2039,13 @@ def _append_no_think_to_last_user_message(messages: list[dict[str, Any]]) -> lis
 
 _TURN_CONTEXT_OPEN = "<turn_context>"
 _TURN_CONTEXT_CLOSE = "</turn_context>"
+
+
+def _deliver_note(ctx: ExecutionContext, note: str) -> None:
+    """Add a harness note to the turn and remember which tool result carries it (FRE-1990)."""
+    call_id = deliver_mid_turn_note(ctx.messages, note)
+    if call_id:
+        ctx.noted_call_ids.add(call_id)
 
 
 def build_wire_messages(
@@ -4366,7 +4388,7 @@ def _handle_broken_tool_call_reply(
         ctx.broken_tool_call_retries += 1
         if forced_answer:
             ctx.force_synthesis_retry = True
-        deliver_mid_turn_note(ctx.messages, BROKEN_TOOL_CALL_NOTE)
+        _deliver_note(ctx, BROKEN_TOOL_CALL_NOTE)
         _log_planning_completed(
             ctx, model_role, trace_ctx, span_id, "broken_tool_call_retry", "llm_call"
         )
@@ -7879,7 +7901,7 @@ async def _apply_llm_call_success(
             # cut call dropped from history. A second one ends the turn below.
             if ctx.length_stop_retries == 0:
                 ctx.length_stop_retries += 1
-                deliver_mid_turn_note(ctx.messages, _CUT_TOOL_CALL_NOTE)
+                _deliver_note(ctx, _CUT_TOOL_CALL_NOTE)
                 log.info(
                     STEP_PLANNING_COMPLETED,
                     trace_id=ctx.trace_id,
@@ -8162,6 +8184,9 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
         if _turn is not None:
             ctx.messages = _turn.messages
             ctx.turn_request_index = _turn.request_index
+            # FRE-1990: the compaction rewrote the messages of the turn (a summary in the first
+            # kept message, descriptors in place of results). They are not what was sent.
+            ctx.turn_rewritten = True
             if _turn.record.middle_tokens_in > 0:
                 _summarised = _turn.summarised
         elif not turn_has_tool_round(ctx.messages, ctx.turn_request_index):
@@ -8490,8 +8515,8 @@ async def step_llm_call(
             if limit_forced and not context_forced and not forced_retry:
                 # FRE-1865: the gate answered the pending calls, so a tool result ends the
                 # list and the prompt rides on it.
-                deliver_mid_turn_note(
-                    ctx.messages,
+                _deliver_note(
+                    ctx,
                     "You have reached the tool call limit. "
                     "Do NOT call any more tools. "
                     "Using only the tool results already in this conversation, "
@@ -8512,7 +8537,7 @@ async def step_llm_call(
             _effective_max = _resolve_max_iterations(ctx)
             _budget_remaining = _effective_max - ctx.tool_iteration_count
             budget_message = _tool_budget_message(_budget_remaining)
-            deliver_mid_turn_note(ctx.messages, budget_message)
+            _deliver_note(ctx, budget_message)
             log.info(
                 "tool_budget_warning_injected",
                 trace_id=ctx.trace_id,
@@ -8759,6 +8784,18 @@ async def step_llm_call(
                         call_id=ctx.memory_result_call_id,
                         tool_name=MEMORY_RECALL_TOOL,
                         content=recalled_memory_result(memory_section),
+                    ),
+                ]
+            if ctx.turn_context_inlined and ctx.retrieved_pieces:
+                # FRE-1990: pieces of results that the history limit removed. Page text is
+                # untrusted, so it rides a tool result (ADR-0140 T2), after the memory exchange
+                # and before the first round, and it is part of what the turn sent.
+                ctx.messages = [
+                    *ctx.messages,
+                    *harness_tool_exchange(
+                        call_id=harness_call_id("fnd", ctx.trace_id),
+                        tool_name=EARLIER_RESULTS_TOOL,
+                        content=earlier_results_result(ctx.retrieved_pieces),
                     ),
                 ]
 
@@ -9015,6 +9052,7 @@ async def step_llm_call(
             )
             if dropped_results:
                 ctx.messages = trimmed_messages
+                ctx.turn_rewritten = True  # FRE-1990: the turn is not what was sent
                 retry_messages = ctx.messages
                 if tools:
                     retry_messages = _append_no_think_to_last_user_message(retry_messages)
@@ -10110,7 +10148,11 @@ async def execute_task_safe(
                 capture_sent_turn,
             )
 
-            _sent = capture_sent_turn(ctx.messages, ctx.turn_request_index)
+            _sent = (
+                None
+                if ctx.turn_rewritten
+                else capture_sent_turn(ctx.messages, ctx.turn_request_index, ctx.noted_call_ids)
+            )
             if _sent is not None:
                 result["sent_turn"] = _sent
         if ctx.evicted_results:

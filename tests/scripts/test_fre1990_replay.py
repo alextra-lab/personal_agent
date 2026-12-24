@@ -15,7 +15,12 @@ import pytest
 from scripts.eval.fre1990 import replay, replay_answers
 from scripts.eval.fre1990.fake_model import FakeStage1
 
-from personal_agent.orchestrator.session_history import EVICTED_PREFIX, REPLAY_HEADER
+from personal_agent.orchestrator.session_history import (
+    EVICTED_PREFIX,
+    REPLAY_HEADER,
+    not_kept_line,
+)
+from personal_agent.orchestrator.untrusted_channel import EARLIER_RESULTS_TOOL, MEMORY_RECALL_TOOL
 
 _WORDS = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima"
 
@@ -138,7 +143,18 @@ class TestArms:
             "r03": "absent",
             "r04": "full",
         }
-        assert all(m["content"].startswith(REPLAY_HEADER) for m in _tools(built.history))
+        tools = _tools(built.history)
+        # The three kept results are whole, as they were sent. The log search is one line.
+        assert [m["name"] for m in tools] == ["fetch_url", "read", "search_logs", "web_search"]
+        assert tools[2]["content"] == not_kept_line("search_logs")
+        # A round with a call that is not kept ends the sent form: its sibling is in the plain
+        # form, with the header.
+        assert [m["content"].startswith(REPLAY_HEADER) for m in tools] == [
+            False,
+            False,
+            False,
+            True,
+        ]
         assert built.report["stubs_in_history"] == 0
 
     @pytest.mark.asyncio
@@ -150,7 +166,7 @@ class TestArms:
     @pytest.mark.asyncio
     async def test_a_low_limit_evicts_the_oldest_results_into_stubs(self) -> None:
         """The oldest result becomes a stub, the newest stays, and the coverage says so."""
-        arms = replay.default_arms(production_limit=1_400)
+        arms = replay.default_arms(production_limit=2_200)
         built = await replay.build_context(_conversation(words=500), arms["kept_60k"])
         assert built.coverage["r01"] == "stub"
         assert built.coverage["r04"] == "full"
@@ -162,7 +178,10 @@ class TestArms:
         """No bookkeeping key reaches the model, and the earlier user messages carry their time."""
         built = await replay.build_context(_conversation(), replay.default_arms()["kept_raised"])
         assert {k for m in built.history for k in m} <= set(replay._WIRE_KEYS)
-        assert built.history[0]["content"].startswith("[earlier turn, 2026-12-24 10:00 UTC]")
+        # The kept turns go through the real store as they were sent, so the first user message
+        # is the one that the model read, with the block of its own turn.
+        assert built.history[0]["content"].startswith("<turn_context>")
+        assert built.history[0]["content"].endswith("Open the first page.")
 
     @pytest.mark.asyncio
     async def test_the_global_settings_are_restored(self) -> None:
@@ -231,6 +250,103 @@ class TestAsk:
         assert (tally["logs_total"], tally["others_total"]) == (1, 2)
 
 
+class TestTheSearchArm:
+    """The arm with the search over the removed results, and the real store for every kept arm."""
+
+    def test_the_arm_exists_and_turns_the_search_on(self) -> None:
+        """Five arms, one with the search."""
+        arms = replay.default_arms()
+        assert arms["kept_60k_search"].search and not arms["kept_60k"].search
+
+    @pytest.mark.asyncio
+    async def test_a_low_limit_gives_the_search_a_corpus_of_the_removed_results(self) -> None:
+        """The originals of the stubs are what the search looks in."""
+        arms = replay.default_arms(production_limit=9_000)
+        built = await replay.build_context(_conversation(words=500), arms["kept_60k_search"])
+        assert built.search_results
+        assert all(r.result_id.startswith("tr_") for r in built.search_results)
+        plain = await replay.build_context(_conversation(words=500), arms["kept_60k"])
+        assert plain.search_results == ()
+
+    @pytest.mark.asyncio
+    async def test_the_exchange_for_a_question_holds_pieces_of_a_removed_result(self) -> None:
+        """The call and its result, named ``earlier_results``, with a piece of the page."""
+        arms = replay.default_arms(production_limit=9_000)
+        built = await replay.build_context(_conversation(words=500), arms["kept_60k_search"])
+        exchange = replay.search_exchange(built, "What is in page A? PAGE-A")
+        assert [m["role"] for m in exchange] == ["assistant", "tool"]
+        assert exchange[1]["name"] == EARLIER_RESULTS_TOOL
+        assert "<piece from=" in exchange[1]["content"]
+        assert replay.search_exchange(replay.BuiltContext(history=[]), "What is in page A?") == []
+
+    @pytest.mark.asyncio
+    async def test_the_exchange_goes_after_the_question_in_the_request(self) -> None:
+        """The harness adds it after the user message. ``stage1.ask`` puts the question last."""
+        conversation = _conversation(words=500)
+        arms = replay.default_arms(production_limit=9_000)
+        built = await replay.build_context(conversation, arms["kept_60k_search"])
+        requests: list[list[dict[str, Any]]] = []
+
+        class _Spy(FakeStage1):
+            def call(self, messages: list[dict[str, Any]], *_a: Any, **_k: Any) -> dict[str, Any]:
+                requests.append(messages)
+                return {}
+
+            def ask(  # type: ignore[override]
+                self,
+                context: list[dict[str, Any]],
+                question: dict[str, Any],
+                index: Any,
+                can_open: bool,
+            ) -> dict[str, Any]:
+                self.call([*context, {"role": "user", "content": question["ask"]}])
+                return FakeStage1.ask(context, question, index, can_open)
+
+        stage1 = _Spy()
+        original = stage1.call
+        replay.ask_all(stage1, conversation, built)
+        pieces_requests = [
+            r for r in requests if any(m.get("name") == EARLIER_RESULTS_TOOL for m in r)
+        ]
+        assert pieces_requests, "at least one question finds pieces"
+        for request in pieces_requests:
+            roles = [m["role"] for m in request[-3:]]
+            assert roles == ["user", "assistant", "tool"]
+        assert stage1.call == original  # the patch is undone
+
+    @pytest.mark.asyncio
+    async def test_the_prediction_says_where_the_accept_pattern_is(self) -> None:
+        """A removed result: not whole in the history, but in the pieces of the search."""
+        conversation = _conversation(words=500)
+        # The search arm keeps 6,000 tokens free for the pieces, so its limit is higher by that.
+        plain_arms = replay.default_arms(production_limit=3_000)
+        arms = replay.default_arms(production_limit=9_000)
+        plain = await replay.build_context(conversation, plain_arms["kept_60k"])
+        found = replay.predict_search_recall(conversation, plain)
+        assert found["q1"] == {"whole": False, "pieces": False}
+        built = await replay.build_context(conversation, arms["kept_60k_search"])
+        found = replay.predict_search_recall(conversation, built)
+        assert found["q1"]["whole"] is False and found["q1"]["pieces"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_memory_turn_is_replayed_through_the_real_store(self) -> None:
+        """With memory items, every turn carries its recalled-memory exchange as sent."""
+        memory = [{"type": "entity", "name": "Ortiz", "description": "A cannery."}]
+        built = await replay.build_context(
+            _conversation(), replay.default_arms()["kept_raised"], memory=memory
+        )
+        names = [m.get("name") for m in built.history if m["role"] == "tool"]
+        assert names.count(MEMORY_RECALL_TOOL) == 3
+        assert not any(
+            str(m.get("content", "")).startswith(REPLAY_HEADER)
+            for m in built.history
+            if m.get("name") == MEMORY_RECALL_TOOL
+        )
+        # The history ends before the user message of the question: no memory exchange is left
+        # over from the request that built it.
+        assert built.history[-1]["role"] == "assistant"
+
+
 class TestCommandLine:
     """The tool refuses a real run without a slot, and the fake run writes its files."""
 
@@ -260,3 +376,17 @@ class TestCommandLine:
         assert summary["kept_raised"]["conv"]["right"] == 3
         assert summary["kept_raised"]["conv"]["logs_total"] == 1  # q2 needs the log result
         assert (out / "review.md").exists()
+
+    def test_the_prediction_run_needs_no_slot_and_prints_counts_only(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """No model, no guard, no ``--out``. The output holds numbers, no conversation text."""
+        source = tmp_path / "conv.json"
+        source.write_text(json.dumps(_conversation(words=500)), encoding="utf-8")
+        code = replay_answers.main(
+            ["--predict-only", "--conv", str(source), "--production-limit", "9000"]
+        )
+        assert code == 0
+        out = capsys.readouterr().out
+        assert "TOTAL kept_60k_search" in out and "'pieces':" in out
+        assert "PAGE-A" not in out

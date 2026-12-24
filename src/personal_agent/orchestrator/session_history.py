@@ -40,15 +40,19 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from personal_agent.llm_client.token_counter import estimate_tokens
+from personal_agent.orchestrator import evicted_search
 from personal_agent.orchestrator.context_window import estimate_message_tokens
-from personal_agent.orchestrator.untrusted_channel import MEMORY_RECALL_TOOL
+from personal_agent.orchestrator.untrusted_channel import (
+    EARLIER_RESULTS_TOOL,
+    MEMORY_RECALL_TOOL,
+)
 
 if TYPE_CHECKING:
     from personal_agent.tools.types import ToolDefinition
@@ -65,6 +69,10 @@ REPLAY_HEADER = (
 #: An eviction goes on until the history is at this share of the limit, so that the next turns
 #: do not evict again at once, and the replayed bytes stay the same between two evictions.
 EVICT_TARGET_RATIO = 0.7
+#: The same, when the search over removed results is on. Each turn then adds the pieces of the
+#: search (about 5,000 estimated tokens) to the history, so the history grows faster and an
+#: eviction must leave more room. ``scripts/eval/fre1990/prefix_breaks.py`` counts the breaks.
+EVICT_TARGET_RATIO_WITH_SEARCH = 0.5
 
 #: The tools whose kept result depends on a path: only a path in the session workspace is kept.
 _PATH_TOOLS = frozenset({"read", "write", "edit"})
@@ -81,6 +89,15 @@ TURN_CONTEXT_OPEN = "<turn_context>"
 #: The key that holds the stored text of a user row whose content is the sent message. A reader
 #: that may not see the fence (a helper, the paid compressor) gets this text back.
 PLAIN_CONTENT_KEY = "plain_content"
+
+#: The mark on a stored tool message that is one line of the harness, not a result. It carries no
+#: replay header, it is never evicted and it is never the protected newest result.
+_LINE_KEY = "line"
+#: The tools whose results the harness adds. They are never evicted one by one, and they are
+#: never the protected newest result (FRE-1990).
+_HARNESS_TOOLS = frozenset({MEMORY_RECALL_TOOL, EARLIER_RESULTS_TOOL})
+#: A failed result up to this many characters is stored as it was sent. A longer one is one line.
+SENT_FAILURE_MAX_CHARS = 1_000
 
 _STUB_ARGUMENT_CHARS = 80
 _RESULT_TOKENS_KEY = "result_tokens"
@@ -99,12 +116,15 @@ class RetainedCall:
         arguments: The parsed arguments of the call.
         content: The result as the tool layer returned it. No citation marker, no gate advice.
         call_id: The id of the call in the messages of the turn. Empty when unknown.
+        kept: False for a call of a read tool whose result is not kept. The store then holds
+            the call and one line in place of the result, and ``content`` is not stored.
     """
 
     name: str
     arguments: Mapping[str, Any]
     content: str
     call_id: str = ""
+    kept: bool = True
 
 
 @dataclass(frozen=True)
@@ -134,6 +154,11 @@ class StoredExchange:
         return None
 
     @property
+    def sent_complete(self) -> bool:
+        """True when the whole turn is stored as it was sent: no round is in the plain form."""
+        return self.sent_user is not None and self.messages[0].get("complete") is True
+
+    @property
     def body(self) -> tuple[dict[str, Any], ...]:
         """The pairs: ``messages`` without the leading sent user message."""
         return self.messages[1:] if self.sent_user is not None else self.messages
@@ -147,10 +172,13 @@ class SentTurn:
         user: The user message of the turn, with its ``<turn_context>`` block.
         messages: The assistant and tool messages that follow it, up to the last tool result:
             the recalled-memory exchange first, then each round of the turn.
+        noted: The ``tool_call_id`` of each tool result to which the harness added a note
+            (``deliver_mid_turn_note``). The note is true for this turn only.
     """
 
     user: str
     messages: tuple[dict[str, Any], ...]
+    noted: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -164,6 +192,11 @@ class LoadedHistory:
         newly_evicted: ``(trace_id, call_id)`` of each result that this load turned into a stub.
             The caller stores the mark.
         estimated_tokens: The estimate of ``messages``.
+        search_block: The text of the ``earlier_results`` tool result for the new turn: the best
+            pieces of the results that are no longer whole in ``messages``. ``None`` when the
+            search was not asked for, or found nothing.
+        search_results: The originals that the search looked in. Empty when the search was not
+            asked for.
     """
 
     messages: list[dict[str, Any]]
@@ -171,6 +204,8 @@ class LoadedHistory:
     exchange_count: int = 0
     newly_evicted: tuple[tuple[str, str], ...] = ()
     estimated_tokens: int = 0
+    search_block: str | None = None
+    search_results: tuple[evicted_search.EvictedResult, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -316,12 +351,30 @@ def _failure_line(name: str, content: str) -> str | None:
     return f"[{name} failed: {shown}]"
 
 
+#: What the store keeps in place of the result of a read tool that does not keep its results.
+NOT_KEPT_TEMPLATE = "[{name} result not kept; call it again if you need it]"
+
+
+def not_kept_line(name: str) -> str:
+    """Return the one line that stands in for a result that the tool does not keep."""
+    return NOT_KEPT_TEMPLATE.format(name=name)
+
+
+def _is_not_kept_line(content: str) -> bool:
+    return content.startswith("[") and content.endswith(
+        " result not kept; call it again if you need it]"
+    )
+
+
 def capture_sent_turn(
-    messages: Sequence[Mapping[str, Any]], request_index: int | None
+    messages: Sequence[Mapping[str, Any]],
+    request_index: int | None,
+    noted: Collection[str] = (),
 ) -> SentTurn | None:
     """Read what the last request of the turn sent after the history.
 
-    The user message must be a string that opens with the ``<turn_context>`` block. After it, the
+    The user message must be a string that opens with the ``<turn_context>`` block, and it must be
+    the newest message of that kind (a stale index can point at an earlier turn). After it, the
     capture takes the assistant messages with tool calls and the tool messages, and ends at the
     last tool message. Anything else (a note of the harness as a user message, the answer) ends
     it, and the turn is stored from there on in the form of ``store_turn`` without the capture.
@@ -329,6 +382,7 @@ def capture_sent_turn(
     Args:
         messages: The messages of the turn, after the last request.
         request_index: Where the user message of the turn sits. ``None`` captures nothing.
+        noted: The ids of the tool results that carry a note of the harness.
 
     Returns:
         The sent turn, or ``None`` when the user message has another form.
@@ -341,8 +395,16 @@ def capture_sent_turn(
         return None
     if not user.startswith(TURN_CONTEXT_OPEN):
         return None
+    after = messages[request_index + 1 :]
+    if any(
+        m.get("role") == "user"
+        and isinstance(m.get("content"), str)
+        and str(m["content"]).startswith(TURN_CONTEXT_OPEN)
+        for m in after
+    ):
+        return None
     taken: list[dict[str, Any]] = []
-    for message in messages[request_index + 1 :]:
+    for message in after:
         role = message.get("role")
         if role == "tool" and isinstance(message.get("content"), str):
             taken.append(dict(message))
@@ -352,7 +414,18 @@ def capture_sent_turn(
             break
     while taken and taken[-1].get("role") != "tool":
         taken.pop()
-    return SentTurn(user=user, messages=tuple(taken))
+    return SentTurn(user=user, messages=tuple(taken), noted=frozenset(noted))
+
+
+def _has_gate_advice(content: str) -> bool:
+    """True when the executor put its own advice into a JSON result (``_gate_warning``)."""
+    if '"_gate_warning"' not in content:
+        return False
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and "_gate_warning" in parsed
 
 
 def _stored_group(
@@ -365,7 +438,9 @@ def _stored_group(
     """Store one assistant message and its tool messages as they were sent.
 
     The ids are rewritten, as for every stored pair. The text, the reasoning, the arguments and
-    the results go through the secret filter. A failed result becomes its one line.
+    the results go through the secret filter. A failed result longer than
+    ``SENT_FAILURE_MAX_CHARS`` becomes its one line, and then it is no longer the bytes that were
+    sent, so it is not marked as such.
 
     Returns:
         The stored messages, or ``None`` when the group cannot be stored whole.
@@ -404,17 +479,22 @@ def _stored_group(
         for result in results:
             name = str(result.get("name") or "")
             raw = str(result["content"])
-            content = _failure_line(name, raw) or _redact_text(raw)
-            out.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": ids[str(result["tool_call_id"])],
-                    "name": name,
-                    "content": content,
-                    _EXACT_KEY: True,
-                    _RESULT_TOKENS_KEY: estimate_tokens(content),
-                }
+            failure = _failure_line(name, raw)
+            content = (
+                failure
+                if failure is not None and len(raw) > SENT_FAILURE_MAX_CHARS
+                else _redact_text(raw)
             )
+            stored_result: dict[str, Any] = {
+                "role": "tool",
+                "tool_call_id": ids[str(result["tool_call_id"])],
+                "name": name,
+                "content": content,
+                _RESULT_TOKENS_KEY: estimate_tokens(content),
+            }
+            if content == raw:
+                stored_result[_EXACT_KEY] = True
+            out.append(stored_result)
         return out
     except Exception as exc:  # noqa: BLE001 - a filter fault ends the exact form, never stores raw
         log.warning(
@@ -427,17 +507,19 @@ def _stored_group(
 
 def _store_sent_groups(
     sent: SentTurn, kept_ids: frozenset[str], prefix: str, trace_id: str
-) -> tuple[list[dict[str, Any]], set[str]]:
+) -> tuple[list[dict[str, Any]], set[str], bool]:
     """Store the leading groups of a sent turn that may be kept.
 
     A group is an assistant message with tool calls and the tool messages that answer it. It is
-    kept when every call is the recalled-memory call of the harness or a call whose result the
-    turn retains (``kept_ids``). The first group that is not kept ends the capture: the bytes
-    after it differ from what a later request would send, so nothing after it is stored as sent.
+    kept when every call is a call of the harness (recalled memory, earlier results) or a call
+    whose result the turn retains (``kept_ids``), and no tool message in it carries a note or an
+    advice of the harness: those texts are true for one turn only. The first group that is not
+    kept ends the capture: the bytes after it differ from what a later request would send, so
+    nothing after it is stored as sent.
 
     Returns:
-        The stored messages, and the ids of the calls in them (the ids of the turn, not the
-        rewritten ones).
+        The stored messages, the ids of the calls in them (the ids of the turn, not the
+        rewritten ones), and whether every message of the turn is in them.
     """
     stored: list[dict[str, Any]] = []
     covered: set[str] = set()
@@ -457,9 +539,14 @@ def _store_sent_groups(
         if sorted(str(r.get("tool_call_id")) for r in results) != sorted(wanted):
             break
         if not all(
-            str(call.get("function", {}).get("name")) == MEMORY_RECALL_TOOL
+            str(call.get("function", {}).get("name")) in _HARNESS_TOOLS
             or str(call.get("id")) in kept_ids
             for call in calls
+        ):
+            break
+        if any(
+            str(r.get("tool_call_id")) in sent.noted or _has_gate_advice(str(r.get("content", "")))
+            for r in results
         ):
             break
         group = _stored_group(head, results, prefix, number, trace_id)
@@ -469,7 +556,7 @@ def _store_sent_groups(
         stored.extend(group)
         covered.update(wanted)
         index = end
-    return stored, covered
+    return stored, covered, index == len(messages)
 
 
 def store_turn(
@@ -483,7 +570,8 @@ def store_turn(
     message (no text, no reasoning) and the tool messages that answer it. The ids are
     ``call_<hash of trace>_<n>``, so two turns never share an id. The secret filter runs over every
     argument and every result. A failed result is stored as one line with the tool and the error
-    code. A call whose filter fails is dropped, with its result.
+    code. A call whose filter fails is dropped, with its result. A call of a read tool whose
+    result is not kept (``kept`` false) is stored with one line in place of the result.
 
     With ``sent``, the turn is stored as it was sent: the user message first, then each leading
     group of assistant and tool messages exactly as sent (text and reasoning included), as far as
@@ -492,7 +580,7 @@ def store_turn(
     exchange keep the prefix of the next request whole.
 
     Args:
-        rounds: The retained calls of the turn, one list for each assistant message.
+        rounds: The calls of the turn that the store keeps, one list for each assistant message.
         trace_id: The trace of the turn.
         sent: What the last request of the turn sent, or ``None`` for the plain form.
 
@@ -502,10 +590,13 @@ def store_turn(
     prefix = f"call_{_short_id(trace_id)}"
     messages: list[dict[str, Any]] = []
     covered: set[str] = set()
+    complete = False
     if sent is not None:
-        kept_ids = frozenset(call.call_id for calls in rounds for call in calls if call.call_id)
-        stored, covered = _store_sent_groups(sent, kept_ids, prefix, trace_id)
-        messages.append({"role": "user", "content": sent.user})
+        kept_ids = frozenset(
+            call.call_id for calls in rounds for call in calls if call.call_id and call.kept
+        )
+        stored, covered, complete = _store_sent_groups(sent, kept_ids, prefix, trace_id)
+        messages.append({"role": "user", "content": sent.user, "complete": complete})
         messages.extend(stored)
     number = sum(len(m.get("tool_calls") or ()) for m in messages)
     for calls in rounds:
@@ -516,7 +607,11 @@ def store_turn(
                 continue
             try:
                 arguments = json.dumps(_redact_arguments(call.arguments))
-                content = _failure_line(call.name, call.content) or _redact_text(call.content)
+                content = (
+                    not_kept_line(call.name)
+                    if not call.kept
+                    else _failure_line(call.name, call.content) or _redact_text(call.content)
+                )
             except Exception as exc:  # noqa: BLE001 - a filter fault drops the call, never stores raw
                 log.warning(
                     "session_tool_exchange_redaction_failed",
@@ -534,17 +629,18 @@ def store_turn(
                     "function": {"name": call.name, "arguments": arguments},
                 }
             )
-            results.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "name": call.name,
-                    "content": content,
-                    # The size of the result, so that a stub and the size check never tokenize a
-                    # stored page again. The replay drops this key.
-                    _RESULT_TOKENS_KEY: estimate_tokens(content),
-                }
-            )
+            result: dict[str, Any] = {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": call.name,
+                "content": content,
+                # The size of the result, so that a stub and the size check never tokenize a
+                # stored page again. The replay drops this key.
+                _RESULT_TOKENS_KEY: estimate_tokens(content),
+            }
+            if not call.kept:
+                result[_LINE_KEY] = True
+            results.append(result)
         if tool_calls:
             messages.append({"role": "assistant", "content": "", "tool_calls": tool_calls})
             messages.extend(results)
@@ -606,7 +702,7 @@ def _pairs_are_valid(messages: Sequence[Mapping[str, Any]], seen_ids: set[str]) 
     return bool(ids)
 
 
-def _first_argument(arguments_json: str) -> str:
+def _first_argument(arguments_json: str, limit: int = _STUB_ARGUMENT_CHARS) -> str:
     try:
         parsed = json.loads(arguments_json)
     except ValueError:
@@ -615,7 +711,7 @@ def _first_argument(arguments_json: str) -> str:
         return ""
     value = next(iter(parsed.values()))
     text = value if isinstance(value, str) else json.dumps(value)
-    return " ".join(text.split())[:_STUB_ARGUMENT_CHARS]
+    return " ".join(text.split())[:limit]
 
 
 def render_evicted(
@@ -644,11 +740,15 @@ def render_evicted(
     Returns:
         The one-line stub.
     """
+    count = estimate_tokens(content) if tokens is None else tokens
+    if name in _HARNESS_TOOLS:
+        # The model did not make this call and no tool of that name exists (FRE-1990).
+        return f"{EVICTED_PREFIX}: {name}, {count:,} tokens.]"
     first = _first_argument(arguments_json)
     subject = f'{name} "{first}"' if first else name
     return (
         f"{EVICTED_PREFIX}: {subject}, "
-        f"{estimate_tokens(content) if tokens is None else tokens:,} tokens, "
+        f"{count:,} tokens, "
         f"id tr_{_short_id(trace_id, tool_call_id)}. "
         "It is no longer in view; call the tool again if you need it.]"
     )
@@ -698,8 +798,11 @@ def _render_exchange(exchange: StoredExchange, evicted: frozenset[str]) -> list[
                 tokens=message.get(_RESULT_TOKENS_KEY),
             )
         else:
-            text = content if message.get(_EXACT_KEY) else REPLAY_HEADER + content
-        kept = {k: v for k, v in message.items() if k not in (_RESULT_TOKENS_KEY, _EXACT_KEY)}
+            bare = message.get(_EXACT_KEY) or message.get(_LINE_KEY)
+            text = content if bare else REPLAY_HEADER + content
+        kept = {
+            k: v for k, v in message.items() if k not in (_RESULT_TOKENS_KEY, _EXACT_KEY, _LINE_KEY)
+        }
         out.append({**kept, "content": text, _REPLAY_MARKER_KEY: exchange.trace_id})
     return out
 
@@ -735,7 +838,8 @@ def _unit_size(unit: _Unit) -> int:
             size += estimate_tokens(stub) + 4
         else:
             size += int(message.get(_RESULT_TOKENS_KEY) or estimate_message_tokens(message))
-            size += 4 if message.get(_EXACT_KEY) else _HEADER_TOKENS + 4
+            bare = message.get(_EXACT_KEY) or message.get(_LINE_KEY)
+            size += 4 if bare else _HEADER_TOKENS + 4
     return size
 
 
@@ -792,13 +896,25 @@ def _units(
                 sent_user = candidate.sent_user
                 if sent_user is not None:
                     # The user message as it was sent. The stored text stays for a reader that
-                    # may not see the block. The notes of the turn are in the exchange now.
+                    # may not see the block. When the whole turn is stored as sent, its notes
+                    # (the text before each call) are in the exchange, so the answer row does
+                    # not carry them again. The readers that see no exchange get them back from
+                    # the plain form of the row.
                     current[0] = {
                         **current[0],
                         "content": sent_user,
                         PLAIN_CONTENT_KEY: current[0].get("content"),
                     }
-                    row = {k: v for k, v in row.items() if k != "notes"}
+                    if candidate.sent_complete and "notes" in row:
+                        from personal_agent.orchestrator.turn_notes import (  # noqa: PLC0415
+                            history_with_turn_notes,
+                        )
+
+                        plain = history_with_turn_notes([row])[0].get("content")
+                        row = {
+                            **{k: v for k, v in row.items() if k != "notes"},
+                            PLAIN_CONTENT_KEY: plain,
+                        }
             else:
                 log.warning(
                     "session_tool_exchange_dropped",
@@ -829,29 +945,118 @@ def _flatten(units: Sequence[_Unit]) -> list[dict[str, Any]]:
     return out
 
 
+def _eviction_order(tools: Sequence[tuple[int, Mapping[str, Any]]]) -> list[tuple[int, str]]:
+    """Order the results that the limit may turn into stubs.
+
+    The pieces of earlier results go first, oldest first: a search found them, and it can find
+    them again. Then the results of the tools, oldest first. The newest result of a tool stays,
+    whatever its size. The recalled-memory result, a line of the harness and a stub are never
+    here: the memory result is small, the prefix needs it, and it is not a result of a tool that
+    the owner can ask for again.
+
+    Args:
+        tools: ``(unit index, tool message)`` in the order of the history.
+
+    Returns:
+        ``(unit index, call id)`` in the order of eviction.
+    """
+    pieces: list[tuple[int, str]] = []
+    results: list[tuple[int, str]] = []
+    for index, message in tools:
+        name = message.get("name")
+        if message.get(_LINE_KEY) or name == MEMORY_RECALL_TOOL:
+            continue
+        target = pieces if name == EARLIER_RESULTS_TOOL else results
+        target.append((index, str(message["tool_call_id"])))
+    return pieces + results[:-1]
+
+
+def _search_results(
+    units: Sequence[_Unit],
+    exchanges: Sequence[StoredExchange],
+    rows: Sequence[dict[str, Any]],
+) -> tuple[evicted_search.EvictedResult, ...]:
+    """List the stored originals of the results that are not whole in the history.
+
+    The originals are the results of the stubs, of the turns that the limit dropped and of the
+    exchanges that no turn took. A result of the harness (recalled memory, earlier results) and a
+    line are not listed. A tool that does not keep its result has no original here.
+
+    Returns:
+        The results, oldest first.
+    """
+    whole = {
+        str(message["tool_call_id"])
+        for unit in units
+        if unit.exchange is not None
+        for message in unit.exchange.body
+        if message["role"] == "tool" and str(message["tool_call_id"]) not in unit.evicted
+    }
+    asked = {
+        str(row.get("trace_id")): str(row.get("content") or "")
+        for row in rows
+        if row.get("role") == "user" and row.get("trace_id") is not None
+    }
+    results: list[evicted_search.EvictedResult] = []
+    for exchange in exchanges:
+        arguments = _call_arguments(exchange)
+        for message in exchange.body:
+            call_id = str(message.get("tool_call_id", ""))
+            if (
+                message["role"] != "tool"
+                or call_id in whole
+                or message.get("name") in _HARNESS_TOOLS
+                or message.get(_LINE_KEY)
+            ):
+                continue
+            results.append(
+                evicted_search.EvictedResult(
+                    result_id=f"tr_{_short_id(exchange.trace_id, call_id)}",
+                    label=evicted_search.label_for(
+                        str(message.get("name") or ""),
+                        _first_argument(arguments.get(call_id, "{}"), 160),
+                        asked.get(exchange.trace_id, ""),
+                    ),
+                    content=str(message["content"]),
+                )
+            )
+    return tuple(results)
+
+
 def load_history(
     rows: Sequence[dict[str, Any]],
     exchanges: Sequence[StoredExchange],
     *,
     limit_tokens: int,
     trace_id: str | None = None,
+    question: str | None = None,
 ) -> LoadedHistory:
     """Build the history of the next turn from the stored rows and exchanges.
 
     Within the limit, every result is replayed whole. Over the limit, results become stubs one at
-    a time, oldest first, until the history is at ``EVICT_TARGET_RATIO`` of the limit. The newest
-    result never does (results that were evicted before stay stubs). If the history is still over
-    the limit, whole old turns go, from a user row on, and the newest turn always stays.
+    a time, until the history is at ``EVICT_TARGET_RATIO`` of the limit (``EVICT_TARGET_RATIO_WITH_SEARCH`` with a question): the pieces of earlier
+    results first, then the results of the tools, oldest first. The newest result of a tool never
+    does, and neither does a recalled-memory result (results that were evicted before stay
+    stubs). If the history is still over the limit, whole old turns go, from a user row on, and
+    the newest turn always stays.
+
+    With ``question``, the originals of the results that are not whole in the history are searched
+    for it, and the best pieces come back in ``search_block``. The pieces join the history when
+    the turn is stored, so the limit leaves room for them (``SEARCH_RESERVE_TOKENS``).
 
     Args:
         rows: The stored user and answer rows, before this turn's message.
         exchanges: The stored exchanges of the session.
         limit_tokens: The history limit, in estimated tokens.
         trace_id: The trace of this turn, for the log.
+        question: The user text of the new turn when the search is asked for, else ``None``.
 
     Returns:
-        The history, the number of rows left out and the results that this load evicted.
+        The history, the number of rows left out, the results that this load evicted and the
+        search block.
     """
+    if question is not None:
+        limit_tokens = max(1, limit_tokens - evicted_search.SEARCH_RESERVE_TOKENS)
     units = _units(rows, exchanges, trace_id)
     newly: list[tuple[str, str]] = []
     # The size of each turn, counted once. A stored result is not tokenized again: its size is
@@ -859,16 +1064,18 @@ def load_history(
     sizes = [_unit_size(unit) for unit in units]
     total = sum(sizes)
     if total > limit_tokens:
-        target = int(limit_tokens * EVICT_TARGET_RATIO)
-        candidates = [
-            (index, str(message["tool_call_id"]))
-            for index, unit in enumerate(units)
-            if unit.exchange is not None
-            for message in unit.exchange.body
-            if message["role"] == "tool"
-        ]
-        # The newest result of the newest turn stays, whatever its size.
-        for index, call_id in candidates[:-1]:
+        ratio = EVICT_TARGET_RATIO if question is None else EVICT_TARGET_RATIO_WITH_SEARCH
+        target = int(limit_tokens * ratio)
+        candidates = _eviction_order(
+            [
+                (index, message)
+                for index, unit in enumerate(units)
+                if unit.exchange is not None
+                for message in unit.exchange.body
+                if message["role"] == "tool"
+            ]
+        )
+        for index, call_id in candidates:
             if total <= target:
                 break
             unit = units[index]
@@ -890,6 +1097,12 @@ def load_history(
         total -= sizes[0]
         units, sizes = units[1:], sizes[1:]
     messages = _flatten(units)
+    results = _search_results(units, exchanges, rows) if question is not None else ()
+    search_block = (
+        evicted_search.render_pieces(evicted_search.find_pieces(question, results)) or None
+        if question is not None
+        else None
+    )
     if dropped:
         log.info("session_history_turns_dropped", trace_id=trace_id, rows=dropped)
         kept = {unit.exchange.trace_id for unit in units if unit.exchange is not None}
@@ -900,6 +1113,8 @@ def load_history(
         exchange_count=sum(1 for unit in units if unit.exchange is not None),
         newly_evicted=tuple(newly),
         estimated_tokens=total,
+        search_block=search_block,
+        search_results=results,
     )
 
 
@@ -932,18 +1147,23 @@ def evict_replayed_results(
     if request_index is None:
         return []
     arguments: dict[str, str] = {}
-    targets: list[int] = []
+    pieces: list[int] = []
+    results: list[int] = []
     for index, message in enumerate(messages[:request_index]):
         for call in message.get("tool_calls") or []:
             arguments[str(call.get("id"))] = str(call.get("function", {}).get("arguments", "{}"))
+        content = str(message.get("content", ""))
         if (
             message.get("role") == "tool"
             and isinstance(message.get(_REPLAY_MARKER_KEY), str)
-            and not str(message.get("content", "")).startswith(EVICTED_PREFIX)
+            and not content.startswith(EVICTED_PREFIX)
+            and not _is_not_kept_line(content)
+            and message.get("name") != MEMORY_RECALL_TOOL
         ):
-            targets.append(index)
+            (pieces if message.get("name") == EARLIER_RESULTS_TOOL else results).append(index)
     done: list[tuple[str, str]] = []
-    for index in targets[:-1]:
+    # The pieces of earlier results go first. The newest result of a tool stays.
+    for index in pieces + results[:-1]:
         message = messages[index]
         call_id = str(message.get("tool_call_id"))
         trace = str(message[_REPLAY_MARKER_KEY])

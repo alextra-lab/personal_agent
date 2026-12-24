@@ -24,12 +24,12 @@ This starts the services in `docker-compose.yml`: PostgreSQL, Elasticsearch, Neo
 
 ### 2. Start the local model server
 
-The local model runs on llama.cpp. The server is not part of this repository, and it does not run on the VPS. Source: `config/models.yaml` (provider `slm_local`), `CLAUDE.md` (request flow).
+The local model runs on a model server that speaks the OpenAI API (`server` in provider `slm_local`: `splash` or `llama.cpp`). The server is not part of this repository, and it does not run on the VPS. Source: `config/models.yaml` (provider `slm_local`), `CLAUDE.md` (request flow).
 
 Set the origin of the server in `.env`:
 
 ```bash
-AGENT_SLM_BASE_URL=<origin of the llama.cpp server>
+AGENT_SLM_BASE_URL=<origin of the local model server>
 ```
 
 Use an origin with no `/v1` suffix. Source: `src/personal_agent/config/settings.py`, field `slm_base_url`.
@@ -272,7 +272,7 @@ See the [Configuration Guide](CONFIGURATION.md) for the full description. Every 
 
 ```bash
 # Local model server (no default; an origin without /v1)
-AGENT_SLM_BASE_URL=<origin of the llama.cpp server>
+AGENT_SLM_BASE_URL=<origin of the local model server>
 
 # Model calls
 AGENT_LLM_TIMEOUT_SECONDS=120
@@ -444,7 +444,7 @@ Run `\dt` in the shell to list the tables. The schema is in `docker/postgres/ini
 curl "$AGENT_SLM_BASE_URL/health"
 ```
 
-If the command fails, check that `AGENT_SLM_BASE_URL` is set and that the llama.cpp server runs on the Mac. The model server logs are on the Mac, not on this host. Source: `settings.py`, property `resolved_slm_health_url`.
+If the command fails, check that `AGENT_SLM_BASE_URL` is set and that the local model server runs on the Mac. The model server logs are on the Mac, not on this host. Source: `settings.py`, property `resolved_slm_health_url`.
 
 ### MCP client issues
 
@@ -493,7 +493,7 @@ Source: `src/personal_agent/tools/types.py` (classes `ToolDefinition` and `ToolR
 
 ### Models and roles
 
-`config/models.yaml` is the catalog. Each key under `models:` is a deployment. The `providers:` section declares the backends, such as `slm_local` for the local llama.cpp server. A role is a job. `config/model_roles.yaml` binds each role to one deployment.
+`config/models.yaml` is the catalog. Each key under `models:` is a deployment. The `providers:` section declares the backends, such as `slm_local` for the local model server. A role is a job. `config/model_roles.yaml` binds each role to one deployment.
 
 ```yaml
 # config/model_roles.yaml

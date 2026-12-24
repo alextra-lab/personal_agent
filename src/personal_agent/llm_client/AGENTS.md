@@ -1,7 +1,7 @@
 # LLM Client
 
 Unified LLM dispatch layer for local and cloud model calls (ADR-0141). Every
-call — local (llama.cpp/MLX via the SLM tunnel) and cloud (Anthropic, OpenAI,
+call — local (the model server on the Mac, via the SLM tunnel) and cloud (Anthropic, OpenAI,
 OVH) — dispatches through `LiteLLMClient` / `litellm.acompletion()`. There is
 one client class, not one per placement.
 
@@ -193,7 +193,7 @@ would then hold configuration. Check this before a new provider joins
 per call, on the local and the cloud path. After 3 failures in a row of one background role
 (`WATCHED_ROLES`) the owner gets one ntfy message. A success re-arms it. A cancel, a cost-gate refusal
 and an inference slot timeout do not count. The message holds the role, the model, the error class
-chain and the HTTP status, never an error text. A call that bypasses `respond` (DSPy) does not count.
+chain and the HTTP status, never an error text. A call that bypasses `respond` does not count.
 
 ## Search
 

@@ -16,14 +16,14 @@ See the [`docs/research/`](docs/research/) directory for research notes and anal
 
 - **Gateway**: the FastAPI service runs in Docker on a VPS. The gateway listens on port 9001. The cloud stack is defined in [`docker-compose.cloud.yml`](docker-compose.cloud.yml).
 - **Clients**: the PWA (`seshat-pwa/`) is a web client. The CLI is a second client. The CLI form is `uv run agent chat "<message>"`.
-- **Models**: the file [`config/model_roles.yaml`](config/model_roles.yaml) binds each role to a model deployment. It is the source for the role bindings. The deployments are listed in [`config/models.yaml`](config/models.yaml). Most roles use cloud models. The primary role can use a local model, and the owner can choose another primary model per session.
-- **Local model server**: local models run on llama.cpp on the owner's Mac. The service reaches that server through `AGENT_SLM_BASE_URL`. This setting has no default. No local model server runs on the VPS.
+- **Models**: the file [`config/model_roles.yaml`](config/model_roles.yaml) binds each role to a model deployment. It is the source for the role bindings. The deployments are listed in [`config/models.yaml`](config/models.yaml). The primary role is bound to a local model today (`qwen4-35b-a3b`), and the owner can choose another primary model per session.
+- **Local model server**: the local models run on a model server on the owner's Mac. The server speaks the OpenAI API. The service reaches it through `AGENT_SLM_BASE_URL`. This setting has no default. The server that the catalog expects is `providers.slm_local.server` in `config/models.yaml` (`splash` or `llama.cpp`). No local model server runs on the VPS.
 - **Data stores**: PostgreSQL stores sessions, metrics, and cost. Elasticsearch stores traces and logs. Neo4j stores the knowledge graph.
 - **Schema changes**: the schema is in `docker/postgres/init.sql`. Schema changes go into `docker/postgres/init.sql` and `docker/postgres/migrations/`. The project does not use Alembic.
 
 ### Grounding
 
-The design rule (ADR-0138) is that a model may generate but may not assert. Code for the verification of model claims exists in `src/personal_agent/grounding/`. The setting `grounding_verification_mode` is `off` in production today (`src/personal_agent/config/settings.py:2453`). With this value, no verification runs. The other values are `observe` and `enforce`. See [ADR-0138](docs/architecture_decisions/ADR-0138-the-model-may-generate-but-may-not-assert.md).
+The design rule (ADR-0138) is that a model may generate but may not assert. Code for the verification of model claims exists in `src/personal_agent/grounding/`. The setting `grounding_verification_mode` is `off` in production today (field `grounding_verification_mode` in `src/personal_agent/config/settings.py`). With this value, no verification runs. The other values are `observe` and `enforce`. See [ADR-0138](docs/architecture_decisions/ADR-0138-the-model-may-generate-but-may-not-assert.md).
 
 ## Architecture
 
@@ -50,7 +50,6 @@ The design rule (ADR-0138) is that a model may generate but may not assert. Code
               |   Conversational core     |
               |   Tool calling (native    |
               |     tools)                |
-              |   Delegation composer     |
               +--+----------+--------+----+
                  |          |        |
     +------------v--+  +---v-----+  +v---------------------------+
@@ -58,8 +57,8 @@ The design rule (ADR-0138) is that a model may generate but may not assert. Code
     |               |  | MEMORY  |  |                             |
     |  Native tools |  |         |  |  Internal sub-agents        |
     |  (MCP client  |  | Protocol|  |  (ephemeral, task-scoped)   |
-    |  kept, off)   |  | Neo4j   |  |  External delegation        |
-    |               |  |         |  |  (Claude Code, Codex, etc.) |
+    |  kept, off)   |  | Neo4j   |  |  Dev jobs in a sandbox      |
+    |               |  |         |  |  (ADR-0159)                 |
     +---------------+  +----+----+  +-------------+---------------+
                             |                     |
               +-------------v---------------------v--------------+
@@ -89,12 +88,12 @@ The design rule (ADR-0138) is that a model may generate but may not assert. Code
 - **Pre-LLM Gateway**: a 7-stage deterministic pipeline (security, session, intent classification, governance, decomposition assessment, context assembly, budget management). The pipeline runs before the LLM sees a request.
 - **Role-bound models**: each role (primary, entity extraction, embedding, reranker, and others) is bound to a model deployment in `config/model_roles.yaml`.
 - **Intent Classification**: task-type routing (CONVERSATIONAL, MEMORY_RECALL, ANALYSIS, PLANNING, DELEGATION, SELF_IMPROVE, TOOL_USE).
-- **Decomposition & Expansion**: SINGLE/HYBRID/DECOMPOSE/DELEGATE strategies with sub-agent spawning and concurrent execution.
-- **Delegation**: structured handoffs through the `DelegationPackage` and `DelegationOutcome` types, with telemetry.
+- **Decomposition & Expansion**: SINGLE/HYBRID/DECOMPOSE strategies with sub-agent spawning and concurrent execution. A coding request stays with the primary agent (FRE-1385).
+- **Dev jobs**: the primary agent starts a coding job with `start_dev_job`. The job runs in a sandbox, and a broker that starts on demand serves its model calls. See [ADR-0159](docs/architecture_decisions/ADR-0159-development-agent-opencode-sandbox.md).
 - **Seshat Memory Protocol**: the abstract `MemoryProtocol` interface, with an episodic-to-semantic promotion pipeline.
 - **Expansion Budget**: the brainstem signals expansion safety from CPU, memory, and active inference count.
 - **Context Budget**: token-aware context trimming with priority-based overflow handling.
-- **Insights Engine**: delegation pattern analysis across sessions.
+- **Insights Engine**: pattern and cost analysis across sessions.
 
 Slice 3 was completed on 2026-03-29. Follow-on work is tracked in Linear.
 
@@ -118,7 +117,7 @@ The steps below start a local development stack. The production gateway runs fro
 - Python 3.14+
 - [uv](https://docs.astral.sh/uv/)
 - Docker (for PostgreSQL, Elasticsearch, Neo4j)
-- A llama.cpp model server, if you want local models. Set `AGENT_SLM_BASE_URL` to its origin, without `/v1`. Cloud-bound roles need the provider keys that `config/model_roles.yaml` lists under `required_secrets`.
+- An OpenAI-compatible model server (Splash or llama.cpp), if you want local models. Set `AGENT_SLM_BASE_URL` to its origin, without `/v1`. Cloud-bound roles need the provider keys that `config/model_roles.yaml` lists under `required_secrets`.
 
 ### Installation
 
@@ -228,7 +227,7 @@ Configuration comes from environment variables and the `.env` file. All code rea
 - `AGENT_SERVICE_PORT=9000` - API service port for `make dev`
 - `AGENT_DATABASE_URL=postgresql+asyncpg://...` - PostgreSQL connection
 - `AGENT_ELASTICSEARCH_URL=http://localhost:9200` - Elasticsearch URL
-- `AGENT_SLM_BASE_URL` - origin of the local llama.cpp model server (no default, no `/v1`)
+- `AGENT_SLM_BASE_URL` - origin of the local model server (no default, no `/v1`)
 
 The file `config/governance/budget.yaml` holds the per-role LLM spend caps. The real file is gitignored. A fresh clone must create it from `config/governance/budget.yaml.example`. The tests and the cost gate both need it.
 
@@ -282,6 +281,8 @@ personal_agent/
 │   ├── llm_client/           # LLM client (LiteLLM, role-bound)
 │   ├── mcp/                  # MCP client (kept, off by default)
 │   ├── tools/                # Native tools
+│   ├── dev_agent/            # Dev jobs: sandbox containers and supervisor (ADR-0159)
+│   ├── dev_broker/           # Model-call broker for dev jobs
 │   ├── telemetry/            # Logging & metrics
 │   ├── captains_log/         # Self-improvement
 │   ├── config/               # Configuration management

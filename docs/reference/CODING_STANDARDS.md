@@ -118,7 +118,7 @@ tools = [
 ## Naming Conventions
 
 ### Modules and Packages
-- **snake_case**: `mode_manager.py`, `trace_context.py`
+- **snake_case**: `mode_manager.py`, `trace.py`
 - **Short and descriptive**: `executor.py` > `orchestrator_execution_engine.py`
 - **No abbreviations unless universal**: `http`, `url`, `id` are OK; `mgr`, `ctx` are not
 
@@ -647,7 +647,7 @@ class TraceContext:
 
 ## Configuration Management
 
-**Spec**: `architecture_decisions/ADR-0007-unified-configuration-management.md`
+**Spec**: `docs/architecture_decisions/ADR-0007-unified-configuration-management.md`
 
 ### Unified Configuration Access
 

@@ -32,7 +32,6 @@ All variables use the `AGENT_` prefix (see `AppConfig` in `src/personal_agent/co
 | `AGENT_LINEAR_PROMOTION_PROJECT` | Project name for new issues (default `Linear Async Feedback Channel`). Must exist — promotion refuses loudly otherwise. |
 | `AGENT_FEEDBACK_SUPPRESSION_DAYS` | How long rejections suppress similar fingerprints (default `30`). |
 | `AGENT_FEEDBACK_MAX_REEVALUATIONS` | Cap on Deepen / Too Vague rounds per issue (default `2`). |
-| `AGENT_FEEDBACK_DEFER_REVISIT_DAYS` | Defer window placeholder (default `90`). |
 | `AGENT_OUTCOME_INGESTION_ENABLED` | Daily ticket-outcome ingestion into the realized-value signal, ADR-0105 D7 (default `true`). |
 | `AGENT_OUTCOME_INGESTION_HOUR_UTC` | Hour (0–23 UTC) for the daily outcome-ingestion job (default `8`). |
 | `AGENT_SIGNAL_WINDOW_DAYS` | Trailing window (days) the realized-value signal is computed over (default `90`). |

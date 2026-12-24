@@ -34,6 +34,7 @@
 | `docker-compose.yml` | Local stack |
 | `docker-compose.cloud.yml` | Production (cloud) stack |
 | `docker-compose.eval.yml` | Evaluation stack |
+| `docker-compose.eval.mac.yml` | Evaluation stack on the owner's Mac (`docs/reference/EVAL_STACK_MAC.md`) |
 | `docker-compose.study.yml` | Study stack |
 | `docker-compose.test.yml` | Test stack |
 | `init_personal_agent_structure.sh` | Script that creates the first project directory structure |
@@ -53,7 +54,7 @@
 | `src/` | Source code (`src/personal_agent/`) |
 | `tests/` | Test suite |
 | `config/` | Runtime configuration (`models.yaml`, `model_roles.yaml`, `governance/` and others) |
-| `docs/` | All documentation (guides, reference, specs, ADRs, plans, research, runbooks) |
+| `docs/` | All documentation (guides, reference, specs, ADRs, plans, research) |
 | `docker/` | Support files for the compose stacks (Elasticsearch, Postgres and others) |
 | `infrastructure/` | Deployment and host scripts |
 | `scripts/` | Development and operations scripts |
@@ -62,7 +63,6 @@
 | `e2e/` | End-to-end tests |
 | `tools/` | Development and operations tools |
 | `telemetry/` | Runtime observability data (mostly gitignored; see `.gitignore` for the tracked baseline results and curated summaries) |
-| `experiments/` | Research experiment code |
 | `functional-spec/` | Product requirements |
 | `governance/` | Governance framework notes |
 | `models/` | Model strategy |

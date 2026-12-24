@@ -270,7 +270,7 @@ artifact_list_tool = ToolDefinition(
         ),
         ToolParameter(
             name="k",
-            type="number",
+            type="integer",
             description="Maximum results (1..50). Default 10.",
             required=False,
             default=10,

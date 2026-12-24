@@ -16,6 +16,7 @@ Usage::
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import jsonschema  # type: ignore[import-untyped]
@@ -59,6 +60,42 @@ def _build_json_schema(tool_def: ToolDefinition) -> dict[str, Any]:
     return schema
 
 
+def coerce_whole_numbers(tool_def: ToolDefinition, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Turn a float without a fraction into an ``int`` for each ``integer`` parameter (FRE-1978).
+
+    A model can write ``82.0`` for a whole-number field, and so can an old call. The tool gets 82.
+    A float with a fraction (``82.5``), a bool and a string stay as they are, and
+    :func:`validate_tool_arguments` refuses them.
+
+    Args:
+        tool_def: The tool's registered definition.
+        arguments: The argument dict from the LLM.
+
+    Returns:
+        The arguments, with each whole-number float of an ``integer`` parameter as an ``int``.
+    """
+    whole = {p.name for p in tool_def.parameters if p.type == "integer" and not p.json_schema}
+    return {
+        name: int(value)
+        if name in whole and isinstance(value, float) and value.is_integer()
+        else value
+        for name, value in arguments.items()
+    }
+
+
+def _refusal(err: jsonschema.ValidationError, path: str) -> str:
+    """Return the text of one schema error. A fraction in a whole-number field says what to send."""
+    if err.validator == "type" and err.validator_value == "integer":
+        value = err.instance
+        if isinstance(value, float) and not isinstance(value, bool):
+            example = f", for example {round(value)}" if math.isfinite(value) else ""
+            return (
+                f"{path}: {value} is not a whole number. "
+                f"Send an integer with no decimal part{example}."
+            )
+    return f"{path}: {err.message}"
+
+
 def validate_tool_arguments(
     tool_def: ToolDefinition,
     arguments: dict[str, Any],
@@ -80,6 +117,6 @@ def validate_tool_arguments(
     errors: list[str] = []
     for err in raw_errors:
         path = ".".join(str(p) for p in err.absolute_path) if err.absolute_path else "(root)"
-        errors.append(f"{path}: {err.message}")
+        errors.append(_refusal(err, path))
 
     return errors

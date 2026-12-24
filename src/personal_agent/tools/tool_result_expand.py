@@ -61,14 +61,14 @@ expand_tool_result_tool = ToolDefinition(
         ),
         ToolParameter(
             name="offset",
-            type="number",
+            type="integer",
             description="0-based start line for ranged retrieval (optional).",
             required=False,
             default=None,
         ),
         ToolParameter(
             name="limit",
-            type="number",
+            type="integer",
             description="Number of lines to return from offset (optional).",
             required=False,
             default=None,

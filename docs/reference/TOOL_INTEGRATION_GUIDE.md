@@ -223,6 +223,13 @@ help to diagnose a turn, and stay readable. The mask is text, so a mapped log fi
 It does not cover your own `log.*` calls inside the executor: do not log a private value there.
 The capture of a turn and the spans are separate writers and keep their own rules.
 
+**Whole numbers (FRE-1978).** Declare a limit, a count, a line, a page, a day, a second or a
+priority as `type="integer"`. Use `type="number"` only for a value that has a fraction, such as a
+coordinate. A model that reads `number` writes `82.0`. The execution layer turns `82.0` into the
+`int` 82 before the call, and refuses `82.5` with a text that says what to send. Your executor
+gets an `int`. `tests/test_tools/test_fre1978_integer_fields.py` fails on a `number` field that is
+not in its list of fractions (`FRACTION_FIELDS`).
+
 ### Existing Tier 1 tools
 
 | Tool | File | Replaces | ADR |

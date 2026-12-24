@@ -481,7 +481,7 @@ search_logs_tool = ToolDefinition(
         ),
         ToolParameter(
             name="size",
-            type="number",
+            type="integer",
             description=f"Hits to return (default {_DEFAULT_SIZE}, at most {_MAX_SIZE}).",
             required=False,
             default=None,
@@ -568,7 +568,7 @@ measure_model_latency_tool = ToolDefinition(
         ),
         ToolParameter(
             name="limit",
-            type="number",
+            type="integer",
             description=(
                 f"Traces to read (default {_TEMPO_DEFAULT_LIMIT}, at most {_TEMPO_MAX_LIMIT})."
             ),

@@ -79,7 +79,7 @@ get_library_docs_tool = ToolDefinition(
         ),
         ToolParameter(
             name="tokens",
-            type="number",
+            type="integer",
             description=f"Max documentation tokens to retrieve (default {_DEFAULT_TOKENS}, max {_MAX_TOKENS}).",
             required=False,
             default=None,

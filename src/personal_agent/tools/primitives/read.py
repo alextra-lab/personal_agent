@@ -112,7 +112,7 @@ read_tool = ToolDefinition(
         ),
         ToolParameter(
             name="offset",
-            type="number",
+            type="integer",
             description=(
                 "1-based line number to start reading from (default 1). "
                 "Use the value from a previous read's marker to page through a large file."
@@ -123,7 +123,7 @@ read_tool = ToolDefinition(
         ),
         ToolParameter(
             name="limit",
-            type="number",
+            type="integer",
             description=(
                 "Number of lines to return (default 200). Combined with offset to read a range."
             ),
@@ -133,7 +133,7 @@ read_tool = ToolDefinition(
         ),
         ToolParameter(
             name="max_bytes",
-            type="number",
+            type="integer",
             description=(
                 "Explicit byte cap on returned content. Defaults to ~8 KB in normal (head/range) "
                 "mode and 1 MiB in tail_lines mode. Set a larger value only for a deliberate "
@@ -145,7 +145,7 @@ read_tool = ToolDefinition(
         ),
         ToolParameter(
             name="tail_lines",
-            type="number",
+            type="integer",
             description=(
                 "When set, return the last N lines of the file instead of reading from the start. "
                 "Bypasses the head cap so large log files (e.g. current.jsonl) are accessible. "

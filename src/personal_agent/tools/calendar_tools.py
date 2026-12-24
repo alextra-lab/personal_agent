@@ -642,7 +642,7 @@ calendar_list_tool = ToolDefinition(
         ),
         ToolParameter(
             name="max_results",
-            type="number",
+            type="integer",
             description=f"Most events to return, 1 to {_MAX_LIST} (default {_DEFAULT_LIST}).",
             required=False,
             default=None,
@@ -776,7 +776,7 @@ calendar_create_tool = ToolDefinition(
         ),
         ToolParameter(
             name="duration_minutes",
-            type="number",
+            type="integer",
             description="Length in minutes (default 60, or 15 for a reminder). Not with end.",
             required=False,
             default=None,
@@ -1045,7 +1045,7 @@ calendar_update_tool = ToolDefinition(
         ),
         ToolParameter(
             name="duration_minutes",
-            type="number",
+            type="integer",
             description="New length in minutes, instead of end. Timed events only.",
             required=False,
             default=None,

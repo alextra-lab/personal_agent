@@ -183,7 +183,7 @@ notes_search_tool = ToolDefinition(
         ),
         ToolParameter(
             name="k",
-            type="number",
+            type="integer",
             description="Maximum results to return (1..25). Default 5.",
             required=False,
             default=None,

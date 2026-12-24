@@ -803,8 +803,8 @@ fetch_url_tool = ToolDefinition(
         ),
         ToolParameter(
             name="max_chars",
-            type="number",
-            description="Maximum characters of extracted text to return (default 10,000, max 50,000).",
+            type="integer",
+            description="Maximum characters to return.",
             required=False,
             default=None,
             json_schema=None,

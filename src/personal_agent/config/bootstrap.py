@@ -63,8 +63,8 @@ class _WiredDependencies:
         memory_service: Concrete MemoryService instance (or None if disabled).
         memory_adapter: MemoryServiceAdapter satisfying MemoryProtocol.
         tool_registry: Populated ToolRegistry.
-        tool_executor: ToolExecutionLayer satisfying ToolExecutorProtocol.
-        es_logger: ElasticsearchLogger satisfying TraceSinkProtocol.
+        tool_executor: ToolExecutionLayer.
+        es_logger: ElasticsearchLogger.
     """
 
     def __init__(

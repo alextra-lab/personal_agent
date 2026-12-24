@@ -582,8 +582,8 @@ class TestTheConfig:
     def test_no_sub_agent_holds_start_dev_job(self) -> None:
         assert "start_dev_job" not in load_governance_config().granted_sub_agent_tool_names()
 
-    def test_delegation_enabled_stays_false(self) -> None:
-        assert AppConfig.model_fields["delegation_enabled"].default is False
+    def test_the_delegation_flag_is_gone(self) -> None:
+        assert "delegation_enabled" not in AppConfig.model_fields
         env_example = (_ROOT / ".env.example").read_text()
         assert "AGENT_DELEGATION_ENABLED=true" not in env_example.replace(" ", "").lower()
 

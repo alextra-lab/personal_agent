@@ -67,7 +67,6 @@ class TestFastRoutesEveryTurnToSingle:
         result = assess_decomposition(
             intent=_intent(task_type, complexity),
             governance=_PERMITTED,
-            delegation_enabled=True,
             expansion_enabled=True,
             planner_mode_declared=planner_mode_declared,
             effort_expansion=False,

@@ -15,8 +15,9 @@
 	# FRE-1981: the log of Caddy itself (stderr, `docker logs`). Every log block below deletes the same
 	# request headers, and so does this one. A message of `reverse_proxy` carries the whole request, with
 	# the headers that `header_up` set: "aborting with incomplete response" (a client that closes a streamed
-	# answer early) held the Cloudflare Access service token of the model route in clear. The same holds
-	# for the error log of a refused or failed upstream. The access log blocks do not catch these lines.
+	# answer early) would show the Cloudflare Access service token of the model route, unless this filter
+	# deletes it. The same holds for the error log of a refused or failed upstream. The access log blocks
+	# do not catch these lines.
 	# The full list is the union of what the blocks delete. tests/scripts/test_caddyfile_every_log_deletes_the_credential_headers.py
 	# adapts this file and fails when a log block, this one included, misses a header of the list.
 	# The Hermes ticket in the query string goes too: the Webapp socket carries it in the URI.

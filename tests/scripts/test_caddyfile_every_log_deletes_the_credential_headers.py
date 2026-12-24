@@ -3,8 +3,8 @@
 ``reverse_proxy`` logs the whole request in some of its messages, for example "aborting with
 incomplete response" when a client closes a streamed answer early. That message goes to the default
 logger (stderr), not to an access log. The request holds the headers that ``header_up`` set, so the
-Cloudflare Access service token of the model route was in the output in clear. The error log of a
-refused upstream carries the request too.
+Cloudflare Access service token of the model route would show in the output without a filter. The
+error log of a refused upstream carries the request too.
 
 So the global ``log default`` block and every access log block must delete the same request headers.
 The list is the union of what the adapted loggers delete, with a fixed floor under it: a header that

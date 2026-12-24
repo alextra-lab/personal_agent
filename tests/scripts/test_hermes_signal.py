@@ -898,7 +898,7 @@ def test_the_two_scaleway_models_default_to_low_effort_through_reasoning_overrid
     agent = config["agent"]
     assert isinstance(agent, dict)
     overrides = agent["reasoning_overrides"]
-    assert overrides == {"glm-5.3": "low", "deepseek-v4.1-flash-1017": "low"}
+    assert overrides == {"glm-5.3": "low", "deepseek-v4.1-flash-1214": "low"}
     providers = config["providers"]
     assert isinstance(providers, dict)
     scaleway = providers["vendor-scaleway"]

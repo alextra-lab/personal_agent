@@ -330,7 +330,7 @@ def main() -> None:
     from hermes_constants import resolve_reasoning_config
 
     scaleway_url = cfg["providers"]["vendor-scaleway"]["api"]
-    for model in ("glm-5.3", "deepseek-v4.1-flash-1017"):
+    for model in ("glm-5.3", "deepseek-v4.1-flash-1214"):
         resolved = resolve_reasoning_config(cfg, model)
         sent = clamp_chat_reasoning(
             resolved or {"enabled": True, "effort": "medium"}, model, scaleway_url

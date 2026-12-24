@@ -10,14 +10,39 @@ Tests require a live Elasticsearch instance on port 9201 (test substrate).
 """
 
 import json
+import os
 import subprocess
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 pytestmark = [
     pytest.mark.integration,
 ]
+
+
+_SETUP_SCRIPT = str(Path(__file__).resolve().parents[2] / "scripts" / "setup-elasticsearch.sh")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _policy_and_template_applied() -> None:
+    """Apply the ILM policy and the template to the TEST Elasticsearch once, before any test reads them.
+
+    The tests below read what the script creates. Without this they pass only after another test (or a
+    person) has run the script against the test stack.
+    """
+    done = subprocess.run(
+        ["bash", _SETUP_SCRIPT],
+        env={**os.environ, "ES_URL": "http://localhost:9201"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    assert done.returncode == 0, (
+        f"setup-elasticsearch.sh failed on the test stack:\n{done.stderr[-500:]}"
+    )
 
 
 @pytest.fixture
@@ -163,9 +188,7 @@ def test_setup_script_is_idempotent(es_url: str) -> None:
     """Running setup-elasticsearch.sh twice succeeds both times."""
     import os
 
-    script = "/opt/seshat/.claude/worktrees/build2/scripts/setup-elasticsearch.sh"
-    if not os.path.exists(script):
-        pytest.skip(f"Setup script not found at {script}")
+    script = _SETUP_SCRIPT
 
     # Run once
     result1 = subprocess.run(

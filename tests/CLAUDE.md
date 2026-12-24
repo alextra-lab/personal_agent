@@ -35,6 +35,17 @@ make test-infra-reset # stop + wipe volumes
   Every pytest run on this host holds the lock (`flock /tmp/seshat-pytest.lock ...`).
 - Limits: Neo4j has a 256 MB heap, a 64 MB page cache and a 1 GB cap. Elasticsearch has a 256 MB heap and a 1 GB cap.
 
+**Every integration test runs somewhere (FRE-1156).** CI runs a part of the `integration` tests (the `-k` expression of the
+`backend-integration` job). A nightly run on the VPS runs the part that needs only the test databases. Nothing else runs them.
+`tests/integration_coverage.toml` is the one list: the folders of the nightly run, and the files that no run executes, each with
+a reason (a live model, Docker images, another stack). `scripts/check_integration_coverage.py` runs in CI (`backend-unit`) and fails
+for an integration test in no group, for an entry that matches no file, and for an exception without a reason. When it fails for
+your new test, put its folder under `nightly`, or its file under `exception`. A test with `requires_llm_server` or `evaluation`
+is never in the nightly run, so its file belongs under `exception`. The nightly script is `scripts/nightly_integration_tests.py`
+(timer: `infrastructure/systemd/seshat-nightly-tests.*`, installed by master). It works in its own clone of `main` with no
+`.env` file, takes the pytest lock, starts the stack, and sends one push only when something is wrong. A skipped test did not run:
+read the skip lines in `journalctl -u seshat-nightly-tests` (a migration that the test volume lacks skips its tests).
+
 **Escape hatch** (acceptance tests against prod-equivalent stack only):
 ```bash
 AGENT_ALLOW_TEST_WRITES_TO_PROD_SUBSTRATE=1 make test

@@ -20,9 +20,10 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
-from personal_agent.service.database import AsyncSessionLocal
+from personal_agent.service.database import AsyncSessionLocal, engine
 from personal_agent.tools.notes_tools import _pgvector_literal, notes_search_executor
 
 pytestmark = pytest.mark.integration
@@ -30,6 +31,18 @@ pytestmark = pytest.mark.integration
 # Deterministic 1024-dim embedding so tests don't need the embedding server.
 _TEST_EMBEDDING: list[float] = [0.01] * 1024
 _TEST_TAG = "fre-384-regression"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _own_event_loop_for_the_engine():  # type: ignore[no-untyped-def]
+    """Drop the pooled connections of the shared engine around each test.
+
+    Each test runs on its own loop. A connection that belongs to the loop of an earlier test fails
+    the next one ("attached to a different loop").
+    """
+    await engine.dispose()
+    yield
+    await engine.dispose()
 
 
 def _postgres_available() -> bool:

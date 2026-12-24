@@ -1,0 +1,57 @@
+# Which run executes each integration test (FRE-1156).
+#
+# Three runs execute integration tests:
+#   CI       the `-k` expression of the backend-integration job in .github/workflows/ci.yml
+#   nightly  `scripts/nightly_integration_tests.py` on the VPS, against the test databases
+#            (Postgres, Neo4j, Elasticsearch of docker-compose.test.yml)
+#   neither  a file named under `exception` below, each with a reason
+# `scripts/check_integration_coverage.py` runs in CI. It fails when an integration test is in
+# no run, and when an entry below matches no integration file.
+#
+# Globs use fnmatch: `*` also matches `/`. A listed folder takes every new file in it. A new folder
+# needs a line here. An exception wins over `nightly`. The nightly run also leaves out every test with
+# the mark `requires_llm_server` or `evaluation`, so such a file belongs under `exception`.
+
+nightly = [
+  "tests/integration/*",
+  "tests/migrations/*",
+  "tests/observability/*",
+  "tests/personal_agent/*",
+  "tests/scripts/*",
+  "tests/test_brainstem/*",
+  "tests/test_memory/*",
+  "tests/test_substrate_isolation.py",
+  "tests/test_telemetry/*",
+]
+
+[[exception]]
+globs = [
+  "tests/integration/test_fre1070_*",
+  "tests/integration/test_fre1072_*",
+  "tests/integration/test_fre1203_*",
+  "tests/integration/test_fre1243_*",
+  "tests/scripts/test_fre1239_*",
+  "tests/scripts/test_fre1240_*",
+]
+reason = "needs the running observability stack, or a Docker harness, on its own ports"
+
+[[exception]]
+globs = [
+  "tests/integration/test_fre1472_*",
+  "tests/test_llm_client/test_integration.py",
+  "tests/test_orchestrator/*",
+  "tests/test_second_brain/*",
+  "tests/test_tools/test_perplexity_integration.py",
+]
+reason = "needs a live model or a paid API"
+
+[[exception]]
+globs = [
+  "tests/personal_agent/dev_agent/*_live.py",
+  "tests/test_tools/test_primitives_run_python.py",
+]
+reason = "starts real Docker containers from built images"
+
+[[exception]]
+globs = ["tests/scripts/study/*"]
+reason = "needs the study stack, not the test databases"

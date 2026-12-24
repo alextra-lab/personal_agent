@@ -44,6 +44,7 @@ from personal_agent.dev_agent.jobs import (
     JobStore,
 )
 from personal_agent.dev_broker.clock import month_start
+from personal_agent.dev_broker.config import load_broker_config
 from personal_agent.governance.models import Mode
 from personal_agent.service.database import engine
 from personal_agent.telemetry import TraceContext
@@ -158,6 +159,8 @@ async def turn(admin_pool: asyncpg.Pool) -> AsyncIterator[_Turn]:
     ):
         pytest.skip("tool_approval_decisions.model_id is missing: apply migration 0043")
     created = _Turn(admin_pool)
+    # A run of many files leaves pooled connections that belong to a closed loop. Start with none.
+    await engine.dispose()
 
     @asynccontextmanager
     async def _no_phase(**_kw: Any) -> AsyncIterator[None]:
@@ -396,7 +399,13 @@ class TestRefusedCardsCreateNothing:
         assert await turn.jobs() == []
 
 
-_THREE_MODELS = ["glm-5.3-scaleway", "claude_sonnet", "gpt-6.1-sol"]
+# The card and its default come from the broker config, as in production. FRE-1864 made the local
+# Qwen4 the default and put it first; FRE-1833 added a fourth and fifth model. A test that names them
+# goes stale at each change of the card.
+_BROKER = load_broker_config()
+_CARD_MODELS = [card.model for card in _BROKER.card_models]
+_DEFAULT_MODEL = _BROKER.default_model
+_NOT_ON_THE_CARD = "a-model-the-card-did-not-offer"
 
 
 class TestTheOwnerChoosesTheModel:
@@ -405,7 +414,7 @@ class TestTheOwnerChoosesTheModel:
     The route half of AC-1 is in ``tests/personal_agent/dev_broker/test_route_integration.py``.
     """
 
-    @pytest.mark.parametrize("model", _THREE_MODELS)
+    @pytest.mark.parametrize("model", _CARD_MODELS)
     async def test_ac1_the_job_row_and_the_decision_row_name_the_chosen_model(
         self, turn: _Turn, model: str
     ) -> None:
@@ -415,19 +424,19 @@ class TestTheOwnerChoosesTheModel:
         (job,), (decision,) = await turn.jobs(), await turn.decisions()
         assert job["model_id"] == model
         assert decision["model_id"] == model
-        # The card offered all three, with the default first.
+        # The card offered every model of the config, and named the default.
         offered = card.await_args.kwargs["model_choice"]
-        assert [o.id for o in offered.options] == _THREE_MODELS
-        assert offered.default == "glm-5.3-scaleway"
+        assert [o.id for o in offered.options] == _CARD_MODELS
+        assert offered.default == _DEFAULT_MODEL
 
-    async def test_ac2_an_approval_with_no_choice_runs_on_glm(self, turn: _Turn) -> None:
+    async def test_ac2_an_approval_with_no_choice_runs_on_the_default(self, turn: _Turn) -> None:
         result, _ = await turn.call("approve", model=None)
 
         assert result.success is True, result.error
         (job,), (decision,) = await turn.jobs(), await turn.decisions()
-        assert job["model_id"] == "glm-5.3-scaleway"
+        assert job["model_id"] == _DEFAULT_MODEL
         # The row names the model that the job uses, so the audit join needs no default.
-        assert decision["model_id"] == "glm-5.3-scaleway"
+        assert decision["model_id"] == _DEFAULT_MODEL
 
     @pytest.mark.parametrize("name", ["model", "model_id"])
     async def test_ac3_a_call_with_a_model_argument_gets_no_card_and_no_row(
@@ -443,7 +452,7 @@ class TestTheOwnerChoosesTheModel:
     async def test_ac3_a_model_that_the_card_did_not_offer_creates_no_job(
         self, turn: _Turn
     ) -> None:
-        result, _ = await turn.call("approve", model="deepseek-v4.1-flash-scaleway")
+        result, _ = await turn.call("approve", model=_NOT_ON_THE_CARD)
 
         assert result.success is False
         assert await turn.jobs() == []

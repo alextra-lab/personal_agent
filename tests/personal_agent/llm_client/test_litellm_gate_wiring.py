@@ -151,6 +151,8 @@ def _patched(
     _, role = gate_for_role
     config = _build_test_config(role)
     stack = ExitStack()
+    # The client refuses to dispatch with no key for its provider. The call is mocked, so any value does.
+    stack.enter_context(patch.object(settings, "anthropic_api_key", "test-anthropic-key"))
     stack.enter_context(
         patch("personal_agent.llm_client.litellm_client.litellm.acompletion", new=acompletion)
     )
@@ -363,6 +365,7 @@ async def test_artifact_builder_lane_isolated_from_main_inference(
     fake_acompletion = AsyncMock(return_value=_fake_completion_response(cost=0.01))
     ctx = make_test_ctx("gate_wiring_artifact_builder")
     with (
+        patch.object(settings, "anthropic_api_key", "test-anthropic-key"),
         patch("personal_agent.llm_client.litellm_client.litellm.acompletion", new=fake_acompletion),
         patch(
             "personal_agent.llm_client.litellm_client.litellm.completion_cost",

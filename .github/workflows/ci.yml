@@ -17,8 +17,10 @@
 #   backend-unit        — all unit tests, no Postgres/LLM required (skips on a PR that
 #                         changes no `backend` path, FRE-1912)
 #   docs-guards         — the two document scanners; runs on a PR that changes `docs/` (FRE-1912)
-#   backend-integration — `pytest -m integration -k transport` against a real
-#                         Postgres service container (FRE-390 / FRE-400 Tier-2)
+#   backend-integration — `pytest -m integration -k <expression>` against a real
+#                         Postgres service container (FRE-390 / FRE-400 Tier-2). It runs a part of the
+#                         integration tests. The nightly run on the VPS runs the part that needs the
+#                         test databases, and `backend-unit` checks that none runs nowhere (FRE-1156).
 #   lint                — mypy + ruff-check + ruff-format
 #   pwa-unit            — Vitest component tests for seshat-pwa (placeholder; WS2)
 #   lock-audit          — pip-audit + npm audit of the lock files (FRE-1809)
@@ -179,6 +181,19 @@ jobs:
           AGENT_DATABASE_URL: postgresql+asyncpg://agent:agent_dev_password@localhost:5433/personal_agent
           AGENT_DATABASE_ADMIN_URL: postgresql+asyncpg://agent:agent_dev_password@localhost:5433/personal_agent
           AGENT_SYSGRAPH_DATABASE_URL: postgresql+asyncpg://sysgraph_role:sysgraph_dev_password@localhost:5433/personal_agent
+          AGENT_ELASTICSEARCH_INDEX_PREFIX: agent-logs-test
+          AGENT_CAPTAINS_LOG_INDEX_PREFIX: agent-captains-test
+
+      # FRE-1156: a test with the mark `integration` that no run executes is a failure here. The script collects
+      # the tests three times (all, the CI selection of the backend-integration job, the nightly selection) and
+      # compares them with tests/integration_coverage.toml. A collection starts no database (CI is set).
+      - name: Every integration test runs in CI, in the nightly run or in a named exception (FRE-1156)
+        run: uv run python scripts/check_integration_coverage.py
+        env:
+          APP_ENV: test
+          AGENT_NEO4J_URI: bolt://localhost:7688
+          AGENT_ELASTICSEARCH_URL: http://localhost:9201
+          AGENT_DATABASE_URL: postgresql+asyncpg://agent:agent_dev_password@localhost:5433/personal_agent
           AGENT_ELASTICSEARCH_INDEX_PREFIX: agent-logs-test
           AGENT_CAPTAINS_LOG_INDEX_PREFIX: agent-captains-test
 

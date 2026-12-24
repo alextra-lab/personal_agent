@@ -41,14 +41,15 @@ export function programNeeds(libcFloor: string | null): string | null {
 /**
  * How to start the file. A download has no execute bit. On a Mac the first start is blocked,
  * because the program has no Apple developer signature: the steps are those of Apple's page
- * "Safely open apps on your Mac" (System Settings, Privacy & Security, Open Anyway).
+ * "Safely open apps on your Mac" (System Settings, Privacy & Security, Open Anyway). The button
+ * appears only after the first blocked start, and macOS then asks for a password or Touch ID.
  */
 export function programStartText(fileName: string, system = ''): string {
   const start = `To start it: chmod +x ${fileName}, then ./${fileName}`;
   if (system !== 'darwin-arm64') return start;
   return (
-    `${start}. macOS blocks it at the first start. Then open System Settings, Privacy & Security, ` +
-    'scroll down and click Open Anyway, and start it again. Click Open when macOS asks.'
+    `${start}. macOS blocks the first start. Then click Open Anyway in System Settings, Privacy & Security ` +
+    '(it appears only after that block), start it again, and enter your password or Touch ID.'
   );
 }
 

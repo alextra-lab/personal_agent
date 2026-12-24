@@ -775,7 +775,7 @@ Seshat. The gate is a later job, and only if Hermes stays.
    catalog domain (`reasoning_efforts`). The entry clamp of the chat transport (`agent/transports/chat_completions.py:167`,
    `clamp_chat_reasoning`, `agent/reasoning_effort.py:490-494`) maps a level that is not declared to the nearest WEAKER declared level
    (`clamp_effort`, :171-201), or to the weakest if none is weaker. Measured in the image (`check-bump.py` check 16):
-   - `deepseek-v4.1-flash-1214` declares `[low, high]`, so an unset effort (`medium`) goes out as `low` (Scaleway answered 400 for `medium` on version 1017; not yet measured on 1214, FRE-1989).
+   - `deepseek-v4.1-flash-1214` declares `[low, high]`, so an unset effort (`medium`) goes out as `low` (Scaleway answers 400 for `medium`: "must be low, high, xhigh, max, or an integer within [1, 100]"; measured on 1214).
    - `glm-5.3` declares `[low, medium, high]`, so `medium` would go out as `medium`. FRE-1699 saw reasoning use the whole output cap
      and return no answer, and the catalog default mode is `low`. Dropping `medium` from the declared set would change the
      catalog domain, so the config keeps the set and sets the default per model: `agent.reasoning_overrides` (`glm-5.3: low`,

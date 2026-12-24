@@ -60,11 +60,21 @@ TOOL_NAME = "start_dev_job"
 MAX_TASK_CHARS = 8000
 
 #: The only arguments of the tool. The model is not one of them (ADR-0159 Amendment 1, Q2). The
-#: gateway's own card fields (``job_id``, ``repo``) are not either: only the check adds them.
+#: gateway's own card fields (``job_id``, ``repo``, ``type_default``) are not either: only the check
+#: adds them.
 _ARGUMENT_NAMES = frozenset({"task", "mode", "kind", "artifact_id", "type", "name"})
 
 #: The kinds of job (ADR-0159 A3.1).
 _KINDS: tuple[JobKind, ...] = ("page", "python", "rust", "go")
+
+#: The ``type`` of a new repo when the model leaves it out (FRE-1991): a page is a "page", any
+#: program is a "script". The card shows it as ``type_default``, so the owner approves it.
+_DEFAULT_TYPE: dict[JobKind, str] = {
+    "page": "page",
+    "python": "script",
+    "rust": "script",
+    "go": "script",
+}
 
 #: Added to every task text, after the model's own text (ADR-0159 A3.2). It states the rule that
 #: each ``AGENTS.md`` states too, so the agent reads it in the task and in the repo.
@@ -161,10 +171,10 @@ start_dev_job_tool = ToolDefinition(
             name="type",
             type="string",
             description=(
-                "What the new repo contains, not its language: 'page' (one web page), 'app' (a "
-                "larger program with its own interface or service), 'script' (a command-line "
-                "tool or an automation) or 'lib' (code that other code imports). Required for "
-                "mode 'build'. A fix of a page that a job built before uses that page's repo."
+                "What the new repo contains, not its language: 'page' (a web page), 'app' (own "
+                "interface or service), 'script' (command-line tool or automation) or 'lib' (code "
+                "that other code imports). Leave it out for a page or a plain program: the card "
+                "then shows 'page' or 'script' and the user can refuse it."
             ),
             required=False,
             json_schema={"type": "string", "enum": ["page", "app", "script", "lib"]},
@@ -368,18 +378,20 @@ async def _check(
     )
 
 
-async def _final_repo(checked: _Checked, job_id: UUID) -> str:
-    """Return the repo that the job will use (FRE-1828).
+async def _final_repo(checked: _Checked, job_id: UUID) -> tuple[str, str | None]:
+    """Return the repo that the job will use, and the type that was defaulted (FRE-1828, FRE-1991).
 
     A fix of a page that a job built before keeps that job's repo. Any other job gets a new repo
-    named from the checked ``type`` and ``name`` and the job id.
+    named from the checked ``type`` and ``name`` and the job id. A missing ``type`` takes the
+    default of the kind (:data:`_DEFAULT_TYPE`).
 
     Args:
         checked: The validated call.
         job_id: The job's id, minted before the card.
 
     Returns:
-        The repo name.
+        The repo name, and the defaulted type (``None`` when the repo is kept or the model sent a
+        type).
 
     Raises:
         DevJobError: ``invalid_arguments`` for a type outside the list or a name that breaks a
@@ -399,15 +411,21 @@ async def _final_repo(checked: _Checked, job_id: UUID) -> str:
                         f"{exc}.",
                         "Call again without type and name, or with valid ones.",
                     ) from None
-            return existing
+            return existing, None
+    defaulted = _DEFAULT_TYPE[checked.kind] if checked.repo_type is None else None
     try:
-        return repo_name(checked.repo_type, checked.repo_name_part, job_id)  # type: ignore[arg-type]
+        repo = repo_name(
+            defaulted or checked.repo_type,  # type: ignore[arg-type]
+            checked.repo_name_part,  # type: ignore[arg-type]
+            job_id,
+        )
+        return repo, defaulted
     except ValueError as exc:
         raise _refuse(
             "invalid_arguments",
             f"{exc}.",
-            "Call again with type 'page', 'app', 'script' or 'lib', and a name of 2 to 5 "
-            "lowercase words joined by hyphens, at most 40 characters.",
+            "Call again with a type of 'page', 'app', 'script' or 'lib' (or none), and a name of 2 "
+            "to 5 lowercase words joined by hyphens, at most 40 characters.",
         ) from None
 
 
@@ -422,7 +440,9 @@ async def start_dev_job_pre_card_check(
 
     Returns:
         The fields that the card adds (FRE-1828): ``job_id``, the id that the job will have, and
-        ``repo``, the repo that it will use. The approval covers both.
+        ``repo``, the repo that it will use. When the call left out ``type``, also
+        ``type_default`` (FRE-1991): the type that the gateway chose, so that the card shows it.
+        The approval covers all of them.
 
     Raises:
         DevJobError: ``not_available``, ``source_repo_deleted``, ``invalid_arguments`` (also for
@@ -470,14 +490,17 @@ async def start_dev_job_pre_card_check(
     # The job id is minted here so that the card can show the final repo name. A model value of
     # the same name is refused above, and the layer replaces it anyway.
     job_id = uuid4()
-    repo = await _final_repo(checked, job_id)
+    repo, defaulted = await _final_repo(checked, job_id)
     reason = await checked.store.refusal_before_card(
         month_start(datetime.now(UTC)), checked.broker.month_cap_usd
     )
     if reason is not None:
         message, next_action = _REFUSALS[reason]
         raise _refuse(reason, message, next_action)
-    return {"job_id": str(job_id), "repo": repo}
+    fields: dict[str, object] = {"job_id": str(job_id), "repo": repo}
+    if defaulted is not None:
+        fields["type_default"] = defaulted
+    return fields
 
 
 def _per_mtok(price_per_token: float | None, *, free: bool = False) -> str:
@@ -652,7 +675,9 @@ async def _approved_job_and_repo(checked: _Checked, approval: ApprovalGrant) -> 
     if job_id is None or not isinstance(raw_repo, str):
         message, next_action = _REFUSALS["approval_missing"]
         raise _refuse("approval_missing", message, next_action)
-    if raw_repo != await _final_repo(checked, job_id):
+    repo, defaulted = await _final_repo(checked, job_id)
+    # A defaulted type must be on the approved card, as the card showed it (FRE-1991).
+    if raw_repo != repo or approval.args.get("type_default") != defaulted:
         message, next_action = _REFUSALS["approval_missing"]
         raise _refuse("approval_missing", message, next_action)
     return job_id, raw_repo

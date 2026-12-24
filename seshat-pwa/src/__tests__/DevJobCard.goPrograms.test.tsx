@@ -92,9 +92,12 @@ describe('the words of a Go job', () => {
   it('says the steps of Apple for the first start of a Mac program', () => {
     const text = programStartText('hello-darwin-arm64', 'darwin-arm64');
     expect(text).toContain('chmod +x hello-darwin-arm64, then ./hello-darwin-arm64');
-    expect(text).toContain('macOS blocks it at the first start');
+    expect(text).toContain('macOS blocks the first start');
     expect(text).toContain('System Settings, Privacy & Security');
     expect(text).toContain('Open Anyway');
+    // The button is not there before the first blocked start, and macOS then asks for a secret.
+    expect(text).toContain('only after that block');
+    expect(text).toContain('password or Touch ID');
     // Two short sentences after the first line, not a manual.
     expect(text.split('. ').length).toBeLessThanOrEqual(4);
   });

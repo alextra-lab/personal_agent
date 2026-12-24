@@ -467,7 +467,6 @@ class TestTheRepoNameOnTheCard:
         ("repo_type", "name"),
         [
             ("python", "click-counter"),  # a language, not a type
-            (None, "click-counter"),
             ("", "click-counter"),
             ("page", None),  # a missing name
             ("page", ""),
@@ -590,6 +589,93 @@ class TestTheRepoNameOnTheCard:
             {**base, "type": "page", "name": "sales-dashboard"}, _ctx()
         )
         assert fields is not None and str(fields["repo"]).startswith("page-sales-dashboard-")
+
+
+@pytest.mark.asyncio
+class TestAMissingTypeTakesTheDefaultOfTheKind:
+    """FRE-1991: a build with no ``type`` reaches the card at the first try, with the type shown."""
+
+    @pytest.mark.parametrize(
+        ("kind", "expected"),
+        [("page", "page"), ("python", "script"), ("rust", "script"), ("go", "script")],
+    )
+    async def test_the_card_shows_the_default_type(
+        self, available: MagicMock, kind: str, expected: str
+    ) -> None:
+        """A build with no type shows the default of its kind on the card."""
+        args = {"task": "Build it.", "mode": "build", "kind": kind, "name": "click-counter"}
+        fields = await start_dev_job_pre_card_check(args, _ctx())
+        assert fields is not None
+        assert fields["type_default"] == expected
+        assert str(fields["repo"]).startswith(f"{expected}-click-counter-")
+
+    async def test_a_type_that_the_model_sends_is_not_marked_as_a_default(
+        self, available: MagicMock
+    ) -> None:
+        """A type that the model sent is its own, and the card marks no default."""
+        fields = await start_dev_job_pre_card_check(_ARGS, _ctx())
+        assert fields is not None and "type_default" not in fields
+
+    async def test_the_default_is_part_of_the_approved_hash(self) -> None:
+        """The default is in the card fields, so it changes the hash of the approval."""
+        job = uuid4()
+        shown = {
+            "task": "Build it.",
+            "mode": "build",
+            "kind": "go",
+            "name": "click-counter",
+            "job_id": str(job),
+            "repo": repo_name("script", "click-counter", job),
+            "type_default": "script",
+        }
+        assert approval_args_hash(shown) != approval_args_hash(
+            {k: v for k, v in shown.items() if k != "type_default"}
+        )
+
+    def _call(self, job: UUID, **card: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Build a call with no type and the card that shows its default."""
+        args = {"task": "Build it.", "mode": "build", "kind": "go", "name": "click-counter"}
+        shown = {
+            **args,
+            "job_id": str(job),
+            "repo": repo_name("script", "click-counter", job),
+            "type_default": "script",
+            **card,
+        }
+        return args, {k: v for k, v in shown.items() if v is not None}
+
+    async def test_the_job_is_created_from_the_card_that_shows_the_default(
+        self, available: MagicMock
+    ) -> None:
+        """A card that shows the default starts the job in the repo of that default."""
+        available.return_value = JobRefused("approval_missing")  # stop after the call is built
+        job = uuid4()
+        args, shown = self._call(job)
+        await _code(**args, ctx=_ctx(), approval=_grant(args, card=shown))
+        assert available.await_args.kwargs["planned_repo"] == f"script-click-counter-{job.hex[:8]}"
+
+    @pytest.mark.parametrize(
+        "tamper",
+        [{"type_default": None}, {"type_default": "lib"}, {"repo": "lib-click-counter-00000000"}],
+    )
+    async def test_a_card_that_does_not_show_the_default_creates_no_job(
+        self, available: MagicMock, tamper: dict[str, Any]
+    ) -> None:
+        """A card without the default, or with another one, creates no job."""
+        args, shown = self._call(uuid4(), **tamper)
+        assert await _code(**args, ctx=_ctx(), approval=_grant(args, card=shown)) == (
+            "approval_missing"
+        )
+        available.assert_not_called()
+
+    def test_the_type_is_optional_and_the_text_says_it_may_be_left_out(self) -> None:
+        """The schema does not require the type, and the text tells the model so."""
+        from personal_agent.tools.dev_job import start_dev_job_tool
+
+        param = next(p for p in start_dev_job_tool.parameters if p.name == "type")
+        assert param.required is False
+        assert "Leave it out" in param.description
+        assert "Required" not in param.description
 
 
 @pytest.mark.asyncio

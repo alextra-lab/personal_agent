@@ -24,11 +24,12 @@ prompt of an earlier run. The start prompt and the tool list are shared, as in p
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
 import statistics
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -78,6 +79,10 @@ class WaitConfig:
         a_max_tokens: Output cap of ``A``. 1 reads the prompt and generates one token.
         n_max_tokens: Output cap of ``N``. The wait ends at the first token, so a few suffice.
         history_limit_tokens: The limit of ``load_history`` (the production default).
+        delays_s: Pauses between the answer and the next question for the delay cells.
+        delay_runs: Runs of each delay cell.
+        delay_size: The size of the last tool exchange of the delay cells, in tokens.
+        delay_arms: The arms of the delay cells.
     """
 
     sizes: tuple[int, ...] = DEFAULT_SIZES
@@ -89,6 +94,10 @@ class WaitConfig:
     a_max_tokens: int = 1
     n_max_tokens: int = 8
     history_limit_tokens: int = 60_000
+    delays_s: tuple[int, ...] = (360, 1_800)
+    delay_runs: int = 2
+    delay_size: int = 14_000
+    delay_arms: tuple[str, ...] = ("kept", "c_exact")
 
 
 @dataclass(frozen=True)
@@ -100,17 +109,21 @@ class RunPlan:
         size: The target size of the last tool exchange in tokens. 0 for a plain turn.
         arm: The arm.
         run: The index of the run, from 1.
+        delay_s: Seconds between the answer and the next question. 0 means no pause.
     """
 
     kind: str
     size: int
     arm: str
     run: int
+    delay_s: int = 0
 
     @property
     def nonce(self) -> str:
         """A short id that is unique for this run."""
-        digest = hashlib.sha256(f"{self.kind}:{self.size}:{self.arm}:{self.run}".encode())
+        digest = hashlib.sha256(
+            f"{self.kind}:{self.size}:{self.arm}:{self.run}:{self.delay_s}".encode()
+        )
         return digest.hexdigest()[:10]
 
 
@@ -386,6 +399,106 @@ def plan_runs(config: WaitConfig) -> list[RunPlan]:
     return plans
 
 
+def plan_delayed(config: WaitConfig) -> list[RunPlan]:
+    """List the runs with a pause before the next question.
+
+    Args:
+        config: The settings.
+
+    Returns:
+        The plans. The pause is the only difference from the plain cells of the same arm.
+    """
+    return [
+        RunPlan("tool", config.delay_size, arm, run, delay)
+        for delay in config.delays_s
+        for arm in config.delay_arms
+        for run in range(1, config.delay_runs + 1)
+    ]
+
+
+async def prepare_run(
+    plan: RunPlan,
+    config: WaitConfig,
+    corpus: Sequence[str],
+    start: offline.CapturedRequest | None = None,
+) -> tuple[RunRecord, Scenario | None]:
+    """Build the requests of one run offline.
+
+    Args:
+        plan: The run.
+        config: The settings.
+        corpus: The tool-result source texts.
+        start: A captured start prompt and tool list, or ``None``.
+
+    Returns:
+        The record, and the scenario. The scenario is ``None`` when the build failed.
+    """
+    record = RunRecord(plan=plan)
+    try:
+        scenario = await build_scenario(plan, config, corpus, start)
+    except Exception as exc:  # noqa: BLE001 - one bad run must not end the series
+        record.error = f"{type(exc).__name__}: {exc}"
+        return record, None
+    record.result_chars = scenario.result_chars
+    record.messages_a = len(scenario.request_a)
+    record.messages_n = len(scenario.request_n)
+    record.divergence_message = first_divergence(scenario.request_a, scenario.request_n)
+    return record, scenario
+
+
+async def send_run(
+    record: RunRecord,
+    scenario: Scenario,
+    config: WaitConfig,
+    catalog: ModelConfig,
+    send: Sender,
+    to_thread: Callable[..., Any],
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> RunRecord:
+    """Send the requests of one run: ``A``, then ``P`` when the arm has one, then ``N``.
+
+    Args:
+        record: The record from :func:`prepare_run`.
+        scenario: The scenario from :func:`prepare_run`.
+        config: The settings.
+        catalog: The model catalog.
+        send: The sender.
+        to_thread: ``asyncio.to_thread``, or a function with its signature.
+        sleep: The pause function. A test passes a fake.
+
+    Returns:
+        The record. A fault ends the run and sits in ``error``.
+    """
+    plan = record.plan
+    session = f"fre1990-w-{plan.nonce}"
+
+    async def _body(messages: list[dict[str, Any]], cap: int) -> dict[str, Any]:
+        return await build_body(
+            catalog,
+            messages,
+            system_prompt=scenario.system_prompt,
+            tools=scenario.tools,
+            max_tokens=cap,
+            preserve_thinking=scenario.preserve_thinking,
+        )
+
+    try:
+        record.a = await to_thread(
+            send, await _body(scenario.request_a, config.a_max_tokens), session
+        )
+        if scenario.request_p is not None:
+            record.p = await to_thread(send, await _body(scenario.request_p, 1), session)
+        if plan.delay_s > 0:
+            await sleep(plan.delay_s)
+        record.n = await to_thread(
+            send, await _body(scenario.request_n, config.n_max_tokens), session
+        )
+        record.disturbed = any(s is not None and s.waited_s > 1.0 for s in (record.p, record.n))
+    except Exception as exc:  # noqa: BLE001 - one bad run must not end the series
+        record.error = f"{type(exc).__name__}: {exc}"
+    return record
+
+
 async def execute_run(
     plan: RunPlan,
     config: WaitConfig,
@@ -409,37 +522,52 @@ async def execute_run(
     Returns:
         The record. A fault ends the run and sits in ``error``.
     """
-    record = RunRecord(plan=plan)
-    try:
-        scenario = await build_scenario(plan, config, corpus, start)
-        record.result_chars = scenario.result_chars
-        record.messages_a = len(scenario.request_a)
-        record.messages_n = len(scenario.request_n)
-        record.divergence_message = first_divergence(scenario.request_a, scenario.request_n)
-        session = f"fre1990-w-{plan.nonce}"
+    record, scenario = await prepare_run(plan, config, corpus, start)
+    if scenario is None:
+        return record
+    return await send_run(record, scenario, config, catalog, send, to_thread)
 
-        async def _body(messages: list[dict[str, Any]], cap: int) -> dict[str, Any]:
-            return await build_body(
-                catalog,
-                messages,
-                system_prompt=scenario.system_prompt,
-                tools=scenario.tools,
-                max_tokens=cap,
-                preserve_thinking=scenario.preserve_thinking,
-            )
 
-        record.a = await to_thread(
-            send, await _body(scenario.request_a, config.a_max_tokens), session
-        )
-        if scenario.request_p is not None:
-            record.p = await to_thread(send, await _body(scenario.request_p, 1), session)
-        record.n = await to_thread(
-            send, await _body(scenario.request_n, config.n_max_tokens), session
-        )
-        record.disturbed = any(s is not None and s.waited_s > 1.0 for s in (record.p, record.n))
-    except Exception as exc:  # noqa: BLE001 - one bad run must not end the series
-        record.error = f"{type(exc).__name__}: {exc}"
-    return record
+async def execute_delayed(
+    plans: Sequence[RunPlan],
+    config: WaitConfig,
+    corpus: Sequence[str],
+    catalog: ModelConfig,
+    send: Sender,
+    to_thread: Callable[..., Any],
+    start: offline.CapturedRequest | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    on_done: Callable[[RunRecord], None] | None = None,
+) -> list[RunRecord]:
+    """Run the delay cells together: each run sends ``A``, waits its pause, then sends ``N``.
+
+    The scenarios are built one after the other, because the build sets two global settings.
+    The sends run together, and the model sees one request at a time (the polite wrapper).
+
+    Args:
+        plans: The runs, from :func:`plan_delayed`.
+        config: The settings.
+        corpus: The tool-result source texts.
+        catalog: The model catalog.
+        send: The sender.
+        to_thread: ``asyncio.to_thread``, or a function with its signature.
+        start: A captured start prompt and tool list, or ``None``.
+        sleep: The pause function. A test passes a fake.
+        on_done: Called with each finished record.
+
+    Returns:
+        The records, in the order of the plans.
+    """
+    prepared = [await prepare_run(plan, config, corpus, start) for plan in plans]
+
+    async def _one(record: RunRecord, scenario: Scenario | None) -> RunRecord:
+        if scenario is not None:
+            await send_run(record, scenario, config, catalog, send, to_thread, sleep)
+        if on_done is not None:
+            on_done(record)
+        return record
+
+    return list(await asyncio.gather(*(_one(r, sc) for r, sc in prepared)))
 
 
 def _spread(values: Sequence[float]) -> dict[str, float] | None:
@@ -459,6 +587,7 @@ class CellSummary:
         runs: The runs that count (not disturbed, no fault).
         skipped: The runs that did not count.
         stats: For each measure, the median, the minimum and the maximum.
+        delay_s: The pause before the next question, in seconds.
     """
 
     kind: str
@@ -467,6 +596,7 @@ class CellSummary:
     runs: int
     skipped: int
     stats: dict[str, dict[str, float] | None] = field(default_factory=dict)
+    delay_s: int = 0
 
 
 def summarise(records: Sequence[RunRecord]) -> list[CellSummary]:
@@ -478,12 +608,12 @@ def summarise(records: Sequence[RunRecord]) -> list[CellSummary]:
     Returns:
         One summary per cell, in the order of first appearance.
     """
-    cells: dict[tuple[str, int, str], list[RunRecord]] = {}
+    cells: dict[tuple[str, int, str, int], list[RunRecord]] = {}
     for record in records:
-        key = (record.plan.kind, record.plan.size, record.plan.arm)
+        key = (record.plan.kind, record.plan.size, record.plan.arm, record.plan.delay_s)
         cells.setdefault(key, []).append(record)
     out: list[CellSummary] = []
-    for (kind, size, arm), group in cells.items():
+    for (kind, size, arm, delay_s), group in cells.items():
         good = [r for r in group if r.error is None and not r.disturbed and r.n is not None]
 
         def _of(pick: Callable[[RunRecord], float | None], rows: Sequence[RunRecord] = good) -> Any:
@@ -502,7 +632,13 @@ def summarise(records: Sequence[RunRecord]) -> list[CellSummary]:
         }
         out.append(
             CellSummary(
-                kind, size, arm, runs=len(good), skipped=len(group) - len(good), stats=stats
+                kind,
+                size,
+                arm,
+                runs=len(good),
+                skipped=len(group) - len(good),
+                stats=stats,
+                delay_s=delay_s,
             )
         )
     return out
@@ -528,12 +664,12 @@ def render_table(summaries: Sequence[CellSummary]) -> str:
         )
 
     lines = [
-        "kind  size   arm          runs  N ttft s (range)    N prefill s (range)  "
+        "kind  size   arm          wait  runs  N ttft s (range)    N prefill s (range)  "
         "N cached tok (range)      N new tok (range)        P s (range)",
     ]
     for c in summaries:
         lines.append(
-            f"{c.kind:5} {c.size:6} {c.arm:12} {c.runs}/{c.runs + c.skipped}   "
+            f"{c.kind:5} {c.size:6} {c.arm:12} {c.delay_s // 60:3}m  {c.runs}/{c.runs + c.skipped}   "
             f"{_cell(c.stats['n_ttft_s']):20} {_cell(c.stats['n_prefill_ms'], 1000):20} "
             f"{_cell(c.stats['n_cached_tokens'], 1, 0):25} "
             f"{_cell(c.stats['n_uncached_tokens'], 1, 0):24} {_cell(c.stats['p_total_s'])}"
@@ -569,6 +705,7 @@ def records_to_json(config: WaitConfig, records: Sequence[RunRecord]) -> dict[st
                 "size": r.plan.size,
                 "arm": r.plan.arm,
                 "run": r.plan.run,
+                "delay_s": r.plan.delay_s,
                 "a": _stats(r.a),
                 "p": _stats(r.p),
                 "n": _stats(r.n),

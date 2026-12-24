@@ -7,7 +7,9 @@ the process. The pattern is the one of ``tests/personal_agent/llm_client/wire_ha
 
 from __future__ import annotations
 
+import asyncio
 import json
+import weakref
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
@@ -27,6 +29,10 @@ from personal_agent.telemetry.trace import SystemTraceContext
 
 #: The catalog key of the local primary.
 LOCAL_PRIMARY_KEY = "qwen4-35b-a3b"
+#: The transport patch is global, so two builds must not overlap.
+_BUILD_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
 _CATALOG_PATH = Path(__file__).resolve().parents[3] / "config" / "models.yaml"
 
 
@@ -122,6 +128,28 @@ async def build_body(
     """
     bodies: list[dict[str, Any]] = []
     model_id = catalog.models[LOCAL_PRIMARY_KEY].id
+    lock = _BUILD_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+    async with lock:
+        await _send_through_stub(
+            catalog, bodies, model_id, messages, system_prompt, tools, max_tokens
+        )
+    if len(bodies) != 1:
+        raise RuntimeError(f"expected one wire request, the transport saw {len(bodies)}")
+    body = bodies[0]
+    kwargs = body.setdefault("chat_template_kwargs", {})
+    kwargs["preserve_thinking"] = preserve_thinking
+    return body
+
+
+async def _send_through_stub(
+    catalog: ModelConfig,
+    bodies: list[dict[str, Any]],
+    model_id: str,
+    messages: Sequence[dict[str, Any]],
+    system_prompt: str | None,
+    tools: Sequence[dict[str, Any]] | None,
+    max_tokens: int | None,
+) -> None:
     with _wire_env(catalog, bodies, model_id):
         client = get_llm_client_for_key(
             LOCAL_PRIMARY_KEY, budget_role="main_inference", mode="default"
@@ -134,9 +162,3 @@ async def build_body(
             max_tokens=max_tokens,
             trace_ctx=SystemTraceContext.new("fre1990-wire"),
         )
-    if len(bodies) != 1:
-        raise RuntimeError(f"expected one wire request, the transport saw {len(bodies)}")
-    body = bodies[0]
-    kwargs = body.setdefault("chat_template_kwargs", {})
-    kwargs["preserve_thinking"] = preserve_thinking
-    return body

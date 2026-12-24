@@ -192,6 +192,59 @@ class TestRequests:
         assert plan_1.nonce != plan_2.nonce
 
 
+class TestDelayCells:
+    """The pause cells: the next question comes minutes after the answer."""
+
+    def test_the_plan_holds_kept_and_the_exact_repeat_at_each_pause(self) -> None:
+        """Only the two arms, the pauses of 6 and 30 minutes, one size."""
+        plans = wait.plan_delayed(_config())
+        assert {(p.arm, p.delay_s, p.size) for p in plans} == {
+            (arm, delay, 14_000) for arm in ("kept", "c_exact") for delay in (360, 1_800)
+        }
+        assert len(plans) == 2 * 2 * 2
+        assert len({p.nonce for p in plans}) == len(plans)
+
+    @pytest.mark.asyncio
+    async def test_each_run_sends_a_then_pauses_then_sends_n(self) -> None:
+        """The pause sits between the two requests, and the runs share the pause clock."""
+        model = FakeModel()
+        events: list[str] = []
+        pauses: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            pauses.append(seconds)
+            events.append(f"sleep {seconds:.0f}")
+
+        def _send(body: dict[str, Any], session: str) -> RequestStats:
+            events.append("send")
+            return model(body, session)
+
+        config = _config(delays_s=(360, 1_800), delay_runs=1, delay_size=7_500)
+        records = await wait.execute_delayed(
+            wait.plan_delayed(config),
+            config,
+            _corpus(),
+            load_catalog(),
+            _send,
+            asyncio.to_thread,
+            None,
+            sleep=_sleep,
+        )
+        assert [r.error for r in records] == [None] * 4
+        assert sorted(pauses) == [360, 360, 1_800, 1_800]
+        by_session: dict[str, list[str]] = {}
+        for session, body, _ in model.calls:
+            by_session.setdefault(session, []).append(
+                "n" if body["max_tokens"] == config.n_max_tokens else "a"
+            )
+        assert all(order == ["a", "n"] for order in by_session.values())
+        assert {r.plan.delay_s for r in records} == {360, 1_800}
+
+    def test_the_stop_time_moves_to_the_next_day_when_it_has_passed(self) -> None:
+        """The deadline is always ahead of now."""
+        assert measure_wait._deadline("21:15") > datetime.now(timezone.utc)
+
+
 class TestSummary:
     """The table reads the runs right."""
 
@@ -304,6 +357,7 @@ class TestCommandLine:
                 "kept",
                 "a_prefill",
                 "--no-plain",
+                "--delays-min",
             ]
         )
         assert code == 0

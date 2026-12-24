@@ -352,6 +352,11 @@ OVH record). ``scaleway/glm-5.3`` 2.124e-06 / 6.49e-06 -> 1.99143e-06 / 6.084925
 ``ovhcloud/Qwen3.8-27B`` 4.7e-07 / 3.19e-06 -> 4.4254e-07 / 2.987145e-06. **No role binding, resolved
 definition, concurrency cell or other price changed:** no role binds the three entries.
 
+**Rebaselined a twenty-seventh time, deliberately, for FRE-1989 (owner decision, 2026-12-24).**
+Hand-edited. One explicit delta: the pricing cell key ``scaleway/deepseek-v4.1-flash-1017`` becomes
+``scaleway/deepseek-v4.1-flash-1214``, because Scaleway replaced the version and the catalog id
+follows. **The prices, the catalog key and every other cell are unchanged.**
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

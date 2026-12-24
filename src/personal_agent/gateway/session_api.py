@@ -540,7 +540,7 @@ async def _fetch_selections(
         log.warning(
             "selection_store_hydration_failed",
             session_id=str(session_uuid),
-            roles=roles,
+            requested_roles=roles,  # `roles` is a number in the log index (FRE-1991)
             error=str(exc),
             trace_id=ctx.trace_id,
         )

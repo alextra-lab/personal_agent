@@ -258,7 +258,7 @@ class VolumeWatcher:
                         "dev_job_volume_too_large",
                         paths=over,
                         sizes={p: sample.sizes.get(p, 0) for p in over},
-                        caps={p: self._caps[p] for p in over},
+                        path_caps={p: self._caps[p] for p in over},  # `caps` is a number in the log index (FRE-1991)
                         **trace,
                     )
                     await on_exceeded(VOLUME_TOO_LARGE)

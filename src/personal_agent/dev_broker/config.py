@@ -53,16 +53,19 @@ class BrokerConfig(BaseModel):
         prompt_overhead_tokens: Added to the byte length of a request to bound its prompt tokens.
         max_request_bytes: The largest request body that the model route reads.
         local_max_output_tokens: The most output tokens one call to a model on a local provider
-            can request (FRE-1864). A local call costs nothing, so the paid bound of
-            ``max_output_tokens`` does not apply. Qwen4 at effort ``high`` can use 16,384 tokens
-            on reasoning alone.
+            can request (FRE-1864, FRE-1983). A local call costs nothing, so the paid bound of
+            ``max_output_tokens`` does not apply, and neither does the catalog's ``max_tokens``
+            (that value binds the chat). Qwen4 at effort ``high`` can use 16,384 tokens on
+            reasoning alone, so a job call can use 32,768.
         local_call_timeout_seconds: The longest time a call to a local model can run. It holds a
             full prompt window of prefill and ``local_max_output_tokens`` of output. There is no
             cost-gate reservation to outlive, so the TTL rule of ``call_timeout_seconds`` does not
-            apply.
+            apply. The route passes it to the client as the call's wall-clock bound. OpenCode's
+            ``headerTimeout`` (``docker/dev-agent/opencode.json``) must be above it.
         local_prompt_window_tokens: The largest prompt that the route sends to a local model. A
             larger prompt is refused as ``context_length_exceeded``, so that the agent compacts
-            instead of retrying it. The Mac serves one pool for every caller.
+            instead of retrying it. The model server gives each request its own context. The window
+            and the largest output must fit that context (see ``config/dev_agent/broker.yaml``).
         local_max_concurrent_calls: The most calls to one local provider that the broker has in
             flight at once. The gateway's own model calls share the same server slots.
         models: The catalog keys that a job token can name.

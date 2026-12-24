@@ -36,9 +36,9 @@ class TestCommittedConfig:
 
     def test_call_limit_ends_before_the_cost_gate_ttl(self, config: BrokerConfig) -> None:
         assert config.call_timeout_seconds == 150
-        assert config.local_call_timeout_seconds == 600
-        assert config.local_max_output_tokens == 16384
-        assert config.local_prompt_window_tokens == 98304
+        assert config.local_call_timeout_seconds == 720
+        assert config.local_max_output_tokens == 32768
+        assert config.local_prompt_window_tokens == 80000
         assert config.local_max_concurrent_calls == 1
         assert config.call_timeout_seconds < RESERVATION_TTL_SECONDS
 

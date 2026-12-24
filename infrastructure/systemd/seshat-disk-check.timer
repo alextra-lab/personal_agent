@@ -1,0 +1,13 @@
+[Unit]
+Description=Hourly trigger for seshat-disk-check.service
+
+[Timer]
+# Fire at minute 17 of every hour.
+OnCalendar=*-*-* *:17:00
+# If the VPS was down at that time, run as soon as it comes back up.
+Persistent=true
+RandomizedDelaySec=60
+Unit=seshat-disk-check.service
+
+[Install]
+WantedBy=timers.target

@@ -618,6 +618,7 @@ class TestFallbackToMacTunnel:
             mock_settings.return_value.reranker_input_cap = 25
             mock_settings.return_value.voyage_api_key = "test-voyage-key"
             mock_settings.return_value.slm_base_url = "https://slm.example.com"
+            mock_settings.return_value.llm_session_id_prefix = ""  # FRE-1925
             await rerank("q", ["a"], top_k=5, trace_id="tr-1", session_id="se-1")
 
         mock_record.assert_not_awaited()
@@ -655,6 +656,7 @@ class TestFallbackToMacTunnel:
             mock_settings.return_value.reranker_input_cap = 25
             mock_settings.return_value.voyage_api_key = "test-voyage-key"
             mock_settings.return_value.slm_base_url = "https://slm.example.com"
+            mock_settings.return_value.llm_session_id_prefix = ""  # FRE-1925
             results = await rerank("q", ["a"], top_k=5, trace_id="tr-1", session_id="se-1")
 
         assert len(results) == 1
@@ -703,6 +705,7 @@ class TestFallbackToMacTunnel:
             mock_settings.return_value.reranker_input_cap = 25
             mock_settings.return_value.voyage_api_key = "test-voyage-key"
             mock_settings.return_value.slm_base_url = "https://slm.example.com"
+            mock_settings.return_value.llm_session_id_prefix = ""  # FRE-1925
             results = await rerank("q", ["a", "b"], top_k=5)
 
         assert len(results) == 2
@@ -773,6 +776,7 @@ class TestFallbackToMacTunnel:
             mock_settings.return_value.reranker_input_cap = 25
             mock_settings.return_value.voyage_api_key = None
             mock_settings.return_value.slm_base_url = "https://slm.example.com"
+            mock_settings.return_value.llm_session_id_prefix = ""  # FRE-1925
             results = await rerank("q", ["a"], top_k=5)
 
         assert len(results) == 1

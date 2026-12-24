@@ -40,6 +40,9 @@ class ModelRequest:
         max_tokens: The clamped output-token limit.
         thinking_off: Send the call with thinking off (Sonnet, when the thinking blocks of the
             last tool turn are not available, see :mod:`personal_agent.dev_broker.thinking`).
+        timeout_seconds: The client's wall-clock bound for this call, or ``None`` for the model's
+            own ``default_timeout``. A call to a local model sets it to the broker's local deadline
+            (FRE-1983), because the catalog's value is shorter than a full output takes.
     """
 
     model_key: str
@@ -49,6 +52,7 @@ class ModelRequest:
     temperature: float | None
     max_tokens: int
     thinking_off: bool = False
+    timeout_seconds: float | None = None
 
 
 class Dispatcher(Protocol):
@@ -166,6 +170,7 @@ class LiteLLMDispatcher:
             tool_choice=self._tool_choice(request),
             temperature=None if request.model_key in self._no_temperature else request.temperature,
             max_tokens=request.max_tokens,
+            timeout_s=request.timeout_seconds,
             priority_timeout=SLOT_TIMEOUT_SECONDS,
             # An agent's tool loop grows by two messages on every call. Mark the tail, so that
             # Anthropic reads the earlier part from its cache (other providers ignore it).

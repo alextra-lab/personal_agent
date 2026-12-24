@@ -69,7 +69,8 @@ _MICRO_USD = Decimal("0.000001")
 #: Bytes that the window check counts for one prompt token of a local model. English text and code
 #: run at 3.5 to 4 bytes per token on a Qwen tokenizer; dense JSON and non-Latin text run at about
 #: 2.5. The check is an estimate, not a bound (the worst-case bound counts a byte as a token, and
-#: would refuse a prompt of 96 KB). The window is 75% of the server's pool, which absorbs the error.
+#: would refuse a prompt of 96 KB). The window leaves room for the error and for the largest output:
+#: a test pins ``window * 3 / 2.5 + overhead + local_max_output_tokens <= context_length``.
 _BYTES_PER_PROMPT_TOKEN = 3
 
 #: The longest wait for the one local slot. A wait that runs out is a 429, which OpenCode retries.
@@ -312,8 +313,11 @@ class ModelRoute:
             return _error(500, "model_unpriced", "the model has no price; refusing the call")
 
         # A local call costs nothing, so it has its own bounds (FRE-1864 review).
+        # FRE-1983: the catalog's max_tokens (16,384 for Qwen4) binds the chat. A local job call
+        # takes the broker's own limit, so the catalog value is not applied to it. A paid call
+        # keeps the smallest of the broker limit, the catalog value and the request.
         limits = [self.config.local_max_output_tokens if free else self.config.max_output_tokens]
-        if entry.max_tokens:
+        if entry.max_tokens and not free:
             limits.append(entry.max_tokens)
         requested = _positive_int(body.get("max_completion_tokens")) or _positive_int(
             body.get("max_tokens")
@@ -362,6 +366,7 @@ class ModelRoute:
             temperature=temperature,
             max_tokens=max_tokens,
             thinking_off=thinking_off,
+            timeout_seconds=self.config.local_call_timeout_seconds if free else None,
         )
         stream = body.get("stream") is True
         stream_options = body.get("stream_options")

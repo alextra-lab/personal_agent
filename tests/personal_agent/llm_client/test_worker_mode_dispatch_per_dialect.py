@@ -162,7 +162,12 @@ def _dispatch_stack(captured: dict[str, Any], *, streaming: bool) -> list[Any]:
         ),
         patch(
             "personal_agent.config.settings.get_settings",
-            return_value=MagicMock(anthropic_api_key="k", openai_api_key="k", ovh_api_key="k"),
+            return_value=MagicMock(
+                anthropic_api_key="k",
+                openai_api_key="k",
+                ovh_api_key="k",
+                llm_session_id_prefix="",  # FRE-1925: a string, as in production
+            ),
         ),
     ]
 

@@ -6,12 +6,13 @@
       "npm": "@ai-sdk/openai-compatible",
       "options": {
         "baseURL": "http://dev-broker:8700/v1",
-        "apiKey": "{env:SESHAT_JOB_TOKEN}"
+        "apiKey": "{env:SESHAT_JOB_TOKEN}",
+        "headerTimeout": 750000
       },
       "models": {
         "qwen4-35b-a3b": {
           "name": "Qwen4 35B-A3B (Mac)",
-          "limit": {"context": 98304, "output": 16384}
+          "limit": {"context": 80000, "output": 32768}
         },
         "glm-5.3-scaleway": {"name": "GLM 5.3 (Scaleway)"},
         "claude_sonnet": {"name": "Claude Sonnet 5 (Anthropic)"},

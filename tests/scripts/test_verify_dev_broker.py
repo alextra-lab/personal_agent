@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from scripts.verify_dev_broker import EXPECTED_ENV, inspect_violations, scan_violations
 
 
@@ -142,3 +144,15 @@ def test_the_listing_includes_a_stopped_container() -> None:
     from scripts import verify_dev_broker as verify
 
     assert '"ps", "-aq"' in pyinspect.getsource(verify._broker_inspect)
+
+
+def test_the_expected_environment_is_the_environment_of_the_broker_service_in_compose() -> None:
+    """A new variable of the service fails here, not in `make dev-broker-verify` after a deploy.
+
+    The broker reads no `env_file`, so the names of its `environment` block are the names that
+    its container holds (the image adds the names of `_IMAGE_ENV`).
+    """
+    compose = Path(__file__).resolve().parents[2] / "docker-compose.cloud.yml"
+    service = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]["seshat-dev-broker"]
+    assert "env_file" not in service
+    assert set(service["environment"]) == set(EXPECTED_ENV)

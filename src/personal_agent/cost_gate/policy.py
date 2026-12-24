@@ -15,7 +15,7 @@ in ``settings_overrides``, and :func:`apply_cap_overrides` applies them.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 
@@ -247,23 +247,43 @@ def apply_budget_overrides(
     return config.model_copy(update={"roles": roles}) if changed else config
 
 
-async def read_stored_caps(pool: asyncpg.Pool) -> dict[str, JsonValue]:
-    """Return the stored caps of ``settings_overrides``, keyed by parameter name (FRE-1723).
+#: The relations that hold the stored rows. The broker reads a view, because its role has no grant
+#: on the table (FRE-1988). A name outside this set never reaches the SQL text.
+STORED_ROW_RELATIONS: frozenset[str] = frozenset({"settings_overrides", "broker_overrides"})
+
+
+async def read_stored_overrides(
+    pool: asyncpg.Pool, prefixes: Sequence[str], *, relation: str = "settings_overrides"
+) -> dict[str, JsonValue]:
+    """Return the stored rows whose name starts with one of the prefixes, keyed by name.
 
     Args:
-        pool: An open asyncpg pool (the caller's ``CostGate.pool``).
+        pool: An open asyncpg pool.
+        prefixes: The parameter name prefixes, for example ``cap.`` (FRE-1723).
+        relation: ``settings_overrides``, or ``broker_overrides`` for the broker's role (FRE-1988).
 
     Returns:
-        Every ``cap.*`` row.
+        The matching rows.
 
     Raises:
-        asyncpg.PostgresError: On a connection failure or a missing table.
+        ValueError: If ``relation`` is not one of ``STORED_ROW_RELATIONS``.
+        asyncpg.PostgresError: On a connection failure, a missing relation or a missing grant.
     """
+    if relation not in STORED_ROW_RELATIONS:
+        raise ValueError(f"unknown relation {relation!r}")
     rows = await pool.fetch(
-        "SELECT parameter, value::text AS value FROM settings_overrides WHERE parameter LIKE $1",
-        f"{CAP_PARAMETER_PREFIX}%",
+        f"SELECT parameter, value::text AS value FROM {relation} "  # noqa: S608 - set above
+        "WHERE parameter LIKE ANY($1::text[])",
+        [f"{prefix}%" for prefix in prefixes],
     )
     return {str(row["parameter"]): json.loads(row["value"]) for row in rows}
+
+
+async def read_stored_caps(
+    pool: asyncpg.Pool, *, relation: str = "settings_overrides"
+) -> dict[str, JsonValue]:
+    """Return the stored ``cap.*`` rows, keyed by parameter name (FRE-1723)."""
+    return await read_stored_overrides(pool, [CAP_PARAMETER_PREFIX], relation=relation)
 
 
 async def sync_budget_policies_to_db(config: BudgetConfig, pool: asyncpg.Pool) -> None:

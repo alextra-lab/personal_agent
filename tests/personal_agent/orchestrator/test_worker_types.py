@@ -44,6 +44,7 @@ class TestRegistryShape:
             "search_logs",
             "measure_model_latency",
             "probe_services",  # FRE-1803
+            "price_check",  # FRE-1988
             "notes_search",
             "read_skill",
             "read",  # ADR-0156 D9.4 (FRE-1580): only the files its task names

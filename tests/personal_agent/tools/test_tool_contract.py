@@ -57,6 +57,7 @@ EXPECTED_TOOLS = frozenset(
         "search_logs",
         "measure_model_latency",
         "probe_services",  # FRE-1803
+        "price_check",  # FRE-1988
         "create_linear_issue",
         "find_linear_issues",
         "list_linear_projects",
@@ -623,6 +624,33 @@ async def test_probe_services_dispatches_with_the_one_shape(
     else:
         assert payload["error"]["code"] == code
         assert [(c["success"], c["error_code"]) for c in _completions(records)] == [(False, code)]
+
+
+@pytest.mark.asyncio
+async def test_price_check_dispatches_with_the_one_shape(
+    full_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FRE-1988: a source that does not answer is a row of the table, not an error."""
+    import httpx
+
+    from personal_agent.tools import price_check
+
+    async def down(url: str, max_bytes: int) -> bytes:
+        raise httpx.ConnectError("no route")
+
+    monkeypatch.setattr(price_check, "fetch_bytes", down)
+    governance = load_governance_config()
+    layer = ToolExecutionLayer(
+        registry=full_registry,
+        governance_config=governance,
+        mode_manager=ModeManager(governance_config=governance),
+    )
+
+    result, _ = await _dispatch(layer, "price_check", {}, revealed_tools=frozenset({"price_check"}))
+
+    payload = assert_conforms(result["content"])
+    assert payload["ok"] is True
+    assert set(payload["statuses"].values()) == {"unreachable"}
 
 
 # ---------------------------------------------------------------------------

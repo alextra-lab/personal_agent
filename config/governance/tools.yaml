@@ -203,6 +203,21 @@ sub_agent_tools:
       outbound tool. The planner prompt does not list it (owner decision on FRE-1780,
       2026-11-21).
 
+  price_check:
+    granted: true
+    reason: >-
+      FRE-1988, owner decision 2026-12-24 (the small version). The tool reads the public price
+      pages of five providers, through the guarded client, with fixed URLs from
+      config/pricing_sources.yaml, and compares them with the catalog. It takes no parameter and
+      writes nothing. The owner asks it of the main model ("are our prices up to date?"). A helper
+      holds it for one reason: a skill is visible to a helper only if the helper holds every tool
+      that the skill provides, and `spend-and-tokens` (which helpers read for spend queries)
+      provides it. Without the grant, helpers would lose that skill. The tool sends requests, but to
+      fixed hosts, from a file, with no argument: nothing of the task or the conversation goes out.
+      The worker tool split therefore classes it as neutral, and `general` may hold it beside its
+      private reads. Among the helper types it goes only to `general`. The planner prompt does not
+      list it.
+
   calendar_list:
     granted: false
     reason: >-
@@ -1306,6 +1321,14 @@ tools:
     risk_level: "low"
     timeout_seconds: 30
     # The tool takes no argument, so every call has one signature. Its errors ask for one retry.
+    loop_max_per_signature: 2
+
+  # FRE-1988: reads five public price sources at the same time, each with a 20 s limit.
+  price_check:
+    allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
+    risk_level: "low"
+    timeout_seconds: 60
+    # The tool takes no argument, so every call has one signature.
     loop_max_per_signature: 2
 
   # FRE-227: pgvector NN search over the calling user's notes. Read-only.

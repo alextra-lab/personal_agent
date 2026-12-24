@@ -2,11 +2,11 @@
 name: spend-and-tokens
 description: >-
   Reads the agent's own token totals, prompt-cache hit rate for each provider, spend by provider,
-  role and day, and budget use. Use when the task is about tokens, cache hit rate, cost, spend or
-  budget caps. Not for how long model calls took (`model-latency`) or how interactions ended
+  role and day, and budget use. Use when the task is about tokens, cache hit rate, cost, spend,
+  price checks or budget caps. Not for how long model calls took (`model-latency`) or how interactions ended
   (`interaction-outcomes`).
 metadata:
-  provides-tools: search_logs
+  provides-tools: search_logs, price_check
 ---
 
 # spend-and-tokens — The agent's own tokens, cost and budget
@@ -14,7 +14,7 @@ metadata:
 ## Rules
 
 - Cite real counts from a live query. Never describe what the telemetry probably shows.
-- Start with `search_logs`. Use curl only for the budget snapshot (Pattern 3b).
+- Start with `search_logs`. Use curl only for the budget snapshot (Pattern 3b). For "are our prices up to date?" use `price_check` (Pattern 4).
 - For total spend, use `api_cost_recorded`. `model_call_completed` is LLM-only: it leaves out embedding and rerank cost.
 - How long model calls took is in the `model-latency` skill. How interactions ended is in the `interaction-outcomes` skill. Counts of other log events are in the `log-search` skill.
 - A path of the form `<skill>/<file>` names a file of another skill: load it with `read_skill`, with `name` set to `<skill>` and `path` set to `<file>`.
@@ -138,6 +138,23 @@ search_logs(action="search", index="agent-logs", size=0, since="7d",
                                          {"exists": {"field": "cost_usd"}}]}},
                 aggs={"total": {"sum": {"field": "cost_usd"}}})
 ```
+
+## Pattern 4 — Are our model prices up to date?
+
+```python
+price_check()
+```
+
+It reads the public price page of each provider and returns a table. Show the table unchanged,
+then give three facts: how many models are `same`, which ones `differ` (with the percent), and
+which have another status.
+
+- `differs`: the table lines it. `to_change` says the row of the settings menu to edit. The owner
+  edits it. You change nothing. Clear in that row removes the edit and returns the price of the file.
+- `id gone`: the provider's list no longer holds the id that Seshat calls. The call may fail. Say so.
+- `source changed` or `no answer`: that model was not compared. Do not say its price is right.
+- The tool checks the base input and output price. It does not check the cached-input price, the
+  euro rate or the web search prices. Say so when the owner asks for "everything".
 
 ## Pattern 5 — Am I running well right now?
 

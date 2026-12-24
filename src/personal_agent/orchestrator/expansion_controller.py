@@ -185,7 +185,8 @@ _PLANNER_DECLINE_RULE = (
 # hash (tests/personal_agent/orchestrator/test_seshat_effort_prompt_pin.py). A tool named here is
 # still granted to its worker type; only this prompt does not name it. A helper holds
 # `probe_services` (FRE-1803) and reads about it from the `service-health` skill, not from the plan.
-_PLANNER_UNLISTED_TOOLS: frozenset[str] = frozenset({"probe_services"})
+# The same holds for `price_check` (FRE-1988) and the `spend-and-tokens` skill.
+_PLANNER_UNLISTED_TOOLS: frozenset[str] = frozenset({"probe_services", "price_check"})
 
 
 def _current_sub_agent_tool_surface(trace_id: str) -> list[str]:

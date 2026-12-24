@@ -396,11 +396,26 @@ async def test_a_normal_incident_reaches_the_file_and_the_bus(tmp_path: pathlib.
 
 @pytest.mark.asyncio
 async def test_the_error_reader_excludes_log_lines_of_a_probe_turn() -> None:
-    """The ES query that feeds error monitoring and insights drops lines marked ``probe_turn``."""
+    """The ES query that feeds error monitoring drops lines marked ``probe_turn``."""
     client = AsyncMock()
-    client.search.return_value = {"hits": {"hits": []}}
+    client.field_caps = AsyncMock(
+        return_value={
+            "fields": {
+                name: {"keyword": {"searchable": True, "aggregatable": True}}
+                for name in (
+                    "component",
+                    "event",
+                    "error_type",
+                    "level",
+                    "trace_id",
+                    "error.keyword",
+                )
+            }
+        }
+    )
+    client.search.return_value = {"aggregations": {"error_patterns": {"buckets": []}}}
 
-    await TelemetryQueries(es_client=client).get_error_events(days=1)
+    await TelemetryQueries(es_client=client).get_error_patterns(window_hours=24, min_occurrences=1)
 
     query = client.search.await_args.kwargs["query"]
     assert {"term": {"probe_turn": True}} in query["bool"]["must_not"]

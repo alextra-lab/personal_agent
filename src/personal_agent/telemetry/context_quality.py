@@ -24,7 +24,6 @@ drops content.  These are intentionally NOT registered with ``IncidentTracker``
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from collections import OrderedDict, deque
@@ -222,38 +221,6 @@ async def record_incident(
             trace_id=incident.trace_id,
             error=str(exc),
         )
-
-
-def schedule_record_incident(
-    incident: CompactionQualityIncident,
-    bus: EventBus | None,
-) -> None:
-    """Fire-and-forget wrapper for sync callers (Stage 4b recall controller).
-
-    Tries to schedule :func:`record_incident` on the running event loop. When
-    no loop is running (e.g. unit tests calling the recall controller
-    directly), runs :func:`record_incident` synchronously via
-    :func:`asyncio.run` so the durable write still happens.
-
-    Args:
-        incident: The detected incident.
-        bus: Event bus or ``None`` (durable-only).
-    """
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        try:
-            asyncio.run(record_incident(incident, bus))
-        except Exception as exc:
-            log.warning(
-                "context_quality_incident_sync_record_failed",
-                fingerprint=incident.fingerprint,
-                trace_id=incident.trace_id,
-                error=str(exc),
-            )
-        return
-
-    loop.create_task(record_incident(incident, bus))
 
 
 # ---------------------------------------------------------------------------

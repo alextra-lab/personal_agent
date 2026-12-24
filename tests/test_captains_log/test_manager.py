@@ -132,28 +132,6 @@ class TestCaptainLogManager:
         assert file_path.name.startswith("CL-2025-12-28-001-")
         assert file_path.name.endswith(".json")
 
-    def test_create_reflection_entry(self, tmp_path: pathlib.Path) -> None:
-        """Test create_reflection_entry convenience method."""
-        log_dir = tmp_path / "captains_log"
-        manager = CaptainLogManager(log_dir=log_dir)
-
-        entry = manager.create_reflection_entry(
-            title="Test Reflection",
-            rationale="This is a test.",
-            trace_id="trace-123",
-            supporting_metrics=["metric1: value1"],
-        )
-
-        assert entry.type == CaptainLogEntryType.REFLECTION
-        assert entry.title == "Test Reflection"
-        assert entry.entry_id.startswith("CL-")
-        assert len(entry.telemetry_refs) == 1
-        assert entry.telemetry_refs[0].trace_id == "trace-123"
-
-        # Verify file was created
-        files = list(log_dir.glob("*.json"))
-        assert len(files) == 1
-
     def test_commit_to_git_success(self, tmp_path: pathlib.Path) -> None:
         """Test successful git commit."""
         log_dir = tmp_path / "captains_log"

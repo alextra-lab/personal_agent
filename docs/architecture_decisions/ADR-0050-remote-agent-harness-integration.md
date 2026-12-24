@@ -302,3 +302,12 @@ This follows the modularity principle (ADR-0049): new agent integrations are new
 - **FRE-22 (Plugin/extension architecture) is related but broader**: This ADR focuses on agent-to-agent integration. FRE-22 encompasses a broader plugin model that may include non-agent extensions. They're complementary, not competing.
 - **Delegation adapter for Claude Code already partially exists**: The delegation executor from Slice 2 launched Claude Code as a subprocess. This ADR formalizes and extends that pattern with MCP context injection, SKILL.md docs, and scoped access.
 - **Convergence is expected**: Over time, usage data will show whether SKILL.md or MCP (or both) is the better integration path. The architecture supports deprecating one without affecting the other — they share the API layer, not each other.
+
+---
+
+## Status Updates
+
+### 2026-12-24 - D2 server code removed (FRE-1982)
+**Changed By:** build session (FRE-1982), on the owner's approval of step 1
+**Reason:** The Tier 3 MCP server of D2 (`src/personal_agent/mcp/server/`) never left its scaffold. Its tool handlers returned the text "stub". Nothing in `src`, `scripts`, compose files or timers imported it, and no Seshat MCP server runs (ADR-0156 D7.5). The server code, the unused `gateway/client.py` (`GatewayKnowledgeGraphClient`) and their tests are deleted. Git keeps the history. The MCP client (`mcp/client.py`, `mcp/gateway.py`) stays, off on purpose. The SKILL.md path (Tier 2) of this ADR is unchanged. A new MCP server needs an ADR-0028 Tier 3 justification.
+

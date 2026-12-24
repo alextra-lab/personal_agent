@@ -254,6 +254,29 @@ Rules of the wider patterns, and their known limits (FRE-1799):
 - **False positive that stays:** a normal sentence such as "The secret: patience" can lose the
   word after the colon. The master's count over 2,270 turns found none.
 
+## Local log handlers use the same filter (FRE-1180)
+
+`configure_logging` builds two handlers, the rotating `telemetry/logs/current.jsonl` and the console
+(the container runtime keeps the console output in its own log file). Both are built by
+`logger._formatter`, which puts `_redact_event_dict` (`redact_mapping`, the rule of `agent-logs-*`)
+before the renderer. **Build a new handler with `_formatter`, never with a bare `ProcessorFormatter`.**
+`test_every_formatter_on_the_root_logger_redacts` and `test_no_other_module_builds_a_file_handler`
+(`tests/test_telemetry/test_logger_redaction.py`) fail when a handler skips it or a second module
+opens a log file.
+
+- Keys, numbers and ids keep their value and type, so `metrics._read_log_entries` and the `read`
+  tool see the same shape.
+- An object that JSON cannot encode is rendered with `repr`, and the repr is filtered too.
+- Fail closed: if the filter raises, the file gets one stand-in record (level, logger, component,
+  time, ids, event `[REDACTED:error]`) and never the raw content.
+- Cost: about 0.06 ms for a short record, about 0.1 ms with 80 characters of text, about 8 ms for
+  a record that holds 20 KB of text. It runs in the calling thread, on top of the filter of the
+  Elasticsearch path.
+- **Not covered, by design:** `telemetry/prompt_debug/` (the full model request, owner opt-in,
+  mode 0600, 7 days), the Captain's Log reflection files `CL-*.json` (written by `CaptainLogManager`),
+  and the structured incident files `CQ-`, `TRD-`, `WSC-`, `GQ-`, `FR-`, `BCOMP-*.jsonl`. The turn captures
+  are covered since FRE-1799 (`stored_capture_doc`).
+
 ## Elasticsearch Analytics (Phase 2.3)
 
 `TelemetryQueries` provides async ES queries for adaptive threshold tuning:

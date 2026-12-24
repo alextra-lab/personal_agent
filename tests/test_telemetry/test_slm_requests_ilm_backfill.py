@@ -194,8 +194,6 @@ def test_backfill_unmanaged_to_managed(es_url: str) -> None:
 
 def test_setup_script_is_idempotent(es_url: str) -> None:
     """Running setup-elasticsearch.sh twice succeeds both times."""
-    import os
-
     script = _SETUP_SCRIPT
 
     # Run once

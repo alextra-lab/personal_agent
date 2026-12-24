@@ -6,7 +6,7 @@ attach (FRE-361) never ran.
 
 The compose file is parsed, never rendered (``docker compose config`` would print ``.env``). Compose
 turns ``$$`` into ``$`` before the container shell runs the command, so each test does the same, then
-runs the real shell text with stubs for ``curl``, ``sleep`` and ``uv`` on ``PATH``. The stub
+runs the real shell text with stubs for ``curl``, ``sleep`` and ``uvicorn`` (the venv path is mapped to the stub directory). The stub
 ``sleep`` does not sleep. It records the seconds, and it ends the whole script after a limit, which is
 how a test sees a wait that never ends.
 """
@@ -77,10 +77,11 @@ echo "$1" >> "{tmp_path}/sleeps"
 exit 0
 """,
     )
-    _stub(tmp_path, "uv", f'echo "uv $*" > "{tmp_path}/started"')
+    _stub(tmp_path, "uvicorn", f'echo "uvicorn $*" > "{tmp_path}/started"')
     env = {"PATH": f"{tmp_path}:/usr/bin:/bin"}
+    command = _command().replace("/app/.venv/bin/", f"{tmp_path}/")  # FRE-1981: the venv program
     done = subprocess.run(
-        ["sh", "-c", _command()], capture_output=True, text=True, env=env, timeout=30
+        ["sh", "-c", command], capture_output=True, text=True, env=env, timeout=30
     )
     sleeps_file = tmp_path / "sleeps"
     sleeps = [int(s) for s in sleeps_file.read_text().split()] if sleeps_file.exists() else []

@@ -91,6 +91,15 @@ RUN chmod +x docker/mcp/run-gateway.sh
 # Install dependencies (production-only, no dev dependencies)
 RUN uv sync --frozen --no-dev
 
+# FRE-1981: nothing runs `uv run` in this image. `uv run` syncs the default groups before it starts the
+# program, so at each start of a new container it fetched the dev group (and a build tool that uv.lock
+# does not pin), and it needed the internet. The start commands call /app/.venv/bin/uvicorn. `uv run` also
+# put the venv first on PATH and set VIRTUAL_ENV, and the bash child copies both from this process
+# (CHILD_ENV_NAMES in tools/primitives/bash.py), so the image sets them here and a bare python3 stays the
+# venv's. The venv stays root's and read-only for nobody: these lines widen no right.
+ENV VIRTUAL_ENV=/app/.venv
+ENV PATH="/app/.venv/bin:${PATH}"
+
 # FRE-1341: bakes a fingerprint of the build inputs above into the image so a running
 # gateway can report what it's actually running — a cached image can otherwise silently
 # serve stale code for months (`/health` reports "healthy" regardless). Placed after
@@ -108,5 +117,6 @@ EXPOSE 9001
 # Run the full Seshat service app (orchestrator, memory, brainstem, AG-UI endpoints).
 # ADR-0044/FRE-207: switched from thin gateway to full service app so the
 # cloud profile can dispatch to LiteLLM via the profile-aware LLM factory.
-CMD ["uv", "run", "uvicorn", "personal_agent.service.app:app", \
+# FRE-1981: the program of the venv, not `uv run` (see the ENV lines after `uv sync`).
+CMD ["/app/.venv/bin/uvicorn", "personal_agent.service.app:app", \
      "--host", "0.0.0.0", "--port", "9001"]

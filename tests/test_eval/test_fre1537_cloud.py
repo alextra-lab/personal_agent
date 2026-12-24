@@ -221,7 +221,9 @@ def test_a_session_registers_the_catalog_pricing(stack: dict[str, Any]) -> None:
     litellm.model_cost.pop("ovhcloud/Qwen3.8-27B", None)
     with cloud.CloudSession(target(OVH), gate=stack["gate"]):
         pass
-    assert litellm.model_cost["ovhcloud/Qwen3.8-27B"]["input_cost_per_token"] == 0.00000047
+    assert litellm.model_cost["ovhcloud/Qwen3.8-27B"]["input_cost_per_token"] == pytest.approx(
+        0.4e-6 * 1.10635
+    )
 
 
 def test_an_unpriced_response_still_meters_a_cost(
@@ -235,8 +237,11 @@ def test_an_unpriced_response_still_meters_a_cost(
     with patch("litellm.completion_cost", return_value=0.0):
         with cloud.CloudSession(target(OVH), gate=stack["gate"]) as session:
             row = session.call("SYS", "USER")
-    # 1000 prompt tokens * 0.00000047 + 13 completion tokens * 0.00000319
-    assert row["cost_usd"] == pytest.approx(0.00051147)
+    # 1000 prompt tokens * EUR 0.4/MTok + 13 completion tokens * EUR 2.7/MTok, at 1.10635
+    assert row["cost_usd"] == pytest.approx(
+        (1000 * 0.4e-6 + 13 * 2.7e-6) * 1.10635,
+        abs=1e-8,  # the row rounds to 8 places
+    )
 
 
 # ── The database guard (FRE-375) ─────────────────────────────────────────────
@@ -515,7 +520,7 @@ def test_the_cost_cap_counts_every_tag_of_the_run(tmp_path: Path) -> None:
 def test_the_cost_cap_refuses_a_call_whose_worst_case_input_reaches_it(tmp_path: Path) -> None:
     budget = cloud.Budget(tmp_path, max_usd=0.01)
     with pytest.raises(SystemExit, match="cap"):
-        budget.check(target(OVH), "S", "x" * 300_000)  # 100k tokens * 0.00000047 = 0.047
+        budget.check(target(OVH), "S", "x" * 300_000)  # 100k tokens * USD 0.44/MTok = 0.044
 
 
 def test_the_cost_cap_lets_a_small_call_through(tmp_path: Path) -> None:

@@ -823,8 +823,9 @@ class TestTheReservationIsTheWorstCase:
             (_SONNET, "0.0000025", "0.00001"),
             # A small prompt cannot reach the tier above 272,000 tokens: $2.50 and $10.
             (_SOL, "0.0000025", "0.00001"),
-            ("glm-5.3-scaleway", "0.000002124", "0.00000649"),
-            ("deepseek-v4.1-flash-scaleway", "0.000000708", "0.000002124"),
+            # EUR prices at the one rate of config/fx/eur_usd.yaml, 1.10635 (FRE-1927).
+            ("glm-5.3-scaleway", "0.00000199143", "0.000006084925"),
+            ("deepseek-v4.1-flash-scaleway", "0.00000066381", "0.00000199143"),
         ],
     )
     async def test_the_reservation_is_priced_at_the_highest_rate_that_its_bound_reaches(

@@ -122,6 +122,10 @@ _PATH_LEAF = re.compile(r"://|\*\*|^~|^\$|^(?:/[^/\s]+){2,}")
 
 _RESTART_NOTE = "applies at the next gateway restart"
 _CONCURRENCY_NOTE = "an edit of max_concurrency applies at the next gateway restart"
+_EUR_PRICE_NOTE = (
+    "this provider bills in EUR: edit input_cost_per_token_eur and output_cost_per_token_eur. "
+    "The USD prices shown follow them at the one rate of config/fx/eur_usd.yaml"
+)
 _HOLDS_PATH_NOTE = "this value holds a path or an address, so it stays in the file"
 _STALE_OVERRIDE_NOTE = "the stored override is not usable now, so the file value applies"
 _D7_NOTE = (
@@ -1023,9 +1027,12 @@ def _group_effort_and_modes(inp: MenuInputs) -> list[SettingRow]:
 
 
 def _deployment_fields(definition: ModelDefinition) -> dict[str, JsonValue]:
-    """Return the editable fields of a deployment. The endpoint stays in the file."""
+    """Return the editable fields of a deployment. The endpoint stays in the file.
+
+    A USD price that follows a EUR price is not editable (FRE-1927): the EUR price is.
+    """
     dump: dict[str, JsonValue] = definition.model_dump(
-        mode="json", exclude_none=True, exclude={"endpoint"}
+        mode="json", exclude_none=True, exclude={"endpoint", *definition.derived_price_fields}
     )
     return dump
 
@@ -1037,13 +1044,16 @@ def _deployment_row(
     dump = definition.model_dump(mode="json", exclude_none=True)
     if "endpoint" in dump:
         dump["endpoint"] = _set_or_not(definition.endpoint)
+    note = _CONCURRENCY_NOTE
+    if definition.derived_price_fields:
+        note = f"{note}; {_EUR_PRICE_NOTE}"
     return _override_row(
         inp,
         name,
         _json(dump),
         _deployment_fields(definition),
         _deployment_fields(file_definition),
-        owner_note=_CONCURRENCY_NOTE,
+        owner_note=note,
     )
 
 

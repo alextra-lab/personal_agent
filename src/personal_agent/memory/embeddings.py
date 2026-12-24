@@ -25,6 +25,7 @@ import httpx
 import structlog
 
 from personal_agent.config import get_settings
+from personal_agent.config.fx import eur_usd_rate
 from personal_agent.llm_client.cost_tracker import record_vendor_cost
 from personal_agent.security import create_guarded_http_client
 
@@ -510,7 +511,7 @@ async def _record_embedding_cost(
         pricing_eur = _get_embedding_pricing_eur()
         if pricing_eur is not None:
             cost_eur = total_tokens * pricing_eur
-            cost_usd = cost_eur * get_settings().eur_usd_rate
+            cost_usd = cost_eur * float(eur_usd_rate())
             logger.info(
                 "embedding_generated",
                 provider=provider,

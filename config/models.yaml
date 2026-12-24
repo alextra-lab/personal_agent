@@ -347,16 +347,16 @@ models:
     # one local slot.
     max_concurrency: 25
     default_timeout: 300
-    # FRE-1624: these are now provider truth. The Qwen3.8-27B record was read
-    # 2026-09-06 and reported pricing.prompt "0" and pricing.completion "0"
-    # (an unpopulated launch-window record, created 2026-09-03), so the values
-    # were first carried forward from Qwen3.6-27B (the same EUR 0.4 / EUR 2.7
-    # list price at an implied rate of ~1.18). The OVH record now reports
-    # USD 0.00000047 / 0.00000319, which equal the declared values below.
+    # FRE-1624: the Qwen3.8-27B record was read 2026-09-06 and reported pricing.prompt "0" and
+    # pricing.completion "0" (an unpopulated launch-window record, created 2026-09-03), so the
+    # values were first carried forward from Qwen3.6-27B (the same EUR 0.4 / EUR 2.7 list price).
     # Do not replace them with zeros if the record regresses: a zero price
     # hides real spend from the cost gate.
-    input_cost_per_token: 0.00000047     # $0.47/MTok (EUR 0.4 at the 3.6 entry's rate)
-    output_cost_per_token: 0.00000319    # $3.19/MTok (EUR 2.7 at the 3.6 entry's rate)
+    # FRE-1927: the model page quotes EUR 0.4 / EUR 2.7 per MTok, and OVH bills EUR. The catalog
+    # converts them to USD at load, with the one rate of config/fx/eur_usd.yaml (the record's own
+    # USD 0.47 / 3.19 follow an implied rate of about 1.18, not the ECB average).
+    input_cost_per_token_eur: 0.0000004    # EUR 0.40/MTok
+    output_cost_per_token_eur: 0.0000027   # EUR 2.70/MTok
     # 1.0 is the model card's THINKING-mode value, and thinking mode is the one
     # this deployment actually runs in.
     #
@@ -437,8 +437,9 @@ models:
   # DeepSeek `default` is `high`, and DeepSeek's reasoning_effort_domain omits `medium`.
   # xhigh and max are valid on DeepSeek but unmeasured and outside the dialect domain.
   #
-  # Prices: the owner's console, read 2026-10-24, EUR x 1.18 (the rate the OVH chat entry
-  # uses). The catalog has no cached-price field, so cached input bills at the full input
+  # Prices: the owner's console, read 2026-10-24, in EUR. The catalog converts them to USD at load
+  # with the one rate of config/fx/eur_usd.yaml (FRE-1927; before, EUR x 1.18). The catalog has no
+  # cached-price field, so cached input bills at the full input
   # price. Where a cached price exists (deepseek: EUR 0.12 in the console), the ledger
   # over-counts that input. 256K context, tools, reasoning.
   glm-5.3-scaleway:
@@ -455,8 +456,8 @@ models:
     # FRE-1700: a ceiling on any role's timeout here. The sub_agent binding asks for 600 s
     # (FRE-1496, for local workers); one DeepSeek worker call held a turn for 274 s.
     max_timeout: 180
-    input_cost_per_token: 0.000002124    # EUR 1.80/MTok x 1.18
-    output_cost_per_token: 0.00000649    # EUR 5.50/MTok x 1.18
+    input_cost_per_token_eur: 0.0000018    # EUR 1.80/MTok
+    output_cost_per_token_eur: 0.0000055   # EUR 5.50/MTok
     # reasoning_effort_domain makes the runtime gate refuse a call-site `none` or `xhigh`
     # (the dialect domain checks catalog modes only).
     reasoning_effort_domain: [low, medium, high]
@@ -494,8 +495,8 @@ models:
     max_concurrency: 10
     default_timeout: 180
     max_timeout: 180  # FRE-1700: see glm-5.3-scaleway above
-    input_cost_per_token: 0.000000708    # EUR 0.60/MTok x 1.18 (cached input EUR 0.12 is not modelled)
-    output_cost_per_token: 0.000002124   # EUR 1.80/MTok x 1.18
+    input_cost_per_token_eur: 0.0000006    # EUR 0.60/MTok (cached input EUR 0.12 is not modelled)
+    output_cost_per_token_eur: 0.0000018   # EUR 1.80/MTok
     # No `medium`: Scaleway returns 400 on it for this model (see the note above).
     reasoning_effort_domain: [low, high]
     default_mode: default

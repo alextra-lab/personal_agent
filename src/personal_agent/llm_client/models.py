@@ -3,7 +3,9 @@
 This module defines the schema for model configuration loaded from config/models.yaml.
 """
 
+import math
 from collections.abc import Mapping
+from decimal import Decimal
 from enum import Enum
 from typing import Literal
 
@@ -878,12 +880,20 @@ class ModelDefinition(BaseModel):
         ge=0.0,
         description=(
             "EUR cost per input token (FRE-974, ADR-0120 T0) — for vendors that bill "
-            "in EUR (OVH AI Endpoints). Deliberately separate from input_cost_per_token "
-            "(USD): reusing that field for a EUR rate would silently corrupt every "
-            "USD-denominated consumer (register_model_pricing() -> litellm.model_cost, "
-            "which assumes USD). Converted to USD at the call site via "
-            "settings.eur_usd_rate; never registered into litellm's pricing registry, "
-            "since embedding calls never go through litellm.completion_cost()."
+            "in EUR (OVH AI Endpoints, Scaleway). On an embedding it is converted to USD at "
+            "the call site with the one rate of config/fx/eur_usd.yaml; it is never registered "
+            "into litellm's pricing registry, since embedding calls never go through "
+            "litellm.completion_cost(). On a chat model (FRE-1927) the catalog derives "
+            "input_cost_per_token from it at load, so write one of the two, not both."
+        ),
+    )
+    output_cost_per_token_eur: float | None = Field(
+        default=None,
+        ge=0.0,
+        description=(
+            "EUR cost per output token, for a chat model that its vendor bills in EUR "
+            "(FRE-1927). The catalog derives output_cost_per_token from it at load. See "
+            "input_cost_per_token_eur."
         ),
     )
     tool_calling_strategy: ToolCallingStrategy | None = Field(
@@ -905,6 +915,41 @@ class ModelDefinition(BaseModel):
             "Set False for models whose chat template does not handle parallel calls."
         ),
     )
+
+    @model_validator(mode="after")
+    def _derive_usd_prices_from_eur(self) -> "ModelDefinition":
+        """Fill the USD price of a chat model from its EUR price (FRE-1927).
+
+        The rate is the one of ``config/fx/eur_usd.yaml``. An embedding or reranker keeps its EUR
+        price as it is. A USD price that disagrees with the EUR price is refused, so the file cannot
+        carry a second rate.
+
+        Returns:
+            This definition, with ``input_cost_per_token`` and ``output_cost_per_token`` filled in.
+
+        Raises:
+            ValueError: If both prices of one direction are set and disagree.
+        """
+        if self.kind is not ModelKind.LLM:
+            return self
+        from personal_agent.config.fx import eur_usd_rate  # noqa: PLC0415 — import cycle
+
+        for eur_field, usd_field in (
+            ("input_cost_per_token_eur", "input_cost_per_token"),
+            ("output_cost_per_token_eur", "output_cost_per_token"),
+        ):
+            eur: float | None = getattr(self, eur_field)
+            if eur is None:
+                continue
+            usd = float(Decimal(str(eur)) * eur_usd_rate())
+            given: float | None = getattr(self, usd_field)
+            if given is not None and not math.isclose(given, usd, rel_tol=1e-9):
+                raise ValueError(
+                    f"{usd_field} {given} disagrees with {eur_field} {eur} at the one rate of "
+                    f"config/fx/eur_usd.yaml ({usd}); write the EUR price only"
+                )
+            setattr(self, usd_field, usd)
+        return self
 
     @model_validator(mode="after")
     def _modes_and_default_mode_consistent(self) -> "ModelDefinition":
@@ -1008,6 +1053,23 @@ class ModelDefinition(BaseModel):
                 else ToolCallingStrategy.DISABLED
             )
         return self
+
+    @property
+    def derived_price_fields(self) -> frozenset[str]:
+        """Return the USD price fields that follow a EUR price at the one rate (FRE-1927).
+
+        The settings menu does not offer these for an edit. It offers the EUR price.
+        """
+        if self.kind is not ModelKind.LLM:
+            return frozenset()
+        return frozenset(
+            usd
+            for eur, usd in (
+                ("input_cost_per_token_eur", "input_cost_per_token"),
+                ("output_cost_per_token_eur", "output_cost_per_token"),
+            )
+            if getattr(self, eur) is not None
+        )
 
     @property
     def effective_tool_strategy(self) -> ToolCallingStrategy:

@@ -678,7 +678,7 @@ class TestCachedPrice:
             0,
             0.0,
         )
-        assert cost == Decimal("0.002124")
+        assert cost == Decimal("0.001991")  # 1000 tokens x USD 1.99143/MTok (FRE-1927)
 
 
 class TestBrokerRulesOnTheNewRoutes:

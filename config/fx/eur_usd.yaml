@@ -1,0 +1,12 @@
+# The one EUR to USD rate of Seshat (FRE-1927; owner, 2026-12-24).
+#
+# Every reader takes this value through personal_agent.config.fx: the model catalog (prices that a
+# provider bills in EUR, config/models.yaml), the dev broker (the EUR month limit, broker.yaml) and the
+# cost ledger (the EUR embedders). A second rate anywhere in config/ or src/ fails a test.
+#
+# The value is the monthly average of the European Central Bank for the last complete month, series
+# EXR.M.USD.EUR.SP00.A (USD per EUR). A change is a reviewed commit, so each change of a spending limit
+# has a trace. Amounts that the ledger booked already do not change.
+rate: "1.10635"
+month: "2026-11"
+series: EXR.M.USD.EUR.SP00.A

@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from personal_agent.config.fx import eur_usd_rate
 from personal_agent.cost_gate.gate import RESERVATION_TTL_SECONDS
 
 DEFAULT_BROKER_CONFIG_PATH = (
@@ -41,7 +42,6 @@ class BrokerConfig(BaseModel):
     """The broker's limits, models and listeners.
 
     Attributes:
-        eur_to_usd: EUR to USD factor for the month ceiling (D5.12).
         job_cap_usd: The cap that a job starts with, in USD (ADR-0159 A1.1). The gateway writes it
             to the job's token row. The owner's steps raise it from there (A1.7, A1.9).
         budget_step_usd: The size of one budget step, in USD (A1.1, A1.5). An Extend adds the
@@ -80,7 +80,6 @@ class BrokerConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    eur_to_usd: Decimal = Field(gt=0)
     job_cap_usd: Decimal = Field(gt=0)
     budget_step_usd: Decimal = Field(gt=0)
     month_cap_eur: Decimal = Field(gt=0)
@@ -131,8 +130,11 @@ class BrokerConfig(BaseModel):
 
     @property
     def month_cap_usd(self) -> Decimal:
-        """The per-month ceiling in the ledger currency, before any approved step."""
-        return self.month_cap_eur * self.eur_to_usd
+        """The per-month ceiling in the ledger currency, before any approved step.
+
+        It converts ``month_cap_eur`` with the one rate of ``config/fx/eur_usd.yaml`` (FRE-1927).
+        """
+        return self.month_cap_eur * eur_usd_rate()
 
 
 def load_broker_config(path: Path = DEFAULT_BROKER_CONFIG_PATH) -> BrokerConfig:

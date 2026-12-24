@@ -342,7 +342,9 @@ def file_deployment_fields(key: str) -> JsonValue:
     definition = _load_model_config_at_path(str(CATALOG_PATH)).models.get(key)
     if definition is None:
         return None
-    dump: JsonValue = definition.model_dump(mode="json", exclude_none=True, exclude={"endpoint"})
+    dump: JsonValue = definition.model_dump(
+        mode="json", exclude_none=True, exclude={"endpoint", *definition.derived_price_fields}
+    )
     return dump
 
 

@@ -59,6 +59,8 @@ EXPECTED_ENV = frozenset(
         "AGENT_ELASTICSEARCH_PASSWORD",
         # The local model, through the Caddy egress. An address, not a credential.
         "AGENT_SLM_BASE_URL",
+        # FRE-1985: LiteLLM prices from its pinned package and starts no download of a price list.
+        "LITELLM_LOCAL_MODEL_COST_MAP",
     }
 )
 #: Variables that Dockerfile.gateway and its base image set (read from the image, 2026-11-07).

@@ -230,6 +230,33 @@ class TestBudgetWiring:
         gateway._running = None
         assert gateway.running_pool() is None
 
+    async def test_no_running_supervisor_means_no_repo_host(self) -> None:
+        gateway._running = None
+        assert gateway.running_repo_host() is None
+
+    async def test_the_repo_host_uses_the_supervisors_http_client_and_the_app_settings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FRE-1976: the owner's delete uses the same App and the same guarded client."""
+        from types import SimpleNamespace  # noqa: PLC0415
+        from unittest.mock import MagicMock  # noqa: PLC0415
+
+        http, config = MagicMock(), MagicMock()
+        task = asyncio.get_running_loop().create_future()  # a task that is not done
+        gateway._running = SimpleNamespace(task=task, http=http, pool=MagicMock())  # type: ignore[assignment]
+        try:
+            monkeypatch.setattr(gateway, "github_config", lambda: config)
+            seen: dict[str, object] = {}
+            monkeypatch.setattr(
+                gateway, "GitHubAppHost", lambda c, h: seen.update(config=c, http=h) or "host"
+            )
+            assert gateway.running_repo_host() == "host"
+            assert seen == {"config": config, "http": http}
+            monkeypatch.setattr(gateway, "github_config", lambda: None)
+            assert gateway.running_repo_host() is None
+        finally:
+            gateway._running = None
+
     async def test_the_notifier_starts_the_delayed_push_with_the_step_amount(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -118,6 +118,9 @@ export function parseDevJobCard(value: unknown): DevJobCardData | null {
     cap_usd: v.cap_usd as string | null,
     failure_reason: v.failure_reason as string | null,
     check_result: parseCheckResult(v.check_result),
+    // Cards before FRE-1976 have neither field.
+    repo: typeof v.repo === 'string' ? v.repo : null,
+    repo_deleted_at: typeof v.repo_deleted_at === 'string' ? v.repo_deleted_at : null,
     repo_url: v.repo_url as string | null,
     // Cards stored before FRE-1822 have neither field. They stay valid.
     branch_url: typeof v.branch_url === 'string' ? v.branch_url : null,

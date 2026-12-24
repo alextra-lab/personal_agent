@@ -74,6 +74,21 @@ def running_pool() -> asyncpg.Pool | None:
     return _running.pool
 
 
+def running_repo_host() -> GitHubAppHost | None:
+    """Return a GitHub host on the running supervisor's HTTP client, or ``None``.
+
+    The owner's delete of a job's repo (FRE-1976) uses it. It is the same App as the
+    supervisor's, with the same guarded client.
+
+    Returns:
+        The host, or ``None`` when no supervisor runs or the GitHub App settings are not all set.
+    """
+    if _running is None or _running.task.done():
+        return None
+    config = github_config()
+    return None if config is None else GitHubAppHost(config, _running.http)
+
+
 class OwnerPushBudgetNotifier:
     """Starts the delayed owner push for a budget question (A5, FRE-1821's helper)."""
 

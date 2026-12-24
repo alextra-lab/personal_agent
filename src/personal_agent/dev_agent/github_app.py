@@ -6,6 +6,9 @@ agent container gets no GitHub credential.
 Each operation mints a new installation token, scoped down to what it needs:
 
 * repo creation: ``administration: write`` and ``metadata: read``, on the installation;
+* repo deletion (FRE-1976): ``administration: write`` and ``metadata: read``, on the installation.
+  The token names no repo: GitHub refuses a token call that lists a repo it no longer has, and the
+  404 of a repo that is gone must stay visible;
 * git fetch and push: ``contents: write`` and ``metadata: read``, on one named repo.
 
 The token reaches git only as an ``http.extraHeader`` in the environment of one git process
@@ -80,6 +83,36 @@ class RepoHost(Protocol):
     async def is_private(self, name: str) -> bool:
         """Return whether the repo ``name`` is private."""
         ...
+
+
+RepoDeleteReason = Literal["org_policy", "not_private", "conflict", "redirect", "failed"]
+
+
+class RepoDeleteRefused(DevAgentRepoError):
+    """GitHub, or the guard before the call, refused to delete a repo (FRE-1976).
+
+    Attributes:
+        reason: Why. ``org_policy``: the organization blocks the deletion (HTTP 403).
+            ``not_private``: the repo is not a private repo of the organization, so nothing was
+            sent. ``conflict`` (409), ``redirect`` (307) and ``failed`` (any other status).
+    """
+
+    def __init__(self, reason: RepoDeleteReason, message: str) -> None:
+        """Create the error.
+
+        Args:
+            reason: Why the deletion did not happen.
+            message: A text without any response body.
+        """
+        super().__init__(message)
+        self.reason: RepoDeleteReason = reason
+
+
+_DELETE_REFUSALS: dict[int, RepoDeleteReason] = {
+    403: "org_policy",
+    409: "conflict",
+    307: "redirect",
+}
 
 
 @dataclass(frozen=True)
@@ -448,6 +481,57 @@ class GitHubAppHost:
             raise DevAgentRepoError(f"repo {new} is not private in {self._config.org}")
         log.info("dev_agent_repo_renamed", old=old, new=new, trace_id=None)
         return "renamed"
+
+    async def delete_repo(self, name: str) -> Literal["deleted", "already_gone"]:
+        """Delete one private repo of the organization (FRE-1976).
+
+        ``DELETE /repos/{owner}/{repo}`` needs ``administration: write``, the permission that the
+        creation of a repo uses already (GitHub REST docs, "Delete a repository"). GitHub answers
+        204 on success, and 403 when the organization has blocked the deletion. A deleted repo
+        can be restored for 90 days by an owner of the organization, in the organization's
+        settings. This call cannot restore it.
+
+        The repo is read first. A repo that is not private in the organization is never deleted,
+        also if a job row names it. A repo that GitHub no longer has (404, on the read or on the
+        delete) is reported as ``already_gone``: the caller then marks its own rows. That is also
+        the way back after a delete that GitHub did and the database did not record.
+
+        Args:
+            name: The repo name. It must match :data:`REPO_NAME`.
+
+        Returns:
+            ``deleted``, or ``already_gone`` when GitHub has no such repo.
+
+        Raises:
+            ValueError: If the name is not a dev-agent repo name. No call was made.
+            RepoDeleteRefused: If the repo is not private in the organization (no delete was
+                sent), or GitHub refused the delete. The error text holds the status and no body.
+            DevAgentRepoError: If a call fails.
+        """
+        _check_name(name)
+        token = await self._token({"administration": "write", "metadata": "read"})
+        path = f"/repos/{self._config.org}/{name}"
+        existing = await self._request("GET", path, token)
+        if existing.status_code == 404:
+            log.info("dev_agent_repo_delete_gone", repo=name, trace_id=None)
+            return "already_gone"
+        if existing.status_code != 200:
+            raise self._fail(existing, "repo read")
+        if not self._private_of_org(existing.json()):
+            raise RepoDeleteRefused(
+                "not_private", f"repo {name} is not private in {self._config.org}"
+            )
+        response = await self._request("DELETE", path, token)
+        if response.status_code == 204:
+            log.info("dev_agent_repo_deleted", repo=name, trace_id=None)
+            return "deleted"
+        if response.status_code == 404:
+            log.info("dev_agent_repo_delete_gone", repo=name, trace_id=None)
+            return "already_gone"
+        raise RepoDeleteRefused(
+            _DELETE_REFUSALS.get(response.status_code, "failed"),
+            f"GitHub repo deletion failed with HTTP {response.status_code}",
+        )
 
     async def is_private(self, name: str) -> bool:
         """Return whether the repo is private, as the GitHub API reports it.

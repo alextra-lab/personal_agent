@@ -64,6 +64,7 @@ def available() -> Iterator[MagicMock]:
     store.refusal_before_card = AsyncMock(return_value=None)
     store.fix_source_exists = AsyncMock(return_value=True)
     store.fix_source_repo = AsyncMock(return_value=None)
+    store.fix_source_repo_deleted = AsyncMock(return_value=False)
     with (
         patch.object(settings, "dev_agent_supervisor_enabled", True),
         patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
@@ -122,6 +123,7 @@ class TestPreCardCheck:
         store.refusal_before_card = AsyncMock(return_value=reason)
         store.fix_source_exists = AsyncMock(return_value=True)
         store.fix_source_repo = AsyncMock(return_value=None)
+        store.fix_source_repo_deleted = AsyncMock(return_value=False)
         with (
             patch.object(settings, "dev_agent_supervisor_enabled", True),
             patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
@@ -145,6 +147,7 @@ class TestPreCardCheck:
         store = MagicMock()
         store.fix_source_exists = AsyncMock(return_value=False)
         store.fix_source_repo = AsyncMock(return_value=None)
+        store.fix_source_repo_deleted = AsyncMock(return_value=False)
         store.refusal_before_card = AsyncMock(return_value=None)
         args = {**_ARGS, "mode": "fix", "artifact_id": str(uuid4())}
         with (
@@ -153,6 +156,26 @@ class TestPreCardCheck:
         ):
             await start_dev_job_pre_card_check(args, _ctx())
         assert refused.value.code == "source_not_found"
+
+    async def test_a_fix_of_a_page_whose_repo_the_owner_deleted_is_refused_with_a_clear_text(
+        self, available: MagicMock
+    ) -> None:
+        """FRE-1976: the page stays published, so the source exists. The fix still refuses."""
+        store = MagicMock()
+        store.fix_source_exists = AsyncMock(return_value=True)
+        store.fix_source_repo = AsyncMock(return_value="page-click-counter-35bf5246")
+        store.fix_source_repo_deleted = AsyncMock(return_value=True)
+        store.refusal_before_card = AsyncMock(return_value=None)
+        args = {**_ARGS, "mode": "fix", "artifact_id": str(uuid4())}
+        with (
+            patch("personal_agent.tools.dev_job._running_job_store", return_value=store),
+            pytest.raises(DevJobError) as refused,
+        ):
+            await start_dev_job_pre_card_check(args, _ctx())
+        assert refused.value.code == "source_repo_deleted"
+        assert "deleted the repo" in str(refused.value)
+        assert "mode 'build'" in (refused.value.next_action or "")
+        store.refusal_before_card.assert_not_called()
 
     async def test_a_broker_config_that_fails_to_load_is_not_available(
         self, available: MagicMock
@@ -486,6 +509,7 @@ class TestTheRepoNameOnTheCard:
         store = MagicMock()
         store.fix_source_exists = AsyncMock(return_value=True)
         store.fix_source_repo = AsyncMock(return_value="page-click-counter-35bf5246")
+        store.fix_source_repo_deleted = AsyncMock(return_value=False)
         store.refusal_before_card = AsyncMock(return_value=None)
         args = {
             "task": "Fix it.",
@@ -512,6 +536,7 @@ class TestTheRepoNameOnTheCard:
         store = MagicMock()
         store.fix_source_exists = AsyncMock(return_value=True)
         store.fix_source_repo = AsyncMock(return_value="page-click-counter-35bf5246")
+        store.fix_source_repo_deleted = AsyncMock(return_value=False)
         store.refusal_before_card = AsyncMock(return_value=None)
         args = {
             "task": "Fix it.",
@@ -535,6 +560,7 @@ class TestTheRepoNameOnTheCard:
         store = MagicMock()
         store.fix_source_exists = AsyncMock(return_value=True)
         store.fix_source_repo = AsyncMock(return_value="page-click-counter-35bf5246")
+        store.fix_source_repo_deleted = AsyncMock(return_value=False)
         store.refusal_before_card = AsyncMock(return_value=None)
         args = {
             "task": "Fix it.",

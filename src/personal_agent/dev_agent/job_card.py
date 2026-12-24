@@ -57,7 +57,7 @@ class EmitDevJob(Protocol):
 #: The row of a job with its spend: the final spend once ended, else the committed spend so far.
 JOB_CARD_SQL = """
     SELECT j.id, j.session_id, j.mode, j.kind, j.state, j.failure_reason, j.check_result, j.repo,
-           j.result_artifact_id, j.main_moved, j.result_commit, j.save_problem,
+           j.result_artifact_id, j.main_moved, j.result_commit, j.save_problem, j.repo_deleted_at,
            COALESCE(j.spend_usd, s.committed_usd) AS spend_usd,
            t.job_cap_usd AS token_cap_usd,
            p.step AS budget_step, p.binding_cap AS budget_binding_cap,
@@ -182,7 +182,14 @@ def card_payload(
     artifact = row["result_artifact_id"]
     repo = row["repo"]
     state = str(row["state"])
-    repo_url = f"{context.repo_base_url}/{repo}" if repo and context.repo_base_url else None
+    # FRE-1976: the owner deleted the repo. The card then names it and links to nothing. A row
+    # from a query that does not read the column has no such key.
+    deleted_at = row.get("repo_deleted_at")
+    repo_url = (
+        f"{context.repo_base_url}/{repo}"
+        if repo and context.repo_base_url and deleted_at is None
+        else None
+    )
     # The branch exists when the gateway pushed a head. That holds at every end state (A2.3).
     branch_url = (
         f"{repo_url}/tree/job/{row['id']}"
@@ -205,6 +212,8 @@ def card_payload(
         "budget": _budget(row) if state == JobState.AWAITING_BUDGET else None,
         "failure_reason": row["failure_reason"],
         "check_result": _check_result(row["check_result"]),
+        "repo": repo,
+        "repo_deleted_at": deleted_at.isoformat() if isinstance(deleted_at, datetime) else None,
         "repo_url": repo_url,
         "branch_url": branch_url,
         "save_problem": row["save_problem"],

@@ -702,6 +702,8 @@ CREATE TABLE IF NOT EXISTS dev_jobs (
     agent_test_runs     INTEGER,
     agent_test_failures INTEGER,
     agent_test_unknown  INTEGER,
+    -- FRE-1976 (migration 0053): when the owner deleted the job's repo on GitHub. The row stays.
+    repo_deleted_at     TIMESTAMPTZ,
     -- FRE-1963 (migration 0052): rust and go join page and python. Only a page may take mode 'fix'.
     -- The constraint keeps the name that migration 0045 gave it.
     CONSTRAINT dev_jobs_kind_check CHECK (kind IN ('page', 'python', 'rust', 'go')),

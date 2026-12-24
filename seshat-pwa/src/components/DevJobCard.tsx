@@ -11,6 +11,9 @@
  * whenever `main_moved` is not true, because `main` is the only delivery of that kind. A program job (A3.5,
  * FRE-1827; ADR-0159 Amendment 2, FRE-1963) shows the repo link and the result of its check, and no artifact
  * card. While any check runs, the card says that the check ends by itself and cannot be stopped.
+ * An ended job with a repo has a Delete button (FRE-1976, ADR-0159 D8.3). The owner confirms with a
+ * second tap. The card then says "Deleted by you" and shows no repo or branch link. The job, its
+ * cost and its page stay.
  */
 
 import { useEffect, useState } from 'react';
@@ -19,6 +22,7 @@ import type { DevJobCardData, DevJobState } from '@/lib/types';
 import { formatUsd } from '@/lib/dev-job';
 import { jobKindLabel } from '@/lib/devJobKinds';
 import { ArtifactCard } from './ArtifactCard';
+import { RepoDeleteControl } from './RepoDeleteControl';
 
 export interface DevJobCardProps {
   card: DevJobCardData;
@@ -39,7 +43,7 @@ export interface DevJobCardProps {
 /** An answer with no card in reply after this long is taken as lost. */
 const ANSWER_REPLY_MS = 10_000;
 
-const STATE_LABELS: Record<DevJobState, string> = {
+export const STATE_LABELS: Record<DevJobState, string> = {
   queued: 'Waiting to start',
   running: 'Building',
   awaiting_budget: 'Waiting for your answer: budget',
@@ -68,6 +72,8 @@ const REASON_TEXT: Record<string, string> = {
   volume_too_large: 'The build files grew too large for the job. The job was stopped. Committed work is kept.',
   volume_unreadable:
     'The size of the build files could not be read, so the job was stopped. Committed work is kept.',
+  source_repo_deleted:
+    'You deleted the repo of this page, so it cannot be fixed. Ask for a new build instead.',
 };
 
 /** What the card says for the server's result of a Stop request. `accepted` shows "Stopping". */
@@ -89,6 +95,12 @@ function answerBy(iso: string): string | null {
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return null;
   return at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function deletedOn(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return '';
+  return at.toLocaleDateString([], { dateStyle: 'medium' });
 }
 
 function amountsText(budget: NonNullable<DevJobCardData['budget']>): string {
@@ -179,6 +191,13 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
       ? formatUsd(card.spend_usd)
       : `${formatUsd(card.spend_usd)} of ${formatUsd(card.cap_usd)}`;
   const failedSteps = (card.check_result?.steps ?? []).filter((s) => !s.passed);
+  // The repo is deleted when the card says so, or when the owner just deleted it here.
+  const [deletedNow, setDeletedNow] = useState<string | null>(null);
+  const repoDeletedAt = card.repo_deleted_at ?? deletedNow;
+  const repoUrl = repoDeletedAt === null ? card.repo_url : null;
+  const branchUrl = repoDeletedAt === null ? (card.branch_url ?? null) : null;
+  const canDeleteRepo =
+    card.ended && repoDeletedAt === null && typeof card.repo === 'string' && card.repo !== '';
 
   return (
     <section
@@ -283,9 +302,9 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
         </p>
       )}
 
-      {card.ended && card.repo_url !== null && (
+      {card.ended && repoUrl !== null && (
         <a
-          href={card.repo_url}
+          href={repoUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="mt-2 inline-block text-xs text-accent underline"
@@ -294,15 +313,31 @@ function DevJobCardForJob({ card, onBudgetDecision, onStop, reconnecting = false
         </a>
       )}
 
-      {card.ended && card.branch_url != null && (
+      {card.ended && branchUrl !== null && (
         <a
-          href={card.branch_url}
+          href={branchUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="mt-2 ml-3 inline-block text-xs text-accent underline"
         >
           Branch
         </a>
+      )}
+
+      {card.ended && repoDeletedAt !== null && (
+        <p className="mt-2 text-xs text-ink-muted" data-testid="dev-job-repo-deleted">
+          {`Deleted by you on ${deletedOn(repoDeletedAt)}. The job, its cost and its history stay here.`}
+        </p>
+      )}
+
+      {canDeleteRepo && (
+        <div className="mt-2" data-testid="dev-job-repo-delete">
+          <RepoDeleteControl
+            jobId={card.job_id}
+            repo={card.repo as string}
+            onDeleted={(result) => setDeletedNow(result.repo_deleted_at)}
+          />
+        </div>
       )}
 
       {card.ended && card.save_problem != null && (

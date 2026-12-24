@@ -271,6 +271,10 @@ export interface DevJobCardData {
   cap_usd: string | null;
   failure_reason: string | null;
   check_result: DevJobCheckResult | null;
+  /** The repo name, for the delete button (FRE-1976). Absent on older cards. */
+  repo?: string | null;
+  /** FRE-1976: when the owner deleted the repo. Then `repo_url` and `branch_url` are null. */
+  repo_deleted_at?: string | null;
   repo_url: string | null;
   /** A2.5: the job branch on GitHub, when the gateway pushed a head. Absent on older cards. */
   branch_url?: string | null;

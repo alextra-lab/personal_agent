@@ -8,9 +8,8 @@ the FRE-229 visibility filter scopes per-user private entries while public
 KG entries (the shared substrate) flow freely.
 
 The router delegates to whatever ``KnowledgeGraphProtocol`` implementation is
-attached to ``request.app.state.knowledge_graph``.  In local dev the
-``MemoryService`` is wired directly; in remote deployments a
-``GatewayKnowledgeGraphClient`` can be used instead.
+attached to ``request.app.state.knowledge_graph``.  The ``MemoryService`` is
+wired directly.
 """
 
 from collections.abc import AsyncGenerator, Sequence

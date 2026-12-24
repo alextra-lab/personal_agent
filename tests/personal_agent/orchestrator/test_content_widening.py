@@ -18,7 +18,6 @@ from personal_agent.config import resolve_role_model_key
 from personal_agent.llm_client.message_content import get_text_content
 from personal_agent.orchestrator.context_window import estimate_message_tokens
 from personal_agent.orchestrator.executor import (
-    _append_no_think_synthesis_nudge,
     _append_no_think_to_last_user_message,
     _inline_volatile_into_last_user_message,
     _validate_and_fix_conversation_roles,
@@ -119,17 +118,6 @@ def test_no_think_does_not_fall_through_to_older_user_message(
     out = _append_no_think_to_last_user_message(messages)
     assert out[0]["content"] == "earlier turn"
     assert "/no_think" not in out[0]["content"]
-    assert out[-1]["content"] == _BLOCK_LIST
-
-
-# ---------------------------------------------------------------------------
-# 3c. Synthesis nudge — already safe, regression-pin it
-# ---------------------------------------------------------------------------
-
-
-def test_synthesis_nudge_skips_block_list_last_message(_no_think_enabled_local: None) -> None:
-    messages = [{"role": "user", "content": _BLOCK_LIST}]
-    out = _append_no_think_synthesis_nudge(messages)
     assert out[-1]["content"] == _BLOCK_LIST
 
 

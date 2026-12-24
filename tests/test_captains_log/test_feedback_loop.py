@@ -1,7 +1,6 @@
 """Tests for ADR-0040 Linear feedback loop helpers."""
 
 import pathlib
-from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -9,7 +8,6 @@ import pytest
 from personal_agent.captains_log.feedback import (
     FeedbackEvent,
     FeedbackPoller,
-    FeedbackRecord,
     _load_poller_state,
     _PollerState,
     _save_poller_state,
@@ -22,7 +20,6 @@ from personal_agent.captains_log.suppression import (
     record_rejection_suppression,
     suppression_file_path,
 )
-from personal_agent.insights.engine import InsightsEngine
 from personal_agent.llm_client.types import ModelRole
 
 
@@ -88,29 +85,6 @@ async def test_feedback_poller_emits_new_label(tmp_path: pathlib.Path) -> None:
     client.update_issue.assert_called_once()
     loaded = _load_poller_state(state_path)
     assert "Approved" in loaded.handled.get("uuid-1", [])
-
-
-@pytest.mark.asyncio
-async def test_analyze_feedback_patterns(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Insights engine reads feedback_history JSON files."""
-    monkeypatch.setattr("personal_agent.insights.engine.feedback_history_dir", lambda: tmp_path)
-    now = datetime.now(timezone.utc)
-    rec = FeedbackRecord(
-        issue_id="x",
-        issue_identifier="FF-9",
-        title="t",
-        category="observability",
-        feedback_label="Rejected",
-        feedback_date=now,
-        original_description="d",
-    )
-    (tmp_path / "FF-9.json").write_text(rec.model_dump_json())
-    engine = InsightsEngine()
-    insights = await engine.analyze_feedback_patterns(days=30)
-    assert len(insights) >= 1
-    assert any(i.insight_type == "feedback_summary" for i in insights)
 
 
 def _feedback_event() -> FeedbackEvent:

@@ -118,7 +118,7 @@ All nine feedback streams, their current state, and their target state after ADR
 
 ### Stream 7: Compaction Quality Detection
 - **Source:** Stage 7 (Budget) fires `log_compaction()` when context overflows; Stage 4b (Recall Controller) detects substring overlap with dropped entities
-- **Collection:** `_dropped_entities_by_session` in-memory cache; per-session `IncidentTracker` for governance
+- **Collection:** per-session `IncidentTracker` for governance (the in-memory dropped-entity cache was removed in FRE-1982: nothing read it, so no code detects overlap with dropped entities today)
 - **Processing:** `recall_controller` builds `CompactionQualityIncident`; `telemetry/context_quality.py` dual-writes durable JSONL + bus event
 - **Signal:** `compaction_quality.poor` WARNING log + `stream:context.compaction_quality_poor` typed event + `telemetry/context_quality/CQ-<YYYY-MM-DD>.jsonl`
 - **Action:** ✅ `cg:captain-log` consumes events into `CaptainLogEntry(CONFIG_PROPOSAL, KNOWLEDGE_QUALITY, ORCHESTRATOR)` (Phase 1); Stage 7 budget tightening per session ≥ N incidents/24h (Phase 2, flag-gated)
@@ -239,7 +239,7 @@ PHASE 3 — COMPLETE PARTIAL STREAMS (depend on Phase 2)
 | 1. Self-reflection | Per-task | ✅ | ✅ | ADR-0030, ADR-0058 (Accepted, Implemented 2026-04-25) | Self-Improvement Pipeline |
 | 2. Linear feedback | Human label | ✅ | ⚠️ Closes only when `AGENT_FEEDBACK_POLLING_ENABLED=true`; the `feedback.received` insights consumer only logs | ADR-0040 | Self-Improvement Pipeline |
 | 3. Promotion pipeline | Threshold | ✅ | ✅ Stops when `AGENT_PROMOTION_PIPELINE_ENABLED=false` or the open-ticket cap is full | ADR-0030/0040 | Self-Improvement Pipeline |
-| 4. Insights engine | Patterns | ✅ | ⚠️ Runs only when `AGENT_INSIGHTS_ENABLED=true`; `analyze_feedback_patterns` has no caller | ADR-0057 (Accepted, Implemented 2026-04-24) | Insights & Pattern Analysis |
+| 4. Insights engine | Patterns | ✅ | ⚠️ Runs only when `AGENT_INSIGHTS_ENABLED=true`; the unused `analyze_feedback_patterns` and `suggest_improvements` were removed (FRE-1982) | ADR-0057 (Accepted, Implemented 2026-04-24) | Insights & Pattern Analysis |
 | 5. Mode manager | System metrics | ❌ → ✅ | ❌ → ✅ | ADR-0055 (Drafted, In Review) | System Health & Homeostasis |
 | 6. Memory freshness | Access patterns | ✅ | ⚠️ → ✅ | ADR-0042 + ADR-0060 (Accepted, FRE-250) | Knowledge Graph Quality |
 | 7. Compaction quality | Context loss | ✅ | ✅ | ADR-0047 D3 + ADR-0059 (Accepted, Implemented 2026-04-27) | Context Quality Monitoring |

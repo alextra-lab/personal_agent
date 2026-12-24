@@ -2,7 +2,7 @@
 
 **Version**: 0.2  
 **Date**: 2026-04-04 (status update)  
-**Status**: Phases 1–2 implemented (April 2026). Phase 3: `analyze_feedback_patterns` exists but no job calls it (FRE-1611). Section 2 "What's missing" is the April 2026 starting point.  
+**Status**: Phases 1–2 implemented (April 2026). Phase 3: `analyze_feedback_patterns` was never wired (FRE-1611) and was removed in FRE-1982. Section 2 "What's missing" is the April 2026 starting point.  
 **ADR**: ADR-0040 (Linear as Async Feedback Channel)  
 **Extends**: ADR-0030 (Captain's Log Dedup & Self-Improvement Pipeline)  
 **Event Bus**: ADR-0041 — internal processing is event-driven (see ADR-0040 addendum)
@@ -833,7 +833,7 @@ All steps (6–12) are implemented:
 ### Phase 3: Meta-learning — **PENDING**
 
 - `build_feedback_insights_handler()` in `pipeline_handlers.py` is a stub (logs signal only)
-- `InsightsEngine.analyze_feedback_patterns()` exists (`insights/engine.py`) and reads `telemetry/feedback_history/*.json`. No job calls it, so it produces no insight yet
+- `InsightsEngine.analyze_feedback_patterns()` existed (`insights/engine.py`, removed in FRE-1982) and read `telemetry/feedback_history/*.json`. No job calls it, so it produces no insight yet
 - The Grafana dashboard above (FRE-1612) replaces the Kibana dashboards, which were never built
 
 ### Phase 4: Evaluate — **NOT STARTED**

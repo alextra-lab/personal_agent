@@ -3,9 +3,7 @@
 from personal_agent.request_gateway.delegation import (
     compose_delegation_instructions,
     compose_delegation_package,
-    record_delegation_outcome,
 )
-from personal_agent.request_gateway.delegation_types import DelegationOutcome
 
 
 class TestComposeDelegationInstructions:
@@ -86,21 +84,3 @@ class TestComposeDelegationPackage:
         )
         assert pkg.context.relevant_files == ["app.py"]
         assert len(pkg.acceptance_criteria) == 1
-
-
-class TestRecordDelegationOutcome:
-    def test_logs_outcome(self) -> None:
-        import structlog.testing
-
-        outcome = DelegationOutcome(
-            task_id="del-test",
-            success=True,
-            rounds_needed=1,
-            what_worked="Good context",
-            what_was_missing="",
-        )
-        with structlog.testing.capture_logs() as cap_logs:
-            record_delegation_outcome(outcome, trace_id="test-trace-3")
-        events = [e for e in cap_logs if "delegation_outcome" in e.get("event", "")]
-        assert len(events) == 1
-        assert events[0]["trace_id"] == "test-trace-3"

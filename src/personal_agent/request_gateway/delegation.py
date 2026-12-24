@@ -17,7 +17,6 @@ import structlog
 
 from personal_agent.request_gateway.delegation_types import (
     DelegationContext,
-    DelegationOutcome,
     DelegationPackage,
 )
 
@@ -126,32 +125,3 @@ def compose_delegation_package(
     )
 
     return package
-
-
-def record_delegation_outcome(
-    outcome: DelegationOutcome,
-    trace_id: str,
-) -> None:
-    """Log a delegation outcome for telemetry and insights analysis.
-
-    NOTE: ES persistence is via structlog → Elasticsearch pipeline
-    (configured in telemetry module). No explicit ES indexing needed here.
-    The structlog.info call is automatically routed to ES by the existing
-    telemetry infrastructure.
-
-    Args:
-        outcome: The completed delegation outcome.
-        trace_id: Request trace identifier.
-    """
-    logger.info(
-        "delegation_outcome_recorded",
-        task_id=outcome.task_id,
-        success=outcome.success,
-        rounds_needed=outcome.rounds_needed,
-        what_worked=outcome.what_worked,
-        what_was_missing=outcome.what_was_missing,
-        artifacts_count=len(outcome.artifacts_produced),
-        duration_minutes=outcome.duration_minutes,
-        user_satisfaction=outcome.user_satisfaction,
-        trace_id=trace_id,
-    )

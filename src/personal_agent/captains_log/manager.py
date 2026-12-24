@@ -17,7 +17,6 @@ from personal_agent.captains_log.es_indexer import schedule_es_index
 from personal_agent.captains_log.models import (
     CaptainLogEntry,
     CaptainLogEntryType,
-    TelemetryRef,
 )
 from personal_agent.captains_log.suppression import is_fingerprint_suppressed
 from personal_agent.config import get_settings as _get_settings
@@ -655,51 +654,3 @@ class CaptainLogManager:
                 trace_id=trace_id,
             )
             return False
-
-    def create_reflection_entry(
-        self,
-        title: str,
-        rationale: str,
-        trace_id: str | None = None,
-        supporting_metrics: list[str] | None = None,
-        auto_commit: bool = False,
-    ) -> CaptainLogEntry:
-        """Create and write a reflection entry.
-
-        Convenience method for creating reflection entries after tasks.
-
-        Args:
-            title: Entry title.
-            rationale: Reflection rationale.
-            trace_id: Optional trace ID for telemetry reference.
-            supporting_metrics: Optional list of supporting metrics.
-            auto_commit: Whether to automatically commit to git.
-
-        Returns:
-            Created entry.
-        """
-        entry_id = _generate_entry_id(trace_id=trace_id)
-        entry = CaptainLogEntry(
-            entry_id=entry_id,
-            type=CaptainLogEntryType.REFLECTION,
-            title=title,
-            rationale=rationale,
-            proposed_change=None,
-            supporting_metrics=supporting_metrics or [],
-            metrics_structured=None,
-            impact_assessment=None,
-            reviewer_notes=None,
-            experiment_design=None,
-            expected_outcome=None,
-            potential_implementation=None,
-            telemetry_refs=[TelemetryRef(trace_id=trace_id, metric_name=None, value=None)]
-            if trace_id
-            else [],
-        )
-
-        file_path = self.write_entry(entry)
-
-        if auto_commit and file_path is not None:
-            self.commit_to_git(entry_id, file_path=file_path, trace_id=trace_id)
-
-        return entry

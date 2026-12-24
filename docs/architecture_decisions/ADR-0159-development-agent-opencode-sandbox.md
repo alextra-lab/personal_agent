@@ -1040,8 +1040,8 @@ Not yet measured: the first paid calls on Sonnet 5 and Sol belong to FRE-1689. T
 - **D4.3 and D9.4 (placement of the broker).** The gateway starts the existing broker container (`docker start`, by name) after it claims a job and before the repo work, and stops it (`docker stop -t 180`) when the database shows no active job, no call in flight and an idle time of 10 minutes. It never creates, builds or reconfigures the container: the compose file stays the only definition. `AGENT_DEV_BROKER_ON_DEMAND=false` keeps the broker on, as before.
 - **D5 (the ledger).** Unchanged. The broker settles stale `reserved` calls once before it listens (`sweep_before_serving`), as well as on its 60 s interval.
 - **A failed start** ends the job `failed` with `broker_not_started`, before any token, so no spend row changes.
-- **Cost.** A job's first start adds about 30 to 35 s (measured with the production limits of 0.5 CPU: 34 s from container start to `dev_broker_started`).
-- **Not built.** A broker without LiteLLM (options A, B, C of the comparison). The stop does not wait for a Docker health state (the compose check has a 30 s interval); the gateway polls `/healthz` itself.
+- **Cost.** A job's first start adds about 30 to 35 s (read from the production broker's log of its start on 2026-12-22, with its limit of 0.5 CPU: 34 s from container start to `dev_broker_started`).
+- **Not built.** A broker without LiteLLM (options A, B, C of the comparison). The start does not wait for a Docker health state (the compose check has a 30 s interval); the gateway polls `/healthz` itself.
 
 ---
 

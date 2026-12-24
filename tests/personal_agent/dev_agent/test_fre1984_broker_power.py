@@ -61,6 +61,7 @@ class FakeDocker:
         self.tag_image_id = "sha256:old"
         self.exits_after_start = False
         self.crash_loops = False
+        self.service_label = "seshat-dev-broker"
         self.restart_count = 0
         self.fail_start = False
         self.fail_stop = False
@@ -89,7 +90,7 @@ class FakeDocker:
             return CommandResult(
                 0,
                 f"{'true' if self.running else 'false'}|{stamp}|{self.image_id}|broker-image"
-                f"|{self.restart_count}\n",
+                f"|{self.restart_count}|{self.service_label}\n",
                 "",
             )
         if verb == "image":
@@ -266,6 +267,18 @@ class TestStart:
             await rig.power.ensure_running()
         assert rig.clock.seconds < 10
         assert rig.docker.verbs()[-1] == "stop"
+
+    async def test_a_container_of_another_service_gets_no_start_and_no_stop(self, rig: Rig) -> None:
+        # The container name is a setting. A wrong value must not start or stop another service.
+        rig.docker.service_label = "postgres"
+        with pytest.raises(DevJobRefusedError):
+            await rig.power.ensure_running()
+        rig.docker.running = True
+        rig.store.activity_now = BrokerActivity(0, 0, rig.clock.now() - timedelta(days=3))
+        rig.docker.started_at = rig.clock.now() - timedelta(days=3)
+        with pytest.raises(Exception, match="not the compose service"):
+            await rig.power.stop_if_idle()
+        assert not {"start", "stop"} & set(rig.docker.verbs())
 
     async def test_a_failed_start_changes_no_database_row(self, rig: Rig) -> None:
         rig.docker.exists = False

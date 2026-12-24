@@ -1745,14 +1745,15 @@ class AppConfig(BaseSettings):
         description=(
             "The gateway starts the dev-agent broker for a job and stops it after an idle time "
             "(FRE-1984). False keeps the broker on all the time, as before: the gateway never stops "
-            "it, and still starts it before a job if it is down."
+            "an idle broker, and still starts it before a job if it is down."
         ),
     )
     dev_broker_container: str = Field(
         default="seshat-seshat-dev-broker-1",
         description=(
             "The name of the broker container that compose created (FRE-1984). The gateway runs "
-            "`docker start` and `docker stop` on it. It never creates it."
+            "`docker start` and `docker stop` on it, and only if it is the compose service "
+            "`seshat-dev-broker`. It never creates it."
         ),
     )
     dev_broker_idle_stop_seconds: float = Field(

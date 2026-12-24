@@ -1,4 +1,4 @@
-"""The job broker runs only while a coding job needs it (ADR-0159 Amendment 3; FRE-1984).
+"""The job broker runs only while a coding job needs it (ADR-0159, status update of 2026-12-24; FRE-1984).
 
 The broker holds about 440 MB. The owner runs a few jobs a month. So the gateway starts the broker
 before a job's first model call, and stops it after an idle time. The gateway has the Docker socket
@@ -66,7 +66,12 @@ _LOCK_KEY = 1984_000_001
 
 _INSPECT_FORMAT = (
     "{{.State.Running}}|{{.State.StartedAt}}|{{.Image}}|{{.Config.Image}}|{{.RestartCount}}"
+    '|{{index .Config.Labels "com.docker.compose.service"}}'
 )
+#: The compose service of the broker. The switch starts and stops a container that carries this
+#: label and no other, whatever name the setting holds: the name is an owner-editable setting, and
+#: the gateway must never stop itself or the database because of a wrong value.
+BROKER_SERVICE = "seshat-dev-broker"
 
 
 @dataclass(frozen=True)
@@ -392,7 +397,13 @@ class BrokerPower:
             if "no such" in result.stderr.lower():
                 return None
             raise _StartFailedError(f"docker inspect failed: {result.stderr.strip()[:200]}")
-        running, started, image_id, image_ref, restarts = result.stdout.strip().split("|", 4)
+        running, started, image_id, image_ref, restarts, service = result.stdout.strip().split(
+            "|", 5
+        )
+        if service != BROKER_SERVICE:
+            raise _StartFailedError(
+                f"the container {self._container} is not the compose service {BROKER_SERVICE}"
+            )
         return ContainerState(
             running == "true", _parse_started_at(started), image_id, image_ref, int(restarts)
         )

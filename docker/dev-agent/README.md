@@ -360,14 +360,17 @@ runs all the time, as before. A start still happens before a job in that mode, s
 does not fail a job.
 
 - **What the gateway does.** `docker start` and `docker stop -t 180` on the container named by
-  `AGENT_DEV_BROKER_CONTAINER` (default `seshat-seshat-dev-broker-1`). It never runs `create`, `up` or `build`.
+  `AGENT_DEV_BROKER_CONTAINER` (default `seshat-seshat-dev-broker-1`), and only if the container carries the compose
+  label `seshat-dev-broker`: a wrong name never stops the gateway or the database. It never runs `create`, `up` or
+  `build`. The weekly Docker prune removes build cache only (`scripts/docker-build-cache-prune.sh`), so it never
+  removes the stopped container.
   Compose stays the only definition.
 - **Start.** After the owner's approval and the claim of the job, and before the repo work, the gateway starts the
   container if it is down. It polls `/healthz` of the control listener once a second, up to
-  `AGENT_DEV_BROKER_START_TIMEOUT_SECONDS` (120 s). Measured on 2026-12-24 with 0.5 CPU: the broker's
-  own start log shows 34 s from container start to `dev_broker_started` (24 s of that is the settings load and
-  the LiteLLM import), and a probe container with the same limits imported everything in 26 s. Expect 30 to 35 s
-  on a job's first start. If the start fails, the job ends `failed` with `broker_not_started` and the card says
+  `AGENT_DEV_BROKER_START_TIMEOUT_SECONDS` (120 s). Evidence: the production broker's log of its start on
+  2026-12-22 (limit 0.5 CPU) shows 34 s from container start to `dev_broker_started`, and a probe container with
+  the same limits imported everything in 26 s on 2026-12-24. Expect 30 to 35 s on a job's first start. The real
+  time from start to `/healthz` is measured at the first live job If the start fails, the job ends `failed` with `broker_not_started` and the card says
   "The model service did not start". No token exists at that point, so no spend row changes. The gateway also stops
   the container, so the restart policy does not loop a broker that cannot start.
 - **Stop.** On every scan (30 s) of a supervisor that runs no job. Only when the database shows no job in
@@ -383,10 +386,12 @@ does not fail a job.
   `make up SERVICE=seshat-dev-broker` (master). **An image newer than the container**: `docker start` runs the
   container's old image, and the log says `dev_broker_image_newer`. A rebuild changes nothing until compose
   recreates the container (`make up SERVICE=seshat-dev-broker`).
-- **Restart policy `unless-stopped`.** A container that `docker stop` stopped stays stopped across a host
-  restart and a Docker daemon restart (checked with a probe container of the broker image on 2026-12-24: stopped,
-  inspected, started again). `docker compose up -d`, `make up`, `deploy.sh`, `harness.sh up` and
-  `harness.sh switch seshat` start a stopped broker. That is fine: the next scan of the gateway stops it when the
+- **Restart policy `unless-stopped`.** Docker documents that a container that was stopped is not restarted after
+  a Docker daemon or host restart. A probe container of the broker image (2026-12-24) showed that a stopped
+  container of this policy stays `exited`, keeps its networks in `docker inspect`, and starts again with
+  `docker start`. The restart itself was not tried. A probe of a crashing container showed that the policy keeps
+  `State.Running` true between two crashes, so the start reads `RestartCount` too and fails at the first restart.
+  `docker compose up -d`, `make up`, `deploy.sh`, `harness.sh up` and `harness.sh switch seshat` start a stopped broker. That is fine: the next scan of the gateway stops it when the
   idle time is over (10 minutes from its start). A running broker at a host restart comes back and is stopped the
   same way. `harness.sh switch hermes` stops it with the other Seshat services. `harness.sh` lists it as
   `ON_DEMAND`: `status` prints it apart and never counts it as down, and `switch both` does not start the group

@@ -3,7 +3,7 @@
 The reusable instrument for ADR-0087's measurement-first program: given a probe
 set, drive each case end-to-end against the **test substrate**, score the D1
 metrics, and emit a structured report with a hypothesis-attribution breakdown.
-Analog of `scripts/eval/fre433_cache_ab/`. **Phase 1 changes no production
+Analog of the FRE-433 cache A/B harness (removed in FRE-1982). **Phase 1 changes no production
 behaviour** — the harness only calls existing `src` APIs.
 
 ## What FRE-488 ships (and what it does not)

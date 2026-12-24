@@ -352,6 +352,62 @@ bounded, lost on restart) and sends them back on the next call. If they are miss
 the loop run with thinking off. A forced tool choice becomes `auto` on this model (Anthropic refuses it while
 thinking is on).
 
+### The broker runs only while a job needs it (ADR-0159, status of 2026-12-24; FRE-1984)
+
+The broker holds about 440 MB and a job runs a few times a month, so the gateway starts it for a job and stops
+it again (`dev_agent/broker_power.py`). `AGENT_DEV_BROKER_ON_DEMAND=false` turns the stop off: the broker then
+runs all the time, as before. A start still happens before a job in that mode, so a broker that someone stopped
+does not fail a job.
+
+- **What the gateway does.** `docker start` and `docker stop -t 180` on the container named by
+  `AGENT_DEV_BROKER_CONTAINER` (default `seshat-seshat-dev-broker-1`). It never runs `create`, `up` or `build`.
+  Compose stays the only definition.
+- **Start.** After the owner's approval and the claim of the job, and before the repo work, the gateway starts the
+  container if it is down. It polls `/healthz` of the control listener once a second, up to
+  `AGENT_DEV_BROKER_START_TIMEOUT_SECONDS` (120 s). Measured on 2026-12-24 with 0.5 CPU: the broker's
+  own start log shows 34 s from container start to `dev_broker_started` (24 s of that is the settings load and
+  the LiteLLM import), and a probe container with the same limits imported everything in 26 s. Expect 30 to 35 s
+  on a job's first start. If the start fails, the job ends `failed` with `broker_not_started` and the card says
+  "The model service did not start". No token exists at that point, so no spend row changes. The gateway also stops
+  the container, so the restart policy does not loop a broker that cannot start.
+- **Stop.** On every scan (30 s) of a supervisor that runs no job. Only when the database shows no job in
+  `queued`, `running`, `awaiting_budget`, `checking` or `delivering`, no call in `dev_job_calls` with status
+  `reserved`, and `AGENT_DEV_BROKER_IDLE_STOP_SECONDS` (600 s) since the newest of: the last job end, the last
+  call, the container's own start. Nothing is held in memory, so a gateway restart loses nothing. A gateway that
+  restarts during a job sees the active job and stops nothing.
+- **The race.** A Postgres advisory lock (`pg_advisory_xact_lock`, one transaction on its own connection) covers
+  the start and the stop. The stop tries the lock without waiting, reads the database again inside it, and holds
+  it during `docker stop`. A start waits for it. A job that starts during a stop waits, then starts the broker
+  again. This holds for an old and a new gateway that overlap during a deploy.
+- **A container that does not exist** is a failed start (`broker_not_started`). Create it once with
+  `make up SERVICE=seshat-dev-broker` (master). **An image newer than the container**: `docker start` runs the
+  container's old image, and the log says `dev_broker_image_newer`. A rebuild changes nothing until compose
+  recreates the container (`make up SERVICE=seshat-dev-broker`).
+- **Restart policy `unless-stopped`.** A container that `docker stop` stopped stays stopped across a host
+  restart and a Docker daemon restart (checked with a probe container of the broker image on 2026-12-24: stopped,
+  inspected, started again). `docker compose up -d`, `make up`, `deploy.sh`, `harness.sh up` and
+  `harness.sh switch seshat` start a stopped broker. That is fine: the next scan of the gateway stops it when the
+  idle time is over (10 minutes from its start). A running broker at a host restart comes back and is stopped the
+  same way. `harness.sh switch hermes` stops it with the other Seshat services. `harness.sh` lists it as
+  `ON_DEMAND`: `status` prints it apart and never counts it as down, and `switch both` does not start the group
+  because of it. The compose file did not change: the `stop_grace_period` of 3 minutes is the container's
+  `StopTimeout`, and the explicit `-t 180` matches it.
+- **Not stopped for ever, not left on for ever.** If the supervisor is off (`AGENT_DEV_AGENT_SUPERVISOR_ENABLED`
+  not `true`) or the gateway is down, no one stops a broker that something started. Nothing starts it either. With
+  the supervisor on, every scan looks at the real container, so a start by any route is ended.
+- **While the broker is off.** The ledger and the cost gate hold their state in Postgres rows (the job and month
+  spend, the gate's counters keyed by the window start), so a month or day boundary needs no running process.
+  The gateway's own gate reaper expires every `budget_reservations` row after its TTL, the broker's included. The
+  broker's sweep of stale `reserved` calls runs only while it runs, and the stop never happens while a call is
+  `reserved`. A crash or a kill after the grace time can leave one: the broker's start now settles stale calls
+  once **before** its listeners bind (`sweep_before_serving`), at the worst case, the same sum that the reserve
+  holds. The thinking store of Sonnet is in memory and is lost at each stop: the next tool loop of that model
+  runs once with thinking off (safe, documented above).
+- **"Off" is normal here:** `make dev-broker-verify` (a stopped broker passes on the inspect and the database
+  role, and says that the scans were skipped; start a job for the full check), `harness.sh status`, and the PWA
+  card text. The gateway `/health` has no broker field and no Grafana rule reads the broker, so nothing else
+  changes.
+
 ### First deploy (master)
 
 1. Add the role `dev_agent` to the real `config/governance/budget.yaml`, as in `budget.yaml.example` (the role
@@ -474,7 +530,8 @@ The gateway runs the supervisor (`personal_agent.dev_agent.supervisor`) when
 2. Apply `docker/postgres/migrations/0039_dev_jobs.sql` with `AGENT_DATABASE_ADMIN_URL`.
 3. Rebuild `seshat-gateway` and `seshat-dev-broker`. Leave the supervisor off.
 4. Check: `docker inspect --format '{{.State.Health.Status}}' seshat-seshat-dev-broker-1` prints
-   `healthy` (the health check no longer imports the cost gate).
+   `healthy` (the health check no longer imports the cost gate). Since FRE-1984 a stopped broker is normal:
+   the gateway stops it after 10 idle minutes.
 
 Before the supervisor can run a job, the toolkit volume (`AGENT_DEV_AGENT_TOOLKIT_VOLUME`) must exist
 with the pinned toolkit. Run `make dev-agent-toolkit` (FRE-1751) after `make dev-agent-build`:

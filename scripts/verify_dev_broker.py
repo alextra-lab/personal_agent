@@ -7,6 +7,8 @@ Run it on the VPS, from the repo root, after the broker starts::
 
 What it checks, in order:
 
+0. The broker runs only while a job needs it (FRE-1984). When it is off, only checks 1 and 4 run,
+   and the result says so. Start a job first for the full check.
 1. ``docker inspect`` of the broker: read-only root, ``cap_drop ALL``, ``no-new-privileges``, a
    non-root user, no mount (so no Docker socket), no published port, exactly two networks, and an
    environment whose variable names are the declared allowlist. It prints names, never values.
@@ -71,6 +73,13 @@ _IMAGE_ENV = frozenset(
         "PUPPETEER_EXECUTABLE_PATH",
         "PUPPETEER_SKIP_CHROMIUM_DOWNLOAD",
     }
+)
+
+#: What the report says when the broker is off.
+OFF_NOTE = (
+    "skipped: the broker is off, which is normal (FRE-1984). Port scans and HTTP probes need it "
+    "running. Start a job, or run `docker start <broker container>`; the gateway stops it again "
+    "after the idle time."
 )
 
 #: Runs in the scan container. Prints the open ports of each target as JSON.
@@ -200,15 +209,24 @@ def scan_violations(
 
 
 def _broker_inspect() -> Mapping[str, object]:
+    """Return the ``docker inspect`` object of the one broker container, running or stopped.
+
+    The broker runs only while a job needs it (FRE-1984), so a stopped container is a normal state.
+    """
     ids = docker(
-        "ps", "-q", "--filter", f"label=com.docker.compose.service={SERVICE}"
+        "ps", "-aq", "--filter", f"label=com.docker.compose.service={SERVICE}"
     ).stdout.split()
     if len(ids) != 1:
-        raise SystemExit(f"expected one running {SERVICE} container, found {len(ids)}")
+        raise SystemExit(f"expected one {SERVICE} container, found {len(ids)}")
     data = _items(json.loads(docker("inspect", ids[0]).stdout))
     if len(data) != 1:
         raise SystemExit(f"docker inspect returned {len(data)} objects")
     return _obj(data[0])
+
+
+def is_running(inspect: Mapping[str, object]) -> bool:
+    """Return whether the inspected container runs."""
+    return _obj(inspect.get("State")).get("Running") is True
 
 
 def _addresses(inspect: Mapping[str, object]) -> dict[str, str]:
@@ -271,9 +289,20 @@ def main(argv: Sequence[str]) -> int:
 
     config = load_broker_config()
     inspect = _broker_inspect()
+    report: dict[str, object] = {"inspect": inspect_violations(inspect)}
+    if not is_running(inspect):
+        # FRE-1984: off is normal. The container's own settings are checked (a stopped container
+        # keeps them), and the database role. The scans and the HTTP probes need a running broker.
+        report["live_checks"] = OFF_NOTE
+        roles = _role_refusals()
+        report["role"] = [f"{t}: {v}" for t, v in roles.items() if v == "ALLOWED"]
+        report["role_detail"] = roles
+        failed = bool(report["inspect"] or report["role"])
+        report["result"] = "FAIL" if failed else "PASS (broker off: inspect and role only)"
+        print(json.dumps(report, indent=2))
+        return 1 if failed else 0
     image = str(_obj(inspect.get("Config")).get("Image", ""))
     nets = _addresses(inspect)
-    report: dict[str, object] = {"inspect": inspect_violations(inspect)}
 
     dev_scan = json.loads(
         _in_scan_container(

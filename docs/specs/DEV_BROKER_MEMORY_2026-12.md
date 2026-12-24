@@ -1,6 +1,6 @@
 # The job broker and its memory: a measured comparison (FRE-1980)
 
-**Date:** 2026-12-24. **Status:** Design and measurement. No product code changes. **Method and limits:** the end of this file.
+**Date:** 2026-12-24. **Status:** Design and measurement. No product code changes. Option 0c was built in FRE-1984 (see `docker/dev-agent/README.md`, "The broker runs only while a job needs it"). **Method and limits:** the end of this file.
 
 ## 1. The answer in one table
 

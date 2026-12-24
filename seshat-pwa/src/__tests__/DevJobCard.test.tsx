@@ -157,6 +157,17 @@ describe('DevJobCard — a job that ended', () => {
     expect(screen.getByText(/gateway restarted/i)).toBeDefined();
   });
 
+  it('says in plain words that the model service did not start, and that no money was spent (FRE-1984)', () => {
+    render(
+      <DevJobCard
+        card={card({ event: 'end', state: 'failed', ended: true, failure_reason: 'broker_not_started' })}
+      />,
+    );
+    expect(screen.getByText(/model service did not start/i)).toBeDefined();
+    expect(screen.getByText(/no money was spent/i)).toBeDefined();
+    expect(screen.queryByText(/broker_not_started/)).toBeNull();
+  });
+
   it('says in plain words that a job stopped because its build files grew too large (FRE-1964)', () => {
     render(
       <DevJobCard

@@ -130,7 +130,7 @@ export function ChatMessage({ message, sessionId, liveTools }: ChatMessageProps)
 
   if (isUser) {
     return (
-      <div className="group px-4 py-2 flex justify-end">
+      <div data-message-id={message.id} className="group px-4 py-2 flex justify-end">
         {/* Visually hidden — AC-5 removes the *visible* avatar/role label
             (alignment + typeface carry the distinction for sighted users),
             but a screen-reader user still needs a cue who's speaking. */}

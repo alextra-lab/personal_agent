@@ -23,7 +23,9 @@ import {
   fetchMarkdownExport,
   firstRefusal,
   getOutline,
+  answerPossibleOp,
   openContradictions,
+  possiblePairs,
   openQuestions,
   saveTextFile,
   sendOps,
@@ -232,6 +234,7 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
   const groups = useMemo(() => (whole ? entriesBySection(whole, showRetired) : []), [whole, showRetired]);
   const contradictions = useMemo(() => (whole ? openContradictions(whole) : []), [whole]);
   const questions = useMemo(() => (whole ? openQuestions(whole) : []), [whole]);
+  const possible = useMemo(() => (whole ? possiblePairs(whole) : []), [whole]);
   const byNumber = useMemo(() => new Map((whole?.entries ?? []).map((e) => [e.n, e])), [whole]);
 
   // `null` means the default: only the first section is open.
@@ -293,7 +296,7 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
     return apply(send, 'One of the entries changed meanwhile. Read the new words, then choose again.');
   };
 
-  const openCount = contradictions.length + questions.length;
+  const openCount = contradictions.length + possible.length + questions.length;
 
   return (
     <div className="flex min-h-full flex-col bg-bg text-ink">
@@ -484,6 +487,49 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
                                 className="min-h-[44px] w-full rounded-lg border border-line bg-surface px-3 text-base text-ink"
                               />
                             </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {possible.length > 0 && (
+                  <section aria-label="Possible contradictions" className="flex flex-col gap-4">
+                    <h2 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                      Possible contradictions
+                    </h2>
+                    {possible.map((pair) => {
+                      const sideA = byNumber.get(pair.a);
+                      const sideB = byNumber.get(pair.b);
+                      return (
+                        <div key={`${pair.a}-${pair.b}`} data-testid={`possible-${pair.a}-${pair.b}`} className="flex flex-col gap-2">
+                          <p className="text-sm text-ink">These two may not both be true.</p>
+                          <div className="grid grid-cols-2 gap-2">
+                            <Side entry={sideA} label="A" canChange={false} onKeep={() => undefined} onEdit={() => undefined} />
+                            <Side entry={sideB} label="B" canChange={false} onKeep={() => undefined} onEdit={() => undefined} />
+                          </div>
+                          {canChange && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void apply([answerPossibleOp(pair, true)], 'An entry changed meanwhile. Read it, then choose again.')
+                                }
+                                className="min-h-[44px] rounded-lg bg-accent px-2 text-sm font-semibold text-white"
+                              >
+                                Both can be true
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void apply([answerPossibleOp(pair, false)], 'An entry changed meanwhile. Read it, then choose again.')
+                                }
+                                className={BUTTON}
+                              >
+                                They disagree
+                              </button>
+                            </div>
                           )}
                         </div>
                       );

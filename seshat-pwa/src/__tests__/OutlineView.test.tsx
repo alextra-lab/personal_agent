@@ -266,6 +266,73 @@ describe('the open part', () => {
     ]);
   });
 
+  describe('possible contradictions', () => {
+    const NEAR = [
+      entry(1, { title: 'Married in September 2008', section: 'Family' }),
+      entry(2, { title: 'Married in June 2008', section: 'Family' }),
+      entry(3, { kind: 'question', section: '', title: 'Who came?', text: 'Who came to the wedding?' }),
+    ];
+
+    function mountNear(mine = true) {
+      server = installFakeServer(NEAR, mine);
+      server.whole.possible = [{ a: 1, b: 2 }];
+      return render(<OutlineView outlineId={OUTLINE_ID} />);
+    }
+
+    it('counts the pair in the tab and shows both statements side by side', async () => {
+      mountNear();
+      fireEvent.click(await screen.findByRole('tab', { name: 'Open (2)' }));
+      const card = screen.getByTestId('possible-1-2');
+      expect(within(screen.getByRole('region', { name: 'Possible contradictions' })).getByText('These two may not both be true.')).toBeInTheDocument();
+      const a = within(card).getByTestId('side-1');
+      const b = within(card).getByTestId('side-2');
+      expect(within(a).getByText('Married in September 2008')).toBeInTheDocument();
+      expect(within(b).getByText('Married in June 2008')).toBeInTheDocument();
+      expect(a.parentElement).toBe(b.parentElement);
+    });
+
+    it('closes the pair with "Both can be true" as a settled contradiction', async () => {
+      mountNear();
+      fireEvent.click(await screen.findByRole('tab', { name: 'Open (2)' }));
+      fireEvent.click(within(screen.getByTestId('possible-1-2')).getByRole('button', { name: 'Both can be true' }));
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      expect((posts()[0].body as { ops: unknown[] }).ops).toEqual([
+        { reason: 'Changed in the app.', op: 'contradict', a: 1, b: 2, text: 'Both can be true.', note: 'Both can be true.' },
+      ]);
+      await waitFor(() => expect(screen.queryByTestId('possible-1-2')).not.toBeInTheDocument());
+      expect(screen.queryByTestId('contradiction-4')).not.toBeInTheDocument();
+      expect(server.whole.entries.find((e) => e.n === 4)!.state).toBe('resolved');
+    });
+
+    it('opens a contradiction with "They disagree", and it is then answered as any other', async () => {
+      mountNear();
+      fireEvent.click(await screen.findByRole('tab', { name: 'Open (2)' }));
+      fireEvent.click(within(screen.getByTestId('possible-1-2')).getByRole('button', { name: 'They disagree' }));
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      expect((posts()[0].body as { ops: unknown[] }).ops).toEqual([
+        { reason: 'Changed in the app.', op: 'contradict', a: 1, b: 2, text: 'The two statements disagree.' },
+      ]);
+      expect(await screen.findByTestId('contradiction-4')).toBeInTheDocument();
+      expect(screen.queryByTestId('possible-1-2')).not.toBeInTheDocument();
+    });
+
+    it('is read-only in a group outline of another person: the pair shows, no button', async () => {
+      mountNear(false);
+      fireEvent.click(await screen.findByRole('tab', { name: 'Open (2)' }));
+      expect(screen.getByTestId('possible-1-2')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Both can be true' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'They disagree' })).not.toBeInTheDocument();
+    });
+
+    it('works with a server that does not send the list', async () => {
+      server = installFakeServer(NEAR);
+      delete server.whole.possible;
+      render(<OutlineView outlineId={OUTLINE_ID} />);
+      fireEvent.click(await screen.findByRole('tab', { name: 'Open (1)' }));
+      expect(screen.queryByTestId('possible-1-2')).not.toBeInTheDocument();
+    });
+  });
+
   it('says that nothing is open when nothing is', async () => {
     mount(ENTRIES);
     fireEvent.click(await screen.findByRole('tab', { name: 'Open' }));

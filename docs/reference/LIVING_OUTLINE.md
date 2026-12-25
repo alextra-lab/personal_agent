@@ -97,7 +97,10 @@ outline). The "Outlines" link sits in the drawer, under the search box of the co
   "To check" and "Retired". A tap on an entry shows the text, and Edit, History and Retire.
 - Tab "Open (N)": each open contradiction shows both statements side by side, with "This one is right"
   (a `resolve` of the contradiction and a `retire` of the other entry, in one request). Each open question
-  has a field for the answer (a `resolve`).
+  has a field for the answer (a `resolve`). Each possible contradiction (`possible` of the whole outline)
+  shows its two entries side by side with "Both can be true" (a `contradict` with a `note`: stored as
+  settled, so the pair is not asked again) and "They disagree" (a `contradict`: an open contradiction,
+  answered as above). A group outline of another person shows the pair and no button.
 - Add entry, edit (only the changed fields go out, with the version that the page read), retire (after a
   second tap), history of an entry with Undo of the newest change, Export as a Markdown file.
 - A stale version (`stale_version`) shows the person's words and the saved words side by side. The person

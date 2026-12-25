@@ -63,6 +63,8 @@ export interface WholeOutline {
   /** The sections in order. */
   sections: string[];
   entries: OutlineEntry[];
+  /** Pairs of entries that may disagree and that nobody answered yet (computed by the server). */
+  possible?: { a: number; b: number }[];
 }
 
 /** The entry that a refused operation shows (the short form of the server). */
@@ -257,6 +259,11 @@ export function openContradictions(whole: WholeOutline): OutlineEntry[] {
   return whole.entries.filter((e) => e.kind === 'contradiction' && e.state === 'active');
 }
 
+/** The pairs that may disagree and wait for an answer. */
+export function possiblePairs(whole: WholeOutline): { a: number; b: number }[] {
+  return whole.possible ?? [];
+}
+
 /** The one-line date text of an entry: the words of the person, then the exact period when it differs. */
 export function whenLabel(entry: Pick<OutlineEntry, 'when_text' | 'when_from' | 'when_to'>): string {
   const exact =
@@ -357,6 +364,13 @@ export function editOps(entry: { n: number; version: number }, before: EntryForm
     ops.push({ op: 'move', n: entry.n, v: version, section: after.section.trim() });
   }
   return ops;
+}
+
+/** The operation that answers a possible contradiction: both can be true (stored as settled), or they disagree. */
+export function answerPossibleOp(pair: { a: number; b: number }, bothTrue: boolean): OutlineOp {
+  return bothTrue
+    ? { op: 'contradict', a: pair.a, b: pair.b, text: 'Both can be true.', note: 'Both can be true.' }
+    : { op: 'contradict', a: pair.a, b: pair.b, text: 'The two statements disagree.' };
 }
 
 /** The operations that answer a contradiction: close it, and retire the entry that is wrong. */

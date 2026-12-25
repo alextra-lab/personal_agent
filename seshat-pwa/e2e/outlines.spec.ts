@@ -77,7 +77,7 @@ function entries(): Entry[] {
 
 interface Mock {
   list: unknown[];
-  whole: { outline: unknown; sections: string[]; entries: Entry[] };
+  whole: { outline: unknown; sections: string[]; entries: Entry[]; possible: { a: number; b: number }[] };
   posts: unknown[];
   staleOnce: boolean;
 }
@@ -109,6 +109,7 @@ async function stubOutlines(page: Page, enabled = true): Promise<Mock> {
       },
       sections: ['Childhood', 'School years', 'Family'],
       entries: all,
+      possible: [],
     },
     posts: [],
     staleOnce: false,
@@ -235,6 +236,29 @@ test.describe('Outlines at 390 x 844 (FRE-2004)', () => {
     await expect.poll(() => mock.posts.length).toBe(1);
     const ops = (mock.posts[0] as { ops: { op: string }[] }).ops;
     expect(ops.map((o) => o.op)).toEqual(['resolve', 'retire']);
+  });
+
+  test('a possible contradiction shows both statements side by side and two large answers', async ({ page }) => {
+    const mock = await stubOutlines(page);
+    mock.whole.entries.push(
+      entry(8, { title: 'Moved to Brookfield in 1988', section: 'Family', text: LONG }),
+      entry(9, { title: 'Moved to Brookfield in 1990', section: 'Family', text: LONG }),
+    );
+    mock.whole.possible = [{ a: 8, b: 9 }];
+    await page.goto(`/outlines/${OUTLINE_ID}`);
+    await page.getByRole('tab', { name: 'Open (3)' }).click();
+    const card = page.getByTestId('possible-8-9');
+    await expect(card).toBeVisible();
+    const boxA = (await card.getByTestId('side-8').boundingBox())!;
+    const boxB = (await card.getByTestId('side-9').boundingBox())!;
+    expect(Math.abs(boxA.y - boxB.y)).toBeLessThan(2);
+    expect(boxB.x + boxB.width).toBeLessThanOrEqual(390);
+    await noSideways(page);
+    expect(await smallTargets(page)).toEqual([]);
+    await card.getByRole('button', { name: 'Both can be true' }).click();
+    await expect.poll(() => mock.posts.length).toBe(1);
+    const op = (mock.posts[0] as { ops: Record<string, unknown>[] }).ops[0];
+    expect([op.op, op.a, op.b, op.note]).toEqual(['contradict', 8, 9, 'Both can be true.']);
   });
 
   test('the editor keeps its fields and its action bar on the screen when the keyboard takes room', async ({ page }) => {

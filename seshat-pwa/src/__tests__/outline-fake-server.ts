@@ -70,6 +70,7 @@ export function makeWhole(entries: OutlineEntry[], mine = true): WholeOutline {
     },
     sections,
     entries,
+    possible: [],
   };
 }
 
@@ -99,6 +100,23 @@ function applyOp(server: FakeServer, raw: Record<string, unknown>, index: number
     entries.push(created);
     if (created.section && !server.whole.sections.includes(created.section)) server.whole.sections.push(created.section);
     return { i: index, op, ok: true, n, v: 1, changed: ['added'], line: `#${n} added` };
+  }
+  if (op === 'contradict') {
+    // The real server makes the contradiction entry; "Both can be true" (a note) stores it as settled.
+    const n = Math.max(0, ...entries.map((e) => e.n)) + 1;
+    const settled = typeof raw.note === 'string' && raw.note !== '';
+    entries.push(
+      entry(n, {
+        kind: 'contradiction',
+        section: '',
+        title: String(raw.text ?? ''),
+        text: String(raw.text ?? ''),
+        links: [Number(raw.a), Number(raw.b)],
+        state: settled ? 'resolved' : 'active',
+      }),
+    );
+    server.whole.possible = (server.whole.possible ?? []).filter((p) => !(p.a === raw.a && p.b === raw.b));
+    return { i: index, op, ok: true, n, v: 1, changed: ['added'], line: `#${n} contradiction` };
   }
   const target = entries.find((e) => e.n === raw.n);
   if (!target) return { i: index, op, ok: false, code: 'not_found', message: 'No such entry.' };

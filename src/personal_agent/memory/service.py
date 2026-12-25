@@ -5564,36 +5564,32 @@ class MemoryService:
         return ranked
 
     @_blind_to_probe(list)
-    async def search_message_passages(
+    async def message_candidate_turns(
         self,
         query_text: str,
         *,
         exclude_session_id: str | None = None,
-        hard_recency_days: int | None = None,
         trace_id: str | None = None,
         user_id: UUID | None = None,
         authenticated: bool = False,
-    ) -> list[Piece]:
-        """Find the passages of the original messages that fit a question (FRE-2001).
+    ) -> list[dict[str, Any]]:
+        """Ask the message index for the best turns of a question (FRE-2001).
 
-        The full-text index ``turn_message_fulltext`` brings the best turns. Each message of a
-        turn is redacted, then cut into passages of about 1,100 characters, and the passages are
-        ranked with the plain word ranking of the study of FRE-1986. The best fill about 11,000
-        characters. A turn that the caller may not read never reaches the ranking: the filter is
-        the visibility filter of every turn read, and a turn that has an owner is read by that
-        owner only. A probe turn reads nothing.
+        The visibility filter is the one of every turn read, and a turn that has an owner is read
+        by that owner only (the visibility filter alone shows a ``group`` turn to any
+        authenticated user). A probe turn reads nothing.
 
         Args:
             query_text: The question. Lucene special characters are escaped.
             exclude_session_id: The session of the current conversation: the model has it already.
-            hard_recency_days: An explicit time window in days, or ``None`` for all history.
             trace_id: Request trace id for log correlation.
             user_id: Authenticated user UUID for visibility and ownership (FRE-229).
             authenticated: Whether the request carries a verified identity.
 
         Returns:
-            The chosen passages in time order. Empty when the service is disconnected, the query
-            holds no word, or nothing matches.
+            At most ``MESSAGE_CANDIDATE_TURNS`` rows, best first, with the turn id, session id,
+            timestamp, both messages and the stored properties. Empty when the service is
+            disconnected or the query holds no word.
 
         Raises:
             RecallArmFailedError: The index query did not complete (for example, the index is
@@ -5602,7 +5598,6 @@ class MemoryService:
         words = query_words(query_text)
         if not words or not self.connected or not self.driver:
             return []
-        started = time.perf_counter()
         vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
         params: dict[str, Any] = {
             "query_text": _escape_lucene_query(words),
@@ -5633,7 +5628,7 @@ class MemoryService:
                     """,
                     parameters=params,
                 )
-                rows = await result.data()
+                return list(await result.data())
         except Exception as e:
             log.warning(
                 "message_passages_query_failed",
@@ -5642,6 +5637,47 @@ class MemoryService:
             )
             raise RecallArmFailedError(f"message passage search: {type(e).__name__}") from e
 
+    @_blind_to_probe(list)
+    async def search_message_passages(
+        self,
+        query_text: str,
+        *,
+        exclude_session_id: str | None = None,
+        hard_recency_days: int | None = None,
+        trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
+    ) -> list[Piece]:
+        """Find the passages of the original messages that fit a question (FRE-2001).
+
+        The full-text index ``turn_message_fulltext`` brings the best turns
+        (:meth:`message_candidate_turns`). Each message of a turn is redacted, then cut into
+        passages of about 1,100 characters, and the passages are ranked with the plain word
+        ranking of the study of FRE-1986. The best fill about 11,000 characters.
+
+        Args:
+            query_text: The question. Lucene special characters are escaped.
+            exclude_session_id: The session of the current conversation: the model has it already.
+            hard_recency_days: An explicit time window in days, or ``None`` for all history.
+            trace_id: Request trace id for log correlation.
+            user_id: Authenticated user UUID for visibility and ownership (FRE-229).
+            authenticated: Whether the request carries a verified identity.
+
+        Returns:
+            The chosen passages in time order. Empty when the service is disconnected, the query
+            holds no word, or nothing matches.
+
+        Raises:
+            RecallArmFailedError: The index query did not complete.
+        """
+        started = time.perf_counter()
+        rows = await self.message_candidate_turns(
+            query_text,
+            exclude_session_id=exclude_session_id,
+            trace_id=trace_id,
+            user_id=user_id,
+            authenticated=authenticated,
+        )
         epoch = datetime.fromtimestamp(0, timezone.utc)
         cutoff = (
             datetime.now(timezone.utc) - timedelta(days=hard_recency_days)

@@ -353,6 +353,63 @@ test.describe('The page stays still while an answer streams (FRE-1995)', () => {
     await expect.poll(() => inListView(page, card), { timeout: 5000 }).toBe(true);
   });
 
+  test('the footer grows with steps, and the sent message stays at the top, with the list of steps closed and open', async ({ page }) => {
+    const s = await openAndSend(page, 10, 'A question with a long turn');
+    const sent = page.getByText('A question with a long turn');
+    pushText(s, 6);
+    for (let i = 0; i < 12; i++) {
+      pushFrame(s, {
+        type: 'PHASE_START',
+        data: { phase: 'synthesis', phase_id: `r${i}`, started_at: new Date().toISOString(), detail: `round ${i + 1}`, parent_id: null },
+      });
+      pushFrame(s, { type: 'PHASE_END', data: { phase: 'synthesis', phase_id: `r${i}`, parent_id: null, ok: true } });
+    }
+    pushFrame(s, {
+      type: 'PHASE_START',
+      data: { phase: 'synthesis', phase_id: 'now', started_at: new Date().toISOString(), detail: 'round 13', parent_id: null },
+    });
+    const toggle = page.getByRole('button', { name: /steps? done/ });
+    await expect(toggle).toBeVisible();
+    await page.waitForTimeout(400);
+    const closed = await topFraction(page, sent);
+    await toggle.click();
+    await page.waitForTimeout(400);
+    const open = await topFraction(page, sent);
+    await toggle.click();
+    await page.waitForTimeout(400);
+    const closedAgain = await topFraction(page, sent);
+    console.log(`steps list: sent message top at closed=${(closed * 100).toFixed(1)} open=${(open * 100).toFixed(1)} closed again=${(closedAgain * 100).toFixed(1)} percent`);
+    for (const f of [closed, open, closedAgain]) {
+      expect(f).toBeGreaterThanOrEqual(0);
+      expect(f).toBeLessThan(0.25);
+    }
+  });
+
+  test('at the end, the view stays at the end when the list of steps opens and closes', async ({ page }) => {
+    const s = await openAndSend(page, 10);
+    pushText(s, 20);
+    await expect(toEndButton(page)).toBeVisible();
+    await toEndButton(page).click();
+    await expect.poll(async () => (await geometry(page)).gapToEnd).toBeLessThanOrEqual(2);
+    for (let i = 0; i < 6; i++) {
+      pushFrame(s, {
+        type: 'PHASE_START',
+        data: { phase: 'synthesis', phase_id: `r${i}`, started_at: new Date().toISOString(), detail: `round ${i + 1}`, parent_id: null },
+      });
+      pushFrame(s, { type: 'PHASE_END', data: { phase: 'synthesis', phase_id: `r${i}`, parent_id: null, ok: true } });
+    }
+    const toggle = page.getByRole('button', { name: /steps? done/ });
+    await expect(toggle).toBeVisible();
+    await page.waitForTimeout(300);
+    expect((await geometry(page)).gapToEnd).toBeLessThanOrEqual(2);
+    await toggle.click();
+    await page.waitForTimeout(300);
+    expect((await geometry(page)).gapToEnd).toBeLessThanOrEqual(2);
+    await toggle.click();
+    await page.waitForTimeout(300);
+    expect((await geometry(page)).gapToEnd).toBeLessThanOrEqual(2);
+  });
+
   test('AC-5: a restored conversation shows its end, and the document does not move', async ({ page }) => {
     await stubRest(page);
     await stubHistory(page, 12);

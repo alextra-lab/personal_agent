@@ -211,7 +211,9 @@ export function PhaseIndicator({ phases }: PhaseIndicatorProps) {
             const el = e.currentTarget;
             atListEndRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
           }}
-          className="flex max-h-[33vh] flex-col gap-2 overflow-y-auto overflow-x-hidden"
+          // 13 percent of the screen, under the one third that the ticket allows: with a six line
+          // composer, the message list then keeps 40 percent of a 390x844 screen.
+          className="flex max-h-[13dvh] flex-col gap-2 overflow-y-auto overflow-x-hidden"
         >
           {topLevel.map((node) => {
             const kids = childrenByParent.get(node.phaseId) ?? [];

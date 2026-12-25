@@ -354,3 +354,25 @@ async def test_the_miss_stays_a_signal_and_is_logged_once(
     assert missed[0]["trace_id"] == "trace-fre1999"
     assert "user_message" not in missed[0]
     assert "Prepare something" not in json.dumps(missed[0], default=str)
+
+
+async def test_no_time_left_in_the_turn_means_no_card_and_the_default_builds(
+    session_id: str, order: _Order, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no time left there is nothing to wait for: no card, no executor log of the miss.
+
+    The build reads no choice and runs on the default. The tool logs the miss itself then, so the
+    signal is written once.
+    """
+    pause = _install_pause(monkeypatch, order, ConstraintDecision(_CHOSEN, "user_choice"))
+    monkeypatch.setattr(ex, "_turn_deadline_remaining", lambda _ctx: 0.0)
+    ctx = _ctx(session_id)
+    ctx.messages = [_message(_draft_call())]
+
+    with structlog.testing.capture_logs() as logs:
+        await _step(ctx)
+
+    pause.assert_not_awaited()
+    assert order.events == ["dispatch:artifact_draft"]
+    assert order.carrier_at_dispatch == [None]
+    assert not [e for e in logs if e.get("event") == "artifact_build_intent_missed"]

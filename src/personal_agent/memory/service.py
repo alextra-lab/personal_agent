@@ -24,7 +24,7 @@ from personal_agent.events import (
     MemoryAccessedEvent,
     get_event_bus,
 )
-from personal_agent.exceptions import RecallArmFailedError
+from personal_agent.exceptions import FactsWriteFailedError, RecallArmFailedError
 from personal_agent.geo.places import Place, haversine_km
 from personal_agent.geo.turn_place import TurnPlaceRecord, current_turn_place
 from personal_agent.grounding.source_registry import USER_STATED_EXTRACTOR_SENTINEL
@@ -39,6 +39,7 @@ from personal_agent.memory.embeddings import (
 )
 from personal_agent.memory.entity_mentions import verify_mentions
 from personal_agent.memory.fact import PromotionCandidate
+from personal_agent.memory.facts import FactHit, fact_id_for, fact_visibility
 from personal_agent.memory.freshness_aggregate import (
     GraphStalenessSummary,
     aggregate_graph_staleness,
@@ -314,6 +315,12 @@ def _used_web_tool(properties: Any) -> bool:
 
 #: The full-text index over ``Turn.user_message`` and ``Turn.assistant_response`` (FRE-2001).
 MESSAGE_FULLTEXT_INDEX = "turn_message_fulltext"
+#: The full-text index over the sentence of a fact (FRE-2002).
+FACT_FULLTEXT_INDEX = "fact_content_fulltext"
+#: How many facts the index brings to the fact search. A fact is short, so there are more of them.
+FACT_CANDIDATES = 120
+#: The facts that one write stores at most. The extraction already cuts at the same number.
+_FACT_WRITE_LIMIT = 40
 #: How many turns the index brings to the passage search.
 MESSAGE_CANDIDATE_TURNS = 40
 #: The index query asks for this many times the candidates, because the filters run after it.
@@ -962,6 +969,38 @@ class MemoryService:
         except Exception as e:
             log.warning("turn_exists_check_failed", error=str(e), trace_id=effective_trace_id)
             return False
+
+    async def existing_turn_ids(
+        self, turn_ids: Sequence[str], trace_id: str | None = None
+    ) -> set[str]:
+        """Return which of the given ids already name a Turn, in one query per 500 ids (FRE-2002).
+
+        The consolidation uses it to find the captures that are not consolidated yet without one
+        query per capture.
+
+        Args:
+            turn_ids: Turn ids (equal to capture trace ids).
+            trace_id: Optional trace id for log correlation.
+
+        Returns:
+            The ids that exist. Empty when the service is disconnected or the query fails: then no
+            capture counts as consolidated, which is what a failed ``turn_exists`` also says.
+        """
+        if not turn_ids or not self.connected or not self.driver:
+            return set()
+        found: set[str] = set()
+        try:
+            async with self.driver.session() as session:
+                for start in range(0, len(turn_ids), 500):
+                    result = await session.run(
+                        "MATCH (t:Turn) WHERE t.turn_id IN $ids RETURN t.turn_id AS turn_id",
+                        ids=list(turn_ids[start : start + 500]),
+                    )
+                    found.update(str(row["turn_id"]) for row in await result.data())
+        except Exception as e:
+            log.warning("existing_turn_ids_failed", error_type=type(e).__name__, trace_id=trace_id)
+            return set()
+        return found
 
     async def conversation_exists(self, conversation_id: str) -> bool:
         """Backward-compatible alias for turn_exists.
@@ -3686,6 +3725,38 @@ class MemoryService:
             log.error("fulltext_index_creation_failed", error=str(e), exc_info=True)
             return False
 
+    async def ensure_fact_indexes(self) -> bool:
+        """Create the unique id and the full-text index of the ``:Fact`` nodes (FRE-2002).
+
+        The full-text index covers ``Fact.content`` and nothing else, and folds accents
+        (``standard-folding``), like the index of the original messages. Idempotent
+        (``IF NOT EXISTS``): another analyzer needs another index name.
+
+        Returns:
+            True if both exist or were created successfully.
+        """
+        if not self.connected or not self.driver:
+            return False
+        try:
+            async with self.driver.session() as session:
+                await session.run(
+                    "CREATE CONSTRAINT fact_id_unique IF NOT EXISTS "
+                    "FOR (f:Fact) REQUIRE f.fact_id IS UNIQUE"
+                )
+                await session.run(
+                    f"""
+                    CREATE FULLTEXT INDEX {FACT_FULLTEXT_INDEX} IF NOT EXISTS
+                    FOR (n:Fact)
+                    ON EACH [n.content]
+                    OPTIONS {{indexConfig: {{`fulltext.analyzer`: 'standard-folding'}}}}
+                    """
+                )
+            log.info("fulltext_index_ensured", index_name=FACT_FULLTEXT_INDEX)
+            return True
+        except Exception as e:
+            log.error("fact_index_creation_failed", error=str(e), exc_info=True)
+            return False
+
     async def ensure_entity_class_index(self) -> bool:
         """Create the Entity.class index (ADR-0115 D2 persistence seam).
 
@@ -5567,6 +5638,248 @@ class MemoryService:
         )
         return ranked
 
+    async def write_facts(
+        self,
+        facts: Sequence[Mapping[str, Any]],
+        *,
+        turn_id: str,
+        session_id: str | None,
+        user_id: UUID,
+        visibility: str,
+        extractor_model: str | None,
+        trace_id: str | None = None,
+    ) -> int:
+        """Store the facts of one turn as ``:Fact`` nodes, once (FRE-2002).
+
+        A fact is a claim about the world in the sense of ADR-0098 D2 ("World facts = Claims over
+        the entity spine"). It is stored under its own label ``:Fact``, not ``:Claim``: every reader
+        of ``:Claim`` (owner claims, supersession by facet, the joinability probe, the embedding
+        backfill) reads a claim about the person. A fact hangs on no Person. It points with an
+        ``ABOUT`` edge to the entities that it is about, and it carries ``user_id`` (the owner of
+        the turn), ``visibility``, who said it, the turn time as ``observed_at``, the turn and the
+        session, and the model that wrote it. The names that it is about are also kept as a list
+        property, so the search needs no traversal and a fact that names no known entity is kept.
+
+        **Idempotent.** The id of a fact comes from the owner, the turn and the sentence, and the
+        write does nothing at all when the turn already has a fact. A second consolidation of the
+        same turn writes no second set, also when the model words the facts in another way.
+
+        Nothing replaces an earlier fact in this step. The property ``replaced_by`` is the place of
+        a later link: it is not written here and not read anywhere.
+
+        Args:
+            facts: Normalized facts (see ``_normalize_facts``): ``content``, ``about``,
+                ``stated_by``, ``asserted_by``, ``provenance`` (with ``observed_at``). A fact may
+                carry ``anchors``: the canonical names of the entities that it points to. Without
+                ``anchors`` it points to the entities named in ``about``.
+            turn_id: The turn that stated the facts (equals the capture trace id).
+            session_id: The session of the turn.
+            user_id: The owner of the turn. Only this user reads the facts.
+            visibility: The visibility of the turn. A fact stores :func:`fact_visibility` of it.
+            extractor_model: The model role that wrote the facts.
+            trace_id: Trace id for log correlation.
+
+        Returns:
+            The number of facts that this call created. 0 when the turn had facts already, when
+            there is nothing to store or when the service is disconnected.
+
+        Raises:
+            FactsWriteFailedError: The database refused the write. The caller must not write the
+                Turn then: the Turn is the sign that the capture is consolidated, and the next
+                run must try again (the write is idempotent).
+        """
+        if not facts or not self.connected or not self.driver:
+            return 0
+        user_id_str = str(user_id)
+        now = datetime.now(timezone.utc).isoformat()
+        rows: list[dict[str, Any]] = []
+        for fact in list(facts)[:_FACT_WRITE_LIMIT]:
+            content = str(fact.get("content") or "").strip()
+            if not content:
+                continue
+            provenance = fact.get("provenance") or {}
+            about = [str(n) for n in fact.get("about") or []]
+            anchors = [str(n) for n in fact.get("anchors", about) or []]
+            rows.append(
+                {
+                    "fact_id": fact_id_for(user_id_str, turn_id, content),
+                    "content": content,
+                    "about": about,
+                    "anchors": anchors,
+                    "stated_by": "user" if fact.get("stated_by") == "user" else "assistant",
+                    "asserted_by": "user" if fact.get("asserted_by") == "user" else "agent",
+                    "observed_at": provenance.get("observed_at") or now,
+                }
+            )
+        if not rows:
+            return 0
+        try:
+            async with self.driver.session() as session:
+                result = await session.run(
+                    """
+                    OPTIONAL MATCH (present:Fact {turn_id: $turn_id, user_id: $user_id})
+                    WITH count(present) AS already
+                    WHERE already = 0
+                    UNWIND $rows AS r
+                    MERGE (f:Fact {fact_id: r.fact_id})
+                      ON CREATE SET f.content = r.content, f.about = r.about,
+                                    f.stated_by = r.stated_by, f.asserted_by = r.asserted_by,
+                                    f.observed_at = r.observed_at, f.turn_id = $turn_id,
+                                    f.trace_id = $turn_id, f.session_id = $session_id,
+                                    f.user_id = $user_id, f.visibility = $visibility,
+                                    f.extractor_model = $extractor_model,
+                                    f.source_type = 'conversation', f.extracted_at = $now
+                    WITH f, r
+                    CALL (f, r) {
+                        UNWIND r.anchors AS anchor_name
+                        MATCH (e:Entity {name: anchor_name})
+                        WHERE e.user_id IS NULL AND NOT e:Person
+                        MERGE (f)-[:ABOUT]->(e)
+                        RETURN count(e) AS anchored
+                    }
+                    RETURN count(DISTINCT f) AS stored
+                    """,
+                    turn_id=turn_id,
+                    session_id=session_id,
+                    user_id=user_id_str,
+                    visibility=fact_visibility(visibility, user_id_str),
+                    extractor_model=extractor_model,
+                    now=now,
+                    rows=rows,
+                )
+                record = await result.single()
+        except Exception as e:
+            log.error(
+                "facts_write_failed",
+                error_type=type(e).__name__,
+                trace_id=trace_id,
+                exc_info=True,
+            )
+            raise FactsWriteFailedError("the facts of the turn were not stored") from e
+        stored = int(record["stored"]) if record else 0
+        log.info(
+            "facts_written",
+            facts_stored=stored,
+            facts_offered=len(rows),
+            trace_id=trace_id,
+        )
+        return stored
+
+    @_blind_to_probe(list)
+    async def fact_candidates(
+        self,
+        query_text: str,
+        *,
+        exclude_session_id: str | None = None,
+        hard_recency_days: int | None = None,
+        trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
+    ) -> list[FactHit]:
+        """Ask the fact index for the best facts of a question (FRE-2002).
+
+        The guards are those of the passage search (:meth:`message_candidate_turns`): the
+        visibility filter, the owner (``Fact.user_id`` must equal the caller, so a fact with no
+        ``user_id`` is read by nobody and a caller with no ``user_id`` reads nothing), the
+        blindness of a probe turn, the exclusion of the current conversation, and the hard time
+        window. The sentence of a fact is redacted like a passage. Nothing is chosen here: the
+        caller ranks and fits the facts into the space of the result (:func:`fill_result`).
+
+        Args:
+            query_text: The question. Lucene special characters are escaped.
+            exclude_session_id: The session of the current conversation.
+            hard_recency_days: An explicit time window in days, or ``None`` for all history.
+            trace_id: Request trace id for log correlation.
+            user_id: Authenticated user UUID for visibility and ownership (FRE-229).
+            authenticated: Whether the request carries a verified identity.
+
+        Returns:
+            At most ``FACT_CANDIDATES`` facts, best index score first. Empty when the service is
+            disconnected, the query holds no word, or the caller has no ``user_id``.
+
+        Raises:
+            RecallArmFailedError: The index query did not complete.
+        """
+        words = query_words(query_text)
+        if not words or user_id is None or not self.connected or not self.driver:
+            return []
+        vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
+        # The owner rule is the clause `node.user_id = $fact_user_id` below. It is the one line to
+        # widen to "own, or marked group" when a user can share a conversation (FRE-674); the
+        # visibility of a fact comes from `fact_visibility` (memory/facts.py), nowhere else.
+        params: dict[str, Any] = {
+            "query_text": _escape_lucene_query(words),
+            "fetch": FACT_CANDIDATES * _MESSAGE_FETCH_FACTOR,
+            "candidates": FACT_CANDIDATES,
+            "exclude_session": exclude_session_id,
+            "fact_user_id": str(user_id),
+            **vis_params,
+        }
+        try:
+            async with self.driver.session() as session:
+                result = await session.run(
+                    f"""
+                    CALL db.index.fulltext.queryNodes(
+                        '{FACT_FULLTEXT_INDEX}', $query_text, {{limit: $fetch}})
+                    YIELD node, score
+                    WITH node, score
+                    WHERE {vis_frag}
+                      AND node.user_id = $fact_user_id
+                      AND ($exclude_session IS NULL OR node.session_id IS NULL
+                           OR node.session_id <> $exclude_session)
+                    RETURN node.fact_id AS fact_id, node.content AS content,
+                           node.about AS about, node.stated_by AS stated_by,
+                           node.asserted_by AS asserted_by, node.observed_at AS observed_at,
+                           node.turn_id AS turn_id, node.session_id AS session_id
+                    ORDER BY score DESC
+                    LIMIT $candidates
+                    """,
+                    parameters=params,
+                )
+                rows = list(await result.data())
+        except Exception as e:
+            log.warning("fact_search_query_failed", error_type=type(e).__name__, trace_id=trace_id)
+            raise RecallArmFailedError(f"fact search: {type(e).__name__}") from e
+        epoch = datetime.fromtimestamp(0, timezone.utc)
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=hard_recency_days)
+            if hard_recency_days
+            else None
+        )
+        hits: list[FactHit] = []
+        redaction_failures = 0
+        for row in rows:
+            when = _parse_iso(row.get("observed_at"), fallback=epoch)
+            if cutoff is not None and when < cutoff:
+                continue
+            try:
+                text = _redact_message(str(row.get("content") or ""))
+            except ValueError:
+                redaction_failures += 1
+                continue
+            if not text.strip():
+                continue
+            # An unknown speaker is the lower tier, never the higher one.
+            hits.append(
+                FactHit(
+                    fact_id=str(row["fact_id"]),
+                    text=text,
+                    about=tuple(str(n) for n in row.get("about") or [] if n),
+                    stated_by="user" if row.get("stated_by") == "user" else "assistant",
+                    asserted_by="user" if row.get("asserted_by") == "user" else "agent",
+                    timestamp=when,
+                    turn_id=str(row.get("turn_id") or ""),
+                    session_id=str(row.get("session_id") or ""),
+                )
+            )
+        log.info(
+            "fact_search_completed",
+            trace_id=trace_id,
+            facts_candidates=len(hits),
+            facts_redaction_failures=redaction_failures,
+        )
+        return hits
+
     @_blind_to_probe(list)
     async def message_candidate_turns(
         self,
@@ -5642,40 +5955,33 @@ class MemoryService:
             )
             raise RecallArmFailedError(f"message passage search: {type(e).__name__}") from e
 
-    @_blind_to_probe(list)
-    async def search_message_passages(
+    async def _message_pieces(
         self,
         query_text: str,
         *,
-        exclude_session_id: str | None = None,
-        hard_recency_days: int | None = None,
-        trace_id: str | None = None,
-        user_id: UUID | None = None,
-        authenticated: bool = False,
-    ) -> list[Piece]:
-        """Find the passages of the original messages that fit a question (FRE-2001).
-
-        The full-text index ``turn_message_fulltext`` brings the best turns
-        (:meth:`message_candidate_turns`). Each message of a turn is redacted, then cut into
-        passages of about 1,100 characters, and the passages are ranked with the plain word
-        ranking of the study of FRE-1986. The best fill about 11,000 characters.
+        exclude_session_id: str | None,
+        hard_recency_days: int | None,
+        trace_id: str | None,
+        user_id: UUID | None,
+        authenticated: bool,
+    ) -> tuple[list[Piece], int, int]:
+        """Cut the messages of the best turns of a question into passages, redacted (FRE-2001).
 
         Args:
-            query_text: The question. Lucene special characters are escaped.
-            exclude_session_id: The session of the current conversation: the model has it already.
-            hard_recency_days: An explicit time window in days, or ``None`` for all history.
+            query_text: The question.
+            exclude_session_id: The session of the current conversation.
+            hard_recency_days: An explicit time window in days, or ``None``.
             trace_id: Request trace id for log correlation.
-            user_id: Authenticated user UUID for visibility and ownership (FRE-229).
+            user_id: Authenticated user UUID for visibility and ownership.
             authenticated: Whether the request carries a verified identity.
 
         Returns:
-            The chosen passages in time order. Empty when the service is disconnected, the query
-            holds no word, the caller has no ``user_id``, or nothing matches.
+            The passages of every candidate turn, the number of candidate turns, and the number of
+            messages that the redaction filter refused.
 
         Raises:
             RecallArmFailedError: The index query did not complete.
         """
-        started = time.perf_counter()
         rows = await self.message_candidate_turns(
             query_text,
             exclude_session_id=exclude_session_id,
@@ -5721,11 +6027,96 @@ class MemoryService:
                             web_text_possible=web and role == "assistant",
                         )
                     )
+        return pieces, len(rows), redaction_failures
+
+    @_blind_to_probe(list)
+    async def message_pieces(
+        self,
+        query_text: str,
+        *,
+        exclude_session_id: str | None = None,
+        hard_recency_days: int | None = None,
+        trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
+    ) -> list[Piece]:
+        """Return every passage of the best turns of a question, before the choice (FRE-2002).
+
+        :meth:`search_message_passages` chooses among them alone. The caller that shares the space
+        of the result with facts (:func:`~personal_agent.memory.facts.fill_result`) chooses itself.
+        The guards are those of :meth:`search_message_passages`.
+
+        Args:
+            query_text: The question. Lucene special characters are escaped.
+            exclude_session_id: The session of the current conversation.
+            hard_recency_days: An explicit time window in days, or ``None`` for all history.
+            trace_id: Request trace id for log correlation.
+            user_id: Authenticated user UUID for visibility and ownership (FRE-229).
+            authenticated: Whether the request carries a verified identity.
+
+        Returns:
+            The passages, not ranked. Empty when nothing matches.
+
+        Raises:
+            RecallArmFailedError: The index query did not complete.
+        """
+        pieces, _turns, _failures = await self._message_pieces(
+            query_text,
+            exclude_session_id=exclude_session_id,
+            hard_recency_days=hard_recency_days,
+            trace_id=trace_id,
+            user_id=user_id,
+            authenticated=authenticated,
+        )
+        return pieces
+
+    @_blind_to_probe(list)
+    async def search_message_passages(
+        self,
+        query_text: str,
+        *,
+        exclude_session_id: str | None = None,
+        hard_recency_days: int | None = None,
+        trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
+    ) -> list[Piece]:
+        """Find the passages of the original messages that fit a question (FRE-2001).
+
+        The full-text index ``turn_message_fulltext`` brings the best turns
+        (:meth:`message_candidate_turns`). Each message of a turn is redacted, then cut into
+        passages of about 1,100 characters, and the passages are ranked with the plain word
+        ranking of the study of FRE-1986. The best fill about 11,000 characters.
+
+        Args:
+            query_text: The question. Lucene special characters are escaped.
+            exclude_session_id: The session of the current conversation: the model has it already.
+            hard_recency_days: An explicit time window in days, or ``None`` for all history.
+            trace_id: Request trace id for log correlation.
+            user_id: Authenticated user UUID for visibility and ownership (FRE-229).
+            authenticated: Whether the request carries a verified identity.
+
+        Returns:
+            The chosen passages in time order. Empty when the service is disconnected, the query
+            holds no word, the caller has no ``user_id``, or nothing matches.
+
+        Raises:
+            RecallArmFailedError: The index query did not complete.
+        """
+        started = time.perf_counter()
+        pieces, turns, redaction_failures = await self._message_pieces(
+            query_text,
+            exclude_session_id=exclude_session_id,
+            hard_recency_days=hard_recency_days,
+            trace_id=trace_id,
+            user_id=user_id,
+            authenticated=authenticated,
+        )
         chosen = select_passages(pieces, query_text)
         log.info(
             "message_passages_search_completed",
             trace_id=trace_id,
-            passage_turns=len(rows),
+            passage_turns=turns,
             passages_considered=len(pieces),
             passages_chosen=len(chosen),
             passages_chars=sum(len(p.text) for p in chosen),

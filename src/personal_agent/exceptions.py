@@ -96,6 +96,15 @@ class AttachmentUnsupportedError(ValueError):
     """
 
 
+class FactsWriteFailedError(RuntimeError):
+    """Raised when the facts of a turn could not be stored (FRE-2002).
+
+    The consolidation writes the facts BEFORE the Turn node, and the Turn is the sign that a
+    capture is consolidated. A write that failed must stop the Turn write, so that the next run
+    extracts the capture again. Returning 0 would look like "no facts" and the Turn would seal the loss.
+    """
+
+
 class RecallArmFailedError(RuntimeError):
     """Raised when a recall arm cannot run to completion (ADR-0148 D1, FRE-1476).
 

@@ -630,6 +630,49 @@ def _passage_entitlement(passages: object) -> Entitlement | None:
     return found
 
 
+_FACT_FIELDS: frozenset[str] = frozenset({"date", "stated_by", "text", "about", "unconfirmed"})
+"""The keys of one ``facts`` item of ``search_memory`` (FRE-2002).
+
+Allowlisted, never a denylist, for the reason :data:`_PASSAGE_FIELDS` gives.
+"""
+
+
+def _fact_entitlement(facts: object) -> Entitlement | None:
+    """Classify the ``facts`` of one ``search_memory`` result by who stated them (FRE-2002).
+
+    A fact is a sentence that a turn stated about its subject. A fact that the user stated is
+    :attr:`Entitlement.USER_STATED`. A fact that the assistant stated is
+    :attr:`Entitlement.AGENT_DERIVED`, for the reason of :func:`_passage_entitlement`: it is the
+    model's earlier output, and it can come from a web page. The label ``stated_by`` is the
+    extractor's, and the extractor reads text that can hold an instruction, so a label never raises
+    trust alone: ``unconfirmed`` (set by the search when the words of the user do not support the
+    label ``user``, ADR-0098 AC-9) lowers the fact to the agent tier. A shape that is not fully
+    understood denies: an item that is not a mapping, a key outside :data:`_FACT_FIELDS`, a text
+    that is not a string, a list of names that is not a list, or a speaker that is not ``user``.
+
+    Args:
+        facts: The value under the ``facts`` key.
+
+    Returns:
+        ``None`` when the list is empty, else the most restrictive entitlement of its items.
+    """
+    if not isinstance(facts, list):
+        return Entitlement.AGENT_DERIVED
+    found: Entitlement | None = None
+    for fact in facts:
+        if (
+            not isinstance(fact, Mapping)
+            or not fact.keys() <= _FACT_FIELDS
+            or not isinstance(fact.get("text"), str)
+            or not isinstance(fact.get("about", []), list)
+            or fact.get("stated_by") != "user"
+            or fact.get("unconfirmed") is not None
+        ):
+            return Entitlement.AGENT_DERIVED
+        found = Entitlement.USER_STATED
+    return found
+
+
 def _search_memory_entitlement(content: str) -> Entitlement:
     """Classify one ``search_memory`` tool result by its Claims' and entities' terminus.
 
@@ -646,6 +689,10 @@ def _search_memory_entitlement(content: str) -> Entitlement:
     the whole call to :attr:`Entitlement.AGENT_DERIVED`; else any
     :attr:`Entitlement.USER_STATED` forces :attr:`Entitlement.USER_STATED`; else
     :attr:`Entitlement.EXTERNAL`.
+
+    **Facts (FRE-2002).** A call that carries ``facts`` follows the same rule through
+    :func:`_fact_entitlement`: a fact that the assistant stated, an ``unconfirmed`` one, or a shape
+    that is not understood makes the whole call :attr:`Entitlement.AGENT_DERIVED`.
 
     **Passages (FRE-2001).** A call that carries ``passages`` is as entitled as its least-entitled
     passage (:func:`_passage_entitlement`): one answer of the assistant makes the whole call
@@ -702,11 +749,15 @@ def _search_memory_entitlement(content: str) -> Entitlement:
         entities = value
 
     passage_entitlement = _passage_entitlement(parsed["passages"]) if "passages" in parsed else None
-    if passage_entitlement is Entitlement.AGENT_DERIVED:
+    fact_entitlement = _fact_entitlement(parsed["facts"]) if "facts" in parsed else None
+    if Entitlement.AGENT_DERIVED in (passage_entitlement, fact_entitlement):
         return Entitlement.AGENT_DERIVED
+    # Passages and facts are both words that someone said: a call that holds only them is as
+    # entitled as the least of them, and never above USER_STATED.
+    text_entitlement = passage_entitlement or fact_entitlement
 
     if not claims and not entities:
-        return passage_entitlement or Entitlement.EXTERNAL
+        return text_entitlement or Entitlement.EXTERNAL
 
     if any(not isinstance(claim, Mapping) for claim in claims):
         return Entitlement.AGENT_DERIVED
@@ -717,8 +768,8 @@ def _search_memory_entitlement(content: str) -> Entitlement:
     item_entitlements.extend(
         _entity_entitlement_of(entity) for entity in entities if isinstance(entity, Mapping)
     )
-    if passage_entitlement is not None:
-        item_entitlements.append(passage_entitlement)
+    if text_entitlement is not None:
+        item_entitlements.append(text_entitlement)
 
     if any(ent is Entitlement.AGENT_DERIVED for ent in item_entitlements):
         return Entitlement.AGENT_DERIVED

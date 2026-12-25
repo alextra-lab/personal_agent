@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from personal_agent.captains_log.capture import TaskCapture, read_captures
+from personal_agent.captains_log.capture import (
+    TaskCapture,
+    list_capture_files,
+    read_capture_file,
+    read_captures,
+)
 from personal_agent.config import resolve_role_model_key
 from personal_agent.config.settings import get_settings
 from personal_agent.cost_gate import BudgetDenied
@@ -25,6 +30,7 @@ from personal_agent.events import (
     MemoryEntitiesUpdatedEvent,
     get_event_bus,
 )
+from personal_agent.exceptions import FactsWriteFailedError
 from personal_agent.memory.models import Claim, Entity, Relationship, SessionNode, Stance, TurnNode
 from personal_agent.memory.promote import run_promotion_pipeline
 from personal_agent.memory.provenance import (
@@ -209,6 +215,56 @@ class SecondBrainConsolidator:
             # In CLI mode, this will create a temporary connection
             pass
 
+    async def _unconsolidated_captures(
+        self,
+        start_date: datetime,
+        end_date: datetime,
+        limit: int,
+        *,
+        trace_id: str,
+    ) -> list[TaskCapture]:
+        """Return the newest captures of a window that no Turn holds yet, at most ``limit`` (FRE-2002).
+
+        A run still extracts at most ``limit`` captures, so a run is never longer than before. The
+        captures that need no extraction do not use the limit: one query tells which ids a Turn
+        holds, and a file is parsed only when its id is not among them. A capture that is never
+        consolidated (a failed turn, a probe turn) does not use the limit either. So every capture
+        that is not consolidated yet is reached in one of the next runs.
+
+        Args:
+            start_date: Start of the window.
+            end_date: End of the window.
+            limit: The most captures to return.
+            trace_id: Trace id of the consolidation run, for log lines.
+
+        Returns:
+            The captures, newest day first and newest file first within a day.
+        """
+        if not self.memory_service.connected:
+            await self.memory_service.connect()
+        files = list_capture_files(start_date, end_date)
+        consolidated = await self.memory_service.existing_turn_ids(
+            [stem for stem, _ in files], trace_id=trace_id
+        )
+        selected: list[TaskCapture] = []
+        for stem, path in files:
+            if stem in consolidated:
+                continue
+            capture = read_capture_file(path)
+            if capture is None or capture.probe_turn or capture.outcome == "failed":
+                continue
+            selected.append(capture)
+            if len(selected) >= limit:
+                break
+        log.info(
+            "consolidation_window_scanned",
+            captures_in_window=len(files),
+            captures_consolidated=len(consolidated),
+            captures_selected=len(selected),
+            trace_id=trace_id,
+        )
+        return selected
+
     async def consolidate_recent_captures(
         self,
         days: int = 7,
@@ -235,6 +291,14 @@ class SecondBrainConsolidator:
             end_date = datetime.now(timezone.utc)
             start_date = end_date - timedelta(days=days)
             captures = read_captures(start_date=start_date, end_date=end_date, limit=limit)
+            if len(captures) >= limit:
+                # FRE-2002: the read stops at ``limit`` captures, whatever they are. The captures
+                # that a Turn holds already, and the ones that are never consolidated (failed,
+                # probe), would fill every later read in the same way, and the older captures of a
+                # busy day would never be reached. Choose among the whole window instead.
+                captures = await self._unconsolidated_captures(
+                    start_date, end_date, limit, trace_id=run_trace_id
+                )
 
             if not captures:
                 log.info("no_captures_to_consolidate", days=days, trace_id=run_trace_id)
@@ -266,6 +330,7 @@ class SecondBrainConsolidator:
             relationships_created = 0
             stances_created = 0
             claims_created = 0
+            facts_created = 0
             entities_dispatched_ephemeral = 0
             entities_dispatched_finding = 0
             entities_dispatch_finding_failed = 0
@@ -361,6 +426,7 @@ class SecondBrainConsolidator:
                         relationships_created += result.get("relationships_created", 0)
                         stances_created += result.get("stances_created", 0)
                         claims_created += result.get("claims_created", 0)
+                        facts_created += result.get("facts_created", 0)
                         entities_dispatched_ephemeral += result.get(
                             "entities_dispatched_ephemeral", 0
                         )
@@ -422,6 +488,7 @@ class SecondBrainConsolidator:
                 "relationships_created": relationships_created,
                 "stances_created": stances_created,
                 "claims_created": claims_created,
+                "facts_created": facts_created,
                 "entities_promoted": entities_promoted,
                 "entities_dispatched_ephemeral": entities_dispatched_ephemeral,
                 "entities_dispatched_finding": entities_dispatched_finding,
@@ -957,9 +1024,48 @@ class SecondBrainConsolidator:
         # This is a transient attribute — not part of the Pydantic model — used only during write.
         object.__setattr__(turn, "_entity_data", canonical_entity_data)
 
+        # FRE-2002: the facts of the turn, as :Fact nodes with who said them. They are written
+        # BEFORE the Turn, after the entities (so that the ABOUT edges find the canonical names).
+        # The Turn is the sign that a capture is consolidated: the next run skips a capture whose
+        # Turn exists. A crash after the Turn would lose the facts for good. With the Turn last, a
+        # crash or a failed facts write leaves a capture with no Turn, the next run extracts it
+        # again, and the idempotent write (it stores nothing when the turn has facts) keeps the
+        # first set. An entity that was dispatched away from Core has no node to point to.
+        dispatched_away_names = {e.get("name", "") for e in ephemeral_entities if e.get("name")} | {
+            e.get("name", "") for e in finding_entities if e.get("name")
+        }
+        facts_created = 0
+        facts_stored_ok = True
+        extracted_facts = extraction_result.get("facts") or []
+        if extracted_facts:
+            try:
+                facts_created = await self.memory_service.write_facts(
+                    [
+                        {
+                            **fact,
+                            "anchors": list(
+                                dict.fromkeys(
+                                    canonical_by_raw.get(name, name)
+                                    for name in fact.get("about", [])
+                                    if name not in dispatched_away_names
+                                )
+                            ),
+                        }
+                        for fact in extracted_facts
+                    ],
+                    turn_id=capture.trace_id,
+                    session_id=capture.session_id,
+                    user_id=capture.user_id,
+                    visibility=visibility,
+                    extractor_model=extractor_model,
+                    trace_id=capture.trace_id,
+                )
+            except FactsWriteFailedError:
+                facts_stored_ok = False
+
         # FRE-1115: the result was previously discarded, so a failed Turn write was still
         # reported as one created turn.
-        turn_written = await self.memory_service.create_conversation(
+        turn_written = facts_stored_ok and await self.memory_service.create_conversation(
             turn,
             user_id=capture.user_id,
             visibility=visibility,
@@ -974,7 +1080,11 @@ class SecondBrainConsolidator:
                 capture_trace_id=capture.trace_id,
                 trace_id=capture.trace_id,
                 session_id=capture.session_id,
-                reason="create_conversation reported failure; entities written without a Turn",
+                reason=(
+                    "create_conversation reported failure; entities written without a Turn"
+                    if facts_stored_ok
+                    else "the facts were not stored; the Turn is not written, so the next run tries again"
+                ),
             )
 
         relationship_element_ids: list[str] = list(
@@ -1031,9 +1141,6 @@ class SecondBrainConsolidator:
         # silently no-op (endpoint never written) or, worse, splice an edge onto an
         # unrelated pre-existing Core entity that happens to share the dispatched-away
         # entity's name from a prior turn.
-        dispatched_away_names = {e.get("name", "") for e in ephemeral_entities if e.get("name")} | {
-            e.get("name", "") for e in finding_entities if e.get("name")
-        }
         relationships_created = 0
         relationships_dispatch_skipped = 0
         for rel_data in extraction_result.get("relationships", []):
@@ -1160,6 +1267,7 @@ class SecondBrainConsolidator:
             "relationships_none_with_sources": relationships_none_with_sources,
             "stances_created": stances_created,
             "claims_created": claims_created,
+            "facts_created": facts_created,
             "entity_ids": entity_ids,
             "relationship_element_ids": list(dict.fromkeys(relationship_element_ids)),
             "entities_dispatched_ephemeral": entities_dispatched_ephemeral,

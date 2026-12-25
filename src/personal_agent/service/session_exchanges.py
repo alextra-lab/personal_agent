@@ -36,7 +36,6 @@ from personal_agent.orchestrator.session_history import (
 )
 from personal_agent.service.database import AsyncSessionLocal
 from personal_agent.service.repositories.session_repository import SessionRepository
-from personal_agent.service.tool_result_versions import schedule_version_writer
 
 log = structlog.get_logger(__name__)
 
@@ -170,7 +169,3 @@ async def save_turn_exchange(
             session_id=str(session_id),
             error_type=type(exc).__name__,
         )
-    else:
-        # FRE-1993: the writer of the short versions starts after the exchange is stored. It starts
-        # nothing with the switch off or with a paid primary.
-        schedule_version_writer(session_id)

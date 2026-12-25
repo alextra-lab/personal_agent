@@ -281,7 +281,9 @@ evicts a result, the one line can give way to a short version that the local mod
 the question of that turn in view. In the study of FRE-1986 this lifted the answers from 33 to 39 of
 40, with the search kept.
 
-* **The writer** (`service/tool_result_versions.py`). A task starts after `save_turn_exchange`. It
+* **The writer** (`service/tool_result_versions.py`). A task starts at the end of each turn, from both entries of a turn (`schedule_version_writer`). It
+  waits until the answer row of its turn is stored, because the history attaches an exchange at
+  its answer row, and the plan must see the turn that just ended. It then
   lists its work from the table: whole results of a tool above 1,500 estimated tokens, not marked
   as evicted, with no version, oldest first, in the turns that the history still holds
   (`pending_results`, `plan_versions`). It starts only when the history is above half of the limit.
@@ -316,6 +318,11 @@ the question of that turn in view. In the study of FRE-1986 this lifted the answ
   An eviction that shows versions can leave the history above the target, because a version is
   larger than the one line. A second pass then drops whole old turns, in the same blocks, from the
   floor with the new marks. The marks of the turns that leave stay stored.
+* **Known limits (owner decisions).** One global task runs at a time for the whole service: there is
+  one user, and the model server has three slots. The work goes oldest first, with no memory of
+  what was tried: a result that gave a rejected answer is listed again by the next run, at its
+  place in the order. The effect of a call without `X-Session-Id` on the slot of the server that
+  holds the cache of the conversation is not verified.
 * **Not covered.** The results of the harness (recalled memory, earlier results) and a "not kept"
   line get no version. A result of 1,500 tokens or less gets none.
 

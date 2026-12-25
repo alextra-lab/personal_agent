@@ -50,6 +50,10 @@ _SLOT_WAIT_SECONDS = 120.0
 #: The wall-clock bound of one call: a prefill of a large result and 2,000 tokens of output.
 _CALL_TIMEOUT_SECONDS = 300.0
 
+#: How long the task waits for the answer row of its turn, and how often it looks.
+_ANSWER_WAIT_SECONDS = 60.0
+_ANSWER_POLL_SECONDS = 0.5
+
 #: The running writer. One at a time, and a strong reference so that the task is not collected.
 _task: asyncio.Task[None] | None = None
 
@@ -77,14 +81,18 @@ def cancel_version_writer() -> bool:
     return True
 
 
-def schedule_version_writer(session_id: UUID) -> None:
+def schedule_version_writer(session_id: UUID, trace_id: str) -> None:
     """Start the writer for a session, when the switches are on and the primary is local.
 
-    The deployment is resolved here, inside the turn, where the per-turn selection is live. A
-    paid primary starts nothing. A fault is logged and never reaches the turn.
+    Both entries of a turn call this at their end, after the exchange is stored and the answer
+    row is stored or on its way. The task waits for the row of ``trace_id`` before it plans, so the
+    plan sees the turn that just ended. The deployment is resolved here, inside the turn, where the
+    per-turn selection is live. A paid primary starts nothing. A fault is logged and never reaches
+    the turn.
 
     Args:
         session_id: The session whose results get versions.
+        trace_id: The trace of the turn that just ended.
     """
     global _task
     if not versions_enabled():
@@ -94,10 +102,11 @@ def schedule_version_writer(session_id: UUID) -> None:
         if deployment is None or not deployment.is_local:
             return
         cancel_version_writer()
-        _task = asyncio.create_task(_run(session_id, deployment.deployment_key))
+        _task = asyncio.create_task(_run(session_id, deployment.deployment_key, trace_id))
     except Exception as exc:  # noqa: BLE001 - the writer is an extra, the turn goes on
         log.warning(
             "short_version_writer_not_started",
+            trace_id=trace_id,
             session_id=str(session_id),
             error_type=type(exc).__name__,
         )
@@ -113,12 +122,32 @@ async def _read(session_id: UUID) -> tuple[list[dict[str, Any]], list[Any]]:
     return rows, exchanges
 
 
+async def _read_after_answer(
+    session_id: UUID, trace_id: str
+) -> tuple[list[dict[str, Any]], list[Any]] | None:
+    """Read the table once the answer row of the turn is stored.
+
+    Returns:
+        The rows and the exchanges, or None when the row did not come within the wait. The next
+        turn then lists the work again.
+    """
+    deadline = asyncio.get_running_loop().time() + _ANSWER_WAIT_SECONDS
+    while True:
+        rows, exchanges = await _read(session_id)
+        if any(r.get("role") == "assistant" and r.get("trace_id") == trace_id for r in rows):
+            return rows, exchanges
+        if asyncio.get_running_loop().time() >= deadline:
+            return None
+        await asyncio.sleep(_ANSWER_POLL_SECONDS)
+
+
 def _model_call(model_key: str) -> Any:
     """Return the function that sends one instruction to the local model.
 
     The client is the deployment of the primary in its ``worker`` mode. The call has no session
-    id, so no ``X-Session-Id`` header goes with it: the conversation of the owner keeps its slot
-    of the server.
+    id, so the code leaves out the ``X-Session-Id`` header. Whether that keeps the slot of the
+    server that holds the cache of the conversation is NOT verified: the effect on the slot of the
+    server is unknown.
     """
     from personal_agent.llm_client.factory import get_llm_client_for_key  # noqa: PLC0415
 
@@ -147,10 +176,14 @@ def _model_call(model_key: str) -> Any:
     return call
 
 
-async def _run(session_id: UUID, model_key: str) -> None:
+async def _run(session_id: UUID, model_key: str, trace_id: str) -> None:
     """Write the missing versions of one session. Ends when the work is done or on a fault."""
     try:
-        rows, exchanges = await _read(session_id)
+        read = await _read_after_answer(session_id, trace_id)
+        if read is None:
+            log.info("short_version_writer_no_answer_row", trace_id=trace_id)
+            return
+        rows, exchanges = read
         pending = await asyncio.to_thread(
             plan_versions,
             rows,
@@ -169,6 +202,7 @@ async def _run(session_id: UUID, model_key: str) -> None:
         report = await write_versions(pending, call=_model_call(model_key), store=store)
         log.info(
             "short_versions_written",
+            trace_id=trace_id,
             session_id=str(session_id),
             pending=len(pending),
             stored=report.stored,
@@ -177,9 +211,12 @@ async def _run(session_id: UUID, model_key: str) -> None:
             failed=report.failed,
         )
     except asyncio.CancelledError:
-        log.info("short_version_writer_cancelled", session_id=str(session_id))
+        log.info("short_version_writer_cancelled", trace_id=trace_id, session_id=str(session_id))
         raise
     except Exception as exc:  # noqa: BLE001 - a lost version costs the one line, nothing else
         log.warning(
-            "short_version_writer_failed", session_id=str(session_id), error_type=type(exc).__name__
+            "short_version_writer_failed",
+            trace_id=trace_id,
+            session_id=str(session_id),
+            error_type=type(exc).__name__,
         )

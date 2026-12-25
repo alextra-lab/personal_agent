@@ -76,7 +76,10 @@ from personal_agent.service.probe_cap import refuse_when_probe_cap_spent
 from personal_agent.service.repositories.session_repository import SessionRepository
 from personal_agent.service.request_tasks import current_request_task, get_request_task_registry
 from personal_agent.service.session_exchanges import load_turn_history, save_turn_exchange
-from personal_agent.service.tool_result_versions import cancel_version_writer
+from personal_agent.service.tool_result_versions import (
+    cancel_version_writer,
+    schedule_version_writer,
+)
 from personal_agent.service.turn_place_ingress import build_turn_place
 from personal_agent.sysgraph import SysgraphRepository, set_default_sysgraph_repo
 from personal_agent.telemetry import add_elasticsearch_handler, get_logger
@@ -887,6 +890,10 @@ async def _process_chat_stream_background(
                     await _append_assistant_directly()
             else:
                 await _append_assistant_directly()
+
+            # FRE-1993: the writer of the short versions starts at the end of the turn. It waits
+            # for the answer row, so its plan sees this turn. A fault never reaches the turn.
+            schedule_version_writer(session_uuid, trace_id)
 
     except TimeoutError as e:
         if deadline.expired():
@@ -3273,6 +3280,9 @@ async def _chat_impl(
             )
         )
         _pending_append_tasks[sid] = task
+
+    # FRE-1993: the writer of the short versions starts at the end of the turn (see the stream path).
+    schedule_version_writer(session.session_id, trace_id)
 
     return {
         "session_id": str(session.session_id),

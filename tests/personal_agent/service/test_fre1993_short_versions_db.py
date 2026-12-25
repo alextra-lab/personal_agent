@@ -73,7 +73,6 @@ async def maker() -> AsyncIterator[Maker]:
         patch.object(session_exchanges, "AsyncSessionLocal", factory),
         patch.object(tool_result_versions, "AsyncSessionLocal", factory),
         patch.object(session_exchanges, "resolve_active_deployment", return_value=_LOCAL),
-        patch.object(session_exchanges, "schedule_version_writer", lambda _sid: None),
     ):
         yield factory
     await factory.kw["bind"].dispose()
@@ -86,7 +85,6 @@ async def maker_0058_only() -> AsyncIterator[Maker]:
     with (
         patch.object(session_exchanges, "AsyncSessionLocal", factory),
         patch.object(session_exchanges, "resolve_active_deployment", return_value=_LOCAL),
-        patch.object(session_exchanges, "schedule_version_writer", lambda _sid: None),
     ):
         yield factory
     await factory.kw["bind"].dispose()
@@ -389,13 +387,13 @@ async def test_the_writer_runs_end_to_end_against_the_table(
     try:
         await _seed(maker, sid, first, second)
         with patch.object(tool_result_versions, "_model_call", return_value=call):
-            await tool_result_versions._run(sid, "local-model")
+            await tool_result_versions._run(sid, "local-model", "t2")
         stored = await _read(maker, sid)
         assert call.await_count == 2
         assert stored["t1"].versions == {_call_id(first): _VERSION}
         assert stored["t2"].versions == {_call_id(second): _VERSION}
         with patch.object(tool_result_versions, "_model_call", return_value=call):
-            await tool_result_versions._run(sid, "local-model")
+            await tool_result_versions._run(sid, "local-model", "t2")
         assert call.await_count == 2, "a result with a version is not asked for again"
     finally:
         await _drop(maker, sid)

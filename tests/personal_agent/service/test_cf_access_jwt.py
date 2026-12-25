@@ -484,8 +484,7 @@ async def test_concurrent_unknown_kids_share_one_forced_fetch(
     server.hold = asyncio.Event()  # the next fetch blocks until we release it
 
     tasks = [
-        asyncio.create_task(verifier.verify(_sign(rsa_key, kid=f"unknown-{i}")))
-        for i in range(10)
+        asyncio.create_task(verifier.verify(_sign(rsa_key, kid=f"unknown-{i}"))) for i in range(10)
     ]
     await server.started.wait()  # the TTL refresh holds the lock
     for _ in range(5):

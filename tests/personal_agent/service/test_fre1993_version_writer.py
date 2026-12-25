@@ -125,7 +125,7 @@ class TestWriterStarts:
             patch.object(tool_result_versions, "resolve_active_deployment", return_value=_PAID),
             patch("personal_agent.llm_client.factory.get_llm_client_for_key", factory),
         ):
-            schedule_version_writer(_SESSION)
+            schedule_version_writer(_SESSION, "t1")
             assert tool_result_versions._task is None
             await asyncio.sleep(0)
         factory.assert_not_called()
@@ -134,7 +134,7 @@ class TestWriterStarts:
     async def test_an_unresolved_deployment_gets_no_writer(self) -> None:
         """A deployment that cannot be resolved reads as paid."""
         with patch.object(tool_result_versions, "resolve_active_deployment", return_value=None):
-            schedule_version_writer(_SESSION)
+            schedule_version_writer(_SESSION, "t1")
         assert tool_result_versions._task is None
 
     @pytest.mark.parametrize("keep,short", [(False, True), (True, False)])
@@ -146,7 +146,7 @@ class TestWriterStarts:
         monkeypatch.setattr(settings, "conversation_short_versions", short)
         resolver = MagicMock(return_value=_LOCAL)
         with patch.object(tool_result_versions, "resolve_active_deployment", resolver):
-            schedule_version_writer(_SESSION)
+            schedule_version_writer(_SESSION, "t1")
         resolver.assert_not_called()
         assert tool_result_versions._task is None
 
@@ -159,7 +159,7 @@ class TestWriterStarts:
             patch.object(tool_result_versions, "resolve_active_deployment", return_value=_LOCAL),
             patch.object(tool_result_versions, "_model_call", return_value=call) as model_call,
         ):
-            schedule_version_writer(_SESSION)
+            schedule_version_writer(_SESSION, "t1")
             await _join()
         model_call.assert_called_once_with("local-model")
         assert call.await_count == 2
@@ -178,7 +178,7 @@ class TestWriterStarts:
             patch.object(tool_result_versions, "resolve_active_deployment", return_value=_LOCAL),
             patch.object(tool_result_versions, "_model_call", return_value=call),
         ):
-            schedule_version_writer(_SESSION)
+            schedule_version_writer(_SESSION, "t1")
             await _join()
         call.assert_not_awaited()
 
@@ -195,9 +195,84 @@ class TestWriterStarts:
             patch.object(tool_result_versions, "resolve_active_deployment", return_value=_LOCAL),
             patch.object(tool_result_versions, "_model_call", return_value=call),
         ):
-            schedule_version_writer(_SESSION)
+            schedule_version_writer(_SESSION, "t1")
             await _join()
         assert {t for t, _, _ in store.written}.isdisjoint(loaded.dropped_traces)
+
+
+@pytest.mark.asyncio
+class TestTheWriterSeesTheTurnThatJustEnded:
+    """The plan sees a turn only at its answer row, so the writer waits for the row of its turn."""
+
+    async def test_the_exchange_stored_then_the_answer_row_stored_then_the_plan_sees_the_turn(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The real order of a turn: exchange, writer start, answer row.
+
+        Before the row, the history is the first turn alone, under half of the limit, and a plan
+        would write nothing. The page of the new turn is what fills the history.
+        """
+        monkeypatch.setattr(tool_result_versions, "_ANSWER_POLL_SECONDS", 0.01)
+        first, second = _exchange(1, 1_500), _exchange(2, 5_000)
+        rows = _rows(1) + [{"role": "user", "content": "question 2", "trace_id": "t2"}]
+        store = _Store(rows, [first, second])
+        assert load_history(rows, [first, second], limit_tokens=8_000).estimated_tokens < 4_000
+        call = AsyncMock(return_value=VersionReply("price: 5", "stop", 20))
+        with (
+            store.patch(),
+            patch.object(tool_result_versions, "resolve_active_deployment", return_value=_LOCAL),
+            patch.object(tool_result_versions, "_model_call", return_value=call),
+        ):
+            schedule_version_writer(_SESSION, "t2")
+            await asyncio.sleep(0.05)
+            assert call.await_count == 0, "the writer plans nothing before the answer row"
+            rows.append({"role": "assistant", "content": "answer 2", "trace_id": "t2"})
+            await _join()
+        assert {t for t, _, _ in store.written} == {"t1", "t2"}
+
+    async def test_a_turn_with_no_answer_row_in_time_writes_nothing_and_raises_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The next turn lists the work again."""
+        monkeypatch.setattr(tool_result_versions, "_ANSWER_POLL_SECONDS", 0.01)
+        monkeypatch.setattr(tool_result_versions, "_ANSWER_WAIT_SECONDS", 0.05)
+        store = _Store(_rows(1)[:1], [_exchange(1)])
+        call = AsyncMock(return_value=VersionReply("x", "stop", 1))
+        with (
+            store.patch(),
+            patch.object(tool_result_versions, "resolve_active_deployment", return_value=_LOCAL),
+            patch.object(tool_result_versions, "_model_call", return_value=call),
+        ):
+            schedule_version_writer(_SESSION, "t1")
+            await _join()
+        call.assert_not_awaited()
+        assert store.written == []
+
+    async def test_a_fault_in_the_start_never_reaches_the_turn(self) -> None:
+        """The start is an extra: it logs and returns."""
+        with patch.object(
+            tool_result_versions, "resolve_active_deployment", side_effect=RuntimeError("config")
+        ):
+            schedule_version_writer(_SESSION, "t1")
+        assert tool_result_versions._task is None
+
+    def test_the_save_does_not_start_the_writer_and_both_entries_start_it_at_their_end(
+        self,
+    ) -> None:
+        """One function, called by both entries after the answer row is stored or on its way."""
+        from personal_agent.service import app
+
+        assert not hasattr(session_exchanges, "schedule_version_writer")
+        stream = inspect.getsource(app._process_chat_stream_background)
+        assert stream.index("schedule_version_writer(") > stream.rindex(
+            "_append_assistant_directly()"
+        )
+        assert stream.index("schedule_version_writer(") > stream.index("save_turn_exchange(")
+        chat = inspect.getsource(app._chat_impl)
+        assert chat.index("schedule_version_writer(") > chat.index(
+            "_pending_append_tasks[sid] = task"
+        )
+        assert chat.index("schedule_version_writer(") > chat.index("save_turn_exchange(")
 
 
 @pytest.mark.asyncio
@@ -224,7 +299,7 @@ class TestNewTurnCancelsTheWriter:
             patch.object(tool_result_versions, "resolve_active_deployment", return_value=_LOCAL),
             patch.object(tool_result_versions, "_model_call", return_value=call),
         ):
-            schedule_version_writer(_SESSION)
+            schedule_version_writer(_SESSION, "t1")
             task = tool_result_versions._task
             assert task is not None
             await asyncio.wait_for(started.wait(), 2)
@@ -251,10 +326,10 @@ class TestNewTurnCancelsTheWriter:
             patch.object(tool_result_versions, "resolve_active_deployment", return_value=_LOCAL),
             patch.object(tool_result_versions, "_model_call", return_value=call),
         ):
-            schedule_version_writer(_SESSION)
+            schedule_version_writer(_SESSION, "t1")
             first = tool_result_versions._task
             await asyncio.wait_for(started.wait(), 2)
-            schedule_version_writer(_SESSION)
+            schedule_version_writer(_SESSION, "t1")
             second = tool_result_versions._task
             assert first is not second
             await asyncio.sleep(0)
@@ -378,23 +453,20 @@ class TestSwitchOffIsToday:
     async def test_a_save_with_the_switch_off_marks_with_no_version_column(
         self, monkeypatch: pytest.MonkeyPatch, fake_db: type[_FakeRepo]
     ) -> None:
-        """The in-turn marks use the old statement, and no writer starts."""
+        """The in-turn marks use the old statement."""
         monkeypatch.setattr(settings, "conversation_short_versions", False)
-        scheduled = MagicMock()
-        with patch.object(session_exchanges, "schedule_version_writer", scheduled):
-            await session_exchanges.save_turn_exchange(
-                _SESSION,
-                {
-                    "tool_rounds": [[RetainedCall("fetch_url", {"url": "u"}, "lorem " * 3_000)]],
-                    "evicted_results": [("t0", "c0")],
-                },
-                trace_id="t1",
-            )
+        await session_exchanges.save_turn_exchange(
+            _SESSION,
+            {
+                "tool_rounds": [[RetainedCall("fetch_url", {"url": "u"}, "lorem " * 3_000)]],
+                "evicted_results": [("t0", "c0")],
+            },
+            trace_id="t1",
+        )
         repo = fake_db.last
         assert repo is not None and repo.marks == [
             {"marks": (("t0", "c0"),), "keep_versions": None}
         ]
-        scheduled.assert_called_once_with(_SESSION)
 
 
 @pytest.mark.asyncio
@@ -426,49 +498,8 @@ class TestSwitchOn:
 
     async def test_the_in_turn_marks_drop_the_versions(self, fake_db: type[_FakeRepo]) -> None:
         """The compaction of a turn shows the one line, so its mark keeps no version."""
-        with patch.object(session_exchanges, "schedule_version_writer", MagicMock()):
-            await session_exchanges.save_turn_exchange(
-                _SESSION, {"evicted_results": [("t0", "c0")]}, trace_id="t1"
-            )
+        await session_exchanges.save_turn_exchange(
+            _SESSION, {"evicted_results": [("t0", "c0")]}, trace_id="t1"
+        )
         repo = fake_db.last
         assert repo is not None and repo.marks == [{"marks": (("t0", "c0"),), "keep_versions": ()}]
-
-    async def test_the_writer_starts_after_the_exchange_is_stored(
-        self, fake_db: type[_FakeRepo]
-    ) -> None:
-        """The order: store the exchange, then schedule the writer."""
-        order: list[str] = []
-        original = _FakeRepo.add_tool_exchange
-
-        async def add(self: _FakeRepo, sid: Any, exchange: Any) -> None:
-            order.append("stored")
-            await original(self, sid, exchange)
-
-        with (
-            patch.object(_FakeRepo, "add_tool_exchange", add),
-            patch.object(
-                session_exchanges,
-                "schedule_version_writer",
-                side_effect=lambda _sid: order.append("scheduled"),
-            ),
-        ):
-            await session_exchanges.save_turn_exchange(
-                _SESSION,
-                {"tool_rounds": [[RetainedCall("fetch_url", {"url": "u"}, "lorem " * 50)]]},
-                trace_id="t1",
-            )
-        assert order == ["stored", "scheduled"]
-
-    async def test_a_failed_store_starts_no_writer(self, fake_db: type[_FakeRepo]) -> None:
-        """A fault in the store leaves the turn answer-only, with no writer."""
-        scheduled = MagicMock()
-        with (
-            patch.object(_FakeRepo, "add_tool_exchange", AsyncMock(side_effect=RuntimeError("db"))),
-            patch.object(session_exchanges, "schedule_version_writer", scheduled),
-        ):
-            await session_exchanges.save_turn_exchange(
-                _SESSION,
-                {"tool_rounds": [[RetainedCall("fetch_url", {"url": "u"}, "lorem " * 50)]]},
-                trace_id="t1",
-            )
-        scheduled.assert_not_called()

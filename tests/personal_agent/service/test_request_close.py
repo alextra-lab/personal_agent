@@ -692,7 +692,9 @@ async def test_a_sender_skips_a_degraded_sentinel_decided_for_another_connection
     client = env.connect(env.new_session())
     queue = client.conn.outbound_queue
     generation = client.conn.generation
-    queue.put_nowait({"type": DONE_SENTINEL_TYPE, "trace_id": "stale", "generation": generation + 1})
+    queue.put_nowait(
+        {"type": DONE_SENTINEL_TYPE, "trace_id": "stale", "generation": generation + 1}
+    )
     queue.put_nowait({"type": DONE_SENTINEL_TYPE, "trace_id": "own", "generation": generation})
 
     assert client.sender is not None

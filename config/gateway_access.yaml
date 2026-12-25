@@ -8,6 +8,11 @@
 #   scopes     : list of granted permission scopes
 #   rate_limit : max requests per hour (integer or "N/hour")
 #
+# The scope observations:read_all (FRE-2007) is for a caller with no person behind it: a server to
+# server token, an external agent, a local tool. With only observations:read a caller reads the
+# rows of its own user, by the verified identity of the login. The token of the app page
+# (pwa-client) is in every signed-in browser and NEVER holds observations:read_all.
+#
 # In local dev (gateway_auth_enabled: false) tokens are ignored.
 # For production, inject secrets via environment variables.
 
@@ -19,6 +24,7 @@ tokens:
       - knowledge:write
       - sessions:read
       - observations:read
+      - observations:read_all  # FRE-2007: server to server, no person
     rate_limit: 100
 
   - name: pwa-client
@@ -38,4 +44,5 @@ tokens:
       - knowledge:write
       - sessions:read
       - observations:read
+      - observations:read_all  # FRE-2007: server to server, no person
     rate_limit: "500/hour"

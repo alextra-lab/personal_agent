@@ -147,6 +147,7 @@ def test_recent_returns_rows_no_filters() -> None:
         "label_lie": False,
         "fallback_triggered": False,
         "not_reconciled": False,
+        "viewer": None,  # FRE-2007: a service token (here the auth-off token) reads every row
     }
 
 

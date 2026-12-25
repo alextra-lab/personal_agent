@@ -7,9 +7,11 @@ decomposition turn's sub-agents — what each was fed (input-context breakdown +
 memory presence), task/mode/tools granted-vs-used, full output + injected digest +
 truncation ratio — are reconstructable in one call without raw ES queries.
 
-Three endpoints, all requiring the ``observations:read`` scope (these are system
-observability rows, not user content — consistent with the sibling ES
-``/observations/*`` and ``/observations/route-traces/*`` surfaces):
+Three endpoints, all requiring the ``observations:read`` scope. A capture holds the task, the
+context and the output of a helper, so it is the content of one user's turn (FRE-2007): a
+person reads the captures of the sessions of its own user, and the owner also the captures of
+no session; a token with ``observations:read_all`` (server to server) reads all. A capture has
+no ``user_id``, so the owner of its ``session_id`` decides (``gateway/observation_scope.py``):
 
 - ``GET /recent`` — recent-N captures, newest first; optional ``failed_only`` restricts
   to sub-agents that errored or produced an empty digest.
@@ -31,6 +33,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from personal_agent.captains_log.capture import SUBAGENT_CAPTURES_INDEX_PREFIX
 from personal_agent.gateway.auth import TokenInfo, require_scope
 from personal_agent.gateway.errors import service_unavailable
+from personal_agent.gateway.observation_scope import (
+    ObservationScope,
+    observation_scope,
+    session_ids_of,
+    visible_rows,
+    with_filter,
+)
 from personal_agent.gateway.rate_limiting import get_rate_limiter
 from personal_agent.telemetry.trace import SystemTraceContext
 
@@ -108,24 +117,52 @@ def _flatten_hit(hit: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-async def _search(es: Any, body: dict[str, Any], trace_id: str) -> list[dict[str, Any]]:
+async def _scope_clause(request: Request, scope: ObservationScope) -> dict[str, Any] | None:
+    """Return the Elasticsearch filter that keeps the captures of the caller's sessions.
+
+    Args:
+        request: FastAPI request, for the session lookup.
+        scope: The rows that the caller may read.
+
+    Returns:
+        ``None`` for a service. For a user: the user's sessions. For the owner: every session
+        that another user does not own.
+    """
+    if scope.system:
+        return None
+    if scope.is_owner:
+        others = await session_ids_of(request, scope, others=True)
+        return {"bool": {"must_not": {"terms": {"session_id": others}}}} if others else None
+    return {"terms": {"session_id": await session_ids_of(request, scope, others=False)}}
+
+
+async def _search(
+    es: Any,
+    body: dict[str, Any],
+    trace_id: str,
+    request: Request,
+    scope: ObservationScope,
+) -> list[dict[str, Any]]:
     """Run an ES search against the sub-agent captures index, mapping errors to 503.
 
     Args:
         es: The Elasticsearch client.
         body: The ES query body.
         trace_id: Request trace id for error-log correlation.
+        request: FastAPI request, for the session lookup (FRE-2007).
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
-        Flattened hit dicts.
+        Flattened hit dicts that the caller may read.
 
     Raises:
         HTTPException(503): When the ES query fails.
     """
     try:
-        resp = await es.search(index=_INDEX, body={**body, "_source": {"excludes": _NOT_SERVED}})
+        scoped = {**body, "query": with_filter(body["query"], await _scope_clause(request, scope))}
+        resp = await es.search(index=_INDEX, body={**scoped, "_source": {"excludes": _NOT_SERVED}})
         hits = resp.get("hits", {}).get("hits", [])
-        return [_flatten_hit(h) for h in hits]
+        return await visible_rows(request, [_flatten_hit(h) for h in hits], scope)
     except Exception as exc:
         log.error("gateway_sub_agent_captures_failed", error=str(exc), trace_id=trace_id)
         raise service_unavailable("Elasticsearch query failed") from exc
@@ -142,6 +179,7 @@ async def list_recent_sub_agent_captures(
     limit: int = 50,
     failed_only: bool = False,
     token: TokenInfo = Depends(require_scope("observations:read")),  # noqa: B008
+    scope: ObservationScope = Depends(observation_scope),  # noqa: B008
 ) -> list[dict[str, Any]]:
     """Return the most recent sub-agent captures, newest first.
 
@@ -150,6 +188,7 @@ async def list_recent_sub_agent_captures(
         limit: Maximum captures to return (clamped to ``_MAX_LIMIT``; must be >= 1).
         failed_only: Restrict to sub-agents that failed (errored / empty digest).
         token: Validated bearer token with ``observations:read`` scope.
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
         List of serialized sub-agent capture docs, newest first.
@@ -175,7 +214,7 @@ async def list_recent_sub_agent_captures(
         "sort": [{"timestamp": {"order": "desc"}}, {"task_id": {"order": "asc"}}],
         "query": {"bool": {"must": must}},
     }
-    return await _search(es, body, ctx.trace_id)
+    return await _search(es, body, ctx.trace_id, request, scope)
 
 
 @router.get("/session/{session_id}")
@@ -184,6 +223,7 @@ async def list_sub_agent_captures_by_session(
     session_id: str,
     limit: int = 50,
     token: TokenInfo = Depends(require_scope("observations:read")),  # noqa: B008
+    scope: ObservationScope = Depends(observation_scope),  # noqa: B008
 ) -> list[dict[str, Any]]:
     """Return a session's sub-agent captures, newest first.
 
@@ -192,6 +232,7 @@ async def list_sub_agent_captures_by_session(
         session_id: The owning session identifier (opaque string).
         limit: Maximum captures to return (clamped to ``_MAX_LIMIT``; must be >= 1).
         token: Validated bearer token with ``observations:read`` scope.
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
         List of serialized sub-agent capture docs for the session, newest first.
@@ -213,7 +254,7 @@ async def list_sub_agent_captures_by_session(
         "sort": [{"timestamp": {"order": "desc"}}, {"task_id": {"order": "asc"}}],
         "query": {"term": {"session_id": session_id}},
     }
-    return await _search(es, body, ctx.trace_id)
+    return await _search(es, body, ctx.trace_id, request, scope)
 
 
 @router.get("/{trace_id}")
@@ -221,6 +262,7 @@ async def get_sub_agent_captures(
     request: Request,
     trace_id: str,
     token: TokenInfo = Depends(require_scope("observations:read")),  # noqa: B008
+    scope: ObservationScope = Depends(observation_scope),  # noqa: B008
 ) -> dict[str, Any]:
     """Return the sub-agent captures for a single decomposition turn.
 
@@ -231,6 +273,7 @@ async def get_sub_agent_captures(
         request: FastAPI request (injected).
         trace_id: The turn trace identifier (opaque string).
         token: Validated bearer token with ``observations:read`` scope.
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
         Dict with ``trace_id``, ``count``, and the ``sub_agents`` list (dispatch order).
@@ -244,7 +287,7 @@ async def get_sub_agent_captures(
         "sort": [{"timestamp": {"order": "asc"}}, {"task_id": {"order": "asc"}}],
         "query": {"term": {"trace_id": trace_id}},
     }
-    sub_agents = await _search(es, body, ctx.trace_id)
+    sub_agents = await _search(es, body, ctx.trace_id, request, scope)
     log.info(
         "gateway_sub_agent_captures_get",
         trace_id=trace_id,

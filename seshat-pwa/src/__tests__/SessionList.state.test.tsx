@@ -80,11 +80,12 @@ describe('sessionStateOf', () => {
 
 describe('SessionList — state of each conversation', () => {
   it('shows the three states, and nothing for a quiet conversation', async () => {
-    // The list opens first, so the baseline of this device is "now": an older answer is no news.
+    // The device has its baseline one hour back: an answer older than that is no news.
+    markSessionSeen('seed', NOW - 3_600_000);
     mockListSessions.mockResolvedValue([
       session('s-wait', 'Waiting chat', { activity: 'waits' }),
       session('s-work', 'Working chat', { activity: 'works' }),
-      session('s-new', 'Answered chat', { activity: 'idle', last_answer_at: iso(+30_000) }),
+      session('s-new', 'Answered chat', { activity: 'idle', last_answer_at: iso(-30_000) }),
       session('s-old', 'Old chat', { activity: 'idle', last_answer_at: iso(-86_400_000) }),
       session('s-none', 'Plain chat'),
     ]);
@@ -98,9 +99,10 @@ describe('SessionList — state of each conversation', () => {
   });
 
   it('shows no "new answer" for a visit that came after the answer', async () => {
-    markSessionSeen('s-new', NOW + 60_000);
+    markSessionSeen('seed', NOW - 3_600_000);
+    markSessionSeen('s-new', NOW - 10_000);
     mockListSessions.mockResolvedValue([
-      session('s-new', 'Answered chat', { activity: 'idle', last_answer_at: iso(+30_000) }),
+      session('s-new', 'Answered chat', { activity: 'idle', last_answer_at: iso(-30_000) }),
     ]);
     render(<SessionList onSelect={() => {}} />);
     await flush();
@@ -109,8 +111,9 @@ describe('SessionList — state of each conversation', () => {
   });
 
   it('counts the open conversation as seen', async () => {
+    markSessionSeen('seed', NOW - 3_600_000);
     mockListSessions.mockResolvedValue([
-      session('s-here', 'Open chat', { activity: 'idle', last_answer_at: iso(+30_000) }),
+      session('s-here', 'Open chat', { activity: 'idle', last_answer_at: iso(-30_000) }),
     ]);
     render(<SessionList currentSessionId="s-here" onSelect={() => {}} />);
     await flush();

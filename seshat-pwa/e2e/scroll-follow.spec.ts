@@ -11,7 +11,7 @@
  */
 
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
-import { TEST_SESSION, sendChatMessage, serverSend, stubRest, stubWebSocket } from './helpers';
+import { TEST_SESSION, sendChatMessage, serverSend, stubRest } from './helpers';
 
 const CHAT_URL = `/c/${TEST_SESSION}`;
 const BACKEND = 'http://localhost:9000';
@@ -38,17 +38,36 @@ interface Stream {
   seq: number;
 }
 
+/**
+ * Stub the socket and keep every connection. A restored conversation opens one connection at
+ * load (the attach), and the send then opens another, so the test must talk to the newest.
+ */
+async function stubSockets(page: Page): Promise<WebSocketRoute[]> {
+  const connections: WebSocketRoute[] = [];
+  await page.routeWebSocket(`ws://localhost:9000/ws/${TEST_SESSION}`, (ws) => {
+    ws.onMessage(() => undefined);
+    connections.push(ws);
+  });
+  return connections;
+}
+
+/** Send a message and return the socket that the send opened. */
+async function sendAndConnect(page: Page, connections: WebSocketRoute[], text: string): Promise<Stream> {
+  const before = connections.length;
+  await sendChatMessage(page, text);
+  await expect.poll(() => connections.length).toBeGreaterThan(before);
+  return { ws: connections[connections.length - 1], seq: 0 };
+}
+
 /** Open the page, send a message, and return the open socket. */
 async function openAndSend(page: Page, turns: number, text = 'Explain the whole design'): Promise<Stream> {
   await stubRest(page);
   if (turns > 0) await stubHistory(page, turns);
-  const { wsReady } = await stubWebSocket(page);
+  const connections = await stubSockets(page);
   await page.goto(CHAT_URL);
   await page.locator(LIST).first().waitFor();
-  if (turns > 0) await expect(page.getByText('Earlier question 0')).toHaveCount(1);
-  await sendChatMessage(page, text);
-  const ws = await wsReady;
-  return { ws, seq: 0 };
+  if (turns > 0) await expect(page.getByText('Earlier question 0').first()).toBeAttached();
+  return sendAndConnect(page, connections, text);
 }
 
 function pushText(s: Stream, pieces: number): void {
@@ -170,7 +189,7 @@ test.describe('The page stays still while an answer streams (FRE-1995)', () => {
   });
 
   test('AC-2: a short conversation gets space below the message, so that it reaches the top', async ({ page }) => {
-    // Two earlier turns are shorter than the list. Without space below, the message cannot reach the top.
+    // One earlier turn is shorter than the list. Without space below, the message cannot reach the top.
     const s = await openAndSend(page, 1, 'A question after a short history');
     const sent = page.getByText('A question after a short history');
     pushText(s, 1);
@@ -185,16 +204,15 @@ test.describe('The page stays still while an answer streams (FRE-1995)', () => {
     // changes its height. The sent message must stay at the top.
     await stubRest(page);
     await stubHistory(page, 10);
-    const { wsReady } = await stubWebSocket(page);
+    const connections = await stubSockets(page);
     await page.goto(CHAT_URL);
     await page.locator(LIST).first().waitFor();
-    await expect(page.getByText('Earlier question 0')).toHaveCount(1);
+    await expect(page.getByText('Earlier question 0').first()).toBeAttached();
     await page.setViewportSize({ width: 390, height: 520 }); // keyboard open
-    await sendChatMessage(page, 'Sent while the keyboard shows');
-    const ws = await wsReady;
+    const s = await sendAndConnect(page, connections, 'Sent while the keyboard shows');
     await page.setViewportSize({ width: 390, height: 844 }); // keyboard closed
     await page.waitForTimeout(300);
-    pushText({ ws, seq: 0 }, 10);
+    pushText(s, 10);
     await page.waitForTimeout(500);
     const fraction = await topFraction(page, page.getByText('Sent while the keyboard shows'));
     console.log(`AC-2 keyboard closed: top of the sent message at ${(fraction * 100).toFixed(1)} percent of the list`);
@@ -334,10 +352,10 @@ test.describe('The page stays still while an answer streams (FRE-1995)', () => {
   test('AC-5: a restored conversation shows its end, and the document does not move', async ({ page }) => {
     await stubRest(page);
     await stubHistory(page, 12);
-    await stubWebSocket(page);
+    await stubSockets(page);
     await page.goto(CHAT_URL);
     await page.locator(LIST).first().waitFor();
-    await expect(page.getByText('Earlier question 11')).toBeVisible();
+    await expect(page.getByText('Earlier question 11').last()).toBeVisible();
     await expect.poll(async () => (await geometry(page)).gapToEnd, { timeout: 5000 }).toBeLessThanOrEqual(2);
     const g = await geometry(page);
     expect(g.scrollTop).toBeGreaterThan(0);

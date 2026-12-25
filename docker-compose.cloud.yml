@@ -420,6 +420,8 @@ services:
       # This entry beats env_file, so compose must run where /opt/seshat/.env is the project
       # .env (it is, on the VPS). Elsewhere it resolves to "" and the push stays silent.
       AGENT_OWNER_NTFY_URL: ${AGENT_OWNER_NTFY_URL:-}
+      # FRE-1998: the second topic of the push buttons. Unset: the push has no buttons.
+      AGENT_OWNER_NTFY_REPLY_URL: ${AGENT_OWNER_NTFY_REPLY_URL:-}
     ports:
       # Localhost only — Caddy proxies to this port internally
       - "127.0.0.1:9001:9001"

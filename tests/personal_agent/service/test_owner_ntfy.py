@@ -260,3 +260,32 @@ def test_the_live_check_prints_failed_when_the_send_fails(
     assert code == 1
     assert captured.out.strip() == "failed"
     assert _TOPIC not in captured.out + captured.err
+
+
+@pytest.mark.asyncio
+async def test_the_actions_header_goes_out_only_when_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FRE-1998: the buttons ride in the ``Actions`` header. A plain push has no such header."""
+    buttons = "http, Allow once, https://x.test/t, method=POST, body=abc, clear=true; view, Open, https://y.test/c"
+    with _server() as (url, received):
+        monkeypatch.setattr(settings, "owner_ntfy_url", url)
+        await owner_ntfy.push_to_owner(_MESSAGE, trace_id=_TRACE, actions=buttons)
+        await owner_ntfy.push_to_owner(_MESSAGE, trace_id=_TRACE)
+
+    with_buttons, plain = (headers for _path, headers, _body in received.requests)
+    assert with_buttons["Actions"] == buttons
+    assert "Actions" not in plain
+
+
+@pytest.mark.asyncio
+async def test_no_log_line_holds_the_buttons(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The header holds one-time codes and a topic URL. A failed send logs the type only."""
+    secret = "code-sentinel-fre1998"
+    buttons = f"http, Allow once, https://x.test/t, method=POST, body={secret}, clear=true"
+    monkeypatch.setattr(settings, "owner_ntfy_url", _closed_port_url())
+
+    with structlog.testing.capture_logs() as entries:
+        sent = await owner_ntfy.push_to_owner(_MESSAGE, trace_id=_TRACE, actions=buttons)
+
+    assert sent is False
+    assert secret not in repr(entries)
+    assert "x.test" not in repr(entries)

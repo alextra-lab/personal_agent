@@ -92,8 +92,12 @@ urlopen_ipv4: Opener = urllib.request.build_opener(_IPv4HTTPHandler, _IPv4HTTPSH
 """The default opener. It connects over IPv4 only, whatever the host prefers."""
 
 
-def _post(url: str, message: str, opener: Opener, timeout_s: float) -> str | None:
+def _post(
+    url: str, message: str, opener: Opener, timeout_s: float, actions: str | None = None
+) -> str | None:
     """POST ``message`` to ``url``. Return ``None`` on success, else the failure kind.
+
+    ``actions`` is the value of the ntfy ``Actions`` header (the buttons of the push), or ``None``.
 
     Everything that can raise sits inside the ``try``: ``urlparse`` raises ``ValueError`` for a
     malformed bracketed host, and ``encode`` raises ``UnicodeEncodeError`` for a lone surrogate.
@@ -103,14 +107,17 @@ def _post(url: str, message: str, opener: Opener, timeout_s: float) -> str | Non
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return "bad_url"
+        headers = {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Title": _TITLE,
+            "Priority": _PRIORITY,
+        }
+        if actions is not None:
+            headers["Actions"] = actions
         request = urllib.request.Request(  # noqa: S310 - scheme is checked above
             url,
             data=message.encode("utf-8"),
-            headers={
-                "Content-Type": "text/plain; charset=utf-8",
-                "Title": _TITLE,
-                "Priority": _PRIORITY,
-            },
+            headers=headers,
             method="POST",
         )
         with opener(request, timeout=timeout_s) as response:  # noqa: S310
@@ -126,6 +133,7 @@ async def push_to_owner(
     trace_id: str,
     opener: Opener = urlopen_ipv4,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    actions: str | None = None,
 ) -> bool:
     """Send one line to the owner's ntfy topic.
 
@@ -134,6 +142,8 @@ async def push_to_owner(
         trace_id: Trace identifier for the log.
         opener: The HTTP opener seam (injectable for tests).
         timeout_s: The hard limit for the whole send, in seconds.
+        actions: The value of the ``Actions`` header (the buttons), or ``None`` for a plain push.
+            It can hold codes and a topic URL, so no log line holds it.
 
     Returns:
         ``True`` when ntfy accepted the line with a 2xx response. ``False`` when the URL is unset
@@ -145,7 +155,7 @@ async def push_to_owner(
         return False
     try:
         failure = await asyncio.wait_for(
-            asyncio.to_thread(_post, url, message, opener, timeout_s), timeout=timeout_s
+            asyncio.to_thread(_post, url, message, opener, timeout_s, actions), timeout=timeout_s
         )
     except Exception as exc:
         failure = type(exc).__name__

@@ -436,6 +436,8 @@ class PhoneApprovalRegistry:
                 extensions={LOG_HOST_ONLY_EXTENSION: True},
             ) as response:
                 if response.status_code != 200:
+                    # A message id that the server no longer knows would fail for ever: start again.
+                    self._since = None
                     raise _BadStatusError(str(response.status_code))
                 async for line in response.aiter_lines():
                     seen = self.handle_line(line)

@@ -49,6 +49,7 @@ def _clean_marks() -> Iterator[None]:
 
 @pytest.fixture
 def enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Enabled."""
     monkeypatch.setattr(settings, "queued_messages_enabled", True)
 
 
@@ -64,6 +65,7 @@ _GOOD = queue.TurnEnd(
 
 
 def test_a_turn_that_ended_well_allows_the_next_turn() -> None:
+    """A turn that ended well allows the next turn."""
     assert queue.auto_start_allowed(_GOOD)
 
 
@@ -91,11 +93,13 @@ def test_a_turn_that_ended_well_allows_the_next_turn() -> None:
     ],
 )
 def test_every_other_ending_keeps_the_messages_as_drafts(end: queue.TurnEnd) -> None:
+    """Every other ending keeps the messages as drafts."""
     assert not queue.auto_start_allowed(end)
 
 
 @pytest.mark.asyncio
 async def test_a_stop_pressed_during_the_turn_is_seen_at_its_end_and_not_after_it() -> None:
+    """A stop pressed during the turn is seen at its end and not after it."""
     loop = asyncio.get_running_loop()
     started = loop.time()
     turn_hold.note_stop("s-stop")
@@ -108,6 +112,7 @@ async def test_a_stop_pressed_during_the_turn_is_seen_at_its_end_and_not_after_i
 
 @pytest.mark.asyncio
 async def test_an_unanswered_card_is_a_fact_of_its_turn_only() -> None:
+    """An unanswered card is a fact of its turn only."""
     loop = asyncio.get_running_loop()
     started = loop.time()
     turn_hold.note_card_unanswered("s-card")
@@ -120,11 +125,13 @@ async def test_an_unanswered_card_is_a_fact_of_its_turn_only() -> None:
 
 
 def test_waiting_messages_join_oldest_first_with_a_blank_line() -> None:
+    """Waiting messages join oldest first with a blank line."""
     newer, older = _msg(7, "second thought"), _msg(3, "first thought")
     assert queue.joined_text([newer, older]) == "first thought\n\nsecond thought"
 
 
 def test_attachments_join_in_order_and_an_upload_appears_once() -> None:
+    """Attachments join in order and an upload appears once."""
     a = {"artifact_id": "a1", "content_type": "text/plain", "title": "a"}
     b = {"artifact_id": "b1", "content_type": "text/plain", "title": "b"}
     merged = queue.merged_attachments([_msg(2, "x", [b, a]), _msg(1, "y", [a])])
@@ -135,6 +142,7 @@ def test_attachments_join_in_order_and_an_upload_appears_once() -> None:
 
 
 def test_a_second_turn_cannot_take_a_session_that_a_live_turn_holds() -> None:
+    """A second turn cannot take a session that a live turn holds."""
     live = {"t1"}
     assert queue.try_open("s", "t1", alive=live.__contains__)
     assert not queue.try_open(
@@ -144,12 +152,14 @@ def test_a_second_turn_cannot_take_a_session_that_a_live_turn_holds() -> None:
 
 
 def test_a_mark_of_a_turn_with_no_record_is_stale_and_does_not_lock_the_session() -> None:
+    """A mark of a turn with no record is stale and does not lock the session."""
     assert queue.try_open("s", "dead", alive=lambda _t: False) is True
     assert queue.is_open("s", alive=lambda _t: False) is False
     assert queue.try_open("s", "t2", alive=lambda _t: True)
 
 
 def test_close_mark_clears_only_the_mark_of_the_turn_that_gives_up() -> None:
+    """Close mark clears only the mark of the turn that gives up."""
     queue.try_open("s", "t1", alive=lambda _t: True)
     queue.mark_open("s", "t2")  # the mark moved to the turn that the first one started
     queue.close_mark("s", "t1")
@@ -159,6 +169,7 @@ def test_close_mark_clears_only_the_mark_of_the_turn_that_gives_up() -> None:
 
 
 def test_a_reserve_holds_the_session_until_it_is_closed() -> None:
+    """A reserve holds the session until it is closed."""
     token = queue.reserve("s")
     assert token is not None
     assert queue.reserve("s") is None
@@ -181,17 +192,23 @@ class _Store:
         self.starts = 0
 
     def apply(self, mp: pytest.MonkeyPatch) -> None:
+        """Apply."""
+
         async def count_waiting(_s: UUID, _u: UUID) -> int:
+            """Count waiting."""
             return self.waiting
 
         async def hold_waiting(_s: UUID, _u: UUID) -> int:
+            """Hold waiting."""
             self.held, self.waiting = self.waiting, 0
             return self.held
 
         async def list_open(_s: UUID, _u: UUID) -> list[queue.QueuedMessage]:
+            """List open."""
             return [_msg(i, "x") for i in range(self.held)]
 
         async def has_pending_state(_s: UUID) -> bool:
+            """Has pending state."""
             return self.pending
 
         mp.setattr(queue, "count_waiting", count_waiting)
@@ -200,9 +217,11 @@ class _Store:
         mp.setattr(queue, "has_pending_state", has_pending_state)
 
     async def notify(self, _sid: str, items: Sequence[queue.QueuedMessage]) -> None:
+        """Notify."""
         self.notified.append(len(items))
 
     async def starter(self, _launch: queue.TurnLaunch) -> str | None:
+        """Starter."""
         self.starts += 1
         return "next-turn" if self.waiting else None
 
@@ -234,6 +253,7 @@ async def _end(
 async def test_a_turn_that_ended_well_starts_the_next_one_and_keeps_the_session_open(
     enabled: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A turn that ended well starts the next one and keeps the session open."""
     store = _Store(waiting=2)
     result, sid = await _end(store, monkeypatch, _GOOD)
     assert result == queue.EndOfTurn("started", trace_id="next-turn")
@@ -245,6 +265,7 @@ async def test_a_turn_that_ended_well_starts_the_next_one_and_keeps_the_session_
 async def test_with_nothing_waiting_the_session_closes_and_no_turn_starts(
     enabled: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """With nothing waiting the session closes and no turn starts."""
     store = _Store(waiting=0)
     result, sid = await _end(store, monkeypatch, _GOOD)
     assert result.action == "idle" and store.starts == 0
@@ -266,6 +287,7 @@ async def test_with_nothing_waiting_the_session_closes_and_no_turn_starts(
 async def test_after_stop_error_or_open_card_the_messages_become_drafts_and_no_turn_starts(
     enabled: None, monkeypatch: pytest.MonkeyPatch, end: queue.TurnEnd
 ) -> None:
+    """After stop error or open card the messages become drafts and no turn starts."""
     store = _Store(waiting=3)
     result, sid = await _end(store, monkeypatch, end)
     assert result.action == "held" and result.held == 3
@@ -288,9 +310,11 @@ async def test_a_stored_question_turns_waiting_messages_into_drafts(
 async def test_a_start_that_fails_gives_the_messages_back_as_drafts(
     enabled: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A start that fails gives the messages back as drafts."""
     store = _Store(waiting=2)
 
     async def broken(_launch: queue.TurnLaunch) -> str | None:
+        """Broken."""
         raise RuntimeError("spawn failed")
 
     store.apply(monkeypatch)
@@ -307,6 +331,7 @@ async def test_a_start_that_fails_gives_the_messages_back_as_drafts(
 async def test_with_the_switch_off_nothing_is_read_and_the_mark_is_cleared(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """With the switch off nothing is read and the mark is cleared."""
     monkeypatch.setattr(settings, "queued_messages_enabled", False)
     store = _Store(waiting=5)
     result, sid = await _end(store, monkeypatch, _GOOD)
@@ -356,6 +381,7 @@ def stream_stubs() -> Iterator[dict[str, Any]]:
 def test_with_the_queue_on_a_second_send_during_a_turn_is_refused_with_409(
     enabled: None, stream_stubs: dict[str, Any]
 ) -> None:
+    """With the queue on a second send during a turn is refused with 409."""
     sid = str(uuid4())
     first = _client().post("/chat/stream", data={"message": "one", "session_id": sid})
     second = _client().post("/chat/stream", data={"message": "two", "session_id": sid})
@@ -368,6 +394,7 @@ def test_with_the_queue_on_a_second_send_during_a_turn_is_refused_with_409(
 def test_a_send_after_the_turn_closed_the_session_starts_a_turn(
     enabled: None, stream_stubs: dict[str, Any]
 ) -> None:
+    """A send after the turn closed the session starts a turn."""
     sid = str(uuid4())
     assert (
         _client().post("/chat/stream", data={"message": "one", "session_id": sid}).status_code
@@ -384,6 +411,7 @@ def test_a_send_after_the_turn_closed_the_session_starts_a_turn(
 def test_with_the_queue_off_two_sends_both_start_a_turn_as_before(
     monkeypatch: pytest.MonkeyPatch, stream_stubs: dict[str, Any]
 ) -> None:
+    """With the queue off two sends both start a turn as before."""
     monkeypatch.setattr(settings, "queued_messages_enabled", False)
     sid = str(uuid4())
     for text in ("one", "two"):
@@ -415,10 +443,12 @@ async def test_the_started_turn_has_its_own_trace_id_in_the_claim_the_record_and
     spawned: dict[str, str] = {}
 
     async def claim(_s: UUID, _u: UUID, trace_id: str) -> list[queue.QueuedMessage]:
+        """Claim."""
         claimed["trace"] = trace_id
         return [_msg(1, "a"), _msg(2, "b")]
 
     async def body(**kwargs: Any) -> None:
+        """Body."""
         span_ctx = otel_trace.get_current_span().get_span_context()
         seen["span_trace"] = format(span_ctx.trace_id, "032x")
         seen["message"] = kwargs["message"]

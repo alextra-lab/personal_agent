@@ -122,6 +122,7 @@ async def _put(
 async def test_the_same_client_id_gives_one_row_for_a_double_tap_and_a_retry(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
+    """The same client id gives one row for a double tap and a retry."""
     sid, uid = await _new_session(maker)
     first = await _put(sid, uid, "one thought", cid="client-aaaa")
     again = await _put(sid, uid, "one thought", cid="client-aaaa")
@@ -130,6 +131,7 @@ async def test_the_same_client_id_gives_one_row_for_a_double_tap_and_a_retry(
 
 
 async def test_a_row_belongs_to_its_owner_only(maker: async_sessionmaker[AsyncSession]) -> None:
+    """A row belongs to its owner only."""
     sid, uid = await _new_session(maker)
     other = uuid4()
     row = await _put(sid, uid, "mine")
@@ -144,6 +146,7 @@ async def test_a_row_belongs_to_its_owner_only(maker: async_sessionmaker[AsyncSe
 async def test_a_session_holds_at_most_twenty_open_messages(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
+    """A session holds at most twenty open messages."""
     sid, uid = await _new_session(maker)
     for i in range(queue.MAX_OPEN_MESSAGES):
         await _put(sid, uid, f"m{i}")
@@ -167,6 +170,7 @@ async def test_two_claims_at_once_take_each_row_exactly_once(
 async def test_edit_and_delete_are_refused_after_a_turn_took_the_message(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
+    """Edit and delete are refused after a turn took the message."""
     sid, uid = await _new_session(maker)
     row = await _put(sid, uid, "taken")
     kept = await _put(sid, uid, "kept")
@@ -180,6 +184,7 @@ async def test_edit_and_delete_are_refused_after_a_turn_took_the_message(
 async def test_hold_and_release_move_only_their_own_states(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
+    """Hold and release move only their own states."""
     sid, uid = await _new_session(maker)
     await _put(sid, uid, "a")
     await queue.claim_waiting(sid, uid, "t1")  # a: delivered
@@ -193,6 +198,7 @@ async def test_hold_and_release_move_only_their_own_states(
 async def test_a_claim_that_is_reverted_gives_the_rows_back_as_drafts(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
+    """A claim that is reverted gives the rows back as drafts."""
     sid, uid = await _new_session(maker)
     await _put(sid, uid, "a")
     await queue.claim_waiting(sid, uid, "t1")
@@ -236,6 +242,7 @@ async def test_after_a_restart_waiting_rows_are_drafts_and_a_lost_claim_is_given
 async def test_old_delivered_rows_are_pruned_and_recent_ones_stay(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
+    """Old delivered rows are pruned and recent ones stay."""
     sid, uid = await _new_session(maker)
     old, recent = await _put(sid, uid, "old"), await _put(sid, uid, "recent")
     await queue.claim_waiting(sid, uid, "t")
@@ -256,6 +263,7 @@ async def test_old_delivered_rows_are_pruned_and_recent_ones_stay(
 async def test_the_session_takes_its_rows_with_it_when_it_is_deleted(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
+    """The session takes its rows with it when it is deleted."""
     sid, uid = await _new_session(maker)
     await _put(sid, uid, "a")
     async with maker() as db:
@@ -325,6 +333,7 @@ def _client() -> httpx.AsyncClient:
 
 @pytest.fixture
 def as_user() -> Iterator[list[RequestUser]]:
+    """As user."""
     holder: list[RequestUser] = []
     app_module.app.dependency_overrides[get_request_user] = lambda: holder[0]
     yield holder
@@ -347,11 +356,13 @@ async def test_a_send_at_the_exact_moment_the_turn_ends_is_never_lost_and_never_
     real_pending = queue.has_pending_state
 
     async def paused_pending(session_id: UUID) -> bool:
+        """Paused pending."""
         gap.set()  # the end of the turn is inside its decision, holding the lock
         await resume.wait()
         return await real_pending(session_id)
 
     async def start(launch: queue.TurnLaunch) -> str | None:
+        """Start."""
         trace = await starter(launch)
         if trace:
             live_turns.add(trace)
@@ -396,6 +407,7 @@ async def test_a_send_after_the_turn_closed_the_session_is_refused_so_the_app_se
     live_turns: set[str],
     as_user: list[RequestUser],
 ) -> None:
+    """A send after the turn closed the session is refused so the app sends it normally."""
     sid, uid = await _new_session(maker)
     as_user.append(RequestUser(user_id=uid, email="t@example.com"))
     queue.try_open(str(sid), "old")
@@ -416,6 +428,7 @@ async def test_a_send_after_the_turn_closed_the_session_is_refused_so_the_app_se
 async def test_two_ends_of_a_turn_at_once_start_one_turn(
     maker: async_sessionmaker[AsyncSession], live_turns: set[str]
 ) -> None:
+    """Two ends of a turn at once start one turn."""
     sid, uid = await _new_session(maker)
     await _put(sid, uid, "a")
     await _put(sid, uid, "b")
@@ -423,6 +436,7 @@ async def test_two_ends_of_a_turn_at_once_start_one_turn(
     starter = _Starter(sid, uid)
 
     async def start(launch: queue.TurnLaunch) -> str | None:
+        """Start."""
         trace = await starter(launch)
         if trace:
             live_turns.add(trace)
@@ -449,6 +463,7 @@ async def test_after_stop_the_rows_are_drafts_and_the_send_button_starts_one_tur
     live_turns: set[str],
     as_user: list[RequestUser],
 ) -> None:
+    """After stop the rows are drafts and the send button starts one turn with them."""
     sid, uid = await _new_session(maker)
     as_user.append(RequestUser(user_id=uid, email="t@example.com"))
     await _put(sid, uid, "first")
@@ -469,6 +484,7 @@ async def test_after_stop_the_rows_are_drafts_and_the_send_button_starts_one_tur
     assert await _states(maker, sid) == {"first": "draft", "second": "draft"}
 
     async def registered(_launch_: queue.TurnLaunch) -> str | None:
+        """Registered."""
         trace = await starter(_launch_)
         if trace:
             live_turns.add(trace)
@@ -491,6 +507,7 @@ async def test_the_list_says_enabled_false_and_the_other_routes_answer_404_when_
     monkeypatch: pytest.MonkeyPatch,
     as_user: list[RequestUser],
 ) -> None:
+    """The list says enabled false and the other routes answer 404 when the switch is off."""
     sid, uid = await _new_session(maker)
     as_user.append(RequestUser(user_id=uid, email="t@example.com"))
     monkeypatch.setattr(settings, "queued_messages_enabled", False)
@@ -509,6 +526,7 @@ async def test_a_retry_after_a_dropped_connection_returns_the_row_also_after_a_t
     live_turns: set[str],
     as_user: list[RequestUser],
 ) -> None:
+    """A retry after a dropped connection returns the row also after a turn took it."""
     sid, uid = await _new_session(maker)
     as_user.append(RequestUser(user_id=uid, email="t@example.com"))
     queue.try_open(str(sid), "old")
@@ -530,6 +548,7 @@ async def test_edit_and_delete_work_while_waiting_and_answer_409_after_the_take(
     live_turns: set[str],
     as_user: list[RequestUser],
 ) -> None:
+    """Edit and delete work while waiting and answer 409 after the take."""
     sid, uid = await _new_session(maker)
     as_user.append(RequestUser(user_id=uid, email="t@example.com"))
     queue.try_open(str(sid), "old")
@@ -571,6 +590,7 @@ async def test_a_list_turns_orphan_waiting_rows_into_drafts(
 async def test_another_user_cannot_queue_into_or_read_a_session(
     maker: async_sessionmaker[AsyncSession], as_user: list[RequestUser]
 ) -> None:
+    """Another user cannot queue into or read a session."""
     sid, uid = await _new_session(maker)
     await _put(sid, uid, "private")
     intruder = RequestUser(user_id=uuid4(), email="x@example.com")
@@ -590,6 +610,7 @@ async def test_a_message_that_is_empty_or_too_long_is_refused(
     live_turns: set[str],
     as_user: list[RequestUser],
 ) -> None:
+    """A message that is empty or too long is refused."""
     sid, uid = await _new_session(maker)
     as_user.append(RequestUser(user_id=uid, email="t@example.com"))
     queue.try_open(str(sid), "old")
@@ -603,6 +624,7 @@ async def test_a_message_that_is_empty_or_too_long_is_refused(
 
 
 async def test_the_migration_names_the_grant_and_the_columns_that_stage_two_needs() -> None:
+    """The migration names the grant and the columns that stage two needs."""
     sql: Any = _MIGRATION.read_text()
     for needle in (
         "GRANT SELECT, INSERT, UPDATE, DELETE ON session_queued_messages TO seshat_app",

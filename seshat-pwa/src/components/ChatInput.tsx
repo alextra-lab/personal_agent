@@ -31,6 +31,11 @@ interface ChatInputProps {
   isStreaming?: boolean;
   /** Invoked when the Stop button is tapped (sends USER_CANCEL). */
   onStop?: () => void;
+  /**
+   * FRE-1997: queue a message behind the running turn. When set, a Send button stands beside
+   * Stop while a turn runs, and a send then goes here and not to `onSend`. Omitted → as before.
+   */
+  onQueue?: (text: string, attachments: UploadedAttachment[]) => void;
 }
 
 const ACCEPTED_TYPES =
@@ -68,6 +73,7 @@ export function ChatInput({
   effort,
   isStreaming = false,
   onStop,
+  onQueue,
 }: ChatInputProps) {
   const [text, setText] = useState('');
   const [uploads, setUploads] = useState<UploadState[]>([]);
@@ -142,7 +148,7 @@ export function ChatInput({
         title: u.file.name,
       }));
 
-    onSend(trimmed, completed);
+    (isStreaming && onQueue ? onQueue : onSend)(trimmed, completed);
     setText('');
     setUploads([]);
     if (textareaRef.current) {
@@ -373,6 +379,27 @@ export function ChatInput({
             </button>
 
             <div className="flex-1" />
+
+            {/* FRE-1997: while a turn runs, Send keeps a message for the end of the turn. */}
+            {isStreaming && onQueue && (
+              <button
+                type="submit"
+                disabled={!canSend}
+                aria-label="Queue message"
+                title="Send after the answer (⌘+Enter)"
+                className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition-all duration-150 ${
+                  canSend ? 'bg-ink hover:opacity-90 text-bg cursor-pointer' : 'bg-line text-ink-muted cursor-not-allowed'
+                }`}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-5 h-5">
+                  <path
+                    fillRule="evenodd"
+                    d="M10 17a.75.75 0 01-.75-.75V5.612L5.29 9.77a.75.75 0 01-1.08-1.04l5.25-5.5a.75.75 0 011.08 0l5.25 5.5a.75.75 0 11-1.08 1.04L10.75 5.612V16.25A.75.75 0 0110 17z"
+                    clipRule="evenodd"
+                  />
+                </svg>
+              </button>
+            )}
 
             {isStreaming ? (
               <button

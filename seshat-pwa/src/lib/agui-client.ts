@@ -189,6 +189,17 @@ export interface SendMessageOptions {
 }
 
 /**
+ * The server refused a send because a turn already runs on the session (FRE-1997, `409
+ * turn_running`). The caller queues the message behind the running turn.
+ */
+export class TurnRunningError extends Error {
+  constructor() {
+    super('A turn already runs on this session');
+    this.name = 'TurnRunningError';
+  }
+}
+
+/**
  * Structured Cost-Gate denial (ADR-0065 / FRE-306).
  *
  * Thrown by sendChatMessage when the backend returns 503 with the
@@ -272,6 +283,14 @@ export async function sendChatMessage(opts: SendMessageOptions): Promise<void> {
   });
 
   if (!resp.ok) {
+    if (resp.status === 409) {
+      try {
+        const body = await resp.json();
+        if (body && body.detail === 'turn_running') throw new TurnRunningError();
+      } catch (e) {
+        if (e instanceof TurnRunningError) throw e;
+      }
+    }
     if (resp.status === 503) {
       try {
         const body = await resp.json();

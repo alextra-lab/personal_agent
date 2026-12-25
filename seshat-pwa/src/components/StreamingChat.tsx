@@ -267,6 +267,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const spacerRef = useRef<HTMLDivElement>(null);
   const scrollModeRef = useRef<'pinned' | 'follow' | 'free'>('follow');
+  // The mode before the first card that waits for the owner (null when no card waits).
+  const modeBeforeCardRef = useRef<'pinned' | 'follow' | 'free' | null>(null);
   const sentPendingRef = useRef(false);
   const anchorIdRef = useRef<string | null>(null);
   const lastInputAtRef = useRef(0);
@@ -325,6 +327,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   // The session changed: the new one shows its end.
   useLayoutEffect(() => {
     scrollModeRef.current = 'follow';
+    modeBeforeCardRef.current = null;
     anchorIdRef.current = null;
     sentPendingRef.current = false;
   }, [sessionId]);
@@ -336,6 +339,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   useLayoutEffect(() => {
     if (sentPendingRef.current) {
       sentPendingRef.current = false;
+      modeBeforeCardRef.current = null;
       anchorIdRef.current = messages.findLast((m) => m.role === 'user')?.id ?? null;
       scrollModeRef.current = 'pinned';
       fitSpacer();
@@ -380,7 +384,18 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   const handleListScroll = () => {
     const atEnd = isAtEnd();
     const ownerInput = touchingRef.current || Date.now() - lastInputAtRef.current < 2000;
-    if (ownerInput) scrollModeRef.current = atEnd ? 'follow' : 'free';
+    if (ownerInput) {
+      scrollModeRef.current = atEnd ? 'follow' : 'free';
+    } else if (scrollModeRef.current === 'follow') {
+      // Our own code only moves the list towards the end. A jump of more than one screen away
+      // from the end that no input of the owner explains is the owner too: a tap on the status
+      // bar of the iPhone scrolls the list to the top without a touch on the list.
+      const list = listRef.current;
+      const end = bottomRef.current;
+      if (list && end && end.getBoundingClientRect().top - list.getBoundingClientRect().bottom > list.clientHeight) {
+        scrollModeRef.current = 'free';
+      }
+    }
     setEndOutOfView(!atEnd);
   };
 
@@ -389,24 +404,48 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     scrollToEnd('auto');
   };
 
-  // A card that needs the owner, and an error, scroll into view when they arrive.
-  // block: 'nearest' — the default 'start' computes a nonzero scroll delta for every scrollable
-  // ancestor in the chain, including the document itself. 'nearest' computes zero movement for an
-  // ancestor where the target is already in view, so the document itself never moves (FRE-1266 AC-1).
-  const cardKey = [
+  // A card that waits for the owner (a constraint, a question, an interrupt) scrolls into view when
+  // it arrives, and stays in view while it waits. FRE-1974: the card stands in the message list and
+  // arrives last. Without this, it stays below the visible area while the footer says "Waiting for
+  // your choice". block: 'nearest' — the default 'start' computes a nonzero scroll delta for every
+  // scrollable ancestor in the chain, including the document itself. 'nearest' computes zero
+  // movement for an ancestor where the target is already in view, so the document itself never
+  // moves (FRE-1266 AC-1).
+  const waitingCardKey = [
     pendingConstraint?.request_id,
-    pendingQuestion?.request_id,
+    pendingQuestion === null || pendingQuestion.late ? undefined : pendingQuestion.request_id,
     pendingInterrupt?.context,
-    classifiedError?.reason,
-    devJob === null ? undefined : `${devJob.job_id}:${devJob.state}`,
   ].join('|');
   useEffect(() => {
-    if (cardKey === '||||') return;
-    scrollModeRef.current = 'follow';
-    // FRE-1974: both cards stand in the message list and arrive last. Without this, the card
-    // stays below the visible area while the footer says "Waiting for your choice".
+    if (waitingCardKey !== '||') {
+      // The mode before the first card is kept. The next card of a long turn must not overwrite it.
+      modeBeforeCardRef.current ??= scrollModeRef.current;
+      scrollModeRef.current = 'follow';
+      bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+    } else if (modeBeforeCardRef.current !== null) {
+      // No card waits any more: the owner goes back to what they did before. After 'follow' the view
+      // follows again. After 'pinned' or 'free' it stays where it is, with no jump (the rest of the
+      // answer would pull the view down again and the owner loses the place at each card).
+      // If the owner scrolled by hand while the card waited, the mode is theirs and stays.
+      if (modeBeforeCardRef.current !== 'follow' && scrollModeRef.current === 'follow') {
+        scrollModeRef.current = 'free';
+      }
+      modeBeforeCardRef.current = null;
+    }
+  }, [waitingCardKey]);
+
+  // An error, and a dev job that arrives, needs the owner, or has ended, scroll into view once.
+  // They do not change the mode. A dev job that only changes its step or state while it runs does not.
+  const noticeKey = [
+    classifiedError?.reason,
+    devJob === null
+      ? undefined
+      : `${devJob.job_id}:${devJob.ended || devJob.state === 'awaiting_budget' ? devJob.state : 'live'}`,
+  ].join('|');
+  useEffect(() => {
+    if (noticeKey === '|') return;
     bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
-  }, [cardKey]);
+  }, [noticeKey]);
 
   // FRE-1874: the composer waits for a live question card; the card reports its own expiry.
   const [expiredQuestionId, setExpiredQuestionId] = useState<string | null>(null);
@@ -601,7 +640,11 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         ref={listRef}
         onScroll={handleListScroll}
         onWheel={stampOwnerInput}
-        onPointerDown={stampOwnerInput}
+        // Only a press on the scrollbar (it has the list itself as target) can scroll the list. A tap
+        // on a button in the list, such as the answer to a card, is not scrolling.
+        onPointerDown={(e) => {
+          if (e.target === e.currentTarget) stampOwnerInput();
+        }}
         onTouchStart={() => {
           touchingRef.current = true;
           stampOwnerInput();
@@ -614,7 +657,10 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           touchingRef.current = false;
           stampOwnerInput();
         }}
-        className="relative flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent"
+        // overflow-anchor: none — Chrome moves the scroll position to keep a card in place when text
+        // grows above it. The answered card stands after the answer, so the view would follow the
+        // text by itself. The code above decides when the list moves.
+        className="relative flex-1 min-h-0 [overflow-anchor:none] overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent"
       >
         {/* FRE-236: reconnecting banner — shown when WS was lost mid-turn */}
         {isReconnecting && (

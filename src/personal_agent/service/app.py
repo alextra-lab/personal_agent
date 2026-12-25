@@ -93,6 +93,7 @@ from personal_agent.transport.agui.live_stream import (
     current_answer_stream,
     reset_answer_stream,
 )
+from personal_agent.transport.agui.phone_approval import phone_approvals
 from personal_agent.transport.events import TextDeltaEvent
 from personal_agent.transport.turn_summary import (
     TurnNote,
@@ -2010,6 +2011,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     dedup_cleanup_task.cancel()
     upload_expiry_task.cancel()
     session_retention_task.cancel()
+    # FRE-1998: drop the codes of the phone buttons and end the reply stream, if one runs.
+    await phone_approvals.stop()
 
     # ADR-0143 D1: end the chat request tasks before the substrate they use goes away.
     await get_request_task_registry().shutdown()

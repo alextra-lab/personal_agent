@@ -3151,6 +3151,18 @@ class AppConfig(BaseSettings):
             "'owner_ntfy_unconfigured' and sends nothing."
         ),
     )
+    owner_ntfy_reply_url: str | None = Field(
+        default=None,
+        alias="AGENT_OWNER_NTFY_REPLY_URL",
+        json_schema_extra={"secret": True},
+        description=(
+            "Full URL of a second ntfy topic that carries the owner's button taps back to the "
+            "gateway (FRE-1998). Unset: the push has no buttons and stays as before. The topic "
+            "name is a secret, and it must differ from the push topic. The push topic also "
+            "reveals the one-time codes of the buttons, so whoever reads the push topic can "
+            "answer a card. No log line holds the URL."
+        ),
+    )
 
     # ── Operator Identity (FRE-213 / ADR-0052) ───────────────────────────────
     owner_name: str = Field(

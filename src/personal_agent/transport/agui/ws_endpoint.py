@@ -428,6 +428,24 @@ def has_pending_constraint_waiter(session_id: str, request_id: str) -> bool:
     return waiter is not None and not waiter.event.is_set()
 
 
+def session_has_pending_card(session_id: str) -> bool:
+    """Return whether a card of the session waits for the owner (FRE-1998 part C).
+
+    Args:
+        session_id: The session to check.
+
+    Returns:
+        ``True`` when an approval card or a constraint card is registered and unanswered.
+    """
+    return any(
+        not waiter.event.is_set()
+        for waiter in _session_approval_waiters.get(session_id, {}).values()
+    ) or any(
+        not waiter.event.is_set()
+        for waiter in _session_constraint_waiters.get(session_id, {}).values()
+    )
+
+
 def _is_answered_request(session_id: str, payload: dict[str, Any]) -> bool:
     """Return whether a stored event is an approval request that nobody waits on any more.
 

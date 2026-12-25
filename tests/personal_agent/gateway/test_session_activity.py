@@ -60,12 +60,14 @@ def test_a_quiet_session_is_idle_and_has_the_time_of_its_last_answer(sid: str) -
 
 
 def test_a_session_with_no_answer_or_no_timestamp_has_none(sid: str) -> None:
-    assert _session_to_dict(_session(sid, [{"role": "user", "content": "q"}]))[
-        "last_answer_at"
-    ] is None
-    assert _session_to_dict(_session(sid, [{"role": "assistant", "content": "a"}]))[
-        "last_answer_at"
-    ] is None
+    assert (
+        _session_to_dict(_session(sid, [{"role": "user", "content": "q"}]))["last_answer_at"]
+        is None
+    )
+    assert (
+        _session_to_dict(_session(sid, [{"role": "assistant", "content": "a"}]))["last_answer_at"]
+        is None
+    )
 
 
 def test_a_running_turn_works(sid: str) -> None:
@@ -81,9 +83,7 @@ async def test_an_open_card_waits_and_wins_over_a_running_turn(sid: str) -> None
     meta = ws_endpoint.WaiterMetadata(
         constraint="artifact_builder", options=["a"], default_option="a", created_at=0.0
     )
-    task = asyncio.create_task(
-        ws_endpoint.register_constraint_waiter(sid, "req-1", 30.0, meta)
-    )
+    task = asyncio.create_task(ws_endpoint.register_constraint_waiter(sid, "req-1", 30.0, meta))
     await asyncio.sleep(0)
     assert session_has_pending_card(sid) is True
     assert _session_to_dict(_session(sid, []))["activity"] == "waits"

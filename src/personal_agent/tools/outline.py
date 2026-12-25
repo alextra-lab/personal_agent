@@ -16,6 +16,8 @@ for the turn only (``result_retention="turn"``): a later turn reads the outline 
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 from uuid import UUID
 
@@ -429,9 +431,12 @@ _OPS_SCHEMA: dict[str, Any] = {
             "section": {"type": "string"},
             "title": {"type": "string", "description": "Short, in the words of the person."},
             "text": {"type": "string"},
-            "when": {"type": "string", "description": "The time in words: about 1987."},
-            "from": {"type": "string", "description": "YYYY, YYYY-MM or YYYY-MM-DD. Empty clears."},
-            "to": {"type": "string", "description": "YYYY, YYYY-MM or YYYY-MM-DD. Empty clears."},
+            "when": {
+                "type": "string",
+                "description": "The time in their words (about 1987, summer 1988). The program reads the dates.",
+            },
+            "from": {"type": "string", "description": "Optional: YYYY, YYYY-MM or YYYY-MM-DD."},
+            "to": {"type": "string", "description": "Optional: YYYY, YYYY-MM or YYYY-MM-DD."},
             "people": {"type": "array", "items": {"type": "string"}},
             "places": {"type": "array", "items": {"type": "string"}},
             "certainty": {"type": "string", "enum": ["sure", "to_check"]},
@@ -452,6 +457,34 @@ _OPS_SCHEMA: dict[str, Any] = {
         },
     },
 }
+
+
+#: The most characters of one refused operation that the result repeats.
+_MAX_SENT_CHARS = 1500
+
+
+def _with_sent(result: dict[str, Any], ops: Sequence[object]) -> dict[str, Any]:
+    """Add what the model sent to a refused result, and the operation name when it was unreadable.
+
+    Args:
+        result: One result of the store.
+        ops: The operations as the model sent them.
+
+    Returns:
+        The result. A refused one carries ``sent``, the operation as sent, so that the words of the
+        person stay in the conversation and only this operation has to be sent again.
+    """
+    if result.get("ok"):
+        return result
+    index = result.get("i")
+    if not isinstance(index, int) or not 0 <= index < len(ops):
+        return result
+    sent = ops[index]
+    if not result.get("op") and isinstance(sent, Mapping) and isinstance(sent.get("op"), str):
+        result["op"] = sent["op"]
+    text = json.dumps(sent, ensure_ascii=False, default=str, sort_keys=True)
+    result["sent"] = sent if len(text) <= _MAX_SENT_CHARS else text[:_MAX_SENT_CHARS] + "..."
+    return result
 
 
 async def outline_change_executor(
@@ -505,7 +538,7 @@ async def outline_change_executor(
         raise OutlineToolError(
             "no_such_outline", "The outline is gone.", retryable=False, next_action="Stop."
         )
-    results = [r.as_json() for r in call.results]
+    results = [_with_sent(r.as_json(), ops) for r in call.results]
     refused = len(results) - call.applied
     payload: dict[str, Any] = {
         "outline": row.title,
@@ -522,7 +555,10 @@ async def outline_change_executor(
         )
     if refused:
         payload["refused_note"] = (
-            "A refused operation changed nothing. Read `message` and, for a stale version, `current`."
+            "A refused operation changed nothing, and the applied ones are done: do not send them "
+            "again. `sent` repeats what you sent, so no word is lost. Fix each refused one as its "
+            "`message` says (for a stale version read `current`), then send only those in a new "
+            "call. Tell the person which were not saved and why."
         )
     return payload
 
@@ -532,7 +568,9 @@ outline_change_tool = ToolDefinition(
     description=(
         "Change the living outline of the person, one entry at a time. `ops` is a list of at most "
         "12 small operations. Each has a reason and changes one entry. "
-        "add: a new entry (section, title, text, when, from, to, people, places, certainty, after). "
+        "add: a new entry (section, title, text, when, people, places, certainty, after). `when` "
+        "is the time in their words: the program reads the dates from it, so from and to are "
+        "optional. Add a later event of an entry as its own entry. "
         "The result names near entries: if both cannot be true, send contradict. "
         "correct: change fields of one entry (n, v, and the fields). Replacing a date, a place or "
         "words of a statement needs quote, the exact words of the person in this turn, with their "
@@ -543,7 +581,7 @@ outline_change_tool = ToolDefinition(
         "entries with nothing in common. "
         "ask: add an open question (text, about). "
         "contradict: a statement that disagrees with an entry that exists. Send a (the entry) and "
-        "the new statement (title, text, when, from, to, people, places): the program makes its "
+        "the new statement (title, text, when, people, places): the program makes its "
         "entry and links both. Or send a and b, two entries that exist, with text and optional "
         "note. Both stay. Entries with nothing in common are refused. "
         "resolve: close a question or a contradiction after the person said how (n, v, note, keep). "
@@ -551,14 +589,13 @@ outline_change_tool = ToolDefinition(
         "concluded it yourself. An inferred add is stored as to check. A correct, retire or resolve "
         "needs `said`. "
         "A change to an entry needs the v that you read. A stale v is refused and the result shows "
-        "the current entry. A refused operation changes nothing and does not stop the others. "
+        "the current entry. A refused operation changes nothing and does not stop the others: send only it again, fixed. "
         "The result has one line for each applied change: tell the person. "
         "`outline` names the outline (title); `create=true` makes it when it does not exist. "
         "Write the words of the person, short. Never add what the person did not say. "
         "Not for saved notes (`notes_write`) or files (`artifact_write`). "
         'Example: outline_change(ops=[{"op": "add", "section": "Childhood", "title": "Moved to '
-        'Exampleton", "when": "about 1987", "from": "1987", "to": "1987", "basis": "said", '
-        '"reason": "the person said it"}]).'
+        'Exampleton", "when": "about 1987", "basis": "said", "reason": "the person said it"}]).'
     ),
     category="memory",
     parameters=[

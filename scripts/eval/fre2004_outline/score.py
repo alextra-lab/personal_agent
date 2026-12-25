@@ -14,7 +14,9 @@ Scores:
         the report). A statement that gives no date has none to match: a date on its entry is invented.
     corrections: pairs whose active entry has the fixed period and where no active entry keeps the wrong one.
     contradictions: pairs whose two sides are both kept and joined by an open contradiction entry, in
-        whatever order the two statements were said or linked. ``noticed_not_recorded`` (see
+        whatever order the two statements were said or linked. A pair that is not kept stays in ``lost``; when the
+        program holds it as a possible contradiction (``export["possible"]``, both entries exist), it is also
+        in ``possible``, a class of its own. ``noticed_not_recorded`` (see
         :func:`noticed_not_recorded`) counts, apart, the pairs that an answer of the assistant names but
         that the outline does not hold.
     invented: active entries that match no statement, and names that the person never said.
@@ -140,6 +142,12 @@ def score(story: Mapping[str, Any], export: Mapping[str, Any]) -> dict[str, Any]
 
     kept: list[str] = []
     lost: list[str] = []
+    possible: dict[str, list[list[int]]] = {}
+    waiting = [
+        sorted([int(p["a"]), int(p["b"])])
+        for p in export.get("possible", [])
+        if isinstance(p, Mapping)
+    ]
     open_pairs = [
         sorted(int(n) for n in e.get("links", [])) for e in _active(entries, "contradiction")
     ]
@@ -152,6 +160,15 @@ def score(story: Mapping[str, Any], export: Mapping[str, Any]) -> dict[str, Any]
             for b in sides_b
         )
         (kept if joined else lost).append(pair["id"])
+        if not joined:
+            held = [
+                sorted([a["n"], b["n"]])
+                for a in sides_a
+                for b in sides_b
+                if a["n"] != b["n"] and sorted([a["n"], b["n"]]) in waiting
+            ]
+            if held:
+                possible[pair["id"]] = held
 
     known_words = (
         [f["words"] for f in story["facts"]]
@@ -190,6 +207,8 @@ def score(story: Mapping[str, Any], export: Mapping[str, Any]) -> dict[str, Any]
             "total": len(story["contradictions"]),
             "kept": len(kept),
             "lost": lost,
+            "possible": sorted(possible),
+            "possible_pairs": possible,
         },
         "invented": {
             "entries_with_no_statement": unmatched,
@@ -217,7 +236,7 @@ def noticed_not_recorded(
 ) -> list[str]:
     """Return the contradictions that an answer of the assistant names but the outline does not hold.
 
-    A pair counts when it is lost in ``report`` and one answer holds the key words of both of its sides.
+    A pair counts when it is lost in ``report`` (and the program does not hold it as possible) and one answer holds the key words of both of its sides.
     That is what the assistant does when it sees the disagreement, tells the person, and records nothing.
 
     Args:
@@ -228,7 +247,7 @@ def noticed_not_recorded(
     Returns:
         The ids of the pairs, in the order of the story.
     """
-    lost = set(report["contradictions"]["lost"])
+    lost = set(report["contradictions"]["lost"]) - set(report["contradictions"].get("possible", []))
     found: list[str] = []
     for pair in story["contradictions"]:
         if pair["id"] not in lost:

@@ -109,7 +109,7 @@ class Applied:
         after: The entry after the change.
         changed: The names of the fields that changed.
         line: One line for the person: what changed.
-        notes: Remarks for the caller (for example that the time changed but the dates did not).
+        notes: Remarks for the caller (for example that the time in words could not be read as a date).
         layout: ``(n, position)`` of other entries that a renumbering moved. Not a change of content.
         companions: Entries that the operation made besides ``after``, written first (the new
             statement of a ``contradict``).
@@ -476,7 +476,8 @@ def _check_quote(
         f"Change what #{entry.n} says (its {what}) only when the person takes the old value back in "
         "this turn: send quote, their exact words, with the sign that they take it back (for example "
         f'"No, it was ... not ..."). If they only said something else, use contradict: a={entry.n} '
-        "and the new statement. A detail that fills a gap needs no quote."
+        "and the new statement. If it is a new fact about something else, add it as its own "
+        "entry. A detail that fills a gap needs no quote."
     )
     if not op.quote:
         raise Refused("not_a_correction", way, entry)
@@ -540,13 +541,6 @@ def _correct(
     for key in CORRECTABLE:
         if key in op.fields and op.fields[key] != getattr(entry, key):
             updates[key] = op.fields[key]
-    if (
-        op.single_end is not None
-        and "when_from" in updates
-        and "when_to" not in op.fields
-        and entry.when_to is None
-    ):
-        updates["when_to"] = op.single_end
     if not updates:
         raise Refused("no_change", f"#{entry.n} already says this. Nothing changed.", entry)
     if author == "assistant":
@@ -558,7 +552,8 @@ def _correct(
                     "in_open_contradiction",
                     f"#{entry.n} is in the open contradiction #{open_ones[0]}, and this changes what "
                     f"is in dispute (its {' and '.join(replaced)}). Ask the person which is right, "
-                    f"then resolve #{open_ones[0]}. A detail that fills a gap is still allowed.",
+                    f"then resolve #{open_ones[0]}. A new fact (for example a later event) goes in its own entry "
+                    "with add. A detail that fills a gap is still allowed.",
                     entry,
                 )
             _check_quote(state, op, entry, replaced, updates)
@@ -584,11 +579,11 @@ def _correct(
     after = replace(entry, **updates, version=entry.version + 1, updated_at=stamp)
     state.entries[entry.n] = after
     notes: list[str] = []
-    if "when_text" in updates and not ({"when_from", "when_to"} & set(updates)):
-        if entry.when_from or entry.when_to:
-            notes.append(
-                "The time in words changed, but from and to did not. Send them too if they changed."
-            )
+    if "when_text" in updates and after.when_from is None and after.when_to is None:
+        notes.append(
+            "The program could not read a date from the time in words, so the range is empty and "
+            "the entry keeps the words. Send from or to if you know them."
+        )
     parts: list[str] = []
     for key, value in updates.items():
         if key in ("title", "text"):

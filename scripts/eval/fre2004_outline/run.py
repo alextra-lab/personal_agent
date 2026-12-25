@@ -30,6 +30,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
@@ -496,6 +497,7 @@ class Metrics:
     turns: list[TurnRecord] = field(default_factory=list)
     changes_without_said: list[dict[str, Any]] = field(default_factory=list)
     near_hints: int = 0
+    shown_pairs: set[tuple[int, int]] = field(default_factory=set)
     refusals: Counter[str] = field(default_factory=Counter)
     contradictions_listed: int = 0
     inferred_adds: int = 0
@@ -508,10 +510,32 @@ class Metrics:
 _WORD_OPS = frozenset({"correct", "retire", "resolve"})
 
 
+def _note_near_pairs(metrics: Metrics, item: Mapping[str, Any]) -> None:
+    """Remember the pairs that a ``Near:`` hint showed to the model."""
+    line = str(item.get("line", ""))
+    hint = line.split("Near:", 1)[1].split("If both", 1)[0]
+    for other in re.findall(r"#(\d+)", hint):
+        metrics.shown_pairs.add(tuple(sorted((int(item.get("n", 0)), int(other)))))  # type: ignore[arg-type]
+
+
+def _note_listed_pairs(metrics: Metrics, content: str) -> None:
+    """Remember the pairs that an ``outline_read`` listed as possible contradictions."""
+    try:
+        listed = json.loads(content).get("possible_contradictions", [])
+    except ValueError, AttributeError:
+        return
+    for pair in listed if isinstance(listed, list) else []:
+        if isinstance(pair, dict) and "a" in pair and "b" in pair:
+            metrics.shown_pairs.add(tuple(sorted((int(pair["a"]), int(pair["b"])))))  # type: ignore[arg-type]
+
+
 def _watch_call(
     metrics: Metrics, turn: int, name: str, arguments: str, outcome: ToolOutcome
 ) -> None:
     """Count what a tool call says about the rules of the skill."""
+    if name == "outline_read":
+        _note_listed_pairs(metrics, outcome.content)
+        return
     if name != "outline_change":
         return
     try:
@@ -536,6 +560,7 @@ def _watch_call(
             continue
         if item.get("ok") and "Near:" in str(item.get("line", "")):
             metrics.near_hints += 1
+            _note_near_pairs(metrics, item)
         if item.get("ok") and item.get("op") == "contradict":
             metrics.contradictions_listed += 1
         elif item.get("ok") is False and item.get("code"):
@@ -754,6 +779,7 @@ async def export_outline(user_id: UUID) -> dict[str, Any]:
     return {
         "outline": row.as_json(),
         "entries": [render.entry_export(e) for e in sorted(entries, key=lambda e: e.n)],
+        "possible": render.possible_export(entries),
         "changes": [c.as_json() for c in changes],
     }
 
@@ -911,6 +937,12 @@ def summarise(
         "contradictions_listed_by_the_model": metrics.contradictions_listed,
         "contradictions_kept_by_the_score": report["contradictions"]["kept"],
         "contradictions_noticed_not_recorded": list(noticed_not_recorded),
+        "contradictions_possible": report["contradictions"].get("possible", []),
+        "contradictions_possible_shown": [
+            pair_id
+            for pair_id, pairs in report["contradictions"].get("possible_pairs", {}).items()
+            if any(tuple(p) in metrics.shown_pairs for p in pairs)
+        ],
         "near_hints": metrics.near_hints,
         "dates_coarse": report["dates"].get("coarse", []),
         "refusals": dict(metrics.refusals),

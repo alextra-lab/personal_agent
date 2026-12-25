@@ -373,6 +373,7 @@ async def export_outline(
             {
                 "outline": row.as_json(),
                 "entries": [render.entry_export(e) for e in sorted(entries, key=lambda e: e.n)],
+                "possible": render.possible_export(entries),
                 "changes": [_visible(c, row.access) for c in changes],
             },
             ensure_ascii=False,

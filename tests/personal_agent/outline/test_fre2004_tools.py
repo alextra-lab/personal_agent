@@ -249,7 +249,11 @@ async def test_the_result_gives_numbers_versions_and_one_line_for_each_change(
         )
     finally:
         reset_turn_message(token)
-    assert second["results"][0]["v"] == 2 and second["results"][0]["changed"] == ["when"]
+    assert second["results"][0]["v"] == 2 and second["results"][0]["changed"] == [
+        "when",
+        "from",
+        "to",
+    ]
 
 
 @pytest.mark.asyncio

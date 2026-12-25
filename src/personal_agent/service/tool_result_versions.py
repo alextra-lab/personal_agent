@@ -208,7 +208,7 @@ async def _run(session_id: UUID, model_key: str, trace_id: str) -> None:
             stored=report.stored,
             rejected=report.rejected,
             refused=report.refused,
-            failed=report.failed,
+            call_failed=report.failed,
         )
     except asyncio.CancelledError:
         log.info("short_version_writer_cancelled", trace_id=trace_id, session_id=str(session_id))

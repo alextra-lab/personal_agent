@@ -34,6 +34,13 @@ from personal_agent.service.request_tasks import RequestTaskRegistry, get_reques
 from personal_agent.telemetry import get_logger
 from personal_agent.transport.agui.adapter import to_agui_event
 from personal_agent.transport.agui.event_buffer import SessionEventBuffer
+from personal_agent.transport.agui.phone_approval import (
+    build_actions,
+    phone_approvals,
+    plan_offer,
+    safe_tool_name,
+    usable_reply_url,
+)
 from personal_agent.transport.agui.turn_state import TurnStatusStore, turn_ended, turn_started
 from personal_agent.transport.agui.ws_endpoint import (
     DONE_SENTINEL_TYPE,
@@ -169,11 +176,26 @@ async def _persist_and_enqueue(session_id: str, make_event: Callable[[], Interna
 _approval_push_tasks: set[asyncio.Task[None]] = set()
 
 
-def _approval_push_message(*, tool: str, session_id: str, timeout_seconds: float) -> str:
+def _approval_push_message(
+    *,
+    tool: str,
+    session_id: str,
+    timeout_seconds: float,
+    reason: str | None = None,
+    command: str | None = None,
+) -> str:
     """Build the one-line push for a pending approval (FRE-1817).
 
-    The line holds the tool name, the window and the session link. It never holds the arguments,
-    the reason or any task text.
+    The line holds the tool name, the window and the session link. With ``reason`` it also holds
+    that fixed sentence (FRE-1998). It never holds the arguments, the card's reason or any task text.
+
+    Args:
+        tool: The tool name. A name that is not a plain word becomes "a tool".
+        session_id: The session of the card.
+        timeout_seconds: The window that is left.
+        reason: The fixed sentence for the tool, from the phone table, or ``None`` for none.
+        command: The complete command of a bash or run_python card that the owner's switch lets
+            into the push (FRE-1998), or ``None``. It goes in the body, on its own line.
     """
     seconds = max(1, round(timeout_seconds))
     window = f"{seconds // 60} minutes" if seconds >= 120 and seconds % 60 == 0 else f"{seconds} s"
@@ -183,8 +205,12 @@ def _approval_push_message(*, tool: str, session_id: str, timeout_seconds: float
     lead = (
         "Seshat has a question for you."
         if tool == "ask_owner"
-        else f"Seshat needs your approval for {tool}."
+        else f"Seshat needs your approval for {safe_tool_name(tool)}."
     )
+    if reason is not None:
+        lead = f"{lead} {reason}"
+    if command is not None:
+        return f"{lead}\n{command}\nThe card stays open for {window}. {link}"
     return f"{lead} The card stays open for {window}. {link}"
 
 
@@ -198,6 +224,8 @@ def schedule_owner_push(
     still_pending: Callable[[], Awaitable[bool] | bool],
     trace_id: str,
     failure_event: str,
+    actions: Callable[[], str | None] | None = None,
+    discard_actions: Callable[[], None] | None = None,
 ) -> asyncio.Task[None]:
     """Schedule one owner push that waits, checks that its question is unanswered, and goes once.
 
@@ -210,12 +238,19 @@ def schedule_owner_push(
         still_pending: Whether the question has no answer yet. A function, or a coroutine function.
         trace_id: The trace for the log.
         failure_event: The log event for a failed push.
+        actions: Builds the ``Actions`` header (the buttons) at the moment the push goes, or
+            ``None`` when the push has no buttons (FRE-1998). It runs after the pending check, so
+            a card that ended in the delay makes no codes.
+        discard_actions: Undoes ``actions`` when the push did not go out, so no code outlives a
+            push that nobody can read.
 
     Returns:
         The task. The caller cancels it when the question resolves.
     """
 
     async def _send() -> None:
+        header: str | None = None
+        sent = False
         try:
             await _approval_push_sleep(settings.approval_push_delay_seconds)
             pending = still_pending()
@@ -223,9 +258,16 @@ def schedule_owner_push(
                 pending = await pending
             if not pending:
                 return
-            await push_to_owner(message, trace_id=trace_id)
+            header = actions() if actions is not None else None
+            if header is None:
+                sent = await push_to_owner(message, trace_id=trace_id)
+            else:
+                sent = await push_to_owner(message, trace_id=trace_id, actions=header)
         except Exception as exc:
             log.warning(failure_event, failure=type(exc).__name__, trace_id=trace_id)
+        finally:
+            if header is not None and not sent and discard_actions is not None:
+                discard_actions()
 
     task = asyncio.create_task(_send())
     _approval_push_tasks.add(task)
@@ -234,7 +276,14 @@ def schedule_owner_push(
 
 
 def _notify_owner_of_approval(
-    *, tool: str, session_id: str, request_id: str, trace_id: str, timeout_seconds: float
+    *,
+    tool: str,
+    session_id: str,
+    request_id: str,
+    trace_id: str,
+    timeout_seconds: float,
+    has_model_choice: bool = False,
+    args: Mapping[str, Any] | None = None,
 ) -> asyncio.Task[None]:
     """Schedule one owner push for a pending approval, without waiting for it (FRE-1817, FRE-1821).
 
@@ -243,19 +292,47 @@ def _notify_owner_of_approval(
     is the single source of truth, so an answer, a timeout, a lost connection and a cancelled
     turn all end the wait with no push.
 
+    With ``settings.owner_ntfy_reply_url`` set, the push has buttons (FRE-1998). "Allow once" and
+    "Deny" only for a tool that the phone table allows and a card with no model choice. Any other
+    card gets "Open" only. With the setting unset the push is the plain one.
+
     Returns:
         The task. The caller cancels it when the approval resolves.
     """
+    reply_url = usable_reply_url()
+    link = f"{settings.pwa_public_origin.rstrip('/')}/c/{session_id}"
+    offer = plan_offer(
+        tool,
+        args or {},
+        has_model_choice=has_model_choice,
+        show_command=settings.approval_push_show_command,
+    )
+
+    def make_actions() -> str | None:
+        assert reply_url is not None  # noqa: S101 - only called when the buttons are on
+        if build_actions(reply_url=reply_url, codes=None, open_link=link) is None:
+            return None
+        if offer.kind == "open":
+            return build_actions(reply_url=reply_url, codes=None, open_link=link)
+        codes = phone_approvals.issue(
+            session_id, request_id, reply_url, allow=offer.kind == "answer"
+        )
+        return build_actions(reply_url=reply_url, codes=codes, open_link=link)
+
     return schedule_owner_push(
         message=_approval_push_message(
             tool=tool,
             session_id=session_id,
             # The push arrives after the delay, so it states the window that is left.
             timeout_seconds=max(0.0, timeout_seconds - settings.approval_push_delay_seconds),
+            reason=offer.line if reply_url is not None else None,
+            command=offer.command if reply_url is not None else None,
         ),
         still_pending=lambda: has_pending_approval_waiter(session_id, request_id),
         trace_id=trace_id,
         failure_event="transport.approval_push_failed",
+        actions=make_actions if reply_url is not None else None,
+        discard_actions=lambda: phone_approvals.revoke(session_id, request_id),
     )
 
 
@@ -292,11 +369,18 @@ def notify_owner_of_budget_question(
         f"Seshat's build job needs USD {extend_usd} more (step {step}). "
         f"The card stays open for {window}. {link}"
     )
+    # FRE-1998: the question of a job that spends money has "Open" only, with no answer button.
+    reply_url = usable_reply_url()
     return schedule_owner_push(
         message=message,
         still_pending=still_pending,
         trace_id=trace_id,
         failure_event="transport.budget_push_failed",
+        actions=(
+            (lambda: build_actions(reply_url=reply_url, codes=None, open_link=link))
+            if reply_url is not None
+            else None
+        ),
     )
 
 
@@ -1217,6 +1301,8 @@ class AGUITransport:
                     request_id=request_id,
                     trace_id=trace_id,
                     timeout_seconds=timeout_seconds,
+                    has_model_choice=model_choice is not None,
+                    args=args,
                 )
 
         # Register the waiter BEFORE pushing the event so a fast client reply
@@ -1230,9 +1316,11 @@ class AGUITransport:
             )
         finally:
             # The approval ended (answer, timeout, lost connection or a cancelled turn): the wait
-            # for the owner push ends with it (FRE-1821).
+            # for the owner push ends with it (FRE-1821), and so do the codes of its buttons
+            # (FRE-1998).
             if push_task is not None:
                 push_task.cancel()
+            phone_approvals.revoke(session_id, request_id)
         log.info(
             "transport.approval_decision_received",
             request_id=request_id,

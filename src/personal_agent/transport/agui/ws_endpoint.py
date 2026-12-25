@@ -621,6 +621,38 @@ def _resolve_waiter(conn: _ConnectionState, request_id: str, payload: dict[str, 
     )
 
 
+def resolve_approval_from_phone(
+    session_id: str, request_id: str, decision: Literal["approve", "deny"]
+) -> bool:
+    """Resolve a pending approval card with a decision from the owner's phone (FRE-1998).
+
+    The answer is ``approve`` (allow this call once) or ``deny``. It is never ``approve_session``:
+    the payload holds the decision and a fixed reason, and nothing from the message that carried it.
+
+    Args:
+        session_id: The session of the card.
+        request_id: The card's request id.
+        decision: ``approve`` or ``deny``.
+
+    Returns:
+        ``True`` when this call resolved the waiter. ``False`` when no waiter is pending for the
+        card: it was answered, timed out, cancelled or never existed.
+    """
+    waiter = _session_approval_waiters.get(session_id, {}).get(request_id)
+    if waiter is None or waiter.event.is_set():
+        return False
+    waiter.payload = {"decision": decision, "reason": "answered from the phone"}
+    waiter.event.set()
+    log.info(
+        "ws.waiter_resolved",
+        request_id=request_id,
+        decision=decision,
+        session_id=session_id,
+        answered_from="phone",
+    )
+    return True
+
+
 def _resolve_constraint_decision(
     conn: _ConnectionState, request_id: str, msg: dict[str, Any]
 ) -> None:

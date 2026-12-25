@@ -377,6 +377,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "managed_embedding_token",
         "neo4j_password",
         "openai_api_key",
+        "owner_ntfy_reply_url",
         "owner_ntfy_url",
         "perplexity_api_key",
         "r2_access_key_id",
@@ -399,6 +400,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
     ),
     "tools and governance": (
         "approval_push_delay_seconds",
+        "approval_push_show_command",
         "approval_timeout_seconds",
         "approval_ui_enabled",
         "artifact_draft_max_tokens",

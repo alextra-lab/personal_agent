@@ -3161,6 +3161,18 @@ class AppConfig(BaseSettings):
             "'owner_ntfy_unconfigured' and sends nothing."
         ),
     )
+    owner_ntfy_reply_url: str | None = Field(
+        default=None,
+        alias="AGENT_OWNER_NTFY_REPLY_URL",
+        json_schema_extra={"secret": True},
+        description=(
+            "Full URL of a second ntfy topic that carries the owner's button taps back to the "
+            "gateway (FRE-1998). Unset: the push has no buttons and stays as before. The topic "
+            "name is a secret, and it must differ from the push topic. The push topic also "
+            "reveals the one-time codes of the buttons, so whoever reads the push topic can "
+            "answer a card. No log line holds the URL."
+        ),
+    )
 
     # ── Operator Identity (FRE-213 / ADR-0052) ───────────────────────────────
     owner_name: str = Field(
@@ -3511,6 +3523,18 @@ class AppConfig(BaseSettings):
             "Seconds the owner phone push for a pending tool approval waits after the card "
             "(FRE-1821). The push goes only if the card is still unanswered then. 0 sends it "
             "at once. Env var: AGENT_APPROVAL_PUSH_DELAY_SECONDS"
+        ),
+    )
+
+    approval_push_show_command: bool = Field(
+        default=False,
+        description=(
+            "Whether the owner push of a bash or run_python card shows the complete command and "
+            "offers Allow once (FRE-1998). On, a command shows only when it is one line of "
+            "printable ASCII, at most 150 characters, and holds no secret pattern. Any other "
+            "command gets Deny and Open, with a fixed line and no allow code. Off: every such "
+            "card gets Deny and Open. The command goes in the body of the push, on the ntfy "
+            "server, and never in a header or a log. Env var: AGENT_APPROVAL_PUSH_SHOW_COMMAND"
         ),
     )
 

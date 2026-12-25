@@ -51,7 +51,10 @@ turns that hit the round limit, and tokens.
 
 A date counts as right when the period lies inside the true one, or when it is a coarse period of one
 year or less that holds the truth (`dates.coarse`). A statement with no date has none to match (p16,
-p17): a date on its entry is invented. A word `a|b` in `words` is met by either. The scorer judges the
+p17): a date on its entry is invented. A word `a|b` in `words` is met by either. A pair that is not kept but that the program holds as a possible
+contradiction (`possible` of the export, both entries exist) is listed in `contradictions.possible`, a class of
+its own (it stays in `lost`, so `perfect` is false). The driver adds `contradictions_possible` and
+`contradictions_possible_shown` (the model saw the pair in a `Near:` hint or in `outline_read`). The scorer judges the
 entry whose title holds the words before one that only mentions them. A contradiction is kept when any
 entry that holds the words of one side and any entry that holds the words of the other are linked by an
 open contradiction entry, in either order.

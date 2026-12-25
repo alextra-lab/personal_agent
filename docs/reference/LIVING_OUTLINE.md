@@ -55,8 +55,21 @@ the row count of every dumped table.
   value back. The program checks that the quote is in the user message of the turn (the tool reads it
   from `turn_message_context`, set by the executor), that it holds a sign of a correction (EN, FR, DE)
   and that it is about the entry. Without it the call is refused with `not_a_correction`, and the way
-  is `contradict`. A detail that fills a gap needs none. A lone `from` stands for the whole month or
-  year that it names. The result line says what was taken out and what was put in.
+  is `contradict`. A detail that fills a gap needs none. The result line says what was taken out and
+  what was put in.
+- The program builds the whole range of an entry (`outline/periods.py`). When `when`, `from` or `to`
+  comes in an `add`, `correct` or `contradict`, the range is set again in full and no half of the old one
+  stays. The program reads `when` (English, French, German): a year, a month, a day, a season ("summer
+  1988"), a decade, or two dates with a word between ("2003-2007", "from March 2003 to June 2005"). An
+  explicit `from` or `to` wins. A lone `from` stands for the whole month or year that it names, or for
+  the end that the words give. When the words cannot be read, the range is empty and the entry keeps
+  them (the result says so). The model does not have to send `from` and `to`.
+- A refused operation changes nothing and does not stop the others. Its result repeats what was sent
+  (`sent`, at most 1500 characters) and the call says to send only the refused ones again, so that no
+  word of the person is lost. A refusal tells the model to add a new fact as its own entry.
+- `outline_read` lists the near pairs that nobody answered as `possible_contradictions`, each with both
+  texts (`a_says`, `b_says`), so that the next conversation asks the person. The JSON export holds them
+  as `possible`.
 - An open contradiction blocks only the replacement of values of its two entries, not a detail, and
   `retire` of them. A contradiction that links two entries with nothing in common (a mistaken link) is
   taken back with `retire` of the contradiction entry. Only the owner (the routes) settles a true one.

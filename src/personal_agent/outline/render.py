@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from personal_agent.outline.model import Entry, short
-from personal_agent.outline.near import possible_pairs
+from personal_agent.outline.near import period_label, possible_pairs
 
 #: A safe estimate for English text in JSON: one token for each three characters or more.
 CHARS_PER_TOKEN: Final = 3
@@ -116,6 +116,24 @@ def next_call(args: str, page: int) -> str:
     return f"outline_read({args}, page={page})" if args else f"outline_read(page={page})"
 
 
+def _says(entry: Entry) -> str:
+    """The title of an entry with its time, in a few words, for a pair that may disagree."""
+    when = entry.when_text or period_label(entry)
+    return short(f"{entry.title} ({when})" if when else entry.title, 90)
+
+
+def possible_export(entries: Sequence[Entry]) -> list[dict[str, int]]:
+    """List the pairs that may disagree and that nobody answered, for the JSON export.
+
+    Args:
+        entries: Every entry of the outline.
+
+    Returns:
+        ``[{"a": n, "b": n}]``, in the order of the numbers.
+    """
+    return [{"a": a.n, "b": b.n} for a, b in possible_pairs(entries)]
+
+
 def _ordered_sections(entries: Sequence[Entry]) -> list[str]:
     order: dict[str, int] = {}
     for entry in sorted(entries, key=lambda e: e.n):
@@ -176,7 +194,7 @@ def overview(title: str, entries: Sequence[Entry], page: int = 1) -> dict[str, A
         "open_questions": [_open_item(e) for e in questions[:OVERVIEW_OPEN_CAP]],
         "open_contradictions": [_open_item(e) for e in contradictions[:OVERVIEW_OPEN_CAP]],
         "possible_contradictions": [
-            {"a": a.n, "b": b.n, "text": f"{short(a.title, 50)} / {short(b.title, 50)}"}
+            {"a": a.n, "b": b.n, "a_says": _says(a), "b_says": _says(b)}
             for a, b in possible[:OVERVIEW_OPEN_CAP]
         ],
         "sections": grouped,
@@ -196,7 +214,8 @@ def overview(title: str, entries: Sequence[Entry], page: int = 1) -> dict[str, A
     if possible:
         notes.append(
             "possible_contradictions are pairs that look as if they cannot both be true. Nobody has "
-            "answered them. Ask the person. If they disagree: contradict with a and b and text. If "
+            "answered them, and the person has not been asked: ask about the first one in this "
+            "conversation (a_says, b_says). If they disagree: contradict with a and b and text. If "
             "both can be true: contradict with a, b, text and note, basis said."
         )
     if chosen.page < chosen.pages:

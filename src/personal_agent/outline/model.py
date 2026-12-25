@@ -17,6 +17,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final, Literal
 from uuid import UUID
 
+from personal_agent.outline.periods import read_when, resolve_period
+
 Kind = Literal["entry", "question", "contradiction"]
 Certainty = Literal["sure", "to_check"]
 State = Literal["active", "retired", "resolved"]
@@ -214,7 +216,6 @@ class Op:
         note: For ``resolve``: how it was settled, in the words of the person. For ``contradict`` of
             two existing entries: the pair is settled at once (for example "both can be true").
         quote: For ``correct``: the exact words of the person, in this turn, that take the old value back.
-        single_end: For ``correct``: the end of the period that a lone ``from`` stands for.
     """
 
     name: OpName
@@ -231,7 +232,6 @@ class Op:
     keep: int | None = None
     note: str = ""
     quote: str = ""
-    single_end: date | None = None
 
     def with_fields(self, **changes: Any) -> Op:
         """Return a copy with more fields set.
@@ -358,10 +358,6 @@ def _entry_fields(raw: Mapping[str, Any]) -> dict[str, Any]:
         fields["text"] = clean_text(raw["text"], "text", MAX_TEXT_CHARS)
     if "when" in raw:
         fields["when_text"] = clean_text(raw["when"], "when", MAX_WHEN_CHARS)
-    if "from" in raw:
-        fields["when_from"] = parse_date(raw["from"], "from", end=False)
-    if "to" in raw:
-        fields["when_to"] = parse_date(raw["to"], "to", end=True)
     if "people" in raw:
         fields["people"] = clean_names(raw["people"], "people")
     if "places" in raw:
@@ -371,6 +367,25 @@ def _entry_fields(raw: Mapping[str, Any]) -> dict[str, Any]:
             raise OpInvalid("certainty must be sure or to_check")
         fields["certainty"] = raw["certainty"]
     return fields
+
+
+def _unit(raw: Mapping[str, Any], name: str) -> tuple[date, date] | None:
+    """The first and the last day of the unit that ``from`` or ``to`` names, or ``None`` when it is empty.
+
+    A text that is not a date but that the words reader can read ("in 2012") is accepted.
+    """
+    value = raw.get(name)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        first = parse_date(value, name, end=False)
+        last = parse_date(value, name, end=True)
+    except OpInvalid:
+        read = read_when(str(value))
+        if read is None:
+            raise
+        return read
+    return None if first is None or last is None else (first, last)
 
 
 def check_period(when_from: date | None, when_to: date | None) -> None:
@@ -440,16 +455,12 @@ def parse_op(raw: object, index: int) -> Op:
     if basis is not None and basis not in ("said", "inferred"):
         raise OpInvalid("basis must be said or inferred")
     fields = _entry_fields(raw)
-    # A lone `from` stands for the whole unit that it names: "1993-09" is September, "1993" is the year.
-    single_end = (
-        parse_date(raw["from"], "from", end=True) if "from" in raw and "to" not in raw else None
-    )
-    if (
-        name in ("add", "contradict")
-        and single_end is not None
-        and fields.get("when_from") is not None
-    ):
-        fields["when_to"] = single_end
+    # The program builds the whole range from `when`, `from` and `to`, so no half of an old range stays.
+    period = resolve_period(str(fields.get("when_text", "")), _unit(raw, "from"), _unit(raw, "to"))
+    fields.pop("when_from", None)
+    fields.pop("when_to", None)
+    if period is not None:
+        fields["when_from"], fields["when_to"] = period
     check_period(fields.get("when_from"), fields.get("when_to"))
     op = Op(
         name=name,
@@ -466,7 +477,6 @@ def parse_op(raw: object, index: int) -> Op:
         keep=_int(raw, "keep", minimum=1),
         note=clean_text(raw.get("note", ""), "note", MAX_TEXT_CHARS),
         quote=clean_text(raw.get("quote", ""), "quote", MAX_QUOTE_CHARS),
-        single_end=single_end,
     )
     return _check_shape(op)
 

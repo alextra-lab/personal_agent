@@ -239,7 +239,7 @@ def test_a_correction_that_changes_nothing_is_refused() -> None:
     assert refused.value.code == "no_change"
 
 
-def test_a_new_time_in_words_without_new_dates_leaves_a_note() -> None:
+def test_a_new_time_in_words_is_read_into_the_whole_range() -> None:
     state = _state()
     entry = _add(state, "Left school", when="about 1994", **{"from": "1994", "to": "1994"}).after
     said = "Sorry, I left school about 1995, not about 1994."
@@ -255,7 +255,11 @@ def test_a_new_time_in_words_without_new_dates_leaves_a_note() -> None:
             "quote": said,
         },
     )
-    assert applied.notes and "from and to" in applied.notes[0]
+    assert (applied.after.when_from, applied.after.when_to) == (
+        date(1995, 1, 1),
+        date(1995, 12, 31),
+    )
+    assert not applied.notes
 
 
 def test_a_correction_cannot_move_an_entry() -> None:

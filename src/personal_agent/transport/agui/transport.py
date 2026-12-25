@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -974,6 +974,69 @@ async def emit_dev_job(*, session_id: str, payload: dict[str, object]) -> bool:
     """
     return await _push_event(
         StateUpdateEvent(key="dev_job", value=payload, session_id=session_id),
+        session_id,
+    )
+
+
+async def emit_queued_messages(*, session_id: str, items: Sequence[Mapping[str, object]]) -> bool:
+    """Persist + enqueue a ``queued_messages`` STATE_DELTA event (FRE-1997).
+
+    The value is the whole open list of the session (waiting and draft messages), so the newest
+    event replaces what the client shows. The server sends it when it changes the list without
+    the client's request: at the end of a turn that turned waiting messages into drafts.
+
+    Args:
+        session_id: Target session identifier.
+        items: The open messages, in the form of ``QueuedMessage.as_json``.
+
+    Returns:
+        ``True`` when the event was persisted (see :func:`_persist_and_enqueue`).
+    """
+    return await _push_event(
+        StateUpdateEvent(
+            key="queued_messages", value={"items": [dict(i) for i in items]}, session_id=session_id
+        ),
+        session_id,
+    )
+
+
+async def emit_queue_turn_started(
+    *,
+    session_id: str,
+    trace_id: str,
+    message_ids: Sequence[str],
+    text: str,
+    items: Sequence[Mapping[str, object]],
+) -> bool:
+    """Persist + enqueue a ``queue_turn_started`` STATE_DELTA event (FRE-1997).
+
+    A turn that the server starts with waiting messages has no send of the client in front of it.
+    This event, sent after the turn is registered as in flight and before any of its text, tells
+    the client the user message of the turn, so that the client shows it above the answer. It is
+    persisted, so a client that reconnects after the turn began still gets it.
+
+    Args:
+        session_id: Target session identifier.
+        trace_id: The trace id of the new turn.
+        message_ids: The ids of the waiting messages that the turn took.
+        text: The user message of the turn (the taken messages, joined).
+        items: The messages that are still open after the take, in the form of
+            ``QueuedMessage.as_json``.
+
+    Returns:
+        ``True`` when the event was persisted.
+    """
+    return await _push_event(
+        StateUpdateEvent(
+            key="queue_turn_started",
+            value={
+                "trace_id": trace_id,
+                "message_ids": list(message_ids),
+                "text": text,
+                "items": [dict(i) for i in items],
+            },
+            session_id=session_id,
+        ),
         session_id,
     )
 

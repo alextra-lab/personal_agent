@@ -160,6 +160,16 @@ class AppConfig(BaseSettings):
         default=30,
         description="Lifetime of a single-use WebSocket ticket before it expires.",
     )
+    queued_messages_enabled: bool = Field(
+        default=False,
+        description=(
+            "True lets the owner send a message while a turn runs (FRE-1997, stage 1). The server "
+            "keeps it and starts the next turn with all waiting messages when the turn ends well. "
+            "After Stop, an error, an unanswered card or a gateway restart the messages stay as "
+            "drafts. False: the routes refuse, /chat/stream does not check for a running turn, and "
+            "the app shows Stop only. It needs migration 0060 and a gateway restart."
+        ),
+    )
 
     # Telemetry
     log_dir: Path = Field(default=Path("telemetry/logs"), description="Log directory path")

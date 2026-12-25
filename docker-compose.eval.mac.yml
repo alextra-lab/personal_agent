@@ -13,7 +13,8 @@
 #
 # This file changes only what the Mac needs. The 22 behaviour keys of FRE-1372 stay as in
 # docker-compose.eval.yml, so the two stacks cannot drift apart. `make eval-mac-parity` compares
-# their values with production's.
+# their values with production's, and (FRE-1992) every effective setting of the two images. A setting
+# that this file sets on purpose is on config/eval_parity_allowed_differences.yaml.
 #
 # What it changes:
 #

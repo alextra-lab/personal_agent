@@ -436,6 +436,57 @@ def _decode_content(content_type: str, content: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 
+async def _chain_built_by(
+    session: Any,
+    *,
+    user_id: UUID,
+    session_id: UUID | None,
+    slug: str,
+    model: str | None,
+) -> list[str]:
+    """Return the ordered models of the new page, after the page that it replaces (FRE-1999).
+
+    Nothing links a rebuilt page to the one before it: each write is a new row. The rule is the
+    narrowest that the data allows. The earlier page is the newest of the same owner, the same
+    session and the same slug. The new list is that page's models plus ``model``, with no
+    repeat of the last one. A page with another slug shows its own model only. An old row
+    holds no model, so a rebuild of it starts the list.
+
+    Args:
+        session: An open SQLAlchemy async session.
+        user_id: The owner.
+        session_id: The chat session, or ``None`` (no earlier page is looked up).
+        slug: The slug of the new page.
+        model: The catalog key of the model that made the new page, or ``None`` when unknown.
+
+    Returns:
+        The ordered list of catalog keys. Empty when ``model`` is ``None``.
+    """
+    if model is None:
+        return []
+    if session_id is None:
+        return [model]
+    row = (
+        await session.execute(
+            text(
+                """
+                SELECT built_by FROM artifacts
+                WHERE user_id = :user_id AND session_id = :session_id AND slug = :slug
+                  AND type = 'artifact'
+                ORDER BY created_at DESC
+                LIMIT 1
+                """
+            ),
+            {"user_id": user_id, "session_id": session_id, "slug": slug},
+        )
+    ).first()
+    earlier = getattr(row, "built_by", None)
+    earlier_models = [str(m) for m in earlier] if isinstance(earlier, (list, tuple)) else []
+    if earlier_models and earlier_models[-1] == model:
+        return earlier_models
+    return [*earlier_models, model]
+
+
 async def artifact_write_executor(
     slug: str,
     content_type: str,
@@ -446,6 +497,7 @@ async def artifact_write_executor(
     ctx: Any = None,
     _commit_path: str = "direct_write",
     _artifact_id: UUID | None = None,
+    _built_by: str | None = None,
 ) -> dict[str, Any]:
     """Write a human-facing artifact to R2 and record the Postgres row.
 
@@ -477,10 +529,15 @@ async def artifact_write_executor(
         _commit_path: The commit-path label (internal). ``workspace_publish`` is the only path
             that may store ``application/zip``.
         _artifact_id: A preallocated artifact id (internal), or ``None`` for a new one.
+        _built_by: The catalog key of the model that made the content (internal).
+            ``artifact_draft`` passes its builder. ``None`` reads the answering model of the
+            turn from the carrier, which is what ``artifact_write`` and ``workspace_publish``
+            need (FRE-1999). The row keeps the models in order (:func:`_chain_built_by`).
 
     Returns:
         ``{"artifact_id", "public_url", "slug", "content_type", "size_bytes",
-        "title", "summary"}``.
+        "title", "summary", "built_by"}``. ``built_by`` is the ordered list of the models that
+        built and changed the page, empty when no model is known.
 
     Raises:
         ArtifactWriteError: On an unconfigured substrate, disallowed content_type,
@@ -595,22 +652,33 @@ async def artifact_write_executor(
         **put_extra,
     )
 
+    from personal_agent.orchestrator.constraint_options import (  # noqa: PLC0415
+        get_artifact_answering_model,
+    )
+
     # A preallocated id makes the insert a no-op on a retry (ADR-0159 D9.8).
     on_conflict = "ON CONFLICT (id) DO NOTHING RETURNING id" if _artifact_id else ""
     async with AsyncSessionLocal() as session:
+        built_by = await _chain_built_by(
+            session,
+            user_id=user_id,
+            session_id=session_id,
+            slug=slug,
+            model=_built_by or get_artifact_answering_model(),
+        )
         inserted = await session.execute(
             text(
                 f"""
                 INSERT INTO artifacts (
                     id, user_id, session_id, type, slug, title, summary,
                     content_type, size_bytes, r2_key, tags, embedding,
-                    created_by, created_at
+                    created_by, created_at, built_by
                 ) VALUES (
                     :id, :user_id, :session_id, 'artifact', :slug, :title, :summary,
                     :content_type, :size_bytes, :r2_key,
                     CAST(:tags AS text[]),
                     CAST(:embedding AS vector),
-                    'agent', NOW()
+                    'agent', NOW(), CAST(:built_by AS text[])
                 )
                 {on_conflict}
                 """
@@ -627,6 +695,7 @@ async def artifact_write_executor(
                 "r2_key": r2_key,
                 "tags": list(tags) if tags else [],
                 "embedding": emb_literal,
+                "built_by": built_by,
             },
         )
         if _artifact_id is not None and inserted.first() is None:
@@ -716,6 +785,7 @@ async def artifact_write_executor(
         "size_bytes": size_bytes,
         "title": title,
         "summary": summary,
+        "built_by": built_by,
     }
     if content_type == ZIP_CONTENT_TYPE:
         result["download_url"] = _download_url(artifact_id)
@@ -1767,18 +1837,20 @@ async def artifact_draft_executor(
             session_id=session_id,
         )
 
-    # --- ADR-0122 §2/§4 (T5/FRE-930): the artifact-builder decision is raised at TURN
-    # START (step_init, off the artifact_build_intent signal), NOT here — asking at this
-    # boundary raised the card ~117 s late (the AC-7 failure). This boundary now only
-    # READS the turn-scoped resolution and stays fail-closed:
+    # --- ADR-0122 §2/§4 (T5/FRE-930, amended FRE-1999): the artifact-builder decision is raised
+    # at TURN START (step_init, off the artifact_build_intent signal). When the word rule
+    # missed, step_tool_execution raises it just before this tool is dispatched, so before any
+    # call to a builder. Asking inside this tool raised the card ~117 s late (the AC-7 failure)
+    # and counted the wait against the tool timeout. This boundary only READS the turn-scoped
+    # resolution and stays fail-closed:
     #   • a genuine decision (card pick / stored preference) → resolve the key against
     #     the catalog and run the SELECTED deployment by key (AC-1), substituting the
     #     configured default for any stale/invalid key (AC-4);
     #   • a no-answer decision (timeout / no socket / cancel) → the role-name path and
     #     its already-correct telemetry/cost identity (FRE-879, AC-2 regression guard);
-    #   • NO turn-scoped resolution → the classifier never predicted this build (a false
-    #     negative, §3b): render on the configured default AND emit
-    #     artifact_build_intent_missed so the miss is a tunable signal, never silent (AC-11).
+    #   • NO turn-scoped resolution → a call outside the executor (a chat turn always has one
+    #     here): render on the configured default AND emit artifact_build_intent_missed so the
+    #     miss is a tunable signal, never silent (AC-11).
     from personal_agent.config.model_loader import load_model_config  # noqa: PLC0415
     from personal_agent.llm_client.factory import get_llm_client_for_key  # noqa: PLC0415
     from personal_agent.orchestrator.constraint_options import (  # noqa: PLC0415
@@ -2064,8 +2136,12 @@ async def artifact_draft_executor(
         tags=tags,
         ctx=ctx,
         _commit_path="draft",
+        _built_by=resolved_deployment_key,
     )
 
+    # FRE-1999 AC-4: the result names the model that built the page, on every path, so a build on
+    # the default after a timeout is never anonymous.
+    result["builder_model"] = resolved_deployment_key
     result["generation_method"] = "draft"
     result["sub_agent_duration_ms"] = sub_agent_duration_ms
     result["task_id"] = task_id

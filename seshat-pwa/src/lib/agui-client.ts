@@ -1168,6 +1168,12 @@ export interface ArtifactSummary {
    * (ADR-0153 L9). The PWA shows Share only when it is true; a missing value counts as false.
    */
   can_share_link?: boolean;
+  /**
+   * The catalog keys of the models that built the page, in order: the builder first, then a model
+   * that changed and published it later (FRE-1999). Empty for an old page; a missing value counts
+   * as empty.
+   */
+  built_by?: string[];
 }
 
 export interface ListArtifactsOptions {

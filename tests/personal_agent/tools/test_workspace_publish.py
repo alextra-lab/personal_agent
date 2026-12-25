@@ -922,3 +922,60 @@ async def test_an_unusable_path_is_refused(
         await workspace_publish_executor("/workspace/a\x00b", "x", ctx=_ctx())
 
     assert raised.value.code == "path_refused"
+
+
+# ---------------------------------------------------------------------------
+# FRE-1999 AC-5: the page of a publish records the model that made it
+# ---------------------------------------------------------------------------
+
+
+class _RecordingSession(_FakeSession):
+    """Records the statements, and answers the lookup of an earlier page of the same slug."""
+
+    def __init__(self, earlier: list[str] | None) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._earlier = earlier
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
+        sql = statement.text if hasattr(statement, "text") else str(statement)
+        self.calls.append((sql, dict(params or {})))
+        if "FROM artifacts" in sql:
+            row = None if self._earlier is None else SimpleNamespace(built_by=self._earlier)
+            return SimpleNamespace(first=lambda: row)
+        return MagicMock()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("earlier", "expected"),
+    [
+        (None, ["qwen4-35b-a3b"]),
+        ([], ["qwen4-35b-a3b"]),
+        (["gpt-6.1-sol"], ["gpt-6.1-sol", "qwen4-35b-a3b"]),
+    ],
+)
+async def test_workspace_publish_records_its_model_after_the_one_it_replaced(
+    root: Path,
+    store: _FakeStore,
+    monkeypatch: pytest.MonkeyPatch,
+    earlier: list[str] | None,
+    expected: list[str],
+) -> None:
+    """AC-5: a page that ``workspace_publish`` made has a model. A replaced page keeps both, in order."""
+    from personal_agent.orchestrator.constraint_options import (
+        reset_artifact_answering_model,
+        set_artifact_answering_model,
+    )
+
+    session = _RecordingSession(earlier)
+    monkeypatch.setattr(artifact_tools, "AsyncSessionLocal", lambda: session)
+    (_folder(root) / "page.html").write_text("<!doctype html><p>hi</p>")
+    token = set_artifact_answering_model("qwen4-35b-a3b")
+    try:
+        out = await workspace_publish_executor("/workspace/page.html", "page", ctx=_ctx())
+    finally:
+        reset_artifact_answering_model(token)
+
+    (insert,) = [p for sql, p in session.calls if "INSERT INTO artifacts" in sql]
+    assert insert["built_by"] == expected
+    assert out["built_by"] == expected

@@ -481,10 +481,11 @@ class ConstraintDecision(str):
 # The same resolution is also the authoritative turn-scoped state on
 # ``ExecutionContext`` (``artifact_builder_resolution``, which AC-10a asserts
 # directly); this ContextVar mirrors it purely to reach the tool boundary. ``None``
-# means the turn-start ask did not run (no ``artifact_build_intent`` signal) — a
-# missed prediction the build boundary degrades to the configured default and logs
-# (AC-11). ``step_init`` sets it and ``execute_task`` token-resets it in a ``finally``
-# so no pick outlives its turn (AC-10c).
+# means no ask ran yet for this turn. Since FRE-1999 a build that is about to start with no
+# resolution raises the late card first (``step_tool_execution``), so a chat turn reaches the
+# build boundary with a resolution. ``None`` there means a call outside the executor, which the
+# boundary degrades to the configured default and logs (AC-11). ``step_init`` sets it and
+# ``execute_task`` token-resets it in a ``finally`` so no pick outlives its turn (AC-10c).
 
 _artifact_builder_resolution: contextvars.ContextVar[ConstraintDecision | None] = (
     contextvars.ContextVar("artifact_builder_resolution", default=None)
@@ -528,6 +529,49 @@ def reset_artifact_builder_resolution(
         token: The token returned by :func:`set_artifact_builder_resolution`.
     """
     _artifact_builder_resolution.reset(token)
+
+
+# ── Turn-scoped answering-model carrier (FRE-1999) ───────────────────────────────
+# A page records the model that made it. ``artifact_draft`` knows its builder. ``artifact_write``
+# and ``workspace_publish`` write what the answering model made, and a tool gets only a
+# ``TraceContext``, so the catalog key of that model crosses the boundary here, the same way the
+# builder resolution does. ``step_tool_execution`` sets it in the parent task before the tool
+# calls start; ``execute_task`` token-resets it with the builder carrier.
+
+_artifact_answering_model: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "artifact_answering_model", default=None
+)
+
+
+def set_artifact_answering_model(key: str | None) -> contextvars.Token[str | None]:
+    """Publish the catalog key of the model that answers this turn, for the tool boundary.
+
+    Args:
+        key: The deployment key of the answering model, or ``None`` when it is not known.
+
+    Returns:
+        A token for :func:`reset_artifact_answering_model`.
+    """
+    return _artifact_answering_model.set(key)
+
+
+def get_artifact_answering_model() -> str | None:
+    """Return the catalog key of the model that answers this turn, or ``None``.
+
+    Returns:
+        The key set by ``step_tool_execution`` for the current async context, or ``None`` for
+        a call outside a chat turn.
+    """
+    return _artifact_answering_model.get()
+
+
+def reset_artifact_answering_model(token: contextvars.Token[str | None]) -> None:
+    """Restore the answering-model carrier to a prior value.
+
+    Args:
+        token: The token returned by :func:`set_artifact_answering_model`.
+    """
+    _artifact_answering_model.reset(token)
 
 
 def resolve_effective_artifact_builder_deployment(

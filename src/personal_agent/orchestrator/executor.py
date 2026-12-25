@@ -5732,13 +5732,16 @@ async def execute_task(ctx: ExecutionContext, session_manager: SessionManager) -
     # turn's lifetime. step_init sets it; the finally reset guarantees no resolution
     # (nor a false-positive pick) outlives the turn into a later async context (AC-10c).
     from personal_agent.orchestrator.constraint_options import (  # noqa: PLC0415
+        reset_artifact_answering_model,
         reset_artifact_builder_resolution,
         reset_decision_disclosures,
+        set_artifact_answering_model,
         set_artifact_builder_resolution,
         start_decision_disclosures,
     )
 
     _builder_carrier_token = set_artifact_builder_resolution(None)
+    _answering_carrier_token = set_artifact_answering_model(None)
     # FRE-928 AC-3: same turn-scoped lifetime for no-decision disclosures.
     _disclosure_carrier_token = start_decision_disclosures()
 
@@ -6023,6 +6026,7 @@ async def execute_task(ctx: ExecutionContext, session_manager: SessionManager) -
             # ADR-0122 §4 (FRE-930): drop the turn-scoped artifact-builder carrier so
             # no resolution outlives this turn into a later async context (AC-10c).
             reset_artifact_builder_resolution(_builder_carrier_token)
+            reset_artifact_answering_model(_answering_carrier_token)
             reset_decision_disclosures(_disclosure_carrier_token)
 
             # ADR-0138 (FRE-1280): what this turn could have cited. In the `finally` so a
@@ -6325,10 +6329,11 @@ async def _maybe_resolve_artifact_builder(ctx: ExecutionContext) -> None:
     resolvable only by an explicit deployment-key option id — never satisfied by
     another pause's answer (the FRE-749 hazard, §3d).
 
-    When there is no signal the carrier is left at its ``None`` default: a build that
-    nonetheless reaches ``artifact_draft`` degrades to the configured default and logs
-    ``artifact_build_intent_missed`` — a missed prediction (§3b, AC-11). The missed
-    turn's request text is already on the ``task_started`` log under the same
+    When there is no signal the carrier is left at its ``None`` default. A build that
+    nonetheless reaches ``artifact_draft`` is a missed prediction (§3b, AC-11). Since FRE-1999
+    (ADR-0122, 2026-12-25) :func:`_ask_builder_before_build` raises the card for it, before
+    the first ``artifact_draft`` call starts, and logs ``artifact_build_intent_missed``. The
+    missed turn's request text is already on the ``task_started`` log under the same
     ``trace_id``, so the miss event need not re-log it (avoids duplicating user text).
 
     Args:
@@ -6405,6 +6410,71 @@ async def _maybe_resolve_artifact_builder(ctx: ExecutionContext) -> None:
         "plan's length and detail so the sub-agent can complete the document within that "
         "output budget."
     )
+
+
+async def _ask_builder_before_build(ctx: ExecutionContext) -> bool:
+    """Ask which model builds the page, when the turn has no builder choice yet (FRE-1999).
+
+    The turn-start card (ADR-0122 §2) needs the word rule to find the request. A request in
+    the owner's own words has no ``artifact_build_intent`` signal, so no card came and the
+    default model built the page. This is the safety net: the card comes before the first
+    ``artifact_draft`` call starts, so before any call to a paid builder. It runs in the
+    parent task before the tool calls are dispatched. So the wait is outside the time limit
+    of the tool, and the carrier that it sets reaches every call of the round.
+
+    One question for each turn at most. A turn-start card, a stored preference, an earlier
+    late card and a timeout all leave ``ctx.artifact_builder_resolution`` set, so a second
+    build of the turn uses the same choice. ``artifact_build_intent_missed`` stays as a
+    signal: it is logged here, once, when the card is raised.
+
+    Args:
+        ctx: The execution context of the turn.
+
+    Returns:
+        ``True`` when the turn ended during the wait (Stop, or the lifetime cap) and the caller
+        must go to synthesis without dispatching. ``False`` otherwise.
+    """
+    from personal_agent.orchestrator.constraint_options import (  # noqa: PLC0415
+        set_artifact_builder_resolution,
+    )
+
+    if ctx.artifact_builder_resolution is not None:
+        return False
+    if min(_turn_deadline_remaining(ctx), _turn_lifetime_remaining(ctx)) <= 0:
+        # No time left to ask. The build reads no choice and logs the miss itself.
+        return False
+
+    log.info(
+        "artifact_build_intent_missed",
+        trace_id=ctx.trace_id,
+        session_id=ctx.session_id,
+        asked_at="build",
+    )
+    decision = await _maybe_pause_for_constraint(
+        session_id=ctx.session_id,
+        trace_id=ctx.trace_id,
+        user_id=ctx.user_id,
+        constraint="artifact_builder",
+        context="Choose the model to build this artifact.",
+        ctx=ctx,
+    )
+    if ctx.turn_stopped_early:
+        return True
+    if decision.resolution == "user_cancel" or _is_turn_cancelled(ctx.session_id):
+        # Stop ends the wait and the turn. The next checkpoint is after the paid call.
+        await _emit_turn_cancelled(session_id=ctx.session_id, trace_id=ctx.trace_id)
+        _stop_turn_for_cancel(ctx)
+        return True
+    ctx.artifact_builder_resolution = decision
+    set_artifact_builder_resolution(decision)
+    log.info(
+        "artifact_builder_resolved_at_build",
+        trace_id=ctx.trace_id,
+        session_id=ctx.session_id,
+        action_id=str(decision),
+        resolution=decision.resolution,
+    )
+    return False
 
 
 def _fanout_trailer_tasks(
@@ -9760,6 +9830,18 @@ async def step_tool_execution(
             session_id=ctx.session_id,
             trace_id=ctx.trace_id,
         )
+
+    # FRE-1999: a build with no builder choice asks first, here, before any call is dispatched.
+    if any(p["tool_name"] == "artifact_draft" for p in allowed_plans):
+        if await _ask_builder_before_build(ctx):
+            return TaskState.SYNTHESIS
+    # FRE-1999: the pages of this round record the model that makes them (artifact_write,
+    # workspace_publish). The tools read its key from the carrier, set in this parent task.
+    from personal_agent.orchestrator.constraint_options import (  # noqa: PLC0415
+        set_artifact_answering_model as _publish_answering_model,
+    )
+
+    _publish_answering_model(ctx.answering_model_key)
 
     # ── Phase 2: Parallel async dispatch ──────────────────────────────────────
     # I/O-bound tool executions (network, ES, Neo4j) run concurrently; the gate

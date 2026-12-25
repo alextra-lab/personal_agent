@@ -89,6 +89,13 @@ def _patch_executor_seams(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(ex, "_report_turn_progress", _noop_status)
 
+    # FRE-1999: an ``artifact_draft`` round with no builder choice asks first. No client is
+    # connected here, so the question would wait for its whole time limit.
+    async def _no_question(_ctx) -> bool:
+        return False
+
+    monkeypatch.setattr(ex, "_ask_builder_before_build", _no_question)
+
 
 class TestTerminalToolFailureShortCircuit:
     @pytest.mark.asyncio

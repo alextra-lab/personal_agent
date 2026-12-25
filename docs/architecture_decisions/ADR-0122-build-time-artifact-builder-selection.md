@@ -1,6 +1,6 @@
 # ADR-0122: Per-build artifact builder selection — choose the model before the plan is written
 
-**Status:** Implemented — 2026-07-22. Accepted 2026-07-19 (owner); amended 2026-07-21 (the card fires at turn start, not at the build boundary — owner-directed after the first live AC-7 run; see Status Updates). Full chain T1–T6 (FRE-881/882/929/930/931 + seam FRE-921) shipped and deployed; **AC-7 proven live on the deployed stack 2026-07-22** (owner build-intent turn, session bc03cb62 / trace 44dc9b90 — card rendered through a churning socket, user picked Haiku, build sized to 32768 and persisted). AC-7's prerequisite FRE-928 (reconnect-survival) is Done. Known limitation carried forward under FRE-884 (expansion-path builds reach no card).
+**Status:** Implemented — 2026-07-22. Accepted 2026-07-19 (owner); amended 2026-07-21 (the card fires at turn start, not at the build boundary — owner-directed after the first live AC-7 run); amended 2026-12-25 (a late card at the build, for a miss of the word rule only, and the page shows its model — FRE-1999; see Status Updates). Full chain T1–T6 (FRE-881/882/929/930/931 + seam FRE-921) shipped and deployed; **AC-7 proven live on the deployed stack 2026-07-22** (owner build-intent turn, session bc03cb62 / trace 44dc9b90 — card rendered through a churning socket, user picked Haiku, build sized to 32768 and persisted). AC-7's prerequisite FRE-928 (reconnect-survival) is Done. Known limitation carried forward under FRE-884 (expansion-path builds reach no card).
 **Date:** 2026-07-19
 **Deciders:** Owner (architect), cc-adrs (Opus)
 **Tags:** artifact-pipeline, model-selection, human-in-the-loop, config, observability
@@ -211,19 +211,34 @@ degraded. `artifact_draft` reached with no turn-scoped selection resolves the ro
 default — precisely today's pre-card behaviour — and emits a distinct
 `artifact_build_intent_missed` log carrying the request text's shape.
 
-**A false negative does not re-raise the card late.** That is a deliberate choice, and the reasoning
-matters because the opposite is superficially attractive ("just ask when we get there"):
-1. A late card is the exact behaviour this amendment exists to remove; reintroducing it as a fallback
-   reintroduces the 117-second problem for the very requests the classifier understands least.
-2. By the build boundary the plan is already composed blind, so the answer has lost its main value
-   (§5) even if the user gives it.
-3. The missed-prediction log is a **measurement**, and it is the only honest way to tune the regex —
-   each miss names a phrasing the vocabulary does not cover. The alternative silently papers over the
-   gap and the regex never improves.
+**A false negative raises the card at the build, once (amended 2026-12-25, FRE-1999).** The first
+version of this section refused a late card, with three reasons. The live record of 2026-12-25 showed
+the cost of the refusal: the owner asked for a page in own words, the word rule found no request, no
+card came, and the default model built the page for 0.198 USD. The owner did not know which model
+had built it. The three reasons, and what changed:
+1. *"A late card is the exact behaviour this amendment exists to remove."* The 117 s came from the
+   card that waited behind a 55 s search and a 43 s planning step, inside the tool. The late card of
+   FRE-1999 is raised in `step_tool_execution`, **before the `artifact_draft` call is dispatched**
+   and so before any paid call of the builder. The wait is outside the time limit of the tool, and
+   it is the only wait of the turn for this question. It is raised only for a miss. The turn-start
+   card stays for every request that the word rule finds.
+2. *"By the build boundary the plan is already composed blind."* This stays true, and it is the
+   accepted cost: on a miss the plan is sized for the default builder, not for the chosen one (§5).
+   The choice of the model still matters more than the size of the plan. The tool clamps the budget
+   to the chosen deployment (AC-12), so a smaller builder never gets a request above its cap.
+3. *"The miss log is the only way to tune the regex."* The log stays. `artifact_build_intent_missed`
+   is written at the late card, once for each turn, so each miss is still a phrasing to add. The
+   card does not hide the gap: it is the same event, plus the question.
 
-So the system degrades to exactly what shipped before the card, and tells us why. **AC-11 asserts
-that the miss is logged, not merely that the build survives** — a fallback that works but is silent
-would leave the regex permanently untuned.
+Rules of the late card:
+- One question for each turn at most. A turn-start card, a stored preference, an earlier late card
+  and a timeout all leave a resolution on the turn, and the next build uses it.
+- A stored preference applies as before, with no card.
+- No answer in the time limit: the default builds, the answer says so (the disclosure of FRE-928),
+  and the result of the tool names the model (`builder_model`).
+- Stop ends the wait and the turn. No build starts.
+- No time left in the turn: no card. The build reads no choice and runs on the default, and the tool
+  logs the miss.
 
 ### 3c. What is genuinely new: a catalog-backed decision type
 
@@ -414,19 +429,22 @@ the cost — asking a user who has left, and sizing the plan blind — is the wh
 §3b makes the prediction's failure modes non-destructive, which is what makes trading certainty for
 timeliness safe.
 
-### Option 0b: Ask early, but re-raise the card at the build boundary on a missed prediction
+### Option 0b: Ask early, but re-raise the card at the build on a missed prediction (adopted 2026-12-25, FRE-1999)
 **Description:** Turn-start card as decided, plus a late card as a safety net when the regex missed.
 **Pros:**
 - The user can still choose on requests the classifier does not recognise.
 - No silent degradation to the default.
-**Cons:**
-- Reintroduces the 117-second late card precisely for the requests we understand *least* — the worst
-  population to inflict it on.
-- By then the plan is composed blind, so the choice has lost its main benefit even when answered.
-- Removes the pressure to fix the trigger: a silent safety net means the regex is never tuned, and the
-  miss log becomes decoration rather than a work signal.
-**Why Rejected:** it optimises the rare case by degrading the common one and eliminating the feedback
-that would make the rare case rarer. Degrade to the default and **log the miss** (§3b, AC-11).
+**Cons (the original reasons for the rejection, and how FRE-1999 answers each):**
+- It reintroduces the 117-second late card for the requests we understand least. *Answer:* the card
+  is raised before the dispatch of the tool, not inside it, so it never waits behind the turn's
+  other work and never counts against the tool's time limit.
+- By then the plan is composed blind, so the choice has lost part of its benefit. *Answer:* accepted;
+  the budget of the build still follows the chosen model (AC-12).
+- A silent safety net removes the pressure to tune the trigger. *Answer:* the miss event is still
+  logged at the late card, so the signal stays.
+**Why it was rejected on 2026-07-21:** it optimised the rare case at the cost of the common one.
+**Why it is adopted on 2026-12-25:** the rare case was the owner's own words, and the cost fell on the
+owner: a paid page built by a model that the owner did not choose and did not know.
 
 ### Option 1: A standing config-page picker only (the superseded ADR-0119 approach)
 **Description:** Expose `artifact_builder` as a role picker on the ADR-0121 config surface; no
@@ -558,7 +576,7 @@ independently blocked by the turn-start decision — the primary has not run yet
 | A stale or hallucinated key reaches the client factory | Medium | Fail-closed catalog check in `artifact_draft` (§4); falls back to the configured default; AC-4 |
 | No answer stalls the build | Medium | Timeout/disconnect auto-applies the configured default; AC-5 asserts an artifact is still produced |
 | Widening the constraint contracts introduces drift (settings API accepts an unsupported action) | Medium | Validation consults the catalog (§3c); AC-6 asserts a non-catalog action is rejected 422; the `attachment_cost` Literal drift is closed in the same pass |
-| The regex misses a build phrasing, so the user is never asked | Medium | Degrades to the configured default (pre-card behaviour) and emits `artifact_build_intent_missed`; AC-11 asserts the **log**, making each miss a concrete vocabulary fix rather than a silent gap |
+| The regex misses a build phrasing, so the user is not asked at the start | Medium | Since 2026-12-25 (FRE-1999) the late card asks before the build is dispatched and `artifact_build_intent_missed` is still emitted, so each miss stays a concrete vocabulary fix. With no time left in the turn, the build degrades to the configured default and the tool logs the miss |
 | The card fires on turns that never build | Low | Turn-scoped selection, discarded unused; no persisted state; bounded by the remember-preference path; AC-10 asserts no leakage into the next turn |
 | The preference path suppresses the card but never threads the deployment into planning | **High** | Invisible failure — no card, correct model at build, plan still sized against a constant; AC-13 asserts the preference path specifically |
 | Requesting more output than the model declares (live today: Haiku's 4096 vs 32768 requested) | **High** | `min(deployment.max_tokens, settings ceiling)` (§5); AC-12 asserts the derived budget on a non-default pick in both the under- and over-shoot directions |
@@ -742,7 +760,9 @@ AC-5 timeout leg** but ships on its own schedule (§6) — it must not be held f
   and an `artifact_build_intent_missed` event is emitted for that turn identifying the request.
   *Fails if* the build errors or hangs, **or** if it completes with no missed-prediction event —
   a silent fallback leaves the trigger permanently untunable, which is the whole reason this AC
-  asserts the log rather than just the survival.
+  asserts the log rather than just the survival. *Amended 2026-12-25 (FRE-1999):* in a chat turn the
+  late card is raised first and the event is logged there, once; the build then runs on the answer.
+  A call outside the executor, or a turn with no time left, still degrades to the default and logs.
 - **AC-12 — The output budget follows the selected model, in both directions.** *Check, both legs
   required, and both expressible against the live catalog by varying the ceiling rather than
   inventing a deployment:*
@@ -831,6 +851,29 @@ when AC-7 is proven on the deployed stack. Master asserts AC-7 at the acceptance
 ---
 
 ## Status Updates
+
+### 2026-12-25 - Amended (a late card for a miss; the page shows its model)
+**Changed By:** FRE-1999 builder, on the owner's approval of 2026-12-25 ("2 yes")
+**Reason:** The owner asked for a page in own words and wrote: "How was the artifact built and which
+model was used. I was not asked which model to use." The log shows `artifact_draft` started and
+`artifact_build_intent_missed` in the same second: the word rule (`_ARTIFACT_BUILD_REGEX_STR`) found no
+request, so no card came, and the default model built the page (0.198 USD). A second model then
+rebuilt the page in the workspace and published it, and nothing on the page said which model wrote it.
+
+What changes. **(1)** The decision of 2026-07-21 not to raise a late card is reversed for a miss
+only (§3b, Option 0b). `step_tool_execution` raises the card before it dispatches an `artifact_draft`
+call, when the turn holds no builder choice. The turn-start card is unchanged for a request that the
+word rule finds, and the question is asked once for each turn. **(2)** The word rule knows a few more
+names (itinerary, handbook, document, and "write me a guide"); it stays narrow, and the late card is
+the safety net. **(3)** The page records the model. Migration 0060 adds `artifacts.built_by`, an
+ordered list of catalog keys (`created_by` holds only `agent` or `user`). `artifact_draft` records its
+builder. `artifact_write` and `workspace_publish` record the answering model of the turn. A rebuild
+that the same session publishes under the same slug appends its model to the list of the page that it
+follows. A page of another slug shows only its own model. The artifact card and the artifact list show
+the list ("A, changed by B"), and an old row shows nothing.
+
+Accepted costs: on a miss, the plan is still composed for the default builder (§5); the time limit of
+the card is the common 900 s, and a turn with no socket waits that long, as the turn-start card does.
 
 ### 2026-07-21 - Amended (card moves to turn start; plan sized to the builder)
 **Changed By:** cc-adrs (Opus)

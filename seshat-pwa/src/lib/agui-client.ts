@@ -24,6 +24,7 @@ import type {
 } from './types';
 import { collectTurnPlace } from './turn-place';
 import { generateUUID } from './uuid';
+import type { ConversationVisibility } from './visibility';
 
 /**
  * Base URL for the Seshat backend.
@@ -182,6 +183,11 @@ export interface SendMessageOptions {
    * brand-new session and ignores it for an existing one, whose stored level wins.
    */
   seshatEffort?: SeshatEffort;
+  /**
+   * The value of a brand-new conversation (FRE-674). The server stores it with the first message.
+   * For an existing conversation the stored value wins, and a different one is a 409.
+   */
+  visibility?: ConversationVisibility;
   /** Client-generated idempotency key (UUID v4) — deduplicated server-side (FRE-392). */
   clientMsgId?: string;
   /** Completed uploads to attach to this turn (FRE-369). */
@@ -196,6 +202,18 @@ export class TurnRunningError extends Error {
   constructor() {
     super('A turn already runs on this session');
     this.name = 'TurnRunningError';
+  }
+}
+
+/**
+ * The conversation already has a value, and the request carried another one (FRE-674; `409
+ * conversation_visibility_fixed`). The server stored nothing. The value of a conversation is fixed
+ * after its first message.
+ */
+export class VisibilityFixedError extends Error {
+  constructor() {
+    super('The value of this conversation is fixed');
+    this.name = 'VisibilityFixedError';
   }
 }
 
@@ -259,7 +277,8 @@ export async function sendChatMessage(opts: SendMessageOptions): Promise<void> {
   // picker choice so a NEW session is established with it; the server ignores
   // it for an existing session (stored value wins). The picker's canonical
   // mutator is setSessionSelection (PATCH .../selection).
-  const { message, sessionId, primarySelection, seshatEffort, clientMsgId, attachments } = opts;
+  const { message, sessionId, primarySelection, seshatEffort, clientMsgId, attachments, visibility } =
+    opts;
 
   const params: Record<string, string> = { message, session_id: sessionId };
   if (primarySelection) {
@@ -267,6 +286,10 @@ export async function sendChatMessage(opts: SendMessageOptions): Promise<void> {
   }
   if (seshatEffort) {
     params['seshat_effort'] = seshatEffort;
+  }
+  if (visibility) {
+    // FRE-674: the value of a NEW conversation. The server refuses a different one for an old one.
+    params['visibility'] = visibility;
   }
   if (clientMsgId) {
     params['client_msg_id'] = clientMsgId;
@@ -296,8 +319,9 @@ export async function sendChatMessage(opts: SendMessageOptions): Promise<void> {
       try {
         const body = await resp.json();
         if (body && body.detail === 'turn_running') throw new TurnRunningError();
+        if (body && body.detail === 'conversation_visibility_fixed') throw new VisibilityFixedError();
       } catch (e) {
-        if (e instanceof TurnRunningError) throw e;
+        if (e instanceof TurnRunningError || e instanceof VisibilityFixedError) throw e;
       }
     }
     if (resp.status === 503) {
@@ -787,6 +811,8 @@ export interface SessionSummary {
   seshat_effort?: SeshatEffort;
   /** How `seshat_effort` was resolved — `server-hydrated` or `default`. */
   effort_provenance?: string;
+  /** The value of the conversation (FRE-674). Missing from an older server: Private. */
+  visibility?: ConversationVisibility;
   /** Number of user turns (user-role messages only) in this session (FRE-521). */
   turn_count?: number;
   title: string | null;

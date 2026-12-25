@@ -8,6 +8,7 @@ app. The event is persisted like the other card events, so a reload is right too
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,6 +22,13 @@ from personal_agent.transport.agui.transport import AGUITransport
 from personal_agent.transport.events import ToolApprovalResolvedEvent
 
 SESSION = "6d1b0c52-31b0-4e55-a2c8-2f6a3f1a9b11"
+
+
+@pytest.fixture(autouse=True)
+def _clean_session_state() -> Iterator[None]:
+    yield
+    ws_endpoint._approval_gap_expired.discard(SESSION)
+    ws_endpoint._session_approval_waiters.pop(SESSION, None)
 
 
 @pytest.fixture(autouse=True)
@@ -114,13 +122,15 @@ async def test_the_client_cannot_name_the_source(stored_event: AsyncMock) -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_card_that_timed_out_or_was_cancelled_sends_no_event(
-    stored_event: AsyncMock,
-) -> None:
+async def test_a_card_that_timed_out_sends_no_event(stored_event: AsyncMock) -> None:
     timed_out = _start(window=0.05)
-    await asyncio.wait_for(timed_out, timeout=2)
+    decision = await asyncio.wait_for(timed_out, timeout=2)
+    assert decision.decision == "timeout"
     assert _resolved(stored_event) == []
 
+
+@pytest.mark.asyncio
+async def test_a_cancelled_card_sends_no_event(stored_event: AsyncMock) -> None:
     task = _start()
     await _let_run()
     task.cancel()

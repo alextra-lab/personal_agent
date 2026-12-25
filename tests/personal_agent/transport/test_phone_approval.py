@@ -683,7 +683,9 @@ class TestResolveFromPhone:
 
         assert waiter.event.is_set()
         assert waiter.payload["decision"] == "approve"
-        assert set(waiter.payload) == {"decision", "reason"}  # no model, no answers, no scope
+        # no model, no answers, no scope; the source is set by the server (FRE-1998 part C)
+        assert set(waiter.payload) == {"decision", "reason", "answered_from"}
+        assert waiter.payload["answered_from"] == "phone"
 
     @pytest.mark.asyncio
     async def test_deny_resolves_the_waiter_with_deny(self) -> None:

@@ -92,7 +92,7 @@ async def test_the_owner_keeps_every_own_turn_and_entity_and_loses_the_other_use
     graph: MemoryService,  # noqa: F811
     pg: Any,  # noqa: F811
 ) -> None:
-    """Owner recall before and after the script: nothing of the owner's own is lost."""
+    """Owner recall before and after the script: every own turn stays; some entity nodes do not."""
     owner, other = uuid4(), uuid4()
     s_own_private = await _make_session(pg, owner, "private")
     s_own_group = await _make_session(pg, owner, "group")
@@ -100,14 +100,16 @@ async def test_the_owner_keeps_every_own_turn_and_entity_and_loses_the_other_use
     s_other_group = await _make_session(pg, other, "group")
     scope = [str(s_own_private), str(s_own_group), str(s_other_private), str(s_other_group)]
 
+    # The other user's conversations are seeded FIRST: in production another user often named a
+    # common topic first, so the backfill marks that entity with the mark of the other user.
+    foreign_private, _ = await _seed(graph, s_other_private, "othp", TOPICS[1:5])
+    foreign_group, _ = await _seed(graph, s_other_group, "othg", TOPICS[:3])
     own: list[str] = []
     for sid, tag, topics in (
         (s_own_private, "ownp", TOPICS[:4]),
         (s_own_group, "owng", TOPICS[2:]),
     ):
         own += (await _seed(graph, sid, tag, topics))[0]
-    foreign_private, _ = await _seed(graph, s_other_private, "othp", TOPICS[1:5])
-    foreign_group, _ = await _seed(graph, s_other_group, "othg", TOPICS[:3])
 
     before_turns, before_entities = await _recall(graph, owner)
     await run_backfill(apply=True, only_sessions=scope)
@@ -126,9 +128,12 @@ async def test_the_owner_keeps_every_own_turn_and_entity_and_loses_the_other_use
     # The owner's own recall is not worse: nothing of their own is lost.
     assert before_own == own_set  # the "before" graph shows all of it
     assert after_own == before_own
-    assert (
-        after_entities == before_entities
-    )  # every topic of the owner is still an entity they read
+    # The entity nodes are not all kept. An entity that the OTHER user created first (Topic1 to
+    # Topic4 here) carries their mark after the script, so the owner no longer reads that node.
+    # The owner still finds their own turns about it (above). This is the known cost of the rule
+    # "an entity carries the mark of the conversation that created it" (see the PR text).
+    assert after_entities <= before_entities
+    assert before_entities - after_entities == {f"{P}_Topic{i}" for i in range(1, 5)}
     # What is the other user's alone is gone for the owner. Their group conversation stays.
     assert before_turns & set(foreign_private) == set(foreign_private)  # was visible (the leak)
     assert not after_turns & set(foreign_private)

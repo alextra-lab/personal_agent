@@ -207,6 +207,9 @@ async def test_each_user_reads_their_own_turns_and_the_group_turns_only(
     assert await _entity_names(svc, names, USER_B) >= {w.e_b, w.e_g}
     assert w.e_b not in await _entity_names(svc, names, USER_A)
     assert w.e_a not in await _entity_names(svc, names, USER_B)
+    # B reaches B's own turn through the name that A created first (the entity is A's private one).
+    assert w.t_b in await _turn_ids(svc, [w.e_common], USER_B)
+    assert w.t_a not in await _turn_ids(svc, [w.e_common], USER_B)
     assert w.e_orphan not in await _entity_names(svc, names, USER_A)
     assert await _entity_names(svc, names, None) == set()
 

@@ -58,7 +58,9 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # on every call, as the owner's small version needs the skill to be found). The limit is the new size plus 3.
 # FRE-1991: the text of the `type` parameter of `start_dev_job` is 4 characters shorter (it says that
 # the model may leave `type` out). Both together measure 62,399, so the limit is 62,402.
-LIMIT_CHARS = 62_402
+# FRE-2005: the web_search rule is 40 characters longer (about 10 tokens on every call). Measured gain:
+# a search before the answer in 58 of 60 fact questions, 24 before, and none in 20 that need none.
+LIMIT_CHARS = 62_442
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call

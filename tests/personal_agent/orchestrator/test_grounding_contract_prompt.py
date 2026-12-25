@@ -156,7 +156,9 @@ class TestRecencyNoLongerGatesSearch:
         assert "current events, recent news, CVEs, product versions" not in _TOOL_RULES
 
     def test_web_search_rule_no_longer_recency_gated(self) -> None:
-        assert "How recent the topic seems does not matter" in _TOOL_RULES
+        # FRE-2005: the rule names the case and does not ask the model to judge itself.
+        assert "also when you feel sure" in _TOOL_RULES
+        assert "When a claim needs a source" not in _TOOL_RULES
         assert "web_search" in _TOOL_RULES
 
     def test_forecast_category_hints_survive(self) -> None:

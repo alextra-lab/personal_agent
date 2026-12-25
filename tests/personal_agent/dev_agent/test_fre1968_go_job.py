@@ -280,4 +280,5 @@ class TestGoIsLive:
         """Criterion 1 of FRE-1968: the start prompt is not longer than before stage 4 (62,414)."""
         from tests.personal_agent.orchestrator.test_fre1944_base_prompt_size import LIMIT_CHARS
 
-        assert LIMIT_CHARS <= 62_414
+        # FRE-2005 added 40 characters to the web_search rule, not to the Go job.
+        assert LIMIT_CHARS - 40 <= 62_414

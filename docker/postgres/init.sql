@@ -574,6 +574,78 @@ CREATE INDEX IF NOT EXISTS ix_session_queued_messages_open
     ON session_queued_messages (session_id, seq)
     WHERE state IN ('waiting', 'draft');
 
+-- The living outline (FRE-2004): one document that the owner and Seshat extend over many conversations,
+-- in single entries, with versions. outline_changes is append only. Mirrors
+-- docker/postgres/migrations/0063_living_outline.sql. The grants to seshat_app are in the app-role
+-- grants at the end of this file; the REVOKEs for the append-only rule are after them.
+
+CREATE TABLE IF NOT EXISTS outlines (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     UUID NOT NULL REFERENCES users (user_id),
+    title       TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
+    visibility  TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'group')),
+    next_num    INTEGER NOT NULL DEFAULT 1,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- One title for each owner, so that the tools can name an outline by its title.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_outlines_user_title ON outlines (user_id, lower(title));
+
+CREATE TABLE IF NOT EXISTS outline_entries (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    outline_id  UUID NOT NULL REFERENCES outlines (id) ON DELETE CASCADE,
+    n           INTEGER NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'entry' CHECK (kind IN ('entry', 'question', 'contradiction')),
+    section     TEXT NOT NULL DEFAULT '',
+    position    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    title       TEXT NOT NULL DEFAULT '',
+    text        TEXT NOT NULL DEFAULT '',
+    when_text   TEXT NOT NULL DEFAULT '',
+    when_from   DATE,
+    when_to     DATE,
+    people      TEXT[] NOT NULL DEFAULT '{}',
+    places      TEXT[] NOT NULL DEFAULT '{}',
+    certainty   TEXT NOT NULL DEFAULT 'sure' CHECK (certainty IN ('sure', 'to_check')),
+    state       TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'retired', 'resolved')),
+    links       INTEGER[] NOT NULL DEFAULT '{}',
+    version     INTEGER NOT NULL DEFAULT 1,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (outline_id, n),
+    CHECK (when_from IS NULL OR when_to IS NULL OR when_from <= when_to)
+);
+
+CREATE INDEX IF NOT EXISTS ix_outline_entries_section
+    ON outline_entries (outline_id, section, position);
+CREATE INDEX IF NOT EXISTS ix_outline_entries_kind_state
+    ON outline_entries (outline_id, kind, state);
+
+CREATE TABLE IF NOT EXISTS outline_changes (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    seq         BIGINT GENERATED ALWAYS AS IDENTITY,
+    outline_id  UUID NOT NULL REFERENCES outlines (id) ON DELETE CASCADE,
+    entry_id    UUID NOT NULL REFERENCES outline_entries (id) ON DELETE CASCADE,
+    entry_n     INTEGER NOT NULL,
+    op          TEXT NOT NULL
+                CHECK (op IN ('add', 'correct', 'move', 'retire', 'ask', 'contradict', 'resolve', 'undo')),
+    old_value   JSONB,
+    new_value   JSONB NOT NULL,
+    old_version INTEGER,
+    new_version INTEGER NOT NULL,
+    changed_by  TEXT NOT NULL CHECK (changed_by IN ('owner', 'assistant')),
+    session_id  UUID REFERENCES sessions (session_id) ON DELETE SET NULL,
+    trace_id    TEXT,
+    reason      TEXT NOT NULL DEFAULT '',
+    undoes      UUID REFERENCES outline_changes (id),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ix_outline_changes_entry ON outline_changes (entry_id, seq);
+CREATE INDEX IF NOT EXISTS ix_outline_changes_outline ON outline_changes (outline_id, seq);
+CREATE INDEX IF NOT EXISTS ix_outline_changes_session ON outline_changes (session_id)
+    WHERE session_id IS NOT NULL;
+
 -- The dev-agent broker's ledger (ADR-0159 D5 / FRE-1683). Mirrors
 -- docker/postgres/migrations/0038_dev_broker.sql. The role seshat_dev_broker and its grants are at
 -- the end of this file, after every table they name.
@@ -988,6 +1060,12 @@ ALTER DEFAULT PRIVILEGES FOR ROLE agent IN SCHEMA public
 
 -- No path deletes a share link (ADR-0153 Amendment 1 L4); mirrors migration 0042.
 REVOKE DELETE ON artifact_share_links FROM seshat_app;
+
+-- The living outline (FRE-2004; migration 0063): the change log is append only, and an entry is
+-- retired, never deleted.
+REVOKE DELETE ON outlines FROM seshat_app;
+REVOKE DELETE ON outline_entries FROM seshat_app;
+REVOKE UPDATE, DELETE ON outline_changes FROM seshat_app;
 
 -- Intentionally NO grant on schema sysgraph: seshat_app is not a superuser and
 -- has no USAGE there, so the app connection is denied — physical isolation now

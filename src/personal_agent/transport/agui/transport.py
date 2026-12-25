@@ -27,7 +27,9 @@ if TYPE_CHECKING:
 
 from sqlalchemy import text
 
+from personal_agent.app_turn_context import is_app_turn
 from personal_agent.config import settings
+from personal_agent.probe_context import is_probe_turn
 from personal_agent.service.database import AsyncSessionLocal
 from personal_agent.service.owner_ntfy import push_to_owner
 from personal_agent.service.request_tasks import RequestTaskRegistry, get_request_task_registry
@@ -49,6 +51,7 @@ from personal_agent.transport.agui.ws_endpoint import (
     WaiterMetadata,
     close_connection_if_current,
     get_active_connection,
+    get_cancel_event,
     get_event_queue,
     has_pending_approval_waiter,
     has_pending_constraint_waiter,
@@ -254,6 +257,9 @@ def schedule_owner_push(
     async def _send() -> None:
         header: str | None = None
         sent = False
+        # A probe turn has no owner behind it: it never pushes (FRE-1998 part C).
+        if is_probe_turn():
+            return
         try:
             await _approval_push_sleep(settings.approval_push_delay_seconds)
             pending = still_pending()
@@ -781,7 +787,11 @@ async def register_and_push_constraint(
         await _push_event(event, session_id)
         # FRE-1998 part C: the owner may be away from the card. The same delayed push as an
         # approval card, with "Open" only. A card that nobody waits on sends none.
-        if has_pending_constraint_waiter(session_id, request_id):
+        # A card waits whoever started the turn, but the push needs an owner behind it: a turn
+        # that the app started, or a session that has had a socket. An eval or `/chat` turn has none.
+        if has_pending_constraint_waiter(session_id, request_id) and (
+            is_app_turn() or get_cancel_event(session_id) is not None
+        ):
             push_task = _notify_owner_of_constraint(
                 constraint=event.constraint,
                 session_id=session_id,

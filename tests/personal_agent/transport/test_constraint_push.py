@@ -56,7 +56,10 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Clock]:
     monkeypatch.setattr(settings, "approval_push_delay_seconds", 60.0)
     monkeypatch.setattr(settings, "owner_ntfy_reply_url", REPLY)
     monkeypatch.setattr(settings, "owner_ntfy_url", "https://ntfy.test.invalid/push-topic-secret")
+    # The owner is behind the card: the app has opened a socket for this session before.
+    ws_endpoint._get_or_create_cancel_event(SESSION)
     yield fake
+    ws_endpoint._session_cancel_events.pop(SESSION, None)
 
 
 @pytest.fixture

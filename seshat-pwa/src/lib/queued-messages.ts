@@ -9,7 +9,7 @@
  * show what the server last said.
  */
 
-import { authHeaders, SESHAT_API, type UploadedAttachment } from './agui-client';
+import { authHeaders, collectSendPlace, SESHAT_API, type UploadedAttachment } from './agui-client';
 import { generateUUID } from './uuid';
 
 /** A message of the queue. `waiting` starts by itself. `draft` waits for the owner's Send. */
@@ -157,12 +157,16 @@ export async function fetchQueue(
  * Queue one message behind the running turn. Throws a {@link QueueApiError} with `no_turn_running`
  * when no turn runs any more, so the caller sends the message as an ordinary one.
  */
-export function enqueueMessage(
+export async function enqueueMessage(
   sessionId: string,
   clientMsgId: string,
   text: string,
   attachments: UploadedAttachment[],
 ) {
+  // The place of this send, by the rule of an ordinary send: the time zone always, the position
+  // only with consent on and from a fresh fix. The server keeps it with the message and uses the
+  // place of the newest one for the turn that takes them.
+  const place = await collectSendPlace();
   return call(base(sessionId), 'POST', {
     client_msg_id: clientMsgId,
     text,
@@ -171,6 +175,8 @@ export function enqueueMessage(
       content_type: a.content_type,
       title: a.title,
     })),
+    client_timezone: place.clientTimezone,
+    ...(place.clientPosition ? { client_position: place.clientPosition } : {}),
   });
 }
 

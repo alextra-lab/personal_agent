@@ -10,7 +10,7 @@ guard, and the PWA shows no Send button beside Stop.
 
 ## Deploy order
 
-1. Apply `docker/postgres/migrations/0060_session_queued_messages.sql` as the `agent` superuser
+1. Apply `docker/postgres/migrations/0061_session_queued_messages.sql` as the `agent` superuser
    (`AGENT_DATABASE_ADMIN_URL`). It is idempotent.
 2. Set `AGENT_QUEUED_MESSAGES_ENABLED=true` and restart the gateway.
 
@@ -49,6 +49,21 @@ every waiting message into a draft.
   a delivered row whose user message is not in `sessions.messages` (matched by trace id) becomes a
   draft again.
 
+## The turn ends well only when its body ran to the end
+
+`turn_ran_to_end` is the last statement of the `try` of the turn body. A cancel (Stop, a gateway
+shutdown) leaves no stamp on the request record, so "no stamp" alone would read as "ended well".
+Cancel and shutdown give drafts and start nothing.
+
+## Place
+
+Each message carries the place of its send, as an ordinary send does: `client_timezone` always,
+`client_position` only with consent on and from a fresh fix. The server keeps both in `meta`. The
+turn that takes a batch uses the place of the newest message that has one. The position goes through
+the same consent check (`build_turn_place`) as for an ordinary send. A zone that no message carries
+falls back to the zone of the turn that ended. A position is never copied from the turn that ended.
+No log line holds a position.
+
 ## API
 
 All routes are under `/api/sessions/{session_id}/queued-messages`, need the owner of the session,
@@ -63,18 +78,22 @@ from the allow-list in `service/auth.py`.
 | `DELETE /{id}` | Delete. 409 `delivered` after the take |
 | `POST /send` | Drafts become waiting. With no turn open, one turn takes them |
 
+`POST` also takes `client_timezone` (64 characters) and `client_position` (512 characters). A session that is deleted meanwhile answers 404 and stores nothing; its rows leave with it (cascade).
+
 Limits: 20000 characters, 10 attachments, 20 open rows for each session. Every answer holds the
 whole open list.
 
 ## Events (AG-UI `STATE_DELTA`, persisted and replayed)
 
-- `queued_messages`: `{items}`, the whole open list. Sent when the server turns waiting rows into drafts.
+- `queued_messages`: `{items}`. Sent when the server turns waiting rows into drafts. The PWA does not take the list from the event (a reconnect replays old events): the event only makes it fetch the list with `GET`.
 - `queue_turn_started`: `{trace_id, message_ids, text, items}`. Sent after the turn is open and before
-  its first text. The PWA appends the user message and starts to show the turn. The turn has its own
-  trace id (a fresh root span), not the id of the turn that started it.
+  its first text. The PWA appends the user message, starts to show the turn, and fetches the list.
+  The turn has its own trace id (a fresh root span), not the id of the turn that started it. The PWA
+  ignores a `DONE` that names another trace id while this turn runs (a stale `DONE` of the earlier
+  turn can wait in the session queue of the socket).
 
 ## For stage 2
 
 `deliver_mode` (`after_turn` now, `running_turn` later) and `meta` (JSONB) are in the table. Stage 2
 adds a safe point in the running turn that reads `waiting` rows with `deliver_mode = 'running_turn'`.
-It needs no migration.
+It needs no migration. `meta` already holds the place of the send; stage 2 may add its own keys.

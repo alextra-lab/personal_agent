@@ -2,7 +2,7 @@
 
 The owner can write while Seshat works. The message goes to the server and waits there. The server
 is the source of truth, so a reload, a change of conversation and a second device show the same
-list. Rows live in ``session_queued_messages`` (migration 0060). A row is in one of three states:
+list. Rows live in ``session_queued_messages`` (migration 0061). A row is in one of three states:
 
 * ``waiting``: sent while a turn runs. It starts the next turn by itself when this turn ends well.
 * ``draft``: held. It never starts by itself. The owner sends it with a button.
@@ -37,8 +37,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
 from uuid import UUID, uuid4
@@ -71,7 +71,9 @@ RECOVERY_WINDOW_DAYS = 1
 #: Event types of a turn that say it did not end with an answer of the model.
 _BLOCKING_EVENT_TYPES = frozenset({"CANCELLED", "RUN_ERROR", "INTERRUPT"})
 
-_COLUMNS = "id, seq, client_msg_id, content, attachments, state, created_at, delivered_trace_id"
+_COLUMNS = (
+    "id, seq, client_msg_id, content, attachments, state, created_at, delivered_trace_id, meta"
+)
 
 
 class QueueFull(Exception):
@@ -90,6 +92,8 @@ class QueuedMessage:
         attachments: The completed uploads of the message, as the client sent them.
         state: ``waiting``, ``draft`` or ``delivered``.
         created_at: When the row was made.
+        meta: The place of the send, as the client sent it: ``client_timezone`` and
+            ``client_position`` (JSON text). Either key may be missing. The server never adds one.
     """
 
     id: str
@@ -99,6 +103,7 @@ class QueuedMessage:
     attachments: tuple[dict[str, object], ...]
     state: QueueState
     created_at: datetime
+    meta: Mapping[str, str] = field(default_factory=dict)
 
     def as_json(self) -> dict[str, object]:
         """Return the form that the API and the state event show.
@@ -116,6 +121,37 @@ class QueuedMessage:
         }
 
 
+def _place_meta(raw: object) -> dict[str, str]:
+    """Read the place of a send from the ``meta`` column. Other keys of ``meta`` are ignored."""
+    value = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(value, dict):
+        return {}
+    return {
+        k: v
+        for k, v in value.items()
+        if k in ("client_timezone", "client_position") and isinstance(v, str)
+    }
+
+
+def newest_place(messages: Sequence[QueuedMessage]) -> tuple[str | None, str | None]:
+    """Return the time zone and the position of the newest message that carries one.
+
+    The turn that takes a batch knows the place of the newest send: that is where the owner is now.
+    The two values come from one message, so a zone is never paired with a position of another send.
+
+    Args:
+        messages: The taken messages.
+
+    Returns:
+        ``(client_timezone, client_position)``. Both are ``None`` when no message carries a place.
+    """
+    for message in sorted(messages, key=lambda m: m.seq, reverse=True):
+        zone, position = message.meta.get("client_timezone"), message.meta.get("client_position")
+        if zone is not None or position is not None:
+            return zone, position
+    return None, None
+
+
 def _message(row: Row[tuple[object, ...]]) -> QueuedMessage:
     """Build a message from a row of the columns of ``_COLUMNS``."""
     data = row._mapping
@@ -129,6 +165,7 @@ def _message(row: Row[tuple[object, ...]]) -> QueuedMessage:
         attachments=tuple(dict(a) for a in items if isinstance(a, dict)),
         state=data["state"],
         created_at=data["created_at"],
+        meta=_place_meta(data["meta"]),
     )
 
 
@@ -174,6 +211,7 @@ async def enqueue(
     client_msg_id: str,
     content: str,
     attachments: Sequence[dict[str, object]],
+    place: Mapping[str, str] | None = None,
 ) -> QueuedMessage:
     """Store a message as ``waiting``, or return the row of an earlier send with the same key.
 
@@ -186,6 +224,9 @@ async def enqueue(
         client_msg_id: The key of idempotence from the client.
         content: The text, stripped.
         attachments: The completed uploads.
+        place: ``client_timezone`` and ``client_position`` of the send, kept in ``meta`` for the
+            turn that takes the message. The position goes through the same consent check as the
+            position of an ordinary send, when that turn starts.
 
     Returns:
         The new row, or the existing row of this key in whatever state it is now.
@@ -220,8 +261,8 @@ async def enqueue(
             await db.execute(
                 text(
                     "INSERT INTO session_queued_messages "
-                    "(session_id, user_id, client_msg_id, content, attachments) "
-                    "VALUES (:sid, :uid, :cid, :content, CAST(:att AS jsonb)) "
+                    "(session_id, user_id, client_msg_id, content, attachments, meta) "
+                    "VALUES (:sid, :uid, :cid, :content, CAST(:att AS jsonb), CAST(:meta AS jsonb)) "
                     "ON CONFLICT (session_id, client_msg_id) DO NOTHING "
                     f"RETURNING {_COLUMNS}"  # noqa: S608
                 ),
@@ -231,6 +272,7 @@ async def enqueue(
                     "cid": client_msg_id,
                     "content": content,
                     "att": json.dumps(list(attachments)),
+                    "meta": json.dumps(dict(place or {})),
                 },
             )
         ).first()
@@ -645,6 +687,8 @@ class TurnLaunch:
         user_display_name: The display name, or ``None``.
         probe_turn: Whether the identity is the probe identity.
         client_timezone: The time zone of the client, or ``None`` (the stored zone then applies).
+        client_position: A position as JSON text, or ``None``. It is set only by the place of a
+            queued message, never copied from the turn that ended.
     """
 
     session_id: str
@@ -653,6 +697,7 @@ class TurnLaunch:
     user_display_name: str | None
     probe_turn: bool
     client_timezone: str | None
+    client_position: str | None = None
 
 
 #: Claims the waiting messages and starts one turn with them. Returns that turn's trace id, or

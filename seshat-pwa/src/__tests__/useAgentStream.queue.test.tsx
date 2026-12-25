@@ -35,7 +35,7 @@ import { sendChatMessage } from '@/lib/agui-client';
 const send = sendChatMessage as Mock;
 
 const sink = (): QueueSink => ({
-  onList: vi.fn(),
+  onQueueEvent: vi.fn(),
   onTurnStarted: vi.fn(),
   onRefresh: vi.fn(),
   onTurnRunning: vi.fn(),
@@ -62,12 +62,13 @@ async function openStream(queue: QueueSink) {
 }
 
 describe('queue events', () => {
-  it('passes the list of a queued_messages event to the queue, and changes nothing else', async () => {
+  it('tells the queue that a queued_messages event arrived, with no list, and changes nothing else', async () => {
     const queue = sink();
     const hook = await openStream(queue);
     const before = hook.result.current.messages;
     push(delta('queued_messages', { items: [{ id: 'm1', text: 'a', state: 'draft' }] }, 2));
-    expect(queue.onList).toHaveBeenCalledWith([expect.objectContaining({ id: 'm1', state: 'draft' })]);
+    expect(queue.onQueueEvent).toHaveBeenCalledTimes(1);
+    expect(queue.onQueueEvent).toHaveBeenCalledWith();
     expect(hook.result.current.messages).toBe(before);
   });
 
@@ -75,7 +76,7 @@ describe('queue events', () => {
     const queue = sink();
     await openStream(queue);
     push(delta('queued_messages', { items: 'nope' }, 2));
-    expect(queue.onList).not.toHaveBeenCalled();
+    expect(queue.onQueueEvent).not.toHaveBeenCalled();
   });
 
   it('starts the next turn on the screen: the user message is added before any text, and the stream runs', async () => {
@@ -92,7 +93,7 @@ describe('queue events', () => {
       ['user', 'one\n\ntwo'],
       ['assistant', 'The second answer.'],
     ]);
-    expect(queue.onTurnStarted).toHaveBeenCalledWith([]);
+    expect(queue.onTurnStarted).toHaveBeenCalledWith();
   });
 
   it('adds the user message once when the same event arrives again', async () => {
@@ -124,6 +125,28 @@ describe('queue events', () => {
     await openStream(queue);
     act(() => capturedOpts?.onWsConnected?.());
     expect(queue.onRefresh).toHaveBeenCalled();
+  });
+});
+
+describe('a stale DONE in front of a queued turn (FRE-1997)', () => {
+  it('does not end the queued turn that runs, and the real DONE of that turn does', async () => {
+    const queue = sink();
+    const hook = await openStream(queue);
+    push(delta('queue_turn_started', { trace_id: 'trace-new', text: 'next', items: [] }, 2));
+    push({ type: 'DONE', seq: null, trace_id: 'trace-old' }); // left in the session queue by the first turn
+    expect(hook.result.current.isStreaming).toBe(true);
+    push({ type: 'TEXT_DELTA', data: { text: 'Still running.' }, seq: 3 });
+    expect(hook.result.current.messages.at(-1)?.complete).not.toBe(true);
+    push({ type: 'DONE', seq: null, trace_id: 'trace-new' });
+    expect(hook.result.current.isStreaming).toBe(false);
+    expect(hook.result.current.messages.at(-1)?.complete).toBe(true);
+  });
+
+  it('ends an ordinary turn on any DONE, as before', async () => {
+    const hook = await openStream(sink());
+    push({ type: 'TEXT_DELTA', data: { text: 'again' }, seq: 2 });
+    push({ type: 'DONE', seq: null, trace_id: 'whatever' });
+    expect(hook.result.current.isStreaming).toBe(false);
   });
 });
 

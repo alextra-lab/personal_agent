@@ -22,7 +22,7 @@ import { parseTurnNotes } from '@/lib/turn-notes';
 import { ApprovalModal } from './ApprovalModal';
 import { QuestionCard } from './QuestionCard';
 import { BudgetDeniedCard } from './BudgetDeniedCard';
-import { ChatInput } from './ChatInput';
+import { ChatInput, type RestoredDraft } from './ChatInput';
 import { ChatMessage } from './ChatMessage';
 import { ClassifiedErrorCard } from './ClassifiedErrorCard';
 import { DecisionCard } from './DecisionCard';
@@ -148,12 +148,12 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     seedTurnStatus,
     attach,
   } = useAgentStream(sessionId, {
-    onList: queue.setFromEvent,
+    onQueueEvent: queue.onQueueEvent,
     onRefresh: queue.refresh,
     // The server began a turn with the waiting messages. The message goes to the top only when the
     // owner is at the end. Otherwise nothing moves (FRE-1995).
-    onTurnStarted: (items) => {
-      queue.setFromEvent(items);
+    onTurnStarted: () => {
+      queue.onQueueEvent();
       if (isAtEnd()) sentPendingRef.current = true;
     },
     onTurnRunning: (text, attachments) => handleQueue(text, attachments),
@@ -484,10 +484,13 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
 
   // FRE-1997: a message sent while a turn runs waits on the server. It does not pin to the top: the
   // page stays where it is. When the turn ended meanwhile, it goes out as an ordinary send.
+  const [restored, setRestored] = useState<RestoredDraft | null>(null);
   const handleQueue = (text: string, attachments: UploadedAttachment[]) => {
     if (!sessionId) return;
     void queue.enqueue(text, attachments).then((outcome) => {
       if (outcome === 'no_turn_running') handleSend(text, attachments);
+      // The call failed: the composer was cleared at the send, so the text goes back into it.
+      else if (outcome === 'failed') setRestored((p) => ({ id: (p?.id ?? 0) + 1, text, attachments }));
     });
   };
 
@@ -900,6 +903,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           isStreaming={isStreaming}
           onStop={sendUserCancel}
           onQueue={queue.enabled ? handleQueue : undefined}
+          restore={restored}
           candidates={modelCandidates}
           selectedModelKey={selectedModelKey}
           modelHydrated={configHydrated || pendingSelection !== null}

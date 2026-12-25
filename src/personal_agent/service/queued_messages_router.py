@@ -23,6 +23,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from personal_agent.config import settings
 from personal_agent.service import queued_messages as queue
@@ -54,6 +55,10 @@ class EnqueueBody(BaseModel):
     client_msg_id: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     text: str = Field(min_length=1, max_length=queue.MAX_TEXT_CHARS)
     attachments: list[AttachmentIn] = Field(default_factory=list, max_length=queue.MAX_ATTACHMENTS)
+    # FRE-1997: the place of this send, as an ordinary send carries it. The position is checked
+    # again against the owner's consent when the turn that takes the message starts.
+    client_timezone: str | None = Field(default=None, max_length=64)
+    client_position: str | None = Field(default=None, max_length=512)
 
 
 class EditBody(BaseModel):
@@ -204,9 +209,20 @@ async def enqueue_message(
                 body.client_msg_id,
                 content,
                 [a.model_dump() for a in body.attachments],
+                {
+                    k: v
+                    for k, v in (
+                        ("client_timezone", body.client_timezone),
+                        ("client_position", body.client_position),
+                    )
+                    if v
+                },
             )
         except queue.QueueFull as exc:
             raise HTTPException(status_code=409, detail="queue_full") from exc
+        except IntegrityError as exc:
+            # The session was deleted after the check of the owner: the foreign key refused the row.
+            raise HTTPException(status_code=404, detail="Session not found") from exc
         items = await _open_items(sid, request_user.user_id)
     log.info("queue_message_queued", session_id=session_id, queue_open=len(items))
     return QueueChange(item=stored.as_json(), items=items)

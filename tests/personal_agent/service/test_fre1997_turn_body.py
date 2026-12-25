@@ -11,14 +11,14 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from personal_agent.config import settings
 from personal_agent.events.bus import NoOpBus, get_event_bus, set_global_event_bus
 from personal_agent.service import app as app_module
-from tests._helpers.request_tasks import run_turn
+from tests._helpers.request_tasks import run_turn, spawn_turn
 
 _USER_ID = uuid4()
 
@@ -195,17 +195,21 @@ async def test_a_turn_that_ends_well_starts_the_next_turn_through_the_real_regis
     store = {"waiting": list(waiting), "claims": []}
 
     async def count_waiting(_s: Any, _u: Any) -> int:
+        """Count waiting."""
         return len(store["waiting"])
 
     async def claim_waiting(_s: Any, _u: Any, trace_id: str) -> list[Any]:
+        """Claim waiting."""
         taken, store["waiting"] = list(store["waiting"]), []
         store["claims"].append(trace_id)
         return taken
 
     async def no_pending(_s: Any) -> bool:
+        """No pending."""
         return False
 
     async def no_items(_s: Any, _u: Any) -> list[Any]:
+        """No items."""
         return []
 
     monkeypatch.setattr(queue, "count_waiting", count_waiting)
@@ -223,6 +227,7 @@ async def test_a_turn_that_ends_well_starts_the_next_turn_through_the_real_regis
     seen: list[dict[str, Any]] = []
 
     async def handle_user_request(**kwargs: Any) -> dict[str, Any]:
+        """Handle user request."""
         seen.append(
             {
                 "span_trace": format(
@@ -244,6 +249,7 @@ async def test_a_turn_that_ends_well_starts_the_next_turn_through_the_real_regis
     appended: list[dict[str, Any]] = []
 
     async def append(_sid: Any, message: dict[str, Any]) -> None:
+        """Append."""
         appended.append(message)
 
     repo.append_message = AsyncMock(side_effect=append)
@@ -298,3 +304,161 @@ async def test_a_turn_that_ends_well_starts_the_next_turn_through_the_real_regis
     assert len(seen) == 2
     assert not [r for r in registry.records() if r.session_id == sid]
     assert sid not in queue._open_marks
+
+
+# ── A turn that is cancelled does not count as "ended well" ──────────────────────────────
+
+
+class _Blocked:
+    """A turn that waits inside the model call until the test cancels it, with two waiting messages."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import asyncio
+
+        from personal_agent.service import queued_messages as queue
+
+        self.queue = queue
+        self.sid = str(uuid4())
+        self.entered = asyncio.Event()
+        self.waiting = 2
+        self.held = 0
+        self.claims: list[str] = []
+        self.notified: list[int] = []
+        monkeypatch.setattr(settings, "queued_messages_enabled", True)
+        queue._open_marks.clear()
+
+        async def count_waiting(_s: Any, _u: Any) -> int:
+            """Count waiting."""
+            return self.waiting
+
+        async def hold_waiting(_s: Any, _u: Any) -> int:
+            """Hold waiting."""
+            self.held, self.waiting = self.waiting, 0
+            return self.held
+
+        async def list_open(_s: Any, _u: Any) -> list[Any]:
+            """List open."""
+            return [object()] * self.held
+
+        async def claim_waiting(_s: Any, _u: Any, trace_id: str) -> list[Any]:
+            """Claim waiting."""
+            self.claims.append(trace_id)
+            return []
+
+        async def no_pending(_s: Any) -> bool:
+            """No pending."""
+            return False
+
+        async def notify(_sid: str, items: Any) -> None:
+            """Notify."""
+            self.notified.append(len(items))
+
+        monkeypatch.setattr(queue, "count_waiting", count_waiting)
+        monkeypatch.setattr(queue, "hold_waiting", hold_waiting)
+        monkeypatch.setattr(queue, "list_open", list_open)
+        monkeypatch.setattr(queue, "has_pending_state", no_pending)
+        monkeypatch.setattr(queue, "snapshot_to_client", notify)
+        monkeypatch.setattr(
+            queue.end_of_turn,
+            "__kwdefaults__",
+            {**(queue.end_of_turn.__kwdefaults__ or {}), "notify": notify},
+        )
+        monkeypatch.setattr(app_module, "claim_waiting", claim_waiting)
+        monkeypatch.setattr(
+            app_module, "_resolve_session_selection", AsyncMock(return_value=("sel", "default"))
+        )
+        monkeypatch.setattr(
+            app_module, "_resolve_session_effort", AsyncMock(return_value=("standard", "default"))
+        )
+
+        async def model_call(**_kwargs: Any) -> dict[str, Any]:
+            """Model call."""
+            self.entered.set()
+            await asyncio.Event().wait()  # never ends by itself
+            return {"reply": "unreachable"}
+
+        orchestrator = _orchestrator({"reply": "x"})
+        orchestrator.handle_user_request = AsyncMock(side_effect=model_call)
+        repo = MagicMock()
+        repo.get = AsyncMock(
+            return_value=SimpleNamespace(
+                session_id=UUID(self.sid), messages=[], execution_profile="local"
+            )
+        )
+        repo.append_message = AsyncMock(return_value=None)
+        self.patches = (
+            patch(
+                "personal_agent.service.app._validate_attachments", new=AsyncMock(return_value=[])
+            ),
+            patch("personal_agent.transport.agui.transport.emit_done", new=AsyncMock()),
+            patch("personal_agent.transport.agui.transport._push_event", new=AsyncMock()),
+            patch("personal_agent.orchestrator.Orchestrator", return_value=orchestrator),
+            patch("personal_agent.service.app.SessionRepository", return_value=repo),
+            patch("personal_agent.service.app.AsyncSessionLocal"),
+        )
+
+    def __enter__(self) -> "_Blocked":
+        entered = [p.__enter__() for p in self.patches]
+        entered[-1].side_effect = lambda: _fake_db(MagicMock())
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        for p in reversed(self.patches):
+            p.__exit__(None, None, None)
+
+    def assert_gave_drafts(self) -> None:
+        """Assert gave drafts."""
+        from personal_agent.service.request_tasks import get_request_task_registry
+
+        assert self.held == 2, "the two waiting messages become drafts"
+        assert self.claims == [], "no turn was started"
+        assert self.notified == [2], "the client is told, so that it shows the drafts"
+        assert self.sid not in self.queue._open_marks
+        assert not [r for r in get_request_task_registry().records() if r.session_id == self.sid]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_turn_gives_the_waiting_messages_back_as_drafts_and_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop and a cancel leave no stamp on the record. They still must not start the next turn."""
+    import asyncio
+    import contextlib
+
+    blocked = _Blocked(monkeypatch)
+    with blocked:
+        first_trace = uuid4().hex
+        blocked.queue.mark_open(blocked.sid, first_trace)
+        record = spawn_turn(
+            session_id=blocked.sid, user_id=_USER_ID, trace_id=first_trace, message="long task"
+        )
+        await asyncio.wait_for(blocked.entered.wait(), 5)
+        assert record.task is not None
+        record.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await record.task
+        await asyncio.sleep(0)
+    assert record.outcome is None or record.outcome == "cancelled"  # no "failed" stamp: the trap
+    blocked.assert_gave_drafts()
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_shutdown_gives_the_waiting_messages_back_as_drafts_and_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shutdown of the registry cancels the live turns. None of them may start a turn."""
+    import asyncio
+
+    from personal_agent.service.request_tasks import get_request_task_registry
+
+    blocked = _Blocked(monkeypatch)
+    with blocked:
+        first_trace = uuid4().hex
+        blocked.queue.mark_open(blocked.sid, first_trace)
+        spawn_turn(
+            session_id=blocked.sid, user_id=_USER_ID, trace_id=first_trace, message="long task"
+        )
+        await asyncio.wait_for(blocked.entered.wait(), 5)
+        await get_request_task_registry().shutdown()
+        await asyncio.sleep(0)
+    blocked.assert_gave_drafts()

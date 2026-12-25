@@ -546,7 +546,7 @@ CREATE TABLE IF NOT EXISTS session_tool_exchanges (
 -- The messages that the owner sent while a turn ran (FRE-1997). A `waiting` row starts the next turn
 -- by itself, a `draft` row never does, a `delivered` row stays so that a retry finds it. Every
 -- statement filters by user_id. The row goes with its session (ON DELETE CASCADE).
--- Mirrors docker/postgres/migrations/0060_session_queued_messages.sql. The grant to seshat_app is
+-- Mirrors docker/postgres/migrations/0061_session_queued_messages.sql. The grant to seshat_app is
 -- in the app-role grants at the end of this file (ON ALL TABLES).
 CREATE TABLE IF NOT EXISTS session_queued_messages (
     id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),

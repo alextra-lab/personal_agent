@@ -40,6 +40,11 @@ class QueueStub {
   turnOpen = true;
   /** When set, the next POST answers this refusal. */
   refuse: string | null = null;
+  /** When set, every POST answers this status with no body, after `delayMs`. */
+  failStatus: number | null = null;
+  delayMs = 0;
+  /** The bodies of the POSTs that queued a message. */
+  bodies: Array<Record<string, unknown>> = [];
   private n = 0;
 
   async handle(route: Route): Promise<void> {
@@ -52,6 +57,9 @@ class QueueStub {
       return json({ enabled: this.enabled, turn_open: this.turnOpen, items: this.items });
     }
     if (req.method() === 'POST' && path === '') {
+      if (this.delayMs > 0) await new Promise((r) => setTimeout(r, this.delayMs));
+      if (this.failStatus !== null) return route.fulfill({ status: this.failStatus, headers: CORS, body: 'error' });
+      this.bodies.push(req.postDataJSON() as Record<string, unknown>);
       if (this.refuse !== null) return json({ detail: this.refuse }, 409);
       const body = req.postDataJSON() as { client_msg_id: string; text: string; attachments: unknown[] };
       let item = this.items.find((i) => i.client_msg_id === body.client_msg_id);
@@ -370,5 +378,100 @@ test.describe('Messages sent while a turn runs (FRE-1997)', () => {
     await expect(page.getByRole('button', { name: 'Stop generating' })).toBeVisible();
     await expect(page.getByTestId('queued-message')).toHaveCount(0);
     await expect(page.getByText('Sent while the first answer ran')).toHaveCount(1);
+  });
+
+  test('a failed queue call gives the text back, in front of what the owner typed meanwhile', async ({ page }) => {
+    const stub = new QueueStub();
+    const s = await openAndSend(page, stub);
+    pushText(s, 1);
+    const box = page.locator('[placeholder="Message Seshat..."]');
+    stub.failStatus = 500;
+    stub.delayMs = 500;
+    await box.fill('The long thought that must not be lost');
+    await queueSend(page).click();
+    await expect(box).toHaveValue(''); // cleared at the send
+    await box.fill('Typed while the call ran');
+    await expect(box).toHaveValue(
+      'The long thought that must not be lost\n\nTyped while the call ran',
+      { timeout: 10_000 },
+    );
+    await expect(page.getByTestId('queued-message')).toHaveCount(0);
+    await expect(page.getByRole('status')).toContainText(/could not keep|connection failed/i);
+  });
+
+  test('a queued message carries the time zone of the send', async ({ page }) => {
+    const stub = new QueueStub();
+    const s = await openAndSend(page, stub);
+    pushText(s, 1);
+    await queueMessage(page, 'Where I am now');
+    expect(typeof stub.bodies[0].client_timezone).toBe('string');
+    expect(stub.bodies[0]).not.toHaveProperty('client_position'); // no consent in this page
+  });
+
+  test('Stop and Queue are 44 px, 16 px apart, look different, and fit at 390 px with the pickers', async ({ page }) => {
+    const stub = new QueueStub();
+    await openAndSend(page, stub, 0);
+    const stop = page.getByRole('button', { name: 'Stop generating' });
+    const queueButton = queueSend(page);
+    await expect(stop).toBeVisible();
+    const [a, b, model, effort, attach] = await Promise.all([
+      stop.boundingBox(),
+      queueButton.boundingBox(),
+      page.getByRole('button', { name: 'Choose model' }).boundingBox(),
+      page.getByRole('button', { name: 'Choose Seshat effort' }).boundingBox(),
+      page.getByRole('button', { name: 'Attach file' }).boundingBox(),
+    ]);
+    for (const box of [a, b, model, effort, attach]) expect(box).not.toBeNull();
+    expect(a!.width).toBeGreaterThanOrEqual(44);
+    expect(a!.height).toBeGreaterThanOrEqual(44);
+    expect(b!.width).toBeGreaterThanOrEqual(44);
+    expect(b!.height).toBeGreaterThanOrEqual(44);
+    expect(b!.x - (a!.x + a!.width)).toBeGreaterThanOrEqual(16);
+    // Everything stays inside the 390 px width and nothing overlaps the buttons.
+    expect(b!.x + b!.width).toBeLessThanOrEqual(390);
+    expect(effort!.x + effort!.width).toBeLessThanOrEqual(a!.x);
+    expect(attach!.x + attach!.width).toBeLessThanOrEqual(a!.x);
+    expect(model!.x + model!.width).toBeLessThanOrEqual(effort!.x + 1);
+    // Stop is an outline in red, and Queue is a filled dark circle.
+    const look = async (loc: typeof stop) =>
+      loc.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { bg: cs.backgroundColor, border: cs.borderTopColor, borderWidth: cs.borderTopWidth };
+      });
+    const stopLook = await look(stop);
+    const queueLook = await look(queueButton);
+    expect(stopLook.bg).toBe('rgba(0, 0, 0, 0)');
+    expect(stopLook.border).toMatch(/rgb\(220, 38, 38\)/);
+    expect(queueLook.bg).not.toBe('rgba(0, 0, 0, 0)');
+    await page.screenshot({ path: 'test-results/fre1997-composer-390.png' });
+  });
+
+  test('the longest model name still leaves room for Stop and Queue at 390 px', async ({ page }) => {
+    const stub = new QueueStub();
+    await openAndSend(page, stub, 0);
+    // The label is the key of the deployment. Give it the longest text that the picker allows.
+    await page
+      .getByRole('button', { name: 'Choose model' })
+      .locator('span.truncate')
+      .evaluate((el) => {
+        el.textContent = 'qwen-3-30b-a3b-instruct-2507-local-long-name';
+      });
+    await expect(page.getByRole('button', { name: 'Choose model' })).toContainText('qwen');
+    const container = await page.getByTestId('composer-container').boundingBox();
+    const [model, effort, attach, stop, queueButton] = await Promise.all([
+      page.getByRole('button', { name: 'Choose model' }).boundingBox(),
+      page.getByRole('button', { name: 'Choose Seshat effort' }).boundingBox(),
+      page.getByRole('button', { name: 'Attach file' }).boundingBox(),
+      page.getByRole('button', { name: 'Stop generating' }).boundingBox(),
+      queueSend(page).boundingBox(),
+    ]);
+    expect(queueButton!.x + queueButton!.width).toBeLessThanOrEqual(container!.x + container!.width);
+    expect(model!.x).toBeGreaterThanOrEqual(container!.x);
+    expect(model!.x + model!.width).toBeLessThanOrEqual(effort!.x + 1);
+    expect(effort!.x + effort!.width).toBeLessThanOrEqual(attach!.x + 1);
+    expect(attach!.x + attach!.width).toBeLessThanOrEqual(stop!.x);
+    expect(stop!.width).toBeGreaterThanOrEqual(44);
+    expect(queueButton!.x - (stop!.x + stop!.width)).toBeGreaterThanOrEqual(16);
+    await page.screenshot({ path: 'test-results/fre1997-composer-390-long-model.png' });
   });
 });

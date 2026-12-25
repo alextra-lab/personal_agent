@@ -86,3 +86,71 @@ describe('ChatInput while a turn runs', () => {
     expect(props.onQueue).not.toHaveBeenCalled();
   });
 });
+
+describe('Stop and Queue do not look alike (FRE-1997)', () => {
+  it('gives Stop an outline in red and Send the look of Send, both 44 px, in separate boxes', () => {
+    render(<ChatInput {...props} isStreaming />);
+    const stop = screen.getByRole('button', { name: 'Stop generating' });
+    const queue = screen.getByRole('button', { name: 'Queue message' });
+    expect(stop.className).toMatch(/border-red-600/);
+    expect(stop.className).toMatch(/bg-transparent/);
+    expect(queue.className).not.toMatch(/red/);
+    for (const button of [stop, queue]) {
+      expect(button.className).toMatch(/\bw-11\b/);
+      expect(button.className).toMatch(/\bh-11\b/);
+    }
+    // 16 px (gap-4) between the two.
+    expect(stop.parentElement).toBe(queue.parentElement);
+    expect(stop.parentElement?.className).toMatch(/\bgap-4\b/);
+  });
+
+  it('keeps the old look of Stop when the queue is off', () => {
+    render(<ChatInput {...props} onQueue={undefined} isStreaming />);
+    expect(screen.getByRole('button', { name: 'Stop generating' }).className).toMatch(/bg-ink/);
+  });
+
+  it('calls Stop and not the queue when Stop is tapped', () => {
+    render(<ChatInput {...props} isStreaming />);
+    fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value: 'typed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+    expect(props.onStop).toHaveBeenCalledTimes(1);
+    expect(props.onQueue).not.toHaveBeenCalled();
+  });
+});
+
+describe('a message that could not be queued comes back (FRE-1997)', () => {
+  const box = () => screen.getByPlaceholderText(placeholder) as HTMLTextAreaElement;
+
+  it('puts the text back in the empty composer', () => {
+    const { rerender } = render(<ChatInput {...props} isStreaming />);
+    rerender(<ChatInput {...props} isStreaming restore={{ id: 1, text: 'my long thought', attachments: [] }} />);
+    expect(box().value).toBe('my long thought');
+  });
+
+  it('puts the old text in front of what the owner typed meanwhile', () => {
+    const { rerender } = render(<ChatInput {...props} isStreaming />);
+    fireEvent.change(box(), { target: { value: 'typed since' } });
+    rerender(<ChatInput {...props} isStreaming restore={{ id: 1, text: 'old text', attachments: [] }} />);
+    expect(box().value).toBe('old text\n\ntyped since');
+  });
+
+  it('puts the uploads back as complete chips, and sends them with the next send', () => {
+    const attachment = { artifact_id: 'a1', content_type: 'text/plain', title: 'notes.txt' };
+    const { rerender } = render(<ChatInput {...props} isStreaming />);
+    rerender(<ChatInput {...props} isStreaming restore={{ id: 1, text: 'with file', attachments: [attachment] }} />);
+    expect(screen.getByText('notes.txt')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }));
+    expect(props.onQueue).toHaveBeenCalledWith('with file', [attachment]);
+  });
+
+  it('restores once for one id, and again for a new id', () => {
+    const { rerender } = render(<ChatInput {...props} isStreaming />);
+    const r1 = { id: 1, text: 'one', attachments: [] };
+    rerender(<ChatInput {...props} isStreaming restore={r1} />);
+    fireEvent.change(box(), { target: { value: '' } });
+    rerender(<ChatInput {...props} isStreaming restore={{ ...r1 }} />); // same id: no second restore
+    expect(box().value).toBe('');
+    rerender(<ChatInput {...props} isStreaming restore={{ id: 2, text: 'two', attachments: [] }} />);
+    expect(box().value).toBe('two');
+  });
+});

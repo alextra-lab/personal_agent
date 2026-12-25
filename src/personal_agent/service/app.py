@@ -83,6 +83,7 @@ from personal_agent.service.queued_messages import (
     joined_text,
     list_open,
     merged_attachments,
+    newest_place,
     register_turn_starter,
     revert_claim,
     snapshot_to_client,
@@ -530,6 +531,7 @@ async def _process_chat_stream_background(
     # FRE-1997: what the end of the turn needs to decide about the waiting messages.
     end_error_category: str | None = None
     user_message_appended = False
+    turn_ran_to_end = False
 
     deadline = asyncio.timeout_at(request_record.stage_one_deadline)
     try:
@@ -930,6 +932,11 @@ async def _process_chat_stream_background(
             # for the answer row, so its plan sees this turn. A fault never reaches the turn.
             schedule_version_writer(session_uuid, trace_id)
 
+            # FRE-1997: the very last statement of the try. A cancel (Stop, a gateway shutdown) leaves
+            # no stamp on the record, so "no stamp" alone would read as "ended well" and start a
+            # turn in a process that stops. Only a body that ran to its end sets this.
+            turn_ran_to_end = True
+
     except TimeoutError as e:
         if deadline.expired():
             # ADR-0143 D2: the service bound fired. Only now is the ending ``timed_out``.
@@ -1003,7 +1010,7 @@ async def _process_chat_stream_background(
             ),
             trace_id=trace_id,
             request_record_started_at=request_record.started_at,
-            outcome_clean=request_record.outcome is None,
+            outcome_clean=request_record.outcome is None and turn_ran_to_end,
             error_category=end_error_category,
             event_types=frozenset(str(e.get("type")) for e in turn_recorder.events),
         )
@@ -1133,6 +1140,9 @@ async def _start_queued_turn(launch: TurnLaunch) -> str | None:
         if not batch:
             return None
         attachments = merged_attachments(batch)
+        # The place of the newest send: the owner is there now. A zone that no send carried falls
+        # back to the zone of the turn that ended. A position is never carried over.
+        batch_zone, batch_position = newest_place(batch)
         try:
             get_request_task_registry().spawn(
                 _process_chat_stream_background(
@@ -1145,7 +1155,8 @@ async def _start_queued_turn(launch: TurnLaunch) -> str | None:
                     user_email=launch.user_email,
                     user_display_name=launch.user_display_name,
                     attachments_json=json.dumps(attachments) if attachments else None,
-                    client_timezone=launch.client_timezone,
+                    client_timezone=batch_zone or launch.client_timezone,
+                    client_position=batch_position,
                     probe_turn=launch.probe_turn,
                     queued_message_ids=tuple(m.id for m in batch),
                 ),
@@ -2168,7 +2179,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     dedup_cleanup_task = asyncio.create_task(_dedup_cleanup_loop())
 
     # FRE-1997: no turn survives a restart, so the messages that waited for one become drafts.
-    # Off by default: with the switch off no statement names the table (migration 0060).
+    # Off by default: with the switch off no statement names the table (migration 0061).
     if settings.queued_messages_enabled:
         from personal_agent.service.queued_messages import recover_after_restart  # noqa: PLC0415
 

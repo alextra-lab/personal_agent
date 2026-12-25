@@ -233,6 +233,18 @@ export class BudgetDeniedError extends Error {
 }
 
 /**
+ * The place of one send (FRE-1883): the time zone always, the position only with consent on and
+ * from a fix younger than ten minutes. A message queued behind a running turn (FRE-1997) carries
+ * the same fields, by the same rule.
+ */
+export async function collectSendPlace(): ReturnType<typeof collectTurnPlace> {
+  return collectTurnPlace(async () => {
+    const pref = await getLocationPreference();
+    return pref.feature_enabled && pref.location_consent_enabled;
+  });
+}
+
+/**
  * Send a chat message to the Seshat backend.
  *
  * Uses form-encoded body to match the existing FastAPI /chat/stream endpoint.
@@ -264,10 +276,7 @@ export async function sendChatMessage(opts: SendMessageOptions): Promise<void> {
   }
   // FRE-1883: where this turn takes place. The time zone always goes. The position goes only
   // with consent on, from a fix younger than ten minutes, so the turn does not wait for the GPS.
-  const place = await collectTurnPlace(async () => {
-    const pref = await getLocationPreference();
-    return pref.feature_enabled && pref.location_consent_enabled;
-  });
+  const place = await collectSendPlace();
   params['client_timezone'] = place.clientTimezone;
   if (place.clientPosition) {
     params['client_position'] = place.clientPosition;

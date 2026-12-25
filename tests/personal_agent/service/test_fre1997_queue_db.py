@@ -1,6 +1,6 @@
 """FRE-1997 (stage 1) — the queue on real rows of the test Postgres, with the real routes.
 
-The table comes from migration 0060. The fixture applies the migration file itself (it is idempotent),
+The table comes from migration 0061. The fixture applies the migration file itself (it is idempotent),
 so the test also proves the file. Every test refuses a database other than the test stack, because it
 writes. The race cases of the ticket each have a test here.
 
@@ -38,7 +38,7 @@ _MIGRATION = (
     / "docker"
     / "postgres"
     / "migrations"
-    / "0060_session_queued_messages.sql"
+    / "0061_session_queued_messages.sql"
 )
 
 
@@ -638,3 +638,90 @@ async def test_the_migration_names_the_grant_and_the_columns_that_stage_two_need
         "ON DELETE CASCADE",
     ):
         assert needle in sql, needle
+
+
+async def test_the_place_of_a_send_is_kept_with_the_message_and_comes_back_with_the_claim(
+    maker: async_sessionmaker[AsyncSession],
+    live_turns: set[str],
+    as_user: list[RequestUser],
+) -> None:
+    """The place of a send is kept with the message and comes back with the claim."""
+    sid, uid = await _new_session(maker)
+    as_user.append(RequestUser(user_id=uid, email="t@example.com"))
+    queue.try_open(str(sid), "old")
+    fix = '{"latitude": 1.5, "longitude": 2.5, "accuracy_m": 5, "captured_at": "2026-12-25T10:00:00Z"}'
+    base = f"/api/sessions/{sid}/queued-messages"
+    async with _client() as client:
+        first = await client.post(
+            base,
+            json={
+                "client_msg_id": "client-place-1",
+                "text": "a",
+                "client_timezone": "Europe/Paris",
+            },
+        )
+        second = await client.post(
+            base,
+            json={
+                "client_msg_id": "client-place-2",
+                "text": "b",
+                "client_timezone": "America/New_York",
+                "client_position": fix,
+            },
+        )
+        too_long = await client.post(
+            base,
+            json={"client_msg_id": "client-place-3", "text": "c", "client_position": "x" * 513},
+        )
+    assert first.status_code == second.status_code == 200
+    assert too_long.status_code == 422
+    # The place is not part of what the API shows to the screen.
+    assert "client_position" not in json.dumps(second.json())
+    batch = await queue.claim_waiting(sid, uid, "turn-1")
+    assert queue.newest_place(batch) == ("America/New_York", fix)
+
+
+async def test_a_send_for_a_session_that_was_deleted_meanwhile_answers_404_and_stores_nothing(
+    maker: async_sessionmaker[AsyncSession],
+    live_turns: set[str],
+    as_user: list[RequestUser],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check of the owner passed, then the session was deleted: the foreign key refuses the row."""
+    sid, uid = await _new_session(maker)
+    as_user.append(RequestUser(user_id=uid, email="t@example.com"))
+    queue.try_open(str(sid), "old")
+    async with maker() as db:
+        await db.execute(text("DELETE FROM sessions WHERE session_id = :s"), {"s": sid})
+        await db.commit()
+
+    async def still_owned(_s: UUID, _u: UUID) -> bool:
+        """Still owned."""
+        return True
+
+    monkeypatch.setattr(router_module, "_owns_session", still_owned)
+    async with _client() as client:
+        response = await client.post(
+            f"/api/sessions/{sid}/queued-messages",
+            json={"client_msg_id": "client-gone-1", "text": "x"},
+        )
+    assert response.status_code == 404
+    assert await _states(maker, sid) == {}
+
+
+async def test_the_end_of_a_turn_on_a_deleted_session_starts_nothing(
+    maker: async_sessionmaker[AsyncSession], live_turns: set[str]
+) -> None:
+    """Waiting rows leave with their session (cascade). The end of its turn finds nothing to take."""
+    sid, uid = await _new_session(maker)
+    await _put(sid, uid, "will go")
+    queue.try_open(str(sid), "old")
+    async with maker() as db:
+        await db.execute(text("DELETE FROM sessions WHERE session_id = :s"), {"s": sid})
+        await db.commit()
+    starter = _Starter(sid, uid)
+    result = await queue.end_of_turn(
+        launch=_launch(sid, uid), trace_id="old", end=_GOOD, starter=starter, notify=_noop_notify
+    )
+    assert result.action == "idle" and starter.batches == []
+    assert str(sid) not in queue._open_marks

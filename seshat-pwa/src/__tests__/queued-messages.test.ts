@@ -4,6 +4,14 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const place = vi.hoisted(() => ({
+  collectSendPlace: vi.fn().mockResolvedValue({ clientTimezone: 'Europe/Paris' }),
+}));
+vi.mock('@/lib/agui-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/agui-client')>()),
+  ...place,
+}));
+
 import {
   QueueApiError,
   deleteQueued,
@@ -89,6 +97,17 @@ describe('REST calls', () => {
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body)).toMatchObject({ client_msg_id: 'client-0001', text: 'a thought' });
     expect(answer.items).toHaveLength(1);
+  });
+
+  it('sends the time zone of the send, and the position only when the send has one', async () => {
+    fetchMock.mockResolvedValue(ok({ item: ITEM, items: [ITEM] }));
+    await enqueueMessage('s', 'client-0001', 'x', []);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ client_timezone: 'Europe/Paris' });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty('client_position');
+    const fix = '{"latitude":1,"longitude":2,"accuracy_m":5,"captured_at":"2026-12-25T10:00:00Z"}';
+    place.collectSendPlace.mockResolvedValueOnce({ clientTimezone: 'Europe/Paris', clientPosition: fix });
+    await enqueueMessage('s', 'client-0002', 'y', []);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ client_position: fix });
   });
 
   it('turns a refusal into an error that carries the code of the server', async () => {

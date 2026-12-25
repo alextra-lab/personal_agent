@@ -488,6 +488,7 @@ async def test_two_sends_at_the_same_moment_start_one_turn_even_when_the_selecti
     import httpx
 
     async def slow_selection(*_a: Any, **_k: Any) -> tuple[str, str]:
+        """Slow selection."""
         await asyncio.sleep(0.05)
         return ("sel", "default")
 
@@ -504,3 +505,90 @@ async def test_two_sends_at_the_same_moment_start_one_turn_even_when_the_selecti
             )
     assert sorted(a.status_code for a in answers) == [200, 409, 409]
     assert len(stream_stubs["spawned"]) == 1
+
+
+# ── The place of a queued message (FRE-1997, the owner's rule: every turn knows its place) ──────
+
+
+def _placed(seq: int, zone: str | None, position: str | None) -> queue.QueuedMessage:
+    meta = {
+        k: v for k, v in (("client_timezone", zone), ("client_position", position)) if v is not None
+    }
+    return replace(_msg(seq, f"m{seq}"), meta=meta)
+
+
+def test_the_place_of_the_newest_message_that_carries_one_wins() -> None:
+    """The place of the newest message that carries one wins."""
+    older = _placed(1, "Europe/Paris", '{"latitude": 1}')
+    newer = _placed(5, "America/New_York", '{"latitude": 2}')
+    assert queue.newest_place([newer, older]) == ("America/New_York", '{"latitude": 2}')
+
+
+def test_a_zone_is_never_paired_with_the_position_of_another_send() -> None:
+    """A zone is never paired with the position of another send."""
+    older = _placed(1, "Europe/Paris", '{"latitude": 1}')
+    newer = _placed(5, "America/New_York", None)  # no consent at this send: no position
+    assert queue.newest_place([older, newer]) == ("America/New_York", None)
+
+
+def test_a_message_without_a_place_gives_no_place() -> None:
+    """A message without a place gives no place."""
+    assert queue.newest_place([_msg(1, "x"), _msg(2, "y")]) == (None, None)
+    assert queue.newest_place([]) == (None, None)
+
+
+def test_the_meta_column_gives_back_only_the_two_place_keys() -> None:
+    """The meta column gives back only the two place keys."""
+    assert queue._place_meta(
+        '{"client_timezone": "Europe/Paris", "other": "x", "client_position": 3}'
+    ) == {"client_timezone": "Europe/Paris"}
+    assert queue._place_meta(None) == {}
+    assert queue._place_meta({"client_position": "p"}) == {"client_position": "p"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("batch", "expected_zone", "expected_position"),
+    [
+        (
+            [_placed(1, "Europe/Paris", "old"), _placed(2, "America/New_York", "new")],
+            "America/New_York",
+            "new",
+        ),
+        ([_placed(1, None, None), _placed(2, None, None)], "Asia/Tokyo", None),
+    ],
+    ids=["newest_send_wins", "no_place_falls_back_to_the_zone_of_the_turn_that_ended"],
+)
+async def test_the_started_turn_gets_the_place_of_the_newest_send(
+    monkeypatch: pytest.MonkeyPatch,
+    batch: list[queue.QueuedMessage],
+    expected_zone: str,
+    expected_position: str | None,
+) -> None:
+    """The place goes to the turn body, which runs the same consent check as for an ordinary send."""
+    got: dict[str, Any] = {}
+
+    async def claim(_s: UUID, _u: UUID, _t: str) -> list[queue.QueuedMessage]:
+        """Claim."""
+        return batch
+
+    async def body(**kwargs: Any) -> None:
+        """Body."""
+        got.update(kwargs)
+
+    registry = MagicMock()
+    registry.spawn = lambda coro, **_k: asyncio.get_running_loop().create_task(coro)
+    monkeypatch.setattr(app_module, "claim_waiting", claim)
+    monkeypatch.setattr(app_module, "_process_chat_stream_background", body)
+    monkeypatch.setattr(app_module, "get_request_task_registry", lambda: registry)
+    monkeypatch.setattr(
+        app_module, "_resolve_session_selection", AsyncMock(return_value=("sel", "default"))
+    )
+    monkeypatch.setattr(
+        app_module, "_resolve_session_effort", AsyncMock(return_value=("standard", "default"))
+    )
+    launch = replace(_launch(str(uuid4())), client_timezone="Asia/Tokyo")
+    assert await app_module._start_queued_turn(launch) is not None
+    await asyncio.sleep(0)
+    assert got["client_timezone"] == expected_zone
+    assert got["client_position"] == expected_position

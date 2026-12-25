@@ -3,12 +3,14 @@
 /**
  * The messages that wait for the running turn, as the server last said (FRE-1997, stage 1).
  *
- * The server is the source of truth. This hook keeps a copy to show, and replaces it with each
- * answer of a queue route, each `queued_messages` / `queue_turn_started` event, and the list that
- * it fetches when the session opens and when the socket connects again.
+ * The server is the source of truth. This hook keeps a copy to show. It replaces the copy with the
+ * answer of a queue route, and with the list that it fetches when the session opens, when the
+ * socket connects again, and when an event of the queue arrives.
  *
- * One rule decides a race between two sources: an event that arrives while a fetch is in flight
- * wins, and the fetch result is dropped, because the event is newer than the request.
+ * An event never carries the list into the copy. After a reconnect the server replays old events,
+ * and an old list would overwrite the true one. An event only says "the list changed": it starts
+ * a fetch. Of two fetches, only the newest applies, and an answer of a route (which is current when
+ * it arrives) makes every fetch that started before it stale.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -32,8 +34,8 @@ export interface UseQueuedMessagesReturn {
   items: QueuedItem[];
   /** The last refusal, in words for the owner. Empty when there is none. */
   notice: string;
-  /** Replace the list with the one of an event of the server. */
-  setFromEvent: (items: QueuedItem[]) => void;
+  /** An event of the queue arrived (it may be a replay). Fetch the true list from the server. */
+  onQueueEvent: () => void;
   /** Fetch the list again (the socket connected again). */
   refresh: () => void;
   /**
@@ -47,6 +49,9 @@ export interface UseQueuedMessagesReturn {
   /** Send the drafts. Resolves true when the server started a turn with them. */
   sendDrafts: () => Promise<boolean>;
 }
+
+/** The pause before the one automatic retry of a queue call that got no answer. */
+const RETRY_PAUSE_MS = 1000;
 
 const REFUSAL_TEXT: Record<string, string> = {
   queue_full: 'Too many messages are waiting. Delete one, then try again.',
@@ -64,8 +69,10 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
   const [enabled, setEnabled] = useState(false);
   const [items, setItems] = useState<QueuedItem[]>([]);
   const [notice, setNotice] = useState('');
-  // Counts the changes that came from the server (events, answers). A fetch compares it.
+  // Counts the answers of routes. A fetch that started before one is stale.
   const versionRef = useRef(0);
+  // The newest fetch. An older one that ends later is dropped.
+  const fetchIdRef = useRef(0);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
 
@@ -78,12 +85,13 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
     const sid = sessionRef.current;
     if (!sid) return;
     const startedAt = versionRef.current;
+    const fetchId = ++fetchIdRef.current;
     fetchQueue(sid)
       .then((answer) => {
         if (sessionRef.current !== sid) return;
         setEnabled(answer.enabled);
-        if (versionRef.current !== startedAt) return; // an event is newer than this request
-        versionRef.current += 1;
+        // An answer of a route, or a newer fetch, is newer than this request.
+        if (versionRef.current !== startedAt || fetchIdRef.current !== fetchId) return;
         setItems(answer.items);
       })
       .catch(() => {
@@ -100,13 +108,10 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
     refresh();
   }, [sessionId, refresh]);
 
-  const setFromEvent = useCallback(
-    (next: QueuedItem[]) => {
-      apply(next);
-      setEnabled(true); // the server sends these events only when the feature is on
-    },
-    [apply],
-  );
+  const onQueueEvent = useCallback(() => {
+    setEnabled(true); // the server sends these events only when the feature is on
+    refresh();
+  }, [refresh]);
 
   const enqueue = useCallback(
     async (text: string, attachments: UploadedAttachment[]) => {
@@ -125,8 +130,9 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
             setNotice(noticeFor(err));
             return 'failed' as const;
           }
-          // No answer (the connection dropped): ask again with the same key.
+          // No answer (the connection dropped): ask again with the same key, after a short pause.
           if (attempt === 1) setNotice(noticeFor(err));
+          else await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSE_MS));
         }
       }
       return 'failed' as const;
@@ -170,5 +176,5 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
     [change],
   );
 
-  return { enabled, items, notice, setFromEvent, refresh, enqueue, edit, remove, sendDrafts };
+  return { enabled, items, notice, onQueueEvent, refresh, enqueue, edit, remove, sendDrafts };
 }

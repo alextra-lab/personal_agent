@@ -1,5 +1,5 @@
 -- ===========================================================================
--- Migration: 0060 -- messages that the owner sent while a turn ran (FRE-1997)
+-- Migration: 0061 -- messages that the owner sent while a turn ran (FRE-1997)
 --
 -- session_queued_messages   One row for each message that the owner sent while a turn of the
 --                           session ran. The server is the source of truth, so a reload, a change
@@ -37,7 +37,7 @@
 -- ADMIN CREDENTIAL: run this migration as the `agent` SUPERUSER, through AGENT_DATABASE_ADMIN_URL,
 -- not the app's AGENT_DATABASE_URL (seshat_app cannot run DDL -- FRE-808):
 --   psql "$(echo $AGENT_DATABASE_ADMIN_URL | sed 's|postgresql+asyncpg|postgresql|')" \
---     -f docker/postgres/migrations/0060_session_queued_messages.sql
+--     -f docker/postgres/migrations/0061_session_queued_messages.sql
 --
 -- Idempotent. Fresh installs receive this via docker/postgres/init.sql (empty volume only).
 -- ===========================================================================

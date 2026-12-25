@@ -167,7 +167,7 @@ class AppConfig(BaseSettings):
             "keeps it and starts the next turn with all waiting messages when the turn ends well. "
             "After Stop, an error, an unanswered card or a gateway restart the messages stay as "
             "drafts. False: the routes refuse, /chat/stream does not check for a running turn, and "
-            "the app shows Stop only. It needs migration 0060 and a gateway restart."
+            "the app shows Stop only. It needs migration 0061 and a gateway restart."
         ),
     )
 

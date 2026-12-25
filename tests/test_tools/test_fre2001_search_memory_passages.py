@@ -171,8 +171,9 @@ async def test_a_full_result_is_not_truncated_by_the_tool_contract(passages_on: 
     assert json.loads(content).get("truncated") is None
 
 
-def test_the_definition_says_what_is_new_and_nothing_else_changed() -> None:
-    text = search_memory_tool.description
+def test_the_note_of_the_result_explains_the_passages_and_the_definition_does_not_grow() -> None:
+    assert "passages" not in search_memory_tool.description
+    text = _PASSAGES_NOTE
     assert "`passages`" in text
     assert "original messages" in text
     assert "all history unless recency_days is set" in text

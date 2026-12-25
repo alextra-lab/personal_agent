@@ -199,6 +199,8 @@ def owner(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     state: dict[str, Any] = {"message": None, "events": []}
 
     async def push(event: Any, session_id: str) -> bool:
+        if type(event).__name__ == "ToolApprovalResolvedEvent":
+            return True  # the answered-card event (FRE-1998 part C) is not a card
         state["events"].append(event)
         message = state["message"]
         if message is not None:

@@ -50,6 +50,24 @@ Not on the list, and why:
 | `calendar_update`, `calendar_delete` | Change or delete the owner's data. |
 | `ask_owner` | A question, not an approval. |
 
+## Constraint cards (FRE-1998 part C)
+
+A constraint card (the model question, the tool call limit, the cost of an attachment, the
+fan-out and the review point) sends the same delayed push, with "Open" only. It has no answer
+button, because the options of such a card can spend money. The line is one fixed sentence for each
+constraint (`transport/agui/constraint_push.py`), the time that is left and the session link. It
+never holds the card's context, the options or any conversation text. It ends with the card, and a
+card with no time left after the delay sends none.
+
+## The answer reaches the app (FRE-1998 part C)
+
+An answer from the phone resolves the waiter on the server only. Until now the app kept the card.
+Now the server stores a `tool_approval_resolved` event for each approval card that the owner
+answers, from the app or from the phone (request id, decision, `answered_from`). The app drops the
+card and, for an answer from the phone, shows "Allowed from the phone" or "Denied from the phone".
+The server sets `answered_from`: a client message cannot claim `phone`. A card that timed out or
+ended with a Stop sends no event.
+
 ## Commands (`bash`, `run_python`): owner decision of 2026-12-25
 
 The owner decided that the push shows the command, so the owner can approve it with the text in

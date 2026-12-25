@@ -519,6 +519,14 @@ async def _process_chat_stream_background(
     _bind_request_identity(trace_id=trace_id, session_id=session_id, user_id=user_id)
     # FRE-1886: the probe mark binds first, so the gateway pipeline and build_turn_place see it.
     probe_token = bind_probe_turn(probe_turn)
+    # FRE-1998 part C: the app started this turn, so the owner is behind it. A card of the turn
+    # waits and sends the push, also when no socket is open yet. The mark ends with this task.
+    from personal_agent.transport.agui.ws_endpoint import (  # noqa: PLC0415
+        begin_app_turn,
+        end_app_turn,
+    )
+
+    app_turn_token = begin_app_turn(session_id, probe=probe_turn)
     # FRE-1747: the owner mark binds the same way, from the verified email, so a tool of the
     # owner's own account is offered and run for the owner's turn only.
     owner_token = bind_owner_turn(is_owner_email(user_email))
@@ -994,6 +1002,7 @@ async def _process_chat_stream_background(
         get_deduplicator().release(session_id, message, client_msg_id=client_msg_id)
         clear_first_token_clock()
         reset_probe_turn(probe_token)
+        end_app_turn(app_turn_token)
         reset_owner_turn(owner_token)
         if place_token is not None:
             current_turn_place.reset(place_token)

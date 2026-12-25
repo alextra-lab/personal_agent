@@ -150,7 +150,7 @@ Source: `ws_endpoint.py`, functions `_receiver`, `_receive_connect`, `_resolve_w
 
 ## Messages from the server
 
-Event messages have this shape: `{"type": "<TYPE>", "data": {...}, "session_id": "...", "seq": <integer or null>}`. The field `seq` is the Postgres sequence number of the stored event. Control messages have `"seq": null`. Five message types do not use the `data` envelope: `tool_approval_request`, `DONE`, `PONG`, `REPLAY_COMPLETE` and `REPLAY_GAP`. `tool_approval_request` also has no `session_id`. `DONE` and the control messages have no `session_id`. See the notes in the table.
+Event messages have this shape: `{"type": "<TYPE>", "data": {...}, "session_id": "...", "seq": <integer or null>}`. The field `seq` is the Postgres sequence number of the stored event. Control messages have `"seq": null`. Six message types do not use the `data` envelope: `tool_approval_request`, `tool_approval_resolved`, `DONE`, `PONG`, `REPLAY_COMPLETE` and `REPLAY_GAP`. `tool_approval_request` also has no `session_id`. `DONE` and the control messages have no `session_id`. See the notes in the table.
 
 | `type` | `data` | When |
 |--------|--------|------|
@@ -163,6 +163,7 @@ Event messages have this shape: `{"type": "<TYPE>", "data": {...}, "session_id":
 | `STATE_DELTA` | `{"key", "value"}` | A state update, such as `turn_status` or `session_effort` |
 | `INTERRUPT` | `{"context", "options"}` | A human choice is needed |
 | `tool_approval_request` | none. The fields `request_id`, `trace_id`, `tool`, `args`, `risk_level`, `reason`, `expires_at`, `worker` and `session_option` are at the top level. `model_choice` is there too, only on a card that offers a choice (`start_dev_job`, ADR-0159 Amendment 1): `{"default": <id>, "options": [{"id", "label", "input_usd_per_mtok", "output_usd_per_mtok"}]}`. The prices are catalog prices in USD. | A tool needs approval. The type is lower case. |
+| `tool_approval_resolved` | none. The fields `request_id`, `decision` (`approve`, `approve_session` or `deny`), `answered_from` (`app` or `phone`) and `session_id` are at the top level. | The owner answered an approval card (FRE-1998 part C). The server sets `answered_from`. The client drops the card with that `request_id`, and a screen that did not answer it can say where the answer came from. A card that timed out or ended with a Stop sends no event. The event is stored, so a replay holds it. |
 | `CONSTRAINT_PAUSE` | `{"constraint", "context", "options", "default_option", "expires_at"}`. The fields `request_id` and `trace_id` are at the top level. | The turn waits for a choice |
 | `CONSTRAINT_RESOLVED` | `{"constraint", "action_id", "resolution"}`. The field `request_id` is at the top level. | The choice was made |
 | `CANCELLED` | `{"reason"}` | The turn was cancelled |
@@ -254,6 +255,7 @@ The backend defines 13 event classes in `src/personal_agent/transport/events.py`
 | `StateUpdateEvent` | `STATE_DELTA` |
 | `InterruptEvent` | `INTERRUPT` |
 | `ToolApprovalRequestEvent` | `tool_approval_request` |
+| `ToolApprovalResolvedEvent` | `tool_approval_resolved` |
 | `ConstraintPauseEvent` | `CONSTRAINT_PAUSE` |
 | `ConstraintResolvedEvent` | `CONSTRAINT_RESOLVED` |
 | `CancelledEvent` | `CANCELLED` |

@@ -1,11 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 
 import { listSessions } from '@/lib/agui-client';
 import type { SessionSummary } from '@/lib/agui-client';
+import { getSessionSeenAt, markSessionSeen, sessionStateOf } from '@/lib/session-seen';
+import type { SessionState } from '@/lib/session-seen';
 
 interface SessionListProps {
   currentSessionId?: string;
@@ -30,6 +32,17 @@ const RECENT_LIMIT = 20;
 const SEARCH_LIMIT = 50;
 /** Pause in typing, in milliseconds, before a search request goes out. */
 const SEARCH_DEBOUNCE_MS = 300;
+/** How often the open list asks again (FRE-1998 part C). */
+const POLL_MS = 20_000;
+/** The shortest time between two requests of the list, whatever starts them. */
+const MIN_GAP_MS = 15_000;
+
+/** The label and colour of each state a conversation can show. */
+const STATE_LABELS: Record<SessionState, { text: string; className: string }> = {
+  waits: { text: 'Waits for you', className: 'text-amber-500' },
+  works: { text: 'Works', className: 'text-sky-400' },
+  new_answer: { text: 'New answer', className: 'text-accent' },
+};
 
 export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   const router = useRouter();
@@ -38,6 +51,7 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const term = query.trim();
+  const lastFetchAt = useRef(0);
 
   // Runs on open (parent re-mounts when drawer opens) and again when the search text changes.
   // An empty box lists the recent sessions at once. Search text waits for a pause in typing.
@@ -47,8 +61,9 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
     setLoading(true);
     setError(null);
 
-    const load = () =>
-      (term ? listSessions(SEARCH_LIMIT, term) : listSessions(RECENT_LIMIT))
+    const load = () => {
+      lastFetchAt.current = Date.now();
+      return (term ? listSessions(SEARCH_LIMIT, term) : listSessions(RECENT_LIMIT))
         .then((data) => {
           if (!cancelled) setSessions(data);
         })
@@ -58,6 +73,7 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
         .finally(() => {
           if (!cancelled) setLoading(false);
         });
+    };
 
     const timer = term ? setTimeout(load, SEARCH_DEBOUNCE_MS) : undefined;
     if (!term) void load();
@@ -68,7 +84,39 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
     };
   }, [term]);
 
+  // FRE-1998 part C: the list asks again every 20 s, only while it is on screen (it unmounts when
+  // the drawer closes) and the page is visible, and never twice within 15 s. A refresh is silent:
+  // it neither shows "Loading…" nor an error, and a failed one keeps the list as it was.
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastFetchAt.current < MIN_GAP_MS) return;
+      lastFetchAt.current = Date.now();
+      (term ? listSessions(SEARCH_LIMIT, term) : listSessions(RECENT_LIMIT))
+        .then((data) => {
+          if (!cancelled) setSessions(data);
+        })
+        .catch(() => {
+          // Keep the list that the owner sees.
+        });
+    };
+    const timer = setInterval(refresh, POLL_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [term]);
+
+  // The open conversation is on screen, so it counts as seen at each load.
+  useEffect(() => {
+    if (currentSessionId) markSessionSeen(currentSessionId);
+  }, [currentSessionId, sessions]);
+
   const handleSelect = (sessionId: string) => {
+    markSessionSeen(sessionId);
     router.push(`/c/${sessionId}`);
     onSelect();
   };
@@ -97,6 +145,11 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
       <ul className="overflow-y-auto flex-1">
         {sessions.map((s) => {
           const isActive = s.session_id === currentSessionId;
+          // The open conversation is read by definition: only a card or a turn is news for it.
+          const state = sessionStateOf(
+            isActive ? { activity: s.activity } : s,
+            getSessionSeenAt(s.session_id),
+          );
           return (
             <li key={s.session_id}>
               <button
@@ -116,6 +169,14 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
                 </p>
                 <p className="text-xs text-ink-muted mt-0.5">
                   {formatRelativeTime(s.last_active_at)} · {s.turn_count ?? 0} {(s.turn_count ?? 0) === 1 ? 'turn' : 'turns'}
+                  {state && (
+                    <span
+                      data-testid="session-state"
+                      className={['ml-2 font-medium', STATE_LABELS[state].className].join(' ')}
+                    >
+                      {STATE_LABELS[state].text}
+                    </span>
+                  )}
                 </p>
                 {s.session_digest && (
                   <p className="text-xs text-ink-muted mt-1 line-clamp-3">

@@ -27,12 +27,15 @@ if TYPE_CHECKING:
 
 from sqlalchemy import text
 
+from personal_agent.app_turn_context import is_app_turn
 from personal_agent.config import settings
+from personal_agent.probe_context import is_probe_turn
 from personal_agent.service.database import AsyncSessionLocal
 from personal_agent.service.owner_ntfy import push_to_owner
 from personal_agent.service.request_tasks import RequestTaskRegistry, get_request_task_registry
 from personal_agent.telemetry import get_logger
 from personal_agent.transport.agui.adapter import to_agui_event
+from personal_agent.transport.agui.constraint_push import constraint_push_message
 from personal_agent.transport.agui.event_buffer import SessionEventBuffer
 from personal_agent.transport.agui.phone_approval import (
     build_actions,
@@ -48,8 +51,10 @@ from personal_agent.transport.agui.ws_endpoint import (
     WaiterMetadata,
     close_connection_if_current,
     get_active_connection,
+    get_cancel_event,
     get_event_queue,
     has_pending_approval_waiter,
+    has_pending_constraint_waiter,
     register_constraint_waiter,
     register_waiter,
 )
@@ -67,6 +72,7 @@ from personal_agent.transport.events import (
     StateUpdateEvent,
     TextDeltaEvent,
     ToolApprovalRequestEvent,
+    ToolApprovalResolvedEvent,
     ToolEndEvent,
     ToolStartEvent,
 )
@@ -251,6 +257,9 @@ def schedule_owner_push(
     async def _send() -> None:
         header: str | None = None
         sent = False
+        # A probe turn has no owner behind it: it never pushes (FRE-1998 part C).
+        if is_probe_turn():
+            return
         try:
             await _approval_push_sleep(settings.approval_push_delay_seconds)
             pending = still_pending()
@@ -697,6 +706,49 @@ def close_turn(session_id: str) -> None:
     turn_ended(session_id)
 
 
+def _notify_owner_of_constraint(
+    *,
+    constraint: str,
+    session_id: str,
+    request_id: str,
+    trace_id: str,
+    timeout_seconds: float,
+) -> asyncio.Task[None] | None:
+    """Schedule one owner push for a pending constraint card, without waiting for it.
+
+    The same rule as an approval card (FRE-1817, FRE-1821): the push waits
+    ``approval_push_delay_seconds`` and goes only if the card is still unanswered then. It has
+    "Open" only, never an answer button. The line comes from a fixed table and holds no card text.
+
+    Args:
+        constraint: The constraint name.
+        session_id: The session of the card.
+        request_id: The request id of the card.
+        trace_id: The trace for the log.
+        timeout_seconds: The whole window of the card.
+
+    Returns:
+        The task, or ``None`` when the card ends before the push could go. The caller cancels
+        the task when the card resolves.
+    """
+    time_left = timeout_seconds - settings.approval_push_delay_seconds
+    if time_left <= 0:
+        return None
+    link = f"{settings.pwa_public_origin.rstrip('/')}/c/{session_id}"
+    reply_url = usable_reply_url()
+    return schedule_owner_push(
+        message=constraint_push_message(constraint, session_id, time_left),
+        still_pending=lambda: has_pending_constraint_waiter(session_id, request_id),
+        trace_id=trace_id,
+        failure_event="transport.constraint_push_failed",
+        actions=(
+            (lambda: build_actions(reply_url=reply_url, codes=None, open_link=link))
+            if reply_url is not None
+            else None
+        ),
+    )
+
+
 async def register_and_push_constraint(
     *,
     session_id: str,
@@ -713,6 +765,10 @@ async def register_and_push_constraint(
     the pause and can still answer it (FRE-928). A caller that genuinely has no
     client — headless, CLI — falls back to the default when the timeout expires.
 
+    A card that is still unanswered after ``approval_push_delay_seconds`` also sends one owner
+    push with "Open" only, from a fixed sentence for the constraint (FRE-1998 part C). The push
+    ends with the card.
+
     Args:
         session_id: Target session identifier.
         request_id: Unique identifier for this pause round-trip.
@@ -724,17 +780,41 @@ async def register_and_push_constraint(
         Resolution payload dict with ``decision``, ``resolution``, and an
         optional ``remember`` flag.
     """
+    push_task: asyncio.Task[None] | None = None
 
     async def _push() -> None:
+        nonlocal push_task
         await _push_event(event, session_id)
+        # FRE-1998 part C: the owner may be away from the card. The same delayed push as an
+        # approval card, with "Open" only. A card that nobody waits on sends none.
+        # A card waits whoever started the turn, but the push needs an owner behind it: a turn
+        # that the app started, or a session that has had a socket. An eval or `/chat` turn has none.
+        if has_pending_constraint_waiter(session_id, request_id) and (
+            is_app_turn() or get_cancel_event(session_id) is not None
+        ):
+            push_task = _notify_owner_of_constraint(
+                constraint=event.constraint,
+                session_id=session_id,
+                request_id=request_id,
+                trace_id=event.trace_id,
+                timeout_seconds=timeout_seconds,
+            )
 
-    return await register_constraint_waiter(
-        session_id=session_id,
-        request_id=request_id,
-        timeout_seconds=timeout_seconds,
-        metadata=metadata,
-        on_registered=_push,
-    )
+    try:
+        return await register_constraint_waiter(
+            session_id=session_id,
+            request_id=request_id,
+            timeout_seconds=timeout_seconds,
+            metadata=metadata,
+            on_registered=_push,
+        )
+    finally:
+        # The card ended (answer, timeout, Stop or a cancelled turn): the wait for the push ends.
+        if push_task is not None:
+            push_task.cancel()
+
+
+_OWNER_DECISIONS = frozenset({"approve", "approve_session", "deny"})
 
 
 async def emit_constraint_resolved(
@@ -753,6 +833,32 @@ async def emit_constraint_resolved(
             constraint=constraint,
             action_id=action_id,
             resolution=resolution,  # type: ignore[arg-type]
+        ),
+        session_id,
+    )
+
+
+async def emit_tool_approval_resolved(
+    *,
+    request_id: str,
+    session_id: str,
+    decision: Literal["approve", "approve_session", "deny"],
+    answered_from: Literal["app", "phone"],
+) -> None:
+    """Persist + enqueue a ``tool_approval_resolved`` event (FRE-1998 part C).
+
+    Args:
+        request_id: The request id of the answered card.
+        session_id: The session of the card.
+        decision: What the owner chose.
+        answered_from: ``app`` or ``phone``.
+    """
+    await _push_event(
+        ToolApprovalResolvedEvent(
+            request_id=request_id,
+            session_id=session_id,
+            decision=decision,
+            answered_from=answered_from,
         ),
         session_id,
     )
@@ -1329,6 +1435,24 @@ class AGUITransport:
             tool=tool,
             decision=decision.decision,
         )
+        # FRE-1998 part C: every screen drops the card, and one that did not answer can say where
+        # the answer came from. A failed push must not fail the tool call: the answer is taken.
+        if decision.answered_from is not None:
+            try:
+                await emit_tool_approval_resolved(
+                    request_id=request_id,
+                    session_id=session_id,
+                    decision=decision.decision if decision.decision in _OWNER_DECISIONS else "deny",  # type: ignore[arg-type]
+                    answered_from=decision.answered_from,
+                )
+            except Exception:
+                log.warning(
+                    "transport.approval_resolved_event_failed",
+                    request_id=request_id,
+                    session_id=session_id,
+                    trace_id=trace_id,
+                    exc_info=True,
+                )
         return decision
 
     async def record_approval_decision(

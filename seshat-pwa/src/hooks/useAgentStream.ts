@@ -32,6 +32,7 @@ import type {
   QuestionAnswer,
   ResolvedConstraint,
   SeshatEffort,
+  PhoneAnsweredApproval,
   ToolApprovalRequestData,
   ToolCallEndData,
   ToolCallStartData,
@@ -179,6 +180,11 @@ export interface UseAgentStreamReturn {
   /** Pending tool-approval request; non-null while agent is waiting for a decision. */
   pendingApproval: ToolApprovalRequestData | null;
   /**
+   * Cards that the owner answered from the phone while this page showed them (FRE-1998 part C).
+   * Each one renders as a note: "Allowed from the phone" or "Denied from the phone".
+   */
+  phoneAnsweredApprovals: PhoneAnsweredApproval[];
+  /**
    * Structured Cost-Gate denial from the most recent send (FRE-306). Non-null
    * means the backend returned a 503 with `error="budget_denied"`; the chat
    * UI renders <BudgetDeniedCard> instead of an empty assistant turn.
@@ -304,6 +310,10 @@ export function useAgentStream(
   const [cancelled, setCancelled] = useState<boolean>(false);
   const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null);
   const [pendingApproval, setPendingApproval] = useState<ToolApprovalRequestData | null>(null);
+  // FRE-1998 part C: the card id that the page shows, readable inside the event handler.
+  const pendingApprovalIdRef = useRef<string | null>(null);
+  pendingApprovalIdRef.current = pendingApproval?.request_id ?? null;
+  const [phoneAnsweredApprovals, setPhoneAnsweredApprovals] = useState<PhoneAnsweredApproval[]>([]);
   // FRE-1874: an `ask_owner` approval request is a question card, not the approval modal. It has
   // its own state: the modal auto-denies at expiry and clears itself on a decision, and the card
   // must stay on the screen, read-only, after the owner answers.
@@ -959,6 +969,32 @@ export function useAgentStream(
         break;
       }
 
+      case 'tool_approval_resolved': {
+        // FRE-1998 part C: the card was answered, here, on another screen or from the phone. The
+        // fields are top-level, like the request. The page drops the card of that request id, and
+        // says where the answer came from when it was the phone. A card that this page does not
+        // show (it answered the card itself, or never had it) changes nothing.
+        const e = event as unknown as Record<string, unknown>;
+        const requestId = String(e.request_id ?? '');
+        const decision = e.decision;
+        if (requestId === '') break;
+        if (
+          pendingApprovalIdRef.current === requestId &&
+          e.answered_from === 'phone' &&
+          (decision === 'approve' || decision === 'approve_session' || decision === 'deny')
+        ) {
+          setPhoneAnsweredApprovals((prev) =>
+            prev.some((a) => a.request_id === requestId)
+              ? prev
+              : [...prev, { request_id: requestId, decision }],
+          );
+        }
+        setPendingApproval((p) => (p !== null && p.request_id === requestId ? null : p));
+        answeredQuestionIdsRef.current.add(requestId);
+        setPendingQuestion((q) => (q !== null && q.request_id === requestId ? null : q));
+        break;
+      }
+
       case 'REPLAY_GAP': {
         // Server indicates our last_seq is older than retained events.
         // Fall back to fetching full conversation history via REST API.
@@ -1474,6 +1510,7 @@ export function useAgentStream(
     cancelled,
     pendingInterrupt,
     pendingApproval,
+    phoneAnsweredApprovals,
     pendingQuestion,
     answeredQuestions,
     budgetDenied,

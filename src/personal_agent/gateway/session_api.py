@@ -1079,6 +1079,41 @@ def _session_effort(session: Any) -> tuple[EffortLevel, str]:
     return hydrate_effort(getattr(session, "seshat_effort", None))
 
 
+def _session_activity(session_id: str) -> str:
+    """Name what a session does now, from what the server already holds (FRE-1998 part C).
+
+    Args:
+        session_id: The session id.
+
+    Returns:
+        ``waits`` when a card waits for the owner, ``works`` when a turn runs, else ``idle``. A
+        waiting card wins: a turn that waits for the owner needs the owner.
+    """
+    from personal_agent.transport.agui.turn_state import turn_start_seq  # noqa: PLC0415
+    from personal_agent.transport.agui.ws_endpoint import session_has_pending_card  # noqa: PLC0415
+
+    if session_has_pending_card(session_id):
+        return "waits"
+    return "works" if turn_start_seq(session_id) is not None else "idle"
+
+
+def _last_answer_at(messages: list[dict[str, Any]]) -> str | None:
+    """Return the time of the last assistant message, or ``None`` (FRE-1998 part C).
+
+    Args:
+        messages: The stored messages of the session.
+
+    Returns:
+        The stored timestamp text of the newest assistant message, or ``None`` when there is no
+        answer or the answer has no timestamp.
+    """
+    for message in reversed(messages):
+        if message.get("role") == "assistant":
+            stamp = message.get("timestamp")
+            return stamp if isinstance(stamp, str) else None
+    return None
+
+
 def _session_to_dict(session: Any, digest_view: SessionDigestView | None = None) -> dict[str, Any]:
     """Serialise a ``SessionModel`` to a plain dict.
 
@@ -1094,8 +1129,9 @@ def _session_to_dict(session: Any, digest_view: SessionDigestView | None = None)
         the Phase-1 ``session_label``/``session_digest`` fields.
     """
     msgs = list(session.messages or [])
+    session_id = str(session.session_id)
     return {
-        "session_id": str(session.session_id),
+        "session_id": session_id,
         "created_at": session.created_at.isoformat() if session.created_at else None,
         "last_active_at": session.last_active_at.isoformat() if session.last_active_at else None,
         "mode": session.mode,
@@ -1105,4 +1141,6 @@ def _session_to_dict(session: Any, digest_view: SessionDigestView | None = None)
         "title": _extract_title(msgs),
         "session_label": digest_view.label if digest_view else None,
         "session_digest": digest_view.digest_text if digest_view else None,
+        "activity": _session_activity(session_id),
+        "last_answer_at": _last_answer_at(msgs),
     }

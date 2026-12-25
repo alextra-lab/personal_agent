@@ -41,10 +41,8 @@ def _build_app(user_id: UUID | None = None) -> FastAPI:
     app = FastAPI()
     app.include_router(router)
     if user_id is not None:
-
         async def _override_user() -> RequestUser:
             return RequestUser(user_id=user_id, email="test@example.com")
-
         app.dependency_overrides[get_request_user] = _override_user
     return app
 

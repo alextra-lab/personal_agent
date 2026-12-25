@@ -131,11 +131,9 @@ def test_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_missing_internal_token_is_401(monkeypatch: pytest.MonkeyPatch) -> None:
     app = _build_app(_StubSession(found=None))
-    monkeypatch.setattr(
-        router_module,
-        "get_verifier",
-        lambda: _stub_verifier(CFAccessClaims(email="x@y.z", sub="s", aud="a", iss="i")),
-    )
+    monkeypatch.setattr(router_module, "get_verifier", lambda: _stub_verifier(
+        CFAccessClaims(email="x@y.z", sub="s", aud="a", iss="i")
+    ))
 
     with TestClient(app) as client:
         resp = client.get(
@@ -148,11 +146,9 @@ def test_missing_internal_token_is_401(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_wrong_internal_token_is_401(monkeypatch: pytest.MonkeyPatch) -> None:
     app = _build_app(_StubSession(found=None))
-    monkeypatch.setattr(
-        router_module,
-        "get_verifier",
-        lambda: _stub_verifier(CFAccessClaims(email="x@y.z", sub="s", aud="a", iss="i")),
-    )
+    monkeypatch.setattr(router_module, "get_verifier", lambda: _stub_verifier(
+        CFAccessClaims(email="x@y.z", sub="s", aud="a", iss="i")
+    ))
 
     with TestClient(app) as client:
         resp = client.get(
@@ -214,11 +210,9 @@ def test_missing_verifier_is_503(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_missing_jwt_is_401(monkeypatch: pytest.MonkeyPatch) -> None:
     """No JWT in the request → 401. Token alone is not sufficient."""
     app = _build_app(_StubSession(found=None))
-    monkeypatch.setattr(
-        router_module,
-        "get_verifier",
-        lambda: _stub_verifier(CFAccessClaims(email="x@y.z", sub="s", aud="a", iss="i")),
-    )
+    monkeypatch.setattr(router_module, "get_verifier", lambda: _stub_verifier(
+        CFAccessClaims(email="x@y.z", sub="s", aud="a", iss="i")
+    ))
 
     with TestClient(app) as client:
         resp = client.get(
@@ -293,13 +287,9 @@ def test_email_header_alone_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     session = _StubSession(found=None)
     app = _build_app(session)
-    monkeypatch.setattr(
-        router_module,
-        "get_verifier",
-        lambda: _stub_verifier(
-            CFAccessClaims(email="attacker@example.com", sub="s", aud="a", iss="i")
-        ),
-    )
+    monkeypatch.setattr(router_module, "get_verifier", lambda: _stub_verifier(
+        CFAccessClaims(email="attacker@example.com", sub="s", aud="a", iss="i")
+    ))
     # The forwarded email header is now meaningless without a JWT.
 
     with TestClient(app) as client:
@@ -473,7 +463,9 @@ def test_list_artifacts_returns_user_items() -> None:
     art1, art2 = uuid4(), uuid4()
     session = _ListStubSession()
     session.enqueue(
-        SimpleNamespace(all=lambda: [_artifact_row(art1, user_id), _artifact_row(art2, user_id)])
+        SimpleNamespace(
+            all=lambda: [_artifact_row(art1, user_id), _artifact_row(art2, user_id)]
+        )
     )
     app = _build_app_with_list_session(session, user_id=user_id)
 
@@ -505,7 +497,9 @@ def test_get_artifact_metadata_returns_summary_fields() -> None:
     user_id = uuid4()
     art_id = uuid4()
     session = _ListStubSession()
-    session.enqueue(SimpleNamespace(one_or_none=lambda: _artifact_row(art_id, user_id)))
+    session.enqueue(
+        SimpleNamespace(one_or_none=lambda: _artifact_row(art_id, user_id))
+    )
     app = _build_app_with_list_session(session, user_id=user_id)
 
     with TestClient(app) as client:

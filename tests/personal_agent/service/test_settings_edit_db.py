@@ -83,15 +83,11 @@ async def sessions(
     )
     replace_overrides({})
     async with maker() as db:
-        await db.execute(
-            text("DELETE FROM settings_overrides WHERE parameter = :p"), {"p": _PARAMETER}
-        )
+        await db.execute(text("DELETE FROM settings_overrides WHERE parameter = :p"), {"p": _PARAMETER})
         await db.commit()
     yield maker
     async with maker() as db:
-        await db.execute(
-            text("DELETE FROM settings_overrides WHERE parameter = :p"), {"p": _PARAMETER}
-        )
+        await db.execute(text("DELETE FROM settings_overrides WHERE parameter = :p"), {"p": _PARAMETER})
         await db.execute(text("DELETE FROM users WHERE email LIKE 'fre1722-%'"))
         await db.commit()
     replace_overrides({})
@@ -113,9 +109,7 @@ def _client(user_id: UUID, email: str = _OWNER) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
-async def _audit(
-    maker: async_sessionmaker[AsyncSession], user_id: UUID
-) -> list[tuple[object, ...]]:
+async def _audit(maker: async_sessionmaker[AsyncSession], user_id: UUID) -> list[tuple[object, ...]]:
     async with maker() as db:
         result = await db.execute(
             text(
@@ -498,9 +492,7 @@ async def clean_setting_rows(
 ) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     async def _delete() -> None:
         async with sessions() as db:
-            await db.execute(
-                text("DELETE FROM settings_overrides WHERE parameter LIKE 'setting.%'")
-            )
+            await db.execute(text("DELETE FROM settings_overrides WHERE parameter LIKE 'setting.%'"))
             await db.commit()
 
     await _delete()
@@ -608,12 +600,8 @@ _FRE1753_SENTINEL = "sk-sentinel-secret-value-1753"
 async def _delete_fre1753_rows(maker: async_sessionmaker[AsyncSession]) -> None:
     """Delete the audit rows too: they outlive their users, so a rerun would see old rows."""
     async with maker() as db:
-        await db.execute(
-            text("DELETE FROM settings_overrides WHERE parameter LIKE 'setting.fre1753_%'")
-        )
-        await db.execute(
-            text("DELETE FROM settings_edit_audit WHERE parameter LIKE 'setting.fre1753_%'")
-        )
+        await db.execute(text("DELETE FROM settings_overrides WHERE parameter LIKE 'setting.fre1753_%'"))
+        await db.execute(text("DELETE FROM settings_edit_audit WHERE parameter LIKE 'setting.fre1753_%'"))
         await db.commit()
 
 

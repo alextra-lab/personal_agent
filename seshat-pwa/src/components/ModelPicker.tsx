@@ -46,15 +46,17 @@ export function ModelPicker({
   const selected = candidates.find((c) => c.key === selectedKey);
   const label = !hydrated ? 'Model' : (selected?.key ?? selectedKey ?? 'Model');
 
+  // FRE-1997: min-w-0 lets the picker shrink and truncate its label when Stop and Queue (44 px
+  // each) take room in the row of the composer.
   return (
-    <div className="relative" ref={containerRef}>
+    <div className="relative min-w-0" ref={containerRef}>
       <button
         type="button"
         onClick={() => setIsOpen((v) => !v)}
         disabled={disabled}
         aria-label="Choose model"
         aria-expanded={isOpen}
-        className="flex-shrink-0 flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-surface border border-line text-ink-muted hover:border-ink-muted hover:text-ink transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed max-w-[9rem]"
+        className="flex-shrink-0 flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-surface border border-line text-ink-muted hover:border-ink-muted hover:text-ink transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed max-w-[min(9rem,100%)]"
         title={selected?.summary ?? 'Choose model'}
       >
         <span

@@ -261,6 +261,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "probe_user_email",
         "project_name",
         "pwa_public_origin",
+        "queued_messages_enabled",
         "r2_bucket_name",
         "r2_endpoint_url",
         "r2_region",

@@ -546,6 +546,34 @@ CREATE TABLE IF NOT EXISTS session_tool_exchanges (
     PRIMARY KEY (session_id, trace_id)
 );
 
+-- The messages that the owner sent while a turn ran (FRE-1997). A `waiting` row starts the next turn
+-- by itself, a `draft` row never does, a `delivered` row stays so that a retry finds it. Every
+-- statement filters by user_id. The row goes with its session (ON DELETE CASCADE).
+-- Mirrors docker/postgres/migrations/0061_session_queued_messages.sql. The grant to seshat_app is
+-- in the app-role grants at the end of this file (ON ALL TABLES).
+CREATE TABLE IF NOT EXISTS session_queued_messages (
+    id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    seq                BIGINT GENERATED ALWAYS AS IDENTITY,
+    session_id         UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
+    user_id            UUID NOT NULL REFERENCES users (user_id),
+    client_msg_id      TEXT NOT NULL,
+    content            TEXT NOT NULL,
+    attachments        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    state              TEXT NOT NULL DEFAULT 'waiting'
+                       CHECK (state IN ('waiting', 'draft', 'delivered')),
+    deliver_mode       TEXT NOT NULL DEFAULT 'after_turn'
+                       CHECK (deliver_mode IN ('after_turn', 'running_turn')),
+    delivered_trace_id TEXT,
+    delivered_at       TIMESTAMPTZ,
+    meta               JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (session_id, client_msg_id)
+);
+CREATE INDEX IF NOT EXISTS ix_session_queued_messages_open
+    ON session_queued_messages (session_id, seq)
+    WHERE state IN ('waiting', 'draft');
+
 -- The dev-agent broker's ledger (ADR-0159 D5 / FRE-1683). Mirrors
 -- docker/postgres/migrations/0038_dev_broker.sql. The role seshat_dev_broker and its grants are at
 -- the end of this file, after every table they name.

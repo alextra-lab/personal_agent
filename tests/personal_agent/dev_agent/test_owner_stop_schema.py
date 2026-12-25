@@ -34,7 +34,8 @@ def _values(text: str, pattern: str) -> set[str]:
 
 @pytest.mark.parametrize("name", _FILES)
 def test_the_state_check_holds_every_state_of_the_code(name: str) -> None:
-    states = _values(_sql(name), r"CHECK \(state IN \((.*?)\)\)")
+    # init.sql holds another table with a ``state`` CHECK (FRE-1997): take the one of the jobs.
+    states = _values(_sql(name), r"CHECK \(state IN \(\s*('queued'.*?)\)\)")
     assert states == {state.value for state in JobState}
     assert JobState.STOPPED_BY_OWNER.value in states
 

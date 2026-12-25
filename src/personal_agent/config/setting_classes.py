@@ -361,6 +361,7 @@ NEXT_RESTART_SETTINGS: frozenset[str] = frozenset(
         "quality_monitor_anomaly_window_days",
         "quality_monitor_daily_run_hour_utc",
         "quality_monitor_enabled",
+        "queued_messages_enabled",
         "r2_bucket_name",
         "r2_endpoint_url",
         "r2_region",

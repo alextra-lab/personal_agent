@@ -7,6 +7,7 @@ import {
   connectWebSocket,
   getSessionMessages,
   sendChatMessage,
+  TurnRunningError,
   type StreamConnection,
   type UploadedAttachment,
 } from '@/lib/agui-client';
@@ -48,6 +49,10 @@ import { ASK_OWNER_TOOL, parseAskOwnerQuestions } from '@/lib/ask-owner';
 import { mergeDevJob, parseDevJobCard } from '@/lib/dev-job';
 import { EFFORT_LEVELS } from '@/lib/effort';
 import { parseModelChoice } from '@/lib/model-choice';
+import {
+  parseQueueListEvent,
+  parseQueueTurnStarted,
+} from '@/lib/queued-messages';
 import { reconcilePhaseSnapshot } from '@/lib/phase-state';
 import { buildTurnSummary, parseTurnSummary } from '@/lib/phase-summary';
 import { parseLiveNote, parseTurnNotes } from '@/lib/turn-notes';
@@ -97,6 +102,31 @@ function approvalDecisionMessage(
     decision,
     ...(model !== undefined && decision !== 'deny' ? { model } : {}),
   };
+}
+
+// --------------------------------------------------------------------------
+// Queue of messages that wait for the running turn (FRE-1997)
+// --------------------------------------------------------------------------
+
+/**
+ * What the stream tells the owner of the queue list (FRE-1997, stage 1). The list lives in its
+ * own hook; the stream only reports what the server said.
+ */
+export interface QueueSink {
+  /**
+   * A `queued_messages` event arrived. It may be a replay after a reconnect, so it carries no list
+   * into the screen. The queue fetches the true list from the server.
+   */
+  onQueueEvent: () => void;
+  /**
+   * A `queue_turn_started` event: the server started a turn with the waiting messages. Called
+   * before the user message of the turn is rendered. The queue fetches the true list.
+   */
+  onTurnStarted: () => void;
+  /** The socket connected (again): the list on the screen may be old. */
+  onRefresh: () => void;
+  /** A send was refused because a turn runs (409): queue the message instead. */
+  onTurnRunning: (text: string, attachments: UploadedAttachment[]) => void;
 }
 
 // --------------------------------------------------------------------------
@@ -251,7 +281,10 @@ export interface UseAgentStreamReturn {
  * switch made without sending a new message can never leave a straggling
  * event from the abandoned session updating the newly displayed one.
  */
-export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
+export function useAgentStream(
+  activeSessionId?: string,
+  queueSink?: QueueSink,
+): UseAgentStreamReturn {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [activeTools, setActiveTools] = useState<ToolCall[]>([]);
@@ -339,6 +372,13 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
   // checks whether the hydrated history ends without a reply).
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
+  // FRE-1997: the owner of the queue list, readable from the event handler.
+  const queueSinkRef = useRef<QueueSink | undefined>(queueSink);
+  queueSinkRef.current = queueSink;
+  // FRE-1997: the trace id of the turn that the server started with waiting messages, while it
+  // runs. A DONE of an older turn can still be in the session queue of the server when this turn
+  // starts, and it reaches the socket in front of the new events. It names another trace id.
+  const queuedTraceRef = useRef('');
 
   // FRE-675: synchronous mirror of `thinking`, so a delta appends to the latest text
   // and a clear costs no state update when nothing shows.
@@ -712,6 +752,45 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
           const card = parseDevJobCard(value);
           if (card !== null) setDevJob((prev) => mergeDevJob(prev, card));
         }
+        // FRE-1997: the list of messages that wait for the turn, as the server holds it.
+        if (key === 'queued_messages') {
+          const list = parseQueueListEvent(value);
+          if (list !== null) queueSinkRef.current?.onQueueEvent();
+        }
+        // FRE-1997: the server started a turn with the waiting messages. No send of this tab is in
+        // front of it, so the user message and the state of the turn are set here, as sendMessage
+        // does for a send. The event comes before any text of the turn.
+        if (key === 'queue_turn_started') {
+          const turn = parseQueueTurnStarted(value);
+          if (turn !== null) {
+            currentContentRef.current = '';
+            currentTurnTraceIdRef.current = '';
+            queuedTraceRef.current = turn.traceId;
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              // A history that was read while the turn ran already holds the message.
+              if (last?.role === 'user' && last.content === turn.text) return prev;
+              return [
+                ...prev,
+                { id: generateUUID(), role: 'user' as const, content: turn.text, timestamp: new Date() },
+              ];
+            });
+            isStreamingRef.current = true; // FRE-236: keep ref in sync
+            setIsStreaming(true);
+            setPendingInterrupt(null);
+            setPendingApproval(null);
+            setPendingQuestion(null);
+            setAnsweredQuestions([]);
+            setBudgetDenied(null);
+            setClassifiedError(null);
+            updateTools(() => []);
+            updatePhases(() => []);
+            clearThinking();
+            setResolvedConstraints([]);
+            setCancelled(false);
+            queueSinkRef.current?.onTurnStarted();
+          }
+        }
         // ADR-0123 §6 / FRE-986: full-state phase snapshot → converge the active phase
         // set from this single message (self-correcting; newest wins). Shape-guarded —
         // a malformed payload is ignored, never thrown on.
@@ -947,6 +1026,17 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         break;
 
       case 'DONE': {
+        // FRE-1997: a DONE that names another turn than the queued turn that runs is a stale one.
+        // It must not end the live turn on the screen.
+        if (
+          queuedTraceRef.current !== '' &&
+          typeof event.trace_id === 'string' &&
+          event.trace_id !== '' &&
+          event.trace_id !== queuedTraceRef.current
+        ) {
+          break;
+        }
+        queuedTraceRef.current = '';
         clearThinking();
         isStreamingRef.current = false; // FRE-236: keep ref in sync
         setIsStreaming(false);
@@ -1056,6 +1146,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
       }
       currentContentRef.current = '';
       currentSessionRef.current = sessionId;
+      queuedTraceRef.current = '';
 
       // FRE-236: clear any stale draft and reconnect state from a previous turn.
       localStorage.removeItem(DRAFT_KEY(sessionId));
@@ -1120,6 +1211,7 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
           // FRE-236: clear isReconnecting when WS (re)connects.
           onWsConnected: () => {
             setIsReconnecting(false);
+            queueSinkRef.current?.onRefresh();
           },
         },
       );
@@ -1143,6 +1235,14 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
         // and mutating isStreaming/messages here unconditionally would tear
         // down and corrupt that newer, unrelated turn.
         if (currentSessionRef.current !== sessionId) return;
+        if (err instanceof TurnRunningError) {
+          // FRE-1997: a turn runs on the server and this tab did not know (the next turn of the
+          // queue began). The server stored nothing. The message leaves the transcript, goes to
+          // the queue, and the stream stays as it is: the running turn ends with its own DONE.
+          setMessages((prev) => prev.filter((m) => m.id !== userMessage.id));
+          queueSinkRef.current?.onTurnRunning(text, attachments ?? []);
+          return;
+        }
         isStreamingRef.current = false; // FRE-236: keep ref in sync
         setIsStreaming(false);
         streamRef.current?.close();
@@ -1225,7 +1325,10 @@ export function useAgentStream(activeSessionId?: string): UseAgentStreamReturn {
           onWsDisconnected: () => {
             if (isStreamingRef.current) setIsReconnecting(true);
           },
-          onWsConnected: () => setIsReconnecting(false),
+          onWsConnected: () => {
+            setIsReconnecting(false);
+            queueSinkRef.current?.onRefresh();
+          },
         },
       );
     },

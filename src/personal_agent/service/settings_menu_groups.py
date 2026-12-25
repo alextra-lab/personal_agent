@@ -300,6 +300,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "freshness_tier_factors",
         "freshness_tier_reranking_enabled",
         "lexical_arm_enabled",
+        "memory_facts_enabled",
         "memory_search_passages_enabled",
         "multipath_arm_top_k",
         "multipath_paraphrase_count",

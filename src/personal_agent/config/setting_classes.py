@@ -162,6 +162,7 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
         "location_precision",
         "managed_embedding_endpoint",
         "managed_embedding_model",
+        "memory_facts_enabled",
         "memory_search_passages_enabled",
         "metrics_sampled_stream_maxlen",
         "multipath_arm_top_k",

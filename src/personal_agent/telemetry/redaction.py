@@ -715,3 +715,56 @@ def round_coordinates(text: str) -> str:
     return _COORDINATE_PAIR.sub(
         lambda m: f"{_two_decimals(m.group('lat'))}, {_two_decimals(m.group('lon'))}", text
     )
+
+
+#: A query parameter that carries a signature or a key, in a URL.
+_QUERY_SECRET = re.compile(
+    r"(?i)([?&](?:sig|signature|key|x-amz-signature)=)[^&\s\"'#<>]+",
+)
+#: ``NAME_URL=...``, ``NAME_B64: ...``, ``NAME_KEY = ...`` with a value that looks like a secret.
+_NAMED_SECRET = re.compile(
+    r"""(?x)
+    (\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*_(?:URL|B64|KEY)["']?\s*[:=]\s*["']?)
+    ([^\s"']{16,})
+    """,
+    re.IGNORECASE,
+)
+
+
+def redact_extra(text: str) -> str:
+    """Remove the secret shapes that the log filter does not cover and that a page can hold.
+
+    A signed URL (``?sig=``, ``?key=``, ``X-Amz-Signature=``), and a value after a name that ends
+    with ``_URL``, ``_B64`` or ``_KEY`` when the value is 16 characters or longer. This runs on
+    the stored form only. The log filter and its tests do not change.
+
+    Args:
+        text: Any text.
+
+    Returns:
+        The text with each such shape replaced by a marker.
+    """
+    text = _QUERY_SECRET.sub(r"\1[REDACTED:query]", text)
+    return _NAMED_SECRET.sub(r"\1[REDACTED:named]", text)
+
+
+def redact_stored_text(text: str) -> str:
+    """Run the secret filter of the capture records, then the extra shapes, over one string.
+
+    The redaction of a stored tool result (FRE-1990) and of the passages of an original message
+    that ``search_memory`` returns (FRE-2001). Email addresses stay.
+
+    Args:
+        text: Any text.
+
+    Returns:
+        The redacted text.
+
+    Raises:
+        ValueError: The filter failed. The log filter then returns its fault marker, and a stored
+            result must not hold it.
+    """
+    redacted = redact_extra(redact_text(text, keep_email=True))
+    if _ERROR_MARKER in redacted and _ERROR_MARKER not in text:
+        raise ValueError("the secret filter failed")
+    return redacted

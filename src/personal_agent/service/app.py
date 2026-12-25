@@ -1646,6 +1646,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     log.info("neo4j_fulltext_index_ensured")
                 except Exception as ft_e:
                     log.warning("neo4j_fulltext_index_setup_failed", error=str(ft_e))
+                # Ensure the full-text index over the original messages of a turn (FRE-2001).
+                # Idempotent; built at every start, whatever memory_search_passages_enabled says,
+                # so that the switch can go on at any time.
+                try:
+                    await memory_service.ensure_message_fulltext_index()
+                    log.info("neo4j_message_fulltext_index_ensured")
+                except Exception as mft_e:
+                    log.warning("neo4j_message_fulltext_index_setup_failed", error=str(mft_e))
                 # Ensure Entity.class index (ADR-0115 D2 persistence seam / FRE-864).
                 # Idempotent; needed so recall can predicate on class once dispatch/ranking
                 # (FRE-728 / the ADR-0104 arm) consume it.

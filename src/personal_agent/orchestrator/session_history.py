@@ -293,29 +293,15 @@ def _short_id(*parts: str) -> str:
     return hashlib.sha256(":".join(parts).encode()).hexdigest()[:8]
 
 
-#: A query parameter that carries a signature or a key, in a URL.
-_QUERY_SECRET = re.compile(
-    r"(?i)([?&](?:sig|signature|key|x-amz-signature)=)[^&\s\"'#<>]+",
-)
-#: ``NAME_URL=...``, ``NAME_B64: ...``, ``NAME_KEY = ...`` with a value that looks like a secret.
-_NAMED_SECRET = re.compile(
-    r"""(?x)
-    (\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*_(?:URL|B64|KEY)["']?\s*[:=]\s*["']?)
-    ([^\s"']{16,})
-    """,
-    re.IGNORECASE,
-)
-
-
 def _redact_extra(text: str) -> str:
     """Remove the secret shapes that the log filter does not cover and that a page can hold.
 
-    A signed URL (``?sig=``, ``?key=``, ``X-Amz-Signature=``), and a value after a name that ends
-    with ``_URL``, ``_B64`` or ``_KEY`` when the value is 16 characters or longer. This runs on
-    the stored form only. The log filter and its tests do not change.
+    The shapes and the rule live in :func:`personal_agent.telemetry.redaction.redact_extra`; the
+    stored form and the passages of ``search_memory`` (FRE-2001) share them.
     """
-    text = _QUERY_SECRET.sub(r"\1[REDACTED:query]", text)
-    return _NAMED_SECRET.sub(r"\1[REDACTED:named]", text)
+    from personal_agent.telemetry.redaction import redact_extra  # noqa: PLC0415
+
+    return redact_extra(text)
 
 
 def _redact_text(text: str) -> str:
@@ -325,12 +311,9 @@ def _redact_text(text: str) -> str:
         ValueError: The filter failed. The log filter then returns its fault marker, and a stored
             result must not hold it.
     """
-    from personal_agent.telemetry.redaction import redact_text  # noqa: PLC0415
+    from personal_agent.telemetry.redaction import redact_stored_text  # noqa: PLC0415
 
-    redacted = _redact_extra(redact_text(text, keep_email=True))
-    if _FILTER_FAULT in redacted and _FILTER_FAULT not in text:
-        raise ValueError("the secret filter failed")
-    return redacted
+    return redact_stored_text(text)
 
 
 def _redact_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:

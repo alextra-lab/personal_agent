@@ -62,6 +62,13 @@ from personal_agent.memory.models import (
     Stance,
     TurnNode,
 )
+from personal_agent.memory.passages import (
+    WEB_TOOL_NAMES,
+    Piece,
+    cut_passages,
+    query_words,
+    select_passages,
+)
 from personal_agent.memory.place_proximity import adjust_scores, reorder_by_proximity
 from personal_agent.memory.provenance import SourceRecord
 from personal_agent.memory.session_digest import (
@@ -80,6 +87,7 @@ from personal_agent.memory.supersession import (
     strongest_blocker,
 )
 from personal_agent.probe_context import is_probe_turn
+from personal_agent.telemetry.redaction import redact_stored_text
 from personal_agent.telemetry.trace import TraceContext
 
 Neo4jAsyncGraphDatabase: Any = None
@@ -265,6 +273,51 @@ def _escape_lucene_query(text: str) -> str:
         Text with Lucene special characters backslash-escaped.
     """
     return _LUCENE_SPECIAL_CHARS.sub(r"\\\1", text)
+
+
+def _redact_message(text: str) -> str:
+    """Remove the secret shapes from a stored message before it is cut (FRE-2001).
+
+    The redaction of a stored tool result (the log filter and the signed-URL shapes), with the
+    addresses left in.
+
+    Args:
+        text: A user message or an answer of the assistant.
+
+    Returns:
+        The text with each secret replaced by a marker.
+
+    Raises:
+        ValueError: The filter failed. The turn then gives no passage.
+    """
+    return redact_stored_text(text)
+
+
+def _used_web_tool(properties: Any) -> bool:
+    """Say whether the turn called a tool that reads web pages (FRE-2001).
+
+    Args:
+        properties: The ``properties`` JSON of a Turn, or ``None``.
+
+    Returns:
+        True when ``tools_used`` names such a tool. False for any value that is not readable.
+    """
+    if not isinstance(properties, str) or not properties:
+        return False
+    try:
+        parsed = orjson.loads(properties)
+    except orjson.JSONDecodeError:
+        return False
+    used = parsed.get("tools_used") if isinstance(parsed, dict) else None
+    return isinstance(used, list) and any(t in WEB_TOOL_NAMES for t in used)
+
+
+#: The full-text index over ``Turn.user_message`` and ``Turn.assistant_response`` (FRE-2001).
+MESSAGE_FULLTEXT_INDEX = "turn_message_fulltext"
+#: How many turns the index brings to the passage search.
+MESSAGE_CANDIDATE_TURNS = 40
+#: The index query asks for this many times the candidates, because the filters run after it.
+_MESSAGE_FETCH_FACTOR = 4
 
 
 _PARAPHRASE_SYSTEM_PROMPT = (
@@ -3604,6 +3657,35 @@ class MemoryService:
             log.error("fulltext_index_creation_failed", error=str(e), exc_info=True)
             return False
 
+    async def ensure_message_fulltext_index(self) -> bool:
+        """Create the full-text index over the original messages of a turn (FRE-2001).
+
+        The index covers ``Turn.user_message`` and ``Turn.assistant_response`` and nothing else.
+        It folds accents (``standard-folding``), so that "Küche" and "kuche" find each other.
+        Idempotent (``IF NOT EXISTS``). ``IF NOT EXISTS`` never changes the analyzer of an index
+        that exists: another analyzer needs another index name.
+
+        Returns:
+            True if the index exists or was created successfully.
+        """
+        if not self.connected or not self.driver:
+            return False
+        try:
+            async with self.driver.session() as session:
+                await session.run(
+                    f"""
+                    CREATE FULLTEXT INDEX {MESSAGE_FULLTEXT_INDEX} IF NOT EXISTS
+                    FOR (n:Turn)
+                    ON EACH [n.user_message, n.assistant_response]
+                    OPTIONS {{indexConfig: {{`fulltext.analyzer`: 'standard-folding'}}}}
+                    """
+                )
+            log.info("fulltext_index_ensured", index_name=MESSAGE_FULLTEXT_INDEX)
+            return True
+        except Exception as e:
+            log.error("fulltext_index_creation_failed", error=str(e), exc_info=True)
+            return False
+
     async def ensure_entity_class_index(self) -> bool:
         """Create the Entity.class index (ADR-0115 D2 persistence seam).
 
@@ -5484,6 +5566,173 @@ class MemoryService:
             session_id=session_id,
         )
         return ranked
+
+    @_blind_to_probe(list)
+    async def message_candidate_turns(
+        self,
+        query_text: str,
+        *,
+        exclude_session_id: str | None = None,
+        trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Ask the message index for the best turns of a question (FRE-2001).
+
+        The visibility filter is the one of every turn read. In addition, a turn is read by its
+        owner only: ``Turn.user_id`` must equal the caller (the visibility filter alone shows a
+        ``group`` turn to any authenticated user). A turn with no ``user_id`` is read by nobody,
+        and a caller with no ``user_id`` reads nothing. A probe turn reads nothing.
+
+        Args:
+            query_text: The question. Lucene special characters are escaped.
+            exclude_session_id: The session of the current conversation: the model has it already.
+            trace_id: Request trace id for log correlation.
+            user_id: Authenticated user UUID for visibility and ownership (FRE-229).
+            authenticated: Whether the request carries a verified identity.
+
+        Returns:
+            At most ``MESSAGE_CANDIDATE_TURNS`` rows, best first, with the turn id, session id,
+            timestamp, both messages and the stored properties. Empty when the service is
+            disconnected or the query holds no word.
+
+        Raises:
+            RecallArmFailedError: The index query did not complete (for example, the index is
+                still building).
+        """
+        words = query_words(query_text)
+        if not words or user_id is None or not self.connected or not self.driver:
+            return []
+        vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
+        params: dict[str, Any] = {
+            "query_text": _escape_lucene_query(words),
+            "fetch": MESSAGE_CANDIDATE_TURNS * _MESSAGE_FETCH_FACTOR,
+            "candidates": MESSAGE_CANDIDATE_TURNS,
+            "exclude_session": exclude_session_id,
+            "passage_user_id": str(user_id),
+            **vis_params,
+        }
+        try:
+            async with self.driver.session() as session:
+                result = await session.run(
+                    f"""
+                    CALL db.index.fulltext.queryNodes(
+                        '{MESSAGE_FULLTEXT_INDEX}', $query_text, {{limit: $fetch}})
+                    YIELD node, score
+                    WITH node, score
+                    WHERE {vis_frag}
+                      AND node.user_id = $passage_user_id
+                      AND ($exclude_session IS NULL OR node.session_id IS NULL
+                           OR node.session_id <> $exclude_session)
+                    RETURN node.turn_id AS turn_id, node.session_id AS session_id,
+                           node.timestamp AS timestamp, node.user_message AS user_message,
+                           node.assistant_response AS assistant_response,
+                           node.properties AS properties
+                    ORDER BY score DESC
+                    LIMIT $candidates
+                    """,
+                    parameters=params,
+                )
+                return list(await result.data())
+        except Exception as e:
+            log.warning(
+                "message_passages_query_failed",
+                error_type=type(e).__name__,
+                trace_id=trace_id,
+            )
+            raise RecallArmFailedError(f"message passage search: {type(e).__name__}") from e
+
+    @_blind_to_probe(list)
+    async def search_message_passages(
+        self,
+        query_text: str,
+        *,
+        exclude_session_id: str | None = None,
+        hard_recency_days: int | None = None,
+        trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
+    ) -> list[Piece]:
+        """Find the passages of the original messages that fit a question (FRE-2001).
+
+        The full-text index ``turn_message_fulltext`` brings the best turns
+        (:meth:`message_candidate_turns`). Each message of a turn is redacted, then cut into
+        passages of about 1,100 characters, and the passages are ranked with the plain word
+        ranking of the study of FRE-1986. The best fill about 11,000 characters.
+
+        Args:
+            query_text: The question. Lucene special characters are escaped.
+            exclude_session_id: The session of the current conversation: the model has it already.
+            hard_recency_days: An explicit time window in days, or ``None`` for all history.
+            trace_id: Request trace id for log correlation.
+            user_id: Authenticated user UUID for visibility and ownership (FRE-229).
+            authenticated: Whether the request carries a verified identity.
+
+        Returns:
+            The chosen passages in time order. Empty when the service is disconnected, the query
+            holds no word, the caller has no ``user_id``, or nothing matches.
+
+        Raises:
+            RecallArmFailedError: The index query did not complete.
+        """
+        started = time.perf_counter()
+        rows = await self.message_candidate_turns(
+            query_text,
+            exclude_session_id=exclude_session_id,
+            trace_id=trace_id,
+            user_id=user_id,
+            authenticated=authenticated,
+        )
+        epoch = datetime.fromtimestamp(0, timezone.utc)
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=hard_recency_days)
+            if hard_recency_days
+            else None
+        )
+        pieces: list[Piece] = []
+        redaction_failures = 0
+        for row in rows:
+            when = _parse_iso(row.get("timestamp"), fallback=epoch)
+            if cutoff is not None and when < cutoff:
+                continue
+            web = _used_web_tool(row.get("properties"))
+            for role, message in (
+                ("user", row.get("user_message")),
+                ("assistant", row.get("assistant_response")),
+            ):
+                if not message or not isinstance(message, str):
+                    continue
+                try:
+                    # Redact the whole message first: a cut can split a secret and hide it.
+                    redacted = _redact_message(message)
+                except ValueError:
+                    # The filter failed: the message gives no passage, the others still do.
+                    redaction_failures += 1
+                    continue
+                for index, text in enumerate(cut_passages(redacted)):
+                    pieces.append(
+                        Piece(
+                            turn_id=str(row["turn_id"]),
+                            session_id=str(row.get("session_id") or ""),
+                            timestamp=when,
+                            role="user" if role == "user" else "assistant",
+                            index=index,
+                            text=text,
+                            web_text_possible=web and role == "assistant",
+                        )
+                    )
+        chosen = select_passages(pieces, query_text)
+        log.info(
+            "message_passages_search_completed",
+            trace_id=trace_id,
+            passage_turns=len(rows),
+            passages_considered=len(pieces),
+            passages_chosen=len(chosen),
+            passages_chars=sum(len(p.text) for p in chosen),
+            passages_redaction_failures=redaction_failures,
+            passages_ms=round((time.perf_counter() - started) * 1000),
+        )
+        return chosen
 
     async def _dense_vector_search_ranked(
         self,

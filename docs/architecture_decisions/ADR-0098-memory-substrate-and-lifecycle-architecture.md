@@ -1,6 +1,6 @@
 # ADR-0098 — Memory Substrate & Lifecycle Architecture (Core/Docs topology; the living-knowledge model)
 
-**Status:** Accepted — 2026-06-27 (owner greenlight; build wave FRE-637–642 Approved, FRE-643 Tier-3 deferred-with-trigger) · **§D1 (class-as-stored-property) + its query-time System recall filter superseded by ADR-0115 (2026-07-11); §D2 / §D4 / §D7 remain Accepted.** · **Amended 2026-08-30 (Amendment A — a provenance chain must terminate outside the agent; the retrieval tool declares its referent; provenance is written atomically with the entity or relationship as an append-only edge, not only on the Claim; entitlement follows the terminus). Trigger: FRE-1338.**
+**Status:** Accepted — 2026-06-27 (owner greenlight; build wave FRE-637–642 Approved, FRE-643 Tier-3 deferred-with-trigger) · **§D1 (class-as-stored-property) + its query-time System recall filter superseded by ADR-0115 (2026-07-11); §D2 / §D4 / §D7 remain Accepted.** · **Amended 2026-08-30 (Amendment A — a provenance chain must terminate outside the agent; the retrieval tool declares its referent; provenance is written atomically with the entity or relationship as an append-only edge, not only on the Claim; entitlement follows the terminus). Trigger: FRE-1338.** · **Amended 2026-12-25 (Amendment B — the original messages stay in the graph and are a source of recall; D6's offload is not built). Trigger: FRE-2001.**
 **Implements:** ADR-0097 (Ingested-Knowledge Taxonomy — *vocabulary*; this ADR is the *how*: storage, joins, aging, scale)
 **Supersedes:** ADR-0071 (the architecture half — "two-source one-gate"; the taxonomy half went to ADR-0097)
 **Related:** ADR-0052 (Owner Identity Primitive — the `is_owner` anchor + dedup-exclusion invariant this ADR extends to protect the soul subgraph), ADR-0087 (Memory Recall Quality — the pillar this lands under; a de-polluted, correctly-classified store is a recall-quality lever), ADR-0096 (Memory Access Model — *how* memory is retrieved; this ADR decides *what is stored and how it lives*, 0096 decides the access posture over it), ADR-0042 (KG freshness — the decay/access primitive the class-aware lifecycle consumes), ADR-0073 (cross-fact constraint layer — the thin contradiction-handling slice this ADR generalizes into correction), ADR-0069/0070 (R2 artifact substrate + output channels — the cold store transcripts and documents offload to), ADR-0035 (entity dedup at ingest — kept and hardened), the pedagogical north star (Socratic tutor: World know-how + the owner's Stance toward it + cross-thread insight).
@@ -114,7 +114,7 @@ Per finding #3, no substrate is worth building until the extractor can feed it. 
 
 This is the contract; the extractor model/prompt is implementation. Substrate tickets that depend on Stance/Personal/System storage are **blocked on this landing** — designing Stance storage on an extractor that never emits Stance is the exact failure that makes the crown jewel look unused and get cut in a year.
 
-### D6 — Retention: extract-and-point, not transcript hoarding *(terminus + carrier rules added by Amendment A)*
+### D6 — Retention: extract-and-point, not transcript hoarding *(terminus + carrier rules added by Amendment A; the `conversation` offload is not built, see Amendment B)*
 
 Resolves ADR-0097's Layer-0 `retention` question:
 
@@ -534,3 +534,19 @@ it *visible*, never absent. Tracked separately against the FRE-375 substrate-iso
 
 Per-item (rather than per-call) entitlement registration remains FRE-1302's deferred architecture;
 A6 aggregates most-restrictively until it lands.
+
+---
+
+## Amendment B — 2026-12-25: the original messages stay in the graph, and they are a source of recall
+
+**Trigger:** FRE-2001. The study of FRE-1986 (stage 3, six invented conversations, 48 questions weeks later, two blind judges) measured what the memory gives back.
+
+**Reason.** D6 says that the verbatim transcript of a `conversation` source leaves Neo4j after a retention window, and the read half (ADR-0126) treats recall as a read of extracted knowledge: entities, Claims, Stances and turn summaries. In practice the offload was never built: all 2,926 turns stay in Neo4j with question and answer, and FRE-640 (T4) is parked. The study then compared the ways to read them. Right answers of 48: today's memory 21, digests 24.5, the local model with a list of facts 35.5, the original messages with a plain word search **42**, and 37 when the store also holds 5.06 million characters of foreign text (the real store holds 4.8 million). Against today's memory, the original messages won 20 to 0 and 22 to 0. A normal conversation needs its own words; a list of facts loses the reason, the origin and the link between two turns.
+
+**Decision (owner, 2026-12-25): point 1. Points 2 to 5 are how FRE-2001 builds it.**
+
+1. `Turn.user_message` and `Turn.assistant_response` **stay stored in Neo4j** and are **a source of recall**. D6's offload of the verbatim transcript is not built, and this amendment suspends it for the text of a Turn. A later offload needs a decision of its own, and it must keep this read working.
+2. `search_memory` reads them through the full-text index `turn_message_fulltext` (both properties, accents folded) and returns the **passages** that fit the question, up to about 11,000 characters, beside the entities and Claims. A passage is a view that the read computes (about 1,100 characters, cut at a paragraph or sentence border). It is **not stored**: no new node, no migration, no chunk as a unit of storage. All existing turns are searchable from the first day.
+3. The read has the same guards as every turn read: the visibility filter (FRE-229), the owner of the turn (strict: `Turn.user_id` must equal the caller, so a turn with no `user_id` is read by nobody, and `scripts/backfill_turn_user_id.py` fills the old ones from the user of the session), the probe-turn blindness (FRE-1886), and the exclusion of the current conversation. Secrets are redacted before a message is cut.
+4. **Entitlement (A6 extends).** A passage is word for word. The words of the user are `USER_STATED`. The words of the assistant are `AGENT_DERIVED` (the model's earlier output, which can quote a web page), the same rule as `recall_personal_history` (FRE-1303). A call is as entitled as its least-entitled passage. Text of a web page inside a passage is data: the result carries a fixed note, and a passage of a turn that called a web tool says `web_text_possible`.
+5. The change ships behind `memory_search_passages_enabled` (off). Search by meaning (embedding, reranker) has a place in the code and is not built. The automatic recall and the digest of a session are not part of this amendment.

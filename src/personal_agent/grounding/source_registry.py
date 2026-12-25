@@ -592,6 +592,44 @@ def _entity_entitlement_of(item: Mapping[str, object]) -> Entitlement:
     return Entitlement.AGENT_DERIVED
 
 
+_PASSAGE_FIELDS: frozenset[str] = frozenset(
+    {"date", "said_by", "session_id", "turn_id", "text", "web_text_possible"}
+)
+"""The keys of one ``passages`` item of ``search_memory`` (FRE-2001).
+
+Allowlisted, never a denylist, for the reason :data:`_NEUTRAL_TURN_FIELDS` gives: a key added to
+the tool later must not carry unaudited content into a tier above ``AGENT_DERIVED``.
+"""
+
+
+def _passage_entitlement(passages: object) -> Entitlement | None:
+    """Classify the ``passages`` of one ``search_memory`` result by who said them (FRE-2001).
+
+    A passage is a piece of an original message, word for word. The words of the user are
+    :attr:`Entitlement.USER_STATED`. The words of the assistant are
+    :attr:`Entitlement.AGENT_DERIVED`: they are the model's earlier output, and they can quote a
+    web page, which is the closed loop that :func:`_recall_personal_history_entitlement` already
+    shuts for ``assistant_response``. A shape that is not fully understood denies: a passage that
+    is not a mapping, has a key outside :data:`_PASSAGE_FIELDS`, or names another speaker.
+
+    Args:
+        passages: The value under the ``passages`` key.
+
+    Returns:
+        ``None`` when the list is empty, else the most restrictive entitlement of its items.
+    """
+    if not isinstance(passages, list):
+        return Entitlement.AGENT_DERIVED
+    found: Entitlement | None = None
+    for passage in passages:
+        if not isinstance(passage, Mapping) or not passage.keys() <= _PASSAGE_FIELDS:
+            return Entitlement.AGENT_DERIVED
+        if passage.get("said_by") != "user":
+            return Entitlement.AGENT_DERIVED
+        found = Entitlement.USER_STATED
+    return found
+
+
 def _search_memory_entitlement(content: str) -> Entitlement:
     """Classify one ``search_memory`` tool result by its Claims' and entities' terminus.
 
@@ -608,6 +646,13 @@ def _search_memory_entitlement(content: str) -> Entitlement:
     the whole call to :attr:`Entitlement.AGENT_DERIVED`; else any
     :attr:`Entitlement.USER_STATED` forces :attr:`Entitlement.USER_STATED`; else
     :attr:`Entitlement.EXTERNAL`.
+
+    **Passages (FRE-2001).** A call that carries ``passages`` is as entitled as its least-entitled
+    passage (:func:`_passage_entitlement`): one answer of the assistant makes the whole call
+    :attr:`Entitlement.AGENT_DERIVED`, entities and Claims included, because there is one source per
+    call. A call with only passages of the user is :attr:`Entitlement.USER_STATED`, which is below
+    the ``EXTERNAL`` of a ``matched_turns``-only call: a passage grants no more trust than a turn
+    summary does today.
 
     A call whose ``matched_turns`` alone carries content (no Claims, no entities resolved)
     still keeps :attr:`Entitlement.EXTERNAL` — a narrower, turns-only residue of the original
@@ -656,8 +701,12 @@ def _search_memory_entitlement(content: str) -> Entitlement:
             return Entitlement.AGENT_DERIVED
         entities = value
 
+    passage_entitlement = _passage_entitlement(parsed["passages"]) if "passages" in parsed else None
+    if passage_entitlement is Entitlement.AGENT_DERIVED:
+        return Entitlement.AGENT_DERIVED
+
     if not claims and not entities:
-        return Entitlement.EXTERNAL
+        return passage_entitlement or Entitlement.EXTERNAL
 
     if any(not isinstance(claim, Mapping) for claim in claims):
         return Entitlement.AGENT_DERIVED
@@ -668,6 +717,8 @@ def _search_memory_entitlement(content: str) -> Entitlement:
     item_entitlements.extend(
         _entity_entitlement_of(entity) for entity in entities if isinstance(entity, Mapping)
     )
+    if passage_entitlement is not None:
+        item_entitlements.append(passage_entitlement)
 
     if any(ent is Entitlement.AGENT_DERIVED for ent in item_entitlements):
         return Entitlement.AGENT_DERIVED

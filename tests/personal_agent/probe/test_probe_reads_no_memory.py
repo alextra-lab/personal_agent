@@ -167,6 +167,13 @@ async def _read(service: MemoryService, name: str) -> Any:
         "get_or_provision_user_person": lambda: service.get_or_provision_user_person(
             _USER, "probe@example.invalid", None
         ),
+        # FRE-2001: the original messages are read through two methods; both are blind.
+        "search_message_passages": lambda: service.search_message_passages(
+            "x", user_id=_USER, authenticated=True
+        ),
+        "message_candidate_turns": lambda: service.message_candidate_turns(
+            "x", user_id=_USER, authenticated=True
+        ),
     }
     return await calls[name]()
 
@@ -184,6 +191,8 @@ _READS = (
     "get_user_interests",
     "get_related_conversations",
     "get_or_provision_user_person",
+    "search_message_passages",
+    "message_candidate_turns",
 )
 
 

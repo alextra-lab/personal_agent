@@ -279,6 +279,18 @@ stored node). An unknown place sets `place_status: "unknown"` and writes no edge
 before FRE-1884) gets no place property: there is no backfill. The startup creates `location_point_index` and
 `location_lat_lon_index` (both `IF NOT EXISTS`).
 
+**Passages of the original messages (FRE-2001, ADR-0098 Amendment B).** With `memory_search_passages_enabled` on,
+`search_memory` returns `passages`: parts of `Turn.user_message` and `Turn.assistant_response`, found through the
+full-text index `turn_message_fulltext` (built at every start; `standard-folding`, so accents do not matter). The index
+brings the 40 best turns, `memory/passages.py` cuts them into passages of about 1,100 characters, ranks the passages with
+BM25 and fills about 11,000 characters. Each passage has `date`, `said_by` (`user` or `assistant`), `session_id`, `turn_id`
+and `text` (and `web_text_possible` when the turn called a web tool). The current conversation is left out. A caller reads only
+turns whose `Turn.user_id` is the caller's id: a turn with no `user_id` is read by nobody until
+`scripts/backfill_turn_user_id.py` fills it from the session. The tool
+declares `result_retention="turn"`: the result holds personal text, and a later turn searches again. Trust: a passage of
+the assistant makes the call `AGENT_DERIVED`, a passage of the user `USER_STATED` (`grounding/source_registry.py`). A
+failed search gives `passages: []` and a note that says so. Measure: `scripts/eval/fre2001_message_search/`.
+
 **Recall by place (FRE-1884 part B).** A recalled turn carries `place` (town, country, local time, zone; never a
 coordinate) when the graph stores one: `MemoryService.get_turn_places` reads it, `TurnNode.place` holds it, and the episode
 line that the model reads adds `in <town>, <country>, <HH:MM> local` after the UTC time (nothing when no place is stored).

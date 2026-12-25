@@ -8,6 +8,7 @@ import { listSessions } from '@/lib/agui-client';
 import type { SessionSummary } from '@/lib/agui-client';
 import { getSessionSeenAt, markSessionSeen, sessionStateOf } from '@/lib/session-seen';
 import type { SessionState } from '@/lib/session-seen';
+import { OutlinesNavLink } from './OutlinesNavLink';
 
 interface SessionListProps {
   currentSessionId?: string;
@@ -195,6 +196,8 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   // results load.
   return (
     <div className="flex flex-col flex-1 min-h-0">
+      {/* FRE-2004: the Outlines link sits here, not in the drawer of StreamingChat, which FRE-674 changes. */}
+      <OutlinesNavLink onNavigate={onSelect} />
       <div className="px-4 py-2 border-b border-line">
         <input
           type="search"

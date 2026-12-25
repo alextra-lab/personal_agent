@@ -69,10 +69,28 @@ Only the owner reads a `private` outline. A `group` outline is read by every sig
 meaning of `group` in the memory visibility rules), and only the owner changes it. A reader of a group
 outline gets no conversation id and no trace id.
 
-## Not in this step
+## The page in the app (stage 2)
 
-The outline is not copied to the knowledge graph. The page in the app is stage 2: it needs the list
-route, the whole-outline route, the change route (with the version of each entry), the history route,
-the undo route and the two exports.
+The PWA has the pages `/outlines` (the list, and a form for a new outline) and `/outlines/{id}` (one
+outline). The "Outlines" link sits in the drawer, under the search box of the conversation list
+(`SessionList.tsx` via `OutlinesNavLink`). It shows only when `GET /api/outlines` answers `enabled: true`.
+
+- Tab "Outline": the sections open and close (the first is open), each entry shows its date and the marks
+  "To check" and "Retired". A tap on an entry shows the text, and Edit, History and Retire.
+- Tab "Open (N)": each open contradiction shows both statements side by side, with "This one is right"
+  (a `resolve` of the contradiction and a `retire` of the other entry, in one request). Each open question
+  has a field for the answer (a `resolve`).
+- Add entry, edit (only the changed fields go out, with the version that the page read), retire (after a
+  second tap), history of an entry with Undo of the newest change, Export as a Markdown file.
+- A stale version (`stale_version`) shows the person's words and the saved words side by side. The person
+  chooses "Keep mine" (sent again with the saved version) or "Use the saved one".
+- An outline that is shared with the person (`mine: false`) is read-only: no Add, Edit, Retire, Undo or answer.
+- Every change goes through `POST /api/outlines/{id}/changes` with the reason "Changed in the app."
+- The page keeps the text in memory only. It never writes it to localStorage, sessionStorage, IndexedDB
+  or the Cache API. Every request is `no-store`, and the service worker lets `/api/` pass.
+- Phone layout (390 px): targets of 44 px or more, fields of 16 px (no zoom on iOS), no sideways scroll, the
+  sheet follows the visual viewport so that the keyboard does not cover the field.
+
+The outline is not copied to the knowledge graph.
 
 Offline check: `scripts/eval/fre2004_outline/` (an invented life story, a scorer, and `run.py`, a driver that plays the story as a 15-turn interview against a model and the test Postgres; usage in its README).

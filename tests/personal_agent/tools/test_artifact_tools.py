@@ -3288,3 +3288,202 @@ async def test_artifact_list_gives_a_zip_no_public_url(monkeypatch: pytest.Monke
     assert zip_row["download_url"] == f"/api/v1/artifacts/{zid}/download"
     assert page_row["public_url"].endswith(str(hid))
     assert "download_url" not in page_row
+
+
+# ---------------------------------------------------------------------------
+# FRE-1999 -- the page records the model that built it
+# ---------------------------------------------------------------------------
+
+_LOCAL_BUILDER = "qwen4-35b-a3b"  # an explicit input (FRE-1920): the test is about the path, not it
+
+
+class _PriorRow:
+    """The answer of the lookup for an earlier page of the same session and slug."""
+
+    def __init__(self, row: Any) -> None:
+        self._row = row
+
+    def first(self) -> Any:
+        return self._row
+
+
+def _insert_params(session: _FakeSession) -> dict[str, Any]:
+    inserts = [p for sql, p in session.calls if "INSERT INTO artifacts" in sql]
+    assert len(inserts) == 1
+    return inserts[0]
+
+
+@pytest.fixture
+def answering_model() -> Iterator[Any]:
+    """Publish the answering deployment of the turn, as ``step_tool_execution`` does."""
+    from personal_agent.orchestrator.constraint_options import (
+        reset_artifact_answering_model,
+        set_artifact_answering_model,
+    )
+
+    tokens: list[Any] = []
+
+    def _set(key: str | None) -> None:
+        tokens.append(set_artifact_answering_model(key))
+
+    yield _set
+    for token in reversed(tokens):
+        reset_artifact_answering_model(token)
+
+
+@pytest.mark.asyncio
+async def test_ac4_the_result_names_the_model_when_no_answer_came(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC-4: a build on the default after a timeout names that default in its result."""
+    from personal_agent.config.model_loader import load_model_config
+    from personal_agent.orchestrator.constraint_options import artifact_builder_default_key
+
+    _install_draft_fakes(monkeypatch)
+    _install_builder_decision(resolution="timeout_default", action_id="ignored")
+
+    out = await artifact_tools.artifact_draft_executor(
+        slug="x", title="T", summary="S", plan="A plan.", ctx=_ctx()
+    )
+
+    default_key = artifact_builder_default_key(load_model_config())
+    assert out["builder_model"] == default_key
+    assert out["built_by"] == [default_key]
+
+
+@pytest.mark.asyncio
+async def test_the_result_names_the_model_for_a_miss_and_for_a_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model of the build is in the result on the miss path and on the choice path."""
+    from personal_agent.config.model_loader import load_model_config
+    from personal_agent.orchestrator.constraint_options import artifact_builder_default_key
+
+    _store, client = _install_draft_fakes(monkeypatch)
+    monkeypatch.setattr(
+        "personal_agent.orchestrator.constraint_options.resolve_artifact_builder_key",
+        lambda selected_key, config, **_kw: selected_key,
+    )
+    monkeypatch.setattr(
+        "personal_agent.llm_client.factory.get_llm_client_for_key", _KeyFactorySpy(client)
+    )
+
+    missed = await artifact_tools.artifact_draft_executor(
+        slug="x", title="T", summary="S", plan="A plan.", ctx=_ctx()
+    )
+    assert missed["builder_model"] == artifact_builder_default_key(load_model_config())
+
+    _install_builder_decision(resolution="user_choice", action_id="claude_sonnet")
+    chosen = await artifact_tools.artifact_draft_executor(
+        slug="x", title="T", summary="S", plan="A plan.", ctx=_ctx()
+    )
+    assert chosen["builder_model"] == "claude_sonnet"
+
+
+@pytest.mark.asyncio
+async def test_ac2_a_local_choice_runs_by_key_and_makes_no_call_on_the_paid_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC-2: the choice is the model that builds. A local choice never reaches the paid default."""
+    _store, client = _install_draft_fakes(monkeypatch)
+    monkeypatch.setattr(
+        "personal_agent.llm_client.factory.get_llm_client",
+        MagicMock(side_effect=AssertionError("the role (default) client must not be built")),
+    )
+    role_client = MagicMock(side_effect=AssertionError("the role path must not run"))
+    monkeypatch.setattr(artifact_tools, "_role_builder_client", role_client)
+    monkeypatch.setattr(
+        "personal_agent.orchestrator.constraint_options.resolve_artifact_builder_key",
+        lambda selected_key, config, **_kw: selected_key,
+    )
+    key_spy = _KeyFactorySpy(client)
+    monkeypatch.setattr("personal_agent.llm_client.factory.get_llm_client_for_key", key_spy)
+    _install_builder_decision(resolution="user_choice", action_id=_LOCAL_BUILDER)
+
+    out = await artifact_tools.artifact_draft_executor(
+        slug="x", title="T", summary="S", plan="A plan.", ctx=_ctx()
+    )
+
+    assert key_spy.calls == [(_LOCAL_BUILDER, "artifact_builder")]
+    role_client.assert_not_called()
+    assert out["builder_model"] == _LOCAL_BUILDER
+
+
+@pytest.mark.asyncio
+async def test_the_row_of_a_draft_holds_the_model_that_built_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC-5: the insert carries the builder key in the new ordered column."""
+    store = _FakeStore()
+    session = _install_fakes(monkeypatch, store=store)
+    client = _FakeSubAgentClient(html_content=_VALID_HTML)
+    monkeypatch.setattr(
+        "personal_agent.llm_client.factory.get_llm_client_for_key", _KeyFactorySpy(client)
+    )
+    monkeypatch.setattr(
+        "personal_agent.orchestrator.constraint_options.resolve_artifact_builder_key",
+        lambda selected_key, config, **_kw: selected_key,
+    )
+    _install_builder_decision(resolution="user_choice", action_id="claude_sonnet")
+
+    out = await artifact_tools.artifact_draft_executor(
+        slug="x", title="T", summary="S", plan="A plan.", ctx=_ctx()
+    )
+
+    assert _insert_params(session)["built_by"] == ["claude_sonnet"]
+    assert out["built_by"] == ["claude_sonnet"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("earlier", "now", "expected"),
+    [
+        (["gpt-6.1-sol"], "qwen4-35b-a3b", ["gpt-6.1-sol", "qwen4-35b-a3b"]),
+        (["gpt-6.1-sol", "qwen4-35b-a3b"], "qwen4-35b-a3b", ["gpt-6.1-sol", "qwen4-35b-a3b"]),
+        (["gpt-6.1-sol"], "gpt-6.1-sol", ["gpt-6.1-sol"]),
+        ([], "qwen4-35b-a3b", ["qwen4-35b-a3b"]),  # an old row holds no model
+        (None, "qwen4-35b-a3b", ["qwen4-35b-a3b"]),  # no earlier page
+    ],
+)
+async def test_ac5_a_later_model_is_recorded_after_the_first_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+    answering_model: Any,
+    earlier: list[str] | None,
+    now: str,
+    expected: list[str],
+) -> None:
+    """AC-5: a page that another model replaced shows both, in order, without a repeat."""
+    store = _FakeStore()
+    session = _install_fakes(monkeypatch, store=store)
+    session.enqueue(_PriorRow(None if earlier is None else SimpleNamespace(built_by=earlier)))
+    answering_model(now)
+
+    out = await artifact_tools.artifact_write_executor(
+        slug="trip",
+        content_type="text/html; charset=utf-8",
+        content="<h1>x</h1>",
+        ctx=_ctx(session_id=uuid4()),
+    )
+
+    assert _insert_params(session)["built_by"] == expected
+    assert out["built_by"] == expected
+    # The lookup is scoped to the owner, the session and the slug.
+    lookup_sql, lookup_params = session.calls[0]
+    assert "FROM artifacts" in lookup_sql
+    assert set(lookup_params) == {"user_id", "session_id", "slug"}
+
+
+@pytest.mark.asyncio
+async def test_a_write_with_no_known_model_records_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No carrier and no builder: the row holds no model, and the page shows none."""
+    store = _FakeStore()
+    session = _install_fakes(monkeypatch, store=store)
+
+    out = await artifact_tools.artifact_write_executor(
+        slug="x", content_type="text/html; charset=utf-8", content="<h1>x</h1>", ctx=_ctx()
+    )
+
+    assert _insert_params(session)["built_by"] == []
+    assert out["built_by"] == []

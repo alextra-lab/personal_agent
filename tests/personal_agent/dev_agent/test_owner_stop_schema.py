@@ -23,10 +23,7 @@ _FILES = [_MIGRATION, "docker/postgres/init.sql"]
 
 def _sql(name: str) -> str:
     text = (repo_root() / name).read_text()
-    sql = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
-    # init.sql holds other tables with a ``state`` CHECK (FRE-1997): read from dev_jobs on.
-    start = sql.find("CREATE TABLE IF NOT EXISTS dev_jobs")
-    return sql[start:] if start >= 0 else sql
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
 
 
 def _values(text: str, pattern: str) -> set[str]:
@@ -37,7 +34,8 @@ def _values(text: str, pattern: str) -> set[str]:
 
 @pytest.mark.parametrize("name", _FILES)
 def test_the_state_check_holds_every_state_of_the_code(name: str) -> None:
-    states = _values(_sql(name), r"CHECK \(state IN \((.*?)\)\)")
+    # init.sql holds another table with a ``state`` CHECK (FRE-1997): take the one of the jobs.
+    states = _values(_sql(name), r"CHECK \(state IN \(\s*('queued'.*?)\)\)")
     assert states == {state.value for state in JobState}
     assert JobState.STOPPED_BY_OWNER.value in states
 

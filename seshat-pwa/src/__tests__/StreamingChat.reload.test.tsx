@@ -223,6 +223,8 @@ describe('StreamingChat across an iPadOS reload (FRE-1543)', () => {
     deliver('sess-a', turnStatus([1, 25]));
     deliver('sess-a', { type: 'REPLAY_COMPLETE', seq: null, last_seq: seq, turn_in_flight: true });
 
+    // FRE-1996: the finished round stands in the list of steps, which is closed until opened.
+    fireEvent.click(screen.getByRole('button', { name: /steps? done/ }));
     expect(screen.getByTestId('phase-p1').dataset.state).toBe('completed');
     expect(screen.getByTestId('composer').dataset.streaming).toBe('true');
 

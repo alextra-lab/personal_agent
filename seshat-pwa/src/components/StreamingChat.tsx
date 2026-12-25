@@ -785,7 +785,11 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
       </main>
 
       {/* Footer — safe-area bottom padding handled inside ChatInput */}
-      <footer className="flex-shrink-0">
+      {/* FRE-1996: the footer never takes more than 60 percent of the screen. The live surfaces
+          above the composer scroll inside their own box when they are taller; the composer stays
+          in view, and its pop-ups are not clipped. */}
+      <footer className="flex max-h-[60%] flex-shrink-0 flex-col">
+        <div className="min-h-0 overflow-y-auto overflow-x-hidden">
         {/* Persistent turn-status bar, co-located with the input controls.
             Stays visible after streaming ends (shows the last turn's metrics);
             self-hides only until the first turn produces a turn_status. */}
@@ -802,6 +806,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
             {!liveNotesMessage && <ToolIndicator tools={activeTools} />}
           </>
         )}
+        </div>
         <ChatInput
           onSend={handleSend}
           // Block Send only while a decision is pending; streaming shows Stop,

@@ -314,3 +314,22 @@ async def test_a_failed_index_query_raises_a_typed_error_with_no_text_in_it() ->
     with pytest.raises(RecallArmFailedError) as raised:
         await svc.search_message_passages("secret question text")
     assert "secret question text" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_a_signed_url_in_an_answer_is_redacted(service: MemoryService) -> None:
+    token = f"signedurl{uuid.uuid4().hex[:8]}"
+    await _seed(
+        service,
+        "signed",
+        user_message=None,
+        assistant_response=(
+            f"{token} see https://files.example.invalid/a.pdf?X-Amz-Signature=abcdef0123456789abcdef "
+            "for the file"
+        ),
+    )
+    found = await service.search_message_passages(token, user_id=OWNER, authenticated=True)
+    text = " ".join(p.text for p in found)
+    assert token in text
+    assert "abcdef0123456789abcdef" not in text
+    assert "[REDACTED:query]" in text

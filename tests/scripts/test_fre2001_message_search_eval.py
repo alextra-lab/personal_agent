@@ -34,5 +34,6 @@ def test_the_script_refuses_a_graph_that_is_not_the_test_one(
         run._guard_test_graph()
 
 
-def test_the_script_accepts_the_test_graph() -> None:
+def test_the_script_accepts_the_test_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run.settings, "neo4j_uri", "bolt://localhost:7688")
     run._guard_test_graph()

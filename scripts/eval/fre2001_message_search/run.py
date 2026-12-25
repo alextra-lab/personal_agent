@@ -51,6 +51,7 @@ os.environ.setdefault(
 import argparse  # noqa: E402
 import asyncio  # noqa: E402
 import glob  # noqa: E402
+import hashlib  # noqa: E402
 import json  # noqa: E402
 import random  # noqa: E402
 import statistics  # noqa: E402
@@ -97,6 +98,11 @@ class Question:
     needed: frozenset[str]
 
 
+def _opaque(kind: str, name: str) -> str:
+    """Return an id that says nothing: the file for the model must not show which turns are foreign."""
+    return PREFIX + hashlib.sha1(f"{kind}:{name}".encode()).hexdigest()[:12]
+
+
 def _driver(svc: MemoryService) -> Any:
     """Return the connected Neo4j driver of the service."""
     if svc.driver is None:
@@ -120,19 +126,18 @@ def load_own(study: Path) -> tuple[list[OwnTurn], list[Question]]:
         for c in (1, 2, 3):
             base = study / "stage3" / "material" / author
             conv = json.loads((base / f"conv{c}.json").read_text())
-            session = f"{PREFIX}{author}{c}"
+            session = _opaque("session", f"{author}{c}")
             for i, t in enumerate(conv["turns"], 1):
                 stamp = f"{t['date']}T10:{i:02}:00+00:00"
-                turns.append(
-                    OwnTurn(f"{session}-{i}", session, stamp, t["user"], t["assistant"], i)
-                )
+                turn_id = _opaque("turn", f"{author}{c}-{i}")
+                turns.append(OwnTurn(turn_id, session, stamp, t["user"], t["assistant"], i))
             for x in json.loads((base / f"questions{c}.json").read_text())["questions"]:
                 questions.append(
                     Question(
                         len(questions),
                         x["q"],
                         x["kind"],
-                        frozenset(f"{session}-{n}" for n in x["turns"]),
+                        frozenset(_opaque("turn", f"{author}{c}-{n}") for n in x["turns"]),
                     )
                 )
     return turns, questions
@@ -159,7 +164,7 @@ def load_foreign(study: Path) -> list[OwnTurn]:
     rnd = random.Random(5)
     turns: list[OwnTurn] = []
     for k, text in enumerate(texts):
-        session = f"{PREFIX}foreign-{k}"
+        session = _opaque("session", f"foreign-{k}")
         pos = 0
         while pos < len(text):
             end = min(pos + FOREIGN_TURN_CHARS, len(text))
@@ -173,9 +178,15 @@ def load_foreign(study: Path) -> list[OwnTurn]:
             cut = chunk.rfind(" ", 0, FOREIGN_USER_CHARS)
             cut = cut if cut > 0 else min(FOREIGN_USER_CHARS, len(chunk))
             stamp = f"2026-{rnd.randint(1, 11):02}-{rnd.randint(1, 28):02}T12:00:00+00:00"
+            # A turn number from 1 to 12, as in a real conversation: the number must not tell.
             turns.append(
                 OwnTurn(
-                    f"{PREFIX}foreign-{len(turns)}", session, stamp, chunk[:cut], chunk[cut:], 0
+                    _opaque("turn", f"foreign-{len(turns)}"),
+                    session,
+                    stamp,
+                    chunk[:cut],
+                    chunk[cut:],
+                    rnd.randint(1, 12),
                 )
             )
     return turns
@@ -245,18 +256,18 @@ class ArmResult:
     all_in_passages: int = 0
     baseline_all: int = 0
     own_share: float = 0.0
+    baseline_own_share: float = 0.0
     seconds: list[float] | None = None
     baseline_seconds: list[float] | None = None
     candidate_turn_counts: list[int] | None = None
 
 
-def _render(passages: list[dict[str, Any]]) -> str:
+def _render(passages: list[dict[str, Any]], numbers: dict[str, int]) -> str:
     """Show the passages as the study showed its pieces: date, turn, speaker, text."""
     lines = []
     for p in passages:
         who = "User" if p["said_by"] == "user" else "Assistant"
-        number = p["turn_id"].rsplit("-", 1)[-1]
-        lines.append(f"({p['date']}, turn {number}) {who}: {p['text']}")
+        lines.append(f"({p['date']}, turn {numbers[p['turn_id']]}) {who}: {p['text']}")
     return "\n...\n".join(lines)
 
 
@@ -272,6 +283,7 @@ async def run_arm(
     arm = ArmResult(seconds=[], baseline_seconds=[], candidate_turn_counts=[])
     shown: list[dict[str, Any]] = []
     shares: list[float] = []
+    base_shares: list[float] = []
     for q in questions:
         candidates = await svc.message_candidate_turns(
             q.text, exclude_session_id=NOW_SESSION, user_id=OWNER, authenticated=True
@@ -288,6 +300,7 @@ async def run_arm(
         best = index.find(q.text)
         base_elapsed = time.perf_counter() - started
         base_ids = {owners[k] for k in best}
+        base_shares.append(sum(owners[k] in own_ids for k in best) / max(1, len(best)))
         assert arm.seconds is not None
         assert arm.baseline_seconds is not None
         assert arm.candidate_turn_counts is not None
@@ -308,10 +321,11 @@ async def run_arm(
                 "turns_in_passages": sorted(ids & q.needed),
                 "all_needed_turns_in_passages": bool(q.needed) and q.needed <= ids,
                 "passages": passages,
-                "memory": _render(passages),
+                "memory": _render(passages, {t.turn_id: t.number for t in store}),
             }
         )
     arm.own_share = statistics.mean(shares) if shares else 0.0
+    arm.baseline_own_share = statistics.mean(base_shares)
     return arm, shown
 
 
@@ -334,6 +348,7 @@ def _summary(name: str, arm: ArmResult) -> dict[str, Any]:
         "all_needed_turns_in_the_passages": arm.all_in_passages,
         "baseline_word_ranking_over_everything": arm.baseline_all,
         "share_of_own_passages_in_result": round(arm.own_share, 2),
+        "baseline_share_of_own_pieces_in_result": round(arm.baseline_own_share, 2),
         "search_seconds_mean": round(statistics.mean(arm.seconds), 3),
         "search_seconds_p95": round(ordered[int(len(ordered) * 0.95) - 1], 3),
         "search_seconds_max": round(max(arm.seconds), 3),
@@ -402,10 +417,9 @@ async def main(study: Path, passages_path: Path, report_path: Path) -> None:
                     {
                         "n": a["n"],
                         "question": q.text,
-                        "kind": q.kind,
                         "memory": a["memory"],
                         "passages": a["passages"],
-                        "memory_without_foreign_text": b["memory"],
+                        "memory_small_store": b["memory"],
                     }
                     for q, a, b in zip(questions, shown_large, shown_small, strict=True)
                 ],

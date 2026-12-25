@@ -87,7 +87,7 @@ from personal_agent.memory.supersession import (
     strongest_blocker,
 )
 from personal_agent.probe_context import is_probe_turn
-from personal_agent.telemetry.redaction import redact_text
+from personal_agent.telemetry.redaction import redact_stored_text
 from personal_agent.telemetry.trace import TraceContext
 
 Neo4jAsyncGraphDatabase: Any = None
@@ -278,15 +278,19 @@ def _escape_lucene_query(text: str) -> str:
 def _redact_message(text: str) -> str:
     """Remove the secret shapes from a stored message before it is cut (FRE-2001).
 
-    The filter of the stored records of the turns, with the addresses left in.
+    The redaction of a stored tool result (the log filter and the signed-URL shapes), with the
+    addresses left in.
 
     Args:
         text: A user message or an answer of the assistant.
 
     Returns:
         The text with each secret replaced by a marker.
+
+    Raises:
+        ValueError: The filter failed. The turn then gives no passage.
     """
-    return redact_text(text, keep_email=True)
+    return redact_stored_text(text)
 
 
 def _used_web_tool(properties: Any) -> bool:
@@ -5685,6 +5689,7 @@ class MemoryService:
             else None
         )
         pieces: list[Piece] = []
+        redaction_failures = 0
         for row in rows:
             when = _parse_iso(row.get("timestamp"), fallback=epoch)
             if cutoff is not None and when < cutoff:
@@ -5696,8 +5701,14 @@ class MemoryService:
             ):
                 if not message or not isinstance(message, str):
                     continue
-                # Redact the whole message first: a cut can split a secret and hide it.
-                for index, text in enumerate(cut_passages(_redact_message(message))):
+                try:
+                    # Redact the whole message first: a cut can split a secret and hide it.
+                    redacted = _redact_message(message)
+                except ValueError:
+                    # The filter failed: the message gives no passage, the others still do.
+                    redaction_failures += 1
+                    continue
+                for index, text in enumerate(cut_passages(redacted)):
                     pieces.append(
                         Piece(
                             turn_id=str(row["turn_id"]),
@@ -5717,6 +5728,7 @@ class MemoryService:
             passages_considered=len(pieces),
             passages_chosen=len(chosen),
             passages_chars=sum(len(p.text) for p in chosen),
+            passages_redaction_failures=redaction_failures,
             passages_ms=round((time.perf_counter() - started) * 1000),
         )
         return chosen

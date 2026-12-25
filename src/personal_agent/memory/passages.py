@@ -7,7 +7,7 @@ the passages that fit the query. This module holds the part that needs no databa
   sentence borders.
 * :func:`rank_passages` ranks passages with the plain word ranking (BM25) of the study of FRE-1986,
   stage 3. It is a small function of its own, with no new dependency. It reads letters of every
-  language and folds accents, so that "Kueche" and "Küche", "cafe" and "café" are one word.
+  language and folds accents, so that "Kuche" and "Küche", "cafe" and "café" are one word.
 * :func:`select_passages` fills a character budget with the best passages, and returns them in
   time order.
 

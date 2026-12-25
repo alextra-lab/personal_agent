@@ -50,6 +50,15 @@ Not on the list, and why:
 | `calendar_update`, `calendar_delete` | Change or delete the owner's data. |
 | `ask_owner` | A question, not an approval. |
 
+## Constraint cards (FRE-1998 part C)
+
+A constraint card (the model question, the tool call limit, the cost of an attachment, the
+fan-out and the review point) sends the same delayed push, with "Open" only. It has no answer
+button, because the options of such a card can spend money. The line is one fixed sentence for each
+constraint (`transport/agui/constraint_push.py`), the time that is left and the session link. It
+never holds the card's context, the options or any conversation text. It ends with the card, and a
+card with no time left after the delay sends none.
+
 ## Commands (`bash`, `run_python`): owner decision of 2026-12-25
 
 The owner decided that the push shows the command, so the owner can approve it with the text in

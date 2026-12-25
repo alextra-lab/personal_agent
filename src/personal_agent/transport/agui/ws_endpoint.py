@@ -414,6 +414,20 @@ def has_pending_approval_waiter(session_id: str, request_id: str) -> bool:
     return waiter is not None and not waiter.event.is_set()
 
 
+def has_pending_constraint_waiter(session_id: str, request_id: str) -> bool:
+    """Return whether a constraint waiter is registered and still unresolved (FRE-1998 part C).
+
+    Args:
+        session_id: The session of the card.
+        request_id: The request id of the card.
+
+    Returns:
+        ``True`` while nobody has answered the card and its timeout has not fired.
+    """
+    waiter = _session_constraint_waiters.get(session_id, {}).get(request_id)
+    return waiter is not None and not waiter.event.is_set()
+
+
 def _is_answered_request(session_id: str, payload: dict[str, Any]) -> bool:
     """Return whether a stored event is an approval request that nobody waits on any more.
 

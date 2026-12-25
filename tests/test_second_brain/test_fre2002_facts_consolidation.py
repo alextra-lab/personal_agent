@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from personal_agent.captains_log.capture import TaskCapture
+from personal_agent.exceptions import FactsWriteFailedError
 from personal_agent.second_brain.consolidator import SecondBrainConsolidator
 
 _TS = datetime.now(timezone.utc)
@@ -141,12 +142,84 @@ async def test_no_facts_no_write(memory_service: MagicMock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_turn_write_stores_no_fact(memory_service: MagicMock) -> None:
+async def test_the_facts_are_written_before_the_turn_because_the_turn_is_the_done_sign(
+    memory_service: MagicMock,
+) -> None:
+    order: list[str] = []
+    memory_service.write_facts = AsyncMock(side_effect=lambda *a, **k: order.append("facts") or 1)
+    memory_service.create_conversation = AsyncMock(
+        side_effect=lambda *a, **k: order.append("turn") or True
+    )
+    capture = _capture()
+    await _process(memory_service, capture, _extraction(capture))
+    assert order == ["facts", "turn"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_turn_write_still_leaves_the_facts_and_the_retry_adds_no_second_set(
+    memory_service: MagicMock,
+) -> None:
     memory_service.create_conversation = AsyncMock(return_value=False)
     capture = _capture()
     result = await _process(memory_service, capture, _extraction(capture))
-    memory_service.write_facts.assert_not_awaited()
+    memory_service.write_facts.assert_awaited_once()
+    assert result["turns_created"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_facts_write_stops_the_turn_so_the_next_run_tries_again(
+    memory_service: MagicMock,
+) -> None:
+    memory_service.write_facts = AsyncMock(side_effect=FactsWriteFailedError("down"))
+    capture = _capture()
+    result = await _process(memory_service, capture, _extraction(capture))
+    memory_service.create_conversation.assert_not_awaited()
+    assert result["turns_created"] == 0
     assert result["facts_created"] == 0
+
+
+class _Graph:
+    """A graph with the two writes of the consolidation and the rule of the real facts write."""
+
+    def __init__(self) -> None:
+        self.turns: set[str] = set()
+        self.facts: dict[str, list[str]] = {}
+        self.crash_in_turn_write = False
+
+    async def write_facts(self, facts: Any, *, turn_id: str, **_: Any) -> int:
+        if turn_id in self.facts:  # the real write stores nothing when the turn has facts
+            return 0
+        self.facts[turn_id] = [f["content"] for f in facts]
+        return len(facts)
+
+    async def create_conversation(self, turn: Any, **_: Any) -> bool:
+        if self.crash_in_turn_write:
+            raise RuntimeError("the process died between the two writes")
+        self.turns.add(turn.turn_id)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_a_crash_between_the_facts_and_the_turn_loses_nothing(
+    memory_service: MagicMock,
+) -> None:
+    graph = _Graph()
+    memory_service.write_facts = AsyncMock(side_effect=graph.write_facts)
+    memory_service.create_conversation = AsyncMock(side_effect=graph.create_conversation)
+    capture = _capture()
+
+    graph.crash_in_turn_write = True
+    with pytest.raises(RuntimeError, match="died"):
+        await _process(memory_service, capture, _extraction(capture))
+    # The turn is not consolidated, so the next run reaches the capture again. The facts are there.
+    assert capture.trace_id not in graph.turns
+    assert graph.facts[capture.trace_id] == ["The Kestrel pump needs a 12 millimetre hose."]
+
+    graph.crash_in_turn_write = False
+    await _process(memory_service, capture, _extraction(capture))
+    assert capture.trace_id in graph.turns
+    assert list(graph.facts) == [capture.trace_id]
+    assert len(graph.facts[capture.trace_id]) == 1
 
 
 # -- the window ------------------------------------------------------------------------------------

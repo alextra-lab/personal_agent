@@ -285,3 +285,25 @@ async def test_a_failed_index_query_raises_and_does_not_look_empty(service: Memo
     with pytest.raises(RecallArmFailedError) as info:
         await broken.fact_candidates("anything", user_id=OWNER, authenticated=True)
     assert "secret question text" not in str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_a_fact_of_a_private_conversation_is_stored_private_and_one_of_a_group_as_group(
+    service: MemoryService,
+) -> None:
+    token = f"vis{uuid.uuid4().hex[:8]}"
+    await _write(service, [_fact(f"{token} one.")], visibility="private")
+    await _write(service, [_fact(f"{token} two.")], turn="t2", visibility="group")
+    async with service.driver.session() as session:  # type: ignore[union-attr]
+        result = await session.run(
+            "MATCH (f:Fact) WHERE f.content STARTS WITH $t RETURN f.content AS c, f.visibility AS v",
+            t=token,
+        )
+        seen = {r["c"]: r["v"] for r in await result.data()}
+    assert seen == {f"{token} one.": f"private:{OWNER}", f"{token} two.": "group"}
+    assert f"{token} one." in await _found(service, token)
+    assert f"{token} one." not in await _found(service, token, user_id=OTHER)
+    # Today the owner rule is strict: only the owner reads a fact, also a fact marked group.
+    # When conversations are private by default and a user marks one as shared (FRE-674), the
+    # clause `node.user_id = $fact_user_id` of `fact_candidates` becomes "own, or marked group".
+    assert f"{token} two." not in await _found(service, token, user_id=OTHER)

@@ -4,8 +4,13 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from personal_agent.exceptions import FactsWriteFailedError
 from personal_agent.memory.facts import (
     FACT_CHARS,
     FACT_ITEM_CHARS,
@@ -13,10 +18,12 @@ from personal_agent.memory.facts import (
     FactHit,
     fact_cost,
     fact_id_for,
+    fact_visibility,
     fill_result,
     select_facts,
 )
 from personal_agent.memory.passages import RESULT_CHARS, Piece, _json_chars
+from personal_agent.memory.service import MemoryService
 
 _T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -107,3 +114,33 @@ def test_the_facts_never_lose_one_when_the_passages_take_the_leftover() -> None:
     first = select_facts(facts, "pump hose", limit_chars=FACT_CHARS)
     chosen, _ = fill_result(facts, _many_pieces(30), "pump hose")
     assert {f.fact_id for f in first} <= {f.fact_id for f in chosen}
+
+
+def test_a_fact_takes_the_visibility_of_its_conversation_and_never_widens() -> None:
+    assert fact_visibility("group", "u-1") == "group"
+    assert fact_visibility("private:u-1", "u-1") == "private:u-1"
+    assert fact_visibility("private", "u-1") == "private:u-1"
+    assert fact_visibility("", "u-1") == "private:u-1"
+    assert fact_visibility("anything new", "u-1") == "private:u-1"
+
+
+@pytest.mark.asyncio
+async def test_a_database_error_in_the_facts_write_is_raised_not_hidden_as_zero() -> None:
+    session = MagicMock()
+    session.run = AsyncMock(side_effect=RuntimeError("connection lost"))
+    driver = MagicMock()
+    driver.session.return_value.__aenter__ = AsyncMock(return_value=session)
+    driver.session.return_value.__aexit__ = AsyncMock(return_value=False)
+    service = MemoryService()  # fre-375-allow: the driver is a mock, nothing connects
+    service.driver = driver
+    service.connected = True
+    fact = {"content": "A sentence.", "about": [], "stated_by": "user", "asserted_by": "user"}
+    with pytest.raises(FactsWriteFailedError):
+        await service.write_facts(
+            [fact],
+            turn_id="t",
+            session_id="s",
+            user_id=uuid.uuid4(),
+            visibility="group",
+            extractor_model="m",
+        )

@@ -303,7 +303,7 @@ search has the guards of the passages: the caller must be the owner (`Fact.user_
 nobody, a probe turn reads nothing, the current conversation is left out. Facts and passages share about 11,000 characters:
 3,500 for facts, 7,500 for passages, and what one side leaves unused goes to the other (`memory/facts.py::fill_result`).
 Nothing replaces an old fact in this step: the reader sees both with their dates (`replaced_by` is the place of a later
-link). The write is idempotent: a turn that has facts gets no second set. With the switch off the extraction prompt is byte
+link). The write is idempotent: a turn that has facts gets no second set. The consolidation writes the facts before the Turn node (the Turn is the sign that a capture is consolidated), so a crash loses nothing; the visibility of a fact comes from `memory/facts.py::fact_visibility`. With the switch off the extraction prompt is byte
 for byte the old prompt, nothing is written, and the facts that are stored are not read. Trust: a fact of the user is
 `USER_STATED`, one of the assistant `AGENT_DERIVED`, an unknown shape denies. Measure: `scripts/eval/fre2002_facts/`.
 

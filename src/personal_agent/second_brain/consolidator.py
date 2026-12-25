@@ -30,6 +30,7 @@ from personal_agent.events import (
     MemoryEntitiesUpdatedEvent,
     get_event_bus,
 )
+from personal_agent.exceptions import FactsWriteFailedError
 from personal_agent.memory.models import Claim, Entity, Relationship, SessionNode, Stance, TurnNode
 from personal_agent.memory.promote import run_promotion_pipeline
 from personal_agent.memory.provenance import (
@@ -1023,9 +1024,48 @@ class SecondBrainConsolidator:
         # This is a transient attribute — not part of the Pydantic model — used only during write.
         object.__setattr__(turn, "_entity_data", canonical_entity_data)
 
+        # FRE-2002: the facts of the turn, as :Fact nodes with who said them. They are written
+        # BEFORE the Turn, after the entities (so that the ABOUT edges find the canonical names).
+        # The Turn is the sign that a capture is consolidated: the next run skips a capture whose
+        # Turn exists. A crash after the Turn would lose the facts for good. With the Turn last, a
+        # crash or a failed facts write leaves a capture with no Turn, the next run extracts it
+        # again, and the idempotent write (it stores nothing when the turn has facts) keeps the
+        # first set. An entity that was dispatched away from Core has no node to point to.
+        dispatched_away_names = {e.get("name", "") for e in ephemeral_entities if e.get("name")} | {
+            e.get("name", "") for e in finding_entities if e.get("name")
+        }
+        facts_created = 0
+        facts_stored_ok = True
+        extracted_facts = extraction_result.get("facts") or []
+        if extracted_facts:
+            try:
+                facts_created = await self.memory_service.write_facts(
+                    [
+                        {
+                            **fact,
+                            "anchors": list(
+                                dict.fromkeys(
+                                    canonical_by_raw.get(name, name)
+                                    for name in fact.get("about", [])
+                                    if name not in dispatched_away_names
+                                )
+                            ),
+                        }
+                        for fact in extracted_facts
+                    ],
+                    turn_id=capture.trace_id,
+                    session_id=capture.session_id,
+                    user_id=capture.user_id,
+                    visibility=visibility,
+                    extractor_model=extractor_model,
+                    trace_id=capture.trace_id,
+                )
+            except FactsWriteFailedError:
+                facts_stored_ok = False
+
         # FRE-1115: the result was previously discarded, so a failed Turn write was still
         # reported as one created turn.
-        turn_written = await self.memory_service.create_conversation(
+        turn_written = facts_stored_ok and await self.memory_service.create_conversation(
             turn,
             user_id=capture.user_id,
             visibility=visibility,
@@ -1040,7 +1080,11 @@ class SecondBrainConsolidator:
                 capture_trace_id=capture.trace_id,
                 trace_id=capture.trace_id,
                 session_id=capture.session_id,
-                reason="create_conversation reported failure; entities written without a Turn",
+                reason=(
+                    "create_conversation reported failure; entities written without a Turn"
+                    if facts_stored_ok
+                    else "the facts were not stored; the Turn is not written, so the next run tries again"
+                ),
             )
 
         relationship_element_ids: list[str] = list(
@@ -1097,9 +1141,6 @@ class SecondBrainConsolidator:
         # silently no-op (endpoint never written) or, worse, splice an edge onto an
         # unrelated pre-existing Core entity that happens to share the dispatched-away
         # entity's name from a prior turn.
-        dispatched_away_names = {e.get("name", "") for e in ephemeral_entities if e.get("name")} | {
-            e.get("name", "") for e in finding_entities if e.get("name")
-        }
         relationships_created = 0
         relationships_dispatch_skipped = 0
         for rel_data in extraction_result.get("relationships", []):
@@ -1192,35 +1233,6 @@ class SecondBrainConsolidator:
                 source_records=_matching_sources(claim.content, sources),
             ):
                 claims_created += 1
-
-        # FRE-2002: the facts of the turn, as :Fact nodes with who said them. They are written
-        # after the Turn (a failed Turn write is retried by the next run, which then writes the
-        # facts) and after the entities, so that the ABOUT edges find the canonical names.
-        # An entity that was dispatched away from Core has no node to point to.
-        facts_created = 0
-        extracted_facts = extraction_result.get("facts") or []
-        if extracted_facts and turn_written:
-            facts_created = await self.memory_service.write_facts(
-                [
-                    {
-                        **fact,
-                        "anchors": list(
-                            dict.fromkeys(
-                                canonical_by_raw.get(name, name)
-                                for name in fact.get("about", [])
-                                if name not in dispatched_away_names
-                            )
-                        ),
-                    }
-                    for fact in extracted_facts
-                ],
-                turn_id=capture.trace_id,
-                session_id=capture.session_id,
-                user_id=capture.user_id,
-                visibility=visibility,
-                extractor_model=extractor_model,
-                trace_id=capture.trace_id,
-            )
 
         # FRE-307: terminal success row.
         await record_consolidation_attempt(

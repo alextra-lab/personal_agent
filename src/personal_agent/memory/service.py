@@ -24,7 +24,7 @@ from personal_agent.events import (
     MemoryAccessedEvent,
     get_event_bus,
 )
-from personal_agent.exceptions import RecallArmFailedError
+from personal_agent.exceptions import FactsWriteFailedError, RecallArmFailedError
 from personal_agent.geo.places import Place, haversine_km
 from personal_agent.geo.turn_place import TurnPlaceRecord, current_turn_place
 from personal_agent.grounding.source_registry import USER_STATED_EXTRACTOR_SENTINEL
@@ -39,7 +39,7 @@ from personal_agent.memory.embeddings import (
 )
 from personal_agent.memory.entity_mentions import verify_mentions
 from personal_agent.memory.fact import PromotionCandidate
-from personal_agent.memory.facts import FactHit, fact_id_for
+from personal_agent.memory.facts import FactHit, fact_id_for, fact_visibility
 from personal_agent.memory.freshness_aggregate import (
     GraphStalenessSummary,
     aggregate_graph_staleness,
@@ -5675,13 +5675,18 @@ class MemoryService:
             turn_id: The turn that stated the facts (equals the capture trace id).
             session_id: The session of the turn.
             user_id: The owner of the turn. Only this user reads the facts.
-            visibility: The visibility of the turn.
+            visibility: The visibility of the turn. A fact stores :func:`fact_visibility` of it.
             extractor_model: The model role that wrote the facts.
             trace_id: Trace id for log correlation.
 
         Returns:
             The number of facts that this call created. 0 when the turn had facts already, when
-            there is nothing to store, when the service is disconnected or on error.
+            there is nothing to store or when the service is disconnected.
+
+        Raises:
+            FactsWriteFailedError: The database refused the write. The caller must not write the
+                Turn then: the Turn is the sign that the capture is consolidated, and the next
+                run must try again (the write is idempotent).
         """
         if not facts or not self.connected or not self.driver:
             return 0
@@ -5737,7 +5742,7 @@ class MemoryService:
                     turn_id=turn_id,
                     session_id=session_id,
                     user_id=user_id_str,
-                    visibility=visibility,
+                    visibility=fact_visibility(visibility, user_id_str),
                     extractor_model=extractor_model,
                     now=now,
                     rows=rows,
@@ -5750,7 +5755,7 @@ class MemoryService:
                 trace_id=trace_id,
                 exc_info=True,
             )
-            return 0
+            raise FactsWriteFailedError("the facts of the turn were not stored") from e
         stored = int(record["stored"]) if record else 0
         log.info(
             "facts_written",
@@ -5799,6 +5804,9 @@ class MemoryService:
         if not words or user_id is None or not self.connected or not self.driver:
             return []
         vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
+        # The owner rule is the clause `node.user_id = $fact_user_id` below. It is the one line to
+        # widen to "own, or marked group" when a user can share a conversation (FRE-674); the
+        # visibility of a fact comes from `fact_visibility` (memory/facts.py), nowhere else.
         params: dict[str, Any] = {
             "query_text": _escape_lucene_query(words),
             "fetch": FACT_CANDIDATES * _MESSAGE_FETCH_FACTOR,

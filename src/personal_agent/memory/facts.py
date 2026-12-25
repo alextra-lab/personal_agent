@@ -67,6 +67,25 @@ class FactHit:
     session_id: str
 
 
+def fact_visibility(turn_visibility: str, user_id: str) -> str:
+    """Return the visibility that a fact gets: the visibility of its conversation (FRE-2002).
+
+    This is the ONE place where a fact gets its visibility. A fact is as visible as the turn that
+    stated it. The search that reads facts (``MemoryService.fact_candidates``) uses the filter of
+    every other node: the owner reads the fact, and every user reads it when it is marked
+    ``group``. Any value other than ``group`` is stored as ``private:<user_id>``, the form that
+    this filter reads, so a new or unknown value never widens who reads a fact.
+
+    Args:
+        turn_visibility: The visibility of the turn that stated the fact.
+        user_id: The owner of the turn.
+
+    Returns:
+        ``"group"`` or ``"private:<user_id>"``.
+    """
+    return "group" if turn_visibility == "group" else f"private:{user_id}"
+
+
 def fact_id_for(user_id: str, turn_id: str, content: str) -> str:
     """Return the stable id of a fact: the same turn and sentence give the same id.
 

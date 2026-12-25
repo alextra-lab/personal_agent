@@ -339,6 +339,9 @@ services:
       # FRE-1372's 2026-09-07 probe measured a real "no leak" against an eval Neo4j
       # holding zero nodes, because entity extraction never ran to leak anything.
       #
+      # (FRE-1992: this list of 22 keys is not the whole of parity. `make eval-mac-parity` also compares
+      # ALL effective settings of the two images. A setting that is not passed here falls to its default,
+      # and the check names it unless config/eval_parity_allowed_differences.yaml allows it.)
       # These 22 keys interpolate from `/opt/seshat/.env` — pass `--env-file
       # /opt/seshat/.env` to `docker compose` (see `make eval-infra-up`), since a
       # worktree's own `.env` is a stale, partial dev copy. Behaviour-relevant only:

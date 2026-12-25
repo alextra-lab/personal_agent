@@ -65,16 +65,31 @@ Docker Desktop. The project name is `seshat-eval-mac`.
    `env -i HOME="$HOME" PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" make eval-mac-up ...`
    (add the few names that Docker needs, such as `DOCKER_HOST`). The shell has priority over
    `--env-file`: a real key in your shell silently replaces a dummy in the file, with no message.
-5. **Parity (AC-3).** On the VPS, export the manifest of production's env file. It holds non-secret
-   values and salted digests of secrets, and no secret. Over SSH, `make` does not find `uv`, so set
-   the PATH, and use `-s` so that `make` prints no command:
-   `ssh <vps alias> 'cd /opt/seshat && PATH=$HOME/.local/bin:$PATH make -s eval-parity-manifest' > <manifest file>`.
-   On the Mac, run `umask 077` first, so that the manifest file is private. Then:
-   `make eval-mac-parity EVAL_ENV_FILE=<mac env> PROD_MANIFEST=<manifest file> PARITY_ARGS='--allow-dummy AGENT_OPENAI_API_KEY'`
+5. **Parity (AC-3, FRE-1992).** Two checks run in one command. The first compares the names that the
+   compose file passes (non-secret values, salted digests of secrets). The second compares ALL
+   effective settings (every `AppConfig` field, about 390) by salted digest. A setting that the copy
+   does not pass falls to its default, so only the second check sees it. No value leaves either side
+   and none is printed. On the VPS, make the two manifests. Over SSH, `make` does not find `uv`, so
+   set the PATH, and use `-s` so that `make` prints no command:
+   `ssh <vps alias> 'cd /opt/seshat && PATH=$HOME/.local/bin:$PATH make -s eval-parity-manifest' > <manifest file>`
+   `ssh <vps alias> 'cd /opt/seshat && PATH=$HOME/.local/bin:$PATH make -s eval-parity-settings' > <settings manifest file>`.
+   The second one runs `python -m personal_agent.config.settings_digest` inside the running
+   production gateway. It works only after the image holds that module (FRE-1992 deployed and the
+   gateway rebuilt). On the Mac, run `umask 077` first, so that the files are private. The image of
+   the copy must be built from the same tree (`make eval-mac-up`). Then:
+   `make eval-mac-parity EVAL_ENV_FILE=<mac env> PROD_MANIFEST=<manifest file> PROD_SETTINGS_MANIFEST=<settings manifest file> PARITY_ARGS='--allow-dummy AGENT_OPENAI_API_KEY'`
    (one `--allow-dummy NAME` for each secret that you made a dummy on purpose, with a non-empty
-   value). The output is one line per name: `MATCH`, `DIFF`, `MISSING` or `DUMMY`. An empty key is
-   `MISSING`, with or without `--allow-dummy`. Exit code 0 is a pass. Delete the manifest
-   afterwards. Keep it out of git and out of tickets: a digest of a low-entropy value can be guessed.
+   value). The Mac runs the digest in a one-off container of the gateway image, with the salt of the
+   production manifest and the environment that the eval compose files give. The output of the first
+   check is one line per name: `MATCH`, `DIFF`, `MISSING` or `DUMMY`. The output of the second check
+   lists the settings that do not match: `ALLOWED` (on the committed list, with its reason), `DUMMY`,
+   or a failure (`DIFF`, `ONLY_IN_PRODUCTION`, `ONLY_IN_COPY`) that names the setting and shows no
+   value. Exit code 0 is a pass of both. A failure means one of three things. Pass the setting to the
+   copy (the compose file and the env file), or put it on `config/eval_parity_allowed_differences.yaml`
+   with a category and a reason (a PR, never a local edit), or accept the difference with the owner.
+   The saved choices of the owner (the override store) apply only inside the running gateway, so the
+   check does not see them. Delete both manifests afterwards. Keep them out of git and out of
+   tickets: a digest of a low-entropy value, such as a switch, can be guessed.
 6. **Start (AC-1).** `make eval-mac-up EVAL_ENV_FILE=<mac env> GATEWAY=control`. It checks the host
    and the arguments, plans with `--dry-run`, passes the plan to the plan guard, starts the substrate
    with `--wait`, loads the Elasticsearch templates, and builds and starts the gateway with the build

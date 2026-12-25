@@ -18,6 +18,20 @@ The output has one line per name: ``MATCH``, ``DIFF``, ``MISSING`` or ``DUMMY``.
 printed, and neither is its digest. A non-secret value is printed on a ``DIFF`` line. The exit code
 is 0 when every name is ``MATCH`` or ``DUMMY`` (a secret that you named in ``--allow-dummy``).
 
+That check holds only the names that the compose file passes. FRE-1992 adds a second check of ALL
+effective settings (``AppConfig`` fields), because a setting that the copy does not pass falls to
+its default and the first check cannot see it. Each side runs ``personal_agent.config.settings_digest``
+inside its gateway image. The output holds salted digests and no value. ``settings-check`` compares
+the two manifests. A difference that is not in ``config/eval_parity_allowed_differences.yaml``
+fails, and the output names the setting and nothing else::
+
+    docker exec <production gateway> python -m personal_agent.config.settings_digest | grep '^SETTINGS_DIGEST ' > prod.json
+    <copy gateway> python -m personal_agent.config.settings_digest --salt <salt of prod.json> | \
+        uv run python -m scripts.eval.eval_env_parity settings-check --production prod.json --copy -
+
+``make eval-parity-settings`` and ``make eval-mac-parity`` run these steps. Saved choices of the
+owner (the override store) apply only inside the running gateway, so they are not in the manifest.
+
 The names come from the compose file, never from a list in this module: each environment key of an
 eval gateway whose value interpolates the variable of the same name. A new behaviour key in
 ``docker-compose.eval.yml`` is in the check at once. The manifest holds digests that can be
@@ -47,6 +61,14 @@ _MAC_COMPOSE_FILE = "docker-compose.eval.mac.yml"
 _GATEWAYS = ("seshat-gateway-control", "seshat-gateway-treatment")
 _INTERPOLATION = re.compile(r"\$\{([A-Z][A-Z0-9_]*)")
 _MANIFEST_VERSION = 1
+# FRE-1992: the manifest of the effective settings. The same text is in
+# personal_agent/config/settings_digest.py (that module runs inside the image, and this one does not
+# import it). A test compares the two.
+_SETTINGS_KIND = "effective_settings"
+_SETTINGS_VERSION = 1
+_SETTINGS_LINE_PREFIX = "SETTINGS_DIGEST "
+_ALLOWED_FILE = "config/eval_parity_allowed_differences.yaml"
+_ALLOWED_CATEGORIES = frozenset({"address", "credential", "off_on_purpose", "build"})
 
 #: Names whose value is a credential or personal data. They are compared by digest and never
 #: printed. A test fails when a name that looks like a credential is not in this set.
@@ -61,7 +83,9 @@ SECRET_NAMES: frozenset[str] = frozenset(
     }
 )
 
-Status = Literal["MATCH", "DIFF", "MISSING", "DUMMY"]
+Status = Literal[
+    "MATCH", "DIFF", "MISSING", "DUMMY", "ALLOWED", "ONLY_IN_PRODUCTION", "ONLY_IN_COPY"
+]
 
 
 @dataclass(frozen=True)
@@ -71,7 +95,9 @@ class Finding:
     Attributes:
         name: The variable name.
         status: ``MATCH``, ``DIFF``, ``MISSING`` (set in production, empty here), or ``DUMMY``
-            (a secret that differs and that the caller allowed).
+            (a secret that differs and that the caller allowed). The settings check adds
+            ``ALLOWED`` (a difference that the committed list allows), ``ONLY_IN_PRODUCTION`` and
+            ``ONLY_IN_COPY`` (a setting that only one image has).
         detail: A short text with no secret value in it.
     """
 
@@ -82,7 +108,7 @@ class Finding:
     @property
     def ok(self) -> bool:
         """Return whether this finding passes the check."""
-        return self.status in ("MATCH", "DUMMY")
+        return self.status in ("MATCH", "DUMMY", "ALLOWED")
 
 
 def repo_root() -> Path:
@@ -237,21 +263,145 @@ def _compare_secret(
     return Finding(name, "DIFF", "secret, values differ (not shown)")
 
 
-def render(findings: Sequence[Finding]) -> str:
+def render(findings: Sequence[Finding], *, hide_match: bool = False) -> str:
     """Render findings, one line per name, with no secret in them.
 
     Args:
         findings: The result of :func:`compare`.
+        hide_match: Leave out the lines of the names that match (for the long settings list).
 
     Returns:
         The text to print, ending with a summary line.
     """
-    lines = [f"{f.status:<8} {f.name}  {f.detail}".rstrip() for f in findings]
+    lines = [
+        f"{f.status:<8} {f.name}  {f.detail}".rstrip()
+        for f in findings
+        if not (hide_match and f.status == "MATCH")
+    ]
     failed = [f.name for f in findings if not f.ok]
     lines.append(
         "PARITY OK" if not failed else f"PARITY FAILED: {len(failed)} of {len(findings)} names"
     )
     return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class AllowedDifference:
+    """One setting that may differ between production and the copy.
+
+    Attributes:
+        category: ``address``, ``credential``, ``off_on_purpose`` or ``build``.
+        reason: Why the copy differs on purpose.
+    """
+
+    category: str
+    reason: str
+
+
+def load_allowed(path: Path | None = None) -> dict[str, AllowedDifference]:
+    """Read the committed list of allowed differences.
+
+    Args:
+        path: The YAML file. Defaults to ``config/eval_parity_allowed_differences.yaml``.
+
+    Returns:
+        Setting name to its category and reason.
+
+    Raises:
+        ValueError: An entry has no name, an unknown category, an empty reason, or a name twice.
+    """
+    document = yaml.safe_load((path or repo_root() / _ALLOWED_FILE).read_text())
+    allowed: dict[str, AllowedDifference] = {}
+    for entry in document["allowed"]:
+        name, category, reason = entry.get("name"), entry.get("category"), entry.get("reason")
+        if not name or category not in _ALLOWED_CATEGORIES or not str(reason or "").strip():
+            raise ValueError(f"malformed allowed entry: {name!r}")
+        if name in allowed:
+            raise ValueError(f"allowed entry twice: {name}")
+        allowed[name] = AllowedDifference(category, str(reason).strip())
+    return allowed
+
+
+def parse_settings_manifest(text: str) -> dict[str, object]:
+    """Read a manifest from the output of ``settings_digest``.
+
+    Args:
+        text: The raw output. Only the line that starts with ``SETTINGS_DIGEST `` counts, or the
+            whole text when it is one JSON document. Log lines of the settings load are ignored.
+
+    Returns:
+        The manifest.
+
+    Raises:
+        ValueError: There is no manifest, or its kind or version is wrong.
+    """
+    lines = [ln for ln in text.splitlines() if ln.startswith(_SETTINGS_LINE_PREFIX)]
+    body = lines[-1].removeprefix(_SETTINGS_LINE_PREFIX) if lines else text
+    try:
+        manifest = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise ValueError("no settings manifest in the input") from exc
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("kind") != _SETTINGS_KIND
+        or manifest.get("version") != _SETTINGS_VERSION
+        or not isinstance(manifest.get("salt"), str)
+        or not isinstance(manifest.get("digests"), dict)
+    ):
+        raise ValueError("not a settings manifest of a known version")
+    return manifest
+
+
+def compare_settings(
+    production: Mapping[str, object],
+    copy: Mapping[str, object],
+    allowed: Mapping[str, AllowedDifference],
+    *,
+    allow_dummy: frozenset[str] = frozenset(),
+) -> list[Finding]:
+    """Compare the digests of the effective settings of production and of the copy.
+
+    Args:
+        production: The manifest of the production gateway.
+        copy: The manifest of the copy, made with the salt of ``production``.
+        allowed: The committed list of allowed differences.
+        allow_dummy: Setting names whose secret value may differ in this run (a dummy key).
+
+    Returns:
+        One finding per setting that either side has, sorted by name. A finding holds a name and a
+        status, never a value.
+
+    Raises:
+        ValueError: The two manifests use different salts, so no digest can match.
+    """
+    if production["salt"] != copy["salt"]:
+        raise ValueError("the two manifests use different salts: run the copy with --salt")
+    mine, theirs = production["digests"], copy["digests"]
+    assert isinstance(mine, dict) and isinstance(theirs, dict)
+    findings: list[Finding] = []
+    for name in sorted(set(mine) | set(theirs)):
+        if name in mine and name in theirs and hmac.compare_digest(mine[name], theirs[name]):
+            findings.append(Finding(name, "MATCH"))
+        elif name in allow_dummy:
+            findings.append(Finding(name, "DUMMY", "allowed as a dummy in this run"))
+        elif name in allowed:
+            findings.append(Finding(name, "ALLOWED", allowed[name].reason))
+        elif name not in theirs:
+            findings.append(
+                Finding(name, "ONLY_IN_PRODUCTION", "the copy image has no such setting")
+            )
+        elif name not in mine:
+            findings.append(
+                Finding(name, "ONLY_IN_COPY", "the production image has no such setting")
+            )
+        else:
+            findings.append(Finding(name, "DIFF", "differs, value not shown"))
+    return findings
+
+
+def _dummy_setting_name(env_name: str) -> str:
+    """Return the ``AppConfig`` field of an ``AGENT_`` secret name (``AGENT_X_KEY`` gives ``x_key``)."""
+    return env_name.removeprefix("AGENT_").lower()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -282,7 +432,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="A secret name whose local value is a dummy on purpose. Repeat for more names.",
     )
 
+    settings_check = commands.add_parser(
+        "settings-check", help="Compare the digests of all effective settings (FRE-1992)."
+    )
+    settings_check.add_argument("--production", type=Path, required=True)
+    settings_check.add_argument("--copy", required=True, help="A file, or - for standard input.")
+    settings_check.add_argument("--allowed", type=Path, default=None)
+    settings_check.add_argument("--allow-dummy", action="append", default=[], metavar="NAME")
+
+    salt_command = commands.add_parser(
+        "settings-salt", help="Print the salt of a settings manifest."
+    )
+    salt_command.add_argument("--production", type=Path, required=True)
+
     args = parser.parse_args(argv)
+    if args.command in ("settings-check", "settings-salt"):
+        return _run_settings_command(args)
     names = parity_names()
     try:
         if args.command == "manifest":
@@ -303,6 +468,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"parity check error: {type(exc).__name__}: {exc}\n")
         return 2
     sys.stdout.write(render(findings) + "\n")
+    return 0 if all(f.ok for f in findings) else 1
+
+
+def _run_settings_command(args: argparse.Namespace) -> int:
+    """Run ``settings-check`` or ``settings-salt``. Return 0, 1 (a setting fails) or 2 (an error)."""
+    try:
+        production = parse_settings_manifest(args.production.read_text())
+        if args.command == "settings-salt":
+            sys.stdout.write(str(production["salt"]) + "\n")
+            return 0
+        unknown = [n for n in args.allow_dummy if n not in SECRET_NAMES]
+        if unknown:
+            sys.stderr.write(f"--allow-dummy takes secret names only: {', '.join(unknown)}\n")
+            return 2
+        copy_text = sys.stdin.read() if args.copy == "-" else Path(args.copy).read_text()
+        findings = compare_settings(
+            production,
+            parse_settings_manifest(copy_text),
+            load_allowed(args.allowed),
+            allow_dummy=frozenset(_dummy_setting_name(n) for n in args.allow_dummy),
+        )
+    except (FileNotFoundError, ValueError, KeyError, yaml.YAMLError) as exc:
+        sys.stderr.write(f"parity check error: {type(exc).__name__}: {exc}\n")
+        return 2
+    sys.stdout.write(render(findings, hide_match=True) + "\n")
     return 0 if all(f.ok for f in findings) else 1
 
 

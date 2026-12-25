@@ -2011,11 +2011,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     dedup_cleanup_task.cancel()
     upload_expiry_task.cancel()
     session_retention_task.cancel()
-    # FRE-1998: drop the codes of the phone buttons and end the reply stream, if one runs.
-    await phone_approvals.stop()
 
     # ADR-0143 D1: end the chat request tasks before the substrate they use goes away.
     await get_request_task_registry().shutdown()
+    # FRE-1998: drop the codes of the phone buttons and end the reply stream, if one runs. After
+    # the request tasks: a card that ends in the shutdown cannot start a new stream behind this.
+    await phone_approvals.stop()
 
     # Stop event bus consumers first (before scheduler)
     if consumer_runner is not None:

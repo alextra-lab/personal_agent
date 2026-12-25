@@ -34,8 +34,10 @@ The push cannot hold the arguments, so the owner answers without them. The push 
 and one fixed sentence from the same table. It never holds an argument, a path, an address, the
 card's own reason (it can hold the command) or conversation text.
 
-First list (`phone=True`): `artifact_write`, `artifact_draft`, `workspace_publish`,
-`create_linear_issue`, `create_linear_project`.
+First list (`phone=True`): `create_linear_issue`, `create_linear_project`. In NORMAL mode these are
+the only listed tools that ask at all (the `artifact_*` tools and `workspace_publish` ask only in
+ALERT and DEGRADED, and they stay "Open" only). So in daily use the answer buttons appear for a
+Linear create, and for little else. `bash`, the tool of the first incident, has "Open" only.
 
 Not on the list, and why:
 
@@ -45,17 +47,19 @@ Not on the list, and why:
 | `run_python` (network) | The sandbox then reaches the data stores and the internet. |
 | `write`, `edit` | The card asks for a path outside the session workspace. The path is not in the push. |
 | `start_dev_job`, budget question | Spends money and starts a container. The owner must see the card. |
+| `artifact_write`, `artifact_draft`, `workspace_publish` | Each puts content at a public address. A blind yes could publish what the owner never saw. |
 | `calendar_update`, `calendar_delete` | Change or delete the owner's data. |
 | `ask_owner` | A question, not an approval. |
 
 ## Setup (once)
 
-1. Make a second topic on the ntfy server. Use a long random name. It must differ from the push
-   topic.
+1. Choose a second topic name: long and random. On ntfy.sh a topic exists when someone first uses
+   it, so nothing is created. It must differ from the push topic.
 2. Set `AGENT_OWNER_NTFY_REPLY_URL` in `.env` to the full URL of that topic. The setting is a
    secret and is read-only in the settings menu. Unset means no buttons: the push stays as before.
-3. Restart the gateway. No subscription is needed in the ntfy app for the second topic: the phone
-   only posts to it.
+3. Rebuild and recreate the gateway (`make build`, which runs `deploy.sh --build`). A restart is not
+   enough: the compose file has a new `environment:` entry, and the image has new code. No
+   subscription is needed in the ntfy app for the second topic: the phone only posts to it.
 
 ## Security model
 
@@ -78,9 +82,10 @@ Not on the list, and why:
   The stream reconnects with a pause that doubles from 1 s to 60 s, and asks for the messages since
   the last one it saw, so a tap during the pause is not lost.
 
-## What the iPhone does
+## What the iPhone does (reported, not confirmed)
 
-The ntfy iOS app runs `http` actions from the phone. The tap opens the ntfy app and sends the
-request. The app can need an unlocked phone for the button. It does not wait for the answer of the
-gateway, so a tap on a card that has ended shows no sign. The app reads the `clear` flag only in
-newer builds, so the notification can stay after a tap.
+The ntfy documentation lists `http` actions for iOS. Reports from the ntfy issue tracker say: the tap
+brings the ntfy app to the front (so a locked phone may ask to unlock first), the request goes from
+the phone, the app does not wait for the answer of the gateway (a tap on a card that has ended shows
+no sign), and some builds ignore `clear=true`, so the notification can stay after a tap. None of
+this is tested on the owner's phone yet. The live test in the ticket (AC-1) decides it.

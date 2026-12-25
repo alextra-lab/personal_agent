@@ -103,13 +103,15 @@ class ToolNote:
 #:
 #: - ``bash``: any shell command. ``run_python`` with a network: reaches the data stores.
 #: - ``write``, ``edit``: the path is outside the session workspace when the card asks.
+#: - ``artifact_write``, ``artifact_draft``, ``workspace_publish``: each puts content at a public
+#:   address, so a blind yes could publish what the owner never saw.
 #: - ``start_dev_job``: spends money and starts a container. The same for the budget question.
 #: - ``calendar_update``, ``calendar_delete``: change or delete the owner's data.
 #: - ``ask_owner``: a question, not an approval.
 _TOOL_NOTES: Mapping[str, ToolNote] = {
-    "artifact_write": ToolNote("It saves a page in your artifact store.", phone=True),
-    "artifact_draft": ToolNote("It drafts a page in your artifact store.", phone=True),
-    "workspace_publish": ToolNote("It publishes files from the session workspace.", phone=True),
+    "artifact_write": ToolNote("It publishes content at a public address.", phone=False),
+    "artifact_draft": ToolNote("It builds and publishes a page at a public address.", phone=False),
+    "workspace_publish": ToolNote("It publishes workspace files at a public address.", phone=False),
     "create_linear_issue": ToolNote("It creates one Linear issue.", phone=True),
     "create_linear_project": ToolNote("It creates one Linear project.", phone=True),
     "bash": ToolNote("It runs a shell command.", phone=False),

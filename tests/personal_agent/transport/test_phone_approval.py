@@ -413,6 +413,9 @@ class TestThePhoneTable:
             "run_python",
             "write",
             "edit",
+            "artifact_write",
+            "artifact_draft",
+            "workspace_publish",
             "a_tool_added_next_year",
             "",
         ],
@@ -422,11 +425,8 @@ class TestThePhoneTable:
 
     def test_the_list_is_exactly_the_proposed_one(self) -> None:
         assert sorted(t for t, n in pa._TOOL_NOTES.items() if n.phone) == [
-            "artifact_draft",
-            "artifact_write",
             "create_linear_issue",
             "create_linear_project",
-            "workspace_publish",
         ]
 
     def test_every_reason_is_a_fixed_plain_sentence(self) -> None:

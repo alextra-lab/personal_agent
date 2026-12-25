@@ -23,7 +23,10 @@ _FILES = [_MIGRATION, "docker/postgres/init.sql"]
 
 def _sql(name: str) -> str:
     text = (repo_root() / name).read_text()
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+    sql = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+    # init.sql holds other tables with a ``state`` CHECK (FRE-1997): read from dev_jobs on.
+    start = sql.find("CREATE TABLE IF NOT EXISTS dev_jobs")
+    return sql[start:] if start >= 0 else sql
 
 
 def _values(text: str, pattern: str) -> set[str]:

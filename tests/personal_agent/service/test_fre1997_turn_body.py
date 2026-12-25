@@ -153,3 +153,148 @@ async def test_a_turn_that_failed_hands_over_an_unclean_outcome() -> None:
 def test_the_switch_is_off_by_default() -> None:
     """The switch is off by default."""
     assert type(settings).model_fields["queued_messages_enabled"].default is False
+
+
+# ── The whole chain with the real registry: turn, settle, start, second turn ─────────────
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_ends_well_starts_the_next_turn_through_the_real_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real turn body, real settle, real starter, real registry. Only the store and the model are fake."""
+    import asyncio
+
+    import structlog.contextvars
+    from opentelemetry import trace as otel_trace
+    from opentelemetry.sdk.trace import TracerProvider
+
+    from personal_agent.service import queued_messages as queue
+    from personal_agent.service.request_tasks import get_request_task_registry
+    from personal_agent.transport.agui.live_stream import current_answer_stream
+
+    tracer = TracerProvider().get_tracer("test")
+    monkeypatch.setattr("personal_agent.telemetry.spans.get_tracer", lambda: tracer)
+    monkeypatch.setattr(settings, "queued_messages_enabled", True)
+    queue._open_marks.clear()
+
+    session_id = uuid4()
+    sid = str(session_id)
+    waiting = [
+        queue.QueuedMessage(
+            id=f"m{n}",
+            seq=n,
+            client_msg_id=f"client-{n}",
+            content=f"thought {n}",
+            attachments=(),
+            state="waiting",
+            created_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc),
+        )
+        for n in (1, 2)
+    ]
+    store = {"waiting": list(waiting), "claims": []}
+
+    async def count_waiting(_s: Any, _u: Any) -> int:
+        return len(store["waiting"])
+
+    async def claim_waiting(_s: Any, _u: Any, trace_id: str) -> list[Any]:
+        taken, store["waiting"] = list(store["waiting"]), []
+        store["claims"].append(trace_id)
+        return taken
+
+    async def no_pending(_s: Any) -> bool:
+        return False
+
+    async def no_items(_s: Any, _u: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(queue, "count_waiting", count_waiting)
+    monkeypatch.setattr(queue, "has_pending_state", no_pending)
+    monkeypatch.setattr(queue, "list_open", no_items)
+    monkeypatch.setattr(app_module, "list_open", no_items)
+    monkeypatch.setattr(app_module, "claim_waiting", claim_waiting)
+    monkeypatch.setattr(
+        app_module, "_resolve_session_selection", AsyncMock(return_value=("sel", "default"))
+    )
+    monkeypatch.setattr(
+        app_module, "_resolve_session_effort", AsyncMock(return_value=("standard", "default"))
+    )
+
+    seen: list[dict[str, Any]] = []
+
+    async def handle_user_request(**kwargs: Any) -> dict[str, Any]:
+        seen.append(
+            {
+                "span_trace": format(
+                    otel_trace.get_current_span().get_span_context().trace_id, "032x"
+                ),
+                "log_context": dict(structlog.contextvars.get_contextvars()),
+                "answer_stream": current_answer_stream(),
+                "message": kwargs.get("user_message") or kwargs.get("message"),
+            }
+        )
+        return {"reply": "done"}
+
+    orchestrator = _orchestrator({"reply": "done"})
+    orchestrator.handle_user_request = AsyncMock(side_effect=handle_user_request)
+    repo = MagicMock()
+    repo.get = AsyncMock(
+        return_value=SimpleNamespace(session_id=session_id, messages=[], execution_profile="local")
+    )
+    appended: list[dict[str, Any]] = []
+
+    async def append(_sid: Any, message: dict[str, Any]) -> None:
+        appended.append(message)
+
+    repo.append_message = AsyncMock(side_effect=append)
+
+    first_trace = uuid4().hex
+    queue.mark_open(sid, first_trace)  # what /chat/stream does before it spawns the first turn
+    with (
+        patch("personal_agent.service.app._validate_attachments", new=AsyncMock(return_value=[])),
+        patch("personal_agent.transport.agui.transport.emit_done", new=AsyncMock()),
+        patch("personal_agent.transport.agui.transport._push_event", new=AsyncMock()),
+        patch("personal_agent.transport.agui.transport.emit_queue_turn_started", new=AsyncMock()),
+        patch("personal_agent.orchestrator.Orchestrator", return_value=orchestrator),
+        patch("personal_agent.service.app.SessionRepository", return_value=repo),
+        patch("personal_agent.service.app.AsyncSessionLocal") as local,
+    ):
+        local.side_effect = lambda: _fake_db(MagicMock())
+        # The first turn runs under the span of its request, as a real turn does.
+        with tracer.start_as_current_span("old request"):
+            first = await run_turn(
+                session_id=sid, user_id=_USER_ID, trace_id=first_trace, message="first request"
+            )
+        registry = get_request_task_registry()
+        second = next(
+            r for r in registry.records() if r.session_id == sid and r.trace_id != first_trace
+        )
+        assert second.task is not None
+        await second.task
+        await asyncio.sleep(0)  # let the second turn's own end settle
+
+    assert first.outcome is None  # the first turn ended clean
+    assert second.trace_id != first_trace
+    assert store["claims"] == [second.trace_id]  # one claim, under the id of the second turn
+    # The second turn ran with the joined text, under its own trace id, as its own user message.
+    assert [m["content"] for m in appended if m["role"] == "user"] == [
+        "first request",
+        "thought 1\n\nthought 2",
+    ]
+    assert (
+        appended[-2]["trace_id"] == second.trace_id or appended[-1]["trace_id"] == second.trace_id
+    )
+    assert len(seen) == 2
+    first_seen, second_seen = seen
+    assert second_seen["span_trace"] == second.trace_id  # its own span, not the first turn's
+    assert first_seen["span_trace"] != second_seen["span_trace"]
+    # The second turn does not inherit what the first bound.
+    assert second_seen["log_context"].get("trace_id") != first_trace
+    assert (
+        second_seen["answer_stream"] is None
+        or second_seen["answer_stream"] is not first_seen["answer_stream"]
+    )
+    # Nothing waited when the second turn ended: it did not chain, and the session is closed.
+    assert len(seen) == 2
+    assert not [r for r in registry.records() if r.session_id == sid]
+    assert sid not in queue._open_marks

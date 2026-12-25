@@ -478,3 +478,29 @@ async def test_the_started_turn_has_its_own_trace_id_in_the_claim_the_record_and
     assert claimed["trace"] == spawned["trace"] == new_trace == seen["span_trace"]
     assert seen["message"] == "a\n\nb"  # one user message for all waiting messages
     assert len(seen["ids"].split(",")) == 2
+
+
+@pytest.mark.asyncio
+async def test_two_sends_at_the_same_moment_start_one_turn_even_when_the_selection_lookup_waits(
+    enabled: None, stream_stubs: dict[str, Any]
+) -> None:
+    """The guard and the spawn have no await between them, so two requests cannot both pass."""
+    import httpx
+
+    async def slow_selection(*_a: Any, **_k: Any) -> tuple[str, str]:
+        await asyncio.sleep(0.05)
+        return ("sel", "default")
+
+    sid = str(uuid4())
+    with patch.object(app_module, "_resolve_session_selection", slow_selection):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_module.app), base_url="http://test"
+        ) as client:
+            answers = await asyncio.gather(
+                *(
+                    client.post("/chat/stream", data={"message": f"m{n}", "session_id": sid})
+                    for n in range(3)
+                )
+            )
+    assert sorted(a.status_code for a in answers) == [200, 409, 409]
+    assert len(stream_stubs["spawned"]) == 1

@@ -103,6 +103,7 @@ async function stubHistory(page: Page, turns: number): Promise<void> {
 interface Stream {
   ws: WebSocketRoute;
   seq: number;
+  connections: WebSocketRoute[];
 }
 
 async function stubSockets(page: Page): Promise<WebSocketRoute[]> {
@@ -126,7 +127,7 @@ async function openAndSend(page: Page, stub: QueueStub, turns = 10, text = 'Expl
   await page.fill('[placeholder="Message Seshat..."]', text);
   await page.click('[aria-label="Send message"]');
   await expect.poll(() => connections.length).toBeGreaterThan(before);
-  return { ws: connections[connections.length - 1], seq: 0 };
+  return { ws: connections[connections.length - 1], seq: 0, connections };
 }
 
 function pushText(s: Stream, pieces: number): void {
@@ -347,5 +348,27 @@ test.describe('Messages sent while a turn runs (FRE-1997)', () => {
     // The refusal sends it as an ordinary message: it is in the transcript, not in the queue.
     await expect(page.getByTestId('queued-message')).toHaveCount(0);
     await expect(page.getByText('Just too late')).toHaveCount(1);
+  });
+
+  test('the real server closes the socket after DONE: the page reconnects and shows the queued turn', async ({ page }) => {
+    const stub = new QueueStub();
+    const s = await openAndSend(page, stub, 0);
+    pushText(s, 1);
+    await queueMessage(page, 'Sent while the first answer ran');
+    const opened = s.connections.length;
+
+    // The server ends the turn, closes the socket, and starts the next turn. Its events are
+    // stored, so the page gets them on the connection that it opens again.
+    pushDone(s);
+    await s.ws.close();
+    stub.items = [];
+    await expect.poll(() => s.connections.length, { timeout: 10_000 }).toBeGreaterThan(opened);
+    const next: Stream = { ws: s.connections[s.connections.length - 1], seq: s.seq, connections: s.connections };
+    pushState(next, 'queue_turn_started', { trace_id: 'trace-q', text: 'Sent while the first answer ran', items: [] });
+    pushText(next, 2);
+
+    await expect(page.getByRole('button', { name: 'Stop generating' })).toBeVisible();
+    await expect(page.getByTestId('queued-message')).toHaveCount(0);
+    await expect(page.getByText('Sent while the first answer ran')).toHaveCount(1);
   });
 });

@@ -104,8 +104,8 @@ def _require_enabled() -> None:
         raise HTTPException(status_code=404, detail="queued messages are off")
 
 
-async def _require_owned_session(session_id: UUID, user_id: UUID) -> None:
-    """Refuse with 404 when the session does not exist or is not the caller's."""
+async def _owns_session(session_id: UUID, user_id: UUID) -> bool:
+    """Return whether the session exists and belongs to the caller."""
     async with AsyncSessionLocal() as db:
         found = (
             await db.execute(
@@ -113,7 +113,12 @@ async def _require_owned_session(session_id: UUID, user_id: UUID) -> None:
                 {"sid": session_id, "uid": user_id},
             )
         ).first()
-    if found is None:
+    return found is not None
+
+
+async def _require_owned_session(session_id: UUID, user_id: UUID) -> None:
+    """Refuse with 404 when the session does not exist or is not the caller's."""
+    if not await _owns_session(session_id, user_id):
         raise HTTPException(status_code=404, detail="Session not found")
 
 
@@ -141,11 +146,15 @@ async def list_queued(
     sid = _session_uuid(session_id)
     if not settings.queued_messages_enabled:
         return QueueList(enabled=False, turn_open=False, items=[])
+    # A session that is not the caller's, and a session that has no row yet (a new conversation),
+    # answer the same: no turn, no items. The answer never tells whether a turn runs on another
+    # user's session.
+    owned = await _owns_session(sid, request_user.user_id)
     async with queue.session_lock(session_id):
-        turn_open = queue.is_open(session_id)
-        if not turn_open:
+        turn_open = owned and queue.is_open(session_id)
+        if owned and not turn_open:
             await queue.hold_waiting(sid, request_user.user_id)
-        items = await _open_items(sid, request_user.user_id)
+        items = await _open_items(sid, request_user.user_id) if owned else []
     return QueueList(enabled=True, turn_open=turn_open, items=items)
 
 

@@ -588,11 +588,14 @@ async def test_a_list_turns_orphan_waiting_rows_into_drafts(
 
 
 async def test_another_user_cannot_queue_into_or_read_a_session(
-    maker: async_sessionmaker[AsyncSession], as_user: list[RequestUser]
+    maker: async_sessionmaker[AsyncSession],
+    live_turns: set[str],
+    as_user: list[RequestUser],
 ) -> None:
-    """Another user cannot queue into or read a session."""
+    """Another user cannot queue into or read a session, and cannot learn that a turn runs."""
     sid, uid = await _new_session(maker)
     await _put(sid, uid, "private")
+    queue.try_open(str(sid), "old")  # a turn runs on the owner's session
     intruder = RequestUser(user_id=uuid4(), email="x@example.com")
     as_user.append(intruder)
     async with _client() as client:
@@ -601,7 +604,7 @@ async def test_another_user_cannot_queue_into_or_read_a_session(
             f"/api/sessions/{sid}/queued-messages",
             json={"client_msg_id": "client-intruder", "text": "hi"},
         )
-    assert listed.json()["items"] == []
+    assert listed.json() == {"enabled": True, "turn_open": False, "items": []}
     assert posted.status_code == 404
 
 

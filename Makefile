@@ -63,7 +63,7 @@ endif
         eval-recovery-survey eval-recovery \
         test-infra-up test-infra-down test-infra-reset test-infra-ps \
         eval-infra-up eval-infra-down \
-        eval-mac-up eval-mac-down eval-mac-status eval-mac-remove eval-mac-parity eval-mac-isolation eval-parity-manifest \
+        eval-mac-up eval-mac-down eval-mac-status eval-mac-remove eval-mac-parity eval-mac-isolation eval-parity-manifest eval-parity-settings \
         study-infra-up study-infra-down study-infra-reset study-infra-ps
 
 help:
@@ -583,6 +583,8 @@ eval-infra-down:        ## Stop eval infra (plan guarded — FRE-1542)
 #     request in flight, and the concurrency cap is per process. `eval-mac-up` stops the other.
 # Env file: config/eval-mac.env.example lists every name. Build the real file outside the repository.
 EVAL_MAC_PROJECT ?= seshat-eval-mac
+# FRE-1992: the running production gateway, which `eval-parity-settings` reads (docker-compose.cloud.yml).
+PARITY_PROD_GATEWAY ?= cloud-sim-seshat-gateway
 GATEWAY ?= control
 EVAL_MAC_COMPOSE = docker compose -p $(EVAL_MAC_PROJECT) -f docker-compose.eval.yml -f docker-compose.eval.mac.yml $(EVAL_ENV_ARG)
 EVAL_MAC_GW = seshat-gateway-$(GATEWAY)
@@ -623,11 +625,22 @@ eval-mac-remove:        ## Mac: stop the stack AND delete its volumes (all eval 
 	if [ "$(CONFIRM)" != "yes" ]; then echo "REFUSED: this deletes the eval volumes. Run it again with CONFIRM=yes." >&2; exit 1; fi; \
 	$(EVAL_MAC_COMPOSE) down -v
 
-eval-mac-parity:        ## Compare EVAL_ENV_FILE with a production manifest. PROD_MANIFEST=<file>; PARITY_ARGS='--allow-dummy NAME' (AC-3). Prints no secret
-	@uv run python -m scripts.eval.eval_env_parity check --env-file $(EVAL_ENV_FILE) --against $(PROD_MANIFEST) $(PARITY_ARGS)
+eval-mac-parity:        ## Mac: compare the copy with production, the 22 compose names AND all effective settings (FRE-1992). PROD_MANIFEST=<env manifest> PROD_SETTINGS_MANIFEST=<settings manifest>; PARITY_ARGS='--allow-dummy AGENT_OPENAI_API_KEY'. Prints no value
+	@$(EVAL_MAC_PREFLIGHT) \
+	if [ -z "$(PROD_SETTINGS_MANIFEST)" ] || [ -z "$(PROD_MANIFEST)" ]; then echo "REFUSED: set PROD_MANIFEST (make eval-parity-manifest) and PROD_SETTINGS_MANIFEST (make eval-parity-settings), both made on the VPS." >&2; exit 1; fi; \
+	rc=0; \
+	uv run python -m scripts.eval.eval_env_parity check --env-file $(EVAL_ENV_FILE) --against $(PROD_MANIFEST) $(PARITY_ARGS) || rc=1; \
+	salt=$$(uv run python -m scripts.eval.eval_env_parity settings-salt --production $(PROD_SETTINGS_MANIFEST)) || exit 1; \
+	$(EVAL_MAC_COMPOSE) run --rm --no-deps -T --entrypoint python $(EVAL_MAC_GW) -m personal_agent.config.settings_digest --salt "$$salt" 2>/dev/null \
+	  | grep '^SETTINGS_DIGEST ' \
+	  | uv run python -m scripts.eval.eval_env_parity settings-check --production $(PROD_SETTINGS_MANIFEST) --copy - $(PARITY_ARGS) || rc=1; \
+	exit $$rc
 
 eval-parity-manifest:   ## VPS: print the parity manifest of EVAL_ENV_FILE (non-secret values, salted digests of secrets). Keep it out of git and tickets
 	@uv run --no-sync python -m scripts.eval.eval_env_parity manifest --env-file $(EVAL_ENV_FILE)
+
+eval-parity-settings:   ## VPS: print salted digests of ALL effective settings of the running gateway (FRE-1992). No value. Keep it out of git and tickets
+	@docker exec $(PARITY_PROD_GATEWAY) python -m personal_agent.config.settings_digest 2>/dev/null | grep '^SETTINGS_DIGEST '
 
 eval-mac-isolation:     ## Mac: from inside the running gateway, production addresses must fail (AC-4). Targets: EVAL_ISOLATION_PROBE_TARGETS in the env or the env file
 	@$(EVAL_MAC_PREFLIGHT) \

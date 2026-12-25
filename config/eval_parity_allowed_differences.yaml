@@ -1,0 +1,107 @@
+# FRE-1992: the settings of the evaluation copy that may differ from production's.
+#
+# `make eval-mac-parity` compares every effective AppConfig setting of the production gateway with
+# the copy, by salted digest. A setting that differs and is NOT in this file fails the check, with
+# its name. So a new setting cannot be missed.
+#
+# Rules for an entry:
+#   * The name is an AppConfig field. A test fails for a name that is not one.
+#   * It has a category and a reason. The reason names the file that sets the value on purpose.
+#   * Put a setting here only when docker-compose.eval.yml or docker-compose.eval.mac.yml sets it
+#     to a value of its own, or the compose comment gives a security reason to hold it back.
+#     "The copy does not pass it" is not a reason. A setting that production sets and the copy
+#     leaves at its default is a real difference, and it must stay a failure until it is passed
+#     or until the owner decides to allow it.
+#   * Put no host name, no address and no value in this file. The repository is public.
+#
+# A secret that the copy holds as a dummy on purpose is not listed here. Name it for each run:
+# PARITY_ARGS='--allow-dummy AGENT_OPENAI_API_KEY' (config/eval-mac.env.example says which may be a dummy).
+#
+# Categories: address, credential, off_on_purpose, build.
+
+allowed:
+  # --- address: the copy has its own substrate (docker-compose.eval.yml) ---
+  - name: database_url
+    category: address
+    reason: The copy connects to its own Postgres, with its own password (docker-compose.eval.yml, FRE-1344).
+  - name: database_admin_url
+    category: address
+    reason: The copy connects to its own Postgres as its own admin role, with its own password.
+  - name: sysgraph_database_url
+    category: address
+    reason: The copy does not pass it, because the production value points at production Postgres (docker-compose.eval.yml, FRE-1372; the isolation check of AppConfig refuses it).
+  - name: neo4j_uri
+    category: address
+    reason: The copy uses its own graph database.
+  - name: elasticsearch_url
+    category: address
+    reason: The copy uses its own search index.
+  - name: event_bus_redis_url
+    category: address
+    reason: The copy uses its own Redis (FRE-1342).
+  - name: owner_storage_allowlist
+    category: address
+    reason: The copy lists its own storage services next to production's names (FRE-1344).
+  - name: slm_base_url
+    category: address
+    reason: The Mac copy calls the model server on the host of the Mac (docker-compose.eval.mac.yml, FRE-1925).
+
+  # --- credential: the copy has its own, or none by design ---
+  - name: neo4j_password
+    category: credential
+    reason: The copy has its own graph database password (EVAL_NEO4J_PASSWORD, FRE-733).
+  - name: linear_api_key
+    category: credential
+    reason: Held back on purpose. A tool of the treatment gateway runs curl with no approval, and this key can write to a real workspace (docker-compose.eval.yml, FRE-1372).
+  - name: perplexity_api_key
+    category: credential
+    reason: Held back on purpose, for the same reason as linear_api_key (docker-compose.eval.yml, FRE-1372).
+
+  # --- off_on_purpose: the profile or the Mac sets a value of its own ---
+  - name: environment
+    category: off_on_purpose
+    reason: The copy runs with APP_ENV=eval (docker-compose.eval.yml).
+  - name: deployment_profile
+    category: off_on_purpose
+    reason: The copy declares the eval profile (docker-compose.eval.yml, ADR-0099 D4).
+  - name: constraint_pause_timeout_seconds
+    category: off_on_purpose
+    reason: Nobody answers a constraint pause in the copy, so it waits 5 seconds (docker-compose.eval.yml, FRE-1581).
+  - name: gateway_auth_enabled
+    category: off_on_purpose
+    reason: The copy has no sign-in (docker-compose.eval.yml).
+  - name: primitive_tools_enabled
+    category: off_on_purpose
+    reason: Off in the control gateway, on in the treatment gateway (docker-compose.eval.yml).
+  - name: approval_ui_enabled
+    category: off_on_purpose
+    reason: The treatment gateway has no approval card (docker-compose.eval.yml).
+  - name: extra_permission_rules_path
+    category: off_on_purpose
+    reason: The copy adds its own permission rules (docker-compose.eval.yml, FRE-1574).
+  - name: llm_session_id_prefix
+    category: off_on_purpose
+    reason: The model server of the Mac accepts only requests with this prefix (docker-compose.eval.mac.yml).
+  - name: local_inference_concurrency_cap
+    category: off_on_purpose
+    reason: The model server of the Mac takes one request in flight (docker-compose.eval.mac.yml).
+  - name: reranker_fallback_enabled
+    category: off_on_purpose
+    reason: The fallback would go around the one-request limit of the Mac (docker-compose.eval.mac.yml).
+  - name: prefix_warmup_enabled
+    category: off_on_purpose
+    reason: The warm-up breaks the rules of the model server of the Mac (docker-compose.eval.mac.yml).
+  - name: slm_health_probe_enabled
+    category: off_on_purpose
+    reason: A background probe that calls the model server of the Mac outside the controller (docker-compose.eval.mac.yml).
+  - name: slm_health_generation_check_enabled
+    category: off_on_purpose
+    reason: A background probe that calls the model server of the Mac outside the controller (docker-compose.eval.mac.yml).
+  - name: slm_thinking_canary_enabled
+    category: off_on_purpose
+    reason: A background probe that calls the model server of the Mac outside the controller (docker-compose.eval.mac.yml).
+
+  # --- build ---
+  - name: build_fingerprint
+    category: build
+    reason: Each image bakes the fingerprint of its own build (FRE-1341).

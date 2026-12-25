@@ -284,7 +284,9 @@ before FRE-1884) gets no place property: there is no backfill. The startup creat
 full-text index `turn_message_fulltext` (built at every start; `standard-folding`, so accents do not matter). The index
 brings the 40 best turns, `memory/passages.py` cuts them into passages of about 1,100 characters, ranks the passages with
 BM25 and fills about 11,000 characters. Each passage has `date`, `said_by` (`user` or `assistant`), `session_id`, `turn_id`
-and `text` (and `web_text_possible` when the turn called a web tool). The current conversation is left out. The tool
+and `text` (and `web_text_possible` when the turn called a web tool). The current conversation is left out. A caller reads only
+turns whose `Turn.user_id` is the caller's id: a turn with no `user_id` is read by nobody until
+`scripts/backfill_turn_user_id.py` fills it from the session. The tool
 declares `result_retention="turn"`: the result holds personal text, and a later turn searches again. Trust: a passage of
 the assistant makes the call `AGENT_DERIVED`, a passage of the user `USER_STATED` (`grounding/source_registry.py`). A
 failed search gives `passages: []` and a note that says so. Measure: `scripts/eval/fre2001_message_search/`.

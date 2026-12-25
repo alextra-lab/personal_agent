@@ -5579,9 +5579,10 @@ class MemoryService:
     ) -> list[dict[str, Any]]:
         """Ask the message index for the best turns of a question (FRE-2001).
 
-        The visibility filter is the one of every turn read, and a turn that has an owner is read
-        by that owner only (the visibility filter alone shows a ``group`` turn to any
-        authenticated user). A probe turn reads nothing.
+        The visibility filter is the one of every turn read. In addition, a turn is read by its
+        owner only: ``Turn.user_id`` must equal the caller (the visibility filter alone shows a
+        ``group`` turn to any authenticated user). A turn with no ``user_id`` is read by nobody,
+        and a caller with no ``user_id`` reads nothing. A probe turn reads nothing.
 
         Args:
             query_text: The question. Lucene special characters are escaped.
@@ -5600,7 +5601,7 @@ class MemoryService:
                 still building).
         """
         words = query_words(query_text)
-        if not words or not self.connected or not self.driver:
+        if not words or user_id is None or not self.connected or not self.driver:
             return []
         vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
         params: dict[str, Any] = {
@@ -5608,7 +5609,7 @@ class MemoryService:
             "fetch": MESSAGE_CANDIDATE_TURNS * _MESSAGE_FETCH_FACTOR,
             "candidates": MESSAGE_CANDIDATE_TURNS,
             "exclude_session": exclude_session_id,
-            "passage_user_id": str(user_id) if user_id else "",
+            "passage_user_id": str(user_id),
             **vis_params,
         }
         try:
@@ -5620,7 +5621,7 @@ class MemoryService:
                     YIELD node, score
                     WITH node, score
                     WHERE {vis_frag}
-                      AND (node.user_id IS NULL OR node.user_id = $passage_user_id)
+                      AND node.user_id = $passage_user_id
                       AND ($exclude_session IS NULL OR node.session_id IS NULL
                            OR node.session_id <> $exclude_session)
                     RETURN node.turn_id AS turn_id, node.session_id AS session_id,
@@ -5669,7 +5670,7 @@ class MemoryService:
 
         Returns:
             The chosen passages in time order. Empty when the service is disconnected, the query
-            holds no word, or nothing matches.
+            holds no word, the caller has no ``user_id``, or nothing matches.
 
         Raises:
             RecallArmFailedError: The index query did not complete.

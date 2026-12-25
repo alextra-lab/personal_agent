@@ -210,18 +210,35 @@ async def test_a_private_turn_of_the_owner_is_not_seen_by_another_user(
 
 
 @pytest.mark.asyncio
-async def test_a_public_turn_with_no_owner_is_read_by_everybody(service: MemoryService) -> None:
-    token = f"publicword{uuid.uuid4().hex[:8]}"
-    turn = await _seed(
+@pytest.mark.parametrize("visibility", ["group", "public"])
+async def test_a_turn_with_no_owner_is_read_by_nobody(
+    service: MemoryService, visibility: str
+) -> None:
+    """A turn with no ``user_id`` is invisible: not to the owner, not to another user."""
+    token = f"noowner{visibility}{uuid.uuid4().hex[:8]}"
+    orphan = await _seed(
         service,
-        "pub",
+        "orphan",
         user_message=token,
-        assistant_response=None,
+        assistant_response=token,
         user_id=None,
-        visibility="public",
+        visibility=visibility,
     )
-    assert turn in await _ids(service, token, user_id=OTHER, authenticated=True)
-    assert turn in await _ids(service, token, user_id=None, authenticated=False)
+    # The seeded negative: the same words with an owner id are found by the same call.
+    owned = await _seed(
+        service,
+        "owned-twin",
+        user_message=token,
+        assistant_response=token,
+        user_id=OWNER,
+        visibility=visibility,
+    )
+    found = await _ids(service, token, user_id=OWNER, authenticated=True)
+    assert owned in found
+    assert orphan not in found
+    assert orphan not in await _ids(service, token, user_id=OTHER, authenticated=True)
+    assert orphan not in await _ids(service, token, user_id=None, authenticated=False)
+    assert orphan not in await _ids(service, token, user_id=None, authenticated=True)
 
 
 @pytest.mark.asyncio
@@ -312,7 +329,7 @@ async def test_a_failed_index_query_raises_a_typed_error_with_no_text_in_it() ->
     svc.driver.session.side_effect = RuntimeError("secret question text")
     svc.connected = True
     with pytest.raises(RecallArmFailedError) as raised:
-        await svc.search_message_passages("secret question text")
+        await svc.search_message_passages("secret question text", user_id=OWNER)
     assert "secret question text" not in str(raised.value)
 
 

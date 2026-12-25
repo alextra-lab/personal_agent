@@ -128,6 +128,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "slm_thinking_canary_enabled",
         "sysgraph_maintenance_enabled",
         "sysgraph_maintenance_hour_utc",
+        "telemetry_retention_delete_enabled",
         "turn_observed_stream_maxlen",
         "turn_projector_enabled",
     ),

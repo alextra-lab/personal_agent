@@ -20,6 +20,7 @@ from personal_agent.memory.service import MemoryService
 from personal_agent.second_brain.consolidator import SecondBrainConsolidator
 from personal_agent.second_brain.quality_monitor import ConsolidationQualityMonitor
 from personal_agent.telemetry import SENSOR_POLL, get_logger
+from personal_agent.telemetry.lifecycle import PURGE_DATA_TYPES
 from personal_agent.telemetry.lifecycle_manager import DataLifecycleManager
 from personal_agent.telemetry.queries import TelemetryQueries
 from personal_agent.telemetry.spans import RootSpanState, close_root_span, open_root_span
@@ -125,8 +126,44 @@ DISK_CHECK_INTERVAL_SECONDS = 3600  # Hourly disk check
 ARCHIVE_HOUR_UTC = 2  # Daily archive at 2 AM UTC
 PURGE_WEEKDAY = 6  # Sunday
 PURGE_HOUR_UTC = 3  # Weekly purge at 3 AM UTC Sunday
+
 BACKFILL_INTERVAL_SECONDS = 600  # Captain's Log ES backfill every 10 minutes (FRE-30)
 EMBEDDING_BACKFILL_INTERVAL_SECONDS = 3600  # Entity embedding backfill hourly (FRE-659)
+
+
+def most_recent_purge_slot(now: datetime) -> datetime:
+    """Return the last Sunday 03:00 UTC at or before ``now`` (FRE-1994).
+
+    Args:
+        now: A timezone-aware instant.
+
+    Returns:
+        The start of the purge slot that ``now`` is in.
+    """
+    now_utc = now.astimezone(timezone.utc)
+    days_back = (now_utc.weekday() - PURGE_WEEKDAY) % 7
+    slot = (now_utc - timedelta(days=days_back)).replace(
+        hour=PURGE_HOUR_UTC, minute=0, second=0, microsecond=0
+    )
+    if slot > now_utc:
+        slot -= timedelta(days=7)
+    return slot
+
+
+def purge_is_due(last_slot_run: datetime | None, now: datetime) -> bool:
+    """Return True when the purge of the slot that ``now`` is in has not run.
+
+    A purge that missed its hour runs at the next tick, on any day of the week. After a
+    restart no run is known, so the purge runs at the first tick.
+
+    Args:
+        last_slot_run: The slot that the last purge ran for, or ``None`` when none is known.
+        now: A timezone-aware instant.
+
+    Returns:
+        Whether the purge must run now.
+    """
+    return last_slot_run is None or most_recent_purge_slot(now) > last_slot_run
 
 
 class BrainstemScheduler:
@@ -207,7 +244,7 @@ class BrainstemScheduler:
         self.lifecycler = DataLifecycleManager()
         self._last_disk_check: datetime | None = None
         self._last_archive_date: date | None = None
-        self._last_purge_week: tuple[int, int] | None = None  # (year, week)
+        self._last_purge_slot: datetime | None = None  # slot of the last weekly purge
         self._static_backfill_es_logger = backfill_es_logger
         self._es_client_seen = self._lifecycle_es_client is not None
         self._last_backfill_run: datetime | None = None
@@ -1224,6 +1261,18 @@ class BrainstemScheduler:
             trace_id=trace_id,
         )
 
+    async def _run_weekly_purge_if_due(self, now: datetime) -> None:
+        """Run the purge of every file-based data type when this slot has not run (FRE-1994).
+
+        Args:
+            now: Current UTC instant.
+        """
+        if not purge_is_due(self._last_purge_slot, now):
+            return
+        for data_type in PURGE_DATA_TYPES:
+            await self.lifecycler.purge_expired_data(data_type)
+        self._last_purge_slot = most_recent_purge_slot(now)
+
     async def _lifecycle_loop(self) -> None:
         """Run data lifecycle tasks: hourly disk check, daily 2AM archive, weekly Sunday 3AM purge."""
         while self.running:
@@ -1499,22 +1548,12 @@ class BrainstemScheduler:
                         await self.lifecycler.archive_old_data(data_type)
                     self._last_archive_date = today
 
-                # Weekly Sunday 3 AM UTC: purge expired (file-based data types only —
-                # ES retention is ILM-managed for every family as of FRE-1036, no
-                # client-side sweep left to run)
+                # Weekly purge (Sunday 3 AM UTC slot): runs at the next tick when the hour
+                # was missed. File-based data types only: ES retention is ILM-managed for
+                # every family as of FRE-1036, no client-side sweep left to run.
                 year, week, _ = now.isocalendar()
-                if lifecycle_enabled and (
-                    now.weekday() == PURGE_WEEKDAY
-                    and now.hour == PURGE_HOUR_UTC
-                    and (self._last_purge_week is None or self._last_purge_week != (year, week))
-                ):
-                    for data_type in (
-                        "file_logs",
-                        "captains_log_captures",
-                        "captains_log_reflections",
-                    ):
-                        await self.lifecycler.purge_expired_data(data_type)
-                    self._last_purge_week = (year, week)
+                if lifecycle_enabled:
+                    await self._run_weekly_purge_if_due(now)
 
                 # Weekly freshness review (FRE-166 / ADR-0042)
                 if (

@@ -362,6 +362,74 @@ TYPE & CLAIM DISAMBIGUATION EXEMPLARS (few-shot — study these boundary calls):
 """
 
 
+# FRE-2002: the list of facts. The instruction text is the text that the study of FRE-1986 (stage 3)
+# measured, word for word, with the line ``stated_by`` of that study. It is spliced into the template
+# STRING, before ``.format()``, only when ``memory_facts_enabled`` is on. The template constant is
+# never changed, so with the switch off the prompt and ``prompt_material_for_hash`` are byte for byte
+# what they were. The two anchors must occur exactly once in the template.
+_FACTS_INSTRUCTION = (
+    "FACTS — what this conversation STATES about its subject matter: what happened, who did what to whom, why,\n"
+    "  what was decided, how persons or things stand to one another, exact values with their unit and condition,\n"
+    "  and what changed (before and now). Entities say what a thing IS. Facts say what is TRUE or HAPPENED.\n"
+    '  A fact has no slot in "entities", so it is lost when you do not emit it here. This is not about the user\'s\n'
+    "  own life (that is a claim).\n"
+    "  Each fact object:\n"
+    "    content — ONE self-contained declarative sentence, clear without the conversation, with full names\n"
+    '              in place of "he", "she" or "it"\n'
+    "    about   — the names of the entities that the fact is about\n"
+    '    stated_by — "user" or "assistant": who stated it. A proposal of the Assistant that the User did not\n'
+    '              accept is a proposal: write it as one ("The assistant proposed ...")\n'
+    "  Emit the facts that somebody needs who asks about this subject weeks later, the most important first,\n"
+    "  at most 12. State nothing that the conversation does not state.\n"
+    "\n"
+)
+_FACTS_INSTRUCTION_ANCHOR = "Do NOT put any provenance, timestamp, id"
+_FACTS_JSON_FORM = (
+    '  "facts": [\n'
+    '    {"content": "One self-contained declarative sentence", "about": ["Entity Name 1"], '
+    '"stated_by": "user|assistant"}\n'
+    "  ],\n"
+)
+_FACTS_JSON_ANCHOR = '  "stances": [\n'
+
+#: The most facts that one turn stores. The instruction asks for at most 12.
+MAX_FACTS_PER_TURN = 12
+#: The most entity names that one fact names.
+_MAX_FACT_ABOUT = 8
+#: The longest fact that is stored. A longer one is shortened with a marker (ADR-0125 D5).
+_MAX_FACT_CHARS = 1_000
+
+
+def _extraction_template() -> str:
+    """Return the extraction template, with the facts list spliced in when the switch is on.
+
+    The decision point of ``memory_facts_enabled`` for the prompt (FRE-2002), shared by
+    :func:`_build_extraction_prompt` and :func:`prompt_material_for_hash`, so the two cannot
+    disagree. Off, it returns the template constant itself, so nothing changes by one byte.
+
+    Returns:
+        The template string. Its braces are the ``.format()`` form: the spliced text is escaped.
+
+    Raises:
+        RuntimeError: An anchor does not occur exactly once in the template. A reworded template
+            must not drop the facts list without a sound.
+    """
+    if not settings.memory_facts_enabled:
+        return _EXTRACTION_PROMPT_TEMPLATE
+    template = _EXTRACTION_PROMPT_TEMPLATE
+    for anchor in (_FACTS_INSTRUCTION_ANCHOR, _FACTS_JSON_ANCHOR):
+        if template.count(anchor) != 1:
+            raise RuntimeError(f"the facts anchor does not occur once in the template: {anchor!r}")
+    escape = str.maketrans({"{": "{{", "}": "}}"})
+    template = template.replace(
+        _FACTS_INSTRUCTION_ANCHOR,
+        _FACTS_INSTRUCTION.translate(escape) + _FACTS_INSTRUCTION_ANCHOR,
+    )
+    return template.replace(
+        _FACTS_JSON_ANCHOR, _FACTS_JSON_FORM.translate(escape) + _FACTS_JSON_ANCHOR
+    )
+
+
 def _fewshot_block() -> str:
     """Return the few-shot exemplar block when the flag is on, else "" (FRE-759).
 
@@ -390,7 +458,7 @@ def _build_extraction_prompt(user_message: str, assistant_response: str) -> str:
         The fully-rendered user prompt sent to the extractor. The exemplar block is
         passed as a ``.format()`` value, so any JSON braces inside it are literal.
     """
-    return _EXTRACTION_PROMPT_TEMPLATE.format(
+    return _extraction_template().format(
         user_message=user_message,
         assistant_response=assistant_response,
         fewshot_exemplars=_fewshot_block(),
@@ -408,7 +476,7 @@ def prompt_material_for_hash() -> str:
     Returns:
         The concatenated prompt material to hash.
     """
-    return _EXTRACTION_SYSTEM_PROMPT + _EXTRACTION_PROMPT_TEMPLATE + _fewshot_block()
+    return _EXTRACTION_SYSTEM_PROMPT + _extraction_template() + _fewshot_block()
 
 
 _DEICTIC_USER_RE = re.compile(r"\bthe user\b(?!-)", re.IGNORECASE)
@@ -739,7 +807,7 @@ def _attribute_authorship(
     user_message: str,
     assistant_response: str,
     *,
-    subject_kind: Literal["claim", "stance"] = "claim",
+    subject_kind: Literal["claim", "stance", "fact"] = "claim",
     min_terms: int = 1,
     trace_id: UUID | str | None = None,
     session_id: str | None = None,
@@ -781,7 +849,7 @@ def _attribute_authorship(
         content: The claim's fact sentence, or the stance's ``affect`` text.
         user_message: The turn's user message.
         assistant_response: The turn's assistant response.
-        subject_kind: ``"claim"`` or ``"stance"`` — only names the borderline-telemetry
+        subject_kind: ``"claim"``, ``"stance"`` or ``"fact"`` — only names the borderline-telemetry
             event so the two failure families stay distinguishable in logs.
         min_terms: Minimum grounding-term count before the user tier is reachable at all.
             ``1`` (the default) never excludes a non-empty term set, so the Claim call site
@@ -856,6 +924,111 @@ def _drop_assistant_stated_claims(
             continue
         kept.append(claim)
     return kept
+
+
+_VALID_FACT_SPEAKERS = frozenset({"user", "assistant"})
+
+
+def _normalize_facts(
+    raw: Any,
+    *,
+    user_message: str,
+    assistant_response: str,
+    provenance: dict[str, Any],
+    trace_id: UUID | str | None = None,
+    session_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Validate the ``facts`` of one extraction and stamp who said each one (FRE-2002).
+
+    A fact is **never dropped because the assistant said it**: the answer of the assistant is a
+    source of what happened, and ``stated_by`` says who stated it. (Claims are the other case: a
+    claim about the user that only the assistant stated is dropped, FRE-1739.) A fact that is not
+    understood is dropped: no text, or not a mapping.
+
+    ``stated_by`` is the label of the model, kept when it is ``user`` or ``assistant``. The label
+    never raises trust (ADR-0098 AC-9, FRE-1739): ``asserted_by`` is derived here, in Python, from
+    the words of the turn, exactly as for claims (:func:`_attribute_authorship`), and the search
+    gives a fact the user tier only when both agree. A missing or unknown label falls back to the
+    derived value (fail-open signal, FRE-997): ``user`` only when the words of the user ground the
+    fact, else ``assistant``, the lower tier.
+
+    Args:
+        raw: The ``facts`` value as parsed. Anything but a list gives no fact.
+        user_message: The user text of the turn: evidence for ``asserted_by``.
+        assistant_response: The assistant text of the turn: the other half of the evidence.
+        provenance: The provenance block of the turn (trace, session, ``observed_at``).
+        trace_id: Originating capture's trace_id, for log lines.
+        session_id: Originating capture's session_id, for log lines.
+
+    Returns:
+        At most :data:`MAX_FACTS_PER_TURN` dicts with ``content``, ``about``, ``stated_by``,
+        ``asserted_by`` and ``provenance``, in the order of the model, without a repeated text.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        log.warning(
+            "entity_extraction_facts_malformed",
+            facts_value_type=type(raw).__name__,
+            trace_id=str(trace_id) if trace_id else None,
+            session_id=session_id,
+        )
+        return []
+    facts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        content = " ".join(str(item.get("content") or "").split())
+        key = content.casefold()
+        if not content or key in seen:
+            continue
+        seen.add(key)
+        about_raw = item.get("about")
+        about_list: list[Any] = (
+            about_raw if isinstance(about_raw, list) else [about_raw] if about_raw else []
+        )
+        about = list(
+            dict.fromkeys(name[:200] for name in (str(x or "").strip() for x in about_list) if name)
+        )[:_MAX_FACT_ABOUT]
+        asserted_by = _attribute_authorship(
+            content,
+            user_message,
+            assistant_response,
+            subject_kind="fact",
+            trace_id=trace_id,
+            session_id=session_id,
+        )
+        label = str(item.get("stated_by") or "").strip().lower()
+        if label not in _VALID_FACT_SPEAKERS:
+            stated_by = "user" if asserted_by == "user" else "assistant"
+            _log_fail_open_default(
+                field_name="stated_by",
+                rejected_value=label,
+                default_value=stated_by,
+                trace_id=trace_id,
+                session_id=session_id,
+            )
+        else:
+            stated_by = label
+        facts.append(
+            {
+                "content": mark_truncated(content, _MAX_FACT_CHARS),
+                "about": about,
+                "stated_by": stated_by,
+                "asserted_by": asserted_by,
+                "provenance": dict(provenance),
+            }
+        )
+    if len(facts) > MAX_FACTS_PER_TURN:
+        log.info(
+            "entity_extraction_facts_over_cap",
+            facts_emitted=len(facts),
+            facts_cap=MAX_FACTS_PER_TURN,
+            trace_id=str(trace_id) if trace_id else None,
+            session_id=session_id,
+        )
+    return facts[:MAX_FACTS_PER_TURN]
 
 
 def _coerce_mastery(value: Any) -> float | None:
@@ -1078,6 +1251,21 @@ def _finalize_extraction(
         claim["provenance"] = dict(provenance)
     result["claims"] = _drop_assistant_stated_claims(
         claims, trace_id=trace_id, session_id=session_id
+    )
+
+    # FRE-2002: the facts are read only when the switch is on; off, whatever the model wrote under
+    # "facts" is ignored, so the switch is a real off for the write path too.
+    result["facts"] = (
+        _normalize_facts(
+            result.get("facts"),
+            user_message=user_message,
+            assistant_response=assistant_response,
+            provenance=provenance,
+            trace_id=trace_id,
+            session_id=session_id,
+        )
+        if settings.memory_facts_enabled
+        else []
     )
 
 
@@ -1384,6 +1572,7 @@ async def extract_entities_and_relationships(
             relationships_found=len(result.get("relationships", [])),
             stances_found=len(result.get("stances", [])),
             claims_found=len(result.get("claims", [])),
+            facts_found=len(result.get("facts", [])),
             model_used=model_used,
             trace_id=trace_id_str,
         )
@@ -1395,6 +1584,7 @@ async def extract_entities_and_relationships(
             "entity_names": entity_names,
             "stances": result.get("stances", []),
             "claims": result.get("claims", []),
+            "facts": result.get("facts", []),
         }
 
     except BudgetDenied as e:
@@ -1482,4 +1672,5 @@ def _default_extraction_result(user_message: str) -> dict[str, Any]:
         "entity_names": [],
         "stances": [],
         "claims": [],
+        "facts": [],
     }

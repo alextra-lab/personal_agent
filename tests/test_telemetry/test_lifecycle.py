@@ -58,6 +58,14 @@ def test_default_policies_keys() -> None:
         "captains_log_captures",
         "captains_log_reflections",
         "neo4j_graph",
+        # FRE-1994: the folders that had no rule.
+        "user_feedback",
+        "graph_quality",
+        "freshness_review",
+        "context_quality",
+        "error_patterns",
+        "tool_result_digest",
+        "within_session_compression",
     }
     assert set(RETENTION_POLICIES.keys()) == expected
 

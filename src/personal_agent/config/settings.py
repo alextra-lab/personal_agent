@@ -2121,6 +2121,18 @@ class AppConfig(BaseSettings):
         default=True,
         description="Enable automated retention, archive, and purge",
     )
+    telemetry_retention_delete_enabled: bool = Field(
+        default=False,
+        description=(
+            "FRE-1994: when False, each new or repaired file rule (rotated logs, user "
+            "feedback, graph quality, freshness review, context quality, error patterns, "
+            "tool result digest, within-session compression, and the extra archive files "
+            "that the data age adds) only counts and logs the files and bytes that it "
+            "would move or delete. When True, these rules move and delete. The rules that "
+            "work today (Captain's Log captures and reflections) run with either value. "
+            "The owner turns this on after the first count."
+        ),
+    )
 
     # Session-store retention (FRE-860 / ADR-0098 D4/D6)
     session_retention_days: int = Field(

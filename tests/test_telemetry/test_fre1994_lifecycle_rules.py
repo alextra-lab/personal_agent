@@ -40,6 +40,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def deletion_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deletion on."""
     monkeypatch.setattr(lm, "_deletion_enabled", lambda: True)
 
 
@@ -47,6 +48,7 @@ def deletion_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_rotated_log_files_count_as_log_files(root: Path) -> None:
+    """Rotated log files count as log files."""
     logs = root / "logs"
     _make(logs / "current.jsonl", 0)
     for n in range(1, 6):
@@ -57,6 +59,7 @@ def test_rotated_log_files_count_as_log_files(root: Path) -> None:
 
 
 def test_the_live_log_file_is_never_listed_even_with_an_old_mtime(root: Path) -> None:
+    """The live log file is never listed even with an old mtime."""
     logs = root / "logs"
     _make(logs / "current.jsonl", 400)
     assert lm._iter_file_logs(logs) == []
@@ -64,6 +67,7 @@ def test_the_live_log_file_is_never_listed_even_with_an_old_mtime(root: Path) ->
 
 @pytest.mark.asyncio
 async def test_old_rotated_logs_are_only_counted_with_the_setting_off(root: Path) -> None:
+    """Old rotated logs are only counted with the setting off."""
     logs = root / "logs"
     live = _make(logs / "current.jsonl", 400, "L" * 10)
     rotated = _make(logs / "current.jsonl.3", 40, "R" * 100)
@@ -85,6 +89,7 @@ async def test_old_rotated_logs_are_only_counted_with_the_setting_off(root: Path
 async def test_old_rotated_logs_are_archived_then_purged_with_the_setting_on(
     root: Path, deletion_on: None
 ) -> None:
+    """Old rotated logs are archived then purged with the setting on."""
     logs = root / "logs"
     live = _make(logs / "current.jsonl", 400)
     rotated = _make(logs / "current.jsonl.3", 8)
@@ -125,6 +130,7 @@ async def test_two_archives_of_the_same_rotated_name_both_survive(
 
 @pytest.mark.asyncio
 async def test_new_archive_keeps_the_age_of_its_data(root: Path) -> None:
+    """New archive keeps the age of its data."""
     capture = _make(root / "captains_log" / "captures" / "2026-01-01" / "c.json", 150)
     manager = DataLifecycleManager()
     result = await manager.archive_old_data("captains_log_captures")
@@ -136,10 +142,12 @@ async def test_new_archive_keeps_the_age_of_its_data(root: Path) -> None:
     assert time.time() - archive.stat().st_mtime < 60
 
 
-def _legacy_archive(root: Path, data_age_days: int, archive_age_days: int) -> Path:
+def _legacy_archive(
+    root: Path, data_age_days: int, archive_age_days: int, name: str = "x.json.gz"
+) -> Path:
     """An archive as the old code wrote it: the gzip header and mtime hold the archive time."""
     month = (datetime.now(timezone.utc) - timedelta(days=data_age_days)).strftime("%Y-%m")
-    path = root / "archive" / "captains_log_captures" / month / "x.json.gz"
+    path = root / "archive" / "captains_log_captures" / month / name
     path.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(path, "wb") as fh:
         fh.write(b"{}")
@@ -149,6 +157,7 @@ def _legacy_archive(root: Path, data_age_days: int, archive_age_days: int) -> Pa
 
 
 def test_a_legacy_archive_takes_the_end_of_its_month_as_data_time(root: Path) -> None:
+    """A legacy archive takes the end of its month as data time."""
     path = _legacy_archive(root, data_age_days=150, archive_age_days=10)
     data_time = lm._archive_data_time(path)
     age = datetime.now(timezone.utc) - data_time
@@ -161,18 +170,17 @@ async def test_archive_purge_keeps_the_old_rule_and_only_counts_the_added_files(
     root: Path,
 ) -> None:
     """With the setting off: delete by archive time as before, count what data time adds."""
-    works_today = _legacy_archive(root, data_age_days=200, archive_age_days=95)
-    added_by_repair = root / "archive" / "captains_log_captures" / "added.json.gz"
-    shutil_target = _legacy_archive(root, data_age_days=150, archive_age_days=10)
-    shutil_target.rename(added_by_repair)
-    young = _legacy_archive(root, data_age_days=5, archive_age_days=5)
-    young.rename(root / "archive" / "captains_log_captures" / "young.json.gz")
+    works_today = _legacy_archive(root, data_age_days=200, archive_age_days=95, name="a.json.gz")
+    added_by_repair = _legacy_archive(
+        root, data_age_days=150, archive_age_days=10, name="b.json.gz"
+    )
+    young = _legacy_archive(root, data_age_days=5, archive_age_days=5, name="c.json.gz")
 
     result = await DataLifecycleManager().purge_expired_data("captains_log_captures")
 
     assert not works_today.exists(), "the rule that works today must keep working"
     assert added_by_repair.exists(), "the added deletion is only counted"
-    assert (root / "archive" / "captains_log_captures" / "young.json.gz").exists()
+    assert young.exists()
     assert result.purged_count == 1
     assert result.would_purge_count == 1
 
@@ -181,6 +189,7 @@ async def test_archive_purge_keeps_the_old_rule_and_only_counts_the_added_files(
 async def test_archive_purge_uses_data_time_with_the_setting_on(
     root: Path, deletion_on: None
 ) -> None:
+    """Archive purge uses data time with the setting on."""
     added_by_repair = _legacy_archive(root, data_age_days=150, archive_age_days=10)
     result = await DataLifecycleManager().purge_expired_data("captains_log_captures")
     assert not added_by_repair.exists()
@@ -218,6 +227,7 @@ async def test_new_folder_rule_counts_then_deletes(
     relative: str,
     keep_relative: str,
 ) -> None:
+    """New folder rule counts then deletes."""
     old = _make(root / relative, 800, "x" * 50)
     fresh = _make(root / relative.replace("2025", "2099").replace("abc", "new"), 0)
     other = _make(root / keep_relative, 800)
@@ -242,6 +252,7 @@ async def test_new_folder_rule_counts_then_deletes(
 
 
 def test_report_counts_each_folder_and_names_no_file(root: Path) -> None:
+    """Report counts each folder and names no file."""
     from personal_agent.telemetry.retention_report import build_report, render_report
 
     _make(root / "graph_quality" / "GQ-SECRETNAME-1.jsonl", 800, "x" * 40)
@@ -264,6 +275,7 @@ def test_report_counts_each_folder_and_names_no_file(root: Path) -> None:
 
 
 def test_report_writes_nothing(root: Path) -> None:
+    """Report writes nothing."""
     from personal_agent.telemetry.retention_report import build_report
 
     _make(root / "graph_quality" / "GQ-1.jsonl", 800)

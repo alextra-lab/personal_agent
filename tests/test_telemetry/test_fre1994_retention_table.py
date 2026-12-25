@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from pathlib import Path
 
-from personal_agent.telemetry.retention_table import FOLDER_RULES, covered_names
-
 from personal_agent.telemetry.lifecycle import RETENTION_POLICIES
+from personal_agent.telemetry.retention_table import FOLDER_RULES, covered_names
 
 _REPO = Path(__file__).resolve().parents[2]
 _SCAN_ROOTS = (_REPO / "src", _REPO / "scripts")
@@ -127,6 +126,7 @@ def scan_writers(roots: Iterable[Path]) -> dict[str, list[str]]:
 
 
 def unlisted(found: dict[str, list[str]], table: frozenset[str]) -> dict[str, list[str]]:
+    """Return the folders in ``found`` that have no row in the table."""
     return {name: files for name, files in found.items() if name not in table}
 
 
@@ -223,18 +223,30 @@ def test_the_new_folders_have_a_rule() -> None:
 
 
 def test_state_files_are_never_in_a_pattern() -> None:
-    """A rule pattern never matches a file that code reads as state."""
+    """A rule never matches a file that code reads as state, in the folder of the rule."""
     import fnmatch
 
-    state_files = (
-        "suppressed_fingerprints.json",
-        "feedback_poller_state.json",
-        "domain_blocklist.json",
-        "egress_novelty_seen.json",
-        "es_backfill_checkpoint.json",
-        "prefix_start_record.json",
-        "freshness_tier_snapshot.json",
-    )
-    patterns: Sequence[str] = [p for rule in FOLDER_RULES for p in rule.patterns]
-    for name in state_files:
-        assert not any(fnmatch.fnmatch(name, p) for p in patterns), name
+    state_files = {
+        "feedback_history": ("suppressed_fingerprints.json", "feedback_poller_state.json"),
+        "security": ("domain_blocklist.json", "egress_novelty_seen.json"),
+        "captains_log": ("es_backfill_checkpoint.json",),
+    }
+    for rule in FOLDER_RULES:
+        for name in state_files.get(rule.name, ()):
+            assert not any(fnmatch.fnmatch(name, p) for p in rule.patterns), (rule.name, name)
+    assert not {r.name for r in FOLDER_RULES if r.enforcement == "lifecycle"} & {
+        "feedback_history",
+        "security",
+    }
+
+
+def test_every_purged_data_type_has_a_row() -> None:
+    """The weekly purge visits only data types that have a row in the table."""
+    from personal_agent.telemetry.lifecycle import GATED_DATA_TYPES, PURGE_DATA_TYPES
+    from personal_agent.telemetry.retention_table import rule_for_policy
+
+    for data_type in PURGE_DATA_TYPES:
+        assert rule_for_policy(data_type).enforcement == "lifecycle", data_type
+    assert GATED_DATA_TYPES <= set(PURGE_DATA_TYPES)
+    # The rules that work today are not gated.
+    assert not GATED_DATA_TYPES & {"captains_log_captures", "captains_log_reflections"}

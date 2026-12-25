@@ -42,6 +42,7 @@ from personal_agent.service.repositories.session_repository import SessionReposi
 from personal_agent.service.ws_ticket import consume_ws_ticket
 from personal_agent.telemetry import get_logger
 from personal_agent.transport.agui.event_buffer import SessionEventBuffer
+from personal_agent.transport.agui.turn_hold import note_card_unanswered, note_stop
 from personal_agent.transport.agui.turn_state import TurnStatusStore, turn_start_seq
 
 log = get_logger(__name__)
@@ -365,6 +366,7 @@ async def register_waiter(
             )
             if on_registered is not None:
                 await on_registered()
+            note_card_unanswered(session_id)  # FRE-1997
             return ApprovalDecision(decision="connection_lost", reason="no active WS connection")
         log.info(
             "ws.approval_waiter_waiting_for_client",
@@ -396,8 +398,11 @@ async def register_waiter(
         _discard_approval_waiter(session_id, request_id)
 
     chosen = waiter.payload.get("model")
+    decision = waiter.payload.get("decision", default_decision)
+    if decision in ("timeout", "connection_lost"):
+        note_card_unanswered(session_id)  # FRE-1997: the owner did not answer this card
     return ApprovalDecision(
-        decision=waiter.payload.get("decision", default_decision),
+        decision=decision,
         reason=waiter.payload.get("reason"),
         model=None if chosen is None else str(chosen)[:200],
         answers=waiter.payload.get("answers"),
@@ -545,6 +550,8 @@ async def register_constraint_waiter(
     payload = waiter.payload
     payload.setdefault("decision", metadata.default_option)
     payload.setdefault("resolution", "user_choice")
+    if payload["resolution"] != "user_choice":
+        note_card_unanswered(session_id)  # FRE-1997: the owner did not answer this card
     return payload
 
 
@@ -1537,6 +1544,9 @@ async def _receiver(conn: _ConnectionState) -> None:
                 if request_id:
                     _resolve_constraint_decision(conn, request_id, msg)
             case "USER_CANCEL":
+                # FRE-1997: the executor clears the flag when it has sent CANCELLED, so the end of
+                # the turn reads this stamp to know that waiting messages stay as drafts.
+                note_stop(conn.session_id)
                 conn.cancel_requested = True
                 _get_or_create_cancel_event(conn.session_id).set()
                 cancelled = _resolve_all_waiters_user_cancel(conn)

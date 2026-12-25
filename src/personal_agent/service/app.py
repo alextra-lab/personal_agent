@@ -2,6 +2,7 @@
 
 import asyncio
 import contextvars
+import json
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -73,6 +74,21 @@ from personal_agent.service.models import (
     SettingOverrideUpdate,
 )
 from personal_agent.service.probe_cap import refuse_when_probe_cap_spent
+from personal_agent.service.queued_messages import (
+    TurnEnd,
+    TurnLaunch,
+    claim_waiting,
+    close_mark,
+    end_of_turn,
+    joined_text,
+    list_open,
+    merged_attachments,
+    newest_place,
+    register_turn_starter,
+    revert_claim,
+    snapshot_to_client,
+    try_open,
+)
 from personal_agent.service.repositories.session_repository import SessionRepository
 from personal_agent.service.request_tasks import current_request_task, get_request_task_registry
 from personal_agent.service.session_exchanges import load_turn_history, save_turn_exchange
@@ -440,6 +456,7 @@ async def _process_chat_stream_background(
     client_position: str | None = None,
     *,
     probe_turn: bool,
+    queued_message_ids: tuple[str, ...] = (),
 ) -> None:
     """Run the full orchestrator pipeline and push the result to the WS queue.
 
@@ -478,6 +495,10 @@ async def _process_chat_stream_background(
         probe_turn: ``RequestUser.is_probe`` of the request (FRE-1886). Required, with no
             default. It is bound as the probe context variable here, before the gateway pipeline
             and ``build_turn_place`` run, and reset in the ``finally``.
+        queued_message_ids: The ids of the waiting messages that the server took for this turn
+            (FRE-1997). The turn then has no send of the client in front of it, so it tells the
+            client its user message with a ``queue_turn_started`` event. When the turn ends before
+            it stored that message, the rows go back to drafts. Empty for an ordinary turn.
 
     Raises:
         RequestTaskEntryError: When the running task is not the one the request-task
@@ -507,6 +528,10 @@ async def _process_chat_stream_background(
     # and the recorder of the events this turn sends (its call history).
     turn_after_seq: int | None = None
     turn_recorder = start_turn_recording()
+    # FRE-1997: what the end of the turn needs to decide about the waiting messages.
+    end_error_category: str | None = None
+    user_message_appended = False
+    turn_ran_to_end = False
 
     deadline = asyncio.timeout_at(request_record.stage_one_deadline)
     try:
@@ -629,12 +654,21 @@ async def _process_chat_stream_background(
                         "metadata": {"source": "service.app"},
                     },
                 )
+                user_message_appended = True
 
             # FRE-1543: register the turn as in flight before any of its events, so a page
             # that reloads mid-turn replays it from here, and reset the stored tools lane.
             from personal_agent.transport.agui.transport import open_turn  # noqa: E402
 
             turn_after_seq = await open_turn(session_id, trace_id)
+            if queued_message_ids:
+                await _announce_queued_turn(
+                    session_id=session_id,
+                    user_id=user_id,
+                    trace_id=trace_id,
+                    message_ids=queued_message_ids,
+                    text=message,
+                )
 
             # ── Gateway pipeline ─────────────────────────────────────────────
             from personal_agent.brainstem.expansion import compute_expansion_budget
@@ -758,6 +792,8 @@ async def _process_chat_stream_background(
                 )
                 response_content = result.get("reply", "No response generated")
                 turn_result = result
+                error_category = result.get("error_category")
+                end_error_category = error_category if isinstance(error_category, str) else None
                 # FRE-1697: the orchestrator returns normally when a call spends its whole output
                 # cap, so no exception stamps the ending. The owner got no answer: record it.
                 # FRE-1801: a model that wrote a broken tool call twice is the same case.
@@ -896,6 +932,11 @@ async def _process_chat_stream_background(
             # for the answer row, so its plan sees this turn. A fault never reaches the turn.
             schedule_version_writer(session_uuid, trace_id)
 
+            # FRE-1997: the very last statement of the try. A cancel (Stop, a gateway shutdown) leaves
+            # no stamp on the record, so "no stamp" alone would read as "ended well" and start a
+            # turn in a process that stops. Only a body that ran to its end sets this.
+            turn_ran_to_end = True
+
     except TimeoutError as e:
         if deadline.expired():
             # ADR-0143 D2: the service bound fired. Only now is the ending ``timed_out``.
@@ -925,6 +966,11 @@ async def _process_chat_stream_background(
         # stay ordered behind every prior live emit (FRE-518).
         from personal_agent.transport.agui.transport import emit_done  # noqa: E402
 
+        if queued_message_ids and not user_message_appended:
+            # FRE-1997: the turn took the waiting messages but ended before it stored them in the
+            # conversation. Give them back as drafts, so that no message is lost.
+            await _return_unstored_queue(session_id, user_id, trace_id)
+
         try:
             # FRE-675: a turn that ended early (a cancel, a deadline) may still hold streamed
             # text that is not sent. It goes out before DONE, so DONE keeps its place.
@@ -952,6 +998,182 @@ async def _process_chat_stream_background(
         if place_token is not None:
             current_turn_place.reset(place_token)
         structlog.contextvars.clear_contextvars()
+        # FRE-1997: last, with the marks reset, so that a turn that starts here has a clean context.
+        await _settle_queue_at_turn_end(
+            launch=TurnLaunch(
+                session_id=session_id,
+                user_id=user_id,
+                user_email=user_email,
+                user_display_name=user_display_name,
+                probe_turn=probe_turn,
+                client_timezone=client_timezone,
+            ),
+            trace_id=trace_id,
+            request_record_started_at=request_record.started_at,
+            outcome_clean=request_record.outcome is None and turn_ran_to_end,
+            error_category=end_error_category,
+            event_types=frozenset(str(e.get("type")) for e in turn_recorder.events),
+        )
+
+
+async def _announce_queued_turn(
+    *, session_id: str, user_id: UUID, trace_id: str, message_ids: tuple[str, ...], text: str
+) -> None:
+    """Tell the client the user message of a turn that the server started (FRE-1997).
+
+    Best effort: a failure is logged and the turn goes on.
+
+    Args:
+        session_id: The session.
+        user_id: The owner.
+        trace_id: The turn's trace id.
+        message_ids: The ids of the waiting messages that the turn took.
+        text: The user message of the turn.
+    """
+    from personal_agent.transport.agui.transport import emit_queue_turn_started  # noqa: PLC0415
+
+    try:
+        remaining = await list_open(UUID(session_id), user_id)
+        await emit_queue_turn_started(
+            session_id=session_id,
+            trace_id=trace_id,
+            message_ids=message_ids,
+            text=text,
+            items=[m.as_json() for m in remaining],
+        )
+    except Exception:
+        log.warning("queue_turn_announce_failed", trace_id=trace_id, exc_info=True)
+
+
+async def _return_unstored_queue(session_id: str, user_id: UUID, trace_id: str) -> None:
+    """Turn the rows of a turn that never stored its user message back into drafts (FRE-1997).
+
+    Args:
+        session_id: The session.
+        user_id: The owner.
+        trace_id: The turn's trace id.
+    """
+    try:
+        sid = UUID(session_id)
+        returned = await revert_claim(sid, user_id, trace_id)
+        log.warning("queue_claim_reverted", trace_id=trace_id, queue_reverted=returned)
+        await snapshot_to_client(session_id, await list_open(sid, user_id))
+    except Exception:
+        log.exception("queue_claim_revert_failed", trace_id=trace_id)
+
+
+async def _settle_queue_at_turn_end(
+    *,
+    launch: TurnLaunch,
+    trace_id: str,
+    request_record_started_at: float,
+    outcome_clean: bool,
+    error_category: str | None,
+    event_types: frozenset[str],
+) -> None:
+    """Decide at the end of a turn what the waiting messages do (FRE-1997).
+
+    A no-op while ``queued_messages_enabled`` is off. Never raises.
+
+    Args:
+        launch: The identity of the turn that ended.
+        trace_id: The turn's trace id. It holds the session's open mark.
+        request_record_started_at: The loop-clock start of the turn, for the Stop and card facts.
+        outcome_clean: The request-task record holds no ``failed`` and no ``timed_out`` stamp.
+        error_category: The category of a classified error that the orchestrator returned.
+        event_types: The AG-UI types of the events that the turn sent.
+    """
+    if not settings.queued_messages_enabled:
+        return
+    from personal_agent.transport.agui.turn_hold import (  # noqa: PLC0415
+        card_unanswered_since,
+        stopped_since,
+    )
+
+    try:
+        await end_of_turn(
+            launch=launch,
+            trace_id=trace_id,
+            end=TurnEnd(
+                outcome_clean=outcome_clean,
+                error_category=error_category,
+                event_types=event_types,
+                stopped=stopped_since(launch.session_id, request_record_started_at),
+                card_unanswered=card_unanswered_since(launch.session_id, request_record_started_at),
+            ),
+        )
+    except Exception:
+        log.exception("queue_settle_failed", trace_id=trace_id)
+    finally:
+        close_mark(launch.session_id, trace_id)  # no-op when the mark moved to a new turn
+
+
+async def _start_queued_turn(launch: TurnLaunch) -> str | None:
+    """Take the waiting messages and start one turn with them (FRE-1997).
+
+    Called under the session lock, from the end of a turn or from the "send drafts" route. The
+    new turn gets its own root span and a trace id read from it, so that its logs, its registry
+    record and its user message carry one id, and not the id of the turn that ended.
+
+    Args:
+        launch: The identity for the new turn.
+
+    Returns:
+        The new turn's trace id, or ``None`` when no message waited.
+    """
+    from opentelemetry import context as otel_context  # noqa: PLC0415
+    from opentelemetry import trace as otel_trace  # noqa: PLC0415
+    from opentelemetry.context import Context  # noqa: PLC0415
+
+    from personal_agent.telemetry.spans import get_tracer  # noqa: PLC0415
+
+    span = get_tracer().start_span("queued_turn", context=Context())
+    token = otel_context.attach(otel_trace.set_span_in_context(span))
+    try:
+        trace_id = read_or_mint_trace_id()
+        selection, _ = await _resolve_session_selection(
+            launch.session_id, None, launch.user_id, trace_id=trace_id
+        )
+        effort, _ = await _resolve_session_effort(launch.session_id, None, launch.user_id)
+        session_uuid = UUID(launch.session_id)
+        batch = await claim_waiting(session_uuid, launch.user_id, trace_id)
+        if not batch:
+            return None
+        attachments = merged_attachments(batch)
+        # The place of the newest send: the owner is there now. A zone that no send carried falls
+        # back to the zone of the turn that ended. A position is never carried over.
+        batch_zone, batch_position = newest_place(batch)
+        try:
+            get_request_task_registry().spawn(
+                _process_chat_stream_background(
+                    session_id=launch.session_id,
+                    message=joined_text(batch),
+                    primary_selection_key=selection,
+                    seshat_effort=effort,
+                    user_id=launch.user_id,
+                    trace_id=trace_id,
+                    user_email=launch.user_email,
+                    user_display_name=launch.user_display_name,
+                    attachments_json=json.dumps(attachments) if attachments else None,
+                    client_timezone=batch_zone or launch.client_timezone,
+                    client_position=batch_position,
+                    probe_turn=launch.probe_turn,
+                    queued_message_ids=tuple(m.id for m in batch),
+                ),
+                trace_id=trace_id,
+                session_id=launch.session_id,
+            )
+        except Exception:
+            await revert_claim(session_uuid, launch.user_id, trace_id)
+            raise
+        log.info("chat_stream.queued_turn_launched", trace_id=trace_id, queue_taken=len(batch))
+        return trace_id
+    finally:
+        span.end()
+        otel_context.detach(token)
+
+
+register_turn_starter(_start_queued_turn)
 
 
 def _parse_db_host_port(database_url: str) -> tuple[str, int]:
@@ -1956,6 +2178,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     dedup_cleanup_task = asyncio.create_task(_dedup_cleanup_loop())
 
+    # FRE-1997: no turn survives a restart, so the messages that waited for one become drafts.
+    # Off by default: with the switch off no statement names the table (migration 0061).
+    if settings.queued_messages_enabled:
+        from personal_agent.service.queued_messages import recover_after_restart  # noqa: PLC0415
+
+        try:
+            recovery = await recover_after_restart()
+            log.info(
+                "queue_recovered_at_start",
+                queue_held=recovery.held,
+                queue_reverted=recovery.reverted,
+                queue_pruned=recovery.pruned,
+            )
+        except Exception:
+            log.exception("queue_recovery_failed")
+
     # Upload pending-row expiry cleanup task (FRE-369)
     from personal_agent.service.uploads_router import (  # noqa: PLC0415
         expire_pending_uploads,
@@ -2270,6 +2508,13 @@ app.include_router(dev_jobs_router)
 from personal_agent.service.uploads_router import router as uploads_router  # noqa: E402
 
 app.include_router(uploads_router)
+
+# FRE-1997 — messages that the owner sends while a turn runs.
+from personal_agent.service.queued_messages_router import (  # noqa: E402
+    router as queued_messages_router,
+)
+
+app.include_router(queued_messages_router)
 
 # FRE-368 — client-side telemetry for ADR-0070 D8 measurement (card_click events).
 from personal_agent.service.telemetry_router import router as telemetry_router  # noqa: E402
@@ -3569,6 +3814,13 @@ async def chat_stream_endpoint(
     effort_level, effort_provenance = await _resolve_session_effort(
         session_id, seshat_effort, request_user.user_id
     )
+
+    # FRE-1997: with the queue on, the server is the gate against two turns on one session. The check
+    # and the mark have no await between them and the spawn below. The client queues the message.
+    if settings.queued_messages_enabled and not try_open(session_id, trace_id):
+        get_deduplicator().release(session_id, message, client_msg_id=client_msg_id)
+        log.info("chat_stream.refused_turn_running", session_id=session_id, trace_id=trace_id)
+        raise HTTPException(status_code=409, detail="turn_running")
 
     # ADR-0143 D1: the registry creates the turn task and nowhere else does.
     get_request_task_registry().spawn(

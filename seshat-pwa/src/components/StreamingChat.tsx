@@ -9,6 +9,7 @@ import { getSession, getSessionMessages, setSessionSelection, type UploadedAttac
 import { generateUUID } from '@/lib/uuid';
 import { LAST_SESSION_KEY } from '@/lib/session';
 import { useAgentStream } from '@/hooks/useAgentStream';
+import { useQueuedMessages } from '@/hooks/useQueuedMessages';
 import { useSeshatEffort } from '@/hooks/useSeshatEffort';
 import { useSessionConfig } from '@/hooks/useSessionConfig';
 import { loadTurnStatus } from '@/lib/turn-status-store';
@@ -21,7 +22,7 @@ import { parseTurnNotes } from '@/lib/turn-notes';
 import { ApprovalModal } from './ApprovalModal';
 import { QuestionCard } from './QuestionCard';
 import { BudgetDeniedCard } from './BudgetDeniedCard';
-import { ChatInput } from './ChatInput';
+import { ChatInput, type RestoredDraft } from './ChatInput';
 import { ChatMessage } from './ChatMessage';
 import { ClassifiedErrorCard } from './ClassifiedErrorCard';
 import { DecisionCard } from './DecisionCard';
@@ -29,6 +30,7 @@ import { DevJobCard } from './DevJobCard';
 import { LocationConsent } from './LocationConsent';
 import { ObserveLink } from './ObserveLink';
 import { PhaseIndicator } from './PhaseIndicator';
+import { QueuedMessages } from './QueuedMessages';
 import { ThinkingLine } from './ThinkingLine';
 import { SessionList } from './SessionList';
 import { ToolIndicator } from './ToolIndicator';
@@ -110,6 +112,9 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     [sessionId, refetchConfig],
   );
 
+  // FRE-1997: messages sent while a turn runs. The server keeps them; this is its list.
+  const queue = useQueuedMessages(sessionId);
+
   const {
     messages,
     isStreaming,
@@ -142,7 +147,17 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     seedMessages,
     seedTurnStatus,
     attach,
-  } = useAgentStream(sessionId);
+  } = useAgentStream(sessionId, {
+    onQueueEvent: queue.onQueueEvent,
+    onRefresh: queue.refresh,
+    // The server began a turn with the waiting messages. The message goes to the top only when the
+    // owner is at the end. Otherwise nothing moves (FRE-1995).
+    onTurnStarted: () => {
+      queue.onQueueEvent();
+      if (isAtEnd()) sentPendingRef.current = true;
+    },
+    onTurnRunning: (text, attachments) => handleQueue(text, attachments),
+  });
 
   // ADR-0157 D2: the Seshat effort level. The server holds it; this hook shows it, writes a
   // change, and takes the server's notices (including the replay on reconnect).
@@ -465,6 +480,18 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     // follows the same rule (ADR-0157 D2).
     sentPendingRef.current = true; // FRE-1995: the next render pins this message to the top.
     sendMessage(text, sessionId, pendingSelection ?? undefined, attachments, effort.sendLevel);
+  };
+
+  // FRE-1997: a message sent while a turn runs waits on the server. It does not pin to the top: the
+  // page stays where it is. When the turn ended meanwhile, it goes out as an ordinary send.
+  const [restored, setRestored] = useState<RestoredDraft | null>(null);
+  const handleQueue = (text: string, attachments: UploadedAttachment[]) => {
+    if (!sessionId) return;
+    void queue.enqueue(text, attachments).then((outcome) => {
+      if (outcome === 'no_turn_running') handleSend(text, attachments);
+      // The call failed: the composer was cleared at the send, so the text goes back into it.
+      else if (outcome === 'failed') setRestored((p) => ({ id: (p?.id ?? 0) + 1, text, attachments }));
+    });
   };
 
   const handleInterruptChoice = (choice: string) => {
@@ -813,6 +840,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           </div>
         )}
 
+        <QueuedMessages items={queue.items} notice={queue.notice} onEdit={queue.edit} onDelete={queue.remove} onSendDrafts={queue.sendDrafts} />
         <div ref={bottomRef} />
         {/* FRE-1995: space below the content, so that a sent message can reach the top. */}
         <div ref={spacerRef} aria-hidden="true" />
@@ -874,6 +902,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           }
           isStreaming={isStreaming}
           onStop={sendUserCancel}
+          onQueue={queue.enabled ? handleQueue : undefined}
+          restore={restored}
           candidates={modelCandidates}
           selectedModelKey={selectedModelKey}
           modelHydrated={configHydrated || pendingSelection !== null}

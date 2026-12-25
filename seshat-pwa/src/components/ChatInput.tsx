@@ -4,6 +4,7 @@ import {
   useState,
   useRef,
   useCallback,
+  useEffect,
   type KeyboardEvent,
   type FormEvent,
   type ClipboardEvent,
@@ -15,6 +16,13 @@ import type { UploadedAttachment, UploadState } from '@/lib/agui-client';
 import { presignUpload, uploadToR2, completeUpload } from '@/lib/agui-client';
 import { EffortSelector, type EffortSelectorProps } from './EffortSelector';
 import { ModelPicker } from './ModelPicker';
+
+/** A message that failed to leave, with its uploads (FRE-1997). A new `id` is a new restore. */
+export interface RestoredDraft {
+  id: number;
+  text: string;
+  attachments: UploadedAttachment[];
+}
 
 interface ChatInputProps {
   onSend: (text: string, attachments: UploadedAttachment[]) => void;
@@ -31,6 +39,16 @@ interface ChatInputProps {
   isStreaming?: boolean;
   /** Invoked when the Stop button is tapped (sends USER_CANCEL). */
   onStop?: () => void;
+  /**
+   * FRE-1997: a message that could not be queued, to put back in the composer. A new `id` puts the
+   * text in front of what the owner typed meanwhile.
+   */
+  restore?: RestoredDraft | null;
+  /**
+   * FRE-1997: queue a message behind the running turn. When set, a Send button stands beside
+   * Stop while a turn runs, and a send then goes here and not to `onSend`. Omitted → as before.
+   */
+  onQueue?: (text: string, attachments: UploadedAttachment[]) => void;
 }
 
 const ACCEPTED_TYPES =
@@ -68,6 +86,8 @@ export function ChatInput({
   effort,
   isStreaming = false,
   onStop,
+  onQueue,
+  restore = null,
 }: ChatInputProps) {
   const [text, setText] = useState('');
   const [uploads, setUploads] = useState<UploadState[]>([]);
@@ -124,6 +144,32 @@ export function ChatInput({
     setUploads((prev) => prev.filter((u) => u.id !== id));
   };
 
+  // FRE-1997: a send that failed gives its text and uploads back. What the owner typed since goes
+  // after it, so that nothing is lost and the order is the order of writing.
+  const restoreId = restore?.id;
+  useEffect(() => {
+    if (restore === null || restoreId === undefined) return;
+    setText((now) => (now.trim() === '' ? restore.text : `${restore.text}\n\n${now}`));
+    setUploads((now) => [
+      ...restore.attachments.map(
+        (a): UploadState => ({
+          id: crypto.randomUUID(),
+          file: new File([], a.title, { type: a.content_type }),
+          status: 'complete',
+          artifact_id: a.artifact_id,
+        }),
+      ),
+      ...now,
+    ]);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restoreId]);
+
   // ---------------------------------------------------------------------------
   // Send
   // ---------------------------------------------------------------------------
@@ -142,7 +188,7 @@ export function ChatInput({
         title: u.file.name,
       }));
 
-    onSend(trimmed, completed);
+    (isStreaming && onQueue ? onQueue : onSend)(trimmed, completed);
     setText('');
     setUploads([]);
     if (textareaRef.current) {
@@ -374,7 +420,44 @@ export function ChatInput({
 
             <div className="flex-1" />
 
-            {isStreaming ? (
+            {/* FRE-1997: while a turn runs, Send keeps a message for the end of the turn. Stop and
+                Send must not be taken for each other: a wrong tap would stop a turn of many
+                minutes. Send keeps the look of Send (the dark circle at the right edge). Stop is
+                an outline in red, on its left, 16 px away. Both are 44 px, the size of a thumb. */}
+            {isStreaming && onQueue && (
+              <div className="flex flex-shrink-0 items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => onStop?.()}
+                  aria-label="Stop generating"
+                  title="Stop"
+                  className="w-11 h-11 rounded-full flex items-center justify-center border-2 border-red-600 text-red-600 bg-transparent hover:bg-red-600/10 transition-colors cursor-pointer"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
+                    <rect x="5" y="5" width="10" height="10" rx="1.5" />
+                  </svg>
+                </button>
+                <button
+                  type="submit"
+                  disabled={!canSend}
+                  aria-label="Queue message"
+                  title="Send after the answer (⌘+Enter)"
+                  className={`w-11 h-11 rounded-full flex items-center justify-center transition-all duration-150 ${
+                    canSend ? 'bg-ink hover:opacity-90 text-bg cursor-pointer' : 'bg-line text-ink-muted cursor-not-allowed'
+                  }`}
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-5 h-5">
+                    <path
+                      fillRule="evenodd"
+                      d="M10 17a.75.75 0 01-.75-.75V5.612L5.29 9.77a.75.75 0 01-1.08-1.04l5.25-5.5a.75.75 0 011.08 0l5.25 5.5a.75.75 0 11-1.08 1.04L10.75 5.612V16.25A.75.75 0 0110 17z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                </button>
+              </div>
+            )}
+
+            {isStreaming && onQueue ? null : isStreaming ? (
               <button
                 type="button"
                 onClick={() => onStop?.()}

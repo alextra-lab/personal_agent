@@ -124,3 +124,51 @@ async def test_the_launch_hands_the_value_to_the_turn_and_returns_it(
         )
     assert launched["session_visibility"] == expected
     assert body["visibility"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("carried", "expected"), [("group", "group"), (None, "private")])
+async def test_a_queued_launch_carries_the_choice_when_the_first_turn_wrote_no_row(
+    carried: str | None, expected: str
+) -> None:
+    """A failed first "group" turn leaves no row; the queued turn still launches as group."""
+    import asyncio
+
+    from personal_agent.service import app as app_module
+    from personal_agent.service.queued_messages import TurnLaunch
+
+    seen: dict[str, Any] = {}
+
+    async def body(**kwargs: Any) -> None:
+        seen.update(kwargs)
+
+    registry = MagicMock()
+    registry.spawn = lambda coro, **_k: asyncio.get_running_loop().create_task(coro)
+    claim = AsyncMock(return_value=[MagicMock(id="m1", text="hello")])
+    launch = TurnLaunch(
+        session_id=str(uuid4()),
+        user_id=_USER.user_id,
+        user_email=None,
+        user_display_name=None,
+        probe_turn=False,
+        client_timezone=None,
+        visibility=carried,  # type: ignore[arg-type]
+    )
+    with (
+        patch.object(app_module, "claim_waiting", claim),
+        patch.object(app_module, "_process_chat_stream_background", body),
+        patch.object(app_module, "get_request_task_registry", return_value=registry),
+        patch.object(
+            app_module, "_resolve_session_selection", AsyncMock(return_value=("sel", "default"))
+        ),
+        patch.object(
+            app_module, "_resolve_session_effort", AsyncMock(return_value=("medium", "default"))
+        ),
+        patch.object(app_module, "merged_attachments", return_value=[]),
+        patch.object(app_module, "joined_text", return_value="hello"),
+        patch.object(app_module, "newest_place", return_value=(None, None)),
+        patch.object(app_module, "AsyncSessionLocal", _local(_Db(None))),
+    ):
+        assert await app_module._start_queued_turn(launch) is not None
+        await asyncio.sleep(0)
+    assert seen["session_visibility"] == expected

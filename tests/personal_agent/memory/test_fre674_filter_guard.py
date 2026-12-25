@@ -23,6 +23,7 @@ from pathlib import Path
 
 SERVICE = Path(__file__).resolve().parents[3] / "src" / "personal_agent" / "memory" / "service.py"
 _NODE = re.compile(r"\(\w*:(Turn|Session|Entity)\b")
+_GATES = ("_build_visibility_filter", "_build_entity_read_filter")
 
 ALLOWED: dict[str, str] = {
     "_build_structural_arm_query": "by-id: builds a query to which the caller adds the filter",
@@ -55,7 +56,6 @@ ALLOWED: dict[str, str] = {
     "_collect_discusses_relationship_element_ids_for_memory_query": (
         "by-id: ids of a result already filtered"
     ),
-    "_resolve_item_texts": "by-id: ids of a result already filtered",
     "get_turn_places": "by-id: ids of a result already filtered",
     "promote_entity": "write",
     "get_promotion_candidates": "by-id: the consolidation sweep, returns names for promotion only",
@@ -70,7 +70,7 @@ def _unfiltered_methods() -> dict[str, list[str]]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             body = "\n".join(lines[node.lineno - 1 : node.end_lineno])
             labels = sorted(set(_NODE.findall(body)))
-            if labels and "_build_visibility_filter" not in body:
+            if labels and not any(g in body for g in _GATES):
                 found[node.name] = labels
     return found
 
@@ -90,6 +90,48 @@ def test_the_allow_list_has_no_entry_for_a_method_that_uses_the_filter_or_is_gon
     assert not stale, (
         f"Remove these from ALLOWED (they use the filter now, or no longer exist): {stale}"
     )
+
+
+# The second guard (the review of FRE-674): a method that returns the description of an entity
+# must route it through ``_entity_description_expr`` or ``_entity_view`` (the description of an
+# entity belongs to a mark, and a user with a right to the name only does not read it). A method
+# that calls an index (``queryNodes``) must call a gate in its own body, unless the caller passes
+# the fragment in.
+_RAW_DESCRIPTION = re.compile(r"\b(?:e|node)\.description\b")
+_DESCRIPTION_GATES = ("_entity_description_expr", "_entity_view")
+RAW_DESCRIPTION_ALLOWED: dict[str, str] = {
+    "create_entity": "write",
+    "_backfill_entity_embeddings": "write: re-embeds the description of the mark of the entity",
+    "get_promotion_candidates": "by-id: the consolidation sweep, returns names for promotion only",
+}
+INDEX_ALLOWED: dict[str, str] = {
+    "_dense_vector_search_ranked": "the caller passes the visibility fragment in",
+}
+
+
+def _methods(pattern: re.Pattern[str], gates: tuple[str, ...]) -> set[str]:
+    source = SERVICE.read_text()
+    lines = source.splitlines()
+    hits: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = "\n".join(lines[node.lineno - 1 : node.end_lineno])
+            if pattern.search(body) and not any(g in body for g in gates):
+                hits.add(node.name)
+    return hits
+
+
+def test_no_method_returns_a_raw_entity_description() -> None:
+    unknown = _methods(_RAW_DESCRIPTION, _DESCRIPTION_GATES) - set(RAW_DESCRIPTION_ALLOWED)
+    assert not unknown, (
+        "These methods read e.description / node.description without _entity_description_expr "
+        f"or _entity_view. Use one of them, or add the method to RAW_DESCRIPTION_ALLOWED: {unknown}"
+    )
+
+
+def test_no_method_calls_an_index_without_a_gate() -> None:
+    unknown = _methods(re.compile(r"\.queryNodes\("), _GATES) - set(INDEX_ALLOWED)
+    assert not unknown, f"These methods call an index without a visibility gate: {unknown}"
 
 
 def test_the_guard_sees_a_method_that_skips_the_filter() -> None:

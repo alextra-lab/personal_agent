@@ -592,6 +592,7 @@ async def _process_chat_stream_background(
             async with AsyncSessionLocal() as db:
                 repo = SessionRepository(db)
                 session = await repo.get(session_uuid, user_id=user_id)
+                session_created_now = session is None
                 if not session:
                     # Create with client-provided UUID so history is addressable
                     # across turns without the client needing to track a separate DB ID.
@@ -655,6 +656,29 @@ async def _process_chat_stream_background(
                             deployment_key=primary_selection_key,
                         )
 
+                # FRE-674: tell the client the value that is STORED. Sent when this turn created
+                # the row, and when the row differs from the value this turn was launched with.
+                # A stored value that is not valid reads as private (fail closed).
+                stored_visibility = getattr(session, "visibility", None)
+                effective_visibility = (
+                    stored_visibility if stored_visibility == "group" else "private"
+                )
+                if session_created_now or effective_visibility != session_visibility:
+                    try:
+                        from personal_agent.transport.agui.transport import (
+                            emit_session_visibility,
+                        )
+
+                        await emit_session_visibility(
+                            session_id=session_id, visibility=effective_visibility
+                        )
+                    except Exception:
+                        log.warning(
+                            "chat_stream.session_visibility_event_failed",
+                            trace_id=trace_id,
+                            exc_info=True,
+                        )
+                session_visibility = effective_visibility  # the queue carries the stored value
                 stored_rows = list(session.messages or [])
                 prior_messages, messages_dropped_by_window = _apply_history_window(
                     stored_rows, settings.conversation_max_history_messages
@@ -1026,6 +1050,7 @@ async def _process_chat_stream_background(
                 user_display_name=user_display_name,
                 probe_turn=probe_turn,
                 client_timezone=client_timezone,
+                visibility="group" if session_visibility == "group" else "private",
             ),
             trace_id=trace_id,
             request_record_started_at=request_record.started_at,
@@ -1155,8 +1180,10 @@ async def _start_queued_turn(launch: TurnLaunch) -> str | None:
         )
         effort, _ = await _resolve_session_effort(launch.session_id, None, launch.user_id)
         # FRE-674: a queued message takes the value of its conversation, never a new one.
+        # The launch carries the choice of the turn before it: when that turn failed before the
+        # row existed, a conversation that the user chose as group stays group.
         conversation_visibility = await _resolve_session_visibility(
-            launch.session_id, None, launch.user_id
+            launch.session_id, launch.visibility, launch.user_id
         )
         session_uuid = UUID(launch.session_id)
         batch = await claim_waiting(session_uuid, launch.user_id, trace_id)

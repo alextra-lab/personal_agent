@@ -843,7 +843,7 @@ class TestMemoryQueries:
         async def _nonzero_embedding(*_args, **_kwargs):
             return [0.1, 0.2, 0.3, 0.4]
 
-        async def _fake_vector_candidates(_session, _embedding, _top_k):
+        async def _fake_vector_candidates(_session, _embedding, _top_k, *_rest):
             # The vector index reports this old entity as relevant across all time.
             return [{"name": entity, "score": 0.9}]
 

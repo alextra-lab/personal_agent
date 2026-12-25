@@ -29,7 +29,7 @@ import pytest
 import pytest_asyncio
 
 from personal_agent.captains_log.capture import TaskCapture
-from personal_agent.memory.models import Claim, MemoryQuery, Stance
+from personal_agent.memory.models import Claim, Entity, MemoryQuery, Stance
 from personal_agent.memory.service import MESSAGE_FULLTEXT_INDEX, MemoryService
 from personal_agent.memory.session_digest import (
     DigestItem,
@@ -165,6 +165,11 @@ async def world() -> AsyncIterator[tuple[MemoryService, World]]:
 
 
 async def _clean(s: Any) -> None:
+    await s.run(
+        "MATCH (e:Entity)-[:HAS_MARK_DESCRIPTION]->(d:EntityMarkDescription) "
+        "WHERE e.name STARTS WITH $p DETACH DELETE d",
+        p=P,
+    )
     await s.run("MATCH (n:Turn) WHERE n.turn_id STARTS WITH $p DETACH DELETE n", p=P)
     await s.run("MATCH (n:Session) WHERE n.session_id STARTS WITH $p DETACH DELETE n", p=P)
     await s.run("MATCH (n:Entity) WHERE n.name STARTS WITH $p DETACH DELETE n", p=P)
@@ -214,11 +219,29 @@ async def test_each_user_reads_their_own_turns_and_the_group_turns_only(
     assert await _entity_names(svc, names, None) == set()
 
 
+async def _descriptions(
+    svc: MemoryService, entity: str, user: uuid.UUID | None
+) -> dict[str, str | None]:
+    """The description of ``entity`` as each read path shows it to ``user``, by path name."""
+    out: dict[str, str | None] = {}
+    result = await svc.query_memory(MemoryQuery(entity_names=[entity], limit=50), **_who(user))
+    out["query_memory"] = next((e.description for e in result.entities if e.name == entity), None)
+    for label, kwargs in (("broad_types", {"entity_types": ["Concept"]}), ("broad", {})):
+        broad = await svc.query_memory_broad(limit=20000, **kwargs, **_who(user))
+        out[label] = next(
+            (e.get("description") for e in broad.get("entities", []) if e.get("name") == entity),
+            None,
+        )
+    interests = await svc.get_user_interests(limit=500, **_who(user))
+    out["interests"] = next((e.description for e in interests if e.name == entity), None)
+    return out
+
+
 @pytest.mark.asyncio
-async def test_the_private_description_of_a_shared_name_never_reaches_the_other_user(
+async def test_a_shared_name_keeps_one_description_for_each_mark_and_none_leaks(
     world: tuple[MemoryService, World],
 ) -> None:
-    """A created the name first (private). B's description is not written over it, and B never reads A's."""
+    """A named the entity first. B read it through B's own turn, and each reads their own text."""
     svc, w = world
     async with svc.driver.session() as s:
         row = await (
@@ -230,14 +253,88 @@ async def test_the_private_description_of_a_shared_name_never_reaches_the_other_
     assert row is not None
     assert row["v"] == f"private:{USER_A}"
     assert row["d"] == "A says"  # B's "B says" did not replace it
+    # The name and the type are readable through the own turn; the description is the own one.
     assert w.e_common in await _entity_names(svc, [w.e_common], USER_A)
-    assert w.e_common not in await _entity_names(svc, [w.e_common], USER_B)
-    assert (
-        await svc.resolve_message_entity_names(
-            f"tell me about {w.e_common}", trace_id="t", **_who(USER_B)
-        )
-        == []
+    assert w.e_common in await _entity_names(svc, [w.e_common], USER_B)
+    assert w.e_common not in await _entity_names(svc, [w.e_common], None)
+    for path, text in (await _descriptions(svc, w.e_common, USER_A)).items():
+        assert text == "A says", path
+    for path, text in (await _descriptions(svc, w.e_common, USER_B)).items():
+        assert text == "B says", path
+    for path, text in (await _descriptions(svc, w.e_common, None)).items():
+        assert text is None, path
+    assert await svc.resolve_message_entity_names(
+        f"tell me about {w.e_common}", trace_id="t", **_who(USER_B)
+    ) == [w.e_common]
+    # B reads the name, never the other fields of A's entity: the properties blob is left out.
+    async with svc.driver.session() as s:
+        await s.run("MATCH (e:Entity {name: $n}) SET e.properties = '{\"k\": 1}'", n=w.e_common)
+    result = await svc.query_memory(
+        MemoryQuery(entity_names=[w.e_common], limit=50), **_who(USER_B)
     )
+    assert [e.properties for e in result.entities if e.name == w.e_common] == [{}]
+
+
+@pytest.mark.asyncio
+async def test_without_an_own_description_the_other_one_is_left_out_not_guessed(
+    world: tuple[MemoryService, World],
+) -> None:
+    svc, w = world
+    async with svc.driver.session() as s:
+        await s.run(
+            "MATCH (e:Entity {name: $n})-[:HAS_MARK_DESCRIPTION]->(d) DETACH DELETE d",
+            n=w.e_common,
+        )
+    for path, text in (await _descriptions(svc, w.e_common, USER_B)).items():
+        assert text is None, path  # the name stays, the description is absent
+    assert w.e_common in await _entity_names(svc, [w.e_common], USER_B)
+    for path, text in (await _descriptions(svc, w.e_common, USER_A)).items():
+        assert text == "A says", path
+    # A group conversation that describes the entity makes that text readable by every user.
+    assert await svc.create_entity(
+        Entity(name=w.e_common, entity_type="Concept", description="Group says"),
+        visibility="group",
+    )
+    for path, text in (await _descriptions(svc, w.e_common, USER_B)).items():
+        assert text == "Group says", path
+    for path, text in (await _descriptions(svc, w.e_common, USER_A)).items():
+        assert text == "A says", path  # the entity's own mark comes before the group text
+    assert w.e_common not in await _entity_names(svc, [w.e_common], None)
+
+
+@pytest.mark.asyncio
+async def test_the_multipath_and_structural_arms_show_each_user_their_own_description(
+    world: tuple[MemoryService, World], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lexical arm, the rerank text, the structural arm and the broad entities of the fused core."""
+    from personal_agent.config.settings import get_settings
+
+    svc, w = world
+    cfg = get_settings()
+    for flag in ("multipath_recall_enabled", "lexical_arm_enabled", "structural_arm_enabled"):
+        monkeypatch.setattr(cfg, flag, True, raising=False)
+    for flag in ("multiquery_arm_enabled", "reranker_enabled"):
+        monkeypatch.setattr(cfg, flag, False, raising=False)
+    for user, expected in ((USER_A, "A says"), (USER_B, "B says")):
+        broad = await svc.query_memory_broad(
+            query_text=w.e_common, entity_types=["Concept"], limit=50, **_who(user)
+        )
+        row = next((e for e in broad["entities"] if e.get("name") == w.e_common), None)
+        assert row is not None, user  # the name is read through the own turn
+        assert row["description"] == expected, user
+        ranked = await svc.structural_recall_arm(entity_types=["Concept"], limit=500, **_who(user))
+        match = [e for e in ranked if e.name == w.e_common]
+        assert match and match[0].description == expected, user
+        assert w.e_orphan not in {e.name for e in ranked}
+    # Another user's entity stays unreadable on every one of these paths.
+    broad_a = await svc.query_memory_broad(
+        query_text=w.e_b, entity_types=["Concept"], limit=50, **_who(USER_A)
+    )
+    assert w.e_b not in {e.get("name") for e in broad_a["entities"]}
+    ranked_a = await svc.structural_recall_arm(entity_types=["Concept"], limit=500, **_who(USER_A))
+    assert w.e_b not in {e.name for e in ranked_a}
+    lexical_a = await svc.lexical_recall_arm(w.e_common, limit=20, **_who(USER_A))
+    assert lexical_a, "the lexical arm finds the name that the user reads through their own turn"
 
 
 @pytest.mark.asyncio

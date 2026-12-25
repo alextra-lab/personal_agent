@@ -128,12 +128,10 @@ async def test_the_owner_keeps_every_own_turn_and_entity_and_loses_the_other_use
     # The owner's own recall is not worse: nothing of their own is lost.
     assert before_own == own_set  # the "before" graph shows all of it
     assert after_own == before_own
-    # The entity nodes are not all kept. An entity that the OTHER user created first (Topic1 to
-    # Topic4 here) carries their mark after the script, so the owner no longer reads that node.
-    # The owner still finds their own turns about it (above). This is the known cost of the rule
-    # "an entity carries the mark of the conversation that created it" (see the PR text).
-    assert after_entities <= before_entities
-    assert before_entities - after_entities == {f"{P}_Topic{i}" for i in range(1, 5)}
+    # The owner keeps every entity: 6 of 6. An entity that the OTHER user created first carries
+    # their mark after the script, and the owner still reads its name through their own turns.
+    assert before_entities
+    assert after_entities == before_entities
     # What is the other user's alone is gone for the owner. Their group conversation stays.
     assert before_turns & set(foreign_private) == set(foreign_private)  # was visible (the leak)
     assert not after_turns & set(foreign_private)

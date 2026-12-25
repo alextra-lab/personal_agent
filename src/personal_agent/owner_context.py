@@ -16,9 +16,16 @@ for it.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextvars import ContextVar, Token
 
 from personal_agent.config import settings
+
+#: FRE-2007: per tool, the arguments that only the owner's turn may set. ``run_python`` with
+#: ``network`` reaches the services of the stack from the sandbox (the log index, the graph, the
+#: database), which hold the text of every user. The registry offers a turn of another identity the
+#: tool without these arguments, and the execution layer refuses the call before any card.
+OWNER_ONLY_ARGUMENTS: Mapping[str, tuple[str, ...]] = {"run_python": ("network",)}
 
 _OWNER_TURN: ContextVar[bool] = ContextVar("owner_turn", default=False)
 

@@ -118,9 +118,10 @@ class ToolDefinition(BaseModel):
     owner_only: bool = Field(
         False,
         description=(
-            "True for a tool that reaches the deployment owner's own account (FRE-1747). The "
-            "registry lists it only in an owner turn, and the execution layer refuses a call "
-            "from any other identity (not_available_to_identity)."
+            "True for a tool that reaches the deployment owner's own account (FRE-1747), or the "
+            "text of other users: logs, captures, telemetry files, a database, the network inside "
+            "the stack (FRE-2007). The registry lists it only in an owner turn, and the execution "
+            "layer refuses a call from any other identity (not_available_to_identity)."
         ),
     )
     skill_provided: bool = Field(

@@ -71,6 +71,7 @@ class EditError(ToolError[EditCode]):
 edit_tool = ToolDefinition(
     result_retention="session",  # FRE-1990
     name="edit",
+    owner_only=True,  # FRE-2007: it reaches text of other users
     description=(
         "Replace one exact string in an existing file with new text. "
         "Read the file first and copy old_string exactly, with its whitespace and line "

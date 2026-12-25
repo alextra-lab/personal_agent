@@ -124,6 +124,7 @@ class DevJobError(ToolError[DevJobCode]):
 
 start_dev_job_tool = ToolDefinition(
     name=TOOL_NAME,
+    owner_only=True,  # FRE-2007: it reaches text of other users
     description=(
         "Start a development agent job for a build that needs its own git repo and its own "
         "tests. kind 'page' builds or fixes one interactive HTML page, tests it in a browser, and "

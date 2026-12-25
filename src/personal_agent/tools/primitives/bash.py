@@ -156,6 +156,7 @@ class BashError(ToolError[BashCode]):
 bash_tool = ToolDefinition(
     result_retention="session",  # FRE-1990
     name="bash",
+    owner_only=True,  # FRE-2007: it reaches text of other users
     description=(
         "Run a shell command in the agent's container with /bin/bash -o pipefail -c; pipes, "
         "&&, ||, ;, redirects and globs work. "

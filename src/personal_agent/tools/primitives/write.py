@@ -59,6 +59,7 @@ class WriteError(ToolError[WriteCode]):
 write_tool = ToolDefinition(
     result_retention="session",  # FRE-1990
     name="write",
+    owner_only=True,  # FRE-2007: it reaches text of other users
     description=(
         "Write text to a file and create its parent directories. "
         "Mode 'overwrite' (the default) replaces the whole file; 'append' adds to its end. "

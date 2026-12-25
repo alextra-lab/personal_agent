@@ -350,6 +350,7 @@ async def probe_services_executor(*, ctx: TraceContext) -> dict[str, object]:
 
 probe_services_tool = ToolDefinition(
     name="probe_services",
+    owner_only=True,  # FRE-2007: it reaches text of other users
     description=(
         "Test whether Postgres, Elasticsearch, Neo4j and Redis answer, with a real connection "
         "for each. "

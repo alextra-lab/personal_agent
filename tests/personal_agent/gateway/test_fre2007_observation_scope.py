@@ -6,7 +6,7 @@ so the test shows what the filter means. Each door has a seeded failure: the sam
 filter removed must leak, otherwise the test would not see a missing filter.
 """
 
-# ruff: noqa: D101, D102, D103
+# ruff: noqa: D101, D102, D103, D107
 
 from __future__ import annotations
 

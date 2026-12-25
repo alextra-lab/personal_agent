@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from personal_agent.config import settings
 from personal_agent.config.env_loader import Environment
+from personal_agent.owner_context import OWNER_ONLY_ARGUMENTS, is_owner_turn
 from personal_agent.telemetry import get_logger
 
 if TYPE_CHECKING:
@@ -36,19 +37,125 @@ READ_SKILL_TOOL = "read_skill"
 # when an artifact is warranted. artifact_list and artifact_read only look at artifacts.
 ARTIFACT_CREATING_TOOLS = frozenset({"artifact_draft", "artifact_write"})
 
-# FRE-1900: sentences of a tool description that send the model to another tool. A probe turn
-# holds a short allow-list, so a sentence is cut when the turn does not hold a tool that it names.
-# The text must match the description of the tool word for word; a test pins that, and a test
-# checks that no probe tool definition names a registered tool that the probe does not hold.
-_CROSS_REFERENCES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+# FRE-1900: sentences of a tool description that send the model to another tool. A turn that holds
+# a short list of tools (a probe turn, and since FRE-2007 a turn of an identity that is not the
+# owner) cuts or rewrites a sentence when the turn does not hold a tool that it names. The old text
+# must match the description of the tool word for word; a test pins that, and a test checks that no
+# definition of such a turn names a tool that the turn does not hold. The last field is the text
+# that replaces the sentence ("" cuts it).
+_CROSS_REFERENCES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     (
         "web_search",
         "A question about the world goes here, not to search_memory (what this system already "
         "knows) or recall_personal_history (the user's own past conversations). ",
         ("search_memory", "recall_personal_history"),
+        "",
     ),
-    ("web_search", "To read a page whose URL you have, use fetch_url. ", ("fetch_url",)),
+    ("web_search", "To read a page whose URL you have, use fetch_url. ", ("fetch_url",), ""),
+    # FRE-2007: tools that are closed to an identity that is not the owner.
+    (
+        "get_library_docs",
+        "Do not use it for general web questions (use web_search) or for this project's own "
+        "code (use read or bash grep). ",
+        ("read", "bash"),
+        "Do not use it for general web questions (use web_search). ",
+    ),
+    (
+        "fetch_url",
+        "Use it when you have a URL and need its content: the fetched page is a citable "
+        "source, and a bash curl fetch of the same page is not. "
+        "Use web_search instead when you have no URL. Use bash curl only for a non-GET "
+        "request or one that needs custom headers, and then say in the answer that the "
+        "result is not citable. A bash curl to an outside host asks the user every time; "
+        "fetch_url does not. ",
+        ("bash",),
+        "Use it when you have a URL and need its content: the fetched page is a citable "
+        "source. Use web_search instead when you have no URL. ",
+    ),
+    (
+        "read_skill",
+        "Do not use it to read any other file (use read), or to load a skill again in the "
+        "same turn. ",
+        ("read",),
+        "Do not use it to read any other file, or to load a skill again in the same turn. ",
+    ),
+    (
+        "artifact_draft",
+        "It is for quick drafts. For a build that needs its own repo and tests (a page that must "
+        "be tested in a browser, or a Python program), use start_dev_job. ",
+        ("start_dev_job",),
+        "It is for quick drafts. ",
+    ),
+    (
+        "run_python",
+        "It is the same folder that write, edit and read use, so a file that you wrote "
+        "there is present, and a file that the script creates there stays for the next call and "
+        "the next turn. No other session can see it (on a local gateway the bash tool shares the "
+        "gateway account and can). ",
+        ("write", "edit", "read", "bash"),
+        "A file that the script creates there stays for the next call and the next turn. "
+        "No other session can see it. ",
+    ),
+    (
+        "run_python",
+        "To run tests that you wrote with write, start the runner as a child process in ",
+        ("write",),
+        "To run tests that you wrote, start the runner as a child process in ",
+    ),
+    (
+        "run_python",
+        "use bash free or ps for host metrics. ",
+        ("bash",),
+        "the host is out of reach. ",
+    ),
+    (
+        "run_python",
+        "A call with network=true gets no /workspace, because a "
+        "module planted there would run with network access: such a call starts in /sandbox, as "
+        "before. ",
+        ("bash",),
+        "",
+    ),
+    (
+        "run_python",
+        "Network is off by default, and network=true always asks the user. ",
+        ("bash",),
+        "The network is off. ",
+    ),
+    (
+        "run_python",
+        "Do not use it for shell commands that need the gateway itself "
+        "(logs, services, /app/telemetry: use bash) or to read a file (use read). ",
+        ("bash", "read"),
+        "Do not use it for shell commands that need the gateway itself. ",
+    ),
 )
+
+
+def _without_owner_only_arguments(definitions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the definitions without the arguments that only the owner's turn may set (FRE-2007).
+
+    Args:
+        definitions: The tool definitions. Not mutated.
+
+    Returns:
+        The definitions. A definition that needed no cut is the same object.
+    """
+    out: list[dict[str, Any]] = []
+    for definition in definitions:
+        closed = OWNER_ONLY_ARGUMENTS.get(definition["function"]["name"], ())
+        parameters = definition["function"].get("parameters", {})
+        properties = parameters.get("properties", {})
+        if any(arg in properties for arg in closed):
+            kept = {k: v for k, v in properties.items() if k not in closed}
+            required = [r for r in parameters.get("required", []) if r not in closed]
+            parameters = {**parameters, "properties": kept, "required": required}
+            definition = {
+                **definition,
+                "function": {**definition["function"], "parameters": parameters},
+            }
+        out.append(definition)
+    return out
 
 
 def _without_unheld_cross_references(
@@ -67,9 +174,9 @@ def _without_unheld_cross_references(
     for definition in definitions:
         name = definition["function"]["name"]
         description = definition["function"]["description"]
-        for tool, sentence, named in _CROSS_REFERENCES:
+        for tool, sentence, named, replacement in _CROSS_REFERENCES:
             if tool == name and not set(named) <= set(held):
-                description = description.replace(sentence, "")
+                description = description.replace(sentence, replacement)
         if description != definition["function"]["description"]:
             definition = {
                 **definition,
@@ -108,9 +215,16 @@ def primary_tool_definitions(
             *base,
             *(tool for tool in with_revealed if tool["function"]["name"] not in base_names),
         ]
-    if probe_tools is None:
+    if probe_tools is None and is_owner_turn():
         return base
-    probe = [tool for tool in base if tool["function"]["name"] in set(probe_tools)]
+    # FRE-2007: a turn of another identity is offered the tools that the registry lists for it
+    # (``owner_only`` tools are not in ``base``). It is not told to use a tool it does not hold, and
+    # ``read_skill`` offers only the skills whose tools it holds, as a probe turn does.
+    probe = (
+        _without_owner_only_arguments(base)
+        if probe_tools is None
+        else [tool for tool in base if tool["function"]["name"] in set(probe_tools)]
+    )
     # FRE-1900: a probe turn is not told to use a tool that it does not hold.
     probe = _without_unheld_cross_references(probe, {t["function"]["name"] for t in probe})
     # FRE-1900: read_skill offers the skills of the probe catalog, and no other.
@@ -163,11 +277,18 @@ def catalog_tool_names(
         probe_tools: The probe allow-list, for a probe turn; ``None`` for any other turn.
 
     Returns:
-        The tool names, or ``None`` for a turn that is not a probe turn: its catalog lists every
-        skill, as before (FRE-1815).
+        The tool names. For the owner's turn that is not a probe turn: ``None``, and its catalog
+        lists every skill, as before (FRE-1815). For any other identity that is not a probe turn
+        (FRE-2007): every tool that the registry lists for it, so the catalog holds no skill that
+        needs a tool that is closed to it.
     """
     if probe_tools is None:
-        return None
+        if is_owner_turn():
+            return None
+        return frozenset(
+            tool["function"]["name"]
+            for tool in registry.get_tool_definitions_for_llm(mode=mode, revealed=None)
+        )
     allowed = set(probe_tools)
     return frozenset(
         tool["function"]["name"]

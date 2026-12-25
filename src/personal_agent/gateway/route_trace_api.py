@@ -133,6 +133,7 @@ async def list_recent_route_traces(
     """Return the most recent route-trace rows, with optional boundary filters.
 
     Args:
+        request: The request, for the lookup of the session owners (FRE-2007).
         limit: Maximum rows to return (clamped to ``_MAX_LIMIT``; must be >= 1).
         label_lie: Restrict to label-lie candidates (declared expansion vs actual event).
         fallback_triggered: Restrict to turns that escalated to the primary.
@@ -176,6 +177,7 @@ async def list_route_traces_by_session(
     """Return a session's route-trace rows, newest first.
 
     Args:
+        request: The request, for the lookup of the session owners (FRE-2007).
         session_id: The owning session identifier (UUID string).
         limit: Maximum rows to return (clamped to ``_MAX_LIMIT``; must be >= 1).
         token: Validated bearer token with ``observations:read`` scope.
@@ -225,6 +227,7 @@ async def get_route_trace(
     plus one segment row per sub-agent, so this returns a list (turn-level first).
 
     Args:
+        request: The request, for the lookup of the session owners (FRE-2007).
         trace_id: The turn trace identifier (UUID string).
         token: Validated bearer token with ``observations:read`` scope.
         scope: The rows that the caller may read (FRE-2007).

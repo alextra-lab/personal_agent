@@ -24,7 +24,7 @@ from personal_agent.brainstem import ModeManager, get_mode_manager
 from personal_agent.config import load_governance_config, settings
 from personal_agent.config.governance_loader import LiveGovernanceConfig
 from personal_agent.governance.models import GovernanceConfig, Mode
-from personal_agent.owner_context import is_owner_turn
+from personal_agent.owner_context import OWNER_ONLY_ARGUMENTS, is_owner_turn
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import (
     POLICY_VIOLATION,
@@ -1068,6 +1068,13 @@ async def _check_permissions(
     )
 
 
+def _argument_is_on(value: object) -> bool:
+    """Return whether a model-supplied flag is on. A string such as ``"false"`` is off."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false", "0", "no", "off")
+    return bool(value)
+
+
 class ToolExecutionLayer:
     """Handles tool invocation with governance, validation, and telemetry."""
 
@@ -1303,6 +1310,33 @@ class ToolExecutionLayer:
                     f"{tool_name} is not available to this identity.",
                     retryable=False,
                     next_action=f"Do not call {tool_name}. Use another tool, or answer without one.",
+                ),
+                trace_ctx=trace_ctx,
+            )
+
+        # 1a'. FRE-2007: an argument that opens the network from the sandbox into the stack (the
+        # Docker network of the services) is for the owner's turn only. The sandbox with no
+        # network stays open to every identity. The refusal comes before the permission card, so
+        # no one is asked to approve a call that cannot run.
+        if (
+            tool_name in OWNER_ONLY_ARGUMENTS
+            and not is_owner_turn()
+            and any(_argument_is_on(arguments.get(arg)) for arg in OWNER_ONLY_ARGUMENTS[tool_name])
+        ):
+            log.warning(
+                POLICY_VIOLATION,
+                tool_name=tool_name,
+                reason="argument_is_owner_only",
+                trace_id=trace_ctx.trace_id,
+                session_id=session_id,
+            )
+            return _failed(
+                tool_name,
+                dispatch_error(
+                    "not_available_to_identity",
+                    f"{tool_name} with this argument is not available to this identity.",
+                    retryable=False,
+                    next_action=f"Call {tool_name} again without the argument, or answer without it.",
                 ),
                 trace_ctx=trace_ctx,
             )

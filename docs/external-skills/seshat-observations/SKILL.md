@@ -7,7 +7,11 @@ description: Queries Seshat execution traces, telemetry, cost metrics and perfor
 
 # SKILL: Seshat Observations & Performance Metrics
 
-> **Auth:** `SESHAT_API_TOKEN` (Gateway API)
+> **Auth:** `SESHAT_API_TOKEN` (Gateway API). The token needs the scope `observations:read` **and**
+> `observations:read_all` (FRE-2007). Without `observations:read_all` a caller reads only the rows of
+> its own user, by the verified login identity, and an agent with no login gets 401. The scope
+> `observations:read_all` is for a caller with no person behind it. The token of the app page never
+> holds it.
 > **ADR:** `docs/architecture_decisions/ADR-0050-remote-agent-harness-integration.md`
 
 Query execution traces, telemetry data, cost metrics, and performance observations.

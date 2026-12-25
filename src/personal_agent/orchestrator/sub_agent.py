@@ -119,6 +119,7 @@ from personal_agent.orchestrator.worker_types import (
     render_report_instruction,
     render_worker_report_summary,
 )
+from personal_agent.owner_context import is_owner_turn
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import BROKEN_TOOL_CALL_REPLY
 from personal_agent.telemetry.trace import TraceContext
@@ -323,7 +324,12 @@ def _build_tool_defs(tool_names: list[str]) -> list[dict[str, Any]] | None:
         mode=None, include_worker_only=True, revealed=None
     )
     defs = [d for d in all_defs if d.get("function", {}).get("name") in granted]
-    return [_with_visible_skills(d, tool_names) for d in defs] or None
+    held = tool_names
+    if not is_owner_turn():
+        # FRE-2007: the registry left out the tools that are closed to this identity. The skills
+        # that the helper may read are those of the tools that it holds, not of its grant.
+        held = [d["function"]["name"] for d in defs]
+    return [_with_visible_skills(d, held) for d in defs] or None
 
 
 def _visible_skill_names(tool_names: list[str]) -> list[str]:

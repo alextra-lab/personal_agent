@@ -166,6 +166,9 @@ async def search_memory_executor(
 
     Returns:
         Dict with matched_turns (entity path) or entities/sessions/recent_turns (broad path).
+        With ``memory_search_passages_enabled`` on, it also holds ``passages`` (FRE-2001): parts
+        of the original messages that fit the query, from all history unless ``recency_days`` is
+        positive, and never from the current conversation.
         Raises ToolExecutionError when memory service is unavailable.
     """
     # FRE-1969: the model's name is ``query``; the recall code below says ``query_text``.

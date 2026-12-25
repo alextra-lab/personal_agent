@@ -256,27 +256,157 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     );
   }, [messages]);
 
+  // FRE-1995: the list does not move while an answer streams, so that the owner can read from
+  // the first line. Three causes move it, and each has its own rule:
+  //  - 'pinned': the owner sent a message. It moves to the top once, and the answer grows below.
+  //  - a card or an error arrives: it scrolls into view (the effect below).
+  //  - 'follow': the owner is at the end. The view follows the text, until the owner scrolls up.
+  // 'free' is the state after the owner scrolled away from the end: nothing moves the list.
+  // Every move is instant. A smooth scroll in flight would read as a scroll of the owner.
+  const listRef = useRef<HTMLElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const spacerRef = useRef<HTMLDivElement>(null);
+  const scrollModeRef = useRef<'pinned' | 'follow' | 'free'>('follow');
+  const sentPendingRef = useRef(false);
+  const anchorIdRef = useRef<string | null>(null);
+  const lastInputAtRef = useRef(0);
+  const touchingRef = useRef(false);
+  const [endOutOfView, setEndOutOfView] = useState(false);
+
+  const stampOwnerInput = useCallback(() => {
+    lastInputAtRef.current = Date.now();
+  }, []);
+
+  // True when the end of the content is in the visible list.
+  const isAtEnd = useCallback((): boolean => {
+    const list = listRef.current;
+    const end = bottomRef.current;
+    if (!list || !end) return true;
+    return end.getBoundingClientRect().top - list.getBoundingClientRect().bottom <= 24;
+  }, []);
+
+  const scrollToEnd = useCallback((behavior: ScrollBehavior) => {
+    const list = listRef.current;
+    const end = bottomRef.current;
+    if (!list || !end) return;
+    const delta = end.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+    if (delta <= 0) return;
+    // scrollTo is missing in jsdom.
+    if (typeof list.scrollTo === 'function') list.scrollTo({ top: list.scrollTop + delta, behavior });
+    else list.scrollTop += delta;
+  }, []);
+
+  const anchorElement = useCallback((): Element | null => {
+    const id = anchorIdRef.current;
+    return id === null ? null : (listRef.current?.querySelector(`[data-message-id="${id}"]`) ?? null);
+  }, []);
+
+  // The space below the content that lets the sent message reach the top, also when the answer is
+  // still short. It shrinks as the answer grows, and is zero once the answer fills the list.
+  const fitSpacer = useCallback(() => {
+    const list = listRef.current;
+    const spacer = spacerRef.current;
+    if (!list || !spacer) return;
+    const anchor = anchorElement();
+    const needed =
+      anchor === null
+        ? 0
+        : list.clientHeight - (spacer.getBoundingClientRect().top - anchor.getBoundingClientRect().top);
+    spacer.style.height = `${Math.max(0, Math.ceil(needed))}px`;
+  }, [anchorElement]);
+
+  const pinAnchorToTop = useCallback(() => {
+    const list = listRef.current;
+    const anchor = anchorElement();
+    if (!list || !anchor) return;
+    list.scrollTop += anchor.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  }, [anchorElement]);
+
+  // The session changed: the new one shows its end.
+  useLayoutEffect(() => {
+    scrollModeRef.current = 'follow';
+    anchorIdRef.current = null;
+    sentPendingRef.current = false;
+  }, [sessionId]);
+
+  // After each render: keep the space below, apply the mode, and show the button when needed.
+  // It has no dependency list on purpose: any render can change the height of the content. The
+  // state it sets bails out when the value is the same, so there is no chain of updates.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    if (sentPendingRef.current) {
+      sentPendingRef.current = false;
+      anchorIdRef.current = messages.findLast((m) => m.role === 'user')?.id ?? null;
+      scrollModeRef.current = 'pinned';
+      fitSpacer();
+      pinAnchorToTop();
+    } else {
+      fitSpacer();
+      if (scrollModeRef.current === 'follow') scrollToEnd('auto');
+    }
+    setEndOutOfView(!isAtEnd());
+  });
+
+  // The height of the list changes when the on-screen keyboard shows or closes.
   useEffect(() => {
-    // block: 'nearest' — the default 'start' computes a nonzero scroll delta
-    // for every scrollable ancestor in the chain, including the document
-    // itself. 'nearest' still walks the same chain, but for an ancestor
-    // where the target is already (or becomes, after the nested message
-    // list scrolls) within view, it computes zero movement — so in practice
-    // the document itself never moves (FRE-1266 AC-1).
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [
-    messages,
-    activeTools,
-    phases,
-    pendingConstraint,
-    // FRE-1974: both cards stand in the message list and arrive last. Without them here, the
-    // card stays below the visible area while the footer says "Waiting for your choice".
-    pendingQuestion,
-    pendingInterrupt,
-    classifiedError,
-    devJob,
-  ]);
+    const list = listRef.current;
+    if (!list || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      fitSpacer();
+      if (scrollModeRef.current === 'pinned') pinAnchorToTop();
+      else if (scrollModeRef.current === 'follow') scrollToEnd('auto');
+      setEndOutOfView(!isAtEnd());
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [fitSpacer, pinAnchorToTop, scrollToEnd, isAtEnd]);
+
+  // Keys that scroll the list when no input has the focus.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // A key that the owner types in the composer does not scroll the list.
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
+        return;
+      }
+      if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(e.key)) stampOwnerInput();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [stampOwnerInput]);
+
+  // Only a scroll that follows an input of the owner changes the mode. A scroll that the browser
+  // makes alone (the list gets shorter, the keyboard closes) does not.
+  const handleListScroll = () => {
+    const atEnd = isAtEnd();
+    const ownerInput = touchingRef.current || Date.now() - lastInputAtRef.current < 2000;
+    if (ownerInput) scrollModeRef.current = atEnd ? 'follow' : 'free';
+    setEndOutOfView(!atEnd);
+  };
+
+  const handleScrollToEnd = () => {
+    scrollModeRef.current = 'follow';
+    scrollToEnd('auto');
+  };
+
+  // A card that needs the owner, and an error, scroll into view when they arrive.
+  // block: 'nearest' — the default 'start' computes a nonzero scroll delta for every scrollable
+  // ancestor in the chain, including the document itself. 'nearest' computes zero movement for an
+  // ancestor where the target is already in view, so the document itself never moves (FRE-1266 AC-1).
+  const cardKey = [
+    pendingConstraint?.request_id,
+    pendingQuestion?.request_id,
+    pendingInterrupt?.context,
+    classifiedError?.reason,
+    devJob === null ? undefined : `${devJob.job_id}:${devJob.state}`,
+  ].join('|');
+  useEffect(() => {
+    if (cardKey === '||||') return;
+    scrollModeRef.current = 'follow';
+    // FRE-1974: both cards stand in the message list and arrive last. Without this, the card
+    // stays below the visible area while the footer says "Waiting for your choice".
+    bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+  }, [cardKey]);
 
   // FRE-1874: the composer waits for a live question card; the card reports its own expiry.
   const [expiredQuestionId, setExpiredQuestionId] = useState<string | null>(null);
@@ -294,6 +424,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     // ADR-0121 §4: send the picker's choice so a NEW session adopts it; the
     // server ignores it for an existing session (stored selection wins). The effort level
     // follows the same rule (ADR-0157 D2).
+    sentPendingRef.current = true; // FRE-1995: the next render pins this message to the top.
     sendMessage(text, sessionId, pendingSelection ?? undefined, attachments, effort.sendLevel);
   };
 
@@ -466,7 +597,25 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
       {/* overflow-x-hidden (FRE-1651): `overflow-y-auto` alone makes the computed
           overflow-x `auto` too, so one wide child scrolled the whole list sideways.
           Wide tables and display math scroll inside their own boxes instead. */}
-      <main className="relative flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent">
+      <main
+        ref={listRef}
+        onScroll={handleListScroll}
+        onWheel={stampOwnerInput}
+        onPointerDown={stampOwnerInput}
+        onTouchStart={() => {
+          touchingRef.current = true;
+          stampOwnerInput();
+        }}
+        onTouchEnd={() => {
+          touchingRef.current = false;
+          stampOwnerInput();
+        }}
+        onTouchCancel={() => {
+          touchingRef.current = false;
+          stampOwnerInput();
+        }}
+        className="relative flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent"
+      >
         {/* FRE-236: reconnecting banner — shown when WS was lost mid-turn */}
         {isReconnecting && (
           <div className="sticky top-0 z-10 px-4 py-2 bg-amber-900/80 backdrop-blur-sm text-amber-200 text-xs text-center border-b border-amber-800/50">
@@ -619,10 +768,33 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         )}
 
         <div ref={bottomRef} />
+        {/* FRE-1995: space below the content, so that a sent message can reach the top. */}
+        <div ref={spacerRef} aria-hidden="true" />
+        {/* FRE-1995: the way back to the end. It sticks to the bottom edge of the list, with no
+            height of its own, so it never covers the composer and takes no room. It shows only
+            while the end is out of the view. */}
+        {endOutOfView && (
+          <div className="sticky bottom-3 z-10 h-0 flex justify-center">
+            <button
+              type="button"
+              onClick={handleScrollToEnd}
+              aria-label="Scroll to the end"
+              className="-translate-y-full w-10 h-10 rounded-full flex items-center justify-center bg-surface text-ink border border-line shadow-md hover:bg-bg transition-colors"
+            >
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M10 4v12M4.5 11 10 16.5 15.5 11" />
+              </svg>
+            </button>
+          </div>
+        )}
       </main>
 
       {/* Footer — safe-area bottom padding handled inside ChatInput */}
-      <footer className="flex-shrink-0">
+      {/* FRE-1996: the footer never takes more than 60 percent of the screen. The live surfaces
+          above the composer scroll inside their own box when they are taller; the composer stays
+          in view, and its pop-ups are not clipped. */}
+      <footer className="flex max-h-[60%] flex-shrink-0 flex-col">
+        <div className="min-h-0 overflow-y-auto overflow-x-hidden">
         {/* Persistent turn-status bar, co-located with the input controls.
             Stays visible after streaming ends (shows the last turn's metrics);
             self-hides only until the first turn produces a turn_status. */}
@@ -639,6 +811,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
             {!liveNotesMessage && <ToolIndicator tools={activeTools} />}
           </>
         )}
+        </div>
         <ChatInput
           onSend={handleSend}
           // Block Send only while a decision is pending; streaming shows Stop,

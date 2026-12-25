@@ -8,7 +8,7 @@
  * progress bar / percentage (ADR §4 — explicitly forbidden).
  */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { act } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -26,6 +26,11 @@ function node(overrides: Partial<PhaseNode>): PhaseNode {
     endedAt: null,
     ...overrides,
   };
+}
+
+/** FRE-1996: the rows of finished steps stand in the list, which is closed until the owner opens it. */
+function openList(): void {
+  fireEvent.click(screen.getByRole('button', { name: /steps? done/ }));
 }
 
 beforeEach(() => {
@@ -56,6 +61,7 @@ describe('PhaseIndicator', () => {
         phases={[node({ state: 'completed', endedAt: new Date('2026-07-25T10:00:03.000Z').getTime() })]}
       />,
     );
+    openList();
     const row = screen.getByTestId('phase-p1');
     expect(row).toHaveAttribute('data-state', 'completed');
     expect(row.textContent).toMatch(/3s/);
@@ -100,6 +106,7 @@ describe('PhaseIndicator', () => {
       node({ phaseId: 'c2', phase: 'sub_agent', parentId: 'e1', state: 'running', detail: 'competitor set' }),
     ];
     render(<PhaseIndicator phases={phases} />);
+    openList();
 
     const parent = screen.getByTestId('phase-e1');
     const child1 = screen.getByTestId('phase-c1');
@@ -128,6 +135,7 @@ describe('PhaseIndicator', () => {
       node({ phaseId: 's2', phase: 'synthesis', detail: 'round 2', state: 'running' }),
     ];
     render(<PhaseIndicator phases={phases} />);
+    openList();
 
     const first = screen.getByTestId('phase-s1').textContent ?? '';
     const second = screen.getByTestId('phase-s2').textContent ?? '';
@@ -171,5 +179,88 @@ describe('PhaseIndicator', () => {
 
     expect(second).toBeGreaterThan(first);
     expect(second - first).toBeGreaterThanOrEqual(30);
+  });
+});
+
+describe('PhaseIndicator, a turn with many steps (FRE-1996)', () => {
+  const done = (id: string, detail: string) =>
+    node({ phaseId: id, phase: 'synthesis', detail, state: 'completed', endedAt: new Date('2026-07-25T10:00:03.000Z').getTime() });
+
+  it('closed: shows the running step and the count of finished steps, and no row of a finished step', () => {
+    render(<PhaseIndicator phases={[done('a', 'round 1'), done('b', 'round 2'), node({ phaseId: 'c', phase: 'synthesis', detail: 'round 3' })]} />);
+    expect(screen.getByTestId('phase-c')).toHaveAttribute('data-state', 'running');
+    expect(screen.getByRole('button', { name: '2 steps done' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('phase-a')).toBeNull();
+    expect(screen.queryByTestId('phase-b')).toBeNull();
+  });
+
+  it('says "1 step done" in the singular', () => {
+    render(<PhaseIndicator phases={[done('a', 'round 1')]} />);
+    expect(screen.getByRole('button', { name: '1 step done' })).toBeInTheDocument();
+  });
+
+  it('a tap opens the list, and a second tap closes it; the control states it', () => {
+    render(<PhaseIndicator phases={[done('a', 'round 1'), node({ phaseId: 'c', phase: 'synthesis', detail: 'round 3' })]} />);
+    const toggle = screen.getByRole('button', { name: /steps? done/ });
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('phase-a')).toBeInTheDocument();
+    expect(screen.getByTestId('phase-list')).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('phase-a')).toBeNull();
+    expect(screen.queryByTestId('phase-list')).toBeNull();
+  });
+
+  it('several helpers at the same time: one line with their number and the time', () => {
+    const phases: PhaseNode[] = [
+      node({ phaseId: 'e', phase: 'expansion', detail: '3 helpers' }),
+      node({ phaseId: 'h1', phase: 'sub_agent', parentId: 'e', detail: 'Survey of harbor records' }),
+      node({ phaseId: 'h2', phase: 'sub_agent', parentId: 'e', detail: 'Tally of lantern prices' }),
+      node({ phaseId: 'h3', phase: 'sub_agent', parentId: 'e', detail: 'Map of ferry routes' }),
+    ];
+    render(<PhaseIndicator phases={phases} />);
+    const line = screen.getByTestId('phase-helpers');
+    expect(line.textContent).toMatch(/3 helpers work/);
+    expect(line.textContent).toMatch(/5s/);
+    expect(screen.queryByTestId('phase-h1')).toBeNull();
+    // No finished step yet: nothing to open.
+    expect(screen.queryByRole('button', { name: /steps? done/ })).toBeNull();
+  });
+
+  it('a failed or cancelled step shows without opening the list', () => {
+    const at = new Date('2026-07-25T10:00:02.000Z').getTime();
+    render(
+      <PhaseIndicator
+        phases={[
+          done('a', 'round 1'),
+          node({ phaseId: 'bad', phase: 'artifact_build', state: 'error', endedAt: at }),
+          node({ phaseId: 'stop', phase: 'sub_agent', detail: 'Map of ferry routes', state: 'cancelled', endedAt: at }),
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('phase-bad')).toHaveAttribute('data-state', 'error');
+    expect(screen.getByTestId('phase-stop')).toHaveAttribute('data-state', 'cancelled');
+    expect(screen.getByRole('button', { name: '1 step done' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('"Waiting for your choice" as the running step shows in the closed form', () => {
+    render(<PhaseIndicator phases={[done('a', 'round 1'), node({ phaseId: 'w', phase: 'waiting_for_choice' })]} />);
+    expect(screen.getByTestId('phase-w').textContent).toContain('Waiting for your choice');
+  });
+
+  it('the list starts closed for each turn', () => {
+    const turn = [done('a', 'round 1'), node({ phaseId: 'c', phase: 'synthesis', detail: 'round 3' })];
+    const { rerender } = render(<PhaseIndicator phases={turn} />);
+    openList();
+    expect(screen.getByTestId('phase-list')).toBeInTheDocument();
+
+    // A new turn clears the phases, then new ones arrive.
+    rerender(<PhaseIndicator phases={[]} />);
+    rerender(<PhaseIndicator phases={turn} />);
+    expect(screen.queryByTestId('phase-list')).toBeNull();
+    expect(screen.getByRole('button', { name: /steps? done/ })).toHaveAttribute('aria-expanded', 'false');
   });
 });

@@ -11,17 +11,23 @@ a conversation carries the matching mark: ``private:<user_id>`` or ``group``. Th
      conversation. A turn or session node with no session row in Postgres takes
      ``private:<its own user_id>`` when it has one, else ``private:none`` (readable by nobody).
      Session ids are compared in their normalised form in every step.
-  3. ``Entity.visibility``: the mark of the turn that wrote the current description (the
-     ``source_trace_id`` of the newest ``EntityDescriptionVersion``), else of the turn that
-     created the entity (``originating_trace_id``), else of the first turn that discusses it.
-     When the turn that created the entity has another mark, its description (the oldest
-     version) is kept for that mark in an ``EntityMarkDescription`` node (``backfilled``), so
-     the user of the first turn keeps their text. A user that discusses the entity reads its
-     name through their own turns (the read rule, ``CONVERSATION_VISIBILITY.md``). An entity
-     with no origin, no mark and no turn is counted (``entities_orphan``) and stays unmarked
-     (fail closed); ``--seed-entities N`` marks them ``group`` when the count is exactly N.
-     An entity that has an origin and cannot be resolved stays unmarked (counted).
-     Entities that are ``group`` or ``public`` already and have no turn are counted too.
+  3. ``Entity.visibility``: the mark of the turn that wrote the current description. The origin
+     turn (``originating_trace_id``) wrote the oldest text; the ``source_trace_id`` of an
+     ``EntityDescriptionVersion`` names the turn that wrote the text that replaced it, so the
+     newest version names the writer of the current text. Without a version the origin turn
+     decides, else the first turn that discusses the entity. A writer that no turn resolves
+     leaves the entity unmarked and counted (``entities_unresolved``); there is no fall back to
+     the origin turn, because that could show the text of one user to another.
+     Each other writer keeps their newest text in an ``EntityMarkDescription`` node
+     (``backfilled``), also a user who wrote a middle version. A text whose writer is not known
+     is stored for nobody and counted (``texts_unattributed``). A user that discusses the
+     entity reads its name through their own turns (the read rule,
+     ``CONVERSATION_VISIBILITY.md``). An entity with no origin, no writer and no turn is counted
+     (``entities_orphan``) and stays unmarked (fail closed); ``--seed-entities N`` marks them
+     ``group`` when the count is exactly N. Entities that are ``group`` or ``public`` with no
+     turn and no writer lose the mark (nobody chose Group), unless ``--keep-open-entities``.
+     All of it is computed from Postgres and the graph before the write, so a dry run prints
+     the future counts (entities per user, ``group``/``public``, left unmarked).
   3b. ``Fact.visibility`` (FRE-2002): the mark of the turn that stated the fact.
   4. ``HAS_STANCE`` edges: an edge that sits on the owner node but came from the turn of
      another user (the edge ``trace_id`` is the turn id) moves to the Person node of that
@@ -59,6 +65,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -103,8 +110,17 @@ class BackfillReport:
             kept for that mark.
         entities_orphan: Entities with no origin, no mark and no turn (fail closed).
         entities_seed: Of those, the entities set to ``group`` by ``--seed-entities``.
-        entities_unmarked: Entities that are still unmarked after the run (readable by nobody).
-        entities_open_without_turn: Entities marked ``group`` or ``public`` with no turn.
+        entities_unmarked: Entities that are (or, in a dry run, will be) unmarked after the run:
+            readable by nobody, but through the turns of their users.
+        entities_unresolved: Entities whose description has an author claim (an origin turn or a
+            version) that no turn resolves. They are left unmarked, and never take the mark of
+            the origin turn.
+        entities_open_without_turn: Entities marked ``group`` or ``public`` with no turn and no
+            writer. Nobody chose Group for them: they lose the mark, unless ``keep_open_entities``.
+        entities_per_user: Entities that carry (or will carry) each user's private mark, as a
+            list of counts, the largest first. No user id.
+        entities_group: Entities that carry (or will carry) ``group`` or ``public``.
+        texts_unattributed: Old description texts whose writer is not known. They go to nobody.
         facts_marked: ``Fact`` nodes (FRE-2002) that got the mark of their turn.
         stances_moved: Stance edges moved from the owner node to the node of their user.
         stances_unmoved: Stance edges of another user that stay on the owner node (no Person).
@@ -127,7 +143,11 @@ class BackfillReport:
     entities_orphan: int = 0
     entities_seed: int = 0
     entities_unmarked: int = 0
+    entities_unresolved: int = 0
     entities_open_without_turn: int = 0
+    entities_per_user: tuple[int, ...] = ()
+    entities_group: int = 0
+    texts_unattributed: int = 0
     facts_marked: int = 0
     stances_moved: int = 0
     stances_unmoved: int = 0
@@ -220,7 +240,7 @@ async def _revert(neo4j: AsyncDriver, *, scope_set: set[str] | None) -> Backfill
                 f"  AND ($scope IS NULL OR coalesce(x.session_id, x.originating_session_id) IN $scope)\n",
                 "SET x.visibility = CASE WHEN x.visibility_before = $none THEN null\n"
                 "                       ELSE x.visibility_before END\n"
-                "REMOVE x.visibility_before\n",
+                "REMOVE x.visibility_before, x.seeded_group\n",
                 apply=True,
                 scope=scope,
                 none=_NO_VALUE,
@@ -296,6 +316,7 @@ async def run_backfill(
     database_url: str | None = None,
     max_unowned_turns: int | None = None,
     seed_entities: int | None = None,
+    keep_open_entities: bool = False,
 ) -> BackfillReport:
     """Count, and with ``apply`` write, the backfill of owner and mark (or ``revert`` it).
 
@@ -310,6 +331,8 @@ async def run_backfill(
             ``private:none``. ``None`` sets no limit (the CLI requires a value with ``--apply``).
         seed_entities: Mark the entities with no origin, no mark and no turn as ``group`` when
             their count is exactly this number. ``None`` leaves them unmarked.
+        keep_open_entities: Keep the ``group``/``public`` mark of entities that have no turn and
+            no writer. By default they lose it (nobody chose Group for them).
 
     Returns:
         The counts of the run.
@@ -336,6 +359,7 @@ async def run_backfill(
             batch_sessions,
             max_unowned_turns=max_unowned_turns,
             seed_entities=seed_entities,
+            keep_open_entities=keep_open_entities,
         )
     finally:
         if own_driver:
@@ -358,10 +382,194 @@ async def run_backfill(
     return report
 
 
-_ORPHAN_MATCH = (
-    "MATCH (e:Entity) WHERE e.visibility IS NULL AND e.originating_trace_id IS NULL\n"
-    "  AND NOT (e)<-[:DISCUSSES]-(:Turn)\n"
+@dataclass(frozen=True)
+class _EntityPlan:
+    """What step 3 will write for the entities, computed from Postgres and the graph (read only)."""
+
+    mark_rows: list[dict[str, Any]]
+    mark_description_rows: list[dict[str, Any]]
+    orphans: int
+    seed_rows: list[dict[str, Any]]
+    entities_marked: int
+    entities_split: int
+    unresolved: int
+    open_without_turn: int
+    texts_unattributed: int
+    unmarked: int
+    per_user: tuple[int, ...]
+    group: int
+
+
+_ENTITY_QUERY = (
+    "MATCH (e:Entity) WHERE e.user_id IS NULL\n"
+    "OPTIONAL MATCH (e)-[:HAD_DESCRIPTION]->(v:EntityDescriptionVersion)\n"
+    "WITH e, v ORDER BY v.valid_to ASC\n"
+    "WITH e, collect(CASE WHEN v IS NULL THEN null ELSE "
+    "{text: v.text, confidence: v.confidence, src: v.source_trace_id} END) AS versions\n"
+    "OPTIONAL MATCH (e)<-[:DISCUSSES]-(dt:Turn)\n"
+    "WITH e, versions, dt ORDER BY dt.timestamp\n"
+    "WITH e, versions, head(collect(dt.turn_id)) AS first_turn\n"
+    "RETURN e.name AS name, e.visibility AS mark, e.originating_trace_id AS origin,\n"
+    "       e.seeded_group AS seeded, versions, first_turn,\n"
+    "       [(e)-[:HAS_MARK_DESCRIPTION]->(d:EntityMarkDescription) | d.visibility] AS md_marks"
 )
+
+
+async def _turn_facts(
+    session: AsyncSession, ids: set[str]
+) -> dict[str, tuple[str | None, str | None]]:
+    """Read ``turn_id -> (session_id, user_id)`` for the turns that name a writer."""
+    found: dict[str, tuple[str | None, str | None]] = {}
+    for batch in _batches(sorted(ids), 5000):
+        for rec in await (
+            await session.run(
+                "MATCH (t:Turn) WHERE t.turn_id IN $ids "
+                "RETURN t.turn_id AS id, t.session_id AS sid, t.user_id AS uid",
+                ids=list(batch),
+            )
+        ).data():
+            found[str(rec["id"])] = (
+                None if rec["sid"] is None else str(rec["sid"]),
+                None if rec["uid"] is None else str(rec["uid"]),
+            )
+    return found
+
+
+async def _plan_entities(
+    session: AsyncSession,
+    rows: dict[str, tuple[str, str]],
+    scope: list[str] | None,
+    *,
+    seed: bool,
+    keep_open_entities: bool,
+) -> _EntityPlan:
+    """Compute the marks and the per-mark descriptions of step 3, without a write.
+
+    The mark of a turn comes from Postgres (the session row), or from the turn's own user, or it
+    is ``private:none``: the value that step 2 writes. So a dry run knows the future marks before
+    any turn carries them.
+
+    The writers of the texts: the origin turn wrote the oldest text; the ``source_trace_id`` of
+    a version names the turn that wrote the text that replaced it. The entity takes the mark of
+    the writer of its current text. A claim that no turn resolves (a version or an origin turn
+    that does not exist) leaves the entity unmarked. There is no fall back to another turn.
+
+    Args:
+        session: An open Neo4j session (read only here).
+        rows: ``normalised session_id -> (user_id, visibility)`` from Postgres.
+        scope: The session ids of the graph (as stored) the run is limited to, or ``None``.
+        seed: True when ``--seed-entities`` is given: entities with no origin and no turn get
+            ``group``.
+        keep_open_entities: Keep the mark of ``group``/``public`` entities that have no turn.
+
+    Returns:
+        The plan: rows to write, and the counts.
+    """
+    records = await (await session.run(_ENTITY_QUERY)).data()
+    wanted: set[str] = set()
+    for rec in records:
+        if rec["origin"]:
+            wanted.add(str(rec["origin"]))
+        if rec["first_turn"]:
+            wanted.add(str(rec["first_turn"]))
+        wanted.update(str(v["src"]) for v in rec["versions"] if v["src"])
+    turns = await _turn_facts(session, wanted)
+
+    def mark_of(turn_id: str | None) -> str | None:
+        """The mark that the turn has (or will have); None when no such turn exists."""
+        if turn_id is None or turn_id not in turns:
+            return None
+        sid, uid = turns[turn_id]
+        norm = _normal(sid) if sid is not None else None
+        if norm is not None and norm in rows:
+            row_uid, vis = rows[norm]
+            return conversation_mark(vis, row_uid)
+        return UNOWNED_MARK if uid is None or uid == _NIL_UUID else f"private:{uid}"
+
+    def in_scope(turn_id: str | None) -> bool:
+        if scope is None:
+            return True
+        sid = turns[turn_id][0] if turn_id in turns else None
+        return sid in scope
+
+    mark_rows: list[dict[str, Any]] = []
+    md_rows: list[dict[str, Any]] = []
+    seed_rows: list[dict[str, Any]] = []
+    split = unresolved = open_n = unattributed = orphans = 0
+    final_marks: list[str | None] = []
+    for rec in records:
+        name, current = str(rec["name"]), rec["mark"]
+        versions: list[dict[str, Any]] = rec["versions"]
+        origin = str(rec["origin"]) if rec["origin"] else None
+        first_turn = str(rec["first_turn"]) if rec["first_turn"] else None
+        claims = bool(versions) or origin is not None
+        if versions:
+            writer = str(versions[-1]["src"]) if versions[-1]["src"] else None
+        elif origin is not None:
+            writer = origin
+        else:
+            writer = first_turn
+        anchor = next((t for t in (writer, origin, first_turn) if t in turns), None)
+        if scope is not None and not in_scope(anchor):
+            final_marks.append(current)
+            continue
+
+        target: str | None
+        is_seed = False
+        if mark_of(writer) is not None:
+            target = mark_of(writer)
+        elif claims:
+            unresolved += 1
+            target = None if current in (None, "group", "public") else current
+        elif current is None and not rec["seeded"]:
+            orphans += 1
+            target = "group" if seed else None
+            is_seed = seed
+        elif current in ("group", "public") and not rec["seeded"]:
+            open_n += 1
+            target = current if keep_open_entities or scope is not None else None
+        else:
+            target = current
+        final_marks.append(target)
+        if target != current:
+            (seed_rows if is_seed else mark_rows).append({"name": name, "mark": target})
+
+        # The texts of the other writers stay with them: the newest text of each mark.
+        newest: dict[str, dict[str, Any]] = {}
+        for j, version in enumerate(versions):
+            text_writer = origin if j == 0 else (versions[j - 1]["src"] or None)
+            writer_mark = mark_of(str(text_writer)) if text_writer else None
+            if not version["text"]:
+                continue
+            if writer_mark is None or writer_mark == UNOWNED_MARK:
+                unattributed += 1
+                continue
+            if writer_mark != target:
+                newest[writer_mark] = version
+        fresh = {m: v for m, v in newest.items() if m not in set(rec["md_marks"])}
+        if fresh:
+            split += 1
+        md_rows.extend(
+            {"name": name, "vis": m, "text": v["text"], "confidence": v["confidence"]}
+            for m, v in fresh.items()
+        )
+
+    per_user = Counter(m for m in final_marks if m is not None and m.startswith("private:"))
+    per_user.pop(UNOWNED_MARK, None)
+    return _EntityPlan(
+        mark_rows=mark_rows,
+        mark_description_rows=md_rows,
+        orphans=orphans,
+        seed_rows=seed_rows,
+        entities_marked=len(mark_rows) + len(seed_rows),
+        entities_split=split,
+        unresolved=unresolved,
+        open_without_turn=open_n,
+        texts_unattributed=unattributed,
+        unmarked=sum(1 for m in final_marks if m is None),
+        per_user=tuple(sorted(per_user.values(), reverse=True)),
+        group=sum(1 for m in final_marks if m in ("group", "public")),
+    )
 
 
 async def _preflight(
@@ -371,6 +579,7 @@ async def _preflight(
     *,
     max_unowned_turns: int | None,
     seed_entities: int | None,
+    orphans: int,
 ) -> None:
     """Stop with an error, before any write, when a count is not what the caller expects."""
     unowned = await _count_or_write(
@@ -391,7 +600,6 @@ async def _preflight(
             f"{max_unowned_turns}. Nothing was written."
         )
     if seed_entities is not None and scope is None:
-        orphans = await _count_or_write(session, _ORPHAN_MATCH, "", apply=False)
         if orphans != seed_entities:
             raise BackfillAbortError(
                 f"{orphans} entities have no origin, no mark and no turn; --seed-entities "
@@ -408,6 +616,7 @@ async def _forward(
     *,
     max_unowned_turns: int | None = None,
     seed_entities: int | None = None,
+    keep_open_entities: bool = False,
 ) -> BackfillReport:
     """Steps 1 to 4 of the module docstring."""
     async with neo4j.session() as session:
@@ -421,6 +630,14 @@ async def _forward(
             else sorted(raw for raw, norm in graph_ids.items() if norm in scope_set)
         )
         known_raw = sorted(rows_raw)
+        # Read only: the marks that step 3 will write, from Postgres, before any write.
+        plan = await _plan_entities(
+            session,
+            rows,
+            scope,
+            seed=seed_entities is not None and scope is None,
+            keep_open_entities=keep_open_entities,
+        )
         if apply:
             await _preflight(
                 session,
@@ -428,6 +645,7 @@ async def _forward(
                 scope,
                 max_unowned_turns=max_unowned_turns,
                 seed_entities=seed_entities,
+                orphans=plan.orphans,
             )
 
         already_set = 0
@@ -529,78 +747,45 @@ async def _forward(
             **own_params,
         )
 
-        # Step 3: entities. An entity takes the mark of the turn that wrote its current
-        # description (the newest EntityDescriptionVersion names it), else of the turn that
-        # created it, else of the first turn that discusses it. In a dry run the turns carry
-        # the old mark, so the entity count of a dry run is a lower bound; the apply run decides.
-        source = (
-            "MATCH (e:Entity) WHERE e.user_id IS NULL\n"
-            "OPTIONAL MATCH (e)-[:HAD_DESCRIPTION]->(v:EntityDescriptionVersion)\n"
-            "  WHERE v.source_trace_id IS NOT NULL\n"
-            "WITH e, v ORDER BY v.valid_to DESC\n"
-            "WITH e, head(collect(v)) AS last_v\n"
-            "OPTIONAL MATCH (wt:Turn {turn_id: last_v.source_trace_id})\n"
-            "OPTIONAL MATCH (ot:Turn {turn_id: e.originating_trace_id})\n"
-            "OPTIONAL MATCH (e)<-[:DISCUSSES]-(dt:Turn)\n"
-            "WITH e, wt, ot, dt ORDER BY dt.timestamp\n"
-            "WITH e, wt, ot, head(collect(dt)) AS first_dt\n"
-            "WITH e, ot, coalesce(wt, ot, first_dt) AS src\n"
-        )
-        entities_marked = await _count_or_write(
-            session,
-            source + "WHERE src IS NOT NULL AND src.visibility IS NOT NULL\n"
-            "  AND (e.visibility IS NULL OR e.visibility <> src.visibility)\n"
-            "  AND ($scope IS NULL OR src.session_id IN $scope)\n",
-            _KEEP_OLD.format(a="e", mark="src.visibility"),
-            apply=apply,
-            scope=scope,
-        )
-        # The user of the first turn keeps the first description under their own mark.
-        entities_split = await _count_or_write(
-            session,
-            source + "WHERE ot IS NOT NULL AND ot.visibility IS NOT NULL\n"
-            "  AND ot.visibility <> $unowned AND e.visibility IS NOT NULL\n"
-            "  AND ot.visibility <> e.visibility\n"
-            "  AND ($scope IS NULL OR ot.session_id IN $scope)\n"
-            "  AND NOT (e)-[:HAS_MARK_DESCRIPTION]->(:EntityMarkDescription "
-            "{visibility: ot.visibility})\n"
-            "MATCH (e)-[:HAD_DESCRIPTION]->(v:EntityDescriptionVersion)\n"
-            "WITH e, ot, v ORDER BY v.valid_to ASC\n"
-            "WITH e, ot, head(collect(v)) AS first_v\n"
-            "WHERE first_v.text IS NOT NULL AND first_v.text <> ''\n",
-            "MERGE (e)-[:HAS_MARK_DESCRIPTION]->(d:EntityMarkDescription "
-            "{visibility: ot.visibility})\n"
-            "ON CREATE SET d.text = first_v.text, d.confidence = first_v.confidence,\n"
-            "              d.set_at = datetime(), d.backfilled = true\n",
-            apply=apply,
-            scope=scope,
-            unowned=UNOWNED_MARK,
-        )
-        entities_orphan = 0
-        entities_seed = 0
-        entities_open = 0
-        if scope is None:
-            entities_orphan = await _count_or_write(session, _ORPHAN_MATCH, "", apply=False)
-            if seed_entities is not None:
-                entities_seed = await _count_or_write(
+        # Step 3: entities, from the plan above. The mark of an entity is the mark of the turn that
+        # wrote its current description. A writer that no turn resolves leaves it unmarked. The
+        # newest text of each other writer is kept under that writer's mark.
+        entities_marked = plan.entities_marked
+        if apply:
+            for batch in _batches(plan.mark_rows, 1000):
+                await _count_or_write(
                     session,
-                    _ORPHAN_MATCH,
-                    _KEEP_OLD.format(a="e", mark="'group'"),
-                    apply=apply,
+                    "UNWIND $rows AS r\nMATCH (e:Entity {name: r.name})\n",
+                    _KEEP_OLD.format(a="e", mark="r.mark"),
+                    apply=True,
+                    rows=list(batch),
                 )
-                entities_orphan -= entities_seed if apply else 0
-            entities_open = await _count_or_write(
-                session,
-                "MATCH (e:Entity) WHERE e.visibility IN ['group', 'public']\n"
-                "  AND NOT (e)<-[:DISCUSSES]-(:Turn)\n",
-                "",
-                apply=False,
-            )
-        entities_unmarked = 0
-        if scope is None:
-            entities_unmarked = await _count_or_write(
-                session, "MATCH (e:Entity) WHERE e.visibility IS NULL\n", "", apply=False
-            )
+            for batch in _batches(plan.seed_rows, 1000):
+                await _count_or_write(
+                    session,
+                    "UNWIND $rows AS r\nMATCH (e:Entity {name: r.name})\n",
+                    _KEEP_OLD.format(a="e", mark="r.mark") + ", e.seeded_group = true\n",
+                    apply=True,
+                    rows=list(batch),
+                )
+            for batch in _batches(plan.mark_description_rows, 1000):
+                await _count_or_write(
+                    session,
+                    "UNWIND $rows AS r\nMATCH (e:Entity {name: r.name})\n",
+                    "MERGE (e)-[:HAS_MARK_DESCRIPTION]->(d:EntityMarkDescription "
+                    "{visibility: r.vis})\n"
+                    "ON CREATE SET d.text = r.text, d.confidence = r.confidence,\n"
+                    "              d.set_at = datetime(), d.backfilled = true\n",
+                    apply=True,
+                    rows=list(batch),
+                )
+        entities_split = plan.entities_split
+        entities_orphan = plan.orphans
+        entities_seed = len(plan.seed_rows)
+        if apply:
+            entities_orphan -= entities_seed
+        entities_open = plan.open_without_turn
+        entities_unmarked = plan.unmarked if scope is None else 0
 
         # Step 3b: a Fact (FRE-2002) is as visible as the turn that stated it.
         facts_marked = await _count_or_write(
@@ -669,7 +854,11 @@ async def _forward(
         entities_orphan=entities_orphan,
         entities_seed=entities_seed,
         entities_unmarked=entities_unmarked,
+        entities_unresolved=plan.unresolved,
         entities_open_without_turn=entities_open,
+        entities_per_user=plan.per_user if scope is None else (),
+        entities_group=plan.group if scope is None else 0,
+        texts_unattributed=plan.texts_unattributed,
         facts_marked=facts_marked,
         stances_moved=stances_moved,
         stances_unmoved=stances_unmoved,
@@ -770,6 +959,13 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Mark the entities with no origin, no mark and no turn as group, when their "
         "count is exactly this number (read it in the dry run first).",
     )
+    parser.add_argument(
+        "--keep-open-entities",
+        action="store_true",
+        default=False,
+        help="Keep the group/public mark of entities that have no turn and no writer. "
+        "Without it they lose the mark: nobody chose Group for them.",
+    )
     args = parser.parse_args(argv)
     if args.apply and args.max_unowned_turns is None:
         parser.error("--apply needs --max-unowned-turns N (read the count in the dry run)")
@@ -794,6 +990,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 batch_sessions=args.batch_sessions,
                 max_unowned_turns=args.max_unowned_turns,
                 seed_entities=args.seed_entities,
+                keep_open_entities=args.keep_open_entities,
             )
         )
     except BackfillAbortError as e:
@@ -824,8 +1021,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"  entities split (2 marks): {report.entities_split}\n"
         f"  entities with no origin and no turn: {report.entities_orphan}"
         f" (set to group: {report.entities_seed})\n"
-        f"  entities group/public with no turn:  {report.entities_open_without_turn}\n"
+        f"  entities group/public with no turn:  {report.entities_open_without_turn}"
+        f" (they lose the mark unless --keep-open-entities)\n"
+        f"  entities with a writer that no turn names (left unmarked): {report.entities_unresolved}\n"
+        f"  old texts with no known writer (stored for nobody): {report.texts_unattributed}\n"
         f"  entities left unmarked:   {report.entities_unmarked}\n"
+        f"  entities per user (counts, largest first): "
+        f"{', '.join(str(n) for n in report.entities_per_user) or '-'}\n"
+        f"  entities group/public:    {report.entities_group}\n"
         f"  facts marked:             {report.facts_marked}\n"
         f"  stances moved:            {report.stances_moved}\n"
         f"  stances not movable:      {report.stances_unmoved}\n"

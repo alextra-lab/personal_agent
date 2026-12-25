@@ -478,3 +478,189 @@ async def test_moving_a_stance_reopens_the_stance_that_it_had_superseded(
             ids=[str(owner), str(other)],
         )
         await s.run("MATCH (e:Entity {name: $n}) DETACH DELETE e", n=target)
+
+
+async def _entity_with_chain(
+    svc: MemoryService,
+    name: str,
+    *,
+    origin: str | None,
+    versions: list[tuple[str, str | None]],
+    current: str,
+    mark: str | None = "group",
+) -> None:
+    """Seed an entity whose texts were written in order: the origin text, then each version.
+
+    ``versions`` lists ``(text, source_trace_id)`` oldest first. A version holds the text that a
+    later write replaced, and ``source_trace_id`` is the turn of that later write.
+    """
+    async with svc.driver.session() as s:
+        await s.run(
+            "MERGE (e:Entity {name: $n}) SET e.visibility = $mark, e.description = $cur, "
+            "e.originating_trace_id = $origin "
+            "WITH e OPTIONAL MATCH (t:Turn {turn_id: $origin}) "
+            "SET e.originating_session_id = t.session_id",
+            n=name,
+            mark=mark,
+            cur=current,
+            origin=origin,
+        )
+        for i, (body, src) in enumerate(versions):
+            await s.run(
+                "MATCH (e:Entity {name: $n}) CREATE (e)-[:HAD_DESCRIPTION]->"
+                "(:EntityDescriptionVersion {text: $t, confidence: 0.8, source_trace_id: $src, "
+                "valid_to: datetime('2026-02-0' + $i + 'T00:00:00Z')})",
+                n=name,
+                t=body,
+                src=src,
+                i=str(i + 1),
+            )
+
+
+async def _mark_texts(svc: MemoryService, name: str) -> dict[str, str]:
+    async with svc.driver.session() as s:
+        rows = await (
+            await s.run(
+                "MATCH (:Entity {name: $n})-[:HAS_MARK_DESCRIPTION]->(d) "
+                "RETURN d.visibility AS v, d.text AS t",
+                n=name,
+            )
+        ).data()
+    return {r["v"]: r["t"] for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_an_entity_whose_description_writer_is_unknown_is_left_unmarked_not_given_the_origin(
+    graph: MemoryService, pg: tuple[Any, list[UUID], list[UUID]]
+) -> None:
+    """Review point 1: no fall back to the origin turn, it could show the owner's text to another user."""
+    user_a = uuid4()
+    s_a = await _make_session(pg, user_a, "private")
+    scope = [str(s_a)]
+    t_a = await _turn(graph, "ua", str(s_a), None)
+    name = f"{PREFIX}unk-{uuid4().hex[:6]}"
+    await _entity_with_chain(
+        graph,
+        name,
+        origin=t_a,
+        versions=[("first text", f"{PREFIX}no-such-turn")],
+        current="text of a writer that nobody can name",
+    )
+    dry = await run_backfill(apply=False, only_sessions=scope)
+    assert dry.entities_unresolved == 1
+    done = await run_backfill(apply=True, only_sessions=scope)
+    assert done.entities_unresolved == 1
+    # The mark was 'group' (the old world). It is gone, and it is not the mark of the origin turn.
+    assert await _prop(graph, "Entity", "name", name, "visibility") is None
+    # The user of the origin turn still keeps the first text under their own mark.
+    assert await _mark_texts(graph, name) == {f"private:{user_a}": "first text"}
+    await run_backfill(revert=True, only_sessions=scope)
+    assert await _prop(graph, "Entity", "name", name, "visibility") == "group"
+
+
+@pytest.mark.asyncio
+async def test_each_user_keeps_their_newest_own_description_also_one_who_wrote_a_middle_version(
+    graph: MemoryService, pg: tuple[Any, list[UUID], list[UUID]]
+) -> None:
+    """Review point 3: B wrote texts 0 and 2, A text 1, C the current one."""
+    user_a, user_b, user_c = uuid4(), uuid4(), uuid4()
+    s_a = await _make_session(pg, user_a, "private")
+    s_b = await _make_session(pg, user_b, "private")
+    s_c = await _make_session(pg, user_c, "private")
+    scope = [str(s_a), str(s_b), str(s_c)]
+    t_a = await _turn(graph, "ma", str(s_a), None)
+    t_b = await _turn(graph, "mb", str(s_b), None)
+    t_c = await _turn(graph, "mc", str(s_c), None)
+    name = f"{PREFIX}chain-{uuid4().hex[:6]}"
+    await _entity_with_chain(
+        graph,
+        name,
+        origin=t_b,
+        # text 0 (B) is replaced by A, text 1 (A) by B, text 2 (B) by C; the current text is C's.
+        versions=[("b old", t_a), ("a middle", t_b), ("b newest", t_c)],
+        current="c current",
+    )
+    done = await run_backfill(apply=True, only_sessions=scope)
+    assert done.entities_split == 1 and done.texts_unattributed == 0
+    assert await _prop(graph, "Entity", "name", name, "visibility") == f"private:{user_c}"
+    assert await _mark_texts(graph, name) == {
+        f"private:{user_b}": "b newest",  # the newest of the two texts of B
+        f"private:{user_a}": "a middle",  # a middle version still belongs to its writer
+    }
+    assert (await run_backfill(apply=True, only_sessions=scope)).entities_split == 0
+
+
+@pytest.mark.asyncio
+async def test_a_text_whose_writer_is_not_known_goes_to_nobody_and_is_counted(
+    graph: MemoryService, pg: tuple[Any, list[UUID], list[UUID]]
+) -> None:
+    """Review point 3: text 1 has no known writer. It is stored for no user."""
+    user_b, user_c = uuid4(), uuid4()
+    s_b = await _make_session(pg, user_b, "private")
+    s_c = await _make_session(pg, user_c, "private")
+    scope = [str(s_b), str(s_c)]
+    t_b = await _turn(graph, "ub", str(s_b), None)
+    t_c = await _turn(graph, "uc", str(s_c), None)
+    name = f"{PREFIX}nobody-{uuid4().hex[:6]}"
+    await _entity_with_chain(
+        graph,
+        name,
+        origin=t_b,
+        versions=[("b first", None), ("text of nobody", t_c)],
+        current="c current",
+    )
+    done = await run_backfill(apply=True, only_sessions=scope)
+    assert done.texts_unattributed == 1
+    assert await _mark_texts(graph, name) == {f"private:{user_b}": "b first"}
+    assert await _prop(graph, "Entity", "name", name, "visibility") == f"private:{user_c}"
+
+
+@pytest.mark.asyncio
+async def test_the_dry_run_knows_the_future_marks_before_anything_is_written(
+    graph: MemoryService, pg: tuple[Any, list[UUID], list[UUID]]
+) -> None:
+    """Review of the run book: the counts per user, moved and unmarked come from Postgres."""
+    user_a, user_b = uuid4(), uuid4()
+    s_a = await _make_session(pg, user_a, "private")
+    s_b = await _make_session(pg, user_b, "group")
+    scope = [str(s_a), str(s_b)]
+    t_a = await _turn(graph, "fa", str(s_a), None)
+    t_b = await _turn(graph, "fb", str(s_b), None)
+    names = [f"{PREFIX}fut-{i}-{uuid4().hex[:4]}" for i in range(3)]
+    await _entity_with_chain(graph, names[0], origin=t_a, versions=[], current="a", mark=None)
+    await _entity_with_chain(graph, names[1], origin=t_b, versions=[], current="b", mark=None)
+    await _entity_with_chain(graph, names[2], origin=None, versions=[], current="x", mark=None)
+    before = {n: await _prop(graph, "Entity", "name", n, "visibility") for n in names}
+    dry = await run_backfill(apply=False, only_sessions=scope)
+    after_dry = {n: await _prop(graph, "Entity", "name", n, "visibility") for n in names}
+    assert before == after_dry  # a dry run writes nothing, though the turns still carry old marks
+    assert dry.entities_marked == 2
+    done = await run_backfill(apply=True, only_sessions=scope)
+    assert done.entities_marked == 2
+    again = await run_backfill(apply=False, only_sessions=scope)
+    # What the dry run said before the write is what the graph holds after it.
+    assert again.entities_per_user == dry.entities_per_user
+    assert again.entities_group == dry.entities_group
+    assert again.entities_unmarked == dry.entities_unmarked
+    assert await _prop(graph, "Entity", "name", names[0], "visibility") == f"private:{user_a}"
+    assert await _prop(graph, "Entity", "name", names[1], "visibility") == "group"
+
+
+@pytest.mark.asyncio
+async def test_entities_marked_open_with_no_turn_lose_the_mark_unless_they_are_kept(
+    graph: MemoryService,
+) -> None:
+    """Nobody chose Group for them. Only an unscoped run clears them, and ``keep`` stops it."""
+    name = f"{PREFIX}open-{uuid4().hex[:6]}"
+    async with graph.driver.session() as s:
+        await s.run("MERGE (e:Entity {name: $n}) SET e.visibility = 'public'", n=name)
+    dry = await run_backfill(apply=False)
+    assert dry.entities_open_without_turn >= 1
+    limit = 10**9  # the turns of other tests that hold no owner are not what this test checks
+    kept = await run_backfill(apply=True, max_unowned_turns=limit, keep_open_entities=True)
+    assert kept.entities_open_without_turn >= 1
+    assert await _prop(graph, "Entity", "name", name, "visibility") == "public"
+    await run_backfill(apply=True, max_unowned_turns=limit)
+    assert await _prop(graph, "Entity", "name", name, "visibility") is None
+    await run_backfill(revert=True)
+    assert await _prop(graph, "Entity", "name", name, "visibility") == "public"

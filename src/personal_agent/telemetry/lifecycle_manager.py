@@ -7,6 +7,7 @@ import shutil
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from personal_agent.config.settings import get_settings
 from personal_agent.telemetry import get_logger
@@ -175,6 +176,28 @@ def _iter_files(data_type: str, path: Path) -> list[tuple[Path, datetime]]:
         rule = rule_for_policy(data_type)
         return _iter_matching(path, rule.patterns, rule.live_files)
     return []
+
+
+def _purge_decision(
+    *, expired: bool, works_today: bool, gated: bool, delete_on: bool
+) -> Literal["keep", "delete", "wait"]:
+    """Decide what the purge does with one file (FRE-1994).
+
+    Args:
+        expired: The file is past its term by the age of its data.
+        works_today: The rule of the old code would delete it too.
+        gated: The data type is new or repaired (``GATED_DATA_TYPES``).
+        delete_on: ``telemetry_retention_delete_enabled`` is on.
+
+    Returns:
+        ``keep`` (inside the term), ``delete``, or ``wait`` (counted, deleted only when
+        the setting is on).
+    """
+    if not expired:
+        return "keep"
+    if delete_on or (works_today and not gated):
+        return "delete"
+    return "wait"
 
 
 def _sizes(paths: list[Path]) -> list[int]:
@@ -449,7 +472,10 @@ class DataLifecycleManager:
 
         for file_path, _ in to_purge:
             try:
-                if gated and not delete_on:
+                decision = _purge_decision(
+                    expired=True, works_today=True, gated=gated, delete_on=delete_on
+                )
+                if decision == "wait":
                     would_count += 1
                     would_bytes += await asyncio.to_thread(_size, file_path)
                     continue
@@ -468,13 +494,18 @@ class DataLifecycleManager:
             for archive_file in archive_dir.rglob("*.gz"):
                 try:
                     data_time = await asyncio.to_thread(_archive_data_time, archive_file)
-                    if data_time >= cutoff:
-                        continue
                     archive_time = datetime.fromtimestamp(
                         archive_file.stat().st_mtime, tz=timezone.utc
                     )
-                    works_today = archive_time < cutoff
-                    if delete_on or (works_today and not gated):
+                    decision = _purge_decision(
+                        expired=data_time < cutoff,
+                        works_today=archive_time < cutoff,
+                        gated=gated,
+                        delete_on=delete_on,
+                    )
+                    if decision == "keep":
+                        continue
+                    if decision == "delete":
                         size = await asyncio.to_thread(_unlink, archive_file)
                         purged_count += 1
                         freed_bytes += size

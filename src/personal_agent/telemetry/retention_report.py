@@ -33,19 +33,24 @@ class FolderStat:
         rule: Short text of the rule: a term in days, or the kind of the row.
         files: Number of files in the folder.
         bytes: Total size of those files.
-        past_term_files: Files that are past their term (the rule would act on them).
-            Archive files of the same data type are included.
-        past_term_bytes: Total size of those files.
-        action: What the rule does with them now: ``deletes``, ``counts only`` or ``none``.
+        delete_now_files: Files past their term that the next purge deletes with the
+            setting as it is now.
+        delete_now_bytes: Total size of those files.
+        wait_files: Files past their term that the purge only counts. They go when the
+            setting is on.
+        wait_bytes: Total size of those files.
+
+    Archive files of the same data type are included in the four counts.
     """
 
     name: str
     rule: str
     files: int
     bytes: int
-    past_term_files: int
-    past_term_bytes: int
-    action: str
+    delete_now_files: int
+    delete_now_bytes: int
+    wait_files: int
+    wait_bytes: int
 
 
 @dataclass(frozen=True)
@@ -80,26 +85,42 @@ def _tree_size(path: Path) -> tuple[int, int]:
     return files, size
 
 
-def _past_term(root: Path, rule: FolderRule, now: datetime) -> tuple[int, int]:
-    """Return (files, bytes) past the term of a lifecycle row, in the folder and the archive."""
+def _past_term(
+    root: Path, rule: FolderRule, now: datetime, delete_on: bool
+) -> tuple[int, int, int, int]:
+    """Return (delete files, delete bytes, wait files, wait bytes) of a lifecycle row.
+
+    The decision is the one that ``purge_expired_data`` takes, for the folder and the archive.
+    """
     assert rule.policy_key is not None
-    cutoff = now - RETENTION_POLICIES[rule.policy_key].cold_duration
-    files = 0
-    size = 0
-    for path, mtime in lm._iter_files(rule.policy_key, root / rule.name):
-        if mtime < cutoff:
-            files += 1
-            size += lm._sizes([path])[0]
-    archive_dir = root / "archive" / rule.policy_key
+    key = rule.policy_key
+    cutoff = now - RETENTION_POLICIES[key].cold_duration
+    gated = key in GATED_DATA_TYPES
+    counts = {"delete": [0, 0], "wait": [0, 0]}
+    for path, mtime in lm._iter_files(key, root / rule.name):
+        decision = lm._purge_decision(
+            expired=mtime < cutoff, works_today=True, gated=gated, delete_on=delete_on
+        )
+        if decision != "keep":
+            counts[decision][0] += 1
+            counts[decision][1] += lm._sizes([path])[0]
+    archive_dir = root / "archive" / key
     if archive_dir.exists():
         for gz in archive_dir.rglob("*.gz"):
             try:
-                if lm._archive_data_time(gz) < cutoff:
-                    files += 1
-                    size += gz.stat().st_size
+                archive_time = datetime.fromtimestamp(gz.stat().st_mtime, tz=timezone.utc)
+                decision = lm._purge_decision(
+                    expired=lm._archive_data_time(gz) < cutoff,
+                    works_today=archive_time < cutoff,
+                    gated=gated,
+                    delete_on=delete_on,
+                )
+                if decision != "keep":
+                    counts[decision][0] += 1
+                    counts[decision][1] += gz.stat().st_size
             except OSError:
                 continue
-    return files, size
+    return counts["delete"][0], counts["delete"][1], counts["wait"][0], counts["wait"][1]
 
 
 def build_report(root: Path, now: datetime | None = None) -> Report:
@@ -118,17 +139,13 @@ def build_report(root: Path, now: datetime | None = None) -> Report:
     for name in dict.fromkeys(rule.top for rule in FOLDER_RULES):
         rows = [r for r in FOLDER_RULES if r.top == name]
         files, size = _tree_size(root / name)
-        past_files = past_bytes = 0
+        totals = [0, 0, 0, 0]
         terms: list[str] = []
-        actions: set[str] = set()
         for row in rows:
             if row.enforcement == "lifecycle" and row.policy_key:
-                f, b = _past_term(root, row, when)
-                past_files += f
-                past_bytes += b
+                for index, value in enumerate(_past_term(root, row, when, deletion_enabled)):
+                    totals[index] += value
                 terms.append(f"{row.term_days}d")
-                gated = row.policy_key in GATED_DATA_TYPES
-                actions.add("deletes" if deletion_enabled or not gated else "counts only")
             elif row.enforcement == "own_code":
                 terms.append(f"{row.term_days}d by the writer")
             elif row.enforcement == "follows_source":
@@ -141,9 +158,10 @@ def build_report(root: Path, now: datetime | None = None) -> Report:
                 rule=", ".join(dict.fromkeys(terms)),
                 files=files,
                 bytes=size,
-                past_term_files=past_files,
-                past_term_bytes=past_bytes,
-                action="/".join(sorted(actions)) if actions else "none",
+                delete_now_files=totals[0],
+                delete_now_bytes=totals[1],
+                wait_files=totals[2],
+                wait_bytes=totals[3],
             )
         )
     unlisted: dict[str, tuple[int, int]] = {}
@@ -163,16 +181,17 @@ def render_report(report: Report) -> str:
         (
             "deletion is on: the new rules move and delete files."
             if report.deletion_enabled
-            else "deletion is off: the new rules only count. 'counts only' rows delete nothing."
+            else "deletion is off: the new rules only count. The 'waits' columns hold what they "
+            "would delete after the setting is on."
         ),
         "",
         f"{'folder':<30} {'rule':<40} {'files':>8} {'bytes':>14} "
-        f"{'past term':>10} {'past bytes':>14}  action",
+        f"{'deletes':>8} {'del bytes':>12} {'waits':>8} {'wait bytes':>12}",
     ]
     for f in report.folders:
         lines.append(
             f"{f.name:<30} {f.rule[:40]:<40} {f.files:>8} {f.bytes:>14} "
-            f"{f.past_term_files:>10} {f.past_term_bytes:>14}  {f.action}"
+            f"{f.delete_now_files:>8} {f.delete_now_bytes:>12} {f.wait_files:>8} {f.wait_bytes:>12}"
         )
     if report.unlisted:
         lines += ["", "No row in the table (add a row, or ask why the folder exists):"]

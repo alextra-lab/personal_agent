@@ -51,7 +51,7 @@ Defaults are defined in `src/personal_agent/telemetry/lifecycle.py` (`RETENTION_
 python -m personal_agent.telemetry.retention_report [--root DIR] [--json]
 ```
 
-The command prints the number of files and bytes of each folder, the part that is past its term, and what the rule does now. It prints no file name and no content. It writes nothing. It lists a folder that has no row in the table.
+The command prints the number of files and bytes of each folder. It splits the files that are past their term in two: the files that the next purge deletes with the setting as it is now (`deletes`), and the files that only count until the setting is on (`waits`). It prints no file name and no content. It writes nothing. It lists a folder that has no row in the table.
 
 ## Archival Process
 

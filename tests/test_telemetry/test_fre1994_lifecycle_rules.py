@@ -263,8 +263,9 @@ def test_report_counts_each_folder_and_names_no_file(root: Path) -> None:
     by_name = {row.name: row for row in report.folders}
     assert by_name["graph_quality"].files == 2
     assert by_name["graph_quality"].bytes == 50
-    assert by_name["graph_quality"].past_term_files == 1
-    assert by_name["graph_quality"].past_term_bytes == 40
+    # A new rule with the setting off: the file is counted and it waits.
+    assert (by_name["graph_quality"].wait_files, by_name["graph_quality"].wait_bytes) == (1, 40)
+    assert by_name["graph_quality"].delete_now_files == 0
     assert by_name["logs"].files == 1
     assert report.unlisted == {"surprise_folder": (1, 7)}
     text = render_report(report)
@@ -283,3 +284,16 @@ def test_report_writes_nothing(root: Path) -> None:
     build_report(root)
     after = sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
     assert before == after
+
+
+def test_report_separates_what_deletes_now_from_what_waits(root: Path) -> None:
+    """A Captain's Log archive splits in two: the old rule deletes, the data age waits."""
+    from personal_agent.telemetry.retention_report import build_report
+
+    _legacy_archive(root, data_age_days=200, archive_age_days=95, name="a.json.gz")
+    _legacy_archive(root, data_age_days=150, archive_age_days=10, name="b.json.gz")
+    _legacy_archive(root, data_age_days=5, archive_age_days=5, name="c.json.gz")
+    row = {r.name: r for r in build_report(root).folders}["captains_log"]
+    assert row.delete_now_files == 1
+    assert row.wait_files == 1
+    assert row.wait_bytes > 0

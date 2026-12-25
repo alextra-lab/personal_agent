@@ -71,8 +71,11 @@ FOLDER_RULES: tuple[FolderRule, ...] = (
         "logs",
         "lifecycle",
         "Files of the JSON logger: the live file and the rotated files .1 to .5. "
-        "The same events go to Elasticsearch, which has its own rules, so 30 days on "
-        "disk is enough. The rotation size cap (600 MB) stays as a second limit.",
+        "The same events go to Elasticsearch, which has its own rules. The code that "
+        "reads these files (telemetry/metrics.py) uses windows from seconds to this week "
+        "and the events of one turn, so 7 days on disk are enough for it. The oldest "
+        "rotated file goes first, so the chain .1 to .N stays whole. The rotation size "
+        "cap (600 MB) stays as a second limit.",
         policy_key="file_logs",
         patterns=("*.jsonl", "*.jsonl.[0-9]*"),
         live_files=("current.jsonl",),

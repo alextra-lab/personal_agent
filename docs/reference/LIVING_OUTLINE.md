@@ -75,4 +75,4 @@ The outline is not copied to the knowledge graph. The page in the app is stage 2
 route, the whole-outline route, the change route (with the version of each entry), the history route,
 the undo route and the two exports.
 
-Offline check: `scripts/eval/fre2004_outline/` (an invented life story and a scorer).
+Offline check: `scripts/eval/fre2004_outline/` (an invented life story, a scorer, and `run.py`, a driver that plays the story as a 15-turn interview against a model and the test Postgres; usage in its README).

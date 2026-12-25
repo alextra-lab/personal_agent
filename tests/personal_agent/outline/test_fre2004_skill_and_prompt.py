@@ -112,48 +112,47 @@ def test_a_helper_never_sees_the_skill_because_it_cannot_hold_the_tools(switch) 
         assert not set(_TOOLS) & set(spec.tools)
 
 
+def _off_registry(monkeypatch: pytest.MonkeyPatch) -> ToolRegistry:
+    """The registry of the same owner turn with the switch off (the fixture sets it on)."""
+    import personal_agent.orchestrator.prompts as prompts_module
+    import personal_agent.tools.read_skill as read_skill_module
+
+    monkeypatch.setattr(settings, "outline_enabled", False)
+    monkeypatch.setattr(
+        read_skill_module, "read_skill_tool", read_skill_module.build_read_skill_tool()
+    )
+    registry = _registry()
+    monkeypatch.setattr(tools_module, "_default_registry", registry)
+    monkeypatch.setattr(prompts_module, "_tool_awareness_cache", None)
+    monkeypatch.setattr(prompts_module, "_tool_awareness_cache_time", 0.0)
+    return registry
+
+
 @pytest.mark.asyncio
-async def test_the_first_prompt_with_the_switch_off_is_the_prompt_without_the_skill(
-    owner_registry: ToolRegistry,
-    switch,  # type: ignore[no-untyped-def]  # noqa: F811
+async def test_with_the_switch_off_the_first_prompt_holds_no_trace_of_the_outline(
+    owner_registry: ToolRegistry,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    switch(False)
-    off = await measure_first_prompt(owner_registry)
-    assert off.total <= LIMIT_CHARS, "the limit of the first prompt holds with the switch off"
+    off = await measure_first_prompt(_off_registry(monkeypatch))
     names = {p.name for p in off.parts}
     assert _SKILL not in names
     assert not set(_TOOLS) & names
-    assert _SKILL not in json.dumps([p.name for p in off.parts])
+    assert off.total == 62_399, "the start with the switch off is the one before FRE-2004"
 
 
 @pytest.mark.asyncio
 async def test_with_the_switch_on_the_two_tools_stay_out_of_the_first_call_and_the_price_is_one_catalog_line(
     owner_registry: ToolRegistry,  # noqa: F811
-    switch,  # type: ignore[no-untyped-def]
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    switch(False)
-    off = await measure_first_prompt(owner_registry)
-    switch(True)
-    # The name list of `read_skill` is built when the module loads, so a switch change needs the rebuild.
-    import personal_agent.orchestrator.prompts as prompts_module
-    import personal_agent.tools.read_skill as read_skill_module
-
-    monkeypatch.setattr(
-        read_skill_module, "read_skill_tool", read_skill_module.build_read_skill_tool()
-    )
-    on_registry = _registry()
-    monkeypatch.setattr(tools_module, "_default_registry", on_registry)
-    monkeypatch.setattr(prompts_module, "_tool_awareness_cache", None)
-    monkeypatch.setattr(prompts_module, "_tool_awareness_cache_time", 0.0)
-    on = await measure_first_prompt(on_registry)
+    """The fixture holds the switch on: the price is the catalog line and the name in the `read_skill` list."""
+    on = await measure_first_prompt(owner_registry)
     on_tools = {p.name for p in on.parts if p.kind == "tool"}
     assert not set(_TOOLS) & on_tools, "a skill-provided tool is not in the first call"
     line = next(p for p in on.parts if p.kind == "skill line" and p.name == _SKILL)
+    off = await measure_first_prompt(_off_registry(monkeypatch))
     price = on.total - off.total
-    # The price is the catalog line and the name in the list of `read_skill`. Say it, so that the PR can.
     assert price >= line.chars
     assert price <= line.chars + 40, f"the price is {price} characters, the line is {line.chars}"
-    print(
-        f"FRE-2004 price of the switch on: {price} characters (line {line.chars}, off {off.total})"
-    )
+    assert price == 218, "the price that the PR and LIMIT_CHARS name"
+    assert on.total <= LIMIT_CHARS

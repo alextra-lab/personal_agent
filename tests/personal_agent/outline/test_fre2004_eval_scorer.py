@@ -83,6 +83,22 @@ def test_the_story_has_the_demanded_shape(story: dict[str, Any]) -> None:
     assert "@" not in said and "http" not in said
 
 
+def test_the_words_of_the_truth_name_one_statement_each(story: dict[str, Any]) -> None:
+    """A word that two statements share lets the scorer judge the wrong entry (found in the first driver test)."""
+    said = {s["id"]: s["say"].lower() for s in story["script"]}
+
+    def hits(words: Sequence[str]) -> list[str]:
+        return sorted(k for k, v in said.items() if all(w.lower() in v for w in words))
+
+    for fact in story["facts"]:
+        assert hits(fact["words"]) == [fact["id"]], fact["id"]
+    for pair in story["corrections"]:
+        assert hits(pair["words"]) == [pair["id"] + "a", pair["id"] + "b"], pair["id"]
+    for pair in story["contradictions"]:
+        assert hits(pair["words_a"]) == [pair["id"] + "a"], pair["id"]
+        assert hits(pair["words_b"]) == [pair["id"] + "b"], pair["id"]
+
+
 def test_a_perfect_outline_scores_perfect(story: dict[str, Any]) -> None:
     report = scorer.score(story, _perfect(story))
     assert report["perfect"] is True

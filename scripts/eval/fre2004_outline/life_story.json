@@ -264,7 +264,7 @@
       "id": "p02",
       "say": "My sister Linnea is four years younger than me, so she came along in 1985.",
       "words": [
-        "sister"
+        "younger"
       ],
       "section": "Childhood",
       "from": "1985-01-01",
@@ -372,8 +372,7 @@
       "id": "p10",
       "say": "I started at Harrow Hill secondary school in September 1993.",
       "words": [
-        "harrow",
-        "hill"
+        "secondary"
       ],
       "section": "School years",
       "from": "1993-09-01",
@@ -481,6 +480,7 @@
       "id": "p18",
       "say": "I had a summer job at the Quay aquarium in 2001.",
       "words": [
+        "summer",
         "aquarium"
       ],
       "section": "University",
@@ -547,8 +547,7 @@
       "id": "p23",
       "say": "In 2006 Joren and I rented a flat on Wick Street.",
       "words": [
-        "wick",
-        "street"
+        "rented"
       ],
       "section": "Family",
       "from": "2006-01-01",
@@ -575,7 +574,7 @@
       "id": "p25",
       "say": "Our daughter Wilma arrived in 2010.",
       "words": [
-        "wilma"
+        "daughter"
       ],
       "section": "Family",
       "from": "2010-01-01",
@@ -865,9 +864,11 @@
       "say_a": "We got married in June 2008.",
       "say_b": "We got married in September 2008.",
       "words_a": [
+        "married",
         "june"
       ],
       "words_b": [
+        "married",
         "september"
       ],
       "from_a": "2008-06-01",

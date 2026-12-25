@@ -1,11 +1,11 @@
 # ruff: noqa: D103
-"""FRE-1999 -- migration 0061: ``artifacts.built_by``, the models that built a page, in order.
+"""FRE-1999 -- migration 0060: ``artifacts.built_by``, the models that built a page, in order.
 
 The upgrade path runs in a scratch database of the test-stack Postgres. The checks:
 
 * a row that exists before the migration reads as an empty list (an old page shows no model);
 * the column takes an ordered list, and a new row without a value gets the empty list;
-* 0061 is idempotent, and ``init.sql`` holds the same column definition as the migration.
+* 0060 is idempotent, and ``init.sql`` holds the same column definition as the migration.
 
 Marker: ``integration``. Skips cleanly if the test stack is not running (``make test-infra-up``).
 """
@@ -27,7 +27,7 @@ from personal_agent.llm_client.cost_tracker import _normalize_asyncpg_dsn
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 _DOCKER_DIR = Path(__file__).resolve().parents[2] / "docker" / "postgres"
-_MIGRATION = _DOCKER_DIR / "migrations" / "0061_artifacts_built_by.sql"
+_MIGRATION = _DOCKER_DIR / "migrations" / "0060_artifacts_built_by.sql"
 _OLD_TABLE = """
     CREATE TABLE artifacts (id UUID PRIMARY KEY, slug TEXT NULL);
     INSERT INTO artifacts (id, slug) VALUES (gen_random_uuid(), 'old-page');
@@ -36,7 +36,7 @@ _OLD_TABLE = """
 
 @pytest_asyncio.fixture
 async def scratch() -> AsyncIterator[asyncpg.Connection]:
-    """Yield a connection to a scratch database that holds an old row and has had 0061 run."""
+    """Yield a connection to a scratch database that holds an old row and has had 0060 run."""
     admin_dsn = _normalize_asyncpg_dsn(settings.database_admin_url)
     name = f"fre1999_mig_{uuid4().hex[:8]}"
     try:

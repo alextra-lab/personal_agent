@@ -429,7 +429,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     upload_pending  BOOLEAN NOT NULL DEFAULT FALSE,
     -- FRE-1999: the ordered catalog keys of the models that built and changed the page. Empty
-    -- for a row from before 0061. Mirrored in migrations/0061_artifacts_built_by.sql.
+    -- for a row from before 0060. Mirrored in migrations/0060_artifacts_built_by.sql.
     built_by        TEXT[] NOT NULL DEFAULT '{}'
 );
 

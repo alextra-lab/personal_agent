@@ -865,7 +865,7 @@ only (§3b, Option 0b). `step_tool_execution` raises the card before it dispatch
 call, when the turn holds no builder choice. The turn-start card is unchanged for a request that the
 word rule finds, and the question is asked once for each turn. **(2)** The word rule knows a few more
 names (itinerary, handbook, document, and "write me a guide"); it stays narrow, and the late card is
-the safety net. **(3)** The page records the model. Migration 0061 adds `artifacts.built_by`, an
+the safety net. **(3)** The page records the model. Migration 0060 adds `artifacts.built_by`, an
 ordered list of catalog keys (`created_by` holds only `agent` or `user`). `artifact_draft` records its
 builder. `artifact_write` and `workspace_publish` record the answering model of the turn. A rebuild
 that the same session publishes under the same slug appends its model to the list of the page that it

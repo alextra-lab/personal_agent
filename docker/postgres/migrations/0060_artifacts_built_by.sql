@@ -1,5 +1,5 @@
 -- ===========================================================================
--- Migration: 0061 -- the models that built a page, in order (FRE-1999)
+-- Migration: 0060 -- the models that built a page, in order (FRE-1999)
 --
 -- artifacts.built_by
 --     TEXT[], the ordered catalog keys of the models that built and changed the page. The first
@@ -21,7 +21,7 @@
 -- ADMIN CREDENTIAL: run this migration as the `agent` SUPERUSER, through AGENT_DATABASE_ADMIN_URL,
 -- not the app's AGENT_DATABASE_URL (seshat_app cannot run DDL -- FRE-808):
 --   psql "$(echo $AGENT_DATABASE_ADMIN_URL | sed 's|postgresql+asyncpg|postgresql|')" \
---     -f docker/postgres/migrations/0061_artifacts_built_by.sql
+--     -f docker/postgres/migrations/0060_artifacts_built_by.sql
 --
 -- Idempotent. Fresh installs receive the column via docker/postgres/init.sql (empty volume only).
 -- ===========================================================================

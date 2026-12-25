@@ -110,7 +110,7 @@ class ArtifactSummary(BaseModel):
     can_share_link: bool = False
     #: The catalog keys of the models that built the page, in order: the builder first, then a
     #: model that changed and published it later (FRE-1999). Empty for a page from before
-    #: migration 0061, and the app then shows no model.
+    #: migration 0060, and the app then shows no model.
     built_by: list[str] = []
 
 

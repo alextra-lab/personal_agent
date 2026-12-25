@@ -119,7 +119,7 @@ _TOOL_NOTES: Mapping[str, ToolNote] = {
     "start_dev_job": ToolNote("It starts a coding job that spends money.", phone=False),
     "calendar_update": ToolNote("It changes an event in your calendar.", phone=False),
     "calendar_delete": ToolNote("It deletes an event from your calendar.", phone=False),
-    "ask_owner": ToolNote("It is a question, not an approval.", phone=False),
+    "ask_owner": ToolNote("Open the app to answer it.", phone=False),
 }
 _UNKNOWN_NOTE = ToolNote("This tool has no entry for the phone. Open the card.", phone=False)
 

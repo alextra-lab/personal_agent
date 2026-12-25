@@ -276,6 +276,36 @@ async def test_a_shared_name_keeps_one_description_for_each_mark_and_none_leaks(
 
 
 @pytest.mark.asyncio
+async def test_a_name_only_reader_sees_no_mention_count_and_no_dates_of_the_other_user(
+    world: tuple[MemoryService, World],
+) -> None:
+    """Minor point of the second review: ``mention_count``, ``first_seen`` and ``last_seen`` of an
+    entity that the reader reaches through their own turn only count the turns of all users."""
+    svc, w = world
+    async with svc.driver.session() as s:
+        await s.run(
+            "MATCH (e:Entity {name: $n}) SET e.mention_count = 7, e.first_seen = datetime(), "
+            "e.last_seen = datetime()",
+            n=w.e_common,
+        )
+    query = MemoryQuery(entity_names=[w.e_common], limit=50)
+    for user, sees in ((USER_A, True), (USER_B, False)):
+        result = await svc.query_memory(query, **_who(user))
+        node = next(e for e in result.entities if e.name == w.e_common)
+        assert (node.mention_count == 7, node.dates_stored) == (sees, sees), user
+        interests = await svc.get_user_interests(limit=20000, **_who(user))
+        node = next(e for e in interests if e.name == w.e_common)
+        assert (node.mention_count == 7, node.dates_stored) == (sees, sees), user
+        for kwargs in ({}, {"entity_types": ["Concept"]}):
+            broad = await svc.query_memory_broad(limit=20000, **kwargs, **_who(user))
+            row = next(e for e in broad["entities"] if e.get("name") == w.e_common)
+            assert (row.get("first_seen") is not None, row.get("last_seen") is not None) == (
+                sees,
+                sees,
+            ), user
+
+
+@pytest.mark.asyncio
 async def test_without_an_own_description_the_other_one_is_left_out_not_guessed(
     world: tuple[MemoryService, World],
 ) -> None:

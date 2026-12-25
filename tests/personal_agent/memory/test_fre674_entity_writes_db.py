@@ -146,3 +146,48 @@ async def test_a_better_description_of_the_same_mark_replaces_the_stored_one(
             )
         ).data()
     assert marks == [{"v": f"private:{USER_B}", "t": "B better"}]
+
+
+@pytest.mark.asyncio
+async def test_a_write_to_an_unmarked_entity_stores_the_description_for_the_writer_only(
+    svc: MemoryService,
+) -> None:
+    """Review point 2: an entity with no mark never gets a description in the shared field."""
+    name = f"{P}_Unmarked"
+    async with svc.driver.session() as s:
+        await s.run("CREATE (e:Entity {name: $n, entity_type: 'Concept'})", n=name)
+    for user, text in ((USER_A, "A text"), (USER_B, "B text")):
+        await svc.create_entity(
+            Entity(
+                name=name,
+                entity_type="Concept",
+                description=text,
+                properties={"k": text},
+                embedding=[0.1, 0.2, 0.3],
+            ),
+            visibility=f"private:{user}",
+            source_records=[_source("u" + text[0])],
+        )
+    async with svc.driver.session() as s:
+        row = await (
+            await s.run(
+                "MATCH (e:Entity {name: $n}) OPTIONAL MATCH (e)-[:SOURCED_FROM]->(src:Source) "
+                "RETURN e.visibility AS v, e.description AS d, e.properties AS p, "
+                "e.embedding AS emb, count(src) AS sources",
+                n=name,
+            )
+        ).single()
+        marks = await (
+            await s.run(
+                "MATCH (:Entity {name: $n})-[:HAS_MARK_DESCRIPTION]->(d) "
+                "RETURN d.visibility AS v, d.text AS t",
+                n=name,
+            )
+        ).data()
+    assert row is not None
+    # The entity stays unmarked and holds no description, properties, vector or source.
+    assert (row["v"], row["d"], row["p"], row["emb"], row["sources"]) == (None, None, None, None, 0)
+    assert {m["v"]: m["t"] for m in marks} == {
+        f"private:{USER_A}": "A text",
+        f"private:{USER_B}": "B text",
+    }

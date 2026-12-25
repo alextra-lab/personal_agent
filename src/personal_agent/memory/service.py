@@ -345,7 +345,12 @@ def _entity_view(alias: str) -> str:
     """
     return (
         f"{alias} {{.*, description: {_entity_description_expr(alias)}, "
-        f"properties: CASE WHEN {_mark_fragment(alias)} THEN {alias}.properties END}}"
+        f"properties: CASE WHEN {_mark_fragment(alias)} THEN {alias}.properties END, "
+        # The counts and the dates of an entity count the turns of all users. A reader that
+        # reaches the entity through their own turn only gets none of them.
+        f"mention_count: CASE WHEN {_mark_fragment(alias)} THEN {alias}.mention_count END, "
+        f"first_seen: CASE WHEN {_mark_fragment(alias)} THEN {alias}.first_seen END, "
+        f"last_seen: CASE WHEN {_mark_fragment(alias)} THEN {alias}.last_seen END}}"
     )
 
 
@@ -657,11 +662,11 @@ def _entity_node_from_record(node: Any, source_referents: list[str] | None = Non
         name=node.get("name", ""),
         entity_type=node.get("entity_type", "Unknown"),
         description=node.get("description"),
-        interest_weight=min(node.get("mention_count", 0) / 100.0, 1.0),
+        interest_weight=min((node.get("mention_count") or 0) / 100.0, 1.0),
         first_seen=first_seen,
         last_seen=last_seen,
         dates_stored=dates_stored,
-        mention_count=node.get("mention_count", 0),
+        mention_count=node.get("mention_count") or 0,
         properties=properties,
         provenance_state=node.get("provenance_state") or "none",
         source_referents=source_referents or [],
@@ -1349,9 +1354,9 @@ class MemoryService:
                     RETURN node.name AS name,
                            node.entity_type AS entity_type,
                            {_entity_description_expr("node")} AS description,
-                           node.mention_count AS mention_count,
-                           toString(node.first_seen) AS first_seen,
-                           toString(node.last_seen) AS last_seen,
+                           CASE WHEN {_mark_fragment("node")} THEN node.mention_count END AS mention_count,
+                           CASE WHEN {_mark_fragment("node")} THEN toString(node.first_seen) END AS first_seen,
+                           CASE WHEN {_mark_fragment("node")} THEN toString(node.last_seen) END AS last_seen,
                            score AS vector_score,
                            t.turn_id AS turn_id,
                            t.session_id AS session_id,
@@ -1485,9 +1490,9 @@ class MemoryService:
                     WITH e, collect(t)[0] AS t
                     RETURN e.name AS name, e.entity_type AS entity_type,
                            {_entity_description_expr("e")} AS description,
-                           e.mention_count AS mention_count,
-                           toString(e.first_seen) AS first_seen,
-                           toString(e.last_seen) AS last_seen,
+                           CASE WHEN {_mark_fragment("e")} THEN e.mention_count END AS mention_count,
+                           CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                           CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
                            t.turn_id AS turn_id, t.session_id AS session_id,
                            t.timestamp AS timestamp, t.user_message AS user_message,
                            t.summary AS summary, t.key_entities AS key_entities
@@ -2799,7 +2804,7 @@ class MemoryService:
                     # mark writes its description to an EntityMarkDescription node (below),
                     # so a private description never changes or publishes a shared one and a
                     # user never replaces the description of another user.
-                    "     (e.visibility = $visibility) AS _desc_ok\n"
+                    "     coalesce(e.visibility = $visibility, false) AS _desc_ok\n"
                     "WITH e, _old_desc, _old_conf, _old_eval, _old_set_at, _desc_ok,\n"
                     "     (_desc_ok AND $description <> '' AND (_old_desc IS NULL OR _old_desc = '')) AS _do_fill,\n"
                     "     (_desc_ok AND $description <> '' AND _old_desc IS NOT NULL AND _old_desc <> ''\n"
@@ -2844,7 +2849,7 @@ class MemoryService:
                     # corrected under the same confidence rule as e.description.
                     await session.run(
                         "MATCH (e:Entity {name: $name})\n"
-                        "WHERE e.visibility <> $visibility\n"
+                        "WHERE e.visibility IS NULL OR e.visibility <> $visibility\n"
                         "MERGE (e)-[:HAS_MARK_DESCRIPTION]->(d:EntityMarkDescription "
                         "{visibility: $visibility})\n"
                         "ON CREATE SET d.text = $description, "
@@ -6881,6 +6886,8 @@ class MemoryService:
         entity_ids = [it.item_id for it in recall.items if it.kind == "entity"]
         turn_ids = [it.item_id for it in recall.items if it.kind == "turn"]
         vis_e, vis_params = _build_entity_read_filter("e", user_id, authenticated)
+        # The mentions of an entity are the turns that the reader may read, not those of all users.
+        vis_mt, _ = _build_visibility_filter("mt", user_id, authenticated)
 
         by_entity_id: dict[str, dict[str, Any]] = {}
         by_turn_id: dict[str, list[dict[str, Any]]] = {}
@@ -6892,6 +6899,7 @@ class MemoryService:
                         UNWIND $ids AS eid
                         MATCH (e:Entity) WHERE elementId(e) = eid AND {vis_e}
                         OPTIONAL MATCH (e)<-[:DISCUSSES]-(mt:Turn)
+                        WHERE {vis_mt}
                         OPTIONAL MATCH (e)-[:SOURCED_FROM]->(src:Source)
                         WITH eid, e, count(DISTINCT mt) AS mentions,
                              collect(DISTINCT src.referent) AS refs
@@ -6900,8 +6908,8 @@ class MemoryService:
                                mentions,
                                e.provenance_state AS provenance_state,
                                e.extractor_model AS extractor_model,
-                               toString(e.first_seen) AS first_seen,
-                               toString(e.last_seen) AS last_seen,
+                               CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                               CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
                                CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END
                                    AS source_referents
                         """,
@@ -6927,6 +6935,7 @@ class MemoryService:
                         MATCH (t:Turn {{turn_id: tid}})-[:DISCUSSES]->(e:Entity)
                         WHERE {vis_e}
                         OPTIONAL MATCH (e)<-[:DISCUSSES]-(mt:Turn)
+                        WHERE {vis_mt}
                         OPTIONAL MATCH (e)-[:SOURCED_FROM]->(src:Source)
                         WITH tid, e, count(DISTINCT mt) AS mentions,
                              collect(DISTINCT src.referent) AS refs
@@ -6935,8 +6944,8 @@ class MemoryService:
                                mentions,
                                e.provenance_state AS provenance_state,
                                e.extractor_model AS extractor_model,
-                               toString(e.first_seen) AS first_seen,
-                               toString(e.last_seen) AS last_seen,
+                               CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                               CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
                                CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END
                                    AS source_referents
                         """,
@@ -7849,8 +7858,8 @@ class MemoryService:
                                    {_entity_description_expr("e")} AS description, mentions,
                                    e.provenance_state AS provenance_state,
                                    e.extractor_model AS extractor_model,
-                                   toString(e.first_seen) AS first_seen,
-                                   toString(e.last_seen) AS last_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
                                    CASE WHEN {_mark_fragment("e")} THEN source_referents ELSE []
                                    END AS source_referents
                             ORDER BY escore DESC, mentions DESC LIMIT $limit
@@ -7879,8 +7888,8 @@ class MemoryService:
                                    mentions,
                                    e.provenance_state AS provenance_state,
                                    e.extractor_model AS extractor_model,
-                                   toString(e.first_seen) AS first_seen,
-                                   toString(e.last_seen) AS last_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
                                    CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END
                                        AS source_referents
                             ORDER BY mentions DESC LIMIT $limit
@@ -7905,8 +7914,8 @@ class MemoryService:
                                    mentions,
                                    e.provenance_state AS provenance_state,
                                    e.extractor_model AS extractor_model,
-                                   toString(e.first_seen) AS first_seen,
-                                   toString(e.last_seen) AS last_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
                                    CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END
                                        AS source_referents
                             ORDER BY mentions DESC LIMIT $limit

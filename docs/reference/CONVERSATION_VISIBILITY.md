@@ -57,39 +57,90 @@ is in ADR-0064 (update 2026-12-25).
 ## Deploy order and commands
 
 The old filter already reads `private:<own id>`, and the old consolidator writes nodes with the
-old marks. Consolidation stays paused from step 2 to step 6, so that no node is written between
+old marks. Consolidation stays paused from step 2 to step 8, so that no node is written between
 the first `--apply` and the deploy. Master does every step. Each step names the counts to read.
+Write the counts on the ticket. Never write a name, a text or an id.
+
+`OWNER` below is the user id of the owner (the `users.user_id` of the owner row). Run the commands
+from `/opt/seshat`.
 
 1. **Migration.** Apply `docker/postgres/migrations/0062_sessions_visibility.sql` as the `agent`
    superuser (`AGENT_DATABASE_ADMIN_URL`). It is idempotent. Do it BEFORE the gateway rebuild: the
    session model names the column. Check: `sessions.visibility` exists and every row has `private`
    or `group` (the column default is `private`).
-2. **Pause consolidation.** Check that no `consolidation_completed` log line appears after the
-   pause.
-3. **Dry run.** `uv run python -m scripts.backfill_turn_user_id`. Read, and write on the ticket:
-   - `turns with no owner` (the part `no owner: N` of the line `turns marked`). Production expects
-     5 or fewer. More means a session row is missing: stop and look.
-   - `entities with no origin and no turn: K`. Look at them (they are seed data or a fault). Only
-     then add `--seed-entities K` to step 4. Without it they stay unmarked, readable by nobody.
-   - `entities group/public with no turn: M`: look at them. They are readable by every signed-in
-     user today.
+2. **Pause consolidation.** The switch is `AGENT_ENABLE_SECOND_BRAIN`. Set it to `false` in
+   `/opt/seshat/.env` (the line is edited, never printed), then recreate the gateway only:
+   ```
+   sed -i 's/^AGENT_ENABLE_SECOND_BRAIN=.*/AGENT_ENABLE_SECOND_BRAIN=false/' /opt/seshat/.env
+   ENV=cloud make up SERVICE=seshat-gateway
+   ```
+   Check: after the recreate, `docker logs --since 15m seshat-gateway 2>&1 | grep -c
+   consolidation_completed` prints `0`. Then run the dry run of step 3 twice, five minutes apart:
+   the sum `turns already set + turns matched to a user + turns with no session` must be equal.
+3. **Dry run.** `uv run python -m scripts.backfill_turn_user_id`. It computes every future mark
+   from Postgres and the graph. It writes nothing, and the counts are known before step 5. Read,
+   and write on the ticket:
+   - `turns marked ... no owner: N`. Production expects 5 or fewer. More means a session row is
+     missing: stop and look.
+   - `entities marked`: how many entities change their mark.
+   - `entities per user (counts, largest first)` and `entities group/public`: the marks after the
+     run. The owner holds the largest count.
+   - `entities with a writer that no turn names (left unmarked)`: U. Their current text has no
+     known writer. They lose a `group`/`public` mark and are not given the mark of the origin
+     turn.
+   - `entities with no origin and no turn`: K. Look at them (seed data or a fault). They stay
+     unmarked. Only `--seed-entities K` (step 5) marks them `group`.
+   - `entities group/public with no turn`: M. Nobody chose Group for them: they lose the mark.
+     Keep them only with `--keep-open-entities` (step 5).
+   - `old texts with no known writer (stored for nobody)`: T. Just a count.
+   - `entities left unmarked`: L, the projection. It must equal K (or 0 with the seed) + U + M
+     (0 with `--keep-open-entities`) + the entities that are unmarked now and have no writer.
    - `stances not movable`: must be 0, or a Person node is missing (the stance stays on the owner).
-4. **Apply.** `uv run python -m scripts.backfill_turn_user_id --apply --max-unowned-turns 5`
-   (add `--seed-entities K` after step 3). The run stops with an error, before any write, when
-   more than 5 turns have no owner or when K is not the count. Check: run the dry run again. It
-   must print `turns marked: 0`, `sessions marked: 0`, `entities marked: 0`, `facts marked: 0`,
-   `stances moved: 0`, `stances reopened: 0`, and `entities left unmarked` equal to the orphan
-   count of step 3 (0 after `--seed-entities`).
-5. **Rebuild the gateway** (`make build`). From this point new nodes carry the marks of their
-   conversation and the filter has no grace for unmarked nodes. Check `/health`, then a probe turn
-   read (`make probe-read`) for the owner: the owner recalls the entities of step 4.
-6. **Apply once more** (same command as step 4). It is idempotent. With consolidation paused,
-   the counts must be 0 (turns marked, sessions marked, entities marked). A count above 0 means a
-   writer ran between step 4 and step 5: read it, then go on.
-7. **Resume consolidation.** After the next run, the dry run prints `turns marked: 0` again.
+   - **Check the owner's recall before the write**, with counts only (the owner's words, one query
+     with a capitalised name that the owner knows):
+     ```
+     uv run agent memory search "<Name>" --user OWNER --days 0 --json | python3 -c "import json,sys; print(len(json.load(sys.stdin)['turns']))"
+     uv run agent memory entities --user OWNER --days 0 --limit 100000 --json | python3 -c "import json,sys; print(len(json.load(sys.stdin)['entities']))"
+     ```
+     Write the two numbers: `turns_before` and `entities_before`.
+4. **Dump of Neo4j.** The run stops Neo4j for about a minute: no turn may run.
+   ```
+   sudo systemctl start seshat-backup.service && journalctl -u seshat-backup -n 40
+   ```
+   Check: the log says `store neo4j: ok` and `docker ps` shows Neo4j healthy. The way back after a
+   bad write is `--revert` (step 5 below), and the dump is the way back after a bad `--revert`.
+5. **Apply.** `uv run python -m scripts.backfill_turn_user_id --apply --max-unowned-turns 5`
+   Add `--seed-entities K` only after you looked at the K entities, and `--keep-open-entities`
+   only when you decide to keep the M entities. The run stops with an error, before any write,
+   when more than 5 turns have no owner or when K is not the count. Check: run the dry run again.
+   It must print `turns marked: 0`, `sessions marked: 0`, `entities marked: 0`, `facts marked: 0`,
+   `stances moved: 0`, `stances reopened: 0`, and the same `entities per user` and `entities left
+   unmarked` as the dry run of step 3.
+   - **When `entities left unmarked` is higher than the projection of step 3:** do not rebuild.
+     Run `uv run python -m scripts.backfill_turn_user_id --revert`, write the counts, and stop.
+   - **When it is higher than `K + U + M`** (the projection and the sum differ): read `U`. Entities
+     with a writer that no turn names stay unmarked on purpose; the others have a fault. Do the
+     same: `--revert`, counts on the ticket, stop.
+6. **Rebuild the gateway** (`make build`). From this point new nodes carry the marks of their
+   conversation and the filter has no grace for unmarked nodes. Check `/health`. Then check the
+   owner's recall again with the two commands of step 3: `turns_after` must equal `turns_before`,
+   and `entities_after` must not be lower than `entities_before` minus `U + M`. The entities that
+   the owner's own turns discuss never drop.
+7. **Apply once more**, with the same arguments as step 5 but WITHOUT `--seed-entities`:
+   `uv run python -m scripts.backfill_turn_user_id --apply --max-unowned-turns 5`. It is
+   idempotent (the seeded entities keep `group`). With consolidation paused, the counts must be 0
+   (turns marked, sessions marked, entities marked). A count above 0 means a writer ran between
+   step 5 and step 6: read it, then go on.
+8. **Resume consolidation.**
+   ```
+   sed -i 's/^AGENT_ENABLE_SECOND_BRAIN=.*/AGENT_ENABLE_SECOND_BRAIN=true/' /opt/seshat/.env
+   ENV=cloud make up SERVICE=seshat-gateway
+   ```
+   After the next run (`consolidation_completed` in the log), the dry run prints `turns marked: 0`
+   again.
 
 The way back is `--revert`: it writes the old marks, the `user_id` the script wrote, the moved
-stances (with their old validity) and removes the descriptions it created.
+stances (with their old validity), removes the descriptions it created and the seed flag.
 
 ## The script for the stored data
 
@@ -105,13 +156,23 @@ It reads `sessions.user_id` and `sessions.visibility` (read only) and writes in 
 - The mark of the conversation on `Turn` and `Session` (the old value is kept in
   `visibility_before`). A turn or session with no session row takes `private:<its own user_id>`
   when it has a user, else `private:none`. Session ids are compared in the normalised form.
-- The mark of each `Entity`: the turn that wrote the current description (the newest
-  `EntityDescriptionVersion` names its turn), else the turn that created the entity, else the
-  first turn that discusses it. When the turn that created the entity has another mark, the first
-  description is kept for that mark in an `EntityMarkDescription` node, so both users keep their
-  text. The users of the other turns read the name through their own turns.
-- An entity with no origin, no mark and no turn is counted and stays unmarked. Only
-  `--seed-entities K` (K equal to the count) marks them `group`.
+- The mark of each `Entity`: the mark of the turn that wrote its current text. The origin turn
+  wrote the oldest text. The `source_trace_id` of an `EntityDescriptionVersion` names the turn that
+  wrote the text that replaced it, so the newest version names the writer of the current text.
+  An entity with no version takes the mark of its origin turn, else of the first turn that
+  discusses it. A claim that no turn resolves (the writer of a version, or an origin turn that
+  does not exist) leaves the entity unmarked: there is no fall back to the origin turn, because
+  that could show the text of one user to another. The old `group` or `public` mark of such an
+  entity is removed.
+- Each user keeps their newest own old text: an `EntityMarkDescription` node holds, for each
+  mark other than the entity's, the newest text that a turn of that mark wrote (also a middle
+  version). A text whose writer is not known is stored for nobody and counted.
+- An entity with no origin, no writer and no turn is counted (`K`). It stays unmarked. Only
+  `--seed-entities K` (K equal to the count) marks them `group`. If it is `group`/`public`
+  already (not seeded), it loses the mark, because nobody chose Group for it. `--keep-open-entities`
+  keeps it.
+- A dry run computes all of this from Postgres and the graph. It writes nothing and still prints
+  the future counts: entities per user, `group`/`public`, left unmarked.
 - The mark of each `Fact` (FRE-2002).
 - The stance edges of other users, which move from the owner node to the Person node of that
   user. A stance that a moved edge had superseded is reopened (or ends at the next stance of its

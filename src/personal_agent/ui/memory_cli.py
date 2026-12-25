@@ -112,7 +112,7 @@ def memory_search(
                         for t in result.conversations
                     ],
                 }
-                console.print(json.dumps(data))
+                typer.echo(json.dumps(data))
             else:
                 if not result.conversations:
                     console.print("[yellow]No turns matched your query.[/yellow]")
@@ -174,7 +174,7 @@ def memory_entities(
                 entities = sorted(entities, key=lambda e: (e.get("name") or "").lower())
 
             if json_output:
-                console.print(json.dumps({"entities": entities}))
+                typer.echo(json.dumps({"entities": entities}))
             else:
                 if not entities:
                     console.print("[yellow]No entities found.[/yellow]")
@@ -218,7 +218,7 @@ def memory_sessions(
             sessions = list(broad.get("sessions", []))[:last]
 
             if json_output:
-                console.print(json.dumps({"sessions": sessions}))
+                typer.echo(json.dumps({"sessions": sessions}))
             else:
                 if not sessions:
                     console.print("[yellow]No sessions found.[/yellow]")
@@ -305,7 +305,7 @@ def memory_stats(
             }
 
             if json_output:
-                console.print(json.dumps(stats))
+                typer.echo(json.dumps(stats))
             else:
                 console.print("\n[bold]Memory Graph Statistics[/bold]")
                 console.print(f"  Neo4j:    [cyan]{settings.neo4j_uri}[/cyan]")

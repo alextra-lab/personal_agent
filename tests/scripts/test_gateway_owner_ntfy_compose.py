@@ -67,3 +67,10 @@ def test_a_set_url_reaches_the_gateway_unchanged() -> None:
 @pytest.mark.skipif(shutil.which("docker") is None, reason="requires the docker compose CLI")
 def test_an_unset_url_renders_as_empty_and_the_render_still_works() -> None:
     assert _gateway_environment(None)[_KEY] == ""
+
+
+def test_the_reply_topic_entry_is_optional_and_never_required() -> None:
+    """FRE-1998: the second topic of the push buttons is passed with ``:-``, never ``:?``."""
+    source = (repo_root() / "docker-compose.cloud.yml").read_text(encoding="utf-8")
+    entries = re.findall(r"^\s*AGENT_OWNER_NTFY_REPLY_URL:\s*(.+)$", source, flags=re.MULTILINE)
+    assert entries == ["${AGENT_OWNER_NTFY_REPLY_URL:-}"]

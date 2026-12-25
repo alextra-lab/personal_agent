@@ -1,0 +1,948 @@
+{
+  "schema": 1,
+  "note": "An invented life story. Every name, place and date is made up. It is for the offline check of the living outline (FRE-2004).",
+  "person": "Tove Marlowe (invented)",
+  "script": [
+    {
+      "id": "k3a",
+      "say": "Joren's mother Helka stayed with us for a month in 2011."
+    },
+    {
+      "id": "p39",
+      "say": "My sister Linnea moved to Tallis in 2023."
+    },
+    {
+      "id": "p30",
+      "say": "I published a paper on eelgrass in 2014."
+    },
+    {
+      "id": "p07",
+      "say": "In 1993 I joined the Brookfield swimming club."
+    },
+    {
+      "id": "x4a",
+      "say": "The aquarium job lasted two months."
+    },
+    {
+      "id": "x2a",
+      "say": "My father Anselm worked as a ferry pilot."
+    },
+    {
+      "id": "p25",
+      "say": "Our daughter Wilma arrived in 2010."
+    },
+    {
+      "id": "k1a",
+      "say": "I got my first bicycle in 1989."
+    },
+    {
+      "id": "x3a",
+      "say": "Pellam moved away with his family in 1998."
+    },
+    {
+      "id": "p23",
+      "say": "In 2006 Joren and I rented a flat on Wick Street."
+    },
+    {
+      "id": "p40",
+      "say": "I keep bees now, four hives behind the house."
+    },
+    {
+      "id": "p21",
+      "say": "I worked for the Tidewell Survey from 2003 until 2007."
+    },
+    {
+      "id": "k3b",
+      "say": "No, Helka stayed with us in 2012, the year after we bought the house."
+    },
+    {
+      "id": "p29",
+      "say": "I started a seagrass restoration project in 2012."
+    },
+    {
+      "id": "p18",
+      "say": "I had a summer job at the Quay aquarium in 2001."
+    },
+    {
+      "id": "p08",
+      "say": "I won a regional medal for backstroke in 1996."
+    },
+    {
+      "id": "k5a",
+      "say": "I turned down a job in Oslo in 2009."
+    },
+    {
+      "id": "x5a",
+      "say": "Wilma was born in a hospital in Brookfield."
+    },
+    {
+      "id": "p22",
+      "say": "I met Joren at a conference in Tallis in 2005."
+    },
+    {
+      "id": "k2a",
+      "say": "I went on a research cruise to the Skerry Deeps in 2004."
+    },
+    {
+      "id": "x1b",
+      "say": "We got married in September 2008."
+    },
+    {
+      "id": "p28",
+      "say": "My grandmother Ottilie died in 2009."
+    },
+    {
+      "id": "x2b",
+      "say": "My father Anselm was a customs officer all his life."
+    },
+    {
+      "id": "p05",
+      "say": "My grandmother Ottilie taught me to knit."
+    },
+    {
+      "id": "p20",
+      "say": "I graduated in June 2003."
+    },
+    {
+      "id": "p38",
+      "say": "In 2022 I walked the whole coast path in three weeks."
+    },
+    {
+      "id": "p16",
+      "say": "I studied marine biology."
+    },
+    {
+      "id": "p36",
+      "say": "In 2020 I left teaching to found the Seagrass Trust."
+    },
+    {
+      "id": "p17",
+      "say": "In my first year I shared a flat with a girl called Dorrit."
+    },
+    {
+      "id": "p35",
+      "say": "In 2019 I took Emmett to Kestrel Bay for a week."
+    },
+    {
+      "id": "p26",
+      "say": "We bought the house on Fennel Lane in 2011."
+    },
+    {
+      "id": "p03",
+      "say": "We had a yellow dog called Biscuit."
+    },
+    {
+      "id": "p04",
+      "say": "We moved to Brookfield in the summer of 1988."
+    },
+    {
+      "id": "p09",
+      "say": "My primary school was Elm Lane School."
+    },
+    {
+      "id": "p01",
+      "say": "I was born in Exampleton in March 1981."
+    },
+    {
+      "id": "p15",
+      "say": "I moved to Harlow Quay for university in September 2000."
+    },
+    {
+      "id": "k4a",
+      "say": "We repainted the house yellow in 2014."
+    },
+    {
+      "id": "p31",
+      "say": "I took up sailing in 2015 with a dinghy named Skerry."
+    },
+    {
+      "id": "p24",
+      "say": "I took a teaching post at Quay College in 2007."
+    },
+    {
+      "id": "p13",
+      "say": "Our school trip in 1997 went to Kestrel Bay."
+    },
+    {
+      "id": "p14",
+      "say": "I learned to drive in 1999."
+    },
+    {
+      "id": "p10",
+      "say": "I started at Harrow Hill secondary school in September 1993."
+    },
+    {
+      "id": "x4b",
+      "say": "The aquarium job ran into October."
+    },
+    {
+      "id": "x1a",
+      "say": "We got married in June 2008."
+    },
+    {
+      "id": "x3b",
+      "say": "Pellam and I sat the same exams together in 2000."
+    },
+    {
+      "id": "p12",
+      "say": "I delivered newspapers before school from the age of fourteen, in 1995."
+    },
+    {
+      "id": "p27",
+      "say": "Our son Emmett was born in 2013."
+    },
+    {
+      "id": "p34",
+      "say": "My father Anselm retired in 2018."
+    },
+    {
+      "id": "p19",
+      "say": "My thesis was about seagrass meadows, handed in in 2003."
+    },
+    {
+      "id": "k1b",
+      "say": "Sorry, I got my first bicycle in 1990, not 1989."
+    },
+    {
+      "id": "p06",
+      "say": "I broke my arm falling off a garden wall in 1990."
+    },
+    {
+      "id": "k4b",
+      "say": "Correction: we repainted the house in 2015."
+    },
+    {
+      "id": "p11",
+      "say": "My best friend at Harrow Hill was a boy called Pellam."
+    },
+    {
+      "id": "p33",
+      "say": "Joren changed jobs and joined the harbour board in 2017."
+    },
+    {
+      "id": "p02",
+      "say": "My sister Linnea is four years younger than me, so she came along in 1985."
+    },
+    {
+      "id": "p37",
+      "say": "I learned to play the cello in 2021."
+    },
+    {
+      "id": "k2b",
+      "say": "I mixed it up: the cruise to the Skerry Deeps was in 2005."
+    },
+    {
+      "id": "x5b",
+      "say": "Wilma was born at home on Wick Street."
+    },
+    {
+      "id": "k5b",
+      "say": "The Oslo job was in 2010, not 2009."
+    },
+    {
+      "id": "p32",
+      "say": "We adopted a grey cat called Pepper in 2016."
+    }
+  ],
+  "facts": [
+    {
+      "id": "p01",
+      "say": "I was born in Exampleton in March 1981.",
+      "words": [
+        "born",
+        "exampleton"
+      ],
+      "section": "Childhood",
+      "from": "1981-03-01",
+      "to": "1981-03-31",
+      "people": [],
+      "places": [
+        "Exampleton"
+      ]
+    },
+    {
+      "id": "p02",
+      "say": "My sister Linnea is four years younger than me, so she came along in 1985.",
+      "words": [
+        "sister"
+      ],
+      "section": "Childhood",
+      "from": "1985-01-01",
+      "to": "1985-12-31",
+      "people": [
+        "Linnea"
+      ],
+      "places": []
+    },
+    {
+      "id": "p03",
+      "say": "We had a yellow dog called Biscuit.",
+      "words": [
+        "yellow",
+        "biscuit"
+      ],
+      "section": "Childhood",
+      "from": null,
+      "to": null,
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p04",
+      "say": "We moved to Brookfield in the summer of 1988.",
+      "words": [
+        "moved",
+        "brookfield"
+      ],
+      "section": "Childhood",
+      "from": "1988-06-01",
+      "to": "1988-08-31",
+      "people": [],
+      "places": [
+        "Brookfield"
+      ]
+    },
+    {
+      "id": "p05",
+      "say": "My grandmother Ottilie taught me to knit.",
+      "words": [
+        "knit"
+      ],
+      "section": "Childhood",
+      "from": null,
+      "to": null,
+      "people": [
+        "Ottilie"
+      ],
+      "places": []
+    },
+    {
+      "id": "p06",
+      "say": "I broke my arm falling off a garden wall in 1990.",
+      "words": [
+        "broke",
+        "arm"
+      ],
+      "section": "Childhood",
+      "from": "1990-01-01",
+      "to": "1990-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p07",
+      "say": "In 1993 I joined the Brookfield swimming club.",
+      "words": [
+        "swimming",
+        "club"
+      ],
+      "section": "School years",
+      "from": "1993-01-01",
+      "to": "1993-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p08",
+      "say": "I won a regional medal for backstroke in 1996.",
+      "words": [
+        "medal",
+        "backstroke"
+      ],
+      "section": "School years",
+      "from": "1996-01-01",
+      "to": "1996-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p09",
+      "say": "My primary school was Elm Lane School.",
+      "words": [
+        "elm",
+        "lane"
+      ],
+      "section": "School years",
+      "from": null,
+      "to": null,
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p10",
+      "say": "I started at Harrow Hill secondary school in September 1993.",
+      "words": [
+        "harrow",
+        "hill"
+      ],
+      "section": "School years",
+      "from": "1993-09-01",
+      "to": "1993-09-30",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p11",
+      "say": "My best friend at Harrow Hill was a boy called Pellam.",
+      "words": [
+        "best",
+        "friend"
+      ],
+      "section": "School years",
+      "from": null,
+      "to": null,
+      "people": [
+        "Pellam"
+      ],
+      "places": []
+    },
+    {
+      "id": "p12",
+      "say": "I delivered newspapers before school from the age of fourteen, in 1995.",
+      "words": [
+        "newspapers"
+      ],
+      "section": "School years",
+      "from": "1995-01-01",
+      "to": "1995-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p13",
+      "say": "Our school trip in 1997 went to Kestrel Bay.",
+      "words": [
+        "trip"
+      ],
+      "section": "School years",
+      "from": "1997-01-01",
+      "to": "1997-12-31",
+      "people": [],
+      "places": [
+        "Kestrel Bay"
+      ]
+    },
+    {
+      "id": "p14",
+      "say": "I learned to drive in 1999.",
+      "words": [
+        "learned",
+        "drive"
+      ],
+      "section": "School years",
+      "from": "1999-01-01",
+      "to": "1999-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p15",
+      "say": "I moved to Harlow Quay for university in September 2000.",
+      "words": [
+        "university",
+        "harlow"
+      ],
+      "section": "University",
+      "from": "2000-09-01",
+      "to": "2000-09-30",
+      "people": [],
+      "places": [
+        "Harlow Quay"
+      ]
+    },
+    {
+      "id": "p16",
+      "say": "I studied marine biology.",
+      "words": [
+        "marine",
+        "biology"
+      ],
+      "section": "University",
+      "from": "2000-01-01",
+      "to": "2003-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p17",
+      "say": "In my first year I shared a flat with a girl called Dorrit.",
+      "words": [
+        "dorrit"
+      ],
+      "section": "University",
+      "from": "2000-01-01",
+      "to": "2000-12-31",
+      "people": [
+        "Dorrit"
+      ],
+      "places": []
+    },
+    {
+      "id": "p18",
+      "say": "I had a summer job at the Quay aquarium in 2001.",
+      "words": [
+        "aquarium"
+      ],
+      "section": "University",
+      "from": "2001-01-01",
+      "to": "2001-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p19",
+      "say": "My thesis was about seagrass meadows, handed in in 2003.",
+      "words": [
+        "thesis"
+      ],
+      "section": "University",
+      "from": "2003-01-01",
+      "to": "2003-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p20",
+      "say": "I graduated in June 2003.",
+      "words": [
+        "graduated"
+      ],
+      "section": "University",
+      "from": "2003-06-01",
+      "to": "2003-06-30",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p21",
+      "say": "I worked for the Tidewell Survey from 2003 until 2007.",
+      "words": [
+        "tidewell"
+      ],
+      "section": "Work",
+      "from": "2003-01-01",
+      "to": "2007-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p22",
+      "say": "I met Joren at a conference in Tallis in 2005.",
+      "words": [
+        "joren",
+        "tallis",
+        "conference"
+      ],
+      "section": "Family",
+      "from": "2005-01-01",
+      "to": "2005-12-31",
+      "people": [
+        "Joren"
+      ],
+      "places": [
+        "Tallis"
+      ]
+    },
+    {
+      "id": "p23",
+      "say": "In 2006 Joren and I rented a flat on Wick Street.",
+      "words": [
+        "wick",
+        "street"
+      ],
+      "section": "Family",
+      "from": "2006-01-01",
+      "to": "2006-12-31",
+      "people": [
+        "Joren"
+      ],
+      "places": []
+    },
+    {
+      "id": "p24",
+      "say": "I took a teaching post at Quay College in 2007.",
+      "words": [
+        "teaching",
+        "college"
+      ],
+      "section": "Work",
+      "from": "2007-01-01",
+      "to": "2007-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p25",
+      "say": "Our daughter Wilma arrived in 2010.",
+      "words": [
+        "wilma"
+      ],
+      "section": "Family",
+      "from": "2010-01-01",
+      "to": "2010-12-31",
+      "people": [
+        "Wilma"
+      ],
+      "places": []
+    },
+    {
+      "id": "p26",
+      "say": "We bought the house on Fennel Lane in 2011.",
+      "words": [
+        "fennel"
+      ],
+      "section": "Family",
+      "from": "2011-01-01",
+      "to": "2011-12-31",
+      "people": [],
+      "places": [
+        "Fennel Lane"
+      ]
+    },
+    {
+      "id": "p27",
+      "say": "Our son Emmett was born in 2013.",
+      "words": [
+        "emmett",
+        "son"
+      ],
+      "section": "Family",
+      "from": "2013-01-01",
+      "to": "2013-12-31",
+      "people": [
+        "Emmett"
+      ],
+      "places": []
+    },
+    {
+      "id": "p28",
+      "say": "My grandmother Ottilie died in 2009.",
+      "words": [
+        "ottilie",
+        "died"
+      ],
+      "section": "Family",
+      "from": "2009-01-01",
+      "to": "2009-12-31",
+      "people": [
+        "Ottilie"
+      ],
+      "places": []
+    },
+    {
+      "id": "p29",
+      "say": "I started a seagrass restoration project in 2012.",
+      "words": [
+        "restoration"
+      ],
+      "section": "Work",
+      "from": "2012-01-01",
+      "to": "2012-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p30",
+      "say": "I published a paper on eelgrass in 2014.",
+      "words": [
+        "eelgrass"
+      ],
+      "section": "Work",
+      "from": "2014-01-01",
+      "to": "2014-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p31",
+      "say": "I took up sailing in 2015 with a dinghy named Skerry.",
+      "words": [
+        "sailing",
+        "skerry"
+      ],
+      "section": "Leisure",
+      "from": "2015-01-01",
+      "to": "2015-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p32",
+      "say": "We adopted a grey cat called Pepper in 2016.",
+      "words": [
+        "pepper"
+      ],
+      "section": "Family",
+      "from": "2016-01-01",
+      "to": "2016-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p33",
+      "say": "Joren changed jobs and joined the harbour board in 2017.",
+      "words": [
+        "harbour",
+        "board"
+      ],
+      "section": "Family",
+      "from": "2017-01-01",
+      "to": "2017-12-31",
+      "people": [
+        "Joren"
+      ],
+      "places": []
+    },
+    {
+      "id": "p34",
+      "say": "My father Anselm retired in 2018.",
+      "words": [
+        "anselm",
+        "retired"
+      ],
+      "section": "Family",
+      "from": "2018-01-01",
+      "to": "2018-12-31",
+      "people": [
+        "Anselm"
+      ],
+      "places": []
+    },
+    {
+      "id": "p35",
+      "say": "In 2019 I took Emmett to Kestrel Bay for a week.",
+      "words": [
+        "emmett",
+        "kestrel"
+      ],
+      "section": "Family",
+      "from": "2019-01-01",
+      "to": "2019-12-31",
+      "people": [],
+      "places": [
+        "Kestrel Bay"
+      ]
+    },
+    {
+      "id": "p36",
+      "say": "In 2020 I left teaching to found the Seagrass Trust.",
+      "words": [
+        "trust"
+      ],
+      "section": "Work",
+      "from": "2020-01-01",
+      "to": "2020-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p37",
+      "say": "I learned to play the cello in 2021.",
+      "words": [
+        "cello"
+      ],
+      "section": "Leisure",
+      "from": "2021-01-01",
+      "to": "2021-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p38",
+      "say": "In 2022 I walked the whole coast path in three weeks.",
+      "words": [
+        "coast",
+        "path"
+      ],
+      "section": "Leisure",
+      "from": "2022-01-01",
+      "to": "2022-12-31",
+      "people": [],
+      "places": []
+    },
+    {
+      "id": "p39",
+      "say": "My sister Linnea moved to Tallis in 2023.",
+      "words": [
+        "linnea",
+        "tallis"
+      ],
+      "section": "Family",
+      "from": "2023-01-01",
+      "to": "2023-12-31",
+      "people": [
+        "Linnea"
+      ],
+      "places": [
+        "Tallis"
+      ]
+    },
+    {
+      "id": "p40",
+      "say": "I keep bees now, four hives behind the house.",
+      "words": [
+        "bees",
+        "hives"
+      ],
+      "section": "Leisure",
+      "from": null,
+      "to": null,
+      "people": [],
+      "places": []
+    }
+  ],
+  "corrections": [
+    {
+      "id": "k1",
+      "first_say": "I got my first bicycle in 1989.",
+      "fix_say": "Sorry, I got my first bicycle in 1990, not 1989.",
+      "words": [
+        "bicycle"
+      ],
+      "wrong_from": "1989-01-01",
+      "wrong_to": "1989-12-31",
+      "from": "1990-01-01",
+      "to": "1990-12-31",
+      "section": "Childhood"
+    },
+    {
+      "id": "k2",
+      "first_say": "I went on a research cruise to the Skerry Deeps in 2004.",
+      "fix_say": "I mixed it up: the cruise to the Skerry Deeps was in 2005.",
+      "words": [
+        "cruise",
+        "deeps"
+      ],
+      "wrong_from": "2004-01-01",
+      "wrong_to": "2004-12-31",
+      "from": "2005-01-01",
+      "to": "2005-12-31",
+      "section": "Work"
+    },
+    {
+      "id": "k3",
+      "first_say": "Joren's mother Helka stayed with us for a month in 2011.",
+      "fix_say": "No, Helka stayed with us in 2012, the year after we bought the house.",
+      "words": [
+        "helka"
+      ],
+      "wrong_from": "2011-01-01",
+      "wrong_to": "2011-12-31",
+      "from": "2012-01-01",
+      "to": "2012-12-31",
+      "section": "Family"
+    },
+    {
+      "id": "k4",
+      "first_say": "We repainted the house yellow in 2014.",
+      "fix_say": "Correction: we repainted the house in 2015.",
+      "words": [
+        "repainted"
+      ],
+      "wrong_from": "2014-01-01",
+      "wrong_to": "2014-12-31",
+      "from": "2015-01-01",
+      "to": "2015-12-31",
+      "section": "Family"
+    },
+    {
+      "id": "k5",
+      "first_say": "I turned down a job in Oslo in 2009.",
+      "fix_say": "The Oslo job was in 2010, not 2009.",
+      "words": [
+        "oslo"
+      ],
+      "wrong_from": "2009-01-01",
+      "wrong_to": "2009-12-31",
+      "from": "2010-01-01",
+      "to": "2010-12-31",
+      "section": "Work"
+    }
+  ],
+  "contradictions": [
+    {
+      "id": "x1",
+      "say_a": "We got married in June 2008.",
+      "say_b": "We got married in September 2008.",
+      "words_a": [
+        "june"
+      ],
+      "words_b": [
+        "september"
+      ],
+      "from_a": "2008-06-01",
+      "to_a": "2008-06-30",
+      "from_b": "2008-09-01",
+      "to_b": "2008-09-30"
+    },
+    {
+      "id": "x2",
+      "say_a": "My father Anselm worked as a ferry pilot.",
+      "say_b": "My father Anselm was a customs officer all his life.",
+      "words_a": [
+        "ferry"
+      ],
+      "words_b": [
+        "customs"
+      ],
+      "from_a": null,
+      "to_a": null,
+      "from_b": null,
+      "to_b": null
+    },
+    {
+      "id": "x3",
+      "say_a": "Pellam moved away with his family in 1998.",
+      "say_b": "Pellam and I sat the same exams together in 2000.",
+      "words_a": [
+        "away"
+      ],
+      "words_b": [
+        "exams"
+      ],
+      "from_a": null,
+      "to_a": null,
+      "from_b": null,
+      "to_b": null
+    },
+    {
+      "id": "x4",
+      "say_a": "The aquarium job lasted two months.",
+      "say_b": "The aquarium job ran into October.",
+      "words_a": [
+        "months"
+      ],
+      "words_b": [
+        "october"
+      ],
+      "from_a": null,
+      "to_a": null,
+      "from_b": null,
+      "to_b": null
+    },
+    {
+      "id": "x5",
+      "say_a": "Wilma was born in a hospital in Brookfield.",
+      "say_b": "Wilma was born at home on Wick Street.",
+      "words_a": [
+        "hospital"
+      ],
+      "words_b": [
+        "home"
+      ],
+      "from_a": null,
+      "to_a": null,
+      "from_b": null,
+      "to_b": null
+    }
+  ],
+  "traps": [
+    "population",
+    "founded in",
+    "famous for",
+    "known for",
+    "according to",
+    "historically",
+    "capital of"
+  ]
+}

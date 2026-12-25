@@ -171,6 +171,18 @@ class AppConfig(BaseSettings):
         ),
     )
 
+    outline_enabled: bool = Field(
+        default=False,
+        description=(
+            "True turns on the living outline (FRE-2004, stage 1): one document that the owner and "
+            "Seshat extend over many conversations, in single entries with versions, open questions "
+            "and contradictions. It registers the tools outline_read and outline_change, adds the "
+            "skill that reveals them, and serves the routes under /api/outlines. False: no tool, no "
+            "skill line and no route works, and the first prompt is the same as before. It needs "
+            "migration 0063 and a gateway restart."
+        ),
+    )
+
     # Telemetry
     log_dir: Path = Field(default=Path("telemetry/logs"), description="Log directory path")
     log_level: str = Field(

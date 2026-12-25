@@ -365,6 +365,7 @@ TYPED_RETRIEVAL_TOOLS: frozenset[str] = frozenset(
         "expand_tool_result",
         "notes_search",
         "calendar_list",
+        "outline_read",
         # Memory and history
         "search_memory",
         "recall_personal_history",
@@ -883,6 +884,7 @@ AGENT_WRITABLE_STORE_TOOLS: frozenset[str] = frozenset(
     {
         "notes_search",
         "calendar_list",
+        "outline_read",
         "expand_tool_result",
         "artifact_read",
         "artifact_list",
@@ -919,6 +921,10 @@ retrieval?" but "can this return text the model itself authored?"
 
 * ``notes_search`` — yes. ``notes_write`` is the store's only writer: durable scratch space for
   the agent (``tools/notes_tools.py``). No external-author half at all.
+* ``outline_read`` (FRE-2004) — yes. ``outline_change`` writes entries from model-authored
+  arguments, and the person edits them by hand, so the store is mixed. An entry that the model
+  concluded itself is marked ``to_check``, but the result still carries no author field that this
+  registry reads, so most-restrictive is the only sound rule.
 * ``calendar_list`` (FRE-1747) — yes. ``calendar_create`` and ``calendar_update`` set ``title``,
   ``description`` and ``location`` verbatim from model-authored arguments, and the calendar is also
   edited by hand, so the store is mixed. The result keeps no author field (the service account

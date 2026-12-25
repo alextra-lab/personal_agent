@@ -1,0 +1,78 @@
+# The living outline (FRE-2004, stage 1: the server)
+
+One document that the owner and Seshat extend over many conversations. The outline holds small
+entries, not one text. The model never writes the whole document: it adds, corrects, moves or
+retires one entry at a time. The program renders the document. Reason: study FRE-1986 showed that a
+model that rewrites a whole notebook loses most of it (6.5 of 39 answers kept, against 25 of 39 for
+small separate entries).
+
+Switch: `AGENT_OUTLINE_ENABLED` (`outline_enabled`, default off, class `next_restart`). With the
+switch off there is no tool, no skill line, no name in the `read_skill` list, and every route except
+the list answers 404 (the list answers `{"enabled": false}`).
+
+## Deploy order
+
+1. Apply `docker/postgres/migrations/0063_living_outline.sql` as the `agent` superuser
+   (`AGENT_DATABASE_ADMIN_URL`). It is idempotent. The numbers 0062 and 0063 must have no gap in `main`.
+2. Set `AGENT_OUTLINE_ENABLED=true` and restart the gateway.
+
+With the switch on and no tables, each route answers 500.
+
+## Tables
+
+| Table | Holds |
+|-------|-------|
+| `outlines` | One outline: owner, title, `visibility` (`private` or `group`), the next entry number. |
+| `outline_entries` | One entry: kind (`entry`, `question`, `contradiction`), section, position, title, text, period (`when_text`, `when_from`, `when_to`), people, places, certainty (`sure`, `to_check`), state (`active`, `retired`, `resolved`), links, version. |
+| `outline_changes` | Append only. The full old and new value of each change, who changed it (`owner` or `assistant`), conversation id, trace id, one-line reason, time. |
+
+The app role has no DELETE on any of the three tables and no UPDATE on `outline_changes`. A deleted
+conversation does not delete an entry: `outline_changes.session_id` becomes empty. The nightly
+`pg_dump` of the whole database holds the tables (no exclusion list), and its restore check compares
+the row count of every dumped table.
+
+## Rules (in `src/personal_agent/outline/engine.py`, not in the prompt)
+
+- One operation changes one entry. One call holds at most 12 operations, in one transaction. A refused
+  operation changes nothing and the others go on.
+- Each change names the version that it read (`v`). A stale version is refused with the current entry.
+- Operations: `add`, `correct`, `move`, `retire`, `ask`, `contradict`, `resolve`.
+- The assistant says its `basis` on `add`, `correct`, `retire` and `resolve`: `said` (the person said
+  it) or `inferred`. An inferred `add` is kept as `to_check`. An inferred `correct`, `retire` or
+  `resolve` is refused.
+- Statements that disagree become a contradiction, and both entries stay. The assistant cannot correct
+  or retire an entry of an open contradiction. Only the owner (the routes) settles it.
+- A retired entry stays readable (`retired=true`, or by number).
+- Undo is a new change that restores the old value. It is refused when the entry changed again.
+
+## Tools (skill `living-outline`, shown only with the switch on)
+
+`outline_read` has four modes: the overview (counts, open questions, open contradictions, one line for
+each entry of a section), one section, entries by number, a search. A long result comes in pages and
+says what it does not show. `outline_change` takes the list of operations.
+Both tools are `private` for the words of the person: the arguments are masked in logs, and no log line
+holds an entry. The result stays one turn. Helpers get neither tool.
+
+## Routes (`/api/outlines`, `service/outline_router.py`)
+
+| Route | Use |
+|-------|-----|
+| `GET /api/outlines` | The outlines of the user, and the group outlines of others. |
+| `POST /api/outlines`, `PATCH /api/outlines/{id}` | Create; rename or change the visibility (owner). |
+| `GET /api/outlines/{id}` | The whole outline: sections and every entry. |
+| `POST /api/outlines/{id}/changes` | A change by the owner (same operations, no `basis`). |
+| `GET /api/outlines/{id}/entries/{n}/history` | The changes of one entry. |
+| `POST /api/outlines/{id}/changes/{change_id}/undo` | Undo the latest change of an entry (owner). |
+| `GET /api/outlines/{id}/export?format=md\|json` | Download. The JSON holds every entry and every change. |
+
+Only the owner reads a `private` outline. A `group` outline is read by every signed-in user (the
+meaning of `group` in the memory visibility rules), and only the owner changes it. A reader of a group
+outline gets no conversation id and no trace id.
+
+## Not in this step
+
+The outline is not copied to the knowledge graph. The page in the app is stage 2: it needs the list
+route, the whole-outline route, the change route (with the version of each entry), the history route,
+the undo route and the two exports.
+
+Offline check: `scripts/eval/fre2004_outline/` (an invented life story and a scorer).

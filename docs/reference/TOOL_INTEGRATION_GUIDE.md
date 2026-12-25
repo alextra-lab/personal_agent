@@ -300,8 +300,13 @@ label `user` is not supported by the words of the user). The node holds `fact_id
 `extractor_model`, and an `ABOUT` edge to each `:Entity` that it names (never to the Person node of a user). The index
 `fact_content_fulltext` (on `Fact.content`, `standard-folding`) and the unique `fact_id` are built at every start. The
 search has the guards of the passages: the caller must be the owner (`Fact.user_id`), a fact with no owner is read by
-nobody, a probe turn reads nothing, the current conversation is left out. Facts and passages share about 11,000 characters:
-3,500 for facts, 7,500 for passages, and what one side leaves unused goes to the other (`memory/facts.py::fill_result`).
+nobody, a probe turn reads nothing, the current conversation is left out. Facts and passages each have their own
+space: up to 11,000 characters of facts and up to 11,000 characters of passages, about 22,000 together, facts first
+(`memory/facts.py::fill_result`). Nothing is shared. The tool bound is `max_result_tokens=25,000`: the real renderer
+measures 8,300 tokens for a full result in English, 11,200 in French and 12,800 with one accented letter in five, so the
+cut of ADR-0156 D6 does not fall on the end of `passages`. A turn that reads such a result is not changed by the digest of
+tool results (ADR-0085, parked and off), by the history limit (`result_retention="turn"`: a later turn never reads it), or
+by the context window (48,000 tokens by setting; the served window of the model when known).
 Nothing replaces an old fact in this step: the reader sees both with their dates (`replaced_by` is the place of a later
 link). The write is idempotent: a turn that has facts gets no second set. The consolidation writes the facts before the Turn node (the Turn is the sign that a capture is consolidated), so a crash loses nothing; the visibility of a fact comes from `memory/facts.py::fact_visibility`. With the switch off the extraction prompt is byte
 for byte the old prompt, nothing is written, and the facts that are stored are not read. Trust: a fact of the user is

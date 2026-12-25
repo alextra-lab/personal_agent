@@ -8,9 +8,8 @@ This module holds the part that needs no database and no model:
 * :class:`FactHit` is one fact as the search reads it.
 * :func:`select_facts` ranks the facts with the plain word ranking of the passages and fills a
   character budget, in time order.
-* :func:`fill_result` shares the one space of the result between facts and passages: about 11,000
-  characters, 3,500 for facts and the rest for passages, and what one side leaves unused goes to
-  the other side.
+* :func:`fill_result` chooses the facts and the passages of a result, each in its own space of
+  11,000 characters (about 22,000 together). The two do not share a space.
 
 A fact is never replaced by a later one in this step: the reader sees both with their dates. The
 node has a place for a later ``replaced_by`` link, and nothing here reads or writes it.
@@ -32,10 +31,12 @@ from personal_agent.memory.passages import (
     select_passages,
 )
 
-#: The share of the result space that facts get by default, in characters.
-FACT_CHARS = 3_500
-#: The share that passages get by default. Together with ``FACT_CHARS`` it is ``RESULT_CHARS``.
-PASSAGE_SHARE_CHARS = RESULT_CHARS - FACT_CHARS
+#: The space of the facts in a result, in characters. Facts and passages do NOT share one space:
+#: each has its own (the measurement of 2026-12-25: with 11,000 characters of each, 44 of 48 and
+#: 26 of 39 right; with one shared space of 11,000, 41 and 17).
+FACT_CHARS = 11_000
+#: The space of the passages in a result, in characters. It is the space of FRE-2001.
+PASSAGE_CHARS = RESULT_CHARS
 #: What the fixed part of one fact costs in the result (the date, the speaker and the labels), in
 #: characters. A fact is short, about 110 characters, so without it the lines of a result would be
 #: a third longer than its budget. The study counted the same part of each line in its space.
@@ -140,29 +141,26 @@ def fill_result(
     pieces: Sequence[Piece],
     query: str,
     *,
-    total_chars: int = RESULT_CHARS,
     fact_chars: int = FACT_CHARS,
+    passage_chars: int = PASSAGE_CHARS,
 ) -> tuple[list[FactHit], list[Piece]]:
-    """Share one result space between facts and passages.
+    """Choose the facts and the passages of a result, each in its own space.
 
-    Facts get ``fact_chars`` and passages get the rest. The space that one side leaves unused goes
-    to the other side: first the passages take what the facts did not use, then the facts take what
-    the passages did not use. The sum never goes above ``total_chars``.
+    Facts fill up to ``fact_chars`` and passages up to ``passage_chars``. What one side leaves
+    unused is lost to the other side: the two do not share a space. The result holds about
+    22,000 characters at most.
 
     Args:
         facts: The candidate facts.
         pieces: The candidate passages.
         query: The question.
-        total_chars: The space of the whole result.
-        fact_chars: The share of the facts.
+        fact_chars: The space of the facts.
+        passage_chars: The space of the passages.
 
     Returns:
         The chosen facts and the chosen passages, each in time order.
     """
-    first = select_facts(facts, query, limit_chars=fact_chars)
-    chosen_pieces = select_passages(
-        pieces, query, limit_chars=total_chars - sum(fact_cost(f) for f in first)
+    return (
+        select_facts(facts, query, limit_chars=fact_chars),
+        select_passages(pieces, query, limit_chars=passage_chars),
     )
-    used_by_pieces = sum(_json_chars(p.text) for p in chosen_pieces)
-    chosen_facts = select_facts(facts, query, limit_chars=total_chars - used_by_pieces)
-    return chosen_facts, chosen_pieces

@@ -18,11 +18,13 @@ from personal_agent.grounding.source_registry import Entitlement, SourceRegistry
 from personal_agent.memory.facts import FACT_CHARS, FACT_ITEM_CHARS, FactHit
 from personal_agent.memory.models import MemoryQueryResult
 from personal_agent.memory.passages import RESULT_CHARS, Piece, _json_chars
+from personal_agent.tools.contract import render_content, result_tokens
 from personal_agent.tools.memory_search import (
     _FACTS_NOTE,
     search_memory_executor,
     search_memory_tool,
 )
+from personal_agent.tools.types import RESULT_TOKEN_CEILING
 
 _WHEN = datetime(2026, 2, 7, 10, 0, tzinfo=timezone.utc)
 
@@ -154,24 +156,70 @@ async def test_the_label_user_without_support_is_marked_unconfirmed(facts_on: No
 
 
 @pytest.mark.asyncio
-async def test_the_space_is_shared_and_stays_near_11000_characters(both_on: None) -> None:
-    facts = [_fact(i, f"Kestrel pump hose fact number {i} " + "x" * 150, days=i) for i in range(80)]
-    pieces = [_piece(i, f"Kestrel pump hose passage {i} " + "y" * 1000) for i in range(40)]
+async def test_facts_and_passages_each_have_their_own_11000_characters(both_on: None) -> None:
+    facts = [
+        _fact(i, f"Kestrel pump hose fact number {i} " + "x" * 150, days=i) for i in range(200)
+    ]
+    pieces = [_piece(i, f"Kestrel pump hose passage {i} " + "y" * 1000) for i in range(60)]
     result = await _run(_service(facts, pieces))
     f_chars = _fact_chars(result)
     p_chars = sum(_json_chars(p["text"]) for p in result["passages"])  # type: ignore[union-attr]
-    assert f_chars + p_chars <= RESULT_CHARS
-    assert RESULT_CHARS - 300 < f_chars + p_chars
-    assert f_chars > 3_000 and p_chars > 6_000
+    assert FACT_CHARS - 250 < f_chars <= FACT_CHARS
+    assert RESULT_CHARS - 1_100 < p_chars <= RESULT_CHARS
     assert "passages_note" in result and "facts_note" in result
 
 
 @pytest.mark.asyncio
-async def test_unused_space_of_the_passages_goes_to_the_facts(both_on: None) -> None:
-    facts = [_fact(i, f"Kestrel pump hose fact number {i} " + "x" * 150, days=i) for i in range(80)]
+async def test_the_facts_come_before_the_passages_in_the_result(both_on: None) -> None:
+    result = await _run(_service([_fact(1, "The Kestrel pump needs a hose.")], [_piece(1, "pump")]))
+    keys = list(result)
+    assert keys.index("facts") < keys.index("passages")
+    rendered = list(json.loads(render_content(output=result, error_detail=None)))
+    assert rendered.index("facts") < rendered.index("passages")
+
+
+@pytest.mark.asyncio
+async def test_unused_space_of_the_passages_is_not_given_to_the_facts(both_on: None) -> None:
+    facts = [
+        _fact(i, f"Kestrel pump hose fact number {i} " + "x" * 150, days=i) for i in range(200)
+    ]
     result = await _run(_service(facts, []))
     f_chars = _fact_chars(result)
-    assert FACT_CHARS < f_chars <= RESULT_CHARS
+    assert FACT_CHARS - 250 < f_chars <= FACT_CHARS
+
+
+_ACCENTED = "éabab "  # one letter in six is an accented one: six characters of JSON each
+
+
+@pytest.mark.asyncio
+async def test_a_full_result_with_accents_is_not_truncated_and_leaves_room(both_on: None) -> None:
+    """FRE-2002: about 22,000 characters of facts and passages must never meet the bound.
+
+    The bound counts tokens as ``max(cl100k count, characters / 3)`` of the JSON text, where an
+    accented letter costs six characters. Half of the bound stays free for the entities, claims
+    and matched turns that share the result.
+    """
+    facts = [
+        _fact(i, f"Kestrel {i} " + _ACCENTED * 18, days=i, about=("Kestrel pump", "Harbour shop"))
+        for i in range(300)
+    ]
+    pieces = [_piece(i, f"Kestrel pump hose {i} " + _ACCENTED * 180) for i in range(60)]
+    result = await _run(_service(facts, pieces))
+    content = render_content(
+        output=result,
+        error_detail=None,
+        max_result_tokens=search_memory_tool.max_result_tokens,
+        truncation_next_action=search_memory_tool.truncation_next_action,
+    )
+    assert json.loads(content).get("truncated") is None
+    assert len(result["facts"]) > 30 and len(result["passages"]) >= 5  # type: ignore[arg-type]
+    assert result_tokens(content) < search_memory_tool.max_result_tokens * 0.6
+
+
+def test_the_bound_of_the_tool_fits_the_larger_result_and_the_next_action_fits_it() -> None:
+    assert 20_000 <= search_memory_tool.max_result_tokens <= RESULT_TOKEN_CEILING
+    # `limit` does not shrink facts and passages: the next action names the query as well.
+    assert "narrower query" in search_memory_tool.truncation_next_action
 
 
 @pytest.mark.asyncio

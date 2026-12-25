@@ -153,8 +153,16 @@ search_memory_tool = ToolDefinition(
     requires_sandbox=False,
     timeout_seconds=30,
     error_codes=error_codes(SearchMemoryError),
-    max_result_tokens=15_000,
-    truncation_next_action="Call search_memory again with a lower limit or fewer recency_days.",
+    # FRE-2002: 25,000 (the ceiling of ADR-0156 D6). Facts and passages each fill up to 11,000
+    # characters. Measured with the real renderer, such a result holds 8,300 tokens in English, 11,200
+    # in French and 12,800 with one accented letter in five (a letter costs six characters of
+    # JSON). With 15,000 the entities, the claims and the matched turns beside them could have
+    # pushed such a result over the bound, and the cut would have fallen on the end of `passages`.
+    max_result_tokens=25_000,
+    truncation_next_action=(
+        "Call search_memory again with a narrower query (fewer and more specific words), a "
+        "lower limit or fewer recency_days."
+    ),
 )
 
 
@@ -314,8 +322,8 @@ async def search_memory_executor(
                 "query_path": "broad_recall",
             }
 
-        # FRE-2002: with the switch on, the facts and the passages share one space (about 11,000
-        # characters), so one function chooses for both.
+        # FRE-2002: with the switch on, the facts and the passages each fill up to 11,000
+        # characters of their own, and the facts come first in the result.
         if settings.memory_facts_enabled:
             output.update(
                 await _facts_and_passages_for(
@@ -497,10 +505,11 @@ async def _facts_and_passages_for(
     trace_id: str,
     with_passages: bool,
 ) -> dict[str, Any]:
-    """Search the stored facts and the original messages, and fit both into one space (FRE-2002).
+    """Search the stored facts and the original messages, each into its own space (FRE-2002).
 
-    Facts get 3,500 characters and passages 7,500, and what one leaves unused goes to the other
-    (:func:`~personal_agent.memory.facts.fill_result`). A failure of one search gives an empty
+    Facts get up to 11,000 characters and passages up to 11,000 characters, on their own
+    (:func:`~personal_agent.memory.facts.fill_result`). Facts come first in the result, then the
+    passages. A failure of one search gives an empty
     list and a note that says so, never a silent empty result, and the other search still counts.
 
     Args:

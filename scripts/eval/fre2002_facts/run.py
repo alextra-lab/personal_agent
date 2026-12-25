@@ -56,20 +56,27 @@ import statistics  # noqa: E402
 import time  # noqa: E402
 import uuid  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
-from datetime import date, datetime, timedelta  # noqa: E402
+from datetime import date, timedelta  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import Any  # noqa: E402
 
 from personal_agent.config import settings  # noqa: E402
-from personal_agent.memory.facts import FactHit, fill_result  # noqa: E402
-from personal_agent.memory.passages import RESULT_CHARS, Piece  # noqa: E402
+from personal_agent.memory.facts import PASSAGE_CHARS, FactHit, fill_result  # noqa: E402
+from personal_agent.memory.passages import Piece, _json_chars  # noqa: E402
 from personal_agent.memory.service import (  # noqa: E402
     FACT_FULLTEXT_INDEX,
     MESSAGE_FULLTEXT_INDEX,
     MemoryService,
 )
 from personal_agent.second_brain.entity_extraction import _normalize_facts  # noqa: E402
-from personal_agent.tools.memory_search import _fact_items, _passage_items  # noqa: E402
+from personal_agent.tools.contract import render_content, result_tokens  # noqa: E402
+from personal_agent.tools.memory_search import (  # noqa: E402
+    _FACTS_NOTE,
+    _PASSAGES_NOTE,
+    _fact_items,
+    _passage_items,
+    search_memory_tool,
+)
 
 PREFIX = "fre2002-"
 OWNER = uuid.UUID("00000000-0000-4000-8000-000000002002")
@@ -256,26 +263,44 @@ async def _remove(svc: MemoryService) -> dict[str, int]:
 def _render(
     facts: list[FactHit], pieces: list[Piece], labels: dict[str, str]
 ) -> tuple[str, int, int]:
-    """Show the result as ``search_memory`` shapes it, one line per item, in time order."""
-    lines: list[tuple[datetime, str]] = []
+    """Show the result as ``search_memory`` shapes it: the facts first, then the passages.
+
+    Each group is in time order, one line per item.
+    """
+    fact_lines: list[str] = []
     for hit, item in zip(facts, _fact_items(facts), strict=True):
         about = f" (about: {', '.join(item['about'])})" if item["about"] else ""
         flag = " [unconfirmed]" if item.get("unconfirmed") else ""
-        lines.append(
-            (
-                hit.timestamp,
-                f"({item['date']}, {labels[hit.turn_id]}) [fact, {item['stated_by']} said]"
-                f"{flag} {item['text']}{about}",
-            )
+        fact_lines.append(
+            f"({item['date']}, {labels[hit.turn_id]}) [fact, {item['stated_by']} said]"
+            f"{flag} {item['text']}{about}"
         )
+    passage_lines: list[str] = []
     for piece, item in zip(pieces, _passage_items(pieces), strict=True):
         who = "User" if item["said_by"] == "user" else "Assistant"
-        lines.append(
-            (piece.timestamp, f"({item['date']}, {labels[piece.turn_id]}) {who}: {item['text']}")
-        )
-    # Facts first within the same instant: the facts are the short statement, the passages the words.
-    ordered = [text for _when, text in sorted(lines, key=lambda x: x[0])]
-    return "\n...\n".join(ordered), len(facts), len(pieces)
+        passage_lines.append(f"({item['date']}, {labels[piece.turn_id]}) {who}: {item['text']}")
+    return "\n...\n".join(fact_lines + passage_lines), len(facts), len(pieces)
+
+
+def _tool_result_tokens(facts: list[FactHit], pieces: list[Piece]) -> tuple[int, bool]:
+    """Return the tokens of the tool result as the harness counts them, and whether it is cut.
+
+    It renders the same keys that ``search_memory`` returns, through the same ``render_content``
+    that bounds every tool result (ADR-0156 D6), with the bound of the tool.
+    """
+    output: dict[str, Any] = {
+        "facts": _fact_items(facts),
+        "facts_note": _FACTS_NOTE,
+        "passages": _passage_items(pieces),
+        "passages_note": _PASSAGES_NOTE,
+    }
+    content = render_content(
+        output=output,
+        error_detail=None,
+        max_result_tokens=search_memory_tool.max_result_tokens,
+        truncation_next_action=search_memory_tool.truncation_next_action,
+    )
+    return result_tokens(content), '"truncated": true' in content[:200]
 
 
 async def run_set(
@@ -286,6 +311,8 @@ async def run_set(
     rows: list[dict[str, Any]] = []
     sizes: dict[str, list[int]] = {w: [] for w in WAYS}
     item_counts: dict[str, list[int]] = {w: [] for w in WAYS}
+    tokens: dict[str, list[int]] = {w: [] for w in WAYS}
+    cut: dict[str, int] = {w: 0 for w in WAYS}
     seconds: list[float] = []
     empty_facts = 0
     for q in questions:
@@ -310,7 +337,10 @@ async def run_set(
             rows.append({"way": way, "n": q.n, "question": q.text, "memory": memory})
             sizes[way].append(len(memory))
             item_counts[way].append(n_facts + n_pieces)
-            assert sum(len(p.text) for p in p_chosen) <= RESULT_CHARS
+            result_tokens_of_way, was_cut = _tool_result_tokens(f_chosen, p_chosen)
+            tokens[way].append(result_tokens_of_way)
+            cut[way] += was_cut
+            assert sum(_json_chars(p.text) for p in p_chosen) <= PASSAGE_CHARS
     (out / f"{name}.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1))
     return {
         "questions": len(questions),
@@ -325,6 +355,17 @@ async def run_set(
                 "items_median": int(statistics.median(item_counts[w])),
             }
             for w, v in sizes.items()
+        },
+        # The tool result as the harness bounds it: tokens by `result_tokens`, and how many
+        # results the bound of the tool (`max_result_tokens`) would cut.
+        "tool_result_tokens": {
+            w: {
+                "median": int(statistics.median(v)),
+                "max": max(v),
+                "bound": search_memory_tool.max_result_tokens,
+                "cut": cut[w],
+            }
+            for w, v in tokens.items()
         },
     }
 

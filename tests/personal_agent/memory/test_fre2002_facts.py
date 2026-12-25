@@ -14,7 +14,7 @@ from personal_agent.exceptions import FactsWriteFailedError
 from personal_agent.memory.facts import (
     FACT_CHARS,
     FACT_ITEM_CHARS,
-    PASSAGE_SHARE_CHARS,
+    PASSAGE_CHARS,
     FactHit,
     fact_cost,
     fact_id_for,
@@ -22,7 +22,7 @@ from personal_agent.memory.facts import (
     fill_result,
     select_facts,
 )
-from personal_agent.memory.passages import RESULT_CHARS, Piece, _json_chars
+from personal_agent.memory.passages import Piece, _json_chars
 from personal_agent.memory.service import MemoryService
 
 _T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -34,12 +34,6 @@ def _fact(n: int, text: str, days: int = 0, about: tuple[str, ...] = ()) -> Fact
 
 def _piece(n: int, text: str) -> Piece:
     return Piece(f"p{n}", "s", _T0 + timedelta(days=n), "user", 0, text)
-
-
-def test_the_default_split_is_3500_and_7500_of_11000() -> None:
-    assert FACT_CHARS == 3_500
-    assert PASSAGE_SHARE_CHARS == 7_500
-    assert RESULT_CHARS == 11_000
 
 
 def test_the_id_is_stable_for_the_same_turn_and_sentence_only() -> None:
@@ -79,41 +73,22 @@ def _chars(facts: list[FactHit], pieces: list[Piece]) -> tuple[int, int]:
     return sum(map(fact_cost, facts)), sum(_json_chars(p.text) for p in pieces)
 
 
-def test_both_full_gives_about_3500_and_7500() -> None:
-    facts, pieces = fill_result(_many_facts(60), _many_pieces(30), "pump hose")
+def test_each_side_has_its_own_11000_characters_and_nothing_is_shared() -> None:
+    facts, pieces = fill_result(_many_facts(200), _many_pieces(60), "pump hose")
     f, p = _chars(facts, pieces)
-    # A passage is one block of 1,000 characters, so the part that does not fit goes to the facts.
-    assert FACT_CHARS - 250 < f <= FACT_CHARS + 1_100
-    assert PASSAGE_SHARE_CHARS - 1_100 < p <= PASSAGE_SHARE_CHARS
-    assert RESULT_CHARS - 250 < f + p <= RESULT_CHARS
+    assert FACT_CHARS == 11_000 and PASSAGE_CHARS == 11_000
+    assert FACT_CHARS - 250 < f <= FACT_CHARS
+    assert PASSAGE_CHARS - 1_100 < p <= PASSAGE_CHARS
+    assert f + p <= FACT_CHARS + PASSAGE_CHARS
 
 
-def test_what_the_passages_leave_goes_to_the_facts() -> None:
-    facts, pieces = fill_result(_many_facts(100), _many_pieces(2), "pump hose")
-    f, p = _chars(facts, pieces)
-    assert p < 2_500 and f > FACT_CHARS
-    assert f + p <= RESULT_CHARS
-
-
-def test_what_the_facts_leave_goes_to_the_passages() -> None:
-    facts, pieces = fill_result(_many_facts(2), _many_pieces(30), "pump hose")
-    f, p = _chars(facts, pieces)
-    assert f < 600 and p > PASSAGE_SHARE_CHARS
-    assert f + p <= RESULT_CHARS
-
-
-def test_facts_only_and_passages_only_use_the_whole_space() -> None:
-    facts, none = fill_result(_many_facts(100), [], "pump hose")
-    assert none == [] and RESULT_CHARS - 250 < sum(map(fact_cost, facts)) <= RESULT_CHARS
-    nothing, pieces = fill_result([], _many_pieces(30), "pump hose")
-    assert nothing == [] and sum(_json_chars(p.text) for p in pieces) > RESULT_CHARS - 1_100
-
-
-def test_the_facts_never_lose_one_when_the_passages_take_the_leftover() -> None:
-    facts = _many_facts(60)
-    first = select_facts(facts, "pump hose", limit_chars=FACT_CHARS)
-    chosen, _ = fill_result(facts, _many_pieces(30), "pump hose")
-    assert {f.fact_id for f in first} <= {f.fact_id for f in chosen}
+def test_what_one_side_leaves_unused_is_not_given_to_the_other() -> None:
+    few_facts, many_pieces = fill_result(_many_facts(2), _many_pieces(60), "pump hose")
+    f, p = _chars(few_facts, many_pieces)
+    assert f < 600 and PASSAGE_CHARS - 1_100 < p <= PASSAGE_CHARS
+    many_facts, few_pieces = fill_result(_many_facts(200), _many_pieces(2), "pump hose")
+    f, p = _chars(many_facts, few_pieces)
+    assert p < 2_500 and FACT_CHARS - 250 < f <= FACT_CHARS
 
 
 def test_a_fact_takes_the_visibility_of_its_conversation_and_never_widens() -> None:

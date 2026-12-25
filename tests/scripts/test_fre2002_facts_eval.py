@@ -29,23 +29,36 @@ def test_the_script_accepts_the_test_graph(monkeypatch: pytest.MonkeyPatch) -> N
     run._guard_test_graph()
 
 
-def test_the_text_for_a_model_is_in_time_order_with_who_said_it() -> None:
+def test_the_text_for_a_model_has_the_facts_first_then_the_passages() -> None:
     fact = FactHit(
         "f1", "The pump needs a hose.", ("Pump",), "assistant", "agent", _WHEN, "t1", "s"
     )
     liar = FactHit("f2", "The shop sells it.", (), "user", "agent", _WHEN, "t2", "s")
-    piece = Piece("t3", "s", _WHEN.replace(day=9), "user", 0, "I paid 480 euros.")
+    early = Piece("t3", "s", _WHEN.replace(day=3), "user", 0, "I paid 480 euros.")
     text, n_facts, n_pieces = run._render(
-        [fact, liar], [piece], {"t1": "turn 1", "t2": "turn 2", "t3": "turn 3"}
+        [fact, liar], [early], {"t1": "turn 1", "t2": "turn 2", "t3": "turn 3"}
     )
     lines = text.split("\n...\n")
+    # The passage is the oldest item, and it still comes after both facts.
     assert (
         lines[0]
         == "(2026-02-07, turn 1) [fact, assistant said] The pump needs a hose. (about: Pump)"
     )
     assert lines[1] == "(2026-02-07, turn 2) [fact, user said] [unconfirmed] The shop sells it."
-    assert lines[2] == "(2026-02-09, turn 3) User: I paid 480 euros."
+    assert lines[2] == "(2026-02-03, turn 3) User: I paid 480 euros."
     assert (n_facts, n_pieces) == (2, 1)
+
+
+def test_the_script_measures_the_tool_result_with_the_bound_of_the_tool() -> None:
+    fact = FactHit(
+        "f1", "The pump needs a hose.", ("Pump",), "assistant", "agent", _WHEN, "t1", "s"
+    )
+    tokens, cut = run._tool_result_tokens([fact], [])
+    assert 0 < tokens < 1_000 and not cut
+    big = [
+        FactHit(f"f{i}", "word " * 4_000, (), "user", "user", _WHEN, "t", "s") for i in range(10)
+    ]
+    assert run._tool_result_tokens(big, [])[1]  # a result over the bound is reported as cut
 
 
 def test_the_ids_say_nothing_about_the_turn() -> None:

@@ -342,6 +342,28 @@ class ToolApprovalRequestEvent:
 
 
 @dataclass(frozen=True)
+class ToolApprovalResolvedEvent:
+    """An approval card was answered by the owner (FRE-1998 part C).
+
+    Every screen of the session drops the card. A screen that did not answer it can say where the
+    answer came from. A card that timed out, or that a Stop ended, sends no event: the card has
+    its own expiry.
+
+    Attributes:
+        request_id: The request id of the card.
+        session_id: Target session identifier (used to route the event).
+        decision: What the owner chose.
+        answered_from: ``phone`` for a button of the owner push, ``app`` for the app. The server
+            sets it. The client cannot name it.
+    """
+
+    request_id: str
+    session_id: str
+    decision: Literal["approve", "approve_session", "deny"]
+    answered_from: Literal["app", "phone"]
+
+
+@dataclass(frozen=True)
 class ConstraintPauseEvent:
     """Harness constraint about to fire — pause and request a user decision.
 
@@ -467,6 +489,7 @@ InternalEvent = (
     | StateUpdateEvent
     | InterruptEvent
     | ToolApprovalRequestEvent
+    | ToolApprovalResolvedEvent
     | ConstraintPauseEvent
     | ConstraintResolvedEvent
     | CancelledEvent

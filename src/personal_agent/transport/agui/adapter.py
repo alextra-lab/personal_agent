@@ -36,6 +36,7 @@ from personal_agent.transport.events import (
     TextSnapshotEvent,
     ThinkingDeltaEvent,
     ToolApprovalRequestEvent,
+    ToolApprovalResolvedEvent,
     ToolEndEvent,
     ToolStartEvent,
 )
@@ -187,6 +188,19 @@ def to_agui_event(event: InternalEvent, *, seq: int | None = None) -> dict[str, 
                         for option in model_choice.options
                     ],
                 }
+        case ToolApprovalResolvedEvent(
+            request_id=request_id,
+            session_id=sid,
+            decision=decision,
+            answered_from=answered_from,
+        ):
+            envelope = {
+                "type": "tool_approval_resolved",
+                "request_id": request_id,
+                "decision": decision,
+                "answered_from": answered_from,
+                "session_id": sid,
+            }
         case ConstraintPauseEvent(
             request_id=request_id,
             session_id=sid,

@@ -69,6 +69,7 @@ from personal_agent.transport.events import (
     StateUpdateEvent,
     TextDeltaEvent,
     ToolApprovalRequestEvent,
+    ToolApprovalResolvedEvent,
     ToolEndEvent,
     ToolStartEvent,
 )
@@ -803,6 +804,9 @@ async def register_and_push_constraint(
             push_task.cancel()
 
 
+_OWNER_DECISIONS = frozenset({"approve", "approve_session", "deny"})
+
+
 async def emit_constraint_resolved(
     *,
     request_id: str,
@@ -819,6 +823,32 @@ async def emit_constraint_resolved(
             constraint=constraint,
             action_id=action_id,
             resolution=resolution,  # type: ignore[arg-type]
+        ),
+        session_id,
+    )
+
+
+async def emit_tool_approval_resolved(
+    *,
+    request_id: str,
+    session_id: str,
+    decision: Literal["approve", "approve_session", "deny"],
+    answered_from: Literal["app", "phone"],
+) -> None:
+    """Persist + enqueue a ``tool_approval_resolved`` event (FRE-1998 part C).
+
+    Args:
+        request_id: The request id of the answered card.
+        session_id: The session of the card.
+        decision: What the owner chose.
+        answered_from: ``app`` or ``phone``.
+    """
+    await _push_event(
+        ToolApprovalResolvedEvent(
+            request_id=request_id,
+            session_id=session_id,
+            decision=decision,
+            answered_from=answered_from,
         ),
         session_id,
     )
@@ -1332,6 +1362,24 @@ class AGUITransport:
             tool=tool,
             decision=decision.decision,
         )
+        # FRE-1998 part C: every screen drops the card, and one that did not answer can say where
+        # the answer came from. A failed push must not fail the tool call: the answer is taken.
+        if decision.answered_from is not None:
+            try:
+                await emit_tool_approval_resolved(
+                    request_id=request_id,
+                    session_id=session_id,
+                    decision=decision.decision if decision.decision in _OWNER_DECISIONS else "deny",  # type: ignore[arg-type]
+                    answered_from=decision.answered_from,
+                )
+            except Exception:
+                log.warning(
+                    "transport.approval_resolved_event_failed",
+                    request_id=request_id,
+                    session_id=session_id,
+                    trace_id=trace_id,
+                    exc_info=True,
+                )
         return decision
 
     async def record_approval_decision(

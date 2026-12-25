@@ -288,12 +288,16 @@ class ApprovalDecision:
         answers: The owner's answers to a question card (FRE-1874), as the client sent them, or
             ``None``. The waiter does not check them: the tool that asked the questions checks
             them against the questions it showed.
+        answered_from: Where the owner answered (FRE-1998 part C): ``app`` or ``phone``. The
+            server sets it when it resolves the waiter. ``None`` for a timeout, a lost
+            connection or a cancelled turn.
     """
 
     decision: Literal["approve", "approve_session", "deny", "timeout", "connection_lost"]
     reason: str | None = None
     model: str | None = None
     answers: object | None = None
+    answered_from: Literal["app", "phone"] | None = None
 
 
 @dataclass(frozen=True)
@@ -401,7 +405,18 @@ async def register_waiter(
         reason=waiter.payload.get("reason"),
         model=None if chosen is None else str(chosen)[:200],
         answers=waiter.payload.get("answers"),
+        answered_from=_answered_from(waiter.payload),
     )
+
+
+def _answered_from(payload: dict[str, Any]) -> Literal["app", "phone"] | None:
+    """Return where the owner answered, as the server set it in the waiter payload."""
+    source = payload.get("answered_from")
+    if source == "app":
+        return "app"
+    if source == "phone":
+        return "phone"
+    return None
 
 
 def has_pending_approval_waiter(session_id: str, request_id: str) -> bool:
@@ -636,7 +651,8 @@ def _resolve_waiter(conn: _ConnectionState, request_id: str, payload: dict[str, 
     if waiter.event.is_set():
         log.debug("ws.resolve_already_set", request_id=request_id, session_id=conn.session_id)
         return
-    waiter.payload = payload
+    # The server names the source: a client message cannot claim "phone" (FRE-1998 part C).
+    waiter.payload = {**payload, "answered_from": "app"}
     waiter.event.set()
     log.info(
         "ws.waiter_resolved",
@@ -666,7 +682,11 @@ def resolve_approval_from_phone(
     waiter = _session_approval_waiters.get(session_id, {}).get(request_id)
     if waiter is None or waiter.event.is_set():
         return False
-    waiter.payload = {"decision": decision, "reason": "answered from the phone"}
+    waiter.payload = {
+        "decision": decision,
+        "reason": "answered from the phone",
+        "answered_from": "phone",
+    }
     waiter.event.set()
     log.info(
         "ws.waiter_resolved",

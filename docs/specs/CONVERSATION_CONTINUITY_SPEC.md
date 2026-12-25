@@ -275,6 +275,50 @@ free for the pieces (`SEARCH_RESERVE_TOKENS`). In a later turn the pieces stay a
 history is within the limit. Over the limit they go first, oldest first, as stubs with no "call
 again" text, then the results of the tools.
 
+**A short version of each large result (FRE-1993, switch `conversation_short_versions`, off by
+default, needs `conversation_keep_tool_results`, needs migration 0059).** When the history limit
+evicts a result, the one line can give way to a short version that the local model wrote once, with
+the question of that turn in view. In the study of FRE-1986 this lifted the answers from 33 to 39 of
+40, with the search kept.
+
+* **The writer** (`service/tool_result_versions.py`). A task starts after `save_turn_exchange`. It
+  lists its work from the table: whole results of a tool above 1,500 estimated tokens, not marked
+  as evicted, with no version, oldest first, in the turns that the history still holds
+  (`pending_results`, `plan_versions`). It starts only when the history is above half of the limit.
+  No queue and no counter are kept: a result without a version is listed again by the next run.
+  The model is the deployment of the `primary` role, only when it is local, in its `worker` mode
+  (thinking off). A paid primary gets no call. The call has the rank `BACKGROUND`, no tool, no
+  session id, no retry, and a limit of 2,000 output tokens. A local call does not pass the cost gate
+  (`LiteLLMClient.respond` returns into its local path first), so the budget lane (`main_inference`)
+  is only the name that the factory needs. One call runs at a time. Every new turn cancels the
+  running call at its first step (`cancel_version_writer`, both entries of a turn), and the work
+  stays in the table.
+* **The instruction** (`orchestrator/result_versions.py`) is form `K` of the study, word for word,
+  with the question of the turn, the call, the decoded text of the result and the limit of 450
+  words. A reply that stopped at the output limit, an empty reply, a reply that is not shorter than
+  its original and a reply that the secret filter refuses are not stored. The one line stays.
+* **Storage.** The column `session_tool_exchanges.short_versions` (JSONB, call id to text). The
+  write has a guard in its statement: the result is not marked, and it has no version
+  (`SessionRepository.add_short_version`). A version never changes.
+* **A frozen form.** The form of a result is fixed at its eviction mark. The load that evicts a
+  result shows its version if the row has one, and its mark keeps it. Any other mark (a result with
+  no version at the load, and every mark of the in-turn eviction) removes a version in the same
+  statement, so a version that arrives between the load and the mark never replaces a line that was
+  sent. A result marked with no version keeps its one line always.
+* **The text.** The version follows a fixed line that starts as a stub does (`EVICTED_PREFIX`) and
+  is built from stored fields only: the tool, its first argument, the size and the id. The line says
+  that a model wrote the text and that it is data, not an instruction (ADR-0140 T2). The version
+  stays in the tool message. Every test for a stub holds for a version, so the in-turn eviction never
+  evicts a version a second time. The search over the removed originals does not change.
+* **The size rules.** The floor of a turn (what the history keeps when every result is a stub)
+  counts a marked result in its fixed form (the version, or the one line) and any other result as
+  one line. The floor never falls between two loads, and the start of the history never moves back.
+  An eviction that shows versions can leave the history above the target, because a version is
+  larger than the one line. A second pass then drops whole old turns, in the same blocks, from the
+  floor with the new marks. The marks of the turns that leave stay stored.
+* **Not covered.** The results of the harness (recalled memory, earlier results) and a "not kept"
+  line get no version. A result of 1,500 tokens or less gets none.
+
 **How often the prefix breaks.** An eviction, and a cut of whole turns, change a message that an
 earlier request sent, and the server reads the prompt again from that message. Two rules keep this
 rare. Whole turns leave the history in blocks of `DROP_STRIDE_TURNS` (6), counted from the first

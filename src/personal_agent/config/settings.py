@@ -1341,6 +1341,16 @@ class AppConfig(BaseSettings):
             "no longer whole. No model runs in the search."
         ),
     )
+    conversation_short_versions: bool = Field(
+        default=False,
+        description=(
+            "True lets the local model write one short version of each large tool result after "
+            "the turn, and shows that version in place of the one line when the history limit "
+            "evicts the result (FRE-1993). It works only with conversation_keep_tool_results on "
+            "and a local primary. It needs migration 0059. The version is fixed when the result "
+            "is evicted. A call that fails or is cut leaves the one line."
+        ),
+    )
     conversation_history_limit_tokens: int = Field(
         default=60_000,
         ge=1_000,

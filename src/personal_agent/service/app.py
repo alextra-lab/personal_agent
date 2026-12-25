@@ -76,6 +76,7 @@ from personal_agent.service.probe_cap import refuse_when_probe_cap_spent
 from personal_agent.service.repositories.session_repository import SessionRepository
 from personal_agent.service.request_tasks import current_request_task, get_request_task_registry
 from personal_agent.service.session_exchanges import load_turn_history, save_turn_exchange
+from personal_agent.service.tool_result_versions import cancel_version_writer
 from personal_agent.service.turn_place_ingress import build_turn_place
 from personal_agent.sysgraph import SysgraphRepository, set_default_sysgraph_repo
 from personal_agent.telemetry import add_elasticsearch_handler, get_logger
@@ -481,6 +482,9 @@ async def _process_chat_stream_background(
     # ADR-0143 D1: refuse to run unless the request-task registry created this task. First,
     # so a bypass raises before it has any side effect.
     request_record = current_request_task(trace_id)
+    # FRE-1993: a new turn cancels the writer of the short versions, so the turn never waits for
+    # a slot of the model server behind it. The work stays in the table.
+    cancel_version_writer()
     # ADR-0154 D6: the first-token clock runs from request receipt, not from this task.
     received = start_first_token_clock(received_monotonic)
     # ADR-0107 D5: bind once for the whole live request instead of threading
@@ -2950,6 +2954,8 @@ async def _chat_impl(
         entry="service",
         message_length=len(message),
     )
+    # FRE-1993: a new turn cancels the writer of the short versions (see the stream path).
+    cancel_version_writer()
 
     # Idempotency guard: reject duplicate submissions within the TTL window
     # (FRE-392).  Only meaningful when a session_id is provided — new-session

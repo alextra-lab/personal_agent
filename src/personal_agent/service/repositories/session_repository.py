@@ -65,6 +65,18 @@ def _escape_like(term: str) -> str:
     return escaped.replace("%", f"{_LIKE_ESCAPE}%").replace("_", f"{_LIKE_ESCAPE}_")
 
 
+def _versions_of(raw: Any) -> dict[str, str]:
+    """Read the ``short_versions`` column: a dict, or the JSON text of one."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str) and v}
+
+
 class SessionRepository:
     """Repository for session CRUD operations.
 
@@ -298,18 +310,26 @@ class SessionRepository:
         )
         await self.db.commit()
 
-    async def list_tool_exchanges(self, session_id: UUID) -> list[StoredExchange]:
+    async def list_tool_exchanges(
+        self, session_id: UUID, *, with_versions: bool = False
+    ) -> list[StoredExchange]:
         """Return the tool exchanges of a session, oldest first (FRE-1990).
 
         Args:
             session_id: UUID of the session.
+            with_versions: Read the short versions too (FRE-1993). ``False`` names no column of
+                migration 0059, so the read is the one of before, and a database without the
+                migration still answers.
 
         Returns:
             The stored exchanges. Empty for a session that has none.
         """
+        columns = "trace_id, messages, tokens, evicted_calls" + (
+            ", short_versions" if with_versions else ""
+        )
         rows = await self.db.execute(
             text(
-                "SELECT trace_id, messages, tokens, evicted_calls FROM session_tool_exchanges "
+                f"SELECT {columns} FROM session_tool_exchanges "  # noqa: S608 - fixed column list
                 "WHERE session_id = :sid ORDER BY created_at, trace_id"
             ),
             {"sid": session_id},
@@ -320,12 +340,17 @@ class SessionRepository:
                 messages=tuple(row.messages) if isinstance(row.messages, list) else (),
                 tokens=row.tokens,
                 evicted=frozenset(row.evicted_calls or ()),
+                versions=_versions_of(row.short_versions) if with_versions else {},
             )
             for row in rows
         ]
 
     async def mark_tool_results_evicted(
-        self, session_id: UUID, marks: Collection[tuple[str, str]]
+        self,
+        session_id: UUID,
+        marks: Collection[tuple[str, str]],
+        *,
+        keep_versions: Collection[tuple[str, str]] | None = None,
     ) -> None:
         """Mark results that the history limit replaced by stubs (FRE-1990).
 
@@ -333,21 +358,65 @@ class SessionRepository:
             session_id: UUID of the session.
             marks: ``(trace_id, call_id)`` of each result. An empty collection changes nothing.
                 A mark that is already there stays once.
+            keep_versions: ``None`` when the short versions are off (FRE-1993): the statement
+                names no column of migration 0059. Otherwise the part of ``marks`` whose load
+                showed the short version. The mark of every other result removes its version in
+                the same statement, so a version that arrived after the load never replaces a
+                line that was sent.
         """
         by_trace: dict[str, list[str]] = {}
         for trace_id, call_id in marks:
             by_trace.setdefault(trace_id, []).append(call_id)
+        kept = set(keep_versions or ())
         for trace_id, call_ids in by_trace.items():
+            params: dict[str, Any] = {"sid": session_id, "trace": trace_id, "calls": call_ids}
+            drop = ""
+            if keep_versions is not None:
+                drop = ", short_versions = short_versions - CAST(:gone AS text[])"
+                params["gone"] = [c for c in call_ids if (trace_id, c) not in kept]
             await self.db.execute(
                 text(
                     "UPDATE session_tool_exchanges SET evicted_calls = ARRAY("
-                    "SELECT DISTINCT x FROM unnest(evicted_calls || CAST(:calls AS text[])) AS x) "
+                    "SELECT DISTINCT x FROM unnest(evicted_calls || CAST(:calls AS text[])) AS x)"
+                    f"{drop} "
                     "WHERE session_id = :sid AND trace_id = :trace"
                 ),
-                {"sid": session_id, "trace": trace_id, "calls": call_ids},
+                params,
             )
         if by_trace:
             await self.db.commit()
+
+    async def add_short_version(
+        self, session_id: UUID, trace_id: str, call_id: str, version: str
+    ) -> bool:
+        """Store the short version of one result, when its form is not fixed yet (FRE-1993).
+
+        The guard is in the statement: the result is not marked as evicted, and it has no version.
+        A version never replaces a line that was sent, and it never changes. When a load and this
+        write race, the row lock puts one statement after the other, and the guard of this one or
+        the removal of the mark settles it.
+
+        Args:
+            session_id: UUID of the session.
+            trace_id: The trace of the turn that made the call.
+            call_id: The stored id of the call.
+            version: The text of the version.
+
+        Returns:
+            True when the version was stored.
+        """
+        result = await self.db.execute(
+            text(
+                "UPDATE session_tool_exchanges SET short_versions = short_versions || "
+                "jsonb_build_object(CAST(:call AS text), CAST(:version AS text)) "
+                "WHERE session_id = :sid AND trace_id = :trace "
+                "AND NOT (CAST(:call AS text) = ANY(evicted_calls)) "
+                "AND NOT jsonb_exists(short_versions, CAST(:call AS text))"
+            ),
+            {"sid": session_id, "trace": trace_id, "call": call_id, "version": version},
+        )
+        await self.db.commit()
+        return bool(cast(CursorResult[Any], result).rowcount)
 
     async def delete(self, session_id: UUID) -> bool:
         """Delete session (internal — no ownership check).

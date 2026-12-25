@@ -11,6 +11,10 @@ With ``conversation_keep_tool_results`` off, :func:`load_turn_history` returns `
 :func:`save_turn_exchange` does nothing, so the request is the one that the gateway always built.
 A fault in either function is logged and never ends the turn: the turn then runs with today's
 history, or stores no exchange.
+
+With ``conversation_short_versions`` on as well (FRE-1993), the load reads the short versions of
+the results, and the marks keep or drop them (:meth:`SessionRepository.mark_tool_results_evicted`).
+With it off, no statement names the column of migration 0059.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from personal_agent.orchestrator.session_history import (
 )
 from personal_agent.service.database import AsyncSessionLocal
 from personal_agent.service.repositories.session_repository import SessionRepository
+from personal_agent.service.tool_result_versions import schedule_version_writer
 
 log = structlog.get_logger(__name__)
 
@@ -78,10 +83,11 @@ async def load_turn_history(
     limit = history_limit_tokens()
     if limit <= 0:
         return None
+    versions = settings.conversation_short_versions
     try:
         async with AsyncSessionLocal() as db:
             repo = SessionRepository(db)
-            exchanges = await repo.list_tool_exchanges(session_id)
+            exchanges = await repo.list_tool_exchanges(session_id, with_versions=versions)
             search = settings.conversation_search_evicted_results and question is not None
             loaded = await asyncio.to_thread(
                 load_history,
@@ -92,7 +98,11 @@ async def load_turn_history(
                 question=question if search else None,
             )
             if loaded.newly_evicted:
-                await repo.mark_tool_results_evicted(session_id, loaded.newly_evicted)
+                await repo.mark_tool_results_evicted(
+                    session_id,
+                    loaded.newly_evicted,
+                    keep_versions=loaded.newly_versioned if versions else None,
+                )
     except Exception as exc:  # noqa: BLE001 - the turn must run without the exchanges
         log.error(
             "session_tool_exchange_load_failed",
@@ -147,7 +157,12 @@ async def save_turn_exchange(
             repo = SessionRepository(db)
             if exchange is not None:
                 await repo.add_tool_exchange(session_id, exchange)
-            await repo.mark_tool_results_evicted(session_id, evicted)
+            # The in-turn eviction shows the one line, so its mark drops any version (FRE-1993).
+            await repo.mark_tool_results_evicted(
+                session_id,
+                evicted,
+                keep_versions=() if settings.conversation_short_versions else None,
+            )
     except Exception as exc:  # noqa: BLE001 - a lost exchange costs one re-read, not the answer
         log.error(
             "session_tool_exchange_save_failed",
@@ -155,3 +170,7 @@ async def save_turn_exchange(
             session_id=str(session_id),
             error_type=type(exc).__name__,
         )
+    else:
+        # FRE-1993: the writer of the short versions starts after the exchange is stored. It starts
+        # nothing with the switch off or with a paid primary.
+        schedule_version_writer(session_id)

@@ -78,9 +78,11 @@ class TestMigration:
             block = body[start : body.index(");", start)]
             return columns.findall(block)  # type: ignore[return-value]
 
-        assert table("docker/postgres/init.sql") == table(
-            "docker/postgres/migrations/0058_session_tool_exchanges.sql"
-        )
+        # 0059 (FRE-1993) added one column, after the columns of 0058.
+        assert table("docker/postgres/init.sql") == [
+            *table("docker/postgres/migrations/0058_session_tool_exchanges.sql"),
+            ("short_versions", "JSONB"),
+        ]
         assert "evicted_calls" in (_ROOT / "docker/postgres/init.sql").read_text()
 
 

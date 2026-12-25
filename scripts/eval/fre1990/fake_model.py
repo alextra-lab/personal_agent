@@ -183,3 +183,22 @@ class FakeStage1:
             "calls": [{"in": 0, "cached": 0, "out": 0, "s": 0.0, "ttfb": 0.0, "finish": "stop"}],
             "s": 0.0,
         }
+
+
+async def fake_version_writer(prompt: str) -> Any:
+    """Stand in for the model that writes a short version (FRE-1993), with no model.
+
+    It keeps the first words of the result in the instruction. A test and a dry run use it to
+    drive the real work list, size rules and marks. The text carries no meaning about the real
+    model.
+
+    Args:
+        prompt: The instruction of the writer.
+
+    Returns:
+        A reply that the rule of acceptance takes: short, and not cut.
+    """
+    from personal_agent.orchestrator.result_versions import VersionReply
+
+    body = prompt.partition("<result id=")[2].partition(">\n")[2].partition("\n</result>")[0]
+    return VersionReply(" ".join(body.split()[:60]), "stop", 80)

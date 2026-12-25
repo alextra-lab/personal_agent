@@ -131,6 +131,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     cancelled,
     pendingInterrupt,
     pendingApproval,
+    phoneAnsweredApprovals,
     pendingQuestion,
     answeredQuestions,
     budgetDenied,
@@ -783,6 +784,15 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
                 />
               </div>
             )}
+
+            {/* Cards answered from the phone (FRE-1998 part C) */}
+            {phoneAnsweredApprovals.map((a) => (
+              <div key={a.request_id} className="px-4 py-1">
+                <span className="inline-block rounded-full bg-surface border border-line px-3 py-1 text-xs text-ink-muted">
+                  {a.decision === 'deny' ? 'Denied from the phone' : 'Allowed from the phone'}
+                </span>
+              </div>
+            ))}
 
             {/* Stopped-by-user pill (ADR-0076) */}
             {cancelled && (

@@ -794,6 +794,13 @@ export interface SessionSummary {
   session_label?: string | null;
   /** Rendered digest prose ("Established: …\n\nDecisions: …"), or null with no digest yet. */
   session_digest?: string | null;
+  /**
+   * What the server holds about the conversation now (FRE-1998 part C): a card waits for the owner,
+   * a turn runs, or nothing. Missing from an older server.
+   */
+  activity?: 'waits' | 'works' | 'idle';
+  /** The time of the last answer, or null with no answer. */
+  last_answer_at?: string | null;
   /** Current context size + window for status-bar hydration (FRE-426). */
   context_tokens?: number;
   context_max?: number;

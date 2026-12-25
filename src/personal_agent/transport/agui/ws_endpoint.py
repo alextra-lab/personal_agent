@@ -23,6 +23,7 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import Token
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -32,6 +33,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from personal_agent.app_turn_context import bind_app_turn, is_app_turn, reset_app_turn
 from personal_agent.config.seshat_effort import hydrate_effort
 from personal_agent.config.settings import get_settings
 from personal_agent.dev_agent.job_card import JobCardStore
@@ -289,12 +291,16 @@ class ApprovalDecision:
         answers: The owner's answers to a question card (FRE-1874), as the client sent them, or
             ``None``. The waiter does not check them: the tool that asked the questions checks
             them against the questions it showed.
+        answered_from: Where the owner answered (FRE-1998 part C): ``app`` or ``phone``. The
+            server sets it when it resolves the waiter. ``None`` for a timeout, a lost
+            connection or a cancelled turn.
     """
 
     decision: Literal["approve", "approve_session", "deny", "timeout", "connection_lost"]
     reason: str | None = None
     model: str | None = None
     answers: object | None = None
+    answered_from: Literal["app", "phone"] | None = None
 
 
 @dataclass(frozen=True)
@@ -356,7 +362,9 @@ async def register_waiter(
             de-registered (a failed push must not leak a pending waiter).
     """
     if session_id not in _active_connections:
-        never_connected = get_cancel_event(session_id) is None
+        # A turn that the app started has the owner behind it, also when the app has not opened
+        # a socket for the session yet (FRE-1998 part C): the card waits and the push goes out.
+        never_connected = get_cancel_event(session_id) is None and not is_app_turn()
         if never_connected or session_id in _approval_gap_expired:
             log.info(
                 "ws.approval_waiter_refused_no_client",
@@ -406,7 +414,18 @@ async def register_waiter(
         reason=waiter.payload.get("reason"),
         model=None if chosen is None else str(chosen)[:200],
         answers=waiter.payload.get("answers"),
+        answered_from=_answered_from(waiter.payload),
     )
+
+
+def _answered_from(payload: dict[str, Any]) -> Literal["app", "phone"] | None:
+    """Return where the owner answered, as the server set it in the waiter payload."""
+    source = payload.get("answered_from")
+    if source == "app":
+        return "app"
+    if source == "phone":
+        return "phone"
+    return None
 
 
 def has_pending_approval_waiter(session_id: str, request_id: str) -> bool:
@@ -417,6 +436,69 @@ def has_pending_approval_waiter(session_id: str, request_id: str) -> bool:
     """
     waiter = _session_approval_waiters.get(session_id, {}).get(request_id)
     return waiter is not None and not waiter.event.is_set()
+
+
+def has_pending_constraint_waiter(session_id: str, request_id: str) -> bool:
+    """Return whether a constraint waiter is registered and still unresolved (FRE-1998 part C).
+
+    Args:
+        session_id: The session of the card.
+        request_id: The request id of the card.
+
+    Returns:
+        ``True`` while nobody has answered the card and its timeout has not fired.
+    """
+    waiter = _session_constraint_waiters.get(session_id, {}).get(request_id)
+    return waiter is not None and not waiter.event.is_set()
+
+
+def begin_app_turn(session_id: str, *, probe: bool = False) -> Token[bool] | None:
+    """Mark the current context as a turn that the app started (FRE-1998 part C).
+
+    Call it where the ``/chat/stream`` turn starts, and pass the token to :func:`end_app_turn` in
+    a ``finally``. A new turn also clears the gap that an earlier card left in the session
+    (:data:`_approval_gap_expired`): the owner started this turn, so its cards wait again. Inside
+    the same turn the gap stays.
+
+    Args:
+        session_id: The session of the turn.
+        probe: ``True`` for a probe identity. A probe turn has no owner behind it: no mark and
+            no change to the gap.
+
+    Returns:
+        The token for :func:`end_app_turn`, or ``None`` for a probe turn.
+    """
+    if probe:
+        return None
+    _approval_gap_expired.discard(session_id)
+    return bind_app_turn()
+
+
+def end_app_turn(token: Token[bool] | None) -> None:
+    """Undo :func:`begin_app_turn`.
+
+    Args:
+        token: What :func:`begin_app_turn` returned.
+    """
+    reset_app_turn(token)
+
+
+def session_has_pending_card(session_id: str) -> bool:
+    """Return whether a card of the session waits for the owner (FRE-1998 part C).
+
+    Args:
+        session_id: The session to check.
+
+    Returns:
+        ``True`` when an approval card or a constraint card is registered and unanswered.
+    """
+    return any(
+        not waiter.event.is_set()
+        for waiter in _session_approval_waiters.get(session_id, {}).values()
+    ) or any(
+        not waiter.event.is_set()
+        for waiter in _session_constraint_waiters.get(session_id, {}).values()
+    )
 
 
 def _is_answered_request(session_id: str, payload: dict[str, Any]) -> bool:
@@ -611,7 +693,8 @@ def _resolve_waiter(conn: _ConnectionState, request_id: str, payload: dict[str, 
     if waiter.event.is_set():
         log.debug("ws.resolve_already_set", request_id=request_id, session_id=conn.session_id)
         return
-    waiter.payload = payload
+    # The server names the source: a client message cannot claim "phone" (FRE-1998 part C).
+    waiter.payload = {**payload, "answered_from": "app"}
     waiter.event.set()
     log.info(
         "ws.waiter_resolved",
@@ -641,7 +724,11 @@ def resolve_approval_from_phone(
     waiter = _session_approval_waiters.get(session_id, {}).get(request_id)
     if waiter is None or waiter.event.is_set():
         return False
-    waiter.payload = {"decision": decision, "reason": "answered from the phone"}
+    waiter.payload = {
+        "decision": decision,
+        "reason": "answered from the phone",
+        "answered_from": "phone",
+    }
     waiter.event.set()
     log.info(
         "ws.waiter_resolved",

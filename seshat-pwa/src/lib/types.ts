@@ -26,6 +26,8 @@ export type AGUIEventType =
   | 'STATE_DELTA'
   | 'INTERRUPT'
   | 'tool_approval_request'
+  /** An approval card was answered, in the app or from the phone (FRE-1998 part C). */
+  | 'tool_approval_resolved'
   | 'CONSTRAINT_PAUSE'
   | 'CONSTRAINT_RESOLVED'
   | 'CANCELLED'
@@ -391,6 +393,13 @@ export interface ToolApprovalRequestData {
    * and says so. The PWA sets it. The server never sends it.
    */
   send_failed?: boolean;
+}
+
+/** An approval card that the owner answered from the phone (FRE-1998 part C). */
+export interface PhoneAnsweredApproval {
+  request_id: string;
+  /** What the owner chose. Any approval counts as "allowed". */
+  decision: 'approve' | 'approve_session' | 'deny';
 }
 
 /** One choice of a question (FRE-1874). */

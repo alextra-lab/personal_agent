@@ -1438,7 +1438,10 @@ class TestAnsweredApprovalIsNotReplayed:
         original = tr._push_event
 
         async def _spy(event: Any, sid: str) -> bool:
-            if getattr(event, "request_id", None) == request_id:
+            # Only the request: the resolved event of the same card (FRE-1998 part C) comes later.
+            if type(event).__name__ == "ToolApprovalRequestEvent" and (
+                getattr(event, "request_id", None) == request_id
+            ):
                 seen.append(has_pending_approval_waiter(sid, request_id))
             return await original(event, sid)
 

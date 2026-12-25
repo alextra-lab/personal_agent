@@ -1061,6 +1061,15 @@ class AppConfig(BaseSettings):
             "discipline."
         ),
     )
+    memory_search_passages_enabled: bool = Field(
+        default=False,
+        description=(
+            "FRE-2001: True lets search_memory read the original messages, question and answer, "
+            "of the best turns through the full-text index turn_message_fulltext, and return the "
+            "passages that fit the query (key `passages`). Off by default: the result is the "
+            "same as before. The index is built at every start, whatever this switch says."
+        ),
+    )
     multiquery_arm_enabled: bool = Field(
         default=False,
         description=(

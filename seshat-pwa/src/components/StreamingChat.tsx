@@ -364,6 +364,11 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   // Keys that scroll the list when no input has the focus.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A key that the owner types in the composer does not scroll the list.
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
+        return;
+      }
       if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(e.key)) stampOwnerInput();
     };
     window.addEventListener('keydown', onKey);

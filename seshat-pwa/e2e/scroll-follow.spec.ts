@@ -52,22 +52,38 @@ async function stubSockets(page: Page): Promise<WebSocketRoute[]> {
 }
 
 /** Send a message and return the socket that the send opened. */
-async function sendAndConnect(page: Page, connections: WebSocketRoute[], text: string): Promise<Stream> {
+async function sendAndConnect(
+  page: Page,
+  connections: WebSocketRoute[],
+  text: string,
+  typed = false,
+): Promise<Stream> {
   const before = connections.length;
-  await sendChatMessage(page, text);
+  if (typed) {
+    // Real key presses (space, arrows): the owner sends within a moment of the last key.
+    await page.locator('[placeholder="Message Seshat..."]').pressSequentially(text);
+    await page.click('[aria-label="Send message"]');
+  } else {
+    await sendChatMessage(page, text);
+  }
   await expect.poll(() => connections.length).toBeGreaterThan(before);
   return { ws: connections[connections.length - 1], seq: 0 };
 }
 
 /** Open the page, send a message, and return the open socket. */
-async function openAndSend(page: Page, turns: number, text = 'Explain the whole design'): Promise<Stream> {
+async function openAndSend(
+  page: Page,
+  turns: number,
+  text = 'Explain the whole design',
+  typed = false,
+): Promise<Stream> {
   await stubRest(page);
   if (turns > 0) await stubHistory(page, turns);
   const connections = await stubSockets(page);
   await page.goto(CHAT_URL);
   await page.locator(LIST).first().waitFor();
   if (turns > 0) await expect(page.getByText('Earlier question 0').first()).toBeAttached();
-  return sendAndConnect(page, connections, text);
+  return sendAndConnect(page, connections, text, typed);
 }
 
 function pushText(s: Stream, pieces: number): void {
@@ -141,6 +157,23 @@ test.describe('The page stays still while an answer streams (FRE-1995)', () => {
     expect(after.scrollHeight - before.scrollHeight).toBeGreaterThan(0);
     expect(after.scrollTop).toBe(before.scrollTop);
     console.log(`AC-1 scrollTop before=${before.scrollTop} after=${after.scrollTop} scrollHeight ${before.scrollHeight} -> ${after.scrollHeight}`);
+  });
+
+  test('AC-1: a message typed with the keyboard, sent at once, still leaves the list still', async ({ page }) => {
+    // Key presses of the composer (a space, an arrow key) are not scrolling of the list. If they
+    // were read as the owner's scrolling, the scroll of the send would switch on following.
+    const s = await openAndSend(page, 10, 'Explain the whole design', true);
+    await page.waitForTimeout(500);
+    const before = await geometry(page);
+    for (let round = 0; round < 5; round++) {
+      pushText(s, 5);
+      await page.waitForTimeout(100);
+    }
+    await page.waitForTimeout(700);
+    const after = await geometry(page);
+    expect(after.scrollHeight - before.scrollHeight).toBeGreaterThan(1000);
+    expect(after.scrollTop).toBe(before.scrollTop);
+    console.log(`AC-1 typed send: scrollTop ${before.scrollTop} -> ${after.scrollTop}`);
   });
 
   test('AC-1: tool steps and phases do not change the scroll position either', async ({ page }) => {

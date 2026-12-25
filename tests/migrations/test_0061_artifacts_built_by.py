@@ -59,7 +59,9 @@ async def test_an_old_row_reads_as_an_empty_list(scratch: asyncpg.Connection) ->
     assert await scratch.fetchval("SELECT built_by FROM artifacts WHERE slug = 'old-page'") == []
 
 
-async def test_the_column_keeps_the_order_and_defaults_to_empty(scratch: asyncpg.Connection) -> None:
+async def test_the_column_keeps_the_order_and_defaults_to_empty(
+    scratch: asyncpg.Connection,
+) -> None:
     await scratch.execute(
         "INSERT INTO artifacts (id, slug, built_by) VALUES (gen_random_uuid(), 'a', ARRAY['m1', 'm2'])"
     )

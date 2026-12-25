@@ -72,6 +72,7 @@ import { ArtifactDownloadButton } from './ArtifactDownloadButton';
 import { isHtmlArtifact, isMarkdownArtifact } from './ArtifactFrame';
 import { ArtifactInlinePreview } from './ArtifactInlinePreview';
 import { ArtifactViewer, canExpand, isDownloadOnly } from './ArtifactViewer';
+import { builtByLabel } from '@/lib/artifact-builder';
 import { useShareSheet } from './ShareSheetProvider';
 
 // ---------------------------------------------------------------------------
@@ -185,6 +186,7 @@ export function ArtifactCard({
   }
 
   const label = contentTypeLabel(meta.content_type);
+  const builtBy = builtByLabel(meta.built_by);
   const live = isHtmlArtifact(meta.content_type) || isMarkdownArtifact(meta.content_type);
 
   const handleExpand = () => {
@@ -219,6 +221,9 @@ export function ArtifactCard({
             {meta.summary}
           </p>
         )}
+
+        {/* FRE-1999: the model that built the page, and the one that changed it. */}
+        {builtBy && <p className="text-xs text-ink-muted">{builtBy}</p>}
 
         {live && meta.public_url && (
           <ArtifactInlinePreview publicUrl={meta.public_url} title={meta.title ?? 'Artifact'} />

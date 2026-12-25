@@ -23,6 +23,7 @@ from personal_agent.request_gateway.intent import classify_intent
     ],
 )
 def test_a_request_with_a_new_name_for_a_page_carries_the_signal(message: str) -> None:
+    """The owner's own names for a page reach the early card."""
     assert "artifact_build_intent" in classify_intent(message).signals
 
 
@@ -38,4 +39,5 @@ def test_a_request_with_a_new_name_for_a_page_carries_the_signal(message: str) -
     ],
 )
 def test_a_normal_question_carries_no_signal(message: str) -> None:
+    """A question, a poem or a remark about a past guide shows no card."""
     assert "artifact_build_intent" not in classify_intent(message).signals

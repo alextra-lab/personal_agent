@@ -33,6 +33,7 @@ import Link from 'next/link';
 
 import { listArtifacts, listShareLinks } from '@/lib/agui-client';
 import type { ArtifactSummary } from '@/lib/agui-client';
+import { builtByLabel } from '@/lib/artifact-builder';
 import { ArtifactDownloadButton } from './ArtifactDownloadButton';
 import { ArtifactViewer, canExpand, isDownloadOnly } from './ArtifactViewer';
 import { useShareSheet } from './ShareSheetProvider';
@@ -244,10 +245,17 @@ export function ArtifactsIndex() {
                   {contentTypeLabel(item.content_type)}
                 </span>
 
-                {/* Title — fixed width, truncated */}
-                <span className="text-sm font-medium text-ink truncate w-40 flex-shrink-0">
-                  {item.title ?? item.slug ?? 'Artifact'}
-                </span>
+                {/* Title — fixed width, truncated; FRE-1999: the model(s) that built it below */}
+                <div className="w-40 flex-shrink-0 min-w-0">
+                  <div className="text-sm font-medium text-ink truncate">
+                    {item.title ?? item.slug ?? 'Artifact'}
+                  </div>
+                  {builtByLabel(item.built_by) && (
+                    <div className="text-[11px] text-ink-muted truncate" title={builtByLabel(item.built_by) ?? undefined}>
+                      {builtByLabel(item.built_by)}
+                    </div>
+                  )}
+                </div>
 
                 {/* Summary — fills remaining space */}
                 <span className="text-xs text-ink-muted truncate flex-1 hidden sm:block">

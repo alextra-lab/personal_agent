@@ -98,7 +98,16 @@ _ARTIFACT_BUILD_REGEX_STR: str = (
     r"(?:\w+\s+){0,3}?"
     r"(?:guide|web\s*page|web\s*site|page|website|dashboard|chart|graph|"
     r"diagram|artifact|visuali[sz]ation|infographic|mock-?up|prototype|"
-    r"widget|report|slide\s*show|presentation|app|html|svg|interactive))"
+    r"widget|report|slide\s*show|presentation|app|html|svg|interactive|"
+    # FRE-1999: names that the owner uses for a page. Their verbs are the ones above.
+    r"itinerary\b|handbook\b|document\b))"
+    # FRE-1999: "write me a guide", "put together a page". The verbs are narrower here than
+    # above, and so are the nouns: "write a document" and "write a report" are often answered in
+    # the chat, and the late card at the build covers a miss.
+    r"|(?:\b(?:write|put\s+together)\s+"
+    r"(?:me\s+|us\s+)?(?:an?\s+|the\s+|some\s+)?"
+    r"(?:\w+\s+){0,1}?"
+    r"(?:guide|web\s*page|page|itinerary|handbook)\b)"
 )
 
 _ARTIFACT_BUILD_REGEX: re.Pattern[str] = re.compile(_ARTIFACT_BUILD_REGEX_STR, re.IGNORECASE)

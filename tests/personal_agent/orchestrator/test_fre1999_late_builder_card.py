@@ -82,6 +82,7 @@ def _reset_builder_carrier() -> Iterator[None]:
 
 @pytest.fixture
 def cancel() -> _Cancel:
+    """A Stop flag that a test can raise."""
     return _Cancel()
 
 
@@ -154,6 +155,7 @@ class _Order:
 
 @pytest.fixture
 def order(monkeypatch: pytest.MonkeyPatch) -> _Order:
+    """Record the order of the pause and the dispatches; the dispatch is a fake."""
     rec = _Order()
 
     async def _dispatch(*, tool_call_id: str, tool_name: str, **rest: Any) -> dict[str, Any]:

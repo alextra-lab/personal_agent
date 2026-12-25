@@ -69,6 +69,7 @@ def _client(
 def test_the_list_gives_the_models_in_order_and_an_empty_list_for_an_old_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The list keeps the order of the models. An old row gives an empty list."""
     client, session = _client(monkeypatch, [_row(["m1", "m2"]), _row([]), _row(None)])
 
     items = client.get("/api/v1/artifacts").json()["items"]
@@ -78,6 +79,7 @@ def test_the_list_gives_the_models_in_order_and_an_empty_list_for_an_old_page(
 
 
 def test_the_metadata_fetch_gives_the_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fetch of one page names its models too."""
     art = uuid4()
     client, session = _client(monkeypatch, [_row(["m1"], art)])
 

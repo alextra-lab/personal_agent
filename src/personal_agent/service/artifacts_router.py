@@ -108,6 +108,10 @@ class ArtifactSummary(BaseModel):
     #: True only for a link creator on its own shareable item (ADR-0153 L9). The PWA shows
     #: Share only when it is true.
     can_share_link: bool = False
+    #: The catalog keys of the models that built the page, in order: the builder first, then a
+    #: model that changed and published it later (FRE-1999). Empty for a page from before
+    #: migration 0061, and the app then shows no model.
+    built_by: list[str] = []
 
 
 class ArtifactListResponse(BaseModel):
@@ -162,6 +166,7 @@ def _row_to_summary(row: object, *, link_creator: bool = False) -> ArtifactSumma
         size_bytes=getattr(row, "size_bytes", 0),
         tags=list(getattr(row, "tags", []) or []),
         created_at=getattr(row, "created_at", datetime.now(timezone.utc)),
+        built_by=[str(m) for m in (getattr(row, "built_by", None) or [])],
         can_share_link=link_creator
         and is_shareable(
             item_type=getattr(row, "type", ""),
@@ -299,7 +304,7 @@ async def list_artifacts(
         text(
             """
             SELECT id, type, slug, title, summary, content_type, size_bytes,
-                   tags, created_at
+                   tags, created_at, built_by
             FROM artifacts
             WHERE user_id = :user_id
               AND type = :type
@@ -351,7 +356,7 @@ async def get_artifact_metadata(
         text(
             """
             SELECT id, type, slug, title, summary, content_type, size_bytes,
-                   tags, created_at
+                   tags, created_at, built_by
             FROM artifacts
             WHERE id = :artifact_id
               AND user_id = :user_id

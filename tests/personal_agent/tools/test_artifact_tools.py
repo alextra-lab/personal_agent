@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio  # noqa: F401 — used by _HangingClient in draft timeout test
 import base64
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -3313,21 +3314,18 @@ def _insert_params(session: _FakeSession) -> dict[str, Any]:
     return inserts[0]
 
 
-@pytest.fixture
-def answering_model() -> Iterator[Any]:
+@contextmanager
+def _answering_model(key: str | None) -> Iterator[None]:
     """Publish the answering deployment of the turn, as ``step_tool_execution`` does."""
     from personal_agent.orchestrator.constraint_options import (
         reset_artifact_answering_model,
         set_artifact_answering_model,
     )
 
-    tokens: list[Any] = []
-
-    def _set(key: str | None) -> None:
-        tokens.append(set_artifact_answering_model(key))
-
-    yield _set
-    for token in reversed(tokens):
+    token = set_artifact_answering_model(key)
+    try:
+        yield
+    finally:
         reset_artifact_answering_model(token)
 
 
@@ -3447,7 +3445,6 @@ async def test_the_row_of_a_draft_holds_the_model_that_built_it(
 )
 async def test_ac5_a_later_model_is_recorded_after_the_first_in_order(
     monkeypatch: pytest.MonkeyPatch,
-    answering_model: Any,
     earlier: list[str] | None,
     now: str,
     expected: list[str],
@@ -3456,14 +3453,13 @@ async def test_ac5_a_later_model_is_recorded_after_the_first_in_order(
     store = _FakeStore()
     session = _install_fakes(monkeypatch, store=store)
     session.enqueue(_PriorRow(None if earlier is None else SimpleNamespace(built_by=earlier)))
-    answering_model(now)
-
-    out = await artifact_tools.artifact_write_executor(
-        slug="trip",
-        content_type="text/html; charset=utf-8",
-        content="<h1>x</h1>",
-        ctx=_ctx(session_id=uuid4()),
-    )
+    with _answering_model(now):
+        out = await artifact_tools.artifact_write_executor(
+            slug="trip",
+            content_type="text/html; charset=utf-8",
+            content="<h1>x</h1>",
+            ctx=_ctx(session_id=uuid4()),
+        )
 
     assert _insert_params(session)["built_by"] == expected
     assert out["built_by"] == expected

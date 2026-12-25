@@ -14,6 +14,7 @@ a conversation carries the matching mark: ``private:<user_id>`` or ``group``. Th
      ``originating_trace_id``), else of the first turn that discusses it. An entity with no
      origin and no mark that no turn discusses is seed data and gets ``group``. An entity that
      has an origin and cannot be resolved stays unmarked (counted; readable by nobody).
+  3b. ``Fact.visibility`` (FRE-2002): the mark of the turn that stated the fact.
   4. ``HAS_STANCE`` edges: an edge that sits on the owner node but came from the turn of
      another user (the edge ``trace_id`` is the turn id) moves to the Person node of that
      user. The edge is copied with ``moved_from_owner = true`` and the old edge is deleted.
@@ -77,6 +78,7 @@ class BackfillReport:
         entities_marked: Entities that got the mark of their origin turn.
         entities_seed: Entities with no origin, no mark and no turn: set to ``group``.
         entities_unmarked: Entities that have an origin and could not be resolved.
+        facts_marked: ``Fact`` nodes (FRE-2002) that got the mark of their turn.
         stances_moved: Stance edges moved from the owner node to the node of their user.
         reverted: True for a ``--revert`` run (the counts then say what was restored).
     """
@@ -93,6 +95,7 @@ class BackfillReport:
     entities_marked: int = 0
     entities_seed: int = 0
     entities_unmarked: int = 0
+    facts_marked: int = 0
     stances_moved: int = 0
     reverted: bool = False
 
@@ -154,7 +157,7 @@ async def _revert(neo4j: AsyncDriver, *, scope: list[str] | None) -> BackfillRep
     """Write the old values back: marks, ``user_id`` written by this script, moved stances."""
     async with neo4j.session() as session:
         turns_marked = 0
-        for label in ("Turn", "Session", "Entity"):
+        for label in ("Turn", "Session", "Entity", "Fact"):
             n = await _count_or_write(
                 session,
                 f"MATCH (x:{label}) WHERE x.visibility_before IS NOT NULL\n"
@@ -393,6 +396,18 @@ async def _forward(
                 apply=False,
             )
 
+        # Step 3b: a Fact (FRE-2002) is as visible as the turn that stated it.
+        facts_marked = await _count_or_write(
+            session,
+            "MATCH (f:Fact) MATCH (t:Turn {turn_id: f.turn_id})\n"
+            "WHERE t.visibility IS NOT NULL AND t.visibility <> 'public'\n"
+            "  AND (f.visibility IS NULL OR f.visibility <> t.visibility)\n"
+            "  AND ($scope IS NULL OR t.session_id IN $scope)\n",
+            _KEEP_OLD.format(a="f", mark="t.visibility"),
+            apply=apply,
+            scope=scope,
+        )
+
         # Step 4: stances of other users move off the owner node.
         stances_moved = await _count_or_write(
             session,
@@ -421,6 +436,7 @@ async def _forward(
         entities_marked=entities_marked,
         entities_seed=entities_seed,
         entities_unmarked=entities_unmarked,
+        facts_marked=facts_marked,
         stances_moved=stances_moved,
     )
 
@@ -487,6 +503,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"  sessions marked:          {report.sessions_marked}\n"
         f"  entities marked:          {report.entities_marked}\n"
         f"  entities seed -> group:   {report.entities_seed}\n"
+        f"  facts marked:             {report.facts_marked}\n"
         f"  entities left unmarked:   {report.entities_unmarked}\n"
         f"  stances moved:            {report.stances_moved}\n"
     )

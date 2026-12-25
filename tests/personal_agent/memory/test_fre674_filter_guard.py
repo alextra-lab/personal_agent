@@ -27,6 +27,8 @@ _NODE = re.compile(r"\(\w*:(Turn|Session|Entity)\b")
 ALLOWED: dict[str, str] = {
     "_build_structural_arm_query": "by-id: builds a query to which the caller adds the filter",
     "turn_exists": "by-id: a yes/no for one turn id of the writer, no content",
+    "existing_turn_ids": "by-id: a yes/no for turn ids of the consolidation, no content",
+    "write_facts": "write",
     "create_conversation": "write",
     "create_session": "write",
     "write_session_digest": "write",

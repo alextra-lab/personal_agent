@@ -583,6 +583,56 @@ def _safe_error_summary(exc: Exception) -> str:
     return None
 
 
+def list_capture_files(
+    start_date: datetime | None = None, end_date: datetime | None = None
+) -> list[tuple[str, pathlib.Path]]:
+    """List the capture files of a window, newest day first, newest file first within a day.
+
+    Reads no file: only the names and the modification times (FRE-2002). The consolidation uses it
+    to find the captures that no Turn holds yet without parsing every capture of the window.
+    The date filter is the one of :func:`read_captures`.
+
+    Args:
+        start_date: Optional start date filter.
+        end_date: Optional end date filter.
+
+    Returns:
+        ``(trace_id, path)`` pairs. The file name is the trace id of the capture.
+    """
+    captures_dir = _get_captures_dir()
+    found: list[tuple[str, pathlib.Path]] = []
+    for date_dir in sorted(captures_dir.iterdir(), reverse=True):
+        if not date_dir.is_dir():
+            continue
+        try:
+            dir_date = datetime.strptime(date_dir.name, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if (start_date and dir_date < start_date) or (end_date and dir_date > end_date):
+            continue
+        in_day: list[tuple[float, str, pathlib.Path]] = []
+        for json_file in date_dir.glob("*.json"):
+            try:
+                in_day.append((json_file.stat().st_mtime, json_file.stem, json_file))
+            except OSError:
+                continue
+        in_day.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        found.extend((stem, path) for _mtime, stem, path in in_day)
+    return found
+
+
+def read_capture_file(path: pathlib.Path) -> TaskCapture | None:
+    """Parse one capture file, as :func:`read_captures` does (FRE-2002).
+
+    Args:
+        path: A path from :func:`list_capture_files`.
+
+    Returns:
+        The capture, or ``None`` when the file cannot be read (it is logged, never raised).
+    """
+    return _parse_capture_file(path)
+
+
 def build_capture_index() -> dict[str, pathlib.Path]:
     """Build a ``trace_id -> file path`` index of every on-disk capture (ADR-0098 A5).
 

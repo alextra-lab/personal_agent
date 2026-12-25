@@ -1061,6 +1061,17 @@ class AppConfig(BaseSettings):
             "discipline."
         ),
     )
+    memory_facts_enabled: bool = Field(
+        default=False,
+        description=(
+            "FRE-2002: True adds a list `facts` to the entity-extraction instruction, stores each "
+            "fact as a `:Fact` node with who said it, and lets search_memory return the facts "
+            "that fit the query (key `facts`) beside the passages. Off by default: the "
+            "extraction prompt is byte for byte the same, nothing is written and the result of "
+            "search_memory is the same as before. With the switch off, the facts that are "
+            "already stored are not read."
+        ),
+    )
     memory_search_passages_enabled: bool = Field(
         default=False,
         description=(

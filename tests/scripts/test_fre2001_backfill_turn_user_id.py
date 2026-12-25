@@ -136,6 +136,16 @@ async def test_dry_run_writes_nothing_apply_marks_everything_and_revert_restores
             sid=str(s_group),
         )
 
+    fact_id = f"{PREFIX}fact-{uuid4().hex[:6]}"
+    async with graph.driver.session() as s:
+        await s.run(
+            "MERGE (f:Fact {fact_id: $id}) SET f.turn_id = $t, f.session_id = $sid, "
+            "f.visibility = 'group', f.content = 'x'",
+            id=fact_id,
+            t=t_priv,
+            sid=str(s_priv),
+        )
+
     dry = await run_backfill(apply=False, only_sessions=scope)
     assert (dry.applied, dry.written, dry.stances_moved) == (False, 0, 0)
     assert dry.matched == 2 and dry.no_session == 1 and dry.already_set == 1
@@ -159,6 +169,7 @@ async def test_dry_run_writes_nothing_apply_marks_everything_and_revert_restores
     )
     assert await _prop(graph, "Entity", "name", f"{PREFIX}ent-grp", "visibility") == "group"
 
+    assert await _prop(graph, "Fact", "fact_id", fact_id, "visibility") == f"private:{owner}"
     again = await run_backfill(apply=True, only_sessions=scope)
     assert (again.written, again.turns_marked, again.sessions_marked, again.entities_marked) == (
         0,
@@ -169,6 +180,7 @@ async def test_dry_run_writes_nothing_apply_marks_everything_and_revert_restores
 
     back = await run_backfill(revert=True, only_sessions=scope)
     assert back.reverted
+    assert await _prop(graph, "Fact", "fact_id", fact_id, "visibility") == "group"
     assert await _prop(graph, "Turn", "turn_id", t_priv, "user_id") is None
     assert await _prop(graph, "Turn", "turn_id", t_priv, "visibility") == "group"
     assert await _prop(graph, "Entity", "name", f"{PREFIX}ent-priv", "visibility") == "group"

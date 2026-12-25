@@ -1669,6 +1669,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     log.info("neo4j_message_fulltext_index_ensured")
                 except Exception as mft_e:
                     log.warning("neo4j_message_fulltext_index_setup_failed", error=str(mft_e))
+                # The id constraint and the full-text index of the :Fact nodes (FRE-2002).
+                # Idempotent; built at every start, whatever memory_facts_enabled says.
+                try:
+                    await memory_service.ensure_fact_indexes()
+                    log.info("neo4j_fact_indexes_ensured")
+                except Exception as fi_e:
+                    log.warning("neo4j_fact_indexes_setup_failed", error=str(fi_e))
                 # Ensure Entity.class index (ADR-0115 D2 persistence seam / FRE-864).
                 # Idempotent; needed so recall can predicate on class once dispatch/ranking
                 # (FRE-728 / the ADR-0104 arm) consume it.

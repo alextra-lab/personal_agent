@@ -23,6 +23,7 @@ from personal_agent.tools.contract import ToolError
 from personal_agent.tools.private_arguments import mask_arguments, private_names
 from personal_agent.tools.schema_validator import validate_tool_arguments
 from personal_agent.tools.types import RESULT_TOKEN_CEILING
+from personal_agent.turn_message_context import bind_turn_message, reset_turn_message
 
 SECRET = "Grandmother Zelda baked plum bread in Exampleton"
 
@@ -82,10 +83,12 @@ def memory(monkeypatch: pytest.MonkeyPatch) -> _Memory:
         author: str,
         session_id: UUID | None,
         trace_id: str | None,
+        turn_text: str | None = None,
     ) -> store.CallResult | None:
         row = mem.rows.get(outline_id)
         if row is None or row.user_id != user_id:
             return None
+        mem.states[outline_id].turn_text = turn_text
         results: list[store.OpResult] = []
         for index, item in enumerate(parsed):
             if isinstance(item, OpInvalid):
@@ -227,20 +230,54 @@ async def test_the_result_gives_numbers_versions_and_one_line_for_each_change(
     item = first["results"][0]
     assert (item["ok"], item["n"], item["v"]) == (True, 1, 1)
     assert first["lines"] == [item["line"]] and "Moved to Exampleton" in item["line"]
-    second = await _change(
-        ctx,
-        [
-            {
-                "op": "correct",
-                "n": 1,
-                "v": 1,
-                "basis": "said",
-                "when": "summer 1988",
-                "reason": "fix",
-            }
-        ],
-    )
+    said = "No, we moved to Exampleton in the summer of 1988, not in 1987."
+    token = bind_turn_message(said)
+    try:
+        second = await _change(
+            ctx,
+            [
+                {
+                    "op": "correct",
+                    "n": 1,
+                    "v": 1,
+                    "basis": "said",
+                    "when": "summer 1988",
+                    "reason": "fix",
+                    "quote": said,
+                }
+            ],
+        )
+    finally:
+        reset_turn_message(token)
     assert second["results"][0]["v"] == 2 and second["results"][0]["changed"] == ["when"]
+
+
+@pytest.mark.asyncio
+async def test_the_tool_checks_the_quote_against_the_message_of_the_turn(
+    memory: _Memory, ctx: TraceContext
+) -> None:
+    await _change(
+        ctx, [_add("Moved to Exampleton", when="about 1987")], outline="Life", create=True
+    )
+    fix = {
+        "op": "correct",
+        "n": 1,
+        "v": 1,
+        "basis": "said",
+        "when": "summer 1988",
+        "reason": "fix",
+        "quote": "No, we moved to Exampleton in the summer of 1988, not in 1987.",
+    }
+    # No message is bound (a page, a job): the quote cannot be checked, so the change is refused.
+    refused = await _change(ctx, [fix])
+    assert refused["results"][0]["code"] == "not_a_correction"
+    token = bind_turn_message("We moved to Exampleton in 1988 and liked it.")
+    try:
+        other = await _change(ctx, [fix])
+    finally:
+        reset_turn_message(token)
+    assert other["results"][0]["code"] == "not_a_correction", "the quote is not in this message"
+    assert "'quote'" in str(tool.outline_change_tool.parameters)
 
 
 @pytest.mark.asyncio

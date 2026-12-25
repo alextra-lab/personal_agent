@@ -40,8 +40,26 @@ the row count of every dumped table.
 - The assistant says its `basis` on `add`, `correct`, `retire` and `resolve`: `said` (the person said
   it) or `inferred`. An inferred `add` is kept as `to_check`. An inferred `correct`, `retire` or
   `resolve` is refused.
-- Statements that disagree become a contradiction, and both entries stay. The assistant cannot correct
-  or retire an entry of an open contradiction. Only the owner (the routes) settles it.
+- Statements that disagree become a contradiction, and both entries stay. `contradict` takes one
+  existing entry (`a`) and the new statement (title, text, when, from, to, people, places): the program
+  makes the second entry and links both. Two existing numbers (`a`, `b`) stay possible. The assistant
+  cannot link two entries that share no person, place or word (`not_related`).
+- `add` still stores an entry that is near another one (same person or place, or a shared word, and
+  another date or another place). The result line names it: "Near: #19 Married in September 2008
+  (2008-09). If both cannot be true, send contradict now." The program does not block. A pair that
+  nobody answered is derived from the entries (no table) and shown in the overview as
+  `possible_contradictions` and in `GET /api/outlines/{id}` as `possible`. A `contradict` with `a`, `b`,
+  `text` and `note` (the words of the person: both can be true) is stored as `resolved` and closes it.
+- `correct` by the assistant that replaces a stored value (a date, a place or person name, a
+  statement of the text) needs `quote`: the exact words of the person in this turn that take the old
+  value back. The program checks that the quote is in the user message of the turn (the tool reads it
+  from `turn_message_context`, set by the executor), that it holds a sign of a correction (EN, FR, DE)
+  and that it is about the entry. Without it the call is refused with `not_a_correction`, and the way
+  is `contradict`. A detail that fills a gap needs none. A lone `from` stands for the whole month or
+  year that it names. The result line says what was taken out and what was put in.
+- An open contradiction blocks only the replacement of values of its two entries, not a detail, and
+  `retire` of them. A contradiction that links two entries with nothing in common (a mistaken link) is
+  taken back with `retire` of the contradiction entry. Only the owner (the routes) settles a true one.
 - A retired entry stays readable (`retired=true`, or by number).
 - Undo is a new change that restores the old value. It is refused when the entry changed again.
 

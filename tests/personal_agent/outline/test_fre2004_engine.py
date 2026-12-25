@@ -175,6 +175,8 @@ def test_correct_changes_the_named_fields_and_raises_the_version() -> None:
     state = _state()
     entry = _add(state, "Left school", when="about 1994", **{"from": "1994", "to": "1994"}).after
     before = _snapshot(state)
+    said = "No, I left school in the summer of 1995, not in 1994."
+    state.turn_text = said
     applied = _run(
         state,
         {
@@ -185,6 +187,7 @@ def test_correct_changes_the_named_fields_and_raises_the_version() -> None:
             "when": "summer 1995",
             "from": "1995-06",
             "to": "1995-08",
+            "quote": said,
         },
     )
     assert applied.after.version == 2
@@ -239,8 +242,18 @@ def test_a_correction_that_changes_nothing_is_refused() -> None:
 def test_a_new_time_in_words_without_new_dates_leaves_a_note() -> None:
     state = _state()
     entry = _add(state, "Left school", when="about 1994", **{"from": "1994", "to": "1994"}).after
+    said = "Sorry, I left school about 1995, not about 1994."
+    state.turn_text = said
     applied = _run(
-        state, {"op": "correct", "n": entry.n, "v": 1, "basis": "said", "when": "about 1995"}
+        state,
+        {
+            "op": "correct",
+            "n": entry.n,
+            "v": 1,
+            "basis": "said",
+            "when": "about 1995",
+            "quote": said,
+        },
     )
     assert applied.notes and "from and to" in applied.notes[0]
 
@@ -345,7 +358,7 @@ def test_a_contradiction_names_two_active_entries_and_is_listed_once() -> None:
 
 def test_while_a_contradiction_is_open_the_assistant_cannot_change_either_entry() -> None:
     state, a, b, c = _two_that_disagree()
-    for name, extra in (("correct", {"text": "Picked one."}), ("retire", {})):
+    for name, extra in (("correct", {"title": "Left school in 1996"}), ("retire", {})):
         with pytest.raises(Refused) as refused:
             _run(state, {"op": name, "n": a, "v": 1, "basis": "said", **extra})
         assert refused.value.code == "in_open_contradiction", name

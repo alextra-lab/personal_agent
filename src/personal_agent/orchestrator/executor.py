@@ -187,6 +187,7 @@ from personal_agent.tools.executor import argument_length, mode_refusal
 from personal_agent.tools.private_arguments import private_names
 from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.types import ToolErrorDetail
+from personal_agent.turn_message_context import bind_turn_message
 
 log = get_logger(__name__)
 
@@ -9842,6 +9843,8 @@ async def step_tool_execution(
     )
 
     _publish_answering_model(ctx.answering_model_key)
+    # FRE-2004: outline_change checks the quote of a correction against the message of this turn.
+    bind_turn_message(ctx.user_message)
 
     # ── Phase 2: Parallel async dispatch ──────────────────────────────────────
     # I/O-bound tool executions (network, ES, Neo4j) run concurrently; the gate

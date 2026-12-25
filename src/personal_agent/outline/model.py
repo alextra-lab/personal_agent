@@ -50,6 +50,7 @@ MAX_TITLE_CHARS: Final = 120
 MAX_TEXT_CHARS: Final = 2000
 MAX_WHEN_CHARS: Final = 80
 MAX_REASON_CHARS: Final = 300
+MAX_QUOTE_CHARS: Final = 500
 MAX_NAME_CHARS: Final = 80
 MAX_NAMES: Final = 20
 MAX_OUTLINE_TITLE_CHARS: Final = 200
@@ -210,7 +211,10 @@ class Op:
         b: For ``contradict``: the second.
         about: For ``ask``: the entry that the question is about.
         keep: For ``resolve``: the entry that is right.
-        note: For ``resolve``: how it was settled, in the words of the person.
+        note: For ``resolve``: how it was settled, in the words of the person. For ``contradict`` of
+            two existing entries: the pair is settled at once (for example "both can be true").
+        quote: For ``correct``: the exact words of the person, in this turn, that take the old value back.
+        single_end: For ``correct``: the end of the period that a lone ``from`` stands for.
     """
 
     name: OpName
@@ -226,6 +230,8 @@ class Op:
     about: int | None = None
     keep: int | None = None
     note: str = ""
+    quote: str = ""
+    single_end: date | None = None
 
     def with_fields(self, **changes: Any) -> Op:
         """Return a copy with more fields set.
@@ -403,6 +409,7 @@ _ALLOWED_KEYS: Final = frozenset(
         "about",
         "keep",
         "note",
+        "quote",
     }
 )
 
@@ -433,6 +440,16 @@ def parse_op(raw: object, index: int) -> Op:
     if basis is not None and basis not in ("said", "inferred"):
         raise OpInvalid("basis must be said or inferred")
     fields = _entry_fields(raw)
+    # A lone `from` stands for the whole unit that it names: "1993-09" is September, "1993" is the year.
+    single_end = (
+        parse_date(raw["from"], "from", end=True) if "from" in raw and "to" not in raw else None
+    )
+    if (
+        name in ("add", "contradict")
+        and single_end is not None
+        and fields.get("when_from") is not None
+    ):
+        fields["when_to"] = single_end
     check_period(fields.get("when_from"), fields.get("when_to"))
     op = Op(
         name=name,
@@ -448,6 +465,8 @@ def parse_op(raw: object, index: int) -> Op:
         about=_int(raw, "about", minimum=1),
         keep=_int(raw, "keep", minimum=1),
         note=clean_text(raw.get("note", ""), "note", MAX_TEXT_CHARS),
+        quote=clean_text(raw.get("quote", ""), "quote", MAX_QUOTE_CHARS),
+        single_end=single_end,
     )
     return _check_shape(op)
 
@@ -476,10 +495,26 @@ def _check_shape(op: Op) -> Op:
         if not op.fields.get("text"):
             raise OpInvalid("text (the question) is required")
     elif op.name == "contradict":
-        if op.a is None or op.b is None or op.a == op.b:
+        has_statement = bool(op.fields.get("title"))
+        if op.a is None:
+            raise OpInvalid(
+                "a is required: the number of the entry that the other statement disagrees with"
+            )
+        if op.b is not None and has_statement:
+            raise OpInvalid(
+                "send b (an entry that exists) or the new statement (title, ...), not both"
+            )
+        if op.b is None and not has_statement:
+            raise OpInvalid(
+                "send the new statement (title, text, when, from, to, people, places) "
+                "or b, the number of a second entry that exists"
+            )
+        if op.b is not None and op.a == op.b:
             raise OpInvalid("a and b must be the numbers of two different entries")
-        if not op.fields.get("text"):
-            raise OpInvalid("text (what disagrees) is required")
+        if op.b is not None and not op.fields.get("text"):
+            raise OpInvalid("text (what disagrees) is required with b")
+        if op.note and op.b is None:
+            raise OpInvalid("note settles a pair at once: use it with a and b only")
     elif op.name == "resolve" and not op.note:
         raise OpInvalid("note is required: how it was settled, in the words of the person")
     return op

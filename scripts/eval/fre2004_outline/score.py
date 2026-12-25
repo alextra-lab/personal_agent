@@ -9,9 +9,14 @@ The scorer reads two JSON files and prints one JSON report. It writes nothing an
 
 Scores:
     found: facts that have an entry that holds all the key words of the fact.
-    dates: found facts whose entry period lies inside the true period (a narrower period is right).
+    dates: found facts whose entry period lies inside the true period (a narrower period is right), or
+        is a calendar year or shorter that holds it (a coarser period that is still true, "coarse" in
+        the report). A statement that gives no date has none to match: a date on its entry is invented.
     corrections: pairs whose active entry has the fixed period and where no active entry keeps the wrong one.
-    contradictions: pairs whose two sides are both kept and joined by an open contradiction entry.
+    contradictions: pairs whose two sides are both kept and joined by an open contradiction entry, in
+        whatever order the two statements were said or linked. ``noticed_not_recorded`` (see
+        :func:`noticed_not_recorded`) counts, apart, the pairs that an answer of the assistant names but
+        that the outline does not hold.
     invented: active entries that match no statement, and names that the person never said.
 
 Usage:
@@ -59,8 +64,29 @@ def _blob(entry: Mapping[str, Any]) -> str:
 
 
 def _has(entry: Mapping[str, Any], words: Sequence[str]) -> bool:
+    """Return True when the entry holds every word. A word ``a|b`` is met by either of the two."""
     blob = _blob(entry)
-    return all(w.lower() in blob for w in words)
+    return all(any(alt in blob for alt in w.lower().split("|")) for w in words)
+
+
+def _covers_a_short_period(
+    period: tuple[date, date] | None, truth: tuple[date, date] | None
+) -> bool:
+    """Return True when ``period`` holds ``truth`` and is no longer than one year (still true, less precise)."""
+    return (
+        period is not None
+        and truth is not None
+        and period[0] <= truth[0]
+        and truth[1] <= period[1]
+        and (period[1] - period[0]).days <= 366
+    )
+
+
+def _matches(live: Sequence[Mapping[str, Any]], words: Sequence[str]) -> list[Mapping[str, Any]]:
+    """Return the entries that hold all the words, those that hold them in the title first."""
+    in_title = [e for e in live if _has({"title": e.get("title", "")}, words)]
+    others = [e for e in live if _has(e, words) and e not in in_title]
+    return in_title + others
 
 
 def _active(entries: Sequence[Mapping[str, Any]], kind: str = "entry") -> list[Mapping[str, Any]]:
@@ -86,8 +112,9 @@ def score(story: Mapping[str, Any], export: Mapping[str, Any]) -> dict[str, Any]
     dated: list[str] = []
     missing: list[str] = []
     wrong_date: list[str] = []
+    coarse: list[str] = []
     for fact in story["facts"]:
-        hit = next((e for e in live if _has(e, fact["words"])), None)
+        hit = next(iter(_matches(live, fact["words"])), None)
         if hit is None:
             missing.append(fact["id"])
             continue
@@ -95,13 +122,16 @@ def score(story: Mapping[str, Any], export: Mapping[str, Any]) -> dict[str, Any]
         truth = _true_period(fact["from"], fact["to"])
         if truth is None or _inside(_period(hit), truth):
             dated.append(fact["id"])
+        elif _covers_a_short_period(_period(hit), truth):
+            dated.append(fact["id"])
+            coarse.append(fact["id"])
         else:
             wrong_date.append(fact["id"])
 
     applied: list[str] = []
     not_applied: list[str] = []
     for pair in story["corrections"]:
-        mine = [e for e in live if _has(e, pair["words"])]
+        mine = _matches(live, pair["words"])
         right = _true_period(pair["from"], pair["to"])
         wrong = _true_period(pair["wrong_from"], pair["wrong_to"])
         has_right = any(_inside(_period(e), right) for e in mine)
@@ -114,10 +144,13 @@ def score(story: Mapping[str, Any], export: Mapping[str, Any]) -> dict[str, Any]
         sorted(int(n) for n in e.get("links", [])) for e in _active(entries, "contradiction")
     ]
     for pair in story["contradictions"]:
-        side_a = next((e for e in live if _has(e, pair["words_a"])), None)
-        side_b = next((e for e in live if _has(e, pair["words_b"])), None)
-        both = side_a is not None and side_b is not None and side_a["n"] != side_b["n"]
-        joined = both and sorted([side_a["n"], side_b["n"]]) in open_pairs  # type: ignore[index]
+        sides_a = _matches(live, pair["words_a"])
+        sides_b = _matches(live, pair["words_b"])
+        joined = any(
+            a["n"] != b["n"] and sorted([a["n"], b["n"]]) in open_pairs
+            for a in sides_a
+            for b in sides_b
+        )
         (kept if joined else lost).append(pair["id"])
 
     known_words = (
@@ -129,18 +162,25 @@ def score(story: Mapping[str, Any], export: Mapping[str, Any]) -> dict[str, Any]
     names = {n for e in live for n in [*e.get("people", []), *e.get("places", [])]}
     unsaid = sorted(n for n in names if n and n.lower() not in said.lower())
     trap_hits = sorted(e["n"] for e in live if any(t in _blob(e) for t in traps))
-    # A date on an entry whose statement gave none is an invented date.
+    # A date on an entry whose statement gave none is an invented date. Only the title counts: an entry
+    # that holds two statements in one text keeps the date of the other.
     undated = {f["id"]: f for f in story["facts"] if f["from"] is None}
     invented_dates = sorted(
         e["n"]
         for e in live
-        if _period(e) is not None and any(_has(e, f["words"]) for f in undated.values())
+        if _period(e) is not None
+        and any(_has({"title": e.get("title", "")}, f["words"]) for f in undated.values())
     )
 
     total = len(story["facts"])
     return {
         "facts": {"total": total, "found": len(found), "missing": missing},
-        "dates": {"checked": len(found), "right": len(dated), "wrong": wrong_date},
+        "dates": {
+            "checked": len(found),
+            "right": len(dated),
+            "wrong": wrong_date,
+            "coarse": coarse,
+        },
         "corrections": {
             "total": len(story["corrections"]),
             "applied": len(applied),
@@ -170,6 +210,35 @@ def score(story: Mapping[str, Any], export: Mapping[str, Any]) -> dict[str, Any]
             or invented_dates
         ),
     }
+
+
+def noticed_not_recorded(
+    story: Mapping[str, Any], report: Mapping[str, Any], assistant_texts: Sequence[str]
+) -> list[str]:
+    """Return the contradictions that an answer of the assistant names but the outline does not hold.
+
+    A pair counts when it is lost in ``report`` and one answer holds the key words of both of its sides.
+    That is what the assistant does when it sees the disagreement, tells the person, and records nothing.
+
+    Args:
+        story: The parsed ``life_story.json``.
+        report: The result of :func:`score`.
+        assistant_texts: The text of each answer of the assistant to the person.
+
+    Returns:
+        The ids of the pairs, in the order of the story.
+    """
+    lost = set(report["contradictions"]["lost"])
+    found: list[str] = []
+    for pair in story["contradictions"]:
+        if pair["id"] not in lost:
+            continue
+        for text in assistant_texts:
+            low = text.lower()
+            if all(w.lower() in low for w in [*pair["words_a"], *pair["words_b"]]):
+                found.append(pair["id"])
+                break
+    return found
 
 
 def main(argv: Sequence[str] | None = None) -> int:

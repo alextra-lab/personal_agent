@@ -431,6 +431,7 @@ class _Transcriber:
                         "n": n,
                         "v": v,
                         "text": say,
+                        "quote": say,
                         "from": c["from"],
                         "to": c["to"],
                         "basis": "said",
@@ -488,6 +489,7 @@ async def test_a_whole_run_on_the_test_postgres_with_a_scripted_model_scores_per
     )
     assert summary["questions_per_turn"] == [1] * 15 and summary["tool_failures"] == 0
     assert summary["refusals"] == {}
+    assert summary["contradictions_noticed_not_recorded"] == []
     assert {"outline_read", "outline_change"} <= model.tool_names_seen, (
         "preload gives the two tools"
     )

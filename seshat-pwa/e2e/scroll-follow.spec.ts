@@ -158,11 +158,15 @@ test.describe('The page stays still while an answer streams (FRE-1995)', () => {
         type: 'TOOL_CALL_END',
         data: { tool_name: `search_${i}`, tool_call_id: `c${i}`, result: '' },
       });
+      pushText(s, 4);
+      await page.waitForTimeout(100);
     }
-    pushText(s, 20);
     await page.waitForTimeout(700);
     const after = await geometry(page);
+    // The text and the tool steps arrived: the content is taller, and the view did not move.
+    expect(after.scrollHeight - before.scrollHeight).toBeGreaterThan(1000);
     expect(after.scrollTop).toBe(before.scrollTop);
+    console.log(`AC-1 tools scrollTop ${before.scrollTop} -> ${after.scrollTop}, scrollHeight ${before.scrollHeight} -> ${after.scrollHeight}`);
   });
 
   test('AC-2: the sent message stands in the upper part of the list, in a long conversation', async ({ page }) => {

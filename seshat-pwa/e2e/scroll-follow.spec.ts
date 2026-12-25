@@ -443,6 +443,158 @@ test.describe('The page stays still while an answer streams (FRE-1995)', () => {
     expect((await geometry(page)).gapToEnd).toBeLessThanOrEqual(2);
   });
 
+  test.describe('after a card that the owner answered (FRE-1995, follow-up)', () => {
+    const QUESTION = {
+      type: 'tool_approval_request',
+      trace_id: 'trace-q',
+      request_id: '33333333-4444-4555-8666-777777777777',
+      tool: 'ask_owner',
+      args: {
+        questions: [
+          { text: 'When do you travel?', choices: [{ label: 'January' }, { label: 'February' }], multi_select: false },
+        ],
+      },
+      risk_level: 'high',
+      reason: 'Seshat has 1 question for you.',
+      worker: null,
+      session_option: false,
+    };
+
+    async function answerQuestion(page: Page): Promise<void> {
+      await page.getByRole('button', { name: /February/ }).click();
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0);
+    }
+
+    async function answerInterrupt(page: Page): Promise<void> {
+      await page.getByRole('button', { name: 'No', exact: true }).click();
+      await expect(page.getByText('Delete the old branch?')).toHaveCount(0);
+    }
+
+    const cards: [string, (s: Stream) => void, (page: Page) => Promise<void>][] = [
+      [
+        'question card',
+        (s) => pushFrame(s, { ...QUESTION, expires_at: new Date(Date.now() + 300_000).toISOString() }),
+        answerQuestion,
+      ],
+      [
+        'approval card',
+        (s) => pushFrame(s, { type: 'INTERRUPT', data: { context: 'Delete the old branch?', options: ['Yes', 'No'] } }),
+        answerInterrupt,
+      ],
+    ];
+
+    for (const [name, arrive, answer] of cards) {
+      test(`a ${name} in view, then answered: 25 pieces of text do not move the list`, async ({ page }) => {
+        const s = await openAndSend(page, 10);
+        pushText(s, 20); // the owner reads from the first line
+        await page.waitForTimeout(300);
+        arrive(s);
+        await expect.poll(async () => (await geometry(page)).gapToEnd).toBeLessThanOrEqual(2); // the card is in view
+        await answer(page);
+        await page.waitForTimeout(300);
+        const before = await geometry(page);
+
+        for (let round = 0; round < 5; round++) {
+          pushText(s, 5);
+          await page.waitForTimeout(100);
+        }
+        await page.waitForTimeout(700);
+        const after = await geometry(page);
+        expect(after.scrollHeight - before.scrollHeight).toBeGreaterThan(1000);
+        expect(after.scrollTop).toBe(before.scrollTop);
+        await expect(toEndButton(page)).toBeVisible();
+        console.log(`after a ${name}: scrollTop ${before.scrollTop} -> ${after.scrollTop}`);
+      });
+    }
+
+    test('at the end before the card, the view follows the text after the card', async ({ page }) => {
+      const s = await openAndSend(page, 10);
+      pushText(s, 20);
+      await expect(toEndButton(page)).toBeVisible();
+      await toEndButton(page).click();
+      await expect.poll(async () => (await geometry(page)).gapToEnd).toBeLessThanOrEqual(2);
+      pushFrame(s, { ...QUESTION, expires_at: new Date(Date.now() + 300_000).toISOString() });
+      await expect(page.getByText('When do you travel?')).toBeVisible();
+      await answerQuestion(page);
+      const before = await geometry(page);
+      pushText(s, 6);
+      await page.waitForTimeout(500);
+      const after = await geometry(page);
+      expect(after.scrollTop).toBeGreaterThan(before.scrollTop);
+      expect(after.gapToEnd).toBeLessThanOrEqual(2);
+    });
+
+    test('a second card keeps the first mode: after both, the list stays still', async ({ page }) => {
+      const s = await openAndSend(page, 10);
+      pushText(s, 20);
+      await page.waitForTimeout(300);
+      pushFrame(s, { type: 'INTERRUPT', data: { context: 'Delete the old branch?', options: ['Yes', 'No'] } });
+      await expect(page.getByText('Delete the old branch?')).toBeVisible();
+      await answerInterrupt(page);
+      pushFrame(s, { ...QUESTION, expires_at: new Date(Date.now() + 300_000).toISOString() });
+      await expect(page.getByText('When do you travel?')).toBeVisible();
+      await answerQuestion(page);
+      await page.waitForTimeout(300);
+      const before = await geometry(page);
+      pushText(s, 15);
+      await page.waitForTimeout(600);
+      expect((await geometry(page)).scrollTop).toBe(before.scrollTop);
+    });
+  });
+
+  test('a scroll up of more than one screen that the owner did not make (status bar tap) stops following', async ({
+    page,
+  }) => {
+    const s = await openAndSend(page, 10);
+    pushText(s, 20);
+    await expect(toEndButton(page)).toBeVisible();
+    await toEndButton(page).click();
+    await expect.poll(async () => (await geometry(page)).gapToEnd).toBeLessThanOrEqual(2);
+    // The click of the button counts as an input of the owner for 2 s. Wait, then tap the status bar:
+    // it scrolls the list to the top, with no touch on the list.
+    await page.waitForTimeout(2500);
+    await page.locator(LIST).first().evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await page.waitForTimeout(300);
+    pushText(s, 10);
+    await page.waitForTimeout(600);
+    expect((await geometry(page)).scrollTop).toBe(0);
+    await expect(toEndButton(page)).toBeVisible();
+  });
+
+  test('a dev job card scrolls into view when it arrives, not on each change of its step', async ({ page }) => {
+    const s = await openAndSend(page, 10);
+    pushText(s, 20);
+    await page.waitForTimeout(300);
+    const card = (state: string, step: string | null, ended = false) => ({
+      type: 'STATE_DELTA',
+      data: {
+        key: 'dev_job',
+        value: {
+          event: 'state', job_id: 'job-1', mode: 'build', state, ended, step, spend_usd: null, cap_usd: null,
+          failure_reason: null, check_result: null, repo_url: null, result_artifact_id: null, main_moved: null,
+        },
+      },
+    });
+    pushFrame(s, card('running', null));
+    await expect.poll(async () => (await geometry(page)).gapToEnd).toBeLessThanOrEqual(2); // arrives in view
+    // The owner reads on: scrolls up. Then the job changes its state while it runs.
+    const box = await page.locator(LIST).first().boundingBox();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.wheel(0, -900);
+    await page.waitForTimeout(300);
+    const before = await geometry(page);
+    pushFrame(s, card('checking', 'step one'));
+    pushFrame(s, card('delivering', 'step two'));
+    await page.waitForTimeout(500);
+    expect((await geometry(page)).scrollTop).toBe(before.scrollTop);
+    // The end of the job is final: it scrolls once into view.
+    pushFrame(s, card('succeeded', null, true));
+    await expect.poll(async () => (await geometry(page)).gapToEnd).toBeLessThanOrEqual(2);
+  });
+
   test('AC-5: a restored conversation shows its end, and the document does not move', async ({ page }) => {
     await stubRest(page);
     await stubHistory(page, 12);

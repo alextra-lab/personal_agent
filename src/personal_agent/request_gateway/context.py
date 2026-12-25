@@ -485,6 +485,7 @@ async def _inject_behavioural_stances(
     memory_adapter: MemoryProtocol,
     trace_id: str,
     authenticated: bool,
+    user_id: UUID | None = None,
 ) -> list[dict[str, Any]] | None:
     """Push the curated standing-behavioural Stance set into context, every turn (ADR-0126 T2, D2).
 
@@ -507,6 +508,7 @@ async def _inject_behavioural_stances(
         trace_id: Request trace identifier.
         authenticated: Whether the request carries a verified identity. Unauthenticated
             requests never fetch stance (mirrors ``_enrich_with_stances``).
+        user_id: The caller (FRE-674): the stances are the caller's own.
 
     Returns:
         ``memory_context`` with the curated behavioural items appended (a new list if
@@ -519,6 +521,7 @@ async def _inject_behavioural_stances(
             list(CURATED_BEHAVIOURAL_STANCE_TARGETS),
             trace_id=trace_id,
             authenticated=authenticated,
+            user_id=user_id,
         )
     except Exception:
         logger.exception("behavioural_stance_injection_failed", trace_id=trace_id)
@@ -536,6 +539,7 @@ async def _enrich_with_stances(
     memory_adapter: MemoryProtocol,
     trace_id: str,
     authenticated: bool,
+    user_id: UUID | None = None,
 ) -> None:
     """Push each recalled entity's current stance into ``memory_context`` (ADR-0126 T1).
 
@@ -553,6 +557,7 @@ async def _enrich_with_stances(
             personal-preference data with no visibility gate of its own (mirrors
             ``MemoryService.query_stance_history``'s fail-closed default), so an
             unauthenticated request never fetches it.
+        user_id: The caller (FRE-674): the stances are the caller's own.
     """
     if not memory_context or not authenticated:
         return
@@ -561,7 +566,7 @@ async def _enrich_with_stances(
         return
     try:
         stances = await memory_adapter.get_current_stances(
-            entity_names, trace_id=trace_id, authenticated=authenticated
+            entity_names, trace_id=trace_id, authenticated=authenticated, user_id=user_id
         )
         memory_context.extend(_stance_context_items(entity_names, stances))
     except Exception:
@@ -990,9 +995,11 @@ async def assemble_context(
             authenticated=authenticated,
         )
         if memory_context is not None:
-            await _enrich_with_stances(memory_context, memory_adapter, trace_id, authenticated)
+            await _enrich_with_stances(
+                memory_context, memory_adapter, trace_id, authenticated, user_id
+            )
         memory_context = await _inject_behavioural_stances(
-            memory_context, memory_adapter, trace_id, authenticated
+            memory_context, memory_adapter, trace_id, authenticated, user_id
         )
 
     # Add the current user message

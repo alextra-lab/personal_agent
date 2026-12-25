@@ -20,6 +20,7 @@ from personal_agent.memory.models import (
 )
 from personal_agent.memory.reranker import RerankResult
 from personal_agent.memory.service import MemoryService
+from tests.test_memory._public_writes import default_public_writes
 
 # Note: Tests use unique IDs (uuid) for entity names to avoid interference
 # from stale Neo4j data across test runs.
@@ -33,6 +34,7 @@ async def memory_service():
     if not connected:
         pytest.skip("Neo4j not available (docker compose up -d)")
 
+    default_public_writes(service)
     yield service
 
     # Cleanup

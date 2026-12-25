@@ -47,7 +47,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- explicitly on every session it creates; the default matches default_level in
     -- config/seshat_effort.yaml. Mirrors docker/postgres/migrations/0034_sessions_seshat_effort.sql.
     seshat_effort VARCHAR(16) NOT NULL DEFAULT 'standard',
-    CONSTRAINT ck_sessions_seshat_effort CHECK (seshat_effort IN ('fast', 'standard', 'deep'))
+    -- The value of the conversation (FRE-674): 'private' (default) or 'group'. Chosen before the
+    -- first message, fixed after. Mirrors docker/postgres/migrations/0062_sessions_visibility.sql.
+    visibility VARCHAR(16) NOT NULL DEFAULT 'private',
+    CONSTRAINT ck_sessions_seshat_effort CHECK (seshat_effort IN ('fast', 'standard', 'deep')),
+    CONSTRAINT ck_sessions_visibility CHECK (visibility IN ('private', 'group'))
 );
 
 CREATE INDEX idx_sessions_last_active ON sessions(last_active_at DESC);

@@ -13,6 +13,7 @@ from personal_agent.memory.models import (
     Relationship,
 )
 from personal_agent.memory.service import MemoryService
+from tests.test_memory._public_writes import default_public_writes
 
 # FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
 # An integration run starts it. A unit run does not, so they are not unit tests.
@@ -26,6 +27,7 @@ async def memory_service():
     connected = await service.connect()
     if not connected:
         pytest.skip("Neo4j not available (docker compose up -d)")
+    default_public_writes(service)
     yield service
     await service.disconnect()
 
@@ -164,9 +166,9 @@ class TestGraphStructure:
                 """
             )
             record = await result.single()
-            assert (
-                record["conversation_count"] == 3
-            ), "Python should be discussed in 3 conversations"
+            assert record["conversation_count"] == 3, (
+                "Python should be discussed in 3 conversations"
+            )
 
     async def test_find_related_conversations_through_shared_entity(
         self, memory_service, knowledge_graph

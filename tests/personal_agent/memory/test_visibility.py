@@ -85,10 +85,11 @@ class TestBuildVisibilityFilter:
         assert params["vis_authenticated"] is True
         assert params["vis_user_id"] == ""
 
-    def test_null_grace_clause_present(self) -> None:
-        """IS NULL clause is present as a grace period for un-backfilled nodes."""
+    def test_no_null_grace_clause(self) -> None:
+        """FRE-674: a node with no mark is read by nobody, so the filter has no IS NULL clause."""
         frag, _ = _build_visibility_filter("e", None, False)
-        assert "e.visibility IS NULL" in frag
+        assert "IS NULL" not in frag
+        assert "coalesce" not in frag.lower()
 
     def test_alias_is_substituted(self) -> None:
         """The alias parameter is correctly substituted into the fragment."""
@@ -396,8 +397,8 @@ class TestWriteVisibility:
             )
 
     @pytest.mark.asyncio
-    async def test_create_conversation_default_public(self) -> None:
-        """create_conversation defaults to visibility='public'."""
+    async def test_create_conversation_default_is_private_to_the_user(self) -> None:
+        """create_conversation defaults to ``private:<user_id>`` (FRE-674), never to public."""
         service, mock_session = _make_service_with_mock()
 
         captured_kwargs: list[dict] = []
@@ -415,9 +416,14 @@ class TestWriteVisibility:
             timestamp=datetime.now(timezone.utc),
             user_message="test",
         )
-        await service.create_conversation(turn, user_id=uuid4())
+        uid = uuid4()
+        await service.create_conversation(turn, user_id=uid)
+        assert captured_kwargs[0].get("visibility") == f"private:{uid}"
 
-        assert captured_kwargs[0].get("visibility") == "public"
+        # No user: the mark nobody can read (the twin that shows the default is not public).
+        captured_kwargs.clear()
+        await service.create_conversation(turn, user_id=None)
+        assert captured_kwargs[0].get("visibility") == "private:none"
 
     @pytest.mark.asyncio
     async def test_create_entity_on_create_set_semantics(self) -> None:

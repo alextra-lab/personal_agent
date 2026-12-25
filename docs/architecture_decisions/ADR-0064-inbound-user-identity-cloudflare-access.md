@@ -233,6 +233,17 @@ ADR-0069 records the substrate-side details under "Implementation Deviations § 
 
 With `gateway_auth_enabled=True`, `service/auth.py:resolve_request_email` takes identity only from the verified `email` claim of `Cf-Access-Jwt-Assertion`. The verifier uses the main app's audience (`cf_access_main_aud`), which differs from the artifact Worker's (`cf_access_aud`). The plaintext header is not read in that mode. Without `cf_access_team_domain` and `cf_access_main_aud`, the user routes return 503. The dev and CLI fallback (D4) is unchanged. `get_request_user`, `gateway/session_api.py`, `gateway/feedback_api.py` and `gateway/knowledge_api.py` all use the one resolver. The regression test is `tests/test_service/test_auth_jwt.py`.
 
+## Update 2026-12-25 — the default is private, the conversation chooses (FRE-674)
+
+The owner decided: a new conversation is private. This replaces two sentences of D6: "Leave the memory graph global" (D-summary) and "Default visibility at extraction time: `group`".
+
+- **The value belongs to the conversation.** `sessions.visibility` is `private` (default) or `group` (migration 0062). The user chooses it before the first message (`visibility` field of `POST /chat/stream`). After the first message it is fixed: the server answers 409 `conversation_visibility_fixed` for a different value. Two devices that send the first message together: the first one wins.
+- **What the value marks.** The consolidator reads it from the capture (`TaskCapture.session_visibility`; a capture without the field is private) and writes it on every node of the conversation: `Turn`, `Session`, and the `Entity` that the conversation creates. `private` writes `private:<user_id>`. `group` writes `group`. An unknown user writes `private:none`, which nobody reads. No writer gives `group` or `public` by itself any more.
+- **The read rule is the one of D6, without the grace clause.** A signed-in user reads `public`, `group` and `private:<own id>`. A node with no mark is read by nobody (the old `IS NULL` clause is gone). `_build_visibility_filter` stays the single gate; `tests/personal_agent/memory/test_fre674_filter_guard.py` lists every method that reads Turn, Session or Entity nodes without it.
+- **One entity name, two users.** An entity carries the mark of the conversation that created it. A description is written only by a conversation with the same mark, and a duplicate check compares only entities with the same mark. So a private description never becomes readable to the group. The price: when user A creates a name privately first, user B's description for the same name is not stored on that entity, and B does not read the entity. B still finds their own turns.
+- **Stored data.** `scripts/backfill_turn_user_id.py` marks the old turns, sessions and entities from `sessions.visibility` (dry run by default, `--apply`, `--revert`). Old conversations are private.
+- **Group shares the memory only.** A group conversation stays in its user's session list (the list reads Postgres by `user_id`). Group lets every signed-in user find its turns and entities through search and recall.
+
 ---
 
 ## Related

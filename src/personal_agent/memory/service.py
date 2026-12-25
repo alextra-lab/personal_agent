@@ -50,6 +50,7 @@ from personal_agent.memory.fusion import (
     reciprocal_rank_fusion,
 )
 from personal_agent.memory.models import (
+    UNOWNED_MARK,
     Claim,
     Entity,
     EntityNode,
@@ -61,6 +62,7 @@ from personal_agent.memory.models import (
     SessionNode,
     Stance,
     TurnNode,
+    private_marker,
 )
 from personal_agent.memory.passages import (
     WEB_TOOL_NAMES,
@@ -225,11 +227,21 @@ def _build_visibility_filter(
     user_id: UUID | None,
     authenticated: bool,
 ) -> tuple[str, dict[str, Any]]:
-    """Build a Cypher WHERE fragment for memory visibility scoping (FRE-229).
+    """Build a Cypher WHERE fragment for memory visibility scoping (FRE-229, FRE-674).
 
     This is the single chokepoint for all memory read access. Every MATCH on
-    :Turn and :Entity in this module must merge the returned params and append
-    the fragment to its WHERE clause.
+    :Turn, :Session and :Entity in this module must merge the returned params and append
+    the fragment to its WHERE clause. ``tests/personal_agent/memory/test_fre674_filter_guard.py``
+    fails when a method of this module reads a visibility-bearing label without it.
+
+    The rule (the owner's words, FRE-674): a user reads ``group``, ``public`` and their own
+    ``private:<user_id>``. A node with NO ``visibility`` property is read by nobody (a missing
+    mark is a fault, not a permission; before FRE-674 it was read by everybody).
+
+    Marks (FRE-674): a conversation (Turn, Session) carries ``private:<user_id>`` or, when its
+    user chose "Group" before the first message, ``group``. An :Entity carries the mark of the
+    conversation that created it, so the description that a private conversation wrote is not
+    readable by the group (``create_entity`` writes a description only under the same mark).
 
     Args:
         alias: The Cypher node alias to qualify (e.g. "c", "e", "t").
@@ -241,12 +253,15 @@ def _build_visibility_filter(
         (``vis_authenticated``, ``vis_user_id``) to avoid collisions.
     """
     user_id_str = str(user_id) if user_id else ""
-    fragment = (
-        f"({alias}.visibility IS NULL "
-        f"OR {alias}.visibility = 'public' "
-        f"OR ({alias}.visibility = 'group' AND $vis_authenticated = true) "
-        f"OR {alias}.visibility = 'private:' + $vis_user_id)"
-    )
+
+    def _mark(a: str) -> str:
+        return (
+            f"({a}.visibility = 'public' "
+            f"OR ({a}.visibility = 'group' AND $vis_authenticated = true) "
+            f"OR ($vis_user_id <> '' AND {a}.visibility = 'private:' + $vis_user_id))"
+        )
+
+    fragment = _mark(alias)
     params: dict[str, Any] = {"vis_authenticated": authenticated, "vis_user_id": user_id_str}
     return fragment, params
 
@@ -1386,7 +1401,7 @@ class MemoryService:
         self,
         conversation: TurnNode,
         user_id: UUID | None = None,
-        visibility: str = "public",
+        visibility: str | None = None,
         place: TurnPlaceRecord | None = None,
     ) -> bool:
         """Create a Turn node in the graph and (optionally) link the participating user.
@@ -1412,9 +1427,11 @@ class MemoryService:
                 user_id (TaskCapture invariant); other callers (store_episode)
                 pass it from their own context, and passing ``None`` preserves any
                 existing value rather than erasing it.
-            visibility: Visibility scope for the Turn node (FRE-229). Defaults
-                to "public" for backward compatibility; callers should pass
-                "group" for authenticated sessions.
+            visibility: Visibility scope for the Turn node (FRE-229). ``None`` (the default)
+                marks the turn ``private:<user_id>`` (FRE-674), or ``private:none`` (readable
+                by nobody) when the user is not known. A caller passes ``group`` or
+                ``public`` only to share a turn on purpose. The bare entities that the turn
+                creates for its ``key_entities`` get the same mark.
             place: Where the turn took place, as the capture stored it at the time of the turn
                 (FRE-1884, ADR-0035 P2). ``None`` means the capture has no place record (it
                 predates the field): the Turn gets no place property and no edge. A record
@@ -1425,6 +1442,7 @@ class MemoryService:
         Returns:
             True if successful, False otherwise.
         """
+        visibility = visibility or private_marker(user_id)
         # Support both TurnNode (turn_id) and legacy ConversationNode (conversation_id)
         turn_id = getattr(conversation, "turn_id", None) or getattr(
             conversation, "conversation_id", None
@@ -1608,6 +1626,7 @@ class MemoryService:
         trace_id: str | None = None,
         *,
         user_id: UUID | None = None,
+        visibility: str = "private",
     ) -> bool:
         """Create or update a Session node in the graph.
 
@@ -1641,6 +1660,9 @@ class MemoryService:
                 rather than erasing it: this node is re-MERGEd on every
                 consolidation that brings new turns, and a bare assignment would
                 wipe a previously-attributed session on the next turn it received.
+            visibility: The value of the conversation, ``private`` or ``group`` (FRE-674).
+                The node is marked ``private:<user_id>`` or ``group``; with no known user it
+                is marked unreadable (``private:none``).
 
         Returns:
             True if successful, False otherwise.
@@ -1659,6 +1681,13 @@ class MemoryService:
                     """
                     MERGE (s:Session {session_id: $session_id})
                     SET s.user_id = COALESCE($user_id, s.user_id),
+                        // FRE-674: a session belongs to its user. A known user always wins;
+                        // an unknown user keeps an existing mark, or marks the node
+                        // unreadable (never absent, never shared).
+                        s.visibility = CASE
+                            WHEN $user_id IS NOT NULL AND $conversation = 'group' THEN 'group'
+                            WHEN $user_id IS NOT NULL THEN 'private:' + $user_id
+                            ELSE coalesce(s.visibility, $unowned_mark) END,
                         s.started_at = $started_at,
                         s.ended_at = $ended_at,
                         s.turn_count = $turn_count,
@@ -1668,6 +1697,8 @@ class MemoryService:
                     """,
                     session_id=session_node.session_id,
                     user_id=str(user_id) if user_id is not None else None,
+                    unowned_mark=UNOWNED_MARK,
+                    conversation=visibility,
                     started_at=session_node.started_at.isoformat(),
                     ended_at=session_node.ended_at.isoformat(),
                     turn_count=session_node.turn_count,
@@ -1807,7 +1838,12 @@ class MemoryService:
         return SessionWriteResult.ACCEPTED if accepted else SessionWriteResult.REFUSED
 
     async def get_session_digest_views(
-        self, session_ids: Sequence[str], *, trace_id: str | None = None
+        self,
+        session_ids: Sequence[str],
+        *,
+        trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
     ) -> dict[str, SessionDigestView]:
         """Batch-read display-ready label + rendered digest for a page of sessions.
 
@@ -1822,6 +1858,10 @@ class MemoryService:
         Args:
             session_ids: Postgres session ids for the current page.
             trace_id: Trace identifier for log correlation (ADR-0074 §I3).
+            user_id: The caller (FRE-674). The page comes from the caller's own sessions, and
+                the visibility filter checks it again, so a label or digest of another user
+                is never returned.
+            authenticated: Whether the request carries a verified identity.
 
         Returns:
             ``{session_id: SessionDigestView}`` for sessions with a usable label
@@ -1840,17 +1880,19 @@ class MemoryService:
             )
             return {}
 
+        vis_frag, vis_params = _build_visibility_filter("s", user_id, authenticated)
         try:
             async with self.driver.session() as db_session:
                 result = await db_session.run(
-                    """
+                    f"""
                     MATCH (s:Session)
-                    WHERE s.session_id IN $session_ids
+                    WHERE s.session_id IN $session_ids AND {vis_frag}
                     RETURN s.session_id AS session_id,
                            s.session_label AS session_label,
                            s.session_digest AS session_digest
                     """,
                     session_ids=unique_ids,
+                    **vis_params,
                 )
                 rows = await result.data()
         except Exception as e:
@@ -2338,7 +2380,7 @@ class MemoryService:
     async def create_entity(
         self,
         entity: Entity,
-        visibility: str = "public",
+        visibility: str | None = None,
         originating_trace_id: str | None = None,
         originating_session_id: str | None = None,
         extractor_model: str | None = None,
@@ -2360,7 +2402,12 @@ class MemoryService:
             entity: Entity to create.
             visibility: Visibility scope for the Entity node (FRE-229). Uses ON CREATE SET
                 semantics — an existing entity's visibility is never overwritten on merge,
-                preserving first-write semantics.
+                preserving first-write semantics. ``None`` marks the entity ``private:none``
+                (readable by nobody): FRE-674 gives no writer a default that shares. The
+                consolidator passes the mark of the conversation (``private:<user_id>`` or
+                ``group``). The description is written only when the entity carries the same
+                mark, so a private conversation never changes or publishes a shared
+                description, and a later conversation of another user never replaces it.
             originating_trace_id: Trace identifier of the request that produced this
                 entity (ADR-0074 §I5). Written as ``e.originating_trace_id`` on first
                 creation — preserved on subsequent merges to keep first-write semantics.
@@ -2406,6 +2453,7 @@ class MemoryService:
             )
             return ""
 
+        visibility = visibility or UNOWNED_MARK
         try:
             # Generate embedding if not provided
             embedding = entity.embedding
@@ -2432,6 +2480,7 @@ class MemoryService:
                         entity_type=entity.entity_type,
                         embedding=embedding,
                         neo4j_session=session,
+                        visibility=visibility,
                     )
                     if (
                         dedup_result.decision == DedupDecision.MERGE_EXISTING
@@ -2579,10 +2628,16 @@ class MemoryService:
                     "MERGE (e:Entity {name: $name})\n"  # trace-allow: dynamic on_create_clauses set origination; static analyzer can't see joined props (FRE-657 FP)
                     "ON CREATE SET " + ",\n    ".join(on_create_clauses) + "\n"
                     "WITH e, e.description AS _old_desc, e.description_confidence AS _old_conf,\n"
-                    "     e.description_eval_mode AS _old_eval, e.description_set_at AS _old_set_at\n"
-                    "WITH e, _old_desc, _old_conf, _old_eval, _old_set_at,\n"
-                    "     ($description <> '' AND (_old_desc IS NULL OR _old_desc = '')) AS _do_fill,\n"
-                    "     ($description <> '' AND _old_desc IS NOT NULL AND _old_desc <> ''\n"
+                    "     e.description_eval_mode AS _old_eval, e.description_set_at AS _old_set_at,\n"
+                    # FRE-674: the entity carries the mark of the conversation that created
+                    # it, and a description is written under that mark only. A private
+                    # conversation never changes a shared description, a group conversation
+                    # never publishes a private one, and a user never replaces the
+                    # description of another user.
+                    "     (e.visibility = $visibility) AS _desc_ok\n"
+                    "WITH e, _old_desc, _old_conf, _old_eval, _old_set_at, _desc_ok,\n"
+                    "     (_desc_ok AND $description <> '' AND (_old_desc IS NULL OR _old_desc = '')) AS _do_fill,\n"
+                    "     (_desc_ok AND $description <> '' AND _old_desc IS NOT NULL AND _old_desc <> ''\n"
                     "      AND $description <> _old_desc\n"
                     "      AND NOT ($eval_mode AND coalesce(_old_eval, false) = false)\n"
                     # FRE-1115: never let a description of the discussion replace a
@@ -2833,12 +2888,15 @@ class MemoryService:
         self,
         stance: Stance,
         *,
+        user_id: UUID | None,
         trace_id: str | None = None,
     ) -> bool:
-        """Assert a Stance as a native ``HAS_STANCE`` edge from the owner (ADR-0098 D2/D3).
+        """Assert a Stance as a native ``HAS_STANCE`` edge from the asserting user (ADR-0098 D2/D3).
 
-        Resolves the FRE-637 ``"owner"`` sentinel to the ``is_owner=true`` Person
-        node (ADR-0052) and writes a native edge to the target World ``:Entity`` —
+        FRE-674: the edge starts at the Person node of the ``user_id`` (as a Claim does,
+        ADR-0107 §2), no longer at the one ``is_owner`` node. With no user the write is
+        skipped: a stance of an unknown user would be readable by nobody and by the owner's
+        node alike. Writes a native edge to the target World ``:Entity`` —
         the crown-jewel traversal stays inside Core (AC-5). A stance is the most
         temporal class (ADR-0098 D4): a new stance to the same concept unconditionally
         supersedes the prior current edge (its ``valid_to``/``invalid_at`` are set and
@@ -2849,6 +2907,7 @@ class MemoryService:
 
         Args:
             stance: The stance to assert (target, affect, mastery, provenance).
+            user_id: The user who asserted it (the Person node that holds the edge).
             trace_id: Request/consolidation trace id for log correlation (ADR-0074 §I3).
 
         Returns:
@@ -2857,14 +2916,17 @@ class MemoryService:
         if not self.connected or not self.driver:
             log.warning("assert_stance_skipped_not_connected", trace_id=trace_id)
             return False
+        if user_id is None:
+            log.warning("assert_stance_skipped_no_user", trace_id=trace_id)
+            return False
 
         now = datetime.now(timezone.utc)
         # ADR-0074 identity threading: trace_id/session_id ride on the edge.
-        # ADR-0107 §3: deliberately still the is_owner sentinel, not user_id — a Stance
-        # is the harness owner's worldview toward World knowledge, not a per-User fact
-        # (unlike assert_claim, which ADR-0107 §2 moved to per-User resolution).
+        # FRE-674 (amends ADR-0107 §3): a stance is anchored on the Person of the asserting
+        # user, like a Claim. One owner node held the stances of every user and showed them
+        # to every user.
         query = (
-            "MATCH (o:Person {is_owner: true})\n"
+            "MATCH (o:Person {user_id: $user_id})\n"
             "MATCH (c:Entity {name: $target})\n"
             "WITH o, c\n"
             "CALL {\n"
@@ -2884,6 +2946,7 @@ class MemoryService:
             "RETURN superseded"
         )
         params: dict[str, Any] = {
+            "user_id": str(user_id),
             "target": stance.target,
             "affect": stance.affect,
             "mastery": stance.mastery,
@@ -3259,16 +3322,15 @@ class MemoryService:
         target: str,
         *,
         authenticated: bool,
+        user_id: UUID | None,
         trace_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Full Stance supersession chain for one target, current + superseded (ADR-0126 D5).
 
         Pull-only: the chain is reachable on demand through ``search_memory``, never pushed
-        (D5's pull half). A Stance is the harness owner's worldview toward World knowledge
-        (ADR-0098 D2/D3, ADR-0107 §3) — a single ``is_owner`` sentinel, not per-user, so no
-        ``user_id`` scoping applies (mirrors :meth:`assert_stance`). Still gated on
-        ``authenticated`` as a fail-closed default for personal-preference data (a deliberate
-        choice, not inherited from ``assert_stance``, which takes no such parameter).
+        (D5's pull half). FRE-674 (amends ADR-0107 §3): a Stance belongs to the user who
+        asserted it, as a Claim does, so the read starts at the Person of ``user_id``. With no
+        user it returns nothing. Also gated on ``authenticated`` (fail closed).
 
         Stance carries no stored "reason" for a supersession (unlike Claims) — the link between
         entries is structural: both share the same ``(owner)-[:HAS_STANCE]->(target)`` pair,
@@ -3277,17 +3339,18 @@ class MemoryService:
         Args:
             target: The World Entity name the stance chain is about (e.g. "Sorbet").
             authenticated: Whether the request carries a verified identity. False returns [].
+            user_id: The caller. ``None`` returns [].
             trace_id: Request trace id for log correlation.
 
         Returns:
-            Every HAS_STANCE edge from the owner to ``target``, oldest first, each a dict with
+            Every HAS_STANCE edge from the caller to ``target``, oldest first, each a dict with
             ``target``, ``affect``, ``mastery``, ``observed_at``, ``valid_from``, ``valid_to``,
             ``invalid_at``, ``is_current``. Empty list if the owner has no stance toward
             ``target``, or on any guard failure.
         """
         if not self.connected or not self.driver:
             return []
-        if not authenticated:
+        if not authenticated or user_id is None:
             return []
         if not target or not target.strip():
             return []
@@ -3295,12 +3358,13 @@ class MemoryService:
         try:
             async with self.driver.session() as db_session:
                 result = await db_session.run(
-                    "MATCH (:Person {is_owner: true})-[s:HAS_STANCE]->(:Entity {name: $target})\n"
+                    "MATCH (:Person {user_id: $user_id})-[s:HAS_STANCE]->(:Entity {name: $target})\n"
                     "RETURN s.affect AS affect, s.mastery AS mastery, s.observed_at AS observed_at,\n"
                     "       s.valid_from AS valid_from, s.valid_to AS valid_to,\n"
                     "       s.invalid_at AS invalid_at\n"
                     "ORDER BY s.valid_from ASC",
                     target=target,
+                    user_id=str(user_id),
                 )
                 chain: list[dict[str, Any]] = []
                 async for row in result:
@@ -3333,6 +3397,7 @@ class MemoryService:
         targets: list[str],
         *,
         authenticated: bool,
+        user_id: UUID | None,
         trace_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Current-only, batched Stance retrieval, for two independent push surfaces (ADR-0126 D1/D2/D5/D6).
@@ -3350,9 +3415,8 @@ class MemoryService:
         ``Barrage républicain``) is returned like any other and the renderer is what proves it
         never reaches the model.
 
-        Stance is the harness owner's worldview toward World knowledge -- a single ``is_owner``
-        sentinel edge, not per-user (mirrors :meth:`query_stance_history`; no ``user_id``
-        parameter, unlike Claim's ``HAS_FACT`` scoping).
+        FRE-674 (amends ADR-0107 §3): a Stance belongs to the user who asserted it, as a Claim
+        does. The read starts at the Person of ``user_id``; with no user it returns nothing.
 
         Authorship filter (FRE-1752): a stance labeled ``asserted_by = 'agent'`` is not
         returned, because only the assistant said it. The edge stays in the graph. A stance
@@ -3364,6 +3428,7 @@ class MemoryService:
                 the recall path this turn (T1), or the fixed curated set (T2). Empty
                 returns [] without a query.
             authenticated: Whether the request carries a verified identity. False returns [].
+            user_id: The caller. ``None`` returns [].
             trace_id: Request trace id for log correlation.
 
         Returns:
@@ -3378,7 +3443,7 @@ class MemoryService:
         """
         if not self.connected or not self.driver:
             return []
-        if not authenticated:
+        if not authenticated or user_id is None:
             return []
         if not targets:
             return []
@@ -3387,7 +3452,7 @@ class MemoryService:
             async with self.driver.session() as db_session:
                 result = await db_session.run(
                     "UNWIND $targets AS target\n"
-                    "MATCH (:Person {is_owner: true})-[s:HAS_STANCE]->(:Entity {name: target})\n"
+                    "MATCH (:Person {user_id: $user_id})-[s:HAS_STANCE]->(:Entity {name: target})\n"
                     "WHERE s.valid_to IS NULL AND s.invalid_at IS NULL\n"
                     # FRE-1752: a stance that only the assistant asserted must not reach
                     # memory as a stance of the owner. Keep "user" edges. Also keep edges with
@@ -3399,6 +3464,7 @@ class MemoryService:
                     "RETURN target, s.affect AS affect, s.mastery AS mastery,\n"
                     "       s.asserted_by AS asserted_by",
                     targets=targets,
+                    user_id=str(user_id),
                 )
                 stances: list[dict[str, Any]] = []
                 async for row in result:
@@ -3896,12 +3962,16 @@ class MemoryService:
                     MERGE (agent:Agent {id: $agent_id})
                     MERGE (person:Person {user_id: $user_id})
                       ON CREATE SET person:Entity,
+                                    person.visibility = 'private:' + $user_id,
                                     person.is_owner   = true,
                                     person.name       = $name,
                                     person.email      = $email,
                                     person.created_at = datetime(),
                                     person.source     = "config_bootstrap"
                       ON MATCH  SET person:Entity,
+                                    // FRE-674: the node is an :Entity, so it needs a mark.
+                                    // It is the owner's own node: private to the owner.
+                                    person.visibility = 'private:' + $user_id,
                                     person.is_owner   = true,
                                     person.email      = coalesce(person.email, $email),
                                     person.name       = coalesce(person.name,  $name)
@@ -4363,7 +4433,7 @@ class MemoryService:
     async def create_relationship(
         self,
         relationship: Relationship,
-        visibility: str = "public",
+        visibility: str | None = None,
         trace_id: str | None = None,
         source_records: Sequence[SourceRecord] = (),
     ) -> str | None:
@@ -4444,7 +4514,7 @@ class MemoryService:
                     target_id=relationship.target_id,
                     relationship_type=relationship_type,
                     weight=relationship.weight,
-                    visibility=visibility,
+                    visibility=visibility or UNOWNED_MARK,
                     source_records=[record.to_cypher_map() for record in source_records],
                     source_ids=[record.source_id for record in source_records],
                 )
@@ -5579,10 +5649,11 @@ class MemoryService:
     ) -> list[dict[str, Any]]:
         """Ask the message index for the best turns of a question (FRE-2001).
 
-        The visibility filter is the one of every turn read. In addition, a turn is read by its
-        owner only: ``Turn.user_id`` must equal the caller (the visibility filter alone shows a
-        ``group`` turn to any authenticated user). A turn with no ``user_id`` is read by nobody,
-        and a caller with no ``user_id`` reads nothing. A probe turn reads nothing.
+        The visibility filter is the one of every turn read (FRE-674): a user reads their own
+        turns, and turns marked ``group`` or ``public``. In addition a turn that is not marked
+        ``group`` or ``public`` must carry the caller's ``user_id`` (a ``private:<id>`` mark
+        on a turn of another user is a fault and is not read). A turn with no mark is read by
+        nobody. A probe turn reads nothing.
 
         Args:
             query_text: The question. Lucene special characters are escaped.
@@ -5601,7 +5672,7 @@ class MemoryService:
                 still building).
         """
         words = query_words(query_text)
-        if not words or user_id is None or not self.connected or not self.driver:
+        if not words or not self.connected or not self.driver:
             return []
         vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
         params: dict[str, Any] = {
@@ -5609,7 +5680,7 @@ class MemoryService:
             "fetch": MESSAGE_CANDIDATE_TURNS * _MESSAGE_FETCH_FACTOR,
             "candidates": MESSAGE_CANDIDATE_TURNS,
             "exclude_session": exclude_session_id,
-            "passage_user_id": str(user_id),
+            "passage_user_id": str(user_id) if user_id else "",
             **vis_params,
         }
         try:
@@ -5621,7 +5692,8 @@ class MemoryService:
                     YIELD node, score
                     WITH node, score
                     WHERE {vis_frag}
-                      AND node.user_id = $passage_user_id
+                      AND (node.visibility IN ['group', 'public']
+                           OR ($passage_user_id <> '' AND node.user_id = $passage_user_id))
                       AND ($exclude_session IS NULL OR node.session_id IS NULL
                            OR node.session_id <> $exclude_session)
                     RETURN node.turn_id AS turn_id, node.session_id AS session_id,
@@ -5670,7 +5742,7 @@ class MemoryService:
 
         Returns:
             The chosen passages in time order. Empty when the service is disconnected, the query
-            holds no word, the caller has no ``user_id``, or nothing matches.
+            holds no word, or nothing matches.
 
         Raises:
             RecallArmFailedError: The index query did not complete.

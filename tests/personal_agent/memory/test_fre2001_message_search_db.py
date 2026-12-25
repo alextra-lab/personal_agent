@@ -50,7 +50,7 @@ async def _seed(
     assistant_response: str | None,
     session: str = "old",
     user_id: uuid.UUID | None = OWNER,
-    visibility: str = "group",
+    visibility: str | None = "group",
     days_ago: int = 30,
     properties: dict[str, object] | None = None,
 ) -> str:
@@ -179,18 +179,52 @@ async def test_a_secret_in_a_stored_message_is_redacted_before_the_cut(
 
 
 @pytest.mark.asyncio
-async def test_another_user_never_sees_a_group_turn_of_the_owner(service: MemoryService) -> None:
+async def test_another_user_never_sees_a_private_turn_of_the_owner(service: MemoryService) -> None:
     token = f"ownersonly{uuid.uuid4().hex[:8]}"
     turn = await _seed(
-        service, "owned", user_message=token, assistant_response=token, visibility="group"
+        service,
+        "owned",
+        user_message=token,
+        assistant_response=token,
+        visibility=f"private:{OWNER}",
     )
     # The seeded negative: the owner reads the same turn with the same call.
     assert turn in await _ids(service, token, user_id=OWNER, authenticated=True)
-    # Another authenticated user passes the visibility filter ('group') and is stopped by the owner.
     assert turn not in await _ids(service, token, user_id=OTHER, authenticated=True)
     # No identity at all.
     assert turn not in await _ids(service, token, user_id=None, authenticated=False)
     assert turn not in await _ids(service, token, user_id=None, authenticated=True)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_marked_group_is_read_by_every_signed_in_user_and_by_nobody_else(
+    service: MemoryService,
+) -> None:
+    """The owner's rule (FRE-674): a user reads ``group``, ``public`` and their own private."""
+    token = f"groupword{uuid.uuid4().hex[:8]}"
+    turn = await _seed(service, "grp", user_message=token, assistant_response=None)
+    assert turn in await _ids(service, token, user_id=OTHER, authenticated=True)
+    assert turn in await _ids(service, token, user_id=OWNER, authenticated=True)
+    assert turn not in await _ids(service, token, user_id=None, authenticated=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mark", [None, "", "private:none", "private:00000000-0000-0000-0000-00000000dead"]
+)
+async def test_a_turn_with_no_usable_mark_is_read_by_nobody(
+    service: MemoryService, mark: str | None
+) -> None:
+    """A missing mark is a fault, not a permission (FRE-674). The marked twin is the negative."""
+    token = f"nomark{uuid.uuid4().hex[:8]}"
+    twin = await _seed(service, "twin", user_message=token, assistant_response=token)
+    orphan = await _seed(
+        service, "orphan", user_message=token, assistant_response=token, visibility=mark
+    )
+    found = await _ids(service, token, user_id=OWNER, authenticated=True)
+    assert twin in found and orphan not in found
+    assert orphan not in await _ids(service, token, user_id=OTHER, authenticated=True)
+    assert orphan not in await _ids(service, token, user_id=None, authenticated=False)
 
 
 @pytest.mark.asyncio
@@ -207,38 +241,6 @@ async def test_a_private_turn_of_the_owner_is_not_seen_by_another_user(
     )
     assert turn in await _ids(service, token, user_id=OWNER, authenticated=True)
     assert turn not in await _ids(service, token, user_id=OTHER, authenticated=True)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("visibility", ["group", "public"])
-async def test_a_turn_with_no_owner_is_read_by_nobody(
-    service: MemoryService, visibility: str
-) -> None:
-    """A turn with no ``user_id`` is invisible: not to the owner, not to another user."""
-    token = f"noowner{visibility}{uuid.uuid4().hex[:8]}"
-    orphan = await _seed(
-        service,
-        "orphan",
-        user_message=token,
-        assistant_response=token,
-        user_id=None,
-        visibility=visibility,
-    )
-    # The seeded negative: the same words with an owner id are found by the same call.
-    owned = await _seed(
-        service,
-        "owned-twin",
-        user_message=token,
-        assistant_response=token,
-        user_id=OWNER,
-        visibility=visibility,
-    )
-    found = await _ids(service, token, user_id=OWNER, authenticated=True)
-    assert owned in found
-    assert orphan not in found
-    assert orphan not in await _ids(service, token, user_id=OTHER, authenticated=True)
-    assert orphan not in await _ids(service, token, user_id=None, authenticated=False)
-    assert orphan not in await _ids(service, token, user_id=None, authenticated=True)
 
 
 @pytest.mark.asyncio

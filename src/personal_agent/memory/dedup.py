@@ -70,6 +70,7 @@ async def check_entity_duplicate(
     entity_type: str,
     embedding: list[float],
     neo4j_session: Any,
+    visibility: str | None = None,
 ) -> DedupResult:
     """Check if an entity is a duplicate of an existing entity.
 
@@ -80,6 +81,9 @@ async def check_entity_duplicate(
         entity_type: Entity type (e.g., "TechnicalArtifact").
         embedding: Embedding vector for the proposed entity.
         neo4j_session: Active Neo4j async session.
+        visibility: The mark of the writing conversation (FRE-674). Only entities with the
+            same mark are candidates, so a private entity of one user never absorbs the
+            entity of another conversation. ``None`` compares all entities (old behaviour).
 
     Returns:
         DedupResult with merge decision.
@@ -92,6 +96,7 @@ async def check_entity_duplicate(
         entity_type=entity_type,
         neo4j_session=neo4j_session,
         top_k=5,
+        visibility=visibility,
     )
 
     if not similar:
@@ -207,6 +212,7 @@ async def _find_similar_entities(
     entity_type: str,
     neo4j_session: Any,
     top_k: int = 5,
+    visibility: str | None = None,
 ) -> list[dict[str, Any]]:
     """Find entities similar to the given embedding vector.
 
@@ -215,6 +221,7 @@ async def _find_similar_entities(
         entity_type: Filter to same entity type.
         neo4j_session: Active Neo4j async session.
         top_k: Number of results to return.
+        visibility: Keep only entities with this mark (FRE-674); ``None`` keeps all.
 
     Returns:
         List of dicts with name, similarity, entity_type.
@@ -231,6 +238,7 @@ async def _find_similar_entities(
             YIELD node, score
             WHERE node.entity_type = $entity_type
               AND node.user_id IS NULL
+              AND ($visibility IS NULL OR node.visibility = $visibility)
             RETURN node.name AS name,
                    node.entity_type AS entity_type,
                    score AS similarity
@@ -239,6 +247,7 @@ async def _find_similar_entities(
             top_k=top_k,
             embedding=embedding,
             entity_type=entity_type,
+            visibility=visibility,
         )
         return cast(list[dict[str, Any]], await result.data())
 

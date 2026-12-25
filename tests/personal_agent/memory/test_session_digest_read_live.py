@@ -29,6 +29,7 @@ from personal_agent.memory.session_digest import (
 
 pytestmark = pytest.mark.integration
 
+_USER = uuid4()
 _STARTED_AT = datetime(2026, 7, 24, 9, 0, 0, tzinfo=timezone.utc)
 _ENDED_AT = datetime(2026, 7, 24, 9, 15, 0, tzinfo=timezone.utc)
 
@@ -52,7 +53,8 @@ async def _create_and_publish(
             started_at=_STARTED_AT,
             ended_at=_ENDED_AT,
             turn_count=3,
-        )
+        ),
+        user_id=_USER,
     )
     result = await service.write_session_digest(
         session_id,
@@ -84,10 +86,17 @@ async def test_round_trips_a_real_written_digest(svc: MemoryService) -> None:
     try:
         await _create_and_publish(svc, session_id, label="A real generated label", digest=digest)
 
-        views = await svc.get_session_digest_views([session_id])
+        views = await svc.get_session_digest_views([session_id], user_id=_USER, authenticated=True)
 
         assert views[session_id].label == "A real generated label"
         assert views[session_id].digest_text == render_digest(digest)
+        # FRE-674: the session is private to its user. Another user, and a caller with no
+        # identity, read nothing (the same call as above is the seeded negative).
+        assert (
+            await svc.get_session_digest_views([session_id], user_id=uuid4(), authenticated=True)
+            == {}
+        )
+        assert await svc.get_session_digest_views([session_id]) == {}
     finally:
         await _delete_session(svc, session_id)
 
@@ -100,10 +109,11 @@ async def test_session_with_no_digest_written_is_absent(svc: MemoryService) -> N
         await svc.create_session(
             SessionNode(
                 session_id=session_id, started_at=_STARTED_AT, ended_at=_ENDED_AT, turn_count=1
-            )
+            ),
+            user_id=_USER,
         )
 
-        views = await svc.get_session_digest_views([session_id])
+        views = await svc.get_session_digest_views([session_id], user_id=_USER, authenticated=True)
 
         assert session_id not in views
     finally:

@@ -47,10 +47,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--conv", nargs="+", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--stage1", type=Path, help="path of stage1.py (required for a real run)")
     parser.add_argument("--arms", nargs="+", default=list(DEFAULT_ARMS))
     parser.add_argument("--production-limit", type=int, default=60_000)
+    parser.add_argument(
+        "--predict-only",
+        action="store_true",
+        help="no model: count the questions whose accept pattern is in a whole result or in the "
+        "pieces of the search arm",
+    )
     parser.add_argument("--fake", action="store_true")
     parser.add_argument("--slot-granted", action="store_true")
     parser.add_argument("--qwen-is-back", action="store_true")
@@ -66,6 +72,46 @@ def _load_stage1(path: Path) -> Any:
     sys.modules["stage1"] = module
     spec.loader.exec_module(module)
     return module
+
+
+async def predict(args: argparse.Namespace) -> int:
+    """Count, with no model, where the accept pattern of each question can be found.
+
+    Prints counts only. A pattern in the text does not mean that the model reads it.
+
+    Args:
+        args: The parsed arguments.
+
+    Returns:
+        The exit code.
+    """
+    from scripts.eval.fre1990 import replay
+
+    arms = replay.default_arms(args.production_limit)
+    default = list(DEFAULT_ARMS)
+    names = ["kept_60k", "kept_60k_search"] if args.arms == default else list(args.arms)
+    unknown = [a for a in names if a not in arms]
+    if unknown:
+        raise SystemExit(f"unknown arm: {unknown}; known: {sorted(arms)}")
+    totals: dict[str, dict[str, int]] = {
+        a: {"total": 0, "whole": 0, "pieces": 0, "either": 0} for a in names
+    }
+    for path in args.conv:
+        conversation = json.loads(path.read_text(encoding="utf-8"))
+        for name in names:
+            built = await replay.build_context(conversation, arms[name])
+            found = replay.predict_search_recall(conversation, built)
+            row = {
+                "total": len(found),
+                "whole": sum(f["whole"] for f in found.values()),
+                "pieces": sum(f["pieces"] for f in found.values()),
+                "either": sum(f["whole"] or f["pieces"] for f in found.values()),
+            }
+            totals[name] = {k: totals[name][k] + v for k, v in row.items()}
+            print(f"{path.stem:20} {name:16} {row}", flush=True)
+    for name in names:
+        print(f"TOTAL {name:16} {totals[name]}")
+    return 0
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -108,6 +154,9 @@ async def run(args: argparse.Namespace) -> int:
                 "in": first_in,
             }
             document = {
+                "prediction": replay.predict_search_recall(conversation, built)
+                if arms[arm_name].search
+                else None,
                 "conversation": label,
                 "arm": arm_name,
                 "history": built.report,
@@ -147,6 +196,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         The exit code.
     """
     args = parse_args(argv)
+    if args.predict_only:
+        from scripts.eval.fre1990 import offline
+
+        offline.isolate_environment()
+        return asyncio.run(predict(args))
+    if args.out is None:
+        print("refused: --out is required", file=sys.stderr)
+        return 2
     reason = guards.real_run_refusal(
         fake=args.fake,
         slot_granted=args.slot_granted,

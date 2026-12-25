@@ -146,7 +146,8 @@ async def _history_for_orchestrator(
     window_dropped: int,
     *,
     trace_id: str,
-) -> tuple[list[dict[str, Any]], int]:
+    question: str | None = None,
+) -> tuple[list[dict[str, Any]], int, str | None]:
     """Return the history that the orchestrator session starts from (FRE-1990).
 
     With ``conversation_keep_tool_results`` off, or when the answering model reads no stored tool
@@ -160,14 +161,16 @@ async def _history_for_orchestrator(
         window_messages: The rows that the 20-message cut kept.
         window_dropped: The number of rows that cut dropped.
         trace_id: The trace of this turn.
+        question: The user text of this turn, for the search over removed results.
 
     Returns:
-        The history and the number of stored rows it left out.
+        The history, the number of stored rows it left out, and the pieces of removed results
+        that the search found for the question (``None`` for none).
     """
-    loaded = await load_turn_history(session_id, stored_rows, trace_id=trace_id)
+    loaded = await load_turn_history(session_id, stored_rows, trace_id=trace_id, question=question)
     if loaded is None:
-        return window_messages, window_dropped
-    return loaded.messages, loaded.dropped_rows
+        return window_messages, window_dropped, None
+    return loaded.messages, loaded.dropped_rows, loaded.search_block
 
 
 def _resolve_active_model_attribution(
@@ -705,12 +708,17 @@ async def _process_chat_stream_background(
                     )
                 # FRE-1990: the tool exchanges of earlier turns join the history here, once the
                 # turn's model selection is set.
-                orchestrator_history, history_dropped = await _history_for_orchestrator(
+                (
+                    orchestrator_history,
+                    history_dropped,
+                    retrieved_pieces,
+                ) = await _history_for_orchestrator(
                     session_uuid,
                     stored_rows,
                     prior_messages,
                     messages_dropped_by_window,
                     trace_id=trace_id,
+                    question=message,
                 )
                 if orchestrator_history:
                     session_mgr.update_session(
@@ -738,6 +746,7 @@ async def _process_chat_stream_background(
                     expansion_budget=expansion_budget,
                     turn_place=turn_place,
                     probe_turn=probe_turn,
+                    retrieved_pieces=retrieved_pieces,
                 )
                 response_content = result.get("reply", "No response generated")
                 turn_result = result
@@ -3159,12 +3168,13 @@ async def _chat_impl(
 
         # FRE-1990: the tool exchanges of earlier turns join the history here, after the turn's
         # model selection is set.
-        orchestrator_history, history_dropped = await _history_for_orchestrator(
+        orchestrator_history, history_dropped, retrieved_pieces = await _history_for_orchestrator(
             session.session_id,
             stored_rows,
             prior_messages,
             messages_dropped_by_window,
             trace_id=trace_id,
+            question=message,
         )
         if orchestrator_history:
             session_manager.update_session(
@@ -3192,6 +3202,7 @@ async def _chat_impl(
             expansion_budget=expansion_budget,
             turn_place=turn_place,
             probe_turn=request_user.is_probe,
+            retrieved_pieces=retrieved_pieces,
         )
 
         response_content = result.get("reply", "No response generated")

@@ -138,8 +138,10 @@ from personal_agent.orchestrator.types import (
 )
 from personal_agent.orchestrator.unmeasured_claim import detect_unmeasured_claim
 from personal_agent.orchestrator.untrusted_channel import (
+    EARLIER_RESULTS_TOOL,
     MEMORY_RECALL_TOOL,
     WORKER_REPORTS_TOOL,
+    earlier_results_result,
     harness_call_id,
     harness_tool_exchange,
     is_harness_tool_result,
@@ -1474,6 +1476,58 @@ def _withhold_history(ctx: "ExecutionContext", reader: str, model_key: str | Non
     return removed > 0
 
 
+def _reads_stored_results(model_key: str | None) -> bool:
+    """True when the deployment of ``model_key`` is local, so it may read a stored result.
+
+    Args:
+        model_key: The deployment key that answers, or ``None``.
+
+    Returns:
+        False for a paid deployment and for one that cannot be resolved.
+    """
+    from personal_agent.config.model_loader import resolve_active_deployment  # noqa: PLC0415
+
+    if model_key is None:
+        return False
+    deployment = resolve_active_deployment(model_key=model_key)
+    return deployment is not None and deployment.is_local
+
+
+def _withhold_pieces(ctx: "ExecutionContext", model_key: str | None) -> bool:
+    """Take the pieces of earlier results out of the turn when the answering model is not local.
+
+    The pieces are text of stored results (FRE-1990). Only a local model reads a stored result.
+    The check runs at each request, so a turn that moves to another deployment after its first
+    call (an image, a document) does not send them there.
+
+    Args:
+        ctx: Execution context. ``messages`` changes when the exchange is removed.
+        model_key: The deployment key that answers this request.
+
+    Returns:
+        True when the exchange was removed.
+    """
+    if _reads_stored_results(model_key):
+        return False
+    call_id = harness_call_id("fnd", ctx.trace_id)
+    kept = [
+        m
+        for m in ctx.messages
+        if m.get("tool_call_id") != call_id
+        and not any(c.get("id") == call_id for c in m.get("tool_calls") or ())
+    ]
+    if len(kept) == len(ctx.messages):
+        return False
+    ctx.messages = kept
+    log.info(
+        "earlier_results_withheld",
+        trace_id=ctx.trace_id,
+        session_id=ctx.session_id,
+        model_key=model_key,
+    )
+    return True
+
+
 def _evict_replayed_results(
     ctx: "ExecutionContext", target_tokens: int, trigger_tokens: int
 ) -> bool:
@@ -1548,9 +1602,22 @@ def _record_retained_calls(
         except json.JSONDecodeError:
             continue
         found = registry.get_tool(name)
-        if not isinstance(arguments, dict) or not is_retained(
-            found[0] if found else None, name, arguments
-        ):
+        definition = found[0] if found else None
+        if not isinstance(arguments, dict):
+            continue
+        if not is_retained(definition, name, arguments):
+            # A read tool whose result is not kept leaves the call and one line (FRE-1990). The
+            # arguments of a tool that writes are never stored.
+            if definition is not None and definition.category == "read_only":
+                kept.append(
+                    RetainedCall(
+                        name=name,
+                        arguments=arguments,
+                        content="",
+                        call_id=str(tool_call.get("id", "")),
+                        kept=False,
+                    )
+                )
             continue
         kept.append(
             RetainedCall(
@@ -2024,6 +2091,13 @@ def _append_no_think_to_last_user_message(messages: list[dict[str, Any]]) -> lis
 
 _TURN_CONTEXT_OPEN = "<turn_context>"
 _TURN_CONTEXT_CLOSE = "</turn_context>"
+
+
+def _deliver_note(ctx: ExecutionContext, note: str) -> None:
+    """Add a harness note to the turn and remember which tool result carries it (FRE-1990)."""
+    call_id = deliver_mid_turn_note(ctx.messages, note)
+    if call_id:
+        ctx.noted_call_ids.add(call_id)
 
 
 def build_wire_messages(
@@ -4366,7 +4440,7 @@ def _handle_broken_tool_call_reply(
         ctx.broken_tool_call_retries += 1
         if forced_answer:
             ctx.force_synthesis_retry = True
-        deliver_mid_turn_note(ctx.messages, BROKEN_TOOL_CALL_NOTE)
+        _deliver_note(ctx, BROKEN_TOOL_CALL_NOTE)
         _log_planning_completed(
             ctx, model_role, trace_ctx, span_id, "broken_tool_call_retry", "llm_call"
         )
@@ -7879,7 +7953,7 @@ async def _apply_llm_call_success(
             # cut call dropped from history. A second one ends the turn below.
             if ctx.length_stop_retries == 0:
                 ctx.length_stop_retries += 1
-                deliver_mid_turn_note(ctx.messages, _CUT_TOOL_CALL_NOTE)
+                _deliver_note(ctx, _CUT_TOOL_CALL_NOTE)
                 log.info(
                     STEP_PLANNING_COMPLETED,
                     trace_id=ctx.trace_id,
@@ -8145,6 +8219,8 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
         _keep_ids.add(ctx.memory_result_call_id)
     if ctx.synthesis_appended:  # a HYBRID turn: the worker reports are its evidence
         _keep_ids.add(harness_call_id("wrk", ctx.trace_id))
+    # FRE-1990: the pieces of earlier results are stored text. The paid compressor never reads it.
+    _keep_ids.add(harness_call_id("fnd", ctx.trace_id))
     _keep = frozenset(_keep_ids)
     _summarised: bool | None = None  # None: nothing was there to summarise
     try:
@@ -8162,6 +8238,9 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
         if _turn is not None:
             ctx.messages = _turn.messages
             ctx.turn_request_index = _turn.request_index
+            # FRE-1990: the compaction rewrote the messages of the turn (a summary in the first
+            # kept message, descriptors in place of results). They are not what was sent.
+            ctx.turn_rewritten = True
             if _turn.record.middle_tokens_in > 0:
                 _summarised = _turn.summarised
         elif not turn_has_tool_round(ctx.messages, ctx.turn_request_index):
@@ -8361,6 +8440,7 @@ async def step_llm_call(
         )
         effective_model_key = _effective_attachment_routing_key(ctx, model_role.value)
         _withhold_history(ctx, "answering_model", effective_model_key)
+        _withhold_pieces(ctx, effective_model_key)
 
         # ADR-0074 §8c / FRE-693: log the routing decision only when this turn
         # carries a raster image (always evaluated by _resolve_vision_routing_key,
@@ -8490,8 +8570,8 @@ async def step_llm_call(
             if limit_forced and not context_forced and not forced_retry:
                 # FRE-1865: the gate answered the pending calls, so a tool result ends the
                 # list and the prompt rides on it.
-                deliver_mid_turn_note(
-                    ctx.messages,
+                _deliver_note(
+                    ctx,
                     "You have reached the tool call limit. "
                     "Do NOT call any more tools. "
                     "Using only the tool results already in this conversation, "
@@ -8512,7 +8592,7 @@ async def step_llm_call(
             _effective_max = _resolve_max_iterations(ctx)
             _budget_remaining = _effective_max - ctx.tool_iteration_count
             budget_message = _tool_budget_message(_budget_remaining)
-            deliver_mid_turn_note(ctx.messages, budget_message)
+            _deliver_note(ctx, budget_message)
             log.info(
                 "tool_budget_warning_injected",
                 trace_id=ctx.trace_id,
@@ -8759,6 +8839,22 @@ async def step_llm_call(
                         call_id=ctx.memory_result_call_id,
                         tool_name=MEMORY_RECALL_TOOL,
                         content=recalled_memory_result(memory_section),
+                    ),
+                ]
+            if (
+                ctx.turn_context_inlined
+                and ctx.retrieved_pieces
+                and _reads_stored_results(effective_model_key)
+            ):
+                # FRE-1990: pieces of results that the history limit removed. Page text is
+                # untrusted, so it rides a tool result (ADR-0140 T2), after the memory exchange
+                # and before the first round, and it is part of what the turn sent.
+                ctx.messages = [
+                    *ctx.messages,
+                    *harness_tool_exchange(
+                        call_id=harness_call_id("fnd", ctx.trace_id),
+                        tool_name=EARLIER_RESULTS_TOOL,
+                        content=earlier_results_result(ctx.retrieved_pieces),
                     ),
                 ]
 
@@ -9015,6 +9111,7 @@ async def step_llm_call(
             )
             if dropped_results:
                 ctx.messages = trimmed_messages
+                ctx.turn_rewritten = True  # FRE-1990: the turn is not what was sent
                 retry_messages = ctx.messages
                 if tools:
                     retry_messages = _append_no_think_to_last_user_message(retry_messages)
@@ -10020,6 +10117,15 @@ async def step_synthesis(
         # more generally.
         _schedule_offline_entailment(ctx, verification, trace_ctx)
 
+    # FRE-1990: what the turn sent is read before the markers go. The strip changes the text of
+    # assistant messages, and the stored turn must be the bytes that the server cached.
+    if settings.conversation_keep_tool_results and not ctx.turn_rewritten:
+        from personal_agent.orchestrator.session_history import (  # noqa: PLC0415
+            capture_sent_turn,
+        )
+
+        ctx.sent_turn = capture_sent_turn(ctx.messages, ctx.turn_request_index, ctx.noted_call_ids)
+        ctx.sent_turn_taken = True
     # Markers are protocol and verification has now consumed them — in every mode,
     # since the leak predates the checks that read them.
     _strip_markers_from_turn(ctx)
@@ -10110,7 +10216,12 @@ async def execute_task_safe(
                 capture_sent_turn,
             )
 
-            _sent = capture_sent_turn(ctx.messages, ctx.turn_request_index)
+            if ctx.turn_rewritten:
+                _sent = None
+            elif ctx.sent_turn_taken:
+                _sent = ctx.sent_turn  # read before the markers were removed
+            else:
+                _sent = capture_sent_turn(ctx.messages, ctx.turn_request_index, ctx.noted_call_ids)
             if _sent is not None:
                 result["sent_turn"] = _sent
         if ctx.evicted_results:

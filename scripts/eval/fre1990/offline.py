@@ -68,10 +68,12 @@ class ScriptedStep:
     Attributes:
         calls: The tool calls, as ``(name, arguments)``. Empty means: the model answers.
         reasoning: The reasoning text that the call carries, or ``None``.
+        text: The text before the calls (a note of the model), empty for none.
     """
 
     calls: tuple[tuple[str, Mapping[str, Any]], ...] = ()
     reasoning: str | None = None
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -102,13 +104,20 @@ class TurnRecord:
     requests: list[CapturedRequest] = field(default_factory=list)
 
 
-def gateway_output(user_message: str, trace_id: str, session_id: str) -> Any:
-    """Build the minimal gateway output of a conversational turn with no memory.
+def gateway_output(
+    user_message: str,
+    trace_id: str,
+    session_id: str,
+    memory: Sequence[dict[str, Any]] = (),
+) -> Any:
+    """Build the minimal gateway output of a conversational turn.
 
     Args:
         user_message: The user message.
         trace_id: The trace id of the turn.
         session_id: The session id.
+        memory: Recalled memory items. With one item the turn carries a recalled-memory exchange
+            (the ``memory_recall`` tool result), as a turn with memory does in production.
 
     Returns:
         A ``GatewayOutput``.
@@ -137,9 +146,9 @@ def gateway_output(user_message: str, trace_id: str, session_id: str) -> Any:
         decomposition=DecompositionResult(strategy=DecompositionStrategy.SINGLE, reason="offline"),
         context=AssembledContext(
             messages=[{"role": "user", "content": user_message}],
-            memory_context=[],
+            memory_context=list(memory),
             tool_definitions=None,
-            recall_candidates=build_recall_candidates([], {}),
+            recall_candidates=build_recall_candidates(list(memory), {}),
         ),
         session_id=session_id,
         trace_id=trace_id,
@@ -259,6 +268,8 @@ async def run_turn(
     registry: Any,
     *,
     on_request: Callable[[CapturedRequest], Awaitable[None]] | None = None,
+    memory: Sequence[dict[str, Any]] = (),
+    retrieved_pieces: str | None = None,
 ) -> TurnRecord:
     """Run one real orchestrator turn. Model call ``i`` plays ``steps[i]``, then it answers.
 
@@ -271,6 +282,8 @@ async def run_turn(
         final_text: The answer of the last model call.
         registry: The registry from :func:`build_registry`.
         on_request: An optional coroutine that sees each request before the scripted reply.
+        memory: Recalled memory items for the gateway output.
+        retrieved_pieces: The pieces of removed results for the turn (the search block).
 
     Returns:
         The orchestrator result and every request.
@@ -299,7 +312,7 @@ async def run_turn(
         ]
         return {
             "role": "assistant",
-            "content": "" if calls else final_text,
+            "content": step.text if calls else final_text,
             "tool_calls": calls,
             "reasoning_trace": step.reasoning if calls else None,
             "usage": {"total_tokens": 10},
@@ -344,9 +357,10 @@ async def run_turn(
             mode=Mode.NORMAL,
             channel=Channel.CHAT,
             trace_id=trace_id,
-            gateway_output=gateway_output(user_message, trace_id, session_id),
+            gateway_output=gateway_output(user_message, trace_id, session_id, memory),
             # A probe turn writes no capture, no reflection and no event (FRE-1886).
             probe_turn=True,
+            retrieved_pieces=retrieved_pieces,
         )
     record.result = dict(result)
     return record

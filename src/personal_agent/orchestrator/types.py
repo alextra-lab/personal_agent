@@ -493,6 +493,19 @@ class ExecutionContext:
     # FRE-1990: ``(trace_id, call_id)`` of each replayed result that this turn replaced by a stub
     # before the compressor ran. The service stores the mark.
     evicted_results: list[tuple[str, str]] = field(default_factory=list)
+    # FRE-1990: True once a compaction or a trim rewrote the messages of this turn. The turn is
+    # then not stored as it was sent.
+    turn_rewritten: bool = False
+    # FRE-1990: the ids of the tool results that carry a note of the harness. The store does not
+    # keep such a result as sent.
+    noted_call_ids: set[str] = field(default_factory=set)
+    # FRE-1990: what the last request sent, read before the citation markers were removed from
+    # the assistant messages. ``sent_turn_taken`` tells that the read happened.
+    sent_turn: SentTurn | None = None
+    sent_turn_taken: bool = False
+    # FRE-1990: pieces of earlier results that the service found for this turn's question, as the
+    # text of the earlier_results tool result. None when the search is off or found nothing.
+    retrieved_pieces: str | None = None
     # FRE-1863: set when a within-turn compaction left the prompt at or over the trigger and the
     # turn was sent to its answer. The gate then does not compact again on the answering call.
     compaction_gave_up: bool = False

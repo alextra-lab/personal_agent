@@ -1332,6 +1332,15 @@ class AppConfig(BaseSettings):
             "conversation_max_history_messages messages, and no tool result."
         ),
     )
+    conversation_search_evicted_results: bool = Field(
+        default=False,
+        description=(
+            "True searches the removed originals of earlier tool results for the question of the "
+            "new turn and hands the best pieces to the model (FRE-1990). It works only with "
+            "conversation_keep_tool_results on, and only when the history holds a result that is "
+            "no longer whole. No model runs in the search."
+        ),
+    )
     conversation_history_limit_tokens: int = Field(
         default=60_000,
         ge=1_000,

@@ -7,13 +7,19 @@ real ``store_turn``, and the next turn starts from the real ``load_history``, wi
 marks that the service would store. At the end one more turn is built, and the history that its
 first request carries is the context in which the questions are asked.
 
-Four arms:
+The kept arms store each turn as it was sent: the exchange goes through the real
+``store_turn(rounds, trace, sent_turn)``, with the ``sent_turn`` that the orchestrator returned.
+
+Five arms:
 
 * ``today``: the switch is off. The history holds the user and answer rows only.
 * ``kept_raised``: the switch is on, with a limit that never binds (400,000 tokens).
 * ``kept_60k``: the switch is on, with the production limit (60,000 tokens).
 * ``kept_60k_all``: as ``kept_60k``, and every tool is kept. This shows what the tool filter
   costs. The filter keeps ``search_logs`` and other tools out of the stored exchange.
+* ``kept_60k_search``: as ``kept_60k``, with the search over the removed results on. The best
+  pieces go to the model as an ``earlier_results`` tool result after the question, as in the
+  harness (ADR-0140 T2: page text never goes in user text).
 
 The tool names of the probe are mapped to the real ones: ``read_file`` becomes ``read`` on a path
 under ``/workspace``, and ``search_logs`` gets the real argument names. The result text is the
@@ -26,7 +32,8 @@ import hashlib
 import json
 import re
 from collections import defaultdict, deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -34,13 +41,20 @@ from typing import Any
 from scripts.eval.fre1990 import offline
 
 from personal_agent.config import settings
-from personal_agent.orchestrator import Orchestrator
+from personal_agent.orchestrator import Orchestrator, evicted_search
 from personal_agent.orchestrator.session_history import (
     EVICTED_PREFIX,
     REPLAY_HEADER,
+    LoadedHistory,
     StoredExchange,
     load_history,
     store_turn,
+)
+from personal_agent.orchestrator.untrusted_channel import (
+    EARLIER_RESULTS_TOOL,
+    earlier_results_result,
+    harness_call_id,
+    harness_tool_exchange,
 )
 
 #: The keys that reach the model. The rest of a stored message is bookkeeping.
@@ -59,16 +73,18 @@ class ArmSpec:
         keep: The value of ``conversation_keep_tool_results``.
         limit_tokens: The history limit.
         keep_every_tool: Set every tool to ``session`` retention.
+        search: Turn the search over the removed results on.
     """
 
     name: str
     keep: bool
     limit_tokens: int = _PRODUCTION_LIMIT
     keep_every_tool: bool = False
+    search: bool = False
 
 
 def default_arms(production_limit: int = _PRODUCTION_LIMIT) -> dict[str, ArmSpec]:
-    """List the four arms.
+    """List the arms.
 
     Args:
         production_limit: The production limit. A test lowers it.
@@ -81,6 +97,7 @@ def default_arms(production_limit: int = _PRODUCTION_LIMIT) -> dict[str, ArmSpec
         ArmSpec("kept_raised", keep=True, limit_tokens=_RAISED_LIMIT),
         ArmSpec("kept_60k", keep=True, limit_tokens=production_limit),
         ArmSpec("kept_60k_all", keep=True, limit_tokens=production_limit, keep_every_tool=True),
+        ArmSpec("kept_60k_search", keep=True, limit_tokens=production_limit, search=True),
     ]
     return {a.name: a for a in arms}
 
@@ -209,11 +226,14 @@ class BuiltContext:
         history: The messages that the question turn sent as history, in wire form.
         report: Counts that explain the arm.
         coverage: For each probe call id, ``full``, ``stub`` or ``absent`` in the history.
+        search_results: The originals that the search of this arm looks in. Empty for an arm
+            without the search.
     """
 
     history: list[dict[str, Any]]
     report: dict[str, Any] = field(default_factory=dict)
     coverage: dict[str, str] = field(default_factory=dict)
+    search_results: tuple[Any, ...] = ()
 
 
 def _wire(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -256,6 +276,7 @@ async def build_context(
     arm: ArmSpec,
     *,
     reasoning: Mapping[str, str] | None = None,
+    memory: Sequence[dict[str, Any]] = (),
 ) -> BuiltContext:
     """Replay a conversation under one arm and return the history of the question turn.
 
@@ -264,23 +285,31 @@ async def build_context(
         arm: The arm.
         reasoning: For arm (b): the reasoning text to store with each tool-call message,
             by probe call id. ``None`` stores none.
+        memory: Recalled memory items for every turn. With items, each turn carries a
+            ``memory_recall`` exchange, as a turn with memory does in production.
 
     Returns:
         The context.
     """
     keep_before = settings.conversation_keep_tool_results
     limit_before = settings.conversation_history_limit_tokens
+    search_before = settings.conversation_search_evicted_results
     settings.conversation_keep_tool_results = arm.keep
     settings.conversation_history_limit_tokens = arm.limit_tokens
+    settings.conversation_search_evicted_results = arm.search
     try:
-        return await _build_context(conversation, arm, reasoning or {})
+        return await _build_context(conversation, arm, reasoning or {}, memory)
     finally:
         settings.conversation_keep_tool_results = keep_before
         settings.conversation_history_limit_tokens = limit_before
+        settings.conversation_search_evicted_results = search_before
 
 
 async def _build_context(
-    conversation: Mapping[str, Any], arm: ArmSpec, reasoning: Mapping[str, str]
+    conversation: Mapping[str, Any],
+    arm: ArmSpec,
+    reasoning: Mapping[str, str],
+    memory: Sequence[dict[str, Any]],
 ) -> BuiltContext:
     turns = split_turns(conversation)
     nonce = hashlib.sha256(f"{conversation['id']}:{arm.name}".encode()).hexdigest()[:8]
@@ -304,24 +333,30 @@ async def _build_context(
     )
     start = datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
     evicted_total = 0
+    corpus: tuple[Any, ...] = ()
 
-    async def _history(trace: str) -> list[dict[str, Any]]:
+    async def _history(trace: str, question: str | None = None) -> LoadedHistory | None:
         nonlocal evicted_total
         if not arm.keep:
-            return rows
+            return None
         loaded = load_history(
-            rows, list(exchanges.values()), limit_tokens=arm.limit_tokens, trace_id=trace
+            rows,
+            list(exchanges.values()),
+            limit_tokens=arm.limit_tokens,
+            trace_id=trace,
+            question=question if arm.search else None,
         )
         _apply_marks(exchanges, loaded.newly_evicted)
         evicted_total += len(loaded.newly_evicted)
-        return loaded.messages
+        return loaded
 
     for index, turn in enumerate(turns):
         trace = f"{nonce}-t{index}"
         for step in turn.steps:
             for call in step:
                 queues[_arguments_key(call.name, call.arguments)].append(call.result)
-        offline.seed_session(orchestrator, session_id, await _history(trace))
+        loaded = await _history(trace, turn.user)
+        offline.seed_session(orchestrator, session_id, loaded.messages if loaded else rows)
         steps = [
             offline.ScriptedStep(
                 calls=tuple((c.name, c.arguments) for c in step),
@@ -332,7 +367,15 @@ async def _build_context(
             for step in turn.steps
         ]
         record = await offline.run_turn(
-            orchestrator, session_id, turn.user, trace, steps, turn.final, registry
+            orchestrator,
+            session_id,
+            turn.user,
+            trace,
+            steps,
+            turn.final,
+            registry,
+            memory=memory,
+            retrieved_pieces=loaded.search_block if loaded else None,
         )
         stamp = start + timedelta(minutes=4 * index)
         rows += [
@@ -340,19 +383,32 @@ async def _build_context(
             offline.history_row("assistant", turn.final, trace, stamp),
         ]
         if arm.keep:
-            exchange = store_turn(record.result.get("tool_rounds", ()), trace)
+            exchange = store_turn(
+                record.result.get("tool_rounds", ()), trace, record.result.get("sent_turn")
+            )
             if exchange is not None:
                 exchanges[trace] = exchange
             marks = record.result.get("evicted_results") or ()
             _apply_marks(exchanges, list(marks))
             evicted_total += len(marks)
     final_trace = f"{nonce}-q"
-    offline.seed_session(orchestrator, session_id, await _history(final_trace))
+    final = await _history(final_trace, _QUESTION_PLACEHOLDER)
+    corpus = final.search_results if final else ()
+    offline.seed_session(orchestrator, session_id, final.messages if final else rows)
     question = await offline.run_turn(
-        orchestrator, session_id, _QUESTION_PLACEHOLDER, final_trace, [], "ok", registry
+        orchestrator,
+        session_id,
+        _QUESTION_PLACEHOLDER,
+        final_trace,
+        [],
+        "ok",
+        registry,
+        memory=memory,
     )
     sent = question.requests[0].messages
-    history = _wire(sent[:-1])
+    # The request ends with the question and, with memory, the recalled-memory exchange.
+    last_user = max(i for i, m in enumerate(sent) if m["role"] == "user")
+    history = _wire(sent[:last_user])
     tool_messages = [m for m in history if m["role"] == "tool"]
     stubs = [m for m in tool_messages if str(m.get("content", "")).startswith(EVICTED_PREFIX)]
     report = {
@@ -362,7 +418,12 @@ async def _build_context(
         "marks_made": evicted_total,
         "history_chars": sum(len(json.dumps(m)) for m in history),
     }
-    return BuiltContext(history=history, report=report, coverage=_coverage(history, turns))
+    return BuiltContext(
+        history=history,
+        report=report,
+        coverage=_coverage(history, turns),
+        search_results=corpus,
+    )
 
 
 @dataclass
@@ -379,6 +440,86 @@ class QuestionResult:
     scored: dict[str, Any]
     needs: dict[str, str]
     uses_logs: bool = False
+
+
+def search_exchange(built: BuiltContext, question: str) -> list[dict[str, Any]]:
+    """Build the ``earlier_results`` exchange that the harness adds for a question.
+
+    Args:
+        built: The context. An arm without the search has no originals to look in.
+        question: The question text.
+
+    Returns:
+        The assistant call and the tool result, or an empty list when nothing is found.
+    """
+    pieces = evicted_search.find_pieces(question, built.search_results)
+    block = evicted_search.render_pieces(pieces)
+    if not block:
+        return []
+    call, result = harness_tool_exchange(
+        call_id=harness_call_id("fnd", "replay-question"),
+        tool_name=EARLIER_RESULTS_TOOL,
+        content=earlier_results_result(block),
+    )
+    return [dict(call), dict(result)]
+
+
+@contextmanager
+def _exchange_after_the_question(stage1: Any, exchange: Sequence[dict[str, Any]]) -> Iterator[None]:
+    """Put the exchange after the user message of each request that ``stage1.ask`` sends.
+
+    The harness adds the exchange after the user message and before the first round
+    (``earlier_results``). ``stage1.ask`` appends the question as the last message, so the
+    exchange goes in at the call.
+
+    Args:
+        stage1: The loaded ``stage1.py`` module.
+        exchange: The messages to add. Empty changes nothing.
+    """
+    original = getattr(stage1, "call", None)
+    if not exchange or original is None:  # the fake scorer of a dry run has no ``call``
+        yield
+        return
+
+    def _call(messages: list[dict[str, Any]], *args: Any, **kwargs: Any) -> Any:
+        return original([*messages, *exchange], *args, **kwargs)
+
+    stage1.call = _call
+    try:
+        yield
+    finally:
+        stage1.call = original
+
+
+def predict_search_recall(
+    conversation: Mapping[str, Any], built: BuiltContext
+) -> dict[str, dict[str, bool]]:
+    """Check offline, per question, where the accept pattern is: whole results or pieces.
+
+    This is a prediction with no model. A pattern in the text does not mean that the model
+    reads it, and a pattern can sit in a wrong place. It tells which arm can answer at all.
+
+    Args:
+        conversation: The parsed conversation file.
+        built: The context.
+
+    Returns:
+        For each question id: ``whole`` (a result whole in the history holds a pattern) and
+        ``pieces`` (the 8 pieces hold one).
+    """
+    whole_text = "\n".join(
+        _payload_text(str(m.get("content") or "")) for m in built.history if m["role"] == "tool"
+    )
+    out: dict[str, dict[str, bool]] = {}
+    for question in conversation["questions"]:
+        pieces = evicted_search.find_pieces(question["ask"], built.search_results)
+        piece_text = "\n".join(p.text for p in pieces)
+        patterns = question["accept"]
+        out[question["id"]] = {
+            "whole": any(re.search(p, whole_text, re.I | re.S) for p in patterns),
+            "pieces": any(re.search(p, piece_text, re.I | re.S) for p in patterns),
+        }
+    return out
 
 
 def ask_all(
@@ -410,7 +551,9 @@ def ask_all(
     }
     results = []
     for question in conversation["questions"]:
-        scored = stage1.ask(list(context), question, index, False)
+        exchange = search_exchange(built, question["ask"])
+        with _exchange_after_the_question(stage1, exchange):
+            scored = stage1.ask(list(context), question, index, False)
         needs = {n: built.coverage.get(n, "absent") for n in question.get("needs", [])}
         results.append(
             QuestionResult(

@@ -389,4 +389,5 @@ def test_the_consolidation_never_reads_the_table() -> None:
         "session_exchanges.py",
         "session_history.py",
         "session_repository.py",
+        "tool_result_versions.py",  # the writer of the short versions (FRE-1993)
     ]

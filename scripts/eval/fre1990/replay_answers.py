@@ -74,6 +74,34 @@ def _load_stage1(path: Path) -> Any:
     return module
 
 
+def _version_writer(stage1: Any) -> Any:
+    """Return the model call of the writer of the short versions (FRE-1993).
+
+    The call is the one of the study: the same instruction goes through ``stage1.call`` with the
+    sampler ``OFF`` (thinking off), as mode ``worker`` does in the service, and the output limit
+    of the service. ``stage1.call`` waits while Seshat works, like every other request.
+
+    Args:
+        stage1: The loaded ``stage1.py`` module, or the fake scorer of a dry run.
+
+    Returns:
+        The async function that the arm ``kept_60k_versions`` needs.
+    """
+    from scripts.eval.fre1990.fake_model import fake_version_writer
+
+    if not hasattr(stage1, "call"):
+        return fake_version_writer
+    from personal_agent.orchestrator.result_versions import MAX_OUTPUT_TOKENS, VersionReply
+
+    async def write(prompt: str) -> VersionReply:
+        reply = await asyncio.to_thread(
+            stage1.call, [{"role": "user", "content": prompt}], stage1.OFF, MAX_OUTPUT_TOKENS
+        )
+        return VersionReply(str(reply["text"]), reply.get("finish"), int(reply.get("out") or 0))
+
+    return write
+
+
 async def predict(args: argparse.Namespace) -> int:
     """Count, with no model, where the accept pattern of each question can be found.
 
@@ -99,7 +127,9 @@ async def predict(args: argparse.Namespace) -> int:
     for path in args.conv:
         conversation = json.loads(path.read_text(encoding="utf-8"))
         for name in names:
-            built = await replay.build_context(conversation, arms[name])
+            built = await replay.build_context(
+                conversation, arms[name], writer=_version_writer(object())
+            )
             found = replay.predict_search_recall(conversation, built)
             row = {
                 "total": len(found),
@@ -144,7 +174,9 @@ async def run(args: argparse.Namespace) -> int:
                 print(f"stop: it is past {args.stop_at} UTC", flush=True)
                 failed = True
                 break
-            built = await replay.build_context(conversation, arms[arm_name])
+            built = await replay.build_context(
+                conversation, arms[arm_name], writer=_version_writer(stage1)
+            )
             results = await asyncio.to_thread(replay.ask_all, stage1, conversation, built)
             tally = replay.tally(results)
             first_in = results[0].scored["calls"][0].get("in") if results else None

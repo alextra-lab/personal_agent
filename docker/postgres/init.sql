@@ -529,7 +529,7 @@ CREATE TABLE IF NOT EXISTS session_model_selections (
 -- message with its tool calls and the tool messages that answer them). `evicted_calls` holds the
 -- stored ids of the calls whose results the history limit replaced by a stub, one result at a time.
 -- The row goes with its session (ON DELETE CASCADE) and with the retention sweep of old sessions.
--- Mirrors docker/postgres/migrations/0058_session_tool_exchanges.sql. The grant to seshat_app is
+-- Mirrors docker/postgres/migrations/0058_session_tool_exchanges.sql and 0059. The grant to seshat_app is
 -- in the app-role grants at the end of this file (ON ALL TABLES).
 CREATE TABLE IF NOT EXISTS session_tool_exchanges (
     session_id    UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
@@ -538,6 +538,8 @@ CREATE TABLE IF NOT EXISTS session_tool_exchanges (
     messages      JSONB NOT NULL,
     tokens        INTEGER NOT NULL CHECK (tokens >= 0),
     evicted_calls TEXT[] NOT NULL DEFAULT '{}',
+    -- FRE-1993 (migration 0059): stored call id -> the short version of that result.
+    short_versions JSONB NOT NULL DEFAULT '{}'::jsonb,
     PRIMARY KEY (session_id, trace_id)
 );
 

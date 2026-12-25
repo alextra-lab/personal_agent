@@ -10,7 +10,7 @@ first request carries is the context in which the questions are asked.
 The kept arms store each turn as it was sent: the exchange goes through the real
 ``store_turn(rounds, trace, sent_turn)``, with the ``sent_turn`` that the orchestrator returned.
 
-Five arms:
+Six arms:
 
 * ``today``: the switch is off. The history holds the user and answer rows only.
 * ``kept_raised``: the switch is on, with a limit that never binds (400,000 tokens).
@@ -20,6 +20,12 @@ Five arms:
 * ``kept_60k_search``: as ``kept_60k``, with the search over the removed results on. The best
   pieces go to the model as an ``earlier_results`` tool result after the question, as in the
   harness (ADR-0140 T2: page text never goes in user text).
+
+* ``kept_60k_versions`` (FRE-1993): as ``kept_60k_search``, and after each turn the writer of the
+  short versions runs, as it does in the service. The work list, the instruction, the rule of
+  acceptance, the guard of the write, the mark that keeps or drops a version and the floor rule
+  are the real ones. Only the model call is passed in (``writer``): a real model for the study,
+  a script for a test. A result takes its version in place of the one line when it is evicted.
 
 The tool names of the probe are mapped to the real ones: ``read_file`` becomes ``read`` on a path
 under ``/workspace``, and ``search_logs`` gets the real argument names. The result text is the
@@ -32,9 +38,9 @@ import hashlib
 import json
 import re
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -42,11 +48,20 @@ from scripts.eval.fre1990 import offline
 
 from personal_agent.config import settings
 from personal_agent.orchestrator import Orchestrator, evicted_search
+from personal_agent.orchestrator.result_versions import (
+    VersionReply,
+    plan_versions,
+    write_versions,
+)
 from personal_agent.orchestrator.session_history import (
     EVICTED_PREFIX,
     REPLAY_HEADER,
+    VERSION_NOTICE,
     LoadedHistory,
+    PendingResult,
     StoredExchange,
+    exchange_with_marks,
+    exchange_with_version,
     load_history,
     store_turn,
 )
@@ -74,6 +89,7 @@ class ArmSpec:
         limit_tokens: The history limit.
         keep_every_tool: Set every tool to ``session`` retention.
         search: Turn the search over the removed results on.
+        versions: Run the writer of the short versions after each turn (FRE-1993).
     """
 
     name: str
@@ -81,6 +97,11 @@ class ArmSpec:
     limit_tokens: int = _PRODUCTION_LIMIT
     keep_every_tool: bool = False
     search: bool = False
+    versions: bool = False
+
+
+#: The model call of the writer: the instruction in, the reply out.
+VersionWriter = Callable[[str], Awaitable[VersionReply]]
 
 
 def default_arms(production_limit: int = _PRODUCTION_LIMIT) -> dict[str, ArmSpec]:
@@ -98,6 +119,13 @@ def default_arms(production_limit: int = _PRODUCTION_LIMIT) -> dict[str, ArmSpec
         ArmSpec("kept_60k", keep=True, limit_tokens=production_limit),
         ArmSpec("kept_60k_all", keep=True, limit_tokens=production_limit, keep_every_tool=True),
         ArmSpec("kept_60k_search", keep=True, limit_tokens=production_limit, search=True),
+        ArmSpec(
+            "kept_60k_versions",
+            keep=True,
+            limit_tokens=production_limit,
+            search=True,
+            versions=True,
+        ),
     ]
     return {a.name: a for a in arms}
 
@@ -210,12 +238,52 @@ def _arguments_key(name: str, arguments: Mapping[str, Any]) -> str:
     return f"{name}:{json.dumps(dict(arguments), sort_keys=True)}"
 
 
-def _apply_marks(exchanges: dict[str, StoredExchange], marks: Sequence[tuple[str, str]]) -> None:
-    """Add eviction marks to the stored exchanges, as ``mark_tool_results_evicted`` does."""
+def _apply_marks(
+    exchanges: dict[str, StoredExchange],
+    marks: Sequence[tuple[str, str]],
+    keep_versions: Sequence[tuple[str, str]] = (),
+) -> None:
+    """Add eviction marks to the stored exchanges, as ``mark_tool_results_evicted`` does.
+
+    A mark removes the short version of its result, except a mark that the load made while it
+    showed that version (``keep_versions``).
+    """
+    kept = set(keep_versions)
     for trace, call_id in marks:
         current = exchanges.get(trace)
         if current is not None:
-            exchanges[trace] = replace(current, evicted=current.evicted | {call_id})
+            keep = [call_id] if (trace, call_id) in kept else []
+            exchanges[trace] = exchange_with_marks(current, [call_id], keep)
+
+
+async def _write_versions(
+    rows: Sequence[Mapping[str, Any]],
+    exchanges: dict[str, StoredExchange],
+    limit_tokens: int,
+    writer: VersionWriter,
+) -> int:
+    """Run the writer of the short versions once, as the service does after a turn.
+
+    Args:
+        rows: The stored rows of the conversation.
+        exchanges: The stored exchanges by trace. Updated in place.
+        limit_tokens: The history limit of the arm.
+        writer: The model call.
+
+    Returns:
+        The number of versions that were stored.
+    """
+    pending = plan_versions(rows, list(exchanges.values()), limit_tokens=limit_tokens)
+
+    async def store(item: PendingResult, version: str) -> bool:
+        updated = exchange_with_version(exchanges[item.trace_id], item.call_id, version)
+        if updated is None:
+            return False
+        exchanges[item.trace_id] = updated
+        return True
+
+    report = await write_versions(pending, call=writer, store=store)
+    return report.stored
 
 
 @dataclass
@@ -225,7 +293,8 @@ class BuiltContext:
     Attributes:
         history: The messages that the question turn sent as history, in wire form.
         report: Counts that explain the arm.
-        coverage: For each probe call id, ``full``, ``stub`` or ``absent`` in the history.
+        coverage: For each probe call id, ``full``, ``version``, ``stub`` or ``absent`` in the
+            history.
         search_results: The originals that the search of this arm looks in. Empty for an arm
             without the search.
     """
@@ -264,6 +333,11 @@ def _coverage(history: Sequence[Mapping[str, Any]], turns: Sequence[StoredTurn])
                 value = next(iter(call.arguments.values()), "")
                 if probe and any(probe in text for text in tool_texts):
                     out[call.call_id] = "full"
+                elif any(
+                    t.startswith(EVICTED_PREFIX) and VERSION_NOTICE in t and str(value)[:60] in t
+                    for t in tool_texts
+                ):
+                    out[call.call_id] = "version"
                 elif any(t.startswith(EVICTED_PREFIX) and str(value)[:60] in t for t in tool_texts):
                     out[call.call_id] = "stub"
                 else:
@@ -277,6 +351,7 @@ async def build_context(
     *,
     reasoning: Mapping[str, str] | None = None,
     memory: Sequence[dict[str, Any]] = (),
+    writer: VersionWriter | None = None,
 ) -> BuiltContext:
     """Replay a conversation under one arm and return the history of the question turn.
 
@@ -287,10 +362,17 @@ async def build_context(
             by probe call id. ``None`` stores none.
         memory: Recalled memory items for every turn. With items, each turn carries a
             ``memory_recall`` exchange, as a turn with memory does in production.
+        writer: The model call of the writer of the short versions. Required for an arm with
+            ``versions``, and ignored by any other arm.
 
     Returns:
         The context.
+
+    Raises:
+        ValueError: The arm has ``versions`` and no writer is given.
     """
+    if arm.versions and writer is None:
+        raise ValueError(f"the arm {arm.name} writes short versions, so it needs a writer")
     keep_before = settings.conversation_keep_tool_results
     limit_before = settings.conversation_history_limit_tokens
     search_before = settings.conversation_search_evicted_results
@@ -298,7 +380,7 @@ async def build_context(
     settings.conversation_history_limit_tokens = arm.limit_tokens
     settings.conversation_search_evicted_results = arm.search
     try:
-        return await _build_context(conversation, arm, reasoning or {}, memory)
+        return await _build_context(conversation, arm, reasoning or {}, memory, writer)
     finally:
         settings.conversation_keep_tool_results = keep_before
         settings.conversation_history_limit_tokens = limit_before
@@ -310,6 +392,7 @@ async def _build_context(
     arm: ArmSpec,
     reasoning: Mapping[str, str],
     memory: Sequence[dict[str, Any]],
+    writer: VersionWriter | None,
 ) -> BuiltContext:
     turns = split_turns(conversation)
     nonce = hashlib.sha256(f"{conversation['id']}:{arm.name}".encode()).hexdigest()[:8]
@@ -333,6 +416,7 @@ async def _build_context(
     )
     start = datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
     evicted_total = 0
+    versions_written = 0
     corpus: tuple[Any, ...] = ()
 
     async def _history(trace: str, question: str | None = None) -> LoadedHistory | None:
@@ -346,7 +430,7 @@ async def _build_context(
             trace_id=trace,
             question=question if arm.search else None,
         )
-        _apply_marks(exchanges, loaded.newly_evicted)
+        _apply_marks(exchanges, loaded.newly_evicted, loaded.newly_versioned)
         evicted_total += len(loaded.newly_evicted)
         return loaded
 
@@ -391,6 +475,9 @@ async def _build_context(
             marks = record.result.get("evicted_results") or ()
             _apply_marks(exchanges, list(marks))
             evicted_total += len(marks)
+            if arm.versions and writer is not None:
+                # After the answer, as in the service: the writer runs while the owner reads.
+                versions_written += await _write_versions(rows, exchanges, arm.limit_tokens, writer)
     final_trace = f"{nonce}-q"
     final = await _history(final_trace, _QUESTION_PLACEHOLDER)
     corpus = final.search_results if final else ()
@@ -415,6 +502,8 @@ async def _build_context(
         "messages": len(history),
         "tool_messages": len(tool_messages),
         "stubs_in_history": len(stubs),
+        "versions_in_history": sum(VERSION_NOTICE in str(m.get("content", "")) for m in stubs),
+        "versions_written": versions_written,
         "marks_made": evicted_total,
         "history_chars": sum(len(json.dumps(m)) for m in history),
     }

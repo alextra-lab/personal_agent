@@ -150,6 +150,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "conversation_history_limit_tokens",
         "conversation_keep_tool_results",
         "conversation_search_evicted_results",
+        "conversation_short_versions",
         "conversation_max_history_messages",
         "tool_result_compression_enabled",
         "tool_result_digest_exclude_tools",

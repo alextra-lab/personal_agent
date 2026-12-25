@@ -6,8 +6,8 @@ It does what the gateway needs from ntfy and nothing more:
   The request headers are kept, so a test can read the ``Actions`` header of a push.
 - ``GET /<topic>/json?since=<unix time or message id>`` answers with a stream of JSON lines: an
   ``open`` event, the cached messages that are not older than ``since``, then every new message.
-- ``mode`` can be ``"ok"``, ``"error"`` (HTTP 500) or ``"silent"`` (a stream with an ``open`` event
-  and nothing else, the way an idle topic looks).
+- ``mode`` can be ``"ok"``, ``"error"`` (HTTP 500), ``"silent"`` (a stream with an ``open`` event
+  and nothing else, the way an idle topic looks) or ``"no_newline"`` (endless data with no newline).
 
 A test never uses a real topic of the owner.
 """
@@ -130,6 +130,11 @@ class FakeNtfy:
         self._streams.setdefault(topic, []).append(queue)
         try:
             await self._send(writer, {"id": "open1", "event": "open", "topic": topic})
+            if self.mode == "no_newline":
+                # Data with no newline, for as long as the client reads: it must drop us.
+                while True:
+                    writer.write(b"x" * 16384)
+                    await writer.drain()
             if self.mode == "silent":
                 await reader.read(1)  # returns when the client closes the connection
                 return

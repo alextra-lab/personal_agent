@@ -421,10 +421,10 @@ class TestThePhoneTable:
         ],
     )
     def test_these_tools_get_no_answer_buttons(self, tool: str) -> None:
-        assert tool_note(tool).phone is False
+        assert tool_note(tool).kind != "answer"
 
     def test_the_list_is_exactly_the_proposed_one(self) -> None:
-        assert sorted(t for t, n in pa._TOOL_NOTES.items() if n.phone) == [
+        assert sorted(t for t, n in pa._TOOL_NOTES.items() if n.kind == "answer") == [
             "create_linear_issue",
             "create_linear_project",
         ]
@@ -440,6 +440,225 @@ class TestThePhoneTable:
 
     def test_a_plain_tool_name_is_echoed(self) -> None:
         assert safe_tool_name("create_linear_issue") == "create_linear_issue"
+
+
+# ── what a command card may show (the owner's decision of 2026-12-25) ────────
+
+
+def _offer(tool: str, args: dict[str, object], *, show: bool = True, choice: bool = False) -> Any:
+    return pa.plan_offer(tool, args, has_model_choice=choice, show_command=show)
+
+
+class TestACommandIsShownOnlyWhenItIsSafeToShow:
+    def test_a_plain_command_is_shown_whole_with_the_three_buttons(self) -> None:
+        offer = _offer("bash", {"command": "ls -la /tmp/work"})
+
+        assert offer.kind == "answer"
+        assert offer.command == "ls -la /tmp/work"
+        assert offer.line == "It runs this command:"
+
+    def test_the_network_word_is_added_for_a_run_with_network(self) -> None:
+        with_net = _offer("run_python", {"script": "print(1)", "network": True})
+        without = _offer("run_python", {"script": "print(1)", "network": False})
+
+        assert with_net.line == "It runs this command with network:"
+        assert without.line == "It runs this command:"
+
+    def test_a_command_of_150_characters_is_shown_and_151_is_not(self) -> None:
+        assert _offer("bash", {"command": "a" * 150}).kind == "answer"
+        offer = _offer("bash", {"command": "a" * 151})
+
+        assert offer.kind == "deny_only"
+        assert offer.command is None
+        assert "too long" in offer.line
+
+    def test_with_the_switch_off_no_command_is_shown_and_there_is_no_allow(self) -> None:
+        offer = _offer("bash", {"command": "ls /tmp"}, show=False)
+
+        assert offer.kind == "deny_only"
+        assert offer.command is None
+        assert "ls /tmp" not in offer.line
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls\nrm -rf x",  # a newline
+            "ls\rrm",  # a carriage return
+            "ls\tx",  # a tab
+            "ls \u202e/tmp",  # a right-to-left override (bidi)
+            "ls \u2066x\u2069",  # a bidi isolate
+            "l\u200bs /tmp",  # a zero-width space
+            "l\u200ds",  # a zero-width joiner
+            "\ufeffls",  # a byte order mark
+            "echo caf\u00e9",  # not ASCII
+            "ls \x00",  # a control character
+            "ls \x7f",  # DEL
+            "",  # nothing
+            "   ",  # blank
+        ],
+    )
+    def test_a_command_that_is_not_one_line_of_printable_ascii_is_not_shown(
+        self, command: str
+    ) -> None:
+        offer = _offer("bash", {"command": command})
+
+        assert offer.kind == "deny_only"
+        assert offer.command is None
+        assert command.strip() == "" or command not in offer.line
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'curl -H "Authorization: Basic abc123" https://x.test',
+            "curl -H 'authorization: x' https://x.test",
+            "echo bearer abc123",
+            "API_KEY=abc123 ./run",
+            "export MY_TOKEN=abc",
+            "SECRET=x ls",
+            "DB_PASSWORD=hunter2 ls",
+            "mysql --password hunter2",
+            "tool --api-key abc",
+            "echo AKIAIOSFODNN7EXAMPLE",
+            "echo ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+            "echo user@example.com",
+        ],
+    )
+    def test_a_command_with_a_secret_shape_is_not_shown(self, command: str) -> None:
+        offer = _offer("bash", {"command": command})
+
+        assert offer.kind == "deny_only"
+        assert offer.command is None
+        assert command not in offer.line
+        assert "secret" in offer.line
+
+    @pytest.mark.parametrize("value", [None, 5, ["ls"], {"a": 1}])
+    def test_a_command_that_is_not_text_is_not_shown(self, value: object) -> None:
+        assert _offer("bash", {"command": value}).kind == "deny_only"
+        assert _offer("bash", {}).kind == "deny_only"
+
+    def test_a_card_with_a_model_choice_has_no_allow_button_for_a_command(self) -> None:
+        assert _offer("bash", {"command": "ls"}, choice=True).kind == "open"
+
+    def test_a_tool_that_runs_no_command_is_not_changed_by_the_switch(self) -> None:
+        assert _offer("write", {"command": "ls"}).kind == "open"
+        assert _offer("start_dev_job", {"command": "ls"}).kind == "open"
+        assert _offer("new_tool", {"command": "ls"}).kind == "open"
+        assert _offer("create_linear_issue", {}).kind == "answer"
+
+
+class TestACardWithNoAllowButtonHasNoAllowCode:
+    @pytest.mark.asyncio
+    async def test_no_allow_code_exists_and_an_invented_one_is_ignored(
+        self, registry: PhoneApprovalRegistry, calls: _Calls
+    ) -> None:
+        codes = registry.issue(SESSION, "req-1", URL, allow=False)
+
+        assert codes.allow is None
+        assert registry._entries[0].allow is None
+        header = build_actions(reply_url=URL, codes=codes, open_link="https://p.test/c/x")
+        assert header is not None
+        assert "Allow once" not in header
+        assert [a.split(", ")[1] for a in header.split("; ")] == ["Deny", "Open"]
+        for invented in ("None", "null", "", "0" * 48, "a" * 48, codes.deny.upper() + "0"):
+            registry.handle_line(_line(invented))
+        assert calls.calls == []
+        registry.handle_line(_line(codes.deny))
+        assert calls.calls == [(SESSION, "req-1", "deny")]
+
+
+class TestAMessageNeverStopsTheStream:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", ["\ud800", "ab\udfffcd", "\ud83d", "x" * 20 + "\ud800"])
+    async def test_a_lone_surrogate_is_a_wrong_code_and_the_position_moves(
+        self, registry: PhoneApprovalRegistry, calls: _Calls, body: str
+    ) -> None:
+        codes = registry.issue(SESSION, "req-1", URL)
+        line = json.dumps(
+            {"id": "m1", "event": "message", "time": int(time.time()), "message": body}
+        )
+
+        with structlog.testing.capture_logs() as logs:
+            seen = registry.handle_line(line)
+
+        assert seen == "m1"  # the stream moves its position past this message
+        assert calls.calls == []
+        assert registry.live_codes == 1
+        assert [e["reason"] for e in logs if "reason" in e] == ["unknown_code"]
+        registry.handle_line(_line(codes.allow))  # the real tap still works
+        assert calls.calls == [(SESSION, "req-1", "approve")]
+
+    @pytest.mark.asyncio
+    async def test_a_message_that_raises_still_returns_its_id(self, calls: _Calls) -> None:
+        def _boom(*_a: object) -> bool:
+            raise RuntimeError("resolver broke")
+
+        reg = PhoneApprovalRegistry(resolver=_boom)  # type: ignore[arg-type]
+
+        async def _idle() -> None:
+            await asyncio.sleep(3600)
+
+        reg._run = _idle  # type: ignore[method-assign]
+        codes = reg.issue(SESSION, "req-1", URL)
+        line = json.dumps(
+            {"id": "m9", "event": "message", "time": int(time.time()), "message": codes.allow}
+        )
+
+        assert reg.handle_line(line) == "m9"
+        await reg.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_deeply_nested_line_is_ignored(self, registry: PhoneApprovalRegistry) -> None:
+        registry.issue(SESSION, "req-1", URL)
+
+        assert registry.handle_line("[" * 3000 + "]" * 3000) is None
+        assert registry.live_codes == 1
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_sends_data_with_no_newline_is_dropped_at_the_limit(
+        self, calls: _Calls
+    ) -> None:
+        pauses: list[float] = []
+
+        async def _fake_sleep(seconds: float) -> None:
+            pauses.append(seconds)
+            await asyncio.sleep(0.01)
+
+        async with FakeNtfy(mode="no_newline") as server:
+            reg = PhoneApprovalRegistry(resolver=calls, sleep=_fake_sleep)
+            with structlog.testing.capture_logs() as logs:
+                reg.issue(SESSION, "req-1", server.url("reply"))
+                await _until(lambda: any(e["event"] == "phone_approval_stream_lost" for e in logs))
+                await reg.stop()
+
+        lost = [e for e in logs if e["event"] == "phone_approval_stream_lost"]
+        assert lost[0]["failure"] == "_LineTooLongError"
+        assert pauses  # the stream reconnects with a pause, as after any other loss
+
+    @pytest.mark.asyncio
+    async def test_stop_returns_within_its_limit_when_the_task_ignores_the_cancel(
+        self, calls: _Calls, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pa, "_STOP_TIMEOUT_S", 0.2)
+        release = asyncio.Event()
+        reg = PhoneApprovalRegistry(resolver=calls)
+
+        async def _stubborn() -> None:
+            while not release.is_set():
+                try:
+                    await asyncio.sleep(0.05)
+                except asyncio.CancelledError:
+                    continue  # a task that will not end
+
+        reg._run = _stubborn  # type: ignore[method-assign]
+        reg.issue(SESSION, "req-1", URL)
+        await asyncio.sleep(0.01)
+
+        started = time.monotonic()
+        await reg.stop()
+
+        assert time.monotonic() - started < 1.0
+        release.set()
+        await asyncio.sleep(0.1)
 
 
 # ── the resolver in the websocket module ─────────────────────────────────────

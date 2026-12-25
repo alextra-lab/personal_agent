@@ -18,10 +18,15 @@ names the reply topic there. Whoever can read the push topic can answer a card. 
 are the secret, and the docs say so (``docs/reference/OWNER_PHONE_APPROVAL.md``). No log line
 holds a code, a topic or a URL.
 
-**Which tools get buttons.** Only a tool on :data:`_TOOL_NOTES` with ``phone=True``. Any other tool
+**Which tools get buttons.** Only a tool on :data:`_TOOL_NOTES` with ``kind="answer"``. Any other tool
 gets "Open" only, so a new tool gets no answer buttons until a person adds it here. The push holds
 the tool name and a fixed reason from the same table. It never holds an argument, a path, an
 address or the card's own reason text, which can hold the command.
+
+**Commands (owner decision, 2026-12-25).** A ``bash`` or ``run_python`` card gets "Allow once" only
+when ``settings.approval_push_show_command`` is on and :func:`_command_for_push` lets the complete
+command into the body of the push. Any other command card gets "Deny" and "Open", and no allow code
+exists for it. The command is never cut, and it is never in a header or a log.
 
 **"Allow once" is ``approve``.** Never ``approve_session``.
 
@@ -36,10 +41,8 @@ one gateway process answers a card.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hmac
 import json
-import logging
 import re
 import secrets
 import time
@@ -52,6 +55,7 @@ import structlog
 
 from personal_agent.config import settings
 from personal_agent.security import LOG_HOST_ONLY_EXTENSION, create_guarded_http_client
+from personal_agent.telemetry.redaction import detect_secrets
 from personal_agent.transport.agui.ws_endpoint import resolve_approval_from_phone
 
 log = structlog.get_logger(__name__)
@@ -75,10 +79,18 @@ _READ_TIMEOUT_S = 120.0
 #: At most one log line for ignored messages in this many seconds. A flood on the public topic
 #: must not become a flood in the log.
 _IGNORED_LOG_EVERY_S = 10.0
+#: The longest that ``stop`` waits for the stream task to end after it cancelled it.
+_STOP_TIMEOUT_S = 2.0
 _ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _TOOL_NAME_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 #: A header value or a URL with one of these could split an action or inject a header.
 _UNSAFE_URL_CHARS = re.compile(r"[\s,;\"'\\<>]")
+
+
+#: What the push offers for a tool. ``answer``: "Allow once", "Deny" and "Open". ``deny_only``:
+#: "Deny" and "Open", and no allow code exists for the card at all. ``open``: "Open" only.
+#: ``command``: a tool that runs a command, decided for each card by :func:`plan_offer`.
+PhoneKind = Literal["answer", "deny_only", "open", "command"]
 
 
 @dataclass(frozen=True)
@@ -87,21 +99,23 @@ class ToolNote:
 
     Attributes:
         reason: A fixed plain sentence. It is the only reason text that a push holds.
-        phone: Whether the push offers "Allow once" and "Deny" for this tool. ``False`` means
-            "Open" only: the owner must see the card.
+        kind: The buttons that the push offers for this tool.
     """
 
     reason: str
-    phone: bool
+    kind: PhoneKind
 
 
 #: The table of tools. A tool that is not here gets :data:`_UNKNOWN_NOTE`: "Open" only.
 #:
-#: ``phone=True`` is the allow list for the phone. The push cannot hold the arguments, so the owner
-#: answers without them. A tool goes on the list only when its worst call is something that the
-#: owner accepts blind. The reasons for the ones that stay "Open" only:
+#: ``kind="answer"`` is the allow list for the phone. The push cannot hold the arguments, so the
+#: owner answers without them. A tool goes on the list only when its worst call is something that
+#: the owner accepts blind. A blind "Deny" is always safe, so ``kind="deny_only"`` gives a Deny
+#: button and makes no allow code. The reasons for the ones that get no "Allow once":
 #:
-#: - ``bash``: any shell command. ``run_python`` with a network: reaches the data stores.
+#: - ``bash`` and ``run_python`` (``command``): the push shows the whole command only when the owner's
+#:   switch is on and the command passes :func:`_command_for_push`. Else the card gets "Deny" and
+#:   "Open", and no allow code exists.
 #: - ``write``, ``edit``: the path is outside the session workspace when the card asks.
 #: - ``artifact_write``, ``artifact_draft``, ``workspace_publish``: each puts content at a public
 #:   address, so a blind yes could publish what the owner never saw.
@@ -109,21 +123,21 @@ class ToolNote:
 #: - ``calendar_update``, ``calendar_delete``: change or delete the owner's data.
 #: - ``ask_owner``: a question, not an approval.
 _TOOL_NOTES: Mapping[str, ToolNote] = {
-    "artifact_write": ToolNote("It publishes content at a public address.", phone=False),
-    "artifact_draft": ToolNote("It builds and publishes a page at a public address.", phone=False),
-    "workspace_publish": ToolNote("It publishes workspace files at a public address.", phone=False),
-    "create_linear_issue": ToolNote("It creates one Linear issue.", phone=True),
-    "create_linear_project": ToolNote("It creates one Linear project.", phone=True),
-    "bash": ToolNote("It runs a shell command.", phone=False),
-    "run_python": ToolNote("It runs code in the sandbox.", phone=False),
-    "write": ToolNote("It writes a file.", phone=False),
-    "edit": ToolNote("It changes a file.", phone=False),
-    "start_dev_job": ToolNote("It starts a coding job that spends money.", phone=False),
-    "calendar_update": ToolNote("It changes an event in your calendar.", phone=False),
-    "calendar_delete": ToolNote("It deletes an event from your calendar.", phone=False),
-    "ask_owner": ToolNote("Open the app to answer it.", phone=False),
+    "artifact_write": ToolNote("It publishes content at a public address.", "open"),
+    "artifact_draft": ToolNote("It builds and publishes a page at a public address.", "open"),
+    "workspace_publish": ToolNote("It publishes workspace files at a public address.", "open"),
+    "create_linear_issue": ToolNote("It creates one Linear issue.", "answer"),
+    "create_linear_project": ToolNote("It creates one Linear project.", "answer"),
+    "bash": ToolNote("It runs a shell command.", "command"),
+    "run_python": ToolNote("It runs code in the sandbox.", "command"),
+    "write": ToolNote("It writes a file.", "open"),
+    "edit": ToolNote("It changes a file.", "open"),
+    "start_dev_job": ToolNote("It starts a coding job that spends money.", "open"),
+    "calendar_update": ToolNote("It changes an event in your calendar.", "open"),
+    "calendar_delete": ToolNote("It deletes an event from your calendar.", "open"),
+    "ask_owner": ToolNote("Open the app to answer it.", "open"),
 }
-_UNKNOWN_NOTE = ToolNote("This tool has no entry for the phone. Open the card.", phone=False)
+_UNKNOWN_NOTE = ToolNote("This tool has no entry for the phone. Open the card.", "open")
 
 
 def tool_note(tool: str) -> ToolNote:
@@ -133,7 +147,7 @@ def tool_note(tool: str) -> ToolNote:
         tool: The tool name.
 
     Returns:
-        The table entry, or ``phone=False`` with a generic reason.
+        The table entry, or the fail-closed ``open`` note with a generic reason.
     """
     return _TOOL_NOTES.get(tool, _UNKNOWN_NOTE)
 
@@ -148,6 +162,93 @@ def safe_tool_name(tool: str) -> str:
         The name when it is 1 to 64 letters, digits, ``_``, ``.`` or ``-``. Otherwise ``a tool``.
     """
     return tool if _TOOL_NAME_PATTERN.fullmatch(tool) else "a tool"
+
+
+#: The argument that holds the command of each tool that runs one, and the flag that adds a word.
+_COMMAND_FIELDS: Mapping[str, str] = {"bash": "command", "run_python": "script"}
+#: A command with this many characters or more is never shown. It is never cut.
+_MAX_COMMAND_CHARS = 150
+#: An assignment to a name with a credential word, and the option form of the same.
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)[a-z0-9_]*(?:key|token|secret|pass)[a-z0-9_]*\s*=|--[a-z0-9-]*(?:key|token|secret|pass)"
+)
+_AUTHORIZATION = re.compile(r"(?i)\bauthorization\b|\bbearer\s")
+
+
+@dataclass(frozen=True)
+class PhoneOffer:
+    """What the push offers for one card.
+
+    Attributes:
+        kind: ``answer`` (Allow once, Deny, Open), ``deny_only`` (Deny, Open, no allow code) or
+            ``open`` (Open only).
+        line: The fixed sentence for the push. For a shown command it ends with a colon.
+        command: The complete command to put in the body of the push, or ``None``. It goes in
+            the body only: never in a header and never in a log.
+    """
+
+    kind: Literal["answer", "deny_only", "open"]
+    line: str
+    command: str | None = None
+
+
+def _command_for_push(command: object) -> tuple[str | None, str]:
+    """Decide whether a command may go in the push, as the complete text.
+
+    The rule: one line, printable ASCII only, at most 150 characters, and no hit in the secret
+    scan of the repo (``telemetry.redaction``) or in the two extra patterns here. A command is
+    never cut: it is shown whole or not at all.
+
+    Args:
+        command: The value of the command argument of the card.
+
+    Returns:
+        The command and an empty string when it may be shown. Else ``None`` and a fixed sentence
+        that says why in general words.
+    """
+    if not isinstance(command, str) or not command.strip():
+        return None, "The command is not shown here."
+    if len(command) > _MAX_COMMAND_CHARS:
+        return None, "The command is too long to show here."
+    if not all(" " <= ch <= "~" for ch in command):
+        return None, "The command has a form that is not shown here."
+    if detect_secrets(command) or _SECRET_ASSIGNMENT.search(command):
+        return None, "The command may hold a secret, so it is not shown here."
+    if _AUTHORIZATION.search(command):
+        return None, "The command may hold a secret, so it is not shown here."
+    return command, ""
+
+
+def plan_offer(
+    tool: str, args: Mapping[str, object], *, has_model_choice: bool, show_command: bool
+) -> PhoneOffer:
+    """Decide the buttons and the text of the push for one card.
+
+    Args:
+        tool: The tool name.
+        args: The arguments that the card holds. Only the command field of a command tool is read.
+        has_model_choice: Whether the card offers a model choice. Then there is no allow button,
+            because a tap names no model.
+        show_command: ``settings.approval_push_show_command``.
+
+    Returns:
+        The offer. Fail closed: a tool with no entry gets ``open``, and a command that does not
+        pass gets ``deny_only``.
+    """
+    note = tool_note(tool)
+    if note.kind == "command":
+        if not show_command:
+            return PhoneOffer("deny_only", f"{note.reason} The push does not show it.")
+        shown, why = _command_for_push(args.get(_COMMAND_FIELDS[tool]))
+        if shown is None:
+            return PhoneOffer("deny_only", f"{note.reason} {why}")
+        if has_model_choice:
+            return PhoneOffer("open", note.reason)
+        network = " with network" if args.get("network") is True else ""
+        return PhoneOffer("answer", f"It runs this command{network}:", shown)
+    if note.kind == "answer":
+        return PhoneOffer("open" if has_model_choice else "answer", note.reason)
+    return PhoneOffer("deny_only" if note.kind == "deny_only" else "open", note.reason)
 
 
 def usable_reply_url() -> str | None:
@@ -177,14 +278,15 @@ def usable_reply_url() -> str | None:
 
 @dataclass(frozen=True)
 class IssuedCodes:
-    """The two one-time codes of one card. A code is a secret: it is never logged.
+    """The one-time codes of one card. A code is a secret: it is never logged.
 
     Attributes:
-        allow: The code that the "Allow once" button posts.
+        allow: The code that the "Allow once" button posts, or ``None`` for a card that has no
+            allow button. Then no allow code exists, so no message can allow the card.
         deny: The code that the "Deny" button posts.
     """
 
-    allow: str
+    allow: str | None
     deny: str
 
 
@@ -192,7 +294,7 @@ class IssuedCodes:
 class _Entry:
     session_id: str
     request_id: str
-    allow: str
+    allow: str | None
     deny: str
     issued_at: float
 
@@ -213,8 +315,10 @@ def build_actions(*, reply_url: str, codes: IssuedCodes | None, open_link: str) 
     view = f"view, Open, {open_link}"
     if codes is None:
         return view
-    allow = f"http, Allow once, {reply_url}, method=POST, body={codes.allow}, clear=true"
     deny = f"http, Deny, {reply_url}, method=POST, body={codes.deny}, clear=true"
+    if codes.allow is None:
+        return "; ".join((deny, view))
+    allow = f"http, Allow once, {reply_url}, method=POST, body={codes.allow}, clear=true"
     return "; ".join((allow, deny, view))
 
 
@@ -254,19 +358,24 @@ class PhoneApprovalRegistry:
 
     # ── codes ────────────────────────────────────────────────────────────────
 
-    def issue(self, session_id: str, request_id: str, reply_url: str) -> IssuedCodes:
-        """Make the two codes of a card, and start the stream when it is not running.
+    def issue(
+        self, session_id: str, request_id: str, reply_url: str, *, allow: bool = True
+    ) -> IssuedCodes:
+        """Make the codes of a card, and start the stream when it is not running.
 
         Args:
             session_id: The session of the card.
             request_id: The card's request id.
             reply_url: The reply topic URL, from :func:`usable_reply_url`.
+            allow: Whether the card gets an allow code. ``False`` makes the deny code only.
 
         Returns:
             The codes. The caller puts them in the push and nowhere else.
         """
         self.revoke(session_id, request_id)
-        codes = IssuedCodes(allow=secrets.token_hex(24), deny=secrets.token_hex(24))
+        codes = IssuedCodes(
+            allow=secrets.token_hex(24) if allow else None, deny=secrets.token_hex(24)
+        )
         self._entries.append(
             _Entry(session_id, request_id, codes.allow, codes.deny, issued_at=self._clock())
         )
@@ -303,8 +412,8 @@ class PhoneApprovalRegistry:
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+            # A bounded wait: a stream that does not end must not hold the shutdown.
+            await asyncio.wait({task}, timeout=_STOP_TIMEOUT_S)
 
     # ── messages ─────────────────────────────────────────────────────────────
 
@@ -327,10 +436,13 @@ class PhoneApprovalRegistry:
 
     def _match(self, body: str) -> tuple[_Entry, Decision] | None:
         """Find the live code that equals ``body``. It compares against every code, with no early exit."""
-        candidate = body.encode("utf-8")
+        # A lone surrogate cannot be encoded as UTF-8: it becomes "?", which no code holds.
+        candidate = body.encode("utf-8", errors="replace")
         found: tuple[_Entry, Decision] | None = None
         for entry in self._entries:
-            if hmac.compare_digest(candidate, entry.allow.encode("ascii")):
+            if entry.allow is not None and hmac.compare_digest(
+                candidate, entry.allow.encode("ascii")
+            ):
                 found = (entry, "approve")
             if hmac.compare_digest(candidate, entry.deny.encode("ascii")):
                 found = (entry, "deny")
@@ -338,6 +450,8 @@ class PhoneApprovalRegistry:
 
     def handle_line(self, line: str) -> str | None:
         """Handle one line of the stream.
+
+        Whatever a message holds, this never raises, so the caller can move its position on.
 
         Args:
             line: One ntfy event as JSON.
@@ -356,6 +470,9 @@ class PhoneApprovalRegistry:
         except ValueError:
             self._note_ignored("malformed")
             return None
+        except RecursionError:
+            self._note_ignored("malformed")
+            return None
         if not isinstance(event, dict):
             self._note_ignored("malformed")
             return None
@@ -363,6 +480,15 @@ class PhoneApprovalRegistry:
             return None  # open and keepalive
         event_id = event.get("id")
         seen = event_id if isinstance(event_id, str) and _ID_PATTERN.fullmatch(event_id) else None
+        try:
+            self._handle_message(event)
+        except Exception:
+            # Nothing that a message holds may stop the stream or keep its position back.
+            self._note_ignored("malformed")
+        return seen
+
+    def _handle_message(self, event: dict[str, object]) -> None:
+        """Check one message event against the live codes, and resolve the card it names."""
         body = event.get("message")
         sent_at = event.get("time")
         if (
@@ -372,16 +498,16 @@ class PhoneApprovalRegistry:
             or not isinstance(sent_at, int)
         ):
             self._note_ignored("malformed")
-            return seen
+            return
         found = self._match(body)
         if found is None:
             # A wrong code, a replayed one and a late one look the same: no live code equals them.
             self._note_ignored("unknown_code")
-            return seen
+            return
         entry, decision = found
         if sent_at < max(self._started_at, entry.issued_at) - _CLOCK_SLACK_S:
             self._note_ignored("stale")
-            return seen
+            return
         # First use: both codes go before anything else, so a second message finds nothing.
         self.revoke(entry.session_id, entry.request_id)
         if self._resolver(entry.session_id, entry.request_id, decision):
@@ -393,7 +519,6 @@ class PhoneApprovalRegistry:
             )
         else:
             self._note_ignored("card_ended")
-        return seen
 
     # ── stream ───────────────────────────────────────────────────────────────
 
@@ -405,9 +530,6 @@ class PhoneApprovalRegistry:
 
     async def _run(self) -> None:
         """Read the reply topic while a card holds codes. Reconnect with a growing pause."""
-        # httpx logs the request URL at INFO, and the URL holds the topic name.
-        logging.getLogger("httpx").setLevel(logging.WARNING)
-        logging.getLogger("httpcore").setLevel(logging.WARNING)
         pause = _PAUSE_FIRST_S
         while self._entries and self._url is not None:
             opened = self._monotonic()
@@ -441,12 +563,24 @@ class PhoneApprovalRegistry:
                     # A message id that the server no longer knows would fail for ever: start again.
                     self._since = None
                     raise _BadStatusError(str(response.status_code))
-                async for line in response.aiter_lines():
-                    seen = self.handle_line(line)
-                    if seen is not None:
-                        self._since = seen
-                    if not self._entries:
-                        return
+                # Read text and split by hand: a line reader holds bytes with no limit until it
+                # sees a newline. The pending text has a limit, and a longer one drops the
+                # connection.
+                pending = ""
+                async for chunk in response.aiter_text():
+                    *lines, pending = (pending + chunk).split("\n")
+                    for line in lines:
+                        seen = self.handle_line(line)
+                        if seen is not None:
+                            self._since = seen
+                        if not self._entries:
+                            return
+                    if len(pending) > _MAX_LINE_CHARS:
+                        raise _LineTooLongError
+
+
+class _LineTooLongError(Exception):
+    """A line on the stream passed the limit with no newline. The connection is dropped."""
 
 
 class _BadStatusError(Exception):

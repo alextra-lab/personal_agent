@@ -37,8 +37,8 @@ from personal_agent.transport.agui.event_buffer import SessionEventBuffer
 from personal_agent.transport.agui.phone_approval import (
     build_actions,
     phone_approvals,
+    plan_offer,
     safe_tool_name,
-    tool_note,
     usable_reply_url,
 )
 from personal_agent.transport.agui.turn_state import TurnStatusStore, turn_ended, turn_started
@@ -177,7 +177,12 @@ _approval_push_tasks: set[asyncio.Task[None]] = set()
 
 
 def _approval_push_message(
-    *, tool: str, session_id: str, timeout_seconds: float, reason: str | None = None
+    *,
+    tool: str,
+    session_id: str,
+    timeout_seconds: float,
+    reason: str | None = None,
+    command: str | None = None,
 ) -> str:
     """Build the one-line push for a pending approval (FRE-1817).
 
@@ -189,6 +194,8 @@ def _approval_push_message(
         session_id: The session of the card.
         timeout_seconds: The window that is left.
         reason: The fixed sentence for the tool, from the phone table, or ``None`` for none.
+        command: The complete command of a bash or run_python card that the owner's switch lets
+            into the push (FRE-1998), or ``None``. It goes in the body, on its own line.
     """
     seconds = max(1, round(timeout_seconds))
     window = f"{seconds // 60} minutes" if seconds >= 120 and seconds % 60 == 0 else f"{seconds} s"
@@ -202,6 +209,8 @@ def _approval_push_message(
     )
     if reason is not None:
         lead = f"{lead} {reason}"
+    if command is not None:
+        return f"{lead}\n{command}\nThe card stays open for {window}. {link}"
     return f"{lead} The card stays open for {window}. {link}"
 
 
@@ -274,6 +283,7 @@ def _notify_owner_of_approval(
     trace_id: str,
     timeout_seconds: float,
     has_model_choice: bool = False,
+    args: Mapping[str, Any] | None = None,
 ) -> asyncio.Task[None]:
     """Schedule one owner push for a pending approval, without waiting for it (FRE-1817, FRE-1821).
 
@@ -291,14 +301,22 @@ def _notify_owner_of_approval(
     """
     reply_url = usable_reply_url()
     link = f"{settings.pwa_public_origin.rstrip('/')}/c/{session_id}"
-    note = tool_note(tool)
-    offer_answers = note.phone and not has_model_choice
+    offer = plan_offer(
+        tool,
+        args or {},
+        has_model_choice=has_model_choice,
+        show_command=settings.approval_push_show_command,
+    )
 
     def make_actions() -> str | None:
         assert reply_url is not None  # noqa: S101 - only called when the buttons are on
         if build_actions(reply_url=reply_url, codes=None, open_link=link) is None:
             return None
-        codes = phone_approvals.issue(session_id, request_id, reply_url) if offer_answers else None
+        if offer.kind == "open":
+            return build_actions(reply_url=reply_url, codes=None, open_link=link)
+        codes = phone_approvals.issue(
+            session_id, request_id, reply_url, allow=offer.kind == "answer"
+        )
         return build_actions(reply_url=reply_url, codes=codes, open_link=link)
 
     return schedule_owner_push(
@@ -307,7 +325,8 @@ def _notify_owner_of_approval(
             session_id=session_id,
             # The push arrives after the delay, so it states the window that is left.
             timeout_seconds=max(0.0, timeout_seconds - settings.approval_push_delay_seconds),
-            reason=note.reason if reply_url is not None else None,
+            reason=offer.line if reply_url is not None else None,
+            command=offer.command if reply_url is not None else None,
         ),
         still_pending=lambda: has_pending_approval_waiter(session_id, request_id),
         trace_id=trace_id,
@@ -1220,6 +1239,7 @@ class AGUITransport:
                     trace_id=trace_id,
                     timeout_seconds=timeout_seconds,
                     has_model_choice=model_choice is not None,
+                    args=args,
                 )
 
         # Register the waiter BEFORE pushing the event so a fast client reply

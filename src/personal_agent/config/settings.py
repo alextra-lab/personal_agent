@@ -3516,6 +3516,18 @@ class AppConfig(BaseSettings):
         ),
     )
 
+    approval_push_show_command: bool = Field(
+        default=False,
+        description=(
+            "Whether the owner push of a bash or run_python card shows the complete command and "
+            "offers Allow once (FRE-1998). On, a command shows only when it is one line of "
+            "printable ASCII, at most 150 characters, and holds no secret pattern. Any other "
+            "command gets Deny and Open, with a fixed line and no allow code. Off: every such "
+            "card gets Deny and Open. The command goes in the body of the push, on the ntfy "
+            "server, and never in a header or a log. Env var: AGENT_APPROVAL_PUSH_SHOW_COMMAND"
+        ),
+    )
+
     # ADR-0059 — Context Quality Stream (Wave 3 — FRE-249)
     context_quality_stream_enabled: bool = Field(
         default=True,

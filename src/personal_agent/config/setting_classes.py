@@ -58,6 +58,7 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
     {
         "allowed_ws_origins",
         "approval_push_delay_seconds",
+        "approval_push_show_command",
         "approval_timeout_seconds",
         "approval_ui_enabled",
         "artifact_draft_max_tokens",

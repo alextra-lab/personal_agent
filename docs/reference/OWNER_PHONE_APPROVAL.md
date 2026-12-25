@@ -34,30 +34,58 @@ The push cannot hold the arguments, so the owner answers without them. The push 
 and one fixed sentence from the same table. It never holds an argument, a path, an address, the
 card's own reason (it can hold the command) or conversation text.
 
-First list (`phone=True`): `create_linear_issue`, `create_linear_project`. In NORMAL mode these are
+First list (`phone=True`): `create_linear_issue`, `create_linear_project`. For `bash` and `run_python`, see "Commands". In NORMAL mode these are
 the only listed tools that ask at all (the `artifact_*` tools and `workspace_publish` ask only in
-ALERT and DEGRADED, and they stay "Open" only). So in daily use the answer buttons appear for a
-Linear create, and for little else. `bash`, the tool of the first incident, has "Open" only.
+ALERT and DEGRADED, and they stay "Open" only). With the command switch off, the answer buttons
+appear for a Linear create and for little else. With it on, a short `bash` command can be answered.
 
 Not on the list, and why:
 
 | Tool | Reason |
 |------|--------|
-| `bash` | Any shell command. The deny rules still apply, but a blind yes approves arbitrary shell. |
-| `run_python` (network) | The sandbox then reaches the data stores and the internet. |
+| `bash`, `run_python` | A command card is its own case. See "Commands" below. |
 | `write`, `edit` | The card asks for a path outside the session workspace. The path is not in the push. |
 | `start_dev_job`, budget question | Spends money and starts a container. The owner must see the card. |
 | `artifact_write`, `artifact_draft`, `workspace_publish` | Each puts content at a public address. A blind yes could publish what the owner never saw. |
 | `calendar_update`, `calendar_delete` | Change or delete the owner's data. |
 | `ask_owner` | A question, not an approval. |
 
+## Commands (`bash`, `run_python`): owner decision of 2026-12-25
+
+The owner decided that the push shows the command, so the owner can approve it with the text in
+front of them. One switch controls it: `AGENT_APPROVAL_PUSH_SHOW_COMMAND`, default **off**.
+
+- **Off (the default):** a `bash` or `run_python` card gets "Deny" and "Open". It has no allow code.
+  The push says "The push does not show it."
+- **On, and the command passes the rule:** the push holds the **complete** command in its body, and
+  the card gets "Allow once", "Deny" and "Open". The rule: one line, printable ASCII only (no
+  newline, tab, control, bidi or zero-width character), at most 150 characters, and no hit in the
+  secret scan. The scan is `detect_secrets` of `telemetry/redaction.py` (the same detectors as the
+  log redaction), plus an assignment to a name with `KEY`, `TOKEN`, `SECRET` or `PASS` (and the
+  `--...key` option form), plus an `Authorization` header or a `Bearer` word. A `run_python` call with
+  `network=true` adds the words "with network".
+- **On, and the command fails the rule:** no command text, one fixed line that says why in general
+  words ("The command is too long to show here."), and "Deny" and "Open". No allow code exists for
+  that card. The command is never cut.
+- The command goes only into the body of the push. It is never in a header and never in a log.
+  The tap approves exactly the call that the card holds: the grant is bound to the arguments of the
+  card.
+- A card with a model choice never gets "Allow once".
+
+**Both topics now guard a command.** A person who can read both topics (the push topic gives the
+codes and the name of the reply topic) can approve a shown command. Choose both topic names with at
+least 128 random bits (for example 32 hex characters, or 22 base64url characters). Never reuse a
+name, and never put either name in a chat, a ticket or a log. The push body also stays on the ntfy
+server for its retention time, so a shown command is readable there by whoever knows the push topic.
+
 ## Setup (once)
 
-1. Choose a second topic name: long and random. On ntfy.sh a topic exists when someone first uses
+1. Choose a second topic name: long and random (at least 128 bits). On ntfy.sh a topic exists when someone first uses
    it, so nothing is created. It must differ from the push topic.
 2. Set `AGENT_OWNER_NTFY_REPLY_URL` in `.env` to the full URL of that topic. The setting is a
    secret and is read-only in the settings menu. Unset means no buttons: the push stays as before.
-3. Rebuild and recreate the gateway (`make build`, which runs `deploy.sh --build`). A restart is not
+3. To show commands, also set `AGENT_APPROVAL_PUSH_SHOW_COMMAND=true`. Master does this for the owner.
+4. Rebuild and recreate the gateway (`make build`, which runs `deploy.sh --build`). A restart is not
    enough: the compose file has a new `environment:` entry, and the image has new code. No
    subscription is needed in the ntfy app for the second topic: the phone only posts to it.
 

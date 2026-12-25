@@ -109,7 +109,13 @@ async def _drain() -> None:
         await _let_tasks_run()
 
 
-def _start(*, tool: str = _PHONE_TOOL, window: float = 180.0, **extra: Any) -> asyncio.Task[Any]:
+def _start(
+    *,
+    tool: str = _PHONE_TOOL,
+    window: float = 180.0,
+    args: dict[str, Any] | None = None,
+    **extra: Any,
+) -> asyncio.Task[Any]:
     ws_endpoint._get_or_create_cancel_event(SESSION)  # the session has opened a socket
     return asyncio.create_task(
         AGUITransport().request_tool_approval(
@@ -117,7 +123,9 @@ def _start(*, tool: str = _PHONE_TOOL, window: float = 180.0, **extra: Any) -> a
             trace_id="trace-1",
             session_id=SESSION,
             tool=tool,
-            args={"title": MARKER, "path": f"/x/{MARKER}", "url": f"https://{MARKER}.invalid"},
+            args=args
+            if args is not None
+            else {"title": MARKER, "path": f"/x/{MARKER}", "url": f"https://{MARKER}.invalid"},
             risk_level="high",
             reason=f"command: {REASON_MARKER}",
             timeout_seconds=window,
@@ -245,8 +253,6 @@ class TestTheButtons:
             "ask_owner",
             "calendar_update",
             "calendar_delete",
-            "bash",
-            "run_python",
             "write",
             "edit",
             "a_tool_added_next_year",
@@ -355,6 +361,161 @@ class TestTheButtons:
         await task
 
         assert set(push.await_args.kwargs) == {"trace_id"}  # type: ignore[union-attr]
+
+
+# ── a command card: shown whole, or not at all ───────────────────────────────
+
+
+def _show_command(monkeypatch: pytest.MonkeyPatch, on: bool = True) -> None:
+    monkeypatch.setattr(settings, "approval_push_show_command", on)
+
+
+class TestACommandCard:
+    async def _push_for(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock, tool: str, args: dict[str, Any]
+    ) -> tuple[asyncio.Task[Any], AsyncMock]:
+        _buttons_on(monkeypatch)
+        push = _mock_push(monkeypatch)
+        task = _start(tool=tool, args=args)
+        await _let_tasks_run()
+        clock.release()
+        await _drain()
+        return task, push
+
+    @pytest.mark.asyncio
+    async def test_the_default_is_off(self) -> None:
+        assert type(settings).model_fields["approval_push_show_command"].default is False
+
+    @pytest.mark.asyncio
+    async def test_a_safe_command_is_in_the_body_only_and_the_card_has_three_buttons(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock, registry: PhoneApprovalRegistry
+    ) -> None:
+        _show_command(monkeypatch)
+        command = "ls -la /tmp/work"
+        with structlog.testing.capture_logs() as logs:
+            task, push = await self._push_for(monkeypatch, clock, "bash", {"command": command})
+            message, actions, _ = _call_parts(push)
+
+            assert command in message
+            assert message.count(command) == 1
+            assert "It runs this command:" in message
+            assert actions is not None
+            assert command not in actions  # never in a header
+            assert [a.split(", ")[1] for a in actions.split("; ")] == [
+                "Allow once",
+                "Deny",
+                "Open",
+            ]
+            assert registry._entries[0].allow is not None
+            _answer_in_the_app("deny")
+            await task
+
+        assert command not in json.dumps(logs, default=str)  # never in a log
+
+    @pytest.mark.asyncio
+    async def test_the_phone_allow_approves_the_call_that_the_card_holds(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock, registry: PhoneApprovalRegistry
+    ) -> None:
+        _show_command(monkeypatch)
+        task, push = await self._push_for(monkeypatch, clock, "bash", {"command": "df -h"})
+        allow = _call_parts(push)[1].split("; ")[0].split("body=")[1].split(",")[0]  # type: ignore[union-attr]
+
+        registry.handle_line(json.dumps({"event": "message", "message": allow, "time": _now()}))
+
+        assert (await asyncio.wait_for(task, timeout=2.0)).decision == "approve"
+
+    @pytest.mark.asyncio
+    async def test_a_run_with_network_says_so_in_one_fixed_phrase(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock, registry: PhoneApprovalRegistry
+    ) -> None:
+        _show_command(monkeypatch)
+        task, push = await self._push_for(
+            monkeypatch, clock, "run_python", {"script": "print(1)", "network": True}
+        )
+
+        message, actions, _ = _call_parts(push)
+        assert "It runs this command with network:" in message
+        assert "print(1)" in message
+        assert actions is not None and "Allow once" in actions
+        _answer_in_the_app("deny")
+        await task
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("label", "command", "show"),
+        [
+            ("switch off", "ls /tmp", False),
+            ("newline", "ls /tmp\nrm -rf /tmp/x", True),
+            ("bidi override", "ls \u202e/tmp", True),
+            ("zero width", "l\u200bs /tmp", True),
+            ("151 characters", "a" * 151, True),
+            ("a token", "curl -H 'Authorization: Bearer abc123def' https://x.test", True),
+            ("a secret assignment", "API_TOKEN=abc123 ./run", True),
+            ("a known key shape", "echo AKIAIOSFODNN7EXAMPLE", True),
+            ("not ASCII", "echo caf\u00e9", True),
+        ],
+    )
+    async def test_every_other_command_gets_deny_and_open_and_no_allow_code(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        clock: _Clock,
+        registry: PhoneApprovalRegistry,
+        label: str,
+        command: str,
+        show: bool,
+    ) -> None:
+        _show_command(monkeypatch, show)
+        with structlog.testing.capture_logs() as logs:
+            task, push = await self._push_for(monkeypatch, clock, "bash", {"command": command})
+            message, actions, everything = _call_parts(push)
+
+            assert actions is not None, label
+            assert [a.split(", ")[1] for a in actions.split("; ")] == ["Deny", "Open"], label
+            assert "Allow once" not in actions, label
+            assert command not in everything, label  # the command is never cut and never shown
+            assert "It runs a shell command." in message, label
+            assert registry.live_codes == 1
+            entry = registry._entries[0]
+            assert entry.allow is None, label  # no allow code exists for this card
+            deny = actions.split("; ")[0].split("body=")[1].split(",")[0]
+            assert entry.deny == deny
+            # An invented allow code, and the deny code of another card, change nothing.
+            for invented in ("0" * 48, "allow", "None"):
+                registry.handle_line(
+                    json.dumps({"event": "message", "message": invented, "time": _now()})
+                )
+            assert not task.done(), label
+            registry.handle_line(json.dumps({"event": "message", "message": deny, "time": _now()}))
+            assert (await asyncio.wait_for(task, timeout=2.0)).decision == "deny", label
+
+        assert command not in json.dumps(logs, default=str), label
+
+    @pytest.mark.asyncio
+    async def test_the_reason_for_not_showing_is_a_fixed_general_line(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock, registry: PhoneApprovalRegistry
+    ) -> None:
+        _show_command(monkeypatch)
+        task, push = await self._push_for(monkeypatch, clock, "bash", {"command": "a" * 151})
+
+        assert "The command is too long to show here." in _call_parts(push)[0]
+        _answer_in_the_app("deny")
+        await task
+
+    @pytest.mark.asyncio
+    async def test_without_the_reply_topic_a_command_is_never_in_the_push(
+        self, monkeypatch: pytest.MonkeyPatch, clock: _Clock, registry: PhoneApprovalRegistry
+    ) -> None:
+        _show_command(monkeypatch)
+        push = _mock_push(monkeypatch)
+        task = _start(tool="bash", args={"command": "ls /tmp"})
+        await _let_tasks_run()
+        clock.release()
+        await _drain()
+
+        assert "ls /tmp" not in _call_parts(push)[2]
+        assert registry.live_codes == 0
+        _answer_in_the_app("deny")
+        await task
 
 
 # ── a tap resolves the card, and the codes end with it ───────────────────────

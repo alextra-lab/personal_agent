@@ -399,6 +399,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
     ),
     "tools and governance": (
         "approval_push_delay_seconds",
+        "approval_push_show_command",
         "approval_timeout_seconds",
         "approval_ui_enabled",
         "artifact_draft_max_tokens",

@@ -376,6 +376,7 @@ NEXT_RESTART_SETTINGS: frozenset[str] = frozenset(
         "slm_health_probe_interval_seconds",
         "substrate_profile",
         "sysgraph_maintenance_hour_utc",
+        "telemetry_retention_delete_enabled",
         "tool_result_compression_enabled",
         "turn_projector_enabled",
         "url_guard_allowlist",

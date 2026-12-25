@@ -2856,7 +2856,17 @@ class MemoryService:
                         "    d.confidence = CASE WHEN _better THEN $description_confidence "
                         "ELSE d.confidence END,\n"
                         "    d.set_at = CASE WHEN _better THEN datetime() ELSE d.set_at END",
-                        **params,
+                        **{
+                            k: params[k]
+                            for k in (
+                                "name",
+                                "visibility",
+                                "description",
+                                "description_confidence",
+                                "description_update_kind",
+                                "explicit_description_update_kinds",
+                            )
+                        },
                     )
                 log.info(
                     "entity_created",

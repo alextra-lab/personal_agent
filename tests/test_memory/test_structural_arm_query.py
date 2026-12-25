@@ -119,7 +119,8 @@ def test_no_open_axis_predicate() -> None:
         # No hard filter on the free-text open axis.
         assert "e.name IN" not in cypher
         assert "e.name =" not in cypher
-        assert "e.description" not in cypher
+        # The RETURN shows the description that the reader may see (FRE-674); no filter reads it.
+        assert "e.description" not in cypher.split("RETURN")[0]
         assert "CONTAINS" not in cypher
         assert not any(
             "name" in k or "description" in k for k in params if k not in {"anchor_names"}

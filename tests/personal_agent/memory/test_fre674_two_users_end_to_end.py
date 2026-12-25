@@ -315,14 +315,17 @@ async def test_the_multipath_and_structural_arms_show_each_user_their_own_descri
         monkeypatch.setattr(cfg, flag, True, raising=False)
     for flag in ("multiquery_arm_enabled", "reranker_enabled"):
         monkeypatch.setattr(cfg, flag, False, raising=False)
-    for user, expected in ((USER_A, "A says"), (USER_B, "B says")):
+    assert await svc.ensure_fulltext_index()
+    async with svc.driver.session() as s:
+        await s.run("CALL db.awaitIndex('turn_entity_fulltext', 300)")
+    for user, expected, anchor in ((USER_A, "A says", w.e_a), (USER_B, "B says", w.e_b)):
         broad = await svc.query_memory_broad(
             query_text=w.e_common, entity_types=["Concept"], limit=50, **_who(user)
         )
         row = next((e for e in broad["entities"] if e.get("name") == w.e_common), None)
         assert row is not None, user  # the name is read through the own turn
         assert row["description"] == expected, user
-        ranked = await svc.structural_recall_arm(entity_types=["Concept"], limit=500, **_who(user))
+        ranked = await svc.structural_recall_arm(anchor_names=[anchor], limit=50, **_who(user))
         match = [e for e in ranked if e.name == w.e_common]
         assert match and match[0].description == expected, user
         assert w.e_orphan not in {e.name for e in ranked}
@@ -331,8 +334,8 @@ async def test_the_multipath_and_structural_arms_show_each_user_their_own_descri
         query_text=w.e_b, entity_types=["Concept"], limit=50, **_who(USER_A)
     )
     assert w.e_b not in {e.get("name") for e in broad_a["entities"]}
-    ranked_a = await svc.structural_recall_arm(entity_types=["Concept"], limit=500, **_who(USER_A))
-    assert w.e_b not in {e.name for e in ranked_a}
+    ranked_a = await svc.structural_recall_arm(anchor_names=[w.e_b], limit=50, **_who(USER_A))
+    assert ranked_a == []  # the anchor is B's entity, and A reads no turn of B's
     lexical_a = await svc.lexical_recall_arm(w.e_common, limit=20, **_who(USER_A))
     assert lexical_a, "the lexical arm finds the name that the user reads through their own turn"
 

@@ -418,11 +418,11 @@ async def test_moving_a_stance_reopens_the_stance_that_it_had_superseded(
         await s.run(
             "MERGE (o:Person {user_id: $o}) SET o.is_owner = true "
             "MERGE (p:Person {user_id: $p}) MERGE (c:Entity {name: $n}) SET c.visibility = 'group' "
-            "CREATE (o)-[:HAS_STANCE {trace_id: $a, valid_from: '2026-01-01', "
+            "CREATE (o)-[:HAS_STANCE {trace_id: $a, session_id: $sa, valid_from: '2026-01-01', "
             "valid_to: '2026-02-01', invalid_at: '2026-02-01T00:00'}]->(c) "
-            "CREATE (o)-[:HAS_STANCE {trace_id: $b, valid_from: '2026-02-01', "
+            "CREATE (o)-[:HAS_STANCE {trace_id: $b, session_id: $sb, valid_from: '2026-02-01', "
             "valid_to: '2026-03-01', invalid_at: '2026-03-01T00:00'}]->(c) "
-            "CREATE (o)-[:HAS_STANCE {trace_id: $c2, valid_from: '2026-03-01', valid_to: null, "
+            "CREATE (o)-[:HAS_STANCE {trace_id: $c2, session_id: $sa, valid_from: '2026-03-01', valid_to: null, "
             "invalid_at: null}]->(c)",
             o=str(owner),
             p=str(other),
@@ -430,6 +430,8 @@ async def test_moving_a_stance_reopens_the_stance_that_it_had_superseded(
             a=t_own1,
             b=t_other,
             c2=t_own2,
+            sa=str(s_own),
+            sb=str(s_other),
         )
 
     async def owner_edges() -> list[tuple[str, Any, Any]]:

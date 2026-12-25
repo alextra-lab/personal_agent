@@ -18,6 +18,7 @@ would reorder the ranked passages before the budget is filled. It is not built (
 from __future__ import annotations
 
 import collections
+import json
 import math
 import re
 import unicodedata
@@ -188,6 +189,15 @@ def rank_passages(texts: Sequence[str], query: str) -> list[int]:
     return sorted(range(n), key=lambda i: -scores[i])
 
 
+def _json_chars(text: str) -> int:
+    """Return the length of a text as the tool result carries it, without the quotes.
+
+    The result is JSON with ASCII escapes, so an accented letter costs six characters. The budget
+    counts that cost, so that a text in a language with many accents still fits the tool bound.
+    """
+    return len(json.dumps(text)) - 2
+
+
 def select_passages(
     pieces: Sequence[Piece],
     query: str,
@@ -196,6 +206,8 @@ def select_passages(
     order: Sequence[int] | None = None,
 ) -> list[Piece]:
     """Fill a character budget with the passages that fit the query best.
+
+    The budget counts each passage as the tool result writes it (see :func:`_json_chars`).
 
     The best passage comes first until the budget is full. A turn gives at most ``MAX_PER_TURN``
     passages, unless a further passage is among the best ``HIGH_RANK``.
@@ -217,13 +229,14 @@ def select_passages(
     used = 0
     for position, i in enumerate(ranked):
         piece = pieces[i]
-        if used + len(piece.text) > limit_chars:
+        cost = _json_chars(piece.text)
+        if used + cost > limit_chars:
             break
         if per_turn[piece.turn_id] >= MAX_PER_TURN and position >= HIGH_RANK:
             continue
         chosen.append(piece)
         per_turn[piece.turn_id] += 1
-        used += len(piece.text)
+        used += cost
     return sorted(
         chosen,
         key=lambda p: (p.timestamp, p.turn_id, p.role != "user", p.index),

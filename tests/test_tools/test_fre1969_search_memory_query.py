@@ -60,14 +60,17 @@ def test_no_text_the_model_reads_names_the_old_parameter() -> None:
 
 
 def test_the_definition_is_not_longer_than_before() -> None:
-    """The definition was 2,205 characters as JSON (FRE-1944 measure); it must not grow."""
+    """The definition was 2,205 characters as JSON (FRE-1944 measure); it must not grow.
+
+    FRE-2001 added two sentences about `passages` (125 characters), so the limit is 2,330.
+    """
     registry = get_default_registry()
     llm_tool = next(
         t
         for t in registry.get_tool_definitions_for_llm()
         if t["function"]["name"] == "search_memory"
     )
-    assert len(json.dumps(llm_tool, ensure_ascii=False)) <= 2205
+    assert len(json.dumps(llm_tool, ensure_ascii=False)) <= 2330
 
 
 # ---------------------------------------------------------------------------

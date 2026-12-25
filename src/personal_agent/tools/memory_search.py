@@ -50,8 +50,7 @@ search_memory_tool = ToolDefinition(
         "'remind me what I said'), use recall_personal_history instead; for a fact about the "
         "world that memory does not hold, use web_search. "
         "A result can hold `passages`: parts of the original messages, question and answer, in "
-        "time order, each with its date, who said it, the session id and the turn id. "
-        "Passages come from all history unless recency_days is set. "
+        "time order. They come from all history unless recency_days is set. "
         "Results default to the past 90 days and 10 items; set include_history=true to see "
         "how a stance or claim changed over time. "
         'Examples: search_memory(query="Acropolis"), '

@@ -4,6 +4,8 @@ The instruction text is the text that the study of FRE-1986 (stage 3) measured. 
 ``memory_facts_enabled`` is off by default, and then the prompt is byte for byte what it was.
 """
 
+# ruff: noqa: D101, D102, D103
+
 from __future__ import annotations
 
 import hashlib

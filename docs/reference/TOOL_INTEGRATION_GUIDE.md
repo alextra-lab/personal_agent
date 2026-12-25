@@ -291,6 +291,22 @@ declares `result_retention="turn"`: the result holds personal text, and a later 
 the assistant makes the call `AGENT_DERIVED`, a passage of the user `USER_STATED` (`grounding/source_registry.py`). A
 failed search gives `passages: []` and a note that says so. Measure: `scripts/eval/fre2001_message_search/`.
 
+**Facts with who said them (FRE-2002, ADR-0098 Amendment C).** With `memory_facts_enabled` on, the extraction
+instruction has a list `facts` (the text that the study of FRE-1986 measured: `content`, `about`, `stated_by`), the
+consolidation stores each fact as a `:Fact` node (not `:Claim`; see the amendment), and `search_memory` returns `facts`
+beside the passages. A fact has `date`, `stated_by` (`user` or `assistant`), `text` and `about` (and `unconfirmed` when the
+label `user` is not supported by the words of the user). The node holds `fact_id`, `content`, `about`, `stated_by`,
+`asserted_by` (derived in Python), `observed_at` (the turn time), `turn_id`, `session_id`, `user_id`, `visibility`,
+`extractor_model`, and an `ABOUT` edge to each `:Entity` that it names (never to the Person node of a user). The index
+`fact_content_fulltext` (on `Fact.content`, `standard-folding`) and the unique `fact_id` are built at every start. The
+search has the guards of the passages: the caller must be the owner (`Fact.user_id`), a fact with no owner is read by
+nobody, a probe turn reads nothing, the current conversation is left out. Facts and passages share about 11,000 characters:
+3,500 for facts, 7,500 for passages, and what one side leaves unused goes to the other (`memory/facts.py::fill_result`).
+Nothing replaces an old fact in this step: the reader sees both with their dates (`replaced_by` is the place of a later
+link). The write is idempotent: a turn that has facts gets no second set. With the switch off the extraction prompt is byte
+for byte the old prompt, nothing is written, and the facts that are stored are not read. Trust: a fact of the user is
+`USER_STATED`, one of the assistant `AGENT_DERIVED`, an unknown shape denies. Measure: `scripts/eval/fre2002_facts/`.
+
 **Recall by place (FRE-1884 part B).** A recalled turn carries `place` (town, country, local time, zone; never a
 coordinate) when the graph stores one: `MemoryService.get_turn_places` reads it, `TurnNode.place` holds it, and the episode
 line that the model reads adds `in <town>, <country>, <HH:MM> local` after the UTC time (nothing when no place is stored).

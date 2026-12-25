@@ -36,6 +36,10 @@ from personal_agent.memory.passages import (
 FACT_CHARS = 3_500
 #: The share that passages get by default. Together with ``FACT_CHARS`` it is ``RESULT_CHARS``.
 PASSAGE_SHARE_CHARS = RESULT_CHARS - FACT_CHARS
+#: What the fixed part of one fact costs in the result (the date, the speaker and the labels), in
+#: characters. A fact is short, about 110 characters, so without it the lines of a result would be
+#: a third longer than its budget. The study counted the same part of each line in its space.
+FACT_ITEM_CHARS = 40
 
 
 @dataclass(frozen=True)
@@ -79,8 +83,8 @@ def fact_id_for(user_id: str, turn_id: str, content: str) -> str:
 
 
 def fact_cost(fact: FactHit) -> int:
-    """Return the characters that a fact takes in the result: its sentence and its names."""
-    return _json_chars(fact.text) + sum(_json_chars(name) for name in fact.about)
+    """Return the characters that a fact takes in the result: its sentence, its names and its labels."""
+    return FACT_ITEM_CHARS + _json_chars(fact.text) + sum(_json_chars(n) for n in fact.about)
 
 
 def select_facts(

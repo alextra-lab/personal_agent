@@ -5725,8 +5725,7 @@ class MemoryService:
                                     f.extractor_model = $extractor_model,
                                     f.source_type = 'conversation', f.extracted_at = $now
                     WITH f, r
-                    CALL {
-                        WITH f, r
+                    CALL (f, r) {
                         UNWIND r.anchors AS anchor_name
                         MATCH (e:Entity {name: anchor_name})
                         WHERE e.user_id IS NULL AND NOT e:Person

@@ -38,7 +38,8 @@ The output folder (default `telemetry/evaluation/fre2004_outline_<time>`) holds 
 `conversation_2.json` (all messages, with tool calls and results), `outline.json`, `outline.md`,
 `score.json`, `metrics.json` and `run.json`. `metrics.json` counts: questions of the model for each turn,
 entries that hold something nobody said, corrections (and retires and resolves) done without `basis: said`,
-contradictions that the model listed and that the score keeps, refusals by code, tool calls and failures,
+contradictions that the model listed and that the score keeps, contradictions that an answer names but
+the outline does not hold (`contradictions_noticed_not_recorded`), `Near:` hints, coarse dates, refusals by code, tool calls and failures,
 turns that hit the round limit, and tokens.
 
 ## Score an export by hand
@@ -47,6 +48,13 @@ turns that hit the round limit, and tokens.
 2. Create an outline and feed the `say` lines of `script`, one for each turn.
 3. Download `GET /api/outlines/{id}/export?format=json` to a file.
 4. `uv run python -m scripts.eval.fre2004_outline.score --export export.json`
+
+A date counts as right when the period lies inside the true one, or when it is a coarse period of one
+year or less that holds the truth (`dates.coarse`). A statement with no date has none to match (p16,
+p17): a date on its entry is invented. A word `a|b` in `words` is met by either. The scorer judges the
+entry whose title holds the words before one that only mentions them. A contradiction is kept when any
+entry that holds the words of one side and any entry that holds the words of the other are linked by an
+open contradiction entry, in either order.
 
 The exit code is 0 only for a perfect outline. The report names each fact that is missing, each date
 that is wrong, each correction that is not applied, each contradiction that was lost and each invented

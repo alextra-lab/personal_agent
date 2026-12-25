@@ -13,7 +13,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from personal_agent.outline.model import Entry
+from personal_agent.outline.model import Entry, short
+from personal_agent.outline.near import possible_pairs
 
 #: A safe estimate for English text in JSON: one token for each three characters or more.
 CHARS_PER_TOKEN: Final = 3
@@ -142,6 +143,7 @@ def overview(title: str, entries: Sequence[Entry], page: int = 1) -> dict[str, A
     contradictions = sorted(
         (e for e in entries if e.kind == "contradiction" and e.state == "active"), key=lambda e: e.n
     )
+    possible = possible_pairs(entries)
     sections = _ordered_sections(entries)
     flat: list[tuple[str, dict[str, Any]]] = []
     for name in sections:
@@ -169,9 +171,14 @@ def overview(title: str, entries: Sequence[Entry], page: int = 1) -> dict[str, A
             "retired": retired,
             "open_questions": len(questions),
             "open_contradictions": len(contradictions),
+            "possible_contradictions": len(possible),
         },
         "open_questions": [_open_item(e) for e in questions[:OVERVIEW_OPEN_CAP]],
         "open_contradictions": [_open_item(e) for e in contradictions[:OVERVIEW_OPEN_CAP]],
+        "possible_contradictions": [
+            {"a": a.n, "b": b.n, "text": f"{short(a.title, 50)} / {short(b.title, 50)}"}
+            for a, b in possible[:OVERVIEW_OPEN_CAP]
+        ],
         "sections": grouped,
         "page": chosen.info(),
     }
@@ -185,6 +192,12 @@ def overview(title: str, entries: Sequence[Entry], page: int = 1) -> dict[str, A
         notes.append(
             f"{hidden[1]} more open contradictions are not shown: "
             'outline_read(kind="contradiction").'
+        )
+    if possible:
+        notes.append(
+            "possible_contradictions are pairs that look as if they cannot both be true. Nobody has "
+            "answered them. Ask the person. If they disagree: contradict with a and b and text. If "
+            "both can be true: contradict with a, b, text and note, basis said."
         )
     if chosen.page < chosen.pages:
         left = chosen.total - start - len(chosen.items)

@@ -16,8 +16,18 @@ The rules, in the order that they matter:
   ``correct``, ``retire`` or ``resolve`` is refused: the assistant asks (``ask``) or lists two
   statements that disagree (``contradict``) instead.
 * **Two statements that disagree stay both.** ``contradict`` adds a contradiction entry that names
-  them. While it is open, the assistant cannot correct or retire either entry. The person settles it
-  (``resolve``), and then the entries can change.
+  them. The second statement may be new: the program makes its entry and links both, so the assistant
+  never guesses a number. Two entries with nothing in common (no person, place or word) are not linked.
+  While the contradiction is open, the assistant cannot retire either entry, and cannot change what
+  is in dispute in it (a date, a place, the words of the statement). It can still add a detail. The
+  person settles it (``resolve``). A link that nothing supports is taken back with ``retire``.
+* **A stored value changes only when the person takes it back.** ``correct`` that replaces a date, a
+  place or words of a statement needs ``quote``: the exact words of the person in this turn, with a
+  sign of a correction ("no", "sorry", "I meant" ...). Without it the way is ``contradict``. A detail
+  that fills a gap (a date where none was, a street name) needs no quote.
+* **A near entry is named.** ``add`` still stores the entry. When another entry is near it and the two
+  cannot both be true as they stand, the result line names it. The overview lists the pairs that nobody
+  has answered as possible contradictions.
 * **Nothing is deleted.** ``retire`` keeps the entry readable.
 * **No text goes to a log from here.**
 """
@@ -31,6 +41,13 @@ from datetime import datetime
 from typing import Any, Final
 from uuid import UUID, uuid4
 
+from personal_agent.outline.language import (
+    delta,
+    dropped_words,
+    is_correction,
+    quote_in_message,
+    shares_subject,
+)
 from personal_agent.outline.model import (
     CORRECTABLE,
     MAX_ENTRIES,
@@ -45,6 +62,7 @@ from personal_agent.outline.model import (
     now,
     short,
 )
+from personal_agent.outline.near import entries_linkable, linkable, near_to, period_label
 
 _SPACES = re.compile(r"\s+")
 
@@ -61,7 +79,8 @@ class Refused(Exception):
         code: A stable word: ``not_found``, ``stale_version``, ``retired``, ``wrong_kind``,
             ``basis_required``, ``needs_person_words``, ``in_open_contradiction``,
             ``similar_entry_exists``, ``already_listed``, ``already_asked``, ``no_change``,
-            ``invalid``, ``too_many_entries`` or ``too_many_sections``.
+            ``not_a_correction``, ``not_related``, ``invalid``, ``too_many_entries`` or
+            ``too_many_sections``.
         message: What to do next, in plain words.
         current: The entry as it is now, when the refusal is about one entry.
     """
@@ -92,6 +111,8 @@ class Applied:
         line: One line for the person: what changed.
         notes: Remarks for the caller (for example that the time changed but the dates did not).
         layout: ``(n, position)`` of other entries that a renumbering moved. Not a change of content.
+        companions: Entries that the operation made besides ``after``, written first (the new
+            statement of a ``contradict``).
     """
 
     op: Op
@@ -101,19 +122,28 @@ class Applied:
     line: str
     notes: tuple[str, ...] = ()
     layout: tuple[tuple[int, float], ...] = ()
+    companions: tuple[Applied, ...] = ()
 
 
 class OutlineState:
     """The entries of one outline in memory, and the counter of the next number."""
 
-    def __init__(self, outline_id: UUID, entries: list[Entry], next_num: int) -> None:
+    def __init__(
+        self,
+        outline_id: UUID,
+        entries: list[Entry],
+        next_num: int,
+        turn_text: str | None = None,
+    ) -> None:
         """Build the state.
 
         Args:
             outline_id: The outline.
             entries: Every entry of the outline, in every state.
             next_num: The number that the next new entry gets.
+            turn_text: The message of the person in this turn, to check a ``quote``. ``None`` when it is not known.
         """
+        self.turn_text = turn_text
         self.outline_id = outline_id
         self.entries: dict[int, Entry] = {e.n: e for e in entries}
         self.next_num = max(next_num, max(self.entries, default=0) + 1)
@@ -388,14 +418,103 @@ def _add(
     )
     when = f" ({entry.when_text})" if entry.when_text else ""
     doubt = ", to check" if entry.certainty == "to_check" else ""
+    line = f'#{entry.n} added to "{section}": "{short(title)}"{when}{doubt}'
+    near = near_to(entry, state.entries.values())
+    if near:
+        named = "; ".join(_near_label(other) for other in near)
+        line += f". Near: {named}. If both cannot be true, send contradict now."
     return Applied(
         op=op,
         before=None,
         after=entry,
         changed=("added",),
-        line=f'#{entry.n} added to "{section}": "{short(title)}"{when}{doubt}',
+        line=line,
         layout=tuple(moved),
     )
+
+
+def _near_label(entry: Entry) -> str:
+    when = period_label(entry)
+    return f"#{entry.n} {short(entry.title, 50)}" + (f" ({when})" if when else "")
+
+
+def _value_changes(entry: Entry, updates: dict[str, Any]) -> list[str]:
+    """Name what a correction replaces: a date, a place, a person or words of the statement.
+
+    A detail that fills a gap is not a replacement: a date where none was, a name added to a list, words
+    added to a text.
+
+    Args:
+        entry: The entry as it is.
+        updates: The fields that change, with their new values.
+
+    Returns:
+        ``date``, ``place``, ``person`` or ``words``, each once, in that order of appearance.
+    """
+    found: dict[str, None] = {}
+    for key in ("when_text", "when_from", "when_to"):
+        old = getattr(entry, key)
+        if key in updates and old not in (None, "") and updates[key] != old:
+            found.setdefault("date", None)
+    for key, label in (("places", "place"), ("people", "person")):
+        if key in updates:
+            kept = {n.casefold() for n in updates[key]}
+            if any(n.casefold() not in kept for n in getattr(entry, key)):
+                found.setdefault(label, None)
+    for key in ("title", "text"):
+        if key in updates and dropped_words(getattr(entry, key), str(updates[key])):
+            found.setdefault("words", None)
+    return list(found)
+
+
+def _check_quote(
+    state: OutlineState, op: Op, entry: Entry, labels: list[str], updates: dict[str, Any]
+) -> None:
+    """Refuse a replacement that the person did not take back in this turn."""
+    what = " and ".join(labels)
+    way = (
+        f"Change what #{entry.n} says (its {what}) only when the person takes the old value back in "
+        "this turn: send quote, their exact words, with the sign that they take it back (for example "
+        f'"No, it was ... not ..."). If they only said something else, use contradict: a={entry.n} '
+        "and the new statement. A detail that fills a gap needs no quote."
+    )
+    if not op.quote:
+        raise Refused("not_a_correction", way, entry)
+    if state.turn_text is None:
+        raise Refused(
+            "not_a_correction",
+            "The message of this turn is not known here, so the quote cannot be checked. "
+            "Use contradict, or ask the person.",
+            entry,
+        )
+    if not quote_in_message(op.quote, state.turn_text):
+        raise Refused(
+            "not_a_correction",
+            "The quote is not in the message of the person in this turn. Send their exact words. "
+            "If you cannot, use contradict.",
+            entry,
+        )
+    if not is_correction(op.quote):
+        raise Refused(
+            "not_a_correction",
+            "The quote has no sign that the person takes the old value back (no, not, sorry, wrong, "
+            "mixed up, I meant, actually ...). They did not say the first one was wrong, so keep both: "
+            "use contradict.",
+            entry,
+        )
+    if not shares_subject(
+        op.quote,
+        entry.title,
+        entry.text,
+        str(updates.get("title", "")),
+        str(updates.get("text", "")),
+    ):
+        raise Refused(
+            "not_a_correction",
+            f"The quote does not name what #{entry.n} is about. Quote the words of the person that "
+            "take back this entry, not another one.",
+            entry,
+        )
 
 
 def _correct(
@@ -417,21 +536,32 @@ def _correct(
             entry,
         )
     _check_basis(op, author, entry)
-    if author == "assistant":
-        open_ones = _open_contradictions(state, entry.n)
-        if open_ones:
-            raise Refused(
-                "in_open_contradiction",
-                f"#{entry.n} is in the open contradiction #{open_ones[0]}. Ask the person which is "
-                f"right, then resolve #{open_ones[0]}. Then change the entry.",
-                entry,
-            )
     updates: dict[str, Any] = {}
     for key in CORRECTABLE:
         if key in op.fields and op.fields[key] != getattr(entry, key):
             updates[key] = op.fields[key]
+    if (
+        op.single_end is not None
+        and "when_from" in updates
+        and "when_to" not in op.fields
+        and entry.when_to is None
+    ):
+        updates["when_to"] = op.single_end
     if not updates:
         raise Refused("no_change", f"#{entry.n} already says this. Nothing changed.", entry)
+    if author == "assistant":
+        replaced = _value_changes(entry, updates)
+        if replaced:
+            open_ones = _open_contradictions(state, entry.n)
+            if open_ones:
+                raise Refused(
+                    "in_open_contradiction",
+                    f"#{entry.n} is in the open contradiction #{open_ones[0]}, and this changes what "
+                    f"is in dispute (its {' and '.join(replaced)}). Ask the person which is right, "
+                    f"then resolve #{open_ones[0]}. A detail that fills a gap is still allowed.",
+                    entry,
+                )
+            _check_quote(state, op, entry, replaced, updates)
     check_period(
         updates.get("when_from", entry.when_from),
         updates.get("when_to", entry.when_to),
@@ -459,16 +589,20 @@ def _correct(
             notes.append(
                 "The time in words changed, but from and to did not. Send them too if they changed."
             )
-    detail = "; ".join(
-        f"{_LABEL[k]} {_value_text(getattr(entry, k))} -> {_value_text(v)}"
-        for k, v in updates.items()
-    )
+    parts: list[str] = []
+    for key, value in updates.items():
+        if key in ("title", "text"):
+            parts.append(f"{_LABEL[key]} {delta(getattr(entry, key), str(value))}")
+        else:
+            parts.append(
+                f"{_LABEL[key]} {_value_text(getattr(entry, key))} -> {_value_text(value)}"
+            )
     return Applied(
         op=op,
         before=entry,
         after=after,
         changed=tuple(_LABEL[k] for k in updates),
-        line=f"#{entry.n} corrected: {detail}",
+        line=f"#{entry.n} corrected: " + "; ".join(parts),
         notes=tuple(notes),
     )
 
@@ -518,6 +652,14 @@ def _move(
     )
 
 
+def _link_is_mistaken(state: OutlineState, contradiction: Entry) -> bool:
+    """Return whether the two entries of a contradiction have nothing in common."""
+    pair = [state.entries.get(n) for n in contradiction.links]
+    if len(pair) != 2 or pair[0] is None or pair[1] is None:
+        return False
+    return not entries_linkable(pair[0], pair[1])
+
+
 def _retire(
     state: OutlineState, op: Op, author: Author, make_id: Callable[[], UUID], stamp: datetime
 ) -> Applied:
@@ -525,7 +667,14 @@ def _retire(
     _check_version(entry, op.v)
     if entry.state != "active":
         raise Refused("retired", f"#{entry.n} is already {entry.state}.", entry)
-    _check_basis(op, author, entry)
+    taken_back = (
+        author == "assistant" and entry.kind == "contradiction" and _link_is_mistaken(state, entry)
+    )
+    if taken_back:
+        if op.basis is None:
+            _check_basis(op, author, entry)
+    else:
+        _check_basis(op, author, entry)
     if author == "assistant" and entry.kind == "entry":
         open_ones = _open_contradictions(state, entry.n)
         if open_ones:
@@ -537,13 +686,11 @@ def _retire(
             )
     after = replace(entry, state="retired", version=entry.version + 1, updated_at=stamp)
     state.entries[entry.n] = after
-    return Applied(
-        op=op,
-        before=entry,
-        after=after,
-        changed=("state",),
-        line=f'#{entry.n} retired (it stays readable): "{short(entry.title)}"',
-    )
+    if entry.kind == "contradiction":
+        line = f"#{entry.n} link taken back: the two entries are free again"
+    else:
+        line = f'#{entry.n} retired (it stays readable): "{short(entry.title)}"'
+    return Applied(op=op, before=entry, after=after, changed=("state",), line=line)
 
 
 def _ask(
@@ -583,37 +730,99 @@ def _ask(
     )
 
 
-def _contradict(
-    state: OutlineState, op: Op, author: Author, make_id: Callable[[], UUID], stamp: datetime
-) -> Applied:
-    pair = sorted((int(op.a or 0), int(op.b or 0)))
-    for number in pair:
-        found = _get(state, number)
-        if found.kind != "entry" or found.state != "active":
-            raise Refused(
-                "wrong_kind",
-                f"#{number} is not an active entry. A contradiction names two active entries.",
-                found,
-            )
+def _open_pair(state: OutlineState, pair: list[int]) -> Entry | None:
     for other in state.entries.values():
         if (
             other.kind == "contradiction"
             and other.state == "active"
             and sorted(other.links) == pair
         ):
+            return other
+    return None
+
+
+def _active_entry(state: OutlineState, number: int | None) -> Entry:
+    found = _get(state, number)
+    if found.kind != "entry" or found.state != "active":
+        raise Refused(
+            "wrong_kind",
+            f"#{found.n} is not an active entry. A contradiction names active entries.",
+            found,
+        )
+    return found
+
+
+def _not_related(first: Entry) -> Refused:
+    return Refused(
+        "not_related",
+        f"The other statement has no person, place or word in common with #{first.n}, so they are "
+        f"not about the same thing. If the person said something that disagrees with #{first.n}, "
+        "send its title, text, people and places. If you chose the wrong entry, read the outline "
+        "again.",
+        first,
+    )
+
+
+def _contradict(
+    state: OutlineState, op: Op, author: Author, make_id: Callable[[], UUID], stamp: datetime
+) -> Applied:
+    first = _active_entry(state, op.a)
+    fields = dict(op.fields)
+    if op.b is not None:
+        return _contradict_pair(state, op, author, make_id, stamp, first)
+    if author == "assistant" and op.basis is None:
+        raise Refused(
+            "basis_required",
+            "Send basis: `said` when the person said the new statement in this conversation, "
+            "`inferred` when you concluded it yourself.",
+            first,
+        )
+    people = tuple(fields.get("people", ()))
+    places = tuple(fields.get("places", ()))
+    title = str(fields["title"])
+    text = str(fields.get("text", ""))
+    if author == "assistant" and not linkable(first, title, text, people, places):
+        raise _not_related(first)
+    section = _section_name(state, str(fields.get("section") or first.section))
+    for other in state.entries.values():
+        if other.kind == "entry" and other.state == "active" and _norm(other.title) == _norm(title):
             raise Refused(
-                "already_listed", f"#{other.n} is already this open contradiction.", other
+                "similar_entry_exists",
+                f"#{other.n} already has this title. To list two entries that exist, use contradict "
+                f"with a={first.n} and b={other.n}.",
+                other,
             )
-    text = str(op.fields["text"])
+    position, moved = _place(state, section, None)
+    statement = _new_entry(
+        state,
+        kind="entry",
+        section=section,
+        position=position,
+        title=title,
+        text=text,
+        certainty="to_check" if op.basis == "inferred" else str(fields.get("certainty", "sure")),
+        links=(),
+        make_id=make_id,
+        clock=stamp,
+        more=fields,
+    )
+    made = Applied(
+        op=op,
+        before=None,
+        after=statement,
+        changed=("added",),
+        line=f'#{statement.n} added to "{section}": "{short(title)}"',
+        layout=tuple(moved),
+    )
     entry = _new_entry(
         state,
         kind="contradiction",
         section="",
         position=float(state.next_num),
-        title=short(text, 120),
-        text=text,
+        title=short(f"{first.title} / {title}", 120),
+        text=short(f"#{first.n} {first.title} - #{statement.n} {title}", 400),
         certainty="to_check" if author == "assistant" else "sure",
-        links=(pair[0], pair[1]),
+        links=(first.n, statement.n),
         make_id=make_id,
         clock=stamp,
     )
@@ -623,10 +832,66 @@ def _contradict(
         after=entry,
         changed=("added",),
         line=(
+            f'#{statement.n} added: "{short(title)}". #{entry.n} contradiction between #{first.n} and '
+            f"#{statement.n}: both stay until the person settles it"
+        ),
+        companions=(made,),
+    )
+
+
+def _contradict_pair(
+    state: OutlineState,
+    op: Op,
+    author: Author,
+    make_id: Callable[[], UUID],
+    stamp: datetime,
+    first: Entry,
+) -> Applied:
+    second = _active_entry(state, op.b)
+    pair = sorted((first.n, second.n))
+    if author == "assistant" and not entries_linkable(first, second):
+        raise _not_related(first)
+    settled = bool(op.note)
+    if settled and author == "assistant" and op.basis != "said":
+        raise Refused(
+            "needs_person_words",
+            "A pair is settled at once only with the words of the person (basis `said`). "
+            "Otherwise leave note out and ask them.",
+            first,
+        )
+    existing = _open_pair(state, pair)
+    if existing is not None:
+        raise Refused(
+            "already_listed", f"#{existing.n} is already this open contradiction.", existing
+        )
+    text = str(op.fields["text"])
+    if settled:
+        text = f"{text}\nSettled: {op.note}"
+    entry = _new_entry(
+        state,
+        kind="contradiction",
+        section="",
+        position=float(state.next_num),
+        title=short(text, 120),
+        text=text,
+        certainty="to_check" if author == "assistant" and not settled else "sure",
+        links=(pair[0], pair[1]),
+        make_id=make_id,
+        clock=stamp,
+    )
+    if settled:
+        entry = replace(entry, state="resolved")
+        state.entries[entry.n] = entry
+        line = (
+            f"#{entry.n} noted: #{pair[0]} and #{pair[1]} are not a contradiction "
+            f'("{short(op.note)}")'
+        )
+    else:
+        line = (
             f"#{entry.n} contradiction between #{pair[0]} and #{pair[1]}: both stay until the "
             "person settles it"
-        ),
-    )
+        )
+    return Applied(op=op, before=None, after=entry, changed=("added",), line=line)
 
 
 def _resolve(

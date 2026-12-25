@@ -42,6 +42,8 @@ from uuid import UUID, uuid4
 import httpx
 from scripts.eval.fre2004_outline import score as scorer
 
+from personal_agent.turn_message_context import bind_turn_message, reset_turn_message
+
 _HERE = Path(__file__).parent
 _STORY = _HERE / "life_story.json"
 _ROOT = Path(__file__).resolve().parents[3]
@@ -482,6 +484,7 @@ class TurnRecord:
     tool_failures: int = 0
     hit_round_limit: bool = False
     final_text: str = ""
+    texts: list[str] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
 
@@ -492,6 +495,7 @@ class Metrics:
 
     turns: list[TurnRecord] = field(default_factory=list)
     changes_without_said: list[dict[str, Any]] = field(default_factory=list)
+    near_hints: int = 0
     refusals: Counter[str] = field(default_factory=Counter)
     contradictions_listed: int = 0
     inferred_adds: int = 0
@@ -530,6 +534,8 @@ def _watch_call(
     for item in results if isinstance(results, list) else []:
         if not isinstance(item, dict):
             continue
+        if item.get("ok") and "Near:" in str(item.get("line", "")):
+            metrics.near_hints += 1
         if item.get("ok") and item.get("op") == "contradict":
             metrics.contradictions_listed += 1
         elif item.get("ok") is False and item.get("code"):
@@ -560,60 +566,70 @@ async def play_conversation(
     """
     history: list[dict[str, Any]] = []
     raw: list[dict[str, Any]] = []
-    for turn in turns:
-        record = TurnRecord(number=turn.number, conversation=turn.conversation)
-        metrics.turns.append(record)
-        user = {"role": "user", "content": turn.text}
-        history.append(user)
-        raw.append({**user, "turn": turn.number})
-        texts: list[str] = []
-        for _ in range(max_rounds):
-            reply = await model.chat(
-                [{"role": "system", "content": system_prompt}, *history], tools.definitions()
-            )
-            record.rounds += 1
-            message = reply["message"]
-            usage = reply.get("usage") or {}
-            record.prompt_tokens += int(usage.get("prompt_tokens") or 0)
-            record.completion_tokens += int(usage.get("completion_tokens") or 0)
-            calls = message.get("tool_calls") or []
-            kept: dict[str, Any] = {"role": "assistant", "content": message.get("content") or ""}
-            if calls:
-                kept["tool_calls"] = calls
-            history.append(kept)
-            raw.append(
-                {
-                    **message,
-                    "role": "assistant",
-                    "turn": turn.number,
-                    "finish_reason": reply.get("finish_reason"),
-                }
-            )
-            if message.get("content"):
-                texts.append(str(message["content"]))
-            if not calls:
-                break
-            for call in calls:
-                function = call.get("function") or {}
-                name, arguments = (
-                    str(function.get("name", "")),
-                    str(function.get("arguments") or ""),
+    restore = bind_turn_message(None)
+    try:
+        for turn in turns:
+            # The tool checks the quote of a correction against the message of this turn.
+            bind_turn_message(turn.text)
+            record = TurnRecord(number=turn.number, conversation=turn.conversation)
+            metrics.turns.append(record)
+            user = {"role": "user", "content": turn.text}
+            history.append(user)
+            raw.append({**user, "turn": turn.number})
+            texts: list[str] = []
+            for _ in range(max_rounds):
+                reply = await model.chat(
+                    [{"role": "system", "content": system_prompt}, *history], tools.definitions()
                 )
-                outcome = await tools.call(name, arguments, turn=turn.number)
-                record.tool_calls += 1
-                record.tool_failures += 0 if outcome.ok else 1
-                _watch_call(metrics, turn.number, name, arguments, outcome)
-                result = {
-                    "role": "tool",
-                    "tool_call_id": call.get("id"),
-                    "content": outcome.content,
+                record.rounds += 1
+                message = reply["message"]
+                usage = reply.get("usage") or {}
+                record.prompt_tokens += int(usage.get("prompt_tokens") or 0)
+                record.completion_tokens += int(usage.get("completion_tokens") or 0)
+                calls = message.get("tool_calls") or []
+                kept: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": message.get("content") or "",
                 }
-                history.append(result)
-                raw.append({**result, "turn": turn.number, "tool_name": name})
-        else:
-            record.hit_round_limit = True
-        record.final_text = texts[-1] if texts else ""
-        record.questions = sum(text.count("?") for text in texts)
+                if calls:
+                    kept["tool_calls"] = calls
+                history.append(kept)
+                raw.append(
+                    {
+                        **message,
+                        "role": "assistant",
+                        "turn": turn.number,
+                        "finish_reason": reply.get("finish_reason"),
+                    }
+                )
+                if message.get("content"):
+                    texts.append(str(message["content"]))
+                if not calls:
+                    break
+                for call in calls:
+                    function = call.get("function") or {}
+                    name, arguments = (
+                        str(function.get("name", "")),
+                        str(function.get("arguments") or ""),
+                    )
+                    outcome = await tools.call(name, arguments, turn=turn.number)
+                    record.tool_calls += 1
+                    record.tool_failures += 0 if outcome.ok else 1
+                    _watch_call(metrics, turn.number, name, arguments, outcome)
+                    result = {
+                        "role": "tool",
+                        "tool_call_id": call.get("id"),
+                        "content": outcome.content,
+                    }
+                    history.append(result)
+                    raw.append({**result, "turn": turn.number, "tool_name": name})
+            else:
+                record.hit_round_limit = True
+            record.final_text = texts[-1] if texts else ""
+            record.texts = texts
+            record.questions = sum(text.count("?") for text in texts)
+    finally:
+        reset_turn_message(restore)
     return raw
 
 
@@ -850,13 +866,23 @@ async def run_check(
             error = str(exc)
     export = await export_outline(user_id)
     report = scorer.score(story, export)
-    summary = summarise(metrics, report, error=error, prompt_chars=len(prompt))
+    noticed = scorer.noticed_not_recorded(
+        story, report, [text for t in metrics.turns for text in t.texts]
+    )
+    summary = summarise(
+        metrics, report, error=error, prompt_chars=len(prompt), noticed_not_recorded=noticed
+    )
     _write(out, conversations, export, report, summary, run_info or {})
     return summary
 
 
 def summarise(
-    metrics: Metrics, report: Mapping[str, Any], *, error: str | None, prompt_chars: int
+    metrics: Metrics,
+    report: Mapping[str, Any],
+    *,
+    error: str | None,
+    prompt_chars: int,
+    noticed_not_recorded: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Collect the numbers of the run.
 
@@ -865,6 +891,7 @@ def summarise(
         report: The result of ``score.score``.
         error: The reason that the run stopped early, or ``None``.
         prompt_chars: The size of the system prompt.
+        noticed_not_recorded: The ids of the contradictions that an answer names and the outline lacks.
 
     Returns:
         A JSON-ready dict.
@@ -883,6 +910,9 @@ def summarise(
         "inferred_adds": metrics.inferred_adds,
         "contradictions_listed_by_the_model": metrics.contradictions_listed,
         "contradictions_kept_by_the_score": report["contradictions"]["kept"],
+        "contradictions_noticed_not_recorded": list(noticed_not_recorded),
+        "near_hints": metrics.near_hints,
+        "dates_coarse": report["dates"].get("coarse", []),
         "refusals": dict(metrics.refusals),
         "tool_calls": sum(t.tool_calls for t in metrics.turns),
         "tool_failures": sum(t.tool_failures for t in metrics.turns),

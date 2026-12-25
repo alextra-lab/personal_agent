@@ -79,7 +79,7 @@ def test_the_story_has_the_demanded_shape(story: dict[str, Any]) -> None:
     # The truth for the scorer holds the words that the script says.
     said = " ".join(s["say"] for s in script).lower()
     for fact in story["facts"]:
-        assert all(w in said for w in fact["words"]), fact["id"]
+        assert all(any(a in said for a in w.split("|")) for w in fact["words"]), fact["id"]
     assert "@" not in said and "http" not in said
 
 
@@ -88,7 +88,11 @@ def test_the_words_of_the_truth_name_one_statement_each(story: dict[str, Any]) -
     said = {s["id"]: s["say"].lower() for s in story["script"]}
 
     def hits(words: Sequence[str]) -> list[str]:
-        return sorted(k for k, v in said.items() if all(w.lower() in v for w in words))
+        return sorted(
+            k
+            for k, v in said.items()
+            if all(any(a in v for a in w.lower().split("|")) for w in words)
+        )
 
     for fact in story["facts"]:
         assert hits(fact["words"]) == [fact["id"]], fact["id"]

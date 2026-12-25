@@ -104,6 +104,7 @@ async def _call(
     *,
     author: str = "assistant",
     session_id: UUID | None = None,
+    turn_text: str | None = None,
 ) -> store.CallResult:
     full = [{"reason": "the person said it", "basis": "said", **op} for op in ops]
     result = await store.apply_ops(
@@ -113,6 +114,7 @@ async def _call(
         author=author,  # type: ignore[arg-type]
         session_id=session_id,
         trace_id="t" * 32,
+        turn_text=turn_text,
     )
     assert result is not None
     return result
@@ -157,13 +159,22 @@ async def test_each_operation_is_stored_and_logged_with_the_whole_old_and_new_va
         uid,
         outline,
         [
-            {"op": "correct", "n": 2, "v": 1, "when": "1995", "from": "1995", "to": "1995"},
+            {
+                "op": "correct",
+                "n": 2,
+                "v": 1,
+                "when": "1995",
+                "from": "1995",
+                "to": "1995",
+                "quote": "No, I left school in 1995, not in 1994.",
+            },
             {"op": "move", "n": 1, "v": 1, "section": "School years", "after": 0},
             {"op": "ask", "text": "Who moved with you?", "about": 1},
-            {"op": "contradict", "a": 1, "b": 2, "text": "Two dates for leaving."},
+            {"op": "contradict", "a": 2, "title": "Left school in 1996", "from": "1996"},
             {"op": "retire", "n": 2, "v": 2},
         ],
         session_id=sid,
+        turn_text="No, I left school in 1995, not in 1994. Or was it 1996? I do not know.",
     )
     assert [r.applied is not None for r in second.results] == [True, True, True, True, False]
     assert second.results[4].code == "in_open_contradiction", (
@@ -172,7 +183,10 @@ async def test_each_operation_is_stored_and_logged_with_the_whole_old_and_new_va
     entries = {e.n: e for e in await store.load_entries(uid, outline.id) or []}
     assert entries[1].section == "School years" and entries[1].version == 2
     assert entries[2].state == "active" and entries[2].version == 2
-    assert entries[3].kind == "question" and entries[4].kind == "contradiction"
+    assert entries[3].kind == "question" and entries[4].kind == "entry"
+    assert entries[5].kind == "contradiction" and entries[5].links == (2, 4)
+    assert second.results[3].as_json()["also"] == [4], "the statement was made with the link"
+    assert entries[4].title == "Left school in 1996" and entries[4].when_to.year == 1996  # type: ignore[union-attr]
     assert (entries[2].when_from.year, entries[2].when_to.year) == (1995, 1995)  # type: ignore[union-attr]
     history = await store.history(uid, outline.id, 2) or []
     assert [c.new_version for c in history] == [2, 1]
@@ -269,8 +283,12 @@ async def test_undo_restores_the_old_value_as_a_new_version_and_keeps_the_log(
     uid = await _user(maker)
     outline = await store.create_outline(uid, "Life")
     await _call(uid, outline, [_add("Left school", when="1994")])
+    said = "No, I left school in 1995, not in 1994."
     await _call(
-        uid, outline, [{"op": "correct", "n": 1, "v": 1, "when": "1995", "text": "At sixteen."}]
+        uid,
+        outline,
+        [{"op": "correct", "n": 1, "v": 1, "when": "1995", "text": "At sixteen.", "quote": said}],
+        turn_text=said,
     )
     history = await store.history(uid, outline.id, 1) or []
     restored = await store.undo(uid, outline.id, history[0].id)
@@ -596,6 +614,45 @@ async def test_the_routes_list_read_change_history_undo_and_export(
         whole = (await client.get(f"/api/outlines/{oid}")).json()
         assert whole["sections"] == ["Childhood", "Work"]
         assert {e["n"]: e["version"] for e in whole["entries"]} == {1: 2, 2: 1, 3: 1}
+        assert whole["possible"] == [], "no two entries are near"
+        for title, when_from in (
+            ("Married in September 2008", "2008-09"),
+            ("Married in June 2008", "2008-06"),
+        ):
+            await client.post(
+                f"/api/outlines/{oid}/changes",
+                json={
+                    "ops": [
+                        {
+                            "op": "add",
+                            "section": "Family",
+                            "title": title,
+                            "from": when_from,
+                            "to": when_from,
+                            "reason": "r",
+                        }
+                    ]
+                },
+            )
+        near = (await client.get(f"/api/outlines/{oid}")).json()["possible"]
+        assert near == [{"a": 4, "b": 5}], "the page lists the pair that nobody answered"
+        both = await client.post(
+            f"/api/outlines/{oid}/changes",
+            json={
+                "ops": [
+                    {
+                        "op": "contradict",
+                        "a": 4,
+                        "b": 5,
+                        "text": "Both can be true.",
+                        "note": "Two ceremonies.",
+                        "reason": "the owner said both can be true",
+                    }
+                ]
+            },
+        )
+        assert both.json()["results"][0]["ok"] is True
+        assert (await client.get(f"/api/outlines/{oid}")).json()["possible"] == []
         history = (await client.get(f"/api/outlines/{oid}/entries/1/history")).json()
         assert [c["new_version"] for c in history["changes"]] == [2, 1]
         assert history["changes"][0]["by"] == "owner"
@@ -617,8 +674,8 @@ async def test_the_routes_list_read_change_history_undo_and_export(
         ):
             assert fragment in md.text
         exported = (await client.get(f"/api/outlines/{oid}/export?format=json")).json()
-        assert [e["n"] for e in exported["entries"]] == [1, 2, 3]
-        assert len(exported["changes"]) == 5
+        assert [e["n"] for e in exported["entries"]] == [1, 2, 3, 4, 5, 6]
+        assert len(exported["changes"]) == 8
         assert {e["id"] for e in exported["entries"]} and exported["outline"]["title"] == "My life"
         patched = await client.patch(f"/api/outlines/{oid}", json={"visibility": "group"})
         assert patched.json()["visibility"] == "group"

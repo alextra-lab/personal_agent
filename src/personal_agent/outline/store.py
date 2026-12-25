@@ -181,6 +181,8 @@ class OpResult:
                 "changed": list(self.applied.changed),
                 "line": self.applied.line,
             }
+            if self.applied.companions:
+                result["also"] = [c.after.n for c in self.applied.companions]
             if self.applied.notes:
                 result["notes"] = list(self.applied.notes)
             return result
@@ -663,6 +665,7 @@ async def apply_ops(
     author: Author,
     session_id: UUID | None,
     trace_id: str | None,
+    turn_text: str | None = None,
 ) -> CallResult | None:
     """Apply the operations of one call to an outline, in order, in one transaction.
 
@@ -676,6 +679,8 @@ async def apply_ops(
         author: ``assistant`` for the tool, ``owner`` for the page.
         session_id: The conversation, when known.
         trace_id: The turn, when known.
+        turn_text: The message of the person in this turn, to check the ``quote`` of a correction.
+            ``None`` for a change from the page, or when it is not known.
 
     Returns:
         The results, or ``None`` when the caller does not own the outline.
@@ -693,7 +698,9 @@ async def apply_ops(
         if locked is None:
             return None
         outline = _outline(locked, user_id)
-        state = OutlineState(outline.id, await _load(db, outline.id), outline.next_num)
+        state = OutlineState(
+            outline.id, await _load(db, outline.id), outline.next_num, turn_text=turn_text
+        )
         results: list[OpResult] = []
         for index, item in enumerate(parsed):
             if isinstance(item, OpInvalid):
@@ -712,6 +719,8 @@ async def apply_ops(
                     )
                 )
                 continue
+            for companion in applied.companions:
+                await _write(db, outline.id, companion, author, session_id, trace_id)
             await _write(db, outline.id, applied, author, session_id, trace_id)
             results.append(OpResult(index, item.name, applied=applied))
         if any(r.applied is not None for r in results):

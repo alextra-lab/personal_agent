@@ -26,6 +26,7 @@ from personal_agent.outline.model import MAX_OPS_PER_CALL, OpInvalid, parse_ops
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.contract import ToolError, error_codes
 from personal_agent.tools.types import ToolDefinition, ToolParameter
+from personal_agent.turn_message_context import current_turn_message
 
 log = get_logger(__name__)
 
@@ -444,6 +445,10 @@ _OPS_SCHEMA: dict[str, Any] = {
             "about": {"type": "integer", "minimum": 1},
             "keep": {"type": "integer", "minimum": 1},
             "note": {"type": "string"},
+            "quote": {
+                "type": "string",
+                "description": "correct: the exact words of the person in this turn that take the old value back.",
+            },
         },
     },
 }
@@ -492,6 +497,7 @@ async def outline_change_executor(
             author="assistant",
             session_id=_session_uuid(ctx),
             trace_id=ctx.trace_id,
+            turn_text=current_turn_message(),
         )
     except SQLAlchemyError as exc:
         raise _unavailable(exc, ctx) from exc
@@ -527,15 +533,23 @@ outline_change_tool = ToolDefinition(
         "Change the living outline of the person, one entry at a time. `ops` is a list of at most "
         "12 small operations. Each has a reason and changes one entry. "
         "add: a new entry (section, title, text, when, from, to, people, places, certainty, after). "
-        "correct: change fields of one entry (n, v, and the fields). "
+        "The result names near entries: if both cannot be true, send contradict. "
+        "correct: change fields of one entry (n, v, and the fields). Replacing a date, a place or "
+        "words of a statement needs quote, the exact words of the person in this turn, with their "
+        "sign that the old value was wrong (no, sorry, I meant ...). A detail that fills a gap "
+        "needs none. "
         "move: change the section or the place of one entry (n, v, section, after). "
-        "retire: hide one entry; it stays readable (n, v). "
+        "retire: hide one entry; it stays readable (n, v). Also takes back a contradiction that links "
+        "entries with nothing in common. "
         "ask: add an open question (text, about). "
-        "contradict: list two entries that disagree (a, b, text); both stay. "
+        "contradict: a statement that disagrees with an entry that exists. Send a (the entry) and "
+        "the new statement (title, text, when, from, to, people, places): the program makes its "
+        "entry and links both. Or send a and b, two entries that exist, with text and optional "
+        "note. Both stay. Entries with nothing in common are refused. "
         "resolve: close a question or a contradiction after the person said how (n, v, note, keep). "
         "basis is `said` when the person said it in this conversation, `inferred` when you "
         "concluded it yourself. An inferred add is stored as to check. A correct, retire or resolve "
-        "needs `said`. Two statements that disagree go to contradict, never to correct. "
+        "needs `said`. "
         "A change to an entry needs the v that you read. A stale v is refused and the result shows "
         "the current entry. A refused operation changes nothing and does not stop the others. "
         "The result has one line for each applied change: tell the person. "

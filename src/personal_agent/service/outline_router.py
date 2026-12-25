@@ -43,6 +43,7 @@ from personal_agent.outline.model import (
     Visibility,
     parse_ops,
 )
+from personal_agent.outline.near import possible_pairs
 from personal_agent.service.auth import RequestUser, get_request_user
 from personal_agent.telemetry import get_logger
 from personal_agent.telemetry.trace import read_or_mint_trace_id
@@ -206,8 +207,9 @@ async def read_outline(
         request_user: The caller.
 
     Returns:
-        ``outline``, ``sections`` (in order) and ``entries``. Each entry holds its ``id``, number ``n``,
-        ``version`` and every field.
+        ``outline``, ``sections`` (in order), ``entries`` and ``possible``. Each entry holds its ``id``,
+        number ``n``, ``version`` and every field. ``possible`` lists the pairs of entries (``a``, ``b``)
+        that look as if they cannot both be true and that nobody has answered.
 
     Raises:
         HTTPException: 404 when the switch is off, or the outline is not the caller's and not a group outline.
@@ -227,6 +229,7 @@ async def read_outline(
         "outline": row.as_json(),
         "sections": list(seen),
         "entries": [render.entry_export(e) for e in ordered],
+        "possible": [{"a": a.n, "b": b.n} for a, b in possible_pairs(ordered)],
     }
 
 

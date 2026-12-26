@@ -22,7 +22,7 @@ from personal_agent.service.database import AsyncSessionLocal
 #: The most picture places of one answer (ticket: 8).
 MAX_PER_ANSWER = 8
 
-PictureStatus = Literal["ok", "failed"]
+PictureStatus = Literal["ok", "failed", "expired"]
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,8 @@ class PictureMeta:
         title: The title.
         site: The site name.
         page_url: The page address.
-        status: ``ok`` (bytes stored) or ``failed`` (title and link only).
+        status: ``ok`` (bytes stored), ``failed`` (title and link only) or ``expired`` (the retention
+            ended: nothing of the search result is left).
         width: Width, or ``None``.
         height: Height, or ``None``.
     """
@@ -84,7 +85,7 @@ def _meta(row: object) -> PictureMeta:
         title=str(m["title"]),
         site=str(m["site"]),
         page_url=str(m["page_url"]),
-        status="ok" if m["status"] == "ok" else "failed",
+        status="ok" if m["status"] == "ok" else "expired" if m["status"] == "expired" else "failed",
         width=m["width"],
         height=m["height"],
     )
@@ -93,7 +94,7 @@ def _meta(row: object) -> PictureMeta:
 _META_COLUMNS = (
     "p.id, p.position, p.subject, p.title, p.site, p.page_url, p.status, p.width, p.height"
 )
-#: A picture is readable while its row is not past its end and its conversation is not purged.
+#: The bytes are readable while the row is not past its end and its conversation is not purged.
 _LIVE = "p.expires_at > NOW() AND s.purged_at IS NULL"
 
 
@@ -190,27 +191,48 @@ async def add_pictures(
 async def list_for_answer(user_id: UUID, session_id: UUID, trace_id: str) -> list[PictureMeta]:
     """List the picture places of one answer, in order, without bytes.
 
+    A place past its end date shows nothing of the search result, even before the sweep clears it. When
+    every place of the answer has ended, the list is one ``expired`` place with empty text.
+
     Args:
         user_id: The caller. Rows of another user are not returned.
         session_id: The conversation.
         trace_id: The turn.
 
     Returns:
-        The places. Empty for another user, a purged conversation, or an answer with none.
+        The live places in order; or one ``expired`` place; or empty for another user, a purged
+        conversation, or an answer with none.
     """
     async with AsyncSessionLocal() as db:
         rows = (
             await db.execute(
                 text(
-                    f"SELECT {_META_COLUMNS} FROM chat_pictures p "  # noqa: S608 — constant columns
+                    f"SELECT {_META_COLUMNS}, "  # noqa: S608 — constant columns
+                    "(p.expires_at <= NOW() OR p.status = 'expired') AS gone "
+                    "FROM chat_pictures p "
                     "JOIN sessions s ON s.session_id = p.session_id "
-                    f"WHERE p.user_id = :u AND p.session_id = :s AND p.trace_id = :t AND {_LIVE} "
-                    "ORDER BY p.position"
+                    "WHERE p.user_id = :u AND p.session_id = :s AND p.trace_id = :t "
+                    "AND s.purged_at IS NULL ORDER BY p.position"
                 ),
                 {"u": user_id, "s": session_id, "t": trace_id},
             )
         ).all()
-    return [_meta(r) for r in rows]
+    live = [_meta(r) for r in rows if not r._mapping["gone"]]
+    if live or not rows:
+        return live
+    return [
+        PictureMeta(
+            id=rows[0]._mapping["id"],
+            position=1,
+            subject="",
+            title="",
+            site="",
+            page_url="",
+            status="expired",
+            width=None,
+            height=None,
+        )
+    ]
 
 
 async def read_bytes(user_id: UUID, picture_id: UUID) -> bytes | None:
@@ -239,21 +261,31 @@ async def read_bytes(user_id: UUID, picture_id: UUID) -> bytes | None:
 
 
 async def purge_expired(now: datetime | None = None) -> int:
-    """Delete the pictures past their end date and those of a purged conversation.
+    """Clear the pictures past their end date and delete those of a purged conversation.
+
+    A row past its end keeps no byte and nothing of the search result (subject, title, site, link): it
+    becomes an ``expired`` place, so the app can say that the pictures are gone. A row of a purged
+    conversation is deleted.
 
     Args:
         now: Override of the clock, for tests. Defaults to the database clock.
 
     Returns:
-        The number of rows deleted.
+        The number of rows cleared or deleted.
     """
     async with AsyncSessionLocal() as db, db.begin():
-        result = await db.execute(
+        deleted = await db.execute(
             text(
                 "DELETE FROM chat_pictures p USING sessions s "
-                "WHERE s.session_id = p.session_id "
-                "AND (p.expires_at <= COALESCE(:now, NOW()) OR s.purged_at IS NOT NULL)"
+                "WHERE s.session_id = p.session_id AND s.purged_at IS NOT NULL"
+            )
+        )
+        cleared = await db.execute(
+            text(
+                "UPDATE chat_pictures SET status = 'expired', content = NULL, width = NULL, "
+                "height = NULL, subject = '', title = '', site = '', page_url = '' "
+                "WHERE status <> 'expired' AND expires_at <= COALESCE(:now, NOW())"
             ),
             {"now": now},
         )
-    return int(result.rowcount or 0)  # type: ignore[attr-defined]
+    return int(deleted.rowcount or 0) + int(cleared.rowcount or 0)  # type: ignore[attr-defined]

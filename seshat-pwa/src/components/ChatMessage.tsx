@@ -5,6 +5,7 @@ import { useState } from 'react';
 import type { ChatMessage as ChatMessageType, ToolCall } from '@/lib/types';
 import type { NoteToolStep } from '@/lib/turn-notes';
 import { MarkdownContent } from './MarkdownContent';
+import { MessagePictures, turnShowedPictures } from './MessagePictures';
 import { TurnNotes } from './TurnNotes';
 import { TurnRating } from './TurnRating';
 import { TurnSummaryPanel } from './TurnSummaryPanel';
@@ -156,6 +157,8 @@ export function ChatMessage({ message, sessionId, liveTools }: ChatMessageProps)
       {(message.content.length > 0 || !message.notes?.length) && (
         <MarkdownContent content={message.content} />
       )}
+
+      <MessagePictures sessionId={sessionId} traceId={message.traceId} expected={turnShowedPictures(message.phaseSummary?.tools)} />
 
       {/* Tool call badges — message.toolCalls is not populated by the live
           stream today (useAgentStream routes tool state through activeTools /

@@ -29,7 +29,7 @@ _EXTERNAL_DIR = _REPO / "docs" / "external-skills"
 
 # The ADR-0156 migration table, as amended by A4 (FRE-1596): 11 agent skills, 3 external skills.
 # FRE-1590 moved artifact-design to docs/reference/artifact-builder/ (the builder's prompt source,
-# no skill). FRE-2004 added living-outline (shown only with the switch ``outline_enabled`` on).
+# no skill). FRE-2004 added living-outline (shown only with the switch ``outline_enabled`` on). FRE-2006 added show-pictures (switch ``pictures_enabled``).
 _AGENT_SKILLS = frozenset(
     {
         "graph-inspection",
@@ -38,6 +38,7 @@ _AGENT_SKILLS = frozenset(
         "log-search",
         "mermaid-diagrams",
         "model-latency",
+        "show-pictures",
         "sequential-thinking",
         "service-health",
         "spend-and-tokens",

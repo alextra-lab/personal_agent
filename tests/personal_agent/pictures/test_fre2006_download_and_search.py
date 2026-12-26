@@ -4,6 +4,8 @@ The picture server is an ``httpx.MockTransport``. The private-target check runs 
 literals (no DNS), and with a patched resolver for the fake host names.
 """
 
+# ruff: noqa: D103, D101, D102, D107
+
 from __future__ import annotations
 
 import io
@@ -11,8 +13,8 @@ from collections.abc import AsyncIterator, Callable
 
 import httpx
 import pytest
-from pydantic import SecretStr
 from PIL import Image
+from pydantic import SecretStr
 
 from personal_agent.config import settings
 from personal_agent.pictures import download, search
@@ -162,7 +164,9 @@ async def test_an_error_status_is_a_failure() -> None:
 
 async def test_an_announced_length_over_the_limit_is_refused_without_reading_the_body() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, headers={"content-length": str(MAX_DOWNLOAD_BYTES + 1)}, content=b"x")
+        return httpx.Response(
+            200, headers={"content-length": str(MAX_DOWNLOAD_BYTES + 1)}, content=b"x"
+        )
 
     async with _client(handler) as client:
         with pytest.raises(PictureRefused) as err:

@@ -5,6 +5,8 @@ real table is tested in ``test_fre2006_db.py``). Acceptance: one call, several s
 a failed picture keeps its place; at most 2 for each subject and 8 for each answer; the deadline.
 """
 
+# ruff: noqa: D103, D101, D102, D107
+
 from __future__ import annotations
 
 import asyncio
@@ -169,9 +171,14 @@ async def test_three_subjects_give_a_labeled_row_in_the_order_named_in_one_call(
     out = await tool.show_pictures_executor(["Eiffel Tower", "Notre-Dame", "Louvre"], ctx=_ctx())
     assert time.monotonic() - started < 5
     assert [s["subject"] for s in out["subjects"]] == ["Eiffel Tower", "Notre-Dame", "Louvre"]  # type: ignore[index]
-    assert [m.subject for m in fake_store.rows] == ["Eiffel Tower"] * 2 + ["Notre-Dame"] * 2 + ["Louvre"] * 2
+    assert [m.subject for m in fake_store.rows] == ["Eiffel Tower"] * 2 + ["Notre-Dame"] * 2 + [
+        "Louvre"
+    ] * 2
     assert [m.position for m in fake_store.rows] == [1, 2, 3, 4, 5, 6]
-    assert all(m.title and m.site == "pages.example.test" and m.page_url.startswith("https://") for m in fake_store.rows)
+    assert all(
+        m.title and m.site == "pages.example.test" and m.page_url.startswith("https://")
+        for m in fake_store.rows
+    )
     assert all(i.webp and i.width and i.height for i in fake_store.new)
     assert out["shown"] == 6
     # One vendor request for each subject, and every one asked for strict safe search.
@@ -179,7 +186,9 @@ async def test_three_subjects_give_a_labeled_row_in_the_order_named_in_one_call(
     assert {r.url.params["safesearch"] for r in world.searches} == {"strict"}
     # The cost of each billed request is recorded, with its own model id and purpose.
     assert [c["purpose"] for c in costs] == ["picture_search"] * 3
-    assert {c["model"] for c in costs} == {"brave/images"} and {c["provider"] for c in costs} == {"brave"}
+    assert {c["model"] for c in costs} == {"brave/images"} and {c["provider"] for c in costs} == {
+        "brave"
+    }
     assert all(c["cost_usd"] == settings.brave_search_cost_per_call_usd for c in costs)
 
 
@@ -203,9 +212,20 @@ async def test_the_result_for_the_model_holds_titles_and_links_but_no_bytes(
     "bad",
     [
         pytest.param(lambda: httpx.Response(404), id="404"),
-        pytest.param(lambda: httpx.Response(200, content=b'<svg xmlns="http://www.w3.org/2000/svg"/>', headers={"content-type": "image/png"}), id="svg-as-png"),
-        pytest.param(lambda: httpx.Response(200, content=b"plain text, no picture"), id="not-a-picture"),
-        pytest.param(lambda: httpx.Response(200, content=b"\x00" * (10 * 1024 * 1024 + 1)), id="too-large"),
+        pytest.param(
+            lambda: httpx.Response(
+                200,
+                content=b'<svg xmlns="http://www.w3.org/2000/svg"/>',
+                headers={"content-type": "image/png"},
+            ),
+            id="svg-as-png",
+        ),
+        pytest.param(
+            lambda: httpx.Response(200, content=b"plain text, no picture"), id="not-a-picture"
+        ),
+        pytest.param(
+            lambda: httpx.Response(200, content=b"\x00" * (10 * 1024 * 1024 + 1)), id="too-large"
+        ),
     ],
 )
 async def test_a_picture_that_fails_keeps_its_place_with_title_and_link(
@@ -218,7 +238,11 @@ async def test_a_picture_that_fails_keeps_its_place_with_title_and_link(
     world.results = {"Louvre": ["/bad.jpg"]}
     out = await tool.show_pictures_executor(["Louvre"], ctx=_ctx())
     [meta] = fake_store.rows
-    assert meta.status == "failed" and meta.title == "Louvre 1" and meta.page_url.startswith("https://")
+    assert (
+        meta.status == "failed"
+        and meta.title == "Louvre 1"
+        and meta.page_url.startswith("https://")
+    )
     assert fake_store.new[0].webp is None
     assert out["subjects"][0]["pictures"][0]["shown"] is False  # type: ignore[index]
     assert out["shown"] == 0
@@ -248,7 +272,10 @@ async def test_one_good_and_one_failed_shows_both_places(
 
 
 async def test_a_private_address_in_a_result_is_never_requested(
-    world: FakeWorld, fake_store: FakeStore, costs: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    world: FakeWorld,
+    fake_store: FakeStore,
+    costs: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def only_private(hostname: str) -> bool:
         return hostname == "img.example.test"
@@ -361,7 +388,10 @@ async def test_a_plan_without_images_is_a_clear_failure_and_is_not_billed(
 
 
 async def test_no_key_is_a_clear_failure(
-    world: FakeWorld, fake_store: FakeStore, costs: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    world: FakeWorld,
+    fake_store: FakeStore,
+    costs: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "brave_api_key", None)
     with pytest.raises(tool.PicturesToolError) as err:
@@ -384,7 +414,9 @@ async def test_no_key_is_a_clear_failure(
         (5, []),
     ],
 )
-async def test_subjects_are_read_from_a_list_json_text_or_lines(raw: object, expected: list[str]) -> None:
+async def test_subjects_are_read_from_a_list_json_text_or_lines(
+    raw: object, expected: list[str]
+) -> None:
     assert tool.parse_subjects(raw) == expected
 
 
@@ -394,7 +426,9 @@ async def test_no_subject_is_a_failure(world: FakeWorld, fake_store: FakeStore) 
     assert err.value.code == "missing_subjects"
 
 
-async def test_a_call_with_no_user_or_session_is_refused(world: FakeWorld, fake_store: FakeStore) -> None:
+async def test_a_call_with_no_user_or_session_is_refused(
+    world: FakeWorld, fake_store: FakeStore
+) -> None:
     for ctx in (
         TraceContext(trace_id=TRACE, user_id=None, session_id=str(SESSION)),
         TraceContext(trace_id=TRACE, user_id=USER, session_id=None),
@@ -418,4 +452,9 @@ async def test_the_definition_is_skill_provided_and_its_subjects_are_private() -
     d = tool.show_pictures_tool
     assert d.skill_provided and d.requires_approval is False
     assert d.parameters[0].private is True
-    assert d.error_codes == {"missing_subjects", "no_conversation", "answer_full", "search_unavailable"}
+    assert d.error_codes == {
+        "missing_subjects",
+        "no_conversation",
+        "answer_full",
+        "search_unavailable",
+    }

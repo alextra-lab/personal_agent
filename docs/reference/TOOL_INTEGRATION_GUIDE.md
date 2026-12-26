@@ -249,6 +249,7 @@ the live list. Some tools register only when a setting enables them (see the las
 | `probe_services` | `service_probe.py` | — | FRE-1803 (runs `skills/service-health/scripts/probe_services.py` through the FRE-1732 credential path) | always (skill-provided: the main model after it loads `service-health`; among helpers only `general`; not in the planner prompt) |
 | `price_check` | `price_check.py` | — | FRE-1988 (reads the public price pages through the guarded client; `config/pricing_sources.yaml`) | always (skill-provided: the main model after it loads `spend-and-tokens`; no helper) |
 | `outline_read`, `outline_change` | `outline.py` | — | FRE-2004 (the living outline: `docs/reference/LIVING_OUTLINE.md`) | only with `AGENT_OUTLINE_ENABLED` on (skill-provided: the main model after it loads `living-outline`; no helper) |
+| `show_pictures` | `pictures.py` | — | FRE-2006 (pictures in the chat: `docs/reference/PICTURES.md`) | only with `AGENT_PICTURES_ENABLED` on (skill-provided: the main model after it loads `show-pictures`; no helper) |
 | `create_linear_issue`, `find_linear_issues`, `list_linear_projects`, `create_linear_project` | `linear.py` | — | FRE-224 | always |
 | `read_skill` | `read_skill.py` | — | ADR-0156 D3.3, FRE-1577 | always |
 | `notes_write`, `notes_search` | `notes_tools.py` | — | FRE-227 | when the three `r2_*` credentials are set |

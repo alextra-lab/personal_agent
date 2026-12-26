@@ -66,10 +66,10 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # FRE-2005: the web_search rule is 40 characters longer (about 10 tokens on every call). Measured gain:
 # a search before the answer in 58 of 60 fact questions, 24 before, and none in 20 that need none.
 # FRE-2006: pictures in the chat. The fixture sets ``pictures_enabled``: the skill adds one catalog line and one
-# name in the ``read_skill`` list, 150 characters in all (about 38 tokens on every call). Measured 62,657
-# before and 62,807 after. The tool is skill-provided, so its definition is not in the first call. The limit
+# name in the ``read_skill`` list, 152 characters in all (about 39 tokens on every call). Measured 62,657
+# before and 62,809 after. The tool is skill-provided, so its definition is not in the first call. The limit
 # is the new size plus 3.
-LIMIT_CHARS = 62_810
+LIMIT_CHARS = 62_812
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call

@@ -2,7 +2,7 @@
 name: show-pictures
 description: >-
   Shows pictures in the chat, with the source of each. Use when the person asks to see something.
-  Not for decoration.
+  Not for `web_search`.
 metadata:
   provides-tools: show_pictures
   requires-setting: pictures_enabled
@@ -17,6 +17,11 @@ metadata:
 - At most 2 pictures for each subject and 8 for each answer. The program enforces it. Do not call again to get more.
 - The app shows the pictures under your answer, each with its title, its site and a link. Do not write picture links or Markdown images yourself.
 - After the call, write the answer as usual. Say in one short line what the pictures show, in the same order. Do not describe what you cannot see: you read the titles, not the pictures.
+
+## Success
+
+- The pictures came in the order of the request, each with its title and its source, and the answer says in one line what they show.
+- No picture was shown that the person did not ask for.
 
 ## Recovery
 

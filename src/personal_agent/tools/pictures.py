@@ -361,7 +361,7 @@ show_pictures_tool = ToolDefinition(
         "Show pictures in the chat: one search with all the subjects, in the order the person named "
         "them. The server fetches and stores the pictures, and the app shows them under your answer "
         "with their source. At most 2 for each subject and 8 for each answer. Use it only when the "
-        "person asks to see something. Example: show_pictures(subjects=['Eiffel Tower', 'Notre-Dame'])."
+        "person asks to see something. Not for `web_search`. Example: show_pictures(subjects=['Eiffel Tower', 'Notre-Dame'])."
     ),
     category="read_only",
     parameters=[

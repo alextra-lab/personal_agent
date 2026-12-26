@@ -5,6 +5,8 @@ the web sends: SVG with a PNG content type, a decompression bomb with a small he
 picture with EXIF, XMP and an ICC profile, an EPS file (Pillow would start Ghostscript for it).
 """
 
+# ruff: noqa: D103, D101, D102, D107
+
 from __future__ import annotations
 
 import io

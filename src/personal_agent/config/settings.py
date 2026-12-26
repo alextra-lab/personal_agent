@@ -279,12 +279,14 @@ class AppConfig(BaseSettings):
         ),
     )
     pictures_retention_days: int = Field(
-        default=90,
+        default=7,
         ge=1,
         le=365,
         description=(
-            "Days that a stored picture is kept (FRE-2006). A sweep deletes the row and its bytes "
-            "after this time, and at once when the conversation was purged by the session retention."
+            "Days that a stored picture is kept (FRE-2006), with its title, site and link from the search "
+            "result. The terms of Brave allow transient storage of search results only, so the default is 7 "
+            "days. After it the sweep clears the bytes, the title, the site and the link, and the app shows "
+            "'Pictures expired. Ask again to see them.' A purged conversation loses its rows at once."
         ),
     )
     pictures_deadline_seconds: int = Field(

@@ -796,6 +796,24 @@ models:
     output_cost_per_token: 0.00001    # $10/MTok
 
 
+  # ── Second judge of the facts check (FRE-2011, trial) ───────────
+  # Nemotron 3.5 Decision 8B on the local model server. It answers only POST /v1/systemone, so its
+  # kind is `decision`: no chat role binds it and no picker offers it (both compare the kind). The
+  # facts check names it by key in AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY and sends it the decision
+  # question of FRE-2009 in its own pass after the first judge. It sleeps after 60 s idle and needs
+  # about 1.3 s for its first call.
+  nemotron-3.5-decision-8b:
+    kind: decision
+    provider: slm_local
+    id: "nvidia/nemotron-3.5-decision-8b"
+    status: preview
+    summary: "Nemotron 3.5 Decision 8B, second judge of the facts check (FRE-2011 trial), systemone only"
+    context_length: 32768
+    max_concurrency: 1
+    default_timeout: 30
+    supports_function_calling: false
+    endpoint: "https://slm.example.com/v1"
+
   # ── Embedding Model (Seshat Memory — ADR-0035) ─────────────────
   embedding:
     kind: embedding

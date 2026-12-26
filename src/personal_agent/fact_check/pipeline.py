@@ -28,6 +28,7 @@ from personal_agent.fact_check.passages import Passage
 from personal_agent.fact_check.plain import MAX_PLAIN_CHARS, clean_plain
 from personal_agent.fact_check.quote import locate
 from personal_agent.fact_check.rule import Limits, Reading, Verdict, needs_loop, supports, verdict
+from personal_agent.fact_check.slm import ModelUnavailableError
 
 #: At most this many statements for one answer (the main claim and two more).
 MAX_STATEMENTS = 3
@@ -41,6 +42,10 @@ MAX_QUERY_CHARS = 120
 MAX_FOUND_CHARS = MAX_PLAIN_CHARS
 #: A statement with this probability or more of being private is not searched (the default of the setting).
 DEFAULT_PRIVATE_AT = 0.3
+#: The name of the judge in the stored result when the caller gives none (the runner gives the catalog key).
+DEFAULT_JUDGE_NAME = "judge"
+#: Which verdict wins when two judges differ: a red alarm of one judge stands, then the confirmation.
+_PRECEDENCE: tuple[Verdict, ...] = ("wrong", "values_differ", "confirmed", "unclear", "no_source")
 
 _ASSISTANT = re.compile(
     r"\b(assistant|language model|modèle de langage|knowledge (cutoff|base|update)|"
@@ -68,6 +73,29 @@ class Model(Protocol):
     def private(self, statement: str) -> Awaitable[float]:
         """Return the probability that the statement is about a private person or the user's own life."""
         ...
+
+
+class Judge(Protocol):
+    """A decision judge: the probabilities of the three choices for one passage."""
+
+    def decide(self, passage: str, statement: str) -> Awaitable[Reading]:
+        """Return the probabilities of the three choices for one passage."""
+        ...
+
+
+@dataclass(frozen=True)
+class SecondJudge:
+    """A second judge of the trial (FRE-2011): it reads the same passages after the first judge.
+
+    Attributes:
+        judge: The judge.
+        name: The key of its deployment, stored with each item.
+        limits: Its own thresholds.
+    """
+
+    judge: Judge
+    name: str
+    limits: Limits
 
 
 @dataclass(frozen=True)
@@ -146,6 +174,62 @@ class Source:
 
 
 @dataclass(frozen=True)
+class JudgeRun:
+    """What one judge read for one statement, and what it decided alone.
+
+    Attributes:
+        name: The key of the deployment of the judge.
+        limits: The thresholds that the judge used.
+        first: Its readings of the passages 1 to 3.
+        more: Its readings of the passages 4 to 6 (the safe loop; empty when it did not run).
+        verdict: The verdict of this judge alone.
+    """
+
+    name: str
+    limits: Limits
+    first: tuple[Reading, ...]
+    more: tuple[Reading, ...]
+    verdict: Verdict
+
+    def as_json(self) -> dict[str, str]:
+        """Return the entry of the item for the API: the judge and its own verdict, no probabilities."""
+        return {"name": self.name, "verdict": self.verdict}
+
+    def stored(self) -> dict[str, object]:
+        """Return the entry for the database column: verdict, thresholds and probabilities. No text."""
+
+        def rows(readings: Sequence[Reading]) -> list[list[float]]:
+            return [
+                [round(r.supported, 4), round(r.contradicted, 4), round(r.not_settled, 4)]
+                for r in readings
+            ]
+
+        return {
+            "name": self.name,
+            "verdict": self.verdict,
+            "against": self.limits.against,
+            "for": self.limits.support,
+            "readings": rows(self.first),
+            "more": rows(self.more),
+        }
+
+
+def combine(runs: Sequence[JudgeRun]) -> JudgeRun:
+    """Return the run that decides the item when several judges read it.
+
+    A red verdict of one judge stands (``wrong`` before ``values_differ``). Else ``confirmed`` when at least
+    one judge confirms, then ``unclear``, then ``no_source``. With equal verdicts the first judge decides.
+
+    Args:
+        runs: The runs, the first judge first. Not empty.
+
+    Returns:
+        The run whose verdict, readings and thresholds go with the item.
+    """
+    return min(runs, key=lambda run: _PRECEDENCE.index(run.verdict))
+
+
+@dataclass(frozen=True)
 class ItemResult:
     """The result for one statement.
 
@@ -157,6 +241,7 @@ class ItemResult:
         verdict: The verdict.
         found: The deciding sentence of a source (``wrong`` and ``values_differ`` only), or ``None``.
         sources: The links.
+        judges: What each judge read and decided alone, the first judge first.
     """
 
     statement: str
@@ -166,6 +251,7 @@ class ItemResult:
     verdict: Verdict
     found: str | None
     sources: tuple[Source, ...]
+    judges: tuple[JudgeRun, ...] = ()
 
 
 @dataclass
@@ -181,6 +267,9 @@ class Counts:
     verdicts: dict[str, int] = field(default_factory=dict)
     reason: str = ""
     private: int = 0
+    second_calls: int = 0
+    second_items: int = 0
+    second_down: str = ""
 
 
 def parse_split(raw: str, *, limit: int = MAX_STATEMENTS) -> list[Statement]:
@@ -325,6 +414,98 @@ async def _deciding_sentence(
     return None
 
 
+async def _read(
+    judge: Judge,
+    name: str,
+    statement: str,
+    chosen: Sequence[Passage],
+    limits: Limits,
+    counts: Counts,
+    *,
+    second: bool = False,
+) -> JudgeRun:
+    """Apply the whole rule of one judge to the passages: three passages, the type rule, the safe loop."""
+    first: list[Reading] = []
+    for passage in chosen[:3]:
+        first.append(await judge.decide(passage.text, statement))
+        counts.judge_calls += 1
+        counts.second_calls += second
+    more: list[Reading] = []
+    if needs_loop(statement, first, limits):
+        counts.loops += 1
+        for passage in chosen[3:6]:
+            more.append(await judge.decide(passage.text, statement))
+            counts.judge_calls += 1
+            counts.second_calls += second
+            if supports(more, limits):
+                break
+    return JudgeRun(
+        name, limits, tuple(first), tuple(more), verdict(statement, first, more, limits)
+    )
+
+
+@dataclass
+class _Draft:
+    """A statement after the search and the first judge, before the second judge and the item."""
+
+    statement: Statement
+    span: tuple[int, int] | None
+    chosen: Sequence[Passage]
+    runs: list[JudgeRun]
+
+
+async def _draft(
+    model: Model,
+    search: Search,
+    statement: Statement,
+    answer: str,
+    *,
+    today: date,
+    counts: Counts,
+    limits: Limits,
+    judge_name: str,
+) -> _Draft:
+    """Steps 3 and 4 for the first judge: the query, the search, the passages and the readings."""
+    span = locate(answer, statement.quote)
+    query = await write_query(model, statement.statement)
+    found = await search(query)
+    counts.searches += 1
+    counts.cost_usd += found.cost_usd
+    if found.providers_ok == 0:
+        raise SearchUnavailableError("both providers failed")
+    chosen = passage_tools.pick(found.hits, statement.statement, query, limit=6, today=today)
+    run = await _read(model, judge_name, statement.statement, chosen, limits, counts)
+    return _Draft(statement, span, chosen, [run])
+
+
+async def _item(model: Model, draft: _Draft, counts: Counts) -> ItemResult:
+    """Step 5: the verdict of the item, its links and the deciding sentence of a red verdict."""
+    deciding = combine(draft.runs)
+    result = deciding.verdict
+    first_passages = draft.chosen[:3]
+    sentence: str | None = None
+    if result in ("wrong", "values_differ"):
+        sentence = await _deciding_sentence(
+            model,
+            draft.statement.statement,
+            first_passages,
+            deciding.first,
+            counts,
+            deciding.limits,
+        )
+    counts.verdicts[result] = counts.verdicts.get(result, 0) + 1
+    return ItemResult(
+        statement=draft.statement.statement,
+        quote=draft.statement.quote,
+        span=draft.span,
+        main=draft.statement.main,
+        verdict=result,
+        found=sentence,
+        sources=_chosen_sources(result, first_passages, deciding.first, deciding.limits),
+        judges=tuple(draft.runs),
+    )
+
+
 async def check_statement(
     model: Model,
     search: Search,
@@ -334,8 +515,9 @@ async def check_statement(
     today: date,
     counts: Counts,
     limits: Limits,
+    judge_name: str = DEFAULT_JUDGE_NAME,
 ) -> ItemResult:
-    """Check one statement (steps 3 to 5).
+    """Check one statement with one judge (steps 3 to 5).
 
     Args:
         model: The local model.
@@ -345,6 +527,7 @@ async def check_statement(
         today: The date of today, for the date tier of the passages.
         counts: The counts of the run.
         limits: The thresholds of the judge.
+        judge_name: The name of the judge, stored with the item.
 
     Returns:
         The item.
@@ -352,43 +535,44 @@ async def check_statement(
     Raises:
         SearchUnavailableError: Both search providers failed.
     """
-    span = locate(answer, statement.quote)
-    query = await write_query(model, statement.statement)
-    found = await search(query)
-    counts.searches += 1
-    counts.cost_usd += found.cost_usd
-    if found.providers_ok == 0:
-        raise SearchUnavailableError("both providers failed")
-    chosen = passage_tools.pick(found.hits, statement.statement, query, limit=6, today=today)
-    first_passages = chosen[:3]
-    first: list[Reading] = []
-    for passage in first_passages:
-        first.append(await model.decide(passage.text, statement.statement))
-        counts.judge_calls += 1
-    more: list[Reading] = []
-    if needs_loop(statement.statement, first, limits):
-        counts.loops += 1
-        for passage in chosen[3:6]:
-            more.append(await model.decide(passage.text, statement.statement))
-            counts.judge_calls += 1
-            if supports(more, limits):
-                break
-    result = verdict(statement.statement, first, more, limits)
-    sentence: str | None = None
-    if result in ("wrong", "values_differ"):
-        sentence = await _deciding_sentence(
-            model, statement.statement, first_passages, first, counts, limits
-        )
-    counts.verdicts[result] = counts.verdicts.get(result, 0) + 1
-    return ItemResult(
-        statement=statement.statement,
-        quote=statement.quote,
-        span=span,
-        main=statement.main,
-        verdict=result,
-        found=sentence,
-        sources=_chosen_sources(result, first_passages, first, limits),
+    draft = await _draft(
+        model,
+        search,
+        statement,
+        answer,
+        today=today,
+        counts=counts,
+        limits=limits,
+        judge_name=judge_name,
     )
+    return await _item(model, draft, counts)
+
+
+async def _second_pass(second: SecondJudge, drafts: Sequence[_Draft], counts: Counts) -> None:
+    """Let the second judge read the passages of every draft, in one run of calls.
+
+    The first judge has read all statements before this starts, so the second model loads once. A judge that
+    does not answer ends the pass: the drafts that it did not read keep the first judge alone, and
+    ``counts.second_down`` holds the reason code. The check does not fail.
+    """
+    for draft in drafts:
+        if not draft.chosen:
+            continue
+        try:
+            run = await _read(
+                second.judge,
+                second.name,
+                draft.statement.statement,
+                draft.chosen,
+                second.limits,
+                counts,
+                second=True,
+            )
+        except ModelUnavailableError as exc:
+            counts.second_down = (str(exc) or "unavailable")[:64]
+            return
+        draft.runs.append(run)
+        counts.second_items += 1
 
 
 async def check_answer(
@@ -403,11 +587,18 @@ async def check_answer(
     today: date | None = None,
     on_item: Callable[[ItemResult], Awaitable[None]] | None = None,
     private_at: float | None = DEFAULT_PRIVATE_AT,
+    judge_name: str = DEFAULT_JUDGE_NAME,
+    second: SecondJudge | None = None,
 ) -> list[ItemResult]:
     """Check each statement one after the other, inside the limits of the budget.
 
     The run stops at the first limit. The items that are finished stay. ``counts.reason`` says why it stopped:
     ``search_limit``, ``daily_limit`` or ``search_unavailable``.
+
+    With ``second`` the order is: the first judge reads every statement (query, search, passages, readings),
+    then the second judge reads the same passages of every statement, then the items are made and handed to
+    ``on_item``. The second judge makes no search and takes nothing from the budget. Without ``second`` each
+    item is made and handed over right after its statement.
 
     Args:
         model: The local model.
@@ -416,42 +607,73 @@ async def check_answer(
         statements: The statements (already split).
         answer: The stored answer.
         counts: The counts of the run.
-        limits: The thresholds of the judge.
+        limits: The thresholds of the first judge.
         today: The date of today. Defaults to the UTC date.
         on_item: Called with each finished item, so that a crash later in the run keeps what is done.
         private_at: The privacy guard. Before the query of a statement the local model says how likely it is
             about a private person or the user's own life. At this value or more the statement is dropped: no
             query, no search, nothing stored but ``counts.private``. ``None`` turns the guard off (a selection
             that the person confirmed). A model that does not answer raises, so no search follows.
+        judge_name: The name of the first judge, stored with each item.
+        second: The second judge of the trial, or ``None`` for one judge.
 
     Returns:
         The items, in the order of the statements.
     """
     day = today or datetime.now(UTC).date()
     items: list[ItemResult] = []
+    drafts: list[_Draft] = []
     counts.statements = len(statements)
-    for statement in statements:
-        if private_at is not None and await model.private(statement.statement) >= private_at:
-            counts.private += 1
-            continue
-        refused = await budget.reserve()
-        if refused is not None:
-            counts.reason = refused
-            break
 
-        async def metered(query: str) -> SearchResult:
-            result = await search(query)
-            await budget.charge(result.cost_usd)
-            return result
+    async def finish(draft: _Draft) -> None:
+        item = await _item(model, draft, counts)
+        items.append(item)
+        if on_item is not None:
+            await on_item(item)
 
-        try:
-            item = await check_statement(
-                model, metered, statement, answer, today=day, counts=counts, limits=limits
-            )
-            items.append(item)
-            if on_item is not None:
-                await on_item(item)
-        except SearchUnavailableError:
-            counts.reason = "search_unavailable"
-            break
+    try:
+        for statement in statements:
+            if private_at is not None and await model.private(statement.statement) >= private_at:
+                counts.private += 1
+                continue
+            refused = await budget.reserve()
+            if refused is not None:
+                counts.reason = refused
+                break
+
+            async def metered(query: str) -> SearchResult:
+                result = await search(query)
+                await budget.charge(result.cost_usd)
+                return result
+
+            try:
+                draft = await _draft(
+                    model,
+                    metered,
+                    statement,
+                    answer,
+                    today=day,
+                    counts=counts,
+                    limits=limits,
+                    judge_name=judge_name,
+                )
+            except SearchUnavailableError:
+                counts.reason = "search_unavailable"
+                break
+            if second is None:
+                await finish(draft)
+            else:
+                drafts.append(draft)
+    except Exception:
+        # A fault of the first judge: the statements that it read keep the first judge alone.
+        for draft in drafts:
+            try:
+                await finish(draft)
+            except Exception:  # noqa: BLE001, S110 - the first fault is the one to report
+                break
+        raise
+    if second is not None:
+        await _second_pass(second, drafts, counts)
+        for draft in drafts:
+            await finish(draft)
     return items

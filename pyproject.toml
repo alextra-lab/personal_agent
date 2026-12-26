@@ -216,6 +216,8 @@ include = ["personal_agent*"]
 # FRE-1813: the GeoNames place table that names a stored position.
 [tool.setuptools.package-data]
 "personal_agent.geo" = ["data/*"]
+# FRE-2011: the frozen prompts of the facts check, read as files so that a test can hash their bytes.
+"personal_agent.fact_check" = ["prompts/*.txt"]
 
 # -----------------------------
 # Bandit (security linting)

@@ -183,6 +183,44 @@ class AppConfig(BaseSettings):
         ),
     )
 
+    fact_check_enabled: bool = Field(
+        default=False,
+        description=(
+            "True turns on the facts check (FRE-2011): after an answer, in the background, the local "
+            "model picks up to 3 checkable statements, one web search each finds sources, and the "
+            "judge marks each statement confirmed, wrong, unclear, values differ or no source. It "
+            "serves the routes under /api/facts and sends the state event fact_check. It is an aid, "
+            "not a verdict. False: no route works, no check starts and no search is paid. It needs "
+            "migration 0064 and a gateway restart."
+        ),
+    )
+    fact_check_searches_per_answer: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description=(
+            "At most this many web searches for one answer, counted over the automatic check and "
+            "every check on demand (FRE-2011)."
+        ),
+    )
+    fact_check_daily_usd_per_user: float = Field(
+        default=1.0,
+        ge=0.0,
+        description=(
+            "The searches of the facts check cost at most this many USD for one user and one UTC "
+            "day. Then the checks of that user end with the reason daily_limit until the next day "
+            "(FRE-2011)."
+        ),
+    )
+    fact_check_model_key: str = Field(
+        default="qwen4-35b-a3b",
+        description=(
+            "Deployment key (config/models.yaml) of the local model that splits the answer, writes "
+            "the queries and judges the passages (FRE-2011). It must be a local deployment: the "
+            "check refuses a paid one."
+        ),
+    )
+
     # Telemetry
     log_dir: Path = Field(default=Path("telemetry/logs"), description="Log directory path")
     log_level: str = Field(

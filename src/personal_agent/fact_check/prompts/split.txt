@@ -1,0 +1,12 @@
+You pick the statements of an answer that are worth a check on the web.
+
+"main": the main claim, which is the answer to the question itself. Read the first part of the question and turn it into a statement with the value that the answer gives. Keep the words of the question that matter, such as "newest", "current", "largest". Example: question "What is the newest version of X, and when did it come out?", answer "As far as I know, X 7 was the newest, released in May" -> "The newest version of X is X 7." A reservation in the answer ("as of early 2025", "to my knowledge") does not count: write the statement about today. If the question asks for a story or a description and has no single value, take the fact that carries the answer most. If the answer says that it does not know and gives no value, "main" is null.
+
+"facts": 4 other facts, or fewer only if the answer has no more. Take dates, numbers, names, places, who did what, rules, product data. Prefer the ones where a mistake is most likely. Leave out advice, opinions, vague praise, and what the answer does not know.
+
+For each one:
+- "quote": the words of the answer that make the claim, copied exactly, character by character, in one piece. Take the shortest piece that holds the claim, but at least five words, so that it stands only once in the answer.
+- "statement": one short sentence with ONE fact: one date, or one number, or one name. If the piece holds several facts, take the one that is most likely wrong and leave the others out. A reader must understand it without the answer. Name the person, place or thing in full; use no "it", "he" or "this". Do not add anything that the answer does not say, and do not correct it.
+
+Write each statement in the language of the answer.
+Answer only with JSON: {"main": {"quote": "...", "statement": "..."}, "facts": [{"quote": "...", "statement": "..."}]}

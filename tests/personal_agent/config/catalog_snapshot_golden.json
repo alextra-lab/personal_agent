@@ -160,6 +160,10 @@
           "active": 0,
           "limit": 3
         },
+        "nemotron-3.5-decision-8b": {
+          "active": 0,
+          "limit": 1
+        },
         "qwen3.8-27b-ovh": {
           "active": 0,
           "limit": 25

@@ -190,6 +190,27 @@ class AppConfig(BaseSettings):
             "At most this many web searches for the automatic check of one answer (FRE-2011)."
         ),
     )
+    fact_check_second_judge_model_key: str = Field(
+        default="",
+        description=(
+            "Key in config/models.yaml of a second judge of the facts check (FRE-2011 trial). Empty "
+            "(the default): one judge, and nothing changes. With a key, the second judge runs its own "
+            "pass after the first and applies the whole rule alone; one alarm of the two raises the "
+            "item. It must be a local deployment. If it does not answer, the first judge decides alone."
+        ),
+    )
+    fact_check_second_against: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="Like fact_check_against, for the second judge (FRE-2011 trial).",
+    )
+    fact_check_second_for: float = Field(
+        default=0.9,
+        ge=0.0,
+        le=1.0,
+        description="Like fact_check_for, for the second judge (FRE-2011 trial).",
+    )
     fact_check_private_at: float = Field(
         default=0.3,
         ge=0.0,

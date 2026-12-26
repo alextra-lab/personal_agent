@@ -55,6 +55,15 @@ const CONVERTED_FILES = [
   // FRE-1784 — the share sheet and the Shared links view.
   'components/ShareSheet.tsx',
   'components/SharedLinksView.tsx',
+  // FRE-2011 / FRE-2010 — the facts check.
+  'components/FactIcons.tsx',
+  'components/FactsHeaderIcon.tsx',
+  'components/FactsLine.tsx',
+  'components/FactCard.tsx',
+  'components/FactsView.tsx',
+  'components/FactsNavLink.tsx',
+  'components/CheckThis.tsx',
+  'components/FactCheckSetting.tsx',
 ];
 
 // Matches bg-/text-/border-/ring-/divide-/from-/to- slate or blue utilities,

@@ -38,12 +38,13 @@ from personal_agent.fact_check.pipeline import (
     ItemResult,
     Model,
     SearchResult,
+    SecondJudge,
     Statement,
     check_answer,
     split_answer,
 )
 from personal_agent.fact_check.rule import Limits
-from personal_agent.fact_check.slm import ModelUnavailableError, SlmClient
+from personal_agent.fact_check.slm import ModelUnavailableError, SecondJudgeClient, SlmClient
 from personal_agent.fact_check.views import check_json
 from personal_agent.telemetry.trace import SystemTraceContext
 
@@ -93,6 +94,31 @@ _tasks: set[asyncio.Task[None]] = set()
 def current_limits() -> Limits:
     """Return the two thresholds of the judge from the settings."""
     return Limits(against=settings.fact_check_against, support=settings.fact_check_for)
+
+
+def second_judge(session_id: UUID) -> SecondJudge | None:
+    """Return the second judge of the trial, or ``None`` when the setting is empty or the key is not usable.
+
+    A key that is not usable (unknown, not local, no endpoint) writes one log line and leaves the first judge alone.
+    """
+    key = settings.fact_check_second_judge_model_key.strip()
+    if not key:
+        return None
+    try:
+        client = SecondJudgeClient(key)
+    except ModelUnavailableError as exc:
+        log.warning(
+            "fact_check_second_judge_unusable",
+            session_id=str(session_id),
+            judge=key,
+            reason=str(exc)[:64],
+        )
+        return None
+    return SecondJudge(
+        client,
+        key,
+        Limits(against=settings.fact_check_second_against, support=settings.fact_check_second_for),
+    )
 
 
 def judge_fields() -> dict[str, Any]:
@@ -216,13 +242,20 @@ async def _allowed(job: Job) -> bool:
     return await _may_search(job.user_id, job.trigger)
 
 
-async def run_job(job: Job, model: Model | None = None, search: Any = None) -> None:
+async def run_job(
+    job: Job,
+    model: Model | None = None,
+    search: Any = None,
+    second: SecondJudge | None = None,
+) -> None:
     """Run one check from the first read to the last event. It never raises.
 
     Args:
         job: The job.
         model: The local model. Defaults to :class:`~personal_agent.fact_check.slm.SlmClient`.
         search: The search function. Defaults to the web search code.
+        second: The second judge. Defaults to the one that the setting names (none when it is empty). It is
+            read only when ``model`` is not given.
     """
     started = time.monotonic()
     counts = Counts()
@@ -256,6 +289,8 @@ async def run_job(job: Job, model: Model | None = None, search: Any = None) -> N
                 counts.reason = "daily_limit"
             else:
                 check_id = row.id
+                if second is None and model is None:
+                    second = second_judge(job.session_id)
 
                 async def keep(item: ItemResult) -> None:
                     await store.add_items(check_id, job.user_id, [item], origin=job.trigger)
@@ -272,6 +307,8 @@ async def run_job(job: Job, model: Model | None = None, search: Any = None) -> N
                     # A selection is the person's own decision (the route asked the guard and the person
                     # may have confirmed): only the automatic check guards each statement.
                     private_at=settings.fact_check_private_at if job.trigger == "auto" else None,
+                    judge_name=settings.fact_check_judge_model_key,
+                    second=second,
                 )
             state, reason = ("failed", counts.reason) if counts.reason else ("done", "")
     except _Stop as stop:
@@ -287,6 +324,14 @@ async def run_job(job: Job, model: Model | None = None, search: Any = None) -> N
     await _finish(row, state, reason, started)
     if row is not None:
         await _snapshot(job.session_id, job.user_id, job.message_id)
+        if counts.second_down:
+            log.warning(
+                "fact_check_second_judge_down",
+                session_id=str(job.session_id),
+                judge=second.name if second is not None else "",
+                reason=counts.second_down,
+                read_by_second=counts.second_items,
+            )
         log.info(
             "fact_check_completed",
             session_id=str(job.session_id),
@@ -299,6 +344,9 @@ async def run_job(job: Job, model: Model | None = None, search: Any = None) -> N
             judge_calls=counts.judge_calls,
             chat_calls=counts.chat_calls,
             private_dropped=counts.private,
+            second_judge=second.name if second is not None else "",
+            second_items=counts.second_items,
+            second_calls=counts.second_calls,
             loops=counts.loops,
             verdicts=counts.verdicts,
             cost_usd=round(counts.cost_usd, 6),

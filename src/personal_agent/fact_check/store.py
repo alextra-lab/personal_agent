@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -31,7 +31,8 @@ Origin = Literal["auto", "ask"]
 
 _ITEM_COLUMNS = (
     "i.id, i.check_id, i.n, i.main, i.origin, i.statement, i.quote, i.quote_start, i.quote_end, "
-    "i.verdict, i.found, i.sources, i.decision, i.correction, i.decided_at, i.memory_facts_corrected"
+    "i.verdict, i.found, i.sources, i.decision, i.correction, i.decided_at, i.memory_facts_corrected, "
+    "i.judges"
 )
 _CHECK_COLUMNS = (
     "c.id, c.session_id, c.message_id, c.state, c.reason, c.searches, c.cost_usd, c.seconds, "
@@ -110,6 +111,8 @@ class ItemRow:
         correction: The correction, when ``corrected``.
         decided_at: When the person decided.
         memory_facts_corrected: How many facts of the memory the correction reached.
+        judges: What each judge read, as stored (``name``, ``verdict``, thresholds, probabilities). Empty for
+            an item of before migration 0065.
     """
 
     id: UUID
@@ -128,6 +131,7 @@ class ItemRow:
     correction: str | None
     decided_at: datetime | None
     memory_facts_corrected: int
+    judges: list[dict[str, Any]] = field(default_factory=list)
 
     def as_json(self) -> dict[str, Any]:
         """Return the item for the API."""
@@ -147,7 +151,21 @@ class ItemRow:
             "correction": self.correction,
             "decided_at": self.decided_at.isoformat() if self.decided_at else None,
             "memory_facts_corrected": self.memory_facts_corrected,
+            # The judges that read the item and what each one said alone ("raised by": a red verdict).
+            # No probabilities go to the client.
+            "judges": [
+                {"name": str(j.get("name", "")), "verdict": str(j.get("verdict", ""))}
+                for j in self.judges
+            ],
         }
+
+
+def _judges(value: Any) -> list[dict[str, Any]]:
+    """Read the ``judges`` column: a list, a JSON text, or ``NULL`` (an item of before migration 0065)."""
+    if value is None:
+        return []
+    data = json.loads(value) if isinstance(value, str) else value
+    return [j for j in data if isinstance(j, dict)] if isinstance(data, list) else []
 
 
 def _item(row: Any) -> ItemRow:
@@ -169,6 +187,7 @@ def _item(row: Any) -> ItemRow:
         correction=row.correction,
         decided_at=row.decided_at,
         memory_facts_corrected=row.memory_facts_corrected,
+        judges=_judges(row.judges),
     )
 
 
@@ -384,8 +403,9 @@ async def add_items(
             await db.execute(
                 text(
                     "INSERT INTO fact_items (check_id, user_id, n, main, origin, statement, quote, "
-                    "quote_start, quote_end, verdict, found, sources) "
-                    "VALUES (:c, :u, :n, :main, :o, :st, :q, :qs, :qe, :v, :f, CAST(:src AS JSONB))"
+                    "quote_start, quote_end, verdict, found, sources, judges) "
+                    "VALUES (:c, :u, :n, :main, :o, :st, :q, :qs, :qe, :v, :f, CAST(:src AS JSONB), "
+                    "CAST(:judges AS JSONB))"
                 ),
                 {
                     "c": check_id,
@@ -400,6 +420,9 @@ async def add_items(
                     "v": item.verdict,
                     "f": item.found,
                     "src": json.dumps([s.as_json() for s in item.sources], ensure_ascii=False),
+                    "judges": json.dumps([j.stored() for j in item.judges])
+                    if item.judges
+                    else None,
                 },
             )
         await db.commit()

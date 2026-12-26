@@ -1,7 +1,7 @@
 /**
  * OutlinesView — the list of the living outlines, and a form to start one (FRE-2004, stage 2).
  *
- * Lists `GET /api/outlines`: the caller's own outlines and the group outlines of others. A row opens one
+ * Lists `GET /api/outlines`: the caller's own outlines (an outline is always private). A row opens one
  * outline at `/outlines/{id}`. With the server switch off, the list says so and offers no form.
  * Same look as the Shared links and Artifacts pages. Touch targets are 44 px or more.
  */
@@ -145,11 +145,6 @@ export function OutlinesView() {
                         <span className="text-sm font-medium text-ink truncate">{item.title}</span>
                         <span className="text-xs text-ink-muted">{countsLine(item)}</span>
                       </div>
-                      {!item.mine && (
-                        <span className="flex-shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-line text-ink-muted">
-                          Shared with you
-                        </span>
-                      )}
                       <span className="text-ink-muted" aria-hidden="true">
                         ›
                       </span>

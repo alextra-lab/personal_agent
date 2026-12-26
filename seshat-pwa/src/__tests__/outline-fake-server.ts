@@ -54,7 +54,7 @@ export function entry(n: number, fields: Partial<OutlineEntry> = {}): OutlineEnt
   };
 }
 
-export function makeWhole(entries: OutlineEntry[], mine = true): WholeOutline {
+export function makeWhole(entries: OutlineEntry[]): WholeOutline {
   const sections: string[] = [];
   for (const e of entries) {
     if (e.kind === 'entry' && e.section && !sections.includes(e.section)) sections.push(e.section);
@@ -63,8 +63,7 @@ export function makeWhole(entries: OutlineEntry[], mine = true): WholeOutline {
     outline: {
       id: OUTLINE_ID,
       title: 'My life',
-      visibility: mine ? 'private' : 'group',
-      mine,
+      visibility: 'private',
       created_at: '2026-01-01T10:00:00Z',
       updated_at: '2026-01-01T10:00:00Z',
     },
@@ -165,10 +164,10 @@ function applyOp(server: FakeServer, raw: Record<string, unknown>, index: number
 }
 
 /** Install the fake as `fetch`. Returns the server state, which the test can read and change. */
-export function installFakeServer(entries: OutlineEntry[], mine = true): FakeServer {
+export function installFakeServer(entries: OutlineEntry[]): FakeServer {
   const server: FakeServer = {
     // A copy, so that one test never changes the entries of the next one.
-    whole: makeWhole(JSON.parse(JSON.stringify(entries)) as OutlineEntry[], mine),
+    whole: makeWhole(JSON.parse(JSON.stringify(entries)) as OutlineEntry[]),
     calls: [],
     history: new Map(),
     beforeChange: null,

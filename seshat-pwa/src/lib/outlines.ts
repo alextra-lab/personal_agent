@@ -11,7 +11,8 @@ import { SESHAT_API, authHeaders } from './agui-client';
 export type EntryKind = 'entry' | 'question' | 'contradiction';
 export type EntryState = 'active' | 'retired' | 'resolved';
 export type Certainty = 'sure' | 'to_check';
-export type Visibility = 'private' | 'group';
+/** An outline is always private: only its owner reads and changes it. */
+export type Visibility = 'private';
 
 /** One entry, as the whole-outline route and the history give it. */
 export interface OutlineEntry {
@@ -36,12 +37,11 @@ export interface OutlineEntry {
   updated_at: string;
 }
 
-/** One outline of the list. `mine` is false for the group outline of another person. */
+/** One outline of the list. */
 export interface OutlineSummary {
   id: string;
   title: string;
   visibility: Visibility;
-  mine: boolean;
   created_at: string;
   updated_at: string;
   entries: number;
@@ -53,7 +53,6 @@ export interface OutlineHead {
   id: string;
   title: string;
   visibility: Visibility;
-  mine: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -170,13 +169,13 @@ export async function listOutlines(): Promise<{ enabled: boolean; outlines: Outl
   return request('');
 }
 
-export async function createOutline(title: string, visibility: Visibility = 'private'): Promise<OutlineHead> {
-  return request('', { method: 'POST', body: JSON.stringify({ title, visibility }) });
+export async function createOutline(title: string): Promise<OutlineHead> {
+  return request('', { method: 'POST', body: JSON.stringify({ title }) });
 }
 
 export async function updateOutline(
   id: string,
-  fields: { title?: string; visibility?: Visibility },
+  fields: { title?: string },
 ): Promise<OutlineHead> {
   return request(`/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(fields) });
 }

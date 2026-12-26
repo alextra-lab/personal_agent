@@ -60,15 +60,13 @@ function headline(change: ChangeRecord): string {
 interface Props {
   outlineId: string;
   entry: OutlineEntry;
-  /** False for a group outline of another person: they read the history and cannot undo. */
-  canUndo: boolean;
   onClose: () => void;
   /** Called after an undo, so that the page reloads. */
   onChanged: () => void;
 }
 
 /** The history sheet of one entry. */
-export function OutlineHistory({ outlineId, entry, canUndo, onClose, onChanged }: Props) {
+export function OutlineHistory({ outlineId, entry, onClose, onChanged }: Props) {
   const [changes, setChanges] = useState<ChangeRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -158,7 +156,7 @@ export function OutlineHistory({ outlineId, entry, canUndo, onClose, onChanged }
                     </li>
                   ))}
                 </ul>
-                {canUndo && index === 0 && (
+                {index === 0 && (
                   <button
                     type="button"
                     onClick={() => undo(change)}

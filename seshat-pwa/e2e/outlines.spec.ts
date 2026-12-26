@@ -90,7 +90,6 @@ async function stubOutlines(page: Page, enabled = true): Promise<Mock> {
         id: OUTLINE_ID,
         title: 'My life',
         visibility: 'private',
-        mine: true,
         created_at: '2026-01-01T10:00:00Z',
         updated_at: '2026-01-01T10:00:00Z',
         entries: 5,
@@ -103,7 +102,6 @@ async function stubOutlines(page: Page, enabled = true): Promise<Mock> {
         id: OUTLINE_ID,
         title: 'My life',
         visibility: 'private',
-        mine: true,
         created_at: '2026-01-01T10:00:00Z',
         updated_at: '2026-01-01T10:00:00Z',
       },
@@ -312,6 +310,25 @@ test.describe('Outlines at 390 x 844 (FRE-2004)', () => {
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Export' }).click();
     expect((await download).suggestedFilename()).toBe('My-life.md');
+  });
+
+  test('an entry with markup shows as text: no element, no script, no dialog', async ({ page }) => {
+    const mock = await stubOutlines(page);
+    const hostile = '<img src=x onerror="window.__outlineHit = 1"> and <script>window.__outlineHit = 2</script>';
+    mock.whole.entries = [entry(1, { title: hostile, text: `${hostile}\n# not a heading`, section: 'Childhood' })];
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => {
+      dialogs.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await page.goto(`/outlines/${OUTLINE_ID}`);
+    await page.getByRole('button', { name: /<img src=x/ }).click();
+    const panel = page.getByTestId('entry-1');
+    await expect(panel).toContainText('<img src=x onerror="window.__outlineHit = 1">');
+    await expect(panel).toContainText('# not a heading');
+    expect(await page.locator('main img, main script, [data-testid="entry-1"] h1').count()).toBe(0);
+    expect(await page.evaluate(() => (window as unknown as { __outlineHit?: number }).__outlineHit)).toBeUndefined();
+    expect(dialogs).toEqual([]);
   });
 
   test('the browser keeps no copy of the text: no storage, no cache entry', async ({ page }) => {

@@ -8,8 +8,6 @@
  *
  * The page keeps the outline in memory only. It writes nothing to localStorage, sessionStorage, IndexedDB or
  * the Cache API, and the service worker does not touch `/api/`.
- *
- * A group outline of another person is read-only: no Add, Edit, Retire, Undo or answer.
  */
 
 'use client';
@@ -60,7 +58,6 @@ function Chip({ children, tone = 'plain' }: { children: React.ReactNode; tone?: 
 function EntryRow({
   entry,
   open,
-  canChange,
   onToggle,
   onEdit,
   onHistory,
@@ -68,7 +65,6 @@ function EntryRow({
 }: {
   entry: OutlineEntry;
   open: boolean;
-  canChange: boolean;
   onToggle: () => void;
   onEdit: () => void;
   onHistory: () => void;
@@ -109,7 +105,7 @@ function EntryRow({
             #{entry.n} · version {entry.version}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
-            {canChange && entry.state === 'active' && (
+            {entry.state === 'active' && (
               <button type="button" onClick={onEdit} className={BUTTON}>
                 Edit
               </button>
@@ -117,7 +113,7 @@ function EntryRow({
             <button type="button" onClick={onHistory} className={BUTTON}>
               History
             </button>
-            {canChange && entry.state === 'active' && !confirming && (
+            {entry.state === 'active' && !confirming && (
               <button type="button" onClick={() => setConfirming(true)} className={BUTTON}>
                 Retire
               </button>
@@ -180,7 +176,7 @@ function Side({
       {when && <div className="text-xs text-ink-muted break-words">{when}</div>}
       {entry.text && <div className="mt-1 text-xs text-ink whitespace-pre-wrap break-words">{entry.text}</div>}
       {entry.state !== 'active' && <div className="mt-1 text-xs text-ink-muted">Retired</div>}
-      {canChange && entry.state === 'active' && (
+      {entry.state === 'active' && (
         <div className="mt-auto flex flex-col gap-2 pt-2">
           <button
             type="button"
@@ -230,7 +226,6 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
   }, [reload]);
 
   const whole = state.phase === 'loaded' ? state.whole : null;
-  const canChange = whole?.outline.mine ?? false;
   const groups = useMemo(() => (whole ? entriesBySection(whole, showRetired) : []), [whole, showRetired]);
   const contradictions = useMemo(() => (whole ? openContradictions(whole) : []), [whole]);
   const questions = useMemo(() => (whole ? openQuestions(whole) : []), [whole]);
@@ -330,11 +325,6 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
 
       {whole && (
         <>
-          {!canChange && (
-            <p className="border-b border-line bg-surface px-4 py-2 text-xs text-ink-muted">
-              Shared with you. You can read it. Only its owner changes it.
-            </p>
-          )}
           {notice && (
             <p role="alert" className="border-b border-line bg-surface px-4 py-2 text-xs text-ink">
               {notice}
@@ -390,7 +380,7 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
                 </div>
                 {groups.length === 0 && (
                   <p className="px-4 py-16 text-center text-sm text-ink-muted">
-                    {canChange ? 'No entries yet. Add the first one.' : 'No entries yet.'}
+                    No entries yet. Add the first one.
                   </p>
                 )}
                 {groups.map((group, index) => {
@@ -416,7 +406,6 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
                               key={entry.id}
                               entry={entry}
                               open={openEntries.has(entry.n)}
-                              canChange={canChange}
                               onToggle={() => toggleEntry(entry.n)}
                               onEdit={() => setEditor({ mode: 'edit', entry })}
                               onHistory={() => setHistory(entry)}
@@ -458,36 +447,34 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
                             <Side
                               entry={sideA}
                               label="A"
-                              canChange={canChange}
+                              canChange
                               onKeep={() => sideA && void settle(c, sideA, sideB)}
                               onEdit={() => sideA && setEditor({ mode: 'edit', entry: sideA })}
                             />
                             <Side
                               entry={sideB}
                               label="B"
-                              canChange={canChange}
+                              canChange
                               onKeep={() => sideB && void settle(c, sideB, sideA)}
                               onEdit={() => sideB && setEditor({ mode: 'edit', entry: sideB })}
                             />
                           </div>
-                          {canChange && (
-                            <>
-                              <label htmlFor={`note-${c.n}`} className="text-xs text-ink-muted">
-                                What is right? One line, optional.
-                              </label>
-                              <input
-                                id={`note-${c.n}`}
-                                value={settleNote[c.n] ?? ''}
-                                onChange={(e) => setSettleNote((prev) => ({ ...prev, [c.n]: e.target.value }))}
-                                onFocus={(e) => {
-                                  const el = e.currentTarget;
-                                  setTimeout(() => el.scrollIntoView?.({ block: 'center', behavior: 'smooth' }), 300);
-                                }}
-                                maxLength={300}
-                                className="min-h-[44px] w-full rounded-lg border border-line bg-surface px-3 text-base text-ink"
-                              />
-                            </>
-                          )}
+                          <>
+                            <label htmlFor={`note-${c.n}`} className="text-xs text-ink-muted">
+                              What is right? One line, optional.
+                            </label>
+                            <input
+                              id={`note-${c.n}`}
+                              value={settleNote[c.n] ?? ''}
+                              onChange={(e) => setSettleNote((prev) => ({ ...prev, [c.n]: e.target.value }))}
+                              onFocus={(e) => {
+                                const el = e.currentTarget;
+                                setTimeout(() => el.scrollIntoView?.({ block: 'center', behavior: 'smooth' }), 300);
+                              }}
+                              maxLength={300}
+                              className="min-h-[44px] w-full rounded-lg border border-line bg-surface px-3 text-base text-ink"
+                            />
+                          </>
                         </div>
                       );
                     })}
@@ -509,28 +496,26 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
                             <Side entry={sideA} label="A" canChange={false} onKeep={() => undefined} onEdit={() => undefined} />
                             <Side entry={sideB} label="B" canChange={false} onKeep={() => undefined} onEdit={() => undefined} />
                           </div>
-                          {canChange && (
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void apply([answerPossibleOp(pair, true)], 'An entry changed meanwhile. Read it, then choose again.')
-                                }
-                                className="min-h-[44px] rounded-lg bg-accent px-2 text-sm font-semibold text-white"
-                              >
-                                Both can be true
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void apply([answerPossibleOp(pair, false)], 'An entry changed meanwhile. Read it, then choose again.')
-                                }
-                                className={BUTTON}
-                              >
-                                They disagree
-                              </button>
-                            </div>
-                          )}
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void apply([answerPossibleOp(pair, true)], 'An entry changed meanwhile. Read it, then choose again.')
+                              }
+                              className="min-h-[44px] rounded-lg bg-accent px-2 text-sm font-semibold text-white"
+                            >
+                              Both can be true
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void apply([answerPossibleOp(pair, false)], 'An entry changed meanwhile. Read it, then choose again.')
+                              }
+                              className={BUTTON}
+                            >
+                              They disagree
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -543,39 +528,37 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
                     {questions.map((q) => (
                       <div key={q.id} data-testid={`question-${q.n}`} className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-3">
                         <p className="text-sm font-medium text-ink break-words">{q.text || q.title}</p>
-                        {canChange && (
-                          <>
-                            <label htmlFor={`answer-${q.n}`} className="sr-only">
-                              Your answer
-                            </label>
-                            <textarea
-                              id={`answer-${q.n}`}
-                              value={answers[q.n] ?? ''}
-                              onChange={(e) => setAnswers((prev) => ({ ...prev, [q.n]: e.target.value }))}
-                              onFocus={(e) => {
-                                const el = e.currentTarget;
-                                setTimeout(() => el.scrollIntoView?.({ block: 'center', behavior: 'smooth' }), 300);
-                              }}
-                              rows={2}
-                              placeholder="Your answer"
-                              className="w-full resize-none rounded-lg border border-line bg-bg px-3 py-2 text-base text-ink placeholder:text-ink-muted"
-                            />
-                            <button
-                              type="button"
-                              disabled={!(answers[q.n] ?? '').trim()}
-                              onClick={async () => {
-                                const done = await apply(
-                                  [{ op: 'resolve', n: q.n, v: q.version, note: (answers[q.n] ?? '').trim() }],
-                                  'This question changed meanwhile. Read it again, then answer.',
-                                );
-                                if (done) setAnswers((prev) => ({ ...prev, [q.n]: '' }));
-                              }}
-                              className="min-h-[44px] rounded-lg bg-accent px-4 text-sm font-semibold text-white disabled:opacity-50"
-                            >
-                              Answer
-                            </button>
-                          </>
-                        )}
+                        <>
+                          <label htmlFor={`answer-${q.n}`} className="sr-only">
+                            Your answer
+                          </label>
+                          <textarea
+                            id={`answer-${q.n}`}
+                            value={answers[q.n] ?? ''}
+                            onChange={(e) => setAnswers((prev) => ({ ...prev, [q.n]: e.target.value }))}
+                            onFocus={(e) => {
+                              const el = e.currentTarget;
+                              setTimeout(() => el.scrollIntoView?.({ block: 'center', behavior: 'smooth' }), 300);
+                            }}
+                            rows={2}
+                            placeholder="Your answer"
+                            className="w-full resize-none rounded-lg border border-line bg-bg px-3 py-2 text-base text-ink placeholder:text-ink-muted"
+                          />
+                          <button
+                            type="button"
+                            disabled={!(answers[q.n] ?? '').trim()}
+                            onClick={async () => {
+                              const done = await apply(
+                                [{ op: 'resolve', n: q.n, v: q.version, note: (answers[q.n] ?? '').trim() }],
+                                'This question changed meanwhile. Read it again, then answer.',
+                              );
+                              if (done) setAnswers((prev) => ({ ...prev, [q.n]: '' }));
+                            }}
+                            className="min-h-[44px] rounded-lg bg-accent px-4 text-sm font-semibold text-white disabled:opacity-50"
+                          >
+                            Answer
+                          </button>
+                        </>
                       </div>
                     ))}
                   </section>
@@ -584,7 +567,7 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
             )}
           </main>
 
-          {canChange && tab === 'outline' && (
+          {tab === 'outline' && (
             <div
               className="sticky bottom-0 border-t border-line bg-bg/90 px-4 pt-2 backdrop-blur-sm"
               style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.5rem)' }}
@@ -617,7 +600,6 @@ export function OutlineView({ outlineId }: { outlineId: string }) {
         <OutlineHistory
           outlineId={outlineId}
           entry={history}
-          canUndo={canChange}
           onClose={() => setHistory(null)}
           onChanged={() => void reload()}
         />

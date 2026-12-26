@@ -14,7 +14,6 @@ const SUMMARY: OutlineSummary = {
   id: '11111111-1111-4111-8111-111111111111',
   title: 'My life',
   visibility: 'private',
-  mine: true,
   created_at: '2026-01-01T10:00:00Z',
   updated_at: '2026-01-02T10:00:00Z',
   entries: 12,
@@ -27,16 +26,16 @@ afterEach(() => {
 });
 
 describe('OutlinesView', () => {
-  it('lists the outlines with their counts, and marks the one that is shared with the person', async () => {
+  it('lists the outlines of the person with their counts, and no mark of sharing', async () => {
     const server = installFakeServer([entry(1)]);
-    server.summaries = [SUMMARY, { ...SUMMARY, id: '22222222-2222-4222-8222-222222222222', title: 'A shared one', mine: false, entries: 1, open_questions: 0, open_contradictions: 0 }];
+    server.summaries = [SUMMARY, { ...SUMMARY, id: '22222222-2222-4222-8222-222222222222', title: 'Garden notes', entries: 1, open_questions: 0, open_contradictions: 0 }];
     render(<OutlinesView />);
     const rows = await screen.findAllByRole('listitem');
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByText('My life')).toBeInTheDocument();
     expect(within(rows[0]).getByText('12 entries · 2 open questions · 1 contradiction')).toBeInTheDocument();
     expect(within(rows[0]).getByRole('link')).toHaveAttribute('href', `/outlines/${SUMMARY.id}`);
-    expect(within(rows[1]).getByText('Shared with you')).toBeInTheDocument();
+    expect(screen.queryByText(/Shared with you/)).not.toBeInTheDocument();
     expect(within(rows[1]).getByText('1 entry')).toBeInTheDocument();
   });
 
@@ -61,7 +60,7 @@ describe('OutlinesView', () => {
     fireEvent.change(screen.getByLabelText('Title of a new outline'), { target: { value: ' My life ' } });
     fireEvent.click(add);
     await waitFor(() => expect(server.calls.some((c) => c.method === 'POST')).toBe(true));
-    expect(server.calls.find((c) => c.method === 'POST')!.body).toEqual({ title: 'My life', visibility: 'private' });
+    expect(server.calls.find((c) => c.method === 'POST')!.body).toEqual({ title: 'My life' });
   });
 
   it('shows an error when the list cannot load', async () => {

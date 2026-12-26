@@ -1,6 +1,6 @@
 /**
  * Tests of the outline page: sections, entries, add, edit, retire, history and undo, the stale version, the open
- * contradictions and questions, the read-only view and the export (FRE-2004, stage 2). Invented data only.
+ * contradictions and questions, the render of every text as text and the export (FRE-2004, stage 2). Invented data only.
  */
 
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
@@ -19,8 +19,8 @@ const ENTRIES = [
 
 let server: FakeServer;
 
-function mount(entries = ENTRIES, mine = true) {
-  server = installFakeServer(entries, mine);
+function mount(entries = ENTRIES) {
+  server = installFakeServer(entries);
   return render(<OutlineView outlineId={OUTLINE_ID} />);
 }
 
@@ -273,8 +273,8 @@ describe('the open part', () => {
       entry(3, { kind: 'question', section: '', title: 'Who came?', text: 'Who came to the wedding?' }),
     ];
 
-    function mountNear(mine = true) {
-      server = installFakeServer(NEAR, mine);
+    function mountNear() {
+      server = installFakeServer(NEAR);
       server.whole.possible = [{ a: 1, b: 2 }];
       return render(<OutlineView outlineId={OUTLINE_ID} />);
     }
@@ -316,14 +316,6 @@ describe('the open part', () => {
       expect(screen.queryByTestId('possible-1-2')).not.toBeInTheDocument();
     });
 
-    it('is read-only in a group outline of another person: the pair shows, no button', async () => {
-      mountNear(false);
-      fireEvent.click(await screen.findByRole('tab', { name: 'Open (2)' }));
-      expect(screen.getByTestId('possible-1-2')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Both can be true' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'They disagree' })).not.toBeInTheDocument();
-    });
-
     it('works with a server that does not send the list', async () => {
       server = installFakeServer(NEAR);
       delete server.whole.possible;
@@ -340,24 +332,33 @@ describe('the open part', () => {
   });
 });
 
-describe('a group outline of another person', () => {
-  it('is read-only: no add, no edit, no retire, no answer, no undo', async () => {
-    mount(
-      [
-        entry(1, { title: 'A shared fact' }),
-        entry(2, { kind: 'question', section: '', title: 'Which year?', text: 'Which year?' }),
-      ],
-      false,
-    );
-    expect(await screen.findByText(/Shared with you/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Add entry' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByText('A shared fact').closest('button')!);
+describe('every text is shown as text', () => {
+  const HOSTILE = '<img src=x onerror="window.__outlineHit = 1"> **bold** [link](javascript:alert(1))';
+
+  it('shows an entry with markup in its title, text, people and section as plain text, with no element made', async () => {
+    const hit = window as unknown as { __outlineHit?: number };
+    delete hit.__outlineHit;
+    const { container } = mount([
+      entry(1, {
+        title: HOSTILE,
+        text: `${HOSTILE}\n# not a heading\n- not a list`,
+        section: '<script>window.__outlineHit = 2</script>',
+        people: ['<b>Ada</b>'],
+      }),
+      entry(2, { kind: 'question', section: '', title: HOSTILE, text: HOSTILE }),
+    ]);
+    fireEvent.click((await screen.findAllByText(HOSTILE))[0].closest('button')!);
     const panel = screen.getByTestId('entry-1');
-    expect(within(panel).queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
-    expect(within(panel).queryByRole('button', { name: 'Retire' })).not.toBeInTheDocument();
-    expect(within(panel).getByRole('button', { name: 'History' })).toBeInTheDocument();
+    expect(panel.textContent).toContain('<img src=x onerror="window.__outlineHit = 1">');
+    expect(panel.textContent).toContain('# not a heading');
+    expect(panel.textContent).toContain('<b>Ada</b>');
+    expect(screen.getByText('<script>window.__outlineHit = 2</script>')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: 'Open (1)' }));
-    expect(screen.queryByRole('button', { name: 'Answer' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('question-2').textContent).toContain('<img src=x onerror');
+    // No element was made from any text: no image, no script, no bold, no link, no heading in the entry.
+    expect(container.querySelector('img, script, b, strong, a[href^="javascript"]')).toBeNull();
+    expect(panel.querySelector('h1, h2, ul, li')).toBeNull();
+    expect(hit.__outlineHit).toBeUndefined();
   });
 });
 

@@ -55,13 +55,28 @@ def init_sql_sessions_statement() -> str:
     return match.group(0)
 
 
+def pre_0062_statement() -> str:
+    """The init.sql statement without the visibility column (0062), its comment and its check."""
+    stripped, count = re.subn(
+        r"(?:\s*--[^\n]*\n)*\s*visibility VARCHAR[^\n]*\n", "\n", init_sql_sessions_statement()
+    )
+    assert count == 1, "visibility column not found in the init.sql sessions statement"
+    stripped, count = re.subn(r",\n\s*CONSTRAINT ck_sessions_visibility[^\n]*\n", "\n", stripped)
+    assert count == 1, "ck_sessions_visibility not found in the init.sql sessions statement"
+    return stripped
+
+
 def pre_0034_statement() -> str:
-    """The init.sql statement without the seshat_effort column, its comment and its check."""
+    """The init.sql statement without the seshat_effort column, its comment and its check.
+
+    The columns that came later (0062, visibility) are stripped first, so the check of
+    seshat_effort is the last line of the statement as it was at 0034.
+    """
     stripped, count = re.subn(
         r",\n(?:\s*--[^\n]*\n)*\s*seshat_effort [^\n]*\n\s*CONSTRAINT ck_sessions_seshat_effort"
         r" [^\n]*\n",
         "\n",
-        init_sql_sessions_statement(),
+        pre_0062_statement(),
         flags=re.DOTALL,
     )
     assert count == 1, "seshat_effort column not found in the init.sql sessions statement"
@@ -105,7 +120,9 @@ async def _chain(conn: asyncpg.Connection, schema: str) -> None:
 async def test_migration_matches_init_sql(two_schemas) -> None:
     conn, schema_a, schema_b = two_schemas
     await conn.execute(f"SET search_path TO {schema_a}")
-    await conn.execute(init_sql_sessions_statement())
+    # init.sql holds the later columns too (0062); the chain stops at 0034, so compare it with
+    # the statement as it was then.
+    await conn.execute(pre_0062_statement())
     await _chain(conn, schema_b)
 
     from_init = await _shape(conn, schema_a)

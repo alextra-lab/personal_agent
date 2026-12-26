@@ -9,6 +9,7 @@ known here and the tokenizer of the repository downloads its table at first use.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -286,19 +287,41 @@ def _when(entry: Entry) -> str:
     return "; ".join(parts)
 
 
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]~|])")
+
+
+def md(value: str) -> str:
+    """Return a text that a Markdown reader shows as text and never as structure (FRE-2004).
+
+    A title or a text is the words of a person or of the assistant. A line break, a ``#``, a
+    ``<img onerror=...>`` or a ``[x](javascript:...)`` in it must not make a heading, a list, an
+    element or a link in the file. Each run of white space (a line break too) becomes one space, the
+    HTML characters become entities, and the Markdown characters get a backslash.
+
+    Args:
+        value: One stored text.
+
+    Returns:
+        The text for one line of the Markdown export.
+    """
+    flat = " ".join(value.split())
+    flat = flat.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _MD_SPECIAL.sub(r"\\\1", flat)
+
+
 def _md_line(entry: Entry) -> str:
-    bits = [f"**{entry.title or '(no title)'}**"]
+    bits = [f"**{md(entry.title) or '(no title)'}**"]
     when = _when(entry)
     if when:
-        bits.append(f"({when})")
+        bits.append(f"({md(when)})")
     line = " ".join(bits)
     if entry.text:
-        line += f" - {entry.text.strip()}"
+        line += f" - {md(entry.text)}"
     extra: list[str] = []
     if entry.people:
-        extra.append("People: " + ", ".join(entry.people))
+        extra.append("People: " + ", ".join(md(n) for n in entry.people))
     if entry.places:
-        extra.append("Places: " + ", ".join(entry.places))
+        extra.append("Places: " + ", ".join(md(n) for n in entry.places))
     if entry.certainty == "to_check":
         extra.append("to check")
     if extra:
@@ -316,19 +339,19 @@ def to_markdown(title: str, entries: Sequence[Entry]) -> str:
     Returns:
         The Markdown text. Every entry is in it once.
     """
-    out = [f"# {title}", ""]
+    out = [f"# {md(title)}", ""]
     active = [e for e in entries if e.kind == "entry" and e.state == "active"]
     for name in _ordered_sections(entries):
         members = sorted((e for e in active if e.section == name), key=lambda e: (e.position, e.n))
         if members:
-            out += [f"## {name}", ""] + [_md_line(e) for e in members] + [""]
+            out += [f"## {md(name)}", ""] + [_md_line(e) for e in members] + [""]
     questions = [e for e in entries if e.kind == "question"]
     if questions:
         out += ["## Open questions", ""]
         for e in sorted(questions, key=lambda e: e.n):
             mark = "" if e.state == "active" else f" ({e.state})"
             about = f" (about #{e.links[0]})" if e.links else ""
-            out.append(f"- #{e.n} {e.text}{about}{mark}")
+            out.append(f"- #{e.n} {md(e.text)}{about}{mark}")
         out.append("")
     contradictions = [e for e in entries if e.kind == "contradiction"]
     if contradictions:
@@ -336,13 +359,13 @@ def to_markdown(title: str, entries: Sequence[Entry]) -> str:
         for e in sorted(contradictions, key=lambda e: e.n):
             mark = "" if e.state == "active" else f" ({e.state})"
             pair = " vs ".join(f"#{n}" for n in e.links)
-            out.append(f"- #{e.n} ({pair}) {e.text}{mark}")
+            out.append(f"- #{e.n} ({pair}) {md(e.text)}{mark}")
         out.append("")
     retired = [e for e in entries if e.kind == "entry" and e.state == "retired"]
     if retired:
         out += ["## Retired", ""]
         out += [
-            _md_line(e) + f" (was in {e.section!r})" for e in sorted(retired, key=lambda e: e.n)
+            _md_line(e) + f" (was in '{md(e.section)}')" for e in sorted(retired, key=lambda e: e.n)
         ]
         out.append("")
     return "\n".join(out).rstrip() + "\n"

@@ -8,6 +8,7 @@ import {
   getSessionMessages,
   sendChatMessage,
   TurnRunningError,
+  VisibilityFixedError,
   type StreamConnection,
   type UploadedAttachment,
 } from '@/lib/agui-client';
@@ -48,6 +49,7 @@ import {
 import { ASK_OWNER_TOOL, parseAskOwnerQuestions } from '@/lib/ask-owner';
 import { mergeDevJob, parseDevJobCard } from '@/lib/dev-job';
 import { EFFORT_LEVELS } from '@/lib/effort';
+import type { ConversationVisibility } from '@/lib/visibility';
 import { parseModelChoice } from '@/lib/model-choice';
 import {
   parseQueueListEvent,
@@ -69,6 +71,21 @@ export interface ServerEffort {
   /** The session the event belongs to — a notice for another session must not apply. */
   sessionId: string;
   level: SeshatEffort;
+}
+
+/** Server-authoritative value of a conversation, from a `session_visibility` STATE_DELTA (FRE-674). */
+export interface ServerVisibility {
+  /** The session the event belongs to — a notice for another session must not apply. */
+  sessionId: string;
+  visibility: ConversationVisibility;
+}
+
+/** A send that the server refused with 409 `conversation_visibility_fixed` (FRE-674). */
+export interface VisibilityRefusal {
+  sessionId: string;
+  /** The refused message, so the composer can take it back. */
+  text: string;
+  attachments: UploadedAttachment[];
 }
 
 // --------------------------------------------------------------------------
@@ -165,6 +182,10 @@ export interface UseAgentStreamReturn {
    * (ADR-0157 D2); null until one arrives. It also arrives as the replay on reconnect.
    */
   serverEffort: ServerEffort | null;
+  /** Server-authoritative value of the conversation from a `session_visibility` STATE_DELTA (FRE-674). */
+  serverVisibility: ServerVisibility | null;
+  /** The last send that the server refused because the value of the conversation is fixed (FRE-674). */
+  visibilityRefusal: VisibilityRefusal | null;
   /**
    * Card of the session's newest development-agent job, from `dev_job` STATE_DELTAs
    * (ADR-0159 D10.6); null until one arrives. The attach replay carries it too.
@@ -205,6 +226,7 @@ export interface UseAgentStreamReturn {
     primarySelection?: string,
     attachments?: UploadedAttachment[],
     seshatEffort?: SeshatEffort,
+    visibility?: ConversationVisibility,
   ) => Promise<void>;
   resolveInterrupt: (choice: string) => void;
   /** Question card of the `ask_owner` tool that waits for the owner (FRE-1874); null when none. */
@@ -293,6 +315,8 @@ export function useAgentStream(
   const [turnStatus, setTurnStatus] = useState<TurnStatus | null>(null);
   const [serverSelection, setServerSelection] = useState<ServerSelection | null>(null);
   const [serverEffort, setServerEffort] = useState<ServerEffort | null>(null);
+  const [serverVisibility, setServerVisibility] = useState<ServerVisibility | null>(null);
+  const [visibilityRefusal, setVisibilityRefusal] = useState<VisibilityRefusal | null>(null);
   const [devJob, setDevJob] = useState<DevJobCardData | null>(null);
   // FRE-928: a QUEUE, not a single slot. Nothing stops two turns running
   // concurrently on one session (/chat/stream is fire-and-forget), and a second
@@ -746,6 +770,13 @@ export function useAgentStream(
             setServerEffort({ sessionId: ownerSessionId, level: level as SeshatEffort });
           }
         }
+        // FRE-674: the stored value of the conversation (sent when the first message creates it).
+        if (key === 'session_visibility' && value !== null && typeof value === 'object') {
+          const v = (value as { visibility?: unknown }).visibility;
+          if (v === 'private' || v === 'group') {
+            setServerVisibility({ sessionId: ownerSessionId, visibility: v });
+          }
+        }
         // ADR-0159 D10.6: the development-agent job card. Each payload is the full card;
         // shape-guarded, and an ended card is not replaced by an older one of the same job.
         if (key === 'dev_job') {
@@ -1136,6 +1167,7 @@ export function useAgentStream(
       primarySelection?: string,
       attachments?: UploadedAttachment[],
       seshatEffort?: SeshatEffort,
+      visibility?: ConversationVisibility,
     ) => {
       // Close any existing stream.
       streamRef.current?.close();
@@ -1168,6 +1200,7 @@ export function useAgentStream(
       setAnsweredQuestions([]);
       setBudgetDenied(null);
       setClassifiedError(null);
+      setVisibilityRefusal(null);
       updateTools(() => []);
       updatePhases(() => []);
       clearThinking();
@@ -1226,6 +1259,7 @@ export function useAgentStream(
           sessionId,
           primarySelection,
           seshatEffort,
+          visibility,
           clientMsgId,
           attachments,
         });
@@ -1247,6 +1281,13 @@ export function useAgentStream(
         setIsStreaming(false);
         streamRef.current?.close();
         streamRef.current = null;
+        if (err instanceof VisibilityFixedError) {
+          // FRE-674: the server stored nothing. The message leaves the transcript and goes back to
+          // the composer; the caller shows the stored value.
+          setMessages((prev) => prev.filter((m) => m.id !== userMessage.id));
+          setVisibilityRefusal({ sessionId, text, attachments: attachments ?? [] });
+          return;
+        }
         if (err instanceof BudgetDeniedError) {
           setBudgetDenied(err);
           return;
@@ -1504,6 +1545,8 @@ export function useAgentStream(
     turnStatus,
     serverSelection,
     serverEffort,
+    serverVisibility,
+    visibilityRefusal,
     devJob,
     pendingConstraint,
     resolvedConstraints,

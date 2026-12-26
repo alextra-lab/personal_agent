@@ -342,7 +342,8 @@ async def store_turn(
         assistant_response=assistant_response,
         key_entities=list(key_entities),
     )
-    await service.create_conversation(turn)
+    # FRE-674: no default is public any more. The harness reads unauthenticated, so it writes public.
+    await service.create_conversation(turn, visibility="public")
 
 
 async def seed_replay(
@@ -377,6 +378,7 @@ async def seed_replay(
             entity,
             originating_trace_id=trace_id,
             originating_session_id=session_id,
+            visibility="public",
         )
         if name:
             landed += 1
@@ -387,7 +389,7 @@ async def seed_replay(
             target_id=canonical.get(rel.target, rel.target),
             relationship_type=rel.rel_type,
         )
-        await service.create_relationship(relationship, trace_id=trace_id)
+        await service.create_relationship(relationship, trace_id=trace_id, visibility="public")
 
     # Store the setup turns so the seeded entities are retrievable (FRE-491).
     key_entities = list(canonical.values()) or [s.name for s in case.seed_entities]
@@ -466,6 +468,7 @@ async def seed_extract(
                 entity,
                 originating_trace_id=trace_id,
                 originating_session_id=session_id,
+                visibility="public",
             )
             if created:
                 landed += 1

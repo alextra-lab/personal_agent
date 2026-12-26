@@ -168,6 +168,10 @@ Of that 38,918-doc gap, `executor` (orchestrator) alone accounts for 7,994 (20.5
 **Changed By:** master session (owner-approved)
 **Reason:** Approved at the master integration gate (PR #327 merged). Not gated on the implementation children landing (per the ADR-0106 precedent). Implementation chain FRE-738/739/740 approved for build; FRE-739 owns the assembled acceptance-criteria seam.
 
+### 2026-12-25 - Amended: stances belong to the user (FRE-674)
+**Changed By:** builder session (owner-approved ticket FRE-674)
+**Reason:** Decision §3 (stances stay on the `is_owner` Person) cannot hold when each signed-in user reads only their own memory: a stance that another user stated would be read as the owner's. `assert_stance`, `query_current_stances` and `query_stance_history` now start at `Person {user_id: <caller>}`. A call with no user writes nothing and reads nothing. `scripts/backfill_turn_user_id.py` moves the stance edges of other users' conversations from the owner node to the node of that user (`--revert` moves them back). AC-2 above is replaced by: a stance from a non-owner session lands on that user's Person node, and no stance edge of one user is read for another.
+
 ---
 
 **Template Version:** 1.1

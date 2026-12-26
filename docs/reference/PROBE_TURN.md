@@ -87,8 +87,8 @@ token with an `email` claim is that email, whatever else it carries.
 
 ## Memory
 
-A probe turn reads **no** memory. The visibility filter shows `public`, `group` and unmarked nodes to
-any authenticated user, so a probe turn that recalled memory would put the facts of the owner into
+A probe turn reads **no** memory. The visibility filter shows `public` and `group` nodes, and the nodes that carry the
+user's own id, to any authenticated user (FRE-674; a node with no mark is shown to nobody), so a probe turn that recalled memory would put the facts of the owner into
 its prompt, its answer and its stored session. Two gates stop this:
 
 - Stage 6 (`assemble_context`) runs no recall query. The memory status of the turn is

@@ -1,18 +1,18 @@
 """Routes of the living outline for the app (FRE-2004, stage 1: the server).
 
-* ``GET    /api/outlines``                                  the outlines that the caller may read
+* ``GET    /api/outlines``                                  the outlines of the caller
 * ``POST   /api/outlines``                                  make an outline
-* ``PATCH  /api/outlines/{id}``                             change the title or the visibility (owner)
+* ``PATCH  /api/outlines/{id}``                             change the title (owner)
 * ``GET    /api/outlines/{id}``                             the whole outline: every entry, every state
 * ``POST   /api/outlines/{id}/changes``                     change by the owner: a list of operations
 * ``GET    /api/outlines/{id}/entries/{n}/history``         every version of one entry
 * ``POST   /api/outlines/{id}/changes/{change_id}/undo``    undo one change (owner)
 * ``GET    /api/outlines/{id}/export?format=md|json``       the whole outline as a file
 
-Who may do what: the owner reads and changes. When an outline is marked ``group``, every signed-in user
-may read it (list, read, history, export), and only the owner changes it. For anyone else a private
-outline does not exist: the routes answer 404, as for an outline that was never made. A probe identity
-reaches none of these routes (the allow-list of ``service.auth``).
+An outline is always private: only its owner reads and changes it. For anyone else it does not exist:
+the routes answer 404, as for an outline that was never made. The body of a request accepts only
+``visibility: "private"``; ``group`` is refused with 422. A probe identity reaches none of these routes
+(the allow-list of ``service.auth``).
 
 With ``outline_enabled`` off, ``GET /api/outlines`` answers ``enabled: false`` and every other route
 answers 404, and no statement names a table.
@@ -106,15 +106,6 @@ def _error(exc: store.OutlineError) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": exc.code, "message": exc.message})
 
 
-def _visible(change: store.ChangeRecord, access: store.Access) -> dict[str, Any]:
-    """Return a change for the API. A reader of a group outline does not get the owner's conversation ids."""
-    item = change.as_json()
-    if access != "owner":
-        item["session_id"] = None
-        item["trace_id"] = None
-    return item
-
-
 def _file_name(title: str, suffix: str) -> str:
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", title).strip("-")[:60] or "outline"
     return f"{stem}.{suffix}"
@@ -124,7 +115,7 @@ def _file_name(title: str, suffix: str) -> str:
 async def list_outlines(
     request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
 ) -> dict[str, Any]:
-    """List the outlines that the caller may read: their own, and the group outlines of others.
+    """List the outlines of the caller.
 
     Args:
         request_user: The caller.
@@ -212,7 +203,7 @@ async def read_outline(
         that look as if they cannot both be true and that nobody has answered.
 
     Raises:
-        HTTPException: 404 when the switch is off, or the outline is not the caller's and not a group outline.
+        HTTPException: 404 when the switch is off, or the outline is not the caller's.
     """
     _require_enabled()
     oid = _uuid(outline_id)
@@ -301,7 +292,7 @@ async def entry_history(
     changes = await store.history(request_user.user_id, oid, n) if row else None
     if row is None or changes is None:
         raise _not_found()
-    return {"n": n, "changes": [_visible(c, row.access) for c in changes]}
+    return {"n": n, "changes": [c.as_json() for c in changes]}
 
 
 @router.post("/{outline_id}/changes/{change_id}/undo")
@@ -374,7 +365,7 @@ async def export_outline(
                 "outline": row.as_json(),
                 "entries": [render.entry_export(e) for e in sorted(entries, key=lambda e: e.n)],
                 "possible": render.possible_export(entries),
-                "changes": [_visible(c, row.access) for c in changes],
+                "changes": [c.as_json() for c in changes],
             },
             ensure_ascii=False,
             indent=2,

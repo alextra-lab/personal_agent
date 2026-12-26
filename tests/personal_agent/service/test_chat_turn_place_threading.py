@@ -41,6 +41,10 @@ async def test_chat_stream_hands_both_fields_to_the_background_task() -> None:
             "personal_agent.service.app._resolve_session_effort",
             new=AsyncMock(return_value=("standard", "default")),
         ),
+        patch(
+            "personal_agent.service.app._resolve_session_visibility",
+            new=AsyncMock(return_value="private"),
+        ),
         patch("personal_agent.service.app.get_request_task_registry", return_value=registry),
     ):
         await chat_stream_endpoint(

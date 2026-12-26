@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -269,6 +270,9 @@ class TestProtocolIsRuntimeCheckable:
         assert isinstance(FakeMemory(), MemoryProtocol)
 
 
+_PROTO_USER = uuid.UUID("00000000-0000-0000-0000-00000000ad26")
+
+
 class TestMemoryServiceAdapter:
     """Verify adapter satisfies MemoryProtocol."""
 
@@ -411,12 +415,12 @@ class TestMemoryServiceAdapter:
         adapter = MemoryServiceAdapter(service=mock_service)
 
         result = await adapter.get_current_stances(
-            ["Python", "Sorbet"], trace_id="trace-xyz", authenticated=True
+            ["Python", "Sorbet"], trace_id="trace-xyz", authenticated=True, user_id=_PROTO_USER
         )
 
         assert result == [{"target": "Python", "affect": "prefers over Java", "mastery": None}]
         mock_service.query_current_stances.assert_called_once_with(
-            ["Python", "Sorbet"], authenticated=True, trace_id="trace-xyz"
+            ["Python", "Sorbet"], authenticated=True, user_id=_PROTO_USER, trace_id="trace-xyz"
         )
 
 

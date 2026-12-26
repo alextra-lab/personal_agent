@@ -81,7 +81,10 @@ async def test_entity_type_and_properties_remain_first_write_wins() -> None:
 
     cypher = " ".join(c for c, _ in captured)
     assert "e.entity_type = CASE WHEN e.entity_type IS NULL OR e.entity_type = ''" in cypher
-    assert "e.properties = CASE WHEN e.properties IS NULL OR e.properties = '{}'" in cypher
+    assert (
+        "e.properties = CASE WHEN _desc_ok AND (e.properties IS NULL OR e.properties = '{}')"
+        in cypher
+    )
 
 
 @pytest.mark.asyncio
@@ -143,7 +146,7 @@ async def test_gate_blocks_self_referential_overwrite_of_clean_description() -> 
     await _run(service, entity, description_confidence=0.8, description_update_kind="enrichment")
 
     cypher = " ".join(c for c, _ in captured)
-    params = captured[-1][1]
+    params = captured[0][1]
     assert "$new_is_self_referential" in cypher, "the new-side predicate must reach the gate"
     assert "$self_referential_pattern" in cypher, (
         "the old side must be tested with the same pattern"
@@ -165,7 +168,7 @@ async def test_clean_description_is_not_flagged_self_referential() -> None:
     )
     await _run(service, entity, description_confidence=0.8, description_update_kind="enrichment")
 
-    assert captured[-1][1]["new_is_self_referential"] is False
+    assert captured[0][1]["new_is_self_referential"] is False
 
 
 @pytest.mark.asyncio

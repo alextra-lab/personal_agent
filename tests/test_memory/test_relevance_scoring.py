@@ -12,6 +12,7 @@ from personal_agent.memory.models import (
     MemoryQuery,
 )
 from personal_agent.memory.service import MemoryService
+from tests.test_memory._public_writes import default_public_writes
 
 # FRE-1979: these tests need the test stack (Postgres :5433, Neo4j :7688, Elasticsearch :9201).
 # An integration run starts it. A unit run does not, so they are not unit tests.
@@ -31,6 +32,7 @@ async def memory_service():
         async with service.driver.session() as session:
             await session.run("MATCH (n {test_scoring: true}) DETACH DELETE n")
 
+    default_public_writes(service)
     yield service
     await service.disconnect()
 

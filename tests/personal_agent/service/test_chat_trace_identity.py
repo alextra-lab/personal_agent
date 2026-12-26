@@ -152,6 +152,10 @@ async def _call_chat_stream() -> tuple[str, list[MutableMapping[str, Any]]]:
             "personal_agent.service.app._resolve_session_effort",
             new=AsyncMock(return_value=("standard", "default")),
         ),
+        patch(
+            "personal_agent.service.app._resolve_session_visibility",
+            new=AsyncMock(return_value="private"),
+        ),
         patch("personal_agent.service.app.get_request_task_registry", return_value=registry),
         _capture() as captured,
     ):

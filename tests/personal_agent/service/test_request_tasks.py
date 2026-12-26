@@ -189,6 +189,10 @@ async def _post(message: str, *, session_id: str = _SESSION_ID) -> None:
             "personal_agent.service.app._resolve_session_effort",
             new=AsyncMock(return_value=("standard", "default")),
         ),
+        patch(
+            "personal_agent.service.app._resolve_session_visibility",
+            new=AsyncMock(return_value="private"),
+        ),
     ):
         await chat_stream_endpoint(
             message=message,

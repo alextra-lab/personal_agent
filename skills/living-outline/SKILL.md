@@ -59,7 +59,8 @@ Say in a few lines what was added, corrected or retired, and what is still open.
 | `in_open_contradiction` | Ask the person which is right. Then `resolve` the contradiction, then change the entry. |
 | `similar_entry_exists` | The person corrected it: `correct` that entry. Two statements disagree: `contradict`. |
 | `basis_required` | Send `basis`: `said` or `inferred`. |
-| `no_outline`, `several_outlines` | Ask which outline. Name it in `outline`. |
+| `no_outline`, or a result with `outlines` and "Nothing was done" | Ask which outline. Name it in `outline` (the result lists the titles). |
+| `outline_is_private` | This conversation is a group conversation. Tell the person: the outline is private. Open a private conversation for it. |
 | A list says that entries are not shown | Call the next page that it names. Do not assume what is not shown. |
 | `outline_unavailable` | Call once more. Then tell the person that the outline is not available now. |
 | The same failure twice | Stop. Tell the person what failed. |

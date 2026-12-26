@@ -22,7 +22,7 @@ With the switch on and no tables, each route answers 500.
 
 | Table | Holds |
 |-------|-------|
-| `outlines` | One outline: owner, title, `visibility` (`private` or `group`), the next entry number. |
+| `outlines` | One outline: owner, title, `visibility` (always `private`: a CHECK allows no other value), the next entry number. |
 | `outline_entries` | One entry: kind (`entry`, `question`, `contradiction`), section, position, title, text, period (`when_text`, `when_from`, `when_to`), people, places, certainty (`sure`, `to_check`), state (`active`, `retired`, `resolved`), links, version. |
 | `outline_changes` | Append only. The full old and new value of each change, who changed it (`owner` or `assistant`), conversation id, trace id, one-line reason, time. |
 
@@ -88,17 +88,44 @@ holds an entry. The result stays one turn. Helpers get neither tool.
 
 | Route | Use |
 |-------|-----|
-| `GET /api/outlines` | The outlines of the user, and the group outlines of others. |
-| `POST /api/outlines`, `PATCH /api/outlines/{id}` | Create; rename or change the visibility (owner). |
+| `GET /api/outlines` | The outlines of the user. |
+| `POST /api/outlines`, `PATCH /api/outlines/{id}` | Create; rename (owner). The body accepts `visibility: "private"` only; `group` gives 422. |
 | `GET /api/outlines/{id}` | The whole outline: sections and every entry. |
 | `POST /api/outlines/{id}/changes` | A change by the owner (same operations, no `basis`). |
 | `GET /api/outlines/{id}/entries/{n}/history` | The changes of one entry. |
 | `POST /api/outlines/{id}/changes/{change_id}/undo` | Undo the latest change of an entry (owner). |
 | `GET /api/outlines/{id}/export?format=md\|json` | Download. The JSON holds every entry and every change. |
 
-Only the owner reads a `private` outline. A `group` outline is read by every signed-in user (the
-meaning of `group` in the memory visibility rules), and only the owner changes it. A reader of a group
-outline gets no conversation id and no trace id.
+An outline is always private. Only its owner reads it and changes it. For anyone else it does not
+exist: each route answers 404. There is no group outline: the words of the assistant in a group
+conversation become group memory, so the tools refuse such a conversation (see below).
+
+## Where the words of the person go
+
+- **Capture and Elasticsearch.** The turn capture holds, for each outline call, the tool name, the status
+  and a mask in place of each private argument and of the result (`[private:str:12]`: type and length).
+  The model still reads the whole result in the conversation. Masking is at the capture boundary
+  (`_capture_view` in `orchestrator/executor.py`), so the capture has no reader that needs the text.
+- **Group conversation.** `outline_read` and `outline_change` refuse any conversation that the session row
+  does not mark `private`, and any call that no turn started. The result is the sentence "The outline is
+  private. Open a private conversation for it." The page of the app has no conversation and is not
+  affected.
+- **Errors and logs.** No error text holds a title. A wrong or missing outline name returns the list of
+  outlines as a normal result, which the capture masks. The database engine sets `hide_parameters`, so a
+  failed write puts no bound value in a traceback or a span.
+
+## Render as text
+
+Every text in an outline (a title, a section, the text of an entry, a name) is data, never markup. A
+reader of this data renders it as text:
+
+- The page shows each text as a React text node. It never sets inner HTML.
+- The Markdown export turns each run of white space (a line break too) into one space, writes `&`, `<`
+  and `>` as entities, and puts a backslash before each Markdown character, so an entry cannot make a
+  heading, a list item, an element or a link in the file.
+- A one-line field (title, section, the words of a date, a name, a reason) refuses a line break and a tab at
+  the write. The text of an entry, a note and a quote may hold line breaks.
+- The JSON export holds the stored text as it is. A program that shows it must render it as text.
 
 ## The page in the app (stage 2)
 

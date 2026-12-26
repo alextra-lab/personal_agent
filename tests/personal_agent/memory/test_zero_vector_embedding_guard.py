@@ -83,8 +83,8 @@ async def test_create_entity_skips_zero_vector_embedding(monkeypatch: pytest.Mon
     entity_id = await service.create_entity(Entity(name="Acme", entity_type="Org", description="d"))
     assert entity_id == "Acme"
 
-    cypher, kwargs = captured[-1]
-    assert "e.embedding = $embedding" not in cypher
+    cypher, kwargs = captured[0]
+    assert "e.embedding = " not in cypher
     assert "embedding" not in kwargs
 
 
@@ -99,8 +99,8 @@ async def test_create_entity_persists_nonzero_embedding(monkeypatch: pytest.Monk
 
     await service.create_entity(Entity(name="Acme", entity_type="Org", description="d"))
 
-    cypher, kwargs = captured[-1]
-    assert "e.embedding = $embedding" in cypher
+    cypher, kwargs = next(c for c in captured if "MERGE (e:Entity" in c[0])  # not the dedup read
+    assert "e.embedding = CASE WHEN _desc_ok THEN $embedding ELSE e.embedding END" in cypher
     assert kwargs["embedding"] == vec
 
 

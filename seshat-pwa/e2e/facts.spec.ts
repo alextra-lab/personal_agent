@@ -78,6 +78,8 @@ interface Fake {
   checkAnswer: Item;
   /** The check on demand takes this many list requests before it is done. */
   runningPolls: number;
+  /** POST /check answers 409 private_text until the body has confirm_private. */
+  privateText: boolean;
 }
 
 async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Promise<void> {
@@ -143,6 +145,9 @@ async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Pro
       return route.fulfill({ json: { enabled: true, lookup: fake.lookup, options: ['on', 'on_demand', 'off'] } });
     }
     if (req.method() === 'POST' && path === '/check') {
+      if (fake.privateText && (body as Record<string, unknown>).confirm_private !== true) {
+        return route.fulfill({ status: 409, json: { detail: { code: 'private_text', message: 'Looks private.' } } });
+      }
       fake.items.push(fake.checkAnswer);
       polls = fake.runningPolls;
       return route.fulfill({ status: 202, json: { check: wire('running', fake.items) } });
@@ -169,6 +174,7 @@ function makeFake(items: Item[]): Fake {
     posts: [],
     checkAnswer: item('chk', '10 years', { statement: 'The permit', found: '20 years', origin: 'ask' }),
     runningPolls: 0,
+    privateText: false,
   };
 }
 
@@ -364,6 +370,7 @@ test('text of the server never runs: <img onerror> in a statement, a quote, a fo
 
   // The same in the card of "Check this".
   await page.getByRole('link', { name: 'Back to the conversation' }).click();
+  await expect(page.locator('[data-answer-trace]')).toBeVisible();
   await selectText(page, '10 years');
   await page.getByTestId('check-this').click();
   await expect(page.getByRole('dialog', { name: 'Result of the check' })).toBeVisible();
@@ -373,7 +380,7 @@ test('text of the server never runs: <img onerror> in a statement, a quote, a fo
 
 test('"Check this": the button shows for a selection in an answer, keeps the text when the selection is gone at the tap, and the card opens', async ({ page }) => {
   const fake = makeFake([]);
-  fake.checkAnswer = item('chk', '10 years', { statement: 'The permit', found: '20 years' });
+  fake.checkAnswer = item('chk', '10 years', { statement: 'The permit', found: '20 years', origin: 'ask' });
   await setup(page, fake);
   await page.goto(CHAT_URL);
   await page.getByTestId('header-title').waitFor();
@@ -487,4 +494,36 @@ test('"Check this" waits while the check runs and then opens the card', async ({
   await page.getByTestId('check-this').click();
   await expect(page.getByRole('dialog', { name: 'Result of the check' })).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole('dialog').getByText('The permit')).toBeVisible();
+});
+
+test('"Check this" on a text that looks private: the sentence, Do not search first, Search anyway confirms', async ({ page }) => {
+  const fake = makeFake([]);
+  fake.privateText = true;
+  await setup(page, fake);
+  await page.goto(CHAT_URL);
+  await page.getByTestId('header-title').waitFor();
+  await expect(page.locator('[data-answer-trace]')).toBeVisible();
+  await selectText(page, '10 years');
+  await page.getByTestId('check-this').click();
+  const ask = page.getByTestId('check-private');
+  await expect(ask).toContainText('This looks private, so it is not searched on the internet.');
+  await expect(ask.getByRole('button', { name: 'Do not search' })).toBeFocused();
+  for (const b of await ask.getByRole('button').all()) {
+    expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  }
+  await shot(page, 'light-11-check-private');
+  await ask.getByRole('button', { name: 'Do not search' }).click();
+  await expect(ask).toHaveCount(0);
+  expect(fake.posts.filter((p) => p.path === '/check')).toHaveLength(1);
+
+  await selectText(page, '10 years');
+  await page.getByTestId('check-this').click();
+  await page.getByRole('button', { name: 'Search anyway' }).click();
+  await expect(page.getByRole('dialog', { name: 'Result of the check' })).toBeVisible();
+  expect(fake.posts.filter((p) => p.path === '/check').at(-1)!.body).toEqual({
+    session_id: TEST_SESSION,
+    message_id: 'trace-1',
+    text: '10 years',
+    confirm_private: true,
+  });
 });

@@ -172,6 +172,40 @@ describe('CheckThis', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('limit of the day');
   });
 
+  it('asks before it searches a text that looks private: Do not search sends nothing more', async () => {
+    fake.privateText = true;
+    fake.checkAnswer = item('x', { origin: 'ask' });
+    render(<Page />);
+    select(answerText(), 19, 27);
+    fireEvent.click(screen.getByTestId('check-this'));
+    const ask = await screen.findByTestId('check-private');
+    expect(ask).toHaveTextContent('This looks private, so it is not searched on the internet.');
+    // The safe choice has the focus.
+    expect(screen.getByRole('button', { name: 'Do not search' })).toHaveFocus();
+    // The first request carried no confirmation.
+    expect(fake.calls.filter((c) => c.path === '/api/facts/check')[0].body).not.toHaveProperty('confirm_private');
+    fireEvent.click(screen.getByRole('button', { name: 'Do not search' }));
+    expect(screen.queryByTestId('check-private')).toBeNull();
+    expect(fake.calls.filter((c) => c.path === '/api/facts/check')).toHaveLength(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('Search anyway sends the same request with confirm_private true, even when the selection is gone', async () => {
+    fake.privateText = true;
+    fake.checkAnswer = item('x', { origin: 'ask', statement: 'The private fact' });
+    render(<Page />);
+    select(answerText(), 19, 27);
+    fireEvent.click(screen.getByTestId('check-this'));
+    await screen.findByTestId('check-private');
+    document.getSelection()!.removeAllRanges();
+    fireEvent.click(screen.getByRole('button', { name: 'Search anyway' }));
+    await screen.findByRole('dialog', { name: 'Result of the check' });
+    const posts = fake.calls.filter((c) => c.path === '/api/facts/check');
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toEqual({ session_id: 's1', message_id: 'trace-1', text: '10 years', confirm_private: true });
+    expect(screen.queryByTestId('check-private')).toBeNull();
+  });
+
   it('refuses fewer than 8 characters', () => {
     render(<Page />);
     select(answerText(), 4, 10);

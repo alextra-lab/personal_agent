@@ -20,7 +20,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useFacts } from '@/hooks/useSessionFacts';
-import { MAX_SELECTION, MIN_SELECTION, checkForMessage, decideItem, getSessionFacts, startCheck } from '@/lib/facts';
+import { FactsApiError, MAX_SELECTION, MIN_SELECTION, checkForMessage, decideItem, getSessionFacts, startCheck } from '@/lib/facts';
 import type { FactDecision, FactItem } from '@/lib/facts';
 import { FactCard } from './FactCard';
 
@@ -56,6 +56,8 @@ export function CheckThis() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<FactItem | null>(null);
+  // A text that looks private waits for the answer of the person. It holds its own copy of the text.
+  const [privateAsk, setPrivateAsk] = useState<Selected | null>(null);
   const pressing = useRef(false);
   const clearTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -101,18 +103,19 @@ export function CheckThis() {
     };
   }, []);
 
-  const run = useCallback(async () => {
-    if (facts === null || selected === null) return;
-    if (selected.text.length > MAX_SELECTION || selected.text.length < MIN_SELECTION) return;
-    const { messageId, text } = selected;
+  const run = useCallback(async (target: Selected | null = selected, confirmPrivate = false) => {
+    if (facts === null || target === null) return;
+    if (target.text.length > MAX_SELECTION || target.text.length < MIN_SELECTION) return;
+    const { messageId, text } = target;
     setBusy(true);
     setError(null);
+    setPrivateAsk(null);
     try {
       // The items of "Check this" that exist now. The new one is the one that is not in this set.
       const known = new Set(
         (checkForMessage(facts.checks, messageId)?.items ?? []).filter((i) => i.origin === 'ask').map((i) => i.id),
       );
-      await startCheck(facts.sessionId, messageId, text);
+      await startCheck(facts.sessionId, messageId, text, confirmPrivate);
       setSelected(null);
       document.getSelection()?.removeAllRanges();
       for (let n = 0; n < RESULT_POLL_MAX && mounted.current; n += 1) {
@@ -131,7 +134,13 @@ export function CheckThis() {
       }
       if (mounted.current) setError('The check takes long. Look at the Facts list later.');
     } catch (err: unknown) {
-      if (mounted.current) setError(err instanceof Error ? err.message : 'Could not check this. Try again.');
+      if (!mounted.current) return;
+      if (err instanceof FactsApiError && err.status === 409 && err.code === 'private_text') {
+        setPrivateAsk(target);
+        setSelected(null);
+      } else {
+        setError(err instanceof Error ? err.message : 'Could not check this. Try again.');
+      }
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -152,6 +161,30 @@ export function CheckThis() {
 
   return (
     <>
+      {privateAsk !== null && (
+        <div role="alertdialog" aria-label="This text looks private" data-testid="check-private" className="space-y-2 px-4 pb-1 pt-2">
+          <p className="text-sm text-ink">This looks private, so it is not searched on the internet.</p>
+          <div className="flex gap-2.5">
+            {/* The safe choice is the first one, and it has the focus. */}
+            <button
+              type="button"
+              autoFocus
+              onClick={() => setPrivateAsk(null)}
+              className="min-h-[44px] flex-1 rounded-[10px] bg-accent px-3 text-[15px] font-semibold text-bg hover:bg-accent-hover"
+            >
+              Do not search
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void run(privateAsk, true)}
+              className="min-h-[44px] flex-1 rounded-[10px] border border-line bg-surface px-3 text-[15px] font-semibold text-ink hover:bg-bg disabled:opacity-50"
+            >
+              Search anyway
+            </button>
+          </div>
+        </div>
+      )}
       {(selected !== null || error !== null) && (
         <div className="flex flex-col items-start gap-1 px-4 pb-1 pt-2">
           {selected !== null && (
@@ -173,7 +206,7 @@ export function CheckThis() {
               }}
               onClick={() => {
                 pressing.current = false;
-                void run();
+                void run(selected);
               }}
               className="min-h-[44px] rounded-full border border-line bg-surface px-4 text-[15px] font-semibold text-ink shadow-sm hover:bg-bg disabled:opacity-60"
             >

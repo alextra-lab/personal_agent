@@ -126,6 +126,23 @@ describe('answer with a check', () => {
     expect(container.querySelector('strong.fact-new')!.textContent).toBe('20 years');
   });
 
+  it('after Undo of a correction the crossed-out text is gone: the statement is marked as open again', () => {
+    const view = (decision: 'corrected' | 'open') => (
+      <FactsContext.Provider
+        value={api([doneCheck([{ ...wrong, decision, correction: decision === 'corrected' ? '20 years' : null }])])}
+      >
+        <ChatMessage message={msg()} sessionId="s1" />
+      </FactsContext.Provider>
+    );
+    const { container, rerender } = render(view('corrected'));
+    expect(container.querySelector('s.fact-old')).not.toBeNull();
+    rerender(view('open'));
+    expect(container.querySelector('s')).toBeNull();
+    expect(container.querySelector('strong.fact-new')).toBeNull();
+    expect(container.querySelector('mark.fact-mark')!.textContent).toBe('10 years');
+    expect(container.querySelector('p')!.textContent).toBe('The permit was for 10 years only.');
+  });
+
   it('renders an answer of another turn, or with no context, exactly as before', () => {
     const { container } = answer(msg({ traceId: 'other' }), [doneCheck([wrong])]);
     expect(container.querySelector('mark')).toBeNull();

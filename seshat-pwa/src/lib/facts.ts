@@ -260,6 +260,7 @@ const CODE_TEXT: Record<string, string> = {
   text_not_in_answer:
     'This text was not found in the answer as it was written. Select plain words inside one paragraph.',
   correction_needed: 'Write the correction first.',
+  private_text: 'This looks private, so it is not searched on the internet.',
 };
 
 async function failure(resp: Response): Promise<FactsApiError> {
@@ -323,12 +324,24 @@ export async function decideItem(
 
 /**
  * "Check this": starts the check of a text that the person selected in an answer. The server answers at
- * once with the running check. The items arrive later, in the event and in {@link getSessionFacts}.
+ * once with the running check. A text that looks private is refused with 409 `private_text` until the
+ * person confirms (`confirmPrivate`). The items arrive later, in the event and in {@link getSessionFacts}.
  */
-export async function startCheck(sessionId: string, messageId: string, text: string): Promise<FactCheck> {
+export async function startCheck(
+  sessionId: string,
+  messageId: string,
+  text: string,
+  confirmPrivate = false,
+): Promise<FactCheck> {
+  // `confirm_private` goes only after the person said "Search anyway" for a text that looks private (409).
   const raw = await request('/check', {
     method: 'POST',
-    body: JSON.stringify({ session_id: sessionId, message_id: messageId, text }),
+    body: JSON.stringify({
+      session_id: sessionId,
+      message_id: messageId,
+      text,
+      ...(confirmPrivate ? { confirm_private: true } : {}),
+    }),
   });
   const check = parseCheck(isRecord(raw) ? raw.check : null);
   if (check === null) throw new FactsApiError(502, 'The server answer has an unknown shape.');

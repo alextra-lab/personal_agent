@@ -37,6 +37,8 @@ export interface FakeFacts {
   runningPolls: number;
   /** When set, POST /check answers this status with this detail. */
   checkError: { status: number; detail: unknown } | null;
+  /** When true, POST /check answers 409 private_text until the body has confirm_private: true. */
+  privateText: boolean;
   /** When set, POST decision answers this status with this detail. */
   decisionError: { status: number; detail: unknown } | null;
   /** Titles of the conversations, for GET /api/v1/sessions. */
@@ -73,6 +75,7 @@ export function makeFake(): FakeFacts {
     checkAnswer: null,
     runningPolls: 0,
     checkError: null,
+    privateText: false,
     decisionError: null,
     titles: {},
   };
@@ -137,7 +140,10 @@ export function installFake(fake: FakeFacts): void {
       }
       if (method === 'POST' && path === '/check') {
         if (fake.checkError) return json(fake.checkError.status, { detail: fake.checkError.detail });
-        const { message_id } = body as { message_id: string };
+        const { message_id, confirm_private } = body as { message_id: string; confirm_private?: boolean };
+        if (fake.privateText && confirm_private !== true) {
+          return json(409, { detail: { code: 'private_text', message: 'Looks private.' } });
+        }
         let check = fake.checks.find((c) => c.message_id === message_id);
         if (!check) {
           check = { id: `chk-${message_id}`, message_id, state: 'done', items: [] };

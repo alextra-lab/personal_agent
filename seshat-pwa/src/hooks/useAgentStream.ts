@@ -55,6 +55,7 @@ import {
   parseQueueListEvent,
   parseQueueTurnStarted,
 } from '@/lib/queued-messages';
+import { parseOutlineEvent, type ServerOutline } from '@/hooks/useSessionOutline';
 import { reconcilePhaseSnapshot } from '@/lib/phase-state';
 import { buildTurnSummary, parseTurnSummary } from '@/lib/phase-summary';
 import { parseLiveNote, parseTurnNotes } from '@/lib/turn-notes';
@@ -184,6 +185,8 @@ export interface UseAgentStreamReturn {
   serverEffort: ServerEffort | null;
   /** Server-authoritative value of the conversation from a `session_visibility` STATE_DELTA (FRE-674). */
   serverVisibility: ServerVisibility | null;
+  /** The whole outline of the conversation from the newest `outline` STATE_DELTA (FRE-2015); null until one arrives. */
+  serverOutline: ServerOutline | null;
   /** The last send that the server refused because the value of the conversation is fixed (FRE-674). */
   visibilityRefusal: VisibilityRefusal | null;
   /**
@@ -316,6 +319,7 @@ export function useAgentStream(
   const [serverSelection, setServerSelection] = useState<ServerSelection | null>(null);
   const [serverEffort, setServerEffort] = useState<ServerEffort | null>(null);
   const [serverVisibility, setServerVisibility] = useState<ServerVisibility | null>(null);
+  const [serverOutline, setServerOutline] = useState<ServerOutline | null>(null);
   const [visibilityRefusal, setVisibilityRefusal] = useState<VisibilityRefusal | null>(null);
   const [devJob, setDevJob] = useState<DevJobCardData | null>(null);
   // FRE-928: a QUEUE, not a single slot. Nothing stops two turns running
@@ -776,6 +780,11 @@ export function useAgentStream(
           if (v === 'private' || v === 'group') {
             setServerVisibility({ sessionId: ownerSessionId, visibility: v });
           }
+        }
+        // FRE-2015: the whole outline of the conversation after a change.
+        if (key === 'outline') {
+          const outline = parseOutlineEvent(ownerSessionId, value);
+          if (outline !== null) setServerOutline(outline);
         }
         // ADR-0159 D10.6: the development-agent job card. Each payload is the full card;
         // shape-guarded, and an ended card is not replaced by an older one of the same job.
@@ -1546,6 +1555,7 @@ export function useAgentStream(
     serverSelection,
     serverEffort,
     serverVisibility,
+    serverOutline,
     visibilityRefusal,
     devJob,
     pendingConstraint,

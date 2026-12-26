@@ -85,9 +85,10 @@ async def test_entity_merges_source_and_edge_in_the_same_statement() -> None:
     service, captured = _make_service()
     await _create_entity(service, source_records=[_record()])
 
-    cypher, params = captured[-1]
+    cypher, params = captured[0]  # the main statement; the next one writes a mark description
     assert "MERGE (e:Entity {name: $name})" in cypher
-    assert "UNWIND $source_records AS _src" in cypher
+    # FRE-674: a conversation of another mark attaches no source to the entity.
+    assert "UNWIND CASE WHEN _same THEN $source_records ELSE [] END AS _src" in cypher
     assert "MERGE (src:Source {source_id: _src.source_id})" in cypher
     assert "MERGE (e)-[:SOURCED_FROM]->(src)" in cypher
     assert params["source_records"] == [_record().to_cypher_map()]
@@ -99,7 +100,7 @@ async def test_entity_source_records_are_driver_encodable_primitives() -> None:
     service, captured = _make_service()
     await _create_entity(service, source_records=[_record()])
 
-    payload = captured[-1][1]["source_records"]
+    payload = captured[0][1]["source_records"]
     assert all(isinstance(item, dict) for item in payload)
     assert all(isinstance(v, str) for item in payload for v in item.values())
     assert "content" not in payload[0]
@@ -111,9 +112,9 @@ async def test_entity_provenance_state_is_one_way() -> None:
     service, captured = _make_service()
     await _create_entity(service, source_records=[_record()])
 
-    cypher = captured[-1][0]
+    cypher = captured[0][0]
     assert (
-        "e.provenance_state = CASE WHEN size($source_records) > 0 THEN 'provenanced' "
+        "e.provenance_state = CASE WHEN _desc_ok AND size($source_records) > 0 THEN 'provenanced' "
         "ELSE coalesce(e.provenance_state, 'none') END" in cypher
     )
 
@@ -124,9 +125,9 @@ async def test_entity_with_no_sources_still_stamps_none_and_is_otherwise_a_no_op
     service, captured = _make_service()
     await _create_entity(service)
 
-    cypher, params = captured[-1]
+    cypher, params = captured[0]
     assert params["source_records"] == []
-    assert "UNWIND $source_records AS _src" in cypher
+    assert "UNWIND CASE WHEN _same THEN $source_records ELSE [] END AS _src" in cypher
     assert "provenance_state" in cypher
 
 

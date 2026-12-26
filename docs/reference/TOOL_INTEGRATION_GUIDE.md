@@ -248,6 +248,7 @@ the live list. Some tools register only when a setting enables them (see the las
 | `search_logs`, `measure_model_latency` | `telemetry_query.py` | `query_elasticsearch`, `self_telemetry_query` (deleted, FRE-265) | ADR-0156 A5.1, FRE-1564, FRE-1596 | always (skill-provided) |
 | `probe_services` | `service_probe.py` | — | FRE-1803 (runs `skills/service-health/scripts/probe_services.py` through the FRE-1732 credential path) | always (skill-provided: the main model after it loads `service-health`; among helpers only `general`; not in the planner prompt) |
 | `price_check` | `price_check.py` | — | FRE-1988 (reads the public price pages through the guarded client; `config/pricing_sources.yaml`) | always (skill-provided: the main model after it loads `spend-and-tokens`; no helper) |
+| `outline_read`, `outline_change` | `outline.py` | — | FRE-2004 (the living outline: `docs/reference/LIVING_OUTLINE.md`) | only with `AGENT_OUTLINE_ENABLED` on (skill-provided: the main model after it loads `living-outline`; no helper) |
 | `create_linear_issue`, `find_linear_issues`, `list_linear_projects`, `create_linear_project` | `linear.py` | — | FRE-224 | always |
 | `read_skill` | `read_skill.py` | — | ADR-0156 D3.3, FRE-1577 | always |
 | `notes_write`, `notes_search` | `notes_tools.py` | — | FRE-227 | when the three `r2_*` credentials are set |
@@ -284,9 +285,9 @@ before FRE-1884) gets no place property: there is no backfill. The startup creat
 full-text index `turn_message_fulltext` (built at every start; `standard-folding`, so accents do not matter). The index
 brings the 40 best turns, `memory/passages.py` cuts them into passages of about 1,100 characters, ranks the passages with
 BM25 and fills about 11,000 characters. Each passage has `date`, `said_by` (`user` or `assistant`), `session_id`, `turn_id`
-and `text` (and `web_text_possible` when the turn called a web tool). The current conversation is left out. A caller reads only
-turns whose `Turn.user_id` is the caller's id: a turn with no `user_id` is read by nobody until
-`scripts/backfill_turn_user_id.py` fills it from the session. The tool
+and `text` (and `web_text_possible` when the turn called a web tool). The current conversation is left out. A caller reads a turn marked `group` or `public`, and a turn with the caller's own id in
+`Turn.user_id`. A turn with no mark is read by nobody. `scripts/backfill_turn_user_id.py` fills the old turns from the session
+(FRE-674). The tool
 declares `result_retention="turn"`: the result holds personal text, and a later turn searches again. Trust: a passage of
 the assistant makes the call `AGENT_DERIVED`, a passage of the user `USER_STATED` (`grounding/source_registry.py`). A
 failed search gives `passages: []` and a note that says so. Measure: `scripts/eval/fre2001_message_search/`.
@@ -299,8 +300,8 @@ label `user` is not supported by the words of the user). The node holds `fact_id
 `asserted_by` (derived in Python), `observed_at` (the turn time), `turn_id`, `session_id`, `user_id`, `visibility`,
 `extractor_model`, and an `ABOUT` edge to each `:Entity` that it names (never to the Person node of a user). The index
 `fact_content_fulltext` (on `Fact.content`, `standard-folding`) and the unique `fact_id` are built at every start. The
-search has the guards of the passages: the caller must be the owner (`Fact.user_id`), a fact with no owner is read by
-nobody, a probe turn reads nothing, the current conversation is left out. Facts and passages each have their own
+search has the guards of the passages: the caller reads a fact marked `group` or a fact of their own (`Fact.user_id`; FRE-674), a fact with
+no owner and no mark is read by nobody, a probe turn reads nothing, the current conversation is left out. Facts and passages each have their own
 space: up to 11,000 characters of facts and up to 11,000 characters of passages, about 22,000 together, facts first
 (`memory/facts.py::fill_result`). Nothing is shared. The tool bound is `max_result_tokens=25,000`: the real renderer
 measures 8,300 tokens for a full result in English, 11,200 in French and 12,800 with one accented letter in five, so the
@@ -457,6 +458,21 @@ MCP tools inject their full JSON schema into every request. Native tools use the
 ---
 
 ## Checklist for New Tools
+
+**Who may hold the tool (FRE-2007).** Decide this for every new tool. Ask: can a second signed-in
+user reach the text of another user with it (logs, captures, telemetry files, a database, the
+network inside the stack)? If yes, set `closed_to_other_users=True` on the
+`ToolDefinition`. While `gateway_auth_enabled` is true, the registry then lists it only in the
+owner's turn, the execution layer refuses it for any other identity or for none (a helper too), and
+the skill catalog of another identity leaves out every skill that needs it. While the gateway does
+not check identities (dev, the eval stack), the tool stays open, so the eval stack measures the
+production tool set. A tool for the owner's own accounts (the calendar, FRE-1747) uses `owner_only=True`
+instead: it is closed to every turn but a verified owner's, authentication on or off. One predicate,
+`owner_context.tool_is_hidden`, decides both. A tool of another identity needs no flag when it is
+scoped by `ctx.user_id`.
+`tests/personal_agent/tools/test_fre2007_second_user_tools.py` holds the table of all tools and fails
+for a tool that is in neither set. An argument that only the owner may set (the network of
+`run_python`) goes in `OWNER_ONLY_ARGUMENTS` (`owner_context.py`).
 
 Before submitting a new tool:
 

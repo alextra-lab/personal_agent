@@ -31,7 +31,15 @@ from personal_agent.events import (
     get_event_bus,
 )
 from personal_agent.exceptions import FactsWriteFailedError
-from personal_agent.memory.models import Claim, Entity, Relationship, SessionNode, Stance, TurnNode
+from personal_agent.memory.models import (
+    Claim,
+    Entity,
+    Relationship,
+    SessionNode,
+    Stance,
+    TurnNode,
+    conversation_mark,
+)
 from personal_agent.memory.promote import run_promotion_pipeline
 from personal_agent.memory.provenance import (
     SourceRecord,
@@ -626,8 +634,14 @@ class SecondBrainConsolidator:
                 else:
                     session_user_id = next(iter(session_user_ids), None)
 
+                # FRE-674: the Session node carries the mark of its conversation. One value
+                # per session: a mix (a fault) is private.
+                session_values = {c.session_visibility for c in ordered}
                 created = await self.memory_service.create_session(
-                    session_node, trace_id=trace_id, user_id=session_user_id
+                    session_node,
+                    trace_id=trace_id,
+                    user_id=session_user_id,
+                    visibility=("group" if session_values == {"group"} else "private"),
                 )
                 if created:
                     linked = await self.memory_service.link_session_turns(
@@ -830,7 +844,7 @@ class SecondBrainConsolidator:
                 await self.memory_service.create_conversation(
                     stub_turn,
                     user_id=capture.user_id,
-                    visibility="group",
+                    visibility=conversation_mark(capture.session_visibility, capture.user_id),
                     # FRE-1884: the place the capture stored at the time of the turn.
                     place=capture.turn_place,
                 )
@@ -868,9 +882,11 @@ class SecondBrainConsolidator:
                 "relationship_element_ids": [],
             }
 
-        # FRE-343: TaskCapture.user_id is non-optional, so authenticated sessions
-        # always produce "group"-visibility nodes (visible to all CF Access users).
-        visibility = "group"
+        # FRE-674: the value belongs to the conversation, and the capture carries it (read from
+        # the session row when the turn ended). A private conversation marks its Turn, its
+        # entities and its Session ``private:<user_id>``; a group conversation marks them
+        # ``group``; an unknown user marks them ``private:none`` (readable by nobody).
+        visibility = conversation_mark(capture.session_visibility, capture.user_id)
 
         # ADR-0115 D1/D3: partition extracted entities by output_kind *before* anything is
         # written. `create_conversation` MERGEs a bare :Entity node for every name in
@@ -1217,7 +1233,9 @@ class SecondBrainConsolidator:
             canonical_target = canonical_by_raw.get(stance.target)
             if canonical_target is not None and canonical_target != stance.target:
                 stance = stance.model_copy(update={"target": canonical_target})
-            if await self.memory_service.assert_stance(stance, trace_id=capture.trace_id):
+            if await self.memory_service.assert_stance(
+                stance, user_id=capture.user_id, trace_id=capture.trace_id
+            ):
                 stances_created += 1
 
         claims_created = 0

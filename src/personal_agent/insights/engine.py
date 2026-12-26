@@ -874,12 +874,12 @@ class InsightsEngine:
 
     async def _build_graph_trend_insights(self, days: int) -> list[Insight]:
         """Generate graph-based trend insights from Neo4j entity activity."""
-        top_entities = await self._get_top_entities(days=days)
-        if not top_entities:
+        top_counts = await self._get_top_entity_counts(days=days)
+        if not top_counts:
             return []
 
-        lead_name, lead_count = top_entities[0]
-        total_mentions = sum(count for _, count in top_entities)
+        lead_count = top_counts[0]
+        total_mentions = sum(top_counts)
         if total_mentions <= 0:
             return []
 
@@ -889,12 +889,11 @@ class InsightsEngine:
                 insight_type="trend",
                 title="Entity mention concentration detected",
                 summary=(
-                    f"Entity '{lead_name}' accounts for {share:.0%} of recent top-entity mentions, "
+                    f"One entity accounts for {share:.0%} of recent top-entity mentions, "
                     "indicating a strong recurring topic."
                 ),
                 confidence=0.57,
                 evidence={
-                    "entity": lead_name,
                     "entity_mentions": lead_count,
                     "top_entity_total_mentions": total_mentions,
                 },
@@ -902,8 +901,12 @@ class InsightsEngine:
             )
         ]
 
-    async def _get_top_entities(self, days: int) -> list[tuple[str, int]]:
-        """Fetch top mentioned entities from the memory graph."""
+    async def _get_top_entity_counts(self, days: int) -> list[int]:
+        """Fetch the mention counts of the top entities of the memory graph.
+
+        Counts only (FRE-674): this job runs for no user, and an entity name can come from the
+        private conversation of any user, so no name leaves the query.
+        """
         if not self._memory.connected or self._memory.driver is None:
             return []
 
@@ -912,21 +915,17 @@ class InsightsEngine:
             MATCH (e:Entity)
             WHERE e.last_seen IS NOT NULL
               AND datetime(e.last_seen) >= datetime($cutoff_iso)
-            RETURN e.name AS name, COALESCE(e.mention_count, 0) AS mentions
+            RETURN COALESCE(e.mention_count, 0) AS mentions
             ORDER BY mentions DESC
             LIMIT 5
         """
         try:
-            entities: list[tuple[str, int]] = []
+            counts: list[int] = []
             async with self._memory.driver.session() as session:
                 result = await session.run(query, cutoff_iso=cutoff.isoformat())
                 async for record in result:
-                    name = str(record.get("name") or "").strip()
-                    if not name:
-                        continue
-                    mentions = int(record.get("mentions", 0) or 0)
-                    entities.append((name, mentions))
-            return entities
+                    counts.append(int(record.get("mentions", 0) or 0))
+            return counts
         except Exception as exc:
             log.warning("insights_graph_query_failed", error=str(exc))
             return []

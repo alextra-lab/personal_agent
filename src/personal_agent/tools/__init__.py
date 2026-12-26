@@ -202,6 +202,21 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
         registry.register(get_location_tool, get_location_executor)
         log.info("location_tool_registered")
 
+    # FRE-2004 — the living outline. Skill-provided: the model sees the two tools after it loads the
+    # `living-outline` skill, and that skill is hidden while the switch is off, so the first prompt
+    # does not change.
+    if settings.outline_enabled:
+        from personal_agent.tools.outline import (  # noqa: PLC0415
+            outline_change_executor,
+            outline_change_tool,
+            outline_read_executor,
+            outline_read_tool,
+        )
+
+        registry.register(outline_read_tool, outline_read_executor)
+        registry.register(outline_change_tool, outline_change_executor)
+        log.info("outline_tools_registered")
+
     # FRE-1747 — Google Calendar tools, only when the service account key and the calendar id
     # are both set. With them empty the model is never offered a calendar tool.
     from personal_agent.tools.calendar_tools import register_calendar_tools  # noqa: PLC0415

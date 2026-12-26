@@ -218,6 +218,24 @@ sub_agent_tools:
       private reads. Among the helper types it goes only to `general`. The planner prompt does not
       list it.
 
+  outline_read:
+    granted: false
+    reason: >-
+      FRE-2004, 2026-12-25. It reads the outline that a person builds over many conversations:
+      their own words about their life. The rows would enter a worker's message stream and go to
+      the configured sub-agent provider, which may be a cloud deployment, and a worker that holds
+      web_search could place them in a model-authored query. The primary holds the tool, after it
+      loads the `living-outline` skill. A worker never sees that skill, because a skill is visible
+      to a worker only when the worker holds every tool that the skill provides.
+
+  outline_change:
+    granted: false
+    reason: >-
+      FRE-2004, 2026-12-25. It writes the person's outline, with no approval card, because each
+      change is one small entry that the person is told about and can undo. A worker task is
+      written by the planner, so no deterministic check shows that the person asked for the change.
+      The primary holds the tool, after it loads the `living-outline` skill.
+
   calendar_list:
     granted: false
     reason: >-
@@ -344,6 +362,22 @@ tools:
   # set. Whether a call runs or asks is decided in permissions.yaml: calendar_update and
   # calendar_delete have explicit ask rules. Reads stay open in ALERT and DEGRADED; writes are
   # NORMAL only.
+  # FRE-2004: the living outline. Reads and writes the rows of one outline, one user, Postgres only.
+  # No other service is called. Skill-provided: the primary sees the two tools after it loads the
+  # `living-outline` skill. A change is one entry, so the loop guards stay short.
+  outline_read:
+    allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
+    risk_level: "low"
+    timeout_seconds: 20
+    loop_max_per_signature: 3
+
+  outline_change:
+    allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
+    risk_level: "medium"
+    timeout_seconds: 30
+    loop_max_per_signature: 2
+    loop_max_consecutive: 6
+
   calendar_list:
     allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
     risk_level: "low"

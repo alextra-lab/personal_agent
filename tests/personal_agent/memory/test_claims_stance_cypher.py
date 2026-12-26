@@ -72,8 +72,11 @@ def _service_capturing(
     return service, captured
 
 
+_STANCE_USER = UUID("00000000-0000-0000-0000-00000000ad26")
+
+
 @pytest.mark.asyncio
-async def test_assert_stance_emits_owner_sentinel_and_native_edge() -> None:
+async def test_assert_stance_anchors_on_the_user_and_writes_a_native_edge() -> None:
     service, captured = _service_capturing()
     stance = Stance(
         target="Toyota RAV4 Hybrid",
@@ -85,12 +88,14 @@ async def test_assert_stance_emits_owner_sentinel_and_native_edge() -> None:
         session_id="sess-1",
     )
 
-    ok = await service.assert_stance(stance, trace_id="trace-1")
+    ok = await service.assert_stance(stance, user_id=_STANCE_USER, trace_id="trace-1")
 
     assert ok is True
     cypher, params = captured[0]
-    # Owner sentinel resolves to the is_owner Person node (ADR-0052).
-    assert "Person {is_owner: true}" in cypher
+    # FRE-674: the edge starts at the Person node of the asserting user, not at the owner node.
+    assert "Person {user_id: $user_id}" in cypher
+    assert "is_owner" not in cypher
+    assert params["user_id"] == str(_STANCE_USER)
     # Native HAS_STANCE edge to the World :Entity (Core-unified, AC-5).
     assert "HAS_STANCE" in cypher
     assert "MATCH (c:Entity {name: $target})" in cypher
@@ -281,7 +286,7 @@ async def test_assert_stance_persists_and_reads_back_authorship() -> None:
         asserted_by="user",
     )
 
-    await service.assert_stance(stance, trace_id="trace-1299")
+    await service.assert_stance(stance, user_id=_STANCE_USER, trace_id="trace-1299")
 
     write_cypher, write_params = captured[0]
     assert "asserted_by: $asserted_by" in write_cypher

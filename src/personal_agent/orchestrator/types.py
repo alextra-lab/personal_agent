@@ -607,6 +607,9 @@ class ExecutionContext:
     gateway_output: GatewayOutput | None = None  # From request_gateway pipeline
 
     eval_mode: bool = False  # True when request came from an eval/benchmark harness channel
+    # FRE-674: the value of the conversation ('private' or 'group'), read from its session row.
+    # The capture carries it to the consolidator. A missing value is private.
+    session_visibility: str = "private"
     # FRE-1886: True when the verified identity is the automated test identity. A probe turn
     # writes no capture, no reflection and no location, and holds the probe tool allow-list.
     probe_turn: bool = False

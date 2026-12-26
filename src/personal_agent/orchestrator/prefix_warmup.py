@@ -408,14 +408,17 @@ async def _build_start(
     try:
         tools = primary_tool_definitions(registry, ctx.mode, ())
         tool_names = prompt_tool_names(registry, ctx.mode)
+        # FRE-2007: the tool list of the prompt reads the registry, which lists by identity, so
+        # it is built under the same mark as the tool array. The first call of the owner must
+        # match this start, byte for byte.
+        system_prompt, _ = prepend_tool_prompts(
+            assemble_base_system_prompt(ctx.operator_stanza, tool_names),
+            tool_strategy=ToolCallingStrategy.NATIVE,
+            prompt_injected_tool_text=None,
+            tool_names=tool_names,
+        )
     finally:
         reset_owner_turn(owner_token)
-    system_prompt, _ = prepend_tool_prompts(
-        assemble_base_system_prompt(ctx.operator_stanza, tool_names),
-        tool_strategy=ToolCallingStrategy.NATIVE,
-        prompt_injected_tool_text=None,
-        tool_names=tool_names,
-    )
     return tools, system_prompt, ctx.operator_stanza
 
 

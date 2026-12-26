@@ -152,7 +152,7 @@ async def list_sessions(
     else:
         sessions = await repo.list_recent(limit, user_id=user_id)
     digest_views = await _fetch_session_digest_views(
-        request, [str(s.session_id) for s in sessions], ctx=ctx
+        request, [str(s.session_id) for s in sessions], ctx=ctx, user_id=user_id
     )
     return [_session_to_dict(s, digest_views.get(str(s.session_id))) for s in sessions]
 
@@ -211,7 +211,7 @@ async def get_session(
     if session is None:
         raise not_found("session")
 
-    digest_views = await _fetch_session_digest_views(request, [str(uuid)], ctx=ctx)
+    digest_views = await _fetch_session_digest_views(request, [str(uuid)], ctx=ctx, user_id=user_id)
     result = _session_to_dict(session, digest_views.get(str(uuid)))
     # FRE-426: server-authoritative context + cost so the PWA status bar is
     # populated on mount / session switch — before the first turn_status of the
@@ -548,7 +548,7 @@ async def _fetch_selections(
 
 
 async def _fetch_session_digest_views(
-    request: Request, session_ids: list[str], *, ctx: TraceContext
+    request: Request, session_ids: list[str], *, ctx: TraceContext, user_id: UUID
 ) -> dict[str, SessionDigestView]:
     """Fetch label+digest views for a page of sessions, degrading to {} on any failure.
 
@@ -560,6 +560,7 @@ async def _fetch_session_digest_views(
         request: Incoming FastAPI request (for app-state ``knowledge_graph``).
         session_ids: Postgres session ids on the current page.
         ctx: Trace context for correlation.
+        user_id: The caller (FRE-674): the graph read checks the owner of each session again.
 
     Returns:
         ``{session_id: SessionDigestView}``; empty when the graph is disabled,
@@ -571,7 +572,9 @@ async def _fetch_session_digest_views(
         return {}
     try:
         views: dict[str, SessionDigestView] = await asyncio.wait_for(
-            kg.get_session_digest_views(session_ids, trace_id=ctx.trace_id),
+            kg.get_session_digest_views(
+                session_ids, trace_id=ctx.trace_id, user_id=user_id, authenticated=True
+            ),
             timeout=_DIGEST_HYDRATION_TIMEOUT_SECONDS,
         )
         return views
@@ -1143,4 +1146,6 @@ def _session_to_dict(session: Any, digest_view: SessionDigestView | None = None)
         "session_digest": digest_view.digest_text if digest_view else None,
         "activity": _session_activity(session_id),
         "last_answer_at": _last_answer_at(msgs),
+        # FRE-674: the value of the conversation, fixed at the first message.
+        "visibility": getattr(session, "visibility", None) or "private",
     }

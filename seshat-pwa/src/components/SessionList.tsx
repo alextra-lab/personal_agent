@@ -6,8 +6,10 @@ import { useRouter } from 'next/navigation';
 
 import { listSessions } from '@/lib/agui-client';
 import type { SessionSummary } from '@/lib/agui-client';
+import { VisibilityIcon } from './ConversationVisibility';
 import { getSessionSeenAt, markSessionSeen, sessionStateOf } from '@/lib/session-seen';
 import type { SessionState } from '@/lib/session-seen';
+import { OutlinesNavLink } from './OutlinesNavLink';
 
 interface SessionListProps {
   currentSessionId?: string;
@@ -161,6 +163,18 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
               >
                 <p className={['text-sm font-medium truncate', isActive ? 'text-ink' : 'text-ink-muted'].join(' ')}>
                   {s.session_label ?? s.title ?? '(empty session)'}
+                  {/* FRE-674: the group sign shows for Group only; Private is the default. */}
+                  {s.visibility === 'group' && (
+                    <span
+                      role="img"
+                      aria-label="Group conversation"
+                      title="Group conversation"
+                      data-testid="session-group-sign"
+                      className="ml-1.5 inline-flex align-middle text-ink-muted"
+                    >
+                      <VisibilityIcon value="group" size={12} />
+                    </span>
+                  )}
                   {s.channel === 'EVAL' && (
                     <span className="ml-1.5 text-[10px] font-mono text-sky-400/70 border border-sky-400/30 rounded px-1">
                       EVAL
@@ -195,6 +209,8 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   // results load.
   return (
     <div className="flex flex-col flex-1 min-h-0">
+      {/* FRE-2004: the Outlines link sits here, not in the drawer of StreamingChat, which FRE-674 changes. */}
+      <OutlinesNavLink onNavigate={onSelect} />
       <div className="px-4 py-2 border-b border-line">
         <input
           type="search"

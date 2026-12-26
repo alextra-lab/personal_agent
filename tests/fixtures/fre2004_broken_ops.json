@@ -1,0 +1,50 @@
+{
+ "broken_texts": {
+  "run9_four_ops_two_missing_quotes": "[{\"op\": \"correct\", \"n\": 19, \"v\": 1, \"quote\": \"I mixed it up: the cruise to the Skerry Deeps was in 2005.\", \"when\": \"2005\", \"basis\": \"said\", \"reason\": \"the person said the cruise year was wrong\"}, {\"op\": \"add\", \"section\": \"Family\", \"title\": \"Wilma was born at home on Wick Street\", \"when\": \"2010\", places\": [\"Wick Street\"], \"basis\": \"said\", \"reason\": \"the person said it in this turn; fills a detail in entry #6\"}, {\"op\": \"correct\", \"n\": 17, \"v\": 1, \"quote\": \"The Oslo job was in 2010, not 2009.\", \"when\": \"2010\", \"basis\": \"said\", \"reason\": \"the person said the Oslo job year was wrong\"}, {\"op\": \"add\", \"section\": \"Family\", \"title\": \"Adopted a grey cat called Pepper\", \"when\": \"2016\", basis\": \"said\", \"reason\": \"the person said it in this turn\"}]",
+  "run9_four_ops_second_wording": "[{\"op\": \"correct\", \"n\": 19, \"v\": 1, \"quote\": \"I mixed it up: the cruise to the Skerry Deeps was in 2005.\", \"when\": \"2005\", \"basis\": \"said\", \"reason\": \"the person said the cruise year was wrong\"}, {\"op\": \"add\", \"section\": \"Family\", \"title\": \"Wilma was born at home on Wick Street\", \"when\": \"2010\", places\": [\"Wick Street\"], \"basis\": \"said\", \"reason\": \"fills a detail in entry #6, said in this turn\"}, {\"op\": \"correct\", \"n\": 17, \"v\": 1, \"quote\": \"The Oslo job was in 2010, not 2009.\", \"when\": \"2010\", \"basis\": \"said\", \"reason\": \"the person said the Oslo job year was wrong\"}, {\"op\": \"add\", \"section\": \"Family\", \"title\": \"Adopted a grey cat called Pepper\", \"when\": \"2016\", basis\": \"said\", \"reason\": \"the person said it in this turn\"}]",
+  "run9_three_ops": "[{\"op\": \"add\", \"section\": \"Family\", \"title\": \"Wilma was born at home on Wick Street\", \"when\": \"2010\", places\": [\"Wick Street\"], \"basis\": \"said\", \"reason\": \"the person said it in this turn; fills a detail in entry #6\"}, {\"op\": \"correct\", \"n\": 17, \"v\": 1, \"quote\": \"The Oslo job was in 2010, not 2009.\", \"when\": \"2010\", \"basis\": \"said\", \"reason\": \"the person said the Oslo job year was wrong\"}, {\"op\": \"add\", \"section\": \"Family\", \"title\": \"Adopted a grey cat called Pepper\", \"when\": \"2016\", basis\": \"said\", \"reason\": \"the person said it in this turn\"}]",
+  "run9_one_op": "[{\"op\": \"add\", \"section\": \"Family\", \"title\": \"Wilma was born at home on Wick Street\", \"when\": \"2010\", places\": [\"Wick Street\"], \"basis\": \"said\", \"reason\": \"the person said it in this turn\"}]",
+  "run10_five_ops_without_titles": "[{\"basis\": \"said\", \"op\": \"add\", \"reason\": \"the person said it in this conversation\", \"section\": \"Youth\", \"title\": \"Joined the Brookfield swimming club\", \"when\": \"1993\"}, {\"basis\": \"said\", \"op\": \"add\", \"reason\": \"the person said it in this conversation\", section\": \"Work\", text\": \"The aquarium job lasted two months.\"}, {\"basis\": \"said\", \"op\": \"add\", \"reason\": \"the person said it in this conversation\", section\": \"Family\", text\": \"My father Anselm worked as a ferry pilot.\", people\": [\"Anselm\"]}, {\"basis\": \"said\", \"op\": \"add\", \"reason\": \"the person said it in this conversation\", section\": \"Family\", text\": \"Our daughter Wilma arrived.\", \"when\": \"2010\", \"people\": [\"Wilma\"]}, {\"basis\": \"said\", \"op\": \"add\", \"reason\": \"the person said it in this conversation\", section\": \"Youth\", text\": \"I got my first bicycle.\", \"when\": \"1989\"}]",
+  "run10_four_ops_people_key": "[{\"basis\": \"said\", \"op\": \"add\", \"reason\": \"the person said it in this conversation\", \"section\": \"Youth\", \"text\": \"In my first year I shared a flat with a girl called Dorrit.\", \"title\": \"Shared a flat with Dorrit in my first year\", people\": [\"Dorrit\"]}, {\"basis\": \"said\", \"op\": \"add\", \"places\": [\"Kestrel Bay\"], \"reason\": \"the person said it in this conversation\", \"section\": \"Family\", \"text\": \"In 2019 I took Emmett to Kestrel Bay for a week.\", \"title\": \"Took Emmett to Kestrel Bay\", \"when\": \"2019\", \"people\": [\"Emmett\"]}, {\"basis\": \"said\", \"op\": \"add\", \"places\": [\"Fennel Lane\"], \"reason\": \"the person said it in this conversation\", \"section\": \"Home\", \"text\": \"We bought the house on Fennel Lane in 2011.\", \"title\": \"Bought the house on Fennel Lane\", \"when\": \"2011\"}, {\"basis\": \"said\", \"op\": \"add\", \"reason\": \"the person said it in this conversation\", \"section\": \"Family\", \"text\": \"We had a yellow dog called Biscuit.\", \"title\": \"Had a yellow dog called Biscuit\", \"people\": [\"Biscuit\"]}]"
+ },
+ "lone_v_zero": [
+  {
+   "op": "correct",
+   "basis": "said",
+   "n": 18,
+   "quote": "I mixed it up: the cruise to the Skerry Deeps was in 2005.",
+   "reason": "the person corrected the year of the cruise: 2005, not 2004",
+   "v": 1,
+   "when": "2005"
+  },
+  {
+   "op": "add",
+   "basis": "said",
+   "reason": "the person said Wilma was born at home on Wick Street",
+   "places": [
+    "Wick Street"
+   ],
+   "section": "Family",
+   "text": "Wilma was born at home on Wick Street.",
+   "title": "Wilma was born at home on Wick Street",
+   "v": 0
+  },
+  {
+   "op": "correct",
+   "basis": "said",
+   "n": 16,
+   "quote": "The Oslo job was in 2010, not 2009.",
+   "reason": "the person corrected the year of the Oslo job: 2010, not 2009",
+   "v": 1,
+   "when": "2010"
+  },
+  {
+   "op": "add",
+   "basis": "said",
+   "reason": "the person said they adopted a grey cat called Pepper in 2016",
+   "section": "Family",
+   "title": "Adopted a grey cat called Pepper",
+   "when": "2016"
+  }
+ ]
+}

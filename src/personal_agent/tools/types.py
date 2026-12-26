@@ -50,6 +50,12 @@ class ToolParameter(BaseModel):
     json_schema: dict[str, Any] | None = Field(
         None, description="Full JSON Schema for complex nested types"
     )
+    # FRE-2004: the tool refuses a bad item of this array on its own, so the schema check keeps only
+    # the outer shape (an array of the right size). The model still reads the full schema.
+    items_checked_by_tool: bool = Field(
+        False,
+        description="Whether the tool checks each item and refuses it alone, not the whole call",
+    )
     # FRE-1941: the log record of a call holds the type and the length of a private value, not
     # the value. The flag never reaches the schema that the model reads.
     private: bool = Field(
@@ -121,6 +127,16 @@ class ToolDefinition(BaseModel):
             "True for a tool that reaches the deployment owner's own account (FRE-1747). The "
             "registry lists it only in an owner turn, and the execution layer refuses a call "
             "from any other identity (not_available_to_identity)."
+        ),
+    )
+    closed_to_other_users: bool = Field(
+        False,
+        description=(
+            "True for a tool that reaches the text of other users: logs, captures, telemetry "
+            "files, a database, the network inside the stack (FRE-2007). The registry lists it "
+            "and the execution layer runs it for the owner's turn, and for every turn while the "
+            "gateway does not check identities (dev, the eval stack). A turn of another identity, "
+            "or of none, with identities checked, gets not_available_to_identity."
         ),
     )
     skill_provided: bool = Field(

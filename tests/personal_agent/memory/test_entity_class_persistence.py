@@ -53,7 +53,7 @@ async def test_create_entity_writes_class_first_write_wins_case() -> None:
     entity = Entity(name="Dr. Chen", entity_type="Person", knowledge_class="Personal")
     await service.create_entity(entity)
 
-    cypher, kwargs = captured[-1]
+    cypher, kwargs = captured[0]
     assert (
         "e.class = CASE WHEN e.class IS NULL OR e.class = '' THEN $class ELSE e.class END" in cypher
     )
@@ -68,7 +68,7 @@ async def test_create_entity_writes_world_class() -> None:
     entity = Entity(name="GraphRAG", entity_type="MethodOrConcept", knowledge_class="World")
     await service.create_entity(entity)
 
-    _cypher, kwargs = captured[-1]
+    _cypher, kwargs = captured[0]
     assert kwargs["class"] == "World"
 
 
@@ -84,6 +84,6 @@ async def test_create_entity_omits_class_clause_when_unset() -> None:
     entity = Entity(name="Acme Corp", entity_type="Organization")
     await service.create_entity(entity)
 
-    cypher, kwargs = captured[-1]
+    cypher, kwargs = captured[0]
     assert "e.class" not in cypher
     assert "class" not in kwargs

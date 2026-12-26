@@ -36,6 +36,7 @@ from sqlalchemy.pool import NullPool
 from personal_agent.config import settings
 from personal_agent.config.governance_loader import load_governance_config
 from personal_agent.governance.models import Mode
+from personal_agent.owner_context import bind_owner_turn, reset_owner_turn
 from personal_agent.service import auth, share_links_router
 from personal_agent.service.auth import RequestUser, get_request_user
 from personal_agent.service.cf_access_jwt import CFAccessClaims, CFAccessVerifierError
@@ -208,9 +209,15 @@ async def test_a_bash_call_with_every_credential_gets_401_and_creates_no_row(
     )
 
     transport = _approving_transport()
-    result = await _layer(transport).execute_tool(
-        "bash", {"command": command}, TraceContext.new_trace(), session_id="fre1782-agent-path"
-    )
+    # FRE-2007: bash is closed to every turn but the owner's while identities are checked. The test
+    # proves that even the owner's bash cannot create a share link, so the turn is the owner's.
+    owner_token = bind_owner_turn(True)
+    try:
+        result = await _layer(transport).execute_tool(
+            "bash", {"command": command}, TraceContext.new_trace(), session_id="fre1782-agent-path"
+        )
+    finally:
+        reset_owner_turn(owner_token)
 
     assert result.success, result.error
     transport.request_tool_approval.assert_awaited_once()

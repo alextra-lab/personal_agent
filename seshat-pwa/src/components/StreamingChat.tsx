@@ -11,6 +11,12 @@ import { LAST_SESSION_KEY } from '@/lib/session';
 import { useAgentStream } from '@/hooks/useAgentStream';
 import { useQueuedMessages } from '@/hooks/useQueuedMessages';
 import { useSeshatEffort } from '@/hooks/useSeshatEffort';
+import { useConversationVisibility } from '@/hooks/useConversationVisibility';
+import {
+  VisibilityControl,
+  VisibilityMark,
+  VisibilityRefusalLine,
+} from '@/components/ConversationVisibility';
 import { useSessionConfig } from '@/hooks/useSessionConfig';
 import { loadTurnStatus } from '@/lib/turn-status-store';
 
@@ -125,6 +131,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     turnStatus,
     serverSelection,
     serverEffort,
+    serverVisibility,
+    visibilityRefusal,
     devJob,
     pendingConstraint,
     resolvedConstraints,
@@ -163,6 +171,9 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   // ADR-0157 D2: the Seshat effort level. The server holds it; this hook shows it, writes a
   // change, and takes the server's notices (including the replay on reconnect).
   const effort = useSeshatEffort(sessionId, serverEffort);
+  // FRE-674: Private or Group. The server holds the value; a new conversation lets the owner choose.
+  const visibility = useConversationVisibility(sessionId, serverVisibility, visibilityRefusal);
+  const showVisibilityControl = visibility.isNew && messages.length === 0 && !isLoadingHistory;
   const selectedModel = modelCandidates.find((c) => c.key === selectedModelKey);
 
   // Reconcile the picker when the server broadcasts a selection change to the
@@ -469,7 +480,11 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   // The composer's own gate, for the question card's late Send (FRE-1874): a message that the
   // composer could not send now, the card cannot send either.
   const lateSendBlocked =
-    isStreaming || pendingInterrupt !== null || pendingApproval !== null || !effort.ready;
+    isStreaming ||
+    pendingInterrupt !== null ||
+    pendingApproval !== null ||
+    !effort.ready ||
+    !visibility.ready;
 
   const handleSend = (text: string, attachments: UploadedAttachment[]) => {
     if (!sessionId) return;
@@ -480,12 +495,28 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     // server ignores it for an existing session (stored selection wins). The effort level
     // follows the same rule (ADR-0157 D2).
     sentPendingRef.current = true; // FRE-1995: the next render pins this message to the top.
-    sendMessage(text, sessionId, pendingSelection ?? undefined, attachments, effort.sendLevel);
+    sendMessage(
+      text,
+      sessionId,
+      pendingSelection ?? undefined,
+      attachments,
+      effort.sendLevel,
+      visibility.sendValue,
+    );
   };
 
   // FRE-1997: a message sent while a turn runs waits on the server. It does not pin to the top: the
   // page stays where it is. When the turn ended meanwhile, it goes out as an ordinary send.
   const [restored, setRestored] = useState<RestoredDraft | null>(null);
+  // FRE-674: the server refused the send (the value of the conversation is fixed). The text goes back.
+  useEffect(() => {
+    if (visibilityRefusal === null) return;
+    setRestored((p) => ({
+      id: (p?.id ?? 0) + 1,
+      text: visibilityRefusal.text,
+      attachments: visibilityRefusal.attachments,
+    }));
+  }, [visibilityRefusal]);
   const handleQueue = (text: string, attachments: UploadedAttachment[]) => {
     if (!sessionId) return;
     void queue.enqueue(text, attachments).then((outcome) => {
@@ -628,7 +659,11 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           <h1 className="text-sm font-semibold text-ink truncate max-w-[55vw]">
             {sessionTitle ?? 'New conversation'}
           </h1>
-          <span className="text-xs text-ink-muted">
+          <span className="inline-flex items-center gap-1 text-xs text-ink-muted">
+            {/* FRE-674: the fixed mark, once the first message left (or the conversation exists). */}
+            {visibility.value !== null && !showVisibilityControl && (
+              <VisibilityMark value={visibility.value} />
+            )}
             {sessionTurnCount !== null && sessionTurnCount > 0
               ? `${sessionTurnCount} ${sessionTurnCount === 1 ? 'turn' : 'turns'}`
               : 'Seshat'}
@@ -651,6 +686,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           <div className="w-8 h-8 flex-shrink-0" aria-hidden="true" />
         )}
       </header>
+
+      {visibility.refusal !== null && <VisibilityRefusalLine stored={visibility.refusal.stored} />}
 
       {/* Message list */}
       {/* relative: without it, this scroll container is `position: static` while
@@ -703,6 +740,13 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         ) : messages.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-ink-muted gap-2">
             <p className="text-sm">Ask Seshat anything...</p>
+            {/* FRE-674: the choice exists only before the first message of a new conversation. */}
+            {showVisibilityControl && (
+              <VisibilityControl
+                value={visibility.value ?? 'private'}
+                onChange={visibility.choose}
+              />
+            )}
           </div>
         ) : (
           <>
@@ -908,7 +952,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
             (pendingQuestion !== null &&
               !pendingQuestion.late &&
               expiredQuestionId !== pendingQuestion.request_id) ||
-            !effort.ready
+            !effort.ready ||
+            !visibility.ready
           }
           isStreaming={isStreaming}
           onStop={sendUserCancel}

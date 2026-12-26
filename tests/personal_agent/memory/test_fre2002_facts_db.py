@@ -198,7 +198,7 @@ async def test_a_fact_points_to_the_entities_but_never_to_a_person_node(
 @pytest.mark.asyncio
 async def test_the_owner_only_rule(service: MemoryService) -> None:
     token = f"ownerword{uuid.uuid4().hex[:8]}"
-    await _write(service, [_fact(f"{token} belongs to the owner.")])
+    await _write(service, [_fact(f"{token} belongs to the owner.")], visibility="private")
     mine = f"{token} belongs to the owner."
     assert mine in await _found(service, token)  # the seeded negative
     assert mine not in await _found(service, token, user_id=OTHER)
@@ -207,11 +207,11 @@ async def test_the_owner_only_rule(service: MemoryService) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_fact_with_no_owner_is_read_by_nobody(service: MemoryService) -> None:
+async def test_a_fact_with_no_owner_and_no_mark_is_read_by_nobody(service: MemoryService) -> None:
     token = f"noowner{uuid.uuid4().hex[:8]}"
     async with service.driver.session() as s:
         await s.run(
-            "CREATE (f:Fact {fact_id: $id, content: $c, turn_id: $t, visibility: 'group', "
+            "CREATE (f:Fact {fact_id: $id, content: $c, turn_id: $t, "
             "stated_by: 'user', observed_at: $now})",
             id=f"{PREFIX}orphan",
             c=f"{token} has no owner.",
@@ -303,7 +303,5 @@ async def test_a_fact_of_a_private_conversation_is_stored_private_and_one_of_a_g
     assert seen == {f"{token} one.": f"private:{OWNER}", f"{token} two.": "group"}
     assert f"{token} one." in await _found(service, token)
     assert f"{token} one." not in await _found(service, token, user_id=OTHER)
-    # Today the owner rule is strict: only the owner reads a fact, also a fact marked group.
-    # When conversations are private by default and a user marks one as shared (FRE-674), the
-    # clause `node.user_id = $fact_user_id` of `fact_candidates` becomes "own, or marked group".
-    assert f"{token} two." not in await _found(service, token, user_id=OTHER)
+    # FRE-674: the owner rule is "own, or marked group", the rule of the passage search.
+    assert f"{token} two." in await _found(service, token, user_id=OTHER)

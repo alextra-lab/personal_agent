@@ -29,6 +29,7 @@ from sqlalchemy import text
 
 from personal_agent.app_turn_context import is_app_turn
 from personal_agent.config import settings
+from personal_agent.owner_context import is_restricted_turn
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.service.database import AsyncSessionLocal
 from personal_agent.service.owner_ntfy import push_to_owner
@@ -257,8 +258,10 @@ def schedule_owner_push(
     async def _send() -> None:
         header: str | None = None
         sent = False
-        # A probe turn has no owner behind it: it never pushes (FRE-1998 part C).
-        if is_probe_turn():
+        # A probe turn has no owner behind it: it never pushes (FRE-1998 part C). Nor does a turn
+        # of another identity (FRE-2007). The task copies the context of the turn that scheduled
+        # it, so a turn that goes on in the background keeps the owner mark.
+        if is_probe_turn() or is_restricted_turn():
             return
         try:
             await _approval_push_sleep(settings.approval_push_delay_seconds)
@@ -789,8 +792,12 @@ async def register_and_push_constraint(
         # approval card, with "Open" only. A card that nobody waits on sends none.
         # A card waits whoever started the turn, but the push needs an owner behind it: a turn
         # that the app started, or a session that has had a socket. An eval or `/chat` turn has none.
-        if has_pending_constraint_waiter(session_id, request_id) and (
-            is_app_turn() or get_cancel_event(session_id) is not None
+        # FRE-2007: and an owner behind it. The push goes to the owner's phone, so a card of
+        # another identity sends none (``is_restricted_turn``: identities checked, not the owner).
+        if (
+            has_pending_constraint_waiter(session_id, request_id)
+            and not is_restricted_turn()
+            and (is_app_turn() or get_cancel_event(session_id) is not None)
         ):
             push_task = _notify_owner_of_constraint(
                 constraint=event.constraint,
@@ -1147,6 +1154,30 @@ async def emit_session_effort(*, session_id: str, seshat_effort: str) -> None:
     )
 
 
+async def emit_session_visibility(*, session_id: str, visibility: str) -> None:
+    """Persist + enqueue a ``session_visibility`` STATE_DELTA event (FRE-674).
+
+    Tells the client the value that the server STORED for the conversation (``private`` or
+    ``group``). The ``/chat/stream`` answer of a new conversation holds the value that the turn
+    will write; this event is the answer of the stored row. It is sent when the turn creates the
+    row, and when the stored value differs from the value that the turn was launched with (a
+    second device that sent the first message at the same time, or a row with no valid value,
+    which reads as ``private``). Best effort, like :func:`emit_session_effort`.
+
+    Args:
+        session_id: Target session identifier.
+        visibility: The stored value.
+    """
+    await _push_event(
+        StateUpdateEvent(
+            key="session_visibility",
+            value={"visibility": visibility},
+            session_id=session_id,
+        ),
+        session_id,
+    )
+
+
 async def emit_dev_job(*, session_id: str, payload: dict[str, object]) -> bool:
     """Persist + enqueue a ``dev_job`` STATE_DELTA event (ADR-0159 D10.6).
 
@@ -1400,7 +1431,10 @@ class AGUITransport:
             )
             # A request that no one waits on (no PWA client ever connected: eval, /chat) sends
             # no push. The check also keeps the push off the refused path.
-            if has_pending_approval_waiter(session_id, request_id):
+            # FRE-2007: the push goes to the owner's phone and carries "Allow once", so it needs
+            # the owner behind the card. A card of another identity sends none, and so no code
+            # exists that a push reply could answer it with.
+            if has_pending_approval_waiter(session_id, request_id) and not is_restricted_turn():
                 push_task = _notify_owner_of_approval(
                     tool=tool,
                     session_id=session_id,

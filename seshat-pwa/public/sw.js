@@ -11,7 +11,7 @@
  * activate handler evicts the previous version.
  */
 
-const CACHE_NAME = 'seshat-v88-fre-1974-card-scroll';
+const CACHE_NAME = 'seshat-v89-fre-2004-outlines';
 
 const PRECACHE_URLS = [
   '/',

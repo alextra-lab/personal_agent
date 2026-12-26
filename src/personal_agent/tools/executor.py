@@ -24,7 +24,7 @@ from personal_agent.brainstem import ModeManager, get_mode_manager
 from personal_agent.config import load_governance_config, settings
 from personal_agent.config.governance_loader import LiveGovernanceConfig
 from personal_agent.governance.models import GovernanceConfig, Mode
-from personal_agent.owner_context import is_owner_turn
+from personal_agent.owner_context import closed_arguments, tool_is_hidden
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import (
     POLICY_VIOLATION,
@@ -1068,6 +1068,13 @@ async def _check_permissions(
     )
 
 
+def _argument_is_on(value: object) -> bool:
+    """Return whether a model-supplied flag is on. A string such as ``"false"`` is off."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false", "0", "no", "off")
+    return bool(value)
+
+
 class ToolExecutionLayer:
     """Handles tool invocation with governance, validation, and telemetry."""
 
@@ -1288,7 +1295,9 @@ class ToolExecutionLayer:
         # 1a. FRE-1747: a tool of the owner's own account runs for the owner's turn only. This is
         # the one call path of the primary and of every sub-agent, so a call from any other
         # identity is refused here even when the model names a tool it was never offered.
-        if tool_def.owner_only and not is_owner_turn():
+        if tool_is_hidden(
+            owner_only=tool_def.owner_only, closed_to_other_users=tool_def.closed_to_other_users
+        ):
             log.warning(
                 POLICY_VIOLATION,
                 tool_name=tool_name,
@@ -1303,6 +1312,29 @@ class ToolExecutionLayer:
                     f"{tool_name} is not available to this identity.",
                     retryable=False,
                     next_action=f"Do not call {tool_name}. Use another tool, or answer without one.",
+                ),
+                trace_ctx=trace_ctx,
+            )
+
+        # 1a'. FRE-2007: an argument that opens the network from the sandbox into the stack (the
+        # Docker network of the services) is for the owner's turn only. The sandbox with no
+        # network stays open to every identity. The refusal comes before the permission card, so
+        # no one is asked to approve a call that cannot run.
+        if any(_argument_is_on(arguments.get(arg)) for arg in closed_arguments(tool_name)):
+            log.warning(
+                POLICY_VIOLATION,
+                tool_name=tool_name,
+                reason="argument_is_owner_only",
+                trace_id=trace_ctx.trace_id,
+                session_id=session_id,
+            )
+            return _failed(
+                tool_name,
+                dispatch_error(
+                    "not_available_to_identity",
+                    f"{tool_name} with this argument is not available to this identity.",
+                    retryable=False,
+                    next_action=f"Call {tool_name} again without the argument, or answer without it.",
                 ),
                 trace_ctx=trace_ctx,
             )
@@ -1408,12 +1440,40 @@ class ToolExecutionLayer:
         # 3b. Full schema validation (required fields, types, nested structures)
         from personal_agent.tools.schema_validator import (
             coerce_whole_numbers,
+            read_json_text,
             validate_tool_arguments,
         )
 
         private = private_names(tool_def)
         # FRE-1978: 82.0 for a whole-number field is 82. 82.5 stays and the validator refuses it.
         filtered_arguments = coerce_whole_numbers(tool_def, filtered_arguments)
+        # FRE-2004: an array or object parameter that arrives as JSON text is parsed (a missing
+        # opening quote of a key is repaired). A text that is not JSON is refused with the reason and
+        # the position. The excerpt goes to the model only: the log and the capture get none.
+        filtered_arguments, text_problems = read_json_text(tool_def, filtered_arguments)
+        if text_problems:
+            log.warning(
+                TOOL_SCHEMA_VALIDATION_FAILED,
+                tool_name=tool_name,
+                schema_errors=[p.for_record() for p in text_problems],
+                arguments_preview={
+                    k: repr(v)[:80] for k, v in mask_arguments(filtered_arguments, private).items()
+                },
+                trace_id=trace_ctx.trace_id,
+            )
+            return _failed(
+                tool_name,
+                dispatch_error(
+                    "invalid_arguments",
+                    f"Invalid arguments for {tool_name}: "
+                    + "; ".join(p.for_model() for p in text_problems),
+                    retryable=True,
+                    next_action="Call again with the arguments as JSON values, not as text.",
+                ),
+                trace_ctx=trace_ctx,
+                error=f"Invalid arguments for {tool_name}: "
+                + "; ".join(p.for_record() for p in text_problems),
+            )
         schema_errors = validate_tool_arguments(tool_def, filtered_arguments)
         if schema_errors:
             log.warning(

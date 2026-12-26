@@ -1,7 +1,10 @@
 """Observation (trace event) REST endpoints for the Seshat API Gateway.
 
 Exposes Elasticsearch trace data over HTTP under ``/observations/*``.
-All endpoints require the ``observations:read`` scope.
+All endpoints require the ``observations:read`` scope, and each row must belong to the calling
+user (FRE-2007, ``gateway/observation_scope.py``): a person reads the rows of its own user, and
+the owner also the rows with no user. A server-to-server token with ``observations:read_all``
+reads every row.
 
 The router delegates to an Elasticsearch ``AsyncElasticsearch`` client
 obtained from ``request.app.state.es_client``.  When the client is not
@@ -16,6 +19,13 @@ from pydantic import BaseModel, ConfigDict
 
 from personal_agent.gateway.auth import TokenInfo, require_scope
 from personal_agent.gateway.errors import not_found, service_unavailable
+from personal_agent.gateway.observation_scope import (
+    ObservationScope,
+    observation_scope,
+    user_clause,
+    visible_rows,
+    with_filter,
+)
 from personal_agent.gateway.rate_limiting import get_rate_limiter
 from personal_agent.telemetry.trace import SystemTraceContext
 
@@ -82,6 +92,7 @@ async def get_recent_observations(
     request: Request,
     limit: int = 20,
     token: TokenInfo = Depends(require_scope("observations:read")),  # noqa: B008
+    scope: ObservationScope = Depends(observation_scope),  # noqa: B008
 ) -> list[dict[str, Any]]:
     """Return the most recent trace events from Elasticsearch.
 
@@ -89,6 +100,7 @@ async def get_recent_observations(
         request: FastAPI request (injected).
         limit: Maximum number of trace events to return (default 20).
         token: Validated bearer token with ``observations:read`` scope.
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
         List of trace event dicts ordered by timestamp descending.
@@ -107,13 +119,14 @@ async def get_recent_observations(
     query: dict[str, Any] = {
         "size": min(limit, 200),
         "sort": [{"@timestamp": {"order": "desc"}}],
-        "query": {"match_all": {}},
+        "query": with_filter({"match_all": {}}, await user_clause(request, scope)),
     }
 
     try:
         resp = await es.search(index=_DEFAULT_INDEX, body=query)
         hits = resp.get("hits", {}).get("hits", [])
-        return [_flatten_hit(h) for h in hits]
+        rows = await visible_rows(request, [_flatten_hit(h) for h in hits], scope)
+        return rows
     except Exception as exc:
         log.error("gateway_observations_recent_failed", error=str(exc), trace_id=ctx.trace_id)
         raise service_unavailable("Elasticsearch query failed") from exc
@@ -124,6 +137,7 @@ async def get_observation(
     request: Request,
     trace_id: str,
     token: TokenInfo = Depends(require_scope("observations:read")),  # noqa: B008
+    scope: ObservationScope = Depends(observation_scope),  # noqa: B008
 ) -> dict[str, Any]:
     """Retrieve all trace events for a specific trace ID.
 
@@ -131,6 +145,7 @@ async def get_observation(
         request: FastAPI request (injected).
         trace_id: The trace identifier to look up.
         token: Validated bearer token with ``observations:read`` scope.
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
         Dict with ``trace_id`` and ``events`` list.
@@ -144,7 +159,7 @@ async def get_observation(
     log.info("gateway_observations_get", trace_id=trace_id, token_name=token.name)
 
     query: dict[str, Any] = {
-        "query": {"term": {"trace_id": trace_id}},
+        "query": with_filter({"term": {"trace_id": trace_id}}, await user_clause(request, scope)),
         "sort": [{"@timestamp": {"order": "asc"}}],
         "size": 500,
     }
@@ -156,10 +171,12 @@ async def get_observation(
         log.error("gateway_observations_get_failed", trace_id=trace_id, error=str(exc))
         raise service_unavailable("Elasticsearch query failed") from exc
 
-    if not hits:
+    events = await visible_rows(request, [_flatten_hit(h) for h in hits], scope)
+    if not events:
+        # The same answer for a trace that is absent and a trace of another user.
         raise not_found("trace")
 
-    return {"trace_id": trace_id, "events": [_flatten_hit(h) for h in hits]}
+    return {"trace_id": trace_id, "events": events}
 
 
 @router.post("/query")
@@ -167,6 +184,7 @@ async def query_observations(
     request: Request,
     body: ObservationQueryRequest,
     token: TokenInfo = Depends(require_scope("observations:read")),  # noqa: B008
+    scope: ObservationScope = Depends(observation_scope),  # noqa: B008
 ) -> list[dict[str, Any]]:
     """Execute a structured query against Elasticsearch trace indices.
 
@@ -174,6 +192,7 @@ async def query_observations(
         request: FastAPI request (injected).
         body: Query parameters (filters, time range, limit).
         token: Validated bearer token with ``observations:read`` scope.
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
         List of matching trace event dicts.
@@ -198,13 +217,13 @@ async def query_observations(
     query: dict[str, Any] = {
         "size": min(body.limit, 500),
         "sort": [{"@timestamp": {"order": "desc"}}],
-        "query": {"bool": {"must": must_clauses}},
+        "query": with_filter({"bool": {"must": must_clauses}}, await user_clause(request, scope)),
     }
 
     try:
         resp = await es.search(index=_DEFAULT_INDEX, body=query)
         hits = resp.get("hits", {}).get("hits", [])
-        return [_flatten_hit(h) for h in hits]
+        return await visible_rows(request, [_flatten_hit(h) for h in hits], scope)
     except Exception as exc:
         log.error("gateway_observations_query_failed", error=str(exc), trace_id=ctx.trace_id)
         raise service_unavailable("Elasticsearch query failed") from exc

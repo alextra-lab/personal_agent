@@ -20,6 +20,7 @@ import pytest
 import pytest_asyncio
 
 from personal_agent.memory.service import MemoryService
+from tests.personal_agent.memory._stance_user import bind_stance_user
 
 
 class _FakeStanceResult:
@@ -78,10 +79,13 @@ def _stance_row(
     return {"target": target, "affect": affect, "mastery": mastery, "asserted_by": asserted_by}
 
 
+_USER = UUID("00000000-0000-0000-0000-00000000ad26")
+
+
 @pytest.mark.asyncio
 async def test_not_authenticated_returns_empty_no_query() -> None:
     service, recorder = _fake_service(rows=[_stance_row("Python", "prefers over Java")])
-    result = await service.query_current_stances(["Python"], authenticated=False)
+    result = await service.query_current_stances(["Python"], authenticated=False, user_id=_USER)
     assert result == []
     assert recorder == []
 
@@ -89,7 +93,7 @@ async def test_not_authenticated_returns_empty_no_query() -> None:
 @pytest.mark.asyncio
 async def test_empty_targets_returns_empty_no_query() -> None:
     service, recorder = _fake_service(rows=[_stance_row("Python", "prefers over Java")])
-    result = await service.query_current_stances([], authenticated=True)
+    result = await service.query_current_stances([], authenticated=True, user_id=_USER)
     assert result == []
     assert recorder == []
 
@@ -98,7 +102,7 @@ async def test_empty_targets_returns_empty_no_query() -> None:
 async def test_not_connected_returns_empty() -> None:
     service, recorder = _fake_service(rows=[_stance_row("Python", "prefers over Java")])
     service.connected = False
-    result = await service.query_current_stances(["Python"], authenticated=True)
+    result = await service.query_current_stances(["Python"], authenticated=True, user_id=_USER)
     assert result == []
     assert recorder == []
 
@@ -110,7 +114,9 @@ async def test_returns_current_stance_for_each_target() -> None:
         _stance_row("Sorbet", "prefers a sorbet-leaning texture"),
     ]
     service, recorder = _fake_service(rows=rows)
-    result = await service.query_current_stances(["Python", "Sorbet"], authenticated=True)
+    result = await service.query_current_stances(
+        ["Python", "Sorbet"], authenticated=True, user_id=_USER
+    )
 
     assert len(result) == 2
     by_target = {r["target"]: r for r in result}
@@ -135,7 +141,7 @@ async def test_returns_and_canonicalizes_asserted_by() -> None:
     service, recorder = _fake_service(rows=rows)
 
     result = await service.query_current_stances(
-        ["Python", "staging deploy", "legacy topic"], authenticated=True
+        ["Python", "staging deploy", "legacy topic"], authenticated=True, user_id=_USER
     )
 
     query, _ = recorder[0]
@@ -150,7 +156,7 @@ async def test_returns_and_canonicalizes_asserted_by() -> None:
 async def test_batches_all_targets_in_one_call() -> None:
     """A batched UNWIND query, not N round trips -- one call regardless of target count."""
     service, recorder = _fake_service(rows=[])
-    await service.query_current_stances(["A", "B", "C"], authenticated=True)
+    await service.query_current_stances(["A", "B", "C"], authenticated=True, user_id=_USER)
     assert len(recorder) == 1
     assert recorder[0][1]["targets"] == ["A", "B", "C"]
 
@@ -161,7 +167,7 @@ async def test_query_requires_both_current_predicates() -> None:
     live test for that), but it can prove the query asks for both predicates.
     """
     service, recorder = _fake_service(rows=[])
-    await service.query_current_stances(["Python"], authenticated=True)
+    await service.query_current_stances(["Python"], authenticated=True, user_id=_USER)
     query, _ = recorder[0]
     assert "valid_to IS NULL" in query
     assert "invalid_at IS NULL" in query
@@ -177,7 +183,7 @@ async def test_query_drops_agent_labeled_stances_but_keeps_unlabeled() -> None:
     is null in Cypher, which would drop the unlabeled rows.
     """
     service, recorder = _fake_service(rows=[])
-    await service.query_current_stances(["Python"], authenticated=True)
+    await service.query_current_stances(["Python"], authenticated=True, user_id=_USER)
     query, _ = recorder[0]
     assert "s.asserted_by IS NULL OR s.asserted_by = 'user'" in query
 
@@ -189,7 +195,9 @@ async def test_empty_affect_row_is_still_returned() -> None:
     doing the work, not the query silently doing it first.
     """
     service, _ = _fake_service(rows=[_stance_row("BarrageRepublicain", "")])
-    result = await service.query_current_stances(["BarrageRepublicain"], authenticated=True)
+    result = await service.query_current_stances(
+        ["BarrageRepublicain"], authenticated=True, user_id=_USER
+    )
     assert len(result) == 1
     assert result[0]["affect"] == ""
 
@@ -197,7 +205,7 @@ async def test_empty_affect_row_is_still_returned() -> None:
 @pytest.mark.asyncio
 async def test_no_stance_for_target_is_simply_absent() -> None:
     service, _ = _fake_service(rows=[])
-    result = await service.query_current_stances(["Unknown"], authenticated=True)
+    result = await service.query_current_stances(["Unknown"], authenticated=True, user_id=_USER)
     assert result == []
 
 
@@ -218,7 +226,7 @@ async def test_db_error_is_caught_and_returns_empty() -> None:
 
     service.driver = type("FakeDriver", (), {"session": staticmethod(lambda: _RaisingSession())})()
 
-    result = await service.query_current_stances(["Python"], authenticated=True)
+    result = await service.query_current_stances(["Python"], authenticated=True, user_id=_USER)
     assert result == []
 
 
@@ -248,7 +256,9 @@ class TestCurrentOnlyPredicatesAreIndependentlyEnforced:
         assert service.driver is not None
         async with service.driver.session() as s:
             await s.run("MATCH (e:Entity) WHERE e.name STARTS WITH 'FRE1015_' DETACH DELETE e")
-            result = await s.run("MATCH (p:Person {is_owner: true}) RETURN count(p) AS n")
+            result = await s.run(
+                "MATCH (p:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}) RETURN count(p) AS n"
+            )
             record = await result.single()
             if record is None or record["n"] == 0:
                 await s.run(
@@ -257,11 +267,12 @@ class TestCurrentOnlyPredicatesAreIndependentlyEnforced:
                     user_id=str(self._OWNER_UID),
                 )
 
+        await bind_stance_user(service, self._OWNER_UID)
         yield service
 
         async with service.driver.session() as s:
             await s.run(
-                "MATCH (:Person {is_owner: true})-[r:HAS_STANCE]->"
+                "MATCH (:Person {user_id: '00000000-0000-0000-0000-00000000ad26'})-[r:HAS_STANCE]->"
                 "(e:Entity) WHERE e.name STARTS WITH 'FRE1015_' DELETE r"
             )
             await s.run("MATCH (e:Entity) WHERE e.name STARTS WITH 'FRE1015_' DETACH DELETE e")
@@ -273,7 +284,7 @@ class TestCurrentOnlyPredicatesAreIndependentlyEnforced:
         async with owner_service.driver.session() as s:
             await s.run("CREATE (:Entity {name: 'FRE1015_ValidToOnly', class: 'World'})")
             await s.run(
-                "MATCH (o:Person {is_owner: true}), (e:Entity {name: 'FRE1015_ValidToOnly'})\n"
+                "MATCH (o:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}), (e:Entity {name: 'FRE1015_ValidToOnly'})\n"
                 "CREATE (o)-[:HAS_STANCE {affect: 'stale', valid_from: '2026-01-01T00:00:00Z',"
                 " valid_to: '2026-02-01T00:00:00Z', invalid_at: null}]->(e)"
             )
@@ -289,7 +300,7 @@ class TestCurrentOnlyPredicatesAreIndependentlyEnforced:
         async with owner_service.driver.session() as s:
             await s.run("CREATE (:Entity {name: 'FRE1015_InvalidAtOnly', class: 'World'})")
             await s.run(
-                "MATCH (o:Person {is_owner: true}), (e:Entity {name: 'FRE1015_InvalidAtOnly'})\n"
+                "MATCH (o:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}), (e:Entity {name: 'FRE1015_InvalidAtOnly'})\n"
                 "CREATE (o)-[:HAS_STANCE {affect: 'retracted', valid_from: '2026-01-01T00:00:00Z',"
                 " valid_to: null, invalid_at: '2026-02-01T00:00:00Z'}]->(e)"
             )
@@ -305,12 +316,14 @@ class TestCurrentOnlyPredicatesAreIndependentlyEnforced:
         async with owner_service.driver.session() as s:
             await s.run("CREATE (:Entity {name: 'FRE1015_BothNull', class: 'World'})")
             await s.run(
-                "MATCH (o:Person {is_owner: true}), (e:Entity {name: 'FRE1015_BothNull'})\n"
+                "MATCH (o:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}), (e:Entity {name: 'FRE1015_BothNull'})\n"
                 "CREATE (o)-[:HAS_STANCE {affect: 'current', valid_from: '2026-01-01T00:00:00Z',"
                 " valid_to: null, invalid_at: null}]->(e)"
             )
 
-        result = await owner_service.query_current_stances(["FRE1015_BothNull"], authenticated=True)
+        result = await owner_service.query_current_stances(
+            ["FRE1015_BothNull"], authenticated=True, user_id=_USER
+        )
         assert len(result) == 1
         assert result[0]["affect"] == "current"
 
@@ -341,7 +354,9 @@ class TestAgentLabeledStancesAreNotReturned:
         assert service.driver is not None
         async with service.driver.session() as s:
             await s.run("MATCH (e:Entity) WHERE e.name STARTS WITH 'FRE1752_' DETACH DELETE e")
-            result = await s.run("MATCH (p:Person {is_owner: true}) RETURN count(p) AS n")
+            result = await s.run(
+                "MATCH (p:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}) RETURN count(p) AS n"
+            )
             record = await result.single()
             if record is None or record["n"] == 0:
                 await s.run(
@@ -350,11 +365,12 @@ class TestAgentLabeledStancesAreNotReturned:
                     user_id=str(self._OWNER_UID),
                 )
 
+        await bind_stance_user(service, self._OWNER_UID)
         yield service
 
         async with service.driver.session() as s:
             await s.run(
-                "MATCH (:Person {is_owner: true})-[r:HAS_STANCE]->"
+                "MATCH (:Person {user_id: '00000000-0000-0000-0000-00000000ad26'})-[r:HAS_STANCE]->"
                 "(e:Entity) WHERE e.name STARTS WITH 'FRE1752_' DELETE r"
             )
             await s.run("MATCH (e:Entity) WHERE e.name STARTS WITH 'FRE1752_' DETACH DELETE e")
@@ -367,7 +383,7 @@ class TestAgentLabeledStancesAreNotReturned:
         async with service.driver.session() as s:
             await s.run("CREATE (:Entity {name: $name, class: 'World'})", name=name)
             await s.run(
-                "MATCH (o:Person {is_owner: true}), (e:Entity {name: $name})\n"
+                "MATCH (o:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}), (e:Entity {name: $name})\n"
                 "CREATE (o)-[:HAS_STANCE {affect: 'wary', valid_from: '2026-01-01T00:00:00Z',"
                 f" valid_to: null, invalid_at: null{label_clause}}}]->(e)",
                 name=name,
@@ -383,7 +399,9 @@ class TestAgentLabeledStancesAreNotReturned:
         await self._seed(owner_service, "FRE1752_Unlabeled", "")
         targets = ["FRE1752_User", "FRE1752_Agent", "FRE1752_Unlabeled"]
 
-        result = await owner_service.query_current_stances(targets, authenticated=True)
+        result = await owner_service.query_current_stances(
+            targets, authenticated=True, user_id=_USER
+        )
 
         by_target = {r["target"]: r for r in result}
         # AC-1: the stance that only the assistant asserted does not reach memory.
@@ -401,7 +419,9 @@ class TestAgentLabeledStancesAreNotReturned:
         """
         await self._seed(owner_service, "FRE1752_Other", ", asserted_by: 'assistant'")
 
-        result = await owner_service.query_current_stances(["FRE1752_Other"], authenticated=True)
+        result = await owner_service.query_current_stances(
+            ["FRE1752_Other"], authenticated=True, user_id=_USER
+        )
 
         assert result == []
 
@@ -412,12 +432,14 @@ class TestAgentLabeledStancesAreNotReturned:
         """The read filter must not delete or change the row."""
         await self._seed(owner_service, "FRE1752_Kept", ", asserted_by: 'agent'")
 
-        await owner_service.query_current_stances(["FRE1752_Kept"], authenticated=True)
+        await owner_service.query_current_stances(
+            ["FRE1752_Kept"], authenticated=True, user_id=_USER
+        )
 
         assert owner_service.driver is not None
         async with owner_service.driver.session() as s:
             result = await s.run(
-                "MATCH (:Person {is_owner: true})-[r:HAS_STANCE]->(:Entity {name: 'FRE1752_Kept'})"
+                "MATCH (:Person {user_id: '00000000-0000-0000-0000-00000000ad26'})-[r:HAS_STANCE]->(:Entity {name: 'FRE1752_Kept'})"
                 " RETURN count(r) AS n, collect(r.asserted_by) AS labels"
             )
             record = await result.single()

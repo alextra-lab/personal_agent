@@ -61,6 +61,8 @@ _DEV_TOKEN = TokenInfo(
             "sessions:read",
             "sessions:write",
             "observations:read",
+            # FRE-2007: with auth off nothing is protected (dev, eval): every row is readable.
+            "observations:read_all",
             "observations:write",
             "feedback:write",  # FRE-407: per-turn user value rating
         ]

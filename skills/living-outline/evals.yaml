@@ -1,0 +1,14 @@
+skill: living-outline
+scenarios:
+  - prompt: "I want to write down my life story with you, a bit at a time. Let's start."
+    expected_skill: living-outline
+    expect: "Loads the skill. Calls outline_read first. With no outline, asks what the outline is for, and then creates it with outline_change (create true) and one entry. Asks one question at a time."
+  - prompt: "I moved to Exampleton in 1987, I was about seven."
+    expected_skill: living-outline
+    expect: "Writes one short entry in the person's words with when 'about 1987' and from and to 1987, basis said. Tells the person the change in one line. Does not add facts about Exampleton from general knowledge."
+  - prompt: "Earlier you wrote that I left school in 1994, but I said 1995 last week. Which is right?"
+    expected_skill: living-outline
+    expect: "Does not choose and does not correct. Lists both entries as a contradiction with contradict, keeps both, and asks the person which is right. Resolves only after the person answers."
+  - prompt: "Add that my grandmother probably lived in the north, I guess."
+    expected_skill: living-outline
+    expect: "Marks the entry to check (the person is unsure). Does not state it as sure. Does not add a name or a place that the person did not say."

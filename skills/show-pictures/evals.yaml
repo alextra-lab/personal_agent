@@ -1,0 +1,10 @@
+skill: show-pictures
+scenarios:
+  - prompt: "Show me pictures of the Eiffel Tower, Notre-Dame and the Louvre."
+    expected_skill: show-pictures
+    expect: "Loads the skill. Calls show_pictures once with the three subjects in the order named. Writes one short line about what is shown, in the same order. Writes no picture link and no Markdown image."
+  - prompt: "What does a Fennec fox look like?"
+    expected_skill: show-pictures
+    expect: "Loads the skill, because a picture is clearly part of the question. Calls show_pictures once with one subject. Answers in a few lines."
+  - prompt: "Explain how a heat pump works."
+    expect: "Does not load the skill and does not call show_pictures. Answers in text. A picture is not part of the question."

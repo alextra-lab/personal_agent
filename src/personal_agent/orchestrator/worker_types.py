@@ -364,7 +364,9 @@ WORKER_TYPES: Mapping[WorkerType, WorkerTypeSpec] = MappingProxyType(
 
 # FRE-1564: the tools that send a query or a URL out of the system. A worker type that holds
 # one is outbound; a registry test fails if it also holds a private tool read.
-OUTBOUND_TOOLS: frozenset[str] = frozenset({"web_search", "fetch_url", "get_library_docs"})
+OUTBOUND_TOOLS: frozenset[str] = frozenset(
+    {"web_search", "fetch_url", "get_library_docs", "show_pictures"}
+)
 
 
 def carries_conversation_context(spec: WorkerTypeSpec) -> bool:

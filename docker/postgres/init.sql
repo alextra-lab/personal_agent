@@ -1298,3 +1298,31 @@ REVOKE EXECUTE ON FUNCTION pg_catalog.lo_from_bytea(oid, bytea)  FROM PUBLIC;
 GRANT  EXECUTE ON FUNCTION pg_catalog.lo_create(oid)             TO seshat_app;
 GRANT  EXECUTE ON FUNCTION pg_catalog.lo_creat(integer)          TO seshat_app;
 GRANT  EXECUTE ON FUNCTION pg_catalog.lo_from_bytea(oid, bytea)  TO seshat_app;
+
+-- ===========================================================================
+-- Pictures in the chat (FRE-2006). Mirrors docker/postgres/migrations/0066_chat_pictures.sql. Own rows
+-- only: every read names the user_id of the row. The default privileges above grant the app role.
+-- ===========================================================================
+
+CREATE TABLE IF NOT EXISTS chat_pictures (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     UUID NOT NULL REFERENCES users (user_id),
+    session_id  UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
+    trace_id    TEXT NOT NULL CHECK (length(trace_id) BETWEEN 1 AND 128),
+    position    INTEGER NOT NULL CHECK (position >= 1),
+    subject     TEXT NOT NULL CHECK (length(subject) <= 300),
+    title       TEXT NOT NULL CHECK (length(title) <= 300),
+    site        TEXT NOT NULL DEFAULT '' CHECK (length(site) <= 120),
+    page_url    TEXT NOT NULL CHECK (length(page_url) <= 2000),
+    status      TEXT NOT NULL CHECK (status IN ('ok', 'failed', 'expired')),
+    content     BYTEA,
+    width       INTEGER CHECK (width IS NULL OR width BETWEEN 1 AND 1280),
+    height      INTEGER CHECK (height IS NULL OR height BETWEEN 1 AND 1280),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at  TIMESTAMPTZ NOT NULL,
+    UNIQUE (session_id, trace_id, position),
+    CHECK ((status = 'ok') = (content IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS ix_chat_pictures_user ON chat_pictures (user_id, session_id);
+CREATE INDEX IF NOT EXISTS ix_chat_pictures_expires ON chat_pictures (expires_at);

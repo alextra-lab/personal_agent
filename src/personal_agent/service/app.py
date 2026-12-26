@@ -2613,6 +2613,10 @@ app.include_router(queued_messages_router)
 from personal_agent.service.outline_router import router as outline_router  # noqa: E402
 
 app.include_router(outline_router)  # FRE-2004: the living outline
+
+from personal_agent.service.pictures_router import router as pictures_router  # noqa: E402
+
+app.include_router(pictures_router)  # FRE-2006: pictures in the chat
 from personal_agent.service.facts_router import router as facts_router  # noqa: E402
 
 app.include_router(facts_router)  # FRE-2011: the facts check

@@ -112,12 +112,18 @@ def test_a_helper_never_sees_the_skill_because_it_cannot_hold_the_tools(switch) 
         assert not set(_TOOLS) & set(spec.tools)
 
 
-def _off_registry(monkeypatch: pytest.MonkeyPatch) -> ToolRegistry:
-    """The registry of the same owner turn with the switch off (the fixture sets it on)."""
+def _off_registry(monkeypatch: pytest.MonkeyPatch, *, pictures: bool = True) -> ToolRegistry:
+    """The registry of the same owner turn with the switch off (the fixture sets it on).
+
+    ``pictures`` keeps the FRE-2006 switch on, as the fixture has it, so that the price of the outline
+    stays its own. The test that says "no trace of FRE-2004" turns it off too (62,399 + 40 is the start
+    before both).
+    """
     import personal_agent.orchestrator.prompts as prompts_module
     import personal_agent.tools.read_skill as read_skill_module
 
     monkeypatch.setattr(settings, "outline_enabled", False)
+    monkeypatch.setattr(settings, "pictures_enabled", pictures)
     monkeypatch.setattr(
         read_skill_module, "read_skill_tool", read_skill_module.build_read_skill_tool()
     )
@@ -133,7 +139,7 @@ async def test_with_the_switch_off_the_first_prompt_holds_no_trace_of_the_outlin
     owner_registry: ToolRegistry,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    off = await measure_first_prompt(_off_registry(monkeypatch))
+    off = await measure_first_prompt(_off_registry(monkeypatch, pictures=False))
     names = {p.name for p in off.parts}
     assert _SKILL not in names
     assert not set(_TOOLS) & names

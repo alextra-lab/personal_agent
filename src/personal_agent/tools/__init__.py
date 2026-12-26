@@ -217,6 +217,18 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
         registry.register(outline_change_tool, outline_change_executor)
         log.info("outline_tools_registered")
 
+    # FRE-2006 — pictures in the chat. Skill-provided: the model sees the tool after it loads the
+    # `show-pictures` skill, and that skill is hidden while the switch is off, so the first prompt
+    # does not change.
+    if settings.pictures_enabled:
+        from personal_agent.tools.pictures import (  # noqa: PLC0415
+            show_pictures_executor,
+            show_pictures_tool,
+        )
+
+        registry.register(show_pictures_tool, show_pictures_executor)
+        log.info("pictures_tool_registered")
+
     # FRE-1747 — Google Calendar tools, only when the service account key and the calendar id
     # are both set. With them empty the model is never offered a calendar tool.
     from personal_agent.tools.calendar_tools import register_calendar_tools  # noqa: PLC0415

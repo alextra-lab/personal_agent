@@ -8,6 +8,7 @@ content of a real conversation.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,18 @@ from personal_agent.orchestrator.session_history import (
 from personal_agent.orchestrator.untrusted_channel import EARLIER_RESULTS_TOOL, MEMORY_RECALL_TOOL
 
 _WORDS = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima"
+
+
+@pytest.fixture(autouse=True)
+def _owner_turn_by_default() -> Iterator[None]:
+    """Run each test as an owner turn (FRE-2007): the tools that it uses are the owner's."""
+    from personal_agent.owner_context import bind_owner_turn, reset_owner_turn
+
+    token = bind_owner_turn(True)
+    try:
+        yield
+    finally:
+        reset_owner_turn(token)
 
 
 def _text(tag: str, words: int) -> str:

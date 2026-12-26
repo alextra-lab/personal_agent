@@ -153,7 +153,12 @@ async def test_warmup_prefix_matches_a_real_turns_prefix(recorder: _Recorder) ->
     real = mock_client.respond.call_args_list[0].kwargs
 
     # The warm-up builds its client with the real factory.
-    assert await _warm("fast") == "sent"
+    # The warm-up builds the owner's tools when the identity is the owner's (FRE-1747, FRE-2007).
+    with (
+        patch.object(settings, "gateway_auth_enabled", True),
+        patch.object(settings, "agent_owner_email", "owner@example.invalid"),
+    ):
+        assert await _warm("fast") == "sent"
     warm = recorder.calls[0]
     assert warm["system_prompt"] == real["system_prompt"]
     assert json.dumps(warm["tools"]) == json.dumps(real["tools"])

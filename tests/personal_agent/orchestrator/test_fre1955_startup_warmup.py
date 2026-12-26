@@ -54,6 +54,18 @@ from tests.test_orchestrator.conftest import configure_mock_llm_client_model_con
 _REAL_PATH_FN = prefix_start_record_path
 
 _OWNER_EMAIL = "owner@example.invalid"
+
+
+@pytest.fixture(autouse=True)
+def _owner_turn_by_default() -> Iterator[None]:
+    """No owner mark outside the code under test: the warm-up and the turns bind their own."""
+    token = bind_owner_turn(False)
+    try:
+        yield
+    finally:
+        reset_owner_turn(token)
+
+
 _STANZA = "## Operator\nYou are assisting Test User."
 
 
@@ -656,7 +668,12 @@ async def test_the_startup_hash_equals_the_hash_of_a_real_owner_turn(recorder: _
         finally:
             reset_owner_turn(token)
     real = mock_client.respond.call_args_list[0].kwargs
-    assert await _start() == "skipped_start_recorded"
+    # The warm-up builds the owner's tools (FRE-1747, FRE-2007), as the real turn above did.
+    with (
+        patch.object(settings, "gateway_auth_enabled", True),
+        patch.object(settings, "agent_owner_email", _OWNER_EMAIL),
+    ):
+        assert await _start() == "skipped_start_recorded"
     client = prefix_warmup._local_primary_client(None, "standard")
     assert isinstance(client, LiteLLMClient)
     expected = get_prefix_warm_state().expected_start(client.model_key, client.mode_name)

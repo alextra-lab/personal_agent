@@ -12,6 +12,7 @@ definitions, so a drift in the tool list passed it. These tests compare the tool
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -27,6 +28,18 @@ from tests.test_orchestrator.conftest import configure_mock_llm_client_model_con
 
 # A skill-provided tool. The registry lists it in the middle of the tool array.
 _REVEALED = "search_logs"
+
+
+@pytest.fixture(autouse=True)
+def _owner_turn_by_default() -> Iterator[None]:
+    """Run each test as an owner turn (FRE-2007): the tools that it uses are the owner's."""
+    from personal_agent.owner_context import bind_owner_turn, reset_owner_turn
+
+    token = bind_owner_turn(True)
+    try:
+        yield
+    finally:
+        reset_owner_turn(token)
 
 
 def _mock_client() -> AsyncMock:

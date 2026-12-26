@@ -101,7 +101,9 @@ def test_the_probe_read_skill_differs_from_the_owner_one_in_enum_and_examples_on
     probe = _read_skill(primary_tool_definitions(registry, Mode.NORMAL, (), _probe()))["function"]
 
     cut = owner["description"].index(" Examples: ")
-    assert probe["description"][:cut] == owner["description"][:cut]
+    # FRE-2007: a turn that does not hold ``read`` is not told to use it.
+    owner_head = owner["description"][:cut].replace(" (use read)", "")
+    assert probe["description"][: len(owner_head)] == owner_head
     assert probe["parameters"]["required"] == owner["parameters"]["required"]
     assert probe["parameters"]["properties"]["path"] == owner["parameters"]["properties"]["path"]
 

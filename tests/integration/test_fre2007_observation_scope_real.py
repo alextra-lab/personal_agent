@@ -63,6 +63,14 @@ def _mappings(template_file: str) -> dict[str, Any]:
     return dict(template["template"]["mappings"])
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _own_event_loop_for_the_engine() -> AsyncIterator[None]:
+    """Drop the pooled connections of the shared engine around each test (one loop per test)."""
+    await engine.dispose()
+    yield
+    await engine.dispose()
+
+
 @pytest_asyncio.fixture
 async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[_World, FastAPI]]:
     w = _World()
@@ -129,11 +137,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[_World, 
     ledger = RouteTraceLedger()
     await ledger.connect()
     assert ledger.pool is not None
-    for trace, session in (
-        (w.trace_owner, w.owner_session),
-        (w.trace_other, w.other_session),
-        (w.trace_system, None),
-    ):
+    for trace, session in ((w.trace_owner, w.owner_session), (w.trace_other, w.other_session)):
         await ledger.write(
             RouteTraceRow(
                 trace_id=trace,
@@ -145,6 +149,12 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[_World, 
                 decomposition_strategy="single",
             )
         )
+    # The writer refuses a row with no session. An old row, or a row of a task that ran with none,
+    # can still be in the table: the owner reads it, nobody else does.
+    await ledger.pool.execute(
+        "INSERT INTO route_traces (trace_id, orchestration_event) VALUES ($1, 'primary_handled')",
+        w.trace_system,
+    )
 
     import personal_agent.gateway.observation_api as observation_api
     import personal_agent.gateway.route_trace_api as route_trace_api

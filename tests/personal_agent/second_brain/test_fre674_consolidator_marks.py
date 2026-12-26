@@ -20,7 +20,7 @@ from personal_agent.second_brain.consolidator import SecondBrainConsolidator
 from personal_agent.second_brain.entity_extraction import default_extraction_summary
 
 _MOD = "personal_agent.second_brain.consolidator"
-_USER = uuid.uuid4()
+_USER = uuid.UUID("00000000-0000-4000-8000-000000000674")  # fixed: it is part of the test ids (pytest-xdist)
 _NIL = uuid.UUID(int=0)  # what an old capture file with no user gets
 
 

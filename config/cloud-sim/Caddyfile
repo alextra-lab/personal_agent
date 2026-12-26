@@ -505,7 +505,8 @@ http://{$OTLP_HOST:otlp.example.com}:80 {
 	# Path-scoped in the FRE-411 style (ADR-0132 D1): the inference surface plus
 	# the health endpoint, nothing else. Anything that reaches this listener can
 	# only spend the credential on the calls the application actually makes.
-	@allowed path_regexp ^/(health|v1/(chat/completions|models|embeddings|rerank))$
+	# /v1/systemone is the decision endpoint of Splash: it gives a probability for each named choice (FRE-2009).
+	@allowed path_regexp ^/(health|v1/(chat/completions|models|embeddings|rerank|systemone))$
 	handle @allowed {
 		reverse_proxy https://{$SLM_HOST:slm.example.com} {
 			header_up CF-Access-Client-Id {$CF_ACCESS_CLIENT_ID}
